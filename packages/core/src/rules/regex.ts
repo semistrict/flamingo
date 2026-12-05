@@ -25,6 +25,8 @@ export const MAX_REGEX_PROGRAM = 10_000;
  * (`a(.*b)?`) rescans the tail every time; the budget caps that and very long inputs.
  */
 export const MAX_REGEX_STEPS = 2_000_000;
+/** Longest string `replace` may build, in UTF-16 code units. */
+export const MAX_REGEX_OUTPUT = 1_048_576;
 
 /** The pattern is malformed, uses unsupported syntax, or compiles too large. */
 export class RegexSyntaxError extends Error {
@@ -36,8 +38,8 @@ export class RegexSyntaxError extends Error {
 
 /** Matching exceeded `MAX_REGEX_STEPS`. */
 export class RegexLimitError extends Error {
-  constructor() {
-    super(`Regular expression matching exceeded the limit of ${MAX_REGEX_STEPS} steps`);
+  constructor(message = `Regular expression matching exceeded the limit of ${MAX_REGEX_STEPS} steps`) {
+    super(message);
     this.name = "RegexLimitError";
   }
 }
@@ -671,25 +673,23 @@ function parseReplacement(template: string, groupCount: number): Piece[] {
   return pieces;
 }
 
-function expandReplacement(pieces: readonly Piece[], input: string, slots: Slots): string {
-  let out = "";
+/** Append one match's expansion to `out`, failing before the result outgrows `MAX_REGEX_OUTPUT`. */
+function expandReplacement(out: string, pieces: readonly Piece[], input: string, slots: Slots): string {
   for (const piece of pieces) {
-    switch (piece.kind) {
-      case "text":
-        out += piece.text;
-        break;
-      case "group": {
-        const start = slots[piece.index * 2]!;
-        if (start >= 0) out += input.slice(start, slots[piece.index * 2 + 1]!);
-        break;
-      }
-      case "before":
-        out += input.slice(0, slots[0]!);
-        break;
-      case "after":
-        out += input.slice(slots[1]!);
-        break;
+    const [from, to] =
+      piece.kind === "group"
+        ? [slots[piece.index * 2]!, slots[piece.index * 2 + 1]!]
+        : piece.kind === "before"
+          ? [0, slots[0]!]
+          : piece.kind === "after"
+            ? [slots[1]!, input.length]
+            : [-1, -1];
+    const length = piece.kind === "text" ? piece.text.length : from >= 0 ? to - from : 0;
+    if (out.length + length > MAX_REGEX_OUTPUT) {
+      throw new RegexLimitError(`replace() result exceeds ${MAX_REGEX_OUTPUT} characters`);
     }
+    if (piece.kind === "text") out += piece.text;
+    else if (from >= 0) out += input.slice(from, to);
   }
   return out;
 }
@@ -746,16 +746,20 @@ export class Regex {
    */
   replace(input: string, replacement: string): string {
     const pieces = parseReplacement(replacement, this.groupCount);
-    const maxGroup = Math.max(0, ...pieces.map((p) => (p.kind === "group" ? p.index : 0)));
+    let maxGroup = 0;
+    for (const piece of pieces) if (piece.kind === "group" && piece.index > maxGroup) maxGroup = piece.index;
     const matcher = new Matcher(this.prog, input, (maxGroup + 1) * 2);
     let out = "";
     let last = 0;
     for (let from = 0; from <= input.length; ) {
       const m = matcher.find(from);
       if (!m) break;
-      out += input.slice(last, m[0]!) + expandReplacement(pieces, input, m);
+      out = expandReplacement(out + input.slice(last, m[0]!), pieces, input, m);
       last = m[1]!;
       from = m[1] === m[0] ? advance(input, last) : last;
+    }
+    if (out.length + (input.length - last) > MAX_REGEX_OUTPUT) {
+      throw new RegexLimitError(`replace() result exceeds ${MAX_REGEX_OUTPUT} characters`);
     }
     return out + input.slice(last);
   }

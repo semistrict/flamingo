@@ -625,6 +625,18 @@ match /channels/{channelId}/threads/{threadId} {
       const original = await sourceDb().query({ collection: "channels/dev/threads", collectionGroup: false, limit: 10, explain: false });
       expect(original.records.map((r) => r.ownerId)).toEqual([source.ownerUserId, source.ownerUserId]);
 
+      // While a copy is still importing, its id is neither reported as ready nor removable by another attempt.
+      const otherOrg = env.ORG_DO.getByName(doNames.org(other.tenantId));
+      const importing = await otherOrg.provisionDatabase({ name: "importing", ownerId: other.endUserId, importToken: "tok_1" });
+      await expect(
+        Promise.resolve(rpc(other.tenantId, other.endUserKey).createDatabase({ template: templateRef, id: importing.database.id })),
+      ).rejects.toThrow("still being copied from a template");
+      await otherOrg.abortImport(importing.database.id, "tok_other");
+      expect(await otherOrg.getDatabaseMeta(importing.database.id)).not.toBeNull();
+      await otherOrg.finishImport(importing.database.id, "tok_1");
+      await otherOrg.abortImport(importing.database.id, "tok_1");
+      expect(await otherOrg.getDatabaseMeta(importing.database.id)).not.toBeNull();
+
       // Templates are self-contained: a reference to another database blocks copying (nothing is created).
       const elsewhere = await rpc(source.tenantId, source.ownerKey).createDatabase({ name: "elsewhere" });
       await sourceDb().create("channels", { title: "Ops", report: { $dbRef: elsewhere.id } }, { id: "ops" });
@@ -2140,7 +2152,7 @@ match /approvals/{approvalId} {
         ).tenant.databases;
       const before = (await listDatabases()).length;
 
-      // Arriving from elsewhere (another site, the sign-in redirect) asks first and creates nothing.
+      // Opening the link asks first and creates nothing.
       const crossSite = await SELF.fetch(useUrl, {
         headers: { Cookie: regular, "Sec-Fetch-Site": "cross-site" },
         redirect: "manual",
@@ -2157,7 +2169,7 @@ match /approvals/{approvalId} {
       expect(forgedPost.status).toBe(403);
       expect((await listDatabases()).length).toBe(before);
 
-      // Confirming (or clicking the button on a Flamingo page) creates the copy and opens it.
+      // Confirming from the page creates the copy and opens it.
       const confirmed = await SELF.fetch(useUrl, {
         method: "POST",
         headers: { Cookie: regular, Origin: appOrigin },
@@ -2167,12 +2179,13 @@ match /approvals/{approvalId} {
       const createdId = new URL(confirmed.headers.get("Location")!).pathname.replace("/databases/", "");
       expect(createdId.startsWith("db_")).toBe(true);
       expect((await listDatabases()).find((d) => d.id === createdId)?.name).toBe("Starter");
+      // A same-origin GET (a click, a prefetch) still only shows the confirmation.
       const clicked = await SELF.fetch(useUrl, {
         headers: { Cookie: regular, "Sec-Fetch-Site": "same-origin" },
         redirect: "manual",
       });
-      expect(clicked.status).toBe(303);
-      expect((await listDatabases()).length).toBe(before + 2);
+      expect(clicked.status).toBe(200);
+      expect((await listDatabases()).length).toBe(before + 1);
     } finally {
       globalThis.fetch = origFetch;
     }

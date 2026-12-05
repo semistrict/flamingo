@@ -231,8 +231,10 @@ export function nullifyRefsToTarget(
  * Extract top-level scalar/array/timestamp/ref values for automatic single-field indexing,
  * skipping any field listed in `unindexedFields`.
  */
-/** Index keys keep this many leading characters of a string. */
+/** Index keys keep this many leading characters of a string (and of `$ref` / `$dbRef` targets). */
 export const MAX_INDEXED_STRING_LENGTH = 512;
+/** Bump when index entries change shape: databases with older entries rebuild them before using them. */
+export const INDEX_FORMAT_VERSION = 2;
 
 export function extractIndexEntries(
   data: Record<string, unknown>,
@@ -255,9 +257,9 @@ export function extractIndexEntries(
         entries.push({ field, valType: 1, valNum: ms, valText: null });
       }
     } else if (isRefMarker(val)) {
-      entries.push({ field, valType: 2, valNum: null, valText: val.$ref });
+      entries.push({ field, valType: 2, valNum: null, valText: val.$ref.slice(0, MAX_INDEXED_STRING_LENGTH) });
     } else if (isDbRefMarker(val)) {
-      entries.push({ field, valType: 2, valNum: null, valText: val.$dbRef });
+      entries.push({ field, valType: 2, valNum: null, valText: val.$dbRef.slice(0, MAX_INDEXED_STRING_LENGTH) });
     }
   };
 

@@ -2,21 +2,26 @@ import {
   DatabaseRulesBundleSchema,
   RulesSourceSchema,
   FlamingoError,
-  METHOD_EXPANSION,
   type AllowEvaluation,
   type AuthContext,
   type OrderByClause,
   type RecordEnvelope,
   type RuleMethod,
   type RulesDiagnostic,
-  type RulesMatchBlock,
   type RulesSourcePos,
   type UnindexedFieldsSpec,
   type CompositeIndexSpec,
   type FullTextFieldsSpec,
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
-import { compileRules, documentRulesPath, evaluateRules, type CompiledRules, type RulesDecision } from "./engine.ts";
+import {
+  compileRules,
+  documentRulesPath,
+  evaluateListAnywhere,
+  evaluateRules,
+  type CompiledRules,
+  type RulesDecision,
+} from "./engine.ts";
 import { DocumentAccess, UNKNOWN_SEGMENT, type DocumentReader } from "./evaluate.ts";
 import { printRules } from "./printer.ts";
 import { RulesEvalError, RulesMap, RulesTimestamp, fromJson, type RulesPath, type RulesValue } from "./values.ts";
@@ -189,9 +194,15 @@ export class DatabaseRules {
       if (!couldAllow) throw denied(input.scope, decision.evaluations);
     }
     // Collection groups and subtrees span paths of any depth, so no single probe stands for them:
-    // with no matches they are denied only when no rule grants `list` anywhere.
-    if (input.documents.length === 0 && input.collectionPath === null && !grantsListAnywhere(this.compiled.ast.matches)) {
-      throw denied(input.scope, []);
+    // with no matches they are denied only when no `allow list` anywhere could hold.
+    if (input.documents.length === 0 && input.collectionPath === null) {
+      const decision = evaluateListAnywhere(
+        this.compiled,
+        { auth: authToRulesValue(input.auth), time: RulesTimestamp.fromMillis(Date.now()), query: rulesQuery(input.query) },
+        this.reader(null, null, null),
+        access,
+      );
+      if (!decision.evaluations.some((e) => e.result || e.error !== undefined)) throw denied(input.scope, decision.evaluations);
     }
   }
 
@@ -211,26 +222,8 @@ export class DatabaseRules {
               updatedAt: input.time?.toISOString(),
             })
         : null;
-    const query =
-      input.method === "list"
-        ? RulesMap.of({
-            limit: input.query?.limit === undefined ? null : BigInt(input.query.limit),
-            offset: 0n,
-            orderBy: new RulesMap((input.query?.orderBy ?? []).map((o) => [o.field, o.dir] as [string, RulesValue])),
-          })
-        : undefined;
-
-    const reader: DocumentReader = {
-      read: (path: RulesPath, after: boolean, pos: RulesSourcePos | undefined) => {
-        const docPath = this.toDocumentPath(path, pos);
-        if (after && docPath === input.path) {
-          if (input.method === "delete") return null;
-          if (requestResource) return requestResource;
-        }
-        const doc = this.documents.get(docPath);
-        return doc ? documentToRulesValue(doc) : null;
-      },
-    };
+    const query = input.method === "list" ? rulesQuery(input.query) : undefined;
+    const reader = this.reader(input.path, input.method, requestResource);
 
     return evaluateRules(
       this.compiled,
@@ -248,6 +241,21 @@ export class DatabaseRules {
     );
   }
 
+  /** Reads documents for `get()`/`exists()`; `getAfter()` of the request's own path sees the write. */
+  private reader(path: string | null, method: RuleMethod | null, requestResource: RulesValue): DocumentReader {
+    return {
+      read: (target: RulesPath, after: boolean, pos: RulesSourcePos | undefined) => {
+        const docPath = this.toDocumentPath(target, pos);
+        if (after && docPath === path) {
+          if (method === "delete") return null;
+          if (requestResource) return requestResource;
+        }
+        const doc = this.documents.get(docPath);
+        return doc ? documentToRulesValue(doc) : null;
+      },
+    };
+  }
+
   private toDocumentPath(path: RulesPath, pos: RulesSourcePos | undefined): string {
     if (path.segments.length === 0 || path.segments.length % 2 !== 0) {
       throw new RulesEvalError(`'${path.toString()}' is not a document path (/collection/docId/...)`, pos);
@@ -257,12 +265,13 @@ export class DatabaseRules {
 
 }
 
-function grantsListAnywhere(blocks: readonly RulesMatchBlock[]): boolean {
-  return blocks.some(
-    (block) =>
-      block.allows.some((allow) => allow.methods.some((m) => METHOD_EXPANSION[m].includes("list"))) ||
-      grantsListAnywhere(block.matches),
-  );
+/** `request.query` for a `list` request. */
+function rulesQuery(query: AuthorizeInput["query"]): RulesValue {
+  return RulesMap.of({
+    limit: query?.limit === undefined ? null : BigInt(query.limit),
+    offset: 0n,
+    orderBy: new RulesMap((query?.orderBy ?? []).map((o) => [o.field, o.dir] as [string, RulesValue])),
+  });
 }
 
 /** Evaluation errors can quote paths built from the denied document; query denials omit them. */

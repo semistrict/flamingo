@@ -76,6 +76,7 @@ import {
   extractAssetIds,
   extractFullTextValue,
   extractIndexEntries,
+  INDEX_FORMAT_VERSION,
   isSystemQueryField,
   MAX_INDEXED_STRING_LENGTH,
   extractRefs,
@@ -186,6 +187,11 @@ interface WsPresence {
 }
 
 /** Hibernation-safe socket state (attachments are capped at 2 KiB; the caller lives in `_live_sockets`). */
+/** Columns added after a table's first version: `[table, column, type]`. */
+const COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string, string]> = [
+  ["_live_subscriptions", "after_seq", "INTEGER NOT NULL DEFAULT 0"],
+];
+
 /** A query's authorized page, before asset expansion. */
 interface QueryPage {
   pageSlice: RecordEnvelope[];
@@ -313,6 +319,7 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly subRateState = new Map<string, SubRateState>();
   private readonly socketAuthCache = new Map<string, AuthContext>();
   private readonly pendingSnapshots = new Map<string, PendingSnapshot>();
+  private dispatchChain: Promise<void> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -323,12 +330,7 @@ export class DatabaseDO extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
       this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
-      for (const [table, column, type] of PAGE_API_COLUMN_MIGRATIONS) {
-        const columns = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
-        if (!columns.some((c) => c.name === column)) {
-          this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-        }
-      }
+      this.addMissingColumnsSync(PAGE_API_COLUMN_MIGRATIONS);
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _meta (
           k TEXT PRIMARY KEY,
@@ -435,6 +437,7 @@ export class DatabaseDO extends DurableObject<Env> {
           query_hash TEXT NOT NULL,
           filter_json TEXT NOT NULL,
           created_at INTEGER NOT NULL,
+          after_seq INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY (socket_id, sub_id)
         );
         CREATE INDEX IF NOT EXISTS idx_live_subs_col ON _live_subscriptions (collection_path);
@@ -490,6 +493,7 @@ export class DatabaseDO extends DurableObject<Env> {
           run_at INTEGER NOT NULL
         );
       `);
+      this.addMissingColumnsSync(COLUMN_MIGRATIONS);
 
       // Opt-in FTS5 full-text index table
       try {
@@ -511,6 +515,16 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /* ----------------------------- Metadata & Initialization ----------------------------- */
+
+  /** Add columns that tables created by earlier versions lack (`[table, column, type]`). */
+  private addMissingColumnsSync(migrations: ReadonlyArray<readonly [string, string, string]>): void {
+    for (const [table, column, type] of migrations) {
+      const columns = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
+      if (!columns.some((c) => c.name === column)) {
+        this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      }
+    }
+  }
 
   private getMetaValue(key: string): string | null {
     const row = this.ctx.storage.sql
@@ -554,9 +568,27 @@ export class DatabaseDO extends DurableObject<Env> {
     return meta;
   }
 
-  /** The caller with its current database roles (this DO is their source of truth; snapshots go stale). */
+  /**
+   * The caller as of now: its current database roles and AgentSession binding (this DO holds both;
+   * whatever a long-lived capability or socket captured when it authenticated may be stale).
+   */
   private hydrateAuth(auth: AuthContext): AuthContext {
-    return { ...auth, dbRoles: auth.uid ? this.getPrincipalRolesSync(auth.uid) : [] };
+    const withRoles = { ...auth, dbRoles: auth.uid ? this.getPrincipalRolesSync(auth.uid) : [] };
+    return { ...withRoles, session: this.currentSessionSync(withRoles) };
+  }
+
+  /**
+   * Re-resolve an AgentSession binding against `_sessions`: owners, developers and admins keep any
+   * existing session; everyone else only an active one they are still the agent or a participant
+   * of, so rules reading `request.auth.token.flamingo.session` stop admitting removed participants.
+   */
+  private currentSessionSync(auth: AuthContext): AuthContext["session"] {
+    if (!auth.session) return null;
+    const live = this.getSessionSync(auth.session.id);
+    if (!live) return null;
+    const member = auth.uid !== null && (auth.uid === live.agentId || live.participants.includes(auth.uid));
+    if (!isDatabaseDeveloper(auth) && !(member && live.status === "active")) return null;
+    return { id: live.id, agentId: live.agentId, participants: live.participants, status: live.status };
   }
 
   async initialize(input: {
@@ -582,6 +614,7 @@ export class DatabaseDO extends DurableObject<Env> {
       this.setMetaValue("quota_hard_limit", "1");
       this.setMetaValue("quota_resets_at", now);
       this.setMetaValue("rules_version", "1");
+      this.setMetaValue("index_format", String(INDEX_FORMAT_VERSION));
       this.setMetaValue("identity_seal_key_jwk", JSON.stringify(sealKeyJwk));
       this.setMetaValue("db_signing_pub_jwk", JSON.stringify(dbKeypair.publicKeyJwk));
       this.setMetaValue("db_signing_priv_jwk", JSON.stringify(dbKeypair.privateKeyJwk));
@@ -1139,7 +1172,7 @@ export class DatabaseDO extends DurableObject<Env> {
       // query candidate sets: a stale one could hide matching documents).
       const indexSignature = (b: PreparedRulesBundle) =>
         JSON.stringify([b.unindexedFields, b.fullTextFields, b.vectorFields]);
-      if (indexSignature(cur.bundle) !== indexSignature(next)) {
+      if (indexSignature(cur.bundle) !== indexSignature(next) || !this.indexesCurrentSync()) {
         this.reindexAllRecordsSync();
       }
 
@@ -1447,7 +1480,7 @@ export class DatabaseDO extends DurableObject<Env> {
    * connection must not keep a role or session membership that was taken away).
    */
   private liveAuth(att: WsAttachment): AuthContext {
-    return this.withLiveSession(this.hydrateAuth(this.socketAuth(att)));
+    return this.hydrateAuth(this.socketAuth(att));
   }
 
   /** Drop stored callers of sockets that went away without a close event. */
@@ -1465,27 +1498,6 @@ export class DatabaseDO extends DurableObject<Env> {
         this.socketAuthCache.delete(socket_id);
       }
     }
-  }
-
-  /**
-   * Re-resolve a long-lived socket's AgentSession binding against `_sessions`, so rules that read
-   * `request.auth.token.flamingo.session` stop admitting participants who were removed (or a
-   * session that was closed) after the socket connected.
-   */
-  private withLiveSession(auth: AuthContext): AuthContext {
-    if (!auth.session) return auth;
-    const live = this.getSessionSync(auth.session.id);
-    const stillBound =
-      live !== null &&
-      live.status === "active" &&
-      auth.uid !== null &&
-      (auth.uid === live.agentId || live.participants.includes(auth.uid));
-    return {
-      ...auth,
-      session: stillBound
-        ? { id: live.id, agentId: live.agentId, participants: live.participants, status: live.status }
-        : null,
-    };
   }
 
   private getSessionSync(sessionId: string): AgentSessionRecord | null {
@@ -2473,7 +2485,15 @@ export class DatabaseDO extends DurableObject<Env> {
     }
   }
 
-  /** Rebuild the scalar, full-text and vector indexes of every record under the active field settings. */
+  /** Whether the index entries were written in the current format (else queries scan instead). */
+  private indexesCurrentSync(): boolean {
+    return this.getMetaValue("index_format") === String(INDEX_FORMAT_VERSION);
+  }
+
+  /**
+   * Rebuild the scalar, full-text and vector indexes of every record under the active field
+   * settings, a page of records at a time (bodies never all in memory at once).
+   */
   private reindexAllRecordsSync(): void {
     this.ctx.storage.sql.exec("DELETE FROM _index_entries");
     if (this.ftsAvailable) {
@@ -2481,20 +2501,26 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     this.ctx.storage.sql.exec("DELETE FROM _vector_entries");
 
-    const rows = this.ctx.storage.sql
-      .exec<{ path: string; id: string; collection_path: string; collection_name: string; data_json: string }>(
-        "SELECT path, id, collection_path, collection_name, data_json FROM _records",
-      )
-      .toArray();
-    for (const row of rows) {
-      const data = JSON.parse(row.data_json) as Record<string, unknown>;
-      this.writeScalarIndexesSync(row.collection_path, row.collection_name, row.id, row.path, data);
-      try {
-        this.writeSearchAndVectorIndexesSync(row.collection_path, row.collection_name, row.path, data);
-      } catch {
-        // Ignore records whose existing data does not satisfy a newly added vector schema
+    for (let after = ""; ; ) {
+      const rows = this.ctx.storage.sql
+        .exec<{ path: string; id: string; collection_path: string; collection_name: string; data_json: string }>(
+          "SELECT path, id, collection_path, collection_name, data_json FROM _records WHERE path > ? ORDER BY path LIMIT 200",
+          after,
+        )
+        .toArray();
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        const data = JSON.parse(row.data_json) as Record<string, unknown>;
+        this.writeScalarIndexesSync(row.collection_path, row.collection_name, row.id, row.path, data);
+        try {
+          this.writeSearchAndVectorIndexesSync(row.collection_path, row.collection_name, row.path, data);
+        } catch {
+          // Ignore records whose existing data does not satisfy a newly added vector schema
+        }
       }
+      after = rows[rows.length - 1]!.path;
     }
+    this.setMetaValue("index_format", String(INDEX_FORMAT_VERSION));
   }
 
   private writeRecordIndexesAndRefsSync(
@@ -3391,7 +3417,7 @@ export class DatabaseDO extends DurableObject<Env> {
   private findFirstIndexedEq(
     where?: Record<string, unknown>,
   ): { field: string; val: string | number | boolean } | null {
-    if (!where) return null;
+    if (!where || !this.indexesCurrentSync()) return null;
     // Fields some documents keep out of the scalar index (unindexed or vector) never qualify.
     const { bundle } = this.loadRulesSync();
     const sometimesUnindexed = new Set([
@@ -4239,11 +4265,13 @@ export class DatabaseDO extends DurableObject<Env> {
       const snapshotSeq = this.getMetaOrThrow().seq;
       const subKey = `${attachment.socketId}:${frame.subId}`;
 
+      // The subscription only ever receives changes after `after_seq`: those the snapshot (or the
+      // replay from `afterSeq`) does not already cover.
       const queryHash = computeQueryHash(normalizedCol, isGroup, frame.where, isRecursive);
       this.ctx.storage.sql.exec(
         `INSERT OR REPLACE INTO _live_subscriptions
-         (socket_id, sub_id, collection_path, collection_group, recursive, max_events_per_sec, query_hash, filter_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (socket_id, sub_id, collection_path, collection_group, recursive, max_events_per_sec, query_hash, filter_json, created_at, after_seq)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         attachment.socketId,
         frame.subId,
         normalizedCol,
@@ -4253,9 +4281,13 @@ export class DatabaseDO extends DurableObject<Env> {
         queryHash,
         JSON.stringify({ where: frame.where, orderBy: frame.orderBy, limit: frame.limit }),
         Date.now(),
+        frame.afterSeq ?? snapshotSeq,
       );
       this.subRateState.delete(subKey);
-      if (page) this.pendingSnapshots.set(subKey, { seq: snapshotSeq, frames: [] });
+      // A new registration under this subId supersedes any snapshot still being prepared for an older one.
+      const pending: PendingSnapshot | null = page ? { seq: snapshotSeq, frames: [] } : null;
+      if (pending) this.pendingSnapshots.set(subKey, pending);
+      else this.pendingSnapshots.delete(subKey);
       this.sendWsFrame(ws, { op: "subscribed", subId: frame.subId, queryHash });
 
       if (frame.afterSeq !== undefined) {
@@ -4321,9 +4353,11 @@ export class DatabaseDO extends DurableObject<Env> {
         return;
       }
 
-      if (page) {
+      if (page && pending) {
         try {
           const initial = await this.finishQueryPage(auth, pageRequest, page);
+          // Superseded (re-subscribed or unsubscribed) while expanding: this snapshot is obsolete.
+          if (this.pendingSnapshots.get(subKey) !== pending) return;
           this.sendWsFrame(ws, {
             op: "snapshot",
             subId: frame.subId,
@@ -4331,16 +4365,17 @@ export class DatabaseDO extends DurableObject<Env> {
             records: initial.records,
             ...(initial.nextCursor ? { truncated: true } : {}),
           });
-          for (const queued of this.pendingSnapshots.get(subKey)?.frames ?? []) this.sendWsFrame(ws, queued);
+          for (const queued of pending.frames) this.sendWsFrame(ws, queued);
+          this.pendingSnapshots.delete(subKey);
         } catch (err) {
+          if (this.pendingSnapshots.get(subKey) !== pending) return;
+          this.pendingSnapshots.delete(subKey);
           this.ctx.storage.sql.exec(
             "DELETE FROM _live_subscriptions WHERE socket_id = ? AND sub_id = ?",
             attachment.socketId,
             frame.subId,
           );
           sendError(err);
-        } finally {
-          this.pendingSnapshots.delete(subKey);
         }
       }
     }
@@ -4438,7 +4473,18 @@ export class DatabaseDO extends DurableObject<Env> {
    * Supports exact collections, collection groups, recursive subtree prefixes, and per-subscription
    * rate-limit overflow protection (reporting exact skipped update counts via `op: "overflow"`).
    */
-  private async dispatchLiveQueryChanges(
+  private dispatchLiveQueryChanges(
+    changes: readonly LiveQueryChange[],
+    filter?: { onlySocketId?: string; onlySubId?: string },
+  ): Promise<void> {
+    // One dispatch at a time, in call order: events reach every listener in `seq` order even
+    // when asset expansion takes longer for some of them.
+    const run = this.dispatchChain.then(() => this.dispatchLiveQueryChangesNow(changes, filter));
+    this.dispatchChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async dispatchLiveQueryChangesNow(
     changes: readonly LiveQueryChange[],
     filter?: { onlySocketId?: string; onlySubId?: string },
   ): Promise<void> {
@@ -4452,7 +4498,6 @@ export class DatabaseDO extends DurableObject<Env> {
       if (att) socketById.set(att.socketId, { ws, att });
     }
 
-    const rules = this.rules();
     const nowMs = Date.now();
     // Track overflow notifications to emit once per subscription at the end of a batch
     const batchOverflow = new Map<
@@ -4471,8 +4516,9 @@ export class DatabaseDO extends DurableObject<Env> {
           max_events_per_sec: number;
           query_hash: string;
           filter_json: string;
+          after_seq: number;
         }>(
-          `SELECT socket_id, sub_id, max_events_per_sec, query_hash, filter_json
+          `SELECT socket_id, sub_id, max_events_per_sec, query_hash, filter_json, after_seq
            FROM _live_subscriptions
            WHERE (recursive = 0 AND collection_group = 0 AND collection_path = ?)
               OR (recursive = 0 AND collection_group = 1 AND collection_path = ?)
@@ -4493,6 +4539,7 @@ export class DatabaseDO extends DurableObject<Env> {
       for (const sub of subs) {
         if (filter?.onlySocketId && sub.socket_id !== filter.onlySocketId) continue;
         if (filter?.onlySubId && sub.sub_id !== filter.onlySubId) continue;
+        if (seq <= sub.after_seq) continue;
 
         const target = socketById.get(sub.socket_id);
         if (!target) continue;
@@ -4518,7 +4565,8 @@ export class DatabaseDO extends DurableObject<Env> {
         // without revealing the new contents.
         const query = { limit: clampQueryLimit(parsed.limit ?? 50), orderBy: parsed.orderBy };
         const readable = (rec: RecordEnvelope) =>
-          rules.authorize({ method: "list", path: rec.path, auth: subAuth, resource: rec, query }).allowed;
+          // The active rules as of this event (a rules change can land while earlier events expand).
+          this.rules().authorize({ method: "list", path: rec.path, auth: subAuth, resource: rec, query }).allowed;
         const inBefore = subFilter.matchedBefore && readable(before!);
         const inAfter = subFilter.matchedAfter && readable(after!);
         const event = classifyMembershipChange(before, after, inBefore, inAfter);
@@ -4606,7 +4654,7 @@ export class DatabaseDO extends DurableObject<Env> {
       if (rate) {
         rate.reportedSkipped += ov.skippedInBatch;
       }
-      this.sendWsFrame(ov.ws, {
+      const overflowFrame: LiveQueryServerFrame = {
         op: "overflow",
         subId: ov.subId,
         seq: ov.lastSeq,
@@ -4615,7 +4663,10 @@ export class DatabaseDO extends DurableObject<Env> {
         code: "SUBSCRIPTION_OVERFLOW",
         message: `Skipped ${ov.skippedInBatch} update(s) because subscription exceeded ${ov.maxPerSec} events/s. Re-subscribe with includeInitial: true to resync.`,
         resyncRequired: true,
-      });
+      };
+      const pending = this.pendingSnapshots.get(rateKey);
+      if (pending) pending.frames.push(overflowFrame);
+      else this.sendWsFrame(ov.ws, overflowFrame);
     }
   }
 

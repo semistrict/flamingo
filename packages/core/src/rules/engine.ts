@@ -13,7 +13,15 @@ import {
   type RulesetAst,
   type RulesSourcePos,
 } from "@flamingo/protocol";
-import { DocumentAccess, EvalBudget, Evaluator, Scope, segmentValue, type DocumentReader } from "./evaluate.ts";
+import {
+  DocumentAccess,
+  EvalBudget,
+  Evaluator,
+  Scope,
+  segmentValue,
+  UNKNOWN_SEGMENT,
+  type DocumentReader,
+} from "./evaluate.ts";
 import { parseRules, RulesSyntaxError } from "./parser.ts";
 import { DOCUMENT_FUNCTIONS, GLOBAL_FUNCTIONS, NAMESPACED_FUNCTIONS, NAMESPACES } from "./stdlib.ts";
 import { RulesMap, RulesPath, type RulesTimestamp, type RulesValue } from "./values.ts";
@@ -261,19 +269,7 @@ export function evaluateRules(
   access: DocumentAccess = new DocumentAccess(),
 ): RulesDecision {
   const docPath = documentRulesPath(request.path);
-  const requestFields: Array<[string, RulesValue]> = [
-    ["auth", request.auth],
-    ["method", request.method],
-    ["path", docPath],
-    ["time", request.time],
-  ];
-  if (request.method === "create" || request.method === "update") {
-    requestFields.push(["resource", request.requestResource]);
-  }
-  if (request.query !== undefined) requestFields.push(["query", request.query]);
-
-  const root = new Scope().define("request", new RulesMap(requestFields)).define("resource", request.resource);
-  for (const fn of rules.ast.functions) root.declare(fn);
+  const root = rootScope(rules, request, docPath);
 
   const candidates: MatchedAllow[] = [];
   try {
@@ -286,7 +282,58 @@ export function evaluateRules(
     };
   }
 
-  const evaluator = new Evaluator(reader, new EvalBudget(), access);
+  return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(), access));
+}
+
+/**
+ * For a query spanning paths of any shape (a collection group or a subtree) that matched no
+ * documents: evaluate every `allow list` in the ruleset with every wildcard (and the path)
+ * unknown and no `resource`. A condition that is `true`, or that depends on the unknowns
+ * (an evaluation error), could admit some document; definitively `false` ones cannot.
+ */
+export function evaluateListAnywhere(
+  rules: CompiledRules,
+  request: Omit<RulesRequest, "method" | "path" | "resource" | "requestResource">,
+  reader: DocumentReader,
+  access: DocumentAccess = new DocumentAccess(),
+): RulesDecision {
+  const listRequest: RulesRequest = { ...request, method: "list", path: UNKNOWN_SEGMENT, resource: null, requestResource: null };
+  const candidates: MatchedAllow[] = [];
+  const walk = (blocks: readonly RulesMatchBlock[], parentScope: Scope, parentPath: string): void => {
+    for (const block of blocks) {
+      const matchPath = parentPath + formatMatchPath(block.segments);
+      const scope = new Scope(parentScope);
+      for (const seg of block.segments) if (seg.kind !== "literal") scope.define(seg.name, segmentValue(UNKNOWN_SEGMENT));
+      for (const fn of block.functions) scope.declare(fn);
+      for (const allow of block.allows) {
+        if (allow.methods.some((m) => METHOD_EXPANSION[m].includes("list"))) out(allow, scope, matchPath);
+      }
+      walk(block.matches, scope, matchPath);
+    }
+  };
+  const out = (allow: RulesAllowStatement, scope: Scope, match: string) => candidates.push({ allow, scope, match });
+  walk(rules.ast.matches, rootScope(rules, listRequest, documentRulesPath(UNKNOWN_SEGMENT)), "");
+  return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(), access));
+}
+
+function rootScope(rules: CompiledRules, request: RulesRequest, docPath: RulesPath): Scope {
+  const requestFields: Array<[string, RulesValue]> = [
+    ["auth", request.auth],
+    ["method", request.method],
+    ["path", docPath],
+    ["time", request.time],
+  ];
+  if (request.method === "create" || request.method === "update") {
+    requestFields.push(["resource", request.requestResource]);
+  }
+  if (request.query !== undefined) requestFields.push(["query", request.query]);
+  const root = new Scope().define("request", new RulesMap(requestFields)).define("resource", request.resource);
+  for (const fn of rules.ast.functions) root.declare(fn);
+  return root;
+}
+
+/** OR the candidates' conditions in order, recording each evaluation, until one holds. */
+function evaluateCandidates(candidates: readonly MatchedAllow[], evaluator: Evaluator): RulesDecision {
   const evaluations: AllowEvaluation[] = [];
   for (const candidate of candidates) {
     const { allow } = candidate;
@@ -369,6 +416,8 @@ function bindPattern(
       const from = p;
       const results: PatternBinding[] = [];
       for (let end = from; end + tail.length <= segments.length; end++) {
+        // Every split tried costs budget, matched or not.
+        if (++budget.bindings > MAX_MATCH_BINDINGS) throw new MatchLimitExceeded();
         for (const tailMatch of bindPattern(tail, segments.slice(end), budget)) {
           if (++budget.bindings > MAX_MATCH_BINDINGS) throw new MatchLimitExceeded();
           results.push({
@@ -382,7 +431,8 @@ function bindPattern(
     const actual = segments[p];
     if (actual === undefined) return [];
     if (seg.kind === "literal") {
-      if (seg.value !== actual) return [];
+      // An unknown segment (an empty query's document ID) could be any ID, literal ones included.
+      if (seg.value !== actual && actual !== UNKNOWN_SEGMENT) return [];
     } else {
       bindings.push([seg.name, segmentValue(actual)]);
     }

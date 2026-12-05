@@ -164,6 +164,11 @@ export class OrgDO extends DurableObject<Env> {
           PRIMARY KEY (bucket_hour, database_id, metric)
         );
       `);
+      // `import_token`: set while a template is being copied in; NULL once the database is ready.
+      const dbColumns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(_databases)").toArray();
+      if (!dbColumns.some((c) => c.name === "import_token")) {
+        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN import_token TEXT");
+      }
     });
   }
 
@@ -294,23 +299,33 @@ export class OrgDO extends DurableObject<Env> {
     return (await this.provisionDatabase(input)).database;
   }
 
-  /** Like `createDatabase`, but says whether this call created the database (`created: false` = `id` existed). */
+  /**
+   * Like `createDatabase`, but says whether this call created the database (`created: false` =
+   * `id` existed). With `importToken` the new database is marked as being filled from a template
+   * until `finishImport`; meanwhile the same `id` is refused rather than reported as ready.
+   */
   async provisionDatabase(input: {
     name: string;
     ownerId: string | null;
     id?: string;
+    importToken?: string;
   }): Promise<{ database: DatabaseMeta; created: boolean }> {
     const meta = this.getMetaOrThrow();
     const dbId = input.id ?? createId("database");
     const now = new Date().toISOString();
 
     const existing = this.ctx.storage.sql
-      .exec<{ id: string; name: string; owner_id: string | null; created_at: string }>(
-        "SELECT id, name, owner_id, created_at FROM _databases WHERE id = ?",
+      .exec<{ id: string; name: string; owner_id: string | null; created_at: string; import_token: string | null }>(
+        "SELECT id, name, owner_id, created_at, import_token FROM _databases WHERE id = ?",
         dbId,
       )
       .toArray()[0];
 
+    if (existing?.import_token) {
+      throw new FlamingoError("VERSION_CONFLICT", `Database '${dbId}' is still being copied from a template.`, {
+        hint: "Wait a moment and retry with the same id: you'll get the database once the copy is complete.",
+      });
+    }
     if (existing) {
       return {
         database: {
@@ -334,11 +349,12 @@ export class OrgDO extends DurableObject<Env> {
     });
 
     this.ctx.storage.sql.exec(
-      "INSERT INTO _databases (id, name, owner_id, created_at) VALUES (?, ?, ?, ?)",
+      "INSERT INTO _databases (id, name, owner_id, created_at, import_token) VALUES (?, ?, ?, ?, ?)",
       dbId,
       input.name,
       input.ownerId,
       now,
+      input.importToken ?? null,
     );
 
     return {
@@ -363,6 +379,24 @@ export class OrgDO extends DurableObject<Env> {
       ownerId: row.owner_id,
       createdAt: row.created_at,
     };
+  }
+
+  /** Mark a template copy complete (only the provisioning that started it can). */
+  async finishImport(databaseId: string, importToken: string): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "UPDATE _databases SET import_token = NULL WHERE id = ? AND import_token = ?",
+      databaseId,
+      importToken,
+    );
+  }
+
+  /** Remove a database whose template copy failed, if it is still that same, unfinished copy. */
+  async abortImport(databaseId: string, importToken: string): Promise<void> {
+    const row = this.ctx.storage.sql
+      .exec<{ import_token: string | null }>("SELECT import_token FROM _databases WHERE id = ?", databaseId)
+      .toArray()[0];
+    if (row?.import_token !== importToken) return;
+    await this.deleteDatabase({ databaseId, confirmDatabaseId: databaseId });
   }
 
   async deleteDatabase(input: {

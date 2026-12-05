@@ -694,6 +694,21 @@ describe("rules evaluation", () => {
     expect(() =>
       some.assertQueryAllowed({ auth: member("usr_alice"), scope: "threads", collectionPath: null, documents: [], query }),
     ).not.toThrow();
+    // A list rule that can never hold is no grant (it would otherwise reveal whether data exists).
+    const denyAll = rulesFor(`match /{document=**} { allow list: if false; allow list: if request.auth.uid == 'nobody'; }`);
+    expect(() =>
+      denyAll.assertQueryAllowed({ auth: member("usr_alice"), scope: "threads", collectionPath: null, documents: [], query }),
+    ).toThrow("Operation 'list' on 'threads' denied by rules");
+  });
+
+  it("admits empty queries that a rule for one fixed document could satisfy", () => {
+    const rules = rulesFor(`match /settings/global { allow list: if request.auth != null; }`);
+    expect(() =>
+      rules.assertQueryAllowed({ auth: member("usr_alice"), scope: "settings", collectionPath: "settings", documents: [], query: {} }),
+    ).not.toThrow();
+    expect(() =>
+      rules.assertQueryAllowed({ auth: anonymous, scope: "settings", collectionPath: "settings", documents: [], query: {} }),
+    ).toThrow("denied by rules");
   });
 
   it("shares one get()/exists() budget across a query's documents, reading each document once", () => {

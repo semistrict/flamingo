@@ -1,6 +1,7 @@
 import {
   DatabaseTemplateInputSchema,
   doNames,
+  createId,
   FlamingoError,
   type AuthContext,
   type CreateDatabaseInput,
@@ -99,26 +100,34 @@ async function createDatabaseFromTemplate(
     throw new FlamingoError("UNAUTHENTICATED", "Sign in to create a database from a template.");
   }
   const template = await getVisibleTemplate(env, caller, input.template);
-
   const org = env.ORG_DO.getByName(doNames.org(caller.tenantId));
+  if (input.id && (await org.getDatabaseMeta(input.id))) {
+    // Retrying with an existing id returns that database untouched (or says it is still copying).
+    return (await org.provisionDatabase({ name: template.title, id: input.id, ownerId: caller.uid })).database;
+  }
+  // Validate the template (size, self-containment) before creating anything.
+  const snapshot = await env.DATABASE_DO.getByName(
+    doNames.database(template.orgId, template.databaseId),
+  ).exportTemplateSnapshot();
+  const importToken = createId("key");
   const { database, created } = await org.provisionDatabase({
     name: input.name?.trim() || template.title,
     id: input.id,
     ownerId: caller.uid,
+    importToken,
   });
   if (!created) return database;
   try {
-    const snapshot = await env.DATABASE_DO.getByName(
-      doNames.database(template.orgId, template.databaseId),
-    ).exportTemplateSnapshot();
     await env.DATABASE_DO.getByName(doNames.database(caller.tenantId, database.id)).instantiateFromTemplate(
       caller,
       snapshot,
     );
   } catch (err) {
-    await org.deleteDatabase({ databaseId: database.id, confirmDatabaseId: database.id });
+    // Only this unfinished copy is removed, never a database that replaced it.
+    await org.abortImport(database.id, importToken);
     throw err;
   }
+  await org.finishImport(database.id, importToken);
   return database;
 }
 

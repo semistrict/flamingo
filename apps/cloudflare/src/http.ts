@@ -52,6 +52,11 @@ export function clearCookieHeader(name: string, secure: boolean, path?: string):
   return buildCookieHeader(name, "", { maxAge: 0, secure, ...(path ? { path } : {}) });
 }
 
+/** For mutations: the browser says the request came from this origin (an absent `Origin` is not enough). */
+export function isPositivelySameOrigin(request: Request, url: URL): boolean {
+  return request.headers.get("Origin") === url.origin || request.headers.get("Sec-Fetch-Site") === "same-origin";
+}
+
 /** Whether a request comes from this origin's own pages (or carries no `Origin`, e.g. a top-level GET). */
 export function isSameOriginRequest(request: Request, url: URL): boolean {
   const origin = request.headers.get("Origin");

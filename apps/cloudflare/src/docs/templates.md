@@ -11,7 +11,7 @@ The new database is yours: you are its owner, its documents are owned by you, an
 
 ## Start From a Template
 
-- **One click:** template buttons in these docs (like **[Use the Agent Board template →](/templates/agent-board/use)**) create the copy and open it in the Database Inspector. You'll be asked to sign in first if needed, and to confirm when you arrive from outside Flamingo; the copy goes into your active organization.
+- **One click:** template buttons in these docs (like **[Use the Agent Board template →](/templates/agent-board/use)**) show what you'll get; **Create my copy** creates it and opens it in the Database Inspector. You'll be asked to sign in first if needed; the copy goes into your active organization.
 - **From the console:** under **Databases**, pick a template in **Start from** before you create the database. The name defaults to the template's title.
 - **From an agent:** call `templates_list` to see what's available, then `database_create`:
 

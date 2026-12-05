@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   compileRegex,
   MAX_REGEX_LENGTH,
+  MAX_REGEX_OUTPUT,
   MAX_REGEX_STEPS,
   Regex,
   RegexLimitError,
@@ -230,5 +231,19 @@ describe("Regex runs in linear time", () => {
 describe("compileRegex", () => {
   it("caches compiled patterns", () => {
     expect(compileRegex("a+")).toBe(compileRegex("a+"));
+  });
+});
+
+describe("Regex replace output", () => {
+  it("fails before building a result larger than the output limit", () => {
+    const input = "a".repeat(2048);
+    // Every match expands to the rest of the input: about 2048 × 2048 characters.
+    expect(() => replace("a", input, "$`$'")).toThrow(RegexLimitError);
+    expect(() => replace("a", input, "x".repeat(2000))).toThrow(`replace() result exceeds ${MAX_REGEX_OUTPUT} characters`);
+    expect(replace("a", "aaa", "bb")).toBe("bbbbbb");
+  });
+
+  it("handles replacements with many group references", () => {
+    expect(replace("(a)", "a", "$1".repeat(200_000)).length).toBe(200_000);
   });
 });
