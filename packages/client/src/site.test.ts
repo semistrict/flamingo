@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import { newMessagePortRpcSession, RpcTarget, type RpcStub } from "capnweb";
+import type { LiveQueryServerFrame, LiveQuerySubscribeFrame, RecordEnvelope, SiteBridgeApi } from "@flamingo/protocol";
+import { BridgeTransport, FlamingoClient } from "./index.ts";
+
+function record(collection: string, data: Record<string, unknown>): RecordEnvelope {
+  return {
+    id: "rec_1",
+    path: `${collection}/rec_1`,
+    collection,
+    version: 1,
+    createdAt: "2026-12-05T00:00:00.000Z",
+    updatedAt: "2026-12-05T00:00:00.000Z",
+    ownerId: "usr_1",
+    sessionId: null,
+    createdBy: null,
+    updatedBy: null,
+    data,
+  };
+}
+
+class FakeSiteDatabase extends RpcTarget {
+  async create(collection: string, data: Record<string, unknown>) {
+    return record(collection, data);
+  }
+}
+
+class FakeSubscription extends RpcTarget {
+  constructor(private readonly onClose: () => void) {
+    super();
+  }
+  close() {
+    this.onClose();
+  }
+}
+
+/** Stands in for the shell's SiteBridge on the other end of the MessagePort. */
+class FakeShellBridge extends RpcTarget {
+  uploads: Array<{ filename: string; mimeType: string; bytes: number[] }> = [];
+  closed: string[] = [];
+
+  database() {
+    return new FakeSiteDatabase();
+  }
+
+  async uploadAsset(bytes: Uint8Array, filename: string, mimeType: string) {
+    this.uploads.push({ filename, mimeType, bytes: [...bytes] });
+    return { $asset: "ast_1" };
+  }
+
+  async subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void) {
+    const callback = (onFrame as unknown as RpcStub<(frame: LiveQueryServerFrame) => void>).dup();
+    queueMicrotask(() => {
+      void callback({ op: "snapshot", subId: frame.subId, seq: 7, records: [record(frame.collection, { title: "a" })] });
+    });
+    return new FakeSubscription(() => {
+      this.closed.push(frame.subId);
+      callback[Symbol.dispose]();
+    });
+  }
+}
+
+function connect(shell: FakeShellBridge): FlamingoClient {
+  const channel = new MessageChannel();
+  newMessagePortRpcSession(channel.port1, shell);
+  return new FlamingoClient(new BridgeTransport(newMessagePortRpcSession<SiteBridgeApi>(channel.port2)));
+}
+
+describe("BridgeTransport (hosted pages over a MessagePort)", () => {
+  it("runs database calls, uploads assets on write, and streams live queries through the shell", async () => {
+    const shell = new FakeShellBridge();
+    const db = connect(shell);
+
+    const { Asset } = await import("./index.ts");
+    const created = await db.collection("notes").create({
+      text: "hi",
+      file: Asset.fromBytes(new Uint8Array([1, 2, 3]), "a.bin"),
+    });
+    expect(created.data).toEqual({ text: "hi", file: { $asset: "ast_1" } });
+    expect(shell.uploads).toEqual([{ filename: "a.bin", mimeType: "application/octet-stream", bytes: [1, 2, 3] }]);
+
+    const snapshots: Array<{ titles: unknown[]; seq: number }> = [];
+    const unsubscribe = await new Promise<() => void>((resolve) => {
+      const stop = db.collection("notes").subscribe(
+        {},
+        {
+          onSnapshot: (records, seq) => {
+            snapshots.push({ titles: records.map((r) => r.data.title), seq });
+            resolve(stop);
+          },
+        },
+      );
+    });
+    expect(snapshots).toEqual([{ titles: ["a"], seq: 7 }]);
+    unsubscribe();
+    await expect.poll(() => shell.closed.length).toBe(1);
+  });
+
+  it("refuses organization operations: pages only reach their own database", async () => {
+    const db = connect(new FakeShellBridge());
+    await expect(db.tenant.overview()).rejects.toThrow(
+      "Hosted pages can only use their own database; organization operations are not available.",
+    );
+  });
+});

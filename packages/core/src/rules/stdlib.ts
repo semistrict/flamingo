@@ -1,0 +1,409 @@
+import type { RulesSourcePos } from "@flamingo/protocol";
+import {
+  RulesDuration,
+  RulesEvalError,
+  RulesMap,
+  RulesMapDiff,
+  RulesPath,
+  RulesSet,
+  RulesTimestamp,
+  checkInt,
+  stringify,
+  typeOf,
+  type RulesValue,
+} from "./values.ts";
+
+/** Global functions other than the document accessors (`get`, `exists`, `getAfter`, `existsAfter`). */
+export const GLOBAL_FUNCTIONS = new Set(["debug", "int", "float", "string", "path"]);
+
+/** Document accessor functions, handled by the evaluator because they read storage. */
+export const DOCUMENT_FUNCTIONS = new Set(["get", "exists", "getAfter", "existsAfter"]);
+
+/** Namespaced global functions (`math.abs(...)`, `timestamp.date(...)`, `duration.value(...)`). */
+export const NAMESPACES = new Set(["math", "timestamp", "duration"]);
+
+/** Fully qualified namespaced functions, used for static validation of calls. */
+export const NAMESPACED_FUNCTIONS = new Set([
+  "math.abs",
+  "math.ceil",
+  "math.floor",
+  "math.round",
+  "math.trunc",
+  "math.sqrt",
+  "math.pow",
+  "math.isInfinite",
+  "math.isNaN",
+  "timestamp.value",
+  "timestamp.date",
+  "duration.value",
+  "duration.time",
+  "duration.abs",
+]);
+
+const NANOS_PER = {
+  w: 7n * 24n * 3600n * 1_000_000_000n,
+  d: 24n * 3600n * 1_000_000_000n,
+  h: 3600n * 1_000_000_000n,
+  m: 60n * 1_000_000_000n,
+  s: 1_000_000_000n,
+  ms: 1_000_000n,
+  ns: 1n,
+} as const;
+
+const MAX_REGEX_LENGTH = 1_024;
+const regexCache = new Map<string, RegExp>();
+
+function compileRegex(pattern: string, anchored: boolean, pos: RulesSourcePos | undefined): RegExp {
+  if (pattern.length > MAX_REGEX_LENGTH) {
+    throw new RulesEvalError(`Regular expression exceeds ${MAX_REGEX_LENGTH} characters`, pos);
+  }
+  const key = `${anchored ? "A" : "G"}:${pattern}`;
+  const cached = regexCache.get(key);
+  if (cached) return cached;
+  try {
+    const re = anchored ? new RegExp(`^(?:${pattern})$`, "u") : new RegExp(pattern, "gu");
+    if (regexCache.size > 256) regexCache.clear();
+    regexCache.set(key, re);
+    return re;
+  } catch (err) {
+    throw new RulesEvalError(`Invalid regular expression '${pattern}': ${(err as Error).message}`, pos);
+  }
+}
+
+function arity(name: string, args: RulesValue[], count: number, pos: RulesSourcePos | undefined): void {
+  if (args.length !== count) {
+    throw new RulesEvalError(`${name}() expects ${count} argument(s), got ${args.length}`, pos);
+  }
+}
+
+function expectString(name: string, v: RulesValue, pos: RulesSourcePos | undefined): string {
+  if (typeof v !== "string") throw new RulesEvalError(`${name}() expects a string, got ${typeOf(v)}`, pos);
+  return v;
+}
+
+function expectInt(name: string, v: RulesValue, pos: RulesSourcePos | undefined): bigint {
+  if (typeof v !== "bigint") throw new RulesEvalError(`${name}() expects an int, got ${typeOf(v)}`, pos);
+  return v;
+}
+
+function expectNumber(name: string, v: RulesValue, pos: RulesSourcePos | undefined): number {
+  if (typeof v === "bigint" || typeof v === "number") return Number(v);
+  throw new RulesEvalError(`${name}() expects a number, got ${typeOf(v)}`, pos);
+}
+
+/** Accept either a list or a set as a collection argument. */
+function expectItems(name: string, v: RulesValue, pos: RulesSourcePos | undefined): RulesValue[] {
+  if (Array.isArray(v)) return v;
+  if (v instanceof RulesSet) return v.items;
+  throw new RulesEvalError(`${name}() expects a list or set, got ${typeOf(v)}`, pos);
+}
+
+export function callGlobal(name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+  switch (name) {
+    case "debug":
+      arity(name, args, 1, pos);
+      return args[0]!;
+    case "int": {
+      arity(name, args, 1, pos);
+      const v = args[0]!;
+      if (typeof v === "bigint") return v;
+      if (typeof v === "number") {
+        if (!Number.isFinite(v)) throw new RulesEvalError("int() of a non-finite float", pos);
+        return checkInt(BigInt(Math.trunc(v)), pos);
+      }
+      if (typeof v === "string" && /^-?\d+$/.test(v.trim())) return checkInt(BigInt(v.trim()), pos);
+      throw new RulesEvalError(`int() cannot convert ${typeOf(v)}`, pos);
+    }
+    case "float": {
+      arity(name, args, 1, pos);
+      const v = args[0]!;
+      if (typeof v === "number") return v;
+      if (typeof v === "bigint") return Number(v);
+      if (typeof v === "string" && v.trim() !== "" && !Number.isNaN(Number(v))) return Number(v);
+      throw new RulesEvalError(`float() cannot convert ${typeOf(v)}`, pos);
+    }
+    case "string":
+      arity(name, args, 1, pos);
+      return stringify(args[0]!);
+    case "path":
+      arity(name, args, 1, pos);
+      return RulesPath.parse(expectString(name, args[0]!, pos));
+
+    case "math.abs": {
+      arity(name, args, 1, pos);
+      const v = args[0]!;
+      if (typeof v === "bigint") return v < 0n ? checkInt(-v, pos) : v;
+      return Math.abs(expectNumber(name, v, pos));
+    }
+    case "math.ceil":
+      arity(name, args, 1, pos);
+      return BigInt(Math.ceil(expectNumber(name, args[0]!, pos)));
+    case "math.floor":
+      arity(name, args, 1, pos);
+      return BigInt(Math.floor(expectNumber(name, args[0]!, pos)));
+    case "math.round":
+      arity(name, args, 1, pos);
+      return BigInt(Math.round(expectNumber(name, args[0]!, pos)));
+    case "math.trunc":
+      arity(name, args, 1, pos);
+      return BigInt(Math.trunc(expectNumber(name, args[0]!, pos)));
+    case "math.sqrt":
+      arity(name, args, 1, pos);
+      return Math.sqrt(expectNumber(name, args[0]!, pos));
+    case "math.pow":
+      arity(name, args, 2, pos);
+      return Math.pow(expectNumber(name, args[0]!, pos), expectNumber(name, args[1]!, pos));
+    case "math.isInfinite":
+      arity(name, args, 1, pos);
+      return !Number.isFinite(expectNumber(name, args[0]!, pos)) && !Number.isNaN(Number(args[0]));
+    case "math.isNaN":
+      arity(name, args, 1, pos);
+      return Number.isNaN(expectNumber(name, args[0]!, pos));
+
+    case "timestamp.value":
+      arity(name, args, 1, pos);
+      return RulesTimestamp.fromMillis(Number(expectInt(name, args[0]!, pos)));
+    case "timestamp.date": {
+      arity(name, args, 3, pos);
+      const [y, m, d] = args.map((a) => Number(expectInt(name, a, pos))) as [number, number, number];
+      return RulesTimestamp.fromMillis(Date.UTC(y, m - 1, d));
+    }
+
+    case "duration.value": {
+      arity(name, args, 2, pos);
+      const magnitude = expectInt(name, args[0]!, pos);
+      const unit = expectString(name, args[1]!, pos) as keyof typeof NANOS_PER;
+      const per = NANOS_PER[unit];
+      if (per === undefined) {
+        throw new RulesEvalError(`duration.value() unit must be one of w, d, h, m, s, ms, ns`, pos);
+      }
+      return new RulesDuration(magnitude * per);
+    }
+    case "duration.time": {
+      arity(name, args, 4, pos);
+      const [h, m, s, ns] = args.map((a) => expectInt(name, a, pos)) as [bigint, bigint, bigint, bigint];
+      return new RulesDuration(h * NANOS_PER.h + m * NANOS_PER.m + s * NANOS_PER.s + ns);
+    }
+    case "duration.abs": {
+      arity(name, args, 1, pos);
+      const d = args[0];
+      if (!(d instanceof RulesDuration)) throw new RulesEvalError("duration.abs() expects a duration", pos);
+      return new RulesDuration(d.nanos < 0n ? -d.nanos : d.nanos);
+    }
+  }
+  throw new RulesEvalError(`Unknown function '${name}'`, pos);
+}
+
+export function callMethod(receiver: RulesValue, name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+  if (typeof receiver === "string") return stringMethod(receiver, name, args, pos);
+  if (Array.isArray(receiver)) return listMethod(receiver, name, args, pos);
+  if (receiver instanceof RulesMap) return mapMethod(receiver, name, args, pos);
+  if (receiver instanceof RulesSet) return setMethod(receiver, name, args, pos);
+  if (receiver instanceof RulesMapDiff) return mapDiffMethod(receiver, name, args, pos);
+  if (receiver instanceof RulesTimestamp) return timestampMethod(receiver, name, args, pos);
+  if (receiver instanceof RulesDuration) return durationMethod(receiver, name, args, pos);
+  if (receiver instanceof RulesPath && name === "size") {
+    arity(name, args, 0, pos);
+    return BigInt(receiver.segments.length);
+  }
+  throw new RulesEvalError(`Method '${name}' is not defined on ${typeOf(receiver)}`, pos);
+}
+
+function stringMethod(s: string, name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+  switch (name) {
+    case "size":
+      arity(name, args, 0, pos);
+      return BigInt([...s].length);
+    case "lower":
+      arity(name, args, 0, pos);
+      return s.toLowerCase();
+    case "upper":
+      arity(name, args, 0, pos);
+      return s.toUpperCase();
+    case "trim":
+      arity(name, args, 0, pos);
+      return s.trim();
+    case "matches":
+      arity(name, args, 1, pos);
+      return compileRegex(expectString(name, args[0]!, pos), true, pos).test(s);
+    case "split":
+      arity(name, args, 1, pos);
+      return s.split(compileRegex(expectString(name, args[0]!, pos), false, pos));
+    case "replace": {
+      arity(name, args, 2, pos);
+      const re = compileRegex(expectString(name, args[0]!, pos), false, pos);
+      return s.replace(re, expectString(name, args[1]!, pos));
+    }
+  }
+  throw new RulesEvalError(`Method '${name}' is not defined on string`, pos);
+}
+
+function listMethod(list: RulesValue[], name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+  const set = () => new RulesSet(list);
+  switch (name) {
+    case "size":
+      arity(name, args, 0, pos);
+      return BigInt(list.length);
+    case "hasAll":
+    case "hasAny":
+    case "hasOnly":
+      arity(name, args, 1, pos);
+      return setMethod(set(), name, args, pos);
+    case "toSet":
+      arity(name, args, 0, pos);
+      return set();
+    case "concat":
+      arity(name, args, 1, pos);
+      return [...list, ...expectItems(name, args[0]!, pos)];
+    case "removeAll": {
+      arity(name, args, 1, pos);
+      const remove = new RulesSet(expectItems(name, args[0]!, pos));
+      return list.filter((item) => !remove.has(item));
+    }
+    case "join": {
+      arity(name, args, 1, pos);
+      const sep = expectString(name, args[0]!, pos);
+      return list
+        .map((item) => {
+          if (typeof item !== "string") throw new RulesEvalError("join() requires a list of strings", pos);
+          return item;
+        })
+        .join(sep);
+    }
+  }
+  throw new RulesEvalError(`Method '${name}' is not defined on list`, pos);
+}
+
+function mapMethod(map: RulesMap, name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+  switch (name) {
+    case "size":
+      arity(name, args, 0, pos);
+      return BigInt(map.size);
+    case "keys":
+      arity(name, args, 0, pos);
+      return map.keys();
+    case "values":
+      arity(name, args, 0, pos);
+      return map.values();
+    case "diff": {
+      arity(name, args, 1, pos);
+      const other = args[0];
+      if (!(other instanceof RulesMap)) throw new RulesEvalError("diff() expects a map", pos);
+      return new RulesMapDiff(map, other);
+    }
+    case "get": {
+      arity(name, args, 2, pos);
+      const key = args[0]!;
+      const fallback = args[1]!;
+      const keys = typeof key === "string" ? [key] : Array.isArray(key) ? key : null;
+      if (!keys || keys.some((k) => typeof k !== "string")) {
+        throw new RulesEvalError("get() key must be a string or a list of strings", pos);
+      }
+      let cur: RulesValue = map;
+      for (const k of keys as string[]) {
+        if (!(cur instanceof RulesMap) || !cur.has(k)) return fallback;
+        cur = cur.get(k)!;
+      }
+      return cur;
+    }
+  }
+  throw new RulesEvalError(`Method '${name}' is not defined on map`, pos);
+}
+
+function setMethod(set: RulesSet, name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+  switch (name) {
+    case "size":
+      arity(name, args, 0, pos);
+      return BigInt(set.items.length);
+    case "hasAll":
+      arity(name, args, 1, pos);
+      return expectItems(name, args[0]!, pos).every((item) => set.has(item));
+    case "hasAny":
+      arity(name, args, 1, pos);
+      return expectItems(name, args[0]!, pos).some((item) => set.has(item));
+    case "hasOnly": {
+      arity(name, args, 1, pos);
+      const allowed = new RulesSet(expectItems(name, args[0]!, pos));
+      return set.items.every((item) => allowed.has(item));
+    }
+    case "union":
+      arity(name, args, 1, pos);
+      return new RulesSet([...set.items, ...expectItems(name, args[0]!, pos)]);
+    case "intersection": {
+      arity(name, args, 1, pos);
+      const other = new RulesSet(expectItems(name, args[0]!, pos));
+      return new RulesSet(set.items.filter((item) => other.has(item)));
+    }
+    case "difference": {
+      arity(name, args, 1, pos);
+      const other = new RulesSet(expectItems(name, args[0]!, pos));
+      return new RulesSet(set.items.filter((item) => !other.has(item)));
+    }
+  }
+  throw new RulesEvalError(`Method '${name}' is not defined on set`, pos);
+}
+
+function mapDiffMethod(diff: RulesMapDiff, name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+  arity(name, args, 0, pos);
+  switch (name) {
+    case "addedKeys":
+      return diff.addedKeys();
+    case "removedKeys":
+      return diff.removedKeys();
+    case "changedKeys":
+      return diff.changedKeys();
+    case "affectedKeys":
+      return diff.affectedKeys();
+    case "unchangedKeys":
+      return diff.unchangedKeys();
+  }
+  throw new RulesEvalError(`Method '${name}' is not defined on map_diff`, pos);
+}
+
+function timestampMethod(ts: RulesTimestamp, name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+  arity(name, args, 0, pos);
+  const d = ts.toDate();
+  switch (name) {
+    case "toMillis":
+      return BigInt(ts.millis);
+    case "year":
+      return BigInt(d.getUTCFullYear());
+    case "month":
+      return BigInt(d.getUTCMonth() + 1);
+    case "day":
+      return BigInt(d.getUTCDate());
+    case "hours":
+      return BigInt(d.getUTCHours());
+    case "minutes":
+      return BigInt(d.getUTCMinutes());
+    case "seconds":
+      return BigInt(d.getUTCSeconds());
+    case "nanos":
+      return ts.epochNanos % 1_000_000_000n;
+    case "dayOfWeek":
+      // 1 = Monday ... 7 = Sunday
+      return BigInt(d.getUTCDay() === 0 ? 7 : d.getUTCDay());
+    case "dayOfYear": {
+      const start = Date.UTC(d.getUTCFullYear(), 0, 1);
+      return BigInt(Math.floor((ts.millis - start) / 86_400_000) + 1);
+    }
+    case "date":
+      return RulesTimestamp.fromMillis(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+    case "time": {
+      const midnight = BigInt(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())) * 1_000_000n;
+      return new RulesDuration(ts.epochNanos - midnight);
+    }
+  }
+  throw new RulesEvalError(`Method '${name}' is not defined on timestamp`, pos);
+}
+
+function durationMethod(d: RulesDuration, name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+  arity(name, args, 0, pos);
+  switch (name) {
+    case "seconds":
+      return d.nanos / 1_000_000_000n;
+    case "nanos":
+      return d.nanos % 1_000_000_000n;
+  }
+  throw new RulesEvalError(`Method '${name}' is not defined on duration`, pos);
+}

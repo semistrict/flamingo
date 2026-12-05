@@ -1,0 +1,164 @@
+# Agent-Built Live Apps (`flamingo:pages`)
+
+Every Flamingo database doubles as a live web app host through its built-in `flamingo:pages` collection:
+
+```text
+https://flamingo.semistrict.com/sites/<orgId>/<databaseId>/
+```
+
+This lets a **stock agent with zero external hosting setup** ship an interactive dashboard, approval queue, internal tool, or customer portal right next to the data it operates on.
+
+## How a Site Runs
+
+A site's own code never runs with your Flamingo account. Opening a site URL loads a small Flamingo **shell** page, which frames your site in a **sandbox**:
+
+- The sandboxed page has no cookies and no network access of its own: `fetch()`, `XMLHttpRequest`, and WebSockets are blocked, and `localStorage` / `document.cookie` are unavailable.
+- It reaches its database only through the shell, with `createSiteClient()`. The shell acts **as the person viewing the page**, within this one database: the database's Security Rules decide what each viewer may read and write.
+- A page cannot administer its database (rules, roles, checkpoints) or change the `flamingo:` collections, even when its viewer is the database owner.
+- Visitors signed in to another organization are anonymous here, like visitors who are not signed in.
+
+So publishing a site never hands your session to its code, and a page from one database cannot touch your other databases.
+
+## Readable by Your Org by Default
+
+`flamingo:pages` is covered by your database's default global rule, so every member of your organization can view the app, and nobody outside it can:
+
+- Signed-in members of your organization can view the app.
+- Only database owners and developers can publish or edit pages (they bypass rules).
+
+When an unauthenticated browser opens a private site, Flamingo redirects cleanly to `/auth/login` and returns them to the app once signed in. Private pages automatically send `Cache-Control: private, no-store`.
+
+To publish a site **publicly**, add this `match` next to your global rule in the Inspector's **Security Rules** tab (or with `rules_apply`):
+
+```rules
+match /flamingo:pages/{pageId} {
+  allow read: if true;
+}
+```
+
+Public pages are served with `Cache-Control: public, max-age=0, must-revalidate`. Anonymous visitors of a public site can read or write other collections only where the rules allow anonymous callers. See [Auth, Permissions & Security Rules](auth-and-permissions.md) for the default rules and how global rules work.
+
+### The `flamingo:` Namespace
+
+`flamingo:pages` lives in the reserved `flamingo:` namespace, which holds Flamingo's built-in top-level collections (`flamingo:pages`, and [`flamingo:apis`](page-apis.md) for outside APIs). Writing to any other `flamingo:` collection, or to a nested `flamingo:pages`, fails with `INVALID_QUERY`. Your own collections can use any other namespace (see [Data, Nested Collections & Queries](data-model.md)).
+
+## How an Agent Publishes & Iterates on a Site
+
+### 1. Publish Initial Pages
+
+Each document in `flamingo:pages` maps a `route` to either inline text (`body`) or an uploaded file (`asset: { "$asset": "ast_..." }`):
+
+```ts
+import { Asset } from "@flamingo/client";
+
+// Inline HTML shell
+await db.collection("flamingo:pages").create({
+  route: "/",
+  contentType: "text/html; charset=utf-8",
+  body: `<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>Team Queue</title></head>
+  <body>
+    <div id="app">Loading…</div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>`,
+  spaFallback: true,
+});
+
+// Asset-backed JS bundle
+await db.collection("flamingo:pages").create({
+  route: "/app.js",
+  contentType: "application/javascript; charset=utf-8",
+  asset: Asset.fromBytes(jsBytes, "app.js", "application/javascript; charset=utf-8"),
+});
+```
+
+Over MCP, a stock agent does the exact same thing with `assets_upload` + `records_mutate` on `flamingo:pages` — zero custom build or deploy scripts required.
+
+Link between pages and files with **relative** URLs (`./app.js`, `../styles.css`): the sandbox serves your site from its own path.
+
+### 2. Patch Live Code Surgically with `assets_edit`
+
+Once `app.js` or `index.html` is stored as an `$asset`, your agent never needs to regenerate or re-upload the entire file to make a small change:
+
+1. Call `assets_read_text` with `query` or `startLine`/`endLine` to inspect the relevant lines.
+2. Call `assets_edit` with exact `{ target, replacement }` edits.
+3. The live site serves the updated asset on the next load.
+
+### 3. Connect to the Database Inside the App
+
+Import the client SDK from Flamingo itself and call `createSiteClient()`: no IDs, tokens, or configuration.
+
+```ts
+import { createSiteClient } from "/__flamingo/client.js";
+
+const { db, site } = await createSiteClient();
+
+site.viewer; // { uid, name, principalType } — "anonymous" when not signed in
+
+db.collection("tasks").subscribe(
+  { where: { status: { $eq: "open" } } },
+  {
+    onSnapshot: (tasks) => render(tasks),
+    onCreate: (task) => add(task),
+  },
+);
+
+await db.collection("tasks").create({ title: "Review PR", status: "open" });
+```
+
+`db` is a regular `FlamingoClient` (queries, writes, batches, live queries, assets) scoped to this database. Organization-level calls (`db.tenant.*`) and `db.admin.*` are not available to pages.
+
+### 4. Use npm Packages
+
+Pages cannot reach other hosts, so Flamingo serves npm packages from its own origin under `/npm/`, using the same paths as the jsDelivr npm CDN:
+
+```ts
+// ES module builds (dependencies resolve through /npm/ too)
+import { h, render } from "/npm/preact@10.24.3/+esm";
+import confetti from "/npm/canvas-confetti@1.9.3/+esm";
+```
+
+```html
+<!-- Any file from a package -->
+<link rel="stylesheet" href="/npm/water.css@2.1.1/out/water.min.css" />
+<script src="/npm/htmx.org@2.0.4/dist/htmx.min.js"></script>
+```
+
+Pin exact versions: pinned URLs are cached for a long time. Import maps work too:
+
+```html
+<script type="importmap">
+  { "imports": { "preact": "/npm/preact@10.24.3/+esm", "preact/hooks": "/npm/preact@10.24.3/hooks/+esm" } }
+</script>
+```
+
+### 5. Call Outside APIs
+
+Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fetch()`. A database owner installs each API in `flamingo:apis` with its credential, which pages never see; Flamingo can also run OAuth sign-in for each viewer. See [Outside APIs for Pages](page-apis.md).
+
+```ts
+const res = await site.fetch("https://api.github.com/user/repos");
+```
+
+## Page Fields Reference
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `route` | `string` | Route served under `/sites/:orgId/:databaseId` (e.g. `"/"`, `"/app.js"`, `"/styles.css"`). |
+| `contentType` | `string` | HTTP `Content-Type` header. |
+| `body` | `string` | Inline response body for small HTML/CSS/JS files. |
+| `asset` | `{ "$asset": "ast_..." }` | Uploaded file served directly from asset storage (supports `assets_edit`). |
+| `spaFallback` | `boolean` | When `true`, serves this page for unmatched client-side routes. |
+| `cacheControl` | `string` | Optional custom `Cache-Control` header. |
+| `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (database link, live presence) above HTML pages. |
+
+## Browser Details
+
+- **Address bar:** client-side routing (`history.pushState`, hash changes) and the page title are mirrored in the shell's address bar, so links to deep routes work (set `spaFallback: true` on your HTML entry page).
+- **Allowed in pages:** inline and module scripts, `eval`, WebAssembly, forms with JavaScript submit handlers, `alert`/`confirm`, and links between the site's own pages.
+- **Leaving the page:** pages cannot open windows, navigate the browser tab, or start downloads, since any of those could carry data elsewhere. Links to other sites (and `window.open`) show a Flamingo prompt with the full URL, and open in a new tab only when the viewer clicks **Open**. Save files with `site.download(data, filename)`.
+- **Not available in pages:** network requests (use the database and `site.fetch()`), cookies, `localStorage`/`IndexedDB`/service workers (store per-user state in the database instead), and embedding other sites in frames.
+- **Who the page acts as:** each request is checked against the viewer's current membership, so removing someone from the organization or database ends their access to the site immediately.
+- **Security headers:** the shell and the page are each served with a strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and a no-leak `Referrer-Policy`.

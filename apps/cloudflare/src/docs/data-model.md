@@ -1,0 +1,196 @@
+# Data Model & Queries
+
+Flamingo stores schemaless JSON documents organized into **collections** and **nested subcollections**.
+
+## Paths & Nested Collections
+
+Paths alternate between collection names and document IDs:
+
+- **Collection path (odd number of segments):**
+  - `tasks`
+  - `users/usr_alice/notes`
+  - `projects/prj_1/milestones/m_2/tasks`
+- **Document path (even number of segments):**
+  - `tasks/tsk_1`
+  - `users/usr_alice/notes/note_9`
+  - `projects/prj_1/milestones/m_2/tasks/tsk_42`
+
+Collection segments must start with a letter and match `^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`. Leading `_` is reserved. Document IDs match `^[a-zA-Z0-9_-]{1,128}$` (no `:`).
+
+### Collection Namespaces
+
+A collection segment may carry a namespace: `namespace:name`, e.g. `crm:contacts`. Namespace and name each start with a letter (`^[a-zA-Z][a-zA-Z0-9_-]*`), and namespaced collections nest like any other:
+
+- `crm:contacts/c1`
+- `crm:contacts/c1/crm:notes/n1`
+
+Namespaces keep collections from different features or agents apart, and the same names appear in Security Rules (`match /crm:contacts/{contactId}`, `get(/crm:owners/$(request.auth.uid))`) and in field settings such as `unindexedFields` (`crm:contacts/{contactId}`).
+
+The `flamingo:` namespace is reserved for Flamingo's built-in top-level collections: `flamingo:pages`, the [hosted site](hosted-sites.md), and `flamingo:apis`, the [outside APIs pages may call](page-apis.md). Any other `flamingo:` collection, or a nested built-in collection, fails with `INVALID_QUERY`.
+
+## Record Envelope
+
+Every stored document is returned wrapped in a standard envelope:
+
+```json
+{
+  "id": "rec_01J...",
+  "path": "projects/prj_1/tasks/rec_01J...",
+  "collection": "projects/prj_1/tasks",
+  "version": 3,
+  "createdAt": "2026-12-05T01:00:00.000Z",
+  "updatedAt": "2026-12-05T01:12:00.000Z",
+  "ownerId": "usr_alice",
+  "sessionId": null,
+  "createdBy": { "$identity": "idn_...", "actorId": "usr_alice", "actorType": "user", "verified": true },
+  "updatedBy": { "$identity": "idn_...", "actorId": "usr_alice", "actorType": "user", "verified": true },
+  "data": {
+    "title": "Ship release",
+    "status": "open",
+    "priority": 1,
+    "tags": ["launch"]
+  }
+}
+```
+
+- `version` increments on every write. Pass `ifVersion` on `update` or `delete` for optimistic concurrency control (`VERSION_CONFLICT` on mismatch).
+- `ownerId` (the creator) and `sessionId` are set by Flamingo and cannot be forged; your Security Rules see them as `resource.flamingo.owner_id` and `resource.flamingo.session_id`.
+- User fields always live inside `data` (max 1 MiB per document).
+
+## Special Field Values
+
+| Marker | Description |
+| :--- | :--- |
+| `{ "$asset": "ast_..." }` | Reference to an uploaded binary or text file; automatically expanded with a signed download URL on read. |
+| `{ "$ref": "projects/prj_1", "$onDelete": "cascade" \| "restrict" \| "nullify" \| "none" }` | Typed reference to another document in the same database with referential delete behavior. |
+| `{ "$dbRef": "db_...", "path": "reports/q4" }` | Reference to another database (or a document inside it) within the same organization. Automatically enriched with `name` and `linkedAt`. |
+| `{ "$ts": "2026-12-05T01:00:00.000Z" }` | ISO-8601 timestamp value (produced by `op.serverTimestamp()`). |
+| `{ "$identity": "idn_..." }` | Server-minted, cryptographically verified actor provenance stamp (produced by `op.identity()`). |
+| `{ "$secret": "<value>" }` | Write-only secret (API key, client secret): stored encrypted, and every read shows only `{ "$secret": true, "hint": "…f3a9", "setAt": "…" }`. Writing the marker back keeps the value. Used by [outside APIs](page-apis.md); not copied with templates. |
+
+## Atomic Field Operators
+
+Apply conflict-free updates without reading the document first:
+
+```ts
+import { op } from "@flamingo/client";
+
+await db.collection("tasks").update("tsk_1", {
+  votes: op.increment(1),
+  tags: op.addUnique(["urgent"]),
+  staleNote: op.unset(),
+  completedAt: op.serverTimestamp(),
+  approvedBy: op.identity(),
+});
+```
+
+Available wire operators: `$inc`, `$addUnique`, `$remove`, `$unset`, `$serverTimestamp`, `$identity`.
+
+## Querying & Collection Groups
+
+Filter, sort, and cursor-paginate any collection or nested subcollection:
+
+```ts
+const page = await db.collection("projects/prj_1/tasks").query({
+  where: {
+    status: { $eq: "open" },
+    priority: { $lte: 2 },
+    tags: { $containsAny: ["launch", "urgent"] },
+  },
+  orderBy: [{ field: "priority", dir: "asc" }],
+  limit: 25,
+  cursor: null,
+});
+```
+
+### Supported Filter Operators
+
+| Operator | Meaning |
+| :--- | :--- |
+| `$eq` / `$ne` | Equals / not equals |
+| `$gt` / `$gte` / `$lt` / `$lte` | Numeric or lexicographical comparison |
+| `$in` / `$nin` | Value is / is not in array (up to 30 items) |
+| `$contains` / `$containsAny` | Array field contains value / any of values |
+| `$exists` | Field exists (`true`) or is absent (`false`) |
+| `$startsWith` | String prefix match |
+| `$and` / `$or` | Boolean combinators (up to 10 branches) |
+
+### Collection-Group Queries
+
+Query across **every nested subcollection** with the same leaf name (for example, all `tasks` under every project or user) by setting `collectionGroup: true`:
+
+```ts
+const allMyTasks = await db.collectionGroup("tasks").query({
+  where: { assigneeId: { $eq: "usr_alice" } },
+  limit: 50,
+});
+```
+
+Every returned document is authorized against its full nested path before being included in the response.
+
+### Recursive Subtree Queries (`recursive: true`)
+
+Query a document and every nested subcollection/document underneath a path prefix (or `"*"` for the entire database) in a single query:
+
+```ts
+const tree = await db.queryTree("channels/dev", {
+  where: { state: { $eq: "open" } },
+  limit: 50,
+});
+```
+
+## Opt-In Full-Text & Vector Search
+
+By default, fields are indexed for exact/range queries only. You can opt specific fields into **full-text search** and **vector similarity search** for any document path with `fullTextFields` and `vectorFields` in the bundle you send to `rules_apply` (existing records are backfilled automatically):
+
+```json
+{
+  "rules": "match /channels/{channelId}/threads/{threadId} { allow read, write: if request.auth.token.flamingo.org_member == true; }",
+  "fullTextFields": [
+    { "match": "channels/{channelId}/threads/{threadId}", "fields": ["title", "body"] }
+  ],
+  "vectorFields": [
+    {
+      "match": "channels/{channelId}/threads/{threadId}",
+      "fields": { "embedding": { "dimensions": 384, "metric": "cosine" } }
+    }
+  ]
+}
+```
+
+Search queries follow the same Security Rules as every other query: every document a search matches must satisfy `allow list`, so combine `search`/`vector` with a `where` filter that your rules require.
+
+### Full-Text Search (BM25 Ranking)
+
+Search across opted-in `fullTextFields` (supports phrases `"token refresh"` and prefix matching `refres*`), optionally combined with `where`, `collectionGroup: true`, or `recursive: true`:
+
+```ts
+const hits = await db.collectionGroup("threads").query({
+  search: { query: "\"token refresh\" oauth", fields: ["title", "body"] },
+  where: { state: { $eq: "open" } },
+  limit: 20,
+});
+// Each returned record includes a relevance `score` (higher = better match)
+```
+
+### Vector Similarity Search (`cosine`, `dot`, `l2`)
+
+Store embeddings as a plain `number[]` (or `{ "$vector": number[] }`) on opted-in `vectorFields` (validated against `dimensions` on write and excluded from scalar indexes automatically). Query top-K nearest neighbors, combined with `where` filters:
+
+```ts
+const similar = await db.collectionGroup("threads").query({
+  vector: {
+    field: "embedding",
+    values: queryEmbedding, // must match configured dimensions
+    minScore: 0.75,         // optional threshold (higher = more similar for all metrics)
+  },
+  where: { state: { $eq: "open" } },
+  limit: 10,
+});
+```
+
+## Batches & Idempotency
+
+- Execute up to **100** `create`, `update`, and `delete` operations atomically in a single `batch()` call.
+- Pass an `idempotencyKey` on `create`, `update`, `delete`, `batch`, or `rulesApply` so retries safely replay the original result without duplicating writes.
+- Exclude large text blobs from automatic field indexing with the rules bundle's `unindexedFields` (`[{ "match": "transcripts/{id}", "fields": ["body"] }]`).

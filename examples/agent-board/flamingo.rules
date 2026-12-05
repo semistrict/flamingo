@@ -1,0 +1,26 @@
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+function isReviewer() {
+  return request.auth != null && 'reviewer' in request.auth.token.flamingo.roles;
+}
+
+// Global rule: every organization member reads the whole board,
+// including every channel, collection-group queries, and the live UI.
+match /{document=**} {
+  allow read: if isOrgMember();
+}
+
+// Below: only the writes. Only reviewers may approve.
+match /channels/{channelId}/threads/{threadId} {
+  allow create: if isOrgMember()
+    && (isReviewer() || request.resource.data.get('reviewApproved', false) == false);
+  allow update: if isOrgMember()
+    && (isReviewer()
+      || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['reviewApproved', 'approvedBy']));
+
+  match /replies/{replyId} {
+    allow create: if isOrgMember();
+    allow update: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
+  }
+}

@@ -1,0 +1,316 @@
+import {
+  DatabaseRulesBundleSchema,
+  FlamingoError,
+  type AllowEvaluation,
+  type AuthContext,
+  type OrderByClause,
+  type RecordEnvelope,
+  type RuleMethod,
+  type RulesDiagnostic,
+  type RulesSourcePos,
+  type UnindexedFieldsSpec,
+  type CompositeIndexSpec,
+  type FullTextFieldsSpec,
+  type VectorFieldsSpec,
+} from "@flamingo/protocol";
+import { compileRules, documentRulesPath, evaluateRules, type CompiledRules, type RulesDecision } from "./engine.ts";
+import type { DocumentReader } from "./evaluate.ts";
+import { printRules } from "./printer.ts";
+import { RulesEvalError, RulesMap, RulesTimestamp, fromJson, type RulesPath, type RulesValue } from "./values.ts";
+
+/**
+ * Binds the generic rules engine to Flamingo: `AuthContext` → `request.auth`,
+ * `RecordEnvelope` → `resource`, database lookups for `get()`/`exists()`,
+ * the owner/developer bypass, and "rules are not filters" query semantics.
+ */
+
+export function getEffectiveRoles(auth: AuthContext): string[] {
+  return [...new Set([...(auth.member?.roles ?? []), ...(auth.dbRoles ?? [])])];
+}
+
+/** Database owners/developers/admins and service principals bypass rules (trusted server access). */
+export function isDatabaseDeveloper(auth: AuthContext): boolean {
+  if (auth.principalType === "service") return true;
+  const roles = new Set(getEffectiveRoles(auth));
+  return roles.has("admin") || roles.has("owner") || roles.has("developer");
+}
+
+/**
+ * `request.auth`: `null` for anonymous callers, otherwise
+ * `{ uid, token: { ...verifiedClaims, flamingo: { principal_type, org_id, org_member, roles, agent, session } } }`.
+ * The `flamingo` claim namespace is server-controlled and always overrides an incoming claim of that name.
+ */
+export function authToRulesValue(auth: AuthContext): RulesValue {
+  if (auth.principalType === "anonymous" || !auth.uid) return null;
+  const flamingo = RulesMap.of({
+    principal_type: auth.principalType,
+    org_id: auth.tenantId,
+    org_member: auth.member !== null,
+    roles: getEffectiveRoles(auth),
+    agent: auth.agent
+      ? RulesMap.of({ id: auth.agent.id, kind: auth.agent.kind, scopes: [...auth.agent.scopes] })
+      : null,
+    session: auth.session
+      ? RulesMap.of({
+          id: auth.session.id,
+          agent_id: auth.session.agentId,
+          participants: [...auth.session.participants],
+          status: auth.session.status,
+        })
+      : null,
+  });
+  const claims = fromJson(auth.claims ?? {});
+  const claimEntries = claims instanceof RulesMap ? [...claims.entries].filter(([k]) => k !== "flamingo") : [];
+  return RulesMap.of({
+    uid: auth.uid,
+    token: new RulesMap([...claimEntries, ["flamingo", flamingo]]),
+  });
+}
+
+/** The minimal document shape exposed as `resource` / `request.resource`. */
+export type RulesDocument = Pick<RecordEnvelope, "id" | "path" | "data" | "ownerId" | "sessionId"> &
+  Partial<Pick<RecordEnvelope, "version" | "createdAt" | "updatedAt">>;
+
+/**
+ * `resource`: `{ data, id, __name__, flamingo: { owner_id, session_id, version, create_time, update_time } }`.
+ * `flamingo.*` carries server-stamped, unforgeable metadata.
+ */
+export function documentToRulesValue(doc: RulesDocument): RulesMap {
+  const timestamp = (iso: string | undefined) => (iso ? RulesTimestamp.fromIso(iso) : null);
+  return RulesMap.of({
+    data: fromJson(doc.data),
+    id: doc.id,
+    __name__: documentRulesPath(doc.path),
+    flamingo: RulesMap.of({
+      owner_id: doc.ownerId,
+      session_id: doc.sessionId,
+      version: doc.version === undefined ? null : BigInt(doc.version),
+      create_time: timestamp(doc.createdAt),
+      update_time: timestamp(doc.updatedAt),
+    }),
+  });
+}
+
+/** Reads documents of the current database for `get()` / `exists()`. */
+export interface DocumentSource {
+  get(docPath: string): RulesDocument | null;
+}
+
+export interface AuthorizeInput {
+  method: RuleMethod;
+  /** Document path, e.g. `users/usr_1/notes/n1`. */
+  path: string;
+  auth: AuthContext;
+  /** Stored document (`resource`), `null` if it does not exist. */
+  resource: RulesDocument | null;
+  /** Document data after a create/update (`request.resource.data`). */
+  requestData?: Record<string, unknown> | null;
+  query?: { limit?: number; orderBy?: OrderByClause[] };
+  time?: Date;
+}
+
+export interface AuthorizeResult {
+  allowed: boolean;
+  bypass: "developer" | null;
+  evaluations: AllowEvaluation[];
+}
+
+/** Rules of one database, ready to authorize requests. */
+export class DatabaseRules {
+  constructor(
+    readonly compiled: CompiledRules,
+    private readonly documents: DocumentSource,
+  ) {}
+
+  authorize(input: AuthorizeInput): AuthorizeResult {
+    if (isDatabaseDeveloper(input.auth)) return { allowed: true, bypass: "developer", evaluations: [] };
+    const decision = this.evaluate(input);
+    return { allowed: decision.allowed, bypass: null, evaluations: decision.evaluations };
+  }
+
+  /** Throw a self-healing `RULE_DENIED` when the request is not allowed. */
+  assertAllowed(input: AuthorizeInput): void {
+    const result = this.authorize(input);
+    if (!result.allowed) throw ruleDenied(input, result.evaluations);
+  }
+
+  /**
+   * Rules are not filters: a query succeeds only if `allow list` holds for every
+   * document it matches. With no matching documents, the query is denied only when every
+   * applicable `allow list` condition is definitively `false` without reading `resource`.
+   */
+  assertQueryAllowed(input: {
+    auth: AuthContext;
+    /** What denials name: the collection path, collection-group ID, or subtree prefix queried. */
+    scope: string;
+    /** The single collection queried, if any; used to decide queries that match no documents. */
+    collectionPath: string | null;
+    documents: readonly RulesDocument[];
+    query: AuthorizeInput["query"];
+  }): void {
+    if (isDatabaseDeveloper(input.auth)) return;
+    // Denials name the queried collection, never the offending document: its ID may be private.
+    const denied = (path: string, evaluations: AllowEvaluation[], hint?: string) =>
+      ruleDenied(
+        { method: "list", path, auth: input.auth },
+        evaluations.map(withoutErrorText),
+        hint ? { hint } : undefined,
+      );
+    for (const doc of input.documents) {
+      const decision = this.evaluate({ method: "list", path: doc.path, auth: input.auth, resource: doc, query: input.query });
+      if (!decision.allowed) {
+        throw denied(
+          input.scope,
+          decision.evaluations,
+          "Rules are not filters: constrain the query (e.g. with a `where` filter) so every matching document satisfies `allow list`, then retry.",
+        );
+      }
+    }
+    if (input.documents.length === 0 && input.collectionPath !== null) {
+      const decision = this.evaluate({
+        method: "list",
+        path: `${input.collectionPath}/${EMPTY_QUERY_PROBE_ID}`,
+        auth: input.auth,
+        resource: null,
+        query: input.query,
+      });
+      const couldAllow = decision.evaluations.some((e) => e.result || e.error !== undefined);
+      if (!couldAllow) throw denied(input.scope, decision.evaluations);
+    }
+  }
+
+  private evaluate(input: AuthorizeInput): RulesDecision {
+    const time = RulesTimestamp.fromMillis((input.time ?? new Date()).getTime());
+    const requestResource =
+      input.method === "create" || input.method === "update"
+        ? documentToRulesValue(
+            {
+              id: input.path.split("/").at(-1)!,
+              path: input.path,
+              data: input.requestData ?? {},
+              ownerId: input.resource ? input.resource.ownerId : input.auth.uid,
+              sessionId: input.resource ? input.resource.sessionId : (input.auth.session?.id ?? null),
+              version: input.resource?.version !== undefined ? input.resource.version + 1 : 1,
+              createdAt: input.resource?.createdAt ?? input.time?.toISOString(),
+              updatedAt: input.time?.toISOString(),
+            })
+        : null;
+    const query =
+      input.method === "list"
+        ? RulesMap.of({
+            limit: input.query?.limit === undefined ? null : BigInt(input.query.limit),
+            offset: 0n,
+            orderBy: new RulesMap((input.query?.orderBy ?? []).map((o) => [o.field, o.dir] as [string, RulesValue])),
+          })
+        : undefined;
+
+    const reader: DocumentReader = {
+      read: (path: RulesPath, after: boolean, pos: RulesSourcePos | undefined) => {
+        const docPath = this.toDocumentPath(path, pos);
+        if (after && docPath === input.path) {
+          if (input.method === "delete") return null;
+          if (requestResource) return requestResource;
+        }
+        const doc = this.documents.get(docPath);
+        return doc ? documentToRulesValue(doc) : null;
+      },
+    };
+
+    return evaluateRules(
+      this.compiled,
+      {
+        method: input.method,
+        path: input.path,
+        auth: authToRulesValue(input.auth),
+        resource: input.resource ? documentToRulesValue(input.resource) : null,
+        requestResource,
+        time,
+        ...(query ? { query } : {}),
+      },
+      reader,
+    );
+  }
+
+  private toDocumentPath(path: RulesPath, pos: RulesSourcePos | undefined): string {
+    if (path.segments.length === 0 || path.segments.length % 2 !== 0) {
+      throw new RulesEvalError(`'${path.toString()}' is not a document path (/collection/docId/...)`, pos);
+    }
+    return path.segments.join("/");
+  }
+
+}
+
+/** Evaluation errors can quote paths built from the denied document; query denials omit them. */
+function withoutErrorText({ match, methods, line, column, result }: AllowEvaluation): AllowEvaluation {
+  return { match, methods, ...(line !== undefined ? { line, column } : {}), result };
+}
+
+/** Document ID used to probe `allow list` for queries that match no documents. */
+const EMPTY_QUERY_PROBE_ID = "__flamingo_empty_query__";
+
+function ruleDenied(
+  input: Pick<AuthorizeInput, "method" | "path" | "auth">,
+  evaluations: AllowEvaluation[],
+  opts?: { hint?: string },
+): FlamingoError {
+  const reason =
+    evaluations.length === 0
+      ? `no 'allow ${input.method}' statement matches '${input.path}'`
+      : `no 'allow ${input.method}' condition evaluated to true`;
+  return new FlamingoError("RULE_DENIED", `Operation '${input.method}' on '${input.path}' denied by rules: ${reason}.`, {
+    details: {
+      path: input.path,
+      method: input.method,
+      // Rule traces are diagnostics for signed-in principals; anonymous callers get the bare denial.
+      ...(input.auth.principalType === "anonymous" ? {} : { evaluations }),
+    },
+    ...(opts?.hint ? { hint: opts.hint } : {}),
+  });
+}
+
+/* ----------------------------- Bundles ----------------------------- */
+
+/** A validated rules bundle: canonical source, its compiled form, and index settings. */
+export interface PreparedRulesBundle {
+  source: string;
+  compiled: CompiledRules;
+  indexes: CompositeIndexSpec[];
+  unindexedFields: UnindexedFieldsSpec[];
+  fullTextFields: FullTextFieldsSpec[];
+  vectorFields: VectorFieldsSpec[];
+}
+
+export type PrepareRulesResult =
+  | { ok: true; bundle: PreparedRulesBundle }
+  | { ok: false; diagnostics: RulesDiagnostic[] };
+
+/**
+ * Validate a rules bundle whose `rules` is either source text or a JSON AST.
+ * JSON ASTs are printed to canonical source first, so the stored form is always text
+ * and diagnostics always carry source positions.
+ */
+export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
+  const parsed = DatabaseRulesBundleSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      diagnostics: parsed.error.issues.map((issue) => ({
+        message: `${issue.path.length > 0 ? `${issue.path.join(".")}: ` : ""}${issue.message}`,
+      })),
+    };
+  }
+  const source = typeof parsed.data.rules === "string" ? parsed.data.rules : printRules(parsed.data.rules);
+  const compiled = compileRules(source);
+  if (!compiled.ok) return { ok: false, diagnostics: compiled.diagnostics };
+  return {
+    ok: true,
+    bundle: {
+      source,
+      compiled: compiled.rules,
+      indexes: parsed.data.indexes,
+      unindexedFields: parsed.data.unindexedFields,
+      fullTextFields: parsed.data.fullTextFields,
+      vectorFields: parsed.data.vectorFields,
+    },
+  };
+}

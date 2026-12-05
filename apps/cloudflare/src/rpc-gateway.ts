@@ -1,0 +1,458 @@
+import { RpcTarget } from "capnweb";
+import {
+  doNames,
+  FlamingoError,
+  toFlamingoError,
+  type ActiveRulesBundle,
+  type AgentSessionRecord,
+  type AssetIntentRequest,
+  type AssetIntentResponse,
+  type AuthContext,
+  type BatchOperation,
+  type CheckpointRecord,
+  type CreateSessionInput,
+  type DatabaseAdminRpcApi,
+  type DatabaseMeta,
+  type DatabaseRpcApi,
+  type DatabaseRulesBundle,
+  type DatabaseTemplateInfo,
+  type DatabaseTemplateInput,
+  type EditRecordAssetInput,
+  type EditRecordAssetResult,
+  type FlamingoRpcRootApi,
+  isReservedPath,
+  type SiteDatabaseRpcApi,
+  type IdentityValue,
+  type QueryRequest,
+  type QueryResponse,
+  type ReadRecordAssetInput,
+  type ReadRecordAssetResult,
+  type RecordEnvelope,
+  type RulesTestInput,
+  type SecurityAuditReport,
+  type TenantOverview,
+  type TenantRpcApi,
+  type UsageReport,
+} from "@flamingo/protocol";
+import { isDatabaseDeveloper } from "@flamingo/core";
+import { createDatabaseFromTemplate, listVisibleTemplates, setDatabaseTemplate } from "./templates.ts";
+import type { Env } from "./env.ts";
+import { resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
+import type { FlamingoSession } from "./bouncer.ts";
+import { siteViewerAuth } from "./sites/viewer.ts";
+
+/** Serialize FlamingoError into Error.message so Cap'n Web preserves canonical error envelopes across the wire. */
+async function rpcGuard<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    const flg = toFlamingoError(err);
+    throw new Error(JSON.stringify(flg.toEnvelope()));
+  }
+}
+
+export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminRpcApi {
+  constructor(
+    private readonly env: Env,
+    private readonly auth: AuthContext,
+    private readonly databaseId: string,
+  ) {
+    super();
+  }
+
+  private stub() {
+    return this.env.DATABASE_DO.getByName(doNames.database(this.auth.tenantId, this.databaseId));
+  }
+
+  rulesGet(): Promise<ActiveRulesBundle> {
+    return rpcGuard(() => this.stub().rulesGet(this.auth));
+  }
+
+  rulesPlan(bundle: DatabaseRulesBundle) {
+    return rpcGuard(() => this.stub().rulesPlan(this.auth, bundle));
+  }
+
+  rulesApply(bundle: DatabaseRulesBundle, opts?: { idempotencyKey?: string }) {
+    return rpcGuard(() => this.stub().rulesApply(this.auth, bundle, opts));
+  }
+
+  rulesTest(input: RulesTestInput) {
+    return rpcGuard(() => this.stub().rulesTest(this.auth, input));
+  }
+
+  securityAudit(): Promise<SecurityAuditReport> {
+    return rpcGuard(() => this.stub().securityAudit(this.auth));
+  }
+
+  templateGet(): Promise<DatabaseTemplateInfo | null> {
+    return rpcGuard(() =>
+      this.env.ORG_DO.getByName(doNames.org(this.auth.tenantId)).getDatabaseTemplate(this.databaseId),
+    );
+  }
+
+  templateSet(template: DatabaseTemplateInput | null): Promise<DatabaseTemplateInfo | null> {
+    return rpcGuard(() => setDatabaseTemplate(this.env, this.auth.tenantId, this.databaseId, template, "org"));
+  }
+
+  setRole(principalId: string, roles: string[]) {
+    return rpcGuard(() => this.stub().setPrincipalRoles(this.auth, principalId, roles));
+  }
+
+  listRoles() {
+    return rpcGuard(() => this.stub().listPrincipalRoles(this.auth));
+  }
+
+  checkpoint(label?: string): Promise<CheckpointRecord> {
+    return rpcGuard(() => this.stub().createCheckpoint(this.auth, label));
+  }
+
+  rollback(checkpointId: string) {
+    return rpcGuard(() => this.stub().rollbackToCheckpoint(this.auth, checkpointId));
+  }
+}
+
+export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
+  constructor(
+    private readonly env: Env,
+    private readonly auth: AuthContext,
+    private readonly databaseId: string,
+  ) {
+    super();
+  }
+
+  private stub() {
+    return this.env.DATABASE_DO.getByName(doNames.database(this.auth.tenantId, this.databaseId));
+  }
+
+  get(path: string): Promise<RecordEnvelope | null> {
+    return rpcGuard(() => this.stub().getRecord(this.auth, path));
+  }
+
+  create(
+    collection: string,
+    data: Record<string, unknown>,
+    opts?: { id?: string; idempotencyKey?: string },
+  ): Promise<RecordEnvelope> {
+    // Only public options cross the RPC boundary (internal ones carry callbacks).
+    return rpcGuard(() =>
+      this.stub().createRecord(this.auth, collection, data, { id: opts?.id, idempotencyKey: opts?.idempotencyKey }),
+    );
+  }
+
+  update(
+    path: string,
+    patch: Record<string, unknown>,
+    opts?: { ifVersion?: number; idempotencyKey?: string },
+  ): Promise<RecordEnvelope> {
+    return rpcGuard(() =>
+      this.stub().updateRecord(this.auth, path, patch, { ifVersion: opts?.ifVersion, idempotencyKey: opts?.idempotencyKey }),
+    );
+  }
+
+  delete(
+    path: string,
+    opts?: { ifVersion?: number; idempotencyKey?: string },
+  ): Promise<{ deleted: true; path: string }> {
+    return rpcGuard(() =>
+      this.stub().deleteRecord(this.auth, path, { ifVersion: opts?.ifVersion, idempotencyKey: opts?.idempotencyKey }),
+    );
+  }
+
+  query(req: QueryRequest): Promise<QueryResponse> {
+    return rpcGuard(() => this.stub().queryRecords(this.auth, req));
+  }
+
+  batch(
+    operations: BatchOperation[],
+    opts?: { idempotencyKey?: string },
+  ): Promise<{ results: unknown[] }> {
+    return rpcGuard(() => this.stub().batch(this.auth, operations, { idempotencyKey: opts?.idempotencyKey }));
+  }
+
+  createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse> {
+    return rpcGuard(() => this.stub().createAssetIntent(this.auth, req));
+  }
+
+  readAssetText(input: ReadRecordAssetInput): Promise<ReadRecordAssetResult> {
+    return rpcGuard(() => this.stub().readRecordAssetText(this.auth, input));
+  }
+
+  editAsset(input: EditRecordAssetInput): Promise<EditRecordAssetResult> {
+    return rpcGuard(() => this.stub().editRecordAsset(this.auth, input));
+  }
+
+  createSession(input: CreateSessionInput): Promise<AgentSessionRecord> {
+    return rpcGuard(() => this.stub().createSession(this.auth, input));
+  }
+
+  getSession(sessionId: string): Promise<AgentSessionRecord> {
+    return rpcGuard(() => this.stub().getSession(this.auth, sessionId));
+  }
+
+  addSessionParticipant(sessionId: string, participantId: string): Promise<AgentSessionRecord> {
+    return rpcGuard(() => this.stub().addSessionParticipant(this.auth, sessionId, participantId));
+  }
+
+  removeSessionParticipant(sessionId: string, participantId: string): Promise<AgentSessionRecord> {
+    return rpcGuard(() =>
+      this.stub().removeSessionParticipant(this.auth, sessionId, participantId),
+    );
+  }
+
+  closeSession(sessionId: string): Promise<AgentSessionRecord> {
+    return rpcGuard(() => this.stub().closeSession(this.auth, sessionId));
+  }
+
+  verifyIdentity(
+    identity: IdentityValue,
+    expected?: { path?: string; field?: string },
+  ): ReturnType<DatabaseRpcApi["verifyIdentity"]> {
+    return rpcGuard(async () => {
+      const res = await this.stub().verifyIdentity(this.auth, identity, expected);
+      return {
+        valid: res.valid,
+        ...(res.reason !== undefined ? { reason: res.reason } : {}),
+        ...(res.payload !== undefined ? { payload: res.payload } : {}),
+      };
+    });
+  }
+
+  async admin(): Promise<DatabaseAdminRpcApi> {
+    return rpcGuard(async () => {
+      const roles = this.auth.uid ? await this.stub().getPrincipalRoles(this.auth.uid) : [];
+      const hydrated: AuthContext = {
+        ...this.auth,
+        dbRoles: [...new Set([...this.auth.dbRoles, ...roles])],
+      };
+      if (!isDatabaseDeveloper(hydrated)) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          "Database admin capability requires the database-scoped 'owner' or 'developer' role.",
+          { details: { databaseId: this.databaseId, requiredRole: "developer" } },
+        );
+      }
+      return new DatabaseAdminCapability(this.env, hydrated, this.databaseId);
+    });
+  }
+}
+
+/**
+ * A hosted page's view of its database, acting as the page's viewer: the data plane only.
+ * No admin capability, and no writes to the reserved `flamingo:` collections (a page must not
+ * rewrite itself or install outside APIs, even when its viewer is the database owner).
+ */
+export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpcApi {
+  readonly #db: DatabaseCapability;
+  readonly #anonymous: boolean;
+
+  constructor(env: Env, auth: AuthContext, databaseId: string) {
+    super();
+    this.#db = new DatabaseCapability(env, auth, databaseId);
+    this.#anonymous = auth.principalType === "anonymous";
+  }
+
+  get(path: string): Promise<RecordEnvelope | null> {
+    return this.#db.get(path);
+  }
+
+  create(
+    collection: string,
+    data: Record<string, unknown>,
+    opts?: { id?: string; idempotencyKey?: string },
+  ): Promise<RecordEnvelope> {
+    return rpcGuard(async () => {
+      assertSiteWritable(collection);
+      return this.#db.create(collection, data, opts);
+    });
+  }
+
+  update(
+    path: string,
+    patch: Record<string, unknown>,
+    opts?: { ifVersion?: number; idempotencyKey?: string },
+  ): Promise<RecordEnvelope> {
+    return rpcGuard(async () => {
+      assertSiteWritable(path);
+      return this.#db.update(path, patch, opts);
+    });
+  }
+
+  delete(
+    path: string,
+    opts?: { ifVersion?: number; idempotencyKey?: string },
+  ): Promise<{ deleted: true; path: string }> {
+    return rpcGuard(async () => {
+      assertSiteWritable(path);
+      return this.#db.delete(path, opts);
+    });
+  }
+
+  query(req: QueryRequest): Promise<QueryResponse> {
+    return this.#db.query(req);
+  }
+
+  batch(operations: BatchOperation[], opts?: { idempotencyKey?: string }): Promise<{ results: unknown[] }> {
+    return rpcGuard(async () => {
+      for (const op of operations) assertSiteWritable(op.op === "create" ? op.collection : op.path);
+      return this.#db.batch(operations, opts);
+    });
+  }
+
+  createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse> {
+    return rpcGuard(async () => {
+      if (this.#anonymous) {
+        throw new FlamingoError("UNAUTHENTICATED", "Sign in to upload files.");
+      }
+      return this.#db.createAssetIntent(req);
+    });
+  }
+
+  readAssetText(input: ReadRecordAssetInput): Promise<ReadRecordAssetResult> {
+    return this.#db.readAssetText(input);
+  }
+
+  editAsset(input: EditRecordAssetInput): Promise<EditRecordAssetResult> {
+    return rpcGuard(async () => {
+      assertSiteWritable(input.path);
+      return this.#db.editAsset(input);
+    });
+  }
+
+  verifyIdentity(
+    identity: IdentityValue,
+    expected?: { path?: string; field?: string },
+  ): ReturnType<DatabaseRpcApi["verifyIdentity"]> {
+    return this.#db.verifyIdentity(identity, expected);
+  }
+
+  /** Not available to pages; answers with a clear error instead of an unknown-method failure. */
+  admin(): Promise<never> {
+    return rpcGuard(async () => {
+      throw new FlamingoError(
+        "FORBIDDEN_SCOPE",
+        "Hosted pages cannot administer their database (rules, roles, checkpoints); use MCP or the Inspector.",
+      );
+    });
+  }
+}
+
+function assertSiteWritable(path: string): void {
+  if (isReservedPath(path)) {
+    throw new FlamingoError(
+      "FORBIDDEN_SCOPE",
+      `Hosted pages cannot write to '${path}': the flamingo: collections are managed by database owners (MCP, Inspector).`,
+    );
+  }
+}
+
+export class TenantCapability extends RpcTarget implements TenantRpcApi {
+  constructor(
+    private readonly env: Env,
+    private readonly auth: AuthContext,
+    private readonly rawToken: string,
+    private readonly origin?: string,
+    private readonly cookieSession?: FlamingoSession | null,
+  ) {
+    super();
+  }
+
+  private stub() {
+    return this.env.ORG_DO.getByName(doNames.org(this.auth.tenantId));
+  }
+
+  overview(): Promise<TenantOverview> {
+    return rpcGuard(() => this.stub().getOverview());
+  }
+
+  createDatabase(input: {
+    name: string;
+    id?: string;
+    idempotencyKey?: string;
+    template?: string;
+  }): Promise<DatabaseMeta> {
+    return rpcGuard(() =>
+      input.template
+        ? createDatabaseFromTemplate(this.env, this.auth, { template: input.template, name: input.name, id: input.id })
+        : this.stub().createDatabase({ name: input.name, id: input.id, ownerId: this.auth.uid }),
+    );
+  }
+
+  listTemplates(): Promise<DatabaseTemplateInfo[]> {
+    return rpcGuard(() => listVisibleTemplates(this.env, this.auth));
+  }
+
+  deleteDatabase(input: {
+    databaseId: string;
+    confirmDatabaseId: string;
+  }): Promise<{ deleted: true; databaseId: string }> {
+    return rpcGuard(() => this.stub().deleteDatabase(input));
+  }
+
+  usageReport(input?: { databaseId?: string }): Promise<UsageReport> {
+    return rpcGuard(() => this.stub().getUsageReport(input));
+  }
+
+  database(databaseId: string, opts?: { sessionId?: string }): Promise<DatabaseRpcApi> {
+    return rpcGuard(async () => {
+      const dbAuth =
+        !this.rawToken && this.cookieSession
+          ? await resolveAuthFromBouncerSession(this.env, this.cookieSession, {
+              tenantId: this.auth.tenantId,
+              databaseId,
+              sessionId: opts?.sessionId ?? this.auth.session?.id,
+            })
+          : await resolveAuthContext(this.env, {
+              tenantId: this.auth.tenantId,
+              token: this.rawToken,
+              origin: this.origin,
+              databaseId,
+              sessionId: opts?.sessionId ?? this.auth.session?.id,
+            });
+      return new DatabaseCapability(this.env, dbAuth, databaseId);
+    });
+  }
+}
+
+/**
+ * Cap'n Web root RpcTarget exposed at `/rpc` (HTTP batch + WebSocket).
+ * In-band capability authentication: callers invoke `authenticate()` and pipeline
+ * `.database(dbId).create(...)` in a single network round-trip.
+ */
+export class FlamingoRpcRoot extends RpcTarget implements FlamingoRpcRootApi {
+  constructor(
+    private readonly env: Env,
+    private readonly origin?: string,
+    private readonly cookieSession?: FlamingoSession | null,
+  ) {
+    super();
+  }
+
+  authenticate(input: {
+    tenantId: string;
+    token: string;
+    sessionId?: string;
+  }): Promise<TenantRpcApi> {
+    return rpcGuard(async () => {
+      const useCookie = !input.token && this.cookieSession;
+      const auth = useCookie
+        ? await resolveAuthFromBouncerSession(this.env, this.cookieSession!, {
+            tenantId: input.tenantId || this.cookieSession!.tenantId,
+            sessionId: input.sessionId,
+          })
+        : await resolveAuthContext(this.env, {
+            tenantId: input.tenantId,
+            token: input.token,
+            origin: this.origin,
+            sessionId: input.sessionId,
+          });
+      return new TenantCapability(this.env, auth, input.token, this.origin, this.cookieSession);
+    });
+  }
+
+  site(input: { tenantId: string; databaseId: string }): Promise<SiteDatabaseRpcApi> {
+    return rpcGuard(async () => {
+      const auth = await siteViewerAuth(this.env, this.cookieSession ?? null, input);
+      return new SiteDatabaseCapability(this.env, auth, input.databaseId);
+    });
+  }
+}

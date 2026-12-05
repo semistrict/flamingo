@@ -1,0 +1,211 @@
+import { DurableObject } from "cloudflare:workers";
+import type { MemberContext, PrincipalType } from "@flamingo/protocol";
+import type { Env } from "../env.ts";
+import { preserveFlamingoErrors } from "./rpc-errors.ts";
+
+export interface MemberRecord {
+  memberId: string;
+  tenantId: string;
+  principalId: string;
+  principalType: PrincipalType;
+  roles: string[];
+  dbGrants: string[];
+  opsQuotaLimit: number | null;
+  opsUsed: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Per-(Tenant, Principal) SQLite Durable Object (`mem:<tenantId>:<principalId>`).
+ * Models tenant membership for both human Users and first-class Agents, holding
+ * tenant-level roles, database grants, and per-principal op attribution/caps.
+ */
+export class MemberDO extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS _member_meta (
+          member_id TEXT PRIMARY KEY,
+          tenant_id TEXT NOT NULL,
+          principal_id TEXT NOT NULL,
+          principal_type TEXT NOT NULL,
+          roles_json TEXT NOT NULL,
+          db_grants_json TEXT NOT NULL,
+          ops_quota_limit INTEGER,
+          ops_used INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+    });
+  }
+
+  async upsertMember(input: {
+    tenantId: string;
+    principalId: string;
+    principalType: PrincipalType;
+    roles?: string[];
+    dbGrants?: string[];
+    opsQuotaLimit?: number | null;
+  }): Promise<MemberRecord> {
+    const memberId = `mem_${input.tenantId}:${input.principalId}`;
+    const now = new Date().toISOString();
+
+    return this.ctx.storage.transactionSync(() => {
+      const existing = this.ctx.storage.sql
+        .exec<{
+          member_id: string;
+          tenant_id: string;
+          principal_id: string;
+          principal_type: string;
+          roles_json: string;
+          db_grants_json: string;
+          ops_quota_limit: number | null;
+          ops_used: number;
+          created_at: string;
+        }>("SELECT * FROM _member_meta LIMIT 1")
+        .toArray()[0];
+
+      if (!existing) {
+        const roles = input.roles ?? ["member"];
+        const dbGrants = input.dbGrants ?? ["*"];
+        this.ctx.storage.sql.exec(
+          `INSERT INTO _member_meta
+           (member_id, tenant_id, principal_id, principal_type, roles_json, db_grants_json, ops_quota_limit, ops_used, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+          memberId,
+          input.tenantId,
+          input.principalId,
+          input.principalType,
+          JSON.stringify(roles),
+          JSON.stringify(dbGrants),
+          input.opsQuotaLimit ?? null,
+          now,
+          now,
+        );
+        return {
+          memberId,
+          tenantId: input.tenantId,
+          principalId: input.principalId,
+          principalType: input.principalType,
+          roles,
+          dbGrants,
+          opsQuotaLimit: input.opsQuotaLimit ?? null,
+          opsUsed: 0,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+
+      const roles = input.roles ?? (JSON.parse(existing.roles_json) as string[]);
+      const dbGrants = input.dbGrants ?? (JSON.parse(existing.db_grants_json) as string[]);
+      const opsQuotaLimit =
+        input.opsQuotaLimit !== undefined ? input.opsQuotaLimit : existing.ops_quota_limit;
+
+      this.ctx.storage.sql.exec(
+        `UPDATE _member_meta SET roles_json = ?, db_grants_json = ?, ops_quota_limit = ?, updated_at = ?
+         WHERE member_id = ?`,
+        JSON.stringify(roles),
+        JSON.stringify(dbGrants),
+        opsQuotaLimit,
+        now,
+        existing.member_id,
+      );
+      return {
+        memberId: existing.member_id,
+        tenantId: existing.tenant_id,
+        principalId: existing.principal_id,
+        principalType: existing.principal_type as PrincipalType,
+        roles,
+        dbGrants,
+        opsQuotaLimit,
+        opsUsed: existing.ops_used,
+        createdAt: existing.created_at,
+        updatedAt: now,
+      };
+    });
+  }
+
+  async getMember(): Promise<MemberRecord | null> {
+    const row = this.ctx.storage.sql
+      .exec<{
+        member_id: string;
+        tenant_id: string;
+        principal_id: string;
+        principal_type: string;
+        roles_json: string;
+        db_grants_json: string;
+        ops_quota_limit: number | null;
+        ops_used: number;
+        created_at: string;
+        updated_at: string;
+      }>("SELECT * FROM _member_meta LIMIT 1")
+      .toArray()[0];
+    if (!row) return null;
+    return {
+      memberId: row.member_id,
+      tenantId: row.tenant_id,
+      principalId: row.principal_id,
+      principalType: row.principal_type as PrincipalType,
+      roles: JSON.parse(row.roles_json) as string[],
+      dbGrants: JSON.parse(row.db_grants_json) as string[],
+      opsQuotaLimit: row.ops_quota_limit,
+      opsUsed: row.ops_used,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async getMemberContext(): Promise<MemberContext | null> {
+    const rec = await this.getMember();
+    if (!rec) return null;
+    return { id: rec.memberId, roles: rec.roles, dbGrants: rec.dbGrants };
+  }
+
+  async grantDatabase(databaseId: string): Promise<string[]> {
+    const now = new Date().toISOString();
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql
+        .exec<{ member_id: string; db_grants_json: string }>(
+          "SELECT member_id, db_grants_json FROM _member_meta LIMIT 1",
+        )
+        .toArray()[0];
+      if (!row) return [];
+      const grants = new Set(JSON.parse(row.db_grants_json) as string[]);
+      grants.add(databaseId);
+      const next = [...grants];
+      this.ctx.storage.sql.exec(
+        "UPDATE _member_meta SET db_grants_json = ?, updated_at = ? WHERE member_id = ?",
+        JSON.stringify(next),
+        now,
+        row.member_id,
+      );
+      return next;
+    });
+  }
+
+  async recordUsage(units: number): Promise<{ allowed: boolean; opsUsed: number; limit: number | null }> {
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql
+        .exec<{ member_id: string; ops_quota_limit: number | null; ops_used: number }>(
+          "SELECT member_id, ops_quota_limit, ops_used FROM _member_meta LIMIT 1",
+        )
+        .toArray()[0];
+      if (!row) return { allowed: true, opsUsed: 0, limit: null };
+      if (row.ops_quota_limit !== null && row.ops_used + units > row.ops_quota_limit) {
+        return { allowed: false, opsUsed: row.ops_used, limit: row.ops_quota_limit };
+      }
+      const next = row.ops_used + units;
+      this.ctx.storage.sql.exec(
+        "UPDATE _member_meta SET ops_used = ? WHERE member_id = ?",
+        next,
+        row.member_id,
+      );
+      return { allowed: true, opsUsed: next, limit: row.ops_quota_limit };
+    });
+  }
+}
+
+preserveFlamingoErrors(MemberDO);

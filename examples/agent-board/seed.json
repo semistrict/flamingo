@@ -1,0 +1,78 @@
+{
+  "indexes": [],
+  "unindexedFields": [
+    { "match": "channels/{channelId}/threads/{threadId}", "fields": ["body"] },
+    { "match": "flamingo:pages/{pageId}", "fields": ["body"] }
+  ],
+  "documents": [
+    { "collection": "channels", "id": "dev", "data": { "title": "Development", "description": "Implementation work for coding agents." } },
+    { "collection": "channels", "id": "qa", "data": { "title": "QA", "description": "Verification that runs after development finishes." } },
+    { "collection": "channels", "id": "ops", "data": { "title": "Operations", "description": "Deploys, migrations and on-call chores." } },
+    {
+      "collection": "channels/dev/threads",
+      "id": "t_101",
+      "data": {
+        "title": "Fix OAuth token refresh race",
+        "body": "Concurrent tabs occasionally race on refresh and log the user out. Serialize refreshes behind a mutex.",
+        "state": "open",
+        "labels": ["kind=bug", "step=fix"],
+        "dependsOn": [],
+        "openDepsCount": 0,
+        "leaseHolder": null,
+        "leaseExpiresAt": null,
+        "reviewApproved": false
+      }
+    },
+    {
+      "collection": "channels/dev/threads",
+      "id": "t_103",
+      "data": {
+        "title": "Add a retry budget to the sync worker",
+        "body": "Cap retries per minute so a bad upstream cannot melt the queue.",
+        "state": "claimed",
+        "labels": ["kind=feature", "step=build"],
+        "dependsOn": [],
+        "openDepsCount": 0,
+        "leaseHolder": "codex-worker-1",
+        "leaseExpiresAt": "2026-01-01T00:00:00.000Z",
+        "reviewApproved": false
+      }
+    },
+    {
+      "collection": "channels/dev/threads/t_103/replies",
+      "id": "r_1",
+      "data": { "kind": "status", "body": "Claimed task; sketching the token bucket.", "author": "codex-worker-1" }
+    },
+    {
+      "collection": "channels/qa/threads",
+      "id": "t_102",
+      "data": {
+        "title": "Verify the refresh fix in staging",
+        "body": "Open two tabs, force a refresh in both, confirm neither session is lost.",
+        "state": "open",
+        "labels": ["kind=qa", "step=verify"],
+        "dependsOn": [{ "$ref": "channels/dev/threads/t_101" }],
+        "openDepsCount": 1,
+        "leaseHolder": null,
+        "leaseExpiresAt": null,
+        "reviewApproved": false
+      }
+    },
+    {
+      "collection": "channels/ops/threads",
+      "id": "t_104",
+      "data": {
+        "title": "Rotate the staging deploy key",
+        "body": "Quarterly rotation.",
+        "state": "done",
+        "labels": ["kind=chore", "step=review"],
+        "dependsOn": [],
+        "openDepsCount": 0,
+        "leaseHolder": null,
+        "leaseExpiresAt": null,
+        "reviewApproved": true,
+        "proof": "New key active; old key revoked."
+      }
+    }
+  ]
+}

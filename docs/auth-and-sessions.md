@@ -1,0 +1,264 @@
+# Auth, Agents, Agent Sessions & Security Rules
+
+Flamingo delegates human authentication to external Identity Providers (OIDC/JWKS, e.g. Bouncer) while modeling **Agents**, **Agent Sessions (`0..N` human participants)**, and **Members** as first-class primitives. Authorization uses **Flamingo Security Rules**, with agent, session, and role identity exposed under a `flamingo` namespace.
+
+## Identity & Principal Model
+
+Every request resolves to a normalized `AuthContext`:
+
+```ts
+interface AuthContext {
+  tenantId: string;            // org workspace ID (`org_...` or `tnt_...`)
+  principalType: 'anonymous' | 'user' | 'agent' | 'service';
+  uid: string | null;          // usr_... (human) | agt_... (agent) | key_... (service)
+  issuer: string | null;       // external OIDC issuer for human users
+  member: {
+    id: string;                // mem_<tenantId>:<uid>
+    roles: string[];           // from MemberDO merged with mapped OIDC role claims
+    dbGrants: string[];        // ["*"] or specific db_... IDs
+  } | null;
+  dbRoles: string[];           // database-scoped roles (`owner`, `developer`, custom)
+  agent: {
+    id: string;                // agt_...
+    kind: 'coding' | 'runtime';
+    scopes: string[];
+  } | null;
+  session: {
+    id: string;                // ses_...
+    agentId: string;           // agt_...
+    participants: string[];    // 0..N human user IDs (usr_...)
+    status: 'active' | 'paused' | 'closed';
+  } | null;
+  claims: Record<string, unknown>; // verified external JWT or OAuth 2.1 claims
+  scopes: string[];
+}
+```
+
+### 1. Delegated Human Users (`UserDO` + `MemberDO`)
+- Each `OrgDO` configures one or more OIDC/JWKS providers (`{ issuer, jwksUri, audience, claimMap }`) — compatible with Bouncer or any standards-compliant OIDC issuer / custom JWTs.
+- The Edge Worker verifies JWTs with `jose` (Web Crypto, JWKS cached with `kid` rotation) and maps `(issuer, sub)` to the global `UserDO` (`usr_...`), then fetches org roles/grants from `MemberDO`.
+- Whoever creates a `Database` automatically receives database-scoped `["owner", "developer"]` roles in `_db_roles` inside that `DatabaseDO`.
+
+### 2. First-Class Agents (`agt_...`)
+- Registered inside `OrgDO` and assigned a `MemberDO` (`mem:<orgId>:<agt_id>`).
+- Authenticate via OAuth 2.1 tokens (required on `/mcp`; also valid on `/rpc` and WebSockets) or prefix-routed API keys (`flg_<orgId>_<keyId>_<secret>`).
+- Carry explicit roles, database grants, scopes (`db:create`, `rules:read`, `rules:write`, `data:read`, `data:write`, `assets:write`, `billing:read`), and per-agent quota caps.
+
+### 3. First-Class Agent Sessions (`ses_...`)
+An `AgentSession` represents a stateful execution or collaboration context owned by a `DatabaseDO` (stored in `_sessions/<ses_id>`) with **zero or more human participants**:
+
+| Mode | `participants` | Typical Use Case |
+| :--- | :--- | :--- |
+| **Autonomous** | `[]` (0 humans) | Background worker agent, cron researcher, eval runner |
+| **Copilot** | `["usr_alice"]` (1 human) | Interactive coding or assistant session |
+| **Multiplayer** | `["usr_alice", "usr_bob"]` (N humans) | Shared workspace where multiple humans & agents collaborate over LiveQuery |
+
+- Requests may bind a session via `X-Flamingo-Session: ses_...`, Cap'n Web `database(dbId, { sessionId })`, or OAuth token `ses` claim.
+- `DatabaseDO` verifies the caller is either the session's `agentId` or listed in `session.participants` before populating `auth.session`.
+- Adding/removing human participants mutates `_sessions/<ses_id>` atomically and triggers LiveQuery re-evaluation for subscribed clients.
+- **Unforgeable `$identity` Tokens & Provenance (`createdBy` / `updatedBy`):** Every record automatically receives server-minted, unforgeable `createdBy` (immutable) and `updatedBy` identity stamps. Within an active `AgentSession`, writers may also stamp arbitrary `$identity` fields via `{ "$identity": true }` (`op.identity()`). Each stamp is AES-256-GCM sealed (per-DB key, AAD bound to `tenantId|databaseId|recordPath|fieldPath`) + Ed25519 signed (per-session keypair), refreshes live session `participants` on read, and rejects forged, modified, or transplanted tokens with `IDENTITY_FORGERY` (`403`).
+
+---
+
+## Authorization Model (Security Rules)
+
+Every database stores one rules source (top-level `function` and `match` blocks). `DatabaseDO` evaluates it synchronously on every get, list, create, update, delete, query, LiveQuery push, and hosted-site page via the in-house lexer, parser, and tree-walking interpreter in `packages/core/src/rules/` (**zero `eval`/`new Function`, zero third-party expression runtime**). Edit rules in the Inspector's **Security Rules** tab, with `flamingo rules push`, or with MCP `rules_apply`.
+
+### Language & Semantics
+
+- **Structure:** top-level `function` declarations and `match` blocks; nothing else. There is no header or wrapper: match paths are database-relative (`match /users/{userId}`).
+- **OR semantics:** a request is allowed when **any** `allow` statement in **any** matching `match` block evaluates to `true`. Everything else is denied.
+- **No cascading:** `match /users/{userId}` does not cover `users/u1/notes/n1`; nest a `match` or use a recursive wildcard. A top-level `match /{document=**}` is a **global rule** covering every document (see below).
+- **Namespaced collections:** a collection segment may be `namespace:name` (`match /crm:contacts/{contactId}`, `get(/crm:owners/$(request.auth.uid))`). The reserved `flamingo:pages` hosted site is matched as `/flamingo:pages/{pageId}`.
+- **Wildcards:** `{name}` binds one segment. `{name=**}` binds zero or more segments as a `path`, may appear mid-path (`match /{path=**}/comments/{id}` for collection-group queries), at most one per `match`.
+- **Methods:** `read` = `get` + `list`; `write` = `create` + `update` + `delete`.
+- **Functions** with `let` bindings; `get()`, `exists()`, `getAfter()`, `existsAfter()` take database-relative document paths — `get(/rooms/$(roomId)).data.members`, `exists(/admins/$(request.auth.uid))` — max 10 per request. A non-document path (odd segment count) is an evaluation error: `'/admins' is not a document path (/collection/docId/...)`.
+- **Limits:** 1000 evaluated expressions, function call depth 20, rules source 256 KiB.
+- **Errors deny**, except that `||`/`&&` absorb errors (`error || true` is `true`, `error && false` is `false`).
+- **Standard library:** strings (`size`, `matches`, `lower`, `upper`, `trim`, `split`, `replace`, indexing/ranges), lists (`size`, `hasAll`, `hasAny`, `hasOnly`, `join`, `toSet`, `concat`, `removeAll`, `in`, `+`), maps (`keys`, `values`, `size`, `get(key|path, default)`, `diff()` → `affectedKeys`/`addedKeys`/`removedKeys`/`changedKeys`/`unchangedKeys`), sets, `int` vs `float`, `is` type checks, timestamps/durations (`request.time`, `timestamp.date`, `timestamp.value`, `duration.value(n, 'd')`, `duration.time`), `math.*`, `int()`/`float()`/`string()`/`path()`/`debug()`, and path literals with `$(expr)`.
+
+### Rules Are Not Filters
+
+A query (`records_query`, `query()`, collection-group and recursive subtree queries, full-text `search` and `vector` queries, LiveQuery subscribe including `subscribeTree` and `afterSeq` replays) is authorized against the **whole result set**: if any document matching the query's `where` (and search/vector candidates) fails `allow list`, the query fails with `RULE_DENIED` whose `details.path` names only the queried collection, collection-group id, or subtree prefix, never the denied document, and whose evaluations omit `error` text; the hint tells the caller to constrain the query (e.g. `where('ownerId', '==', uid)`). A query matching no documents succeeds unless every applicable `allow list` condition is definitively `false`. LiveQuery event delivery re-checks `allow list` per subscriber, so a document that stops satisfying the rules produces a `leave` event. `leave` and `delete` carry the last image the listener could read in `record`; `previous` is sent only on `update`.
+
+### Flamingo Variables
+
+| Variable | Value |
+| :--- | :--- |
+| `request.auth` | `null` for anonymous callers, else `{ uid, token }` |
+| `request.auth.token` | Verified IdP / OAuth 2.1 claims, plus `flamingo` (server-controlled; a caller-supplied `flamingo` claim is always overridden) |
+| `request.auth.token.flamingo` | `{ principal_type: 'user' \| 'agent' \| 'service', org_id, org_member: bool, roles: [effective org + database roles], agent: null \| { id, kind, scopes }, session: null \| { id, agent_id, participants, status } }` |
+| `resource` | Stored document: `{ data, id, __name__ (database-relative path, e.g. /users/usr_1), flamingo: { owner_id, session_id, version, create_time, update_time } }`. `flamingo.*` is server-stamped and unforgeable |
+| `request.resource` | Same shape, for the document **after** a create/update |
+| `request.method` / `request.path` / `request.time` | `get`/`list`/`create`/`update`/`delete`, the database-relative document path (e.g. `/users/usr_1`), server time |
+| `request.query` | On `list`: `{ limit, offset, orderBy }` |
+
+`{ "$ts": ... }` values in document data appear as rules `timestamp`s.
+
+### Privileged Bypass
+
+Callers holding `owner`, `developer`, or `admin` (via org `MemberDO` or database `_db_roles`) and service principals **bypass rules** (trusted server access). Whoever creates a database is its owner/developer, so the creator can always read, write, and edit pages.
+
+### Default Rules
+
+Every new database starts with (`DEFAULT_RULES_SOURCE` in `packages/core/src/rules/defaults.ts`):
+
+```rules
+// Every member of this database's organization can read every document,
+// including the hosted site under /flamingo:pages.
+// Writes need no rule: the database owner and developers bypass Security Rules,
+// and everyone else is denied.
+match /{document=**} {
+  allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+```
+
+Good defaults for most apps:
+
+- Every organization member reads every document — all collections at any depth, including the `flamingo:pages` hosted site. Anonymous and non-org callers are denied.
+- Writes need no rule: the database owner, anyone they grant `developer`, org `admin`s, and service principals write through the bypass; everyone else is denied until a rule grants them.
+- Publish the hosted site with `match /flamingo:pages/{pageId} { allow read: if true; }`. Pages anonymous visitors may read are served with `Cache-Control: public, max-age=0, must-revalidate`.
+- Hosted pages act as their viewer: the shell resolves the viewer from the session cookie when it belongs to the site's org (otherwise anonymous), so these rules govern every page operation.
+- Outside APIs (`flamingo:apis`) need the separate `invoke` method: `match /flamingo:apis/{api} { allow invoke: if ...; }`. `read`/`write` never grant it; owners/developers bypass as usual.
+
+### Global Rules: Start Broad, Add What Differs
+
+A top-level `match /{document=**}` applies to every document in every collection at any depth (including `flamingo:pages`), and top-level `function`s are visible in every `match`. The recommended shape is to keep the global read rule and add only what differs — usually write rules for the collections people and agents edit:
+
+```rules
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+function hasRole(role) {
+  return request.auth != null && role in request.auth.token.flamingo.roles;
+}
+
+// Global rule: every organization member reads every document.
+match /{document=**} {
+  allow read: if isOrgMember();
+}
+
+// CRM: editors and listed account owners maintain contacts; the org reads them via the global rule.
+match /crm:contacts/{contactId} {
+  allow write: if hasRole('editor') || exists(/crm:owners/$(request.auth.uid));
+
+  // Any org member may add notes; authors edit their own.
+  match /crm:notes/{noteId} {
+    allow create: if isOrgMember();
+    allow update, delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
+  }
+}
+
+// Publish the hosted site to everyone, beyond the organization.
+match /flamingo:pages/{pageId} {
+  allow read: if true;
+}
+```
+
+- **Rules are OR-ed:** repeating `allow read: if isOrgMember();` on a collection changes nothing while the global rule already grants it. Add per-collection read rules only to grant *more* (such as the public site above).
+- **Rules only grant:** no `match` can take away access another `match` grants. To make a collection *more* private than organization-wide, narrow the global condition (e.g. `allow read: if isOrgMember() && document[0] != 'mod:notes';`) and grant the narrower access in that collection's own `match` — or omit the global rule and write per-collection rules.
+
+### Per-Collection Access Without a Global Rule
+
+When most data is private to a user, session, or member list, skip the global rule and grant each collection explicitly:
+
+```rules
+function signedIn() {
+  return request.auth != null;
+}
+function isOrgMember() {
+  return signedIn() && request.auth.token.flamingo.org_member == true;
+}
+function hasRole(role) {
+  return signedIn() && role in request.auth.token.flamingo.roles;
+}
+// Caller is the agent or a human participant of AgentSession `sessionId`.
+function inSession(sessionId) {
+  let session = request.auth.token.flamingo.session;
+  return signedIn() && session != null && session.id == sessionId;
+}
+
+// Private per-user documents.
+match /users/{userId}/notes/{noteId} {
+  allow read, write: if signedIn() && request.auth.uid == userId;
+}
+
+// Session-scoped tasks: participants work on them, only moderators may set `approved`.
+match /sessions/{sessionId}/tasks/{taskId} {
+  allow read, create: if inSession(sessionId);
+  allow update: if (inSession(sessionId)
+      || resource.flamingo.owner_id == request.auth.uid
+      || resource.data.assigneeId == request.auth.uid)
+    && (hasRole('moderator')
+      || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approved']));
+  allow delete: if signedIn() && resource.flamingo.owner_id == request.auth.uid;
+}
+
+// Shared projects: membership lives in the document itself.
+match /projects/{projectId} {
+  allow read: if signedIn() && request.auth.uid in resource.data.members;
+  allow create: if signedIn() && request.auth.uid in request.resource.data.members;
+  allow update, delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+
+  // Subcollections do not inherit: look the parent up with get().
+  match /files/{fileId} {
+    allow read, write: if signedIn()
+      && request.auth.uid in get(/projects/$(projectId)).data.members;
+  }
+}
+
+// Collection-group queries over every `comments` subcollection.
+match /{path=**}/comments/{commentId} {
+  allow read: if isOrgMember();
+}
+
+// Admins are listed in their own collection.
+match /audit/{entryId} {
+  allow read: if signedIn() && exists(/admins/$(request.auth.uid));
+}
+```
+
+### Common Patterns
+
+| Need | Rules expression |
+| :--- | :--- |
+| Signed-in org member | `request.auth.token.flamingo.org_member == true` |
+| Record creator | `resource.flamingo.owner_id == request.auth.uid` |
+| Role | `'editor' in request.auth.token.flamingo.roles` |
+| AgentSession from path `{sessionId}` | `request.auth.token.flamingo.session.id == sessionId` |
+| Caller's own subtree `{userId}` | `request.auth.uid == userId` |
+| Per-document access list | Store `members`/`ownerId` in the document and check `request.auth.uid in resource.data.members`, or `get()` a membership document |
+| Write-protected fields | `!request.resource.data.diff(resource.data).affectedKeys().hasAny(['approved'])` or `.hasOnly(['title', 'done'])` |
+| Hidden (read-protected) fields | Move them to a separate document or subcollection with stricter rules — rules allow or deny whole documents and cannot hide individual fields |
+
+### Rules Bundle, JSON AST & Indexes
+
+- A rules bundle is `{ rules, indexes, unindexedFields }`. `rules` is the source text **or** its JSON AST (`RulesetAst` = `{ functions, matches }`, schema in `packages/protocol/src/rules-ast.ts`). A JSON AST is printed to canonical source and stored as text; comments survive only when you submit text.
+- `unindexedFields` exempts large fields from automatic single-field indexing: `[{ "match": "flamingo:pages/{pageId}", "fields": ["body"] }]`.
+- `rules_get` returns `{ version, rules: <source>, ast: <JSON AST>, indexes, unindexedFields }`.
+- `rules_plan` validates a bundle without applying it: `{ valid, diagnostics: [{ message, line, column }], indexCount, unindexedFieldCount }`.
+- `rules_apply` with invalid rules fails with `INVALID_RULES` (`400`, `details.diagnostics`).
+- CLI: `flamingo rules pull [--out flamingo.rules] [--indexes flamingo.indexes.json]`, `flamingo rules plan|push <rules> [--indexes file] [--checkpoint]` (`<rules>` is source, or a JSON AST if it ends in `.json`; without `--indexes` the current indexes are kept), `flamingo rules ast <rules>`, and `flamingo rules fmt <rules>` (offline).
+
+---
+
+## Superadmins
+
+Platform operators listed in `BOUNCER_ADMINS` (Worker var, comma-separated emails) are **superadmins**. Bouncer marks them with a signed `admin_hash` claim (`SHA-256("bouncer:admin:v1:<origin>:<email>")`), so Flamingo recognizes them without ever seeing the email. `/auth/me` reports `user.superadmin`.
+
+The superadmin API works across every organization and accepts a Bouncer browser session or `Authorization: Bearer <token>` with a Bouncer user **ID token** (audience `<origin>`) or access token (resource `<origin>/mcp`) that carries `admin_hash` — e.g. obtained with Bouncer's device-authorization grant (`/oauth/device_authorization` with `client_id = <origin>` and a `bouncer_policy` listing the admin hashes; Bouncer binds `admin_hash` into the ID token), so CLIs and agents can act as a superadmin after one browser approval:
+
+| Route | Purpose |
+| :--- | :--- |
+| `GET /v1/superadmin/me` | `{ superadmin: true, userId }` (403 otherwise) |
+| `GET /v1/superadmin/orgs/:orgId/databases` | Databases of any organization |
+| `PUT` / `DELETE /v1/superadmin/orgs/:orgId/databases/:databaseId/template` | Publish a database as a template (`{ title, description, visibility: "org" \| "public" }`) or unpublish it. Public templates can be promoted under slugs with the `FEATURED_TEMPLATES` var (`{ "<slug>": "<orgId>/<databaseId>" }`), which powers one-click `GET /templates/<slug>/use` links. |
+| `POST /v1/superadmin/orgs/:orgId/databases/:databaseId/sql` | `{ statements: [{ sql, params? }] }` run in one transaction against that `DatabaseDO`'s SQLite; returns each statement's rows. For manual maintenance. |
+
+## Agent Verification Tools (No Silent Failures)
+
+Unlike Postgres RLS (which silently returns `[]` on denied access), Flamingo gives explicit diagnostics:
+
+- **`RULE_DENIED` (`403`):** `details: { path, method, evaluations }` — each evaluation is `{ match, methods, line, column, result, error? }` with a database-relative `match` such as `/sessions/{sessionId}/tasks/{taskId}` (evaluations are omitted for anonymous callers). Message, e.g. `Operation 'get' on 'things/t1' denied by rules: no 'allow get' condition evaluated to true.`
+- **`rules_test` (RPC, MCP & Inspector Rules Playground):** `{ method, path, rules?, auth?, resource?, requestData? }` → `{ allowed, bypass: 'developer' | null, evaluations, diagnostics }`. `rules` tests a draft source instead of the active rules. `auth: null` simulates an anonymous caller; `{ principalType, uid, roles, orgMember, claims, session }` simulates a principal; omitted means the caller. `resource: { data, ownerId?, sessionId? } | null` is the stored document.
+- **`security_audit` (RPC, Inspector & MCP):** Audit of the rules source. Fails on compile errors, unconditional/`true` writes, and an unconditional public read on a top-level `match /{document=**}` catch-all; warns on other unconditional public reads outside `flamingo:pages`, writes gated only on `request.auth != null`, and rulesets with no `allow` statements. Each check carries its `line`.

@@ -1,0 +1,57 @@
+# Errors & Self-Healing Recovery Contract
+
+Every HTTP response (`4xx`/`5xx`), LiveQuery error frame, and MCP tool failure returns the exact same JSON error envelope so agents can recover programmatically without guessing.
+
+## Canonical Error Envelope
+
+```json
+{
+  "error": {
+    "code": "RULE_DENIED",
+    "message": "Operation 'update' on 'sessions/ses_1/tasks/rec_9' denied by rules: no 'allow update' condition evaluated to true.",
+    "retryable": false,
+    "details": {
+      "path": "sessions/ses_1/tasks/rec_9",
+      "method": "update",
+      "evaluations": [
+        {
+          "match": "/sessions/{sessionId}/tasks/{taskId}",
+          "methods": ["update"],
+          "line": 24,
+          "column": 3,
+          "result": false
+        }
+      ]
+    },
+    "hint": "Call rules_test with the current auth and record to verify permissions."
+  }
+}
+```
+
+## Canonical Error Code Table
+
+| Code | HTTP | Retryable | Meaning | Agent Recovery Action |
+| :--- | :--- | :--- | :--- | :--- |
+| `UNAUTHENTICATED` | 401 | No | Missing, malformed, or invalid OIDC JWT / OAuth 2.1 token / key. | Refresh OAuth 2.1 / OIDC token and retry. |
+| `TOKEN_EXPIRED` | 401 | Yes | JWT or WebSocket auth token expired (`exp` passed). | Re-issue token (or send `{ op: "auth", token }` on WS) and retry. |
+| `FORBIDDEN_SCOPE` | 403 | No | Caller lacks required OAuth scope or `MemberDO` database grant. | Inspect `details.requiredScope`; request a token with that scope or escalate to a human admin. |
+| `TENANT_MISMATCH` | 403 | No | Token `tenantId` does not match target `DatabaseDO` owning tenant. | Verify `tenantId` and `databaseId` via `tenant_overview`. |
+| `SESSION_FORBIDDEN` | 403 | No | Caller is neither the `AgentSession`'s `agentId` nor in `participants` (or wrote `$identity: true` without an active session). | Add participant via `sessions_manage` or bind an active `sessionId`. |
+| `IDENTITY_FORGERY` | 403 | No | Submitted `$identity` value failed Ed25519 signature or AES-256-GCM AAD verification (forged, tampered, or copied across records/fields). | Write `{ "$identity": true }` (or `op.identity()`) inside an active `AgentSession`. |
+| `RULE_DENIED` | 403 | No | No matching `allow` statement in the database's Security Rules evaluated to `true`. For queries and LiveQuery subscriptions: at least one matching document fails `allow list` (rules are not filters). | Inspect `details.evaluations` (`match`, `line`, `result`, `error`; omitted for anonymous callers); for queries, add a `where` filter so every matching document satisfies `allow list`; verify with `rules_test` before modifying data or rules. |
+| `NOT_FOUND` | 404 | No | Database, record, asset, session, or checkpoint does not exist. | Verify path/ID via `records_query` or `tenant_overview`. |
+| `VERSION_CONFLICT` | 409 | Yes | `ifVersion` did not match current record version. | Re-read latest record (`get`), merge changes, retry with updated `ifVersion`. |
+| `IDEMPOTENCY_CONFLICT` | 409 | No | `Idempotency-Key` reused with a different request payload hash. | Generate a new `Idempotency-Key` for distinct mutations. |
+| `REF_RESTRICTED` | 409 | No | Record deletion blocked by an incoming `$ref` with `$onDelete: "restrict"`. | Inspect `details.referencingPaths`; delete or unlink referencing records first. |
+| `INVALID_QUERY` | 400 | No | Unsupported operator, >10 `$or` branches, >30 `$in` items, or invalid path. | Fix query AST per [docs/data-model.md](data-model.md). |
+| `INVALID_RULES` | 400 | No | `rules_apply` received rules that fail to parse or compile. | Fix each `details.diagnostics` entry (`message`, `line`, `column`), re-validate with `rules_plan`, then retry `rules_apply`. |
+| `INDEX_REQUIRED` | 400 | No | Multi-field range/order query requires a composite index. | Pass `details.requiredIndex` into `rules_plan` → `rules_apply`, then re-run query. |
+| `DOCUMENT_TOO_LARGE` | 413 | No | Serialized JSON record exceeds 1 MiB. | Move binary/large payload to an `$asset` via [docs/assets.md](assets.md). |
+| `ASSET_TOO_LARGE` | 413 | No | Proxy upload (`/assets/upload`) exceeded 1 MiB limit. | Switch to 2-phase presigned upload (`/assets/intents` → direct R2 PUT). |
+| `ASSET_NOT_UPLOADED` | 400 | Yes | Record references a `staging` `$asset` not yet present in R2 (`head()` miss) or size mismatch. | Complete the R2 PUT to `uploadUrl` (or re-request intent if expired) before committing record. |
+| `QUOTA_EXCEEDED` | 429 | Yes* | Tenant, database, or agent op/storage quota cap reached. | Inspect `details.{metric, used, limit, resetsAt}` and `usage_report`; halt loop until `resetsAt` or quota increase. |
+| `RATE_LIMITED` | 429 | Yes | Burst rate limit exceeded. | Respect `Retry-After` header with exponential backoff + jitter. |
+| `STORAGE_LIMIT_EXCEEDED` | 507 | No | `DatabaseDO` reached its 10 GiB SQLite ceiling (`SQLITE_FULL`). | Delete obsolete records/assets or shard into a new `DatabaseDO` via `database_create`. |
+| `API_NOT_CONNECTED` | 409 | No | An OAuth outside API (`flamingo:apis`) has no connection for the caller (`details.apiId`). | In a page call `site.apis.connect(apiId)` from a click handler; otherwise open the API's `connectUrl` from `GET .../apis`. |
+| `UPSTREAM_UNAVAILABLE` | 502 | Yes | An outside API, OAuth token endpoint, or the npm CDN could not be reached. | Retry with exponential backoff. |
+| `INTERNAL_ERROR` | 500 | Yes | Unexpected runtime or transient DO/R2 failure. | Retry idempotently using the same `Idempotency-Key` (max 3 attempts with backoff). |

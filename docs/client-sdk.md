@@ -1,0 +1,172 @@
+# TypeScript Client SDK (`@flamingo/client`)
+
+`@flamingo/client` is a universal TypeScript SDK (Browser, Node, Bun, Deno, Cloudflare Workers) built on **`capnweb`** object-capability RPC (promise pipelining over HTTP batch), standard `fetch` for `<1 MiB` binary uploads, and `WebSocket` for hibernating LiveQuery.
+
+## Client Initialization
+
+### Direct Client (`createClient`)
+```ts
+import { createClient, Asset, op, ref } from '@flamingo/client';
+
+const db = createClient({
+  url: 'https://api.flamingo.dev',
+  tenantId: 'tnt_01J9X...',
+  databaseId: 'db_01J9X...',
+  // Provide an async token getter (OIDC JWT, OAuth 2.1 access token, or agent key)
+  getToken: async () => authProvider.getAccessToken(),
+  // Optional: bind all requests & LiveQuery to a first-class AgentSession
+  sessionId: 'ses_01J9W...',
+});
+```
+
+### Hosted Site Client (`createSiteClient` for `flamingo:pages`)
+Pages served from a database's `flamingo:pages` collection run in a sandboxed iframe with no network access and no cookies. Flamingo's shell page frames them and is their only channel out: `createSiteClient()` performs a `postMessage` handshake, receives a `MessagePort`, and speaks Cap'n Web RPC to the shell's `SiteBridge`, which acts as the viewer (session cookie when it belongs to the site's org, else anonymous) within this one database (`root.site()`: data plane only, no admin, no `flamingo:` writes).
+```ts
+import { createSiteClient } from '/__flamingo/client.js';
+
+const { db, site } = await createSiteClient();
+site.viewer;                                       // { uid, name, principalType }
+await site.fetch('https://api.github.com/user');   // outside API installed in flamingo:apis
+await site.apis.connect('github');                 // Flamingo-run OAuth: the shell opens the popup
+await site.download(csv, 'tasks.csv', 'text/csv');  // pages cannot start downloads themselves
+```
+
+## Optional Client-Side Type Safety (Standard Schema)
+
+Documents are schemaless on the server; attach optional compile-time + runtime validation on the client using any Standard Schema library (Zod, Valibot, ArkType):
+
+```ts
+import { z } from 'zod';
+
+const TaskSchema = z.object({
+  title: z.string().min(1),
+  status: z.enum(['open', 'in_progress', 'done']),
+  priority: z.number().int().min(1).max(5),
+  assignee: z.string().optional(),
+});
+
+const tasks = db.collection('sessions/ses_01J9W/tasks', { schema: TaskSchema });
+```
+
+## Reading & Querying
+
+```ts
+// Single document (auto-expands $asset fields into signed GET URLs)
+const task = await tasks.get('rec_01J9X...');
+
+// Filtered, sorted, cursor-paginated query
+const page = await tasks.query({
+  where: {
+    status: { $eq: 'open' },
+    priority: { $gte: 3 },
+  },
+  orderBy: [{ field: 'priority', dir: 'desc' }],
+  limit: 25,
+  explain: false,
+});
+// page = { records, nextCursor, ops: { read: 12, remaining: 98420 } }
+
+// Collection-group query across all nested "tasks" subcollections
+const allOpen = await db.collectionGroup('tasks').query({
+  where: { status: { $eq: 'open' } },
+  limit: 25,
+});
+```
+
+## Writing, Atomic Ops, Assets & Batches
+
+```ts
+// Create with transparent Asset upload & $ref link
+const created = await tasks.create(
+  {
+    title: 'Generate quarterly chart',
+    status: 'open',
+    priority: 4,
+    // SDK handles intent -> direct R2 PUT (or <1MB proxy) -> record commit automatically
+    specFile: Asset.fromFile(file),
+    parentGoal: ref('goals/rec_01J8A', { onDelete: 'cascade' }),
+    analyticsDb: dbRef('db_01J9Z', { path: 'reports/q4' }),
+  },
+  { idempotencyKey: 'create-q4-chart-task' }
+);
+
+// Atomic update with optimistic concurrency & unforgeable $identity stamp
+await tasks.update(
+  created.id,
+  {
+    attempts: op.inc(1),
+    tags: op.addUnique(['finance']),
+    touchedAt: op.serverTimestamp(),
+    signedBy: op.identity(), // requires active AgentSession; sealed & verified by DatabaseDO
+  },
+  { ifVersion: created.version, idempotencyKey: 'touch-q4-1' }
+);
+
+// Verify a sealed $identity value (or record.createdBy / record.updatedBy)
+const check = await db.verifyIdentity(created.createdBy!, {
+  path: created.path,
+  field: '_createdBy',
+});
+
+// Atomic multi-document batch (up to 100 ops in one DatabaseDO transactionSync)
+await db.batch(
+  [
+    tasks.opCreate({ title: 'Step 1', status: 'open', priority: 1 }),
+    tasks.opUpdate(created.id, { status: 'in_progress' }),
+  ],
+  { idempotencyKey: 'batch-init-1' }
+);
+```
+
+## Reactive LiveQuery Subscriptions
+
+```ts
+const unsub = tasks.subscribe(
+  {
+    where: { status: { $eq: 'open' } },
+    includeInitial: true,
+  },
+  {
+    onSnapshot: (records) => console.log('initial', records.length),
+    onCreate: (rec) => console.log('created', rec.id),
+    onEnter: (rec) => console.log('entered query', rec.id),
+    onLeave: (rec) => console.log('left query', rec.id),
+    onUpdate: (rec, prev) => console.log('updated', rec.id, prev.version, '->', rec.version),
+    onDelete: (rec) => console.log('deleted', rec.id),
+    onError: (err) => console.error(err.code, err.hint),
+  }
+);
+
+// Later
+unsub();
+```
+
+## Agent Sessions API
+
+```ts
+const session = await db.sessions.create({
+  agentId: 'agt_planner',
+  participants: ['usr_alice'], // 0..N human participants
+  metadata: { topic: 'Q4 roadmap' },
+});
+
+await db.sessions.addParticipant(session.id, 'usr_bob');
+await db.sessions.close(session.id);
+```
+
+## Structured Error Handling
+
+All SDK methods throw `FlamingoError`, a typed subclass of `Error` matching [docs/errors.md](errors.md):
+
+```ts
+import { isFlamingoError } from '@flamingo/client';
+
+try {
+  await tasks.update(id, { status: 'done' }, { ifVersion: 2 });
+} catch (err) {
+  if (isFlamingoError(err) && err.code === 'VERSION_CONFLICT') {
+    const latest = await tasks.get(id);
+    // re-apply against latest.version
+  }
+}
+```

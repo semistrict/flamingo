@@ -1,0 +1,1764 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Link, useRouter } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
+import {
+  ArrowLeft,
+  Braces,
+  Clock,
+  Database,
+  ExternalLink,
+  FileEdit,
+  FolderOpen,
+  Globe,
+  HardDrive,
+  History,
+  KeyRound,
+  Layers,
+  ListTree,
+  Loader2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Users,
+} from "lucide-react";
+import {
+  RESERVED_PAGES_COLLECTION,
+  type LiveQueryServerFrame,
+  type PresenceViewer,
+  type RecordEnvelope,
+} from "@flamingo/protocol";
+import { RulesEditor } from "@/components/rules-editor";
+import {
+  createInspectorCheckpoint,
+  createInspectorRecord,
+  deleteInspectorRecord,
+  listCollectionRecords,
+  rollbackInspectorCheckpoint,
+  updateInspectorRecord,
+  type InspectorOverviewDto,
+  type InspectorRecordItem,
+} from "@/server/inspector-fns.ts";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { toastManager } from "@/components/ui/toast";
+import { CopyButton } from "@/components/copy-button";
+import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
+
+interface DatabaseInspectorProps {
+  overview: InspectorOverviewDto;
+  initialCollection: string | null;
+  initialRecords: InspectorRecordItem[];
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function shortId(val: string, max = 18): string {
+  return val.length > max ? `${val.slice(0, max)}…` : val;
+}
+
+function parseJsonSafe(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function envelopeToInspectorItem(rec: RecordEnvelope): InspectorRecordItem {
+  const data = rec.data ?? {};
+  const route = typeof data.route === "string" ? data.route : null;
+  const preferredKeys = ["title", "name", "route", "status", "summary", "text", "contentType"];
+  const parts: string[] = [];
+  for (const key of preferredKeys) {
+    const val = data[key];
+    if (typeof val === "string" && val.trim()) {
+      parts.push(`${key}: ${val.trim().slice(0, 60)}`);
+    } else if (typeof val === "number" || typeof val === "boolean") {
+      parts.push(`${key}: ${String(val)}`);
+    }
+    if (parts.length >= 3) break;
+  }
+  if (parts.length === 0) {
+    for (const k of Object.keys(data).slice(0, 4)) {
+      const v = data[k];
+      const rendered =
+        typeof v === "string"
+          ? v.slice(0, 40)
+          : typeof v === "number" || typeof v === "boolean"
+            ? String(v)
+            : v === null
+              ? "null"
+              : Array.isArray(v)
+                ? `[${v.length}]`
+                : "{…}";
+      parts.push(`${k}: ${rendered}`);
+    }
+  }
+  return {
+    id: rec.id,
+    path: rec.path,
+    collection: rec.collection,
+    version: rec.version,
+    dataJson: JSON.stringify(data, null, 2),
+    preview: parts.length > 0 ? parts.join(" · ") : "{}",
+    route,
+    ownerId: rec.ownerId ?? null,
+    sessionId: rec.sessionId ?? null,
+    createdByLabel: rec.createdBy
+      ? `${rec.createdBy.actorType}:${rec.createdBy.actorId}`
+      : null,
+    updatedByLabel: rec.updatedBy
+      ? `${rec.updatedBy.actorType}:${rec.updatedBy.actorId}`
+      : null,
+    createdAt: rec.createdAt,
+    updatedAt: rec.updatedAt,
+  };
+}
+
+export function DatabaseInspector({
+  overview,
+  initialCollection,
+  initialRecords,
+}: DatabaseInspectorProps) {
+  const router = useRouter();
+  const listRecordsFn = useServerFn(listCollectionRecords);
+  const createRecordFn = useServerFn(createInspectorRecord);
+  const updateRecordFn = useServerFn(updateInspectorRecord);
+  const deleteRecordFn = useServerFn(deleteInspectorRecord);
+  const createCheckpointFn = useServerFn(createInspectorCheckpoint);
+  const rollbackCheckpointFn = useServerFn(rollbackInspectorCheckpoint);
+
+  const db = overview.database;
+  const siteBaseUrl = `/sites/${encodeURIComponent(db.tenantId)}/${encodeURIComponent(db.id)}`;
+
+  const [selectedCollection, setSelectedCollection] = useState<string | null>(initialCollection);
+  const [records, setRecords] = useState<InspectorRecordItem[]>(initialRecords);
+  const [selectedPath, setSelectedPath] = useState<string | null>(initialRecords[0]?.path ?? null);
+  const [detailMode, setDetailMode] = useState<"fields" | "json">("fields");
+  const [loadingRecords, setLoadingRecords] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  // Inline JSON Editor state for the selected record
+  const [editJson, setEditJson] = useState(initialRecords[0]?.dataJson ?? "");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  // Create Record Dialog
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newCollection, setNewCollection] = useState(initialCollection ?? "items");
+  const [newId, setNewId] = useState("");
+  const [newDataJson, setNewDataJson] = useState('{\n  "title": "Hello Flamingo"\n}');
+  const [savingNew, setSavingNew] = useState(false);
+  const [newError, setNewError] = useState<string | null>(null);
+
+  // Delete Record Dialog
+  const [deleteTarget, setDeleteTarget] = useState<InspectorRecordItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // Asset Partial Edit (Find/Replace) Dialog
+  const [assetEditTarget, setAssetEditTarget] = useState<{
+    record: InspectorRecordItem;
+    field: string;
+    assetId: string;
+  } | null>(null);
+
+  // Checkpoints (PITR)
+  const [checkpoints, setCheckpoints] = useState(overview.checkpoints ?? []);
+  const [checkpointLabel, setCheckpointLabel] = useState("");
+  const [creatingCheckpoint, setCreatingCheckpoint] = useState(false);
+  const [rollbackTarget, setRollbackTarget] = useState<
+    NonNullable<InspectorOverviewDto["checkpoints"]>[number] | null
+  >(null);
+  const [rollingBack, setRollingBack] = useState(false);
+
+  // Live Realtime WebSocket Streaming state
+  const [liveStatus, setLiveStatus] = useState<"connecting" | "live" | "reconnecting">("connecting");
+  const [liveSeq, setLiveSeq] = useState(db.seq);
+  const [livePresence, setLivePresence] = useState<PresenceViewer[]>(overview.activePresence);
+  const [flashedPaths, setFlashedPaths] = useState<Map<string, "create" | "update">>(() => new Map());
+  const [externalConflictVersion, setExternalConflictVersion] = useState<number | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const selectedCollectionRef = useRef<string | null>(selectedCollection);
+  const selectedPathRef = useRef<string | null>(selectedPath);
+  const isDirtyRef = useRef(false);
+
+  useEffect(() => {
+    setLiveSeq((prev) => Math.max(prev, db.seq));
+  }, [db.seq]);
+
+  const dataCollections = useMemo(
+    () => overview.collections.filter((c) => !c.path.startsWith("flamingo/")),
+    [overview.collections],
+  );
+  const systemCollections = useMemo(
+    () => overview.collections.filter((c) => c.path.startsWith("flamingo/")),
+    [overview.collections],
+  );
+
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return records;
+    return records.filter(
+      (r) =>
+        r.id.toLowerCase().includes(q) ||
+        r.path.toLowerCase().includes(q) ||
+        r.preview.toLowerCase().includes(q) ||
+        r.dataJson.toLowerCase().includes(q),
+    );
+  }, [records, searchQuery]);
+
+  const selectedRecord = useMemo(
+    () => records.find((r) => r.path === selectedPath) ?? filteredRecords[0] ?? null,
+    [records, selectedPath, filteredRecords],
+  );
+
+  const selectedParsedData = useMemo(
+    () => (selectedRecord ? parseJsonSafe(selectedRecord.dataJson) : null),
+    [selectedRecord],
+  );
+
+  const isDirty = selectedRecord !== null && editJson !== selectedRecord.dataJson;
+
+  selectedCollectionRef.current = selectedCollection;
+  selectedPathRef.current = selectedRecord?.path ?? null;
+  isDirtyRef.current = isDirty;
+
+  useEffect(() => {
+    if (!selectedRecord) {
+      setExternalConflictVersion(null);
+      return;
+    }
+    if (!isDirty) {
+      setEditJson(selectedRecord.dataJson);
+      setEditError(null);
+      setExternalConflictVersion(null);
+    }
+  }, [selectedRecord?.path, selectedRecord?.version]);
+
+  // Connect to DatabaseDO hibernating WebSocket for live record updates & live presence
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let closed = false;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let backoffMs = 1000;
+
+    const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${wsProto}//${window.location.host}/v1/orgs/${encodeURIComponent(db.tenantId)}/dbs/${encodeURIComponent(db.id)}/realtime`;
+
+    const flashPath = (path: string, kind: "create" | "update") => {
+      setFlashedPaths((prev) => {
+        const next = new Map(prev);
+        next.set(path, kind);
+        return next;
+      });
+      setTimeout(() => {
+        setFlashedPaths((prev) => {
+          if (!prev.has(path)) return prev;
+          const next = new Map(prev);
+          next.delete(path);
+          return next;
+        });
+      }, 2400);
+    };
+
+    const sendSubscribe = (ws: WebSocket, collection: string | null) => {
+      if (!collection || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(
+        JSON.stringify({
+          op: "subscribe",
+          subId: "insp_col",
+          collection,
+          collectionGroup: false,
+          limit: 100,
+          includeInitial: false,
+        }),
+      );
+    };
+
+    const connect = () => {
+      if (closed) return;
+      setLiveStatus((prev) => (prev === "live" ? "reconnecting" : "connecting"));
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+      wsRef.current = ws;
+
+      ws.addEventListener("open", () => {
+        backoffMs = 1000;
+        ws.send(JSON.stringify({ op: "presence", page: "/inspector" }));
+        sendSubscribe(ws, selectedCollectionRef.current);
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ op: "ping" }));
+          }
+        }, 25000);
+      });
+
+      ws.addEventListener("message", (ev) => {
+        let msg: LiveQueryServerFrame;
+        try {
+          msg = JSON.parse(String(ev.data)) as LiveQueryServerFrame;
+        } catch {
+          return;
+        }
+        if (msg.op === "subscribed") {
+          setLiveStatus("live");
+        } else if (msg.op === "presence") {
+          setLiveStatus("live");
+          setLivePresence(msg.viewers);
+        } else if (msg.op === "event") {
+          setLiveStatus("live");
+          setLiveSeq((prev) => Math.max(prev, msg.seq));
+          const item = envelopeToInspectorItem(msg.record);
+          if (item.collection !== selectedCollectionRef.current) return;
+
+          if (msg.event === "delete" || msg.event === "leave") {
+            setRecords((prev) => prev.filter((r) => r.path !== item.path));
+          } else {
+            setRecords((prev) => {
+              const exists = prev.some((r) => r.path === item.path);
+              return exists
+                ? prev.map((r) => (r.path === item.path ? item : r))
+                : [item, ...prev];
+            });
+            flashPath(item.path, msg.event === "create" || msg.event === "enter" ? "create" : "update");
+            if (item.path === selectedPathRef.current && isDirtyRef.current) {
+              setExternalConflictVersion(item.version);
+            }
+          }
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (wsRef.current === ws) wsRef.current = null;
+        if (!closed) {
+          setLiveStatus("reconnecting");
+          scheduleReconnect();
+        }
+      });
+    };
+
+    const scheduleReconnect = () => {
+      if (closed || retryTimer) return;
+      const delay = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, 10000);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        connect();
+      }, delay);
+    };
+
+    connect();
+
+    return () => {
+      closed = true;
+      if (pingTimer) clearInterval(pingTimer);
+      if (retryTimer) clearTimeout(retryTimer);
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          wsRef.current.close(1000, "unmount");
+        } catch {
+          // ignore
+        }
+      }
+      wsRef.current = null;
+    };
+  }, [db.tenantId, db.id]);
+
+  // Re-subscribe live WebSocket whenever the user switches collections
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ op: "unsubscribe", subId: "insp_col" }));
+    if (selectedCollection) {
+      ws.send(
+        JSON.stringify({
+          op: "subscribe",
+          subId: "insp_col",
+          collection: selectedCollection,
+          collectionGroup: false,
+          limit: 100,
+          includeInitial: false,
+        }),
+      );
+    }
+  }, [selectedCollection]);
+
+  async function selectCollection(colPath: string, preferPath?: string) {
+    setSelectedCollection(colPath);
+    setLoadingRecords(true);
+    try {
+      const res = await listRecordsFn({ data: { databaseId: db.id, collection: colPath } });
+      if (!res.ok) {
+        toastManager.add({
+          title: "Failed to load collection",
+          description: res.error,
+          type: "error",
+        });
+        setRecords([]);
+        setSelectedPath(null);
+        return;
+      }
+      setRecords(res.records);
+      const next =
+        (preferPath && res.records.find((r) => r.path === preferPath)?.path) ??
+        res.records[0]?.path ??
+        null;
+      setSelectedPath(next);
+    } finally {
+      setLoadingRecords(false);
+    }
+  }
+
+  async function refreshAll() {
+    setRefreshing(true);
+    try {
+      await router.invalidate();
+      if (selectedCollection) {
+        const res = await listRecordsFn({
+          data: { databaseId: db.id, collection: selectedCollection },
+        });
+        if (res.ok) {
+          setRecords(res.records);
+          if (selectedPath && !res.records.some((r) => r.path === selectedPath)) {
+            setSelectedPath(res.records[0]?.path ?? null);
+          }
+        }
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function openCreateDialog() {
+    setNewCollection(selectedCollection ?? "items");
+    setNewId("");
+    setNewDataJson('{\n  "title": "New item"\n}');
+    setNewError(null);
+    setCreateOpen(true);
+  }
+
+  async function handleCreateRecord(e: FormEvent) {
+    e.preventDefault();
+    if (!newCollection.trim() || savingNew) return;
+    setSavingNew(true);
+    setNewError(null);
+    try {
+      const res = await createRecordFn({
+        data: {
+          databaseId: db.id,
+          collection: newCollection.trim(),
+          id: newId.trim() || undefined,
+          dataJson: newDataJson,
+        },
+      });
+      if (!res.ok) {
+        setNewError(res.error);
+        return;
+      }
+      setCreateOpen(false);
+      toastManager.add({ title: `Created ${res.record.path}`, type: "success" });
+      await router.invalidate();
+      await selectCollection(res.record.collection, res.record.path);
+    } finally {
+      setSavingNew(false);
+    }
+  }
+
+  async function handleSaveInlineEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedRecord || savingEdit) return;
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const res = await updateRecordFn({
+        data: {
+          databaseId: db.id,
+          path: selectedRecord.path,
+          dataJson: editJson,
+          ifVersion: selectedRecord.version,
+        },
+      });
+      if (!res.ok) {
+        setEditError(res.error);
+        return;
+      }
+      setRecords((prev) => prev.map((r) => (r.path === res.record.path ? res.record : r)));
+      setEditJson(res.record.dataJson);
+      toastManager.add({
+        title: `Saved ${res.record.path} (v${res.record.version})`,
+        type: "success",
+      });
+      await router.invalidate();
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      const res = await deleteRecordFn({
+        data: { databaseId: db.id, path: deleteTarget.path },
+      });
+      if (!res.ok) {
+        toastManager.add({ title: "Delete failed", description: res.error, type: "error" });
+        return;
+      }
+      const remaining = records.filter((r) => r.path !== deleteTarget.path);
+      setRecords(remaining);
+      if (selectedPath === deleteTarget.path) {
+        setSelectedPath(remaining[0]?.path ?? null);
+      }
+      toastManager.add({ title: `Deleted ${deleteTarget.path}`, type: "success" });
+      setDeleteTarget(null);
+      await router.invalidate();
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  function formatJsonEditor(
+    current: string,
+    setter: (v: string) => void,
+    onError: (m: string) => void,
+  ) {
+    try {
+      const parsed = JSON.parse(current);
+      setter(JSON.stringify(parsed, null, 2));
+      onError("");
+    } catch (err) {
+      onError(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async function handleCreateCheckpoint(e: FormEvent) {
+    e.preventDefault();
+    if (creatingCheckpoint) return;
+    setCreatingCheckpoint(true);
+    try {
+      const res = await createCheckpointFn({
+        data: { databaseId: db.id, label: checkpointLabel.trim() || undefined },
+      });
+      if (!res.ok) {
+        toastManager.add({ title: "Checkpoint failed", description: res.error, type: "error" });
+        return;
+      }
+      setCheckpoints((prev) => [res.checkpoint, ...prev]);
+      setCheckpointLabel("");
+      toastManager.add({
+        title: "Created PITR checkpoint",
+        description: res.checkpoint.checkpointId,
+        type: "success",
+      });
+    } finally {
+      setCreatingCheckpoint(false);
+    }
+  }
+
+  async function handleConfirmRollback() {
+    if (!rollbackTarget || rollingBack) return;
+    setRollingBack(true);
+    try {
+      const res = await rollbackCheckpointFn({
+        data: { databaseId: db.id, checkpointId: rollbackTarget.checkpointId },
+      });
+      if (!res.ok) {
+        toastManager.add({ title: "Rollback failed", description: res.error, type: "error" });
+        return;
+      }
+      toastManager.add({
+        title: `Restored checkpoint ${rollbackTarget.checkpointId}`,
+        type: "success",
+      });
+      setRollbackTarget(null);
+      await refreshAll();
+    } finally {
+      setRollingBack(false);
+    }
+  }
+
+  const busyBar = refreshing || loadingRecords || savingNew || savingEdit || deleting;
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      {busyBar && (
+        <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
+      )}
+
+      {/* Full-width Studio Top Header */}
+      <header className="sticky top-0 z-30 border-b border-border bg-background/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-5 py-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button variant="outline" size="sm" render={<Link to="/" />}>
+              <ArrowLeft className="size-3.5" />
+              <span>Console</span>
+            </Button>
+            <span className="text-muted-foreground/40">/</span>
+            <div className="flex items-center gap-2">
+              <span className="text-lg" aria-hidden="true">
+                🦩
+              </span>
+              <h1 className="text-base font-bold tracking-tight">{db.name}</h1>
+              <Badge variant="outline" className="hidden font-mono text-[11px] sm:inline-flex">
+                {db.id}
+              </Badge>
+              <CopyButton value={db.id} label="Copy ID" />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="hidden items-center gap-1.5 rounded-lg border border-border/80 bg-card/70 px-2.5 py-1 text-xs text-muted-foreground lg:flex">
+              <span
+                className={`inline-flex items-center gap-1 font-medium ${
+                  liveStatus === "live" ? "text-emerald-300" : "text-amber-300"
+                }`}
+              >
+                <span
+                  className={`size-1.5 rounded-full ${
+                    liveStatus === "live" ? "bg-emerald-400" : "animate-pulse bg-amber-400"
+                  }`}
+                />
+                {liveStatus === "live"
+                  ? "Live"
+                  : liveStatus === "connecting"
+                    ? "Connecting…"
+                    : "Reconnecting…"}
+              </span>
+              <span className="text-border">·</span>
+              <span>
+                <strong className="text-foreground">{overview.totalRecords}</strong> records
+              </span>
+              <span className="text-border">·</span>
+              <span>
+                <strong className="text-foreground">{overview.collections.length}</strong>{" "}
+                collections
+              </span>
+              <span className="text-border">·</span>
+              <span className="font-mono">seq #{liveSeq}</span>
+              <span className="text-border">·</span>
+              <span>
+                <strong className="text-foreground">{livePresence.length}</strong> online
+              </span>
+            </div>
+
+            <Button variant="outline" size="sm" disabled={refreshing} onClick={refreshAll}>
+              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </Button>
+            <Button
+              size="sm"
+              render={<a href={`${siteBaseUrl}/`} target="_blank" rel="noreferrer" />}
+            >
+              <Globe className="size-3.5" />
+              <span>Open Site</span>
+              <ExternalLink className="size-3" />
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-5 py-4">
+        <Tabs defaultValue="records" className="flex flex-1 flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <TabsList className="flex-wrap">
+              <TabsTrigger value="records">
+                <Database className="size-3.5" />
+                Records
+              </TabsTrigger>
+              {overview.isDeveloper && (
+                <>
+                  <TabsTrigger value="rules">
+                    <ShieldCheck className="size-3.5" />
+                    Security Rules
+                  </TabsTrigger>
+                  <TabsTrigger value="checkpoints">
+                    <History className="size-3.5" />
+                    Checkpoints ({checkpoints.length})
+                  </TabsTrigger>
+                  <TabsTrigger value="internals">
+                    <Layers className="size-3.5" />
+                    Assets, Roles &amp; Indexes
+                  </TabsTrigger>
+                </>
+              )}
+            </TabsList>
+
+            <Button size="sm" onClick={openCreateDialog}>
+              <Plus className="size-3.5" />
+              <span>New Record</span>
+            </Button>
+          </div>
+
+          {/* TAB 1: Full-Height 3-Pane Studio Records Inspector */}
+          <TabsContent value="records" className="flex flex-1 flex-col">
+            <div className="grid flex-1 overflow-hidden rounded-xl border border-border bg-card/90 shadow-sm lg:min-h-[calc(100vh-170px)] lg:grid-cols-[220px_320px_1fr]">
+              {/* Pane 1: Collections */}
+              <aside className="flex flex-col border-b border-border bg-background/40 lg:border-r lg:border-b-0">
+                <div className="flex items-center justify-between border-b border-border/80 px-3.5 py-2.5">
+                  <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    Collections
+                  </span>
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {overview.collections.length}
+                  </span>
+                </div>
+
+                <div className="flex-1 space-y-4 overflow-y-auto p-2.5">
+                  {overview.collections.length === 0 ? (
+                    <div className="px-2 py-6 text-center text-xs text-muted-foreground">
+                      No collections yet.
+                      <div className="mt-2">
+                        <Button size="xs" onClick={openCreateDialog}>
+                          <Plus className="size-3" />
+                          Create Record
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {dataCollections.length > 0 && (
+                        <nav className="flex flex-col gap-1">
+                          {dataCollections.map((col) => {
+                            const active = col.path === selectedCollection;
+                            return (
+                              <button
+                                key={col.path}
+                                type="button"
+                                onClick={() => selectCollection(col.path)}
+                                className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                                  active
+                                    ? "bg-primary/15 font-medium text-pink-100 ring-1 ring-primary/35"
+                                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-2 truncate font-mono">
+                                  <FolderOpen className="size-3.5 shrink-0 opacity-80" />
+                                  <span className="truncate">{col.path}</span>
+                                </span>
+                                <Badge
+                                  variant="secondary"
+                                  className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
+                                >
+                                  {col.count}
+                                </Badge>
+                              </button>
+                            );
+                          })}
+                        </nav>
+                      )}
+
+                      {systemCollections.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="px-2 text-[10px] font-semibold tracking-wider text-muted-foreground/70 uppercase">
+                            Hosted Site
+                          </div>
+                          <nav className="flex flex-col gap-1">
+                            {systemCollections.map((col) => {
+                              const active = col.path === selectedCollection;
+                              return (
+                                <button
+                                  key={col.path}
+                                  type="button"
+                                  onClick={() => selectCollection(col.path)}
+                                  className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                                    active
+                                      ? "bg-primary/15 font-medium text-pink-100 ring-1 ring-primary/35"
+                                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                                  }`}
+                                >
+                                  <span className="flex min-w-0 items-center gap-2 truncate font-mono">
+                                    <Globe className="size-3.5 shrink-0 text-primary" />
+                                    <span className="truncate">{col.path}</span>
+                                  </span>
+                                  <Badge
+                                    variant="secondary"
+                                    className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
+                                  >
+                                    {col.count}
+                                  </Badge>
+                                </button>
+                              );
+                            })}
+                          </nav>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </aside>
+
+              {/* Pane 2: Documents List */}
+              <section className="flex flex-col border-b border-border bg-background/20 lg:border-r lg:border-b-0">
+                <div className="space-y-2 border-b border-border/80 px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-mono text-xs font-semibold text-foreground">
+                      {selectedCollection ?? "Documents"}
+                    </span>
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {filteredRecords.length}/{records.length}
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
+                    <Input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Filter documents…"
+                      className="h-7.5 pl-8 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex-1 divide-y divide-border/60 overflow-y-auto">
+                  {loadingRecords ? (
+                    <div className="flex items-center gap-2 px-4 py-8 text-xs text-muted-foreground">
+                      <Loader2 className="size-3.5 animate-spin" />
+                      <span>Loading {selectedCollection}…</span>
+                    </div>
+                  ) : filteredRecords.length === 0 ? (
+                    <div className="px-4 py-10 text-center text-xs text-muted-foreground">
+                      {records.length === 0
+                        ? "No documents in this collection."
+                        : "No documents match your filter."}
+                    </div>
+                  ) : (
+                    filteredRecords.map((rec) => {
+                      const isSelected = selectedRecord?.path === rec.path;
+                      const flashKind = flashedPaths.get(rec.path);
+                      return (
+                        <button
+                          key={rec.path}
+                          type="button"
+                          onClick={() => setSelectedPath(rec.path)}
+                          className={`flex w-full flex-col gap-1 px-3.5 py-2.5 text-left transition-colors ${
+                            flashKind === "create"
+                              ? "border-l-2 border-l-emerald-400 bg-emerald-500/15"
+                              : flashKind === "update"
+                                ? "border-l-2 border-l-amber-400 bg-amber-500/12"
+                                : isSelected
+                                  ? "border-l-2 border-l-primary bg-primary/10"
+                                  : "border-l-2 border-l-transparent hover:bg-muted/40"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <code className="truncate font-mono text-xs font-semibold text-foreground">
+                              {rec.id}
+                            </code>
+                            <Badge
+                              variant="outline"
+                              className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
+                            >
+                              v{rec.version}
+                            </Badge>
+                          </div>
+                          <div className="truncate text-xs text-muted-foreground">
+                            {rec.preview}
+                          </div>
+                          <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground/75">
+                            <Clock className="size-2.5" />
+                            <span>{rec.updatedAt.slice(0, 19).replace("T", " ")}</span>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+
+              {/* Pane 3: Document Inspector & Live Editor */}
+              <section className="flex min-w-0 flex-col bg-card/60">
+                {!selectedRecord ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
+                    <Database className="size-7 opacity-40" />
+                    <div>Select a document to inspect its fields and JSON</div>
+                  </div>
+                ) : (
+                  <>
+                    {/* Document Header Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-4 py-2.5">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <code className="truncate font-mono text-xs font-semibold text-foreground">
+                          {selectedRecord.path}
+                        </code>
+                        <Badge variant="secondary" className="font-mono text-[10px]">
+                          v{selectedRecord.version}
+                        </Badge>
+                        <CopyButton value={selectedRecord.path} label="Copy Path" />
+                        {selectedRecord.collection === RESERVED_PAGES_COLLECTION && selectedRecord.route && (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            render={
+                              <a
+                                href={`${siteBaseUrl}${selectedRecord.route.startsWith("/") ? selectedRecord.route : `/${selectedRecord.route}`}`}
+                                target="_blank"
+                                rel="noreferrer"
+                              />
+                            }
+                          >
+                            <ExternalLink className="size-3" />
+                            <span>Preview {selectedRecord.route}</span>
+                          </Button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <div className="inline-flex rounded-md border border-border bg-background/70 p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setDetailMode("fields")}
+                            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
+                              detailMode === "fields"
+                                ? "bg-primary/15 text-pink-100"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            <ListTree className="size-3" />
+                            Fields
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDetailMode("json")}
+                            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
+                              detailMode === "json"
+                                ? "bg-primary/15 text-pink-100"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            <Braces className="size-3" />
+                            Edit JSON
+                            {isDirty && <span className="size-1.5 rounded-full bg-amber-400" />}
+                          </button>
+                        </div>
+
+                        <Button
+                          size="xs"
+                          variant="destructive"
+                          onClick={() => setDeleteTarget(selectedRecord)}
+                        >
+                          <Trash2 className="size-3" />
+                          <span>Delete</span>
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* Document Body */}
+                    {detailMode === "fields" ? (
+                      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+                        {selectedParsedData ? (
+                          <div className="overflow-hidden rounded-lg border border-border/80 bg-background/50">
+                            <table className="w-full text-xs">
+                              <thead>
+                                <tr className="border-b border-border/80 bg-background/80 text-left text-[11px] text-muted-foreground uppercase">
+                                  <th className="w-44 px-3 py-2 font-medium">Field</th>
+                                  <th className="px-3 py-2 font-medium">Value</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-border/60">
+                                {Object.entries(selectedParsedData).map(([field, value]) => (
+                                  <tr key={field} className="align-top hover:bg-muted/25">
+                                    <td className="px-3 py-2.5 font-mono font-medium text-pink-200">
+                                      {field}
+                                    </td>
+                                    <td className="min-w-0 px-3 py-2.5">
+                                      <FieldValueRenderer
+                                        value={value}
+                                        fieldPath={field}
+                                        onEditAsset={(fieldPath, assetId) =>
+                                          setAssetEditTarget({
+                                            record: selectedRecord,
+                                            field: fieldPath,
+                                            assetId,
+                                          })
+                                        }
+                                      />
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        ) : (
+                          <pre className="overflow-x-auto rounded-lg border border-border bg-background/70 p-3 font-mono text-xs">
+                            {selectedRecord.dataJson}
+                          </pre>
+                        )}
+
+                        {/* Compact Document Metadata Footer */}
+                        <div className="grid gap-2 rounded-lg border border-border/70 bg-background/40 p-3 text-xs text-muted-foreground sm:grid-cols-2">
+                          <div>
+                            Created:{" "}
+                            <code className="font-mono text-foreground">
+                              {selectedRecord.createdAt.slice(0, 19).replace("T", " ")} UTC
+                            </code>
+                          </div>
+                          <div>
+                            Updated:{" "}
+                            <code className="font-mono text-foreground">
+                              {selectedRecord.updatedAt.slice(0, 19).replace("T", " ")} UTC
+                            </code>
+                          </div>
+                          {selectedRecord.createdByLabel && (
+                            <div className="truncate" title={selectedRecord.createdByLabel}>
+                              Created by:{" "}
+                              <code className="font-mono text-foreground">
+                                {shortId(selectedRecord.createdByLabel, 26)}
+                              </code>
+                            </div>
+                          )}
+                          {selectedRecord.updatedByLabel && (
+                            <div className="truncate" title={selectedRecord.updatedByLabel}>
+                              Updated by:{" "}
+                              <code className="font-mono text-foreground">
+                                {shortId(selectedRecord.updatedByLabel, 26)}
+                              </code>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <form
+                        onSubmit={handleSaveInlineEdit}
+                        className="flex flex-1 flex-col gap-3 p-4"
+                      >
+                        {externalConflictVersion !== null && (
+                          <Alert>
+                            <div className="text-xs">
+                              Updated externally to <strong>v{externalConflictVersion}</strong>{" "}
+                              while you were editing.
+                            </div>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={() => {
+                                setEditJson(selectedRecord.dataJson);
+                                setExternalConflictVersion(null);
+                                setEditError(null);
+                              }}
+                            >
+                              Reload v{externalConflictVersion}
+                            </Button>
+                          </Alert>
+                        )}
+                        <Textarea
+                          value={editJson}
+                          onChange={(e) => setEditJson(e.target.value)}
+                          className="min-h-[380px] flex-1 resize-y"
+                        />
+                        {editError && <Alert variant="destructive">{editError}</Alert>}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                formatJsonEditor(editJson, setEditJson, (m) =>
+                                  setEditError(m || null),
+                                )
+                              }
+                            >
+                              Format JSON
+                            </Button>
+                            {isDirty && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  setEditJson(selectedRecord.dataJson);
+                                  setEditError(null);
+                                }}
+                              >
+                                Reset
+                              </Button>
+                            )}
+                          </div>
+                          <Button type="submit" size="sm" disabled={savingEdit || !isDirty}>
+                            {savingEdit ? (
+                              <>
+                                <Loader2 className="size-3.5 animate-spin" />
+                                <span>Saving…</span>
+                              </>
+                            ) : (
+                              <>
+                                <Save className="size-3.5" />
+                                <span>Save Changes</span>
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+                  </>
+                )}
+              </section>
+            </div>
+          </TabsContent>
+
+          {/* TAB 2: Security Rules, Rules Playground & Security Audit */}
+          {overview.rules && (
+            <TabsContent value="rules">
+              <RulesEditor
+                databaseId={db.id}
+                initialRules={overview.rules}
+                onPublished={() => router.invalidate()}
+              />
+            </TabsContent>
+          )}
+
+          {/* TAB 3: PITR Checkpoints */}
+          {overview.isDeveloper && (
+            <TabsContent value="checkpoints">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <History className="size-4 text-primary" />
+                    SQLite PITR Checkpoints
+                  </CardTitle>
+                  <CardDescription>
+                    Capture point-in-time SQLite bookmarks and restore instantly.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <form
+                    onSubmit={handleCreateCheckpoint}
+                    className="flex flex-wrap items-center gap-2.5"
+                  >
+                    <Input
+                      value={checkpointLabel}
+                      onChange={(e) => setCheckpointLabel(e.target.value)}
+                      placeholder="Optional label (e.g. before-migration)"
+                      disabled={creatingCheckpoint}
+                      className="max-w-xs"
+                    />
+                    <Button type="submit" disabled={creatingCheckpoint}>
+                      {creatingCheckpoint ? (
+                        <>
+                          <Loader2 className="size-4 animate-spin" />
+                          <span>Capturing…</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="size-4" />
+                          <span>Create Checkpoint</span>
+                        </>
+                      )}
+                    </Button>
+                  </form>
+
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Checkpoint</TableHead>
+                        <TableHead>Bookmark</TableHead>
+                        <TableHead>Created</TableHead>
+                        <TableHead>Action</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {checkpoints.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={4} className="text-muted-foreground">
+                            No checkpoints captured yet.
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        checkpoints.map((chk) => (
+                          <TableRow key={chk.checkpointId}>
+                            <TableCell>
+                              <div className="font-medium text-foreground">
+                                {chk.label || "Unnamed checkpoint"}
+                              </div>
+                              <code className="font-mono text-xs text-muted-foreground">
+                                {chk.checkpointId}
+                              </code>
+                            </TableCell>
+                            <TableCell>
+                              <code className="font-mono text-xs text-muted-foreground">
+                                {shortId(chk.bookmark, 28)}
+                              </code>
+                            </TableCell>
+                            <TableCell>
+                              <code className="font-mono text-xs text-muted-foreground">
+                                {chk.createdAt.slice(0, 19).replace("T", " ")}
+                              </code>
+                            </TableCell>
+                            <TableCell>
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => setRollbackTarget(chk)}
+                              >
+                                <RotateCcw className="size-3" />
+                                <span>Rollback</span>
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+            </TabsContent>
+          )}
+
+          {/* TAB 4: Assets, Roles, Sessions & Auto-Indexes */}
+          {overview.isDeveloper && (
+            <TabsContent value="internals">
+              <div className="space-y-4">
+                <div className="grid gap-4 lg:grid-cols-2">
+                  {/* Database Roles */}
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2">
+                        <KeyRound className="size-4 text-primary" />
+                        Database-Scoped Roles
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Principal</TableHead>
+                            <TableHead>Roles</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {(overview.roles ?? []).length === 0 ? (
+                            <TableRow>
+                              <TableCell colSpan={2} className="text-muted-foreground">
+                                No database-scoped roles assigned.
+                              </TableCell>
+                            </TableRow>
+                          ) : (
+                            (overview.roles ?? []).map((r) => (
+                              <TableRow key={r.principalId}>
+                                <TableCell>
+                                  <code className="font-mono text-xs">{r.principalId}</code>
+                                </TableCell>
+                                <TableCell>
+                                  <div className="flex flex-wrap gap-1">
+                                    {r.roles.map((role) => (
+                                      <Badge
+                                        key={role}
+                                        variant="secondary"
+                                        className="font-mono text-[10px]"
+                                      >
+                                        {role}
+                                      </Badge>
+                                    ))}
+                                  </div>
+                                </TableCell>
+                              </TableRow>
+                            ))
+                          )}
+                        </TableBody>
+                      </Table>
+                    </CardContent>
+                  </Card>
+
+                  {/* Live Presence */}
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2">
+                        <Users className="size-4 text-emerald-400" />
+                        Active Presence ({livePresence.length})
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Viewer</TableHead>
+                            <TableHead>Route</TableHead>
+                            <TableHead className="text-right">Tabs</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {livePresence.length === 0 ? (
+                            <TableRow>
+                              <TableCell colSpan={3} className="text-muted-foreground">
+                                No live viewers connected right now.
+                              </TableCell>
+                            </TableRow>
+                          ) : (
+                            livePresence.map((v) => {
+                              const relRoute = v.page.startsWith(siteBaseUrl)
+                                ? v.page.slice(siteBaseUrl.length) || "/"
+                                : v.page;
+                              return (
+                                <TableRow key={v.id}>
+                                  <TableCell className="font-medium whitespace-nowrap">
+                                    {v.name}
+                                  </TableCell>
+                                  <TableCell className="max-w-52">
+                                    <code
+                                      title={v.page}
+                                      className="block truncate font-mono text-xs text-muted-foreground"
+                                    >
+                                      {relRoute}
+                                    </code>
+                                  </TableCell>
+                                  <TableCell className="text-right font-mono text-xs">
+                                    {v.tabs}
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            })
+                          )}
+                        </TableBody>
+                      </Table>
+                    </CardContent>
+                  </Card>
+                </div>
+
+                {/* R2 Assets */}
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2">
+                      <HardDrive className="size-4 text-primary" />
+                      R2 Assets ({(overview.assets ?? []).length})
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Asset</TableHead>
+                          <TableHead>MIME</TableHead>
+                          <TableHead>Size</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead>Refs</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {(overview.assets ?? []).length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={5} className="text-muted-foreground">
+                              No R2 assets stored in this database.
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          (overview.assets ?? []).map((a) => (
+                            <TableRow key={a.id}>
+                              <TableCell>
+                                <div className="font-medium text-foreground">{a.filename}</div>
+                                <code className="font-mono text-xs text-muted-foreground">
+                                  {a.id}
+                                </code>
+                              </TableCell>
+                              <TableCell>
+                                <code className="font-mono text-xs">{a.mimeType}</code>
+                              </TableCell>
+                              <TableCell className="font-mono text-xs">
+                                {formatBytes(a.sizeBytes)}
+                              </TableCell>
+                              <TableCell>
+                                <Badge
+                                  variant={a.status === "committed" ? "success" : "secondary"}
+                                >
+                                  {a.status}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="font-mono text-xs">{a.refCount}</TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                      </TableBody>
+                    </Table>
+                  </CardContent>
+                </Card>
+
+                {/* Auto-Indexes & Sessions */}
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <Card>
+                    <CardHeader>
+                      <CardTitle>Auto-Indexed Fields</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Collection</TableHead>
+                            <TableHead>Field</TableHead>
+                            <TableHead>Entries</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {(overview.indexes ?? []).length === 0 ? (
+                            <TableRow>
+                              <TableCell colSpan={3} className="text-muted-foreground">
+                                No index entries yet.
+                              </TableCell>
+                            </TableRow>
+                          ) : (
+                            (overview.indexes ?? []).map((idx) => (
+                              <TableRow key={`${idx.collectionPath}:${idx.field}`}>
+                                <TableCell>
+                                  <code className="font-mono text-xs">{idx.collectionPath}</code>
+                                </TableCell>
+                                <TableCell>
+                                  <code className="font-mono text-xs text-primary">
+                                    {idx.field}
+                                  </code>
+                                </TableCell>
+                                <TableCell className="font-mono text-xs">{idx.entries}</TableCell>
+                              </TableRow>
+                            ))
+                          )}
+                        </TableBody>
+                      </Table>
+                    </CardContent>
+                  </Card>
+
+                  <Card>
+                    <CardHeader>
+                      <CardTitle>Agent Sessions ({(overview.sessions ?? []).length})</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Session</TableHead>
+                            <TableHead>Status</TableHead>
+                            <TableHead>Humans</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {(overview.sessions ?? []).length === 0 ? (
+                            <TableRow>
+                              <TableCell colSpan={3} className="text-muted-foreground">
+                                No agent sessions recorded.
+                              </TableCell>
+                            </TableRow>
+                          ) : (
+                            (overview.sessions ?? []).map((s) => (
+                              <TableRow key={s.id}>
+                                <TableCell>
+                                  <code className="font-mono text-xs">{s.id}</code>
+                                  <div className="font-mono text-[11px] text-muted-foreground">
+                                    {s.agentId}
+                                  </div>
+                                </TableCell>
+                                <TableCell>
+                                  <Badge variant={s.status === "open" ? "success" : "outline"}>
+                                    {s.status}
+                                  </Badge>
+                                </TableCell>
+                                <TableCell className="font-mono text-xs">
+                                  {s.participants.length}
+                                </TableCell>
+                              </TableRow>
+                            ))
+                          )}
+                        </TableBody>
+                      </Table>
+                    </CardContent>
+                  </Card>
+                </div>
+              </div>
+            </TabsContent>
+          )}
+        </Tabs>
+      </main>
+
+      {/* Create Record Dialog */}
+      <Dialog open={createOpen} onOpenChange={(open) => !savingNew && setCreateOpen(open)}>
+        <DialogContent className="w-[min(94vw,620px)]">
+          <DialogHeader>
+            <DialogTitle>Create Record</DialogTitle>
+            <DialogDescription>
+              Insert a JSON document into any collection (or nested collection path).
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateRecord} className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground">Collection</label>
+                <Input
+                  value={newCollection}
+                  onChange={(e) => setNewCollection(e.target.value)}
+                  placeholder="tasks"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground">
+                  Record ID (optional)
+                </label>
+                <Input
+                  value={newId}
+                  onChange={(e) => setNewId(e.target.value)}
+                  placeholder="Auto-generated ULID"
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-muted-foreground">JSON Data</label>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() =>
+                    formatJsonEditor(newDataJson, setNewDataJson, (m) => setNewError(m || null))
+                  }
+                >
+                  Format JSON
+                </Button>
+              </div>
+              <Textarea
+                value={newDataJson}
+                onChange={(e) => setNewDataJson(e.target.value)}
+                rows={10}
+              />
+            </div>
+            {newError && <Alert variant="destructive">{newError}</Alert>}
+            <DialogFooter>
+              <DialogClose render={<Button type="button" variant="outline" disabled={savingNew} />}>
+                Cancel
+              </DialogClose>
+              <Button type="submit" disabled={savingNew}>
+                {savingNew ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    <span>Creating…</span>
+                  </>
+                ) : (
+                  <span>Create Record</span>
+                )}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Record Confirmation Dialog */}
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => !open && !deleting && setDeleteTarget(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete record?</DialogTitle>
+            <DialogDescription>
+              Permanently delete <code className="font-mono text-xs">{deleteTarget?.path}</code>?
+              LiveQuery subscribers will receive a delete event immediately.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" disabled={deleting} />}>
+              Cancel
+            </DialogClose>
+            <Button variant="destructive" disabled={deleting} onClick={handleConfirmDelete}>
+              {deleting ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  <span>Deleting…</span>
+                </>
+              ) : (
+                <span>Delete Record</span>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Asset Partial Edit (Find/Replace) Dialog */}
+      {assetEditTarget && (
+        <AssetPartialEditDialog
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) setAssetEditTarget(null);
+          }}
+          databaseId={db.id}
+          record={assetEditTarget.record}
+          field={assetEditTarget.field}
+          assetId={assetEditTarget.assetId}
+          onApplied={(updated) => {
+            setRecords((prev) => prev.map((r) => (r.path === updated.path ? updated : r)));
+            setEditJson(updated.dataJson);
+            void router.invalidate();
+          }}
+        />
+      )}
+
+      {/* Rollback Checkpoint Confirmation Dialog */}
+      <Dialog
+        open={rollbackTarget !== null}
+        onOpenChange={(open) => !open && !rollingBack && setRollbackTarget(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Rollback to PITR checkpoint?</DialogTitle>
+            <DialogDescription>
+              Restore <strong className="text-foreground">{db.name}</strong> to checkpoint{" "}
+              <code className="font-mono text-xs">{rollbackTarget?.checkpointId}</code> (
+              {rollbackTarget?.label || "unnamed"})? Changes made after this bookmark will be
+              reverted.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" disabled={rollingBack} />}>
+              Cancel
+            </DialogClose>
+            <Button variant="destructive" disabled={rollingBack} onClick={handleConfirmRollback}>
+              {rollingBack ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  <span>Restoring…</span>
+                </>
+              ) : (
+                <span>Confirm Rollback</span>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function FieldValueRenderer({
+  value,
+  fieldPath,
+  onEditAsset,
+}: {
+  value: unknown;
+  fieldPath: string;
+  onEditAsset?: (fieldPath: string, assetId: string) => void;
+}) {
+  if (value === null) {
+    return <span className="font-mono text-muted-foreground italic">null</span>;
+  }
+  if (typeof value === "boolean") {
+    return (
+      <Badge variant={value ? "success" : "outline"} className="font-mono text-[10px]">
+        {String(value)}
+      </Badge>
+    );
+  }
+  if (typeof value === "number") {
+    return <span className="font-mono text-sky-300">{String(value)}</span>;
+  }
+  if (typeof value === "string") {
+    if (value.length > 220 || value.includes("\n")) {
+      return (
+        <pre className="max-h-48 overflow-auto rounded-md border border-border/70 bg-background/80 p-2 font-mono text-[11px] leading-4.5 break-all whitespace-pre-wrap text-foreground/90">
+          {value}
+        </pre>
+      );
+    }
+    return <span className="break-words text-foreground">{value}</span>;
+  }
+  if (typeof value === "object" && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    if (typeof obj.$ts === "string") {
+      return (
+        <Badge variant="outline" className="font-mono text-[11px] text-amber-200">
+          $ts · {obj.$ts}
+        </Badge>
+      );
+    }
+    if (typeof obj.$asset === "string") {
+      const assetId = obj.$asset;
+      return (
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="default" className="font-mono text-[11px]">
+            $asset · {assetId}
+          </Badge>
+          {onEditAsset && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => onEditAsset(fieldPath, assetId)}
+            >
+              <FileEdit className="size-3" />
+              <span>Find &amp; Replace</span>
+            </Button>
+          )}
+        </div>
+      );
+    }
+    if (typeof obj.$dbRef === "string") {
+      return (
+        <Link
+          to="/databases/$databaseId"
+          params={{ databaseId: obj.$dbRef }}
+          className="inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/12 px-2.5 py-0.5 font-mono text-[11px] text-sky-200 hover:bg-sky-500/20"
+        >
+          $dbRef · {typeof obj.name === "string" ? obj.name : obj.$dbRef}
+        </Link>
+      );
+    }
+    if (typeof obj.$ref === "string") {
+      return (
+        <Badge variant="secondary" className="font-mono text-[11px]">
+          $ref · {obj.$ref}
+        </Badge>
+      );
+    }
+  }
+  return (
+    <pre className="max-h-48 overflow-auto rounded-md border border-border/70 bg-background/80 p-2 font-mono text-[11px] leading-4.5 text-foreground/90">
+      {JSON.stringify(value, null, 2)}
+    </pre>
+  );
+}

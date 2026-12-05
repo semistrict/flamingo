@@ -1,0 +1,62 @@
+# Errors & Quotas
+
+Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envelope designed for both developers and self-healing AI agents:
+
+```json
+{
+  "error": {
+    "code": "RULE_DENIED",
+    "message": "Operation 'update' on 'tasks/tsk_1' denied by rules: no 'allow update' condition evaluated to true.",
+    "retryable": false,
+    "details": {
+      "path": "tasks/tsk_1",
+      "method": "update",
+      "evaluations": [
+        {
+          "match": "/tasks/{taskId}",
+          "methods": ["update"],
+          "line": 16,
+          "column": 3,
+          "result": false
+        }
+      ]
+    },
+    "hint": "Call rules_test with the current auth and record to verify permissions."
+  }
+}
+```
+
+## Error Codes
+
+| Code | HTTP | Retryable | When it happens |
+| :--- | :---: | :---: | :--- |
+| `UNAUTHENTICATED` | 401 | No | Missing, expired, or invalid bearer token or session cookie |
+| `FORBIDDEN_SCOPE` | 403 | No | Token lacks required scope or database `owner`/`developer` role |
+| `RULE_DENIED` | 403 | No | No `allow` statement in your Security Rules granted the request (`details.evaluations` lists each one checked, with its line). For queries and subscriptions: some matching document fails `allow list` — narrow the query |
+| `INVALID_RULES` | 400 | No | Rules failed to compile on apply; `details.diagnostics` lists each problem with its line and column |
+| `IDENTITY_FORGERY` | 403 | No | Tampered, forged, or transplanted `$identity` token |
+| `NOT_FOUND` | 404 | No | Document, database, asset, checkpoint, or doc slug does not exist |
+| `VERSION_CONFLICT` | 409 | Yes | `ifVersion` mismatch or duplicate document ID on `create` |
+| `IDEMPOTENCY_CONFLICT` | 409 | No | Same `idempotencyKey` reused with a different request payload |
+| `REF_RESTRICTED` | 409 | No | Cannot delete a document referenced by another record with `$onDelete: "restrict"` |
+| `INVALID_QUERY` | 400 | No | Malformed path, query operator, or edit target |
+| `INDEX_REQUIRED` | 400 | No | Query requires a composite index listed in `details.requiredIndex` |
+| `DOCUMENT_TOO_LARGE` | 413 | No | Document JSON exceeds the 1 MiB limit |
+| `ASSET_NOT_STAGED` | 422 | No | Referenced `$asset` was not uploaded or its staging intent expired |
+| `QUOTA_EXCEEDED` | 429 | Yes | Organization operation or storage quota exhausted |
+| `RATE_LIMITED` | 429 | Yes | Temporary request rate limit hit; retry with exponential backoff |
+| `SUBSCRIPTION_OVERFLOW` | 429 | Yes | LiveQuery skipped updates (rate limit or compacted `afterSeq` backlog); resync with `includeInitial: true` |
+| `API_NOT_CONNECTED` | 409 | No | An OAuth outside API (`flamingo:apis`) has no connection for this viewer; connect with `site.apis.connect(apiId)` |
+| `UPSTREAM_UNAVAILABLE` | 502 | Yes | An outside API or the npm CDN could not be reached |
+
+## Operation Accounting & Quotas
+
+Flamingo tracks usage per organization, database, principal, and session across:
+
+- `op.read`, `op.write`, `op.delete`
+- `rt.event`, `rt.conn_sec` (realtime events and connection seconds)
+- `asset.ingress_bytes`, `asset.storage_byte_hours`, `asset.egress_ops`
+- `mcp.tool_call`
+- `api.call` (requests to outside APIs installed in `flamingo:apis`)
+
+Query responses include an `ops` summary (`{ read, write, delete, quotaRemaining }`), and you can inspect period totals at any time via `usageReport()` in the SDK or `usage_report` over MCP.

@@ -1,0 +1,52 @@
+{
+  "name": "@flamingo/cloudflare",
+  "version": "0.1.0",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm run build:browser && cf dev --host 127.0.0.1 --port 8787",
+    "build": "pnpm run build:browser && cf build",
+    "preview": "vite preview --host 127.0.0.1 --port 8787",
+    "deploy": "pnpm run build:browser && cf deploy",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p src/browser",
+    "test": "pnpm run build && vitest run",
+    "build:browser": "node --experimental-strip-types scripts/build-browser.ts"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@bouncer/client": "^0.3.0",
+    "@flamingo/client": "workspace:*",
+    "@flamingo/core": "workspace:*",
+    "@flamingo/mcp": "workspace:*",
+    "@flamingo/protocol": "workspace:*",
+    "@modelcontextprotocol/server": "2.4.0",
+    "@tanstack/react-router": "^1.170.46",
+    "@tanstack/react-start": "^1.170.0",
+    "agents": "^0.35.0",
+    "capnweb": "^0.13.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "jose": "^6.2.19",
+    "lucide-react": "^1.87.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-rc.9",
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@cloudflare/workers-types": "latest",
+    "@noble/post-quantum": "^0.7.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "cf": "1.0.0-rc.7",
+    "tailwindcss": "^4.3.5",
+    "tw-animate-css": "^1.4.0",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

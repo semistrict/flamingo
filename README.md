@@ -1,0 +1,93 @@
+# Flamingo
+
+Agent-native, reactive document backend-as-a-service on Cloudflare Workers, SQLite-backed Durable
+Objects, and R2.
+
+- **Agents are first-class.** `Agent` and `AgentSession` (with `0..N` human participants) are
+  primitives in auth, Security Rules (`request.auth.token.flamingo`), accounting, and audit logs.
+- **MCP built in.** `/mcp` speaks OAuth 2.1, so a stock coding agent can create databases, write
+  Security Rules, mutate records, and upload assets with no backend code.
+- **Security Rules.** Declarative `match` / `allow` rules with database-relative paths, run by an
+  in-house lexer, parser, and tree-walking interpreter (no `eval`). Ships with `rules_test`
+  simulation and a `security_audit`.
+- **Schemaless nested data.** Collections of JSON documents, atomic ops (`$inc`, `$addUnique`,
+  `$remove`, `$unset`, `$serverTimestamp`, `$identity`), `$ref` links with referential actions,
+  auto-indexing, and idempotent writes.
+- **Realtime.** Hibernating LiveQuery WebSockets with 5-event delivery (`create`, `update`,
+  `delete`, `enter`, `leave`).
+- **Assets.** Presigned R2 uploads and downloads, small proxy uploads, atomic find/replace text
+  edits, and ref-counted garbage collection.
+- **Hosted pages.** Every database has a `flamingo:pages` collection served as a live site.
+  Pages run in an opaque-origin, network-less sandbox and reach data only as the viewer, through
+  `createSiteClient()`. Outside APIs go through `flamingo:apis` with write-only `$secret`
+  credentials and Flamingo-run OAuth.
+- **Self-healing errors.** Every HTTP and MCP failure returns `{ code, message, details, hint }`
+  (see [docs/errors.md](docs/errors.md)).
+
+## Layout
+
+| Path | Package | Purpose |
+| --- | --- | --- |
+| `packages/protocol` | `@flamingo/protocol` | Wire schemas, query AST, error envelopes, IDs, limits |
+| `packages/core` | `@flamingo/core` | Runtime-agnostic engine: Security Rules, query matching, assets, secrets, adapter interfaces |
+| `packages/mcp` | `@flamingo/mcp` | MCP tool definitions and handlers |
+| `packages/client` | `@flamingo/client` | TypeScript SDK (Cap'n Web RPC, realtime, `createSiteClient()`) |
+| `packages/cli` | `@flamingo/cli` | `flamingo` CLI |
+| `apps/cloudflare` | `@flamingo/cloudflare` | Worker, Durable Objects (`OrgDO`, `UserDO`, `MemberDO`, `DatabaseDO`), console UI, `/mcp` |
+| `tests/e2e` | `@flamingo/e2e` | Playwright end-to-end suite |
+| `examples/agent-board` | — | Source of the Agent Board template |
+
+`@flamingo/core` stays runtime-agnostic behind `StorageAdapter`, `RealtimeBus`, `AssetStore`, and
+`MeterSink` so a Node + Postgres runtime can plug in later.
+
+## Development
+
+Requires Node.js 24+ and pnpm 10 (`corepack enable`).
+
+```bash
+pnpm install
+pnpm typecheck
+pnpm test        # unit + Worker tests (vitest, workerd)
+pnpm test:e2e    # Playwright end-to-end
+pnpm dev:cf      # local Worker at http://127.0.0.1:8787
+```
+
+`@bouncer/client` installs from Bouncer's own registry, configured in [`.npmrc`](.npmrc).
+
+## Deploying your own instance
+
+[`apps/cloudflare/cloudflare.config.ts`](apps/cloudflare/cloudflare.config.ts) configures the
+hosted instance for the [`cf` CLI](https://developers.cloudflare.com/cf/). To run your own, change
+`domains`, the text bindings (`BOUNCER_ISSUER`, `BOUNCER_ADMINS`, `FEATURED_TEMPLATES`), and the R2
+bucket name. Secrets are declared there with `bindings.secret()`; declare any optional one you use:
+
+| Secret | Purpose |
+| --- | --- |
+| `SESSION_SECRET` | Signs browser session cookies |
+| `SECRETS_KEY` | Master key for `$secret` field values and stored OAuth tokens |
+| `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Presigned asset URLs (optional) |
+| `BOUNCER_ORIGIN_SEED` | Post-quantum `Bouncer-PQ` origin auth (optional) |
+
+For local development put them in `apps/cloudflare/.dev.vars`. To deploy, sign in with
+`cf auth login`, then supply secrets on the first deploy with a `.env`-format file:
+
+```bash
+pnpm --filter @flamingo/cloudflare run deploy --secrets-file .env.secrets   # apps/cloudflare/.env.secrets, git-ignored
+```
+
+## Documentation
+
+- User-facing guides (served at `/docs`): [`apps/cloudflare/src/docs`](apps/cloudflare/src/docs)
+- Design docs: [architecture](docs/architecture.md), [data model](docs/data-model.md),
+  [auth and sessions](docs/auth-and-sessions.md), [assets](docs/assets.md),
+  [realtime](docs/realtime.md), [accounting](docs/accounting.md), [MCP](docs/mcp.md),
+  [client SDK](docs/client-sdk.md), [errors](docs/errors.md)
+- Agent index: [`llms.txt`](llms.txt); contributor guidance for coding agents: [`AGENTS.md`](AGENTS.md)
+
+## Security
+
+See [SECURITY.md](SECURITY.md).
+
+## License
+
+[BSD 3-Clause](LICENSE)

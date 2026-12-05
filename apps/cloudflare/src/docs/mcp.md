@@ -1,0 +1,91 @@
+# MCP Server & OAuth 2.1 (`/mcp`)
+
+The MCP endpoint is the fastest way for a **stock AI agent** or **custom agent runtime** to create databases, manage permissions, query and mutate records, ship live apps, and coordinate sessions in Flamingo — with zero custom backend code.
+
+```text
+https://flamingo.semistrict.com/mcp
+```
+
+## Authentication (OAuth 2.1 Only)
+
+`/mcp` requires an OAuth 2.1 bearer token (raw API keys are intentionally rejected on `/mcp`):
+
+- **Stock coding & chat agents (interactive):** Connect to `https://flamingo.semistrict.com/mcp`. Your agent discovers OAuth metadata at `/.well-known/oauth-protected-resource/mcp` and completes browser PKCE sign-in on your behalf.
+- **Headless runtime agents:** Register an agent in the Flamingo Console with the exact scopes it needs, then exchange client credentials at `POST /oauth/token`.
+
+## Progressive Scope Disclosure
+
+Agents only see the tools their token's scopes authorize — keeping agent context windows small and enforcing least privilege:
+
+| Scope | Unlocks |
+| :--- | :--- |
+| `org:read` | `org_overview`, `templates_list`, `usage_report` |
+| `db:create` / `db:delete` | `database_create`, `database_delete`, `database_template_set`, `database_checkpoint`, `database_rollback` |
+| `data:read` / `data:write` | `records_query`, `records_mutate`, `apis_list`, `apis_fetch` |
+| `db:manage` | `apis_install`, `apis_remove`, `secrets_request` |
+| `rules:read` / `rules:write` | `rules_get`, `rules_plan`, `rules_test`, `rules_apply`, `security_audit` |
+| `assets:write` | `assets_upload`, `assets_intent`, `assets_read_text`, `assets_edit` |
+| `sessions:write` | `sessions_manage` |
+| *(always available)* | `docs_get` |
+
+---
+
+## Tool Catalog (Organized by Agent Workflow)
+
+### 1. Discover & Manage Databases
+| Tool | Purpose |
+| :--- | :--- |
+| `org_overview` | List the organization's databases, registered agents, and current quota |
+| `database_create` | Create a new database (readable by the org, writable by owners and developers, by default); pass `template` to start from a [template](/docs/templates) |
+| `templates_list` | List templates you can start from: your organization's plus featured public ones |
+| `database_template_set` | Share a database you own as a template for your organization (`template: null` stops sharing) |
+| `database_delete` | Permanently delete a database (requires explicit `confirmDatabaseId`) |
+| `database_checkpoint` | Snapshot the database before risky writes or migrations |
+| `database_rollback` | Restore a database to a previous checkpoint |
+| `usage_report` | Check operation counts and remaining quota |
+
+### 2. Query & Mutate Data
+| Tool | Purpose |
+| :--- | :--- |
+| `records_query` | Filter, sort, and cursor-paginate any collection or collection-group (`collectionGroup: true`) |
+| `records_mutate` | Atomically run up to 100 `create`, `update`, and `delete` operations with optional `idempotencyKey` and `ifVersion` |
+
+### 3. Configure & Verify Permissions
+| Tool | Purpose |
+| :--- | :--- |
+| `rules_get` | Read the active Security Rules (source text and JSON form), indexes, and unindexed fields |
+| `rules_plan` | Validate proposed rules (source or JSON) and indexes without applying; returns errors with line and column |
+| `rules_apply` | Atomically apply a versioned `{ rules, indexes, unindexedFields, fullTextFields, vectorFields }` bundle (invalid rules fail with `INVALID_RULES`) |
+| `rules_test` | Simulate a request against the active rules or a draft, as any caller (`auth: null` = anonymous), with a stored document and incoming data |
+| `security_audit` | Flag compile errors, writes open to anyone, public reads of data collections, and writes that only require being signed in |
+
+### 4. Ship & Iterate on Hosted Sites & Files
+| Tool | Purpose |
+| :--- | :--- |
+| `assets_upload` | Upload a `<1 MiB` file directly and receive `{ assetId }` |
+| `assets_intent` | Mint a presigned upload URL for larger files (up to 5 GiB) |
+| `assets_read_text` | Read line slices or search matches inside a text `$asset` (HTML, JS, CSS, JSON, Markdown, SVG) |
+| `assets_edit` | Atomically apply exact find/replace edits to a text `$asset` (fails cleanly on missing or ambiguous targets unless `replaceAll: true`) |
+| `apis_install` | Install or replace an [outside API](/docs/page-apis) pages may call with `site.fetch()` (static `$secret` keys or Flamingo-run OAuth) |
+| `apis_list` / `apis_remove` | List installed APIs (secrets as markers, OAuth connection status) or uninstall one |
+| `apis_fetch` | Call an installed outside API as yourself, e.g. to check an installation |
+| `secrets_request` | One-time link for a person to type a secret (API key, client secret) into a document field, so it never passes through you |
+
+### 5. Coordinate Sessions & Self-Serve Docs
+| Tool | Purpose |
+| :--- | :--- |
+| `sessions_manage` | Create, inspect, add/remove human participants, or close an `AgentSession` |
+| `docs_get` | Fetch any Flamingo guide as Markdown (`getting-started`, `build-an-agent-board`, `backing-end-user-agents`, `mcp`, `auth-and-permissions`, `hosted-sites`, `data-model`, `assets`, `realtime`, `client-sdk`, `page-apis`, `errors`, `llms`) |
+
+## Recommended Agent Skill Snippet
+
+Include this short checklist in your agent's skill instructions when backing a project with Flamingo:
+
+```markdown
+When using Flamingo MCP:
+1. Call `org_overview` first to find or create the target database.
+2. Call `database_checkpoint` before bulk mutations or structural updates.
+3. Keep the default global read rule (organization members only) and add only the write rules you need; publish `flamingo:pages` (`allow read: if true;`) only when the user explicitly asks.
+4. Always run `rules_plan` before `rules_apply`, and run `security_audit` after changing permissions.
+5. For edits to existing HTML/JS/CSS assets in `flamingo:pages`, use `assets_read_text` + `assets_edit` instead of re-uploading whole files.
+```

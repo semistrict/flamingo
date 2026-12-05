@@ -1,0 +1,280 @@
+import { newMessagePortRpcSession, newWebSocketRpcSession, RpcTarget, type RpcStub } from "capnweb";
+import { HttpTransport, throwHttpError } from "@flamingo/client";
+import {
+  FlamingoError,
+  SITE_CONNECT_MESSAGE,
+  API_CONNECTED_MESSAGE,
+  SITE_LOCATION_MESSAGE,
+  SITE_OPEN_LINK_MESSAGE,
+  SITE_UNLOAD_MESSAGE,
+  toFlamingoError,
+  type FlamingoRpcRootApi,
+  type LiveQueryServerFrame,
+  type LiveQuerySubscribeFrame,
+  type PageApiStatus,
+  type SiteBridgeApi,
+  type SiteDatabaseRpcApi,
+  type SiteInfo,
+  type SiteSubscription,
+} from "@flamingo/protocol";
+import {
+  SANDBOX_EXPIRED_MESSAGE,
+  SHELL_CONFIG_ELEMENT_ID,
+  SITE_FRAME_ELEMENT_ID,
+  SITE_REQUEST_HEADER,
+  type ShellConfig,
+} from "../sites/shell-config.ts";
+import { mountChrome, type ChromeHandle } from "./chrome.ts";
+import { promptOpenLink } from "./link-prompt.ts";
+
+/**
+ * The shell of a hosted site (`/sites/<tenantId>/<databaseId>/...`). It holds the viewer's
+ * session and frames the site in a sandbox with no network access; this script is the site's
+ * only way out: a Cap'n Web `SiteBridge` over a `MessagePort`, acting as the viewer, within
+ * this one database.
+ */
+
+const config = JSON.parse(document.getElementById(SHELL_CONFIG_ELEMENT_ID)!.textContent!) as ShellConfig;
+const frame = document.getElementById(SITE_FRAME_ELEMENT_ID) as HTMLIFrameElement;
+// Load the page here rather than in the HTML: the URL fragment (`#...`, e.g. a client-side route)
+// never reaches the server, so only the shell can pass it on.
+frame.src = `${frame.dataset.src ?? ""}${location.hash}`;
+const http = new HttpTransport({
+  url: location.origin,
+  tenantId: config.tenantId,
+  databaseId: config.databaseId,
+  mode: "site",
+});
+
+/** Cap'n Web errors carry only a message: send the canonical envelope as JSON, as the server does. */
+async function guard<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    throw new Error(JSON.stringify(toFlamingoError(err).toEnvelope()));
+  }
+}
+
+/** A long-lived RPC connection to Flamingo, re-opened after it breaks. */
+class ServerConnection {
+  #root: RpcStub<FlamingoRpcRootApi> | null = null;
+
+  root(): RpcStub<FlamingoRpcRootApi> {
+    if (!this.#root) {
+      const root = newWebSocketRpcSession<FlamingoRpcRootApi>(`${location.origin.replace(/^http/, "ws")}/rpc`);
+      root.onRpcBroken(() => {
+        if (this.#root === root) this.#root = null;
+      });
+      this.#root = root;
+    }
+    return this.#root;
+  }
+}
+const server = new ServerConnection();
+
+class Subscription extends RpcTarget implements SiteSubscription {
+  constructor(private readonly onClose: () => void) {
+    super();
+  }
+
+  close(): void {
+    this.onClose();
+  }
+
+  [Symbol.dispose](): void {
+    this.onClose();
+  }
+}
+
+class SiteBridge extends RpcTarget implements SiteBridgeApi {
+  readonly #subscriptions = new Set<() => void>();
+
+  async info(): Promise<SiteInfo> {
+    return {
+      tenantId: config.tenantId,
+      databaseId: config.databaseId,
+      databaseName: config.databaseName,
+      viewer: config.viewer,
+    };
+  }
+
+  database(): SiteDatabaseRpcApi {
+    // Forwarded to the server's `site()` capability, which enforces what pages may do.
+    return server.root().site({ tenantId: config.tenantId, databaseId: config.databaseId }) as unknown as SiteDatabaseRpcApi;
+  }
+
+  uploadAsset(bytes: Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }> {
+    return guard(() => http.uploadAsset(bytes, filename, mimeType));
+  }
+
+  async subscribe(
+    request: LiveQuerySubscribeFrame,
+    onFrame: (frame: LiveQueryServerFrame) => void,
+  ): Promise<SiteSubscription> {
+    // Callbacks received as parameters are released when this call returns: keep a duplicate.
+    const callback = (onFrame as unknown as RpcStub<(frame: LiveQueryServerFrame) => void>).dup();
+    const unsubscribe = http.subscribe({ ...request, op: "subscribe" }, (frame) => {
+      callback(frame).catch(() => close());
+    });
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      this.#subscriptions.delete(close);
+      unsubscribe();
+      callback[Symbol.dispose]();
+    };
+    this.#subscriptions.add(close);
+    return new Subscription(close);
+  }
+
+  apis(): Promise<PageApiStatus[]> {
+    return guard(async () => {
+      const res = await fetch(`${config.apiBase}/apis`, { headers: { [SITE_REQUEST_HEADER]: "1" } });
+      if (!res.ok) await throwHttpError(res);
+      return ((await res.json()) as { apis: PageApiStatus[] }).apis;
+    });
+  }
+
+  fetch(request: Request): Promise<Response> {
+    return guard(async () => {
+      const target = new URL(request.url);
+      if (target.protocol !== "https:" || target.username || target.password || target.port) {
+        throw new FlamingoError("INVALID_QUERY", `site.fetch() only calls https:// outside APIs (got '${target.origin}').`);
+      }
+      const headers = new Headers(request.headers);
+      headers.set(SITE_REQUEST_HEADER, "1");
+      const res = await fetch(`${config.apiBase}/apis/proxy/${target.hostname}${target.pathname}${target.search}`, {
+        method: request.method,
+        headers,
+        body: request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer(),
+        redirect: "manual",
+      });
+      // Errors from Flamingo itself (not from the outside API) reject, like a failed fetch.
+      if (res.headers.has("X-Flamingo-Error")) await throwHttpError(res);
+      return res;
+    });
+  }
+
+  connectApi(apiId: string): Promise<PageApiStatus> {
+    return guard(async () => {
+      // Open first, while the click in the page still counts as user activation for the shell.
+      const popup = window.open(
+        `${config.apiBase}/apis/${encodeURIComponent(apiId)}/connect`,
+        `flamingo-connect-${apiId}`,
+        "popup,width=560,height=720",
+      );
+      if (!popup) {
+        throw new FlamingoError("INVALID_QUERY", "The sign-in popup was blocked.", {
+          hint: "Call site.apis.connect() directly from a click handler.",
+        });
+      }
+      // The popup cuts its link back to this window first (see the connect route); the callback
+      // page reports success on a same-origin channel.
+      await new Promise<void>((resolve) => {
+        const channel = new BroadcastChannel(API_CONNECTED_MESSAGE);
+        const done = () => {
+          clearInterval(poll);
+          channel.close();
+          resolve();
+        };
+        channel.onmessage = (event: MessageEvent) => {
+          if ((event.data as { apiId?: unknown } | null)?.apiId === apiId) done();
+        };
+        const poll = setInterval(() => {
+          if (popup.closed) done();
+        }, 500);
+      });
+      const status = (await this.apis()).find((a) => a.id === apiId);
+      if (!status) throw new FlamingoError("NOT_FOUND", `Outside API '${apiId}' is not available to this viewer.`);
+      return status;
+    });
+  }
+
+  async download(bytes: Uint8Array, filename: string, mimeType: string): Promise<void> {
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType || "application/octet-stream" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename.replace(/[\\/]/g, "_") || "download";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
+  disconnectApi(apiId: string): Promise<void> {
+    return guard(async () => {
+      const res = await fetch(`${config.apiBase}/apis/${encodeURIComponent(apiId)}/connection`, {
+        method: "DELETE",
+        headers: { [SITE_REQUEST_HEADER]: "1" },
+      });
+      if (!res.ok) await throwHttpError(res);
+    });
+  }
+
+  /** The page went away: stop its live queries. */
+  shutdown(port: MessagePort): void {
+    for (const close of [...this.#subscriptions]) close();
+    port.close();
+  }
+}
+
+const chrome: ChromeHandle | null = config.chrome
+  ? mountChrome({ databaseName: config.databaseName, databaseId: config.databaseId, realtimeUrl: config.realtimeUrl })
+  : null;
+
+/** Bridges of the document currently in the frame (it may connect more than once). */
+let bridges: Array<{ bridge: SiteBridge; port: MessagePort }> = [];
+
+/**
+ * Serve a bridge on the port the page sent with its request: replies can only reach that
+ * document. The request was checked to come from our frame and from a document under this
+ * site's sandbox token.
+ */
+function connectPage(port: MessagePort): void {
+  const bridge = new SiteBridge();
+  newMessagePortRpcSession(port, bridge);
+  bridges.push({ bridge, port });
+}
+
+/** Mirror the page's route in the address bar, never leaving this site's URL space. */
+function syncLocation(message: { path?: unknown; search?: unknown; hash?: unknown; title?: unknown }): void {
+  const path = typeof message.path === "string" && message.path.startsWith("/") ? message.path : "/";
+  const next = new URL(`${config.siteBase}${path}`, location.origin);
+  if (next.origin !== location.origin || !(next.pathname === config.siteBase || next.pathname.startsWith(`${config.siteBase}/`))) {
+    return;
+  }
+  next.search = typeof message.search === "string" && message.search.startsWith("?") ? message.search : "";
+  next.hash = typeof message.hash === "string" && message.hash.startsWith("#") ? message.hash : "";
+  if (next.href !== location.href) {
+    history.replaceState(null, "", next);
+    chrome?.pageChanged();
+  }
+  document.title = typeof message.title === "string" && message.title ? message.title.slice(0, 200) : config.databaseName;
+}
+
+window.addEventListener("message", (event) => {
+  if (event.source !== frame.contentWindow || !frame.contentWindow) return;
+  const message = event.data as { type?: unknown; sandboxBase?: unknown; url?: unknown } | null;
+  // Only documents of this site (served under its sandbox token) talk to this shell: a document
+  // that replaced it in the frame (another site, another token) gets no bridge.
+  if (message?.sandboxBase !== config.sandboxBase) return;
+  switch (message.type) {
+    case SITE_CONNECT_MESSAGE:
+      if (event.ports[0]) connectPage(event.ports[0]);
+      break;
+    case SITE_UNLOAD_MESSAGE:
+      for (const { bridge, port } of bridges) bridge.shutdown(port);
+      bridges = [];
+      break;
+    case SITE_LOCATION_MESSAGE:
+      syncLocation(message as Parameters<typeof syncLocation>[0]);
+      break;
+    case SANDBOX_EXPIRED_MESSAGE:
+      location.reload();
+      break;
+    case SITE_OPEN_LINK_MESSAGE:
+      if (typeof message.url === "string") promptOpenLink(message.url);
+      break;
+  }
+});

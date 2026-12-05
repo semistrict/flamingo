@@ -1,0 +1,290 @@
+import {
+  doNames,
+  SITE_LOCATION_MESSAGE,
+  SITE_OPEN_LINK_MESSAGE,
+  SITE_UNLOAD_MESSAGE,
+  toFlamingoError,
+  type AuthContext,
+} from "@flamingo/protocol";
+import type { Env } from "../env.ts";
+import type { ResolvedSitePage } from "../dos/database-do.ts";
+import { jsonError } from "../http.ts";
+import { SHELL_SCRIPT_URL } from "./bundles.ts";
+import { mintSandboxToken, readSandboxToken } from "./sandbox-token.ts";
+import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp, SITE_SANDBOX_FLAGS } from "./security.ts";
+import {
+  SANDBOX_EXPIRED_MESSAGE,
+  SHELL_CONFIG_ELEMENT_ID,
+  SITE_FRAME_ELEMENT_ID,
+  type ShellConfig,
+} from "./shell-config.ts";
+import { currentSiteAuth, resolveSiteViewer } from "./viewer.ts";
+
+/**
+ * Hosted sites (`flamingo:pages`):
+ * - `/sites/<tenantId>/<databaseId>/<route>`: the shell, Flamingo's page holding the viewer's
+ *   session, which frames the site in a sandbox and bridges it to the database.
+ * - `/sandbox/<token>/<route>`: the site's own files, served with an opaque-origin sandbox CSP.
+ */
+
+const SITE_RE = /^\/sites\/([^/]+)\/([^/]+)(?:\/(.*))?$/;
+const SANDBOX_RE = /^\/sandbox\/([^/]+)(?:\/(.*))?$/;
+
+export async function handleSitePageRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const site = SITE_RE.exec(url.pathname);
+  if (site) {
+    return serveShell(request, env, url, {
+      tenantId: decodeURIComponent(site[1]!),
+      databaseId: decodeURIComponent(site[2]!),
+      route: site[3] ?? "",
+    });
+  }
+  const sandbox = SANDBOX_RE.exec(url.pathname);
+  if (sandbox) {
+    return serveSandbox(request, env, sandbox[1]!, sandbox[2] ?? "");
+  }
+  return null;
+}
+
+function databaseStub(env: Env, tenantId: string, databaseId: string) {
+  return env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId));
+}
+
+function isHtml(contentType: string): boolean {
+  return contentType.toLowerCase().includes("text/html");
+}
+
+async function serveShell(
+  request: Request,
+  env: Env,
+  url: URL,
+  site: { tenantId: string; databaseId: string; route: string },
+): Promise<Response> {
+  const { auth, session, refreshedCookieHeader } = await resolveSiteViewer(env, request, site);
+  let page: ResolvedSitePage | null;
+  try {
+    page = await databaseStub(env, site.tenantId, site.databaseId).resolveSitePage(auth, site.route);
+  } catch (err) {
+    const flg = toFlamingoError(err);
+    const acceptsHtml = (request.headers.get("Accept") ?? "").includes("text/html");
+    if (flg.code === "RULE_DENIED" && auth.principalType === "anonymous" && acceptsHtml && env.BOUNCER_ISSUER) {
+      const loginUrl = new URL("/auth/login", url.origin);
+      loginUrl.searchParams.set("return_to", `${url.pathname}${url.search}`);
+      return Response.redirect(loginUrl.toString(), 302);
+    }
+    throw err;
+  }
+  if (!page) {
+    return new Response("Page not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  }
+
+  const sandboxBase = `/sandbox/${await mintSandboxToken(env, auth, site.databaseId)}`;
+  const sandboxUrl = `${sandboxBase}/${site.route}${url.search}`;
+  const headers = new Headers({ "Cache-Control": "no-store", "Referrer-Policy": "same-origin" });
+  if (refreshedCookieHeader) headers.append("Set-Cookie", refreshedCookieHeader);
+
+  // A site's files (scripts, images) opened directly are served from the sandbox.
+  if (!isHtml(page.contentType)) {
+    headers.set("Location", sandboxUrl);
+    return new Response(null, { status: 302, headers });
+  }
+
+  const siteBase = `/sites/${encodeURIComponent(site.tenantId)}/${encodeURIComponent(site.databaseId)}`;
+  const apiBase = `/v1/tenants/${encodeURIComponent(site.tenantId)}/dbs/${encodeURIComponent(site.databaseId)}`;
+  const config: ShellConfig = {
+    tenantId: site.tenantId,
+    databaseId: site.databaseId,
+    databaseName: page.databaseName,
+    viewer: viewerOf(auth, session?.name ?? null),
+    chrome: !page.hideChrome,
+    siteBase,
+    sandboxBase,
+    apiBase,
+    realtimeUrl: `${url.origin.replace(/^http/, "ws")}${apiBase}/realtime`,
+  };
+  headers.set("Content-Type", "text/html; charset=utf-8");
+  headers.set("Content-Security-Policy", shellCsp(url, env));
+  headers.set("X-Content-Type-Options", "nosniff");
+  return new Response(request.method === "HEAD" ? null : renderShell(config, sandboxUrl), { headers });
+}
+
+function viewerOf(auth: AuthContext, name: string | null): ShellConfig["viewer"] {
+  return auth.principalType === "anonymous"
+    ? { uid: null, name: null, principalType: "anonymous" }
+    : { uid: auth.uid, name, principalType: auth.principalType };
+}
+
+function renderShell(config: ShellConfig, sandboxUrl: string): string {
+  const title = escapeHtml(config.databaseName);
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; }
+#${SITE_FRAME_ELEMENT_ID} {
+  position: fixed; left: 0; right: 0; bottom: 0; top: var(--flamingo-chrome-height, 0px);
+  width: 100%; height: calc(100% - var(--flamingo-chrome-height, 0px)); border: 0; display: block;
+}
+</style>
+</head>
+<body>
+<iframe id="${SITE_FRAME_ELEMENT_ID}" title="${title}" sandbox="${SITE_SANDBOX_FLAGS}" allow="clipboard-write; fullscreen" data-src="${escapeHtml(sandboxUrl)}"></iframe>
+<script type="application/json" id="${SHELL_CONFIG_ELEMENT_ID}">${jsonForScript(config)}</script>
+<script src="${SHELL_SCRIPT_URL}" defer></script>
+</body>
+</html>
+`;
+}
+
+async function serveSandbox(request: Request, env: Env, token: string, route: string): Promise<Response> {
+  const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp(env) });
+  const sandbox = await readSandboxToken(env, token);
+  if (!sandbox) {
+    headers.set("Content-Type", "text/html; charset=utf-8");
+    headers.set("Cache-Control", "no-store");
+    return new Response(expiredSandboxHtml(), { status: 403, headers });
+  }
+
+  let page: ResolvedSitePage | null;
+  try {
+    const auth = await currentSiteAuth(env, sandbox.auth, sandbox.databaseId);
+    page = await databaseStub(env, sandbox.tenantId, sandbox.databaseId).resolveSitePage(auth, route);
+  } catch (err) {
+    return jsonError(err, headers);
+  }
+  if (!page) {
+    headers.set("Content-Type", "text/plain; charset=utf-8");
+    return new Response("Page not found", { status: 404, headers });
+  }
+
+  const inject = isHtml(page.contentType);
+  const etag = inject ? page.etag.replace(/"$/, '-sandbox1"') : page.etag;
+  headers.set("ETag", etag);
+  headers.set("Cache-Control", page.cacheControl);
+  if (request.headers.get("If-None-Match") === etag) {
+    return new Response(null, { status: 304, headers });
+  }
+  headers.set("Content-Type", page.contentType);
+
+  let body: ReadableStream | string;
+  if (page.r2ObjectKey) {
+    const obj = await env.ASSETS_BUCKET.get(page.r2ObjectKey);
+    if (!obj) {
+      headers.set("Content-Type", "text/plain; charset=utf-8");
+      return new Response("Asset object missing", { status: 404, headers });
+    }
+    body = inject ? await obj.text() : obj.body;
+  } else {
+    body = page.body ?? "";
+  }
+  if (request.method === "HEAD") return new Response(null, { headers });
+  if (inject && typeof body === "string") {
+    const sandboxBase = `/sandbox/${token}`;
+    const siteBase = `/sites/${encodeURIComponent(sandbox.tenantId)}/${encodeURIComponent(sandbox.databaseId)}`;
+    body = injectSandboxBootstrap(body, { siteBase, sandboxBase });
+  }
+  return new Response(body, { headers });
+}
+
+/**
+ * Script added to every sandboxed HTML page, before the page's own scripts:
+ * - opened directly (not framed by the shell): go to the shell URL instead;
+ * - framed: report the page's location and title to the shell, which mirrors them in the
+ *   address bar (including client-side routing via the History API).
+ */
+export function injectSandboxBootstrap(html: string, bases: { siteBase: string; sandboxBase: string }): string {
+  const script = `<script>(() => {
+  const SITE_BASE = ${JSON.stringify(bases.siteBase)};
+  const SANDBOX_BASE = ${JSON.stringify(bases.sandboxBase)};
+  const route = () => (location.pathname.startsWith(SANDBOX_BASE) ? location.pathname.slice(SANDBOX_BASE.length) : location.pathname) || "/";
+  if (window.top === window) {
+    location.replace(SITE_BASE + route() + location.search + location.hash);
+    return;
+  }
+  const shellOrigin = new URL(location.href).origin;
+  const send = (message) => parent.postMessage({ ...message, sandboxBase: SANDBOX_BASE }, shellOrigin);
+  const report = () =>
+    send({ type: ${JSON.stringify(SITE_LOCATION_MESSAGE)}, path: route(), search: location.search, hash: location.hash, title: document.title });
+  for (const method of ["pushState", "replaceState"]) {
+    const original = history[method];
+    history[method] = function (...args) {
+      const result = original.apply(this, args);
+      report();
+      return result;
+    };
+  }
+  // The page cannot leave its frame: links elsewhere and window.open go to the shell, which asks the viewer.
+  const openElsewhere = (href) => {
+    const url = new URL(href, location.href);
+    if (url.origin === shellOrigin && url.pathname.startsWith(SANDBOX_BASE + "/")) return false;
+    send({ type: ${JSON.stringify(SITE_OPEN_LINK_MESSAGE)}, url: url.origin === shellOrigin && url.pathname.startsWith(SANDBOX_BASE) ? SITE_BASE : url.href });
+    return true;
+  };
+  addEventListener(
+    "click",
+    (event) => {
+      const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+      if (!link || event.defaultPrevented || link.hasAttribute("download")) return;
+      if (openElsewhere(link.href)) {
+        event.preventDefault();
+      } else if (link.target && link.target !== "_self") {
+        // No new windows from the sandbox: open the site's own pages in place.
+        event.preventDefault();
+        location.assign(link.href);
+      }
+    },
+    true,
+  );
+  window.open = (href) => {
+    if (href !== undefined && href !== "") openElsewhere(String(href));
+    return null;
+  };
+  addEventListener("popstate", report);
+  addEventListener("hashchange", report);
+  addEventListener("pagehide", () => send({ type: ${JSON.stringify(SITE_UNLOAD_MESSAGE)} }));
+  addEventListener("DOMContentLoaded", () => {
+    report();
+    const title = document.querySelector("title");
+    if (title) new MutationObserver(report).observe(title, { childList: true, characterData: true, subtree: true });
+  });
+})();</script>`;
+  const head = /<head(\s[^>]*)?>/i.exec(html);
+  if (head) return insertAt(html, head.index + head[0].length, script);
+  const root = /<html(\s[^>]*)?>/i.exec(html);
+  if (root) return insertAt(html, root.index + root[0].length, script);
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+  return doctype ? insertAt(html, doctype[0].length, script) : script + html;
+}
+
+function insertAt(text: string, index: number, insert: string): string {
+  return text.slice(0, index) + insert + text.slice(index);
+}
+
+function expiredSandboxHtml(): string {
+  return `<!doctype html><meta charset="utf-8"><title>Expired</title>
+<p>This page link has expired. Reload the page.</p>
+<script>
+if (window.top !== window) {
+  const sandboxBase = (/^\\/sandbox\\/[^/]+/.exec(location.pathname) || [""])[0];
+  parent.postMessage({ type: ${JSON.stringify(SANDBOX_EXPIRED_MESSAGE)}, sandboxBase }, new URL(location.href).origin);
+}
+</script>`;
+}
+
+export function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+/** JSON safe to embed in a `<script type="application/json">` element. */
+export function jsonForScript(value: unknown): string {
+  return JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+}

@@ -1,0 +1,153 @@
+# Auth, Permissions & Security Rules
+
+Flamingo uses **Security Rules** — a small, declarative language of `match` blocks and `allow` conditions — to control every read, write, query, hosted site request, and realtime event. Identity details (agents, sessions, roles) are available to your rules under a `flamingo` namespace.
+
+## Principals & Roles
+
+Every request runs as one of four principal types:
+
+- **`user` (`usr_...`):** Human authenticated via OIDC / Bouncer or a user API key.
+- **`agent` (`agt_...`):** Registered AI agent authenticating via OAuth 2.1 (required on `/mcp`) or an API key.
+- **`service`:** Full-access service principal.
+- **`anonymous`:** Unauthenticated visitor.
+
+Callers may hold **organization roles** and **database-scoped roles** (`owner`, `developer`, or custom roles like `editor`, `moderator`, `viewer`). Whoever creates a database automatically receives `["owner", "developer"]`.
+
+### Agent Sessions (`ses_...`)
+
+An `AgentSession` models a collaborative context with an agent and **`0..N` human participants** (autonomous, copilot, or multiplayer). Binding a request to a session exposes it to your rules as `request.auth.token.flamingo.session` and lets writes stamp unforgeable `$identity` provenance fields.
+
+---
+
+## Default Rules
+
+Every new database starts with these rules:
+
+```rules
+// Every member of this database's organization can read every document,
+// including the hosted site under /flamingo:pages.
+// Writes need no rule: the database owner and developers bypass Security Rules,
+// and everyone else is denied.
+match /{document=**} {
+  allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+```
+
+These are good defaults for most apps:
+
+- **Everyone in your organization can read everything** — every collection at any depth, plus the hosted site (`flamingo:pages`). Anonymous visitors and people outside your organization are denied.
+- **Only the database owner can write**, along with anyone they make a `developer`, organization admins, and `service` principals. They skip rules entirely (trusted server access), so writes need no rule — and everyone else's writes are denied until you add a rule for them.
+- **To publish the hosted site**, add `match /flamingo:pages/{pageId} { allow read: if true; }`. Publicly readable pages are served with `Cache-Control: public, max-age=60`.
+
+---
+
+## Global Rules: Start Broad, Add What Differs
+
+A top-level `match /{document=**}` is a **global rule**: it applies to every document in every collection, at any depth, including the hosted site. Functions declared at the top level can be used in every `match`.
+
+The easiest way to write rules is to keep the global read rule and add only what differs — usually write rules for the collections your team or agents edit (see the **Example** below). Two things to keep in mind:
+
+- **Rules add up.** A request is allowed if *any* matching `allow` grants it, so adding `allow read: if isOrgMember();` to a collection changes nothing while the global rule already allows it. Only add read rules that grant *more*, such as making the hosted site public.
+- **Rules can only grant, never take away.** A rule on one collection cannot make it more private than the global rule. To keep a collection more private, narrow the global rule — `allow read: if isOrgMember() && document[0] != 'mod:notes';` — and grant the narrower access in that collection's own `match`. Or skip the global rule and give each collection its own rules.
+
+---
+
+## How Rules Work
+
+- A rules file is a list of top-level `function` and `match` blocks. Match paths are relative to the database: `match /users/{userId}` covers the `users` collection, and `match /crm:contacts/{contactId}` covers a namespaced collection.
+- A request is allowed if **any** matching `allow` statement evaluates to `true`; everything else is denied.
+- `read` covers `get` and `list`; `write` covers `create`, `update`, and `delete`. You can also allow each one separately. `invoke` (calling an [outside API](page-apis.md) installed in `flamingo:apis`) is separate: `read` and `write` never grant it.
+- **Matches do not cascade:** `match /tasks/{taskId}` does not cover `tasks/t1/comments/c1`. Nest another `match`, use a recursive wildcard, or rely on the global rule.
+- `{name}` matches one path segment. `{name=**}` matches any number of segments: `match /users/{userId}/{document=**}` covers a user's whole subtree, and `match /{path=**}/comments/{commentId}` covers every `comments` subcollection (needed for collection-group queries).
+- Write helper `function`s (with `let` bindings), and read other documents with `get()` / `exists()` using database-relative paths such as `get(/projects/$(projectId)).data.members` or `exists(/admins/$(request.auth.uid))` (up to 10 per request).
+- A condition that errors (for example, reading a field that does not exist) denies.
+
+### Rules Are Not Filters
+
+A query is checked as a whole — including collection-group queries, subtree (`recursive`) queries, and full-text or vector searches. If **any** document matching your query would fail `allow list`, the whole query fails with `RULE_DENIED` (naming only the queried collection or subtree) instead of silently returning fewer results — and the error tells you to narrow the query. Filter on the same fields your rules check (for example `where ownerId == <your uid>`). Realtime subscriptions follow the same rule; while subscribed, a document that stops satisfying your rules arrives as a `leave` event.
+
+---
+
+## What Your Rules Can See
+
+| Variable | Contents |
+| :--- | :--- |
+| `request.auth` | `null` for anonymous callers, otherwise `{ uid, token }` |
+| `request.auth.token` | Verified claims from your identity provider or OAuth token |
+| `request.auth.token.flamingo.principal_type` | `'user'`, `'agent'`, or `'service'` |
+| `request.auth.token.flamingo.org_member` | `true` when the caller belongs to the database's organization (`org_id`) |
+| `request.auth.token.flamingo.roles` | The caller's organization and database roles, e.g. `['editor']` |
+| `request.auth.token.flamingo.agent` | `null`, or `{ id, kind, scopes }` for agents |
+| `request.auth.token.flamingo.session` | `null`, or the bound session `{ id, agent_id, participants, status }` |
+| `resource.data` | The stored document (`resource` is `null` if it does not exist) |
+| `resource.flamingo` | Server-stamped, unforgeable metadata: `owner_id` (creator), `session_id`, `version`, `create_time`, `update_time` |
+| `request.resource.data` | The document as it will be after a `create` / `update` |
+| `request.time`, `request.method`, `request.path` | Server time, the operation, and the document path (e.g. `/users/usr_1`) |
+| `request.query` | On `list`: `{ limit, offset, orderBy }` |
+
+The `flamingo` claims are always set by Flamingo — a token cannot supply its own. Timestamp fields stored as `{ "$ts": ... }` are rules `timestamp`s.
+
+---
+
+## Example
+
+Organization members read everything except moderator notes; anyone in the organization can create tasks; creators and assignees edit them; only moderators approve them or see their notes.
+
+```rules
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+function hasRole(role) {
+  return request.auth != null && role in request.auth.token.flamingo.roles;
+}
+
+// Global rule: organization members read every document,
+// except moderator notes, which must stay more private.
+match /{document=**} {
+  allow read: if isOrgMember() && document[0] != 'mod:notes';
+}
+
+// Below: only what differs from the global rule.
+match /tasks/{taskId} {
+  allow create: if isOrgMember();
+  // The creator or the assignee may edit; only moderators may change `approved`.
+  allow update: if isOrgMember()
+    && (resource.flamingo.owner_id == request.auth.uid
+      || resource.data.assigneeId == request.auth.uid)
+    && (hasRole('moderator')
+      || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approved']));
+  allow delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
+}
+
+// Moderator notes: excluded from the global rule above, so only moderators can read them.
+match /mod:notes/{noteId} {
+  allow read, write: if hasRole('moderator');
+}
+```
+
+## Common Patterns
+
+| You want… | Write |
+| :--- | :--- |
+| Organization members only | `request.auth.token.flamingo.org_member == true` |
+| Only the document's creator | `resource.flamingo.owner_id == request.auth.uid` |
+| A role | `'editor' in request.auth.token.flamingo.roles` |
+| Only an `AgentSession`'s agent and participants (path `{sessionId}`) | `request.auth.token.flamingo.session.id == sessionId` |
+| Each user owns `users/{userId}/...` | `request.auth.uid == userId` |
+| Share one document with specific people | Store a `members` list in it and check `request.auth.uid in resource.data.members` (or `get()` a membership document) |
+| Lock fields only some callers may change | `!request.resource.data.diff(resource.data).affectedKeys().hasAny(['approved'])` or `.hasOnly(['title', 'done'])` |
+| Hide sensitive fields | Rules allow or deny whole documents, so move secret fields into a separate collection and leave it out of the global rule. For values nobody should read back (API keys), use a write-only `$secret` field |
+| Keep one collection more private than the organization | Narrow the global rule (`isOrgMember() && document[0] != 'mod:notes'`) and grant access in that collection's own `match` |
+| Publish the hosted site to everyone | `match /flamingo:pages/{pageId} { allow read: if true; }` (anonymous writes are flagged by the security audit) |
+| Let members' pages call an outside API | `match /flamingo:apis/{api} { allow invoke: if request.auth.token.flamingo.org_member == true; }` |
+
+---
+
+## Editing, Testing & Auditing Rules
+
+- **Inspector → Security Rules:** Edit the rules source with live error checking, view the JSON form, simulate requests in the **Rules Playground**, and run the security audit.
+- **CLI:** `flamingo rules pull` writes `flamingo.rules` (and optionally `--indexes flamingo.indexes.json`); `flamingo rules plan <file>` validates; `flamingo rules push <file> [--checkpoint]` applies; `flamingo rules fmt <file>` reformats offline.
+- **MCP:** `rules_get` → `rules_plan` → `rules_test` → `rules_apply` → `security_audit`. Rules can be sent as source text or as their JSON form; invalid rules are rejected with `INVALID_RULES` and the line and column of each problem.
+- **`rules_test`:** Simulate a `method` and document `path` against your active rules or a draft, as yourself, as an anonymous visitor (`auth: null`), or as any user, agent, role, or session, with a stored `resource` and the `requestData` being written. Returns whether it is allowed and which `allow` statements were evaluated.
+- **`RULE_DENIED` errors** list each evaluated `allow` statement with its line and result, so you can see exactly why a request was denied.
+- **`security_audit`:** Flags rules that fail to compile, writes open to anyone, public reads of data outside `flamingo:pages`, writes that only require being signed in, and rules that allow nothing.

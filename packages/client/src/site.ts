@@ -1,0 +1,209 @@
+import { newMessagePortRpcSession, type RpcStub } from "capnweb";
+import {
+  FlamingoError,
+  sandboxBaseOf,
+  SITE_CONNECT_MESSAGE,
+  type LiveQueryServerFrame,
+  type LiveQuerySubscribeFrame,
+  type PageApiStatus,
+  type SiteBridgeApi,
+  type SiteInfo,
+  type SiteViewer,
+} from "@flamingo/protocol";
+import { FlamingoClient } from "./client.ts";
+import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type TenantHandle } from "./transport.ts";
+
+/**
+ * Hosted pages (`flamingo:pages`) run in a sandbox without network access; their shell page is
+ * their only way out. This transport speaks Cap'n Web RPC to the shell over a `MessagePort`;
+ * the shell acts as the person viewing the page, within this one database.
+ */
+export class BridgeTransport implements FlamingoTransport {
+  constructor(private readonly bridge: RpcStub<SiteBridgeApi>) {}
+
+  async withDatabase<T>(fn: (db: DatabaseHandle) => Promise<T>): Promise<T> {
+    const db = this.bridge.database();
+    try {
+      return await fn(db as unknown as DatabaseHandle);
+    } catch (err) {
+      throw normalizeRpcError(err);
+    } finally {
+      db[Symbol.dispose]();
+    }
+  }
+
+  withTenant<T>(_fn: (tenant: TenantHandle) => Promise<T>): Promise<T> {
+    return Promise.reject(
+      new FlamingoError(
+        "FORBIDDEN_SCOPE",
+        "Hosted pages can only use their own database; organization operations are not available.",
+      ),
+    );
+  }
+
+  async uploadAsset(bytes: Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }> {
+    try {
+      return await this.bridge.uploadAsset(bytes, filename, mimeType);
+    } catch (err) {
+      throw normalizeRpcError(err);
+    }
+  }
+
+  subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
+    const subscription = this.bridge.subscribe(frame, onFrame);
+    subscription.catch((err: unknown) => {
+      const flg = normalizeRpcError(err);
+      onFrame({ op: "error", subId: frame.subId, code: flg.code, message: flg.message, hint: flg.hint });
+    });
+    return () => {
+      subscription
+        .close()
+        .catch(() => {
+          // Already closed (e.g. the shell went away with the page).
+        })
+        .finally(() => subscription[Symbol.dispose]());
+    };
+  }
+}
+
+/** The hosted page itself: who is viewing it, and the outside APIs it may call. */
+export interface FlamingoSite {
+  readonly info: SiteInfo;
+  readonly viewer: SiteViewer;
+  /** Outside APIs installed in `flamingo:apis` that this viewer may call. */
+  readonly apis: {
+    list(): Promise<PageApiStatus[]>;
+    /**
+     * Sign this viewer in to an OAuth API. Call it from a click handler: Flamingo opens the
+     * provider's sign-in in a popup. Resolves with the API's status once the popup closes.
+     */
+    connect(apiId: string): Promise<PageApiStatus>;
+    disconnect(apiId: string): Promise<void>;
+  };
+  /** `fetch()` for installed outside APIs: Flamingo adds the credential and forwards the request. */
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+  /** Save data as a file in the viewer's browser (pages cannot start downloads themselves). */
+  download(data: Blob | Uint8Array | string, filename: string, mimeType?: string): Promise<void>;
+}
+
+/**
+ * Connect a hosted page to its database, as the person viewing it.
+ *
+ * ```ts
+ * import { createSiteClient } from "/__flamingo/client.js";
+ * const { db, site } = await createSiteClient();
+ * ```
+ */
+export async function createSiteClient(options: { timeoutMs?: number } = {}): Promise<{
+  db: FlamingoClient;
+  site: FlamingoSite;
+}> {
+  const bridge = newMessagePortRpcSession<SiteBridgeApi>(connectToShell());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new FlamingoError("INTERNAL_ERROR", "The page's Flamingo shell did not answer.", { retryable: true })),
+      options.timeoutMs ?? 10_000,
+    );
+  });
+  try {
+    const [info, apis] = await Promise.race([Promise.all([bridge.info(), bridge.apis()]), timeout]);
+    return { db: new FlamingoClient(new BridgeTransport(bridge)), site: new SiteHandle(bridge, info, apis) };
+  } catch (err) {
+    throw normalizeRpcError(err);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Ask the shell for a bridge. The page sends its own end of a fresh `MessageChannel` with the
+ * request, so the shell's answer can only ever reach this document (never one that replaced it).
+ */
+function connectToShell(): MessagePort {
+  const win = globalThis as unknown as Window;
+  if (typeof win.parent === "undefined" || win.parent === win) {
+    throw new FlamingoError("INVALID_QUERY", "createSiteClient() only works inside a hosted Flamingo page (flamingo:pages).", {
+      hint: "Outside hosted pages, use createClient({ url, tenantId, databaseId, getToken }).",
+    });
+  }
+  const channel = new MessageChannel();
+  // The shell is served from the same Flamingo origin as this sandboxed page's URL, and only
+  // answers documents of its own site (identified by their sandbox path).
+  win.parent.postMessage(
+    { type: SITE_CONNECT_MESSAGE, sandboxBase: sandboxBaseOf(win.location.pathname) },
+    new URL(win.location.href).origin,
+    [channel.port2],
+  );
+  return channel.port1;
+}
+
+class SiteHandle implements FlamingoSite {
+  readonly viewer: SiteViewer;
+  readonly apis: FlamingoSite["apis"];
+  #apis: PageApiStatus[];
+
+  constructor(
+    private readonly bridge: RpcStub<SiteBridgeApi>,
+    readonly info: SiteInfo,
+    apis: PageApiStatus[],
+  ) {
+    this.viewer = info.viewer;
+    this.#apis = apis;
+    this.apis = {
+      list: () => this.refreshApis(),
+      connect: (apiId) => this.connect(apiId),
+      disconnect: async (apiId) => {
+        try {
+          await this.bridge.disconnectApi(apiId);
+        } catch (err) {
+          throw normalizeRpcError(err);
+        }
+        await this.refreshApis();
+      },
+    };
+  }
+
+  private async refreshApis(): Promise<PageApiStatus[]> {
+    try {
+      this.#apis = await this.bridge.apis();
+    } catch (err) {
+      throw normalizeRpcError(err);
+    }
+    return this.#apis;
+  }
+
+  private async connect(apiId: string): Promise<PageApiStatus> {
+    try {
+      // The shell opens the sign-in popup; the click that led here lets it do so.
+      const status = await this.bridge.connectApi(apiId);
+      await this.refreshApis();
+      return status;
+    } catch (err) {
+      throw normalizeRpcError(err);
+    }
+  }
+
+  async download(data: Blob | Uint8Array | string, filename: string, mimeType?: string): Promise<void> {
+    const bytes =
+      typeof data === "string"
+        ? new TextEncoder().encode(data)
+        : data instanceof Uint8Array
+          ? data
+          : new Uint8Array(await data.arrayBuffer());
+    const type = mimeType ?? (data instanceof Blob && data.type ? data.type : typeof data === "string" ? "text/plain;charset=utf-8" : "application/octet-stream");
+    try {
+      await this.bridge.download(bytes, filename, type);
+    } catch (err) {
+      throw normalizeRpcError(err);
+    }
+  }
+
+  async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    try {
+      return await this.bridge.fetch(new Request(input, init));
+    } catch (err) {
+      throw normalizeRpcError(err);
+    }
+  }
+}

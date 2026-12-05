@@ -1,0 +1,440 @@
+import type { RulesExpr, RulesFunctionDecl, RulesSourcePos } from "@flamingo/protocol";
+import { callGlobal, callMethod, GLOBAL_FUNCTIONS, NAMESPACES } from "./stdlib.ts";
+import {
+  RulesDuration,
+  RulesEvalError,
+  RulesMap,
+  RulesPath,
+  RulesSet,
+  RulesTimestamp,
+  checkInt,
+  isOfType,
+  rulesCompare,
+  rulesEquals,
+  typeOf,
+  type RulesValue,
+} from "./values.ts";
+
+/** Limits: expressions per evaluation, function call depth, and document reads. */
+export const MAX_EXPRESSIONS = 1_000;
+export const MAX_CALL_DEPTH = 20;
+export const MAX_DOCUMENT_ACCESS = 10;
+
+/** Reads documents for `get()`, `exists()`, `getAfter()`, and `existsAfter()`. */
+export interface DocumentReader {
+  /**
+   * Resolve a document path (`/collection/docId/...`) to a `resource`
+   * value, or `null` if the document does not exist.
+   */
+  read(path: RulesPath, after: boolean, pos: RulesSourcePos | undefined): RulesValue;
+}
+
+export interface DeclaredFunction {
+  decl: RulesFunctionDecl;
+  /** Scope where the function was declared (gives access to enclosing wildcards). */
+  scope: Scope;
+}
+
+/** Lexical scope: variables plus user-declared functions, chained to the parent scope. */
+export class Scope {
+  private readonly vars = new Map<string, RulesValue>();
+  private readonly functions = new Map<string, DeclaredFunction>();
+
+  constructor(readonly parent: Scope | null = null) {}
+
+  define(name: string, value: RulesValue): this {
+    this.vars.set(name, value);
+    return this;
+  }
+
+  declare(decl: RulesFunctionDecl): this {
+    this.functions.set(decl.name, { decl, scope: this });
+    return this;
+  }
+
+  lookupVar(name: string): { found: true; value: RulesValue } | { found: false } {
+    for (let s: Scope | null = this; s; s = s.parent) {
+      if (s.vars.has(name)) return { found: true, value: s.vars.get(name)! };
+    }
+    return { found: false };
+  }
+
+  lookupFunction(name: string): DeclaredFunction | null {
+    for (let s: Scope | null = this; s; s = s.parent) {
+      const fn = s.functions.get(name);
+      if (fn) return fn;
+    }
+    return null;
+  }
+}
+
+/** Mutable per-evaluation budget shared by every expression of one `allow` evaluation. */
+export class EvalBudget {
+  expressions = 0;
+  documentAccess = 0;
+  callDepth = 0;
+}
+
+/**
+ * Tree-walking evaluator. Errors are thrown as `RulesEvalError`; the logical operators
+ * absorb errors (`error || true` is `true`, `error && false` is `false`).
+ */
+export class Evaluator {
+  constructor(
+    private readonly reader: DocumentReader,
+    private readonly budget: EvalBudget = new EvalBudget(),
+  ) {}
+
+  evaluate(expr: RulesExpr, scope: Scope): RulesValue {
+    if (++this.budget.expressions > MAX_EXPRESSIONS) {
+      throw new RulesEvalError(`Exceeded the limit of ${MAX_EXPRESSIONS} evaluated expressions`, expr.pos);
+    }
+    switch (expr.kind) {
+      case "null":
+        return null;
+      case "bool":
+      case "string":
+        return expr.value;
+      case "int":
+        return BigInt(expr.value);
+      case "float":
+        return expr.value;
+      case "list":
+        return expr.items.map((item) => this.evaluate(item, scope));
+      case "map": {
+        const entries: Array<[string, RulesValue]> = [];
+        for (const entry of expr.entries) {
+          const key = this.evaluate(entry.key, scope);
+          if (typeof key !== "string") {
+            throw new RulesEvalError(`Map keys must be strings, got ${typeOf(key)}`, entry.key.pos);
+          }
+          entries.push([key, this.evaluate(entry.value, scope)]);
+        }
+        return new RulesMap(entries);
+      }
+      case "path":
+        return this.evaluatePath(expr, scope);
+      case "ident": {
+        const found = scope.lookupVar(expr.name);
+        if (!found.found) throw new RulesEvalError(`Unknown variable '${expr.name}'`, expr.pos);
+        return found.value;
+      }
+      case "member":
+        return this.member(this.evaluate(expr.object, scope), expr.name, expr.pos);
+      case "index":
+        return this.index(this.evaluate(expr.object, scope), this.evaluate(expr.index, scope), expr.pos);
+      case "slice":
+        return this.slice(expr, scope);
+      case "call":
+        return this.call(expr, scope);
+      case "unary": {
+        const operand = this.evaluate(expr.operand, scope);
+        if (expr.op === "!") {
+          if (typeof operand !== "boolean") {
+            throw new RulesEvalError(`Operator '!' requires a bool, got ${typeOf(operand)}`, expr.pos);
+          }
+          return !operand;
+        }
+        if (typeof operand === "bigint") return checkInt(-operand, expr.pos);
+        if (typeof operand === "number") return -operand;
+        if (operand instanceof RulesDuration) return new RulesDuration(-operand.nanos);
+        throw new RulesEvalError(`Operator '-' requires a number, got ${typeOf(operand)}`, expr.pos);
+      }
+      case "is":
+        return isOfType(this.evaluate(expr.operand, scope), expr.typeName);
+      case "ternary": {
+        const test = this.evaluate(expr.test, scope);
+        if (typeof test !== "boolean") {
+          throw new RulesEvalError(`Ternary condition must be a bool, got ${typeOf(test)}`, expr.test.pos);
+        }
+        return this.evaluate(test ? expr.consequent : expr.alternate, scope);
+      }
+      case "binary":
+        return this.binary(expr, scope);
+    }
+  }
+
+  /** Evaluate a condition: anything other than `true` (including errors) is a denial. */
+  evaluateCondition(expr: RulesExpr, scope: Scope): { result: boolean; error?: RulesEvalError } {
+    try {
+      const value = this.evaluate(expr, scope);
+      if (typeof value !== "boolean") {
+        return {
+          result: false,
+          error: new RulesEvalError(`Condition evaluated to ${typeOf(value)}, expected bool`, expr.pos),
+        };
+      }
+      return { result: value };
+    } catch (err) {
+      if (err instanceof RulesEvalError) return { result: false, error: err };
+      throw err;
+    }
+  }
+
+  private evaluatePath(expr: Extract<RulesExpr, { kind: "path" }>, scope: Scope): RulesPath {
+    const segments: string[] = [];
+    for (const parts of expr.segments) {
+      // `$(expr)` alone in a segment may expand to a multi-segment path.
+      if (parts.length === 1 && parts[0]!.kind === "expr") {
+        const value = this.evaluate(parts[0]!.expr, scope);
+        if (value instanceof RulesPath) {
+          segments.push(...value.segments);
+          continue;
+        }
+        segments.push(this.pathSegmentText(value, parts[0]!.expr.pos));
+        continue;
+      }
+      let text = "";
+      for (const part of parts) {
+        text +=
+          part.kind === "text" ? part.value : this.pathSegmentText(this.evaluate(part.expr, scope), part.expr.pos);
+      }
+      segments.push(text);
+    }
+    return new RulesPath(segments);
+  }
+
+  private pathSegmentText(value: RulesValue, pos: RulesSourcePos | undefined): string {
+    if (typeof value === "string") {
+      if (!value || value.includes("/")) {
+        throw new RulesEvalError(`Invalid path segment '${value}'`, pos);
+      }
+      return value;
+    }
+    if (typeof value === "bigint") return String(value);
+    throw new RulesEvalError(`Path interpolation requires a string, got ${typeOf(value)}`, pos);
+  }
+
+  private member(object: RulesValue, name: string, pos: RulesSourcePos | undefined): RulesValue {
+    if (object instanceof RulesMap) {
+      if (!object.has(name)) throw new RulesEvalError(`Property '${name}' is undefined on object`, pos);
+      return object.get(name)!;
+    }
+    throw new RulesEvalError(`Cannot read property '${name}' of ${typeOf(object)}`, pos);
+  }
+
+  private index(object: RulesValue, index: RulesValue, pos: RulesSourcePos | undefined): RulesValue {
+    if (object instanceof RulesMap) {
+      if (typeof index !== "string") throw new RulesEvalError(`Map index must be a string`, pos);
+      if (!object.has(index)) throw new RulesEvalError(`Key '${index}' is undefined on map`, pos);
+      return object.get(index)!;
+    }
+    if (Array.isArray(object) || typeof object === "string" || object instanceof RulesPath) {
+      if (typeof index !== "bigint") throw new RulesEvalError(`Index must be an int, got ${typeOf(index)}`, pos);
+      const items = Array.isArray(object)
+        ? object
+        : typeof object === "string"
+          ? [...object]
+          : object.segments;
+      const i = Number(index);
+      if (i < 0 || i >= items.length) throw new RulesEvalError(`Index ${i} out of range`, pos);
+      return items[i]!;
+    }
+    throw new RulesEvalError(`Cannot index into ${typeOf(object)}`, pos);
+  }
+
+  private slice(expr: Extract<RulesExpr, { kind: "slice" }>, scope: Scope): RulesValue {
+    const object = this.evaluate(expr.object, scope);
+    const bound = (e: RulesExpr | null, fallback: number): number => {
+      if (!e) return fallback;
+      const v = this.evaluate(e, scope);
+      if (typeof v !== "bigint") throw new RulesEvalError(`Range bound must be an int, got ${typeOf(v)}`, e.pos);
+      return Number(v);
+    };
+    if (Array.isArray(object) || typeof object === "string") {
+      const len = typeof object === "string" ? [...object].length : object.length;
+      const start = bound(expr.start, 0);
+      const end = bound(expr.end, len);
+      if (start < 0 || end > len || start > end) {
+        throw new RulesEvalError(`Range [${start}:${end}] out of bounds`, expr.pos);
+      }
+      return typeof object === "string" ? [...object].slice(start, end).join("") : object.slice(start, end);
+    }
+    throw new RulesEvalError(`Cannot take a range of ${typeOf(object)}`, expr.pos);
+  }
+
+  private call(expr: Extract<RulesExpr, { kind: "call" }>, scope: Scope): RulesValue {
+    const { callee, pos } = expr;
+    const args = () => expr.args.map((a) => this.evaluate(a, scope));
+
+    if (callee.kind === "ident") {
+      const userFn = scope.lookupFunction(callee.name);
+      if (userFn) return this.callUser(userFn, args(), pos);
+      if (callee.name === "get" || callee.name === "exists" || callee.name === "getAfter" || callee.name === "existsAfter") {
+        return this.documentAccess(callee.name, args(), pos);
+      }
+      if (GLOBAL_FUNCTIONS.has(callee.name)) return callGlobal(callee.name, args(), pos);
+      throw new RulesEvalError(`Unknown function '${callee.name}'`, callee.pos);
+    }
+
+    if (callee.kind === "member") {
+      const ns = callee.object;
+      if (ns.kind === "ident" && NAMESPACES.has(ns.name) && !scope.lookupVar(ns.name).found) {
+        return callGlobal(`${ns.name}.${callee.name}`, args(), pos);
+      }
+      const receiver = this.evaluate(callee.object, scope);
+      return callMethod(receiver, callee.name, args(), pos);
+    }
+
+    throw new RulesEvalError("Expression is not callable", pos);
+  }
+
+  private callUser(fn: DeclaredFunction, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+    const { decl } = fn;
+    if (args.length !== decl.params.length) {
+      throw new RulesEvalError(
+        `Function '${decl.name}' expects ${decl.params.length} argument(s), got ${args.length}`,
+        pos,
+      );
+    }
+    if (++this.budget.callDepth > MAX_CALL_DEPTH) {
+      throw new RulesEvalError(`Exceeded the maximum function call depth of ${MAX_CALL_DEPTH}`, pos);
+    }
+    try {
+      const local = new Scope(fn.scope);
+      decl.params.forEach((p, i) => local.define(p, args[i]!));
+      for (const binding of decl.lets) {
+        local.define(binding.name, this.evaluate(binding.value, local));
+      }
+      return this.evaluate(decl.body, local);
+    } finally {
+      this.budget.callDepth--;
+    }
+  }
+
+  private documentAccess(name: string, args: RulesValue[], pos: RulesSourcePos | undefined): RulesValue {
+    if (args.length !== 1 || !(args[0] instanceof RulesPath)) {
+      throw new RulesEvalError(`${name}() expects a single path argument`, pos);
+    }
+    if (++this.budget.documentAccess > MAX_DOCUMENT_ACCESS) {
+      throw new RulesEvalError(
+        `Exceeded the limit of ${MAX_DOCUMENT_ACCESS} get()/exists() calls per request`,
+        pos,
+      );
+    }
+    const after = name === "getAfter" || name === "existsAfter";
+    const doc = this.reader.read(args[0], after, pos);
+    if (name.startsWith("exists")) return doc !== null;
+    if (doc === null) throw new RulesEvalError(`Document '${args[0].toString()}' does not exist`, pos);
+    return doc;
+  }
+
+  private binary(expr: Extract<RulesExpr, { kind: "binary" }>, scope: Scope): RulesValue {
+    const { op, pos } = expr;
+    if (op === "&&" || op === "||") return this.logical(expr, scope);
+
+    const left = this.evaluate(expr.left, scope);
+    const right = this.evaluate(expr.right, scope);
+    switch (op) {
+      case "==":
+        return rulesEquals(left, right);
+      case "!=":
+        return !rulesEquals(left, right);
+      case "<":
+        return rulesCompare(left, right, pos) < 0;
+      case "<=":
+        return rulesCompare(left, right, pos) <= 0;
+      case ">":
+        return rulesCompare(left, right, pos) > 0;
+      case ">=":
+        return rulesCompare(left, right, pos) >= 0;
+      case "in":
+        return this.contains(right, left, pos);
+      default:
+        return arithmetic(op, left, right, pos);
+    }
+  }
+
+  private logical(expr: Extract<RulesExpr, { kind: "binary" }>, scope: Scope): boolean {
+    const shortCircuit = expr.op === "||";
+    const side = (e: RulesExpr): boolean | RulesEvalError => {
+      try {
+        const v = this.evaluate(e, scope);
+        if (typeof v !== "boolean") {
+          return new RulesEvalError(`Operator '${expr.op}' requires bool operands, got ${typeOf(v)}`, e.pos);
+        }
+        return v;
+      } catch (err) {
+        if (err instanceof RulesEvalError) return err;
+        throw err;
+      }
+    };
+    const left = side(expr.left);
+    if (left === shortCircuit) return shortCircuit;
+    const right = side(expr.right);
+    if (right === shortCircuit) return shortCircuit;
+    if (left instanceof RulesEvalError) throw left;
+    if (right instanceof RulesEvalError) throw right;
+    return !shortCircuit;
+  }
+
+  private contains(container: RulesValue, item: RulesValue, pos: RulesSourcePos | undefined): boolean {
+    if (container instanceof RulesMap) {
+      if (typeof item !== "string") throw new RulesEvalError("Map membership requires a string key", pos);
+      return container.has(item);
+    }
+    if (Array.isArray(container)) return container.some((v) => rulesEquals(v, item));
+    if (container instanceof RulesSet) return container.has(item);
+    throw new RulesEvalError(`Operator 'in' is not supported on ${typeOf(container)}`, pos);
+  }
+}
+
+function arithmetic(op: string, left: RulesValue, right: RulesValue, pos: RulesSourcePos | undefined): RulesValue {
+  if (typeof left === "bigint" && typeof right === "bigint") {
+    switch (op) {
+      case "+":
+        return checkInt(left + right, pos);
+      case "-":
+        return checkInt(left - right, pos);
+      case "*":
+        return checkInt(left * right, pos);
+      case "/":
+        if (right === 0n) throw new RulesEvalError("Division by zero", pos);
+        return checkInt(left / right, pos);
+      case "%":
+        if (right === 0n) throw new RulesEvalError("Modulo by zero", pos);
+        return left % right;
+    }
+  }
+  if ((typeof left === "bigint" || typeof left === "number") && (typeof right === "bigint" || typeof right === "number")) {
+    const x = Number(left);
+    const y = Number(right);
+    switch (op) {
+      case "+":
+        return x + y;
+      case "-":
+        return x - y;
+      case "*":
+        return x * y;
+      case "/":
+        return x / y;
+      case "%":
+        return x % y;
+    }
+  }
+  if (op === "+") {
+    if (typeof left === "string" && typeof right === "string") return left + right;
+    if (Array.isArray(left) && Array.isArray(right)) return [...left, ...right];
+    if (left instanceof RulesTimestamp && right instanceof RulesDuration) {
+      return new RulesTimestamp(left.epochNanos + right.nanos);
+    }
+    if (left instanceof RulesDuration && right instanceof RulesTimestamp) {
+      return new RulesTimestamp(right.epochNanos + left.nanos);
+    }
+    if (left instanceof RulesDuration && right instanceof RulesDuration) {
+      return new RulesDuration(left.nanos + right.nanos);
+    }
+  }
+  if (op === "-") {
+    if (left instanceof RulesTimestamp && right instanceof RulesDuration) {
+      return new RulesTimestamp(left.epochNanos - right.nanos);
+    }
+    if (left instanceof RulesTimestamp && right instanceof RulesTimestamp) {
+      return new RulesDuration(left.epochNanos - right.epochNanos);
+    }
+    if (left instanceof RulesDuration && right instanceof RulesDuration) {
+      return new RulesDuration(left.nanos - right.nanos);
+    }
+  }
+  throw new RulesEvalError(`Operator '${op}' is not supported on ${typeOf(left)} and ${typeOf(right)}`, pos);
+}

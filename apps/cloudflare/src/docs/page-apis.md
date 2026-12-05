@@ -1,0 +1,131 @@
+# Outside APIs for Pages (`flamingo:apis`)
+
+Hosted pages ([`flamingo:pages`](hosted-sites.md)) cannot reach the network themselves. To let a page call GitHub, Slack, Google, Stripe, or your own service, a database owner **installs** the API in the database's `flamingo:apis` collection. Pages then call it with `site.fetch()`, and Flamingo forwards each request with the credential added. **Pages never see API keys, client secrets, or tokens.**
+
+```ts
+import { createSiteClient } from "/__flamingo/client.js";
+
+const { site } = await createSiteClient();
+const res = await site.fetch("https://api.github.com/user/repos?per_page=10");
+const repos = await res.json();
+```
+
+## Installing an API
+
+Each document in `flamingo:apis` describes one API. Only database owners and developers can install, change, or remove APIs; agents use the MCP tool `apis_install`.
+
+```json
+{
+  "name": "Stripe",
+  "hosts": ["api.stripe.com"],
+  "paths": ["/v1/customers", "/v1/charges"],
+  "methods": ["GET", "POST"],
+  "auth": {
+    "type": "headers",
+    "headers": { "Authorization": { "$secret": "Bearer sk_live_…" } }
+  }
+}
+```
+
+| Field | Description |
+| :--- | :--- |
+| `hosts` | Exact hostnames requests may go to. Each host belongs to one API. |
+| `paths` | Allowed path prefixes (default `["/"]`). |
+| `methods` | Allowed HTTP methods (default: GET, HEAD, POST, PUT, PATCH, DELETE). |
+| `auth` | How Flamingo authenticates: `none`, `headers`, or `oauth2` (below). |
+
+Requests outside `hosts`, `paths`, or `methods` fail with `FORBIDDEN_SCOPE`. Flamingo never forwards the viewer's cookies or method-override headers (`X-HTTP-Method-Override` and similar), and passes back only content headers (`Content-Type`, `ETag`, `Location`, `Retry-After`, `Link`, `X-*`, …), never `Set-Cookie`.
+
+Credentials are bound to the API's `hosts` and OAuth client: changing those requires entering its secrets again, and drops every OAuth connection, so editing an API can never send existing credentials somewhere new.
+
+### Static Keys (`type: "headers"`)
+
+`headers` and `query` map names to values added to every request: plain strings, or `$secret` values for anything sensitive.
+
+```json
+"auth": { "type": "headers", "headers": {}, "query": { "appid": { "$secret": "…" } } }
+```
+
+### OAuth (`type: "oauth2"`)
+
+Flamingo runs the whole OAuth sign-in and keeps the tokens (refreshing them before they expire). Pages only learn whether a viewer is connected.
+
+```json
+"auth": {
+  "type": "oauth2",
+  "preset": "github",
+  "clientId": "Iv1.0123456789abcdef",
+  "clientSecret": { "$secret": "…" },
+  "scopes": ["repo", "read:user"],
+  "tokens": "viewer"
+}
+```
+
+- `preset`: `github`, `google`, or `slack` fills in the provider's URLs and parameters. For other providers, set `authorizeUrl` and `tokenUrl` (and, if needed, `scopeParam`, `scopeSeparator`, `authorizeParams`, `tokenResponsePath`).
+- `tokens: "viewer"`: every signed-in viewer connects their own account. `tokens: "installer"`: a database owner connects one shared account that every allowed viewer uses.
+- Register Flamingo's callback URL with the provider's OAuth app: `https://flamingo.semistrict.com/oauth/apis/callback` (`apis_install` and `apis_list` return it).
+
+In the page, connect from a click handler (Flamingo opens the provider's sign-in in a popup):
+
+```ts
+const apis = await site.apis.list();
+const github = apis.find((a) => a.id === "github");
+
+connectButton.onclick = async () => {
+  const status = await site.apis.connect("github");
+  if (status.connected) loadRepos();
+};
+
+// Later: site.apis.disconnect("github")
+```
+
+Calling an OAuth API that is not connected fails with `API_NOT_CONNECTED`.
+
+## Secrets (`$secret`)
+
+Any document field can hold a write-only secret. Write the plaintext as `{ "$secret": "<value>" }`; Flamingo encrypts it and every read afterwards (RPC, MCP, live queries, the Inspector) shows only a marker:
+
+```json
+{ "$secret": true, "hint": "…f3a9", "setAt": "2026-12-05T10:00:00.000Z" }
+```
+
+Writing the marker back unchanged keeps the stored value, so updating other fields of a document is safe. Secrets shorter than 12 characters get no hint. Keys on the path to a secret cannot contain `.`, `[` or `]`. Nobody can read a secret back, including owners and agents. Flamingo uses it only to call the API. Secrets are not copied with [templates](templates.md): copies have `null` there until an owner sets them again.
+
+### Letting a Person Type the Secret
+
+An agent should not handle secrets it does not already hold. Instead it calls the MCP tool `secrets_request` and gives the returned one-time link to a database owner, who types the value into a Flamingo page:
+
+1. `apis_install` with the secret field set to `null`.
+2. `secrets_request({ path: "flamingo:apis/stripe", field: "auth.headers.Authorization" })` returns a link valid for one hour.
+3. The owner opens the link (signed in) and saves the value; `apis_list` then shows `{ "$secret": true }`. Each link works once.
+
+## Who Can Call an API
+
+By default only database owners and developers can call an installed API. Allow others with the `invoke` method in Security Rules:
+
+```rules
+match /flamingo:apis/{api} {
+  allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+```
+
+`invoke` is separate from `read` and `write`: readers of the database do not automatically get to spend your API credentials. Rules see the API document as `resource` (with secrets as markers), so you can allow some APIs and not others (`if api == "weather"`).
+
+## Agents and Servers
+
+Agents and servers can call installed APIs too, as themselves:
+
+- MCP: `apis_fetch({ databaseId, url, method, headers, body })`.
+- HTTP: `ANY /v1/orgs/:orgId/dbs/:databaseId/apis/proxy/<host>/<path>` with `Authorization: Bearer <token>` (the token needs the `data:write` scope).
+
+## MCP Tools
+
+| Tool | Purpose |
+| :--- | :--- |
+| `apis_install` | Install or replace an API (`id`, `api`). Returns unset secret fields and the OAuth callback URL. |
+| `apis_list` | Installed APIs (secrets as markers) and whether each OAuth API is connected for you. |
+| `apis_remove` | Uninstall an API, deleting its secrets and every OAuth connection. |
+| `apis_fetch` | Call an installed API as yourself. |
+| `secrets_request` | One-time link for a person to type a secret into a document field. |
+
+Each call through an API counts one `api.call` operation.

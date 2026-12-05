@@ -1,0 +1,404 @@
+import type { PresenceViewer } from "@flamingo/protocol";
+
+/**
+ * The Flamingo top bar of a hosted site's shell: a link back to the console, the database, and
+ * live presence (who else is viewing which page) over the database's realtime socket.
+ */
+
+export const CHROME_HEIGHT_PX = 40;
+
+const PALETTE = ["#f472b6", "#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#fb7185", "#2dd4bf", "#818cf8"];
+
+const STYLE = `
+  :host {
+    all: initial;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 40px;
+    z-index: 2147483000;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    font-size: 13px;
+    line-height: 1;
+    color: #f4f4f8;
+  }
+  * { box-sizing: border-box; }
+  .bar {
+    height: 40px;
+    width: 100%;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: rgba(15, 16, 26, 0.94);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: 0 1px 10px rgba(0, 0, 0, 0.28);
+  }
+  .left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: #f4f4f8;
+    text-decoration: none;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    padding: 5px 8px;
+    border-radius: 7px;
+    transition: background 120ms ease, color 120ms ease;
+    white-space: nowrap;
+  }
+  .brand:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+  }
+  .brand-icon {
+    font-size: 15px;
+    line-height: 1;
+  }
+  .sep {
+    color: rgba(255, 255, 255, 0.28);
+    user-select: none;
+  }
+  .db-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 260px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(255, 107, 157, 0.14);
+    border: 1px solid rgba(255, 107, 157, 0.34);
+    color: #ffd1e2;
+    font-weight: 500;
+    font-size: 12px;
+    text-decoration: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .db-pill:hover {
+    background: rgba(255, 107, 157, 0.24);
+    border-color: rgba(255, 107, 157, 0.55);
+  }
+  .right {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .presence-btn {
+    all: unset;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .presence-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.2);
+  }
+  .avatars {
+    display: inline-flex;
+    align-items: center;
+  }
+  .avatar {
+    position: relative;
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 700;
+    color: #0b0c14;
+    border: 2px solid #0f101a;
+    margin-left: -6px;
+    user-select: none;
+    letter-spacing: -0.02em;
+  }
+  .avatar:first-child {
+    margin-left: 0;
+  }
+  .avatar.overflow {
+    background: #2b2d42;
+    color: #e4e6f0;
+    font-size: 9px;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #6b7280;
+    flex-shrink: 0;
+  }
+  .dot.live {
+    background: #34d399;
+    box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.22);
+  }
+  .dot.connecting {
+    background: #fbbf24;
+  }
+  .label {
+    font-size: 12px;
+    color: #d4d6e4;
+    white-space: nowrap;
+  }
+  .popover {
+    position: absolute;
+    top: 34px;
+    right: 0;
+    min-width: 220px;
+    max-width: 290px;
+    background: #141624;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+    padding: 8px;
+    display: none;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .popover.open {
+    display: flex;
+  }
+  .pop-title {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #8b90ad;
+    padding: 4px 6px 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    margin-bottom: 2px;
+  }
+  .pop-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px;
+    border-radius: 6px;
+  }
+  .pop-row .avatar {
+    margin-left: 0;
+    border-color: #141624;
+  }
+  .pop-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: #f4f4f8;
+  }
+  .pop-meta {
+    font-size: 11px;
+    color: #8b90ad;
+    white-space: nowrap;
+  }
+`;
+
+type PresenceStatus = "connecting" | "live" | "offline";
+
+export interface ChromeHandle {
+  /** The page path changed: re-announce presence. */
+  pageChanged(): void;
+}
+
+function colorForId(id: string | null): string {
+  let h = 2166136261;
+  const s = String(id || "guest");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return PALETTE[Math.abs(h) % PALETTE.length]!;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function avatar(viewer: PresenceViewer): HTMLSpanElement {
+  const av = el("span", "avatar", viewer.initials || "?");
+  av.style.background = colorForId(viewer.id);
+  return av;
+}
+
+export function mountChrome(opts: { databaseName: string; databaseId: string; realtimeUrl: string }): ChromeHandle {
+  document.documentElement.style.setProperty("--flamingo-chrome-height", `${CHROME_HEIGHT_PX}px`);
+
+  const host = document.createElement("flamingo-chrome");
+  host.style.cssText = `position:fixed;top:0;left:0;right:0;height:${CHROME_HEIGHT_PX}px;z-index:2147483000;display:block;`;
+  const shadow = host.attachShadow({ mode: "open" });
+  const style = el("style");
+  style.textContent = STYLE;
+
+  const bar = el("header", "bar");
+  bar.setAttribute("aria-label", "Flamingo database bar");
+  const left = el("div", "left");
+  const brand = el("a", "brand");
+  brand.href = "/";
+  brand.title = "Back to Flamingo Console";
+  brand.append(el("span", "brand-icon", "🦩"), el("span", undefined, "Flamingo"));
+  const dbPill = el("a", "db-pill", opts.databaseName);
+  dbPill.href = `/databases/${encodeURIComponent(opts.databaseId)}`;
+  dbPill.title = `Inspect database: ${opts.databaseName} (${opts.databaseId})`;
+  left.append(brand, el("span", "sep", "/"), dbPill);
+
+  const right = el("div", "right");
+  const presenceBtn = el("button", "presence-btn");
+  presenceBtn.type = "button";
+  presenceBtn.setAttribute("aria-haspopup", "true");
+  presenceBtn.setAttribute("aria-expanded", "false");
+  const dot = el("span", "dot connecting");
+  const avatarsEl = el("span", "avatars");
+  const labelEl = el("span", "label", "Presence…");
+  presenceBtn.append(dot, avatarsEl, labelEl);
+  const popover = el("div", "popover");
+  right.append(presenceBtn, popover);
+  bar.append(left, right);
+  shadow.append(style, bar);
+  document.body.prepend(host);
+
+  let popOpen = false;
+  const setPopOpen = (next: boolean) => {
+    popOpen = next;
+    popover.classList.toggle("open", popOpen);
+    presenceBtn.setAttribute("aria-expanded", popOpen ? "true" : "false");
+  };
+  presenceBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    setPopOpen(!popOpen);
+  });
+  document.addEventListener("click", () => {
+    if (popOpen) setPopOpen(false);
+  });
+
+  let viewers: PresenceViewer[] = [];
+  let selfId: string | null = null;
+  let status: PresenceStatus = "connecting";
+
+  const render = () => {
+    dot.className = `dot ${status === "live" ? "live" : status === "connecting" ? "connecting" : ""}`;
+    avatarsEl.replaceChildren();
+    popover.replaceChildren();
+    if (status !== "live") {
+      labelEl.textContent = status === "connecting" ? "Connecting…" : "Offline";
+      popover.append(el("div", "pop-title", status === "connecting" ? "Connecting to live presence…" : "Presence disconnected"));
+      return;
+    }
+    const others = viewers.filter((v) => v.id !== selfId);
+    const self = viewers.find((v) => v.id === selfId) ?? null;
+    for (const v of others.slice(0, 5)) {
+      const av = avatar(v);
+      av.title = v.name + (v.tabs > 1 ? ` (${v.tabs} tabs)` : "");
+      avatarsEl.append(av);
+    }
+    if (others.length > 5) {
+      const extra = el("span", "avatar overflow", `+${others.length - 5}`);
+      extra.title = `${others.length - 5} more viewing`;
+      avatarsEl.append(extra);
+    }
+    labelEl.textContent =
+      others.length === 0 ? "Just you" : others.length === 1 ? `${others[0]!.name} is here` : `${others.length} others here`;
+    popover.append(el("div", "pop-title", `On this page (${viewers.length})`));
+    for (const v of self ? [...others, self] : others) {
+      const meta: string[] = [];
+      if (v.id === selfId) meta.push("you");
+      if (v.tabs > 1) meta.push(`${v.tabs} tabs`);
+      const row = el("div", "pop-row");
+      row.append(avatar(v), el("span", "pop-name", v.name), el("span", "pop-meta", meta.join(" · ")));
+      popover.append(row);
+    }
+  };
+  render();
+
+  let ws: WebSocket | null = null;
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let backoffMs = 1000;
+  let closedByPage = false;
+
+  const sendPresence = () => {
+    if (ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ op: "presence", page: window.location.pathname }));
+    }
+  };
+  const scheduleReconnect = () => {
+    if (closedByPage || retryTimer) return;
+    const delay = backoffMs;
+    backoffMs = Math.min(backoffMs * 2, 15_000);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      connect();
+    }, delay);
+  };
+  const connect = () => {
+    if (closedByPage) return;
+    status = "connecting";
+    render();
+    const socket = new WebSocket(opts.realtimeUrl);
+    ws = socket;
+    socket.addEventListener("open", () => {
+      backoffMs = 1000;
+      sendPresence();
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ op: "ping" }));
+      }, 25_000);
+    });
+    socket.addEventListener("message", (ev) => {
+      let msg: { op?: string; viewers?: PresenceViewer[]; selfId?: string };
+      try {
+        msg = JSON.parse(String(ev.data));
+      } catch {
+        return;
+      }
+      if (msg.op === "presence" && Array.isArray(msg.viewers)) {
+        status = "live";
+        viewers = msg.viewers;
+        selfId = msg.selfId ?? null;
+        render();
+      }
+    });
+    socket.addEventListener("close", () => {
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = null;
+      if (closedByPage) return;
+      status = "offline";
+      render();
+      scheduleReconnect();
+    });
+  };
+  window.addEventListener("pagehide", () => {
+    closedByPage = true;
+    if (pingTimer) clearInterval(pingTimer);
+    if (retryTimer) clearTimeout(retryTimer);
+    if (ws?.readyState === WebSocket.OPEN) ws.close(1000, "pagehide");
+  });
+  connect();
+
+  return { pageChanged: sendPresence };
+}

@@ -1,0 +1,21 @@
+{
+  "name": "flamingo-monorepo",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "packageManager": "pnpm@10.34.0",
+  "scripts": {
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm --filter '!@flamingo/e2e' -r run test",
+    "test:e2e": "pnpm --filter @flamingo/e2e run test",
+    "test:all": "pnpm run test && pnpm run test:e2e",
+    "dev:cf": "pnpm --filter @flamingo/cloudflare dev"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild", "workerd"]
+  }
+}

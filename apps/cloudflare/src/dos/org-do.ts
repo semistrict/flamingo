@@ -1,0 +1,1100 @@
+import { DurableObject } from "cloudflare:workers";
+import {
+  createId,
+  doNames,
+  FlamingoError,
+  formatApiKey,
+  generateSecret,
+  USAGE_METRICS,
+  type DatabaseMeta,
+  type DatabaseTemplateInfo,
+  type OidcProviderConfig,
+  type PrincipalType,
+  type QuotaLease,
+  type TemplateVisibility,
+  type TenantOverview,
+  type UsageEvent,
+  type UsageMetric,
+  type UsageReport,
+} from "@flamingo/protocol";
+import {
+  generateEd25519Keypair,
+  sha256Hex,
+  timingSafeEqualStrings,
+} from "@flamingo/core";
+import type { Env } from "../env.ts";
+import { preserveFlamingoErrors } from "./rpc-errors.ts";
+
+export interface VerifiedCredential {
+  tenantId: string;
+  principalId: string;
+  principalType: PrincipalType;
+  scopes: string[];
+  agentKind?: "coding" | "runtime";
+  databaseId?: string;
+  sessionId?: string;
+  expiresAt?: number;
+}
+
+const DEFAULT_OPS_LIMIT = 1_000_000;
+const DEFAULT_STORAGE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
+
+/**
+ * Per-Tenant SQLite Durable Object (`tnt:<tenantId>`).
+ * Owns database catalog, registered Agents, prefix-routed API keys, OAuth 2.1 tokens,
+ * OIDC IdP configs, tenant-wide quota leasing to DatabaseDOs, and immutable usage ledger.
+ */
+export class OrgDO extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS _tenant_meta (
+          tenant_id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          plan TEXT NOT NULL DEFAULT 'pro',
+          ops_limit INTEGER NOT NULL DEFAULT ${DEFAULT_OPS_LIMIT},
+          ops_leased INTEGER NOT NULL DEFAULT 0,
+          ops_used INTEGER NOT NULL DEFAULT 0,
+          storage_limit_bytes INTEGER NOT NULL DEFAULT ${DEFAULT_STORAGE_LIMIT_BYTES},
+          storage_used_bytes INTEGER NOT NULL DEFAULT 0,
+          hard_limit INTEGER NOT NULL DEFAULT 1,
+          period_start TEXT NOT NULL,
+          period_end TEXT NOT NULL,
+          billing_webhook_url TEXT,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS _databases (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          owner_id TEXT,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS _templates (
+          database_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL,
+          visibility TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS _agents (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          scopes_json TEXT NOT NULL,
+          client_secret_hash TEXT NOT NULL,
+          public_key_jwk TEXT,
+          private_key_jwk TEXT,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS _api_keys (
+          key_id TEXT PRIMARY KEY,
+          secret_hash TEXT NOT NULL,
+          principal_id TEXT NOT NULL,
+          principal_type TEXT NOT NULL,
+          scopes_json TEXT NOT NULL,
+          database_id TEXT,
+          created_at TEXT NOT NULL,
+          revoked_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS _oauth_tokens (
+          token_hash TEXT PRIMARY KEY,
+          principal_id TEXT NOT NULL,
+          principal_type TEXT NOT NULL,
+          agent_kind TEXT,
+          scopes_json TEXT NOT NULL,
+          database_id TEXT,
+          session_id TEXT,
+          expires_at INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS _oauth_clients (
+          client_id TEXT PRIMARY KEY,
+          client_name TEXT NOT NULL,
+          redirect_uris_json TEXT NOT NULL,
+          token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none',
+          grant_types_json TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS _oauth_auth_codes (
+          code_hash TEXT PRIMARY KEY,
+          client_id TEXT NOT NULL,
+          redirect_uri TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          code_challenge TEXT NOT NULL,
+          code_challenge_method TEXT NOT NULL,
+          scopes_json TEXT NOT NULL,
+          resource TEXT,
+          database_id TEXT,
+          session_id TEXT,
+          expires_at INTEGER NOT NULL,
+          used_at INTEGER
+        );
+
+        CREATE TABLE IF NOT EXISTS _oidc_providers (
+          id TEXT PRIMARY KEY,
+          config_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS _usage_events (
+          event_id TEXT PRIMARY KEY,
+          database_id TEXT,
+          principal_id TEXT,
+          session_id TEXT,
+          metric TEXT NOT NULL,
+          units INTEGER NOT NULL,
+          ts INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON _usage_events (ts);
+        CREATE INDEX IF NOT EXISTS idx_usage_events_db ON _usage_events (database_id, metric);
+
+        CREATE TABLE IF NOT EXISTS _usage_rollups (
+          bucket_hour TEXT NOT NULL,
+          database_id TEXT NOT NULL,
+          metric TEXT NOT NULL,
+          units INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (bucket_hour, database_id, metric)
+        );
+      `);
+    });
+  }
+
+  private getMetaOrThrow() {
+    const row = this.ctx.storage.sql
+      .exec<{
+        tenant_id: string;
+        name: string;
+        plan: string;
+        ops_limit: number;
+        ops_leased: number;
+        ops_used: number;
+        storage_limit_bytes: number;
+        storage_used_bytes: number;
+        hard_limit: number;
+        period_start: string;
+        period_end: string;
+        billing_webhook_url: string | null;
+        created_at: string;
+      }>("SELECT * FROM _tenant_meta LIMIT 1")
+      .toArray()[0];
+    if (!row) {
+      throw new FlamingoError("NOT_FOUND", "Tenant has not been initialized.");
+    }
+    return row;
+  }
+
+  async initTenant(input: {
+    tenantId: string;
+    name: string;
+    plan?: string;
+    opsLimit?: number;
+    storageLimitBytes?: number;
+    hardLimit?: boolean;
+    billingWebhookUrl?: string;
+  }): Promise<{ tenantId: string; name: string; plan: string }> {
+    const now = new Date();
+    const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+    const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO _tenant_meta
+       (tenant_id, name, plan, ops_limit, ops_leased, ops_used, storage_limit_bytes, storage_used_bytes, hard_limit, period_start, period_end, billing_webhook_url, created_at)
+       VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?)`,
+      input.tenantId,
+      input.name,
+      input.plan ?? "pro",
+      input.opsLimit ?? DEFAULT_OPS_LIMIT,
+      input.storageLimitBytes ?? DEFAULT_STORAGE_LIMIT_BYTES,
+      input.hardLimit === false ? 0 : 1,
+      periodStart,
+      periodEnd,
+      input.billingWebhookUrl ?? null,
+      now.toISOString(),
+    );
+
+    const meta = this.getMetaOrThrow();
+    return { tenantId: meta.tenant_id, name: meta.name, plan: meta.plan };
+  }
+
+  async getOverview(): Promise<TenantOverview> {
+    const meta = this.getMetaOrThrow();
+    const databases = this.ctx.storage.sql
+      .exec<{ id: string; name: string; owner_id: string | null; created_at: string }>(
+        "SELECT id, name, owner_id, created_at FROM _databases ORDER BY created_at ASC",
+      )
+      .toArray()
+      .map((d) => ({
+        id: d.id,
+        tenantId: meta.tenant_id,
+        name: d.name,
+        ownerId: d.owner_id,
+        createdAt: d.created_at,
+      }));
+
+    const agents = this.ctx.storage.sql
+      .exec<{
+        id: string;
+        name: string;
+        kind: string;
+        scopes_json: string;
+        public_key_jwk: string | null;
+      }>("SELECT id, name, kind, scopes_json, public_key_jwk FROM _agents ORDER BY created_at ASC")
+      .toArray()
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        kind: a.kind as "coding" | "runtime",
+        scopes: JSON.parse(a.scopes_json) as string[],
+        ...(a.public_key_jwk
+          ? { publicKeyJwk: JSON.parse(a.public_key_jwk) as Record<string, unknown> }
+          : {}),
+      }));
+
+    const oidcProviders = this.ctx.storage.sql
+      .exec<{ id: string; config_json: string }>("SELECT id, config_json FROM _oidc_providers")
+      .toArray()
+      .map((p) => {
+        const cfg = JSON.parse(p.config_json) as OidcProviderConfig;
+        return { id: p.id, issuer: cfg.issuer };
+      });
+
+    return {
+      tenantId: meta.tenant_id,
+      name: meta.name,
+      plan: meta.plan,
+      databases,
+      agents,
+      oidcProviders,
+      quota: {
+        opsLimit: meta.ops_limit,
+        opsUsed: meta.ops_used,
+        opsRemaining: Math.max(0, meta.ops_limit - meta.ops_used),
+        storageBytesLimit: meta.storage_limit_bytes,
+        storageBytesUsed: meta.storage_used_bytes,
+        resetsAt: meta.period_end,
+      },
+    };
+  }
+
+  /**
+   * Create a new Database within this Tenant.
+   * Initializes the corresponding DatabaseDO via Workers RPC and automatically grants
+   * the creating user/principal the database-scoped `owner` role.
+   */
+  async createDatabase(input: {
+    name: string;
+    ownerId: string | null;
+    id?: string;
+  }): Promise<DatabaseMeta> {
+    const meta = this.getMetaOrThrow();
+    const dbId = input.id ?? createId("database");
+    const now = new Date().toISOString();
+
+    const existing = this.ctx.storage.sql
+      .exec<{ id: string; name: string; owner_id: string | null; created_at: string }>(
+        "SELECT id, name, owner_id, created_at FROM _databases WHERE id = ?",
+        dbId,
+      )
+      .toArray()[0];
+
+    if (existing) {
+      return {
+        id: existing.id,
+        tenantId: meta.tenant_id,
+        name: existing.name,
+        ownerId: existing.owner_id,
+        createdAt: existing.created_at,
+      };
+    }
+
+    // Initialize DatabaseDO via Workers RPC first (external I/O outside transactionSync)
+    const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, dbId));
+    await dbStub.initialize({
+      tenantId: meta.tenant_id,
+      databaseId: dbId,
+      name: input.name,
+      ownerId: input.ownerId,
+    });
+
+    this.ctx.storage.sql.exec(
+      "INSERT INTO _databases (id, name, owner_id, created_at) VALUES (?, ?, ?, ?)",
+      dbId,
+      input.name,
+      input.ownerId,
+      now,
+    );
+
+    return {
+      id: dbId,
+      tenantId: meta.tenant_id,
+      name: input.name,
+      ownerId: input.ownerId,
+      createdAt: now,
+    };
+  }
+
+  async getDatabaseMeta(databaseId: string): Promise<DatabaseMeta | null> {
+    const meta = this.getMetaOrThrow();
+    const row = this.ctx.storage.sql
+      .exec<{ id: string; name: string; owner_id: string | null; created_at: string }>(
+        "SELECT id, name, owner_id, created_at FROM _databases WHERE id = ?",
+        databaseId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      tenantId: meta.tenant_id,
+      name: row.name,
+      ownerId: row.owner_id,
+      createdAt: row.created_at,
+    };
+  }
+
+  async deleteDatabase(input: {
+    databaseId: string;
+    confirmDatabaseId: string;
+  }): Promise<{ deleted: true; databaseId: string }> {
+    const meta = this.getMetaOrThrow();
+    if (input.databaseId !== input.confirmDatabaseId) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        "confirmDatabaseId must exactly match databaseId to delete a database.",
+      );
+    }
+    const existing = this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM _databases WHERE id = ?", input.databaseId)
+      .toArray()[0];
+    if (!existing) {
+      throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
+    }
+
+    const dbStub = this.env.DATABASE_DO.getByName(
+      doNames.database(meta.tenant_id, input.databaseId),
+    );
+    await dbStub.purgeAllData();
+
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", input.databaseId);
+      this.ctx.storage.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);
+    });
+    return { deleted: true, databaseId: input.databaseId };
+  }
+
+  /* ----------------------------- Templates ----------------------------- */
+
+  /** Mark one of this organization's databases as a template (or stop it being one with `null`). */
+  async setDatabaseTemplate(
+    databaseId: string,
+    template: { title: string; description: string; visibility: TemplateVisibility } | null,
+  ): Promise<DatabaseTemplateInfo | null> {
+    const exists = this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM _databases WHERE id = ?", databaseId)
+      .toArray()[0];
+    if (!exists) throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);
+    if (!template) {
+      this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", databaseId);
+      return null;
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO _templates (database_id, title, description, visibility, updated_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      databaseId,
+      template.title,
+      template.description,
+      template.visibility,
+      new Date().toISOString(),
+    );
+    return this.getDatabaseTemplate(databaseId);
+  }
+
+  async getDatabaseTemplate(databaseId: string): Promise<DatabaseTemplateInfo | null> {
+    return this.templatesSync(databaseId)[0] ?? null;
+  }
+
+  async listTemplates(): Promise<DatabaseTemplateInfo[]> {
+    return this.templatesSync(null);
+  }
+
+  private templatesSync(databaseId: string | null): DatabaseTemplateInfo[] {
+    // An organization that was never initialized simply has no templates (e.g. a stale featured entry).
+    const meta = this.ctx.storage.sql
+      .exec<{ tenant_id: string }>("SELECT tenant_id FROM _tenant_meta LIMIT 1")
+      .toArray()[0];
+    if (!meta) return [];
+    const rows = this.ctx.storage.sql
+      .exec<{ database_id: string; title: string; description: string; visibility: string; updated_at: string }>(
+        databaseId === null
+          ? "SELECT * FROM _templates ORDER BY title ASC"
+          : "SELECT * FROM _templates WHERE database_id = ?",
+        ...(databaseId === null ? [] : [databaseId]),
+      )
+      .toArray();
+    return rows.map((r) => ({
+      orgId: meta.tenant_id,
+      databaseId: r.database_id,
+      title: r.title,
+      description: r.description,
+      visibility: r.visibility as TemplateVisibility,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  async registerAgent(input: {
+    name: string;
+    kind: "coding" | "runtime";
+    scopes: string[];
+    roles?: string[];
+    dbGrants?: string[];
+    opsQuotaLimit?: number | null;
+  }): Promise<{
+    agentId: string;
+    clientId: string;
+    clientSecret: string;
+    scopes: string[];
+    publicKeyJwk: { kty?: string; crv?: string; x?: string; ext?: boolean; key_ops?: string[] };
+  }> {
+    const meta = this.getMetaOrThrow();
+    const agentId = createId("agent");
+    const clientSecret = generateSecret(24);
+    const [secretHash, keypair] = await Promise.all([
+      sha256Hex(clientSecret),
+      generateEd25519Keypair(),
+    ]);
+    const now = new Date().toISOString();
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _agents (id, name, kind, scopes_json, client_secret_hash, public_key_jwk, private_key_jwk, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      agentId,
+      input.name,
+      input.kind,
+      JSON.stringify(input.scopes),
+      secretHash,
+      JSON.stringify(keypair.publicKeyJwk),
+      JSON.stringify(keypair.privateKeyJwk),
+      now,
+    );
+
+    // Register first-class MemberDO for this Agent via Workers RPC
+    const memberStub = this.env.MEMBER_DO.getByName(doNames.member(meta.tenant_id, agentId));
+    await memberStub.upsertMember({
+      tenantId: meta.tenant_id,
+      principalId: agentId,
+      principalType: "agent",
+      roles: input.roles ?? ["agent"],
+      dbGrants: input.dbGrants ?? ["*"],
+      opsQuotaLimit: input.opsQuotaLimit ?? null,
+    });
+
+    return {
+      agentId,
+      clientId: agentId,
+      clientSecret,
+      scopes: input.scopes,
+      publicKeyJwk: {
+        kty: keypair.publicKeyJwk.kty,
+        crv: keypair.publicKeyJwk.crv,
+        x: keypair.publicKeyJwk.x,
+        ext: keypair.publicKeyJwk.ext,
+        key_ops: keypair.publicKeyJwk.key_ops,
+      },
+    };
+  }
+
+  async issueApiKey(input: {
+    principalId: string;
+    principalType: PrincipalType;
+    scopes: string[];
+    databaseId?: string;
+  }): Promise<{ keyId: string; apiKey: string }> {
+    const meta = this.getMetaOrThrow();
+    const keyId = createId("key");
+    const secret = generateSecret(24);
+    const secretHash = await sha256Hex(secret);
+    const now = new Date().toISOString();
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _api_keys (key_id, secret_hash, principal_id, principal_type, scopes_json, database_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      keyId,
+      secretHash,
+      input.principalId,
+      input.principalType,
+      JSON.stringify(input.scopes),
+      input.databaseId ?? null,
+      now,
+    );
+
+    return {
+      keyId,
+      apiKey: formatApiKey(meta.tenant_id, keyId, secret),
+    };
+  }
+
+  async verifyApiKey(keyId: string, secret: string): Promise<VerifiedCredential | null> {
+    const meta = this.getMetaOrThrow();
+    const row = this.ctx.storage.sql
+      .exec<{
+        secret_hash: string;
+        principal_id: string;
+        principal_type: string;
+        scopes_json: string;
+        database_id: string | null;
+        revoked_at: string | null;
+      }>("SELECT * FROM _api_keys WHERE key_id = ?", keyId)
+      .toArray()[0];
+
+    if (!row || row.revoked_at) return null;
+    const candidateHash = await sha256Hex(secret);
+    const matches = await timingSafeEqualStrings(row.secret_hash, candidateHash);
+    if (!matches) return null;
+
+    let agentKind: "coding" | "runtime" | undefined;
+    if (row.principal_type === "agent") {
+      const agt = this.ctx.storage.sql
+        .exec<{ kind: string }>("SELECT kind FROM _agents WHERE id = ?", row.principal_id)
+        .toArray()[0];
+      if (agt) agentKind = agt.kind as "coding" | "runtime";
+    }
+
+    return {
+      tenantId: meta.tenant_id,
+      principalId: row.principal_id,
+      principalType: row.principal_type as PrincipalType,
+      scopes: JSON.parse(row.scopes_json) as string[],
+      agentKind,
+      databaseId: row.database_id ?? undefined,
+    };
+  }
+
+  /**
+   * OAuth 2.1 Client Credentials token exchange for registered Agents (and M2M MCP clients).
+   * Returns a tenant-prefixed opaque OAuth 2.1 bearer token (`flgo_<tenantId>_<secret>`)
+   * so the Edge Worker routes verification directly to this TenantDO with zero global lookup DO.
+   */
+  async exchangeAgentClientCredentials(input: {
+    clientId: string;
+    clientSecret: string;
+    scope?: string;
+    databaseId?: string;
+    sessionId?: string;
+    ttlSeconds?: number;
+  }): Promise<{ access_token: string; token_type: "Bearer"; expires_in: number; scope: string }> {
+    const meta = this.getMetaOrThrow();
+    const agent = this.ctx.storage.sql
+      .exec<{
+        id: string;
+        kind: string;
+        scopes_json: string;
+        client_secret_hash: string;
+      }>("SELECT id, kind, scopes_json, client_secret_hash FROM _agents WHERE id = ?", input.clientId)
+      .toArray()[0];
+
+    if (!agent) {
+      throw new FlamingoError("UNAUTHENTICATED", "Unknown OAuth client_id.");
+    }
+    const candidateHash = await sha256Hex(input.clientSecret);
+    if (!(await timingSafeEqualStrings(agent.client_secret_hash, candidateHash))) {
+      throw new FlamingoError("UNAUTHENTICATED", "Invalid OAuth client_secret.");
+    }
+
+    const allowedScopes = JSON.parse(agent.scopes_json) as string[];
+    const requestedScopes = input.scope ? input.scope.split(/\s+/).filter(Boolean) : allowedScopes;
+    const grantedScopes = allowedScopes.includes("*")
+      ? requestedScopes
+      : requestedScopes.filter((s) => allowedScopes.includes(s));
+
+    const ttl = Math.min(Math.max(input.ttlSeconds ?? 3600, 60), 86400);
+    const expiresAt = Date.now() + ttl * 1000;
+    const rawSecret = generateSecret(24);
+    const token = `flgo_${meta.tenant_id}_${rawSecret}`;
+    const tokenHash = await sha256Hex(token);
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _oauth_tokens
+       (token_hash, principal_id, principal_type, agent_kind, scopes_json, database_id, session_id, expires_at, created_at)
+       VALUES (?, ?, 'agent', ?, ?, ?, ?, ?, ?)`,
+      tokenHash,
+      agent.id,
+      agent.kind,
+      JSON.stringify(grantedScopes),
+      input.databaseId ?? null,
+      input.sessionId ?? null,
+      expiresAt,
+      new Date().toISOString(),
+    );
+
+    return {
+      access_token: token,
+      token_type: "Bearer",
+      expires_in: ttl,
+      scope: grantedScopes.join(" "),
+    };
+  }
+
+  /** Issue an OAuth 2.1 access token for an authenticated human user (interactive MCP PKCE flow). */
+  async issueUserOAuthToken(input: {
+    userId: string;
+    scopes: string[];
+    databaseId?: string;
+    sessionId?: string;
+    ttlSeconds?: number;
+  }): Promise<{ access_token: string; token_type: "Bearer"; expires_in: number; scope: string }> {
+    const meta = this.getMetaOrThrow();
+    const ttl = Math.min(Math.max(input.ttlSeconds ?? 3600, 60), 86400);
+    const expiresAt = Date.now() + ttl * 1000;
+    const token = `flgo_${meta.tenant_id}_${generateSecret(24)}`;
+    const tokenHash = await sha256Hex(token);
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _oauth_tokens
+       (token_hash, principal_id, principal_type, agent_kind, scopes_json, database_id, session_id, expires_at, created_at)
+       VALUES (?, ?, 'user', NULL, ?, ?, ?, ?, ?)`,
+      tokenHash,
+      input.userId,
+      JSON.stringify(input.scopes),
+      input.databaseId ?? null,
+      input.sessionId ?? null,
+      expiresAt,
+      new Date().toISOString(),
+    );
+
+    return {
+      access_token: token,
+      token_type: "Bearer",
+      expires_in: ttl,
+      scope: input.scopes.join(" "),
+    };
+  }
+
+  /** RFC 7591 Dynamic Client Registration for interactive MCP OAuth 2.1 clients. */
+  async registerOAuthClient(input: {
+    client_name?: string;
+    redirect_uris: string[];
+    token_endpoint_auth_method?: string;
+    grant_types?: string[];
+    scope?: string;
+  }): Promise<{
+    client_id: string;
+    client_name: string;
+    redirect_uris: string[];
+    token_endpoint_auth_method: string;
+    grant_types: string[];
+    scope: string;
+  }> {
+    this.getMetaOrThrow();
+    if (!Array.isArray(input.redirect_uris) || input.redirect_uris.length === 0) {
+      throw new FlamingoError("INVALID_QUERY", "redirect_uris must be a non-empty array of URLs.");
+    }
+    for (const uri of input.redirect_uris) {
+      try {
+        new URL(uri);
+      } catch {
+        throw new FlamingoError("INVALID_QUERY", `Invalid redirect_uri '${uri}'.`);
+      }
+    }
+
+    const clientId = `clt_${generateSecret(12)}`;
+    const clientName = input.client_name?.trim() || "MCP Client";
+    const authMethod = input.token_endpoint_auth_method ?? "none";
+    const grantTypes = input.grant_types ?? ["authorization_code"];
+    const scope =
+      input.scope ??
+      "tenant:read db:manage rules:read rules:write data:read data:write assets:write sessions:write billing:read";
+    const now = new Date().toISOString();
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _oauth_clients
+       (client_id, client_name, redirect_uris_json, token_endpoint_auth_method, grant_types_json, scope, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      clientId,
+      clientName,
+      JSON.stringify(input.redirect_uris),
+      authMethod,
+      JSON.stringify(grantTypes),
+      scope,
+      now,
+    );
+
+    return {
+      client_id: clientId,
+      client_name: clientName,
+      redirect_uris: input.redirect_uris,
+      token_endpoint_auth_method: authMethod,
+      grant_types: grantTypes,
+      scope,
+    };
+  }
+
+  /** Issue a single-use OAuth 2.1 Authorization Code bound to an S256 PKCE code_challenge. */
+  async createAuthorizationCode(input: {
+    clientId: string;
+    redirectUri: string;
+    userId: string;
+    codeChallenge: string;
+    codeChallengeMethod: string;
+    scopes: string[];
+    resource?: string;
+    databaseId?: string;
+    sessionId?: string;
+  }): Promise<{ code: string; expiresIn: number }> {
+    this.getMetaOrThrow();
+    if (input.codeChallengeMethod !== "S256" || !input.codeChallenge) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        "OAuth 2.1 requires PKCE with code_challenge_method='S256' and non-empty code_challenge.",
+      );
+    }
+
+    const client = this.ctx.storage.sql
+      .exec<{ redirect_uris_json: string }>(
+        "SELECT redirect_uris_json FROM _oauth_clients WHERE client_id = ?",
+        input.clientId,
+      )
+      .toArray()[0];
+    if (!client) {
+      throw new FlamingoError("UNAUTHENTICATED", `Unknown OAuth client_id '${input.clientId}'.`);
+    }
+    const allowedRedirects = JSON.parse(client.redirect_uris_json) as string[];
+    if (!allowedRedirects.includes(input.redirectUri)) {
+      throw new FlamingoError("INVALID_QUERY", "redirect_uri is not registered for this client_id.");
+    }
+
+    const code = `flgc_${generateSecret(24)}`;
+    const codeHash = await sha256Hex(code);
+    const expiresIn = 300;
+    const expiresAt = Date.now() + expiresIn * 1000;
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _oauth_auth_codes
+       (code_hash, client_id, redirect_uri, user_id, code_challenge, code_challenge_method, scopes_json, resource, database_id, session_id, expires_at, used_at)
+       VALUES (?, ?, ?, ?, ?, 'S256', ?, ?, ?, ?, ?, NULL)`,
+      codeHash,
+      input.clientId,
+      input.redirectUri,
+      input.userId,
+      input.codeChallenge,
+      JSON.stringify(input.scopes),
+      input.resource ?? null,
+      input.databaseId ?? null,
+      input.sessionId ?? null,
+      expiresAt,
+    );
+
+    return { code, expiresIn };
+  }
+
+  /** Exchange a single-use PKCE S256 authorization code for an OAuth 2.1 bearer token. */
+  async exchangeAuthorizationCode(input: {
+    code: string;
+    clientId: string;
+    redirectUri: string;
+    codeVerifier: string;
+    ttlSeconds?: number;
+  }): Promise<{ access_token: string; token_type: "Bearer"; expires_in: number; scope: string }> {
+    const meta = this.getMetaOrThrow();
+    const codeHash = await sha256Hex(input.code);
+
+    const row = this.ctx.storage.sql
+      .exec<{
+        client_id: string;
+        redirect_uri: string;
+        user_id: string;
+        code_challenge: string;
+        scopes_json: string;
+        database_id: string | null;
+        session_id: string | null;
+        expires_at: number;
+        used_at: number | null;
+      }>("SELECT * FROM _oauth_auth_codes WHERE code_hash = ?", codeHash)
+      .toArray()[0];
+
+    if (!row) {
+      throw new FlamingoError("UNAUTHENTICATED", "Invalid authorization code.");
+    }
+    if (row.used_at !== null) {
+      throw new FlamingoError("UNAUTHENTICATED", "Authorization code has already been used.");
+    }
+    if (row.expires_at <= Date.now()) {
+      throw new FlamingoError("TOKEN_EXPIRED", "Authorization code has expired.");
+    }
+    if (row.client_id !== input.clientId || row.redirect_uri !== input.redirectUri) {
+      throw new FlamingoError("UNAUTHENTICATED", "client_id or redirect_uri mismatch.");
+    }
+
+    // Verify PKCE S256: BASE64URL(SHA256(ASCII(code_verifier))) === code_challenge
+    const computedChallenge = await pkceS256Challenge(input.codeVerifier);
+    if (!(await timingSafeEqualStrings(computedChallenge, row.code_challenge))) {
+      throw new FlamingoError("UNAUTHENTICATED", "Invalid PKCE code_verifier.");
+    }
+
+    const ttl = Math.min(Math.max(input.ttlSeconds ?? 3600, 60), 86400);
+    const expiresAt = Date.now() + ttl * 1000;
+    const token = `flgo_${meta.tenant_id}_${generateSecret(24)}`;
+    const tokenHash = await sha256Hex(token);
+    const scopes = JSON.parse(row.scopes_json) as string[];
+    const now = Date.now();
+
+    this.ctx.storage.transactionSync(() => {
+      const check = this.ctx.storage.sql
+        .exec<{ used_at: number | null }>(
+          "SELECT used_at FROM _oauth_auth_codes WHERE code_hash = ?",
+          codeHash,
+        )
+        .toArray()[0];
+      if (!check || check.used_at !== null) {
+        throw new FlamingoError("UNAUTHENTICATED", "Authorization code has already been used.");
+      }
+      this.ctx.storage.sql.exec(
+        "UPDATE _oauth_auth_codes SET used_at = ? WHERE code_hash = ?",
+        now,
+        codeHash,
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _oauth_tokens
+         (token_hash, principal_id, principal_type, agent_kind, scopes_json, database_id, session_id, expires_at, created_at)
+         VALUES (?, ?, 'user', NULL, ?, ?, ?, ?, ?)`,
+        tokenHash,
+        row.user_id,
+        row.scopes_json,
+        row.database_id,
+        row.session_id,
+        expiresAt,
+        new Date(now).toISOString(),
+      );
+    });
+
+    return {
+      access_token: token,
+      token_type: "Bearer",
+      expires_in: ttl,
+      scope: scopes.join(" "),
+    };
+  }
+
+  async verifyOAuthToken(token: string): Promise<VerifiedCredential | null> {
+    const meta = this.getMetaOrThrow();
+    const tokenHash = await sha256Hex(token);
+    const row = this.ctx.storage.sql
+      .exec<{
+        principal_id: string;
+        principal_type: string;
+        agent_kind: string | null;
+        scopes_json: string;
+        database_id: string | null;
+        session_id: string | null;
+        expires_at: number;
+      }>("SELECT * FROM _oauth_tokens WHERE token_hash = ?", tokenHash)
+      .toArray()[0];
+
+    if (!row) return null;
+    if (row.expires_at <= Date.now()) {
+      throw new FlamingoError("TOKEN_EXPIRED", "OAuth 2.1 access token has expired.");
+    }
+    return {
+      tenantId: meta.tenant_id,
+      principalId: row.principal_id,
+      principalType: row.principal_type as PrincipalType,
+      agentKind: (row.agent_kind as "coding" | "runtime" | null) ?? undefined,
+      scopes: JSON.parse(row.scopes_json) as string[],
+      databaseId: row.database_id ?? undefined,
+      sessionId: row.session_id ?? undefined,
+      expiresAt: row.expires_at,
+    };
+  }
+
+  async addOidcProvider(config: OidcProviderConfig): Promise<OidcProviderConfig> {
+    this.getMetaOrThrow();
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO _oidc_providers (id, config_json) VALUES (?, ?)",
+      config.id,
+      JSON.stringify(config),
+    );
+    return config;
+  }
+
+  async getOidcProviders(): Promise<OidcProviderConfig[]> {
+    this.getMetaOrThrow();
+    return this.ctx.storage.sql
+      .exec<{ config_json: string }>("SELECT config_json FROM _oidc_providers")
+      .toArray()
+      .map((r) => JSON.parse(r.config_json) as OidcProviderConfig);
+  }
+
+  /**
+   * Grant an op/storage quota lease to an active DatabaseDO so it can deduct
+   * synchronously inside transactionSync() with zero per-request cross-DO latency.
+   */
+  async requestQuotaLease(input: {
+    databaseId: string;
+    requestedOps: number;
+    requestedStorageBytes?: number;
+  }): Promise<QuotaLease> {
+    return this.ctx.storage.transactionSync(() => {
+      const meta = this.getMetaOrThrow();
+      const remainingOps = Math.max(0, meta.ops_limit - meta.ops_leased);
+      const grantedOps =
+        meta.hard_limit === 1
+          ? Math.min(input.requestedOps, remainingOps)
+          : input.requestedOps;
+
+      const remainingStorage = Math.max(0, meta.storage_limit_bytes - meta.storage_used_bytes);
+      const requestedStorage = input.requestedStorageBytes ?? 50 * 1024 * 1024;
+      const grantedStorageBytes =
+        meta.hard_limit === 1 ? Math.min(requestedStorage, remainingStorage) : requestedStorage;
+
+      if (grantedOps > 0) {
+        this.ctx.storage.sql.exec(
+          "UPDATE _tenant_meta SET ops_leased = ops_leased + ? WHERE tenant_id = ?",
+          grantedOps,
+          meta.tenant_id,
+        );
+      }
+
+      const softCapWarning = meta.ops_leased + grantedOps >= meta.ops_limit * 0.8;
+      return {
+        databaseId: input.databaseId,
+        grantedOps,
+        grantedStorageBytes,
+        hardLimit: meta.hard_limit === 1,
+        softCapWarning,
+        resetsAt: meta.period_end,
+      };
+    });
+  }
+
+  /** Idempotent ingestion of batched UsageEvents flushed from DatabaseDOs. */
+  async ingestUsageBatch(events: UsageEvent[]): Promise<{ ingested: number }> {
+    if (events.length === 0) return { ingested: 0 };
+    const ingested = this.ctx.storage.transactionSync(() => {
+      const meta = this.getMetaOrThrow();
+      let count = 0;
+      let opDelta = 0;
+      let storageDelta = 0;
+
+      for (const ev of events) {
+        const res = this.ctx.storage.sql.exec(
+          `INSERT OR IGNORE INTO _usage_events (event_id, database_id, principal_id, session_id, metric, units, ts)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          ev.eventId,
+          ev.databaseId,
+          ev.principalId,
+          ev.sessionId,
+          ev.metric,
+          ev.units,
+          ev.ts,
+        );
+        if (res.rowsWritten > 0) {
+          count++;
+          const hour = new Date(ev.ts).toISOString().slice(0, 13);
+          this.ctx.storage.sql.exec(
+            `INSERT INTO _usage_rollups (bucket_hour, database_id, metric, units)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(bucket_hour, database_id, metric) DO UPDATE SET units = units + excluded.units`,
+            hour,
+            ev.databaseId ?? "__tenant__",
+            ev.metric,
+            ev.units,
+          );
+          if (
+            ev.metric === "op.read" ||
+            ev.metric === "op.write" ||
+            ev.metric === "op.delete" ||
+            ev.metric === "rt.event" ||
+            ev.metric === "mcp.tool_call"
+          ) {
+            opDelta += ev.units;
+          } else if (ev.metric === "asset.ingress_bytes") {
+            storageDelta += ev.units;
+          }
+        }
+      }
+
+      if (opDelta !== 0 || storageDelta !== 0) {
+        this.ctx.storage.sql.exec(
+          `UPDATE _tenant_meta
+           SET ops_used = ops_used + ?,
+               storage_used_bytes = MAX(0, storage_used_bytes + ?)
+           WHERE tenant_id = ?`,
+          opDelta,
+          storageDelta,
+          meta.tenant_id,
+        );
+      }
+      return count;
+    });
+
+    return { ingested };
+  }
+
+  async getUsageReport(input?: { databaseId?: string }): Promise<UsageReport> {
+    const meta = this.getMetaOrThrow();
+    const totals = Object.fromEntries(USAGE_METRICS.map((m) => [m, 0])) as Record<
+      UsageMetric,
+      number
+    >;
+
+    const rows = input?.databaseId
+      ? this.ctx.storage.sql
+          .exec<{ metric: string; total: number }>(
+            "SELECT metric, SUM(units) as total FROM _usage_rollups WHERE database_id = ? GROUP BY metric",
+            input.databaseId,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec<{ metric: string; total: number }>(
+            "SELECT metric, SUM(units) as total FROM _usage_rollups GROUP BY metric",
+          )
+          .toArray();
+
+    for (const r of rows) {
+      if (r.metric in totals) {
+        totals[r.metric as UsageMetric] = r.total;
+      }
+    }
+
+    return {
+      tenantId: meta.tenant_id,
+      databaseId: input?.databaseId,
+      periodStart: meta.period_start,
+      periodEnd: meta.period_end,
+      totals,
+      quota: {
+        opsLimit: meta.ops_limit,
+        opsUsed: meta.ops_used,
+        opsRemaining: Math.max(0, meta.ops_limit - meta.ops_used),
+        storageBytesLimit: meta.storage_limit_bytes,
+        storageBytesUsed: meta.storage_used_bytes,
+        resetsAt: meta.period_end,
+      },
+    };
+  }
+
+  async alarm(): Promise<void> {
+    // Prune expired OAuth tokens and single-use PKCE authorization codes.
+    const now = Date.now();
+    this.ctx.storage.sql.exec("DELETE FROM _oauth_tokens WHERE expires_at < ?", now);
+    this.ctx.storage.sql.exec("DELETE FROM _oauth_auth_codes WHERE expires_at < ?", now);
+  }
+}
+
+preserveFlamingoErrors(OrgDO);
+
+async function pkceS256Challenge(verifier: string): Promise<string> {
+  const bytes = new TextEncoder().encode(verifier);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  let binary = "";
+  for (const b of new Uint8Array(digest)) {
+    binary += String.fromCharCode(b);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}

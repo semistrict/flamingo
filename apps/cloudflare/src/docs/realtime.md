@@ -1,0 +1,108 @@
+# Realtime LiveQuery & Presence
+
+Flamingo streams live query changes and viewer presence over a WebSocket endpoint per database:
+
+```text
+wss://flamingo.semistrict.com/v1/orgs/<orgId>/dbs/<databaseId>/realtime
+```
+
+## Subscribing from `@flamingo/client`
+
+Subscribe to any collection or collection-group query with full filter support:
+
+```ts
+const unsubscribe = db.collection("tasks").subscribe(
+  {
+    where: { status: { $eq: "open" } },
+    orderBy: [{ field: "priority", dir: "asc" }],
+    limit: 50,
+    includeInitial: true,
+  },
+  {
+    onSnapshot: (records, seq) => {
+      renderTasks(records);
+    },
+    onEvent: ({ event, record, previous, seq }) => {
+      // event is one of: "create" | "update" | "delete" | "enter" | "leave"
+      console.log(`[seq ${seq}] ${event}:`, record.path);
+    },
+    onError: (err) => console.error(err),
+  },
+);
+```
+
+## The 5 LiveQuery Event Transitions
+
+Every mutation is evaluated against each active subscription's filter (`before` vs `after`) and classified into one of five transitions:
+
+| Event | Before matched? | After matched? | Meaning |
+| :--- | :--- | :--- | :--- |
+| `create` | — (new) | Yes | A newly created record matches your query |
+| `update` | Yes | Yes | A matching record was updated and still matches |
+| `enter` | No | Yes | An existing record changed so it now matches your query |
+| `leave` | Yes | No | A matching record changed so it no longer matches (or access was revoked) |
+| `delete` | Yes | — (deleted) | A matching record was deleted |
+
+## Recursive Subtree Subscriptions (`subscribeTree`)
+
+Watch an entire nested hierarchy — such as a board document, every thread underneath it, and every reply underneath those threads — with a single subscription:
+
+```ts
+const unsubscribe = db.subscribeTree(
+  "channels/dev", // or "boards/brd_1", or "*" for the whole database
+  {
+    includeInitial: true,
+    maxEventsPerSecond: 100, // optional rate cap (default 250, max 1000)
+  },
+  {
+    onSnapshot: (records, seq) => renderTree(records),
+    onCreate: (record, seq) => upsert(record),
+    onUpdate: (record, prev, seq) => upsert(record),
+    onDelete: (record, seq) => remove(record.path),
+    onOverflow: ({ skipped, reason, seq }) => {
+      // Explicit lag notification — never silently dropped!
+      console.warn(`Skipped ${skipped} updates (${reason}) up to seq ${seq}; resyncing...`);
+      resyncFromSnapshot();
+    },
+  },
+);
+```
+
+## Overflow & Skipped-Events Control (`SUBSCRIPTION_OVERFLOW`)
+
+Flamingo never silently drops live updates on a noisy or huge subscription:
+
+- **Live rate-limit overflow (`reason: "rate_limit"`):** Every subscription enforces a per-second delivery cap (`maxEventsPerSecond`, default `250`, max `1000`). If a burst exceeds the cap, excess events are skipped and Flamingo sends an `overflow` frame reporting the exact `skipped` count with `resyncRequired: true`.
+- **Expired reconnect backlog (`reason: "backlog_expired"`):** If you reconnect with `afterSeq` older than the retained change log window, Flamingo sends an `overflow` frame with `reason: "backlog_expired"` and the number of missed changes.
+- **Client behavior (`@flamingo/client`):** If you provide `onOverflow`, it receives `{ subId, seq, skipped, reason, message, resyncRequired }`. If you omit `onOverflow`, `@flamingo/client` raises a `FlamingoError("SUBSCRIPTION_OVERFLOW", ...)` to `onError` (or throws if neither handler is attached) so stale state is never silently ignored.
+
+## Security & Reconnect Catch-Up
+
+- **Per-subscriber enforcement:** Subscriptions follow Security Rules like queries — rules are not filters, so subscribing fails with `RULE_DENIED` if any matching document fails `allow list`. Before delivering any event, Flamingo re-checks `allow list` for that subscriber (a document that stops satisfying the rules arrives as `leave`) and expands `$asset` download URLs.
+- **Gapless reconnects:** Every snapshot and event carries a monotonically increasing `seq` number. Pass `afterSeq` when re-subscribing after a disconnect to replay missed changes without fetching a full snapshot.
+
+## WebSocket Protocol Frames
+
+If you connect directly over WebSockets instead of `@flamingo/client`:
+
+### Client → Server
+- Authenticate (optional when using browser session cookie):
+  `{ "op": "auth", "token": "<bearer>", "sessionId": "ses_..." }`
+- Subscribe:
+  `{ "op": "subscribe", "subId": "s1", "collection": "channels/dev", "collectionGroup": false, "recursive": true, "where": { ... }, "limit": 50, "includeInitial": true, "afterSeq": 12, "maxEventsPerSecond": 250 }`
+- Unsubscribe:
+  `{ "op": "unsubscribe", "subId": "s1" }`
+- Broadcast viewer presence:
+  `{ "op": "presence", "page": "/tasks", "name": "Alice" }`
+- Keepalive:
+  `{ "op": "ping" }`
+
+### Server → Client
+- `{ "op": "auth_ok", "principalId": "usr_...", "expiresAt": null }`
+- `{ "op": "subscribed", "subId": "s1", "queryHash": "..." }`
+- `{ "op": "snapshot", "subId": "s1", "seq": 13, "records": [...], "truncated": false }`
+- `{ "op": "event", "subId": "s1", "seq": 14, "event": "update", "record": {...}, "previous": {...} }`
+- `{ "op": "overflow", "subId": "s1", "seq": 64, "skipped": 50, "reason": "rate_limit", "code": "SUBSCRIPTION_OVERFLOW", "message": "...", "resyncRequired": true }`
+- `{ "op": "presence", "viewers": [...], "selfId": "..." }`
+- `{ "op": "pong" }`
+- `{ "op": "error", "subId": "s1", "code": "RULE_DENIED", "message": "...", "hint": "..." }`

@@ -1,0 +1,735 @@
+import { z } from "zod";
+import { RuleMethodSchema, RulesetAstSchema, type AllowMethod } from "./rules-ast.ts";
+
+import { DEFAULT_QUERY_LIMIT, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_OR_BRANCHES, MAX_QUERY_LIMIT } from "./limits.ts";
+
+/* ----------------------------- Records ----------------------------- */
+
+export interface AssetMarker {
+  $asset: string;
+}
+
+export interface ExpandedAsset extends AssetMarker {
+  url: string;
+  expiresAt: string;
+  sizeBytes: number;
+  mimeType: string;
+  sha256: string | null;
+}
+
+export type RefOnDelete = "none" | "cascade" | "restrict" | "nullify";
+
+export interface RefMarker {
+  $ref: string;
+  $onDelete?: RefOnDelete;
+}
+
+/**
+ * Cross-database reference marker.
+ * Write `{ $dbRef: "db_...", path?: "col/rec" }`.
+ * DatabaseDO validates the target database in the same tenant, auto-stamps `{ tenantId, name, linkedAt }`,
+ * and indexes `$dbRef` for querying. Deleting the target database is unrestricted (refs simply become dangling).
+ */
+export interface DbRefMarker {
+  $dbRef: string;
+  /** Optional document path inside the referenced database (omit to reference the database itself). */
+  path?: string;
+  /** Server-populated tenant ID of the referenced database. */
+  tenantId?: string;
+  /** Server-populated display name of the referenced database. */
+  name?: string;
+  /** Server-populated ISO timestamp when the reference was created. */
+  linkedAt?: string;
+}
+
+export interface TimestampMarker {
+  $ts: string;
+}
+
+/** Write-only sentinel instructing DatabaseDO to mint a cryptographically sealed+signed IdentityValue. */
+export interface IdentityWriteOp {
+  $identity: true;
+}
+
+/**
+ * Cryptographically attested, AES-256-GCM sealed + Ed25519 signed identity value.
+ * Bound via AAD to (tenantId, databaseId, recordPath, fieldPath) so it cannot be forged
+ * or transplanted across records or fields.
+ */
+export interface IdentityValue {
+  $identity: string; // idn_...
+  sealed: string; // v1.<iv_b64url>.<ciphertext_b64url> (AES-256-GCM)
+  sig: string; // Ed25519 signature over canonical attestation payload (b64url)
+  keyId: string; // ses_... (session key) or db_... (database fallback key for non-session writes)
+  verified: boolean;
+  sessionId: string | null;
+  agentId: string | null;
+  actorId: string | null;
+  actorType: PrincipalType;
+  participants: string[]; // 0..N human usr_... IDs from the session
+  issuedAt: string;
+}
+
+export interface RecordEnvelope<TData extends Record<string, unknown> = Record<string, unknown>> {
+  id: string;
+  path: string;
+  collection: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  ownerId: string | null;
+  sessionId: string | null;
+  createdBy: IdentityValue | null;
+  updatedBy: IdentityValue | null;
+  score?: number;
+  data: TData;
+}
+
+/* ----------------------------- Atomic Operators ----------------------------- */
+
+export type AtomicOp =
+  | { $inc: number }
+  | { $addUnique: unknown[] }
+  | { $remove: unknown[] }
+  | { $unset: true }
+  | { $serverTimestamp: true }
+  | IdentityWriteOp;
+
+/* ----------------------------- Query AST ----------------------------- */
+
+export const FilterOperatorSchema = z.object({
+  $eq: z.unknown().optional(),
+  $ne: z.unknown().optional(),
+  $gt: z.union([z.number(), z.string()]).optional(),
+  $gte: z.union([z.number(), z.string()]).optional(),
+  $lt: z.union([z.number(), z.string()]).optional(),
+  $lte: z.union([z.number(), z.string()]).optional(),
+  $in: z.array(z.unknown()).max(MAX_IN_ITEMS).optional(),
+  $nin: z.array(z.unknown()).max(MAX_IN_ITEMS).optional(),
+  $contains: z.unknown().optional(),
+  $containsAny: z.array(z.unknown()).max(MAX_IN_ITEMS).optional(),
+  $exists: z.boolean().optional(),
+  $startsWith: z.string().optional(),
+});
+export type FilterOperator = z.infer<typeof FilterOperatorSchema>;
+
+export interface QueryWhere {
+  $and?: QueryWhere[];
+  $or?: QueryWhere[];
+  [field: string]: unknown;
+}
+
+export const QueryWhereSchema: z.ZodType<QueryWhere> = z.lazy(() =>
+  z.record(z.string(), z.unknown()).superRefine((obj, ctx) => {
+    if ("$or" in obj) {
+      if (!Array.isArray(obj.$or) || obj.$or.length === 0 || obj.$or.length > MAX_OR_BRANCHES) {
+        ctx.addIssue({
+          code: "custom",
+          message: `$or must be an array of 1..${MAX_OR_BRANCHES} clauses`,
+        });
+      }
+    }
+    if ("$and" in obj) {
+      if (!Array.isArray(obj.$and) || obj.$and.length === 0 || obj.$and.length > MAX_OR_BRANCHES) {
+        ctx.addIssue({
+          code: "custom",
+          message: `$and must be an array of 1..${MAX_OR_BRANCHES} clauses`,
+        });
+      }
+    }
+  }),
+);
+
+export const OrderByClauseSchema = z.object({
+  field: z.string().min(1),
+  dir: z.enum(["asc", "desc"]).default("asc"),
+});
+export type OrderByClause = z.infer<typeof OrderByClauseSchema>;
+
+export const FullTextSearchSchema = z.object({
+  query: z.string().min(1).max(500),
+  fields: z.array(z.string().min(1)).optional(),
+});
+export type FullTextSearch = z.infer<typeof FullTextSearchSchema>;
+
+export const VectorSearchSchema = z.object({
+  field: z.string().min(1),
+  values: z.array(z.number().finite()).min(1).max(4096),
+  minScore: z.number().finite().optional(),
+});
+export type VectorSearch = z.infer<typeof VectorSearchSchema>;
+
+export const QueryRequestSchema = z.object({
+  collection: z.string().min(1),
+  collectionGroup: z.boolean().default(false),
+  recursive: z.boolean().optional(),
+  where: QueryWhereSchema.optional(),
+  search: FullTextSearchSchema.optional(),
+  vector: VectorSearchSchema.optional(),
+  orderBy: z.array(OrderByClauseSchema).max(4).optional(),
+  limit: z.number().int().min(1).max(MAX_QUERY_LIMIT).default(DEFAULT_QUERY_LIMIT),
+  cursor: z.string().nullable().optional(),
+  select: z.array(z.string().min(1)).optional(),
+  explain: z.boolean().default(false),
+});
+export type QueryRequest = z.infer<typeof QueryRequestSchema>;
+
+export interface QueryExplain {
+  indexUsed: string;
+  rowsScanned: number;
+  /** Documents checked against `allow list` (rules are not filters: all must pass). */
+  rulesChecked: number;
+  opsCharged: number;
+}
+
+export interface OperationCounts {
+  read: number;
+  write: number;
+  delete: number;
+  quotaRemaining: number;
+}
+
+export interface QueryResponse<TData extends Record<string, unknown> = Record<string, unknown>> {
+  records: RecordEnvelope<TData>[];
+  nextCursor: string | null;
+  ops: OperationCounts;
+  explain?: QueryExplain;
+}
+
+/* ----------------------------- Batch ----------------------------- */
+
+export const BatchOperationSchema = z.discriminatedUnion("op", [
+  z.object({
+    op: z.literal("create"),
+    collection: z.string().min(1),
+    id: z.string().min(1).optional(),
+    data: z.record(z.string(), z.unknown()),
+  }),
+  z.object({
+    op: z.literal("update"),
+    path: z.string().min(1),
+    data: z.record(z.string(), z.unknown()),
+    ifVersion: z.number().int().positive().optional(),
+  }),
+  z.object({
+    op: z.literal("delete"),
+    path: z.string().min(1),
+    ifVersion: z.number().int().positive().optional(),
+  }),
+]);
+export type BatchOperation = z.infer<typeof BatchOperationSchema>;
+
+export const BatchRequestSchema = z.object({
+  operations: z.array(BatchOperationSchema).min(1).max(MAX_BATCH_OPS),
+});
+export type BatchRequest = z.infer<typeof BatchRequestSchema>;
+
+/* ----------------------------- Auth, Agents & Sessions ----------------------------- */
+
+export type PrincipalType = "anonymous" | "user" | "agent" | "service";
+
+export interface AgentContext {
+  id: string;
+  kind: "coding" | "runtime";
+  scopes: string[];
+}
+
+export interface MemberContext {
+  id: string;
+  roles: string[];
+  dbGrants: string[];
+}
+
+export type AgentSessionStatus = "active" | "paused" | "closed";
+
+export interface AgentSessionRecord {
+  id: string;
+  agentId: string;
+  participants: string[]; // 0..N human usr_... IDs
+  status: AgentSessionStatus;
+  metadata: Record<string, unknown>;
+  /** Ed25519 public key (JWK) that signs all `$identity` attestations minted by this session. */
+  publicKeyJwk?: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthContext {
+  tenantId: string;
+  principalType: PrincipalType;
+  uid: string | null;
+  issuer: string | null;
+  member: MemberContext | null;
+  /** Database-scoped roles (e.g. 'owner', 'developer', 'editor', 'viewer') within the target DatabaseDO. */
+  dbRoles: string[];
+  agent: AgentContext | null;
+  session: Pick<AgentSessionRecord, "id" | "agentId" | "participants" | "status"> | null;
+  claims: Record<string, unknown>;
+  scopes: string[];
+}
+
+export const OidcProviderConfigSchema = z.object({
+  id: z.string().min(1),
+  issuer: z.string().url(),
+  jwksUri: z.string().url(),
+  audience: z.union([z.string(), z.array(z.string())]).optional(),
+  claimMap: z
+    .object({
+      uid: z.string().default("sub"),
+      roles: z.string().optional(),
+      email: z.string().optional(),
+    })
+    .default({ uid: "sub" }),
+});
+export type OidcProviderConfig = z.infer<typeof OidcProviderConfigSchema>;
+
+export const CreateSessionSchema = z.object({
+  id: z.string().min(1).optional(),
+  agentId: z.string().min(1),
+  participants: z.array(z.string().min(1)).default([]),
+  metadata: z.record(z.string(), z.unknown()).default({}),
+});
+export type CreateSessionInput = z.infer<typeof CreateSessionSchema>;
+
+/* ----------------------------- Rules, Indexes & Audit ----------------------------- */
+
+/** Maximum size of a rules source file. */
+export const MAX_RULES_SOURCE_BYTES = 256 * 1024;
+
+export const CompositeIndexFieldSchema = z.object({
+  field: z.string().min(1),
+  dir: z.enum(["asc", "desc"]).default("asc"),
+});
+
+export const CompositeIndexSpecSchema = z.object({
+  name: z.string().min(1),
+  collection: z.string().min(1),
+  collectionGroup: z.boolean().default(false),
+  fields: z.array(CompositeIndexFieldSchema).min(2).max(6),
+});
+export type CompositeIndexSpec = z.infer<typeof CompositeIndexSpecSchema>;
+
+export const VectorMetricSchema = z.enum(["cosine", "dot", "l2"]);
+export type VectorMetric = z.infer<typeof VectorMetricSchema>;
+
+export const VectorFieldSpecSchema = z.object({
+  dimensions: z.number().int().min(1).max(4096),
+  metric: VectorMetricSchema.default("cosine"),
+});
+export type VectorFieldSpec = z.infer<typeof VectorFieldSpecSchema>;
+
+/** Excludes large fields (e.g. page bodies) from automatic single-field indexing. */
+export const UnindexedFieldsSpecSchema = z.object({
+  /** Document path template, e.g. `flamingo:pages/{pageId}` or `users/{userId}/{rest=**}`. */
+  match: z.string().min(1),
+  fields: z.array(z.string().min(1)).min(1),
+});
+export type UnindexedFieldsSpec = z.infer<typeof UnindexedFieldsSpecSchema>;
+
+/** Opt-in FTS5 full-text indexing of string fields for documents matching `match`. */
+export const FullTextFieldsSpecSchema = z.object({
+  match: z.string().min(1),
+  fields: z.array(z.string().min(1)).min(1),
+});
+export type FullTextFieldsSpec = z.infer<typeof FullTextFieldsSpecSchema>;
+
+/** Opt-in vector indexing of numeric-array fields (field → dimensions/metric) for documents matching `match`. */
+export const VectorFieldsSpecSchema = z.object({
+  match: z.string().min(1),
+  fields: z.record(z.string().min(1), VectorFieldSpecSchema),
+});
+export type VectorFieldsSpec = z.infer<typeof VectorFieldsSpecSchema>;
+
+export const RulesSourceSchema = z
+  .string()
+  .refine((src) => new TextEncoder().encode(src).byteLength <= MAX_RULES_SOURCE_BYTES, {
+    message: `Rules source exceeds ${MAX_RULES_SOURCE_BYTES} bytes`,
+  });
+
+/**
+ * Everything a database enforces about its data:
+ * - `rules`: Security Rules, either as source text
+ *   (`match /users/{userId} { ... }`) or as its JSON AST.
+ * - `indexes`: composite indexes.
+ * - `unindexedFields`: single-field index exemptions.
+ * - `fullTextFields` / `vectorFields`: opt-in full-text and vector search indexes.
+ */
+export const DatabaseRulesBundleSchema = z.object({
+  rules: z.union([RulesSourceSchema, RulesetAstSchema]),
+  indexes: z.array(CompositeIndexSpecSchema).default([]),
+  unindexedFields: z.array(UnindexedFieldsSpecSchema).default([]),
+  fullTextFields: z.array(FullTextFieldsSpecSchema).default([]),
+  vectorFields: z.array(VectorFieldsSpecSchema).default([]),
+});
+export type DatabaseRulesBundle = z.input<typeof DatabaseRulesBundleSchema>;
+
+/** The active rules of a database as returned by `rules_get`: canonical source plus its JSON AST. */
+export interface ActiveRulesBundle {
+  version: number;
+  rules: string;
+  ast: z.infer<typeof RulesetAstSchema>;
+  indexes: CompositeIndexSpec[];
+  unindexedFields: UnindexedFieldsSpec[];
+  fullTextFields: FullTextFieldsSpec[];
+  vectorFields: VectorFieldsSpec[];
+}
+
+/** A rules compile error, positioned in the source when known. */
+export interface RulesDiagnostic {
+  message: string;
+  line?: number;
+  column?: number;
+}
+
+/** Caller to simulate in `rules_test` (maps onto `request.auth`). */
+export const SimulatedAuthSchema = z.object({
+  principalType: z.enum(["user", "agent", "service"]).default("user"),
+  uid: z.string().min(1),
+  /** Effective org + database roles (`request.auth.token.flamingo.roles`). */
+  roles: z.array(z.string().min(1)).default([]),
+  /** Whether the caller is a member of the database's organization. */
+  orgMember: z.boolean().default(true),
+  /** Extra verified token claims (`request.auth.token.<claim>`). */
+  claims: z.record(z.string(), z.unknown()).default({}),
+  /** Active AgentSession bound to the request. */
+  session: z
+    .object({
+      id: z.string().min(1),
+      agentId: z.string().min(1),
+      participants: z.array(z.string().min(1)).default([]),
+      status: z.enum(["active", "paused", "closed"]).default("active"),
+    })
+    .nullable()
+    .default(null),
+});
+export type SimulatedAuth = z.input<typeof SimulatedAuthSchema>;
+
+export const RulesTestInputSchema = z.object({
+  method: RuleMethodSchema,
+  /** Document path, e.g. `users/usr_1/notes/n1`. */
+  path: z.string().min(1),
+  /** Draft rules source to test instead of the active rules. */
+  rules: z.string().optional(),
+  /** Simulated caller: `null` = anonymous; omitted = the calling principal. */
+  auth: SimulatedAuthSchema.nullable().optional(),
+  /** Stored document (`resource`); omitted or `null` = the document does not exist. */
+  resource: z
+    .object({
+      data: z.record(z.string(), z.unknown()),
+      ownerId: z.string().nullable().optional(),
+      sessionId: z.string().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  /** Document data after the write (`request.resource.data`) for create/update. */
+  requestData: z.record(z.string(), z.unknown()).nullable().optional(),
+});
+export type RulesTestInput = z.input<typeof RulesTestInputSchema>;
+
+export interface RulesTestResult {
+  allowed: boolean;
+  /** Set when the caller bypasses rules (database owner/developer/admin or service principal). */
+  bypass: "developer" | null;
+  evaluations: AllowEvaluation[];
+  /** Compile errors when a draft `rules` source fails to compile. */
+  diagnostics: RulesDiagnostic[];
+}
+
+export interface RulesPlanResult {
+  valid: boolean;
+  diagnostics: RulesDiagnostic[];
+  indexCount: number;
+  unindexedFieldCount: number;
+}
+
+/** One evaluated `allow` statement in a rules decision trace. */
+export interface AllowEvaluation {
+  /** Full match path, e.g. `/users/{userId}/notes/{noteId}`. */
+  match: string;
+  methods: AllowMethod[];
+  line?: number;
+  column?: number;
+  result: boolean;
+  /** Evaluation error that caused the condition to deny (e.g. missing field, null auth). */
+  error?: string;
+}
+
+export interface SecurityCheckItem {
+  id: string;
+  title: string;
+  state: "pass" | "warn" | "fail";
+  target?: string;
+  /** Line in the rules source the check refers to. */
+  line?: number;
+  warning?: string;
+  solution?: string;
+}
+
+export interface SecurityAuditReport {
+  version: string;
+  state: "pass" | "warn" | "fail";
+  checks: SecurityCheckItem[];
+}
+
+/* ----------------------------- Assets ----------------------------- */
+
+export type AssetStatus = "staging" | "staged_verified" | "committed" | "orphan";
+
+export const AssetIntentRequestSchema = z.object({
+  filename: z.string().min(1).max(255),
+  mimeType: z.string().min(1).max(128),
+  sizeBytes: z.number().int().min(1).max(5 * 1024 * 1024 * 1024),
+  sha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+});
+export type AssetIntentRequest = z.infer<typeof AssetIntentRequestSchema>;
+
+export interface AssetIntentResponse {
+  assetId: string;
+  status: "staging" | "deduplicated";
+  uploadUrl?: string;
+  uploadHeaders?: Record<string, string>;
+  expiresAt?: string;
+}
+
+export interface AssetRecord {
+  id: string;
+  objectKey: string;
+  status: AssetStatus;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string | null;
+  refCount: number;
+  expiresAt: number | null;
+  orphanSince: number | null;
+  createdAt: number;
+}
+
+export const AssetTextEditSchema = z.object({
+  target: z.string().min(1),
+  replacement: z.string(),
+  replaceAll: z.boolean().optional(),
+});
+export type AssetTextEdit = z.infer<typeof AssetTextEditSchema>;
+
+export const EditRecordAssetInputSchema = z.object({
+  path: z.string().min(1),
+  field: z.string().min(1).default("asset"),
+  edits: z.array(AssetTextEditSchema).min(1).max(100),
+  ifVersion: z.number().int().positive().optional(),
+});
+export type EditRecordAssetInput = z.infer<typeof EditRecordAssetInputSchema>;
+
+export interface EditRecordAssetResult {
+  record: RecordEnvelope;
+  previousAssetId: string;
+  assetId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  replacements: number;
+  deduplicated: boolean;
+}
+
+export const ReadRecordAssetInputSchema = z.object({
+  path: z.string().min(1),
+  field: z.string().min(1).default("asset"),
+  startLine: z.number().int().min(1).optional(),
+  endLine: z.number().int().min(1).optional(),
+  query: z.string().min(1).max(200).optional(),
+  caseSensitive: z.boolean().optional(),
+});
+export type ReadRecordAssetInput = z.infer<typeof ReadRecordAssetInputSchema>;
+
+export interface AssetTextMatch {
+  line: number;
+  column: number;
+  snippet: string;
+}
+
+export interface ReadRecordAssetResult {
+  assetId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+  truncated: boolean;
+  content: string;
+  matches?: AssetTextMatch[];
+}
+
+/* ----------------------------- Realtime LiveQuery ----------------------------- */
+
+export type LiveQueryEventType = "create" | "update" | "delete" | "enter" | "leave";
+
+export type LiveQueryOverflowReason = "rate_limit" | "backlog_expired";
+
+export interface PresenceViewer {
+  id: string;
+  uid: string | null;
+  name: string;
+  initials: string;
+  page: string;
+  tabs: number;
+  joinedAt: number;
+}
+
+export const LiveQueryClientFrameSchema = z.discriminatedUnion("op", [
+  z.object({
+    op: z.literal("auth"),
+    token: z.string().min(1),
+    sessionId: z.string().min(1).optional(),
+  }),
+  z.object({
+    op: z.literal("subscribe"),
+    subId: z.string().min(1),
+    collection: z.string().min(1),
+    collectionGroup: z.boolean().default(false),
+    recursive: z.boolean().default(false),
+    where: QueryWhereSchema.optional(),
+    orderBy: z.array(OrderByClauseSchema).max(4).optional(),
+    limit: z.number().int().min(1).max(MAX_QUERY_LIMIT).default(50),
+    includeInitial: z.boolean().default(true),
+    afterSeq: z.number().int().nonnegative().optional(),
+    maxEventsPerSecond: z.number().int().min(1).max(1000).optional(),
+  }),
+  z.object({
+    op: z.literal("unsubscribe"),
+    subId: z.string().min(1),
+  }),
+  z.object({
+    op: z.literal("presence"),
+    page: z.string().min(1).max(512),
+    name: z.string().max(120).optional(),
+  }),
+  z.object({
+    op: z.literal("ping"),
+  }),
+]);
+export type LiveQueryClientFrame = z.infer<typeof LiveQueryClientFrameSchema>;
+
+export type LiveQueryServerFrame =
+  | { op: "auth_ok"; principalId: string | null; expiresAt: number | null }
+  | { op: "subscribed"; subId: string; queryHash: string }
+  | { op: "unsubscribed"; subId: string }
+  | { op: "presence"; viewers: PresenceViewer[]; selfId: string }
+  | { op: "snapshot"; subId: string; seq: number; records: RecordEnvelope[]; truncated?: boolean }
+  | {
+      op: "event";
+      subId: string;
+      seq: number;
+      event: LiveQueryEventType;
+      record: RecordEnvelope;
+      previous?: RecordEnvelope;
+    }
+  | {
+      op: "overflow";
+      subId: string;
+      seq: number;
+      skipped: number;
+      reason: LiveQueryOverflowReason;
+      code: "SUBSCRIPTION_OVERFLOW";
+      message: string;
+      resyncRequired: true;
+    }
+  | { op: "pong" }
+  | { op: "error"; subId?: string; code: string; message: string; hint?: string };
+
+/* ----------------------------- Operation Accounting ----------------------------- */
+
+export const USAGE_METRICS = [
+  "op.read",
+  "op.write",
+  "op.delete",
+  "rt.event",
+  "rt.conn_sec",
+  "asset.ingress_bytes",
+  "asset.storage_byte_hours",
+  "asset.egress_ops",
+  "mcp.tool_call",
+  "api.call",
+] as const;
+
+export type UsageMetric = (typeof USAGE_METRICS)[number];
+
+export interface UsageEvent {
+  eventId: string;
+  tenantId: string;
+  databaseId: string | null;
+  principalId: string | null;
+  sessionId: string | null;
+  metric: UsageMetric;
+  units: number;
+  ts: number;
+}
+
+export interface QuotaLease {
+  databaseId: string;
+  grantedOps: number;
+  grantedStorageBytes: number;
+  hardLimit: boolean;
+  softCapWarning: boolean;
+  resetsAt: string;
+}
+
+export interface UsageReport {
+  tenantId: string;
+  databaseId?: string;
+  periodStart: string;
+  periodEnd: string;
+  totals: Record<UsageMetric, number>;
+  quota: {
+    opsLimit: number;
+    opsUsed: number;
+    opsRemaining: number;
+    storageBytesLimit: number;
+    storageBytesUsed: number;
+    resetsAt: string;
+  };
+}
+
+/* ----------------------------- Templates ----------------------------- */
+
+/**
+ * A database marked as a template can be instantiated into a brand-new database: its rules,
+ * index settings, documents and assets are copied. `org` templates are visible inside their
+ * organization; `public` templates (set by superadmins) are visible to every signed-in user.
+ */
+export const TemplateVisibilitySchema = z.enum(["org", "public"]);
+export type TemplateVisibility = z.infer<typeof TemplateVisibilitySchema>;
+
+export const DatabaseTemplateInputSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(2000).default(""),
+});
+export type DatabaseTemplateInput = z.input<typeof DatabaseTemplateInputSchema>;
+
+export interface DatabaseTemplateInfo {
+  orgId: string;
+  databaseId: string;
+  title: string;
+  description: string;
+  visibility: TemplateVisibility;
+  updatedAt: string;
+}
+
+/** Everything copied out of a template database (assets are copied object-by-object in R2). */
+export interface TemplateSnapshot {
+  /** Serialized rules bundle (`{ rules, indexes, unindexedFields, fullTextFields, vectorFields }`). */
+  bundle: DatabaseRulesBundle;
+  records: Array<{ collection: string; id: string; data: Record<string, unknown> }>;
+  assets: Array<{
+    id: string;
+    objectKey: string;
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+    sha256: string | null;
+  }>;
+}
+
+/** Maximum documents a template may hold. */
+export const MAX_TEMPLATE_RECORDS = 2_000;
+

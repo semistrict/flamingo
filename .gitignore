@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-browser/
+.turbo/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+.dev.vars
+.env
+.env.*
+!.env.example
+.DS_Store
+.cloudflare/

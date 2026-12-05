@@ -1,0 +1,21 @@
+# Flamingo
+
+> Agent-native, reactive document BaaS built on Cloudflare SQLite Durable Objects and R2. Multi-tenant from day one (`Tenant → Database → Collection → Record`) with first-class Agents & Agent Sessions, schemaless documents, Security Rules, presigned object-storage Assets, real-time LiveQuery, operation accounting, OAuth 2.1 MCP access, and a TypeScript SDK.
+
+## Start Here (Consumer Agents)
+
+- [MCP Reference](docs/mcp.md): Connect to `/mcp` with OAuth 2.1 and call discovery, schema/rule, data, asset, checkpoint, and billing tools.
+- [Errors & Self-Healing Recovery](docs/errors.md): Parse `{ code, message, details, hint }` responses and execute the exact recovery action for every error code.
+- [TypeScript Client SDK](docs/client-sdk.md): Connect via Cap'n Web RPC (`createClient` / `createSiteClient`), read/write, subscribe to LiveQuery, upload Assets, and host sandboxed apps in `flamingo:pages` that call outside APIs installed in `flamingo:apis`.
+
+## Data, Auth & Realtime Contracts
+
+- [Data Model & Queries](docs/data-model.md): Construct nested collection/document paths, tagged `$asset`/`$ref`/`$ts` values, atomic write operators, filters, collection-group queries, composite indexes, and idempotent writes.
+- [Auth, Agents, Sessions & Rules](docs/auth-and-sessions.md): Authenticate via delegated OIDC/JWKS or agent OAuth 2.1, manage `AgentSession`s (`0..N` human participants), and write Security Rules (default: every org member reads everything; owners/developers write) using `request.auth.token.flamingo` identity and `resource.flamingo` metadata.
+- [Assets (Object Storage)](docs/assets.md): Upload binary files via 2-phase presigned R2 PUT or `<1MB` single-step upload, bind `$asset` tokens to records, and read auto-expanded presigned GET URLs.
+- [Realtime LiveQuery](docs/realtime.md): Subscribe over WebSockets for `create`, `update`, `delete`, `enter`, and `leave` events with initial snapshots and token refresh.
+
+## Platform & Metering
+
+- [Architecture & Durable Object Topology](docs/architecture.md): Understand `TenantDO`, `UserDO`, `MemberDO`, and `DatabaseDO` boundaries, PITR checkpoints/rollbacks, and limits.
+- [Operation Accounting & Quotas](docs/accounting.md): Track `op.read`/`op.write`/`op.delete`/`rt.event`/`asset.*`/`mcp.tool_call`/`api.call` costs, read `X-Flamingo-Ops` headers, and handle quota limits.

@@ -1,0 +1,739 @@
+import { describe, expect, it } from "vitest";
+import { FlamingoError, type AuthContext, type RulesExpr, type RulesetAst } from "@flamingo/protocol";
+import {
+  compileRules,
+  DatabaseRules,
+  DEFAULT_RULES_SOURCE,
+  defaultRulesBundle,
+  parseRules,
+  parseRulesExpression,
+  prepareRulesBundle,
+  printRules,
+  runSecurityAudit,
+  unindexedFieldsFor,
+  type AuthorizeInput,
+  type RulesDocument,
+} from "../index.ts";
+
+/* ----------------------------- Fixtures ----------------------------- */
+
+const member = (uid: string, roles: string[] = []): AuthContext => ({
+  tenantId: "org_1",
+  principalType: "user",
+  uid,
+  issuer: "https://idp.example.com",
+  member: { id: `mem_org_1:${uid}`, roles, dbGrants: ["*"] },
+  dbRoles: [],
+  agent: null,
+  session: null,
+  claims: { email: `${uid}@example.com` },
+  scopes: ["data:read", "data:write"],
+});
+
+const anonymous: AuthContext = {
+  tenantId: "org_1",
+  principalType: "anonymous",
+  uid: null,
+  issuer: null,
+  member: null,
+  dbRoles: [],
+  agent: null,
+  session: null,
+  claims: {},
+  scopes: [],
+};
+
+const doc = (path: string, data: Record<string, unknown>, ownerId: string | null = "usr_alice"): RulesDocument => ({
+  id: path.split("/").at(-1)!,
+  path,
+  data,
+  ownerId,
+  sessionId: null,
+  version: 1,
+  createdAt: "2026-12-01T00:00:00.000Z",
+  updatedAt: "2026-12-01T00:00:00.000Z",
+});
+
+function rulesFor(body: string, store: RulesDocument[] = []): DatabaseRules {
+  const compiled = compileRules(`${body}`);
+  if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+  const byPath = new Map(store.map((d) => [d.path, d]));
+  return new DatabaseRules(compiled.rules, { get: (p) => byPath.get(p) ?? null });
+}
+
+const allowed = (rules: DatabaseRules, input: AuthorizeInput) => rules.authorize(input).allowed;
+
+/** Evaluate a standalone boolean expression as `allow get: if <expr>;`. */
+function check(expr: string, input: Partial<AuthorizeInput> = {}): boolean {
+  const rules = rulesFor(`match /things/{id} { allow get, list, create, update, delete: if ${expr}; }`);
+  return allowed(rules, { method: "get", path: "things/t1", auth: member("usr_alice"), resource: null, ...input });
+}
+
+const stripPos = (value: unknown): unknown =>
+  JSON.parse(JSON.stringify(value, (key, v) => (key === "pos" ? undefined : v)));
+
+/* ----------------------------- Parser & JSON AST ----------------------------- */
+
+describe("rules parser", () => {
+  it("parses the rules language into a JSON AST with source positions", () => {
+    const ast = parseRules(`match /users/{userId} {
+  allow read: if request.auth.uid == userId;
+}`);
+    expect(JSON.parse(JSON.stringify(ast))).toEqual({
+      functions: [],
+      matches: [
+        {
+          pos: { line: 1, column: 1 },
+          segments: [
+            { kind: "literal", value: "users" },
+            { kind: "wildcard", name: "userId" },
+          ],
+          functions: [],
+          allows: [
+            {
+              pos: { line: 2, column: 3 },
+              methods: ["read"],
+              condition: {
+                kind: "binary",
+                pos: { line: 2, column: 35 },
+                op: "==",
+                left: {
+                  kind: "member",
+                  pos: { line: 2, column: 30 },
+                  object: {
+                    kind: "member",
+                    pos: { line: 2, column: 25 },
+                    object: { kind: "ident", pos: { line: 2, column: 18 }, name: "request" },
+                    name: "auth",
+                  },
+                  name: "uid",
+                },
+                right: { kind: "ident", pos: { line: 2, column: 38 }, name: "userId" },
+              },
+            },
+          ],
+          matches: [],
+        },
+      ],
+    });
+  });
+
+  it("parses path literals with $(...) interpolation, recursive wildcards, functions, and lets", () => {
+    const ast = parseRules(`function isAdmin() {
+  let profile = get(/users/$(request.auth.uid));
+  return profile.data.role == 'admin';
+}
+match /{path=**}/comments/{commentId} {
+  allow read;
+  allow create, update: if isAdmin() || request.resource.data.keys().hasOnly(['text']);
+}`);
+    expect(ast.functions[0]!.name).toBe("isAdmin");
+    expect(stripPos(ast.functions[0]!.lets[0]!.value)).toEqual({
+      kind: "call",
+      callee: { kind: "ident", name: "get" },
+      args: [
+        {
+          kind: "path",
+          segments: [
+            [{ kind: "text", value: "users" }],
+            [
+              {
+                kind: "expr",
+                expr: {
+                  kind: "member",
+                  object: { kind: "member", object: { kind: "ident", name: "request" }, name: "auth" },
+                  name: "uid",
+                },
+              },
+            ],
+          ],
+        },
+      ],
+    });
+    expect(ast.matches[0]!.allows.map((a) => [a.methods, a.condition === null])).toEqual([
+      [["read"], true],
+      [["create", "update"], false],
+    ]);
+  });
+
+  it("reports syntax errors with line and column", () => {
+    expect(compileRules(`match /things/{id} {
+  allow read: if request.auth != null &&
+}`).diagnostics).toEqual([{ message: "Unexpected '}' in expression", line: 3, column: 1 }]);
+
+    // There is no file header: a leading version declaration is not part of the language.
+    expect(compileRules(`rules_version = '2';\nmatch /things/{id} { allow read; }`).diagnostics).toEqual([
+      { message: "Expected 'match' or 'function' but found 'rules_version'", line: 1, column: 1 },
+    ]);
+
+    // The trailing ';' of an allow statement is optional.
+    expect(compileRules(`match /things/{id} {
+  allow read: if request.auth != null
+  allow write
+}`).ok).toBe(true);
+
+    expect(compileRules(`match /things/{id} {
+  allow destroy: if true;
+}`).diagnostics).toEqual([
+      {
+        message: "Unknown allow method 'destroy'. Use one of: read, write, get, list, create, update, delete, invoke",
+        line: 2,
+        column: 9,
+      },
+    ]);
+  });
+
+  it("statically rejects unknown variables, unknown functions, and wrong arity", () => {
+    expect(compileRules(`function owns(uid) { return uid == request.auth.uid; }
+match /notes/{noteId} {
+  allow read: if owns(noteId, 1) || userId == 'x' || isAdmin() || math.nope(1);
+}`).diagnostics).toEqual([
+      { message: "Function 'owns' expects 1 argument(s), got 2", line: 3, column: 22 },
+      { message: "Unknown variable 'userId'", line: 3, column: 37 },
+      { message: "Unknown function 'isAdmin'", line: 3, column: 54 },
+      { message: "Unknown function 'math.nope'", line: 3, column: 71 },
+    ]);
+  });
+
+  it("round-trips source → JSON AST → source → identical AST", () => {
+    const original = parseRules(DEFAULT_RULES_SOURCE);
+    const tricky = parseRules(`function f(a, b) {
+  let c = a + b * 2;
+  return (a - b) * c > 0 ? !(a in [1, 2.5, 'x\\'y']) : {'k': [a, b]}['k'][0:1] == [a];
+}
+match /a/{b}/c-d/{rest=**} {
+  allow get: if f(1, 2) && request.time < timestamp.date(2030, 1, 1) + duration.value(1, 'd');
+  allow list: if resource.data.name.matches('^[a-z]+\\\\d$') && -(1 - 2) is int;
+  allow delete: if exists(/x/$(b)) == (true || false);
+  match /nested/{n} {
+    function g() { return n.size() > 0; }
+    allow read: if g();
+  }
+}`);
+    for (const ast of [original, tricky]) {
+      const json = JSON.parse(JSON.stringify(ast)) as RulesetAst;
+      const printed = printRules(json);
+      expect(stripPos(parseRules(printed))).toEqual(stripPos(ast));
+    }
+  });
+
+  it("parses standalone expressions with correct precedence", () => {
+    const e = parseRulesExpression("a || b && !c == d + e * -f") as RulesExpr;
+    expect(stripPos(e)).toEqual({
+      kind: "binary",
+      op: "||",
+      left: { kind: "ident", name: "a" },
+      right: {
+        kind: "binary",
+        op: "&&",
+        left: { kind: "ident", name: "b" },
+        right: {
+          kind: "binary",
+          op: "==",
+          left: { kind: "unary", op: "!", operand: { kind: "ident", name: "c" } },
+          right: {
+            kind: "binary",
+            op: "+",
+            left: { kind: "ident", name: "d" },
+            right: {
+              kind: "binary",
+              op: "*",
+              left: { kind: "ident", name: "e" },
+              right: { kind: "unary", op: "-", operand: { kind: "ident", name: "f" } },
+            },
+          },
+        },
+      },
+    });
+  });
+});
+
+/* ----------------------------- Bundles ----------------------------- */
+
+describe("rules bundles", () => {
+  it("accepts a JSON AST bundle and stores canonical source text", () => {
+    const ast: RulesetAst = {
+      functions: [],
+      matches: [
+        {
+          segments: [
+            { kind: "literal", value: "posts" },
+            { kind: "wildcard", name: "postId" },
+          ],
+          functions: [],
+          matches: [],
+          allows: [
+            {
+              methods: ["read"],
+              condition: {
+                kind: "binary",
+                op: "!=",
+                left: { kind: "member", object: { kind: "ident", name: "request" }, name: "auth" },
+                right: { kind: "null" },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const prepared = prepareRulesBundle({ rules: ast });
+    expect(prepared.ok && prepared.bundle.source).toBe(`match /posts/{postId} {
+  allow read: if request.auth != null;
+}
+`);
+  });
+
+  it("reports schema errors for malformed JSON ASTs and compile errors for bad source", () => {
+    expect(prepareRulesBundle({ rules: { matches: [{}] } })).toEqual({
+      ok: false,
+      diagnostics: [{ message: "rules: Invalid input" }],
+    });
+    expect(prepareRulesBundle({ rules: "nope" })).toEqual({
+      ok: false,
+      diagnostics: [{ message: "Expected 'match' or 'function' but found 'nope'", line: 1, column: 1 }],
+    });
+  });
+
+  it("resolves unindexed fields by path template", () => {
+    const bundle = defaultRulesBundle();
+    expect(unindexedFieldsFor(bundle.unindexedFields, "flamingo:pages/p1")).toEqual(["body"]);
+    expect(unindexedFieldsFor(bundle.unindexedFields, "tasks/t1")).toEqual([]);
+  });
+});
+
+/* ----------------------------- Evaluation ----------------------------- */
+
+describe("rules evaluation", () => {
+  it("denies by default and ORs every matching allow across match blocks", () => {
+    const rules = rulesFor(`
+    match /posts/{postId} { allow read: if resource.data.published == true; }
+    match /{document=**} { allow read: if request.auth.uid == 'usr_admin'; }
+    match /posts/{postId}/comments/{c} { allow read; }`);
+    const draft = doc("posts/p1", { published: false });
+    expect(allowed(rules, { method: "get", path: "posts/p1", auth: member("usr_alice"), resource: draft })).toBe(false);
+    expect(allowed(rules, { method: "get", path: "posts/p1", auth: member("usr_admin"), resource: draft })).toBe(true);
+    expect(
+      allowed(rules, { method: "get", path: "posts/p1", auth: member("usr_alice"), resource: doc("posts/p1", { published: true }) }),
+    ).toBe(true);
+    // Match blocks never cascade to subcollections; the subcollection has its own rule.
+    expect(allowed(rules, { method: "get", path: "posts/p1/comments/c1", auth: anonymous, resource: null })).toBe(true);
+    // No rule grants writes.
+    expect(
+      allowed(rules, { method: "create", path: "posts/p2", auth: member("usr_admin"), resource: null, requestData: {} }),
+    ).toBe(false);
+  });
+
+  it("binds wildcards in nested matches and recursive wildcards as paths (zero or more segments)", () => {
+    const rules = rulesFor(`
+    match /users/{userId} {
+      allow get: if request.auth.uid == userId;
+      match /{sub=**} {
+        allow get: if request.auth.uid == userId && sub[0] == 'notes';
+      }
+    }`);
+    const alice = member("usr_alice");
+    expect(allowed(rules, { method: "get", path: "users/usr_alice", auth: alice, resource: null })).toBe(true);
+    expect(allowed(rules, { method: "get", path: "users/usr_bob", auth: alice, resource: null })).toBe(false);
+    expect(allowed(rules, { method: "get", path: "users/usr_alice/notes/n1", auth: alice, resource: null })).toBe(true);
+    expect(allowed(rules, { method: "get", path: "users/usr_alice/notes/n1/tags/t1", auth: alice, resource: null })).toBe(true);
+    expect(allowed(rules, { method: "get", path: "users/usr_alice/drafts/d1", auth: alice, resource: null })).toBe(false);
+  });
+
+  it("matches mid-path recursive wildcards for collection-group rules", () => {
+    const rules = rulesFor(`
+    match /{path=**}/comments/{commentId} {
+      allow read: if path.size() <= 2 && commentId != 'hidden';
+    }`);
+    const auth = member("usr_alice");
+    expect(allowed(rules, { method: "list", path: "comments/c1", auth, resource: null })).toBe(true);
+    expect(allowed(rules, { method: "list", path: "posts/p1/comments/c1", auth, resource: null })).toBe(true);
+    expect(allowed(rules, { method: "list", path: "posts/p1/comments/hidden", auth, resource: null })).toBe(false);
+    expect(allowed(rules, { method: "list", path: "a/1/b/2/comments/c1", auth, resource: null })).toBe(false);
+    expect(allowed(rules, { method: "list", path: "posts/p1", auth, resource: null })).toBe(false);
+
+    // A trailing recursive wildcard can also hand the remaining segments to nested blocks.
+    const nested = rulesFor(`
+    match /{prefix=**} {
+      allow get: if prefix.size() == 2 && prefix[0] == 'open';
+      match /posts/{postId} {
+        allow get: if prefix.size() == 0 || prefix[0] == 'tenants';
+      }
+    }`);
+    expect(allowed(nested, { method: "get", path: "posts/p1", auth, resource: null })).toBe(true);
+    expect(allowed(nested, { method: "get", path: "tenants/t1/posts/p1", auth, resource: null })).toBe(true);
+    expect(allowed(nested, { method: "get", path: "open/o1", auth, resource: null })).toBe(true);
+    expect(allowed(nested, { method: "get", path: "closed/c1/posts/p1", auth, resource: null })).toBe(false);
+    expect(compileRules(`match /{a=**}/x/{b=**} { allow read; }`).diagnostics).toEqual([
+      { message: "A match path can contain at most one recursive wildcard '{name=**}'", line: 1, column: 7 },
+    ]);
+  });
+
+  it("matches namespaced collections in match paths and path literals", () => {
+    const rules = rulesFor(`match /crm:contacts/{contactId} {
+  allow get: if exists(/crm:owners/$(request.auth.uid)) && contactId != 'x';
+  allow list: if true ? request.path == /crm:contacts/$(contactId): false;
+}`, [doc("crm:owners/usr_alice", {})]);
+    const auth = member("usr_alice");
+    expect(allowed(rules, { method: "get", path: "crm:contacts/c1", auth, resource: null })).toBe(true);
+    expect(allowed(rules, { method: "get", path: "crm:contacts/c1", auth: member("usr_bob"), resource: null })).toBe(false);
+    expect(allowed(rules, { method: "list", path: "crm:contacts/c1", auth, resource: null })).toBe(true);
+    expect(allowed(rules, { method: "get", path: "contacts/c1", auth, resource: null })).toBe(false);
+    const ast = parseRules("match /flamingo:pages/{pageId} { allow read; }");
+    expect(ast.matches[0]!.segments[0]).toEqual({ kind: "literal", value: "flamingo:pages" });
+    expect(printRules(ast)).toBe("match /flamingo:pages/{pageId} {\n  allow read;\n}\n");
+  });
+
+  it("expands read/write into get, list, create, update, delete", () => {
+    const rules = rulesFor(`match /a/{id} { allow read; } match /b/{id} { allow write; }`);
+    const auth = member("usr_alice");
+    const methods = ["get", "list", "create", "update", "delete"] as const;
+    expect(methods.map((m) => allowed(rules, { method: m, path: "a/1", auth, resource: null, requestData: {} }))).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect(methods.map((m) => allowed(rules, { method: m, path: "b/1", auth, resource: null, requestData: {} }))).toEqual([
+      false,
+      false,
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it("treats errors as denials but absorbs them in || and &&", () => {
+    // request.auth is null for anonymous callers, so .uid errors.
+    expect(check("request.auth.uid == 'x'", { auth: anonymous })).toBe(false);
+    expect(check("request.auth.uid == 'x' || true", { auth: anonymous })).toBe(true);
+    expect(check("true || request.auth.uid == 'x'", { auth: anonymous })).toBe(true);
+    expect(check("!(request.auth.uid == 'x' && false)", { auth: anonymous })).toBe(true);
+    expect(check("resource.data.missing == 1", { resource: doc("things/t1", {}) })).toBe(false);
+    expect(check("'not a bool'")).toBe(false);
+  });
+
+  it("returns a trace of evaluated allow statements with their errors", () => {
+    const rules = rulesFor(`match /things/{id} {
+      allow get: if request.auth.uid == 'x';
+      allow get: if false;
+    }`);
+    expect(rules.authorize({ method: "get", path: "things/t1", auth: anonymous, resource: null })).toEqual({
+      allowed: false,
+      bypass: null,
+      evaluations: [
+        {
+          match: "/things/{id}",
+          methods: ["get"],
+          line: 2,
+          column: 7,
+          result: false,
+          error: "Cannot read property 'uid' of null (line 2, column 33)",
+        },
+        {
+          match: "/things/{id}",
+          methods: ["get"],
+          line: 3,
+          column: 7,
+          result: false,
+        },
+      ],
+    });
+  });
+
+  it("supports the standard library: strings, lists, maps, sets, numbers, timestamps, durations, paths", () => {
+    const resource = doc("things/t1", {
+      title: "Hello World",
+      tags: ["a", "b"],
+      count: 3,
+      ratio: 0.5,
+      meta: { nested: { deep: true } },
+      dueAt: { $ts: "2026-12-25T10:30:00.000Z" },
+    });
+    const ok = (expr: string) => check(expr, { resource });
+    expect(ok("resource.data.title.size() == 11")).toBe(true);
+    expect(ok("resource.data.title.lower() == 'hello world' && resource.data.title.upper() == 'HELLO WORLD'")).toBe(true);
+    expect(ok("resource.data.title.matches('Hello.*') && !resource.data.title.matches('World')")).toBe(true);
+    expect(ok("resource.data.title.split(' ') == ['Hello', 'World']")).toBe(true);
+    expect(ok("resource.data.title.replace('o', '0') == 'Hell0 W0rld'")).toBe(true);
+    expect(ok("resource.data.title[0] == 'H' && resource.data.title[0:5] == 'Hello'")).toBe(true);
+    expect(ok("'a' in resource.data.tags && !('z' in resource.data.tags)")).toBe(true);
+    expect(ok("resource.data.tags.hasAll(['a']) && resource.data.tags.hasAny(['z', 'b']) && resource.data.tags.hasOnly(['a', 'b', 'c'])")).toBe(true);
+    expect(ok("resource.data.tags.concat(['c']).size() == 3 && resource.data.tags.removeAll(['a']) == ['b']")).toBe(true);
+    expect(ok("resource.data.tags.join(',') == 'a,b' && resource.data.tags.toSet() == ['b', 'a'].toSet()")).toBe(true);
+    expect(ok("resource.data.tags.toSet().union(['c']).size() == 3 && resource.data.tags.toSet().difference(['a']) == ['b'].toSet()")).toBe(true);
+    expect(ok("'nested' in resource.data.meta && resource.data.meta.get(['nested', 'deep'], false) == true")).toBe(true);
+    expect(ok("resource.data.get('absent', 'fallback') == 'fallback' && resource.data.meta.keys() == ['nested']")).toBe(true);
+    expect(ok("resource.data.count is int && resource.data.ratio is float && resource.data.count is number")).toBe(true);
+    expect(ok("resource.data.count == 3.0 && 7 / 2 == 3 && 7.0 / 2 == 3.5 && 7 % 4 == 3")).toBe(true);
+    expect(ok("int('42') == 42 && float(1) == 1.0 && string(12) == '12' && math.abs(-3) == 3 && math.floor(2.7) == 2")).toBe(true);
+    expect(ok("resource.data.dueAt is timestamp && resource.data.dueAt.year() == 2026 && resource.data.dueAt.month() == 12")).toBe(true);
+    expect(ok("resource.data.dueAt.day() == 25 && resource.data.dueAt.hours() == 10 && resource.data.dueAt.minutes() == 30")).toBe(true);
+    expect(ok("resource.data.dueAt > timestamp.date(2026, 12, 24) && resource.data.dueAt - duration.value(2, 'd') < timestamp.date(2026, 12, 24)")).toBe(true);
+    expect(ok("request.time is timestamp && request.time > timestamp.value(0)")).toBe(true);
+    expect(ok("resource.__name__ == /things/$(id) && resource.id == ', '.replace(', ', 't1')")).toBe(true);
+    expect(ok("path('/a/b') == /a/b")).toBe(true);
+    expect(ok("debug(1) == 1 && [1, 2] + [3] == [1, 2, 3] && 'a' + 'b' == 'ab'")).toBe(true);
+    expect(ok("{'a': 1}.size() == 1 && ({'a': 1}).a == 1")).toBe(true);
+  });
+
+  it("evaluates user functions with lets, enclosing wildcards, and a call depth limit", () => {
+    const rules = rulesFor(`
+    function isOwner(uid) {
+      let me = request.auth.uid;
+      return me == uid;
+    }
+    function loop(n) { return loop(n); }
+    match /users/{userId}/notes/{noteId} {
+      function canEdit() { return isOwner(userId) && noteId.size() > 0; }
+      allow update: if canEdit();
+      allow delete: if loop(1);
+    }`);
+    const auth = member("usr_alice");
+    expect(allowed(rules, { method: "update", path: "users/usr_alice/notes/n1", auth, resource: null, requestData: {} })).toBe(true);
+    expect(allowed(rules, { method: "update", path: "users/usr_bob/notes/n1", auth, resource: null, requestData: {} })).toBe(false);
+    expect(rules.authorize({ method: "delete", path: "users/usr_alice/notes/n1", auth, resource: null }).evaluations[0]!.error).toBe(
+      "Exceeded the maximum function call depth of 20 (line 6, column 35)",
+    );
+  });
+
+  it("guards writes with request.resource and map diffs (replacing write-protected fields)", () => {
+    const rules = rulesFor(`match /tasks/{taskId} {
+      allow create: if request.resource.data.keys().hasOnly(['title', 'status'])
+                    && request.resource.data.title is string
+                    && request.resource.flamingo.owner_id == request.auth.uid;
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+    }`);
+    const auth = member("usr_alice");
+    const existing = doc("tasks/t1", { title: "Ship", status: "open", approved: false });
+    expect(allowed(rules, { method: "create", path: "tasks/t2", auth, resource: null, requestData: { title: "x", status: "open" } })).toBe(true);
+    expect(allowed(rules, { method: "create", path: "tasks/t2", auth, resource: null, requestData: { title: 1 } })).toBe(false);
+    expect(allowed(rules, { method: "create", path: "tasks/t2", auth, resource: null, requestData: { title: "x", approved: true } })).toBe(false);
+    expect(
+      allowed(rules, { method: "update", path: "tasks/t1", auth, resource: existing, requestData: { ...existing.data, status: "done" } }),
+    ).toBe(true);
+    expect(
+      allowed(rules, { method: "update", path: "tasks/t1", auth, resource: existing, requestData: { ...existing.data, approved: true } }),
+    ).toBe(false);
+  });
+
+  it("reads other documents with get(), exists(), and getAfter()", () => {
+    const store = [doc("admins/usr_root", { level: 2 }), doc("rooms/r1", { members: ["usr_alice"] })];
+    const rules = rulesFor(
+      `match /rooms/{roomId}/messages/{msgId} {
+        allow read: if request.auth.uid in get(/rooms/$(roomId)).data.members
+                    || exists(/admins/$(request.auth.uid));
+        allow create: if getAfter(/rooms/$(roomId)/messages/$(msgId)).data.text.size() < 5;
+        allow delete: if get(/admins).data.level > 1;
+      }`,
+      store,
+    );
+    const path = "rooms/r1/messages/m1";
+    expect(allowed(rules, { method: "get", path, auth: member("usr_alice"), resource: null })).toBe(true);
+    expect(allowed(rules, { method: "get", path, auth: member("usr_root"), resource: null })).toBe(true);
+    expect(allowed(rules, { method: "get", path, auth: member("usr_eve"), resource: null })).toBe(false);
+    expect(allowed(rules, { method: "create", path, auth: member("usr_eve"), resource: null, requestData: { text: "hi" } })).toBe(true);
+    expect(allowed(rules, { method: "create", path, auth: member("usr_eve"), resource: null, requestData: { text: "hello!" } })).toBe(false);
+    expect(rules.authorize({ method: "delete", path, auth: member("usr_eve"), resource: null }).evaluations[0]!.error).toBe(
+      "'/admins' is not a document path (/collection/docId/...) (line 5, column 29)",
+    );
+  });
+
+  it("exposes Flamingo identity under request.auth.token.flamingo and metadata under resource.flamingo", () => {
+    const rules = rulesFor(`match /sessions/{sessionId}/tasks/{taskId} {
+      allow get: if request.auth.token.flamingo.session.id == sessionId
+                 && request.auth.uid in request.auth.token.flamingo.session.participants;
+      allow update: if resource.flamingo.owner_id == request.auth.uid;
+      allow delete: if 'editor' in request.auth.token.flamingo.roles && request.auth.token.email.matches('.*@example[.]com');
+      allow list: if request.auth.token.flamingo.principal_type == 'agent' && request.auth.token.flamingo.agent.kind == 'runtime';
+    }`);
+    const inSession: AuthContext = {
+      ...member("usr_alice"),
+      session: { id: "ses_1", agentId: "agt_1", participants: ["usr_alice"], status: "active" },
+    };
+    const path = "sessions/ses_1/tasks/t1";
+    expect(allowed(rules, { method: "get", path, auth: inSession, resource: null })).toBe(true);
+    expect(allowed(rules, { method: "get", path: "sessions/ses_2/tasks/t1", auth: inSession, resource: null })).toBe(false);
+    expect(allowed(rules, { method: "get", path, auth: member("usr_alice"), resource: null })).toBe(false);
+
+    const owned = doc(path, {}, "usr_alice");
+    expect(allowed(rules, { method: "update", path, auth: member("usr_alice"), resource: owned, requestData: {} })).toBe(true);
+    expect(allowed(rules, { method: "update", path, auth: member("usr_bob"), resource: owned, requestData: {} })).toBe(false);
+    expect(allowed(rules, { method: "delete", path, auth: member("usr_bob", ["editor"]), resource: owned })).toBe(true);
+    expect(allowed(rules, { method: "delete", path, auth: member("usr_bob"), resource: owned })).toBe(false);
+
+    const agent: AuthContext = {
+      ...member("agt_1"),
+      principalType: "agent",
+      agent: { id: "agt_1", kind: "runtime", scopes: ["data:read"] },
+    };
+    expect(allowed(rules, { method: "list", path, auth: agent, resource: owned })).toBe(true);
+
+    // A caller-supplied `flamingo` claim cannot spoof server identity.
+    const spoof: AuthContext = { ...member("usr_bob"), claims: { flamingo: { roles: ["editor"] } } };
+    expect(allowed(rules, { method: "delete", path, auth: spoof, resource: owned })).toBe(false);
+  });
+
+  it("lets database owners, developers, admins, and service principals bypass rules", () => {
+    const rules = rulesFor(`match /{document=**} { allow read, write: if false; }`);
+    const input = { method: "delete" as const, path: "x/1", resource: null };
+    expect(rules.authorize({ ...input, auth: { ...member("usr_dev"), dbRoles: ["developer"] } })).toEqual({
+      allowed: true,
+      bypass: "developer",
+      evaluations: [],
+    });
+    expect(allowed(rules, { ...input, auth: member("usr_admin", ["admin"]) })).toBe(true);
+    expect(allowed(rules, { ...input, auth: { ...anonymous, principalType: "service", uid: "key_1" } })).toBe(true);
+    expect(allowed(rules, { ...input, auth: member("usr_alice") })).toBe(false);
+  });
+
+  it("throws self-healing RULE_DENIED errors with a rule trace for signed-in callers only", () => {
+    const rules = rulesFor(`match /things/{id} { allow get: if false; }`);
+    const denied = (auth: AuthContext) => {
+      try {
+        rules.assertAllowed({ method: "get", path: "things/t1", auth, resource: null });
+      } catch (err) {
+        return err as FlamingoError;
+      }
+      throw new Error("expected RULE_DENIED");
+    };
+    const signedIn = denied(member("usr_alice"));
+    expect(signedIn.code).toBe("RULE_DENIED");
+    expect(signedIn.message).toBe("Operation 'get' on 'things/t1' denied by rules: no 'allow get' condition evaluated to true.");
+    expect(signedIn.details).toEqual({
+      path: "things/t1",
+      method: "get",
+      evaluations: [
+        { match: "/things/{id}", methods: ["get"], line: 1, column: 22, result: false },
+      ],
+    });
+    expect(denied(anonymous).details).toEqual({ path: "things/t1", method: "get" });
+
+    expect(() => rules.assertAllowed({ method: "delete", path: "other/o1", auth: member("usr_alice"), resource: null })).toThrow(
+      "Operation 'delete' on 'other/o1' denied by rules: no 'allow delete' statement matches 'other/o1'.",
+    );
+  });
+
+  it("applies query semantics: rules are not filters", () => {
+    const rules = rulesFor(`match /notes/{noteId} {
+      allow list: if resource.data.owner == request.auth.uid;
+    }
+    match /public/{id} { allow list: if request.auth != null; }`);
+    const alice = member("usr_alice");
+    const mine = doc("notes/n1", { owner: "usr_alice" });
+    const theirs = doc("notes/n2", { owner: "usr_bob" });
+    const query = { limit: 25 };
+
+    expect(() => rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [mine], query })).not.toThrow();
+    let err: FlamingoError | null = null;
+    try {
+      rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [mine, theirs], query });
+    } catch (e) {
+      err = e as FlamingoError;
+    }
+    expect(err?.code).toBe("RULE_DENIED");
+    // The denial names the collection, never the private document that failed the rule.
+    expect(err?.message).toBe("Operation 'list' on 'notes' denied by rules: no 'allow list' condition evaluated to true.");
+    expect(err?.details).toEqual({
+      path: "notes",
+      method: "list",
+      evaluations: [
+        { match: "/notes/{noteId}", methods: ["list"], line: 2, column: 7, result: false },
+      ],
+    });
+    expect(err?.hint).toBe(
+      "Rules are not filters: constrain the query (e.g. with a `where` filter) so every matching document satisfies `allow list`, then retry.",
+    );
+
+    // Empty results: allowed unless every applicable condition is definitively false.
+    expect(() => rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [], query })).not.toThrow();
+    expect(() => rules.assertQueryAllowed({ auth: anonymous, scope: "public", collectionPath: "public", documents: [], query })).toThrow(
+      "Operation 'list' on 'public' denied by rules: no 'allow list' condition evaluated to true.",
+    );
+    expect(() => rules.assertQueryAllowed({ auth: alice, scope: "secret", collectionPath: "secret", documents: [], query })).toThrow(
+      "Operation 'list' on 'secret' denied by rules: no 'allow list' statement matches 'secret'.",
+    );
+  });
+
+  it("exposes request.query on list requests", () => {
+    expect(check("request.query.limit <= 10", { method: "list", query: { limit: 10 } })).toBe(true);
+    expect(check("request.query.limit <= 10", { method: "list", query: { limit: 50 } })).toBe(false);
+  });
+});
+
+/* ----------------------------- Default rules & audit ----------------------------- */
+
+describe("default rules", () => {
+  const bundle = defaultRulesBundle();
+  const rules = new DatabaseRules(bundle.compiled, { get: () => null });
+
+  it("lets every organization member read everything, including the hosted site, but write nothing", () => {
+    const alice = member("usr_alice", ["editor"]);
+    for (const path of ["tasks/t1", "users/u1/notes/n1", "crm:contacts/c1", "flamingo:pages/p1"]) {
+      expect(allowed(rules, { method: "get", path, auth: alice, resource: null })).toBe(true);
+      expect(allowed(rules, { method: "list", path, auth: alice, resource: null })).toBe(true);
+      for (const method of ["create", "update", "delete"] as const) {
+        expect(allowed(rules, { method, path, auth: alice, resource: null, requestData: {} })).toBe(false);
+      }
+    }
+  });
+
+  it("lets the database owner (and developers) write everything by bypassing rules", () => {
+    const owner: AuthContext = { ...member("usr_owner"), dbRoles: ["owner", "developer"] };
+    expect(rules.authorize({ method: "create", path: "tasks/t1", auth: owner, resource: null, requestData: {} })).toEqual({
+      allowed: true,
+      bypass: "developer",
+      evaluations: [],
+    });
+  });
+
+  it("denies anonymous callers and signed-in non-members", () => {
+    const outsider: AuthContext = { ...member("usr_x"), member: null };
+    for (const auth of [anonymous, outsider]) {
+      expect(allowed(rules, { method: "get", path: "tasks/t1", auth, resource: null })).toBe(false);
+      expect(allowed(rules, { method: "get", path: "flamingo:pages/p1", auth, resource: null })).toBe(false);
+    }
+  });
+
+  it("passes the security audit", () => {
+    expect(runSecurityAudit(DEFAULT_RULES_SOURCE)).toEqual({
+      version: "3.0.0",
+      state: "pass",
+      checks: [{ id: "audit.clean", title: "Rules compile and pass baseline security checks", state: "pass" }],
+    });
+  });
+});
+
+describe("security audit", () => {
+  const wrap = (body: string) => `${body}`;
+
+  it("fails open writes and catch-all public reads, warns on public reads and signed-in-only writes", () => {
+    const report = runSecurityAudit(
+      wrap(`    match /posts/{id} { allow read; allow write: if true; }
+    match /flamingo:pages/{pageId} { allow read: if true; }
+    match /drafts/{id} { allow create: if request.auth != null; }
+    match /{document=**} { allow get; }`),
+    );
+    expect(report.state).toBe("fail");
+    expect(report.checks.map((c) => [c.id, c.state, c.line])).toEqual([
+      ["rules.public_read./posts/{id}.1", "warn", 1],
+      ["rules.open_write./posts/{id}.1", "fail", 1],
+      ["rules.signed_in_write./drafts/{id}.3", "warn", 3],
+      ["rules.public_read./{document=**}.4", "fail", 4],
+    ]);
+  });
+
+  it("warns when no allow statements exist and fails on compile errors", () => {
+    expect(runSecurityAudit(wrap("")).checks.map((c) => [c.id, c.state])).toEqual([["rules.deny_all", "warn"]]);
+    expect(runSecurityAudit("nope").checks).toEqual([
+      {
+        id: "rules.compile.1.1",
+        title: "Rules compile",
+        state: "fail",
+        line: 1,
+        warning: "Expected 'match' or 'function' but found 'nope'",
+        solution: "Fix the rules source and validate it with rules_plan.",
+      },
+    ]);
+  });
+});

@@ -1,0 +1,24 @@
+{
+  "name": "@flamingo/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@flamingo/protocol": "workspace:*",
+    "@flamingo/client": "workspace:*",
+    "@flamingo/cli": "workspace:*",
+    "@earendil-works/chord": "^1.8.0",
+    "@earendil-works/pi-durable": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-schema": "^1.8.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^22.0.0"
+  }
+}
