@@ -56,7 +56,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `rules_get` | Read the active Security Rules (source text and JSON form), indexes, and unindexed fields |
 | `rules_plan` | Validate proposed rules (source or JSON) and indexes without applying; returns errors with line and column |
 | `rules_apply` | Atomically apply a versioned `{ rules, indexes, unindexedFields, fullTextFields, vectorFields }` bundle (invalid rules fail with `INVALID_RULES`) |
-| `rules_test` | Simulate a request against the active rules or a draft, as any caller (`auth: null` = anonymous), with a stored document and incoming data |
+| `rules_test` | (Owners/developers) Simulate a request against the active rules or a draft, as any caller (`auth: null` = anonymous), with a stored document and incoming data |
 | `security_audit` | Flag compile errors, writes open to anyone, public reads of data collections, and writes that only require being signed in |
 
 ### 4. Ship & Iterate on Hosted Sites & Files

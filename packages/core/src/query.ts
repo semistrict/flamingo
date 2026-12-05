@@ -55,6 +55,11 @@ export function computeQueryHash(
 
 const SYSTEM_FIELDS = new Set(["id", "path", "collection", "version", "createdAt", "updatedAt", "ownerId", "sessionId"]);
 
+/** Query field names that address record metadata rather than `data` (and so are not in data indexes). */
+export function isSystemQueryField(fieldPath: string): boolean {
+  return SYSTEM_FIELDS.has(fieldPath);
+}
+
 export function getFieldValue(record: RecordEnvelope, fieldPath: string): unknown {
   if (SYSTEM_FIELDS.has(fieldPath)) {
     return (record as unknown as Record<string, unknown>)[fieldPath];

@@ -123,6 +123,17 @@ export function extractDbRefs(data: unknown): ExtractedDbRef[] {
   return refs;
 }
 
+/** Rebuild a document, replacing every `$dbRef` marker (anywhere in it) with `map(marker)`. */
+export function mapDbRefs(data: Record<string, unknown>, map: (ref: DbRefMarker) => DbRefMarker): Record<string, unknown> {
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!isPlainObject(node)) return node;
+    if (isDbRefMarker(node)) return map(node);
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
+  };
+  return walk(data) as Record<string, unknown>;
+}
+
 /**
  * Validate and auto-enrich `$dbRef` markers on write with server-verified metadata
  * (`tenantId`, `name`, `linkedAt`).
@@ -220,6 +231,9 @@ export function nullifyRefsToTarget(
  * Extract top-level scalar/array/timestamp/ref values for automatic single-field indexing,
  * skipping any field listed in `unindexedFields`.
  */
+/** Index keys keep this many leading characters of a string. */
+export const MAX_INDEXED_STRING_LENGTH = 512;
+
 export function extractIndexEntries(
   data: Record<string, unknown>,
   unindexedFields: readonly string[] = [],
@@ -232,7 +246,7 @@ export function extractIndexEntries(
       entries.push({ field, valType: 1, valNum: val, valText: null });
     } else if (typeof val === "string") {
       // Truncate overly long strings in index key to avoid B-tree bloat
-      entries.push({ field, valType: 2, valNum: null, valText: val.slice(0, 512) });
+      entries.push({ field, valType: 2, valNum: null, valText: val.slice(0, MAX_INDEXED_STRING_LENGTH) });
     } else if (typeof val === "boolean") {
       entries.push({ field, valType: 3, valNum: val ? 1 : 0, valText: null });
     } else if (isTimestampMarker(val)) {

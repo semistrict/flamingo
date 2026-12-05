@@ -12,6 +12,7 @@ import {
   typeOf,
   type RulesValue,
 } from "./values.ts";
+import { compileRegex, RegexLimitError, RegexSyntaxError, type Regex } from "./regex.ts";
 
 /** Global functions other than the document accessors (`get`, `exists`, `getAfter`, `existsAfter`). */
 export const GLOBAL_FUNCTIONS = new Set(["debug", "int", "float", "string", "path"]);
@@ -50,23 +51,25 @@ const NANOS_PER = {
   ns: 1n,
 } as const;
 
-const MAX_REGEX_LENGTH = 1_024;
-const regexCache = new Map<string, RegExp>();
-
-function compileRegex(pattern: string, anchored: boolean, pos: RulesSourcePos | undefined): RegExp {
-  if (pattern.length > MAX_REGEX_LENGTH) {
-    throw new RulesEvalError(`Regular expression exceeds ${MAX_REGEX_LENGTH} characters`, pos);
-  }
-  const key = `${anchored ? "A" : "G"}:${pattern}`;
-  const cached = regexCache.get(key);
-  if (cached) return cached;
+/** Compile a user pattern, reporting bad syntax as a rules evaluation error. */
+function regex(name: string, v: RulesValue, pos: RulesSourcePos | undefined): Regex {
+  const pattern = expectString(name, v, pos);
   try {
-    const re = anchored ? new RegExp(`^(?:${pattern})$`, "u") : new RegExp(pattern, "gu");
-    if (regexCache.size > 256) regexCache.clear();
-    regexCache.set(key, re);
-    return re;
+    return compileRegex(pattern);
   } catch (err) {
-    throw new RulesEvalError(`Invalid regular expression '${pattern}': ${(err as Error).message}`, pos);
+    if (!(err instanceof RegexSyntaxError)) throw err;
+    const shown = pattern.length > 80 ? `${pattern.slice(0, 80)}…` : pattern;
+    throw new RulesEvalError(`Invalid regular expression '${shown}': ${err.message}`, pos);
+  }
+}
+
+/** Run a regex operation, reporting an exhausted matching budget as a rules evaluation error. */
+function runRegex<T>(run: () => T, pos: RulesSourcePos | undefined): T {
+  try {
+    return run();
+  } catch (err) {
+    if (err instanceof RegexLimitError) throw new RulesEvalError(err.message, pos);
+    throw err;
   }
 }
 
@@ -223,16 +226,21 @@ function stringMethod(s: string, name: string, args: RulesValue[], pos: RulesSou
     case "trim":
       arity(name, args, 0, pos);
       return s.trim();
-    case "matches":
+    case "matches": {
       arity(name, args, 1, pos);
-      return compileRegex(expectString(name, args[0]!, pos), true, pos).test(s);
-    case "split":
+      const re = regex(name, args[0]!, pos);
+      return runRegex(() => re.test(s), pos);
+    }
+    case "split": {
       arity(name, args, 1, pos);
-      return s.split(compileRegex(expectString(name, args[0]!, pos), false, pos));
+      const re = regex(name, args[0]!, pos);
+      return runRegex(() => re.split(s), pos);
+    }
     case "replace": {
       arity(name, args, 2, pos);
-      const re = compileRegex(expectString(name, args[0]!, pos), false, pos);
-      return s.replace(re, expectString(name, args[1]!, pos));
+      const re = regex(name, args[0]!, pos);
+      const replacement = expectString(name, args[1]!, pos);
+      return runRegex(() => re.replace(s, replacement), pos);
     }
   }
   throw new RulesEvalError(`Method '${name}' is not defined on string`, pos);

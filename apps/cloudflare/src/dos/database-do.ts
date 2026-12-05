@@ -22,6 +22,7 @@ import {
   type CreateSessionInput,
   type ActiveRulesBundle,
   type DatabaseRulesBundle,
+  type DbRefMarker,
   type EditRecordAssetInput,
   type EditRecordAssetResult,
   EditRecordAssetInputSchema,
@@ -42,6 +43,7 @@ import {
   type RecordEnvelope,
   type RulesPlanResult,
   type TemplateSnapshot,
+  MAX_TEMPLATE_DATA_BYTES,
   MAX_TEMPLATE_RECORDS,
   type RulesTestInput,
   RulesTestInputSchema,
@@ -58,6 +60,7 @@ import {
   getAtFieldPath,
   planSecretWrites,
   setAtFieldPath,
+  mapDbRefs,
   stripSecrets,
   buildAssetFieldUpdatePatch,
   buildAssetObjectKey,
@@ -73,6 +76,8 @@ import {
   extractAssetIds,
   extractFullTextValue,
   extractIndexEntries,
+  isSystemQueryField,
+  MAX_INDEXED_STRING_LENGTH,
   extractRefs,
   extractVectorValue,
   generateAes256SealKey,
@@ -180,12 +185,27 @@ interface WsPresence {
   joinedAt: number;
 }
 
+/** Hibernation-safe socket state (attachments are capped at 2 KiB; the caller lives in `_live_sockets`). */
+/** A query's authorized page, before asset expansion. */
+interface QueryPage {
+  pageSlice: RecordEnvelope[];
+  nextCursor: string | null;
+  rulesChecked: number;
+  rowsScanned: number;
+  indexUsed: string;
+}
+
 interface WsAttachment {
   socketId: string;
   tenantId: string;
-  auth: AuthContext | null;
   connectedAt: number;
   presence?: WsPresence;
+}
+
+/** A subscription whose initial snapshot is still being sent: its live events wait here. */
+interface PendingSnapshot {
+  seq: number;
+  frames: LiveQueryServerFrame[];
 }
 
 export interface ResolvedSitePage {
@@ -291,6 +311,8 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly apiRefreshes = new Map<string, Promise<ApiCallPlan | null>>();
   private readonly pageApis: PageApiStore;
   private readonly subRateState = new Map<string, SubRateState>();
+  private readonly socketAuthCache = new Map<string, AuthContext>();
+  private readonly pendingSnapshots = new Map<string, PendingSnapshot>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -417,6 +439,12 @@ export class DatabaseDO extends DurableObject<Env> {
         );
         CREATE INDEX IF NOT EXISTS idx_live_subs_col ON _live_subscriptions (collection_path);
 
+        CREATE TABLE IF NOT EXISTS _live_sockets (
+          socket_id TEXT PRIMARY KEY,
+          auth_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS _vector_entries (
           record_path TEXT NOT NULL,
           collection_path TEXT NOT NULL,
@@ -526,10 +554,9 @@ export class DatabaseDO extends DurableObject<Env> {
     return meta;
   }
 
+  /** The caller with its current database roles (this DO is their source of truth; snapshots go stale). */
   private hydrateAuth(auth: AuthContext): AuthContext {
-    const dbRoles = auth.uid ? this.getPrincipalRolesSync(auth.uid) : [];
-    const mergedDbRoles = [...new Set([...(auth.dbRoles ?? []), ...dbRoles])];
-    return { ...auth, dbRoles: mergedDbRoles };
+    return { ...auth, dbRoles: auth.uid ? this.getPrincipalRolesSync(auth.uid) : [] };
   }
 
   async initialize(input: {
@@ -596,6 +623,7 @@ export class DatabaseDO extends DurableObject<Env> {
       DELETE FROM _assets;
       DELETE FROM _sessions;
       DELETE FROM _live_subscriptions;
+      DELETE FROM _live_sockets;
       DELETE FROM _change_log;
       DELETE FROM _idempotency;
       DELETE FROM _usage_outbox;
@@ -611,6 +639,7 @@ export class DatabaseDO extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
     }
     this.subRateState.clear();
+    this.socketAuthCache.clear();
     this.cachedRules = null;
     return { purged: true };
   }
@@ -899,18 +928,29 @@ export class DatabaseDO extends DurableObject<Env> {
    * the rules bundle, every document, and every referenced committed asset.
    */
   async exportTemplateSnapshot(): Promise<TemplateSnapshot> {
-    this.getMetaOrThrow();
+    const meta = this.getMetaOrThrow();
+    // Check the size before loading any document bodies.
+    const size = this.ctx.storage.sql
+      .exec<{ n: number; bytes: number | null }>("SELECT COUNT(*) AS n, SUM(LENGTH(CAST(data_json AS BLOB))) AS bytes FROM _records")
+      .toArray()[0]!;
+    if (size.n > MAX_TEMPLATE_RECORDS) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Templates hold at most ${MAX_TEMPLATE_RECORDS} documents; this database has ${size.n}.`,
+      );
+    }
+    if ((size.bytes ?? 0) > MAX_TEMPLATE_DATA_BYTES) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Template documents may total at most ${MAX_TEMPLATE_DATA_BYTES / (1024 * 1024)} MiB of JSON; this database has ${((size.bytes ?? 0) / (1024 * 1024)).toFixed(1)} MiB.`,
+        { hint: "Move large values into files ($asset): they are copied object by object, outside the snapshot." },
+      );
+    }
     const rows = this.ctx.storage.sql
       .exec<{ collection_path: string; id: string; data_json: string }>(
         "SELECT collection_path, id, data_json FROM _records ORDER BY path ASC",
       )
       .toArray();
-    if (rows.length > MAX_TEMPLATE_RECORDS) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Templates hold at most ${MAX_TEMPLATE_RECORDS} documents; this database has ${rows.length}.`,
-      );
-    }
     const withIdentity = rows.find((r) => r.data_json.includes('"$identity"'));
     if (withIdentity) {
       throw new FlamingoError(
@@ -926,12 +966,22 @@ export class DatabaseDO extends DurableObject<Env> {
       .toArray();
     const { bundle } = this.loadRulesSync();
     return {
+      sourceDatabaseId: meta.databaseId,
       bundle: JSON.parse(serializeRulesBundle(bundle)) as DatabaseRulesBundle,
       records: rows.map((r) => ({
         collection: r.collection_path,
         id: r.id,
-        // Secrets are bound to this database and never leave it.
-        data: stripSecrets(JSON.parse(r.data_json) as Record<string, unknown>),
+        // Secrets are bound to this database and never leave it; a copy can only reference itself.
+        data: mapDbRefs(stripSecrets(JSON.parse(r.data_json) as Record<string, unknown>), (ref) => {
+          if (ref.$dbRef !== meta.databaseId) {
+            throw new FlamingoError(
+              "INVALID_QUERY",
+              `Templates cannot reference other databases ('${r.collection_path}/${r.id}' references '${ref.$dbRef}').`,
+              { hint: "Copies live in other organizations, where those databases don't exist. Remove the $dbRef or point it at this database." },
+            );
+          }
+          return ref;
+        }),
       })),
       assets: assets.map((a) => ({
         id: a.id,
@@ -945,9 +995,10 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /**
-   * Fill this (new, empty) database from a template snapshot: copy assets in R2, write every
-   * document through the normal write path (indexes, refs, search, provenance, quotas), then
-   * apply the template's rules bundle. The caller must be this database's owner/developer.
+   * Fill this (new, empty) database from a template snapshot: apply the template's rules bundle
+   * (so documents are indexed under its field settings), copy assets in R2, then write every
+   * document through the normal write path (indexes, refs, search, provenance, quotas). The caller
+   * must be this database's owner/developer.
    */
   async instantiateFromTemplate(
     auth: AuthContext,
@@ -959,6 +1010,7 @@ export class DatabaseDO extends DurableObject<Env> {
     if (existing && existing.n > 0) {
       throw new FlamingoError("INVALID_QUERY", "Templates can only be instantiated into an empty database.");
     }
+    await this.rulesApply(auth, snapshot.bundle);
 
     for (const asset of snapshot.assets) {
       const source = await this.env.ASSETS_BUCKET.get(asset.objectKey);
@@ -966,9 +1018,12 @@ export class DatabaseDO extends DurableObject<Env> {
         throw new FlamingoError("NOT_FOUND", `Template asset '${asset.id}' (${asset.filename}) is missing from storage.`);
       }
       const objectKey = buildAssetObjectKey(meta.tenantId, meta.databaseId, asset.id);
-      await this.env.ASSETS_BUCKET.put(objectKey, await source.arrayBuffer(), {
-        httpMetadata: { contentType: asset.mimeType },
-      });
+      // Stream the object (files may be far larger than the Worker's memory).
+      const body = new FixedLengthStream(source.size);
+      await Promise.all([
+        source.body.pipeTo(body.writable),
+        this.env.ASSETS_BUCKET.put(objectKey, body.readable, { httpMetadata: { contentType: asset.mimeType } }),
+      ]);
       this.ctx.storage.sql.exec(
         `INSERT INTO _assets (id, object_key, status, filename, mime_type, size_bytes, sha256, ref_count, expires_at, orphan_since, created_at)
          VALUES (?, ?, 'committed', ?, ?, ?, ?, 0, NULL, NULL, ?)`,
@@ -982,10 +1037,12 @@ export class DatabaseDO extends DurableObject<Env> {
       );
     }
 
+    // References to the template itself now mean this copy (re-enriched on write).
+    const toThisCopy = (ref: DbRefMarker): DbRefMarker =>
+      ref.$dbRef === snapshot.sourceDatabaseId ? { $dbRef: meta.databaseId, ...(ref.path ? { path: ref.path } : {}) } : ref;
     for (const record of snapshot.records) {
-      await this.createRecord(auth, record.collection, record.data, { id: record.id });
+      await this.createRecord(auth, record.collection, mapDbRefs(record.data, toThisCopy), { id: record.id });
     }
-    await this.rulesApply(auth, snapshot.bundle);
     return { records: snapshot.records.length, assets: snapshot.assets.length };
   }
 
@@ -1045,9 +1102,25 @@ export class DatabaseDO extends DurableObject<Env> {
     const reqHash = opts?.idempotencyKey ? await sha256Hex(serialized) : null;
     const now = new Date().toISOString();
 
+    try {
+      return this.applyRulesBundleSync(prepared.bundle, serialized, now, opts?.idempotencyKey ?? null, reqHash);
+    } catch (err) {
+      // The transaction rolled back; the in-memory rules must not outlive it.
+      this.cachedRules = null;
+      throw err;
+    }
+  }
+
+  private applyRulesBundleSync(
+    next: PreparedRulesBundle,
+    serialized: string,
+    now: string,
+    idempotencyKey: string | null,
+    reqHash: string | null,
+  ): { version: number } {
     return this.ctx.storage.transactionSync(() => {
-      if (opts?.idempotencyKey && reqHash) {
-        const hit = this.checkIdempotencySync<{ version: number }>(opts.idempotencyKey, reqHash);
+      if (idempotencyKey && reqHash) {
+        const hit = this.checkIdempotencySync<{ version: number }>(idempotencyKey, reqHash);
         if (hit) return hit;
       }
       const cur = this.loadRulesSync();
@@ -1059,17 +1132,20 @@ export class DatabaseDO extends DurableObject<Env> {
         now,
       );
       this.setMetaValue("rules_version", String(nextVersion));
-      this.cachedRules = { version: nextVersion, bundle: prepared.bundle };
+      // Set before re-indexing: the index writers read the active field settings from it.
+      this.cachedRules = { version: nextVersion, bundle: next };
 
-      // Re-index full-text & vector indexes when their configuration changed
-      const searchSignature = (b: PreparedRulesBundle) => JSON.stringify([b.fullTextFields, b.vectorFields]);
-      if (searchSignature(cur.bundle) !== searchSignature(prepared.bundle)) {
-        this.reindexAllSearchAndVectorsSync();
+      // Rebuild every index when the field settings that shape them changed (indexes are
+      // query candidate sets: a stale one could hide matching documents).
+      const indexSignature = (b: PreparedRulesBundle) =>
+        JSON.stringify([b.unindexedFields, b.fullTextFields, b.vectorFields]);
+      if (indexSignature(cur.bundle) !== indexSignature(next)) {
+        this.reindexAllRecordsSync();
       }
 
       const result = { version: nextVersion };
-      if (opts?.idempotencyKey && reqHash) {
-        this.saveIdempotencySync(opts.idempotencyKey, reqHash, result);
+      if (idempotencyKey && reqHash) {
+        this.saveIdempotencySync(idempotencyKey, reqHash, result);
       }
       return result;
     });
@@ -1081,6 +1157,9 @@ export class DatabaseDO extends DurableObject<Env> {
    */
   async rulesTest(auth: AuthContext, rawInput: RulesTestInput): Promise<RulesTestResult> {
     const meta = this.assertTenant(auth);
+    // Simulations read real documents through get()/exists() for any caller identity, with any
+    // draft rules: only those who can already read everything may run them.
+    this.assertDeveloper(auth, "simulate Security Rules");
     const parsed = RulesTestInputSchema.safeParse(rawInput);
     if (!parsed.success) {
       throw new FlamingoError(
@@ -1349,6 +1428,43 @@ export class DatabaseDO extends DurableObject<Env> {
       createdAt: now,
       updatedAt: now,
     };
+  }
+
+  /** The caller a socket authenticated as (anonymous if it never did). */
+  private socketAuth(att: WsAttachment): AuthContext {
+    const cached = this.socketAuthCache.get(att.socketId);
+    if (cached) return cached;
+    const row = this.ctx.storage.sql
+      .exec<{ auth_json: string }>("SELECT auth_json FROM _live_sockets WHERE socket_id = ?", att.socketId)
+      .toArray()[0];
+    const auth = row ? (JSON.parse(row.auth_json) as AuthContext) : anonymousAuth(att.tenantId);
+    this.socketAuthCache.set(att.socketId, auth);
+    return auth;
+  }
+
+  /**
+   * A socket's caller as of now: current database roles and AgentSession binding (a long-lived
+   * connection must not keep a role or session membership that was taken away).
+   */
+  private liveAuth(att: WsAttachment): AuthContext {
+    return this.withLiveSession(this.hydrateAuth(this.socketAuth(att)));
+  }
+
+  /** Drop stored callers of sockets that went away without a close event. */
+  private pruneDeadSocketsSync(): void {
+    const live = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as WsAttachment | null;
+      if (att) live.add(att.socketId);
+    }
+    for (const { socket_id } of this.ctx.storage.sql
+      .exec<{ socket_id: string }>("SELECT socket_id FROM _live_sockets")
+      .toArray()) {
+      if (!live.has(socket_id)) {
+        this.ctx.storage.sql.exec("DELETE FROM _live_sockets WHERE socket_id = ?", socket_id);
+        this.socketAuthCache.delete(socket_id);
+      }
+    }
   }
 
   /**
@@ -2357,33 +2473,53 @@ export class DatabaseDO extends DurableObject<Env> {
     }
   }
 
-  private reindexAllSearchAndVectorsSync(): void {
+  /** Rebuild the scalar, full-text and vector indexes of every record under the active field settings. */
+  private reindexAllRecordsSync(): void {
+    this.ctx.storage.sql.exec("DELETE FROM _index_entries");
     if (this.ftsAvailable) {
       this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
     }
     this.ctx.storage.sql.exec("DELETE FROM _vector_entries");
 
     const rows = this.ctx.storage.sql
-      .exec<{ path: string; collection_path: string; collection_name: string; data_json: string }>(
-        "SELECT path, collection_path, collection_name, data_json FROM _records",
+      .exec<{ path: string; id: string; collection_path: string; collection_name: string; data_json: string }>(
+        "SELECT path, id, collection_path, collection_name, data_json FROM _records",
       )
       .toArray();
     for (const row of rows) {
+      const data = JSON.parse(row.data_json) as Record<string, unknown>;
+      this.writeScalarIndexesSync(row.collection_path, row.collection_name, row.id, row.path, data);
       try {
-        const data = JSON.parse(row.data_json) as Record<string, unknown>;
-        this.writeSearchAndVectorIndexesSync(
-          row.collection_path,
-          row.collection_name,
-          row.path,
-          data,
-        );
+        this.writeSearchAndVectorIndexesSync(row.collection_path, row.collection_name, row.path, data);
       } catch {
-        // Ignore records whose legacy data does not satisfy a newly added vector schema
+        // Ignore records whose existing data does not satisfy a newly added vector schema
       }
     }
   }
 
   private writeRecordIndexesAndRefsSync(
+    collectionPath: string,
+    collectionName: string,
+    id: string,
+    docPath: string,
+    data: Record<string, unknown>,
+  ): void {
+    this.writeScalarIndexesSync(collectionPath, collectionName, id, docPath, data);
+    this.writeSearchAndVectorIndexesSync(collectionPath, collectionName, docPath, data);
+
+    this.ctx.storage.sql.exec("DELETE FROM _refs WHERE from_path = ?", docPath);
+    for (const ref of extractRefs(data)) {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO _refs (from_path, field_path, to_path, on_delete) VALUES (?, ?, ?, ?)",
+        docPath,
+        ref.fieldPath,
+        ref.targetPath,
+        ref.onDelete,
+      );
+    }
+  }
+
+  private writeScalarIndexesSync(
     collectionPath: string,
     collectionName: string,
     id: string,
@@ -2404,19 +2540,6 @@ export class DatabaseDO extends DurableObject<Env> {
         entry.valText,
         id,
         docPath,
-      );
-    }
-
-    this.writeSearchAndVectorIndexesSync(collectionPath, collectionName, docPath, data);
-
-    this.ctx.storage.sql.exec("DELETE FROM _refs WHERE from_path = ?", docPath);
-    for (const ref of extractRefs(data)) {
-      this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO _refs (from_path, field_path, to_path, on_delete) VALUES (?, ?, ?, ?)",
-        docPath,
-        ref.fieldPath,
-        ref.targetPath,
-        ref.onDelete,
       );
     }
   }
@@ -2936,9 +3059,13 @@ export class DatabaseDO extends DurableObject<Env> {
   async queryRecords(auth: AuthContext, req: QueryRequest): Promise<QueryResponse> {
     const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
-    const limit = clampQueryLimit(req.limit);
     await this.ensureQuota(meta, 1);
+    return this.finishQueryPage(hydrated, req, this.queryPageSync(hydrated, req));
+  }
 
+  /** Authorize a query and pick its page, synchronously (one consistent view of the database). */
+  private queryPageSync(hydrated: AuthContext, req: QueryRequest): QueryPage {
+    const limit = clampQueryLimit(req.limit);
     const { matched, scoreByPath, rowsScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(hydrated, req);
     const scored = matched.map((rec) => {
       const score = scoreByPath.get(rec.path);
@@ -2963,7 +3090,12 @@ export class DatabaseDO extends DurableObject<Env> {
       startIdx + limit < sorted.length && pageSlice.length > 0
         ? pageSlice[pageSlice.length - 1]!.path
         : null;
+    return { pageSlice, nextCursor, rulesChecked: matched.length, rowsScanned, indexUsed };
+  }
 
+  /** Expand a page's assets for the caller and charge the read. */
+  private async finishQueryPage(hydrated: AuthContext, req: QueryRequest, page: QueryPage): Promise<QueryResponse> {
+    const { pageSlice, nextCursor, rulesChecked, rowsScanned, indexUsed } = page;
     const expanded = await Promise.all(
       pageSlice.map((rec) => this.expandRecordAssets(selectRecordFields(rec, req.select), hydrated)),
     );
@@ -2986,7 +3118,7 @@ export class DatabaseDO extends DurableObject<Env> {
             explain: {
               indexUsed,
               rowsScanned,
-              rulesChecked: matched.length,
+              rulesChecked,
               opsCharged,
             },
           }
@@ -3053,10 +3185,10 @@ export class DatabaseDO extends DurableObject<Env> {
         } else {
           vecRows = this.ctx.storage.sql
             .exec<typeof vecRows[number]>(
-              "SELECT record_path, dimensions, metric, vec_blob FROM _vector_entries WHERE field = ? AND (record_path = ? OR record_path LIKE ?)",
+              "SELECT record_path, dimensions, metric, vec_blob FROM _vector_entries WHERE field = ? AND (record_path = ? OR (record_path >= ? AND record_path < ?))",
               req.vector.field,
               cleanPrefix,
-              `${cleanPrefix}/%`,
+              ...subtreeRange(cleanPrefix),
             )
             .toArray();
         }
@@ -3135,10 +3267,10 @@ export class DatabaseDO extends DurableObject<Env> {
           } else {
             ftsRows = this.ctx.storage.sql
               .exec<typeof ftsRows[number]>(
-                "SELECT record_path, field, bm25(_fts_entries) AS rank FROM _fts_entries WHERE _fts_entries MATCH ? AND (record_path = ? OR record_path LIKE ?) ORDER BY rank ASC",
+                "SELECT record_path, field, bm25(_fts_entries) AS rank FROM _fts_entries WHERE _fts_entries MATCH ? AND (record_path = ? OR (record_path >= ? AND record_path < ?)) ORDER BY rank ASC",
                 ftsQuery,
                 cleanPrefix,
-                `${cleanPrefix}/%`,
+                ...subtreeRange(cleanPrefix),
               )
               .toArray();
           }
@@ -3190,9 +3322,9 @@ export class DatabaseDO extends DurableObject<Env> {
       } else {
         candidateRows = this.ctx.storage.sql
           .exec<RecordRow>(
-            "SELECT * FROM _records WHERE path = ? OR path LIKE ?",
+            "SELECT * FROM _records WHERE path = ? OR (path >= ? AND path < ?)",
             cleanPrefix,
-            `${cleanPrefix}/%`,
+            ...subtreeRange(cleanPrefix),
           )
           .toArray();
         indexUsed = "idx_records_path_prefix";
@@ -3207,12 +3339,19 @@ export class DatabaseDO extends DurableObject<Env> {
       indexUsed = "idx_records_col_name";
     } else {
       const col = parseCollectionPath(req.collection);
-      // Fast path: if a single-field $eq filter exists, narrow candidates using _index_entries B-tree
+      // Fast path: a single-field equality on an indexed data field narrows candidates through the
+      // _index_entries B-tree. The index must yield every matching record (a superset is fine:
+      // `where` still filters), or a protected match could escape the rules check.
       const eqField = this.findFirstIndexedEq(req.where);
       if (eqField) {
-        const valCol = typeof eqField.val === "number" ? "val_num" : "val_text";
+        const valCol = typeof eqField.val === "string" ? "val_text" : "val_num";
         const valType = typeof eqField.val === "number" ? 1 : typeof eqField.val === "boolean" ? 3 : 2;
-        const bindVal = typeof eqField.val === "boolean" ? (eqField.val ? 1 : 0) : eqField.val;
+        const bindVal =
+          typeof eqField.val === "boolean"
+            ? eqField.val ? 1 : 0
+            : typeof eqField.val === "string"
+              ? eqField.val.slice(0, MAX_INDEXED_STRING_LENGTH)
+              : eqField.val;
         candidateRows = this.ctx.storage.sql
           .exec<RecordRow>(
             `SELECT r.* FROM _records r
@@ -3248,12 +3387,19 @@ export class DatabaseDO extends DurableObject<Env> {
     return { matched, scoreByPath, rowsScanned: candidateRows.length, indexUsed };
   }
 
+  /** The first `where` equality the scalar index can answer completely, if any. */
   private findFirstIndexedEq(
     where?: Record<string, unknown>,
   ): { field: string; val: string | number | boolean } | null {
     if (!where) return null;
+    // Fields some documents keep out of the scalar index (unindexed or vector) never qualify.
+    const { bundle } = this.loadRulesSync();
+    const sometimesUnindexed = new Set([
+      ...bundle.unindexedFields.flatMap((spec) => spec.fields),
+      ...bundle.vectorFields.flatMap((spec) => Object.keys(spec.fields)),
+    ]);
     for (const [k, v] of Object.entries(where)) {
-      if (k.startsWith("$") || k.includes(".")) continue;
+      if (k.startsWith("$") || k.includes(".") || isSystemQueryField(k) || sometimesUnindexed.has(k)) continue;
       if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
         return { field: k, val: v };
       }
@@ -3924,14 +4070,19 @@ export class DatabaseDO extends DurableObject<Env> {
     const preAuthHeader = request.headers.get("X-Flamingo-PreAuth");
     const preAuth = preAuthHeader ? (JSON.parse(preAuthHeader) as AuthContext) : null;
 
+    this.pruneDeadSocketsSync();
     this.ctx.acceptWebSocket(server, [socketId]);
-    const attachment: WsAttachment = {
-      socketId,
-      tenantId: meta.tenantId,
-      auth: preAuth ? compactAuthForWs(this.hydrateAuth(preAuth)) : null,
-      connectedAt: Date.now(),
-    };
+    const attachment: WsAttachment = { socketId, tenantId: meta.tenantId, connectedAt: Date.now() };
     server.serializeAttachment(attachment);
+    if (preAuth) {
+      // The verified caller, in full (claims included): rules see the same `request.auth` as over HTTP.
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO _live_sockets (socket_id, auth_json, created_at) VALUES (?, ?, ?)",
+        socketId,
+        JSON.stringify(preAuth),
+        Date.now(),
+      );
+    }
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -3954,7 +4105,7 @@ export class DatabaseDO extends DurableObject<Env> {
     }
 
     if (frame.op === "presence") {
-      const auth = attachment.auth ?? anonymousAuth(attachment.tenantId);
+      const auth = this.liveAuth(attachment);
       if (auth.principalType === "anonymous") {
         // Anonymous presence is allowed only where anonymous visitors may read the hosted site.
         const check = this.rules().authorize({
@@ -4015,12 +4166,12 @@ export class DatabaseDO extends DurableObject<Env> {
         frame.subId,
       );
       this.subRateState.delete(`${attachment.socketId}:${frame.subId}`);
+      this.pendingSnapshots.delete(`${attachment.socketId}:${frame.subId}`);
       this.sendWsFrame(ws, { op: "unsubscribed", subId: frame.subId });
       return;
     }
 
     if (frame.op === "subscribe") {
-      const auth = attachment.auth ?? anonymousAuth(attachment.tenantId);
       const isRecursive = Boolean(frame.recursive);
       const isGroup = Boolean(frame.collectionGroup);
       if (isRecursive && isGroup) {
@@ -4050,15 +4201,7 @@ export class DatabaseDO extends DurableObject<Env> {
         orderBy: frame.orderBy,
         limit: frame.limit ?? 50,
       };
-      let initial: QueryResponse | null = null;
-      try {
-        if (frame.includeInitial && frame.afterSeq === undefined) {
-          initial = await this.queryRecords(auth, { ...query, explain: false });
-        } else {
-          this.findAuthorizedQueryMatchesSync(this.hydrateAuth(auth), query);
-        }
-      } catch (err) {
-        // `queryRecords` is RPC-wrapped (errors arrive serialized), so normalize before replying.
+      const sendError = (err: unknown) => {
         const flamingoErr = toFlamingoError(err);
         this.sendWsFrame(ws, {
           op: "error",
@@ -4067,8 +4210,34 @@ export class DatabaseDO extends DurableObject<Env> {
           message: flamingoErr.message,
           hint: flamingoErr.hint,
         });
+      };
+      const wantsSnapshot = Boolean(frame.includeInitial) && frame.afterSeq === undefined;
+      if (wantsSnapshot) {
+        try {
+          await this.ensureQuota(this.getMetaOrThrow(), 1);
+        } catch (err) {
+          sendError(err);
+          return;
+        }
+      }
+
+      // From here to registration nothing awaits: the authorization, the snapshot and its `seq`
+      // describe one state of the database, and every later change reaches the subscription.
+      const auth = this.liveAuth(attachment);
+      const pageRequest: QueryRequest = { ...query, explain: false };
+      let page: QueryPage | null = null;
+      try {
+        if (wantsSnapshot) {
+          page = this.queryPageSync(auth, pageRequest);
+        } else {
+          this.findAuthorizedQueryMatchesSync(auth, query);
+        }
+      } catch (err) {
+        sendError(err);
         return;
       }
+      const snapshotSeq = this.getMetaOrThrow().seq;
+      const subKey = `${attachment.socketId}:${frame.subId}`;
 
       const queryHash = computeQueryHash(normalizedCol, isGroup, frame.where, isRecursive);
       this.ctx.storage.sql.exec(
@@ -4085,7 +4254,8 @@ export class DatabaseDO extends DurableObject<Env> {
         JSON.stringify({ where: frame.where, orderBy: frame.orderBy, limit: frame.limit }),
         Date.now(),
       );
-      this.subRateState.delete(`${attachment.socketId}:${frame.subId}`);
+      this.subRateState.delete(subKey);
+      if (page) this.pendingSnapshots.set(subKey, { seq: snapshotSeq, frames: [] });
       this.sendWsFrame(ws, { op: "subscribed", subId: frame.subId, queryHash });
 
       if (frame.afterSeq !== undefined) {
@@ -4151,14 +4321,27 @@ export class DatabaseDO extends DurableObject<Env> {
         return;
       }
 
-      if (initial) {
-        this.sendWsFrame(ws, {
-          op: "snapshot",
-          subId: frame.subId,
-          seq: this.getMetaOrThrow().seq,
-          records: initial.records,
-          ...(initial.nextCursor ? { truncated: true } : {}),
-        });
+      if (page) {
+        try {
+          const initial = await this.finishQueryPage(auth, pageRequest, page);
+          this.sendWsFrame(ws, {
+            op: "snapshot",
+            subId: frame.subId,
+            seq: snapshotSeq,
+            records: initial.records,
+            ...(initial.nextCursor ? { truncated: true } : {}),
+          });
+          for (const queued of this.pendingSnapshots.get(subKey)?.frames ?? []) this.sendWsFrame(ws, queued);
+        } catch (err) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM _live_subscriptions WHERE socket_id = ? AND sub_id = ?",
+            attachment.socketId,
+            frame.subId,
+          );
+          sendError(err);
+        } finally {
+          this.pendingSnapshots.delete(subKey);
+        }
       }
     }
   }
@@ -4182,10 +4365,16 @@ export class DatabaseDO extends DurableObject<Env> {
     for (const k of this.subRateState.keys()) {
       if (k.startsWith(keyPrefix)) this.subRateState.delete(k);
     }
-    const durationSec = Math.max(1, Math.round((Date.now() - attachment.connectedAt) / 1000));
-    if (attachment.auth) {
-      this.chargeUsageSync(attachment.auth, "rt.conn_sec", durationSec, false);
+    for (const k of this.pendingSnapshots.keys()) {
+      if (k.startsWith(keyPrefix)) this.pendingSnapshots.delete(k);
     }
+    const durationSec = Math.max(1, Math.round((Date.now() - attachment.connectedAt) / 1000));
+    const auth = this.socketAuth(attachment);
+    if (auth.principalType !== "anonymous") {
+      this.chargeUsageSync(auth, "rt.conn_sec", durationSec, false);
+    }
+    this.ctx.storage.sql.exec("DELETE FROM _live_sockets WHERE socket_id = ?", attachment.socketId);
+    this.socketAuthCache.delete(attachment.socketId);
     if (attachment.presence) {
       this.broadcastPresence(attachment.socketId);
     }
@@ -4287,7 +4476,8 @@ export class DatabaseDO extends DurableObject<Env> {
            FROM _live_subscriptions
            WHERE (recursive = 0 AND collection_group = 0 AND collection_path = ?)
               OR (recursive = 0 AND collection_group = 1 AND collection_path = ?)
-              OR (recursive = 1 AND (collection_path = '*' OR ? = collection_path OR ? LIKE collection_path || '/%'))`,
+              OR (recursive = 1 AND (collection_path = '*' OR ? = collection_path
+                  OR substr(?, 1, length(collection_path) + 1) = collection_path || '/'))`,
           collectionPath,
           collectionName,
           targetPath,
@@ -4297,11 +4487,8 @@ export class DatabaseDO extends DurableObject<Env> {
 
       if (subs.length === 0) continue;
 
-      // Deduplicate filter matching once per unique queryHash
-      const filterByQueryHash = new Map<
-        string,
-        { matchedBefore: boolean; matchedAfter: boolean; query: { limit?: number; orderBy?: OrderByClause[] } }
-      >();
+      // Deduplicate `where` matching once per unique queryHash (it covers collection + where only).
+      const filterByQueryHash = new Map<string, { matchedBefore: boolean; matchedAfter: boolean }>();
 
       for (const sub of subs) {
         if (filter?.onlySocketId && sub.socket_id !== filter.onlySocketId) continue;
@@ -4310,26 +4497,26 @@ export class DatabaseDO extends DurableObject<Env> {
         const target = socketById.get(sub.socket_id);
         if (!target) continue;
 
+        const parsed = JSON.parse(sub.filter_json) as {
+          where?: QueryWhere;
+          orderBy?: OrderByClause[];
+          limit?: number;
+        };
         let subFilter = filterByQueryHash.get(sub.query_hash);
         if (!subFilter) {
-          const parsed = JSON.parse(sub.filter_json) as {
-            where?: QueryWhere;
-            orderBy?: OrderByClause[];
-            limit?: number;
-          };
           subFilter = {
             matchedBefore: before !== null && matchesWhere(before, parsed.where),
             matchedAfter: after !== null && matchesWhere(after, parsed.where),
-            query: { limit: clampQueryLimit(parsed.limit ?? 50), orderBy: parsed.orderBy },
           };
           filterByQueryHash.set(sub.query_hash, subFilter);
         }
         if (!subFilter.matchedBefore && !subFilter.matchedAfter) continue;
 
-        const subAuth = this.withLiveSession(target.att.auth ?? anonymousAuth(target.att.tenantId));
+        const subAuth = this.liveAuth(target.att);
         // A document belongs to a listener only while it matches the filter AND satisfies `allow list`
-        // for that subscriber; losing either makes it `leave` without revealing the new contents.
-        const query = subFilter.query;
+        // for that subscriber (with its own `request.query`); losing either makes it `leave`
+        // without revealing the new contents.
+        const query = { limit: clampQueryLimit(parsed.limit ?? 50), orderBy: parsed.orderBy };
         const readable = (rec: RecordEnvelope) =>
           rules.authorize({ method: "list", path: rec.path, auth: subAuth, resource: rec, query }).allowed;
         const inBefore = subFilter.matchedBefore && readable(before!);
@@ -4394,14 +4581,21 @@ export class DatabaseDO extends DurableObject<Env> {
         const record = await this.expandRecordAssets(inAfter ? after! : before!, subAuth);
 
         rate.sentInWindow += 1;
-        this.sendWsFrame(target.ws, {
+        const eventFrame: LiveQueryServerFrame = {
           op: "event",
           subId: sub.sub_id,
           seq,
           event,
           record,
           ...(event === "update" ? { previous: before! } : {}),
-        });
+        };
+        const pending = this.pendingSnapshots.get(rateKey);
+        if (!pending) {
+          this.sendWsFrame(target.ws, eventFrame);
+        } else if (seq > pending.seq) {
+          // Sent after the snapshot, in order; changes already in the snapshot are dropped.
+          pending.frames.push(eventFrame);
+        }
         this.chargeUsageSync(subAuth, "rt.event", 1);
       }
     }
@@ -4510,59 +4704,12 @@ function inferContentType(route: string): string {
   return "application/octet-stream";
 }
 
-/** JWT bookkeeping claims that rules never need (`request.auth.token.*` keeps everything else). */
-const WS_DROPPED_CLAIMS = new Set(["aud", "exp", "iat", "nbf", "jti", "azp", "nonce", "at_hash", "auth_time"]);
-/** WebSocket attachments are capped at 2 KiB; claims get a share of that budget. */
-const WS_CLAIMS_BUDGET_BYTES = 640;
-
 /**
- * Shrink an AuthContext to fit a hibernatable WebSocket attachment while keeping the scalar
- * token claims that rules read via `request.auth.token.<claim>`, so listeners see the same
- * `request.auth` as HTTP/RPC requests (claims that do not fit the budget are dropped).
+ * `[low, high)` bounds of every path strictly under `prefix` (`a/b` → `["a/b/", "a/b0"]`, since
+ * `0` follows `/`): a literal, case-sensitive prefix match that can use the path index.
  */
-function compactAuthForWs(auth: AuthContext): AuthContext {
-  const compactClaims: Record<string, unknown> = {};
-  let used = 2;
-  for (const [key, raw] of Object.entries(auth.claims)) {
-    if (WS_DROPPED_CLAIMS.has(key)) continue;
-    const val = typeof raw === "string" ? raw.trim().slice(0, 120) : raw;
-    if (typeof val !== "string" && typeof val !== "number" && typeof val !== "boolean") continue;
-    const cost = JSON.stringify(key).length + JSON.stringify(val).length + 2;
-    if (used + cost > WS_CLAIMS_BUDGET_BYTES) continue;
-    compactClaims[key] = val;
-    used += cost;
-  }
-  return {
-    tenantId: auth.tenantId,
-    principalType: auth.principalType,
-    uid: auth.uid,
-    issuer: auth.issuer,
-    member: auth.member
-      ? {
-          id: auth.member.id,
-          roles: auth.member.roles.slice(0, 8),
-          dbGrants: auth.member.dbGrants.slice(0, 8),
-        }
-      : null,
-    dbRoles: auth.dbRoles.slice(0, 8),
-    agent: auth.agent
-      ? {
-          id: auth.agent.id,
-          kind: auth.agent.kind,
-          scopes: auth.agent.scopes.slice(0, 8),
-        }
-      : null,
-    session: auth.session
-      ? {
-          id: auth.session.id,
-          agentId: auth.session.agentId,
-          participants: auth.session.participants.slice(0, 16),
-          status: auth.session.status,
-        }
-      : null,
-    claims: compactClaims,
-    scopes: auth.scopes.slice(0, 12),
-  };
+function subtreeRange(prefix: string): [string, string] {
+  return [`${prefix}/`, `${prefix}0`];
 }
 
 function computeInitials(name: string): string {

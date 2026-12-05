@@ -210,6 +210,8 @@ export function rulesCompare(a: RulesValue, b: RulesValue, pos: RulesSourcePos |
     if (typeof a === "bigint" && typeof b === "bigint") return a < b ? -1 : a > b ? 1 : 0;
     const x = Number(a);
     const y = Number(b);
+    // NaN is unordered: comparing it is an error, never "equal" (which would pass <= and >=).
+    if (Number.isNaN(x) || Number.isNaN(y)) throw new RulesEvalError("Cannot compare NaN", pos);
     return x < y ? -1 : x > y ? 1 : 0;
   }
   if (typeof a === "string" && typeof b === "string") return a < b ? -1 : a > b ? 1 : 0;

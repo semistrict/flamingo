@@ -346,12 +346,7 @@ async function buildAuthFromVerified(
   let dbRoles: string[] = [];
   let session: AuthContext["session"] = null;
   if (input.databaseId) {
-    if (!member.dbGrants.includes("*") && !member.dbGrants.includes(input.databaseId)) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        `Principal '${input.principalId}' lacks access grant for database '${input.databaseId}'.`,
-      );
-    }
+    assertDatabaseGrant({ uid: input.principalId, member }, input.databaseId);
     const dbStub = env.DATABASE_DO.getByName(doNames.database(input.tenantId, input.databaseId));
     dbRoles = await dbStub.getPrincipalRoles(input.principalId);
     if (input.sessionId) {
@@ -379,6 +374,15 @@ async function buildAuthFromVerified(
     claims: input.claims,
     scopes: input.scopes,
   };
+}
+
+/** Org members reach a database only through their grants (`*` or its id); others are checked by the caller. */
+export function assertDatabaseGrant(auth: Pick<AuthContext, "uid" | "member">, databaseId: string): void {
+  if (auth.member && !auth.member.dbGrants.includes("*") && !auth.member.dbGrants.includes(databaseId)) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", `Principal '${auth.uid}' lacks access grant for database '${databaseId}'.`, {
+      details: { databaseId },
+    });
+  }
 }
 
 export async function resolveAuthFromBouncerSession(

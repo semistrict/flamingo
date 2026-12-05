@@ -20,9 +20,9 @@ Flamingo avoids 1:1 REST wrapping. It exposes **16 cohesive, task-oriented tools
 | Tool | Annotations | Purpose |
 | :--- | :--- | :--- |
 | `tenant_overview` | `readOnly` | Compact summary of accessible databases, active quotas, registered agents, and configured IdPs. Call first. |
-| `database_create` | `destructive: false, idempotent` | Provision a new isolated `DatabaseDO` (`db_...`) inside the tenant (supports `idempotencyKey`). With `template` (featured slug or `orgId/databaseId`) it copies that template's rules bundle, documents and R2 assets into the new database. |
+| `database_create` | `destructive: false` | Provision a new isolated `DatabaseDO` (`db_...`) inside the tenant. Pass your own `id` for safe retries: an existing `id` returns that database unchanged. With `template` (featured slug or `orgId/databaseId`; `name` then defaults to its title) it copies that template's rules bundle, documents and R2 assets into the new database. |
 | `templates_list` | `readOnly` | Templates the caller can instantiate: its org's templates (`OrgDO._templates`) plus the deployment's `FEATURED_TEMPLATES` that are public. |
-| `database_template_set` | `idempotent` | Owner/developer marks a database as an org template (`template: null` unshares). Public visibility is superadmin-only (`PUT /v1/superadmin/orgs/:orgId/databases/:databaseId/template`). |
+| `database_template_set` | `idempotent` | Owner/developer marks a database as an org template (`template: null` unshares); editing a public template keeps it public. Public visibility is superadmin-only (`PUT /v1/superadmin/orgs/:orgId/databases/:databaseId/template`). |
 | `database_delete` | `destructive: true` | Permanently delete a `DatabaseDO` and schedule its R2 asset purge (requires explicit `confirmDatabaseId`). |
 | `database_checkpoint` | `readOnly: false` | Capture a named SQLite PITR bookmark (`chk_...`) before risky rule updates or bulk writes. |
 | `database_rollback` | `destructive: true` | Restore a `DatabaseDO` to a previously captured PITR checkpoint bookmark (`chk_...`). |
@@ -33,7 +33,7 @@ Flamingo avoids 1:1 REST wrapping. It exposes **16 cohesive, task-oriented tools
 | `rules_get` | `readOnly` | Fetch the active Security Rules as `{ version, rules: <source>, ast: <JSON AST>, indexes, unindexedFields, fullTextFields, vectorFields }`. |
 | `rules_plan` | `readOnly` | Compile a proposed bundle `{ rules: <source or JSON AST>, indexes, unindexedFields, fullTextFields, vectorFields }` without applying; returns `{ valid, diagnostics: [{ message, line, column }], indexCount, unindexedFieldCount }`. |
 | `rules_apply` | `destructive: true, idempotent` | Atomically apply a versioned bundle `{ rules, indexes, unindexedFields, fullTextFields, vectorFields }` (supports `idempotencyKey`). A JSON AST is stored as canonical source. Invalid rules fail with `INVALID_RULES`. |
-| `rules_test` | `readOnly` | Simulate `{ method, path, rules?, auth?, resource?, requestData? }` against the active (or a draft) ruleset (`auth: null` = anonymous, omitted = the caller); returns `{ allowed, bypass, evaluations, diagnostics }`. |
+| `rules_test` | `readOnly` | Owners/developers simulate `{ method, path, rules?, auth?, resource?, requestData? }` against the active (or a draft) ruleset (`auth: null` = anonymous, omitted = the caller); returns `{ allowed, bypass, evaluations, diagnostics }`. |
 | `security_audit` | `readOnly` | Run a security audit of the rules (compile errors, open writes, public reads, writes gated only on `request.auth != null`) and return `{ state, checks: [{ id, state, line, warning, solution }] }`. |
 
 ### 3. Data Plane & Agent Sessions

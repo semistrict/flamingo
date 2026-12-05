@@ -15,11 +15,11 @@ import { buildAssetObjectKey, sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import {
   assertDatabaseDeveloper,
-  createDatabaseFromTemplate,
+  createDatabase,
   listVisibleTemplates,
   setDatabaseTemplate,
 } from "./templates.ts";
-import { resolveAuthContext } from "./auth.ts";
+import { assertDatabaseGrant, resolveAuthContext } from "./auth.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "./sites/apis.ts";
 import { secretRequestUrl } from "./sites/secret-requests.ts";
@@ -59,24 +59,17 @@ function buildMcpBackend(env: Env, origin: string): FlamingoMcpBackend {
     env.ORG_DO.getByName(doNames.org(auth.tenantId));
   const dbStub = (auth: AuthContext, databaseId: string) => {
     // MCP authenticates once per request, without a database: check the grant per call.
-    if (auth.member && !auth.member.dbGrants.includes("*") && !auth.member.dbGrants.includes(databaseId)) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", `Principal '${auth.uid}' lacks access grant for database '${databaseId}'.`, {
-        details: { databaseId },
-      });
-    }
+    assertDatabaseGrant(auth, databaseId);
     return env.DATABASE_DO.getByName(doNames.database(auth.tenantId, databaseId));
   };
 
   return {
     tenantOverview: (auth) => tenantStub(auth).getOverview(),
-    databaseCreate: (auth, input) =>
-      input.template
-        ? createDatabaseFromTemplate(env, auth, { template: input.template, name: input.name, id: input.id })
-        : tenantStub(auth).createDatabase({ name: input.name, id: input.id, ownerId: auth.uid }),
-    templatesList: (auth) => listVisibleTemplates(env, auth),
+    databaseCreate: (auth, input) => createDatabase(env, auth, input),
+    templatesList: (auth) => listVisibleTemplates(env, auth.tenantId),
     databaseTemplateSet: async (auth, input) => {
       await assertDatabaseDeveloper(env, auth, input.databaseId);
-      return setDatabaseTemplate(env, auth.tenantId, input.databaseId, input.template, "org");
+      return setDatabaseTemplate(env, auth.tenantId, input.databaseId, input.template);
     },
     databaseDelete: (auth, input) => tenantStub(auth).deleteDatabase(input),
     databaseCheckpoint: (auth, input) =>

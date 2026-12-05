@@ -8,6 +8,7 @@ import {
   type AtomicOp,
   type BatchOperation,
   type CheckpointRecord,
+  type CreateDatabaseInput,
   type DatabaseMeta,
   type DatabaseRpcApi,
   type DatabaseRulesBundle,
@@ -420,12 +421,7 @@ export class FlamingoClient {
   readonly tenant = {
     overview: (): Promise<TenantOverview> => this.transport.withTenant((tenant) => tenant.overview()),
     /** Create a database; `template` (featured slug or `orgId/databaseId`) copies a template into it. */
-    createDatabase: (input: {
-      name: string;
-      id?: string;
-      idempotencyKey?: string;
-      template?: string;
-    }): Promise<DatabaseMeta> => this.transport.withTenant((tenant) => tenant.createDatabase(input)),
+    createDatabase: (input: CreateDatabaseInput): Promise<DatabaseMeta> => this.transport.withTenant((tenant) => tenant.createDatabase(input)),
     listTemplates: (): Promise<DatabaseTemplateInfo[]> => this.transport.withTenant((tenant) => tenant.listTemplates()),
     deleteDatabase: (input: {
       databaseId: string;

@@ -1,8 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import { env as workerEnv } from "cloudflare:workers";
-import { doNames, type OrgOverview } from "@flamingo/protocol";
+import { doNames, type DatabaseTemplateInfo, type OrgOverview } from "@flamingo/protocol";
 import type { Env } from "@/env.ts";
+import { listVisibleTemplates } from "@/templates.ts";
 import {
   getBouncerIssuerUrl,
   listBouncerClients,
@@ -42,6 +43,8 @@ export interface ConsoleOverview {
     opsLimit: number;
   };
   databases: ConsoleDatabaseItem[];
+  /** Templates new databases can start from: the org's own plus featured public ones. */
+  templates: DatabaseTemplateInfo[];
 }
 
 export interface ConsoleBouncerClient {
@@ -95,12 +98,14 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
 
     const [
       rawOverviewResult,
+      templates,
       bouncerClientsRes,
       bouncerOrgsRes,
       orgMembersRes,
       orgInvitesRes,
     ] = await Promise.all([
       env.ORG_DO.getByName(doNames.org(bouncerSess.session.tenantId)).getOverview(),
+      listVisibleTemplates(env, bouncerSess.session.tenantId),
       listBouncerClients(env, url.origin, bouncerSess.session.accessToken, bouncerSess.session.orgId),
       listBouncerOrgs(env, url.origin, bouncerSess.session.accessToken),
       listBouncerOrgMembers(env, url.origin, bouncerSess.session.accessToken, bouncerSess.session.orgId),
@@ -126,6 +131,7 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
             name: db.name,
             createdAt: db.createdAt,
           })),
+          templates,
         }
       : null;
 

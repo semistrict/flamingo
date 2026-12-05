@@ -3,9 +3,12 @@ import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import { env as workerEnv } from "cloudflare:workers";
 import {
   doNames,
+  isReservedPath,
   toFlamingoError,
   type ActiveRulesBundle,
   type AssetTextEdit,
+  type DatabaseTemplateInfo,
+  type DatabaseTemplateInput,
   type EditRecordAssetResult,
   type QueryResponse,
   type ReadRecordAssetResult,
@@ -19,6 +22,7 @@ import type { Env } from "@/env.ts";
 import { readBouncerSession } from "@/bouncer.ts";
 import { resolveAuthFromBouncerSession } from "@/auth.ts";
 import type { DatabaseInspectorOverview } from "@/dos/database-do.ts";
+import { assertDatabaseDeveloper, setDatabaseTemplate } from "@/templates.ts";
 import type { PublicSessionUser } from "./console-fns.ts";
 
 export interface InspectorRecordItem {
@@ -64,6 +68,8 @@ export interface InspectorOverviewDto {
   }>;
   /** Active rules (developers only): source text, JSON AST, and index settings. */
   rules?: ActiveRulesBundle;
+  /** Template settings (developers only); `null` when the database is not a template. */
+  template?: DatabaseTemplateInfo | null;
   roles?: Array<{
     principalId: string;
     roles: string[];
@@ -200,7 +206,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
   .validator((input: { databaseId: string; collection?: string }) => input)
   .handler(async ({ data }): Promise<InspectorPageData> => {
     try {
-      const { url, bouncerSess, auth, dbStub } = await requireInspectorContext(data.databaseId);
+      const { env, url, bouncerSess, auth, dbStub } = await requireInspectorContext(data.databaseId);
       if (!bouncerSess || !auth || !dbStub) {
         return {
           authenticated: false,
@@ -216,10 +222,15 @@ export const getInspectorState = createServerFn({ method: "GET" })
       const rawOverview = (await dbStub.inspectOverview(
         auth,
       )) as unknown as DatabaseInspectorOverview;
+      const template = rawOverview.isDeveloper
+        ? ((await env.ORG_DO.getByName(doNames.org(auth.tenantId)).getDatabaseTemplate(
+            data.databaseId,
+          )) as DatabaseTemplateInfo | null)
+        : undefined;
 
       const sortedCollections = [...rawOverview.collections].sort((a, b) => {
-        const aIsSys = a.path.startsWith("flamingo/");
-        const bIsSys = b.path.startsWith("flamingo/");
+        const aIsSys = isReservedPath(a.path);
+        const bIsSys = isReservedPath(b.path);
         if (aIsSys !== bIsSys) return aIsSys ? 1 : -1;
         return a.path.localeCompare(b.path);
       });
@@ -267,6 +278,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
           collections: sortedCollections,
           activePresence: rawOverview.activePresence,
           rules: rawOverview.rules,
+          template,
           roles: rawOverview.roles,
           checkpoints: rawOverview.checkpoints,
           assets: rawOverview.assets,
@@ -434,6 +446,27 @@ export const applyInspectorRules = createServerFn({ method: "POST" })
         const { details } = toFlamingoError(err);
         const diagnostics = Array.isArray(details.diagnostics) ? (details.diagnostics as RulesDiagnostic[]) : [];
         return { ok: false, error: formatErr(err), diagnostics };
+      }
+    },
+  );
+
+/** Share this database as an organization template, edit its title/description, or stop sharing (`null`). */
+export const saveInspectorTemplate = createServerFn({ method: "POST" })
+  .validator((input: { databaseId: string; template: DatabaseTemplateInput | null }) => input)
+  .handler(
+    async ({
+      data,
+    }): Promise<{ ok: true; template: DatabaseTemplateInfo | null } | { ok: false; error: string }> => {
+      try {
+        const { env, auth } = await requireInspectorContext(data.databaseId);
+        if (!auth) {
+          return { ok: false, error: "Sign in with Bouncer to share this database as a template." };
+        }
+        await assertDatabaseDeveloper(env, auth, data.databaseId);
+        const template = await setDatabaseTemplate(env, auth.tenantId, data.databaseId, data.template);
+        return { ok: true, template };
+      } catch (err) {
+        return { ok: false, error: formatErr(err) };
       }
     },
   );

@@ -13,7 +13,7 @@ import {
   type RulesetAst,
   type RulesSourcePos,
 } from "@flamingo/protocol";
-import { EvalBudget, Evaluator, Scope, type DocumentReader } from "./evaluate.ts";
+import { DocumentAccess, EvalBudget, Evaluator, Scope, segmentValue, type DocumentReader } from "./evaluate.ts";
 import { parseRules, RulesSyntaxError } from "./parser.ts";
 import { DOCUMENT_FUNCTIONS, GLOBAL_FUNCTIONS, NAMESPACED_FUNCTIONS, NAMESPACES } from "./stdlib.ts";
 import { RulesMap, RulesPath, type RulesTimestamp, type RulesValue } from "./values.ts";
@@ -253,7 +253,13 @@ export function documentRulesPath(docPath: string): RulesPath {
  * Evaluate a request against compiled rules: every `allow` statement for
  * the request method in every match block that matches the full path is OR-ed; no match denies.
  */
-export function evaluateRules(rules: CompiledRules, request: RulesRequest, reader: DocumentReader): RulesDecision {
+export function evaluateRules(
+  rules: CompiledRules,
+  request: RulesRequest,
+  reader: DocumentReader,
+  /** Shared across evaluations that make up one request (a query's documents); fresh by default. */
+  access: DocumentAccess = new DocumentAccess(),
+): RulesDecision {
   const docPath = documentRulesPath(request.path);
   const requestFields: Array<[string, RulesValue]> = [
     ["auth", request.auth],
@@ -270,9 +276,17 @@ export function evaluateRules(rules: CompiledRules, request: RulesRequest, reade
   for (const fn of rules.ast.functions) root.declare(fn);
 
   const candidates: MatchedAllow[] = [];
-  collectMatchingAllows(rules.ast.matches, docPath.segments, root, "", request.method, candidates);
+  try {
+    collectMatchingAllows(rules.ast.matches, docPath.segments, root, "", request.method, candidates, { bindings: 0 });
+  } catch (err) {
+    if (!(err instanceof MatchLimitExceeded)) throw err;
+    return {
+      allowed: false,
+      evaluations: [{ match: "/", methods: [], result: false, error: err.message }],
+    };
+  }
 
-  const evaluator = new Evaluator(reader, new EvalBudget());
+  const evaluator = new Evaluator(reader, new EvalBudget(), access);
   const evaluations: AllowEvaluation[] = [];
   for (const candidate of candidates) {
     const { allow } = candidate;
@@ -291,6 +305,19 @@ export function evaluateRules(rules: CompiledRules, request: RulesRequest, reade
   return { allowed: false, evaluations };
 }
 
+/**
+ * Most ways a path may bind to match patterns in one request. Recursive wildcards (`{x=**}`) bind
+ * at every split point and nested ones multiply, so matching itself needs a budget: past it, the
+ * request is denied.
+ */
+export const MAX_MATCH_BINDINGS = 1_000;
+
+class MatchLimitExceeded extends Error {
+  constructor() {
+    super(`Exceeded the limit of ${MAX_MATCH_BINDINGS} ways to match the path (nested {name=**} wildcards)`);
+  }
+}
+
 function collectMatchingAllows(
   blocks: readonly RulesMatchBlock[],
   segments: readonly string[],
@@ -298,10 +325,11 @@ function collectMatchingAllows(
   parentPath: string,
   method: RuleMethod,
   out: MatchedAllow[],
+  budget: { bindings: number },
 ): void {
   for (const block of blocks) {
     const matchPath = parentPath + formatMatchPath(block.segments);
-    for (const bound of bindPattern(block.segments, segments)) {
+    for (const bound of bindPattern(block.segments, segments, budget)) {
       const scope = new Scope(parentScope);
       for (const [name, value] of bound.bindings) scope.define(name, value);
       for (const fn of block.functions) scope.declare(fn);
@@ -312,7 +340,7 @@ function collectMatchingAllows(
           }
         }
       }
-      collectMatchingAllows(block.matches, bound.rest, scope, matchPath, method, out);
+      collectMatchingAllows(block.matches, bound.rest, scope, matchPath, method, out, budget);
     }
   }
 }
@@ -328,7 +356,11 @@ interface PatternBinding {
  * v2 semantics: `{x=**}` binds a path of zero or more segments, so every split point is a
  * candidate; whatever the pattern leaves unconsumed is matched against nested blocks.
  */
-function bindPattern(pattern: readonly RulesPathPatternSegment[], segments: readonly string[]): PatternBinding[] {
+function bindPattern(
+  pattern: readonly RulesPathPatternSegment[],
+  segments: readonly string[],
+  budget: { bindings: number },
+): PatternBinding[] {
   const bindings: Array<[string, RulesValue]> = [];
   for (let p = 0; p < pattern.length; p++) {
     const seg = pattern[p]!;
@@ -337,7 +369,8 @@ function bindPattern(pattern: readonly RulesPathPatternSegment[], segments: read
       const from = p;
       const results: PatternBinding[] = [];
       for (let end = from; end + tail.length <= segments.length; end++) {
-        for (const tailMatch of bindPattern(tail, segments.slice(end))) {
+        for (const tailMatch of bindPattern(tail, segments.slice(end), budget)) {
+          if (++budget.bindings > MAX_MATCH_BINDINGS) throw new MatchLimitExceeded();
           results.push({
             bindings: [...bindings, [seg.name, new RulesPath(segments.slice(from, end))], ...tailMatch.bindings],
             rest: tailMatch.rest,
@@ -351,8 +384,9 @@ function bindPattern(pattern: readonly RulesPathPatternSegment[], segments: read
     if (seg.kind === "literal") {
       if (seg.value !== actual) return [];
     } else {
-      bindings.push([seg.name, actual]);
+      bindings.push([seg.name, segmentValue(actual)]);
     }
   }
+  if (++budget.bindings > MAX_MATCH_BINDINGS) throw new MatchLimitExceeded();
   return [{ bindings, rest: segments.slice(pattern.length) }];
 }

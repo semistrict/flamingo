@@ -13,6 +13,7 @@ import {
   HardDrive,
   History,
   KeyRound,
+  LayoutTemplate,
   Layers,
   ListTree,
   Loader2,
@@ -26,12 +27,14 @@ import {
   Users,
 } from "lucide-react";
 import {
+  isReservedPath,
   RESERVED_PAGES_COLLECTION,
   type LiveQueryServerFrame,
   type PresenceViewer,
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import { RulesEditor } from "@/components/rules-editor";
+import { TemplateSettings } from "@/components/template-settings";
 import {
   createInspectorCheckpoint,
   createInspectorRecord,
@@ -227,11 +230,11 @@ export function DatabaseInspector({
   }, [db.seq]);
 
   const dataCollections = useMemo(
-    () => overview.collections.filter((c) => !c.path.startsWith("flamingo/")),
+    () => overview.collections.filter((c) => !isReservedPath(c.path)),
     [overview.collections],
   );
   const systemCollections = useMemo(
-    () => overview.collections.filter((c) => c.path.startsWith("flamingo/")),
+    () => overview.collections.filter((c) => isReservedPath(c.path)),
     [overview.collections],
   );
 
@@ -732,6 +735,10 @@ export function DatabaseInspector({
                     <Layers className="size-3.5" />
                     Assets, Roles &amp; Indexes
                   </TabsTrigger>
+                  <TabsTrigger value="template">
+                    <LayoutTemplate className="size-3.5" />
+                    Template
+                  </TabsTrigger>
                 </>
               )}
             </TabsList>
@@ -1157,6 +1164,18 @@ export function DatabaseInspector({
                 databaseId={db.id}
                 initialRules={overview.rules}
                 onPublished={() => router.invalidate()}
+              />
+            </TabsContent>
+          )}
+
+          {/* Template sharing */}
+          {overview.template !== undefined && (
+            <TabsContent value="template">
+              <TemplateSettings
+                databaseId={db.id}
+                databaseName={db.name}
+                totalRecords={overview.totalRecords}
+                initialTemplate={overview.template}
               />
             </TabsContent>
           )}

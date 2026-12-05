@@ -28,7 +28,8 @@ import {
   verifyBouncerIdToken,
 } from "./bouncer.ts";
 import { FlamingoRpcRoot } from "./rpc-gateway.ts";
-import { createDatabaseFromTemplate, setDatabaseTemplate } from "./templates.ts";
+import { createDatabase, setDatabaseTemplate } from "./templates.ts";
+import { handleTemplateUsePage } from "./template-use-page.ts";
 import { handleMcpRequest } from "./mcp-handler.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { handleApiRequest, hasScope } from "./sites/apis.ts";
@@ -139,21 +140,9 @@ export async function handleWorkerApiRequest(
       );
     }
 
-    // One-click "use this template" links (e.g. from the docs): sign in, create, open the inspector.
-    const useTemplateMatch = /^\/templates\/([^/]+)\/use$/.exec(url.pathname);
-    if (useTemplateMatch && request.method === "GET") {
-      const bouncerSess = await readBouncerSession(request, env);
-      if (!bouncerSess) {
-        const loginUrl = new URL("/auth/login", url.origin);
-        loginUrl.searchParams.set("return_to", url.pathname);
-        return Response.redirect(loginUrl.toString(), 302);
-      }
-      const caller = await resolveAuthFromBouncerSession(env, bouncerSess.session);
-      const created = await createDatabaseFromTemplate(env, caller, {
-        template: decodeURIComponent(useTemplateMatch[1]!),
-      });
-      return Response.redirect(new URL(`/databases/${encodeURIComponent(created.id)}`, url.origin).toString(), 302);
-    }
+    // One-click "use this template" links (e.g. from the docs): sign in, confirm, create, open the inspector.
+    const templateUse = await handleTemplateUsePage(request, env, url);
+    if (templateUse) return templateUse;
 
     // Superadmin API: Bouncer admins (BOUNCER_ADMINS), across every organization.
     const superadminTemplateMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/template$/.exec(url.pathname);
@@ -208,27 +197,21 @@ export async function handleWorkerApiRequest(
       return Response.json(result, { headers: { "Cache-Control": "no-store" } });
     }
 
-    // Console management actions for signed-in Bouncer users (same-origin)
+    // Console management actions for signed-in Bouncer users: only from Flamingo's own pages.
+    if (url.pathname.startsWith("/api/console/") && request.method !== "GET" && !isSameOriginRequest(request, url)) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "Console actions are only accepted from Flamingo's own pages.");
+    }
     if (url.pathname === "/api/console/databases" && request.method === "POST") {
       const bouncerSess = await readBouncerSession(request, env);
       if (!bouncerSess) {
         throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to create a database.");
       }
       const body = (await request.json()) as { name?: string; id?: string; template?: string };
-      if (!body.name?.trim() && !body.template) {
-        throw new FlamingoError("INVALID_QUERY", "Database 'name' is required.");
-      }
-      const dbMeta = body.template
-        ? await createDatabaseFromTemplate(env, await resolveAuthFromBouncerSession(env, bouncerSess.session), {
-            template: body.template,
-            name: body.name,
-            id: body.id,
-          })
-        : await env.ORG_DO.getByName(doNames.org(bouncerSess.session.tenantId)).createDatabase({
-            name: body.name!.trim(),
-            id: body.id,
-            ownerId: bouncerSess.session.userId,
-          });
+      const dbMeta = await createDatabase(env, await resolveAuthFromBouncerSession(env, bouncerSess.session), {
+        name: body.name,
+        id: body.id,
+        template: body.template,
+      });
       return Response.json(dbMeta, { status: 201, headers: { "Cache-Control": "no-store" } });
     }
 

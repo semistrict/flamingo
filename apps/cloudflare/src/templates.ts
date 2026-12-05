@@ -3,6 +3,7 @@ import {
   doNames,
   FlamingoError,
   type AuthContext,
+  type CreateDatabaseInput,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
@@ -10,6 +11,7 @@ import {
 } from "@flamingo/protocol";
 import { isDatabaseDeveloper } from "@flamingo/core";
 import type { Env } from "./env.ts";
+import { assertDatabaseGrant } from "./auth.ts";
 
 /**
  * Template databases: any database can be marked as a template; instantiating one copies its
@@ -60,9 +62,9 @@ export async function getVisibleTemplate(env: Env, caller: AuthContext, ref: str
   return info;
 }
 
-/** The caller organization's templates plus this deployment's featured public templates. */
-export async function listVisibleTemplates(env: Env, caller: AuthContext): Promise<DatabaseTemplateInfo[]> {
-  const own = (await env.ORG_DO.getByName(doNames.org(caller.tenantId)).listTemplates()) as DatabaseTemplateInfo[];
+/** An organization's own templates plus this deployment's featured public templates. */
+export async function listVisibleTemplates(env: Env, orgId: string): Promise<DatabaseTemplateInfo[]> {
+  const own = (await env.ORG_DO.getByName(doNames.org(orgId)).listTemplates()) as DatabaseTemplateInfo[];
   const featured = await Promise.all([...featuredTemplates(env).values()].map((ref) => templateInfo(env, ref)));
   const seen = new Set(own.map((t) => `${t.orgId}/${t.databaseId}`));
   const publicFeatured = featured.filter(
@@ -71,8 +73,24 @@ export async function listVisibleTemplates(env: Env, caller: AuthContext): Promi
   return [...own, ...publicFeatured];
 }
 
-/** Create a database in the caller's organization from a template (removed again if copying fails). */
-export async function createDatabaseFromTemplate(
+/** Create a database in the caller's organization, from a template when `input.template` is set. */
+export async function createDatabase(env: Env, caller: AuthContext, input: CreateDatabaseInput): Promise<DatabaseMeta> {
+  if (input.template) {
+    return createDatabaseFromTemplate(env, caller, { template: input.template, name: input.name, id: input.id });
+  }
+  const name = input.name?.trim();
+  if (!name) {
+    throw new FlamingoError("INVALID_QUERY", "Database 'name' is required (or pass a 'template' to copy).");
+  }
+  return env.ORG_DO.getByName(doNames.org(caller.tenantId)).createDatabase({ name, id: input.id, ownerId: caller.uid });
+}
+
+/**
+ * Create a database in the caller's organization from a template. A new database is removed again
+ * if copying fails; an explicit `id` that already exists returns that database untouched (so a
+ * retry with the same `id` is idempotent and never deletes or overwrites anything).
+ */
+async function createDatabaseFromTemplate(
   env: Env,
   caller: AuthContext,
   input: { template: string; name?: string; id?: string },
@@ -81,38 +99,40 @@ export async function createDatabaseFromTemplate(
     throw new FlamingoError("UNAUTHENTICATED", "Sign in to create a database from a template.");
   }
   const template = await getVisibleTemplate(env, caller, input.template);
-  const snapshot = await env.DATABASE_DO.getByName(
-    doNames.database(template.orgId, template.databaseId),
-  ).exportTemplateSnapshot();
 
   const org = env.ORG_DO.getByName(doNames.org(caller.tenantId));
-  const created = await org.createDatabase({
+  const { database, created } = await org.provisionDatabase({
     name: input.name?.trim() || template.title,
     id: input.id,
     ownerId: caller.uid,
   });
+  if (!created) return database;
   try {
-    await env.DATABASE_DO.getByName(doNames.database(caller.tenantId, created.id)).instantiateFromTemplate(
+    const snapshot = await env.DATABASE_DO.getByName(
+      doNames.database(template.orgId, template.databaseId),
+    ).exportTemplateSnapshot();
+    await env.DATABASE_DO.getByName(doNames.database(caller.tenantId, database.id)).instantiateFromTemplate(
       caller,
       snapshot,
     );
   } catch (err) {
-    await org.deleteDatabase({ databaseId: created.id, confirmDatabaseId: created.id });
+    await org.deleteDatabase({ databaseId: database.id, confirmDatabaseId: database.id });
     throw err;
   }
-  return created;
+  return database;
 }
 
 /**
- * Set (or clear with `null`) a database's template settings. Database owners/developers may
- * share within their organization; only superadmins (checked by the caller) may publish publicly.
+ * Set (or clear with `null`) a database's template settings. Database owners/developers share
+ * within their organization and leave `visibility` unset, so editing a public template keeps it
+ * public; only superadmins (checked by the caller) pass a `visibility` to publish or unpublish.
  */
 export async function setDatabaseTemplate(
   env: Env,
   orgId: string,
   databaseId: string,
   input: DatabaseTemplateInput | null,
-  visibility: TemplateVisibility,
+  visibility?: TemplateVisibility,
 ): Promise<DatabaseTemplateInfo | null> {
   const parsed = input === null ? null : DatabaseTemplateInputSchema.safeParse(input);
   if (parsed && !parsed.success) {
@@ -127,12 +147,16 @@ export async function setDatabaseTemplate(
   )) as DatabaseTemplateInfo | null;
 }
 
-/** Require the caller to own/develop `databaseId` (database roles are stored in its DatabaseDO). */
+/**
+ * Require the caller to hold a grant for `databaseId` and, right now, its owner/developer role
+ * (roles live in the DatabaseDO; ones captured when the caller authenticated may be stale).
+ */
 export async function assertDatabaseDeveloper(env: Env, caller: AuthContext, databaseId: string): Promise<void> {
-  const roles = caller.uid
+  assertDatabaseGrant(caller, databaseId);
+  const dbRoles = caller.uid
     ? await env.DATABASE_DO.getByName(doNames.database(caller.tenantId, databaseId)).getPrincipalRoles(caller.uid)
     : [];
-  if (!isDatabaseDeveloper({ ...caller, dbRoles: [...new Set([...caller.dbRoles, ...roles])] })) {
+  if (!isDatabaseDeveloper({ ...caller, dbRoles })) {
     throw new FlamingoError(
       "FORBIDDEN_SCOPE",
       "Managing a database's template settings requires its 'owner' or 'developer' role.",

@@ -26,7 +26,7 @@ No custom server, no queue worker, no lock service — every primitive maps dire
 
 **[Use the Agent Board template →](/templates/agent-board/use)**
 
-One click creates a copy of a ready-made board in your organization — the Security Rules below, sample `dev`/`qa`/`ops` channels with tasks in every state, and the live board UI from Step 3 — and opens it in the Database Inspector. You'll be asked to sign in first if needed. Your agents can do the same with `database_create({ "name": "agent-board", "template": "agent-board" })`; see [Templates](/docs/templates).
+One click creates a copy of a ready-made board in your organization — the Security Rules below, sample `dev`/`qa`/`ops` channels with tasks in every state (including a claimed task whose lease has expired, so your first agent can practice reclaiming it), and the live board UI from Step 3 — and opens it in the Database Inspector. You'll be asked to sign in first if needed. Your agents can do the same with `database_create({ "name": "agent-board", "template": "agent-board" })`; see [Templates](/docs/templates).
 
 Prefer to build it yourself? Follow the steps below.
 

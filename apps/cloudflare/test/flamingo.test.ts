@@ -411,7 +411,115 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       // Frames are delivered in order, so a pong right after proves no event was sent for the second message.
       ws.send(JSON.stringify({ op: "ping" }));
       expect((await frameAt(3)).op).toBe("pong");
+      // Subscribing again (with a fresh snapshot) is checked against the session as it is now.
+      ws.send(JSON.stringify({ op: "subscribe", subId: "again", collection: room, collectionGroup: false, includeInitial: true }));
+      const again = await frameAt(4);
+      expect(again.op === "error" && again.code).toBe("RULE_DENIED");
       ws.close();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("re-checks each listener's own query and current roles for every LiveQuery event", async () => {
+    const ctx = await bootstrapTenantAndDb("live-recheck");
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+    try {
+      const owner = () =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
+          .authenticate({ tenantId: ctx.tenantId, token: ctx.ownerKey })
+          .database(ctx.databaseId);
+      await owner().admin().rulesApply({
+        rules: `match /posts/{postId} {
+  allow list: if resource.data.public == true || request.query.limit <= 10;
+}`,
+      });
+
+      const connect = async () => {
+        const res = await SELF.fetch(`https://flamingo.test/v1/tenants/${ctx.tenantId}/dbs/${ctx.databaseId}/realtime`, {
+          headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.endUserKey}` },
+        });
+        const ws = res.webSocket!;
+        ws.accept();
+        const received: LiveQueryServerFrame[] = [];
+        ws.addEventListener("message", (evt) => received.push(JSON.parse(String(evt.data)) as LiveQueryServerFrame));
+        const frameAt = (n: number) =>
+          new Promise<LiveQueryServerFrame>((resolve, reject) => {
+            const deadline = Date.now() + 3000;
+            const poll = () => {
+              if (received.length >= n) resolve(received[n - 1]!);
+              else if (Date.now() > deadline) reject(new Error(`Timed out waiting for WS frame #${n} (got ${received.length})`));
+              else setTimeout(poll, 10);
+            };
+            poll();
+          });
+        return { ws, frameAt };
+      };
+
+      // Same collection and filter, different limits: each listener is checked with its own request.query.
+      const small = await connect();
+      const large = await connect();
+      small.ws.send(JSON.stringify({ op: "subscribe", subId: "s", collection: "posts", limit: 5 }));
+      large.ws.send(JSON.stringify({ op: "subscribe", subId: "l", collection: "posts", limit: 50 }));
+      expect((await small.frameAt(1)).op).toBe("subscribed");
+      expect((await large.frameAt(1)).op).toBe("subscribed");
+      await owner().create("posts", { public: false, title: "draft" });
+      const smallEvent = await small.frameAt(2);
+      expect(smallEvent.op === "event" && smallEvent.record.data.title).toBe("draft");
+      large.ws.send(JSON.stringify({ op: "ping" }));
+      expect((await large.frameAt(2)).op).toBe("pong");
+
+      // A developer role taken away stops bypassing the rules on an already-open socket.
+      await owner().admin().setRole(ctx.endUserId, ["developer"]);
+      const dev = await connect();
+      dev.ws.send(JSON.stringify({ op: "subscribe", subId: "d", collection: "posts", limit: 50 }));
+      expect((await dev.frameAt(1)).op).toBe("subscribed");
+      await owner().admin().setRole(ctx.endUserId, []);
+      await owner().create("posts", { public: false, title: "secret" });
+      dev.ws.send(JSON.stringify({ op: "ping" }));
+      expect((await dev.frameAt(2)).op).toBe("pong");
+      for (const c of [small, large, dev]) c.ws.close();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("answers queries from complete candidate sets and literal subtree prefixes; simulations are for developers", async () => {
+    const ctx = await bootstrapTenantAndDb("query-candidates");
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+    try {
+      const db = (key: string) =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
+          .authenticate({ tenantId: ctx.tenantId, token: key })
+          .database(ctx.databaseId);
+      const owner = () => db(ctx.ownerKey);
+      await owner().create("items", { done: true, label: "a" }, { id: "i1" });
+      await owner().create("items", { done: false, label: "b" }, { id: "i2" });
+      const paths = async (where: Record<string, unknown>) =>
+        (await owner().query({ collection: "items", collectionGroup: false, where, limit: 10, explain: false })).records
+          .map((r) => r.path)
+          .sort();
+
+      // System fields and booleans are matched for real, not through the data index.
+      expect(await paths({ ownerId: ctx.ownerUserId })).toEqual(["items/i1", "items/i2"]);
+      expect(await paths({ done: true })).toEqual(["items/i1"]);
+
+      // Subtree prefixes are literal: `_` is not a wildcard and case matters.
+      await owner().create("a_b/x/notes", { n: 1 }, { id: "n1" });
+      await owner().create("aXb/x/notes", { n: 2 }, { id: "n2" });
+      await owner().create("A_B/x/notes", { n: 3 }, { id: "n3" });
+      const subtree = await owner().query({ collection: "a_b", collectionGroup: false, recursive: true, limit: 10, explain: false });
+      expect(subtree.records.map((r) => r.path)).toEqual(["a_b/x/notes/n1"]);
+
+      // Simulations read real documents as any caller: owners and developers only.
+      await expect(
+        Promise.resolve(db(ctx.endUserKey).admin().rulesTest({ method: "get", path: "items/i1" })),
+      ).rejects.toThrow("FORBIDDEN_SCOPE");
+      expect((await owner().admin().rulesTest({ method: "get", path: "items/i1" })).allowed).toBe(true);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -451,7 +559,8 @@ match /channels/{channelId}/threads/{threadId} {
         rules: boardRules,
         unindexedFields: [{ match: "channels/{channelId}/threads/{threadId}", fields: ["body"] }],
       });
-      await sourceDb().create("channels", { title: "Dev" }, { id: "dev" });
+      // A reference to the template database itself becomes a reference to each copy.
+      await sourceDb().create("channels", { title: "Dev", home: { $dbRef: source.databaseId, path: "channels/dev" } }, { id: "dev" });
       await sourceDb().create("channels/dev/threads", { title: "Set up CI", status: "ready", labels: ["kind=chore"] }, { id: "t_1" });
       await sourceDb().create(
         "channels/dev/threads",
@@ -484,6 +593,13 @@ match /channels/{channelId}/threads/{threadId} {
       });
       const copy = await rpc(other.tenantId, other.endUserKey).createDatabase({ name: "my-board", template: templateRef });
       expect(copy).toMatchObject({ tenantId: other.tenantId, name: "my-board", ownerId: other.endUserId });
+      const homeRef = (await rpc(other.tenantId, other.endUserKey).database(copy.id).get("channels/dev"))!.data.home;
+      expect(homeRef).toMatchObject({ $dbRef: copy.id, tenantId: other.tenantId, path: "channels/dev" });
+
+      // Retrying with an existing id returns that database untouched (never deletes or overwrites it).
+      const retried = await rpc(other.tenantId, other.endUserKey).createDatabase({ template: templateRef, id: copy.id });
+      expect(retried).toMatchObject({ id: copy.id, name: "my-board" });
+      expect((await rpc(other.tenantId, other.endUserKey).database(copy.id).get("channels/dev"))?.data.title).toBe("Dev");
 
       // The copy belongs to the caller (owner role), with the template's rules, settings and documents.
       const copyDb = () => rpc(other.tenantId, other.endUserKey).database(copy.id);
@@ -508,6 +624,23 @@ match /channels/{channelId}/threads/{threadId} {
       // The template itself is untouched.
       const original = await sourceDb().query({ collection: "channels/dev/threads", collectionGroup: false, limit: 10, explain: false });
       expect(original.records.map((r) => r.ownerId)).toEqual([source.ownerUserId, source.ownerUserId]);
+
+      // Templates are self-contained: a reference to another database blocks copying (nothing is created).
+      const elsewhere = await rpc(source.tenantId, source.ownerKey).createDatabase({ name: "elsewhere" });
+      await sourceDb().create("channels", { title: "Ops", report: { $dbRef: elsewhere.id } }, { id: "ops" });
+      const countBefore = (await rpc(other.tenantId, other.endUserKey).overview()).databases.length;
+      await expect(
+        Promise.resolve(rpc(other.tenantId, other.endUserKey).createDatabase({ template: templateRef })),
+      ).rejects.toThrow("Templates cannot reference other databases");
+      expect((await rpc(other.tenantId, other.endUserKey).overview()).databases.length).toBe(countBefore);
+      await sourceDb().delete("channels/ops");
+
+      // Developers editing a public template keep it public (only superadmins change visibility).
+      const edited = await sourceDb().admin().templateSet({ title: "Agent Board v2", description: "Now with reviews." });
+      expect(edited).toMatchObject({ title: "Agent Board v2", visibility: "public" });
+      expect(await rpc(source.tenantId, source.endUserKey).listTemplates()).toMatchObject([
+        { title: "Agent Board v2", visibility: "public" },
+      ]);
 
       // 5. One-click links send signed-out visitors through sign-in first.
       const useRes = await SELF.fetch(`https://flamingo.test/templates/${encodeURIComponent(templateRef)}/use`, {
@@ -1998,17 +2131,48 @@ match /approvals/{approvalId} {
       expect(await published.json()).toMatchObject({ template: { title: "Starter", visibility: "public" } });
 
       const ref = encodeURIComponent(`${ctx.tenantId}/${ctx.databaseId}`);
-      const useRes = await SELF.fetch(`${appOrigin}/templates/${ref}/use`, {
-        headers: { Cookie: regular },
+      const useUrl = `${appOrigin}/templates/${ref}/use`;
+      const listDatabases = async () =>
+        (
+          (await (await SELF.fetch(`${appOrigin}/auth/me`, { headers: { Cookie: regular } })).json()) as {
+            tenant: { databases: Array<{ id: string; name: string }> };
+          }
+        ).tenant.databases;
+      const before = (await listDatabases()).length;
+
+      // Arriving from elsewhere (another site, the sign-in redirect) asks first and creates nothing.
+      const crossSite = await SELF.fetch(useUrl, {
+        headers: { Cookie: regular, "Sec-Fetch-Site": "cross-site" },
         redirect: "manual",
       });
-      expect(useRes.status).toBe(302);
-      const createdId = new URL(useRes.headers.get("Location")!).pathname.replace("/databases/", "");
+      expect(crossSite.status).toBe(200);
+      expect(await crossSite.text()).toContain("Create my copy");
+      expect((await listDatabases()).length).toBe(before);
+      // The confirmation only posts from Flamingo's own page.
+      const forgedPost = await SELF.fetch(useUrl, {
+        method: "POST",
+        headers: { Cookie: regular, Origin: "https://evil.example" },
+        redirect: "manual",
+      });
+      expect(forgedPost.status).toBe(403);
+      expect((await listDatabases()).length).toBe(before);
+
+      // Confirming (or clicking the button on a Flamingo page) creates the copy and opens it.
+      const confirmed = await SELF.fetch(useUrl, {
+        method: "POST",
+        headers: { Cookie: regular, Origin: appOrigin },
+        redirect: "manual",
+      });
+      expect(confirmed.status).toBe(303);
+      const createdId = new URL(confirmed.headers.get("Location")!).pathname.replace("/databases/", "");
       expect(createdId.startsWith("db_")).toBe(true);
-      const regularMe = (await (await SELF.fetch(`${appOrigin}/auth/me`, { headers: { Cookie: regular } })).json()) as {
-        tenant: { databases: Array<{ id: string; name: string }> };
-      };
-      expect(regularMe.tenant.databases.find((d) => d.id === createdId)?.name).toBe("Starter");
+      expect((await listDatabases()).find((d) => d.id === createdId)?.name).toBe("Starter");
+      const clicked = await SELF.fetch(useUrl, {
+        headers: { Cookie: regular, "Sec-Fetch-Site": "same-origin" },
+        redirect: "manual",
+      });
+      expect(clicked.status).toBe(303);
+      expect((await listDatabases()).length).toBe(before + 2);
     } finally {
       globalThis.fetch = origFetch;
     }

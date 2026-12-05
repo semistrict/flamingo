@@ -1,12 +1,15 @@
 import {
   DatabaseRulesBundleSchema,
+  RulesSourceSchema,
   FlamingoError,
+  METHOD_EXPANSION,
   type AllowEvaluation,
   type AuthContext,
   type OrderByClause,
   type RecordEnvelope,
   type RuleMethod,
   type RulesDiagnostic,
+  type RulesMatchBlock,
   type RulesSourcePos,
   type UnindexedFieldsSpec,
   type CompositeIndexSpec,
@@ -14,7 +17,7 @@ import {
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
 import { compileRules, documentRulesPath, evaluateRules, type CompiledRules, type RulesDecision } from "./engine.ts";
-import type { DocumentReader } from "./evaluate.ts";
+import { DocumentAccess, UNKNOWN_SEGMENT, type DocumentReader } from "./evaluate.ts";
 import { printRules } from "./printer.ts";
 import { RulesEvalError, RulesMap, RulesTimestamp, fromJson, type RulesPath, type RulesValue } from "./values.ts";
 
@@ -156,8 +159,13 @@ export class DatabaseRules {
         evaluations.map(withoutErrorText),
         hint ? { hint } : undefined,
       );
+    // One request: every document's evaluation shares the get()/exists() budget and cache.
+    const access = new DocumentAccess();
     for (const doc of input.documents) {
-      const decision = this.evaluate({ method: "list", path: doc.path, auth: input.auth, resource: doc, query: input.query });
+      const decision = this.evaluate(
+        { method: "list", path: doc.path, auth: input.auth, resource: doc, query: input.query },
+        access,
+      );
       if (!decision.allowed) {
         throw denied(
           input.scope,
@@ -167,19 +175,27 @@ export class DatabaseRules {
       }
     }
     if (input.documents.length === 0 && input.collectionPath !== null) {
-      const decision = this.evaluate({
-        method: "list",
-        path: `${input.collectionPath}/${EMPTY_QUERY_PROBE_ID}`,
-        auth: input.auth,
-        resource: null,
-        query: input.query,
-      });
+      const decision = this.evaluate(
+        {
+          method: "list",
+          path: `${input.collectionPath}/${UNKNOWN_SEGMENT}`,
+          auth: input.auth,
+          resource: null,
+          query: input.query,
+        },
+        access,
+      );
       const couldAllow = decision.evaluations.some((e) => e.result || e.error !== undefined);
       if (!couldAllow) throw denied(input.scope, decision.evaluations);
     }
+    // Collection groups and subtrees span paths of any depth, so no single probe stands for them:
+    // with no matches they are denied only when no rule grants `list` anywhere.
+    if (input.documents.length === 0 && input.collectionPath === null && !grantsListAnywhere(this.compiled.ast.matches)) {
+      throw denied(input.scope, []);
+    }
   }
 
-  private evaluate(input: AuthorizeInput): RulesDecision {
+  private evaluate(input: AuthorizeInput, access?: DocumentAccess): RulesDecision {
     const time = RulesTimestamp.fromMillis((input.time ?? new Date()).getTime());
     const requestResource =
       input.method === "create" || input.method === "update"
@@ -228,6 +244,7 @@ export class DatabaseRules {
         ...(query ? { query } : {}),
       },
       reader,
+      access,
     );
   }
 
@@ -240,13 +257,18 @@ export class DatabaseRules {
 
 }
 
+function grantsListAnywhere(blocks: readonly RulesMatchBlock[]): boolean {
+  return blocks.some(
+    (block) =>
+      block.allows.some((allow) => allow.methods.some((m) => METHOD_EXPANSION[m].includes("list"))) ||
+      grantsListAnywhere(block.matches),
+  );
+}
+
 /** Evaluation errors can quote paths built from the denied document; query denials omit them. */
 function withoutErrorText({ match, methods, line, column, result }: AllowEvaluation): AllowEvaluation {
   return { match, methods, ...(line !== undefined ? { line, column } : {}), result };
 }
-
-/** Document ID used to probe `allow list` for queries that match no documents. */
-const EMPTY_QUERY_PROBE_ID = "__flamingo_empty_query__";
 
 function ruleDenied(
   input: Pick<AuthorizeInput, "method" | "path" | "auth">,
@@ -300,6 +322,9 @@ export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
     };
   }
   const source = typeof parsed.data.rules === "string" ? parsed.data.rules : printRules(parsed.data.rules);
+  // The canonical source is what gets stored and reloaded: an AST must fit the same limit as text.
+  const sized = RulesSourceSchema.safeParse(source);
+  if (!sized.success) return { ok: false, diagnostics: sized.error.issues.map((issue) => ({ message: issue.message })) };
   const compiled = compileRules(source);
   if (!compiled.ok) return { ok: false, diagnostics: compiled.diagnostics };
   return {

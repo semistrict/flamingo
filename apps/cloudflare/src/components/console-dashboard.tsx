@@ -8,6 +8,7 @@ import {
   Database,
   ExternalLink,
   KeyRound,
+  LayoutTemplate,
   Loader2,
   LogOut,
   Mail,
@@ -24,6 +25,7 @@ import type {
   BouncerOrgItem,
   BouncerOrgMemberItem,
 } from "@/bouncer.ts";
+import type { DatabaseTemplateInfo } from "@flamingo/protocol";
 import type {
   ConsoleBouncerClient,
   ConsoleOverview,
@@ -83,6 +85,11 @@ interface StatusBanner {
 
 type ConsoleTab = "overview" | "databases" | "org" | "agents" | "keys";
 
+/** The id the API accepts for a template: `<orgId>/<databaseId>`. */
+function templateId(t: DatabaseTemplateInfo): string {
+  return `${t.orgId}/${t.databaseId}`;
+}
+
 function formatApiError(data: unknown, status: number): string {
   if (data && typeof data === "object" && "error" in data) {
     const err = (data as { error?: { message?: string; hint?: string } }).error;
@@ -106,6 +113,11 @@ export function ConsoleDashboard({
 }: ConsoleDashboardProps) {
   const [activeTab, setActiveTab] = useState<ConsoleTab>("overview");
   const [databases, setDatabases] = useState(initialOverview.databases);
+  const templates = initialOverview.templates;
+  const ownTemplateIds = useMemo(
+    () => new Set(templates.filter((t) => t.orgId === initialOverview.orgId).map((t) => t.databaseId)),
+    [templates, initialOverview.orgId],
+  );
   const [newDbIds, setNewDbIds] = useState<Set<string>>(() => new Set());
   const [agents, setAgents] = useState(initialBouncerClients);
   const [newAgentIds, setNewAgentIds] = useState<Set<string>>(() => new Set());
@@ -123,6 +135,8 @@ export function ConsoleDashboard({
   const [revokingInviteId, setRevokingInviteId] = useState<string | null>(null);
 
   const [dbName, setDbName] = useState("");
+  // `<orgId>/<databaseId>` of the template to start from; empty for an empty database.
+  const [dbTemplate, setDbTemplate] = useState("");
   const [creatingDb, setCreatingDb] = useState(false);
   const [dbStatus, setDbStatus] = useState<StatusBanner | null>(null);
 
@@ -159,14 +173,17 @@ export function ConsoleDashboard({
 
   async function handleCreateDatabase(e: FormEvent) {
     e.preventDefault();
-    const trimmed = dbName.trim();
+    const template = templates.find((t) => templateId(t) === dbTemplate) ?? null;
+    const trimmed = dbName.trim() || template?.title || "";
     if (!trimmed || creatingDb) return;
 
     setCreatingDb(true);
     setDbStatus({
       kind: "default",
       title: `Creating database "${trimmed}"…`,
-      detail: "Initializing SQLite Durable Object and granting owner/developer roles.",
+      detail: template
+        ? `Copying rules, documents and assets from the "${template.title}" template.`
+        : "Initializing SQLite Durable Object and granting owner/developer roles.",
     });
 
     await trackRequest(async () => {
@@ -174,7 +191,7 @@ export function ConsoleDashboard({
         const res = await fetch("/api/console/databases", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: trimmed }),
+          body: JSON.stringify({ name: trimmed, ...(template ? { template: templateId(template) } : {}) }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -185,6 +202,7 @@ export function ConsoleDashboard({
         }
         const created = data as { id: string; name: string; createdAt?: string };
         setDbName("");
+        setDbTemplate("");
         setDatabases((prev) => [
           ...prev,
           {
@@ -623,6 +641,7 @@ export function ConsoleDashboard({
   }
 
   const showDatabases = activeTab === "overview" || activeTab === "databases";
+  const selectedTemplate = templates.find((t) => templateId(t) === dbTemplate) ?? null;
   const showOrg = activeTab === "org";
   const showKeys = activeTab === "overview" || activeTab === "keys";
   const showAgents = activeTab === "overview" || activeTab === "agents";
@@ -1149,11 +1168,28 @@ export function ConsoleDashboard({
                   <Input
                     value={dbName}
                     onChange={(e) => setDbName(e.target.value)}
-                    placeholder="my-app-db"
-                    required
+                    placeholder={selectedTemplate?.title ?? "my-app-db"}
+                    aria-label="Database name"
+                    required={!selectedTemplate}
                     disabled={creatingDb}
                     className="max-w-xs"
                   />
+                  {templates.length > 0 && (
+                    <select
+                      aria-label="Start from"
+                      value={dbTemplate}
+                      onChange={(e) => setDbTemplate(e.target.value)}
+                      disabled={creatingDb}
+                      className="h-9 max-w-xs rounded-lg border border-input bg-background/80 px-2.5 text-sm text-foreground"
+                    >
+                      <option value="">Empty database</option>
+                      {templates.map((t) => (
+                        <option key={templateId(t)} value={templateId(t)}>
+                          Template: {t.title}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <Button type="submit" disabled={creatingDb}>
                     {creatingDb ? (
                       <>
@@ -1168,6 +1204,13 @@ export function ConsoleDashboard({
                     )}
                   </Button>
                 </form>
+
+                {selectedTemplate?.description && (
+                  <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                    <LayoutTemplate className="mt-0.5 size-3 shrink-0" />
+                    <span>{selectedTemplate.description}</span>
+                  </p>
+                )}
 
                 {dbStatus && <StatusBannerAlert banner={dbStatus} />}
 
@@ -1204,6 +1247,12 @@ export function ConsoleDashboard({
                             >
                               {db.name}
                             </Link>
+                            {ownTemplateIds.has(db.id) && (
+                              <Badge variant="secondary" className="ml-2">
+                                <LayoutTemplate className="size-3" />
+                                Template
+                              </Badge>
+                            )}
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
                               <code className="font-mono text-xs text-muted-foreground">
                                 {db.id}

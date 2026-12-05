@@ -15,6 +15,7 @@ import {
   type DatabaseMeta,
   type DatabaseRpcApi,
   type DatabaseRulesBundle,
+  type CreateDatabaseInput,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
   type EditRecordAssetInput,
@@ -35,7 +36,12 @@ import {
   type UsageReport,
 } from "@flamingo/protocol";
 import { isDatabaseDeveloper } from "@flamingo/core";
-import { createDatabaseFromTemplate, listVisibleTemplates, setDatabaseTemplate } from "./templates.ts";
+import {
+  assertDatabaseDeveloper,
+  createDatabase,
+  listVisibleTemplates,
+  setDatabaseTemplate,
+} from "./templates.ts";
 import type { Env } from "./env.ts";
 import { resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import type { FlamingoSession } from "./bouncer.ts";
@@ -91,7 +97,11 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
   }
 
   templateSet(template: DatabaseTemplateInput | null): Promise<DatabaseTemplateInfo | null> {
-    return rpcGuard(() => setDatabaseTemplate(this.env, this.auth.tenantId, this.databaseId, template, "org"));
+    return rpcGuard(async () => {
+      // The capability outlives the role check that granted it: re-check before changing sharing.
+      await assertDatabaseDeveloper(this.env, this.auth, this.databaseId);
+      return setDatabaseTemplate(this.env, this.auth.tenantId, this.databaseId, template);
+    });
   }
 
   setRole(principalId: string, roles: string[]) {
@@ -219,11 +229,8 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
 
   async admin(): Promise<DatabaseAdminRpcApi> {
     return rpcGuard(async () => {
-      const roles = this.auth.uid ? await this.stub().getPrincipalRoles(this.auth.uid) : [];
-      const hydrated: AuthContext = {
-        ...this.auth,
-        dbRoles: [...new Set([...this.auth.dbRoles, ...roles])],
-      };
+      const dbRoles = this.auth.uid ? await this.stub().getPrincipalRoles(this.auth.uid) : [];
+      const hydrated: AuthContext = { ...this.auth, dbRoles };
       if (!isDatabaseDeveloper(hydrated)) {
         throw new FlamingoError(
           "FORBIDDEN_SCOPE",
@@ -364,21 +371,12 @@ export class TenantCapability extends RpcTarget implements TenantRpcApi {
     return rpcGuard(() => this.stub().getOverview());
   }
 
-  createDatabase(input: {
-    name: string;
-    id?: string;
-    idempotencyKey?: string;
-    template?: string;
-  }): Promise<DatabaseMeta> {
-    return rpcGuard(() =>
-      input.template
-        ? createDatabaseFromTemplate(this.env, this.auth, { template: input.template, name: input.name, id: input.id })
-        : this.stub().createDatabase({ name: input.name, id: input.id, ownerId: this.auth.uid }),
-    );
+  createDatabase(input: CreateDatabaseInput): Promise<DatabaseMeta> {
+    return rpcGuard(() => createDatabase(this.env, this.auth, input));
   }
 
   listTemplates(): Promise<DatabaseTemplateInfo[]> {
-    return rpcGuard(() => listVisibleTemplates(this.env, this.auth));
+    return rpcGuard(() => listVisibleTemplates(this.env, this.auth.tenantId));
   }
 
   deleteDatabase(input: {

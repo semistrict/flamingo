@@ -706,6 +706,17 @@ export const DatabaseTemplateInputSchema = z.object({
 });
 export type DatabaseTemplateInput = z.input<typeof DatabaseTemplateInputSchema>;
 
+/**
+ * Create a database. `name` is required unless `template` (a featured template slug or
+ * `<orgId>/<databaseId>`) is given, in which case it defaults to the template's title. An `id` that
+ * already exists returns that database unchanged, so retries with the same `id` are idempotent.
+ */
+export interface CreateDatabaseInput {
+  name?: string;
+  id?: string;
+  template?: string;
+}
+
 export interface DatabaseTemplateInfo {
   orgId: string;
   databaseId: string;
@@ -717,6 +728,8 @@ export interface DatabaseTemplateInfo {
 
 /** Everything copied out of a template database (assets are copied object-by-object in R2). */
 export interface TemplateSnapshot {
+  /** The template database's id: `$dbRef`s to it are re-pointed at the new copy (templates reference no other database). */
+  sourceDatabaseId: string;
   /** Serialized rules bundle (`{ rules, indexes, unindexedFields, fullTextFields, vectorFields }`). */
   bundle: DatabaseRulesBundle;
   records: Array<{ collection: string; id: string; data: Record<string, unknown> }>;
@@ -732,4 +745,6 @@ export interface TemplateSnapshot {
 
 /** Maximum documents a template may hold. */
 export const MAX_TEMPLATE_RECORDS = 2_000;
+/** Maximum total JSON size of a template's documents (the snapshot travels in one RPC). */
+export const MAX_TEMPLATE_DATA_BYTES = 8 * 1024 * 1024;
 

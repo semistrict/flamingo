@@ -16,6 +16,7 @@ import {
   type AssetTextEdit,
   type AuthContext,
   type BatchOperation,
+  type CreateDatabaseInput,
   type DatabaseRulesBundle,
   type QueryRequest,
   type RulesTestInput,
@@ -27,7 +28,7 @@ export interface FlamingoMcpBackend {
   tenantOverview(auth: AuthContext): Promise<unknown>;
   databaseCreate(
     auth: AuthContext,
-    input: { name: string; id?: string; idempotencyKey?: string; template?: string },
+    input: CreateDatabaseInput,
   ): Promise<unknown>;
   templatesList(auth: AuthContext): Promise<unknown>;
   databaseTemplateSet(
@@ -213,14 +214,13 @@ export function createFlamingoMcpServer({ backend, auth }: CreateFlamingoMcpOpti
       {
         title: "Create Database",
         description:
-          "Provision a new isolated database in the organization. Pass `template` (a template slug such as `agent-board`, or `<orgId>/<databaseId>` from templates_list) to copy that template's rules, settings, documents and assets into it.",
+          "Provision a new isolated database in the organization. Pass `template` (a template slug such as `agent-board`, or `<orgId>/<databaseId>` from templates_list) to copy that template's rules, settings, documents and assets into it; `name` then defaults to the template's title. Pass your own `id` to make retries safe: an existing `id` returns that database unchanged.",
         inputSchema: z.object({
-          name: z.string().min(1).max(64),
+          name: z.string().min(1).max(64).optional(),
           id: z.string().min(1).max(64).optional(),
-          idempotencyKey: z.string().min(1).optional(),
           template: z.string().min(1).optional(),
         }),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       },
       wrap("database_create", (args) => backend.databaseCreate(auth, args)),
     );

@@ -289,11 +289,17 @@ export class OrgDO extends DurableObject<Env> {
    * Initializes the corresponding DatabaseDO via Workers RPC and automatically grants
    * the creating user/principal the database-scoped `owner` role.
    */
-  async createDatabase(input: {
+  /** Create a database, or return the existing one when `id` is already taken. */
+  async createDatabase(input: { name: string; ownerId: string | null; id?: string }): Promise<DatabaseMeta> {
+    return (await this.provisionDatabase(input)).database;
+  }
+
+  /** Like `createDatabase`, but says whether this call created the database (`created: false` = `id` existed). */
+  async provisionDatabase(input: {
     name: string;
     ownerId: string | null;
     id?: string;
-  }): Promise<DatabaseMeta> {
+  }): Promise<{ database: DatabaseMeta; created: boolean }> {
     const meta = this.getMetaOrThrow();
     const dbId = input.id ?? createId("database");
     const now = new Date().toISOString();
@@ -307,11 +313,14 @@ export class OrgDO extends DurableObject<Env> {
 
     if (existing) {
       return {
-        id: existing.id,
-        tenantId: meta.tenant_id,
-        name: existing.name,
-        ownerId: existing.owner_id,
-        createdAt: existing.created_at,
+        database: {
+          id: existing.id,
+          tenantId: meta.tenant_id,
+          name: existing.name,
+          ownerId: existing.owner_id,
+          createdAt: existing.created_at,
+        },
+        created: false,
       };
     }
 
@@ -333,11 +342,8 @@ export class OrgDO extends DurableObject<Env> {
     );
 
     return {
-      id: dbId,
-      tenantId: meta.tenant_id,
-      name: input.name,
-      ownerId: input.ownerId,
-      createdAt: now,
+      database: { id: dbId, tenantId: meta.tenant_id, name: input.name, ownerId: input.ownerId, createdAt: now },
+      created: true,
     };
   }
 
@@ -391,10 +397,13 @@ export class OrgDO extends DurableObject<Env> {
 
   /* ----------------------------- Templates ----------------------------- */
 
-  /** Mark one of this organization's databases as a template (or stop it being one with `null`). */
+  /**
+   * Mark one of this organization's databases as a template (or stop it being one with `null`).
+   * Without `visibility` an existing template keeps its own and a new one is shared with the org.
+   */
   async setDatabaseTemplate(
     databaseId: string,
-    template: { title: string; description: string; visibility: TemplateVisibility } | null,
+    template: { title: string; description: string; visibility?: TemplateVisibility } | null,
   ): Promise<DatabaseTemplateInfo | null> {
     const exists = this.ctx.storage.sql
       .exec<{ id: string }>("SELECT id FROM _databases WHERE id = ?", databaseId)
@@ -410,7 +419,7 @@ export class OrgDO extends DurableObject<Env> {
       databaseId,
       template.title,
       template.description,
-      template.visibility,
+      template.visibility ?? this.templatesSync(databaseId)[0]?.visibility ?? "org",
       new Date().toISOString(),
     );
     return this.getDatabaseTemplate(databaseId);

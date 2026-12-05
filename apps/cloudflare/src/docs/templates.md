@@ -11,25 +11,28 @@ The new database is yours: you are its owner, its documents are owned by you, an
 
 ## Start From a Template
 
-- **One click:** template buttons in these docs (like **[Use the Agent Board template →](/templates/agent-board/use)**) create the copy and open it in the Database Inspector. You'll be asked to sign in first if needed; the copy goes into your active organization.
+- **One click:** template buttons in these docs (like **[Use the Agent Board template →](/templates/agent-board/use)**) create the copy and open it in the Database Inspector. You'll be asked to sign in first if needed, and to confirm when you arrive from outside Flamingo; the copy goes into your active organization.
+- **From the console:** under **Databases**, pick a template in **Start from** before you create the database. The name defaults to the template's title.
 - **From an agent:** call `templates_list` to see what's available, then `database_create`:
 
 ```json
 { "tool": "database_create", "arguments": { "name": "agent-board", "template": "agent-board" } }
 ```
 
-`template` is either a featured template's short name (like `agent-board`) or the `orgId/databaseId` shown by `templates_list`.
+`template` is either a featured template's short name (like `agent-board`) or the `orgId/databaseId` shown by `templates_list`; `name` is optional and defaults to the template's title. To retry safely, pass your own `id`: if that database already exists you get it back unchanged.
 
 - **From the SDK:** `await client.tenant.createDatabase({ name: "agent-board", template: "agent-board" })`.
 
 ## Share Your Own Database as a Template
 
-Owners and developers can make any database a template for everyone in their organization:
+Owners and developers can make any database a template for everyone in their organization. In the console, open the database and use its **Template** tab: give it a title and description, then **Share with organization**. Databases you share show a **Template** badge in your database list.
+
+From an agent:
 
 ```json
 { "tool": "database_template_set", "arguments": { "databaseId": "db_...", "template": { "title": "Support inbox", "description": "Tickets, macros and an agent triage queue." } } }
 ```
 
-Pass `"template": null` to stop sharing it. Organization templates are visible only to your organization; Flamingo also features a few public templates that anyone can use.
+Pass `"template": null` (or **Stop sharing**) to stop sharing it. Organization templates are visible only to your organization; Flamingo also features a few public templates that anyone can use. Editing a public template's title or description keeps it public.
 
-A few things are never copied: who has which database role, agent sessions, and history. Templates can hold up to 2,000 documents and cannot contain `$identity` values (they are sealed to the database that created them).
+A few things are never copied: who has which database role, agent sessions, history, and `$secret` values. Templates can hold up to 2,000 documents (8 MiB of JSON; files are copied separately and don't count), cannot contain `$identity` values (they are sealed to the database that created them), and are self-contained: a `$dbRef` to the template itself points at each copy, and one to any other database blocks copying.

@@ -15,10 +15,24 @@ import {
   type RulesValue,
 } from "./values.ts";
 
-/** Limits: expressions per evaluation, function call depth, and document reads. */
+/** Limits: expressions per evaluation, function call depth, and distinct documents read per request. */
 export const MAX_EXPRESSIONS = 1_000;
 export const MAX_CALL_DEPTH = 20;
 export const MAX_DOCUMENT_ACCESS = 10;
+
+/**
+ * A path segment whose value is unknown: checking a query that matched no documents binds the
+ * document-ID wildcard to it. Reading a variable bound to it is an evaluation error, so a condition
+ * that depends on the ID is inconclusive instead of definitively `false`. (`\0` never appears in
+ * a real document ID.)
+ */
+export const UNKNOWN_SEGMENT = "\u0000unknown";
+const UNKNOWN_VALUE: unique symbol = Symbol("unknown");
+
+/** The value a match wildcard binds for a path segment (`UNKNOWN_SEGMENT` binds an unknown). */
+export function segmentValue(segment: string): RulesValue {
+  return segment === UNKNOWN_SEGMENT ? (UNKNOWN_VALUE as unknown as RulesValue) : segment;
+}
 
 /** Reads documents for `get()`, `exists()`, `getAfter()`, and `existsAfter()`. */
 export interface DocumentReader {
@@ -71,8 +85,30 @@ export class Scope {
 /** Mutable per-evaluation budget shared by every expression of one `allow` evaluation. */
 export class EvalBudget {
   expressions = 0;
-  documentAccess = 0;
   callDepth = 0;
+}
+
+/**
+ * `get()` / `exists()` accounting for one request: at most `MAX_DOCUMENT_ACCESS` distinct
+ * documents, each read once (repeats are served from the cache). A query shares one across the
+ * evaluations of all the documents it matches.
+ */
+export class DocumentAccess {
+  private readonly cache = new Map<string, RulesValue>();
+
+  read(reader: DocumentReader, path: RulesPath, after: boolean, pos: RulesSourcePos | undefined): RulesValue {
+    const key = `${after ? "after" : "before"}:${path.toString()}`;
+    if (this.cache.has(key)) return this.cache.get(key)!;
+    if (this.cache.size >= MAX_DOCUMENT_ACCESS) {
+      throw new RulesEvalError(
+        `Exceeded the limit of ${MAX_DOCUMENT_ACCESS} documents read with get()/exists() per request`,
+        pos,
+      );
+    }
+    const doc = reader.read(path, after, pos);
+    this.cache.set(key, doc);
+    return doc;
+  }
 }
 
 /**
@@ -83,6 +119,7 @@ export class Evaluator {
   constructor(
     private readonly reader: DocumentReader,
     private readonly budget: EvalBudget = new EvalBudget(),
+    private readonly access: DocumentAccess = new DocumentAccess(),
   ) {}
 
   evaluate(expr: RulesExpr, scope: Scope): RulesValue {
@@ -117,6 +154,9 @@ export class Evaluator {
       case "ident": {
         const found = scope.lookupVar(expr.name);
         if (!found.found) throw new RulesEvalError(`Unknown variable '${expr.name}'`, expr.pos);
+        if ((found.value as unknown) === UNKNOWN_VALUE) {
+          throw new RulesEvalError(`'${expr.name}' is not known for a query that matched no documents`, expr.pos);
+        }
         return found.value;
       }
       case "member":
@@ -306,14 +346,8 @@ export class Evaluator {
     if (args.length !== 1 || !(args[0] instanceof RulesPath)) {
       throw new RulesEvalError(`${name}() expects a single path argument`, pos);
     }
-    if (++this.budget.documentAccess > MAX_DOCUMENT_ACCESS) {
-      throw new RulesEvalError(
-        `Exceeded the limit of ${MAX_DOCUMENT_ACCESS} get()/exists() calls per request`,
-        pos,
-      );
-    }
     const after = name === "getAfter" || name === "existsAfter";
-    const doc = this.reader.read(args[0], after, pos);
+    const doc = this.access.read(this.reader, args[0], after, pos);
     if (name.startsWith("exists")) return doc !== null;
     if (doc === null) throw new RulesEvalError(`Document '${args[0].toString()}' does not exist`, pos);
     return doc;

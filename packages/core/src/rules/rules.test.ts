@@ -292,6 +292,22 @@ describe("rules bundles", () => {
       ok: false,
       diagnostics: [{ message: "Expected 'match' or 'function' but found 'nope'", line: 1, column: 1 }],
     });
+    // A JSON AST is held to the same size limit as source text (it is stored as its printed source).
+    const huge: RulesetAst = {
+      functions: [],
+      matches: [
+        {
+          segments: [{ kind: "literal", value: "big" }],
+          functions: [],
+          allows: [{ methods: ["read"], condition: { kind: "string", value: "x".repeat(300 * 1024) } }],
+          matches: [],
+        },
+      ],
+    };
+    expect(prepareRulesBundle({ rules: huge })).toEqual({
+      ok: false,
+      diagnostics: [{ message: "Rules source exceeds 262144 bytes" }],
+    });
   });
 
   it("resolves unindexed fields by path template", () => {
@@ -653,6 +669,62 @@ describe("rules evaluation", () => {
     expect(() => rules.assertQueryAllowed({ auth: alice, scope: "secret", collectionPath: "secret", documents: [], query })).toThrow(
       "Operation 'list' on 'secret' denied by rules: no 'allow list' statement matches 'secret'.",
     );
+  });
+
+  it("decides empty queries from what does not depend on the unknown document", () => {
+    // Listing your own document by ID: unknown until a document exists, so an empty result is allowed.
+    const own = rulesFor(`match /profiles/{uid} { allow list: if uid == request.auth.uid; }`);
+    expect(() =>
+      own.assertQueryAllowed({ auth: member("usr_alice"), scope: "profiles", collectionPath: "profiles", documents: [], query: {} }),
+    ).not.toThrow();
+    // A part that does not involve the ID still decides on its own (`unknown && false` is false).
+    const closed = rulesFor(`match /profiles/{uid} { allow list: if uid == request.auth.uid && request.time == null; }`);
+    expect(() =>
+      closed.assertQueryAllowed({ auth: member("usr_alice"), scope: "profiles", collectionPath: "profiles", documents: [], query: {} }),
+    ).toThrow("denied by rules");
+  });
+
+  it("denies empty collection-group and subtree queries only when nothing grants list", () => {
+    const query = { limit: 25 };
+    const none = rulesFor(`match /{document=**} { allow get: if true; }`);
+    expect(() =>
+      none.assertQueryAllowed({ auth: member("usr_alice"), scope: "threads", collectionPath: null, documents: [], query }),
+    ).toThrow("Operation 'list' on 'threads' denied by rules");
+    const some = rulesFor(`match /channels/{c}/threads/{t} { allow list: if request.auth != null; }`);
+    expect(() =>
+      some.assertQueryAllowed({ auth: member("usr_alice"), scope: "threads", collectionPath: null, documents: [], query }),
+    ).not.toThrow();
+  });
+
+  it("shares one get()/exists() budget across a query's documents, reading each document once", () => {
+    const projects = Array.from({ length: 11 }, (_, i) => doc(`projects/p${i}`, { open: true }));
+    const shared = doc("settings/global", { open: true });
+    const rules = rulesFor(
+      `match /tasks/{t} {
+        allow list: if get(/settings/global).data.open && get(/projects/$(resource.data.project)).data.open;
+      }`,
+      [...projects, shared],
+    );
+    const tasks = (n: number) => Array.from({ length: n }, (_, i) => doc(`tasks/t${i}`, { project: `p${i}` }));
+    const run = (documents: RulesDocument[]) => () =>
+      rules.assertQueryAllowed({ auth: member("usr_alice"), scope: "tasks", collectionPath: "tasks", documents, query: {} });
+    // settings/global (read once) + 9 projects = 10 distinct documents.
+    expect(run(tasks(9))).not.toThrow();
+    expect(run(tasks(10))).toThrow("denied by rules");
+  });
+
+  it("treats NaN as unordered instead of equal", () => {
+    expect(check("(0.0 / 0.0) <= 1.0")).toBe(false);
+    expect(check("(0.0 / 0.0) >= 1.0")).toBe(false);
+    expect(check("!((0.0 / 0.0) <= 1.0)")).toBe(false);
+  });
+
+  it("bounds the ways nested recursive wildcards can match a path", () => {
+    const rules = rulesFor(`match /{a=**} { match /{b=**} { match /{c=**} { match /{d=**} { allow get: if true; } } } }`);
+    const deep = Array.from({ length: 40 }, (_, i) => (i % 2 === 0 ? `c${i}` : `d${i}`)).join("/");
+    const result = rules.authorize({ method: "get", path: deep, auth: member("usr_alice"), resource: null });
+    expect(result.allowed).toBe(false);
+    expect(result.evaluations[0]?.error).toContain("ways to match the path");
   });
 
   it("exposes request.query on list requests", () => {

@@ -7,6 +7,7 @@ import type {
   AssetIntentResponse,
   AuthContext,
   BatchOperation,
+  CreateDatabaseInput,
   CreateSessionInput,
   DatabaseRulesBundle,
   EditRecordAssetInput,
@@ -133,16 +134,8 @@ export interface DatabaseRpcApi {
 /** Capability scoped to an OrgDO after authenticating with an OIDC JWT, OAuth 2.1 token, or API key. */
 export interface OrgRpcApi {
   overview(): Promise<OrgOverview>;
-  /**
-   * Create a database; with `template` (a featured template slug or `<orgId>/<databaseId>`),
-   * copy that template's rules, settings, documents and assets into it.
-   */
-  createDatabase(input: {
-    name: string;
-    id?: string;
-    idempotencyKey?: string;
-    template?: string;
-  }): Promise<DatabaseMeta>;
+  /** Create a database, optionally copying a template's rules, settings, documents and assets into it. */
+  createDatabase(input: CreateDatabaseInput): Promise<DatabaseMeta>;
   /** Templates this caller can instantiate: its organization's templates plus featured public ones. */
   listTemplates(): Promise<DatabaseTemplateInfo[]>;
   deleteDatabase(input: {
