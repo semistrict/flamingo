@@ -631,6 +631,10 @@ match /channels/{channelId}/threads/{threadId} {
       await expect(
         Promise.resolve(rpc(other.tenantId, other.endUserKey).createDatabase({ template: templateRef, id: importing.database.id })),
       ).rejects.toThrow("still being copied from a template");
+      // Nobody else can write to it meanwhile (a failed copy would take those writes with it).
+      await expect(
+        Promise.resolve(rpc(other.tenantId, other.endUserKey).database(importing.database.id).create("notes", { n: 1 })),
+      ).rejects.toThrow("still being copied from a template");
       await otherOrg.abortImport(importing.database.id, "tok_other");
       expect(await otherOrg.getDatabaseMeta(importing.database.id)).not.toBeNull();
       await otherOrg.finishImport(importing.database.id, "tok_1");
@@ -3336,19 +3340,19 @@ match /approvals/{approvalId} {
         })),
       );
 
+      // Each batch operation is delivered as it commits; every skipped update is reported.
+      const tightOverflows = () =>
+        frames.filter((f) => f.op === "overflow" && f.subId === "tight_1") as Array<
+          Extract<LiveQueryServerFrame, { op: "overflow" }>
+        >;
       await vi.waitFor(() => {
-        expect(frames.some((f) => f.op === "overflow" && f.subId === "tight_1")).toBe(true);
+        expect(tightOverflows().reduce((n, f) => n + f.skipped, 0)).toBe(5);
       });
       const tightEvents = frames.filter((f) => f.op === "event" && f.subId === "tight_1");
-      const tightOverflow = frames.find((f) => f.op === "overflow" && f.subId === "tight_1") as Extract<
-        LiveQueryServerFrame,
-        { op: "overflow" }
-      >;
       expect(tightEvents.length).toBe(2);
-      expect(tightOverflow.code).toBe("SUBSCRIPTION_OVERFLOW");
-      expect(tightOverflow.reason).toBe("rate_limit");
-      expect(tightOverflow.skipped).toBe(5);
-      expect(tightOverflow.resyncRequired).toBe(true);
+      for (const overflow of tightOverflows()) {
+        expect([overflow.code, overflow.reason, overflow.resyncRequired]).toEqual(["SUBSCRIPTION_OVERFLOW", "rate_limit", true]);
+      }
 
       // Test recursive queryTree via RPC directly
       const treeQuery = await rpc().query({

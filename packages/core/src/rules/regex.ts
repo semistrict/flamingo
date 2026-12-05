@@ -510,7 +510,8 @@ class Matcher {
     this.noSlots = new Int32Array(slotCount).fill(-1);
   }
 
-  private charge(steps: number): void {
+  /** Count `steps` units of work against the call's budget (matching, and replacement expansion). */
+  charge(steps: number): void {
     this.steps += steps;
     if (this.steps > MAX_REGEX_STEPS) throw new RegexLimitError();
   }
@@ -754,6 +755,8 @@ export class Regex {
     for (let from = 0; from <= input.length; ) {
       const m = matcher.find(from);
       if (!m) break;
+      // Expansion costs one step per template piece, even when the pieces are empty.
+      matcher.charge(pieces.length + 1);
       out = expandReplacement(out + input.slice(last, m[0]!), pieces, input, m);
       last = m[1]!;
       from = m[1] === m[0] ? advance(input, last) : last;

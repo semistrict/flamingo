@@ -109,6 +109,7 @@ import {
   verifySealedIdentity,
 } from "@flamingo/core";
 import type { Env } from "../env.ts";
+import { jsonError } from "../http.ts";
 import { preserveFlamingoErrors } from "./rpc-errors.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
@@ -320,6 +321,8 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly socketAuthCache = new Map<string, AuthContext>();
   private readonly pendingSnapshots = new Map<string, PendingSnapshot>();
   private dispatchChain: Promise<void> = Promise.resolve();
+  /** Callers running a template copy into this database, with the copy's token. */
+  private readonly importers = new WeakMap<AuthContext, string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -565,7 +568,26 @@ export class DatabaseDO extends DurableObject<Env> {
         `Caller tenant '${auth.tenantId}' does not match database owner '${meta.tenantId}'.`,
       );
     }
+    this.assertNotImportingSync(auth);
     return meta;
+  }
+
+  /**
+   * While a template is being copied in, only that copy may touch the database: anything else
+   * written now could be lost if the copy fails and the database is removed again.
+   */
+  private assertNotImportingSync(auth: AuthContext | null): void {
+    const token = this.getMetaValue("import_token");
+    if (token && (auth === null || this.importers.get(auth) !== token)) {
+      throw new FlamingoError("VERSION_CONFLICT", "This database is still being copied from a template.", {
+        hint: "Wait a moment and retry: it opens as soon as the copy is complete.",
+      });
+    }
+  }
+
+  /** The unfinished template copy this database is waiting for, if any. */
+  async pendingImportToken(): Promise<string | null> {
+    return this.getMetaValue("import_token");
   }
 
   /**
@@ -596,6 +618,8 @@ export class DatabaseDO extends DurableObject<Env> {
     databaseId: string;
     name: string;
     ownerId: string | null;
+    /** Opens the database only once the template copy holding this token completes. */
+    importToken?: string;
   }): Promise<{ initialized: true; databaseId: string }> {
     const now = new Date().toISOString();
     const [sealKeyJwk, dbKeypair] = await Promise.all([
@@ -615,6 +639,7 @@ export class DatabaseDO extends DurableObject<Env> {
       this.setMetaValue("quota_resets_at", now);
       this.setMetaValue("rules_version", "1");
       this.setMetaValue("index_format", String(INDEX_FORMAT_VERSION));
+      if (input.importToken) this.setMetaValue("import_token", input.importToken);
       this.setMetaValue("identity_seal_key_jwk", JSON.stringify(sealKeyJwk));
       this.setMetaValue("db_signing_pub_jwk", JSON.stringify(dbKeypair.publicKeyJwk));
       this.setMetaValue("db_signing_priv_jwk", JSON.stringify(dbKeypair.privateKeyJwk));
@@ -1036,6 +1061,25 @@ export class DatabaseDO extends DurableObject<Env> {
   async instantiateFromTemplate(
     auth: AuthContext,
     snapshot: TemplateSnapshot,
+    importToken: string,
+  ): Promise<{ records: number; assets: number }> {
+    if (this.getMetaValue("import_token") !== importToken) {
+      throw new FlamingoError("VERSION_CONFLICT", "This database is not waiting for this template copy.");
+    }
+    // This caller (this exact object) is the copy the database is waiting for.
+    this.importers.set(auth, importToken);
+    try {
+      const result = await this.copyTemplate(auth, snapshot);
+      this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'import_token' AND v = ?", importToken);
+      return result;
+    } finally {
+      this.importers.delete(auth);
+    }
+  }
+
+  private async copyTemplate(
+    auth: AuthContext,
+    snapshot: TemplateSnapshot,
   ): Promise<{ records: number; assets: number }> {
     const meta = this.assertTenant(auth);
     this.assertDeveloper(auth, "instantiate a template into this database");
@@ -1135,13 +1179,24 @@ export class DatabaseDO extends DurableObject<Env> {
     const reqHash = opts?.idempotencyKey ? await sha256Hex(serialized) : null;
     const now = new Date().toISOString();
 
+    let result: { version: number };
     try {
-      return this.applyRulesBundleSync(prepared.bundle, serialized, now, opts?.idempotencyKey ?? null, reqHash);
+      result = this.applyRulesBundleSync(prepared.bundle, serialized, now, opts?.idempotencyKey ?? null, reqHash);
     } catch (err) {
       // The transaction rolled back; the in-memory rules must not outlive it.
       this.cachedRules = null;
       throw err;
     }
+    // The new rules are in force; rebuilding indexes for new field settings is separate work, so
+    // it can never hold a rules change back. Until it completes, queries scan instead.
+    if (!this.indexesCurrentSync()) {
+      try {
+        this.ctx.storage.transactionSync(() => this.reindexAllRecordsSync());
+      } catch (err) {
+        console.error("Index rebuild failed; queries keep scanning until the next rules apply.", err);
+      }
+    }
+    return result;
   }
 
   private applyRulesBundleSync(
@@ -1165,15 +1220,14 @@ export class DatabaseDO extends DurableObject<Env> {
         now,
       );
       this.setMetaValue("rules_version", String(nextVersion));
-      // Set before re-indexing: the index writers read the active field settings from it.
       this.cachedRules = { version: nextVersion, bundle: next };
 
-      // Rebuild every index when the field settings that shape them changed (indexes are
-      // query candidate sets: a stale one could hide matching documents).
+      // New field settings make the existing index entries stale (indexes are query candidate
+      // sets: a stale one could hide matching documents); queries scan until they are rebuilt.
       const indexSignature = (b: PreparedRulesBundle) =>
         JSON.stringify([b.unindexedFields, b.fullTextFields, b.vectorFields]);
-      if (indexSignature(cur.bundle) !== indexSignature(next) || !this.indexesCurrentSync()) {
-        this.reindexAllRecordsSync();
+      if (indexSignature(cur.bundle) !== indexSignature(next)) {
+        this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'index_format'");
       }
 
       const result = { version: nextVersion };
@@ -2504,7 +2558,7 @@ export class DatabaseDO extends DurableObject<Env> {
     for (let after = ""; ; ) {
       const rows = this.ctx.storage.sql
         .exec<{ path: string; id: string; collection_path: string; collection_name: string; data_json: string }>(
-          "SELECT path, id, collection_path, collection_name, data_json FROM _records WHERE path > ? ORDER BY path LIMIT 200",
+          "SELECT path, id, collection_path, collection_name, data_json FROM _records WHERE path > ? ORDER BY path LIMIT 25",
           after,
         )
         .toArray();
@@ -2612,7 +2666,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     rawCollection: string,
     rawData: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string; _deferLiveChanges?: LiveQueryChange[] },
+    opts?: { id?: string; idempotencyKey?: string },
   ): Promise<RecordEnvelope> {
     const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
@@ -2736,11 +2790,8 @@ export class DatabaseDO extends DurableObject<Env> {
         before: null,
         after: record,
       };
-      if (opts?._deferLiveChanges) {
-        opts._deferLiveChanges.push(change);
-      } else {
-        await this.dispatchLiveQueryChanges([change]);
-      }
+      // Queued for delivery at the commit, so listeners see changes in `seq` order.
+      await this.dispatchLiveQueryChanges([change]);
     }
     return this.expandRecordAssets(record, hydrated);
   }
@@ -2752,7 +2803,6 @@ export class DatabaseDO extends DurableObject<Env> {
     opts?: {
       ifVersion?: number;
       idempotencyKey?: string;
-      _deferLiveChanges?: LiveQueryChange[];
       /** Runs inside the write transaction (after version checks); throwing aborts the update. */
       _inTransaction?: (current: RecordEnvelope) => void;
     },
@@ -2906,11 +2956,8 @@ export class DatabaseDO extends DurableObject<Env> {
         before,
         after,
       };
-      if (opts?._deferLiveChanges) {
-        opts._deferLiveChanges.push(change);
-      } else {
-        await this.dispatchLiveQueryChanges([change]);
-      }
+      // Queued for delivery at the commit, so listeners see changes in `seq` order.
+      await this.dispatchLiveQueryChanges([change]);
     }
     return this.expandRecordAssets(after, hydrated);
   }
@@ -2918,7 +2965,7 @@ export class DatabaseDO extends DurableObject<Env> {
   async deleteRecord(
     auth: AuthContext,
     rawPath: string,
-    opts?: { ifVersion?: number; idempotencyKey?: string; _deferLiveChanges?: LiveQueryChange[] },
+    opts?: { ifVersion?: number; idempotencyKey?: string },
   ): Promise<{ deleted: true; path: string }> {
     const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
@@ -3074,9 +3121,7 @@ export class DatabaseDO extends DurableObject<Env> {
       before: item.before,
       after: item.after,
     }));
-    if (opts?._deferLiveChanges) {
-      opts._deferLiveChanges.push(...liveChanges);
-    } else if (liveChanges.length > 0) {
+    if (liveChanges.length > 0) {
       await this.dispatchLiveQueryChanges(liveChanges);
     }
     return result;
@@ -3407,6 +3452,11 @@ export class DatabaseDO extends DurableObject<Env> {
       auth: hydrated,
       scope: collectionPath ?? (cleanPrefix || "*"),
       collectionPath,
+      ...(req.collectionGroup
+        ? { span: { kind: "group" as const, collectionId: req.collection } }
+        : req.recursive
+          ? { span: { kind: "subtree" as const, prefix: cleanPrefix || "*" } }
+          : {}),
       documents: matched,
       query: { limit: clampQueryLimit(req.limit), orderBy: req.orderBy },
     });
@@ -3459,35 +3509,28 @@ export class DatabaseDO extends DurableObject<Env> {
       if (hit) return hit;
     }
 
+    // Each operation commits on its own and queues its LiveQuery changes as it commits.
     const results: unknown[] = [];
-    const batchChanges: LiveQueryChange[] = [];
     for (const opItem of operations) {
       if (opItem.op === "create") {
         results.push(
           await this.createRecord(auth, opItem.collection, opItem.data, {
             id: opItem.id,
-            _deferLiveChanges: batchChanges,
           }),
         );
       } else if (opItem.op === "update") {
         results.push(
           await this.updateRecord(auth, opItem.path, opItem.data, {
             ifVersion: opItem.ifVersion,
-            _deferLiveChanges: batchChanges,
           }),
         );
       } else {
         results.push(
           await this.deleteRecord(auth, opItem.path, {
             ifVersion: opItem.ifVersion,
-            _deferLiveChanges: batchChanges,
           }),
         );
       }
-    }
-
-    if (batchChanges.length > 0) {
-      await this.dispatchLiveQueryChanges(batchChanges);
     }
 
     const out = { results };
@@ -4089,6 +4132,11 @@ export class DatabaseDO extends DurableObject<Env> {
       return new Response("Expected WebSocket upgrade", { status: 426 });
     }
     const meta = this.getMetaOrThrow();
+    try {
+      this.assertNotImportingSync(null);
+    } catch (err) {
+      return jsonError(err);
+    }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
     const socketId = createId("key");
@@ -4265,8 +4313,8 @@ export class DatabaseDO extends DurableObject<Env> {
       const snapshotSeq = this.getMetaOrThrow().seq;
       const subKey = `${attachment.socketId}:${frame.subId}`;
 
-      // The subscription only ever receives changes after `after_seq`: those the snapshot (or the
-      // replay from `afterSeq`) does not already cover.
+      // Live delivery starts after `after_seq`, the state at registration: the snapshot covers
+      // everything up to it, and an `afterSeq` resume replays exactly (afterSeq, after_seq].
       const queryHash = computeQueryHash(normalizedCol, isGroup, frame.where, isRecursive);
       this.ctx.storage.sql.exec(
         `INSERT OR REPLACE INTO _live_subscriptions
@@ -4281,7 +4329,7 @@ export class DatabaseDO extends DurableObject<Env> {
         queryHash,
         JSON.stringify({ where: frame.where, orderBy: frame.orderBy, limit: frame.limit }),
         Date.now(),
-        frame.afterSeq ?? snapshotSeq,
+        snapshotSeq,
       );
       this.subRateState.delete(subKey);
       // A new registration under this subId supersedes any snapshot still being prepared for an older one.
@@ -4320,8 +4368,9 @@ export class DatabaseDO extends DurableObject<Env> {
               before_json: string | null;
               after_json: string | null;
             }>(
-              "SELECT seq, collection_path, collection_name, before_json, after_json FROM _change_log WHERE seq > ? ORDER BY seq ASC",
+              "SELECT seq, collection_path, collection_name, before_json, after_json FROM _change_log WHERE seq > ? AND seq <= ? ORDER BY seq ASC",
               frame.afterSeq,
+              snapshotSeq,
             )
             .toArray();
           const replayChanges: LiveQueryChange[] = [];
@@ -4347,6 +4396,7 @@ export class DatabaseDO extends DurableObject<Env> {
             await this.dispatchLiveQueryChanges(replayChanges, {
               onlySocketId: attachment.socketId,
               onlySubId: frame.subId,
+              replay: true,
             });
           }
         }
@@ -4475,7 +4525,7 @@ export class DatabaseDO extends DurableObject<Env> {
    */
   private dispatchLiveQueryChanges(
     changes: readonly LiveQueryChange[],
-    filter?: { onlySocketId?: string; onlySubId?: string },
+    filter?: { onlySocketId?: string; onlySubId?: string; replay?: boolean },
   ): Promise<void> {
     // One dispatch at a time, in call order: events reach every listener in `seq` order even
     // when asset expansion takes longer for some of them.
@@ -4486,7 +4536,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   private async dispatchLiveQueryChangesNow(
     changes: readonly LiveQueryChange[],
-    filter?: { onlySocketId?: string; onlySubId?: string },
+    filter?: { onlySocketId?: string; onlySubId?: string; replay?: boolean },
   ): Promise<void> {
     if (changes.length === 0) return;
     const liveSockets = this.ctx.getWebSockets();
@@ -4539,7 +4589,7 @@ export class DatabaseDO extends DurableObject<Env> {
       for (const sub of subs) {
         if (filter?.onlySocketId && sub.socket_id !== filter.onlySocketId) continue;
         if (filter?.onlySubId && sub.sub_id !== filter.onlySubId) continue;
-        if (seq <= sub.after_seq) continue;
+        if (!filter?.replay && seq <= sub.after_seq) continue;
 
         const target = socketById.get(sub.socket_id);
         if (!target) continue;

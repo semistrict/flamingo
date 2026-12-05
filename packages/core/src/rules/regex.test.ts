@@ -247,3 +247,12 @@ describe("Regex replace output", () => {
     expect(replace("(a)", "a", "$1".repeat(200_000)).length).toBe(200_000);
   });
 });
+
+describe("Regex replace work", () => {
+  it("charges replacement expansion to the step budget, even when it adds nothing", () => {
+    // ~3000 empty matches: cheap to find, but each expands a 1000-piece template of empty captures.
+    const input = "a".repeat(3000);
+    expect(replace("(x?)", input, "$1")).toBe(input);
+    expect(() => replace("(x?)", input, "$1".repeat(1000))).toThrow(RegexLimitError);
+  });
+});

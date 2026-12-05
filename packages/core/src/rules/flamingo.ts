@@ -17,9 +17,10 @@ import {
 import {
   compileRules,
   documentRulesPath,
-  evaluateListAnywhere,
+  evaluateListForSpan,
   evaluateRules,
   type CompiledRules,
+  type QuerySpan,
   type RulesDecision,
 } from "./engine.ts";
 import { DocumentAccess, UNKNOWN_SEGMENT, type DocumentReader } from "./evaluate.ts";
@@ -153,6 +154,8 @@ export class DatabaseRules {
     scope: string;
     /** The single collection queried, if any; used to decide queries that match no documents. */
     collectionPath: string | null;
+    /** For collection-group and subtree queries: what they span (decides when they match nothing). */
+    span?: QuerySpan;
     documents: readonly RulesDocument[];
     query: AuthorizeInput["query"];
   }): void {
@@ -194,10 +197,11 @@ export class DatabaseRules {
       if (!couldAllow) throw denied(input.scope, decision.evaluations);
     }
     // Collection groups and subtrees span paths of any depth, so no single probe stands for them:
-    // with no matches they are denied only when no `allow list` anywhere could hold.
+    // with no matches they are denied unless an `allow list` for a path in the span could hold.
     if (input.documents.length === 0 && input.collectionPath === null) {
-      const decision = evaluateListAnywhere(
+      const decision = evaluateListForSpan(
         this.compiled,
+        input.span ?? { kind: "subtree", prefix: "*" },
         { auth: authToRulesValue(input.auth), time: RulesTimestamp.fromMillis(Date.now()), query: rulesQuery(input.query) },
         this.reader(null, null, null),
         access,

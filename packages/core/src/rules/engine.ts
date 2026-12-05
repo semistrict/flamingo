@@ -285,35 +285,63 @@ export function evaluateRules(
   return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(), access));
 }
 
+/** What a query that matched no documents could have matched: a collection group or a subtree. */
+export type QuerySpan = { kind: "group"; collectionId: string } | { kind: "subtree"; prefix: string };
+
 /**
- * For a query spanning paths of any shape (a collection group or a subtree) that matched no
- * documents: evaluate every `allow list` in the ruleset with every wildcard (and the path)
- * unknown and no `resource`. A condition that is `true`, or that depends on the unknowns
- * (an evaluation error), could admit some document; definitively `false` ones cannot.
+ * For a collection-group or subtree query that matched no documents: evaluate the `allow list`
+ * statements of every match block that some document in the span could reach, with the document
+ * path's unknown segments (and so its wildcards) unknown and no `resource`. A condition that is
+ * `true`, or that depends on the unknowns (an evaluation error), could admit some document;
+ * definitively `false` ones cannot, and rules for paths outside the span never count.
  */
-export function evaluateListAnywhere(
+export function evaluateListForSpan(
   rules: CompiledRules,
+  span: QuerySpan,
   request: Omit<RulesRequest, "method" | "path" | "resource" | "requestResource">,
   reader: DocumentReader,
   access: DocumentAccess = new DocumentAccess(),
 ): RulesDecision {
-  const listRequest: RulesRequest = { ...request, method: "list", path: UNKNOWN_SEGMENT, resource: null, requestResource: null };
   const candidates: MatchedAllow[] = [];
-  const walk = (blocks: readonly RulesMatchBlock[], parentScope: Scope, parentPath: string): void => {
-    for (const block of blocks) {
-      const matchPath = parentPath + formatMatchPath(block.segments);
-      const scope = new Scope(parentScope);
-      for (const seg of block.segments) if (seg.kind !== "literal") scope.define(seg.name, segmentValue(UNKNOWN_SEGMENT));
-      for (const fn of block.functions) scope.declare(fn);
-      for (const allow of block.allows) {
-        if (allow.methods.some((m) => METHOD_EXPANSION[m].includes("list"))) out(allow, scope, matchPath);
-      }
-      walk(block.matches, scope, matchPath);
+  const budget = { bindings: 0 };
+  try {
+    for (const segments of spanPaths(span, maxPatternDepth(rules.ast.matches))) {
+      const path = segments.join("/");
+      const listRequest: RulesRequest = { ...request, method: "list", path, resource: null, requestResource: null };
+      const root = rootScope(rules, listRequest, documentRulesPath(path));
+      collectMatchingAllows(rules.ast.matches, segments, root, "", "list", candidates, budget);
     }
-  };
-  const out = (allow: RulesAllowStatement, scope: Scope, match: string) => candidates.push({ allow, scope, match });
-  walk(rules.ast.matches, rootScope(rules, listRequest, documentRulesPath(UNKNOWN_SEGMENT)), "");
+  } catch (err) {
+    if (!(err instanceof MatchLimitExceeded)) throw err;
+    return { allowed: false, evaluations: [{ match: "/", methods: [], result: false, error: err.message }] };
+  }
   return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(), access));
+}
+
+/** Longest chain of path-pattern segments through nested match blocks. */
+function maxPatternDepth(blocks: readonly RulesMatchBlock[]): number {
+  return Math.max(0, ...blocks.map((b) => b.segments.length + maxPatternDepth(b.matches)));
+}
+
+/**
+ * Representative document paths of a span, as segments with unknown IDs: every document depth up
+ * to what the rules can tell apart (a deeper path only matches what a recursive wildcard
+ * already matches at a shallower one).
+ */
+function spanPaths(span: QuerySpan, ruleDepth: number): string[][] {
+  const maxLength = Math.min(64, ruleDepth + 2 + ((ruleDepth + 2) % 2));
+  const unknown = (n: number) => Array.from({ length: n }, () => UNKNOWN_SEGMENT);
+  const paths: string[][] = [];
+  if (span.kind === "group") {
+    for (let length = 2; length <= maxLength; length += 2) paths.push([...unknown(length - 2), span.collectionId, UNKNOWN_SEGMENT]);
+    return paths;
+  }
+  const prefix = span.prefix === "*" || span.prefix === "" ? [] : span.prefix.split("/");
+  // A document prefix is itself in its subtree.
+  for (let length = Math.max(prefix.length, 1); length <= Math.max(maxLength, prefix.length + 2); length++) {
+    if (length % 2 === 0) paths.push([...prefix, ...unknown(length - prefix.length)]);
+  }
+  return paths;
 }
 
 function rootScope(rules: CompiledRules, request: RulesRequest, docPath: RulesPath): Scope {

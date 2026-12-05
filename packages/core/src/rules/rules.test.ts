@@ -694,6 +694,31 @@ describe("rules evaluation", () => {
     expect(() =>
       some.assertQueryAllowed({ auth: member("usr_alice"), scope: "threads", collectionPath: null, documents: [], query }),
     ).not.toThrow();
+    // Rules for paths outside the queried group don't count.
+    const elsewhere = rulesFor(`match /public/{id} { allow list: if true; }`);
+    const groupQuery = (rules: DatabaseRules, collectionId: string) => () =>
+      rules.assertQueryAllowed({
+        auth: member("usr_alice"),
+        scope: collectionId,
+        collectionPath: null,
+        span: { kind: "group", collectionId },
+        documents: [],
+        query,
+      });
+    expect(groupQuery(elsewhere, "secrets")).toThrow("Operation 'list' on 'secrets' denied by rules");
+    expect(groupQuery(elsewhere, "public")).not.toThrow();
+    expect(groupQuery(some, "threads")).not.toThrow();
+    const subtree = (prefix: string) => () =>
+      some.assertQueryAllowed({
+        auth: member("usr_alice"),
+        scope: prefix,
+        collectionPath: null,
+        span: { kind: "subtree", prefix },
+        documents: [],
+        query,
+      });
+    expect(subtree("channels/c1")).not.toThrow();
+    expect(subtree("private")).toThrow("denied by rules");
     // A list rule that can never hold is no grant (it would otherwise reveal whether data exists).
     const denyAll = rulesFor(`match /{document=**} { allow list: if false; allow list: if request.auth.uid == 'nobody'; }`);
     expect(() =>

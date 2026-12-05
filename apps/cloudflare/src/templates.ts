@@ -121,6 +121,7 @@ async function createDatabaseFromTemplate(
     await env.DATABASE_DO.getByName(doNames.database(caller.tenantId, database.id)).instantiateFromTemplate(
       caller,
       snapshot,
+      importToken,
     );
   } catch (err) {
     // Only this unfinished copy is removed, never a database that replaced it.
