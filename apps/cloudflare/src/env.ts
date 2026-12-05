@@ -23,7 +23,7 @@ export interface Env {
   BOUNCER_ISSUER?: string;
   BOUNCER_ADMINS?: string;
   BOUNCER_ORGS?: string;
-  /** Optional 32-byte FIPS 204 ML-DSA-65 seed (`bqs_...`) for Post-Quantum `Bouncer-PQ` origin auth. */
+  /** 32-byte FIPS 204 ML-DSA-65 origin key seed (`bqs_...`); its public key is published at `/.well-known/bouncer.json`. */
   BOUNCER_ORIGIN_SEED?: string;
   /** Optional explicit key ID (`kid`) for `BOUNCER_ORIGIN_SEED` (defaults to `pq_<sha256(pk).slice(0,12)>`). */
   BOUNCER_ORIGIN_KID?: string;

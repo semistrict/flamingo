@@ -4,7 +4,7 @@ import {
   claimsToUser,
   DEFAULT_BOUNCER_ISSUER,
   hashAdminEmail,
-  verifyAccessToken,
+  verifyIdToken,
   type BouncerAccessTokenClaims,
   type BouncerAuthResult,
   type BouncerIdTokenClaims,
@@ -100,6 +100,20 @@ function getBouncerAdmins(env: Env): string[] {
     .filter(Boolean);
 }
 
+const adminHashCache = new Map<string, Promise<string[]>>();
+
+/** `hashAdminEmail(origin, email)` for every `BOUNCER_ADMINS` email: the `admin_hash` values Bouncer may sign. */
+function getBouncerAdminHashes(env: Env, origin: string): Promise<string[]> {
+  const admins = getBouncerAdmins(env);
+  const cacheKey = JSON.stringify([origin, admins]);
+  let hashes = adminHashCache.get(cacheKey);
+  if (!hashes) {
+    hashes = Promise.all(admins.map((email) => hashAdminEmail(origin, email)));
+    adminHashCache.set(cacheKey, hashes);
+  }
+  return hashes;
+}
+
 /**
  * Superadmin = a Bouncer user whose verified ID or access token carries an `admin_hash` matching
  * one of the `BOUNCER_ADMINS` emails (`hashAdminEmail(origin, email)`), so the email itself never
@@ -111,8 +125,8 @@ export async function isBouncerSuperadmin(
   origin: string,
 ): Promise<boolean> {
   if (!identity.adminHash || identity.issuer !== getBouncerIssuerUrl(env)) return false;
-  for (const email of getBouncerAdmins(env)) {
-    if (await timingSafeEqualStrings(await hashAdminEmail(origin, email), identity.adminHash)) {
+  for (const hash of await getBouncerAdminHashes(env, origin)) {
+    if (await timingSafeEqualStrings(hash, identity.adminHash)) {
       return true;
     }
   }
@@ -221,10 +235,14 @@ export async function verifyBouncerIdToken(
   const client = getBouncerClient(env, origin);
   // Bind to this app's own Bouncer config: anyone can mint ID tokens for this origin under a
   // config or policy they made up, with roles and admin_hash of their choosing.
-  return bouncerAuth(
-    "Bouncer ID token",
-    client.getConfigId().then((expectedConfigId) => client.verifyIdToken(idToken, { expectedConfigId })),
-  );
+  const verify = async () =>
+    verifyIdToken(idToken, {
+      issuer: client.issuer,
+      audience: client.clientId,
+      expectedConfigId: await client.getConfigId(),
+      expectedAdminHashes: await getBouncerAdminHashes(env, origin),
+    });
+  return bouncerAuth("Bouncer ID token", verify());
 }
 
 /**
@@ -239,14 +257,20 @@ export async function verifyBouncerAccessToken(
   if (!expectedResource) {
     throw new FlamingoError("UNAUTHENTICATED", "Expected resource URI is required to verify access token.");
   }
+  const origin = new URL(expectedResource).origin;
+  const client = getBouncerClient(env, origin);
   const claims = await bouncerAuth(
     "Bouncer access token",
-    verifyAccessToken(accessToken, { issuer: getBouncerIssuerUrl(env), resource: expectedResource }),
+    client.verifyAccessToken(accessToken, {
+      resource: expectedResource,
+      expectedAdminHashes: await getBouncerAdminHashes(env, origin),
+    }),
   );
   // User tokens must come from this app's own Bouncer config, which is what binds their roles,
-  // permissions and admin_hash; agent (client_credentials) tokens carry no config_id.
+  // permissions and admin_hash. Agent (client_credentials) tokens carry no config_id, so the
+  // binding can't go in the SDK options above, which apply to both.
   if (claims.actor_type !== "agent") {
-    const expectedConfigId = await getBouncerClient(env, new URL(expectedResource).origin).getConfigId();
+    const expectedConfigId = await client.getConfigId();
     if (claims.config_id !== expectedConfigId) {
       throw new FlamingoError(
         "UNAUTHENTICATED",

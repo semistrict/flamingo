@@ -20,6 +20,8 @@ export default defineConfig((ctx) => ({
       ),
       SESSION_SECRET: bindings.secret(),
       SECRETS_KEY: bindings.secret(),
+      // ML-DSA-65 origin key seed (`bqs_...`), published in `/.well-known/bouncer.json`.
+      BOUNCER_ORIGIN_SEED: bindings.secret(),
       // Org bootstrap without Bouncer, for local development and end-to-end tests only.
       ...(ctx.mode === "production" ? {} : { PLATFORM_ADMIN_SECRET: bindings.secret() }),
       ASSETS_BUCKET: bindings.r2({ name: "flamingo-assets" }),

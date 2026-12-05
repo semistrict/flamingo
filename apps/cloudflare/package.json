@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
-    "@bouncer/client": "^0.3.0",
+    "@bouncer/client": "^0.4.0",
     "@flamingo/client": "workspace:*",
     "@flamingo/core": "workspace:*",
     "@flamingo/mcp": "workspace:*",

@@ -66,7 +66,7 @@ bucket name. Secrets are declared there with `bindings.secret()`; declare any op
 | `SESSION_SECRET` | Signs browser session cookies |
 | `SECRETS_KEY` | Master key for `$secret` field values and stored OAuth tokens |
 | `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Presigned asset URLs (optional) |
-| `BOUNCER_ORIGIN_SEED` | Post-quantum `Bouncer-PQ` origin auth (optional) |
+| `BOUNCER_ORIGIN_SEED` | ML-DSA-65 origin key seed (`bqs_...`, from `generateOriginKeyPair()` in `@bouncer/client`); its public key is published at `/.well-known/bouncer.json`, where Bouncer looks up this origin's keys |
 
 For local development put them in `apps/cloudflare/.dev.vars`. To deploy, sign in with
 `cf auth login`, then supply secrets on the first deploy with a `.env`-format file:

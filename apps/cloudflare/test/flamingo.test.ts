@@ -1941,6 +1941,11 @@ match /approvals/{approvalId} {
       // ID tokens carry admin_hash for every grant (Bouncer omits it from some access tokens).
       expect((await bearerMe(idTokenFor("usr_admin", adminHash))).status).toBe(200);
       expect((await bearerMe(idTokenFor("usr_regular", null))).status).toBe(403);
+      // An admin_hash for someone outside BOUNCER_ADMINS fails token verification outright.
+      expect((await bearerMe(idTokenFor("usr_forger", await hashAdmin("someone@else.com")))).status).toBe(401);
+      expect(
+        (await bearerMe(accessToken({ sub: "usr_forger", actor_type: "user", admin_hash: await hashAdmin("someone@else.com"), config_id: configId }))).status,
+      ).toBe(401);
       expect(
         (await bearerMe(accessToken({ sub: "agt_1", actor_type: "agent", client_id: "cli_1", admin_hash: adminHash }))).status,
       ).toBe(403);
@@ -3451,16 +3456,24 @@ match /approvals/{approvalId} {
 
   it("serves /.well-known/bouncer.json and signs verifiable Post-Quantum ML-DSA-65 Bouncer-PQ origin assertions", async () => {
     const appOrigin = "https://flamingo.test";
-    const wkRes = await SELF.fetch(`${appOrigin}/.well-known/bouncer.json`);
+    // Bouncer fetches this unauthenticated and follows no redirects.
+    const wkRes = await SELF.fetch(`${appOrigin}/.well-known/bouncer.json`, { redirect: "manual" });
     expect(wkRes.status).toBe(200);
-    const wk = (await wkRes.json()) as {
+    expect(wkRes.headers.get("Content-Type")).toBe("application/json");
+    expect(wkRes.headers.get("Cache-Control")).toBe("public, max-age=300");
+    const wk = (await wkRes.json()) as Record<string, unknown> & {
       origin: string;
       orgs: boolean;
-      keys: unknown[];
+      keys: BouncerPqPublicKeyEntry[];
     };
     expect(wk.origin).toBe(appOrigin);
     expect(wk.orgs).toBe(true);
-    expect(Array.isArray(wk.keys)).toBe(true);
+    // The key derived from vitest.config.ts's test BOUNCER_ORIGIN_SEED.
+    expect(wk.keys.map(({ kid, alg, use }) => ({ kid, alg, use }))).toEqual([
+      { kid: "pq_06HlHs9JG3nK", alg: "ML-DSA-65", use: "sig" },
+    ]);
+    // Admins are never published.
+    expect(Object.keys(wk).filter((k) => k.includes("admin"))).toEqual([]);
 
     // With BOUNCER_ORIGIN_SEED configured, /.well-known/bouncer.json publishes the ML-DSA-65 key
     // and origin verification sends a request-bound Bouncer-PQ ML-DSA-65 assertion signed by it.

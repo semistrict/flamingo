@@ -21,8 +21,8 @@ importers:
         specifier: ^1.9.0
         version: 1.9.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@bouncer/client':
-        specifier: ^0.3.0
-        version: 0.3.0
+        specifier: ^0.4.0
+        version: 0.4.0
       '@flamingo/client':
         specifier: workspace:*
         version: link:../../packages/client
@@ -504,8 +504,8 @@ packages:
       '@types/react':
         optional: true
 
-  '@bouncer/client@0.3.0':
-    resolution: {integrity: sha512-TsY3yd9PXgvqGwzqCA4lg5X+mKIiwYk/G/lipdnU/sTthNBKJW1jTX5DZR24v3tAq2KEJggDOn8JX5ACsnR9MQ==}
+  '@bouncer/client@0.4.0':
+    resolution: {integrity: sha512-FzYylfE+vOSdLiTY0dsyC8F5kvVg5yLYjEXdXFOr6LudPiaOeK5crdJ83+CMj+eMvG9s6L3egdNA0J0HvIPtPA==}
 
   '@cfworker/json-schema@4.1.8':
     resolution: {integrity: sha512-VwbbNDbsYFimYnp9xSdm37HwWj8EAomlWWdPB37wzxUF6CREMB5jXvJB2+/EwLiOVmbyotefzWekLWCwVhMM8Q==}
@@ -3245,7 +3245,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.3
 
-  '@bouncer/client@0.3.0':
+  '@bouncer/client@0.4.0':
     dependencies:
       '@noble/post-quantum': 0.7.1
 
