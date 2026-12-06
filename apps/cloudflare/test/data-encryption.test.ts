@@ -1,4 +1,4 @@
-import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_QUERY_LIMIT,
@@ -21,6 +21,7 @@ import { fakeAws } from "./fake-aws.ts";
 import {
   advanceKeyringClock,
   drainAlarms,
+  runAlarm,
   encryptingOrg,
   type DbStub,
   ORIGIN,
@@ -373,7 +374,7 @@ describe("record data encryption", () => {
     // Before and during the migration, results stay correct; equality lookups scan meanwhile.
     expect(await rare()).toEqual({ ids: ["o00000"], indexUsed: "collection_scan" });
     await dbStub.createRecord(org.owner, "orders", { status: "rare", n: -1 }, { id: "fresh" });
-    await runDurableObjectAlarm(dbStub);
+    await runAlarm(dbStub);
     const mixed = await bodyTypes(dbStub);
     expect(mixed.map((m) => m.t)).toEqual(["blob", "text"]);
     expect(await rare()).toEqual({ ids: ["fresh", "o00000"], indexUsed: "collection_scan" });
@@ -422,7 +423,7 @@ describe("record data encryption", () => {
     for (let i = 0; i < 200 && frames.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
     expect(frames).toEqual([expect.objectContaining({ op: "error", subId: "s1", code: "ENCRYPTION_KEY_ACCESS_DENIED" })]);
     ws.close();
-    await expect(runDurableObjectAlarm(dbStub)).rejects.toThrow(/ENCRYPTION_KEY_ACCESS_DENIED/);
+    await expect(runAlarm(dbStub)).rejects.toThrow(/ENCRYPTION_KEY_ACCESS_DENIED/);
 
     // Nothing fell back to plaintext, and keys can still move between providers.
     expect(await leaks(dbStub)).toEqual([]);

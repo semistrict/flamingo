@@ -1,10 +1,10 @@
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_QUERY_LIMIT, type QueryRequest, type QueryResponse, type RecordEnvelope } from "@flamingo/protocol";
 import { DEFAULT_RULES_SOURCE } from "@flamingo/core";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
-import { type DbStub, rejection, setupOrg } from "./encryption-helpers.ts";
+import { type DbStub, rejection, runAlarm, setupOrg } from "./encryption-helpers.ts";
 
 /**
  * Index maintenance: a stale index (new field settings, a new index format, a database that
@@ -77,7 +77,7 @@ describe("index maintenance", () => {
 
     let runs = 0;
     while ((await indexState(dbStub)).index_format === undefined) {
-      await runDurableObjectAlarm(dbStub);
+      await runAlarm(dbStub);
       runs++;
     }
     expect(runs).toBeGreaterThan(1);

@@ -1,4 +1,4 @@
-import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   createId,
@@ -227,8 +227,7 @@ describe("encryption keys", () => {
     expect((await rejection(githubToken())).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
     fakeAws.setKeyState(keyArn, "enabled");
 
-    // The database moves them on its own, with nobody using it. (The runtime may run the alarm
-    // itself, or retry it after the refusal above: wait for the outcome.)
+    // The database moves them on its own, with nobody using it (from its alarm, which the test runs).
     await runScheduledTasksNow(dbStub);
     const legacyLeft = () => runInDurableObject(dbStub, (_i, state) => legacyRows(state.storage.sql));
     for (let i = 0; i < 20 && (await legacyLeft()) > 0; i++) await runScheduledTasksNow(dbStub);
