@@ -208,7 +208,7 @@ export async function pushPagesDirectory(
   const existingRecords = await listPageRecords(connection, databaseId);
   const existingById = new Map<string, RecordEnvelope>(existingRecords.map((r) => [r.id, r]));
   const pushed = new Set<string>();
-  const defaultCacheControl = options.cacheControl ?? "public, max-age=60";
+  const defaultCacheControl = options.cacheControl ?? "private, no-store";
 
   interface PlannedFile {
     file: CollectedSiteFile;

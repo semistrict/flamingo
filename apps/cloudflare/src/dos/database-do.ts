@@ -108,6 +108,7 @@ import {
   generateAes256SealKey,
   generateEd25519Keypair,
   getAssetIdAtField,
+  isAuthenticatedOrgMember,
   isDatabaseDeveloper,
   isEditableTextMime,
   isHtmlPage,
@@ -168,10 +169,10 @@ export interface SecretRequestInfo {
 
 const SECRET_REQUEST_TTL_MS = 60 * 60 * 1000;
 
-/** Staging files costs storage: only signed-in callers whose credential carries `assets:write`. */
+/** Staging files costs storage: only signed-in org members whose credential carries `assets:write`. */
 function assertCanStageAssets(auth: AuthContext): void {
-  if (auth.principalType === "anonymous") {
-    throw new FlamingoError("UNAUTHENTICATED", "Sign in to upload files.");
+  if (!isAuthenticatedOrgMember(auth)) {
+    throw new FlamingoError("UNAUTHENTICATED", "Sign in as a member of this organization to upload files.");
   }
   if (!auth.scopes.includes("*") && !auth.scopes.includes("assets:write")) {
     throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'assets:write' scope.", {
@@ -678,6 +679,12 @@ export class DatabaseDO extends DurableObject<Env> {
         `Caller tenant '${auth.tenantId}' does not match database owner '${meta.tenantId}'.`,
       );
     }
+    if (!isAuthenticatedOrgMember(auth)) {
+      throw new FlamingoError(
+        "UNAUTHENTICATED",
+        "A signed-in member of this organization is required to access this database.",
+      );
+    }
     this.assertNotImportingSync(auth);
     return meta;
   }
@@ -1087,21 +1094,18 @@ export class DatabaseDO extends DurableObject<Env> {
     return new DatabaseRules(compiled, { get: (p) => this.getRecordSync(p) }, { bypassDeveloper: false });
   }
 
-  async getSiteContext(auth?: AuthContext | null): Promise<{
+  async getSiteContext(auth: AuthContext): Promise<{
     agents: DatabaseAgentInfo[];
     currentUser: {
       uid: string | null;
       name: string | null;
       handle: string | null;
       isOwner: boolean;
-    } | null;
+    };
   }> {
+    const meta = this.assertTenant(auth);
     const agents = this.listAgentsSync();
-    if (!auth || auth.principalType === "anonymous") {
-      return { agents, currentUser: null };
-    }
     const hydrated = this.hydrateAuth(auth);
-    const meta = this.getMetaOrThrow();
     const displayName = resolveCallerDisplayName(hydrated);
     const isOwner =
       isDatabaseDeveloper(hydrated) || (Boolean(meta.ownerId) && hydrated.uid === meta.ownerId);
@@ -1136,7 +1140,7 @@ export class DatabaseDO extends DurableObject<Env> {
         : null;
     const agentHandle = agentName ? slugifyMentionHandle(agentName) : null;
     return {
-      id: hydrated.uid ?? "anonymous",
+      id: hydrated.uid ?? "member",
       name: displayName,
       handle: slugifyMentionHandle(displayName),
       type: hydrated.principalType,
@@ -1784,25 +1788,21 @@ export class DatabaseDO extends DurableObject<Env> {
     const simulated: AuthContext =
       input.auth === undefined
         ? this.hydrateAuth(auth)
-        : input.auth === null
-          ? anonymousAuth(meta.tenantId)
-          : {
-              tenantId: meta.tenantId,
-              principalType: input.auth.principalType,
-              uid: input.auth.uid,
-              issuer: null,
-              member: input.auth.orgMember
-                ? { id: `mem_${meta.tenantId}:${input.auth.uid}`, roles: input.auth.roles, dbGrants: ["*"] }
+        : {
+            tenantId: meta.tenantId,
+            principalType: input.auth.principalType,
+            uid: input.auth.uid,
+            issuer: null,
+            member: { id: `mem_${meta.tenantId}:${input.auth.uid}`, roles: input.auth.roles, dbGrants: ["*"] },
+            dbRoles: [],
+            agent:
+              input.auth.principalType === "agent"
+                ? { id: input.auth.uid, kind: "runtime", scopes: [] }
                 : null,
-              dbRoles: input.auth.orgMember ? [] : input.auth.roles,
-              agent:
-                input.auth.principalType === "agent"
-                  ? { id: input.auth.uid, kind: "runtime", scopes: [] }
-                  : null,
-              session: input.auth.session,
-              claims: input.auth.claims,
-              scopes: [],
-            };
+            session: input.auth.session,
+            claims: input.auth.claims,
+            scopes: [],
+          };
     const now = new Date();
     const resource = input.resource
       ? {
@@ -1835,9 +1835,6 @@ export class DatabaseDO extends DurableObject<Env> {
   async inspectOverview(auth: AuthContext): Promise<DatabaseInspectorOverview> {
     const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
-    if (hydrated.principalType === "anonymous") {
-      throw new FlamingoError("UNAUTHENTICATED", "Sign in to inspect this database.");
-    }
     const isDev = isDatabaseDeveloper(hydrated);
 
     const collectionRows = this.ctx.storage.sql
@@ -2037,14 +2034,16 @@ export class DatabaseDO extends DurableObject<Env> {
     };
   }
 
-  /** The caller a socket authenticated as (anonymous if it never did). */
-  private socketAuth(att: WsAttachment): AuthContext {
+  /** The signed-in org member a socket authenticated as (`null` if missing/invalid). */
+  private socketAuth(att: WsAttachment): AuthContext | null {
     const cached = this.socketAuthCache.get(att.socketId);
     if (cached) return cached;
     const row = this.ctx.storage.sql
       .exec<{ auth_json: string }>("SELECT auth_json FROM _live_sockets WHERE socket_id = ?", att.socketId)
       .toArray()[0];
-    const auth = row ? (JSON.parse(row.auth_json) as AuthContext) : anonymousAuth(att.tenantId);
+    if (!row) return null;
+    const auth = JSON.parse(row.auth_json) as AuthContext;
+    if (!isAuthenticatedOrgMember(auth) || auth.tenantId !== att.tenantId) return null;
     this.socketAuthCache.set(att.socketId, auth);
     return auth;
   }
@@ -2054,7 +2053,11 @@ export class DatabaseDO extends DurableObject<Env> {
    * connection must not keep a role or session membership that was taken away).
    */
   private liveAuth(att: WsAttachment): AuthContext {
-    return this.hydrateAuth(this.socketAuth(att));
+    const auth = this.socketAuth(att);
+    if (!auth) {
+      throw new FlamingoError("UNAUTHENTICATED", "Realtime connection requires a signed-in member of this organization.");
+    }
+    return this.hydrateAuth(auth);
   }
 
   /** Drop stored callers of sockets that went away without a close event. */
@@ -4678,22 +4681,9 @@ export class DatabaseDO extends DurableObject<Env> {
     const rules = this.rules();
     rules.assertAllowed({ method: "get", path: matchedRec.path, auth: hydrated, resource: matchedRec });
 
-    // Pages anonymous visitors may read are cacheable by shared caches.
-    const isPublicPage = rules.authorize({
-      method: "get",
-      path: matchedRec.path,
-      auth: anonymousAuth(meta.tenantId),
-      resource: matchedRec,
-    }).allowed;
-
     const data = matchedRec.data;
     const route = typeof data.route === "string" ? data.route : cleanRoute;
-    const cacheControl =
-      typeof data.cacheControl === "string"
-        ? data.cacheControl
-        : isPublicPage
-          ? "public, max-age=0, must-revalidate"
-          : "private, no-store";
+    const cacheControl = sanitizePrivateCacheControl(data.cacheControl);
     const etag = `"v${matchedRec.version}-${matchedRec.id}"`;
 
     const hideChrome = data.hideChrome === true;
@@ -5001,9 +4991,6 @@ export class DatabaseDO extends DurableObject<Env> {
   ): Promise<DatabaseSummary> {
     const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
-    if (hydrated.principalType === "anonymous") {
-      throw new FlamingoError("UNAUTHENTICATED", "Sign in to summarize this database.");
-    }
 
     const totalRow = this.ctx.storage.sql
       .exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM _records")
@@ -5245,9 +5232,6 @@ export class DatabaseDO extends DurableObject<Env> {
   ): Promise<AuditLogQueryResponse> {
     const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
-    if (hydrated.principalType === "anonymous") {
-      throw new FlamingoError("UNAUTHENTICATED", "Sign in to view this database's audit log.");
-    }
     const parsed = AuditLogQuerySchema.safeParse(input ?? {});
     if (!parsed.success) {
       throw new FlamingoError(
@@ -5632,12 +5616,20 @@ export class DatabaseDO extends DurableObject<Env> {
     } catch (err) {
       return jsonError(err);
     }
+    const preAuthHeader = request.headers.get("X-Flamingo-PreAuth");
+    const preAuth = preAuthHeader ? (JSON.parse(preAuthHeader) as AuthContext) : null;
+    if (!preAuth || preAuth.tenantId !== meta.tenantId || !isAuthenticatedOrgMember(preAuth)) {
+      return jsonError(
+        new FlamingoError(
+          "UNAUTHENTICATED",
+          "A signed-in member of this organization is required for realtime connections.",
+        ),
+      );
+    }
+
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
     const socketId = createId("key");
-
-    const preAuthHeader = request.headers.get("X-Flamingo-PreAuth");
-    const preAuth = preAuthHeader ? (JSON.parse(preAuthHeader) as AuthContext) : null;
 
     this.pruneDeadSocketsSync();
     this.ctx.acceptWebSocket(server, [socketId]);
@@ -5648,15 +5640,13 @@ export class DatabaseDO extends DurableObject<Env> {
       origin: new URL(request.url).origin,
     };
     server.serializeAttachment(attachment);
-    if (preAuth) {
-      // The verified caller, in full (claims included): rules see the same `request.auth` as over HTTP.
-      this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO _live_sockets (socket_id, auth_json, created_at) VALUES (?, ?, ?)",
-        socketId,
-        JSON.stringify(preAuth),
-        Date.now(),
-      );
-    }
+    // The verified caller, in full (claims included): rules see the same `request.auth` as over HTTP.
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO _live_sockets (socket_id, auth_json, created_at) VALUES (?, ?, ?)",
+      socketId,
+      JSON.stringify(preAuth),
+      Date.now(),
+    );
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -5679,23 +5669,13 @@ export class DatabaseDO extends DurableObject<Env> {
     }
 
     if (frame.op === "presence") {
-      const auth = this.liveAuth(attachment);
-      if (auth.principalType === "anonymous") {
-        // Anonymous presence is allowed only where anonymous visitors may read the hosted site.
-        const check = this.rules().authorize({
-          method: "get",
-          path: `${RESERVED_PAGES_COLLECTION}/_presence`,
-          auth,
-          resource: null,
-        });
-        if (!check.allowed) {
-          this.sendWsFrame(ws, {
-            op: "error",
-            code: "RULE_DENIED",
-            message: "Sign in to view live presence on this database.",
-          });
-          return;
-        }
+      let auth: AuthContext;
+      try {
+        auth = this.liveAuth(attachment);
+      } catch (err) {
+        const flg = toFlamingoError(err);
+        this.sendWsFrame(ws, { op: "error", code: flg.code, message: flg.message });
+        return;
       }
       const claimName =
         typeof auth.claims.name === "string" && auth.claims.name.trim()
@@ -5959,7 +5939,7 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     const durationSec = Math.max(1, Math.round((Date.now() - attachment.connectedAt) / 1000));
     const auth = this.socketAuth(attachment);
-    if (auth.principalType !== "anonymous") {
+    if (auth) {
       this.chargeUsageSync(auth, "rt.conn_sec", durationSec, false);
     }
     this.ctx.storage.sql.exec("DELETE FROM _live_sockets WHERE socket_id = ?", attachment.socketId);
@@ -6122,7 +6102,9 @@ export class DatabaseDO extends DurableObject<Env> {
         }
         if (!subFilter.matchedBefore && !subFilter.matchedAfter) continue;
 
-        const subAuth = this.liveAuth(target.att);
+        const rawSubAuth = this.socketAuth(target.att);
+        if (!rawSubAuth) continue;
+        const subAuth = this.hydrateAuth(rawSubAuth);
         // A document belongs to a listener only while it matches the filter AND satisfies `allow list`
         // for that subscriber (with its own `request.query`); losing either makes it `leave`
         // without revealing the new contents.
@@ -6403,19 +6385,21 @@ function clampQueryLimit(limit: number | undefined): number {
   return Math.min(Math.max(limit ?? DEFAULT_QUERY_LIMIT, 1), MAX_QUERY_LIMIT);
 }
 
-function anonymousAuth(tenantId: string): AuthContext {
-  return {
-    tenantId,
-    principalType: "anonymous",
-    uid: null,
-    issuer: null,
-    member: null,
-    dbRoles: [],
-    agent: null,
-    session: null,
-    claims: {},
-    scopes: [],
-  };
+/** Ensure hosted page responses are never cached by shared/public caches. */
+function sanitizePrivateCacheControl(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim()) return "private, no-store";
+  const directives = raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => {
+      if (!part) return false;
+      const lower = part.toLowerCase();
+      return lower !== "public" && !lower.startsWith("s-maxage");
+    });
+  if (!directives.some((d) => d.toLowerCase() === "private" || d.toLowerCase() === "no-store")) {
+    directives.unshift("private");
+  }
+  return directives.join(", ");
 }
 
 /** Stored form of a rules bundle: canonical source text plus index settings. */

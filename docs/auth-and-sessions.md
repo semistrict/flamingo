@@ -9,7 +9,7 @@ Every request resolves to a normalized `AuthContext`:
 ```ts
 interface AuthContext {
   tenantId: string;            // org workspace ID (`org_...` or `tnt_...`)
-  principalType: 'anonymous' | 'user' | 'agent' | 'service';
+  principalType: 'user' | 'agent' | 'service';
   uid: string | null;          // usr_... (human) | agt_... (agent) | key_... (service)
   issuer: string | null;       // external OIDC issuer for human users
   member: {
@@ -86,7 +86,7 @@ A query (`records_query`, `query()`, collection-group and recursive subtree quer
 
 | Variable | Value |
 | :--- | :--- |
-| `request.auth` | `null` for anonymous callers, else `{ uid, token }` |
+| `request.auth` | `{ uid, token }` for the signed-in organization member |
 | `request.auth.token` | Verified IdP / OAuth 2.1 claims, plus `flamingo` (server-controlled; a caller-supplied `flamingo` claim is always overridden) |
 | `request.auth.token.flamingo` | `{ principal_type: 'user' \| 'agent' \| 'service', org_id, org_member: bool, roles: [effective org + database roles], agent: null \| { id, kind, scopes }, session: null \| { id, agent_id, participants, status } }` |
 | `resource` | Stored document: `{ data, id, __name__ (database-relative path, e.g. /users/usr_1), flamingo: { owner_id, session_id, version, create_time, update_time } }`. `flamingo.*` is server-stamped and unforgeable |
@@ -116,10 +116,9 @@ match /{document=**} {
 
 Good defaults for most apps:
 
-- Every organization member reads every document — all collections at any depth, including the `flamingo:pages` hosted site. Anonymous and non-org callers are denied.
+- Every organization member reads every document — all collections at any depth, including the `flamingo:pages` hosted site. Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
 - Writes need no rule: the database owner, anyone they grant `developer`, org `admin`s, and service principals write through the bypass; everyone else is denied until a rule grants them.
-- Publish the hosted site with `match /flamingo:pages/{pageId} { allow read: if true; }`. Pages anonymous visitors may read are served with `Cache-Control: public, max-age=0, must-revalidate`.
-- Hosted pages act as their viewer: the shell resolves the viewer from the session cookie when it belongs to the site's org (otherwise anonymous), so these rules govern every page operation.
+- Hosted pages act as their signed-in org-member viewer: unauthenticated visitors are redirected to `/auth/login`, and users signed in to another organization are denied. Hosted pages are always served with private caching (`Cache-Control: private, no-store` by default).
 - Outside APIs (`flamingo:apis`) need the separate `invoke` method: `match /flamingo:apis/{api} { allow invoke: if ...; }`. `read`/`write` never grant it; owners/developers bypass as usual.
 
 ### Global Rules: Start Broad, Add What Differs
@@ -149,14 +148,9 @@ match /crm:contacts/{contactId} {
     allow update, delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
   }
 }
-
-// Publish the hosted site to everyone, beyond the organization.
-match /flamingo:pages/{pageId} {
-  allow read: if true;
-}
 ```
 
-- **Rules are OR-ed:** repeating `allow read: if isOrgMember();` on a collection changes nothing while the global rule already grants it. Add per-collection read rules only to grant *more* (such as the public site above).
+- **Rules are OR-ed:** repeating `allow read: if isOrgMember();` on a collection changes nothing while the global rule already grants it. Add per-collection rules for additional operations (such as writes), or narrow/replace the global rule for collections that need stricter visibility.
 - **Rules only grant:** no `match` can take away access another `match` grants. To make a collection *more* private than organization-wide, narrow the global condition (e.g. `allow read: if isOrgMember() && document[0] != 'mod:notes';`) and grant the narrower access in that collection's own `match` — or omit the global rule and write per-collection rules.
 
 ### Per-Collection Access Without a Global Rule
@@ -267,6 +261,6 @@ const { idToken } = await cli.pollDeviceLogin({ deviceCode: device.device_code, 
 
 Unlike Postgres RLS (which silently returns `[]` on denied access), Flamingo gives explicit diagnostics:
 
-- **`RULE_DENIED` (`403`):** `details: { path, method, evaluations }` — each evaluation is `{ match, methods, line, column, result, error? }` with a database-relative `match` such as `/sessions/{sessionId}/tasks/{taskId}` (evaluations are omitted for anonymous callers). Message, e.g. `Operation 'get' on 'things/t1' denied by rules: no 'allow get' condition evaluated to true.`
-- **`rules_test` (RPC, MCP & Inspector Rules Playground; owners/developers only, since it reads real documents for any simulated caller):** `{ method, path, rules?, auth?, resource?, requestData? }` → `{ allowed, bypass: 'developer' | null, evaluations, diagnostics }`. `rules` tests a draft source instead of the active rules. `auth: null` simulates an anonymous caller; `{ principalType, uid, roles, orgMember, claims, session }` simulates a principal; omitted means the caller. `resource: { data, ownerId?, sessionId? } | null` is the stored document.
-- **`security_audit` (RPC, Inspector & MCP):** Audit of the rules source. Fails on compile errors, unconditional/`true` writes, and an unconditional public read on a top-level `match /{document=**}` catch-all; warns on other unconditional public reads outside `flamingo:pages`, writes gated only on `request.auth != null`, and rulesets with no `allow` statements. Each check carries its `line`.
+- **`RULE_DENIED` (`403`):** `details: { path, method, evaluations }` — each evaluation is `{ match, methods, line, column, result, error? }` with a database-relative `match` such as `/sessions/{sessionId}/tasks/{taskId}`. Message, e.g. `Operation 'get' on 'things/t1' denied by rules: no 'allow get' condition evaluated to true.`
+- **`rules_test` (RPC, MCP & Inspector Rules Playground; owners/developers only, since it reads real documents for any simulated caller):** `{ method, path, rules?, auth?, resource?, requestData? }` → `{ allowed, bypass: 'developer' | null, evaluations, diagnostics }`. `rules` tests a draft source instead of the active rules. `{ principalType, uid, roles, claims, session }` simulates a signed-in org member; omitted means the caller. `resource: { data, ownerId?, sessionId? } | null` is the stored document.
+- **`security_audit` (RPC, Inspector & MCP):** Audit of the rules source. Fails on compile errors and unconditional/`true` writes; warns on writes gated only on `request.auth != null` and rulesets with no `allow` statements. Each check carries its `line`.

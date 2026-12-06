@@ -134,7 +134,7 @@ async function createDatabaseFromTemplate(
   input: { template: string; name?: string; id?: string; folderId?: string | null },
   source: AuditSource,
 ): Promise<DatabaseMeta> {
-  if (caller.principalType === "anonymous" || !caller.uid) {
+  if (!caller.uid || (!caller.member && caller.principalType !== "service")) {
     throw new FlamingoError("UNAUTHENTICATED", "Sign in to create a database from a template.");
   }
   const template = await getVisibleTemplate(env, caller, input.template);

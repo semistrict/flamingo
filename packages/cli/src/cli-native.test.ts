@@ -464,7 +464,7 @@ describe("flamingo CLI: pages diff push, pull, and list", () => {
       makeRecord(`flamingo:pages/${indexId}`, {
         route: "/index.html",
         contentType: "text/html; charset=utf-8",
-        cacheControl: "public, max-age=60",
+        cacheControl: "private, no-store",
         spaFallback: true,
         hideChrome: true,
         body: html,
@@ -472,7 +472,7 @@ describe("flamingo CLI: pages diff push, pull, and list", () => {
       makeRecord(`flamingo:pages/${logoId}`, {
         route: "/img/logo.png",
         contentType: "image/png",
-        cacheControl: "public, max-age=60",
+        cacheControl: "private, no-store",
         asset: { $asset: "ast_logo", sha256: pngSha, sizeBytes: 4, url: "https://r2.example.test/logo.png" },
       }),
     ];

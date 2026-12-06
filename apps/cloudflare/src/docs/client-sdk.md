@@ -35,7 +35,7 @@ import { createSiteClient } from "/__flamingo/client.js";
 const { db, site } = await createSiteClient();
 
 site.info; // { tenantId, databaseId, databaseName, viewer }
-site.viewer; // { uid, name, principalType } — principalType "anonymous" when not signed in
+site.viewer; // { uid, name, principalType } — signed-in member of this organization
 
 await db.collection("tasks").create({ title: "Review PR", status: "open" });
 
@@ -154,7 +154,7 @@ const admin = db.admin();
 const { rules, ast, version, ...indexSettings } = await admin.rulesGet(); // rules = Security Rules source
 const plan = await admin.rulesPlan({ ...indexSettings, rules: newRulesSource });
 if (plan.valid) await admin.rulesApply({ ...indexSettings, rules: newRulesSource });
-const check = await admin.rulesTest({ method: "get", path: "tasks/t1", auth: null }); // as an anonymous visitor
+const check = await admin.rulesTest({ method: "get", path: "tasks/t1", auth: { uid: "usr_member" } }); // as another org member
 const audit = await admin.securityAudit();
 const chk = await admin.checkpoint("before-migration");
 await admin.rollback(chk.checkpointId);

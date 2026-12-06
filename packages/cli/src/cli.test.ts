@@ -306,7 +306,7 @@ describe("flamingo CLI: pages push", () => {
             data: {
               route: "/assets/logo.png",
               contentType: "image/png",
-              cacheControl: "public, max-age=60",
+              cacheControl: "private, no-store",
               asset: { $asset: "ast_1" },
             },
           },
@@ -316,7 +316,7 @@ describe("flamingo CLI: pages push", () => {
             data: {
               route: "/index.html",
               contentType: "text/html; charset=utf-8",
-              cacheControl: "public, max-age=60",
+              cacheControl: "private, no-store",
               spaFallback: true,
               body: "<h1>Home</h1>",
               asset: { $unset: true },

@@ -6,7 +6,7 @@
 - `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (`org_overview`, `org_theme_get`, `org_theme_set`, `databases_*`, `database_checkpoint`, `database_rollback`, `records_query`, `records_watch`, `records_mutate`, `rules_*`, `security_audit`, `assets_upload`, `assets_read_text`, `assets_edit`, `pages_preview`, `sessions_manage`, `apis_install`, `apis_list`, `apis_remove`, `apis_fetch`, `secrets_request`, `docs_get`).
 - `POST` `/oauth/token`: OAuth 2.1 client credentials token exchange for headless runtime agents.
 - `POST` / `WS` `/rpc`: Client RPC endpoint used by `@flamingo/client`.
-- `GET` `/sites/:orgId/:databaseId/*`: Live web app served from `flamingo:pages`, sandboxed and acting as its viewer (readable by org members only by default; set `hideChrome: true` for white-label apps). Pages import `createSiteClient()` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=<Family>`.
+- `GET` `/sites/:orgId/:databaseId/*`: Live web app served from `flamingo:pages`, sandboxed and acting as its signed-in org-member viewer (strictly restricted to signed-in members of the organization; set `hideChrome: true` for white-label apps). Pages import `createSiteClient()` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=<Family>`.
 - `ANY` `/v1/orgs/:orgId/dbs/:databaseId/apis/proxy/<host>/<path>`: Call an outside API installed in `flamingo:apis` (Flamingo adds the credential).
 - `WS` `/v1/orgs/:orgId/dbs/:databaseId/realtime`: WebSocket LiveQuery (`create`/`update`/`delete`/`enter`/`leave`) and viewer presence.
 - `POST` `/v1/orgs/:orgId/dbs/:databaseId/assets/upload`: Single-step `<1 MiB` asset upload.

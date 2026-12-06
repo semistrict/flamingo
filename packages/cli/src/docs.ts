@@ -241,7 +241,7 @@ Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
   - Use npm packages from Flamingo's own origin: \`import { h, render } from "/npm/preact@10.24.3/+esm";\`
   - Use Google Fonts from Flamingo's own origin: \`<link rel="stylesheet" href="/fonts/css2?family=Inter:wght@400;700&display=swap" />\`
   - Link internal files with relative URLs (\`./app.js\`, \`./styles.css\`). Save files via \`site.download(data, filename)\`.
-  - Make a site public ONLY when explicitly requested: add \`match /flamingo:pages/{pageId} { allow read: if true; }\`.
+  - Every database, API, and hosted site requires a signed-in member of the organization (non-members are always denied before Security Rules run).
   - For small edits to an existing \`$asset\` page without pulling the whole site, use \`flamingo assets read-text\` + \`flamingo assets edit\`.
 
 ## 5. Outside APIs for Pages (\`flamingo:apis\`) & Secrets
@@ -325,7 +325,7 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
 - Load npm packages from Flamingo's own origin: \`/npm/<pkg>@<version>/+esm\` (or \`/npm/<pkg>@<version>/path/to/file.css\`).
 - Load Google Fonts from \`/fonts/css2?family=Inter:wght@400;700&display=swap\`.
 - Always use relative links (\`./app.js\`, \`./styles.css\`). Trigger file downloads with \`site.download(data, filename)\`.
-- Default visibility is org-members only. Make public ONLY if asked: \`match /flamingo:pages/{pageId} { allow read: if true; }\`.
+- Access is strictly org-members only: unauthenticated callers and users from other organizations are always denied before rules run.
 
 ## Outside APIs (\`flamingo:apis\`)
 - Install API: \`flamingo apis install --id <id> --api '<json>'\` (\`hosts\`, \`paths\`, \`methods\`, \`auth\`).
@@ -358,7 +358,7 @@ description: Author, format, test, apply, and audit Flamingo Security Rules and 
 1. \`flamingo rules pull\` — saves \`flamingo.rules\` and \`flamingo.indexes.json\`.
 2. \`flamingo rules fmt flamingo.rules\` — canonical formatting (offline).
 3. \`flamingo rules push flamingo.rules --dry-run\` — compile & check diagnostics without applying.
-4. \`flamingo rules test --input @case.json\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any user, agent, role, session, or anonymous (\`auth: null\`).
+4. \`flamingo rules test --input @case.json\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any organization user, agent, role, or session.
 5. \`flamingo rules push flamingo.rules --checkpoint\` — capture PITR checkpoint and apply atomically.
 6. \`flamingo security audit\` — verify zero open writes or unsafe rules (exits \`1\` on fail).
 

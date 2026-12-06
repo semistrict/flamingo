@@ -24,11 +24,6 @@ export async function handleSecretRequestPage(request: Request, env: Env, url: U
   const requestId = decodeURIComponent(match[3]!);
   try {
     const { auth } = await resolveSiteViewer(env, request, scope);
-    if (auth.principalType === "anonymous") {
-      const login = new URL("/auth/login", url.origin);
-      login.searchParams.set("return_to", url.pathname);
-      return Response.redirect(login.toString(), 302);
-    }
     const db = env.DATABASE_DO.getByName(doNames.database(scope.tenantId, scope.databaseId));
     if (request.method === "GET") {
       return page(200, secretForm(await db.getSecretRequest(auth, requestId)));
@@ -47,6 +42,11 @@ export async function handleSecretRequestPage(request: Request, env: Env, url: U
     );
   } catch (err) {
     const flg = toFlamingoError(err);
+    if (flg.code === "UNAUTHENTICATED") {
+      const login = new URL("/auth/login", url.origin);
+      login.searchParams.set("return_to", url.pathname);
+      return Response.redirect(login.toString(), 302);
+    }
     return page(flg.status, `<h1>Could not save the secret</h1><p>${escapeHtml(flg.message)}</p><p>${escapeHtml(flg.hint)}</p>`);
   }
 }

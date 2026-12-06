@@ -1045,9 +1045,6 @@ export async function handleWorkerApiRequest(
         databaseId,
         sessionId: request.headers.get("X-Flamingo-Session") ?? undefined,
       });
-      if (auth.principalType === "anonymous") {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in (or send a bearer token) to upload files.");
-      }
       if (!hasScope(auth, "assets:write")) {
         throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'assets:write' scope.", {
           details: { requiredScope: "assets:write" },
@@ -1122,7 +1119,6 @@ export async function handleWorkerApiRequest(
             token: rtToken,
             origin: url.origin,
             sessionId: rtSessionId,
-            allowAnonymous: true,
           })
         : preview
           ? preview.auth

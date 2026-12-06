@@ -228,7 +228,7 @@ export type BatchRequest = z.infer<typeof BatchRequestSchema>;
 
 /* ----------------------------- Auth, Agents & Sessions ----------------------------- */
 
-export type PrincipalType = "anonymous" | "user" | "agent" | "service";
+export type PrincipalType = "user" | "agent" | "service";
 
 export interface AgentContext {
   id: string;
@@ -408,14 +408,12 @@ export interface RulesDiagnostic {
   column?: number;
 }
 
-/** Caller to simulate in `rules_test` (maps onto `request.auth`). */
+/** Caller to simulate in `rules_test` (maps onto `request.auth`; always a signed-in org member). */
 export const SimulatedAuthSchema = z.object({
   principalType: z.enum(["user", "agent", "service"]).default("user"),
   uid: z.string().min(1),
   /** Effective org + database roles (`request.auth.token.flamingo.roles`). */
   roles: z.array(z.string().min(1)).default([]),
-  /** Whether the caller is a member of the database's organization. */
-  orgMember: z.boolean().default(true),
   /** Extra verified token claims (`request.auth.token.<claim>`). */
   claims: z.record(z.string(), z.unknown()).default({}),
   /** Active AgentSession bound to the request. */
@@ -437,8 +435,8 @@ export const RulesTestInputSchema = z.object({
   path: z.string().min(1),
   /** Draft rules source to test instead of the active rules. */
   rules: z.string().optional(),
-  /** Simulated caller: `null` = anonymous; omitted = the calling principal. */
-  auth: SimulatedAuthSchema.nullable().optional(),
+  /** Simulated signed-in org member caller; omitted = the calling principal. */
+  auth: SimulatedAuthSchema.optional(),
   /** Stored document (`resource`); omitted or `null` = the document does not exist. */
   resource: z
     .object({

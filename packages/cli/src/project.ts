@@ -969,8 +969,8 @@ function inferPagesManifestConfig(pages: readonly PageSummary[], pagesDirRel: st
   const hideChrome = htmlPages.length > 0 && htmlPages.every((p) => p.hideChrome);
   const themes = new Set<PageThemeMode>(htmlPages.map((p) => p.theme));
   const defaultTheme: PageThemeMode = themes.size === 1 ? [...themes][0]! : "inherit";
-  const caches = new Set(pages.map((p) => p.cacheControl ?? "public, max-age=60"));
-  const defaultCache = caches.size === 1 ? [...caches][0]! : "public, max-age=60";
+  const caches = new Set(pages.map((p) => p.cacheControl ?? "private, no-store"));
+  const defaultCache = caches.size === 1 ? [...caches][0]! : "private, no-store";
 
   const routes: Record<string, ProjectPageRouteOverride> = {};
   for (const p of pages) {
@@ -980,7 +980,7 @@ function inferPagesManifestConfig(pages: readonly PageSummary[], pagesDirRel: st
     if (p.spaFallback !== expectedSpa) override.spaFallback = p.spaFallback;
     if (html && p.hideChrome !== hideChrome) override.hideChrome = p.hideChrome;
     if (html && p.theme !== defaultTheme) override.theme = p.theme;
-    const pCache = p.cacheControl ?? "public, max-age=60";
+    const pCache = p.cacheControl ?? "private, no-store";
     if (pCache !== defaultCache) override.cacheControl = pCache;
     if (Object.keys(override).length > 0) routes[p.route] = override;
   }
@@ -990,7 +990,7 @@ function inferPagesManifestConfig(pages: readonly PageSummary[], pagesDirRel: st
     ...(spa ? { spa: true } : {}),
     ...(hideChrome ? { hideChrome: true } : {}),
     ...(defaultTheme !== "inherit" ? { theme: defaultTheme } : {}),
-    ...(defaultCache !== "public, max-age=60" ? { cacheControl: defaultCache } : {}),
+    ...(defaultCache !== "private, no-store" ? { cacheControl: defaultCache } : {}),
     ...(Object.keys(routes).length > 0 ? { routes } : {}),
   };
 }

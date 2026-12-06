@@ -367,7 +367,7 @@ export const FLAMINGO_COMMANDS = [
     name: "rules_test",
     title: "Simulate Security Rules",
     description:
-      "Evaluate the active (or a draft) Security Rules for a method + document path with a simulated caller (`auth`: null = anonymous), stored `resource`, and `requestData`; returns allow/deny with the trace of evaluated allow statements.",
+      "Evaluate the active (or a draft) Security Rules for a method + document path with a simulated signed-in organization member (`auth` omitted = caller), stored `resource`, and `requestData`; returns allow/deny with the trace of evaluated allow statements.",
     requiredScopes: ["rules:read"],
     input: RulesTestInputSchema.extend({ databaseId }),
     annotations: READ_ONLY,
@@ -378,7 +378,7 @@ export const FLAMINGO_COMMANDS = [
     name: "security_audit",
     title: "Security Audit",
     description:
-      "Audit the active rules for compile errors, open writes, public reads, and writes gated only on `request.auth != null`.",
+      "Audit the active rules for compile errors, overly broad writes (unconditional or gated only on `request.auth != null`), and empty rulesets.",
     requiredScopes: ["rules:read"],
     input: z.object({ databaseId }),
     annotations: READ_ONLY,
@@ -725,10 +725,6 @@ export const FLAMINGO_COMMANDS = [
         .enum(["dark", "light"])
         .default("dark")
         .describe("Emulated prefers-color-scheme ('dark' or 'light', default 'dark')."),
-      as: z
-        .enum(["caller", "anonymous"])
-        .default("caller")
-        .describe("Viewer identity for database sites: 'caller' (default) or 'anonymous' (public visitor)."),
       waitMs: z
         .number()
         .int()

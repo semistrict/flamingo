@@ -8,9 +8,11 @@ import {
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { extensionR2Prefix, guessExtensionContentType } from "../extensions.ts";
+import { jsonError } from "../http.ts";
 import { sealJson, unsealJson } from "../sealed.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp } from "./security.ts";
 import { SANDBOX_TOKEN_TTL_MS } from "./sandbox-token.ts";
+import { currentSiteAuth } from "./viewer.ts";
 
 /**
  * Serves unpacked extension static assets from R2 at `/sandbox-ext/<token>/<assetPath>`
@@ -79,6 +81,13 @@ export async function handleExtensionSandboxRequest(
     return new Response("Extension sandbox token expired", { status: 403, headers });
   }
 
+  try {
+    await currentSiteAuth(env, payload.auth, payload.databaseId);
+  } catch (err) {
+    headers.set("Cache-Control", "no-store");
+    return jsonError(err, headers);
+  }
+
   const r2Key = `${extensionR2Prefix(payload.sha256)}/dist/${rawPath}`;
   const obj = await env.ASSETS_BUCKET.get(r2Key);
   if (!obj) {
@@ -93,7 +102,7 @@ export async function handleExtensionSandboxRequest(
   if (!isHtml) {
     const etag = `"ext-${payload.sha256.slice(0, 16)}-${rawPath}"`;
     headers.set("ETag", etag);
-    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+    headers.set("Cache-Control", "private, max-age=31536000, immutable");
     if (request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers });
     return new Response(request.method === "HEAD" ? null : obj.body, { headers });
   }

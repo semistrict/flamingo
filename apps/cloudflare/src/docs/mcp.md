@@ -80,7 +80,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `rules_get` | Read the active Security Rules (source text and JSON form), indexes, and unindexed fields |
 | `rules_plan` | Validate proposed rules (source or JSON) and indexes without applying; returns errors with line and column |
 | `rules_apply` | Atomically apply a versioned `{ rules, indexes, unindexedFields, fullTextFields, vectorFields }` bundle (invalid rules fail with `INVALID_RULES`) |
-| `rules_test` | (Owners/developers) Simulate a request against the active rules or a draft, as any caller (`auth: null` = anonymous), with a stored document and incoming data |
+| `rules_test` | (Owners/developers) Simulate a request against the active rules or a draft, as yourself or any organization member (`auth`), with a stored document and incoming data |
 | `security_audit` | Flag compile errors, writes open to anyone, public reads of data collections, and writes that only require being signed in |
 
 ### 4. Ship & Iterate on Hosted Sites & Files
@@ -110,7 +110,7 @@ Include this short checklist in your agent's skill instructions when backing a p
 When using Flamingo MCP:
 1. Call `org_overview` first to find or create the target database.
 2. Call `database_checkpoint` before bulk mutations or structural updates.
-3. Keep the default global read rule (organization members only) and add only the write rules you need; publish `flamingo:pages` (`allow read: if true;`) only when the user explicitly asks.
+3. Keep the default global read rule (organization members only) and add only the write or narrower read rules you need; non-members are always denied before rules run.
 4. Always run `rules_plan` before `rules_apply`, and run `security_audit` after changing permissions.
 5. For edits to existing HTML/JS/CSS assets in `flamingo:pages`, use `assets_read_text` + `assets_edit` instead of re-uploading whole files.
 6. After writing or editing `flamingo:pages` (or before saving draft HTML), call `pages_preview` (desktop and `device: "mobile"`) to inspect the rendered PNG screenshot, `contentHeight`, console output, and any runtime/network errors before sharing the site URL.

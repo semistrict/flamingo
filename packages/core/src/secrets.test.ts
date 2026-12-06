@@ -94,7 +94,7 @@ describe("$secret encryption", () => {
 describe("invoke rules", () => {
   const auth = (uid: string | null): AuthContext => ({
     tenantId: "tnt_1",
-    principalType: uid ? "user" : "anonymous",
+    principalType: "user",
     uid,
     issuer: null,
     member: uid ? { id: "mem_1", roles: ["member"], dbGrants: ["*"] } : null,

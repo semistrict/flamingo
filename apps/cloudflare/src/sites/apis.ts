@@ -158,11 +158,10 @@ function assertConnectScope(auth: AuthContext): void {
 }
 
 /**
- * Whether a caller's credential carries a scope. Session viewers hold `*` and anonymous visitors
- * are limited by rules alone; a restricted token stays restricted whatever its principal's roles.
+ * Whether a caller's credential carries a scope. Session viewers hold `*`; a restricted token
+ * stays restricted whatever its principal's roles.
  */
 export function hasScope(auth: AuthContext, scope: string): boolean {
-  if (auth.principalType === "anonymous") return true;
   return auth.scopes.includes("*") || auth.scopes.includes(scope);
 }
 
@@ -177,10 +176,7 @@ async function listApis(
   const base = `${url.origin}/v1/tenants/${encodeURIComponent(scope.tenantId)}/dbs/${encodeURIComponent(scope.databaseId)}/apis`;
   const apis: PageApiStatus[] = statuses.map((s) => ({
     ...s,
-    connectUrl:
-      s.auth === "oauth2" && (s.tokens === "installer" || auth.uid !== null)
-        ? `${base}/${encodeURIComponent(s.id)}/connect`
-        : null,
+    connectUrl: s.auth === "oauth2" ? `${base}/${encodeURIComponent(s.id)}/connect` : null,
   }));
   return Response.json({ apis }, { headers: { "Cache-Control": "no-store" } });
 }

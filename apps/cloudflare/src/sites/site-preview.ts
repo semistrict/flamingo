@@ -131,7 +131,6 @@ export async function renderOrServeSitePreview(input: {
               colorScheme,
               waitMs: SITE_PREVIEW_WAIT_MS,
               hideChrome: true,
-              as: "caller",
             },
             launcher,
           );

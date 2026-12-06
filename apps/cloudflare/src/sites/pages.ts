@@ -16,6 +16,7 @@ import {
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import type { ResolvedSitePage } from "../dos/database-do.ts";
+import { htmlPage } from "../html-page.ts";
 import { jsonError } from "../http.ts";
 import { PAGE_BRIDGE_SCRIPT_URL, SHELL_SCRIPT_URL } from "./bundles.ts";
 import { listEffectiveExtensions } from "../extensions.ts";
@@ -29,7 +30,7 @@ import {
   type ShellConfig,
   type ShellExtensionMount,
 } from "./shell-config.ts";
-import { currentSiteAuth, resolveSiteViewer } from "./viewer.ts";
+import { currentSiteAuth, resolveSiteViewer, SiteViewerAuthError } from "./viewer.ts";
 
 /**
  * Hosted sites (`flamingo:pages`):
@@ -76,7 +77,36 @@ async function serveShell(
   url: URL,
   site: { tenantId: string; databaseId: string; route: string },
 ): Promise<Response> {
-  const { auth, session, setCookie, previewHideChrome } = await resolveSiteViewer(env, request, site, { refresh: true });
+  let viewer: Awaited<ReturnType<typeof resolveSiteViewer>>;
+  try {
+    viewer = await resolveSiteViewer(env, request, site, { refresh: true });
+  } catch (err) {
+    const setCookie = err instanceof SiteViewerAuthError ? err.setCookie : [];
+    const flg = err instanceof SiteViewerAuthError ? err.error : toFlamingoError(err);
+    const acceptsHtml = (request.headers.get("Accept") ?? "").includes("text/html");
+    if (flg.code === "UNAUTHENTICATED" && acceptsHtml && env.BOUNCER_ISSUER) {
+      const loginUrl = new URL("/auth/login", url.origin);
+      loginUrl.searchParams.set("return_to", `${url.pathname}${url.search}`);
+      const redirectHeaders = new Headers({ Location: loginUrl.toString(), "Cache-Control": "no-store" });
+      for (const cookie of setCookie) redirectHeaders.append("Set-Cookie", cookie);
+      return new Response(null, { status: 302, headers: redirectHeaders });
+    }
+    if (flg.code === "TENANT_MISMATCH" && acceptsHtml) {
+      const res = htmlPage({
+        title: "Organization access required",
+        status: flg.status,
+        body: `<h1>Organization access required</h1><p>${escapeHtml(flg.message)}</p><p>${escapeHtml(flg.hint)}</p><p><a href="/">Open Flamingo Console</a></p>`,
+      });
+      if (setCookie.length === 0) return res;
+      const out = new Response(res.body, res);
+      for (const cookie of setCookie) out.headers.append("Set-Cookie", cookie);
+      return out;
+    }
+    const errHeaders = new Headers({ "Cache-Control": "no-store" });
+    for (const cookie of setCookie) errHeaders.append("Set-Cookie", cookie);
+    return jsonError(flg, errHeaders);
+  }
+  const { auth, session, setCookie, previewHideChrome } = viewer;
   let page: ResolvedSitePage | null;
   let themeState: { record: OrgThemeRecord | null; version: number };
   try {
@@ -85,12 +115,10 @@ async function serveShell(
       orgStub(env, site.tenantId).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
     ]);
   } catch (err) {
-    const flg = toFlamingoError(err);
-    const acceptsHtml = (request.headers.get("Accept") ?? "").includes("text/html");
-    if (flg.code === "RULE_DENIED" && auth.principalType === "anonymous" && acceptsHtml && env.BOUNCER_ISSUER) {
-      const loginUrl = new URL("/auth/login", url.origin);
-      loginUrl.searchParams.set("return_to", `${url.pathname}${url.search}`);
-      return Response.redirect(loginUrl.toString(), 302);
+    if (setCookie.length > 0) {
+      const errHeaders = new Headers({ "Cache-Control": "no-store" });
+      for (const cookie of setCookie) errHeaders.append("Set-Cookie", cookie);
+      return jsonError(err, errHeaders);
     }
     throw err;
   }
@@ -170,9 +198,7 @@ async function serveShell(
 }
 
 function viewerOf(auth: AuthContext, name: string | null): ShellConfig["viewer"] {
-  return auth.principalType === "anonymous"
-    ? { uid: null, name: null, principalType: "anonymous" }
-    : { uid: auth.uid, name, principalType: auth.principalType };
+  return { uid: auth.uid!, name, principalType: auth.principalType };
 }
 
 export function renderShell(
@@ -237,6 +263,7 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
       orgStub(env, sandbox.tenantId).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
     ]);
   } catch (err) {
+    headers.set("Cache-Control", "no-store");
     return jsonError(err, headers);
   }
   if (!page) {

@@ -53,7 +53,6 @@ export interface ResolveAuthOptions {
   sessionId?: string;
   /** When true (used by `/mcp`), ONLY OAuth 2.1 bearer tokens (Bouncer `at+jwt` or Flamingo `flgo_`) are accepted. */
   requireOAuthOnly?: boolean;
-  allowAnonymous?: boolean;
   /** Optional agent identity hint (e.g. from MCP `clientInfo.name` or `X-Flamingo-Agent-Name`). */
   agentHint?: { id?: string; name: string; kind?: "coding" | "runtime"; explicit?: boolean } | null;
 }
@@ -70,20 +69,6 @@ export async function resolveAuthContext(
   const token = opts.token?.trim() || null;
 
   if (!token) {
-    if (opts.allowAnonymous && opts.tenantId) {
-      return {
-        tenantId: opts.tenantId,
-        principalType: "anonymous",
-        uid: null,
-        issuer: null,
-        member: null,
-        dbRoles: [],
-        agent: null,
-        session: null,
-        claims: {},
-        scopes: [],
-      };
-    }
     throw new FlamingoError("UNAUTHENTICATED", "Missing bearer credential.");
   }
 
@@ -456,7 +441,7 @@ export async function assertOrgAdmin(
   action = "manage organization settings",
 ): Promise<void> {
   if (auth.principalType === "service") return;
-  if (auth.principalType === "anonymous" || !auth.uid) {
+  if (!auth.uid || !auth.member) {
     throw new FlamingoError("UNAUTHENTICATED", `Authentication is required to ${action}.`);
   }
   const member = await env.MEMBER_DO.getByName(doNames.member(auth.tenantId, auth.uid)).getMemberContext();

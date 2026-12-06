@@ -38,20 +38,31 @@ export function getEffectiveRoles(auth: AuthContext): string[] {
   return [...new Set([...(auth.member?.roles ?? []), ...(auth.dbRoles ?? [])])];
 }
 
+/**
+ * Whether the caller is a signed-in member of the target organization (or a service principal).
+ * Enforced unconditionally before Security Rules are evaluated: unauthenticated callers and
+ * non-members can never access any database, document, API, or hosted site.
+ */
+export function isAuthenticatedOrgMember(auth: AuthContext): boolean {
+  if (!auth.uid || (auth.principalType as string) === "anonymous") return false;
+  return auth.principalType === "service" || auth.member !== null;
+}
+
 /** Database owners/developers/admins and service principals bypass rules (trusted server access). */
 export function isDatabaseDeveloper(auth: AuthContext): boolean {
+  if (!isAuthenticatedOrgMember(auth)) return false;
   if (auth.principalType === "service") return true;
   const roles = new Set(getEffectiveRoles(auth));
   return roles.has("admin") || roles.has("owner") || roles.has("developer");
 }
 
 /**
- * `request.auth`: `null` for anonymous callers, otherwise
- * `{ uid, token: { ...verifiedClaims, flamingo: { principal_type, org_id, org_member, roles, agent, session } } }`.
+ * `request.auth`: `{ uid, token: { ...verifiedClaims, flamingo: { principal_type, org_id, org_member, roles, agent, session } } }`
+ * for signed-in organization members (`null` otherwise, though non-members are denied before rules run).
  * The `flamingo` claim namespace is server-controlled and always overrides an incoming claim of that name.
  */
 export function authToRulesValue(auth: AuthContext): RulesValue {
-  if (auth.principalType === "anonymous" || !auth.uid) return null;
+  if (!isAuthenticatedOrgMember(auth)) return null;
   const claimName =
     (typeof auth.claims.name === "string" && auth.claims.name.trim()) ||
     (typeof auth.claims.preferred_username === "string" && auth.claims.preferred_username.trim()) ||
@@ -171,6 +182,9 @@ export class DatabaseRules {
   }
 
   authorize(input: AuthorizeInput): AuthorizeResult {
+    if (!isAuthenticatedOrgMember(input.auth)) {
+      return { allowed: false, bypass: null, evaluations: [] };
+    }
     if (this.bypassDeveloper && isDatabaseDeveloper(input.auth)) {
       return { allowed: true, bypass: "developer", evaluations: [] };
     }
@@ -200,6 +214,9 @@ export class DatabaseRules {
     documents: readonly RulesDocument[];
     query: AuthorizeInput["query"];
   }): void {
+    if (!isAuthenticatedOrgMember(input.auth)) {
+      throw ruleDenied({ method: "list", path: input.scope, auth: input.auth }, []);
+    }
     if (this.bypassDeveloper && isDatabaseDeveloper(input.auth)) return;
     // Denials name the queried collection, never the offending document: its ID may be private.
     const denied = (path: string, evaluations: AllowEvaluation[], hint?: string) =>
@@ -336,16 +353,18 @@ function ruleDenied(
   evaluations: AllowEvaluation[],
   opts?: { hint?: string },
 ): FlamingoError {
-  const reason =
-    evaluations.length === 0
+  const isOrgMember = isAuthenticatedOrgMember(input.auth);
+  const reason = !isOrgMember
+    ? "a signed-in member of this organization is required"
+    : evaluations.length === 0
       ? `no 'allow ${input.method}' statement matches '${input.path}'`
       : `no 'allow ${input.method}' condition evaluated to true`;
   return new FlamingoError("RULE_DENIED", `Operation '${input.method}' on '${input.path}' denied by rules: ${reason}.`, {
     details: {
       path: input.path,
       method: input.method,
-      // Rule traces are diagnostics for signed-in principals; anonymous callers get the bare denial.
-      ...(input.auth.principalType === "anonymous" ? {} : { evaluations }),
+      // Rule traces are diagnostics for signed-in org members only.
+      ...(isOrgMember ? { evaluations } : {}),
     },
     ...(opts?.hint ? { hint: opts.hint } : {}),
   });

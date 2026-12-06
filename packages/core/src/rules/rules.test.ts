@@ -30,9 +30,22 @@ const member = (uid: string, roles: string[] = []): AuthContext => ({
   scopes: ["data:read", "data:write"],
 });
 
-const anonymous: AuthContext = {
+const nonMember: AuthContext = {
   tenantId: "org_1",
-  principalType: "anonymous",
+  principalType: "user",
+  uid: "usr_outsider",
+  issuer: null,
+  member: null,
+  dbRoles: [],
+  agent: null,
+  session: null,
+  claims: {},
+  scopes: [],
+};
+
+const unauthenticated: AuthContext = {
+  tenantId: "org_1",
+  principalType: "user",
   uid: null,
   issuer: null,
   member: null,
@@ -332,7 +345,10 @@ describe("rules evaluation", () => {
       allowed(rules, { method: "get", path: "posts/p1", auth: member("usr_alice"), resource: doc("posts/p1", { published: true }) }),
     ).toBe(true);
     // Match blocks never cascade to subcollections; the subcollection has its own rule.
-    expect(allowed(rules, { method: "get", path: "posts/p1/comments/c1", auth: anonymous, resource: null })).toBe(true);
+    expect(allowed(rules, { method: "get", path: "posts/p1/comments/c1", auth: member("usr_bob"), resource: null })).toBe(true);
+    // Unauthenticated and non-org-member callers are always denied, even when a rule is `allow read;`.
+    expect(allowed(rules, { method: "get", path: "posts/p1/comments/c1", auth: unauthenticated, resource: null })).toBe(false);
+    expect(allowed(rules, { method: "get", path: "posts/p1/comments/c1", auth: nonMember, resource: null })).toBe(false);
     // No rule grants writes.
     expect(
       allowed(rules, { method: "create", path: "posts/p2", auth: member("usr_admin"), resource: null, requestData: {} }),
@@ -420,21 +436,21 @@ describe("rules evaluation", () => {
   });
 
   it("treats errors as denials but absorbs them in || and &&", () => {
-    // request.auth is null for anonymous callers, so .uid errors.
-    expect(check("request.auth.uid == 'x'", { auth: anonymous })).toBe(false);
-    expect(check("request.auth.uid == 'x' || true", { auth: anonymous })).toBe(true);
-    expect(check("true || request.auth.uid == 'x'", { auth: anonymous })).toBe(true);
-    expect(check("!(request.auth.uid == 'x' && false)", { auth: anonymous })).toBe(true);
+    // request.auth.token.flamingo.agent is null for human users, so .id errors.
+    expect(check("request.auth.token.flamingo.agent.id == 'x'")).toBe(false);
+    expect(check("request.auth.token.flamingo.agent.id == 'x' || true")).toBe(true);
+    expect(check("true || request.auth.token.flamingo.agent.id == 'x'")).toBe(true);
+    expect(check("!(request.auth.token.flamingo.agent.id == 'x' && false)")).toBe(true);
     expect(check("resource.data.missing == 1", { resource: doc("things/t1", {}) })).toBe(false);
     expect(check("'not a bool'")).toBe(false);
   });
 
   it("returns a trace of evaluated allow statements with their errors", () => {
     const rules = rulesFor(`match /things/{id} {
-      allow get: if request.auth.uid == 'x';
+      allow get: if request.auth.token.flamingo.agent.id == 'x';
       allow get: if false;
     }`);
-    expect(rules.authorize({ method: "get", path: "things/t1", auth: anonymous, resource: null })).toEqual({
+    expect(rules.authorize({ method: "get", path: "things/t1", auth: member("usr_alice"), resource: null })).toEqual({
       allowed: false,
       bypass: null,
       evaluations: [
@@ -444,7 +460,7 @@ describe("rules evaluation", () => {
           line: 2,
           column: 7,
           result: false,
-          error: "Cannot read property 'uid' of null (line 2, column 33)",
+          error: "Cannot read property 'id' of null (line 2, column 54)",
         },
         {
           match: "/things/{id}",
@@ -599,11 +615,13 @@ describe("rules evaluation", () => {
       evaluations: [],
     });
     expect(allowed(rules, { ...input, auth: member("usr_admin", ["admin"]) })).toBe(true);
-    expect(allowed(rules, { ...input, auth: { ...anonymous, principalType: "service", uid: "key_1" } })).toBe(true);
+    expect(allowed(rules, { ...input, auth: { ...unauthenticated, principalType: "service", uid: "key_1" } })).toBe(true);
     expect(allowed(rules, { ...input, auth: member("usr_alice") })).toBe(false);
+    // Even stale dbRoles cannot bypass rules if the caller is not an org member.
+    expect(allowed(rules, { ...input, auth: { ...nonMember, dbRoles: ["owner", "developer"] } })).toBe(false);
   });
 
-  it("throws self-healing RULE_DENIED errors with a rule trace for signed-in callers only", () => {
+  it("throws self-healing RULE_DENIED errors with a rule trace for org members only", () => {
     const rules = rulesFor(`match /things/{id} { allow get: if false; }`);
     const denied = (auth: AuthContext) => {
       try {
@@ -623,7 +641,8 @@ describe("rules evaluation", () => {
         { match: "/things/{id}", methods: ["get"], line: 1, column: 22, result: false },
       ],
     });
-    expect(denied(anonymous).details).toEqual({ path: "things/t1", method: "get" });
+    expect(denied(unauthenticated).details).toEqual({ path: "things/t1", method: "get" });
+    expect(denied(nonMember).details).toEqual({ path: "things/t1", method: "get" });
 
     expect(() => rules.assertAllowed({ method: "delete", path: "other/o1", auth: member("usr_alice"), resource: null })).toThrow(
       "Operation 'delete' on 'other/o1' denied by rules: no 'allow delete' statement matches 'other/o1'.",
@@ -663,8 +682,11 @@ describe("rules evaluation", () => {
 
     // Empty results: allowed unless every applicable condition is definitively false.
     expect(() => rules.assertQueryAllowed({ auth: alice, scope: "notes", collectionPath: "notes", documents: [], query })).not.toThrow();
-    expect(() => rules.assertQueryAllowed({ auth: anonymous, scope: "public", collectionPath: "public", documents: [], query })).toThrow(
-      "Operation 'list' on 'public' denied by rules: no 'allow list' condition evaluated to true.",
+    expect(() => rules.assertQueryAllowed({ auth: unauthenticated, scope: "public", collectionPath: "public", documents: [], query })).toThrow(
+      "Operation 'list' on 'public' denied by rules: a signed-in member of this organization is required.",
+    );
+    expect(() => rules.assertQueryAllowed({ auth: nonMember, scope: "public", collectionPath: "public", documents: [], query })).toThrow(
+      "Operation 'list' on 'public' denied by rules: a signed-in member of this organization is required.",
     );
     expect(() => rules.assertQueryAllowed({ auth: alice, scope: "secret", collectionPath: "secret", documents: [], query })).toThrow(
       "Operation 'list' on 'secret' denied by rules: no 'allow list' statement matches 'secret'.",
@@ -748,7 +770,10 @@ describe("rules evaluation", () => {
       rules.assertQueryAllowed({ auth: member("usr_alice"), scope: "settings", collectionPath: "settings", documents: [], query: {} }),
     ).not.toThrow();
     expect(() =>
-      rules.assertQueryAllowed({ auth: anonymous, scope: "settings", collectionPath: "settings", documents: [], query: {} }),
+      rules.assertQueryAllowed({ auth: unauthenticated, scope: "settings", collectionPath: "settings", documents: [], query: {} }),
+    ).toThrow("denied by rules");
+    expect(() =>
+      rules.assertQueryAllowed({ auth: nonMember, scope: "settings", collectionPath: "settings", documents: [], query: {} }),
     ).toThrow("denied by rules");
   });
 
@@ -815,11 +840,15 @@ describe("default rules", () => {
     });
   });
 
-  it("denies anonymous callers and signed-in non-members", () => {
-    const outsider: AuthContext = { ...member("usr_x"), member: null };
-    for (const auth of [anonymous, outsider]) {
+  it("denies unauthenticated callers and signed-in non-members even under permissive rules", () => {
+    const permissive = rulesFor(`match /{document=**} { allow read, write, invoke: if true; }`);
+    for (const auth of [unauthenticated, nonMember]) {
       expect(allowed(rules, { method: "get", path: "tasks/t1", auth, resource: null })).toBe(false);
       expect(allowed(rules, { method: "get", path: "flamingo:pages/p1", auth, resource: null })).toBe(false);
+      expect(allowed(permissive, { method: "get", path: "tasks/t1", auth, resource: null })).toBe(false);
+      expect(allowed(permissive, { method: "create", path: "tasks/t1", auth, resource: null, requestData: {} })).toBe(false);
+      expect(allowed(permissive, { method: "get", path: "flamingo:pages/p1", auth, resource: null })).toBe(false);
+      expect(allowed(permissive, { method: "invoke", path: "flamingo:apis/gh", auth, resource: null })).toBe(false);
     }
   });
 
@@ -835,7 +864,7 @@ describe("default rules", () => {
 describe("security audit", () => {
   const wrap = (body: string) => `${body}`;
 
-  it("fails open writes and catch-all public reads, warns on public reads and signed-in-only writes", () => {
+  it("fails unconditional writes and warns on signed-in-only writes (reads are always org-member-only)", () => {
     const report = runSecurityAudit(
       wrap(`    match /posts/{id} { allow read; allow write: if true; }
     match /flamingo:pages/{pageId} { allow read: if true; }
@@ -844,10 +873,8 @@ describe("security audit", () => {
     );
     expect(report.state).toBe("fail");
     expect(report.checks.map((c) => [c.id, c.state, c.line])).toEqual([
-      ["rules.public_read./posts/{id}.1", "warn", 1],
       ["rules.open_write./posts/{id}.1", "fail", 1],
       ["rules.signed_in_write./drafts/{id}.3", "warn", 3],
-      ["rules.public_read./{document=**}.4", "fail", 4],
     ]);
   });
 

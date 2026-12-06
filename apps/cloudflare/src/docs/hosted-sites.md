@@ -15,28 +15,20 @@ A site's own code never runs with your Flamingo account. Opening a site URL load
 - The sandboxed page has no cookies and no network access of its own: `fetch()`, `XMLHttpRequest`, and WebSockets are blocked, and `localStorage` / `document.cookie` are unavailable.
 - It reaches its database only through the shell, with `createSiteClient()`. The shell acts **as the person viewing the page**, within this one database: the database's Security Rules decide what each viewer may read and write.
 - A page cannot administer its database (rules, roles, checkpoints) or change the `flamingo:` collections, even when its viewer is the database owner.
-- Visitors signed in to another organization are anonymous here, like visitors who are not signed in.
+- Only signed-in members of the site's organization can open the site or call its database. Unauthenticated visitors are redirected to `/auth/login`, and visitors signed in to another organization are denied.
 
 So publishing a site never hands your session to its code, and a page from one database cannot touch your other databases.
 
-## Readable by Your Org by Default
+## Accessible to Your Organization Only
 
-`flamingo:pages` is covered by your database's default global rule, so every member of your organization can view the app, and nobody outside it can:
+Every hosted site, database document, realtime stream, and installed API requires a signed-in member of the database's organization:
 
-- Signed-in members of your organization can view the app.
-- Only database owners and developers can publish or edit pages (they bypass rules).
+- Unauthenticated browsers opening a site URL are redirected to `/auth/login` and returned to the app once signed in.
+- Users signed in to a different organization are denied before Security Rules run.
+- `flamingo:pages` is covered by your database's default global rule, so every member of your organization can view the app, and only database owners and developers can publish or edit pages (they bypass rules).
+- Hosted pages are always served with private caching (`Cache-Control: private, no-store` by default; `public` caching is never permitted).
 
-When an unauthenticated browser opens a private site, Flamingo redirects cleanly to `/auth/login` and returns them to the app once signed in. Private pages automatically send `Cache-Control: private, no-store`.
-
-To publish a site **publicly**, add this `match` next to your global rule in the Inspector's **Security Rules** tab (or with `rules_apply`):
-
-```rules
-match /flamingo:pages/{pageId} {
-  allow read: if true;
-}
-```
-
-Public pages are served with `Cache-Control: public, max-age=0, must-revalidate`. Anonymous visitors of a public site can read or write other collections only where the rules allow anonymous callers. See [Auth, Permissions & Security Rules](auth-and-permissions.md) for the default rules and how global rules work.
+See [Auth, Permissions & Security Rules](auth-and-permissions.md) for the default rules and how to restrict access further within your organization.
 
 ### The `flamingo:` Namespace
 
@@ -90,7 +82,7 @@ Once `app.js` or `index.html` is stored as an `$asset`, your agent never needs t
 
 Agents can inspect how a page renders — without leaving MCP — by calling `pages_preview`:
 
-- **Saved page:** `pages_preview({ databaseId, route: "/", device: "desktop", colorScheme: "dark" })` opens the real hosted site in headless Chromium (with `createSiteClient()`, `/npm/`, `/fonts/`, and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `device: "mobile"` (`390x844`, 2x Retina, touch & mobile UA), `"mobile-landscape"`, `"tablet"`, or `"tablet-landscape"` (with optional `width`, `height`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `userAgent` overrides), `colorScheme: "light"` to preview light mode (defaults to `"dark"`), or `as: "anonymous"` to test the public-visitor experience.
+- **Saved page:** `pages_preview({ databaseId, route: "/", device: "desktop", colorScheme: "dark" })` opens the real hosted site in headless Chromium (with `createSiteClient()`, `/npm/`, `/fonts/`, and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `device: "mobile"` (`390x844`, 2x Retina, touch & mobile UA), `"mobile-landscape"`, `"tablet"`, or `"tablet-landscape"` (with optional `width`, `height`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `userAgent` overrides), or `colorScheme: "light"` to preview light mode (defaults to `"dark"`).
 - **Draft HTML before saving:** `pages_preview({ databaseId, html: "<!doctype html>..." })` renders unsaved HTML inside that database's live sandbox (so `createSiteClient()` and existing sibling assets still work), or omit `databaseId` to preview standalone HTML in the same network-less sandbox.
 
 From the CLI, pass `--out preview.png` to save the screenshot to disk: `flamingo pages preview --db db_... --route / --out preview.png`.
@@ -104,7 +96,7 @@ import { createSiteClient } from "/__flamingo/client.js";
 
 const { db, site } = await createSiteClient();
 
-site.viewer; // { uid, name, principalType } — "anonymous" when not signed in
+site.viewer; // { uid, name, principalType } — signed-in member of this organization
 
 db.collection("tasks").subscribe(
   { where: { status: { $eq: "open" } } },

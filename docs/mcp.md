@@ -33,8 +33,8 @@ Flamingo avoids 1:1 REST wrapping. It exposes **cohesive, task-oriented tools** 
 | `rules_get` | `readOnly` | Fetch the active Security Rules as `{ version, rules: <source>, ast: <JSON AST>, indexes, unindexedFields, fullTextFields, vectorFields }`. |
 | `rules_plan` | `readOnly` | Compile a proposed bundle `{ rules: <source or JSON AST>, indexes, unindexedFields, fullTextFields, vectorFields }` without applying; returns `{ valid, diagnostics: [{ message, line, column }], indexCount, unindexedFieldCount }`. |
 | `rules_apply` | `destructive: true, idempotent` | Atomically apply a versioned bundle `{ rules, indexes, unindexedFields, fullTextFields, vectorFields }` (supports `idempotencyKey`). A JSON AST is stored as canonical source. Invalid rules fail with `INVALID_RULES`. |
-| `rules_test` | `readOnly` | Owners/developers simulate `{ method, path, rules?, auth?, resource?, requestData? }` against the active (or a draft) ruleset (`auth: null` = anonymous, omitted = the caller); returns `{ allowed, bypass, evaluations, diagnostics }`. |
-| `security_audit` | `readOnly` | Run a security audit of the rules (compile errors, open writes, public reads, writes gated only on `request.auth != null`) and return `{ state, checks: [{ id, state, line, warning, solution }] }`. |
+| `rules_test` | `readOnly` | Owners/developers simulate `{ method, path, rules?, auth?, resource?, requestData? }` against the active (or a draft) ruleset (`auth` omitted = the caller, always an org member); returns `{ allowed, bypass, evaluations, diagnostics }`. |
+| `security_audit` | `readOnly` | Run a security audit of the rules (compile errors, open writes, writes gated only on `request.auth != null`, empty rulesets) and return `{ state, checks: [{ id, state, line, warning, solution }] }`. |
 
 ### 3. Data Plane & Agent Sessions
 | Tool | Annotations | Purpose |

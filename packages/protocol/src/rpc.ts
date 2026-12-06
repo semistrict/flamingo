@@ -193,8 +193,8 @@ export interface FlamingoRpcRootApi {
     sessionId?: string;
   }): Promise<TenantRpcApi>;
   /**
-   * A hosted site's database as its viewer sees it: the caller's browser session when it belongs
-   * to the site's organization, otherwise anonymous. Data-plane only (see `SiteDatabaseRpcApi`).
+   * A hosted site's database as its viewer sees it: requires a signed-in member of the site's
+   * organization (via same-origin browser session or preview cookie). Data-plane only (see `SiteDatabaseRpcApi`).
    */
   site(input: { tenantId: string; databaseId: string }): Promise<SiteDatabaseRpcApi>;
   /**

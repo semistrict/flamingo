@@ -468,7 +468,7 @@ function AstView({ ast }: { ast: RulesetAst | null }) {
 
 /* ------------------------------ Rules Playground ------------------------------ */
 
-type CallerMode = "anonymous" | "me" | "custom";
+type CallerMode = "me" | "custom";
 
 interface PlaygroundForm {
   method: RuleMethod;
@@ -477,7 +477,6 @@ interface PlaygroundForm {
   callerType: "user" | "agent";
   uid: string;
   roles: string;
-  orgMember: boolean;
   sessionId: string;
   sessionAgentId: string;
   sessionParticipants: string;
@@ -493,7 +492,6 @@ const INITIAL_FORM: PlaygroundForm = {
   callerType: "user",
   uid: "",
   roles: "",
-  orgMember: true,
   sessionId: "",
   sessionAgentId: "",
   sessionParticipants: "",
@@ -527,7 +525,6 @@ function parseJsonObject(raw: string, label: string): Parsed<Record<string, unkn
 }
 
 function buildAuth(form: PlaygroundForm): Parsed<RulesTestInput["auth"]> {
-  if (form.caller === "anonymous") return { ok: true, value: null };
   if (form.caller === "me") return { ok: true, value: undefined };
   const uid = form.uid.trim();
   if (!uid) return { ok: false, error: "Custom caller needs a uid." };
@@ -540,7 +537,6 @@ function buildAuth(form: PlaygroundForm): Parsed<RulesTestInput["auth"]> {
       principalType: form.callerType,
       uid,
       roles: splitList(form.roles),
-      orgMember: form.orgMember,
       session: sessionId
         ? { id: sessionId, agentId, participants: splitList(form.sessionParticipants) }
         : null,
@@ -730,9 +726,8 @@ function CallerFields({
           onChange={(e) => update({ caller: e.target.value as CallerMode })}
           className={cn(SELECT_CLASS, "flex-1")}
         >
-          <option value="anonymous">Anonymous</option>
           <option value="me">Me</option>
-          <option value="custom">Custom</option>
+          <option value="custom">Custom org member</option>
         </select>
       </label>
 
@@ -763,15 +758,9 @@ function CallerFields({
             placeholder="roles, comma separated"
             className="h-8 font-mono text-xs"
           />
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={form.orgMember}
-              onChange={(e) => update({ orgMember: e.target.checked })}
-              className="accent-primary"
-            />
-            Organization member
-          </label>
+          <p className="text-[11px] text-muted-foreground">
+            All callers must be signed-in members of this organization.
+          </p>
           <div className="grid grid-cols-2 gap-2">
             <Input
               aria-label="Session ID"

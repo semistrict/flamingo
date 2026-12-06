@@ -5,6 +5,16 @@ import {
   fauxToolCall,
 } from "./pi-agent.ts";
 
+async function sealSitePreviewCookie(secret: string, payload: unknown): Promise<string> {
+  const enc = new TextEncoder();
+  const hash = await crypto.subtle.digest("SHA-256", enc.encode(`flamingo:site-preview\u0000${secret}`));
+  const key = await crypto.subtle.importKey("raw", hash, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(payload)));
+  const b64u = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+  return `${b64u(iv)}.${b64u(new Uint8Array(ct))}`;
+}
+
 /**
  * End-to-end test:
  * 1. Boots the real built Cloudflare Worker (`vite preview`) with 4 SQLite DOs + R2.
@@ -40,6 +50,7 @@ test("Pi Durable agent builds a hosted flamingo:pages app and streams live updat
   expect(bootRes.status).toBe(201);
   const boot = (await bootRes.json()) as {
     tenantId: string;
+    ownerUserId: string;
     agent: { agentId: string; clientId: string; clientSecret: string };
   };
 
@@ -116,9 +127,9 @@ db.collection("tasks").subscribe(
   },
 );
 
-// Writes go through the bridge as the viewer: the rules only let org members create tasks.
-db.collection("tasks")
-  .create({ title: "From an anonymous visitor", status: "open" })
+// Writes go through the bridge as the viewer: pages cannot write reserved flamingo: collections even as owner.
+db.collection("flamingo:pages")
+  .create({ route: "/nope", body: "blocked" })
   .then(() => "created", (err) => err.code)
   .then((result) => { document.getElementById("write").textContent = result; });
 
@@ -207,17 +218,17 @@ history.pushState({}, "", "./board?view=open");
                     rules: `function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
 }
-// Public hosted site and public live task board; only org members write tasks.
+// Org-member hosted site and live task board; only editors write tasks.
 match /flamingo:pages/{pageId} {
-  allow read: if true;
+  allow read: if isOrgMember();
 }
 match /tasks/{taskId} {
-  allow read: if true;
-  allow create, update: if isOrgMember();
+  allow read: if isOrgMember();
+  allow create, update: if isOrgMember() && 'editor' in request.auth.token.flamingo.roles;
 }
-// The public site may call the installed echo API.
+// Org members' pages may call the installed echo API.
 match /flamingo:apis/{api} {
-  allow invoke: if true;
+  allow invoke: if isOrgMember();
 }`,
                     unindexedFields: [{ match: "flamingo:pages/{pageId}", fields: ["body"] }],
                     indexes: [],
@@ -321,16 +332,52 @@ match /flamingo:apis/{api} {
     expect(databaseId.startsWith("db_")).toBe(true);
     expect(assetId.startsWith("ast_")).toBe(true);
 
-    // 5. Playwright opens the hosted `flamingo:pages` site in real headless Chromium: Flamingo's
-    //    shell frames the site in a sandbox, and the page reaches its database through the shell.
+    // 5a. Unauthenticated requests to the hosted site are always rejected (even with permissive rules).
+    const unauthRes = await fetch(`${url}/sites/${boot.tenantId}/${databaseId}/`);
+    expect(unauthRes.status).toBe(401);
+
+    // 5b. Mint a single-DB org-member site cookie so Playwright opens the hosted `flamingo:pages` site
+    //     as a signed-in non-admin org member (real Bouncer login is covered in Worker integration tests).
+    const viewerUid = boot.ownerUserId;
+    const sitePreviewToken = await sealSitePreviewCookie("e2e-session-secret", {
+      v: 1,
+      tenantId: boot.tenantId,
+      databaseId,
+      hideChrome: false,
+      exp: Date.now() + 60_000,
+      auth: {
+        tenantId: boot.tenantId,
+        principalType: "user",
+        uid: viewerUid,
+        issuer: null,
+        member: { id: `mem_${boot.tenantId}:${viewerUid}`, roles: ["member"], dbGrants: ["*"] },
+        dbRoles: [],
+        agent: null,
+        session: null,
+        claims: { name: "Ramon" },
+        scopes: ["*"],
+      },
+    });
+    await page.context().addCookies([
+      {
+        name: "flg_site_preview",
+        value: encodeURIComponent(sitePreviewToken),
+        url,
+        httpOnly: true,
+        sameSite: "Lax",
+      },
+    ]);
+
+    // 5c. Playwright opens the hosted `flamingo:pages` site in real headless Chromium: Flamingo's
+    //     shell frames the site in a sandbox, and the page reaches its database through the shell.
     await page.goto(`${url}/sites/${boot.tenantId}/${databaseId}/`);
     const site = page.frameLocator("#flamingo-site");
     await expect(site.locator("h1")).toHaveText("Flamingo Live Tasks");
     await expect(site.locator("#status")).toHaveText("connected");
     await expect(site.locator("#tasks li")).toHaveText(["Ship Flamingo"]);
     await expect(site.locator("#isolation")).toHaveText("fetch blocked, cookies blocked");
-    await expect(site.locator("#viewer")).toHaveText("anonymous");
-    await expect(site.locator("#write")).toHaveText("RULE_DENIED");
+    await expect(site.locator("#viewer")).toHaveText("user");
+    await expect(site.locator("#write")).toHaveText("FORBIDDEN_SCOPE");
     await expect(site.locator("#api")).toHaveText("200 page e2e-key-4242");
     await expect(site.locator("#api-denied")).toHaveText("NOT_FOUND");
     await expect(page).toHaveURL(`${url}/sites/${boot.tenantId}/${databaseId}/board?view=open`);

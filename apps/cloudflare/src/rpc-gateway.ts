@@ -314,12 +314,10 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
  */
 export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpcApi {
   readonly #db: DatabaseCapability;
-  readonly #anonymous: boolean;
 
   constructor(env: Env, auth: AuthContext, databaseId: string, origin?: string) {
     super();
     this.#db = new DatabaseCapability(env, auth, databaseId, origin);
-    this.#anonymous = auth.principalType === "anonymous";
   }
 
   get(path: string): Promise<RecordEnvelope | null> {
@@ -373,12 +371,7 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
   }
 
   createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse> {
-    return rpcGuard(async () => {
-      if (this.#anonymous) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in to upload files.");
-      }
-      return this.#db.createAssetIntent(req);
-    });
+    return this.#db.createAssetIntent(req);
   }
 
   readAssetText(input: ReadRecordAssetInput): Promise<ReadRecordAssetResult> {

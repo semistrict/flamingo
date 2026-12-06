@@ -275,7 +275,7 @@ export class PageApiStore {
     };
   }
 
-  /** Whose connection an OAuth API uses for this caller (`null`: an anonymous viewer, who cannot connect). */
+  /** Whose connection an OAuth API uses for this signed-in caller. */
   principalFor(installed: InstalledApi, auth: AuthContext): string | null {
     return oauthAuth(installed).tokens === "installer" ? INSTALLER_PRINCIPAL : auth.uid;
   }
@@ -349,7 +349,7 @@ export class PageApiStore {
     const principal = this.principalFor(installed, auth);
     if (principal === null) {
       throw new FlamingoError("UNAUTHENTICATED", `Sign in to use outside API '${installed.id}'.`, {
-        hint: "Each viewer connects their own account to this API, so anonymous viewers cannot call it.",
+        hint: "Each viewer connects their own account to this API, so a signed-in organization member is required.",
       });
     }
     const row = this.connectionRowSync(installed.id, principal);

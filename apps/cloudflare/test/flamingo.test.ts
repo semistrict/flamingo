@@ -200,10 +200,14 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
           .authenticate({ tenantId: ctx.tenantId, token: ctx.ownerKey })
           .database(ctx.databaseId)
           .admin();
-      const anonymousTest = await adminRpc().rulesTest({ method: "get", path: created.path, auth: null });
-      expect(anonymousTest.allowed).toBe(false);
-      expect(anonymousTest.bypass).toBe(null);
-      expect(anonymousTest.evaluations.map((e) => [e.line, e.result])).toEqual([[7, false]]);
+      const nonParticipantTest = await adminRpc().rulesTest({
+        method: "get",
+        path: created.path,
+        auth: { uid: "usr_other_member" },
+      });
+      expect(nonParticipantTest.allowed).toBe(false);
+      expect(nonParticipantTest.bypass).toBe(null);
+      expect(nonParticipantTest.evaluations.map((e) => [e.line, e.result])).toEqual([[7, false]]);
       const participantTest = await adminRpc().rulesTest({
         method: "get",
         path: created.path,
@@ -688,9 +692,9 @@ match /channels/{channelId}/threads/{threadId} {
       globalThis.fetch = origFetch;
     }
 
-    // 3. Hosted site is PRIVATE to org members by default: anonymous gets 403, org member gets 200!
+    // 3. Hosted site requires a signed-in org member: unauthenticated gets 401, org member gets 200!
     const siteUrl = `https://flamingo.test/sites/${ctx.tenantId}/${ctx.databaseId}/`;
-    expect((await SELF.fetch(siteUrl)).status).toBe(403);
+    expect((await SELF.fetch(siteUrl)).status).toBe(401);
 
     // 4. Members get the shell: Flamingo's own page (session holder), framing the site in a sandbox.
     const authHeaders = { Authorization: `Bearer ${ctx.endUserKey}` };
@@ -896,7 +900,7 @@ match /channels/{channelId}/threads/{threadId} {
 
     const origFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const req = input instanceof Request ? input : new Request(String(input), init);
+      const req = new Request(input, init);
       if (req.url.startsWith("https://flamingo.test/")) return SELF.fetch(req);
       if (req.url === "https://github.com/login/oauth/access_token") {
         tokenRequests.push(new URLSearchParams(await req.text()));
@@ -1190,19 +1194,54 @@ match /channels/{channelId}/threads/{threadId} {
       expect(await disconnect.json()).toEqual({ disconnected: true, apiId: "github" });
       expect((await proxy(ctx.ownerKey, "api.github.com/user")).status).toBe(409);
 
-      // 6. Pages (site capability) cannot write flamingo: collections or administer, even as owner.
+      // 6. Pages (site capability) require a signed-in org member — even with `allow read, write, invoke: if true`!
+      //    Signed-in org members still cannot write flamingo: collections or administer, even as owner.
       const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.tenantId, ctx.databaseId));
-      const site = () =>
+      const anonSite = () =>
         newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").site({
           tenantId: ctx.tenantId,
           databaseId: ctx.databaseId,
         });
-      // Anonymous viewers get only what the rules allow anonymous callers (here: nothing).
-      await expect(site().get(settings.path)).rejects.toThrow("RULE_DENIED");
+      // Unauthenticated callers are always rejected before rules run.
+      await expect(anonSite().get(settings.path)).rejects.toThrow("UNAUTHENTICATED");
       await db(ctx.ownerKey).admin().rulesApply({
-        rules: "match /{document=**} {\n  allow read, write: if true;\n}\n",
+        rules: "match /{document=**} {\n  allow read, write, invoke: if true;\n}\n",
         indexes: [],
       });
+      // Even with permissive `if true` rules, unauthenticated access is still impossible everywhere.
+      await expect(anonSite().get(settings.path)).rejects.toThrow("UNAUTHENTICATED");
+      await expect(anonSite().create("notes", { text: "nope" })).rejects.toThrow("UNAUTHENTICATED");
+      expect((await SELF.fetch(`https://flamingo.test/sites/${ctx.tenantId}/${ctx.databaseId}/`)).status).toBe(401);
+      expect((await SELF.fetch(`${base}/apis`, { headers: { "X-Flamingo-Site": "1" } })).status).toBe(401);
+      expect((await SELF.fetch(`${base}/apis/proxy/api.example.com/v1/items`, { headers: { "X-Flamingo-Site": "1" } })).status).toBe(401);
+      expect((await SELF.fetch(`${base}/realtime`, { headers: { Upgrade: "websocket" } })).status).toBe(401);
+
+      // Authenticated org member using the site capability (via single-DB site preview cookie)
+      const memberSiteToken = await mintSitePreviewToken(env, {
+        tenantId: ctx.tenantId,
+        databaseId: ctx.databaseId,
+        hideChrome: false,
+        auth: {
+          tenantId: ctx.tenantId,
+          principalType: "user",
+          uid: ctx.endUserId,
+          issuer: null,
+          member: { id: `mem_${ctx.tenantId}:${ctx.endUserId}`, roles: ["member"], dbGrants: ["*"] },
+          dbRoles: [],
+          agent: null,
+          session: null,
+          claims: {},
+          scopes: ["*"],
+        },
+      });
+      const memberSiteCookie = `${SITE_PREVIEW_COOKIE}=${encodeURIComponent(memberSiteToken)}`;
+      const site = () =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>(
+          new Request("https://flamingo.test/rpc", { headers: { Cookie: memberSiteCookie } }),
+        ).site({
+          tenantId: ctx.tenantId,
+          databaseId: ctx.databaseId,
+        });
       expect((await site().get(settings.path))!.data.apiKey).toEqual(marker);
       expect((await site().create("notes", { text: "from a page" })).data).toEqual({ text: "from a page" });
       await expect(site().create("flamingo:pages", { route: "/evil", body: "x" })).rejects.toThrow(
@@ -1212,14 +1251,30 @@ match /channels/{channelId}/threads/{threadId} {
       // Not in the site capability's type: a page could still try it over the bridge.
       const untypedSite = site() as unknown as { admin(): Promise<unknown> };
       await expect(untypedSite.admin()).rejects.toThrow("Hosted pages cannot administer their database");
-      // Anonymous visitors cannot stage files, even where rules let them write documents.
-      await expect(site().createAssetIntent({ filename: "a.bin", mimeType: "application/octet-stream", sizeBytes: 2_000_000 })).rejects.toThrow(
-        "Sign in to upload files.",
-      );
       const anonUpload = await SELF.fetch(`${base}/assets/upload?filename=a.txt`, { method: "POST", body: "hi" });
       expect(anonUpload.status).toBe(401);
       // References made before that rule (or restored) are never followed into built-in documents.
-      await db(ctx.ownerKey).create("flamingo:pages", { route: "/legacy", body: "legacy" }, { id: "legacy" });
+      await db(ctx.ownerKey).create(
+        "flamingo:pages",
+        { route: "/legacy", contentType: "text/html; charset=utf-8", body: "<!doctype html><p>legacy</p>", cacheControl: "public, max-age=60" },
+        { id: "legacy" },
+      );
+      // Public cacheControl directives are always sanitized to private.
+      const legacyShell = await SELF.fetch(`https://flamingo.test/sites/${ctx.tenantId}/${ctx.databaseId}/legacy`, {
+        headers: { Authorization: `Bearer ${ctx.endUserKey}` },
+      });
+      expect(legacyShell.status).toBe(200);
+      const legacyCfg = JSON.parse(
+        /<script type="application\/json" id="flamingo-shell-config">(.*?)<\/script>/.exec(await legacyShell.text())![1]!,
+      ) as { sandboxBase: string };
+      const legacyPage = await SELF.fetch(`https://flamingo.test${legacyCfg.sandboxBase}/legacy`);
+      expect(legacyPage.status).toBe(200);
+      expect(legacyPage.headers.get("Cache-Control")).toBe("private, max-age=60");
+      // Even with `allow read: if true`, revoking a member's dbGrants immediately blocks their sandbox URL.
+      const memberDo = env.MEMBER_DO.getByName(doNames.member(ctx.tenantId, ctx.endUserId));
+      await memberDo.upsertMember({ tenantId: ctx.tenantId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], dbGrants: ["db_other"] });
+      expect((await SELF.fetch(`https://flamingo.test${legacyCfg.sandboxBase}/legacy`)).status).toBe(403);
+      await memberDo.upsertMember({ tenantId: ctx.tenantId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], dbGrants: ["*"] });
       const doomed = await db(ctx.ownerKey).create("notes", { text: "delete me" });
       await runInDurableObject(dbStub, async (_instance, state) => {
         state.storage.sql.exec(
@@ -1231,7 +1286,7 @@ match /channels/{channelId}/threads/{threadId} {
         );
       });
       await site().delete(doomed.path);
-      expect((await db(ctx.ownerKey).get("flamingo:pages/legacy"))!.data.body).toBe("legacy");
+      expect((await db(ctx.ownerKey).get("flamingo:pages/legacy"))!.data.body).toBe("<!doctype html><p>legacy</p>");
       // Built-in documents cannot be changed by deleting another document they reference.
       await expect(
         db(ctx.ownerKey).create("flamingo:pages", { route: "/x", body: "x", owner: { $ref: settings.path, $onDelete: "cascade" } }),
@@ -2528,8 +2583,49 @@ match /approvals/{approvalId} {
           .site({ tenantId: meBody.tenant.tenantId, databaseId: createdDb.id })
           .query({ collection: "flamingo:pages", collectionGroup: false, recursive: false, limit: 10, explain: false });
       expect((await siteRpc({ Origin: appOrigin })).records.map((r) => r.data.route)).toEqual(["/"]);
-      // A cross-site request cannot use the cookie: it is anonymous, and the default rules deny it.
-      await expect(siteRpc({ Origin: "https://evil.example" })).rejects.toThrow("RULE_DENIED");
+      // A cross-site request cannot use the cookie: rejected as UNAUTHENTICATED.
+      await expect(siteRpc({ Origin: "https://evil.example" })).rejects.toThrow("UNAUTHENTICATED");
+      // Unauthenticated browser navigation to a hosted site redirects to Bouncer /auth/login.
+      const unauthSiteNav = await SELF.fetch(`${appOrigin}/sites/${meBody.tenant.tenantId}/${createdDb.id}/`, {
+        headers: { Accept: "text/html" },
+        redirect: "manual",
+      });
+      expect(unauthSiteNav.status).toBe(302);
+      expect(unauthSiteNav.headers.get("Location")).toBe(
+        `${appOrigin}/auth/login?return_to=${encodeURIComponent(`/sites/${meBody.tenant.tenantId}/${createdDb.id}/`)}`,
+      );
+      // A user signed in to a different organization is denied with 403 TENANT_MISMATCH, even if rules are `allow read: if true`.
+      const otherOrgTarget = await bootstrapTenantAndDb("cross-org-site");
+      await newHttpBatchRpcSession<FlamingoRpcRootApi>(`${appOrigin}/rpc`)
+        .authenticate({ tenantId: otherOrgTarget.tenantId, token: otherOrgTarget.ownerKey })
+        .database(otherOrgTarget.databaseId)
+        .admin()
+        .rulesApply({ rules: "match /{document=**} {\n  allow read: if true;\n}\n", indexes: [] });
+      await newHttpBatchRpcSession<FlamingoRpcRootApi>(`${appOrigin}/rpc`)
+        .authenticate({ tenantId: otherOrgTarget.tenantId, token: otherOrgTarget.ownerKey })
+        .database(otherOrgTarget.databaseId)
+        .create("flamingo:pages", { route: "/", contentType: "text/html; charset=utf-8", body: "<h1>Other Org</h1>" });
+      const crossOrgSiteRes = await SELF.fetch(
+        `${appOrigin}/sites/${otherOrgTarget.tenantId}/${otherOrgTarget.databaseId}/`,
+        { headers: { Cookie: sessionCookie } },
+      );
+      expect(crossOrgSiteRes.status).toBe(403);
+      expect((await crossOrgSiteRes.json()) as { error: { code: string } }).toMatchObject({
+        error: { code: "TENANT_MISMATCH" },
+      });
+      const crossOrgSiteHtmlRes = await SELF.fetch(
+        `${appOrigin}/sites/${otherOrgTarget.tenantId}/${otherOrgTarget.databaseId}/`,
+        { headers: { Cookie: sessionCookie, Accept: "text/html" } },
+      );
+      expect(crossOrgSiteHtmlRes.status).toBe(403);
+      expect(await crossOrgSiteHtmlRes.text()).toContain("Organization access required");
+      await expect(
+        newHttpBatchRpcSession<FlamingoRpcRootApi>(
+          new Request(`${appOrigin}/rpc`, { headers: { Cookie: sessionCookie, Origin: appOrigin } }),
+        )
+          .site({ tenantId: otherOrgTarget.tenantId, databaseId: otherOrgTarget.databaseId })
+          .query({ collection: "flamingo:pages", collectionGroup: false, recursive: false, limit: 10, explain: false }),
+      ).rejects.toThrow("TENANT_MISMATCH");
 
       // Unauthenticated inspector request prompts for Bouncer login without leaking DB data
       const unauthInspectorRes = await SELF.fetch(`${appOrigin}/databases/${createdDb.id}`);
@@ -3807,11 +3903,11 @@ match /approvals/{approvalId} {
     expect(shellCfg.chrome).toBe(false);
     expect(shellCfg.viewer.uid).toBe(ctx.endUserId);
 
-    // 2. Rejected on a different database in the same org (treated as anonymous -> 403)
+    // 2. Rejected on a different database in the same org (preview cookie is single-DB -> 401 UNAUTHENTICATED)
     const site2Res = await SELF.fetch(`https://flamingo.test/sites/${ctx.tenantId}/${otherDb.id}/`, {
       headers: { Cookie: cookieHeader },
     });
-    expect(site2Res.status).toBe(403);
+    expect(site2Res.status).toBe(401);
 
     // 3. Accepted on Cap'n Web `/rpc` site() for target db only; never grants /auth/me or console actions
     const rpcFetch: typeof fetch = (input, init) => {
@@ -3833,7 +3929,7 @@ match /approvals/{approvalId} {
         tenantId: ctx.tenantId,
         databaseId: otherDb.id,
       });
-      await expect((async () => await site2.get("tasks/t2"))()).rejects.toThrow("RULE_DENIED");
+      await expect((async () => await site2.get("tasks/t2"))()).rejects.toThrow("UNAUTHENTICATED");
     } finally {
       globalThis.fetch = origFetch2;
     }

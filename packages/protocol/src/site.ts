@@ -55,8 +55,8 @@ export type SiteDatabaseRpcApi = Pick<
 >;
 
 export interface SiteViewer {
-  /** `null` for anonymous viewers (and viewers signed in to another organization). */
-  uid: string | null;
+  /** Verified principal ID (always a signed-in member of the site's organization). */
+  uid: string;
   name: string | null;
   principalType: PrincipalType;
 }
@@ -220,7 +220,6 @@ export interface PagePreviewInput {
   userAgent?: string;
   fullPage: boolean;
   colorScheme: "light" | "dark";
-  as: "caller" | "anonymous";
   waitMs: number;
   hideChrome: boolean;
 }
@@ -261,7 +260,6 @@ export interface PagePreviewResult {
   siteUrl?: string;
   status?: number;
   colorScheme: "light" | "dark";
-  as?: "caller" | "anonymous";
   console: PagePreviewConsoleEntry[];
   pageErrors: string[];
   failedRequests: PagePreviewFailedRequest[];

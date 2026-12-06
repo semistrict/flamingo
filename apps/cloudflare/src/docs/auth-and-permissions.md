@@ -4,12 +4,13 @@ Flamingo uses **Security Rules** — a small, declarative language of `match` bl
 
 ## Principals & Roles
 
-Every request runs as one of four principal types:
+Every request must come from a signed-in member of the database's organization, running as one of three principal types:
 
-- **`user` (`usr_...`):** Human authenticated via OIDC / Bouncer or a user API key.
-- **`agent` (`agt_...`):** Registered AI agent authenticating via OAuth 2.1 (required on `/mcp`) or an API key.
-- **`service`:** Full-access service principal.
-- **`anonymous`:** Unauthenticated visitor.
+- **`user` (`usr_...`):** Human authenticated via Bouncer / OIDC or a user API key belonging to the organization.
+- **`agent` (`agt_...`):** Registered AI agent belonging to the organization, authenticating via OAuth 2.1 (required on `/mcp`) or an API key.
+- **`service`:** Full-access service principal belonging to the organization.
+
+Unauthenticated callers and users outside the organization are always rejected before Security Rules run — nothing in a database (documents, hosted sites, realtime streams, or outside APIs) can be made accessible without a signed-in member of the organization.
 
 Callers may hold **organization roles** and **database-scoped roles** (`owner`, `developer`, or custom roles like `editor`, `moderator`, `viewer`). Whoever creates a database automatically receives `["owner", "developer"]`.
 
@@ -35,9 +36,8 @@ match /{document=**} {
 
 These are good defaults for most apps:
 
-- **Everyone in your organization can read everything** — every collection at any depth, plus the hosted site (`flamingo:pages`). Anonymous visitors and people outside your organization are denied.
+- **Everyone in your organization can read everything** — every collection at any depth, plus the hosted site (`flamingo:pages`). Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
 - **Only the database owner can write**, along with anyone they make a `developer`, organization admins, and `service` principals. They skip rules entirely (trusted server access), so writes need no rule — and everyone else's writes are denied until you add a rule for them.
-- **To publish the hosted site**, add `match /flamingo:pages/{pageId} { allow read: if true; }`. Publicly readable pages are served with `Cache-Control: public, max-age=60`.
 
 ---
 
@@ -47,7 +47,7 @@ A top-level `match /{document=**}` is a **global rule**: it applies to every doc
 
 The easiest way to write rules is to keep the global read rule and add only what differs — usually write rules for the collections your team or agents edit (see the **Example** below). Two things to keep in mind:
 
-- **Rules add up.** A request is allowed if *any* matching `allow` grants it, so adding `allow read: if isOrgMember();` to a collection changes nothing while the global rule already allows it. Only add read rules that grant *more*, such as making the hosted site public.
+- **Rules add up.** A request is allowed if *any* matching `allow` grants it, so adding `allow read: if isOrgMember();` to a collection changes nothing while the global rule already allows it. Only add rules that grant additional operations (such as writes) or replace the global rule with narrower per-collection rules.
 - **Rules can only grant, never take away.** A rule on one collection cannot make it more private than the global rule. To keep a collection more private, narrow the global rule — `allow read: if isOrgMember() && document[0] != 'mod:notes';` — and grant the narrower access in that collection's own `match`. Or skip the global rule and give each collection its own rules.
 
 ---
@@ -72,7 +72,7 @@ A query is checked as a whole — including collection-group queries, subtree (`
 
 | Variable | Contents |
 | :--- | :--- |
-| `request.auth` | `null` for anonymous callers, otherwise `{ uid, token }` |
+| `request.auth` | `{ uid, token }` for the signed-in organization member |
 | `request.auth.token` | Verified claims from your identity provider or OAuth token |
 | `request.auth.token.flamingo.principal_type` | `'user'`, `'agent'`, or `'service'` |
 | `request.auth.token.flamingo.org_member` | `true` when the caller belongs to the database's organization (`org_id`) |
@@ -138,7 +138,6 @@ match /mod:notes/{noteId} {
 | Lock fields only some callers may change | `!request.resource.data.diff(resource.data).affectedKeys().hasAny(['approved'])` or `.hasOnly(['title', 'done'])` |
 | Hide sensitive fields | Rules allow or deny whole documents, so move secret fields into a separate collection and leave it out of the global rule. For values nobody should read back (API keys), use a write-only `$secret` field |
 | Keep one collection more private than the organization | Narrow the global rule (`isOrgMember() && document[0] != 'mod:notes'`) and grant access in that collection's own `match` |
-| Publish the hosted site to everyone | `match /flamingo:pages/{pageId} { allow read: if true; }` (anonymous writes are flagged by the security audit) |
 | Let members' pages call an outside API | `match /flamingo:apis/{api} { allow invoke: if request.auth.token.flamingo.org_member == true; }` |
 
 ---
@@ -148,6 +147,6 @@ match /mod:notes/{noteId} {
 - **Inspector → Security Rules:** Edit the rules source with live error checking, view the JSON form, simulate requests in the **Rules Playground**, and run the security audit.
 - **CLI:** `flamingo rules pull` writes `flamingo.rules` and `flamingo.indexes.json`; `flamingo rules push <file> --dry-run` validates; `flamingo rules push <file> [--indexes <file>] [--checkpoint]` applies; `flamingo rules fmt <file>` reformats offline. `flamingo rules test` and `flamingo security audit` run the MCP tools of the same name.
 - **MCP:** `rules_get` → `rules_plan` → `rules_test` → `rules_apply` → `security_audit`. Rules can be sent as source text or as their JSON form; invalid rules are rejected with `INVALID_RULES` and the line and column of each problem.
-- **`rules_test`:** Simulate a `method` and document `path` against your active rules or a draft, as yourself, as an anonymous visitor (`auth: null`), or as any user, agent, role, or session, with a stored `resource` and the `requestData` being written. Returns whether it is allowed and which `allow` statements were evaluated.
+- **`rules_test`:** Simulate a `method` and document `path` against your active rules or a draft, as yourself or as any organization user, agent, role, or session, with a stored `resource` and the `requestData` being written. Returns whether it is allowed and which `allow` statements were evaluated.
 - **`RULE_DENIED` errors** list each evaluated `allow` statement with its line and result, so you can see exactly why a request was denied.
-- **`security_audit`:** Flags rules that fail to compile, writes open to anyone, public reads of data outside `flamingo:pages`, writes that only require being signed in, and rules that allow nothing.
+- **`security_audit`:** Flags rules that fail to compile, unconditional writes, writes gated only on `request.auth != null`, and rules that allow nothing.

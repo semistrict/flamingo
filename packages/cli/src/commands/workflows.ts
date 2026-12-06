@@ -637,7 +637,7 @@ const pagesPushCommand: CliCommand = {
     spa: { type: "boolean", description: "Serve /index.html for unknown routes" },
     prune: { type: "boolean", description: "Delete pages whose files are gone" },
     "always-asset": { type: "boolean", description: "Store text files as assets too" },
-    "cache-control": { type: "string", valueName: "value", description: 'Cache-Control (default "public, max-age=60")' },
+    "cache-control": { type: "string", valueName: "value", description: 'Cache-Control (default "private, no-store")' },
     "hide-chrome": { type: "boolean", description: "Hide the Flamingo top bar on HTML pages (white-label mode)" },
     "dry-run": { type: "boolean", description: "Show what would be uploaded/pruned without writing" },
     force: { type: "boolean", description: "Re-upload all files even when unchanged" },

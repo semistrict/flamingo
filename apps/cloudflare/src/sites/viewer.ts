@@ -1,4 +1,4 @@
-import { doNames, toFlamingoError, type AuthContext } from "@flamingo/protocol";
+import { doNames, FlamingoError, toFlamingoError, type AuthContext } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
 import { readBouncerSession, type FlamingoSession } from "../bouncer.ts";
@@ -6,24 +6,30 @@ import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
 import { readSitePreviewToken, sitePreviewCookieFrom } from "./preview-token.ts";
 
 /**
- * Who a hosted site's visitor is inside the site's database: their browser session when it
- * belongs to the site's organization, otherwise anonymous (Security Rules decide what anonymous
- * visitors may do). Signing in to another organization does not make someone a member here.
+ * Who a hosted site's visitor is inside the site's database: must be a signed-in member of the
+ * site's organization. Unauthenticated visitors and users signed in to another organization are
+ * always rejected — nothing in a database can be made accessible outside its organization.
  */
 export async function siteViewerAuth(
   env: Env,
   session: FlamingoSession | null,
   scope: { tenantId: string; databaseId: string; sessionId?: string },
 ): Promise<AuthContext> {
-  if (session && session.tenantId === scope.tenantId) {
-    return resolveAuthFromBouncerSession(env, session, scope);
+  if (!session) {
+    throw new FlamingoError("UNAUTHENTICATED", "Sign in as a member of this organization to access this site.", {
+      hint: "Sign in at /auth/login or pass an Authorization: Bearer token for this organization.",
+    });
   }
-  return resolveAuthContext(env, {
-    tenantId: scope.tenantId,
-    databaseId: scope.databaseId,
-    token: null,
-    allowAnonymous: true,
-  });
+  if (session.tenantId !== scope.tenantId) {
+    throw new FlamingoError(
+      "TENANT_MISMATCH",
+      "Your active organization does not match this site's organization.",
+      {
+        hint: "Switch to the organization that owns this database in Flamingo Console, or sign in with an account in that organization.",
+      },
+    );
+  }
+  return resolveAuthFromBouncerSession(env, session, scope);
 }
 
 export async function resolveSitePreviewCookie(
@@ -39,7 +45,8 @@ export async function resolveSitePreviewCookie(
 
 /**
  * {@link siteViewerAuth} for a request; a bearer token, when sent, authenticates instead of the
- * cookie. With `refresh: true` the response must carry `setCookie` (see `readBouncerSession`).
+ * cookie. With `refresh: true` the response must carry `setCookie` (see `readBouncerSession`),
+ * including when auth fails with `setCookie` attached on `SiteViewerAuthFailure`.
  */
 export async function resolveSiteViewer(
   env: Env,
@@ -53,7 +60,6 @@ export async function resolveSiteViewer(
       ...scope,
       token: bearer,
       origin: new URL(request.url).origin,
-      allowAnonymous: true,
     });
     return { auth, session: null, setCookie: [] };
   }
@@ -68,20 +74,47 @@ export async function resolveSiteViewer(
   const { session, setCookie } = sameOrigin
     ? await readBouncerSession(request, env, options)
     : { session: null, setCookie: [] };
-  return { auth: await siteViewerAuth(env, session, scope), session, setCookie };
+  try {
+    return { auth: await siteViewerAuth(env, session, scope), session, setCookie };
+  } catch (err) {
+    if (setCookie.length > 0) {
+      throw new SiteViewerAuthError(toFlamingoError(err), setCookie);
+    }
+    throw err;
+  }
+}
+
+/** Carries refreshed/cleared session cookies when {@link resolveSiteViewer} rejects an unauthenticated or wrong-org viewer. */
+export class SiteViewerAuthError extends Error {
+  constructor(
+    readonly error: FlamingoError,
+    readonly setCookie: string[],
+  ) {
+    super(error.message);
+  }
 }
 
 /**
- * Re-check a viewer captured earlier (in a sandbox token) against their current membership:
- * someone removed from the organization or from this database is anonymous now. Database roles
- * are left for the DatabaseDO to read fresh.
+ * Re-check a viewer captured earlier (in a sandbox token or preview cookie) against their current
+ * membership: someone removed from the organization or from this database loses access immediately.
+ * Database roles are left for the DatabaseDO to read fresh.
  */
 export async function currentSiteAuth(env: Env, snapshot: AuthContext, databaseId: string): Promise<AuthContext> {
-  const anonymous = () =>
-    resolveAuthContext(env, { tenantId: snapshot.tenantId, databaseId, token: null, allowAnonymous: true });
-  if (snapshot.principalType === "anonymous" || !snapshot.uid) return anonymous();
+  if (!snapshot.uid || (snapshot.principalType as string) === "anonymous") {
+    throw new FlamingoError("UNAUTHENTICATED", "Sign in as a member of this organization to access this site.");
+  }
+  if (snapshot.principalType === "service") {
+    return { ...snapshot, dbRoles: [], session: null };
+  }
   const member = await env.MEMBER_DO.getByName(doNames.member(snapshot.tenantId, snapshot.uid)).getMemberContext();
-  if (!member || (!member.dbGrants.includes("*") && !member.dbGrants.includes(databaseId))) return anonymous();
+  if (!member) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization.");
+  }
+  if (!member.dbGrants.includes("*") && !member.dbGrants.includes(databaseId)) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", `Principal '${snapshot.uid}' lacks access grant for database '${databaseId}'.`, {
+      details: { databaseId },
+    });
+  }
   return {
     ...snapshot,
     member: { id: member.id, roles: [...member.roles], dbGrants: [...member.dbGrants] },

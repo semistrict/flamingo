@@ -1,6 +1,5 @@
 import {
   METHOD_EXPANSION,
-  RESERVED_PAGES_COLLECTION,
   formatMatchPath,
   type RulesAllowStatement,
   type RulesExpr,
@@ -9,10 +8,6 @@ import {
   type SecurityCheckItem,
 } from "@flamingo/protocol";
 import { compileRules } from "./engine.ts";
-
-const PAGES_PREFIX = `/${RESERVED_PAGES_COLLECTION}/`;
-/** A single top-level recursive wildcard (`match /{document=**}`) covers every document. */
-const CATCH_ALL_RE = /^\/\{[A-Za-z_][A-Za-z0-9_]*=\*\*\}$/;
 
 /** Security audit of a rules source (HTTP, Inspector & MCP `security_audit`). */
 export function runSecurityAudit(source: string): SecurityAuditReport {
@@ -57,7 +52,6 @@ export function runSecurityAudit(source: string): SecurityAuditReport {
     const line = allow.pos?.line;
     const methods = new Set<string>(allow.methods.flatMap((m) => METHOD_EXPANSION[m]));
     const writes = ["create", "update", "delete"].filter((m) => methods.has(m));
-    const reads = ["get", "list"].filter((m) => methods.has(m));
     const at = line ? { line } : {};
 
     if (isAlwaysTrue(allow.condition)) {
@@ -68,20 +62,8 @@ export function runSecurityAudit(source: string): SecurityAuditReport {
           state: "fail",
           target: match,
           ...at,
-          warning: `'allow ${allow.methods.join(", ")}' on '${match}' lets anyone, including anonymous callers, ${writes.join("/")} documents.`,
-          solution: "Require a condition such as `request.auth.token.flamingo.org_member == true` or an ownership check.",
-        });
-      }
-      if (reads.length > 0 && !match.startsWith(PAGES_PREFIX)) {
-        const isCatchAll = CATCH_ALL_RE.test(match);
-        checks.push({
-          id: `rules.public_read.${match}.${line ?? 0}`,
-          title: `Public reads on ${match}`,
-          state: isCatchAll ? "fail" : "warn",
-          target: match,
-          ...at,
-          warning: `'allow ${allow.methods.join(", ")}' on '${match}' exposes documents to unauthenticated callers.`,
-          solution: "If this data is private, require `request.auth != null` plus an organization or ownership check.",
+          warning: `'allow ${allow.methods.join(", ")}' on '${match}' lets every organization member ${writes.join("/")} documents without a role or ownership check.`,
+          solution: "Require a role check or an ownership check such as `resource.flamingo.owner_id == request.auth.uid`.",
         });
       }
       continue;
@@ -90,12 +72,12 @@ export function runSecurityAudit(source: string): SecurityAuditReport {
     if (writes.length > 0 && allow.condition && isOnlySignedInCheck(allow.condition)) {
       checks.push({
         id: `rules.signed_in_write.${match}.${line ?? 0}`,
-        title: `Organization-scoped writes on ${match}`,
+        title: `Role or ownership check on ${match}`,
         state: "warn",
         target: match,
         ...at,
-        warning: `'${match}' allows writes for any signed-in principal (\`request.auth != null\`), even outside the organization.`,
-        solution: "Use `request.auth.token.flamingo.org_member == true`, a role check, or an ownership check.",
+        warning: `'${match}' allows writes for any organization member (\`request.auth != null\`) without a role or ownership check.`,
+        solution: "Add a role check (e.g. `'editor' in request.auth.token.flamingo.roles`) or an ownership check (`resource.flamingo.owner_id == request.auth.uid`).",
       });
     }
   }

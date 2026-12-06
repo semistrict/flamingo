@@ -214,7 +214,6 @@ function defaultInput(overrides: Partial<PagePreviewInput> = {}): PagePreviewInp
     device: "desktop",
     fullPage: true,
     colorScheme: "dark",
-    as: "caller",
     waitMs: 0,
     hideChrome: true,
     ...overrides,
@@ -409,7 +408,6 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
       height: 4000,
       contentHeight: 6500,
       route: "/board?tab=open",
-      as: "caller",
       truncated: { screenshotHeight: true },
     });
   });
@@ -438,17 +436,6 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     await expect(
       previewPage({ ...env, BROWSER: FAKE_BROWSER }, "https://flamingo.test", auth, defaultInput({ databaseId, route: "/app.js" }), neverLaunch),
     ).rejects.toThrow("not HTML");
-
-    // Private org-only page previewed as anonymous fails with actionable RULE_DENIED before browser launch
-    await expect(
-      previewPage(
-        { ...env, BROWSER: FAKE_BROWSER },
-        "https://flamingo.test",
-        auth,
-        defaultInput({ databaseId, route: "/", as: "anonymous" }),
-        neverLaunch,
-      ),
-    ).rejects.toThrow("Anonymous visitors cannot view '/'");
     expect(neverLaunch).not.toHaveBeenCalled();
 
     // Saved route launches Chromium against /sites/:tenant/:db/
@@ -747,11 +734,11 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     expect(res304.status).toBe(304);
     expect(launchSpy).toHaveBeenCalledTimes(1);
 
-    // An unauthorized caller is denied by Security Rules even when an R2 cache exists
+    // An unauthorized non-member caller is denied even when an R2 cache exists
     const outsiderAuth: AuthContext = {
       tenantId,
-      principalType: "anonymous",
-      uid: null,
+      principalType: "user",
+      uid: "usr_outsider",
       issuer: null,
       member: null,
       dbRoles: [],
@@ -768,7 +755,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
         databaseId,
         launcher: launchSpy,
       }),
-    ).rejects.toMatchObject({ code: "RULE_DENIED" });
+    ).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
 
     // Editing the page invalidates the cached preview version
     await dbStub.updateRecord(auth, pageRec.path, {

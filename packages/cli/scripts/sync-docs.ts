@@ -75,7 +75,7 @@ const DOC_MANIFEST: readonly Omit<EmbeddedDocEntry, "markdown">[] = [
     title: "Live Apps (flamingo:pages)",
     section: "Core Building Blocks",
     description:
-      "Let agents publish org-only or public apps that run sandboxed as their viewer, use npm packages, and iterate in place with assets_edit.",
+      "Let agents publish org-only apps that run sandboxed as their signed-in viewer, use npm packages, and iterate in place with assets_edit.",
   },
   {
     slug: "page-apis",

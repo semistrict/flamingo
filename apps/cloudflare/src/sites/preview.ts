@@ -15,7 +15,7 @@ import {
   type TenantOverview,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { assertDatabaseGrant, resolveAuthContext } from "../auth.ts";
+import { assertDatabaseGrant } from "../auth.ts";
 import { injectSandboxBootstrap, renderShell } from "./pages.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "./preview-token.ts";
 import { mintSandboxToken } from "./sandbox-token.ts";
@@ -197,7 +197,6 @@ interface PreparedPreview {
   framed: boolean;
   routeDisplay?: string;
   siteUrl?: string;
-  as?: "caller" | "anonymous";
   previewCookieToken?: string;
   sandboxBase?: string;
   /** Intercepted document responses keyed by `pathname` (for draft & standalone HTML modes). */
@@ -243,15 +242,7 @@ async function preparePreview(
   assertDatabaseGrant(auth, databaseId);
   const route = normalizePreviewRoute(input.route);
 
-  const previewAuth: AuthContext =
-    input.as === "anonymous"
-      ? await resolveAuthContext(env, {
-          tenantId: auth.tenantId,
-          databaseId,
-          token: null,
-          allowAnonymous: true,
-        })
-      : auth;
+  const previewAuth: AuthContext = auth;
 
   const siteBase = `/sites/${encodeURIComponent(auth.tenantId)}/${encodeURIComponent(databaseId)}`;
   const siteUrl = `${origin}${siteBase}${route.display}`;
@@ -283,10 +274,7 @@ async function preparePreview(
       tenantId: auth.tenantId,
       databaseId,
       databaseName: dbMeta.name,
-      viewer:
-        previewAuth.principalType === "anonymous"
-          ? { uid: null, name: null, principalType: "anonymous" }
-          : { uid: previewAuth.uid, name: null, principalType: previewAuth.principalType },
+      viewer: { uid: previewAuth.uid!, name: null, principalType: previewAuth.principalType },
       chrome: !input.hideChrome,
       siteBase,
       sandboxBase,
@@ -318,7 +306,6 @@ async function preparePreview(
       framed: true,
       routeDisplay: route.display,
       siteUrl,
-      as: input.as,
       previewCookieToken,
       sandboxBase,
       interceptedHtml,
@@ -331,14 +318,7 @@ async function preparePreview(
   try {
     resolved = await dbStub.resolveSitePage(previewAuth, route.routePath);
   } catch (err) {
-    const flg = toFlamingoError(err);
-    if (flg.code === "RULE_DENIED" && input.as === "anonymous") {
-      throw new FlamingoError("RULE_DENIED", `Anonymous visitors cannot view '${route.display}' in '${databaseId}'.`, {
-        details: flg.details,
-        hint: "Add `match /flamingo:pages/{pageId} { allow read: if true; }` to publish publicly, or call pages_preview with as='caller'.",
-      });
-    }
-    throw flg;
+    throw toFlamingoError(err);
   }
   if (!resolved) {
     throw new FlamingoError("NOT_FOUND", `No page matches route '${route.display}' in database '${databaseId}'.`, {
@@ -359,7 +339,6 @@ async function preparePreview(
     framed: true,
     routeDisplay: route.display,
     siteUrl,
-    as: input.as,
     previewCookieToken,
     interceptedHtml,
   };
@@ -642,7 +621,6 @@ export async function previewPage(
       ...(prepared.siteUrl !== undefined ? { siteUrl: prepared.siteUrl } : {}),
       ...(status !== undefined ? { status } : {}),
       colorScheme: input.colorScheme,
-      ...(prepared.as !== undefined ? { as: prepared.as } : {}),
       console: consoleEntries,
       pageErrors,
       failedRequests,
