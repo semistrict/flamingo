@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useRouter } from "@tanstack/react-router";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
   ArrowLeft,
@@ -83,10 +83,28 @@ import { CopyableId } from "@/components/copyable-id";
 import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
 import { AuditLogPanel } from "@/components/audit-log-panel";
 
+export const INSPECTOR_TABS = [
+  "records",
+  "rules",
+  "checkpoints",
+  "internals",
+  "template",
+  "audit",
+] as const;
+export type InspectorTab = (typeof INSPECTOR_TABS)[number];
+
+export interface InspectorSearch {
+  tab?: InspectorTab;
+  collection?: string;
+}
+
+const DEVELOPER_ONLY_TABS = new Set<InspectorTab>(["rules", "checkpoints", "internals", "template"]);
+
 interface DatabaseInspectorProps {
   overview: InspectorOverviewDto;
   initialCollection: string | null;
   initialRecords: InspectorRecordItem[];
+  search?: InspectorSearch;
 }
 
 function formatBytes(bytes: number): string {
@@ -165,8 +183,10 @@ export function DatabaseInspector({
   overview,
   initialCollection,
   initialRecords,
+  search = {},
 }: DatabaseInspectorProps) {
   const router = useRouter();
+  const navigate = useNavigate();
   const listRecordsFn = useServerFn(listCollectionRecords);
   const createRecordFn = useServerFn(createInspectorRecord);
   const updateRecordFn = useServerFn(updateInspectorRecord);
@@ -176,6 +196,10 @@ export function DatabaseInspector({
   const updateAddonsFn = useServerFn(updateInspectorAddons);
 
   const db = overview.database;
+  const activeTab: InspectorTab =
+    search.tab && (overview.isDeveloper || !DEVELOPER_ONLY_TABS.has(search.tab))
+      ? search.tab
+      : "records";
   const siteBaseUrl = `/sites/${encodeURIComponent(db.tenantId)}/${encodeURIComponent(db.id)}`;
   const [commentsEnabled, setCommentsEnabled] = useState(Boolean(overview.addons?.comments));
   const [togglingComments, setTogglingComments] = useState(false);
@@ -444,7 +468,7 @@ export function DatabaseInspector({
     }
   }, [selectedCollection]);
 
-  async function selectCollection(colPath: string, preferPath?: string) {
+  async function loadCollection(colPath: string, preferPath?: string) {
     setSelectedCollection(colPath);
     setLoadingRecords(true);
     try {
@@ -469,6 +493,29 @@ export function DatabaseInspector({
       setLoadingRecords(false);
     }
   }
+
+  async function selectCollection(colPath: string, preferPath?: string) {
+    if (search.collection !== colPath) {
+      void navigate({
+        to: "/databases/$databaseId",
+        params: { databaseId: db.id },
+        search: {
+          ...(activeTab !== "records" ? { tab: activeTab } : {}),
+          collection: colPath,
+        },
+        replace: false,
+      });
+    }
+    await loadCollection(colPath, preferPath);
+  }
+
+  // Keep selected collection in sync with browser Back/Forward navigation.
+  useEffect(() => {
+    const urlCol = search.collection;
+    if (urlCol && urlCol !== selectedCollection) {
+      void loadCollection(urlCol);
+    }
+  }, [search.collection]);
 
   async function refreshAll() {
     setRefreshing(true);
@@ -758,7 +805,22 @@ export function DatabaseInspector({
 
       {/* Main Content */}
       <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-4 py-4 sm:px-5">
-        <Tabs defaultValue="records" className="flex flex-1 flex-col gap-4">
+        <Tabs
+          value={activeTab}
+          onValueChange={(next) => {
+            const tab = String(next) as InspectorTab;
+            void navigate({
+              to: "/databases/$databaseId",
+              params: { databaseId: db.id },
+              search: {
+                ...(tab !== "records" ? { tab } : {}),
+                ...(selectedCollection ? { collection: selectedCollection } : {}),
+              },
+              replace: false,
+            });
+          }}
+          className="flex flex-1 flex-col gap-4"
+        >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <TabsList className="flex-wrap">
               <TabsTrigger value="records">

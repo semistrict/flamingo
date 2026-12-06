@@ -1,8 +1,9 @@
-import { useMemo, useState, type DragEvent, type FormEvent } from "react";
-import { Link } from "@tanstack/react-router";
+import { useEffect, useMemo, useState, type DragEvent, type FormEvent } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowRight,
   Clock,
+  CopyPlus,
   Database,
   ExternalLink,
   Folder,
@@ -16,6 +17,7 @@ import {
   Plus,
   ScrollText,
   Search,
+  Sparkles,
   Trash2,
   User,
 } from "lucide-react";
@@ -39,12 +41,21 @@ import {
 import { Input } from "@/components/ui/input";
 import { toastManager } from "@/components/ui/toast";
 
+export const HOME_MAGIC_VIEWS = ["sites", "all", "mine", "recent", "templates", "unfiled"] as const;
+export type MagicView = (typeof HOME_MAGIC_VIEWS)[number];
+
+export interface HomeSearch {
+  view?: MagicView;
+  folder?: string;
+  q?: string;
+}
+
 interface ConsoleHomeProps {
   initialOverview: ConsoleOverview;
   currentUserId: string;
+  search?: HomeSearch;
 }
 
-type MagicView = "sites" | "all" | "mine" | "recent" | "templates" | "unfiled";
 type ActiveSelection = { kind: "magic"; view: MagicView } | { kind: "folder"; folderId: string };
 
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -88,14 +99,22 @@ function formatApiError(data: unknown, status: number): string {
   return `Request failed (HTTP ${status})`;
 }
 
-export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps) {
+export function ConsoleHome({
+  initialOverview,
+  currentUserId,
+  search = {},
+}: ConsoleHomeProps) {
+  const navigate = useNavigate();
   const [databases, setDatabases] = useState<ConsoleDatabaseItem[]>(initialOverview.databases);
   const [folders, setFolders] = useState<DatabaseFolder[]>(() => sortFolders(initialOverview.folders));
   const [referenceNowMs, setReferenceNowMs] = useState(initialOverview.loadedAt);
   const [newDbIds, setNewDbIds] = useState<Set<string>>(() => new Set());
   const [movingDbIds, setMovingDbIds] = useState<Set<string>>(() => new Set());
-  const [selection, setSelection] = useState<ActiveSelection>({ kind: "magic", view: "sites" });
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(search.q ?? "");
+
+  useEffect(() => {
+    setFilter(search.q ?? "");
+  }, [search.q]);
 
   // Drag-and-drop state for moving databases onto folders / Unfiled
   const [draggedDbId, setDraggedDbId] = useState<string | null>(null);
@@ -127,18 +146,59 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
   const [renameDbError, setRenameDbError] = useState<string | null>(null);
 
   const templates = initialOverview.templates;
-  const ownTemplateIds = useMemo(
+  const ownTemplatesByDbId = useMemo(
     () =>
-      new Set(
+      new Map(
         templates
           .filter((t) => t.orgId === initialOverview.orgId)
-          .map((t) => t.databaseId),
+          .map((t) => [t.databaseId, t]),
       ),
+    [templates, initialOverview.orgId],
+  );
+  const featuredTemplates = useMemo(
+    () => templates.filter((t) => t.orgId !== initialOverview.orgId),
     [templates, initialOverview.orgId],
   );
   const selectedTemplate = templates.find((t) => templateId(t) === dbTemplate) ?? null;
 
   const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+
+  const selection: ActiveSelection = useMemo(() => {
+    if (search.folder && folderById.has(search.folder)) {
+      return { kind: "folder", folderId: search.folder };
+    }
+    return { kind: "magic", view: search.view ?? "sites" };
+  }, [search.folder, search.view, folderById]);
+
+  function buildSelectionSearch(next: ActiveSelection, nextFilter = filter): HomeSearch {
+    const out: HomeSearch = {};
+    if (next.kind === "folder") {
+      out.folder = next.folderId;
+    } else if (next.view !== "sites") {
+      out.view = next.view;
+    }
+    if (nextFilter.trim()) {
+      out.q = nextFilter;
+    }
+    return out;
+  }
+
+  function setSelection(next: ActiveSelection, opts?: { replace?: boolean }) {
+    void navigate({
+      to: "/",
+      search: buildSelectionSearch(next),
+      replace: opts?.replace ?? false,
+    });
+  }
+
+  function handleFilterChange(nextFilter: string) {
+    setFilter(nextFilter);
+    void navigate({
+      to: "/",
+      search: buildSelectionSearch(selection, nextFilter),
+      replace: true,
+    });
+  }
 
   const counts = useMemo(() => {
     const byFolder = new Map<string, number>();
@@ -151,7 +211,7 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
       if (db.hasSite) sites++;
       if (db.ownerId === currentUserId) mine++;
       if (isCreatedWithin24h(db.createdAt, referenceNowMs)) recent++;
-      if (ownTemplateIds.has(db.id)) ownTemplates++;
+      if (ownTemplatesByDbId.has(db.id)) ownTemplates++;
       if (db.folderId && folderById.has(db.folderId)) {
         byFolder.set(db.folderId, (byFolder.get(db.folderId) ?? 0) + 1);
       } else {
@@ -163,11 +223,11 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
       all: databases.length,
       mine,
       recent,
-      templates: ownTemplates,
+      templates: ownTemplates + featuredTemplates.length,
       unfiled,
       byFolder,
     };
-  }, [databases, currentUserId, referenceNowMs, ownTemplateIds, folderById]);
+  }, [databases, currentUserId, referenceNowMs, ownTemplatesByDbId, featuredTemplates.length, folderById]);
 
   const activeFolder =
     selection.kind === "folder" ? (folderById.get(selection.folderId) ?? null) : null;
@@ -186,11 +246,23 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
       case "recent":
         return databases.filter((db) => isCreatedWithin24h(db.createdAt, referenceNowMs));
       case "templates":
-        return databases.filter((db) => ownTemplateIds.has(db.id));
+        return databases.filter((db) => ownTemplatesByDbId.has(db.id));
       case "unfiled":
         return databases.filter((db) => !db.folderId || !folderById.has(db.folderId));
     }
-  }, [databases, selection, currentUserId, referenceNowMs, ownTemplateIds, folderById]);
+  }, [databases, selection, currentUserId, referenceNowMs, ownTemplatesByDbId, folderById]);
+
+  const filteredFeaturedTemplates = useMemo(() => {
+    if (!(selection.kind === "magic" && selection.view === "templates")) return [];
+    const q = filter.trim().toLowerCase();
+    if (!q) return featuredTemplates;
+    return featuredTemplates.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.description.toLowerCase().includes(q) ||
+        templateId(t).toLowerCase().includes(q),
+    );
+  }, [selection, featuredTemplates, filter]);
 
   const filteredDatabases = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -286,11 +358,13 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
               ? "No databases created in the last 24 hours."
               : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} created in the last 24 hours`,
         };
-      case "templates":
+      case "templates": {
+        const total = viewDatabases.length + featuredTemplates.length;
         return {
           title: "Templates",
-          subtitle: `${viewDatabases.length} shared ${viewDatabases.length === 1 ? "template" : "templates"} in ${initialOverview.name}`,
+          subtitle: `${total} reusable ${total === 1 ? "template" : "templates"} available in ${initialOverview.name}`,
         };
+      }
       case "unfiled":
         return {
           title: "Unfiled",
@@ -420,8 +494,12 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
         ...prev,
       ]);
       setNewDbIds((prev) => new Set(prev).add(created.id));
-      if (!created.hasSite && selection.kind === "magic" && selection.view === "sites") {
-        setSelection({ kind: "magic", view: "all" });
+      if (selection.kind === "magic") {
+        if (selection.view === "templates") {
+          setSelection({ kind: "magic", view: created.hasSite ? "sites" : "all" });
+        } else if (!created.hasSite && selection.view === "sites") {
+          setSelection({ kind: "magic", view: "all" });
+        }
       }
       setCreateOpen(false);
       toastManager.add({
@@ -620,10 +698,10 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
             const Icon = item.icon;
             const active = isSelectedMagic(item.view);
             return (
-              <button
+              <Link
                 key={item.view}
-                type="button"
-                onClick={() => setSelection({ kind: "magic", view: item.view })}
+                to="/"
+                search={buildSelectionSearch({ kind: "magic", view: item.view })}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   active
                     ? "border-primary/50 bg-primary/15 text-foreground"
@@ -633,17 +711,17 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                 <Icon className="size-3.5" />
                 <span>{item.shortLabel}</span>
                 <span className="font-mono text-[11px] opacity-75">{item.count}</span>
-              </button>
+              </Link>
             );
           })}
           {folders.map((folder) => {
             const active = isSelectedFolder(folder.id);
             const count = counts.byFolder.get(folder.id) ?? 0;
             return (
-              <button
+              <Link
                 key={folder.id}
-                type="button"
-                onClick={() => setSelection({ kind: "folder", folderId: folder.id })}
+                to="/"
+                search={buildSelectionSearch({ kind: "folder", folderId: folder.id })}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   active
                     ? "border-primary/50 bg-primary/15 text-foreground"
@@ -653,7 +731,7 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                 {active ? <FolderOpen className="size-3.5" /> : <Folder className="size-3.5" />}
                 <span className="max-w-[120px] truncate">{folder.name}</span>
                 <span className="font-mono text-[11px] opacity-75">{count}</span>
-              </button>
+              </Link>
             );
           })}
           <button
@@ -681,10 +759,10 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                   const isUnfiledDrop = item.view === "unfiled";
                   const highlighted = isUnfiledDrop && dropTarget === "__unfiled__";
                   return (
-                    <button
+                    <Link
                       key={item.view}
-                      type="button"
-                      onClick={() => setSelection({ kind: "magic", view: item.view })}
+                      to="/"
+                      search={buildSelectionSearch({ kind: "magic", view: item.view })}
                       onDragOver={
                         isUnfiledDrop ? (e) => handleTargetDragOver(e, "__unfiled__") : undefined
                       }
@@ -713,7 +791,7 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                       <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
                         {item.count}
                       </span>
-                    </button>
+                    </Link>
                   );
                 })}
               </div>
@@ -766,9 +844,9 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                                 : "text-muted-foreground hover:bg-card/80 hover:text-foreground"
                           }`}
                         >
-                          <button
-                            type="button"
-                            onClick={() => setSelection({ kind: "folder", folderId: folder.id })}
+                          <Link
+                            to="/"
+                            search={buildSelectionSearch({ kind: "folder", folderId: folder.id })}
                             className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left text-sm"
                           >
                             {active ? (
@@ -779,7 +857,7 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                             <span className={`truncate ${active ? "font-medium" : ""}`}>
                               {folder.name}
                             </span>
-                          </button>
+                          </Link>
 
                           <div className="flex shrink-0 items-center pr-1.5">
                             <span className="px-1 font-mono text-[11px] text-muted-foreground group-focus-within:hidden group-hover:hidden">
@@ -875,7 +953,7 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                 <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
                 <Input
                   value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
+                  onChange={(e) => handleFilterChange(e.target.value)}
                   placeholder={
                     selection.kind === "folder" && activeFolder
                       ? `Filter in ${activeFolder.name}…`
@@ -917,7 +995,7 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                   ))}
                 </div>
               </div>
-            ) : viewDatabases.length === 0 ? (
+            ) : viewDatabases.length === 0 && filteredFeaturedTemplates.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/40 px-6 py-12 text-center">
                 <p className="text-sm font-medium text-foreground">{viewHeader.subtitle}</p>
                 {selection.kind === "folder" && activeFolder ? (
@@ -951,7 +1029,7 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                   </Button>
                 )}
               </div>
-            ) : filteredDatabases.length === 0 ? (
+            ) : filteredDatabases.length === 0 && filteredFeaturedTemplates.length === 0 ? (
               <div className="rounded-xl border border-border bg-card/50 px-5 py-10 text-center text-sm text-muted-foreground">
                 <p>
                   No databases in <strong className="text-foreground">{viewHeader.title}</strong>{" "}
@@ -971,133 +1049,207 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                   )}
               </div>
             ) : (
-              <div className="grid items-start gap-4 lg:grid-cols-2">
-                {filteredDatabases.map((db) => {
-                  const isNew = newDbIds.has(db.id);
-                  const isMoving = movingDbIds.has(db.id);
-                  const dbFolder = db.folderId ? (folderById.get(db.folderId) ?? null) : null;
-                  const siteHref = db.hasSite
-                    ? databaseSitePath(initialOverview.orgId, db.id, db.siteRoute)
-                    : null;
-                  return (
-                    <div
-                      key={db.id}
-                      draggable={folders.length > 0}
-                      onDragStart={(e) => handleCardDragStart(e, db.id)}
-                      onDragEnd={handleCardDragEnd}
-                      className={`group flex min-w-0 flex-col overflow-hidden rounded-xl border transition-colors ${
-                        draggedDbId === db.id
-                          ? "border-primary/60 opacity-60"
-                          : isNew
-                            ? "border-emerald-500/45 bg-emerald-500/5"
-                            : "border-border/85 bg-card/80 hover:border-primary/40 hover:bg-card"
-                      }`}
-                    >
-                      {siteHref && (
-                        <SitePreviewThumbnail
-                          databaseId={db.id}
-                          databaseName={db.name}
-                          siteHref={siteHref}
-                          siteRoute={db.siteRoute}
-                          previewVersion={db.sitePreviewVersion}
-                          previewCached={db.sitePreviewCached}
-                        />
-                      )}
+              <div className="space-y-8">
+                {filteredDatabases.length > 0 && (
+                  <div className="grid items-start gap-4 lg:grid-cols-2">
+                    {filteredDatabases.map((db) => {
+                      const isNew = newDbIds.has(db.id);
+                      const isMoving = movingDbIds.has(db.id);
+                      const dbFolder = db.folderId ? (folderById.get(db.folderId) ?? null) : null;
+                      const ownTemplate = ownTemplatesByDbId.get(db.id) ?? null;
+                      const inTemplatesView = isSelectedMagic("templates");
+                      const siteHref = db.hasSite
+                        ? databaseSitePath(initialOverview.orgId, db.id, db.siteRoute)
+                        : null;
+                      return (
+                        <div
+                          key={db.id}
+                          draggable={folders.length > 0}
+                          onDragStart={(e) => handleCardDragStart(e, db.id)}
+                          onDragEnd={handleCardDragEnd}
+                          className={`group flex min-w-0 flex-col overflow-hidden rounded-xl border transition-colors ${
+                            draggedDbId === db.id
+                              ? "border-primary/60 opacity-60"
+                              : isNew
+                                ? "border-emerald-500/45 bg-emerald-500/5"
+                                : "border-border/85 bg-card/80 hover:border-primary/40 hover:bg-card"
+                          }`}
+                        >
+                          {siteHref && (
+                            <SitePreviewThumbnail
+                              databaseId={db.id}
+                              databaseName={db.name}
+                              siteHref={siteHref}
+                              siteRoute={db.siteRoute}
+                              previewVersion={db.sitePreviewVersion}
+                              previewCached={db.sitePreviewCached}
+                            />
+                          )}
 
-                      <div className="flex min-w-0 flex-1 flex-col justify-between gap-4 p-4 sm:p-5">
-                        <div className="min-w-0 space-y-1.5">
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <Link
-                              to="/databases/$databaseId"
-                              params={{ databaseId: db.id }}
-                              className="truncate text-base font-semibold text-foreground transition-colors hover:text-primary"
-                            >
-                              {db.name}
-                            </Link>
-                            <button
-                              type="button"
-                              onClick={() => openRenameDbModal(db)}
-                              title={`Rename ${db.name}`}
-                              aria-label={`Rename database ${db.name}`}
-                              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground/70 opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-focus-within:opacity-100 group-hover:opacity-100"
-                            >
-                              <Pencil className="size-3" />
-                            </button>
-                            {ownTemplateIds.has(db.id) && (
-                              <Badge variant="secondary" className="text-[11px]">
-                                <LayoutTemplate className="size-3" />
-                                Template
-                              </Badge>
-                            )}
-                            {selection.kind === "magic" && dbFolder && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSelection({ kind: "folder", folderId: dbFolder.id })
-                                }
-                                className="inline-flex max-w-[140px] items-center gap-1 rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-                              >
-                                <Folder className="size-3 shrink-0" />
-                                <span className="truncate">{dbFolder.name}</span>
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="flex min-w-0 items-center">
-                            <CopyableId value={db.id} label="database ID" />
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-                          <div className="flex items-center gap-2">
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              render={
+                          <div className="flex min-w-0 flex-1 flex-col justify-between gap-4 p-4 sm:p-5">
+                            <div className="min-w-0 space-y-1.5">
+                              <div className="flex min-w-0 flex-wrap items-center gap-2">
                                 <Link
                                   to="/databases/$databaseId"
                                   params={{ databaseId: db.id }}
-                                />
-                              }
-                            >
-                              <span>Open</span>
-                              <ArrowRight className="size-3.5" />
-                            </Button>
-                            {folders.length > 0 && (
-                              <select
-                                aria-label={`Folder for ${db.name}`}
-                                value={dbFolder?.id ?? ""}
-                                disabled={isMoving}
-                                onChange={(e) =>
-                                  void handleMoveDatabase(db, e.target.value || null)
-                                }
-                                className="h-7 max-w-[140px] rounded-md border border-border/75 bg-background/70 px-2 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
-                              >
-                                <option value="">Unfiled</option>
-                                {folders.map((f) => (
-                                  <option key={f.id} value={f.id}>
-                                    {f.name}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
+                                  className="truncate text-base font-semibold text-foreground transition-colors hover:text-primary"
+                                >
+                                  {db.name}
+                                </Link>
+                                <button
+                                  type="button"
+                                  onClick={() => openRenameDbModal(db)}
+                                  title={`Rename ${db.name}`}
+                                  aria-label={`Rename database ${db.name}`}
+                                  className="inline-flex size-5 items-center justify-center rounded text-muted-foreground/70 opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-focus-within:opacity-100 group-hover:opacity-100"
+                                >
+                                  <Pencil className="size-3" />
+                                </button>
+                                {ownTemplate && (
+                                  <Badge variant="secondary" className="text-[11px]">
+                                    <LayoutTemplate className="size-3" />
+                                    Template
+                                  </Badge>
+                                )}
+                                {selection.kind === "magic" && dbFolder && (
+                                  <Link
+                                    to="/"
+                                    search={buildSelectionSearch({
+                                      kind: "folder",
+                                      folderId: dbFolder.id,
+                                    })}
+                                    className="inline-flex max-w-[140px] items-center gap-1 rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+                                  >
+                                    <Folder className="size-3 shrink-0" />
+                                    <span className="truncate">{dbFolder.name}</span>
+                                  </Link>
+                                )}
+                              </div>
+
+                              {inTemplatesView && ownTemplate?.description && (
+                                <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                                  {ownTemplate.description}
+                                </p>
+                              )}
+
+                              <div className="flex min-w-0 items-center">
+                                <CopyableId value={db.id} label="database ID" />
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {ownTemplate && (
+                                  <Button
+                                    size="sm"
+                                    variant={inTemplatesView ? "default" : "outline"}
+                                    onClick={() => openCreateModal(templateId(ownTemplate))}
+                                  >
+                                    <CopyPlus className="size-3.5" />
+                                    <span>Use template</span>
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  render={
+                                    <Link
+                                      to="/databases/$databaseId"
+                                      params={{ databaseId: db.id }}
+                                    />
+                                  }
+                                >
+                                  <span>Open</span>
+                                  <ArrowRight className="size-3.5" />
+                                </Button>
+                                {folders.length > 0 && (
+                                  <select
+                                    aria-label={`Folder for ${db.name}`}
+                                    value={dbFolder?.id ?? ""}
+                                    disabled={isMoving}
+                                    onChange={(e) =>
+                                      void handleMoveDatabase(db, e.target.value || null)
+                                    }
+                                    className="h-7 max-w-[140px] rounded-md border border-border/75 bg-background/70 px-2 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
+                                  >
+                                    <option value="">Unfiled</option>
+                                    {folders.map((f) => (
+                                      <option key={f.id} value={f.id}>
+                                        {f.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                              </div>
+                              {siteHref && (
+                                <a
+                                  href={siteHref}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-primary"
+                                >
+                                  <span>Live site</span>
+                                  <ExternalLink className="size-3" />
+                                </a>
+                              )}
+                            </div>
                           </div>
-                          {siteHref && (
-                            <a
-                              href={siteHref}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-primary"
-                            >
-                              <span>Live site</span>
-                              <ExternalLink className="size-3" />
-                            </a>
-                          )}
                         </div>
-                      </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {filteredFeaturedTemplates.length > 0 && (
+                  <div className="space-y-3">
+                    {filteredDatabases.length > 0 && (
+                      <h2 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                        Featured templates
+                      </h2>
+                    )}
+                    <div className="grid items-start gap-4 lg:grid-cols-2">
+                      {filteredFeaturedTemplates.map((tmpl) => {
+                        const ref = templateId(tmpl);
+                        return (
+                          <div
+                            key={ref}
+                            className="flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-border/85 bg-card/80 p-4 transition-colors hover:border-primary/40 hover:bg-card sm:p-5"
+                          >
+                            <div className="min-w-0 space-y-1.5">
+                              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                <span className="truncate text-base font-semibold text-foreground">
+                                  {tmpl.title}
+                                </span>
+                                <Badge variant="secondary" className="text-[11px]">
+                                  <Sparkles className="size-3" />
+                                  Featured
+                                </Badge>
+                              </div>
+                              {tmpl.description && (
+                                <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                                  {tmpl.description}
+                                </p>
+                              )}
+                              <div className="flex min-w-0 items-center">
+                                <CopyableId value={ref} label="template ID" />
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-3">
+                              <Button
+                                size="sm"
+                                onClick={() => openCreateModal(ref)}
+                              >
+                                <CopyPlus className="size-3.5" />
+                                <span>Use template</span>
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  );
-                })}
+                  </div>
+                )}
               </div>
             )}
 

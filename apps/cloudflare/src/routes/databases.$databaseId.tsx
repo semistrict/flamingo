@@ -1,7 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowLeft, ShieldAlert } from "lucide-react";
 import { getInspectorState } from "@/server/inspector-fns.ts";
-import { DatabaseInspector } from "@/components/database-inspector";
+import {
+  DatabaseInspector,
+  INSPECTOR_TABS,
+  type InspectorSearch,
+  type InspectorTab,
+} from "@/components/database-inspector";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -11,9 +16,25 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
+const VALID_INSPECTOR_TABS = new Set<string>(INSPECTOR_TABS);
+
 export const Route = createFileRoute("/databases/$databaseId")({
-  loader: ({ params }) =>
-    getInspectorState({ data: { databaseId: params.databaseId } }),
+  validateSearch: (search: Record<string, unknown>): InspectorSearch => {
+    const rawTab = typeof search.tab === "string" ? search.tab.trim() : "";
+    const rawCollection = typeof search.collection === "string" ? search.collection.trim() : "";
+    const out: InspectorSearch = {};
+    if (rawTab && VALID_INSPECTOR_TABS.has(rawTab) && rawTab !== "records") {
+      out.tab = rawTab as InspectorTab;
+    }
+    if (rawCollection) {
+      out.collection = rawCollection;
+    }
+    return out;
+  },
+  loader: ({ params, location }) => {
+    const col = new URLSearchParams(location.searchStr).get("collection")?.trim() || undefined;
+    return getInspectorState({ data: { databaseId: params.databaseId, collection: col } });
+  },
   head: ({ loaderData }) => ({
     meta: [
       {
@@ -29,6 +50,7 @@ export const Route = createFileRoute("/databases/$databaseId")({
 function DatabaseInspectorRoute() {
   const data = Route.useLoaderData();
   const { databaseId } = Route.useParams();
+  const search = Route.useSearch();
 
   if (!data.authenticated) {
     return (
@@ -91,6 +113,7 @@ function DatabaseInspectorRoute() {
       overview={data.overview}
       initialCollection={data.selectedCollection}
       initialRecords={data.records}
+      search={search}
     />
   );
 }
