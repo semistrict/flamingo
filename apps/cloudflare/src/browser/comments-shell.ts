@@ -177,6 +177,7 @@ export function mountCommentsShell(opts: {
   let scopeFilter: "page" | "all" = "page";
   let activeThreadId: string | null = null;
   let hoveredThreadId: string | null = null;
+  let pendingScrollTarget: { threadId: string; anchor: AnchorData } | null = null;
   let pendingComposer: { anchor: AnchorData; x: number; y: number } | null = null;
   let activeEmojiTarget: { path: string; currentReactions: Record<string, string[]> } | null = null;
   let editingTarget: { path: string; body: string } | null = null;
@@ -542,7 +543,11 @@ export function mountCommentsShell(opts: {
       border: 1px solid var(--border, oklch(0.29 0.024 264));
       border-radius: var(--radius, 0.625rem);
       padding: 12px; display: flex; flex-direction: column; gap: 10px;
+      cursor: pointer;
       transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
+    }
+    .card:hover {
+      border-color: color-mix(in oklch, var(--primary, #f472b6) 35%, var(--border, #444));
     }
     .card.active {
       border-color: color-mix(in oklch, var(--primary, #f472b6) 60%, var(--border, #444));
@@ -1468,6 +1473,29 @@ export function mountCommentsShell(opts: {
       });
 
       const anchor = (thread.data.anchor as AnchorData | undefined) ?? { type: "page" };
+      const focusAndScrollThread = () => {
+        activeThreadId = thread.id;
+        const threadRoute = String(thread.data.route || "/");
+        if (threadRoute !== activeRoute) {
+          pendingScrollTarget = { threadId: thread.id, anchor };
+          const normalized = threadRoute.startsWith("/") ? threadRoute : `/${threadRoute}`;
+          frame.src = `${config.sandboxBase}${normalized}`;
+        } else {
+          postToFrame({ type: SITE_COMMENTS_SCROLL_MESSAGE, threadId: thread.id, anchor });
+        }
+        renderDrawer();
+        syncFrame();
+      };
+
+      card.addEventListener("click", (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        if (target?.closest("button, textarea, input, a, .reply-wrap, .msg-tools")) return;
+        const shadowGetSel = (shadow as ShadowRoot & { getSelection?: () => Selection | null }).getSelection;
+        const sel = shadowGetSel ? shadowGetSel.call(shadow) : window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+        focusAndScrollThread();
+      });
+
       const anchorEl = document.createElement("div");
       anchorEl.className = `card-anchor${anchor.type === "point" ? " point" : anchor.type === "page" ? " page" : ""}`;
       const anchorLeft = document.createElement("span");
@@ -1487,12 +1515,6 @@ export function mountCommentsShell(opts: {
         det.textContent = anchor.type === "point" ? "Moved" : "Edited";
         anchorEl.append(det);
       }
-      anchorEl.addEventListener("click", () => {
-        activeThreadId = thread.id;
-        postToFrame({ type: SITE_COMMENTS_SCROLL_MESSAGE, threadId: thread.id });
-        renderDrawer();
-        syncFrame();
-      });
       card.append(anchorEl);
       card.append(renderMessageBlock(thread, true));
 
@@ -1626,6 +1648,13 @@ export function mountCommentsShell(opts: {
       switch (message.type) {
         case SITE_COMMENTS_READY_MESSAGE:
           syncFrame();
+          if (pendingScrollTarget) {
+            const target = pendingScrollTarget;
+            pendingScrollTarget = null;
+            setTimeout(() => {
+              postToFrame({ type: SITE_COMMENTS_SCROLL_MESSAGE, threadId: target.threadId, anchor: target.anchor });
+            }, 80);
+          }
           return true;
         case SITE_COMMENTS_NEW_MESSAGE: {
           const rect = frame.getBoundingClientRect();

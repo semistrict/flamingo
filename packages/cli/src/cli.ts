@@ -41,6 +41,11 @@ export const GLOBAL_OPTIONS = {
     valueName: "id",
     description: "Organization ID for watch/site URLs (FLAMINGO_ORG_ID / config; auto-detected if omitted)",
   },
+  agent: {
+    type: "string",
+    valueName: "name",
+    description: "Agent display name (FLAMINGO_AGENT_NAME; required when posting comments via CLI)",
+  },
   help: { type: "boolean", short: "h", description: "Show help" },
   version: { type: "boolean", short: "v", description: "Show the CLI version" },
 } as const satisfies Record<string, CliOptionSpec>;
@@ -64,10 +69,16 @@ export type TransportFactory = (target: {
   mcpUrl: string;
   token: string | undefined;
   store: CredentialStore;
+  agentName?: string;
 }) => Promise<Transport>;
 
 const httpTransport: TransportFactory = async (target) =>
-  new StreamableHTTPClientTransport(new URL(target.mcpUrl), { authProvider: await resolveCredential(target) });
+  new StreamableHTTPClientTransport(new URL(target.mcpUrl), {
+    authProvider: await resolveCredential(target),
+    ...(target.agentName
+      ? { requestInit: { headers: { "X-Flamingo-Agent-Name": target.agentName } } }
+      : {}),
+  });
 
 export interface RunCliOptions {
   io?: CliIo;
@@ -283,10 +294,15 @@ export async function runCli(
     const serverUrl = resolvedConfig.server.value;
     const mcpUrl = new URL("/mcp", serverUrl).toString();
     const token = str(values.token) ?? io.env.FLAMINGO_TOKEN;
+    const agentName = str(values.agent)?.trim() || io.env.FLAMINGO_AGENT_NAME?.trim() || undefined;
     const store = new CredentialStore(userConfigDir);
     let cachedOrgId = resolvedConfig.org.value;
 
-    const connect = async () => (connection ??= await connectFlamingo(await transport({ mcpUrl, token, store })));
+    const connect = async () =>
+      (connection ??= await connectFlamingo(
+        await transport({ mcpUrl, token, store, ...(agentName ? { agentName } : {}) }),
+        { clientName: agentName },
+      ));
 
     const ctx: CliContext = {
       io,

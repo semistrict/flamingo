@@ -71,8 +71,14 @@ function asAuthError(err: unknown): unknown {
 }
 
 /** Connect an MCP client over `transport` to a Flamingo MCP server. */
-export async function connectFlamingo(transport: Transport): Promise<FlamingoConnection> {
-  const client = new Client({ name: "flamingo-cli", version: pkg.version });
+export async function connectFlamingo(
+  transport: Transport,
+  opts?: { clientName?: string },
+): Promise<FlamingoConnection> {
+  const client = new Client({
+    name: opts?.clientName?.trim() || "flamingo-cli",
+    version: pkg.version,
+  });
   await client.connect(transport).catch((err: unknown) => {
     throw asAuthError(err);
   });

@@ -1,6 +1,12 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
-import { createId, doNames, FlamingoError, type AuthContext } from "@flamingo/protocol";
+import {
+  createId,
+  doNames,
+  FlamingoError,
+  isGenericAgentDisplayName,
+  type AuthContext,
+} from "@flamingo/protocol";
 import { sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { resolveAuthContext } from "./auth.ts";
@@ -80,7 +86,8 @@ async function recordToolCall(env: Env, auth: AuthContext, databaseId?: string):
       },
     ]),
   ];
-  if (databaseId && (auth.actorAgent || auth.agent)) {
+  const effectiveAgentName = auth.actorAgent?.name ?? auth.agent?.name ?? null;
+  if (databaseId && (auth.actorAgent || auth.agent) && !isGenericAgentDisplayName(effectiveAgentName)) {
     tasks.push(
       env.DATABASE_DO.getByName(doNames.database(auth.tenantId, databaseId))
         .touchAgent(auth)
@@ -109,7 +116,10 @@ export async function handleMcpRequest(
   const tokenCacheKey = token ? `tok:${(await sha256Hex(token)).slice(0, 24)}` : "";
   if (initClientName) {
     if (mcpSessionId) cacheMcpClientName(`ses:${mcpSessionId}`, initClientName);
-    if (tokenCacheKey) cacheMcpClientName(tokenCacheKey, initClientName);
+    if (tokenCacheKey) {
+      if (isGenericAgentDisplayName(initClientName)) mcpClientNameCache.delete(tokenCacheKey);
+      else cacheMcpClientName(tokenCacheKey, initClientName);
+    }
   }
   const cachedClientName =
     (mcpSessionId ? mcpClientNameCache.get(`ses:${mcpSessionId}`) : undefined) ??
@@ -119,7 +129,8 @@ export async function handleMcpRequest(
     explicitAgentName ??
     initClientName ??
     cachedClientName ??
-    inferAgentNameFromUserAgent(request.headers.get("User-Agent"));
+    inferAgentNameFromUserAgent(request.headers.get("User-Agent")) ??
+    "mcp-client";
   const resourceMetadataUrl = `${url.origin}/.well-known/oauth-protected-resource/mcp`;
 
   let auth: AuthContext;
@@ -130,7 +141,7 @@ export async function handleMcpRequest(
       resource: `${url.origin}/mcp`,
       sessionId,
       requireOAuthOnly: true,
-      agentHint: hintedName ? { name: hintedName, kind: "coding" } : null,
+      agentHint: { name: hintedName, kind: "coding", explicit: Boolean(explicitAgentName) },
     });
   } catch (err) {
     const flg = err instanceof FlamingoError ? err : new FlamingoError("UNAUTHENTICATED", String(err));

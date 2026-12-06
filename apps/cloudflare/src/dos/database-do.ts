@@ -9,6 +9,7 @@ import {
   MAX_QUERY_LIMIT,
   parseCollectionPath,
   parseDocumentPath,
+  isGenericAgentDisplayName,
   isReservedPath,
   isReservedCommentsPath,
   RESERVED_APIS_COLLECTION,
@@ -802,7 +803,8 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   private upsertAgentSync(agent: ActorAgentContext, nowIso = new Date().toISOString()): void {
-    const cleanName = agent.name.trim().slice(0, 80) || "Agent";
+    const cleanName = agent.name.trim().slice(0, 80);
+    if (isGenericAgentDisplayName(cleanName)) return;
     const handle = slugifyMentionHandle(agent.handle || cleanName);
     this.ctx.storage.sql.exec(
       `INSERT INTO _db_agents (agent_id, name, handle, kind, last_seen_at)
@@ -852,6 +854,7 @@ export class DatabaseDO extends DurableObject<Env> {
         last_seen_at: string;
       }>("SELECT agent_id, name, handle, kind, last_seen_at FROM _db_agents ORDER BY last_seen_at DESC LIMIT 25")
       .toArray()
+      .filter((r) => !isGenericAgentDisplayName(r.name))
       .map((r) => ({
         id: r.agent_id,
         name: r.name,
@@ -958,20 +961,26 @@ export class DatabaseDO extends DurableObject<Env> {
     };
   }
 
-  private buildCommentAuthorStamp(meta: DbMeta, hydrated: AuthContext): CommentAuthorStamp {
+  private buildCommentAuthorStamp(
+    meta: DbMeta,
+    hydrated: AuthContext,
+    explicitDisplayName?: string | null,
+  ): CommentAuthorStamp {
     const displayName = resolveCallerDisplayName(hydrated) ?? hydrated.uid ?? "Member";
     const isOwner =
       isDatabaseDeveloper(hydrated) || (Boolean(meta.ownerId) && hydrated.uid === meta.ownerId);
-    const agentName =
-      hydrated.actorAgent?.name ??
-      hydrated.agent?.name ??
+    const resolvedAgentName =
+      explicitDisplayName?.trim() ||
+      hydrated.actorAgent?.name ||
+      hydrated.agent?.name ||
       (typeof hydrated.claims.agent_name === "string" && hydrated.claims.agent_name.trim()
         ? hydrated.claims.agent_name.trim()
         : null);
-    const agentHandle =
-      hydrated.actorAgent?.handle ??
-      hydrated.agent?.handle ??
-      (agentName ? slugifyMentionHandle(agentName) : null);
+    const agentName =
+      resolvedAgentName && !isGenericAgentDisplayName(resolvedAgentName)
+        ? resolvedAgentName.slice(0, 80)
+        : null;
+    const agentHandle = agentName ? slugifyMentionHandle(agentName) : null;
     return {
       id: hydrated.uid ?? "anonymous",
       name: displayName,
@@ -988,11 +997,48 @@ export class DatabaseDO extends DurableObject<Env> {
     collectionPath: string,
     data: Record<string, unknown>,
   ): Record<string, unknown> {
-    const author = this.buildCommentAuthorStamp(meta, hydrated);
+    const rawDisplayName =
+      typeof data.displayName === "string"
+        ? data.displayName.trim().slice(0, 80)
+        : typeof data.agentDisplayName === "string"
+          ? data.agentDisplayName.trim().slice(0, 80)
+          : "";
+    const isAgentOrCliCaller = hydrated.principalType === "agent" || Boolean(hydrated.actorAgent);
+    const author = this.buildCommentAuthorStamp(meta, hydrated, rawDisplayName || null);
+
+    if (isAgentOrCliCaller && !author.agentName) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        "Posting a comment as an agent or CLI requires a display name (generic names like 'flamingo-cli' are not allowed).",
+        {
+          details: { collection: collectionPath },
+          hint: "Pass your agent display name with '--agent \"Your Name\"' (or FLAMINGO_AGENT_NAME / X-Flamingo-Agent-Name header), MCP clientInfo.name, or 'displayName' in the comment data (e.g. {\"body\": \"...\", \"displayName\": \"Claude Code\"}).",
+        },
+      );
+    }
+
+    if (isAgentOrCliCaller && author.agentName) {
+      const claimName =
+        (typeof hydrated.claims.agent_name === "string" && hydrated.claims.agent_name) ||
+        (typeof hydrated.claims.client_name === "string" && hydrated.claims.client_name) ||
+        null;
+      const agentRowId =
+        rawDisplayName || isGenericAgentDisplayName(claimName)
+          ? `mcp_${author.agentHandle || "agent"}`
+          : hydrated.agent?.id || hydrated.actorAgent?.id || `mcp_${author.agentHandle || "agent"}`;
+      this.upsertAgentSync({
+        id: agentRowId,
+        name: author.agentName,
+        handle: author.agentHandle || slugifyMentionHandle(author.agentName),
+        kind: hydrated.agent?.kind ?? hydrated.actorAgent?.kind ?? "coding",
+      });
+    }
+
     const bodyText = typeof data.body === "string" ? data.body : "";
     const mentions = normalizeMentions(data.mentions, bodyText);
+    const { displayName: _dn, agentDisplayName: _adn, ...restData } = data;
     const next: Record<string, unknown> = {
-      ...data,
+      ...restData,
       author,
       mentions,
       reactions: sanitizeReactionsMap(data.reactions),

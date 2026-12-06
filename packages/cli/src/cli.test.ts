@@ -76,6 +76,39 @@ describe("flamingo CLI: server commands", () => {
     expect(databaseCreate).toHaveBeenCalledWith(expect.anything(), { id: "db_9", name: "Board" });
   });
 
+  it("forwards --agent and FLAMINGO_AGENT_NAME display name to the MCP transport", async () => {
+    const seenAgentNames: Array<string | undefined> = [];
+    const runWithAgent = async (argv: string[], envExtra: Record<string, string> = {}) => {
+      const stdout: string[] = [];
+      const stderr: string[] = [];
+      const code = await runCli(argv, {
+        io: {
+          stdout: (m) => stdout.push(m),
+          stderr: (m) => stderr.push(m),
+          env: { FLAMINGO_CONFIG_DIR: configDir, ...envExtra },
+        },
+        transport: async (target) => {
+          seenAgentNames.push(target.agentName);
+          const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+          await createFlamingoMcpServer({
+            backend: stubBackend({ recordsQuery: async () => emptyPage }),
+            auth: testAuth(),
+          }).connect(serverSide);
+          return clientSide;
+        },
+      });
+      return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+    };
+
+    const res1 = await runWithAgent(["records", "query", "--collection", "tasks", "--db", "db_1", "--agent", "Codex"]);
+    expect(res1.code).toBe(0);
+    const res2 = await runWithAgent(["records", "query", "--collection", "tasks", "--db", "db_1"], {
+      FLAMINGO_AGENT_NAME: "Claude Code",
+    });
+    expect(res2.code).toBe(0);
+    expect(seenAgentNames).toEqual(["Codex", "Claude Code"]);
+  });
+
   it("validates input locally against the command's schema", async () => {
     const recordsQuery = vi.fn();
     const res = await flamingo(["records", "query", "--db", "db_1", "--limit", "500"], { recordsQuery });

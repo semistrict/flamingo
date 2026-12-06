@@ -51,6 +51,25 @@ export function slugifyMentionHandle(raw: string): string {
   return slug || "agent";
 }
 
+const GENERIC_AGENT_DISPLAY_NAMES: ReadonlySet<string> = new Set([
+  "flamingo-cli",
+  "flamingo",
+  "mcp-client",
+  "mcp",
+  "client",
+  "cli",
+  "agent",
+  "unknown",
+  "default",
+]);
+
+/** Whether an agent display name is missing or a generic CLI/transport placeholder. */
+export function isGenericAgentDisplayName(raw: string | null | undefined): boolean {
+  if (!raw || !raw.trim()) return true;
+  const normalized = raw.trim().toLowerCase().replace(/[\s_]+/g, "-");
+  return GENERIC_AGENT_DISPLAY_NAMES.has(normalized);
+}
+
 export interface ParsedCollectionPath {
   /** Normalized collection path, e.g. `users/usr_1/posts` */
   collectionPath: string;

@@ -3,6 +3,7 @@ import { BouncerError, decodeBase64UrlJson, verifyIdToken } from "@bouncer/clien
 import {
   doNames,
   FlamingoError,
+  isGenericAgentDisplayName,
   parseApiKey,
   slugifyMentionHandle,
   type ActorAgentContext,
@@ -52,7 +53,7 @@ export interface ResolveAuthOptions {
   requireOAuthOnly?: boolean;
   allowAnonymous?: boolean;
   /** Optional agent identity hint (e.g. from MCP `clientInfo.name` or `X-Flamingo-Agent-Name`). */
-  agentHint?: { id?: string; name: string; kind?: "coding" | "runtime" } | null;
+  agentHint?: { id?: string; name: string; kind?: "coding" | "runtime"; explicit?: boolean } | null;
 }
 
 /**
@@ -324,7 +325,7 @@ async function buildAuthFromVerified(
     databaseId?: string;
     sessionId?: string;
     claims: Record<string, unknown>;
-    agentHint?: { id?: string; name: string; kind?: "coding" | "runtime" } | null;
+    agentHint?: { id?: string; name: string; kind?: "coding" | "runtime"; explicit?: boolean } | null;
   },
 ): Promise<AuthContext> {
   const memberStub = env.MEMBER_DO.getByName(doNames.member(input.tenantId, input.principalId));
@@ -370,7 +371,14 @@ async function buildAuthFromVerified(
     (typeof input.claims.agent_name === "string" && input.claims.agent_name.trim()) ||
     (typeof input.claims.client_name === "string" && input.claims.client_name.trim()) ||
     null;
-  const resolvedAgentName = claimAgentName || input.agentHint?.name?.trim() || null;
+  const hintName = input.agentHint?.name?.trim() || null;
+  const resolvedAgentName =
+    (input.agentHint?.explicit && hintName && !isGenericAgentDisplayName(hintName) ? hintName : null) ??
+    (claimAgentName && !isGenericAgentDisplayName(claimAgentName) ? claimAgentName : null) ??
+    (hintName && !isGenericAgentDisplayName(hintName) ? hintName : null) ??
+    claimAgentName ??
+    hintName ??
+    null;
   const resolvedAgentHandle = resolvedAgentName ? slugifyMentionHandle(resolvedAgentName) : null;
   const claimClientId =
     typeof input.claims.client_id === "string" && input.claims.client_id.trim()
@@ -380,15 +388,23 @@ async function buildAuthFromVerified(
   let actorAgent: ActorAgentContext | null = null;
   if (input.principalType === "agent") {
     const name = resolvedAgentName || input.principalId;
+    const handle = slugifyMentionHandle(name);
+    const id =
+      input.agentHint?.explicit || isGenericAgentDisplayName(claimAgentName)
+        ? `mcp_${handle}`
+        : input.principalId;
     actorAgent = {
-      id: input.principalId,
+      id,
       name,
-      handle: slugifyMentionHandle(name),
+      handle,
       kind: input.agentKind ?? "runtime",
     };
   } else if (resolvedAgentName) {
     actorAgent = {
-      id: input.agentHint?.id || claimClientId || `mcp_${resolvedAgentHandle}`,
+      id:
+        input.agentHint?.id ||
+        (isGenericAgentDisplayName(claimAgentName) ? null : claimClientId) ||
+        `mcp_${resolvedAgentHandle}`,
       name: resolvedAgentName,
       handle: resolvedAgentHandle!,
       kind: input.agentHint?.kind ?? "coding",

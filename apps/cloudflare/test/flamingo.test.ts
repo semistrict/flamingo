@@ -4332,6 +4332,137 @@ match /approvals/{approvalId} {
     const mutateText = await mutateRes.text();
     expect(mutateText).toContain("Claude Code");
     expect(mutateText).toContain('\\"status\\": \\"resolved\\"');
+
+    // Generic CLI client (`flamingo-cli`) MUST provide an explicit display name to post comments.
+    const cliAgent = await tenantStub.registerAgent({
+      name: "flamingo-cli",
+      kind: "coding",
+      scopes: ["*"],
+    });
+    await dbStub.setPrincipalRoles(ownerAuth, cliAgent.agentId, ["developer"]);
+    const cliTokenRes = await SELF.fetch("https://flamingo.test/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "client_credentials",
+        tenant_id: tenantId,
+        client_id: cliAgent.clientId,
+        client_secret: cliAgent.clientSecret,
+      }),
+    });
+    expect(cliTokenRes.status).toBe(200);
+    const { access_token: cliAccessToken } = (await cliTokenRes.json()) as { access_token: string };
+    const cliMcpHeaders = {
+      Authorization: `Bearer ${cliAccessToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    };
+
+    const cliInitRes = await SELF.fetch("https://flamingo.test/mcp", {
+      method: "POST",
+      headers: cliMcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "flamingo-cli", version: "0.1.0" },
+        },
+      }),
+    });
+    expect(cliInitRes.status).toBe(200);
+    await cliInitRes.text();
+
+    const genericCommentRes = await SELF.fetch("https://flamingo.test/mcp", {
+      method: "POST",
+      headers: cliMcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: {
+          name: "records_mutate",
+          arguments: {
+            databaseId: dbId,
+            operations: [
+              {
+                op: "create",
+                collection: "flamingo:comments",
+                data: { route: "/", anchor: { type: "page" }, body: "Anonymous CLI comment" },
+              },
+            ],
+          },
+        },
+      }),
+    });
+    expect(genericCommentRes.status).toBe(200);
+    const genericCommentText = await genericCommentRes.text();
+    expect(genericCommentText).toContain("requires a display name");
+    expect(genericCommentText).toContain("--agent");
+
+    // Passing X-Flamingo-Agent-Name (what `flamingo --agent "Codex"` sends) succeeds and overrides `flamingo-cli`.
+    const namedCommentRes = await SELF.fetch("https://flamingo.test/mcp", {
+      method: "POST",
+      headers: { ...cliMcpHeaders, "X-Flamingo-Agent-Name": "Codex" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 12,
+        method: "tools/call",
+        params: {
+          name: "records_mutate",
+          arguments: {
+            databaseId: dbId,
+            operations: [
+              {
+                op: "create",
+                collection: "flamingo:comments",
+                data: { route: "/", anchor: { type: "page" }, body: "Named via header" },
+              },
+            ],
+          },
+        },
+      }),
+    });
+    expect(namedCommentRes.status).toBe(200);
+    const namedCommentText = await namedCommentRes.text();
+    expect(namedCommentText).toContain('\\"agentName\\": \\"Codex\\"');
+
+    // Payload `displayName` also works even when caller only identified as `flamingo-cli`, and is stripped from stored doc.
+    const payloadNamedRes = await SELF.fetch("https://flamingo.test/mcp", {
+      method: "POST",
+      headers: cliMcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 13,
+        method: "tools/call",
+        params: {
+          name: "records_mutate",
+          arguments: {
+            databaseId: dbId,
+            operations: [
+              {
+                op: "create",
+                collection: `flamingo:comments/${peerThread.id}/replies`,
+                data: { body: "Named via payload", displayName: "Antigravity" },
+              },
+            ],
+          },
+        },
+      }),
+    });
+    expect(payloadNamedRes.status).toBe(200);
+    const payloadNamedText = await payloadNamedRes.text();
+    expect(payloadNamedText).toContain('\\"agentName\\": \\"Antigravity\\"');
+    expect(payloadNamedText).not.toContain('\\"displayName\\"');
+
+    // `_db_agents` should list real agent names and never include `flamingo-cli`.
+    const siteCtx = await dbStub.getSiteContext(ownerAuth);
+    const agentNames = siteCtx.agents.map((a) => a.name);
+    expect(agentNames).toContain("Codex");
+    expect(agentNames).toContain("Antigravity");
+    expect(agentNames).not.toContain("flamingo-cli");
   });
 
   it("Worker-signed asset download and 2-phase upload work without R2 S3 presigning secrets", async () => {

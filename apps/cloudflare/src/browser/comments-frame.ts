@@ -450,6 +450,17 @@ function resolvePoint(anchor: PointAnchor): { el: Element; x: number; y: number 
         border-radius: 999px; background: var(--primary, #f472b6);
         border: 1.5px solid var(--background, oklch(0.145 0.014 264));
       }
+      @keyframes flamingo-pulse {
+        0% { transform: translate(-50%, -50%) scale(0.7); opacity: 0.95; }
+        100% { transform: translate(-50%, -50%) scale(2.4); opacity: 0; }
+      }
+      .focus-pulse {
+        position: fixed; pointer-events: none; width: 28px; height: 28px; border-radius: 999px;
+        border: 2.5px solid var(--primary, #f472b6);
+        background: color-mix(in oklch, var(--primary, #f472b6) 18%, transparent);
+        animation: flamingo-pulse 680ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+        z-index: 10;
+      }
     `;
 
     const pinsLayer = document.createElement("div");
@@ -843,18 +854,61 @@ function resolvePoint(anchor: PointAnchor): { el: Element; x: number; y: number 
         }
         scheduleRender();
       } else if (msg.type === SITE_COMMENTS_SCROLL_MESSAGE && typeof msg.threadId === "string") {
-        const r = threadRanges.get(msg.threadId);
+        const passedAnchor =
+          msg.anchor && typeof msg.anchor === "object" ? (msg.anchor as FrameAnchor) : null;
+        const found = threads.find((t) => t.id === msg.threadId);
+        const anchor = passedAnchor ?? found?.anchor ?? null;
+
+        const pulseAt = (x: number, y: number) => {
+          const ring = document.createElement("div");
+          ring.className = "focus-pulse";
+          ring.style.left = `${x}px`;
+          ring.style.top = `${y}px`;
+          shadow.append(ring);
+          setTimeout(() => ring.remove(), 720);
+        };
+
+        const scrollToRange = (range: Range) => {
+          const rect = range.getBoundingClientRect();
+          const el =
+            range.startContainer instanceof Element
+              ? range.startContainer
+              : range.startContainer.parentElement;
+          if (rect.height > 0 && document.scrollingElement && document.scrollingElement.scrollHeight > window.innerHeight) {
+            const targetTop = Math.max(0, window.scrollY + rect.top + rect.height / 2 - window.innerHeight / 2);
+            window.scrollTo({ top: targetTop, behavior: "smooth" });
+          } else {
+            el?.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+          setTimeout(() => {
+            const updated = range.getBoundingClientRect();
+            if (updated.width > 0 || updated.height > 0) {
+              pulseAt(updated.left + updated.width / 2, updated.top + updated.height / 2);
+            }
+          }, 260);
+        };
+
+        let r = threadRanges.get(msg.threadId) ?? null;
+        if (!r && anchor && anchor.type === "text") {
+          const nodes = collectTextNodes();
+          let fullText = "";
+          for (const n of nodes) fullText += n.node.nodeValue ?? "";
+          r = resolveTextRange(anchor, nodes, fullText);
+        }
+
         if (r) {
-          const rect = r.getBoundingClientRect();
-          if (rect.height > 0) {
-            window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - 120), behavior: "smooth" });
+          scrollToRange(r);
+        } else if (anchor && anchor.type === "point") {
+          const pos = resolvePoint(anchor);
+          if (pos) {
+            pos.el.scrollIntoView({ behavior: "smooth", block: "center" });
+            setTimeout(() => {
+              const updated = resolvePoint(anchor);
+              if (updated) pulseAt(updated.x, updated.y);
+            }, 260);
           }
-        } else {
-          const found = threads.find((t) => t.id === msg.threadId);
-          if (found && found.anchor.type === "point") {
-            const pos = resolvePoint(found.anchor);
-            pos?.el.scrollIntoView({ behavior: "smooth", block: "center" });
-          }
+        } else if (anchor && anchor.type === "page") {
+          window.scrollTo({ top: 0, behavior: "smooth" });
         }
       }
     });
