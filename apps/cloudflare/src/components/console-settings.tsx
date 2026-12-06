@@ -38,6 +38,8 @@ import { CopyButton } from "@/components/copy-button";
 import { CopyableId } from "@/components/copyable-id";
 import { OrgThemeCard } from "@/components/org-theme-card";
 import { OrgExtensionsCard } from "@/components/org-extensions-card";
+import { OrgRenameButton } from "@/components/org-rename-button";
+import { SuperadminOrgsCard } from "@/components/superadmin-orgs-card";
 import { AuditLogPanel } from "@/components/audit-log-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -227,6 +229,7 @@ export function ConsoleSettings({
             slug: created.organization.slug,
             domains: [],
             auto_join_domains: false,
+            auto_domain_org: false,
             roles: ["admin"],
             status: "active",
           },
@@ -588,7 +591,11 @@ export function ConsoleSettings({
         <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
       )}
 
-      <ConsoleHeader orgName={initialOverview.name} active="settings" />
+      <ConsoleHeader
+        orgName={initialOverview.name}
+        active="settings"
+        impersonating={session.impersonating}
+      />
 
       <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-6 pb-20 sm:px-5 sm:pt-8">
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -768,10 +775,30 @@ flamingo skill`}
                             return (
                               <TableRow key={org.id}>
                                 <TableCell>
-                                  <div className="font-semibold text-foreground">{org.name}</div>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-semibold text-foreground">{org.name}</span>
+                                    {org.auto_domain_org && (
+                                      <Badge variant="outline" className="text-[10px]">
+                                        Auto-domain
+                                      </Badge>
+                                    )}
+                                  </div>
                                   <code className="font-mono text-xs text-muted-foreground">
                                     {org.id}
                                   </code>
+                                  {org.domains.length > 0 && (
+                                    <div className="mt-1 flex flex-wrap gap-1">
+                                      {org.domains.map((domain) => (
+                                        <Badge
+                                          key={domain}
+                                          variant={org.auto_join_domains ? "success" : "secondary"}
+                                          className="font-mono text-[10px]"
+                                        >
+                                          @{domain}
+                                        </Badge>
+                                      ))}
+                                    </div>
+                                  )}
                                 </TableCell>
                                 <TableCell>
                                   <div className="flex flex-wrap gap-1">
@@ -792,23 +819,38 @@ flamingo skill`}
                                   </Badge>
                                 </TableCell>
                                 <TableCell>
-                                  {isCurrent ? (
-                                    <span className="text-xs text-muted-foreground">Current</span>
-                                  ) : (
-                                    <Button
-                                      size="xs"
-                                      variant="outline"
-                                      disabled={switchingOrgId !== null}
-                                      onClick={() => handleSwitchOrg(org.id)}
-                                    >
-                                      {isSwitching ? (
-                                        <Loader2 className="size-3 animate-spin" />
-                                      ) : (
-                                        <ArrowLeftRight className="size-3" />
-                                      )}
-                                      <span>Switch</span>
-                                    </Button>
-                                  )}
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {isCurrent ? (
+                                      <span className="text-xs text-muted-foreground">Current</span>
+                                    ) : (
+                                      <Button
+                                        size="xs"
+                                        variant="outline"
+                                        disabled={switchingOrgId !== null}
+                                        onClick={() => handleSwitchOrg(org.id)}
+                                      >
+                                        {isSwitching ? (
+                                          <Loader2 className="size-3 animate-spin" />
+                                        ) : (
+                                          <ArrowLeftRight className="size-3" />
+                                        )}
+                                        <span>Switch</span>
+                                      </Button>
+                                    )}
+                                    {(org.roles.includes("admin") || session.superadmin) && (
+                                      <OrgRenameButton
+                                        orgId={org.id}
+                                        currentName={org.name}
+                                        onRenamed={(nextName) =>
+                                          setOrgs((prev) =>
+                                            prev.map((o) =>
+                                              o.id === org.id ? { ...o, name: nextName } : o,
+                                            ),
+                                          )
+                                        }
+                                      />
+                                    )}
+                                  </div>
                                 </TableCell>
                               </TableRow>
                             );
@@ -997,6 +1039,8 @@ flamingo skill`}
                     </CardContent>
                   </Card>
                 )}
+
+                {session.superadmin && <SuperadminOrgsCard />}
               </>
             )}
 

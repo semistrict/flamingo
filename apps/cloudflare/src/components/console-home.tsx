@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { defaultCloneName, type ClonedDatabase, type DatabaseFolder, type DatabaseMeta, type DatabaseTemplateInfo } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem, ConsoleOverview } from "@/server/console-fns.ts";
+import type { FlamingoImpersonation } from "@/impersonation.ts";
 import { ConsoleHeader } from "@/components/console-header";
 import { CopyableId } from "@/components/copyable-id";
 import { SitePreviewThumbnail } from "@/components/site-preview-thumbnail";
@@ -54,6 +55,7 @@ export interface HomeSearch {
 interface ConsoleHomeProps {
   initialOverview: ConsoleOverview;
   currentUserId: string;
+  impersonating?: FlamingoImpersonation | null;
   search?: HomeSearch;
 }
 
@@ -119,6 +121,7 @@ function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
 export function ConsoleHome({
   initialOverview,
   currentUserId,
+  impersonating,
   search = {},
 }: ConsoleHomeProps) {
   const navigate = useNavigate();
@@ -736,7 +739,11 @@ export function ConsoleHome({
         <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
       )}
 
-      <ConsoleHeader orgName={initialOverview.name} active="databases" />
+      <ConsoleHeader
+        orgName={initialOverview.name}
+        active="databases"
+        impersonating={impersonating}
+      />
 
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 pt-6 pb-16 sm:px-5 sm:pt-8">
         {/* Mobile views & folders bar */}

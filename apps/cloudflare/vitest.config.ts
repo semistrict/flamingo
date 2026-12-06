@@ -11,7 +11,6 @@ export default defineConfig({
         bindings: {
           SECRETS_KEY: "test-secrets-key",
           SESSION_SECRET: "test-session-secret",
-          BOUNCER_ADMINS: "admin@example.com",
           // Test-only origin key seed (32 bytes of 0x07), so `/.well-known/bouncer.json` publishes a key.
           BOUNCER_ORIGIN_SEED: "bqs_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
           // Keep unit tests hermetic/offline; default-extension seeding is tested explicitly with a local R2 cache.

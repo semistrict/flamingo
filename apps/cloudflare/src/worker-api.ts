@@ -26,19 +26,29 @@ import {
 import {
   createBouncerAgentClient,
   createBouncerOrg,
+  createBouncerOrgAsApp,
   createBouncerOrgInvitation,
   deleteBouncerAgentClient,
   getBouncerIssuerUrl,
   handleBouncerRequest,
   isBouncerAppAdmin,
+  listAllBouncerOrgs,
+  listBouncerOrgMembersAsApp,
   mintBouncerAgentToken,
   readBouncerSession,
+  readRealBouncerSession,
+  resolveSuperadminImpersonation,
   revokeBouncerOrgInvitation,
   rotateAndMintBouncerAgentToken,
+  updateBouncerOrg,
+  updateBouncerOrgAsApp,
   verifyBouncerAccessToken,
   verifyBouncerIdToken,
+  type BouncerOrgCreateInput,
+  type BouncerOrgUpdateInput,
   type FlamingoSession,
 } from "./bouncer.ts";
+import { clearImpersonationCookie, mintImpersonationCookie } from "./impersonation.ts";
 import { FlamingoRpcRoot } from "./rpc-gateway.ts";
 import { createDatabase, setDatabaseTemplate } from "./templates.ts";
 import { handleTemplateUsePage } from "./template-use-page.ts";
@@ -86,7 +96,10 @@ const ASSET_UPLOAD_PATTERN = new URLPattern({
 const DOCS_PATTERN = new URLPattern({ pathname: "/docs/:slug" });
 const CONSOLE_AGENT_TOKEN_RE = /^\/api\/console\/agents\/([^/]+)\/token$/;
 const CONSOLE_AGENT_DELETE_RE = /^\/api\/console\/agents\/([^/]+)$/;
+const CONSOLE_ORG_RE = /^\/api\/console\/orgs\/([^/]+)$/;
 const CONSOLE_INVITE_DELETE_RE = /^\/api\/console\/orgs\/invitations\/([^/]+)$/;
+const SUPERADMIN_BOUNCER_ORG_RE = /^\/v1\/superadmin\/bouncer\/orgs\/([^/]+)$/;
+const SUPERADMIN_BOUNCER_ORG_MEMBERS_RE = /^\/v1\/superadmin\/bouncer\/orgs\/([^/]+)\/members$/;
 const CONSOLE_FOLDER_RE = /^\/api\/console\/folders\/([^/]+)$/;
 const CONSOLE_DATABASE_RE = /^\/api\/console\/databases\/([^/]+)$/;
 const CONSOLE_DATABASE_FOLDER_RE = /^\/api\/console\/databases\/([^/]+)\/folder$/;
@@ -174,6 +187,7 @@ export async function handleWorkerApiRequest(
             bouncerOrgId: session.bouncerOrgId,
             orgName: session.orgName,
             superadmin: session.appAdmin,
+            impersonating: session.impersonating,
           },
           org: overview,
         },
@@ -185,7 +199,78 @@ export async function handleWorkerApiRequest(
     const templateUse = await handleTemplateUsePage(request, env, url);
     if (templateUse) return templateUse;
 
-    // Superadmin API: Bouncer app admins (BOUNCER_ADMINS), across every organization.
+    // Superadmin API: Bouncer superadmins (`app_role === "admin"`), across every organization.
+    if (url.pathname === "/v1/superadmin/bouncer/orgs" && request.method === "GET") {
+      await requireSuperadmin(request, env, url.origin);
+      const orgs = await listAllBouncerOrgs(env, url.origin);
+      return Response.json({ orgs }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/v1/superadmin/bouncer/orgs" && request.method === "POST") {
+      await requireSuperadmin(request, env, url.origin);
+      const input = parseBouncerOrgCreateInput(await request.json().catch(() => null));
+      const organization = await createBouncerOrgAsApp(env, url.origin, input);
+      return Response.json({ organization }, { status: 201, headers: { "Cache-Control": "no-store" } });
+    }
+    const superadminBouncerOrgMembersMatch = SUPERADMIN_BOUNCER_ORG_MEMBERS_RE.exec(url.pathname);
+    if (superadminBouncerOrgMembersMatch && request.method === "GET") {
+      await requireSuperadmin(request, env, url.origin);
+      const orgId = decodeURIComponent(superadminBouncerOrgMembersMatch[1]!);
+      const result = await listBouncerOrgMembersAsApp(env, url.origin, orgId);
+      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+    }
+    const superadminBouncerOrgMatch = SUPERADMIN_BOUNCER_ORG_RE.exec(url.pathname);
+    if (superadminBouncerOrgMatch && request.method === "PATCH") {
+      await requireSuperadmin(request, env, url.origin);
+      const orgId = decodeURIComponent(superadminBouncerOrgMatch[1]!);
+      const patch = parseBouncerOrgUpdateInput(await request.json().catch(() => null));
+      const organization = await updateBouncerOrgAsApp(env, url.origin, orgId, patch);
+      return Response.json({ organization }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/v1/superadmin/impersonate" && request.method === "POST") {
+      if (!isSameOriginRequest(request, url)) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "Superadmin impersonation is only accepted from Flamingo's own pages.");
+      }
+      const { session: realSession } = await readRealBouncerSession(request, env, { refresh: false });
+      if (!realSession) {
+        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer as a superadmin to impersonate.");
+      }
+      if (!realSession.appAdmin) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "The superadmin API is restricted to Flamingo superadmins.");
+      }
+      const body = (await request.json().catch(() => null)) as { orgId?: unknown; userSub?: unknown } | null;
+      const orgId = typeof body?.orgId === "string" ? body.orgId.trim() : "";
+      if (!orgId) {
+        throw new FlamingoError("INVALID_QUERY", "Target 'orgId' (Bouncer org_... or 'personal') is required.");
+      }
+      const userSub =
+        body?.userSub === undefined || body?.userSub === null
+          ? null
+          : typeof body.userSub === "string"
+            ? body.userSub.trim() || null
+            : (() => {
+                throw new FlamingoError("INVALID_QUERY", "'userSub' must be a string or null.");
+              })();
+      const payload = await resolveSuperadminImpersonation(env, url.origin, realSession, { orgId, userSub });
+      const { cookie, impersonating } = await mintImpersonationCookie(env, url.origin, payload);
+      const headers = new Headers({ "Cache-Control": "no-store" });
+      headers.append("Set-Cookie", cookie);
+      return Response.json({ impersonating }, { headers });
+    }
+    if (url.pathname === "/v1/superadmin/impersonate" && request.method === "DELETE") {
+      if (!isSameOriginRequest(request, url)) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "Superadmin impersonation is only accepted from Flamingo's own pages.");
+      }
+      const { session: realSession } = await readRealBouncerSession(request, env, { refresh: false });
+      if (!realSession) {
+        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to stop impersonating.");
+      }
+      if (!realSession.appAdmin) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "The superadmin API is restricted to Flamingo superadmins.");
+      }
+      const headers = new Headers({ "Cache-Control": "no-store" });
+      headers.append("Set-Cookie", clearImpersonationCookie(url.origin));
+      return Response.json({ impersonating: null }, { headers });
+    }
     const superadminTemplateMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/template$/.exec(url.pathname);
     if (superadminTemplateMatch && (request.method === "PUT" || request.method === "DELETE")) {
       await requireSuperadmin(request, env, url.origin);
@@ -550,12 +635,30 @@ export async function handleWorkerApiRequest(
     // Switching organizations is Bouncer's `POST /auth/switch-org` (handleBouncerRequest).
     if (url.pathname === "/api/console/orgs" && request.method === "POST") {
       const session = await requireApiSession(request, env, "create an organization");
-      const body = (await request.json()) as { name?: string };
-      if (!body.name?.trim()) {
-        throw new FlamingoError("INVALID_QUERY", "Organization 'name' is required.");
+      const input = parseBouncerOrgCreateInput(await request.json().catch(() => null));
+      if ((input.domains !== undefined || input.auto_join_domains !== undefined) && !session.appAdmin) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          "Only Flamingo superadmins can configure organization auto-join domains.",
+        );
       }
-      const created = await createBouncerOrg(env, url.origin, session, body.name.trim());
+      const created = await createBouncerOrg(env, url.origin, session, input);
       return Response.json({ organization: created }, { status: 201, headers: { "Cache-Control": "no-store" } });
+    }
+
+    const consoleOrgMatch = CONSOLE_ORG_RE.exec(url.pathname);
+    if (consoleOrgMatch && request.method === "PATCH") {
+      const session = await requireApiSession(request, env, "update an organization");
+      const orgId = decodeURIComponent(consoleOrgMatch[1]!);
+      const patch = parseBouncerOrgUpdateInput(await request.json().catch(() => null));
+      if ((patch.domains !== undefined || patch.auto_join_domains !== undefined) && !session.appAdmin) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          "Only Flamingo superadmins can configure organization auto-join domains.",
+        );
+      }
+      const updated = await updateBouncerOrg(env, url.origin, session, orgId, patch);
+      return Response.json({ organization: updated }, { headers: { "Cache-Control": "no-store" } });
     }
 
     if (url.pathname === "/api/console/orgs/invitations" && request.method === "POST") {
@@ -1253,4 +1356,77 @@ async function requireSuperadmin(request: Request, env: Env, origin: string): Pr
     throw new FlamingoError("FORBIDDEN_SCOPE", "The superadmin API is restricted to Flamingo superadmins.");
   }
   return { userId: session.userId };
+}
+
+function parseDomainsField(raw: unknown): string[] {
+  if (!Array.isArray(raw) || !raw.every((item) => typeof item === "string")) {
+    throw new FlamingoError("INVALID_QUERY", "'domains' must be an array of domain strings.");
+  }
+  return raw
+    .map((d) => d.trim().toLowerCase().replace(/^@+/, ""))
+    .filter(Boolean);
+}
+
+function parseBouncerOrgCreateInput(raw: unknown): BouncerOrgCreateInput {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new FlamingoError("INVALID_QUERY", "Request body must be a JSON object.");
+  }
+  const body = raw as Record<string, unknown>;
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name) {
+    throw new FlamingoError("INVALID_QUERY", "Organization 'name' is required.");
+  }
+  const out: BouncerOrgCreateInput = { name };
+  if (body.slug !== undefined) {
+    if (typeof body.slug !== "string" || !body.slug.trim()) {
+      throw new FlamingoError("INVALID_QUERY", "Organization 'slug' must be a non-empty string.");
+    }
+    out.slug = body.slug.trim();
+  }
+  if (body.domains !== undefined) {
+    out.domains = parseDomainsField(body.domains);
+  }
+  if (body.auto_join_domains !== undefined) {
+    if (typeof body.auto_join_domains !== "boolean") {
+      throw new FlamingoError("INVALID_QUERY", "'auto_join_domains' must be a boolean.");
+    }
+    out.auto_join_domains = body.auto_join_domains;
+  }
+  return out;
+}
+
+function parseBouncerOrgUpdateInput(raw: unknown): BouncerOrgUpdateInput {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new FlamingoError("INVALID_QUERY", "Request body must be a JSON object.");
+  }
+  const body = raw as Record<string, unknown>;
+  const out: BouncerOrgUpdateInput = {};
+  if (body.name !== undefined) {
+    if (typeof body.name !== "string" || !body.name.trim()) {
+      throw new FlamingoError("INVALID_QUERY", "Organization 'name' must be a non-empty string.");
+    }
+    out.name = body.name.trim();
+  }
+  if (body.slug !== undefined) {
+    if (typeof body.slug !== "string" || !body.slug.trim()) {
+      throw new FlamingoError("INVALID_QUERY", "Organization 'slug' must be a non-empty string.");
+    }
+    out.slug = body.slug.trim();
+  }
+  if (body.domains !== undefined) {
+    out.domains = parseDomainsField(body.domains);
+  }
+  if (body.auto_join_domains !== undefined) {
+    if (typeof body.auto_join_domains !== "boolean") {
+      throw new FlamingoError("INVALID_QUERY", "'auto_join_domains' must be a boolean.");
+    }
+    out.auto_join_domains = body.auto_join_domains;
+  }
+  if (Object.keys(out).length === 0) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      "Provide at least one field to update: 'name', 'slug', 'domains', or 'auto_join_domains'.",
+    );
+  }
+  return out;
 }

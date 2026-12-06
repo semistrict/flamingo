@@ -65,7 +65,7 @@ Every node in a cluster **must** run the same image and share identical secrets:
 | `WORKERD_CLUSTER_KEY` | 32+ byte random hex (`openssl rand -hex 32`) authenticating peer-to-peer traffic (or `WORKERD_CLUSTER_KEY_FILE`) |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_REGION` / `AWS_ENDPOINT_URL` | S3 credentials (or EKS Pod Identity / ECS / `GOOGLE_APPLICATION_CREDENTIALS` for `gs://`) |
 
-Optional variables: `BOUNCER_ISSUER`, `BOUNCER_ORGS`, `BOUNCER_ADMINS`, `BOUNCER_PRIVATE_APP` (`true` for internal HTTPS on port 443 such as Tailscale `*.ts.net` or split DNS; non-443 origins like `http://localhost:8787` auto-enable private-app mode), `BOUNCER_INSECURE_HTTP` (`true` to allow plain HTTP off loopback such as `http://10.0.0.5:8787`), `FEATURED_TEMPLATES`, `PLATFORM_ADMIN_SECRET` (for `/_admin/bootstrap` without Bouncer), `FLAMINGO_CLUSTER_PORT` (default `7000`), `FLAMINGO_CLUSTER_ADDR` (default `0.0.0.0:7000`), `FLAMINGO_CLUSTER_ADVERTISE` (auto-detected container IP if omitted).
+Optional variables: `BOUNCER_ISSUER`, `BOUNCER_ORGS`, `BOUNCER_PRIVATE_APP` (`true` for internal HTTPS on port 443 such as Tailscale `*.ts.net` or split DNS; non-443 origins like `http://localhost:8787` auto-enable private-app mode), `BOUNCER_INSECURE_HTTP` (`true` to allow plain HTTP off loopback such as `http://10.0.0.5:8787`), `FEATURED_TEMPLATES`, `PLATFORM_ADMIN_SECRET` (for `/_admin/bootstrap` without Bouncer), `FLAMINGO_CLUSTER_PORT` (default `7000`), `FLAMINGO_CLUSTER_ADDR` (default `0.0.0.0:7000`), `FLAMINGO_CLUSTER_ADVERTISE` (auto-detected container IP if omitted).
 
 ### 1a. Signing in with hosted Bouncer (`https://bouncer.semistrict.com`)
 

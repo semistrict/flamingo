@@ -239,7 +239,7 @@ match /audit/{entryId} {
 
 ## Superadmins
 
-Flamingo's Bouncer policy (admins, organizations, roles) is sealed to Bouncer inside `/.well-known/bouncer.json`, so only Bouncer can read it. Bouncer sets the `app_role: "admin"` claim for the emails in `BOUNCER_ADMINS` (Worker var, comma-separated), for Bouncer's own superadmins, and for Flamingo's admin members on Bouncer, whatever organization the token is for. Flamingo treats those users as **superadmins** (agent tokens never are). `/auth/me` reports `user.superadmin`.
+Flamingo's Bouncer policy (organizations, roles) is sealed to Bouncer inside `/.well-known/bouncer.json`, so only Bouncer can read it. Flamingo publishes no admin email list (`admins: []`), so Bouncer sets `app_role: "admin"` exclusively for Bouncer's own superadmins, whatever organization the token is for. Flamingo treats those users as **superadmins** (agent tokens never are). `/auth/me` reports `user.superadmin`.
 
 The superadmin API works across every organization. It accepts a Bouncer browser session, or `Authorization: Bearer <token>` with a Bouncer user **ID token** (audience `<origin>`) or access token (resource `<origin>/mcp`). CLIs and agents get such a token through device login under Flamingo's own client ID: `client_id = https://flamingo.semistrict.com` (Flamingo's policy allows native clients), for example with `@bouncer/client`:
 
@@ -253,6 +253,11 @@ const { idToken } = await cli.pollDeviceLogin({ deviceCode: device.device_code, 
 | Route | Purpose |
 | :--- | :--- |
 | `GET /v1/superadmin/me` | `{ superadmin: true, userId }` (403 otherwise) |
+| `GET /v1/superadmin/bouncer/orgs` | List every Bouncer organization in Flamingo (including `domains` and `auto_join_domains`) |
+| `POST /v1/superadmin/bouncer/orgs` | Create a Bouncer organization (`{ name, slug?, domains?, auto_join_domains? }`) |
+| `PATCH /v1/superadmin/bouncer/orgs/:orgId` | Update any Bouncer organization (`{ name?, slug?, domains?, auto_join_domains? }`) |
+| `GET /v1/superadmin/bouncer/orgs/:orgId/members` | List members of any Bouncer organization (pairwise `user_sub` + Flamingo `displayName`) |
+| `POST` / `DELETE /v1/superadmin/impersonate` | Enter any organization (`{ orgId }`) or impersonate any member (`{ orgId, userSub }`), or clear impersonation |
 | `GET /v1/superadmin/orgs/:orgId/databases` | Databases of any organization |
 | `PUT` / `DELETE /v1/superadmin/orgs/:orgId/databases/:databaseId/template` | Publish a database as a template (`{ title, description, visibility: "org" \| "public" }`) or unpublish it. Public templates can be promoted under slugs with the `FEATURED_TEMPLATES` var (`{ "<slug>": "<orgId>/<databaseId>" }`), which powers one-click `GET /templates/<slug>/use` links. |
 | `POST /v1/superadmin/orgs/:orgId/databases/:databaseId/sql` | `{ statements: [{ sql, params? }] }` run in one transaction against that `DatabaseDO`'s SQLite; returns each statement's rows. For manual maintenance. |

@@ -16,6 +16,7 @@ import errorsMd from "./docs/errors.md?raw";
 import templatesMd from "./docs/templates.md?raw";
 import pageApisMd from "./docs/page-apis.md?raw";
 import cliMd from "./docs/cli.md?raw";
+import privacyMd from "./docs/privacy.md?raw";
 
 export interface DocPage {
   slug: string;
@@ -161,6 +162,14 @@ export const DOC_PAGES: readonly DocPage[] = [
     description:
       "Canonical error envelope with recovery hints for agents, HTTP status mapping, and operation usage quotas.",
     markdown: errorsMd,
+  },
+  {
+    slug: "privacy",
+    title: "Privacy Policy",
+    section: "SDK & Reference",
+    description:
+      "Data handling, Bouncer pairwise identity, work-domain organizations, and superadmin access & user impersonation disclosure.",
+    markdown: privacyMd,
   },
 ];
 

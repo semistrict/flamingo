@@ -51,6 +51,7 @@ function HomePage() {
     <ConsoleHome
       initialOverview={data.overview}
       currentUserId={data.session.userId}
+      impersonating={data.session.impersonating}
       search={search}
     />
   );

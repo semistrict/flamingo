@@ -30,7 +30,6 @@ export interface Env {
 
   // Bouncer OIDC Identity Provider (https://bouncer.semistrict.com)
   BOUNCER_ISSUER?: string;
-  BOUNCER_ADMINS?: string;
   BOUNCER_ORGS?: string;
   /** Optional override for `@bouncer/client` `privateApp` ("true" for internal HTTPS on 443 like *.ts.net; omit to auto-detect). */
   BOUNCER_PRIVATE_APP?: string;
