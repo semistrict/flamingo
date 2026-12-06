@@ -6,6 +6,8 @@ import {
   type AgentSessionRecord,
   type AssetTextEdit,
   type AtomicOp,
+  type AuditLogQueryInput,
+  type AuditLogQueryResponse,
   type BatchOperation,
   type CheckpointRecord,
   type CreateDatabaseInput,
@@ -13,6 +15,7 @@ import {
   type DatabaseMeta,
   type DatabaseRpcApi,
   type DatabaseRulesBundle,
+  type DatabaseSummary,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
   type DbRefMarker,
@@ -429,6 +432,10 @@ export class FlamingoClient {
       confirmDatabaseId: string;
     }): Promise<{ deleted: true; databaseId: string }> =>
       this.transport.withTenant((tenant) => tenant.deleteDatabase(input)),
+    renameDatabase: (input: { databaseId: string; name: string }): Promise<DatabaseMeta> =>
+      this.transport.withTenant((tenant) => tenant.renameDatabase(input)),
+    databaseSummary: (databaseId: string): Promise<DatabaseSummary> =>
+      this.transport.withTenant((tenant) => tenant.databaseSummary({ databaseId })),
     createFolder: (input: { name: string }): Promise<DatabaseFolder> =>
       this.transport.withTenant((tenant) => tenant.createFolder(input)),
     renameFolder: (input: { folderId: string; name: string }): Promise<DatabaseFolder> =>
@@ -437,6 +444,13 @@ export class FlamingoClient {
       this.transport.withTenant((tenant) => tenant.deleteFolder(input)),
     moveDatabase: (input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta> =>
       this.transport.withTenant((tenant) => tenant.moveDatabase(input)),
+    moveDatabases: (input: {
+      databaseIds: string[];
+      folderId: string | null;
+    }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> =>
+      this.transport.withTenant((tenant) => tenant.moveDatabases(input)),
+    auditLog: (input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> =>
+      this.transport.withTenant((tenant) => tenant.auditLog(input)),
     usageReport: (databaseId?: string): Promise<UsageReport> =>
       this.transport.withTenant((tenant) => tenant.usageReport(databaseId ? { databaseId } : undefined)),
   };
@@ -461,6 +475,8 @@ export class FlamingoClient {
       this.transport.withDatabase((db) => db.admin().checkpoint(label)),
     rollback: (checkpointId: string) =>
       this.transport.withDatabase((db) => db.admin().rollback(checkpointId)),
+    auditLog: (input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> =>
+      this.transport.withDatabase((db) => db.admin().auditLog(input)),
   };
 
   readonly sessions = {

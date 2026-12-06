@@ -34,10 +34,10 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 
 | Scope | Unlocks |
 | :--- | :--- |
-| `org:read` | `org_overview`, `templates_list`, `usage_report` |
+| `org:read` | `org_overview`, `org_audit_log`, `database_summary`, `database_audit_log`, `templates_list`, `usage_report` |
 | `db:create` / `db:delete` | `database_create`, `database_delete`, `database_template_set`, `database_checkpoint`, `database_rollback` |
 | `data:read` / `data:write` | `records_query`, `records_watch`, `records_mutate`, `pages_preview`, `apis_list`, `apis_fetch` |
-| `db:manage` | `database_create`, `database_move`, `database_delete`, `database_template_set`, `database_addons`, `database_checkpoint`, `database_rollback`, `folders_create`, `folders_rename`, `folders_delete`, `apis_install`, `apis_remove`, `secrets_request` |
+| `db:manage` | `database_create`, `database_rename`, `database_move`, `database_delete`, `database_template_set`, `database_addons`, `database_checkpoint`, `database_rollback`, `folders_create`, `folders_rename`, `folders_delete`, `apis_install`, `apis_remove`, `secrets_request` |
 | `rules:read` / `rules:write` | `rules_get`, `rules_plan`, `rules_test`, `rules_apply`, `security_audit` |
 | `assets:write` | `assets_upload`, `assets_intent`, `assets_read_text`, `assets_edit` |
 | `sessions:write` | `sessions_manage` |
@@ -51,8 +51,12 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | Tool | Purpose |
 | :--- | :--- |
 | `org_overview` | List the organization's databases, shared folders, registered agents, and current quota |
+| `org_audit_log` | Query the immutable top-level organization audit log (DB/folder lifecycle, templates, theme, API keys, agents) |
 | `database_create` | Create a new database (readable by the org, writable by owners and developers, by default); pass `template` to start from a [template](/docs/templates) or `folderId` to place it in a folder |
-| `database_move` | Move a database into a shared organization folder (`folderId`), or pass `folderId: null` to unfile it |
+| `database_rename` | Rename a database without changing its ID |
+| `database_summary` | Inspect a database's collections, document counts, hosted page routes, installed APIs, assets, and folder at a glance |
+| `database_audit_log` | Query a database's sharded control-plane audit log (lifecycle events, page publishes, API installs, rules, add-ons, roles, checkpoints) |
+| `database_move` | Move one (`databaseId`) or multiple (`databaseIds`) databases into a shared organization folder (`folderId`), or pass `folderId: null` to unfile |
 | `folders_create` | Create a shared organization folder for grouping databases |
 | `folders_rename` | Rename a shared organization folder |
 | `folders_delete` | Delete a shared organization folder (moves its databases back to Unfiled without deleting them) |

@@ -2,6 +2,8 @@ import type {
   ActiveRulesBundle,
   AssetIntentResponse,
   AssetTextEdit,
+  AuditLogQueryInput,
+  AuditLogQueryResponse,
   AuthContext,
   BatchOperation,
   CheckpointRecord,
@@ -12,6 +14,7 @@ import type {
   DatabaseFolder,
   DatabaseMeta,
   DatabaseRulesBundle,
+  DatabaseSummary,
   DatabaseTemplateInfo,
   OrgOverview,
   OrgThemeInput,
@@ -45,10 +48,21 @@ export interface StagedAsset {
  */
 export interface FlamingoBackend {
   tenantOverview(auth: AuthContext): Promise<OrgOverview>;
+  orgAuditLog(auth: AuthContext, input: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
   orgThemeGet(auth: AuthContext): Promise<ResolvedOrgTheme>;
   orgThemeSet(auth: AuthContext, input: { theme: OrgThemeInput | null }): Promise<ResolvedOrgTheme>;
   databaseCreate(auth: AuthContext, input: CreateDatabaseInput): Promise<DatabaseMeta>;
+  databaseRename(auth: AuthContext, input: { databaseId: string; name: string }): Promise<DatabaseMeta>;
+  databaseSummary(auth: AuthContext, input: { databaseId: string }): Promise<DatabaseSummary>;
+  databaseAuditLog(
+    auth: AuthContext,
+    input: AuditLogQueryInput & { databaseId: string },
+  ): Promise<AuditLogQueryResponse>;
   databaseMove(auth: AuthContext, input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta>;
+  databaseMoveMany(
+    auth: AuthContext,
+    input: { databaseIds: string[]; folderId: string | null },
+  ): Promise<{ moved: DatabaseMeta[]; folderId: string | null }>;
   folderCreate(auth: AuthContext, input: { name: string }): Promise<DatabaseFolder>;
   folderRename(auth: AuthContext, input: { folderId: string; name: string }): Promise<DatabaseFolder>;
   folderDelete(auth: AuthContext, input: { folderId: string }): Promise<{ deleted: true; folderId: string }>;

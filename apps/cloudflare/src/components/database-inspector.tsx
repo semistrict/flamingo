@@ -22,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  ScrollText,
   Search,
   ShieldCheck,
   Trash2,
@@ -80,6 +81,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { CopyButton } from "@/components/copy-button";
 import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
+import { AuditLogPanel } from "@/components/audit-log-panel";
 
 interface DatabaseInspectorProps {
   overview: InspectorOverviewDto;
@@ -773,6 +775,10 @@ export function DatabaseInspector({
                   </TabsTrigger>
                 </>
               )}
+              <TabsTrigger value="audit">
+                <ScrollText className="size-3.5" />
+                Audit Log
+              </TabsTrigger>
             </TabsList>
 
             <Button size="sm" onClick={openCreateDialog}>
@@ -1566,6 +1572,9 @@ export function DatabaseInspector({
               </div>
             </TabsContent>
           )}
+          <TabsContent value="audit">
+            <AuditLogPanel scope="database" databaseId={overview.database.id} />
+          </TabsContent>
         </Tabs>
       </main>
 

@@ -16,6 +16,7 @@ export const ID_PREFIXES = {
   key: "key",
   identity: "idn",
   secretRequest: "sreq",
+  audit: "aud",
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;

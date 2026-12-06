@@ -22,7 +22,7 @@ import {
   type SecurityAuditReport,
 } from "@flamingo/protocol";
 import type { Env } from "@/env.ts";
-import { resolveAuthFromBouncerSession } from "@/auth.ts";
+import { auditActorFromAuth, resolveAuthFromBouncerSession } from "@/auth.ts";
 import type { DatabaseInspectorOverview } from "@/dos/database-do.ts";
 import { assertDatabaseDeveloper, setDatabaseTemplate } from "@/templates.ts";
 import { toPublicSessionUser, type PublicSessionUser } from "./console-fns.ts";
@@ -456,7 +456,14 @@ export const saveInspectorTemplate = createServerFn({ method: "POST" })
           return { ok: false, error: "Sign in with Bouncer to share this database as a template." };
         }
         await assertDatabaseDeveloper(env, auth, data.databaseId);
-        const template = await setDatabaseTemplate(env, auth.tenantId, data.databaseId, data.template);
+        const template = await setDatabaseTemplate(
+          env,
+          auth.tenantId,
+          data.databaseId,
+          data.template,
+          undefined,
+          auditActorFromAuth(auth, "console"),
+        );
         return { ok: true, template };
       } catch (err) {
         return { ok: false, error: formatErr(err) };

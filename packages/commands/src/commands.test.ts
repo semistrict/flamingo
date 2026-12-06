@@ -34,7 +34,11 @@ describe("@flamingo/commands", () => {
     expect(can("folders_create", ["db:manage"])).toBe(true);
     expect(can("folders_rename", ["db:manage"])).toBe(true);
     expect(can("folders_delete", ["db:manage"])).toBe(true);
+    expect(can("database_rename", ["db:manage"])).toBe(true);
     expect(can("database_move", ["db:manage"])).toBe(true);
+    expect(can("database_summary", ["org:read"])).toBe(true);
+    expect(can("database_audit_log", ["org:read"])).toBe(true);
+    expect(can("org_audit_log", ["org:read"])).toBe(true);
 
     expect(can("assets_edit", ["assets:write"])).toBe(false);
     expect(can("assets_edit", ["assets:write", "data:write"])).toBe(true);

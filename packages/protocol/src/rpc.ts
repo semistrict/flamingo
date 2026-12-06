@@ -1,5 +1,8 @@
 import type {
   ActiveRulesBundle,
+  AuditLogQueryInput,
+  AuditLogQueryResponse,
+  DatabaseSummary,
   DatabaseTemplateInfo,
   DatabaseTemplateInput,
   AgentSessionRecord,
@@ -92,6 +95,7 @@ export interface DatabaseAdminRpcApi {
   rollback(checkpointId: string): Promise<{ restored: true; checkpointId: string; bookmark: string }>;
   getAddons(): Promise<{ addons: DatabaseAddonsConfig; agents: DatabaseAgentInfo[] }>;
   setAddons(patch: DatabaseAddonsPatch): Promise<{ addons: DatabaseAddonsConfig; rulesVersion: number }>;
+  auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
 }
 
 /** Capability scoped to a single DatabaseDO for the authenticated caller. */
@@ -157,10 +161,17 @@ export interface OrgRpcApi {
     databaseId: string;
     confirmDatabaseId: string;
   }): Promise<{ deleted: true; databaseId: string }>;
+  renameDatabase(input: { databaseId: string; name: string }): Promise<DatabaseMeta>;
+  databaseSummary(input: { databaseId: string }): Promise<DatabaseSummary>;
   createFolder(input: { name: string }): Promise<DatabaseFolder>;
   renameFolder(input: { folderId: string; name: string }): Promise<DatabaseFolder>;
   deleteFolder(input: { folderId: string }): Promise<{ deleted: true; folderId: string }>;
   moveDatabase(input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta>;
+  moveDatabases(input: {
+    databaseIds: string[];
+    folderId: string | null;
+  }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }>;
+  auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
   usageReport(input?: { databaseId?: string }): Promise<UsageReport>;
   database(databaseId: string, opts?: { sessionId?: string }): Promise<DatabaseRpcApi>;
 }

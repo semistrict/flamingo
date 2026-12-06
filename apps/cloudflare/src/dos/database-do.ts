@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  AuditLogQuerySchema,
   createId,
   DEFAULT_QUERY_LIMIT,
   doNames,
@@ -21,6 +22,12 @@ import {
   type AgentSessionRecord,
   type AssetIntentRequest,
   type AssetIntentResponse,
+  type AuditAction,
+  type AuditActor,
+  type AuditLogEntry,
+  type AuditLogQueryInput,
+  type AuditLogQueryResponse,
+  type AuditResourceType,
   type AuthContext,
   type BatchOperation,
   type CheckpointRecord,
@@ -31,6 +38,7 @@ import {
   type DatabaseAddonsPatch,
   type DatabaseAgentInfo,
   type DatabaseRulesBundle,
+  type DatabaseSummary,
   type DbRefMarker,
   type EditRecordAssetInput,
   type EditRecordAssetResult,
@@ -548,6 +556,30 @@ export class DatabaseDO extends DurableObject<Env> {
           created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS _audit_log (
+          id TEXT PRIMARY KEY,
+          action TEXT NOT NULL,
+          resource_type TEXT NOT NULL,
+          resource_id TEXT NOT NULL,
+          resource_name TEXT,
+          actor_id TEXT,
+          actor_type TEXT NOT NULL,
+          actor_name TEXT,
+          agent_id TEXT,
+          agent_name TEXT,
+          agent_kind TEXT,
+          session_id TEXT,
+          source TEXT,
+          actor_json TEXT NOT NULL,
+          details_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          ts INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_db_audit_log_ts ON _audit_log (ts DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_db_audit_log_action ON _audit_log (action, ts DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_db_audit_log_resource ON _audit_log (resource_id, ts DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_db_audit_log_actor ON _audit_log (actor_id, ts DESC, id DESC);
+
         CREATE TABLE IF NOT EXISTS _scheduled_tasks (
           id TEXT PRIMARY KEY,
           kind TEXT NOT NULL,
@@ -596,6 +628,11 @@ export class DatabaseDO extends DurableObject<Env> {
 
   private setMetaValue(key: string, value: string): void {
     this.ctx.storage.sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES (?, ?)", key, value);
+  }
+
+  private getMetaSync(): DbMeta | null {
+    if (!this.getMetaValue("tenant_id") || !this.getMetaValue("database_id")) return null;
+    return this.getMetaOrThrow();
   }
 
   private getMetaOrThrow(): DbMeta {
@@ -697,10 +734,14 @@ export class DatabaseDO extends DurableObject<Env> {
     databaseId: string;
     name: string;
     ownerId: string | null;
+    folderId?: string | null;
+    folderName?: string | null;
+    templateRef?: string | null;
     /** Opens the database only once the template copy holding this token completes. */
     importToken?: string;
     addons?: DatabaseAddonsPatch;
     actorAgent?: ActorAgentContext | null;
+    actor?: AuditActor | null;
   }): Promise<{ initialized: true; databaseId: string; addons: DatabaseAddonsConfig }> {
     const now = new Date().toISOString();
     const addons: DatabaseAddonsConfig = {
@@ -747,6 +788,30 @@ export class DatabaseDO extends DurableObject<Env> {
         serializeRulesBundle(defaultRulesBundle({ comments: addons.comments })),
         now,
       );
+
+      this.recordAuditSync({
+        action: "database.create",
+        resourceType: "database",
+        resourceId: input.databaseId,
+        resourceName: input.name,
+        actor: input.actor ?? {
+          id: input.ownerId,
+          type: input.ownerId ? "user" : "system",
+          ...(input.actorAgent
+            ? {
+                agentId: input.actorAgent.id,
+                agentName: input.actorAgent.name,
+                agentKind: input.actorAgent.kind,
+              }
+            : {}),
+          source: "system",
+        },
+        details: {
+          ...(input.folderId ? { folderId: input.folderId, folderName: input.folderName ?? null } : {}),
+          ...(input.templateRef ? { template: input.templateRef } : {}),
+        },
+        nowIso: now,
+      });
     });
 
     // Request initial quota lease from TenantDO via Workers RPC
@@ -781,6 +846,7 @@ export class DatabaseDO extends DurableObject<Env> {
       DELETE FROM _api_connections;
       DELETE FROM _secret_requests;
       DELETE FROM _checkpoints;
+      DELETE FROM _audit_log;
       DELETE FROM _meta;
     `);
     if (this.ftsAvailable) {
@@ -926,6 +992,19 @@ export class DatabaseDO extends DurableObject<Env> {
           this.setMetaValue("rules_version", String(version));
           this.cachedRules = { version, bundle: prepared.bundle };
         }
+      }
+
+      if (current.comments !== next.comments) {
+        const dbMeta = this.getMetaSync();
+        this.recordAuditSync({
+          action: "addons.update",
+          resourceType: "addons",
+          resourceId: dbMeta?.databaseId ?? "addons",
+          resourceName: dbMeta?.name ?? null,
+          actor: this.actorFromAuth(hydrated),
+          details: { previous: current, addons: next, rulesVersion: version },
+          nowIso: now,
+        });
       }
 
       return { addons: next, rulesVersion: version };
@@ -1225,12 +1304,23 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     const cleanRoles = [...new Set(roles.map((r) => r.trim()).filter(Boolean))];
     const now = new Date().toISOString();
-    this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)",
-      principalId,
-      JSON.stringify(cleanRoles),
-      now,
-    );
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)",
+        principalId,
+        JSON.stringify(cleanRoles),
+        now,
+      );
+      this.recordAuditSync({
+        action: "role.set",
+        resourceType: "role",
+        resourceId: principalId,
+        resourceName: principalId,
+        actor: this.actorFromAuth(hydrated),
+        details: { principalId, roles: cleanRoles },
+        nowIso: now,
+      });
+    });
     return { principalId, roles: cleanRoles };
   }
 
@@ -1612,7 +1702,14 @@ export class DatabaseDO extends DurableObject<Env> {
 
     let result: { version: number };
     try {
-      result = this.applyRulesBundleSync(prepared.bundle, serialized, now, opts?.idempotencyKey ?? null, reqHash);
+      result = this.applyRulesBundleSync(
+        prepared.bundle,
+        serialized,
+        now,
+        opts?.idempotencyKey ?? null,
+        reqHash,
+        this.actorFromAuth(this.hydrateAuth(auth)),
+      );
     } catch (err) {
       // The transaction rolled back; the in-memory rules must not outlive it.
       this.cachedRules = null;
@@ -1636,6 +1733,7 @@ export class DatabaseDO extends DurableObject<Env> {
     now: string,
     idempotencyKey: string | null,
     reqHash: string | null,
+    actor?: AuditActor | null,
   ): { version: number } {
     return this.ctx.storage.transactionSync(() => {
       if (idempotencyKey && reqHash) {
@@ -1659,6 +1757,25 @@ export class DatabaseDO extends DurableObject<Env> {
         JSON.stringify([b.unindexedFields, b.fullTextFields, b.vectorFields]);
       if (indexSignature(cur.bundle) !== indexSignature(next)) {
         this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'index_format'");
+      }
+
+      if (actor) {
+        const dbMeta = this.getMetaSync();
+        this.recordAuditSync({
+          action: "rules.apply",
+          resourceType: "rules",
+          resourceId: dbMeta?.databaseId ?? "rules",
+          resourceName: dbMeta?.name ?? null,
+          actor,
+          details: {
+            version: nextVersion,
+            indexesCount: next.indexes.length,
+            unindexedFieldsCount: next.unindexedFields.length,
+            fullTextFieldsCount: next.fullTextFields.length,
+            vectorFieldsCount: next.vectorFields.length,
+          },
+          nowIso: now,
+        });
       }
 
       const result = { version: nextVersion };
@@ -3294,6 +3411,7 @@ export class DatabaseDO extends DurableObject<Env> {
         data: resolvedData,
       };
       const nextSeq = this.recordChangeLogSync(col.collectionPath, col.collectionName, null, created);
+      this.recordReservedWriteAuditSync(hydrated, col.collectionPath, id, resolvedData, "create", nowIso);
       if (opts?.idempotencyKey && reqHash) {
         this.saveIdempotencySync(opts.idempotencyKey, reqHash, created);
       }
@@ -3467,6 +3585,14 @@ export class DatabaseDO extends DurableObject<Env> {
         current,
         updated,
       );
+      this.recordReservedWriteAuditSync(
+        hydrated,
+        parsedDoc.collectionPath,
+        parsedDoc.id,
+        nextData,
+        "update",
+        nowIso,
+      );
       if (opts?.idempotencyKey && reqHash) {
         this.saveIdempotencySync(opts.idempotencyKey, reqHash, updated);
       }
@@ -3574,6 +3700,7 @@ export class DatabaseDO extends DurableObject<Env> {
           existing,
           null,
         );
+        this.recordReservedDeleteAuditSync(hydrated, parsedTarget.collectionPath, parsedTarget.id, existing.data);
         dispatched.push({
           colPath: parsedTarget.collectionPath,
           colName: parsedTarget.collectionName,
@@ -4509,14 +4636,25 @@ export class DatabaseDO extends DurableObject<Env> {
       secrets: this.ctx.storage.sql.exec("SELECT * FROM _secrets").toArray(),
       apiConnections: this.ctx.storage.sql.exec("SELECT * FROM _api_connections").toArray(),
     };
-    this.ctx.storage.sql.exec(
-      "INSERT INTO _checkpoints (checkpoint_id, bookmark, label, snapshot_json, created_at) VALUES (?, ?, ?, ?, ?)",
-      checkpointId,
-      bookmark,
-      label ?? null,
-      JSON.stringify(snapshot),
-      createdAt,
-    );
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO _checkpoints (checkpoint_id, bookmark, label, snapshot_json, created_at) VALUES (?, ?, ?, ?, ?)",
+        checkpointId,
+        bookmark,
+        label ?? null,
+        JSON.stringify(snapshot),
+        createdAt,
+      );
+      this.recordAuditSync({
+        action: "checkpoint.create",
+        resourceType: "checkpoint",
+        resourceId: checkpointId,
+        resourceName: label ?? checkpointId,
+        actor: this.actorFromAuth(hydrated),
+        details: { bookmark, ...(label ? { label } : {}) },
+        nowIso: createdAt,
+      });
+    });
     return { checkpointId, bookmark, label, createdAt };
   }
 
@@ -4533,8 +4671,8 @@ export class DatabaseDO extends DurableObject<Env> {
       );
     }
     const row = this.ctx.storage.sql
-      .exec<{ bookmark: string; snapshot_json: string | null }>(
-        "SELECT bookmark, snapshot_json FROM _checkpoints WHERE checkpoint_id = ?",
+      .exec<{ bookmark: string; label: string | null; snapshot_json: string | null }>(
+        "SELECT bookmark, label, snapshot_json FROM _checkpoints WHERE checkpoint_id = ?",
         checkpointId,
       )
       .toArray()[0];
@@ -4543,6 +4681,14 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     try {
       await this.ctx.storage.onNextSessionRestoreBookmark(row.bookmark);
+      this.recordAuditSync({
+        action: "checkpoint.rollback",
+        resourceType: "checkpoint",
+        resourceId: checkpointId,
+        resourceName: row.label ?? checkpointId,
+        actor: this.actorFromAuth(hydrated),
+        details: { bookmark: row.bookmark, ...(row.label ? { label: row.label } : {}) },
+      });
       return { restored: true, checkpointId, bookmark: row.bookmark };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -4661,8 +4807,403 @@ export class DatabaseDO extends DurableObject<Env> {
         }
       });
       this.cachedRules = null;
+      this.recordAuditSync({
+        action: "checkpoint.rollback",
+        resourceType: "checkpoint",
+        resourceId: checkpointId,
+        resourceName: row.label ?? checkpointId,
+        actor: this.actorFromAuth(hydrated),
+        details: { bookmark: row.bookmark, ...(row.label ? { label: row.label } : {}) },
+      });
       return { restored: true, checkpointId, bookmark: row.bookmark };
     }
+  }
+
+  /* ----------------------------- Display Name, Summary & Per-DB Audit Log ----------------------------- */
+
+  async setName(name: string, actor?: AuditActor | null): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      const dbMeta = this.getMetaSync();
+      if (!dbMeta) return;
+      const previousName = dbMeta.name;
+      if (previousName === name) return;
+      this.setMetaValue("name", name);
+      this.recordAuditSync({
+        action: "database.rename",
+        resourceType: "database",
+        resourceId: dbMeta.databaseId,
+        resourceName: name,
+        actor: actor ?? { id: null, type: "system", source: "system" },
+        details: { previousName, name },
+      });
+    });
+  }
+
+  async recordExternalAudit(entry: {
+    action: AuditAction;
+    resourceType: AuditResourceType;
+    resourceId: string;
+    resourceName?: string | null;
+    actor: AuditActor;
+    details?: Record<string, unknown>;
+    nowIso?: string;
+  }): Promise<void> {
+    if (!this.getMetaSync()) return;
+    this.recordAuditSync(entry);
+  }
+
+  async summarize(
+    auth: AuthContext,
+    catalog: {
+      ownerId: string | null;
+      folderId: string | null;
+      folderName: string | null;
+      createdAt: string;
+      isTemplate: boolean;
+    },
+  ): Promise<DatabaseSummary> {
+    const meta = this.assertTenant(auth);
+    const hydrated = this.hydrateAuth(auth);
+    if (hydrated.principalType === "anonymous") {
+      throw new FlamingoError("UNAUTHENTICATED", "Sign in to summarize this database.");
+    }
+
+    const totalRow = this.ctx.storage.sql
+      .exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM _records")
+      .toArray()[0];
+
+    const collectionRows = this.ctx.storage.sql
+      .exec<{ collection_path: string; cnt: number; last_updated: string }>(
+        `SELECT collection_path, COUNT(*) AS cnt, MAX(updated_at) AS last_updated
+         FROM _records
+         GROUP BY collection_path
+         ORDER BY cnt DESC, collection_path ASC
+         LIMIT 100`,
+      )
+      .toArray();
+
+    const pageRows = this.ctx.storage.sql
+      .exec<{ data_json: string }>(
+        "SELECT data_json FROM _records WHERE collection_path = ? ORDER BY id ASC LIMIT 100",
+        RESERVED_PAGES_COLLECTION,
+      )
+      .toArray();
+    const pages: Array<{ route: string; contentType: string }> = [];
+    for (const row of pageRows) {
+      try {
+        const parsed = JSON.parse(row.data_json) as { route?: unknown; contentType?: unknown };
+        if (typeof parsed.route === "string") {
+          pages.push({
+            route: parsed.route,
+            contentType: typeof parsed.contentType === "string" ? parsed.contentType : "text/html",
+          });
+        }
+      } catch {
+        // Ignore malformed page JSON
+      }
+    }
+    pages.sort((a, b) => a.route.localeCompare(b.route));
+
+    const apis = this.ctx.storage.sql
+      .exec<{ id: string }>(
+        "SELECT id FROM _records WHERE collection_path = ? ORDER BY id ASC LIMIT 50",
+        RESERVED_APIS_COLLECTION,
+      )
+      .toArray()
+      .map((r) => r.id);
+
+    const assetRow = this.ctx.storage.sql
+      .exec<{ cnt: number; total_bytes: number }>(
+        "SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS total_bytes FROM _assets WHERE status != 'deleted'",
+      )
+      .toArray()[0];
+
+    return {
+      database: {
+        id: meta.databaseId,
+        tenantId: meta.tenantId,
+        name: meta.name,
+        ownerId: catalog.ownerId,
+        folderId: catalog.folderId,
+        folderName: catalog.folderName,
+        createdAt: catalog.createdAt,
+        rulesVersion: meta.rulesVersion,
+        isTemplate: catalog.isTemplate,
+      },
+      addons: this.getAddonsSync(),
+      totalRecords: Number(totalRow?.cnt ?? 0),
+      collections: collectionRows.map((r) => ({
+        path: r.collection_path,
+        count: Number(r.cnt),
+        lastUpdatedAt: r.last_updated,
+      })),
+      pages,
+      apis,
+      assets: {
+        count: Number(assetRow?.cnt ?? 0),
+        totalBytes: Number(assetRow?.total_bytes ?? 0),
+      },
+    };
+  }
+
+  private actorFromAuth(auth: AuthContext): AuditActor {
+    const claimName =
+      typeof auth.claims.name === "string"
+        ? auth.claims.name
+        : typeof auth.claims.preferred_username === "string"
+          ? auth.claims.preferred_username
+          : typeof auth.claims.email === "string"
+            ? auth.claims.email
+            : null;
+    const agent = auth.actorAgent ?? auth.agent;
+    return {
+      id: auth.uid,
+      type: auth.principalType,
+      ...(claimName ? { name: claimName } : {}),
+      ...(agent?.id ? { agentId: agent.id } : {}),
+      ...(agent?.name ? { agentName: agent.name } : {}),
+      ...(agent?.kind ? { agentKind: agent.kind } : {}),
+      ...(auth.session?.id ? { sessionId: auth.session.id } : {}),
+      ...(auth.session?.participants?.length ? { participants: auth.session.participants } : {}),
+    };
+  }
+
+  private recordReservedWriteAuditSync(
+    auth: AuthContext,
+    collectionPath: string,
+    id: string,
+    data: Record<string, unknown>,
+    op: "create" | "update",
+    nowIso: string,
+  ): void {
+    // Skip noisy per-record audit logs while instantiating a template snapshot.
+    if (this.getMetaValue("import_token")) return;
+    if (collectionPath === RESERVED_PAGES_COLLECTION) {
+      const route = typeof data.route === "string" ? data.route : id;
+      const contentType = typeof data.contentType === "string" ? data.contentType : null;
+      const hasAsset = Boolean(
+        data.asset && typeof data.asset === "object" && "$asset" in (data.asset as Record<string, unknown>),
+      );
+      this.recordAuditSync({
+        action: "pages.publish",
+        resourceType: "page",
+        resourceId: `${RESERVED_PAGES_COLLECTION}/${id}`,
+        resourceName: route,
+        actor: this.actorFromAuth(auth),
+        details: {
+          op,
+          route,
+          ...(contentType ? { contentType } : {}),
+          storage: hasAsset ? "asset" : "inline",
+        },
+        nowIso,
+      });
+    } else if (collectionPath === RESERVED_APIS_COLLECTION) {
+      const name = typeof data.name === "string" ? data.name : id;
+      const baseUrl = typeof data.baseUrl === "string" ? data.baseUrl : null;
+      const authType =
+        data.auth && typeof data.auth === "object" && typeof (data.auth as { type?: unknown }).type === "string"
+          ? ((data.auth as { type: string }).type)
+          : null;
+      this.recordAuditSync({
+        action: "apis.install",
+        resourceType: "api",
+        resourceId: id,
+        resourceName: name,
+        actor: this.actorFromAuth(auth),
+        details: {
+          op,
+          ...(baseUrl ? { baseUrl } : {}),
+          ...(authType ? { authType } : {}),
+        },
+        nowIso,
+      });
+    }
+  }
+
+  private recordReservedDeleteAuditSync(
+    auth: AuthContext,
+    collectionPath: string,
+    id: string,
+    data: Record<string, unknown>,
+  ): void {
+    if (this.getMetaValue("import_token")) return;
+    if (collectionPath === RESERVED_PAGES_COLLECTION) {
+      const route = typeof data.route === "string" ? data.route : id;
+      this.recordAuditSync({
+        action: "pages.delete",
+        resourceType: "page",
+        resourceId: `${RESERVED_PAGES_COLLECTION}/${id}`,
+        resourceName: route,
+        actor: this.actorFromAuth(auth),
+        details: { route },
+      });
+    } else if (collectionPath === RESERVED_APIS_COLLECTION) {
+      const name = typeof data.name === "string" ? data.name : id;
+      this.recordAuditSync({
+        action: "apis.remove",
+        resourceType: "api",
+        resourceId: id,
+        resourceName: name,
+        actor: this.actorFromAuth(auth),
+        details: {},
+      });
+    }
+  }
+
+  private recordAuditSync(entry: {
+    action: AuditAction;
+    resourceType: AuditResourceType;
+    resourceId: string;
+    resourceName?: string | null;
+    actor: AuditActor;
+    details?: Record<string, unknown>;
+    nowIso?: string;
+  }): void {
+    const ts = entry.nowIso ? Date.parse(entry.nowIso) || Date.now() : Date.now();
+    const createdAt = entry.nowIso ?? new Date(ts).toISOString();
+    const id = createId("audit", ts);
+    const actor: AuditActor = {
+      id: entry.actor.id ?? null,
+      type: entry.actor.type ?? "system",
+      ...(entry.actor.name ? { name: entry.actor.name } : {}),
+      ...(entry.actor.agentId ? { agentId: entry.actor.agentId } : {}),
+      ...(entry.actor.agentName ? { agentName: entry.actor.agentName } : {}),
+      ...(entry.actor.agentKind ? { agentKind: entry.actor.agentKind } : {}),
+      ...(entry.actor.sessionId ? { sessionId: entry.actor.sessionId } : {}),
+      ...(entry.actor.participants?.length ? { participants: entry.actor.participants } : {}),
+      ...(entry.actor.source ? { source: entry.actor.source } : {}),
+    };
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _audit_log
+       (id, action, resource_type, resource_id, resource_name, actor_id, actor_type, actor_name, agent_id, agent_name, agent_kind, session_id, source, actor_json, details_json, created_at, ts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      entry.action,
+      entry.resourceType,
+      entry.resourceId,
+      entry.resourceName ?? null,
+      actor.id,
+      actor.type,
+      actor.name ?? null,
+      actor.agentId ?? null,
+      actor.agentName ?? null,
+      actor.agentKind ?? null,
+      actor.sessionId ?? null,
+      actor.source ?? null,
+      JSON.stringify(actor),
+      JSON.stringify(entry.details ?? {}),
+      createdAt,
+      ts,
+    );
+  }
+
+  async queryAuditLog(
+    auth: AuthContext,
+    input?: AuditLogQueryInput,
+  ): Promise<AuditLogQueryResponse> {
+    const meta = this.assertTenant(auth);
+    const hydrated = this.hydrateAuth(auth);
+    if (hydrated.principalType === "anonymous") {
+      throw new FlamingoError("UNAUTHENTICATED", "Sign in to view this database's audit log.");
+    }
+    const parsed = AuditLogQuerySchema.safeParse(input ?? {});
+    if (!parsed.success) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Invalid audit log query: ${parsed.error.issues.map((i) => `${i.path.join(".") || "query"}: ${i.message}`).join("; ")}`,
+      );
+    }
+    const q = parsed.data;
+    const where: string[] = [];
+    const params: unknown[] = [];
+
+    if (q.action) {
+      where.push("action = ?");
+      params.push(q.action);
+    }
+    if (q.resourceType) {
+      where.push("resource_type = ?");
+      params.push(q.resourceType);
+    }
+    if (q.resourceId) {
+      where.push("resource_id = ?");
+      params.push(q.resourceId);
+    }
+    if (q.actorId) {
+      where.push("(actor_id = ? OR agent_id = ?)");
+      params.push(q.actorId, q.actorId);
+    }
+    if (q.since) {
+      const sinceMs = Date.parse(q.since);
+      if (Number.isNaN(sinceMs)) {
+        throw new FlamingoError("INVALID_QUERY", "'since' must be a valid ISO timestamp.");
+      }
+      where.push("ts >= ?");
+      params.push(sinceMs);
+    }
+    if (q.until) {
+      const untilMs = Date.parse(q.until);
+      if (Number.isNaN(untilMs)) {
+        throw new FlamingoError("INVALID_QUERY", "'until' must be a valid ISO timestamp.");
+      }
+      where.push("ts <= ?");
+      params.push(untilMs);
+    }
+    if (q.cursor) {
+      const sep = q.cursor.indexOf(":");
+      const cursorTs = sep > 0 ? Number(q.cursor.slice(0, sep)) : NaN;
+      const cursorId = sep > 0 ? q.cursor.slice(sep + 1) : "";
+      if (!Number.isFinite(cursorTs) || !cursorId) {
+        throw new FlamingoError("INVALID_QUERY", "Invalid audit log cursor.");
+      }
+      where.push("(ts < ? OR (ts = ? AND id < ?))");
+      params.push(cursorTs, cursorTs, cursorId);
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const limitPlusOne = q.limit + 1;
+    const rows = this.ctx.storage.sql
+      .exec<{
+        id: string;
+        action: string;
+        resource_type: string;
+        resource_id: string;
+        resource_name: string | null;
+        actor_json: string;
+        details_json: string;
+        created_at: string;
+        ts: number;
+      }>(
+        `SELECT id, action, resource_type, resource_id, resource_name, actor_json, details_json, created_at, ts
+         FROM _audit_log
+         ${whereSql}
+         ORDER BY ts DESC, id DESC
+         LIMIT ?`,
+        ...params,
+        limitPlusOne,
+      )
+      .toArray();
+
+    const hasMore = rows.length > q.limit;
+    const slice = hasMore ? rows.slice(0, q.limit) : rows;
+    const last = slice[slice.length - 1];
+    return {
+      entries: slice.map((r) => ({
+        id: r.id,
+        tenantId: meta.tenantId,
+        databaseId: meta.databaseId,
+        action: r.action as AuditAction,
+        resourceType: r.resource_type as AuditResourceType,
+        resourceId: r.resource_id,
+        resourceName: r.resource_name,
+        actor: JSON.parse(r.actor_json) as AuditActor,
+        details: JSON.parse(r.details_json) as Record<string, unknown>,
+        createdAt: r.created_at,
+        ts: Number(r.ts),
+      })),
+      nextCursor: hasMore && last ? `${last.ts}:${last.id}` : null,
+    };
   }
 
   /* ----------------------------- Long-Poll Watch (MCP & RPC) ----------------------------- */

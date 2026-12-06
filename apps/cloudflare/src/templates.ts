@@ -3,16 +3,19 @@ import {
   doNames,
   createId,
   FlamingoError,
+  type AuditActor,
+  type AuditSource,
   type AuthContext,
   type CreateDatabaseInput,
   type DatabaseMeta,
+  type DatabaseSummary,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
   type TemplateVisibility,
 } from "@flamingo/protocol";
 import { isDatabaseDeveloper } from "@flamingo/core";
 import type { Env } from "./env.ts";
-import { assertDatabaseGrant } from "./auth.ts";
+import { assertDatabaseGrant, auditActorFromAuth } from "./auth.ts";
 
 /**
  * Template databases: any database can be marked as a template; instantiating one copies its
@@ -75,14 +78,24 @@ export async function listVisibleTemplates(env: Env, orgId: string): Promise<Dat
 }
 
 /** Create a database in the caller's organization, from a template when `input.template` is set. */
-export async function createDatabase(env: Env, caller: AuthContext, input: CreateDatabaseInput): Promise<DatabaseMeta> {
+export async function createDatabase(
+  env: Env,
+  caller: AuthContext,
+  input: CreateDatabaseInput,
+  source: AuditSource = "api",
+): Promise<DatabaseMeta> {
   if (input.template) {
-    return createDatabaseFromTemplate(env, caller, {
-      template: input.template,
-      name: input.name,
-      id: input.id,
-      folderId: input.folderId,
-    });
+    return createDatabaseFromTemplate(
+      env,
+      caller,
+      {
+        template: input.template,
+        name: input.name,
+        id: input.id,
+        folderId: input.folderId,
+      },
+      source,
+    );
   }
   const name = input.name?.trim();
   if (!name) {
@@ -95,6 +108,7 @@ export async function createDatabase(env: Env, caller: AuthContext, input: Creat
     folderId: input.folderId ?? null,
     addons: input.addons,
     actorAgent: caller.actorAgent ?? null,
+    actor: auditActorFromAuth(caller, source),
   });
 }
 
@@ -107,6 +121,7 @@ async function createDatabaseFromTemplate(
   env: Env,
   caller: AuthContext,
   input: { template: string; name?: string; id?: string; folderId?: string | null },
+  source: AuditSource,
 ): Promise<DatabaseMeta> {
   if (caller.principalType === "anonymous" || !caller.uid) {
     throw new FlamingoError("UNAUTHENTICATED", "Sign in to create a database from a template.");
@@ -130,6 +145,9 @@ async function createDatabaseFromTemplate(
     ownerId: caller.uid,
     folderId,
     importToken,
+    actorAgent: caller.actorAgent ?? null,
+    actor: auditActorFromAuth(caller, source),
+    templateRef: `${template.orgId}/${template.databaseId}`,
   });
   if (!created) return database;
   try {
@@ -147,6 +165,31 @@ async function createDatabaseFromTemplate(
   return database;
 }
 
+/** Summarize a database's catalog metadata + collections, pages, APIs, and assets in one call. */
+export async function summarizeDatabase(
+  env: Env,
+  caller: AuthContext,
+  databaseId: string,
+): Promise<DatabaseSummary> {
+  assertDatabaseGrant(caller, databaseId);
+  const org = env.ORG_DO.getByName(doNames.org(caller.tenantId));
+  const [meta, template] = await Promise.all([
+    org.getDatabaseMeta(databaseId),
+    org.getDatabaseTemplate(databaseId),
+  ]);
+  if (!meta) {
+    throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);
+  }
+  const folder = meta.folderId ? await org.getFolder(meta.folderId) : null;
+  return env.DATABASE_DO.getByName(doNames.database(caller.tenantId, databaseId)).summarize(caller, {
+    ownerId: meta.ownerId,
+    folderId: folder?.id ?? null,
+    folderName: folder?.name ?? null,
+    createdAt: meta.createdAt,
+    isTemplate: template !== null,
+  });
+}
+
 /**
  * Set (or clear with `null`) a database's template settings. Database owners/developers share
  * within their organization and leave `visibility` unset, so editing a public template keeps it
@@ -158,6 +201,7 @@ export async function setDatabaseTemplate(
   databaseId: string,
   input: DatabaseTemplateInput | null,
   visibility?: TemplateVisibility,
+  actor?: AuditActor | null,
 ): Promise<DatabaseTemplateInfo | null> {
   const parsed = input === null ? null : DatabaseTemplateInputSchema.safeParse(input);
   if (parsed && !parsed.success) {
@@ -169,6 +213,7 @@ export async function setDatabaseTemplate(
   return (await env.ORG_DO.getByName(doNames.org(orgId)).setDatabaseTemplate(
     databaseId,
     parsed ? { ...parsed.data, visibility } : null,
+    actor ?? null,
   )) as DatabaseTemplateInfo | null;
 }
 

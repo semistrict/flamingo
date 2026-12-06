@@ -1,0 +1,390 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { Bot, Loader2, RefreshCw, ScrollText, User } from "lucide-react";
+import type { AuditAction, AuditLogEntry, AuditLogQueryResponse } from "@flamingo/protocol";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+
+interface AuditLogPanelProps {
+  scope: "org" | "database";
+  databaseId?: string;
+  title?: string;
+  description?: string;
+}
+
+const ACTION_LABELS: Record<AuditAction, string> = {
+  "database.create": "Created database",
+  "database.rename": "Renamed database",
+  "database.move": "Moved database",
+  "database.delete": "Deleted database",
+  "database.template.set": "Shared template",
+  "database.template.unset": "Unshared template",
+  "folder.create": "Created folder",
+  "folder.rename": "Renamed folder",
+  "folder.delete": "Deleted folder",
+  "org.theme.set": "Updated theme",
+  "org.theme.reset": "Reset theme",
+  "api_key.create": "Created API key",
+  "api_key.revoke": "Revoked API key",
+  "agent.register": "Registered agent",
+  "rules.apply": "Applied rules",
+  "addons.update": "Updated add-ons",
+  "role.set": "Updated role",
+  "checkpoint.create": "Created checkpoint",
+  "checkpoint.rollback": "Rolled back DB",
+  "pages.publish": "Published page",
+  "pages.delete": "Deleted page",
+  "apis.install": "Installed API",
+  "apis.remove": "Removed API",
+};
+
+const ORG_FILTER_ACTIONS: AuditAction[] = [
+  "database.create",
+  "database.rename",
+  "database.move",
+  "database.delete",
+  "database.template.set",
+  "database.template.unset",
+  "folder.create",
+  "folder.rename",
+  "folder.delete",
+  "org.theme.set",
+  "org.theme.reset",
+  "api_key.create",
+  "agent.register",
+];
+
+const DB_FILTER_ACTIONS: AuditAction[] = [
+  "database.create",
+  "database.rename",
+  "database.move",
+  "database.template.set",
+  "database.template.unset",
+  "pages.publish",
+  "pages.delete",
+  "apis.install",
+  "apis.remove",
+  "rules.apply",
+  "addons.update",
+  "role.set",
+  "checkpoint.create",
+  "checkpoint.rollback",
+];
+
+function actionTone(action: AuditAction): string {
+  if (action.endsWith(".delete") || action.endsWith(".remove") || action.endsWith(".revoke")) {
+    return "border-rose-500/40 bg-rose-500/10 text-rose-200";
+  }
+  if (action.endsWith(".create") || action === "pages.publish" || action === "apis.install" || action === "agent.register") {
+    return "border-emerald-500/40 bg-emerald-500/10 text-emerald-200";
+  }
+  if (action.endsWith(".move") || action.endsWith(".rename") || action === "checkpoint.rollback") {
+    return "border-amber-500/40 bg-amber-500/10 text-amber-200";
+  }
+  return "border-border bg-secondary/70 text-foreground";
+}
+
+function formatDetails(entry: AuditLogEntry): string {
+  const d = entry.details;
+  switch (entry.action) {
+    case "database.move": {
+      const from = typeof d.fromFolderName === "string" && d.fromFolderName ? d.fromFolderName : "Unfiled";
+      const to = typeof d.toFolderName === "string" && d.toFolderName ? d.toFolderName : "Unfiled";
+      const reason = d.reason === "folder_deleted" ? " (folder deleted)" : "";
+      return `${from} → ${to}${reason}`;
+    }
+    case "database.rename":
+    case "folder.rename": {
+      const prev = typeof d.previousName === "string" ? d.previousName : "?";
+      const next = typeof d.name === "string" ? d.name : entry.resourceName ?? "?";
+      return `"${prev}" → "${next}"`;
+    }
+    case "database.create": {
+      const parts: string[] = [];
+      if (typeof d.folderName === "string" && d.folderName) parts.push(`in ${d.folderName}`);
+      if (typeof d.template === "string" && d.template) parts.push(`from ${d.template}`);
+      return parts.join(" · ") || "Unfiled";
+    }
+    case "database.delete": {
+      return typeof d.previousFolderName === "string" && d.previousFolderName
+        ? `was in ${d.previousFolderName}`
+        : "Unfiled";
+    }
+    case "folder.delete": {
+      const count = typeof d.unfiledCount === "number" ? d.unfiledCount : 0;
+      return count === 0 ? "empty folder" : `${count} ${count === 1 ? "database" : "databases"} moved to Unfiled`;
+    }
+    case "pages.publish": {
+      const route = typeof d.route === "string" ? d.route : entry.resourceName ?? "";
+      const op = d.op === "create" ? "created" : "updated";
+      const storage = typeof d.storage === "string" ? d.storage : "";
+      return [route, op, storage].filter(Boolean).join(" · ");
+    }
+    case "pages.delete":
+      return typeof d.route === "string" ? d.route : "";
+    case "apis.install": {
+      const parts: string[] = [];
+      if (typeof d.baseUrl === "string") parts.push(d.baseUrl);
+      if (typeof d.authType === "string") parts.push(d.authType);
+      return parts.join(" · ");
+    }
+    case "rules.apply": {
+      const v = typeof d.version === "number" ? `v${d.version}` : "";
+      const idx = typeof d.indexesCount === "number" && d.indexesCount > 0 ? `${d.indexesCount} indexes` : "";
+      return [v, idx].filter(Boolean).join(" · ");
+    }
+    case "addons.update": {
+      const addons = d.addons as { comments?: boolean } | undefined;
+      return addons?.comments !== undefined ? `comments=${addons.comments ? "on" : "off"}` : "";
+    }
+    case "role.set": {
+      const roles = Array.isArray(d.roles) ? (d.roles as string[]).join(", ") : "";
+      return roles || "none";
+    }
+    case "checkpoint.create":
+    case "checkpoint.rollback":
+      return typeof d.label === "string" && d.label ? d.label : entry.resourceId;
+    case "database.template.set":
+      return [typeof d.title === "string" ? d.title : "", typeof d.visibility === "string" ? d.visibility : ""]
+        .filter(Boolean)
+        .join(" · ");
+    case "org.theme.set":
+    case "org.theme.reset":
+      return typeof d.version === "number" ? `v${d.version}` : "";
+    default:
+      return Object.keys(d).length > 0 ? JSON.stringify(d) : "";
+  }
+}
+
+function formatTimestamp(iso: string): string {
+  return iso.replace("T", " ").slice(0, 19) + "Z";
+}
+
+export function AuditLogPanel({ scope, databaseId, title, description }: AuditLogPanelProps) {
+  const [entries, setEntries] = useState<AuditLogEntry[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [actionFilter, setActionFilter] = useState<string>("");
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const filterActions = scope === "org" ? ORG_FILTER_ACTIONS : DB_FILTER_ACTIONS;
+
+  const fetchEntries = useCallback(
+    async (opts: { cursor?: string | null; append?: boolean } = {}) => {
+      if (opts.append) setLoadingMore(true);
+      else setLoading(true);
+      setError(null);
+
+      try {
+        const params = new URLSearchParams({ limit: "40" });
+        if (actionFilter) params.set("action", actionFilter);
+        if (opts.cursor) params.set("cursor", opts.cursor);
+        const basePath =
+          scope === "database" && databaseId
+            ? `/api/console/databases/${encodeURIComponent(databaseId)}/audit-log`
+            : "/api/console/audit-log";
+        const res = await fetch(`${basePath}?${params.toString()}`);
+        const data = (await res.json().catch(() => ({}))) as AuditLogQueryResponse & {
+          error?: { message?: string };
+        };
+        if (!res.ok) {
+          setError(data.error?.message ?? `Failed to load audit log (HTTP ${res.status})`);
+          return;
+        }
+        setEntries((prev) => (opts.append ? [...prev, ...(data.entries ?? [])] : (data.entries ?? [])));
+        setNextCursor(data.nextCursor ?? null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Network error");
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    },
+    [scope, databaseId, actionFilter],
+  );
+
+  useEffect(() => {
+    void fetchEntries();
+  }, [fetchEntries]);
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <CardTitle className="flex items-center gap-2">
+            <ScrollText className="size-4 text-primary" />
+            <span>{title ?? (scope === "org" ? "Organization Audit Log" : "Database Audit Log")}</span>
+          </CardTitle>
+          <CardDescription>
+            {description ??
+              (scope === "org"
+                ? "Immutable record of database, folder, template, theme, API key, and agent lifecycle actions across this organization."
+                : "Immutable control-plane log for this database: lifecycle changes, hosted page publishes, API installs, Security Rules, add-ons, roles, and checkpoints.")}
+          </CardDescription>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Filter by action"
+            value={actionFilter}
+            onChange={(e) => setActionFilter(e.target.value)}
+            className="h-8 rounded-lg border border-input bg-background/80 px-2.5 text-xs text-foreground"
+          >
+            <option value="">All actions</option>
+            {filterActions.map((act) => (
+              <option key={act} value={act}>
+                {ACTION_LABELS[act]}
+              </option>
+            ))}
+          </select>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={loading}
+            onClick={() => void fetchEntries()}
+          >
+            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
+          </Button>
+        </div>
+      </CardHeader>
+
+      <CardContent className="space-y-4">
+        {error && <Alert variant="destructive">{error}</Alert>}
+
+        {loading && entries.length === 0 ? (
+          <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" />
+            <span>Loading audit log…</span>
+          </div>
+        ) : entries.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-border bg-card/40 px-5 py-10 text-center text-sm text-muted-foreground">
+            {actionFilter ? "No audit events match this filter." : "No audit events recorded yet."}
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border border-border/80">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-[165px]">When (UTC)</TableHead>
+                  <TableHead className="w-[175px]">Action</TableHead>
+                  <TableHead>Resource</TableHead>
+                  <TableHead>Actor</TableHead>
+                  <TableHead>Details</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {entries.map((entry) => {
+                  const canLinkDb =
+                    scope === "org" &&
+                    entry.resourceType === "database" &&
+                    entry.action !== "database.delete";
+                  const detailsText = formatDetails(entry);
+                  return (
+                    <TableRow key={entry.id}>
+                      <TableCell className="whitespace-nowrap font-mono text-[11px] text-muted-foreground">
+                        {formatTimestamp(entry.createdAt)}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${actionTone(entry.action)}`}
+                        >
+                          {ACTION_LABELS[entry.action] ?? entry.action}
+                        </span>
+                      </TableCell>
+                      <TableCell className="max-w-[220px]">
+                        <div className="flex min-w-0 flex-col">
+                          {canLinkDb ? (
+                            <Link
+                              to="/databases/$databaseId"
+                              params={{ databaseId: entry.resourceId }}
+                              className="truncate text-xs font-medium text-foreground hover:text-primary"
+                            >
+                              {entry.resourceName ?? entry.resourceId}
+                            </Link>
+                          ) : (
+                            <span className="truncate text-xs font-medium text-foreground">
+                              {entry.resourceName ?? entry.resourceId}
+                            </span>
+                          )}
+                          <code className="truncate font-mono text-[10px] text-muted-foreground">
+                            {entry.resourceId}
+                          </code>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 text-xs text-foreground">
+                            {entry.actor.type === "agent" ? (
+                              <Bot className="size-3 text-primary" />
+                            ) : (
+                              <User className="size-3 text-muted-foreground" />
+                            )}
+                            <span>{entry.actor.name ?? entry.actor.id ?? "system"}</span>
+                          </span>
+                          {entry.actor.agentName && (
+                            <Badge variant="secondary" className="text-[10px]">
+                              <Bot className="size-2.5" />
+                              {entry.actor.agentName}
+                            </Badge>
+                          )}
+                          {entry.actor.source && (
+                            <Badge variant="outline" className="font-mono text-[10px] uppercase">
+                              {entry.actor.source}
+                            </Badge>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="max-w-[280px] text-xs text-muted-foreground">
+                        <span className="block truncate" title={detailsText}>
+                          {detailsText || "—"}
+                        </span>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+
+        {nextCursor && (
+          <div className="flex justify-center pt-1">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={loadingMore}
+              onClick={() => void fetchEntries({ cursor: nextCursor, append: true })}
+            >
+              {loadingMore ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin" />
+                  <span>Loading…</span>
+                </>
+              ) : (
+                <span>Load older events</span>
+              )}
+            </Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

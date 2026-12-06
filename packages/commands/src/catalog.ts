@@ -1,9 +1,11 @@
 import { z } from "zod";
 import {
   AssetTextEditSchema,
+  AuditLogQuerySchema,
   BatchOperationSchema,
   DatabaseAddonsPatchSchema,
   DatabaseFolderNameSchema,
+  DatabaseNameSchema,
   DatabaseRulesBundleSchema,
   FlamingoError,
   FullTextSearchSchema,
@@ -55,6 +57,17 @@ export const FLAMINGO_COMMANDS = [
     input: z.object({}),
     annotations: READ_ONLY,
     run: (backend, auth) => backend.tenantOverview(auth),
+  }),
+
+  defineCommand({
+    name: "org_audit_log",
+    title: "Organization Audit Log",
+    description:
+      "Query the immutable organization audit log (newest first): database create/rename/move/delete, folder create/rename/delete, template sharing, theme updates, API keys, and agent registrations, with actor/agent attribution and cursor pagination.",
+    requiredScopes: [["org:read", "tenant:read"]],
+    input: AuditLogQuerySchema,
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.orgAuditLog(auth, input),
   }),
 
   defineCommand({
@@ -120,18 +133,70 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
-    name: "database_move",
-    title: "Move Database to Folder",
-    description:
-      "Assign a database to a shared organization folder (`folderId`), or pass `folderId: null` (or omit it) to move the database back to Unfiled.",
+    name: "database_rename",
+    title: "Rename Database",
+    description: "Rename a database in the organization (1–64 characters).",
     requiredScopes: ["db:manage"],
     input: z.object({
       databaseId,
+      name: DatabaseNameSchema,
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.databaseRename(auth, input),
+  }),
+
+  defineCommand({
+    name: "database_summary",
+    title: "Summarize Database Contents",
+    description:
+      "Inspect a database's metadata and contents at a glance: name, folder, collections with document counts and last-updated timestamps, hosted page routes, installed API IDs, asset count/bytes, rules version, add-ons, and template status. Useful when organizing or auditing databases.",
+    requiredScopes: [["org:read", "tenant:read"]],
+    input: z.object({
+      databaseId,
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.databaseSummary(auth, input),
+  }),
+
+  defineCommand({
+    name: "database_audit_log",
+    title: "Database Audit Log",
+    description:
+      "Query a database's sharded control-plane audit log (newest first): database create/rename/move, template changes, Security Rules applies, add-ons, role changes, PITR checkpoints/rollbacks, hosted page publishes/deletes (`flamingo:pages`), and installed API changes (`flamingo:apis`). Excludes ordinary data-plane record CRUD.",
+    requiredScopes: [["org:read", "tenant:read"]],
+    input: AuditLogQuerySchema.extend({
+      databaseId,
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.databaseAuditLog(auth, input),
+  }),
+
+  defineCommand({
+    name: "database_move",
+    title: "Move Database(s) to Folder",
+    description:
+      "Assign one database (`databaseId`) or multiple databases (`databaseIds`, up to 100) to a shared organization folder (`folderId`), or pass `folderId: null` (or omit it) to move back to Unfiled.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      databaseId: z.string().min(1).optional(),
+      databaseIds: z.array(z.string().min(1)).min(1).max(100).optional(),
       folderId: z.string().nullable().optional(),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => {
+    run: async (backend, auth, input): Promise<unknown> => {
       const normalized = typeof input.folderId === "string" ? input.folderId.trim() || null : null;
+      if (input.databaseIds && input.databaseIds.length > 0) {
+        return backend.databaseMoveMany(auth, {
+          databaseIds: input.databaseIds,
+          folderId: normalized,
+        });
+      }
+      if (!input.databaseId) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          "Provide either 'databaseId' or 'databaseIds' to move databases.",
+        );
+      }
       return backend.databaseMove(auth, { databaseId: input.databaseId, folderId: normalized });
     },
   }),

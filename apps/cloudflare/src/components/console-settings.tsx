@@ -13,6 +13,7 @@ import {
   Mail,
   Palette,
   Plus,
+  ScrollText,
   Shield,
   Sparkles,
   Terminal,
@@ -34,6 +35,7 @@ import type {
 import { ConsoleHeader } from "@/components/console-header";
 import { CopyButton } from "@/components/copy-button";
 import { OrgThemeCard } from "@/components/org-theme-card";
+import { AuditLogPanel } from "@/components/audit-log-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -64,7 +66,14 @@ import {
 } from "@/components/ui/table";
 import { toastManager } from "@/components/ui/toast";
 
-export type SettingsTab = "connect" | "organization" | "appearance" | "agents" | "keys" | "account";
+export type SettingsTab =
+  | "connect"
+  | "organization"
+  | "appearance"
+  | "agents"
+  | "keys"
+  | "audit"
+  | "account";
 
 export const SETTINGS_TABS: ReadonlyArray<{
   id: SettingsTab;
@@ -76,6 +85,7 @@ export const SETTINGS_TABS: ReadonlyArray<{
   { id: "appearance", label: "Appearance", icon: Palette },
   { id: "agents", label: "Agents", icon: Bot },
   { id: "keys", label: "API Keys", icon: KeyRound },
+  { id: "audit", label: "Audit Log", icon: ScrollText },
   { id: "account", label: "Account & Usage", icon: Shield },
 ];
 
@@ -1178,6 +1188,9 @@ flamingo skill`}
                 </CardContent>
               </Card>
             )}
+
+            {/* AUDIT LOG */}
+            {activeTab === "audit" && <AuditLogPanel scope="org" />}
 
             {/* ACCOUNT & USAGE */}
             {activeTab === "account" && (

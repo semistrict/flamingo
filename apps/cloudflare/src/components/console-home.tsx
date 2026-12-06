@@ -13,6 +13,7 @@ import {
   Loader2,
   Pencil,
   Plus,
+  ScrollText,
   Search,
   Trash2,
   User,
@@ -105,6 +106,12 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
   // Delete Folder confirmation state
   const [deletingFolder, setDeletingFolder] = useState<DatabaseFolder | null>(null);
   const [confirmingDeleteFolder, setConfirmingDeleteFolder] = useState(false);
+
+  // Rename Database modal state
+  const [renamingDb, setRenamingDb] = useState<ConsoleDatabaseItem | null>(null);
+  const [renameDbInput, setRenameDbInput] = useState("");
+  const [savingDbRename, setSavingDbRename] = useState(false);
+  const [renameDbError, setRenameDbError] = useState<string | null>(null);
 
   const templates = initialOverview.templates;
   const ownTemplateIds = useMemo(
@@ -288,6 +295,47 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
     setFolderNameInput(folder.name);
     setFolderError(null);
     setFolderDialogMode("rename");
+  }
+
+  function openRenameDbModal(db: ConsoleDatabaseItem) {
+    setRenamingDb(db);
+    setRenameDbInput(db.name);
+    setRenameDbError(null);
+  }
+
+  async function handleSaveDbRename(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = renameDbInput.trim();
+    if (!renamingDb || !trimmed || savingDbRename) return;
+    if (trimmed === renamingDb.name) {
+      setRenamingDb(null);
+      return;
+    }
+
+    setSavingDbRename(true);
+    setRenameDbError(null);
+    try {
+      const res = await fetch(`/api/console/databases/${encodeURIComponent(renamingDb.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmed }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRenameDbError(formatApiError(data, res.status));
+        return;
+      }
+      const updated = data as { id: string; name: string };
+      setDatabases((prev) =>
+        prev.map((d) => (d.id === updated.id ? { ...d, name: updated.name } : d)),
+      );
+      setRenamingDb(null);
+      toastManager.add({ title: `Renamed database to "${updated.name}"`, type: "success" });
+    } catch (err) {
+      setRenameDbError(err instanceof Error ? err.message : "Network error");
+    } finally {
+      setSavingDbRename(false);
+    }
   }
 
   async function handleCreateDatabase(e: FormEvent) {
@@ -519,7 +567,7 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
 
   return (
     <div className="flex min-h-screen flex-col">
-      {(creatingDb || savingFolder || confirmingDeleteFolder) && (
+      {(creatingDb || savingFolder || confirmingDeleteFolder || savingDbRename) && (
         <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
       )}
 
@@ -724,6 +772,18 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                   </div>
                 )}
               </div>
+
+              {/* Activity / Audit Log Link */}
+              <div className="border-t border-border/60 pt-4">
+                <Link
+                  to="/settings"
+                  search={{ tab: "audit" }}
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-card/80 hover:text-foreground"
+                >
+                  <ScrollText className="size-4 shrink-0" />
+                  <span>Audit log</span>
+                </Link>
+              </div>
             </nav>
           </aside>
 
@@ -900,6 +960,15 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                             >
                               {db.name}
                             </Link>
+                            <button
+                              type="button"
+                              onClick={() => openRenameDbModal(db)}
+                              title={`Rename ${db.name}`}
+                              aria-label={`Rename database ${db.name}`}
+                              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground/70 opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-focus-within:opacity-100 group-hover:opacity-100"
+                            >
+                              <Pencil className="size-3" />
+                            </button>
                             {ownTemplateIds.has(db.id) && (
                               <Badge variant="secondary" className="text-[11px]">
                                 <LayoutTemplate className="size-3" />
@@ -1152,6 +1221,57 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                     <FolderPlus className="size-4" />
                     <span>Create folder</span>
                   </>
+                )}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rename Database Dialog */}
+      <Dialog
+        open={renamingDb !== null}
+        onOpenChange={(open) => {
+          if (!open && !savingDbRename) setRenamingDb(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Rename database</DialogTitle>
+            <DialogDescription>
+              Update the display name for{" "}
+              <strong className="text-foreground">{renamingDb?.name}</strong>. Its ID (
+              <code className="font-mono text-xs">{renamingDb?.id}</code>) stays the same.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSaveDbRename} className="space-y-4">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-muted-foreground">Database name</span>
+              <Input
+                value={renameDbInput}
+                onChange={(e) => setRenameDbInput(e.target.value)}
+                maxLength={64}
+                required
+                disabled={savingDbRename}
+                autoFocus
+              />
+            </label>
+
+            {renameDbError && <Alert variant="destructive">{renameDbError}</Alert>}
+
+            <DialogFooter>
+              <DialogClose render={<Button variant="outline" disabled={savingDbRename} />}>
+                Cancel
+              </DialogClose>
+              <Button type="submit" disabled={savingDbRename || !renameDbInput.trim()}>
+                {savingDbRename ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    <span>Saving…</span>
+                  </>
+                ) : (
+                  <span>Rename database</span>
                 )}
               </Button>
             </DialogFooter>

@@ -806,6 +806,132 @@ export const DatabaseTemplateInputSchema = z.object({
 export type DatabaseTemplateInput = z.input<typeof DatabaseTemplateInputSchema>;
 
 export const DatabaseFolderNameSchema = z.string().trim().min(1).max(64);
+export const DatabaseNameSchema = z.string().trim().min(1).max(64);
+
+/* ----------------------------- Audit Log ----------------------------- */
+
+export const AUDIT_ACTIONS = [
+  "database.create",
+  "database.rename",
+  "database.move",
+  "database.delete",
+  "database.template.set",
+  "database.template.unset",
+  "folder.create",
+  "folder.rename",
+  "folder.delete",
+  "org.theme.set",
+  "org.theme.reset",
+  "api_key.create",
+  "api_key.revoke",
+  "agent.register",
+  "rules.apply",
+  "addons.update",
+  "role.set",
+  "checkpoint.create",
+  "checkpoint.rollback",
+  "pages.publish",
+  "pages.delete",
+  "apis.install",
+  "apis.remove",
+] as const;
+
+export const AuditActionSchema = z.enum(AUDIT_ACTIONS);
+export type AuditAction = z.infer<typeof AuditActionSchema>;
+
+export const AUDIT_RESOURCE_TYPES = [
+  "database",
+  "folder",
+  "org",
+  "api_key",
+  "agent",
+  "rules",
+  "addons",
+  "role",
+  "checkpoint",
+  "page",
+  "api",
+] as const;
+export const AuditResourceTypeSchema = z.enum(AUDIT_RESOURCE_TYPES);
+export type AuditResourceType = z.infer<typeof AuditResourceTypeSchema>;
+
+export const AUDIT_SOURCES = ["console", "mcp", "rpc", "api", "system"] as const;
+export const AuditSourceSchema = z.enum(AUDIT_SOURCES);
+export type AuditSource = z.infer<typeof AuditSourceSchema>;
+
+export interface AuditActor {
+  id: string | null;
+  type: PrincipalType | "system";
+  name?: string | null;
+  agentId?: string | null;
+  agentName?: string | null;
+  agentKind?: "coding" | "runtime" | null;
+  sessionId?: string | null;
+  participants?: string[];
+  source?: AuditSource;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  tenantId: string;
+  /** Set on entries from a sharded per-database audit log (or when scoped to one database). */
+  databaseId?: string | null;
+  action: AuditAction;
+  resourceType: AuditResourceType;
+  resourceId: string;
+  resourceName: string | null;
+  actor: AuditActor;
+  details: Record<string, unknown>;
+  createdAt: string;
+  ts: number;
+}
+
+export const AuditLogQuerySchema = z.object({
+  action: AuditActionSchema.optional(),
+  resourceType: AuditResourceTypeSchema.optional(),
+  resourceId: z.string().min(1).optional(),
+  actorId: z.string().min(1).optional(),
+  since: z.string().min(1).optional(),
+  until: z.string().min(1).optional(),
+  limit: z.number().int().min(1).max(MAX_QUERY_LIMIT).default(50),
+  cursor: z.string().min(1).nullable().optional(),
+});
+export type AuditLogQueryInput = z.input<typeof AuditLogQuerySchema>;
+
+export interface AuditLogQueryResponse {
+  entries: AuditLogEntry[];
+  nextCursor: string | null;
+}
+
+export interface DatabaseSummary {
+  database: {
+    id: string;
+    tenantId: string;
+    name: string;
+    ownerId: string | null;
+    folderId: string | null;
+    folderName: string | null;
+    createdAt: string;
+    rulesVersion: number;
+    isTemplate: boolean;
+  };
+  addons: DatabaseAddonsConfig;
+  totalRecords: number;
+  collections: Array<{
+    path: string;
+    count: number;
+    lastUpdatedAt: string;
+  }>;
+  pages: Array<{
+    route: string;
+    contentType: string;
+  }>;
+  apis: string[];
+  assets: {
+    count: number;
+    totalBytes: number;
+  };
+}
 
 /**
  * Create a database. `name` is required unless `template` (a featured template slug or

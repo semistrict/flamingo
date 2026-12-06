@@ -242,16 +242,22 @@ flamingo rules push flamingo.rules --checkpoint      # Checkpoint + apply
 flamingo security audit                              # Exits 1 if audit state is "fail"
 ```
 
-## Organizing Databases into Folders (`flamingo folders`)
+## Organizing Databases & Audit Logs (`flamingo folders`, `audit-log`)
 
-Group databases across your organization using shared one-level folders:
+Group databases across your organization using shared one-level folders, inspect contents at a glance, and query the two-tier control-plane audit log:
 
 ```sh
-flamingo org overview                                                  # List databases and folders
-flamingo folders create --name "Production"                            # Create a shared folder
-flamingo database create --name "billing" --folder-id fld_...          # Create a DB inside a folder
-flamingo database move --database-id db_... --folder-id fld_...        # Move a DB into a folder
-flamingo database move --database-id db_...                            # Unfile a DB (omit --folder-id)
-flamingo folders rename --folder-id fld_... --name "Core Prod"         # Rename a folder
-flamingo folders delete --folder-id fld_...                            # Delete folder (unfiles its DBs)
+flamingo org overview                                                       # List databases and folders
+flamingo database summary --database-id db_...                              # Inspect collections, pages, APIs & assets
+flamingo database rename --database-id db_... --name "billing-prod"         # Rename a database
+flamingo folders create --name "Production"                                 # Create a shared folder
+flamingo database create --name "billing" --folder-id fld_...               # Create a DB inside a folder
+flamingo database move --database-id db_... --folder-id fld_...             # Move one DB into a folder
+flamingo database move --database-ids '["db_1","db_2"]' --folder-id fld_... # Batch-move multiple DBs
+flamingo database move --database-id db_...                                 # Unfile a DB (omit --folder-id)
+flamingo folders rename --folder-id fld_... --name "Core Prod"              # Rename a folder
+flamingo folders delete --folder-id fld_...                                 # Delete folder (unfiles its DBs)
+
+flamingo org audit-log --limit 25                                           # Top-level organization audit log
+flamingo database audit-log --database-id db_... --action pages.publish     # Per-database control-plane audit log
 ```

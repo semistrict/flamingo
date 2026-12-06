@@ -16,7 +16,13 @@ import {
 import { buildAssetObjectKey, sha256Hex, timingSafeEqualStrings } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { bearerTokenFrom, isSameOriginRequest, jsonError } from "./http.ts";
-import { assertOrgAdmin, isBouncerAccessToken, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
+import {
+  assertOrgAdmin,
+  auditActorFromSession,
+  isBouncerAccessToken,
+  resolveAuthContext,
+  resolveAuthFromBouncerSession,
+} from "./auth.ts";
 import {
   createBouncerAgentClient,
   createBouncerOrg,
@@ -69,7 +75,9 @@ const CONSOLE_AGENT_TOKEN_RE = /^\/api\/console\/agents\/([^/]+)\/token$/;
 const CONSOLE_AGENT_DELETE_RE = /^\/api\/console\/agents\/([^/]+)$/;
 const CONSOLE_INVITE_DELETE_RE = /^\/api\/console\/orgs\/invitations\/([^/]+)$/;
 const CONSOLE_FOLDER_RE = /^\/api\/console\/folders\/([^/]+)$/;
+const CONSOLE_DATABASE_RE = /^\/api\/console\/databases\/([^/]+)$/;
 const CONSOLE_DATABASE_FOLDER_RE = /^\/api\/console\/databases\/([^/]+)\/folder$/;
+const CONSOLE_DATABASE_AUDIT_RE = /^\/api\/console\/databases\/([^/]+)\/audit-log$/;
 
 
 /**
@@ -216,13 +224,34 @@ export async function handleWorkerApiRequest(
         template?: string;
         folderId?: string | null;
       };
-      const dbMeta = await createDatabase(env, await resolveAuthFromBouncerSession(env, session), {
-        name: body.name,
-        id: body.id,
-        template: body.template,
-        folderId: body.folderId,
-      });
+      const dbMeta = await createDatabase(
+        env,
+        await resolveAuthFromBouncerSession(env, session),
+        {
+          name: body.name,
+          id: body.id,
+          template: body.template,
+          folderId: body.folderId,
+        },
+        "console",
+      );
       return Response.json(dbMeta, { status: 201, headers: { "Cache-Control": "no-store" } });
+    }
+
+    const dbRenameMatch = CONSOLE_DATABASE_RE.exec(url.pathname);
+    if (dbRenameMatch && request.method === "PATCH") {
+      const session = await requireApiSession(request, env, "rename a database");
+      const databaseId = decodeURIComponent(dbRenameMatch[1]!);
+      const body = (await request.json().catch(() => null)) as { name?: unknown } | null;
+      if (!body || typeof body.name !== "string") {
+        throw new FlamingoError("INVALID_QUERY", "Database 'name' is required.");
+      }
+      const updated = await env.ORG_DO.getByName(doNames.org(session.tenantId)).renameDatabase({
+        databaseId,
+        name: body.name,
+        actor: auditActorFromSession(session),
+      });
+      return Response.json(updated, { headers: { "Cache-Control": "no-store" } });
     }
 
     const dbFolderMatch = CONSOLE_DATABASE_FOLDER_RE.exec(url.pathname);
@@ -239,8 +268,46 @@ export async function handleWorkerApiRequest(
       const updated = await env.ORG_DO.getByName(doNames.org(session.tenantId)).moveDatabase({
         databaseId,
         folderId: body.folderId,
+        actor: auditActorFromSession(session),
       });
       return Response.json(updated, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    const dbAuditMatch = CONSOLE_DATABASE_AUDIT_RE.exec(url.pathname);
+    if (dbAuditMatch && request.method === "GET") {
+      const session = await requireApiSession(request, env, "view database audit log");
+      const databaseId = decodeURIComponent(dbAuditMatch[1]!);
+      const auth = await resolveAuthFromBouncerSession(env, session, { databaseId });
+      const limitParam = url.searchParams.get("limit");
+      const result = await env.DATABASE_DO.getByName(
+        doNames.database(session.tenantId, databaseId),
+      ).queryAuditLog(auth, {
+        ...(url.searchParams.get("action") ? { action: url.searchParams.get("action") as never } : {}),
+        ...(url.searchParams.get("resourceType")
+          ? { resourceType: url.searchParams.get("resourceType") as never }
+          : {}),
+        ...(url.searchParams.get("resourceId") ? { resourceId: url.searchParams.get("resourceId")! } : {}),
+        ...(url.searchParams.get("actorId") ? { actorId: url.searchParams.get("actorId")! } : {}),
+        ...(limitParam ? { limit: Number(limitParam) } : {}),
+        ...(url.searchParams.get("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
+      });
+      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (url.pathname === "/api/console/audit-log" && request.method === "GET") {
+      const session = await requireApiSession(request, env, "view organization audit log");
+      const limitParam = url.searchParams.get("limit");
+      const result = await env.ORG_DO.getByName(doNames.org(session.tenantId)).queryAuditLog({
+        ...(url.searchParams.get("action") ? { action: url.searchParams.get("action") as never } : {}),
+        ...(url.searchParams.get("resourceType")
+          ? { resourceType: url.searchParams.get("resourceType") as never }
+          : {}),
+        ...(url.searchParams.get("resourceId") ? { resourceId: url.searchParams.get("resourceId")! } : {}),
+        ...(url.searchParams.get("actorId") ? { actorId: url.searchParams.get("actorId")! } : {}),
+        ...(limitParam ? { limit: Number(limitParam) } : {}),
+        ...(url.searchParams.get("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
+      });
+      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
     }
 
     if (url.pathname === "/api/console/folders" && request.method === "POST") {
@@ -251,6 +318,7 @@ export async function handleWorkerApiRequest(
       }
       const folder = await env.ORG_DO.getByName(doNames.org(session.tenantId)).createFolder({
         name: body.name,
+        actor: auditActorFromSession(session),
       });
       return Response.json(folder, { status: 201, headers: { "Cache-Control": "no-store" } });
     }
@@ -266,6 +334,7 @@ export async function handleWorkerApiRequest(
       const folder = await env.ORG_DO.getByName(doNames.org(session.tenantId)).renameFolder({
         folderId,
         name: body.name,
+        actor: auditActorFromSession(session),
       });
       return Response.json(folder, { headers: { "Cache-Control": "no-store" } });
     }
@@ -273,7 +342,10 @@ export async function handleWorkerApiRequest(
     if (folderMatch && request.method === "DELETE") {
       const session = await requireApiSession(request, env, "delete a folder");
       const folderId = decodeURIComponent(folderMatch[1]!);
-      const deleted = await env.ORG_DO.getByName(doNames.org(session.tenantId)).deleteFolder({ folderId });
+      const deleted = await env.ORG_DO.getByName(doNames.org(session.tenantId)).deleteFolder({
+        folderId,
+        actor: auditActorFromSession(session),
+      });
       return Response.json(deleted, { headers: { "Cache-Control": "no-store" } });
     }
 
@@ -284,6 +356,7 @@ export async function handleWorkerApiRequest(
         principalId: session.userId,
         principalType: "user",
         scopes: ["*"],
+        actor: auditActorFromSession(session),
       });
       return Response.json(key, { status: 201, headers: { "Cache-Control": "no-store" } });
     }
@@ -456,6 +529,7 @@ export async function handleWorkerApiRequest(
       const { record } = (await env.ORG_DO.getByName(doNames.org(session.tenantId)).setOrgTheme(
         theme,
         session.userId,
+        auditActorFromSession(session),
       )) as { record: OrgThemeRecord | null; version: number };
       return Response.json(resolveOrgTheme(record), { headers: { "Cache-Control": "no-store" } });
     }

@@ -7,6 +7,8 @@ import {
   type AgentSessionRecord,
   type AssetIntentRequest,
   type AssetIntentResponse,
+  type AuditLogQueryInput,
+  type AuditLogQueryResponse,
   type AuthContext,
   type BatchOperation,
   type CheckpointRecord,
@@ -17,6 +19,7 @@ import {
   type DatabaseMeta,
   type DatabaseRpcApi,
   type DatabaseRulesBundle,
+  type DatabaseSummary,
   type CreateDatabaseInput,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
@@ -43,10 +46,11 @@ import {
   createDatabase,
   listVisibleTemplates,
   setDatabaseTemplate,
+  summarizeDatabase,
 } from "./templates.ts";
 import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
-import { resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
+import { auditActorFromAuth, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import type { FlamingoSession } from "./bouncer.ts";
 import { resolveSitePreviewCookie, siteViewerAuth } from "./sites/viewer.ts";
 
@@ -103,7 +107,14 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
     return rpcGuard(async () => {
       // The capability outlives the role check that granted it: re-check before changing sharing.
       await assertDatabaseDeveloper(this.env, this.auth, this.databaseId);
-      return setDatabaseTemplate(this.env, this.auth.tenantId, this.databaseId, template);
+      return setDatabaseTemplate(
+        this.env,
+        this.auth.tenantId,
+        this.databaseId,
+        template,
+        undefined,
+        auditActorFromAuth(this.auth, "rpc"),
+      );
     });
   }
 
@@ -129,6 +140,10 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
 
   setAddons(patch: DatabaseAddonsPatch) {
     return rpcGuard(() => this.stub().setAddons(this.auth, patch));
+  }
+
+  auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> {
+    return rpcGuard(() => this.stub().queryAuditLog(this.auth, input));
   }
 }
 
@@ -408,7 +423,7 @@ export class TenantCapability extends RpcTarget implements TenantRpcApi {
   }
 
   createDatabase(input: CreateDatabaseInput): Promise<DatabaseMeta> {
-    return rpcGuard(() => createDatabase(this.env, this.auth, input));
+    return rpcGuard(() => createDatabase(this.env, this.auth, input, "rpc"));
   }
 
   listTemplates(): Promise<DatabaseTemplateInfo[]> {
@@ -419,23 +434,56 @@ export class TenantCapability extends RpcTarget implements TenantRpcApi {
     databaseId: string;
     confirmDatabaseId: string;
   }): Promise<{ deleted: true; databaseId: string }> {
-    return rpcGuard(() => this.stub().deleteDatabase(input));
+    return rpcGuard(() =>
+      this.stub().deleteDatabase({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
+    );
+  }
+
+  renameDatabase(input: { databaseId: string; name: string }): Promise<DatabaseMeta> {
+    return rpcGuard(() =>
+      this.stub().renameDatabase({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
+    );
+  }
+
+  databaseSummary(input: { databaseId: string }): Promise<DatabaseSummary> {
+    return rpcGuard(() => summarizeDatabase(this.env, this.auth, input.databaseId));
   }
 
   createFolder(input: { name: string }): Promise<DatabaseFolder> {
-    return rpcGuard(() => this.stub().createFolder(input));
+    return rpcGuard(() =>
+      this.stub().createFolder({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
+    );
   }
 
   renameFolder(input: { folderId: string; name: string }): Promise<DatabaseFolder> {
-    return rpcGuard(() => this.stub().renameFolder(input));
+    return rpcGuard(() =>
+      this.stub().renameFolder({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
+    );
   }
 
   deleteFolder(input: { folderId: string }): Promise<{ deleted: true; folderId: string }> {
-    return rpcGuard(() => this.stub().deleteFolder(input));
+    return rpcGuard(() =>
+      this.stub().deleteFolder({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
+    );
   }
 
   moveDatabase(input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta> {
-    return rpcGuard(() => this.stub().moveDatabase(input));
+    return rpcGuard(() =>
+      this.stub().moveDatabase({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
+    );
+  }
+
+  moveDatabases(input: {
+    databaseIds: string[];
+    folderId: string | null;
+  }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> {
+    return rpcGuard(() =>
+      this.stub().moveDatabases({ ...input, actor: auditActorFromAuth(this.auth, "rpc") }),
+    );
+  }
+
+  auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> {
+    return rpcGuard(() => this.stub().queryAuditLog(input));
   }
 
   usageReport(input?: { databaseId?: string }): Promise<UsageReport> {

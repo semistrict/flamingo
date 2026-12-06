@@ -15,8 +15,14 @@ import {
 import { buildAssetObjectKey, sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
-import { assertDatabaseDeveloper, createDatabase, listVisibleTemplates, setDatabaseTemplate } from "./templates.ts";
-import { assertDatabaseGrant, assertOrgAdmin } from "./auth.ts";
+import {
+  assertDatabaseDeveloper,
+  createDatabase,
+  listVisibleTemplates,
+  setDatabaseTemplate,
+  summarizeDatabase,
+} from "./templates.ts";
+import { assertDatabaseGrant, assertOrgAdmin, auditActorFromAuth } from "./auth.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "./sites/apis.ts";
 import { previewPage } from "./sites/preview.ts";
@@ -64,31 +70,55 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
 
   return {
     tenantOverview: (auth) => tenantStub(auth).getOverview(),
+    orgAuditLog: (auth, input) => tenantStub(auth).queryAuditLog(input),
     orgThemeGet: async (auth) => {
       const record = (await tenantStub(auth).getOrgTheme()) as OrgThemeRecord | null;
       return resolveOrgTheme(record);
     },
     orgThemeSet: async (auth, input) => {
       await assertOrgAdmin(env, auth, "customize organization styling");
-      const { record } = (await tenantStub(auth).setOrgTheme(input.theme, auth.uid)) as {
+      const { record } = (await tenantStub(auth).setOrgTheme(
+        input.theme,
+        auth.uid,
+        auditActorFromAuth(auth, "mcp"),
+      )) as {
         record: OrgThemeRecord | null;
         version: number;
       };
       return resolveOrgTheme(record);
     },
-    databaseCreate: (auth, input) => createDatabase(env, auth, input),
-    databaseMove: (auth, input) => tenantStub(auth).moveDatabase(input),
-    folderCreate: (auth, input) => tenantStub(auth).createFolder(input),
-    folderRename: (auth, input) => tenantStub(auth).renameFolder(input),
-    folderDelete: (auth, input) => tenantStub(auth).deleteFolder(input),
+    databaseCreate: (auth, input) => createDatabase(env, auth, input, "mcp"),
+    databaseRename: (auth, input) =>
+      tenantStub(auth).renameDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+    databaseSummary: (auth, input) => summarizeDatabase(env, auth, input.databaseId),
+    databaseAuditLog: (auth, { databaseId, ...query }) =>
+      dbStub(auth, databaseId).queryAuditLog(auth, query),
+    databaseMove: (auth, input) =>
+      tenantStub(auth).moveDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+    databaseMoveMany: (auth, input) =>
+      tenantStub(auth).moveDatabases({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+    folderCreate: (auth, input) =>
+      tenantStub(auth).createFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+    folderRename: (auth, input) =>
+      tenantStub(auth).renameFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+    folderDelete: (auth, input) =>
+      tenantStub(auth).deleteFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
     databaseAddonsGet: (auth, input) => dbStub(auth, input.databaseId).getAddons(auth),
     databaseAddonsSet: (auth, input) => dbStub(auth, input.databaseId).setAddons(auth, input.addons),
     templatesList: (auth) => listVisibleTemplates(env, auth.tenantId),
     databaseTemplateSet: async (auth, input) => {
       await assertDatabaseDeveloper(env, auth, input.databaseId);
-      return setDatabaseTemplate(env, auth.tenantId, input.databaseId, input.template);
+      return setDatabaseTemplate(
+        env,
+        auth.tenantId,
+        input.databaseId,
+        input.template,
+        undefined,
+        auditActorFromAuth(auth, "mcp"),
+      );
     },
-    databaseDelete: (auth, input) => tenantStub(auth).deleteDatabase(input),
+    databaseDelete: (auth, input) =>
+      tenantStub(auth).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
     databaseCheckpoint: (auth, input) =>
       dbStub(auth, input.databaseId).createCheckpoint(auth, input.label),
     databaseRollback: (auth, input) =>

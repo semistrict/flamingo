@@ -7,6 +7,8 @@ import {
   parseApiKey,
   slugifyMentionHandle,
   type ActorAgentContext,
+  type AuditActor,
+  type AuditSource,
   type AuthContext,
   type OidcProviderConfig,
 } from "@flamingo/protocol";
@@ -535,6 +537,40 @@ const OPAQUE_BOUNCER_ACCESS_TOKEN = /^bat_[A-Za-z0-9_-]{43}$/;
 export function isBouncerAccessToken(token: string, bouncerIssuer: string): boolean {
   if (OPAQUE_BOUNCER_ACCESS_TOKEN.test(token)) return true;
   return token.split(".").length === 3 && isJwtFromIssuer(token, bouncerIssuer) && isAccessTokenJwt(token);
+}
+
+/** Build an immutable AuditActor stamp from a verified AuthContext and transport source. */
+export function auditActorFromAuth(auth: AuthContext, source: AuditSource): AuditActor {
+  const claimName =
+    typeof auth.claims.name === "string"
+      ? auth.claims.name
+      : typeof auth.claims.preferred_username === "string"
+        ? auth.claims.preferred_username
+        : typeof auth.claims.email === "string"
+          ? auth.claims.email
+          : null;
+  const agent = auth.actorAgent ?? auth.agent;
+  return {
+    id: auth.uid,
+    type: auth.principalType,
+    ...(claimName ? { name: claimName } : {}),
+    ...(agent?.id ? { agentId: agent.id } : {}),
+    ...(agent?.name ? { agentName: agent.name } : {}),
+    ...(agent?.kind ? { agentKind: agent.kind } : {}),
+    ...(auth.session?.id ? { sessionId: auth.session.id } : {}),
+    ...(auth.session?.participants?.length ? { participants: auth.session.participants } : {}),
+    source,
+  };
+}
+
+/** Build an AuditActor stamp for a signed-in Flamingo Console user. */
+export function auditActorFromSession(session: FlamingoSession): AuditActor {
+  return {
+    id: session.userId,
+    type: "user",
+    ...(session.name || session.username ? { name: session.name ?? session.username } : {}),
+    source: "console",
+  };
 }
 
 /** Whether a JWT declares itself an OAuth access token (`typ: "at+jwt"`). */

@@ -4806,6 +4806,14 @@ match /approvals/{approvalId} {
       expect(renameRes.status).toBe(200);
       expect(((await renameRes.json()) as { name: string }).name).toBe("External Apps");
 
+      const renameDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases/${db.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ name: "client-portal" }),
+      });
+      expect(renameDbRes.status).toBe(200);
+      expect(((await renameDbRes.json()) as { name: string }).name).toBe("client-portal");
+
       const moveRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases/${db.id}/folder`, {
         method: "PATCH",
         headers,
@@ -4820,8 +4828,190 @@ match /approvals/{approvalId} {
       });
       expect(deleteRes.status).toBe(200);
       expect(await deleteRes.json()).toEqual({ deleted: true, folderId: folder.id });
+
+      // Console GET /api/console/audit-log returns org-level lifecycle events with console actor
+      const orgAuditRes = await SELF.fetch(`${APP_ORIGIN}/api/console/audit-log?limit=20`, {
+        headers: { Cookie: sessionCookie },
+      });
+      expect(orgAuditRes.status).toBe(200);
+      const orgAudit = (await orgAuditRes.json()) as {
+        entries: Array<{ action: string; actor: { source?: string; name?: string } }>;
+      };
+      const orgActions = orgAudit.entries.map((e) => e.action);
+      expect(orgActions).toContain("folder.create");
+      expect(orgActions).toContain("database.create");
+      expect(orgActions).toContain("folder.rename");
+      expect(orgActions).toContain("database.rename");
+      expect(orgActions).toContain("database.move");
+      expect(orgActions).toContain("folder.delete");
+      expect(orgAudit.entries[0]?.actor.source).toBe("console");
+
+      // Console GET /api/console/databases/:id/audit-log returns mirrored DB lifecycle events
+      const dbAuditRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases/${db.id}/audit-log`, {
+        headers: { Cookie: sessionCookie },
+      });
+      expect(dbAuditRes.status).toBe(200);
+      const dbAudit = (await dbAuditRes.json()) as {
+        entries: Array<{ action: string; databaseId?: string }>;
+      };
+      expect(dbAudit.entries.map((e) => e.action)).toEqual([
+        "database.move",
+        "database.rename",
+        "database.create",
+      ]);
+      expect(dbAudit.entries[0]?.databaseId).toBe(db.id);
     } finally {
       restore();
+    }
+  });
+
+  it("supports database_rename, database_summary, batch database_move, and dual-tier control-plane audit logs", async () => {
+    const ctx = await bootstrapTenantAndDb("audit-org-tools");
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+
+    try {
+      const openTenant = () =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").authenticate({
+          tenantId: ctx.tenantId,
+          token: ctx.ownerKey,
+        });
+      const openDb = (dbId = ctx.databaseId) => openTenant().database(dbId);
+
+      // 1. Create folder + second DB, then batch-move both DBs in one call
+      const folder = await openTenant().createFolder({ name: "Apps" });
+      const secondDb = await openTenant().createDatabase({ name: "analytics-raw" });
+
+      const batchMoved = await openTenant().moveDatabases({
+        databaseIds: [ctx.databaseId, secondDb.id],
+        folderId: folder.id,
+      });
+      expect(batchMoved.folderId).toBe(folder.id);
+      expect(batchMoved.moved.map((d) => d.folderId)).toEqual([folder.id, folder.id]);
+
+      // 2. Rename database and verify both OrgDO and DatabaseDO reflect the new name
+      const renamed = await openTenant().renameDatabase({
+        databaseId: ctx.databaseId,
+        name: "customer-portal",
+      });
+      expect(renamed.name).toBe("customer-portal");
+
+      // 3. Populate data-plane records, hosted page, rules, add-ons, and checkpoint
+      await openDb().create("tasks", { title: "ordinary data plane record" });
+      await openDb().create("flamingo:pages", {
+        route: "/",
+        contentType: "text/html; charset=utf-8",
+        body: "<!doctype html><html><body><h1>Portal</h1></body></html>",
+      });
+      await openDb().admin().setAddons({ comments: true });
+      await openDb().admin().checkpoint("pre-launch");
+
+      // 4. database_summary inspects collections, pages, add-ons, and folder in one call
+      const summary = await openTenant().databaseSummary({ databaseId: ctx.databaseId });
+      expect(summary.database.name).toBe("customer-portal");
+      expect(summary.database.folderId).toBe(folder.id);
+      expect(summary.database.folderName).toBe("Apps");
+      expect(summary.addons.comments).toBe(true);
+      expect(summary.totalRecords).toBe(2);
+      expect(summary.collections.map((c) => c.path)).toContain("tasks");
+      expect(summary.pages).toEqual([{ route: "/", contentType: "text/html; charset=utf-8" }]);
+
+      // 5. Sharded per-DB audit log captures control-plane events & mirrored lifecycle events,
+      //    and explicitly excludes ordinary data-plane writes (`tasks/...`)
+      const dbAudit = await openDb().admin().auditLog({ limit: 50 });
+      const dbActions = dbAudit.entries.map((e) => e.action);
+      expect(dbActions).toContain("database.create");
+      expect(dbActions).toContain("database.move");
+      expect(dbActions).toContain("database.rename");
+      expect(dbActions).toContain("pages.publish");
+      expect(dbActions).toContain("addons.update");
+      expect(dbActions).toContain("checkpoint.create");
+      expect(dbAudit.entries.some((e) => e.resourceId.startsWith("tasks/"))).toBe(false);
+
+      // 6. Top-level org audit log supports action filtering and cursor pagination
+      const moveOnly = await openTenant().auditLog({ action: "database.move" });
+      expect(moveOnly.entries).toHaveLength(2);
+      expect(moveOnly.entries.every((e) => e.action === "database.move")).toBe(true);
+
+      const page1 = await openTenant().auditLog({ limit: 2 });
+      expect(page1.entries).toHaveLength(2);
+      expect(page1.nextCursor).toBeTruthy();
+      const page2 = await openTenant().auditLog({ limit: 2, cursor: page1.nextCursor });
+      expect(page2.entries).toHaveLength(2);
+      expect(page2.entries[0]!.id).not.toBe(page1.entries[1]!.id);
+
+      // 7. MCP tools: database_summary, database_rename, batch database_move, org_audit_log, database_audit_log
+      const tenantStub = env.ORG_DO.getByName(doNames.org(ctx.tenantId));
+      const mcpAgent = await tenantStub.registerAgent({
+        name: "audit-organizer",
+        kind: "coding",
+        scopes: ["org:read", "db:manage"],
+      });
+      const tokRes = await SELF.fetch("https://flamingo.test/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          grant_type: "client_credentials",
+          tenant_id: ctx.tenantId,
+          client_id: mcpAgent.clientId,
+          client_secret: mcpAgent.clientSecret,
+        }),
+      });
+      const { access_token } = (await tokRes.json()) as { access_token: string };
+      const callMcp = async (id: number, name: string, args: Record<string, unknown>) => {
+        const res = await SELF.fetch("https://flamingo.test/mcp", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${access_token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            method: "tools/call",
+            params: { name, arguments: args },
+          }),
+        });
+        expect(res.status).toBe(200);
+        const body = await res.text();
+        const dataLine = body.split("\n").find((line) => line.startsWith("data: "));
+        const payload = JSON.parse(dataLine ? dataLine.slice(6) : body) as {
+          result: { isError?: boolean; content: Array<{ text: string }> };
+        };
+        expect(payload.result.isError).toBeFalsy();
+        return JSON.parse(payload.result.content[0]!.text);
+      };
+
+      const mcpSummary = (await callMcp(1, "database_summary", { databaseId: ctx.databaseId })) as {
+        database: { name: string };
+        pages: Array<{ route: string }>;
+      };
+      expect(mcpSummary.database.name).toBe("customer-portal");
+      expect(mcpSummary.pages).toHaveLength(1);
+
+      const mcpBatch = (await callMcp(2, "database_move", {
+        databaseIds: [ctx.databaseId, secondDb.id],
+        folderId: null,
+      })) as { moved: Array<{ folderId: string | null }>; folderId: string | null };
+      expect(mcpBatch.folderId).toBeNull();
+      expect(mcpBatch.moved).toHaveLength(2);
+
+      const mcpOrgAudit = (await callMcp(3, "org_audit_log", {
+        action: "database.move",
+        limit: 10,
+      })) as { entries: Array<{ actor: { source?: string } }> };
+      expect(mcpOrgAudit.entries.length).toBeGreaterThanOrEqual(4);
+      expect(mcpOrgAudit.entries[0]?.actor.source).toBe("mcp");
+
+      const mcpDbAudit = (await callMcp(4, "database_audit_log", {
+        databaseId: ctx.databaseId,
+        limit: 20,
+      })) as { entries: Array<{ action: string }> };
+      expect(mcpDbAudit.entries[0]?.action).toBe("database.move");
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 });

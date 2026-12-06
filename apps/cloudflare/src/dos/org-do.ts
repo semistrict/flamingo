@@ -1,7 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  AuditLogQuerySchema,
   createId,
   DatabaseFolderNameSchema,
+  DatabaseNameSchema,
   doNames,
   FlamingoError,
   formatApiKey,
@@ -9,6 +11,12 @@ import {
   OrgThemeInputSchema,
   USAGE_METRICS,
   type ActorAgentContext,
+  type AuditAction,
+  type AuditActor,
+  type AuditLogEntry,
+  type AuditLogQueryInput,
+  type AuditLogQueryResponse,
+  type AuditResourceType,
   type DatabaseAddonsPatch,
   type DatabaseFolder,
   type DatabaseMeta,
@@ -187,6 +195,30 @@ export class OrgDO extends DurableObject<Env> {
           updated_at TEXT NOT NULL,
           updated_by TEXT
         );
+
+        CREATE TABLE IF NOT EXISTS _audit_log (
+          id TEXT PRIMARY KEY,
+          action TEXT NOT NULL,
+          resource_type TEXT NOT NULL,
+          resource_id TEXT NOT NULL,
+          resource_name TEXT,
+          actor_id TEXT,
+          actor_type TEXT NOT NULL,
+          actor_name TEXT,
+          agent_id TEXT,
+          agent_name TEXT,
+          agent_kind TEXT,
+          session_id TEXT,
+          source TEXT,
+          actor_json TEXT NOT NULL,
+          details_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          ts INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON _audit_log (ts DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_log_action ON _audit_log (action, ts DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_log_resource ON _audit_log (resource_id, ts DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON _audit_log (actor_id, ts DESC, id DESC);
       `);
       // `import_token`: set while a template is being copied in; NULL once the database is ready.
       const dbColumns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(_databases)").toArray();
@@ -346,6 +378,8 @@ export class OrgDO extends DurableObject<Env> {
     folderId?: string | null;
     addons?: DatabaseAddonsPatch;
     actorAgent?: ActorAgentContext | null;
+    actor?: AuditActor | null;
+    templateRef?: string | null;
   }): Promise<DatabaseMeta> {
     return (await this.provisionDatabase(input)).database;
   }
@@ -364,6 +398,8 @@ export class OrgDO extends DurableObject<Env> {
     importToken?: string;
     addons?: DatabaseAddonsPatch;
     actorAgent?: ActorAgentContext | null;
+    actor?: AuditActor | null;
+    templateRef?: string | null;
   }): Promise<{ database: DatabaseMeta; created: boolean }> {
     const meta = this.getMetaOrThrow();
     const dbId = input.id ?? createId("database");
@@ -428,9 +464,8 @@ export class OrgDO extends DurableObject<Env> {
       };
     }
 
-    if (folderId) {
-      this.assertFolderExistsSync(folderId);
-    }
+    const folderRow = folderId ? this.assertFolderExistsSync(folderId) : null;
+    const resolvedActor = input.actor ?? this.fallbackActor(input.ownerId, input.actorAgent);
 
     // Initialize DatabaseDO via Workers RPC first (external I/O outside transactionSync)
     const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, dbId));
@@ -439,28 +474,47 @@ export class OrgDO extends DurableObject<Env> {
       databaseId: dbId,
       name: input.name,
       ownerId: input.ownerId,
+      folderId: folderRow?.id ?? null,
+      folderName: folderRow?.name ?? null,
+      templateRef: input.templateRef ?? null,
       ...(input.importToken ? { importToken: input.importToken } : {}),
       ...(input.addons ? { addons: input.addons } : {}),
       ...(input.actorAgent ? { actorAgent: input.actorAgent } : {}),
+      actor: resolvedActor,
     });
 
     // Re-check folder existence after async DatabaseDO init (in case folder was deleted concurrently)
-    const finalFolderId =
-      folderId &&
-      this.ctx.storage.sql.exec<{ id: string }>("SELECT id FROM _folders WHERE id = ?", folderId).toArray()[0]
-        ? folderId
-        : null;
+    const finalFolderRow = folderId
+      ? this.ctx.storage.sql
+          .exec<{ id: string; name: string }>("SELECT id, name FROM _folders WHERE id = ?", folderId)
+          .toArray()[0]
+      : undefined;
+    const finalFolderId = finalFolderRow ? finalFolderRow.id : null;
 
-    this.ctx.storage.sql.exec(
-      "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, import_token, import_started_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      dbId,
-      input.name,
-      input.ownerId,
-      finalFolderId,
-      now,
-      input.importToken ?? null,
-      input.importToken ? Date.now() : null,
-    );
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, import_token, import_started_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        dbId,
+        input.name,
+        input.ownerId,
+        finalFolderId,
+        now,
+        input.importToken ?? null,
+        input.importToken ? Date.now() : null,
+      );
+      this.recordAuditSync({
+        action: "database.create",
+        resourceType: "database",
+        resourceId: dbId,
+        resourceName: input.name,
+        actor: input.actor ?? this.fallbackActor(input.ownerId, input.actorAgent),
+        details: {
+          ...(finalFolderId ? { folderId: finalFolderId, folderName: finalFolderRow?.name ?? null } : {}),
+          ...(input.templateRef ? { template: input.templateRef } : {}),
+        },
+        nowIso: now,
+      });
+    });
 
     return {
       database: {
@@ -525,6 +579,7 @@ export class OrgDO extends DurableObject<Env> {
   async deleteDatabase(input: {
     databaseId: string;
     confirmDatabaseId: string;
+    actor?: AuditActor | null;
   }): Promise<{ deleted: true; databaseId: string }> {
     const meta = this.getMetaOrThrow();
     if (input.databaseId !== input.confirmDatabaseId) {
@@ -534,7 +589,10 @@ export class OrgDO extends DurableObject<Env> {
       );
     }
     const existing = this.ctx.storage.sql
-      .exec<{ id: string }>("SELECT id FROM _databases WHERE id = ?", input.databaseId)
+      .exec<{ id: string; name: string; folder_id: string | null }>(
+        "SELECT id, name, folder_id FROM _databases WHERE id = ?",
+        input.databaseId,
+      )
       .toArray()[0];
     if (!existing) {
       throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
@@ -546,10 +604,79 @@ export class OrgDO extends DurableObject<Env> {
     await dbStub.purgeAllData();
 
     this.ctx.storage.transactionSync(() => {
+      const prevFolder = existing.folder_id
+        ? this.ctx.storage.sql
+            .exec<{ name: string }>("SELECT name FROM _folders WHERE id = ?", existing.folder_id)
+            .toArray()[0]
+        : undefined;
       this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", input.databaseId);
       this.ctx.storage.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);
+      this.recordAuditSync({
+        action: "database.delete",
+        resourceType: "database",
+        resourceId: existing.id,
+        resourceName: existing.name,
+        actor: input.actor ?? this.fallbackActor(null),
+        details: {
+          ...(existing.folder_id
+            ? { previousFolderId: existing.folder_id, previousFolderName: prevFolder?.name ?? null }
+            : {}),
+        },
+      });
     });
     return { deleted: true, databaseId: input.databaseId };
+  }
+
+  async renameDatabase(input: {
+    databaseId: string;
+    name: string;
+    actor?: AuditActor | null;
+  }): Promise<DatabaseMeta> {
+    const meta = this.getMetaOrThrow();
+    const parsed = DatabaseNameSchema.safeParse(input.name);
+    if (!parsed.success) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        "Database 'name' must be between 1 and 64 non-whitespace characters.",
+      );
+    }
+    const nextName = parsed.data;
+
+    const updated = this.ctx.storage.transactionSync(() => {
+      const db = this.ctx.storage.sql
+        .exec<{ id: string; name: string; owner_id: string | null; folder_id: string | null; created_at: string }>(
+          "SELECT id, name, owner_id, folder_id, created_at FROM _databases WHERE id = ?",
+          input.databaseId,
+        )
+        .toArray()[0];
+      if (!db) {
+        throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
+      }
+      if (db.name !== nextName) {
+        this.ctx.storage.sql.exec("UPDATE _databases SET name = ? WHERE id = ?", nextName, db.id);
+        this.recordAuditSync({
+          action: "database.rename",
+          resourceType: "database",
+          resourceId: db.id,
+          resourceName: nextName,
+          actor: input.actor ?? this.fallbackActor(null),
+          details: { previousName: db.name, name: nextName },
+        });
+      }
+      return {
+        id: db.id,
+        tenantId: meta.tenant_id,
+        name: nextName,
+        ownerId: db.owner_id,
+        folderId: db.folder_id,
+        createdAt: db.created_at,
+      };
+    });
+
+    // Keep DatabaseDO's internal display name and per-DB audit log in sync (outside transactionSync).
+    const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, updated.id));
+    await dbStub.setName(nextName, input.actor ?? this.fallbackActor(null));
+    return updated;
   }
 
   /* ----------------------------- Folders ----------------------------- */
@@ -612,7 +739,7 @@ export class OrgDO extends DurableObject<Env> {
       }));
   }
 
-  async createFolder(input: { name: string }): Promise<DatabaseFolder> {
+  async createFolder(input: { name: string; actor?: AuditActor | null }): Promise<DatabaseFolder> {
     const meta = this.getMetaOrThrow();
     const name = this.parseFolderName(input.name);
     const now = new Date().toISOString();
@@ -638,6 +765,15 @@ export class OrgDO extends DurableObject<Env> {
         name,
         now,
       );
+      this.recordAuditSync({
+        action: "folder.create",
+        resourceType: "folder",
+        resourceId: id,
+        resourceName: name,
+        actor: input.actor ?? this.fallbackActor(null),
+        details: { name },
+        nowIso: now,
+      });
       return {
         id,
         tenantId: meta.tenant_id,
@@ -647,7 +783,11 @@ export class OrgDO extends DurableObject<Env> {
     });
   }
 
-  async renameFolder(input: { folderId: string; name: string }): Promise<DatabaseFolder> {
+  async renameFolder(input: {
+    folderId: string;
+    name: string;
+    actor?: AuditActor | null;
+  }): Promise<DatabaseFolder> {
     const meta = this.getMetaOrThrow();
     const name = this.parseFolderName(input.name);
 
@@ -667,7 +807,17 @@ export class OrgDO extends DurableObject<Env> {
         });
       }
 
-      this.ctx.storage.sql.exec("UPDATE _folders SET name = ? WHERE id = ?", name, existing.id);
+      if (existing.name !== name) {
+        this.ctx.storage.sql.exec("UPDATE _folders SET name = ? WHERE id = ?", name, existing.id);
+        this.recordAuditSync({
+          action: "folder.rename",
+          resourceType: "folder",
+          resourceId: existing.id,
+          resourceName: name,
+          actor: input.actor ?? this.fallbackActor(null),
+          details: { previousName: existing.name, name },
+        });
+      }
       return {
         id: existing.id,
         tenantId: meta.tenant_id,
@@ -677,47 +827,342 @@ export class OrgDO extends DurableObject<Env> {
     });
   }
 
-  async deleteFolder(input: { folderId: string }): Promise<{ deleted: true; folderId: string }> {
-    this.getMetaOrThrow();
-    return this.ctx.storage.transactionSync(() => {
+  async deleteFolder(input: {
+    folderId: string;
+    actor?: AuditActor | null;
+  }): Promise<{ deleted: true; folderId: string }> {
+    const meta = this.getMetaOrThrow();
+    const resolvedActor = input.actor ?? this.fallbackActor(null);
+    const { folderId, folderName, affected, nowIso } = this.ctx.storage.transactionSync(() => {
       const existing = this.assertFolderExistsSync(input.folderId);
+      const affectedRows = this.ctx.storage.sql
+        .exec<{ id: string; name: string }>("SELECT id, name FROM _databases WHERE folder_id = ?", existing.id)
+        .toArray();
+      const now = new Date().toISOString();
       this.ctx.storage.sql.exec("UPDATE _databases SET folder_id = NULL WHERE folder_id = ?", existing.id);
       this.ctx.storage.sql.exec("DELETE FROM _folders WHERE id = ?", existing.id);
-      return { deleted: true, folderId: existing.id };
+      this.recordAuditSync({
+        action: "folder.delete",
+        resourceType: "folder",
+        resourceId: existing.id,
+        resourceName: existing.name,
+        actor: resolvedActor,
+        details: {
+          name: existing.name,
+          unfiledCount: affectedRows.length,
+          ...(affectedRows.length > 0 ? { unfiledDatabaseIds: affectedRows.map((r) => r.id) } : {}),
+        },
+        nowIso: now,
+      });
+      return { folderId: existing.id, folderName: existing.name, affected: affectedRows, nowIso: now };
     });
+
+    if (affected.length > 0) {
+      await Promise.all(
+        affected.map((db) =>
+          this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, db.id))
+            .recordExternalAudit({
+              action: "database.move",
+              resourceType: "database",
+              resourceId: db.id,
+              resourceName: db.name,
+              actor: resolvedActor,
+              details: {
+                fromFolderId: folderId,
+                fromFolderName: folderName,
+                toFolderId: null,
+                toFolderName: null,
+                reason: "folder_deleted",
+              },
+              nowIso,
+            })
+            .catch(() => {}),
+        ),
+      );
+    }
+
+    return { deleted: true, folderId };
   }
 
-  async moveDatabase(input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta> {
-    const meta = this.getMetaOrThrow();
-    const nextFolderId = input.folderId?.trim() || null;
-
-    return this.ctx.storage.transactionSync(() => {
-      const db = this.ctx.storage.sql
-        .exec<{ id: string; name: string; owner_id: string | null; created_at: string }>(
-          "SELECT id, name, owner_id, created_at FROM _databases WHERE id = ?",
-          input.databaseId,
-        )
-        .toArray()[0];
-      if (!db) {
-        throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
-      }
-      if (nextFolderId) {
-        this.assertFolderExistsSync(nextFolderId);
-      }
-      this.ctx.storage.sql.exec(
-        "UPDATE _databases SET folder_id = ? WHERE id = ?",
-        nextFolderId,
-        db.id,
-      );
-      return {
-        id: db.id,
-        tenantId: meta.tenant_id,
-        name: db.name,
-        ownerId: db.owner_id,
-        folderId: nextFolderId,
-        createdAt: db.created_at,
-      };
+  async moveDatabase(input: {
+    databaseId: string;
+    folderId: string | null;
+    actor?: AuditActor | null;
+  }): Promise<DatabaseMeta> {
+    const res = await this.moveDatabases({
+      databaseIds: [input.databaseId],
+      folderId: input.folderId,
+      actor: input.actor,
     });
+    return res.moved[0]!;
+  }
+
+  async moveDatabases(input: {
+    databaseIds: string[];
+    folderId: string | null;
+    actor?: AuditActor | null;
+  }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> {
+    const meta = this.getMetaOrThrow();
+    const uniqueIds = [...new Set(input.databaseIds.map((id) => id.trim()).filter(Boolean))];
+    if (uniqueIds.length === 0 || uniqueIds.length > 100) {
+      throw new FlamingoError("INVALID_QUERY", "Provide between 1 and 100 databaseIds to move.");
+    }
+    const nextFolderId = input.folderId?.trim() || null;
+    const resolvedActor = input.actor ?? this.fallbackActor(null);
+
+    const { moved, mirrorEvents } = this.ctx.storage.transactionSync(() => {
+      const targetFolder = nextFolderId ? this.assertFolderExistsSync(nextFolderId) : null;
+      const folderNames = new Map(
+        this.ctx.storage.sql
+          .exec<{ id: string; name: string }>("SELECT id, name FROM _folders")
+          .toArray()
+          .map((f) => [f.id, f.name]),
+      );
+
+      const dbs = uniqueIds.map((id) => {
+        const db = this.ctx.storage.sql
+          .exec<{
+            id: string;
+            name: string;
+            owner_id: string | null;
+            folder_id: string | null;
+            created_at: string;
+          }>(
+            "SELECT id, name, owner_id, folder_id, created_at FROM _databases WHERE id = ?",
+            id,
+          )
+          .toArray()[0];
+        if (!db) {
+          throw new FlamingoError("NOT_FOUND", `Database '${id}' not found.`);
+        }
+        return db;
+      });
+
+      const nowIso = new Date().toISOString();
+      const movedList: DatabaseMeta[] = [];
+      const mirrors: Array<{
+        databaseId: string;
+        databaseName: string;
+        details: Record<string, unknown>;
+      }> = [];
+
+      for (const db of dbs) {
+        const prevFolderId = db.folder_id ?? null;
+        if (prevFolderId !== nextFolderId) {
+          this.ctx.storage.sql.exec(
+            "UPDATE _databases SET folder_id = ? WHERE id = ?",
+            nextFolderId,
+            db.id,
+          );
+          const details = {
+            fromFolderId: prevFolderId,
+            fromFolderName: prevFolderId ? (folderNames.get(prevFolderId) ?? null) : null,
+            toFolderId: nextFolderId,
+            toFolderName: targetFolder?.name ?? null,
+          };
+          this.recordAuditSync({
+            action: "database.move",
+            resourceType: "database",
+            resourceId: db.id,
+            resourceName: db.name,
+            actor: resolvedActor,
+            details,
+            nowIso,
+          });
+          mirrors.push({ databaseId: db.id, databaseName: db.name, details });
+        }
+        movedList.push({
+          id: db.id,
+          tenantId: meta.tenant_id,
+          name: db.name,
+          ownerId: db.owner_id,
+          folderId: nextFolderId,
+          createdAt: db.created_at,
+        });
+      }
+
+      return { moved: movedList, mirrorEvents: { mirrors, nowIso } };
+    });
+
+    if (mirrorEvents.mirrors.length > 0) {
+      await Promise.all(
+        mirrorEvents.mirrors.map((m) =>
+          this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, m.databaseId))
+            .recordExternalAudit({
+              action: "database.move",
+              resourceType: "database",
+              resourceId: m.databaseId,
+              resourceName: m.databaseName,
+              actor: resolvedActor,
+              details: m.details,
+              nowIso: mirrorEvents.nowIso,
+            })
+            .catch(() => {}),
+        ),
+      );
+    }
+
+    return { moved, folderId: nextFolderId };
+  }
+
+  /* ----------------------------- Audit Log ----------------------------- */
+
+  private fallbackActor(ownerId: string | null, actorAgent?: ActorAgentContext | null): AuditActor {
+    return {
+      id: ownerId,
+      type: ownerId ? "user" : "system",
+      ...(actorAgent
+        ? { agentId: actorAgent.id, agentName: actorAgent.name, agentKind: actorAgent.kind }
+        : {}),
+      source: "system",
+    };
+  }
+
+  private recordAuditSync(entry: {
+    action: AuditAction;
+    resourceType: AuditResourceType;
+    resourceId: string;
+    resourceName?: string | null;
+    actor: AuditActor;
+    details?: Record<string, unknown>;
+    nowIso?: string;
+  }): void {
+    const ts = entry.nowIso ? Date.parse(entry.nowIso) || Date.now() : Date.now();
+    const createdAt = entry.nowIso ?? new Date(ts).toISOString();
+    const id = createId("audit", ts);
+    const actor: AuditActor = {
+      id: entry.actor.id ?? null,
+      type: entry.actor.type ?? "system",
+      ...(entry.actor.name ? { name: entry.actor.name } : {}),
+      ...(entry.actor.agentId ? { agentId: entry.actor.agentId } : {}),
+      ...(entry.actor.agentName ? { agentName: entry.actor.agentName } : {}),
+      ...(entry.actor.agentKind ? { agentKind: entry.actor.agentKind } : {}),
+      ...(entry.actor.sessionId ? { sessionId: entry.actor.sessionId } : {}),
+      ...(entry.actor.participants?.length ? { participants: entry.actor.participants } : {}),
+      ...(entry.actor.source ? { source: entry.actor.source } : {}),
+    };
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _audit_log
+       (id, action, resource_type, resource_id, resource_name, actor_id, actor_type, actor_name, agent_id, agent_name, agent_kind, session_id, source, actor_json, details_json, created_at, ts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      entry.action,
+      entry.resourceType,
+      entry.resourceId,
+      entry.resourceName ?? null,
+      actor.id,
+      actor.type,
+      actor.name ?? null,
+      actor.agentId ?? null,
+      actor.agentName ?? null,
+      actor.agentKind ?? null,
+      actor.sessionId ?? null,
+      actor.source ?? null,
+      JSON.stringify(actor),
+      JSON.stringify(entry.details ?? {}),
+      createdAt,
+      ts,
+    );
+  }
+
+  async queryAuditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> {
+    const meta = this.getMetaOrThrow();
+    const parsed = AuditLogQuerySchema.safeParse(input ?? {});
+    if (!parsed.success) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Invalid audit log query: ${parsed.error.issues.map((i) => `${i.path.join(".") || "query"}: ${i.message}`).join("; ")}`,
+      );
+    }
+    const q = parsed.data;
+    const where: string[] = [];
+    const params: unknown[] = [];
+
+    if (q.action) {
+      where.push("action = ?");
+      params.push(q.action);
+    }
+    if (q.resourceType) {
+      where.push("resource_type = ?");
+      params.push(q.resourceType);
+    }
+    if (q.resourceId) {
+      where.push("resource_id = ?");
+      params.push(q.resourceId);
+    }
+    if (q.actorId) {
+      where.push("(actor_id = ? OR agent_id = ?)");
+      params.push(q.actorId, q.actorId);
+    }
+    if (q.since) {
+      const sinceMs = Date.parse(q.since);
+      if (Number.isNaN(sinceMs)) {
+        throw new FlamingoError("INVALID_QUERY", "'since' must be a valid ISO timestamp.");
+      }
+      where.push("ts >= ?");
+      params.push(sinceMs);
+    }
+    if (q.until) {
+      const untilMs = Date.parse(q.until);
+      if (Number.isNaN(untilMs)) {
+        throw new FlamingoError("INVALID_QUERY", "'until' must be a valid ISO timestamp.");
+      }
+      where.push("ts <= ?");
+      params.push(untilMs);
+    }
+    if (q.cursor) {
+      const sep = q.cursor.indexOf(":");
+      const cursorTs = sep > 0 ? Number(q.cursor.slice(0, sep)) : NaN;
+      const cursorId = sep > 0 ? q.cursor.slice(sep + 1) : "";
+      if (!Number.isFinite(cursorTs) || !cursorId) {
+        throw new FlamingoError("INVALID_QUERY", "Invalid audit log cursor.");
+      }
+      where.push("(ts < ? OR (ts = ? AND id < ?))");
+      params.push(cursorTs, cursorTs, cursorId);
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const limitPlusOne = q.limit + 1;
+    const rows = this.ctx.storage.sql
+      .exec<{
+        id: string;
+        action: string;
+        resource_type: string;
+        resource_id: string;
+        resource_name: string | null;
+        actor_json: string;
+        details_json: string;
+        created_at: string;
+        ts: number;
+      }>(
+        `SELECT id, action, resource_type, resource_id, resource_name, actor_json, details_json, created_at, ts
+         FROM _audit_log
+         ${whereSql}
+         ORDER BY ts DESC, id DESC
+         LIMIT ?`,
+        ...params,
+        limitPlusOne,
+      )
+      .toArray();
+
+    const hasMore = rows.length > q.limit;
+    const slice = hasMore ? rows.slice(0, q.limit) : rows;
+    const last = slice[slice.length - 1];
+    return {
+      entries: slice.map((r) => ({
+        id: r.id,
+        tenantId: meta.tenant_id,
+        action: r.action as AuditAction,
+        resourceType: r.resource_type as AuditResourceType,
+        resourceId: r.resource_id,
+        resourceName: r.resource_name,
+        actor: JSON.parse(r.actor_json) as AuditActor,
+        details: JSON.parse(r.details_json) as Record<string, unknown>,
+        createdAt: r.created_at,
+        ts: Number(r.ts),
+      })),
+      nextCursor: hasMore && last ? `${last.ts}:${last.id}` : null,
+    };
   }
 
   /* ----------------------------- Templates ----------------------------- */
@@ -729,24 +1174,73 @@ export class OrgDO extends DurableObject<Env> {
   async setDatabaseTemplate(
     databaseId: string,
     template: { title: string; description: string; visibility?: TemplateVisibility } | null,
+    actor?: AuditActor | null,
   ): Promise<DatabaseTemplateInfo | null> {
+    const meta = this.getMetaOrThrow();
+    const resolvedActor = actor ?? this.fallbackActor(null);
     const exists = this.ctx.storage.sql
-      .exec<{ id: string }>("SELECT id FROM _databases WHERE id = ?", databaseId)
+      .exec<{ id: string; name: string }>("SELECT id, name FROM _databases WHERE id = ?", databaseId)
       .toArray()[0];
     if (!exists) throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);
+    const now = new Date().toISOString();
     if (!template) {
-      this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", databaseId);
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", databaseId);
+        this.recordAuditSync({
+          action: "database.template.unset",
+          resourceType: "database",
+          resourceId: exists.id,
+          resourceName: exists.name,
+          actor: resolvedActor,
+          details: {},
+          nowIso: now,
+        });
+      });
+      await this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, exists.id))
+        .recordExternalAudit({
+          action: "database.template.unset",
+          resourceType: "database",
+          resourceId: exists.id,
+          resourceName: exists.name,
+          actor: resolvedActor,
+          details: {},
+          nowIso: now,
+        })
+        .catch(() => {});
       return null;
     }
-    this.ctx.storage.sql.exec(
-      `INSERT OR REPLACE INTO _templates (database_id, title, description, visibility, updated_at)
-       VALUES (?, ?, ?, ?, ?)`,
-      databaseId,
-      template.title,
-      template.description,
-      template.visibility ?? this.templatesSync(databaseId)[0]?.visibility ?? "org",
-      new Date().toISOString(),
-    );
+    const visibility = template.visibility ?? this.templatesSync(databaseId)[0]?.visibility ?? "org";
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO _templates (database_id, title, description, visibility, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        databaseId,
+        template.title,
+        template.description,
+        visibility,
+        now,
+      );
+      this.recordAuditSync({
+        action: "database.template.set",
+        resourceType: "database",
+        resourceId: exists.id,
+        resourceName: exists.name,
+        actor: resolvedActor,
+        details: { title: template.title, visibility },
+        nowIso: now,
+      });
+    });
+    await this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, exists.id))
+      .recordExternalAudit({
+        action: "database.template.set",
+        resourceType: "database",
+        resourceId: exists.id,
+        resourceName: exists.name,
+        actor: resolvedActor,
+        details: { title: template.title, visibility },
+        nowIso: now,
+      })
+      .catch(() => {});
     return this.getDatabaseTemplate(databaseId);
   }
 
@@ -789,6 +1283,7 @@ export class OrgDO extends DurableObject<Env> {
     roles?: string[];
     dbGrants?: string[];
     opsQuotaLimit?: number | null;
+    actor?: AuditActor | null;
   }): Promise<{
     agentId: string;
     clientId: string;
@@ -805,18 +1300,29 @@ export class OrgDO extends DurableObject<Env> {
     ]);
     const now = new Date().toISOString();
 
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _agents (id, name, kind, scopes_json, client_secret_hash, public_key_jwk, private_key_jwk, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      agentId,
-      input.name,
-      input.kind,
-      JSON.stringify(input.scopes),
-      secretHash,
-      JSON.stringify(keypair.publicKeyJwk),
-      JSON.stringify(keypair.privateKeyJwk),
-      now,
-    );
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _agents (id, name, kind, scopes_json, client_secret_hash, public_key_jwk, private_key_jwk, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        agentId,
+        input.name,
+        input.kind,
+        JSON.stringify(input.scopes),
+        secretHash,
+        JSON.stringify(keypair.publicKeyJwk),
+        JSON.stringify(keypair.privateKeyJwk),
+        now,
+      );
+      this.recordAuditSync({
+        action: "agent.register",
+        resourceType: "agent",
+        resourceId: agentId,
+        resourceName: input.name,
+        actor: input.actor ?? this.fallbackActor(null),
+        details: { kind: input.kind, scopes: input.scopes },
+        nowIso: now,
+      });
+    });
 
     // Register first-class MemberDO for this Agent via Workers RPC
     const memberStub = this.env.MEMBER_DO.getByName(doNames.member(meta.tenant_id, agentId));
@@ -849,6 +1355,7 @@ export class OrgDO extends DurableObject<Env> {
     principalType: PrincipalType;
     scopes: string[];
     databaseId?: string;
+    actor?: AuditActor | null;
   }): Promise<{ keyId: string; apiKey: string }> {
     const meta = this.getMetaOrThrow();
     const keyId = createId("key");
@@ -856,17 +1363,33 @@ export class OrgDO extends DurableObject<Env> {
     const secretHash = await sha256Hex(secret);
     const now = new Date().toISOString();
 
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _api_keys (key_id, secret_hash, principal_id, principal_type, scopes_json, database_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      keyId,
-      secretHash,
-      input.principalId,
-      input.principalType,
-      JSON.stringify(input.scopes),
-      input.databaseId ?? null,
-      now,
-    );
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _api_keys (key_id, secret_hash, principal_id, principal_type, scopes_json, database_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        keyId,
+        secretHash,
+        input.principalId,
+        input.principalType,
+        JSON.stringify(input.scopes),
+        input.databaseId ?? null,
+        now,
+      );
+      this.recordAuditSync({
+        action: "api_key.create",
+        resourceType: "api_key",
+        resourceId: keyId,
+        resourceName: keyId,
+        actor: input.actor ?? { id: input.principalId, type: input.principalType, source: "system" },
+        details: {
+          principalId: input.principalId,
+          principalType: input.principalType,
+          scopes: input.scopes,
+          ...(input.databaseId ? { databaseId: input.databaseId } : {}),
+        },
+        nowIso: now,
+      });
+    });
 
     return {
       keyId,
@@ -1441,8 +1964,9 @@ export class OrgDO extends DurableObject<Env> {
   async setOrgTheme(
     input: OrgThemeInput | null,
     updatedBy: string | null,
+    actor?: AuditActor | null,
   ): Promise<{ record: OrgThemeRecord | null; version: number }> {
-    this.getMetaOrThrow();
+    const meta = this.getMetaOrThrow();
     let parsed: OrgThemeInput | null = null;
     if (input !== null) {
       const result = OrgThemeInputSchema.safeParse(input);
@@ -1473,6 +1997,15 @@ export class OrgDO extends DurableObject<Env> {
         now,
         updatedBy,
       );
+      this.recordAuditSync({
+        action: parsed ? "org.theme.set" : "org.theme.reset",
+        resourceType: "org",
+        resourceId: meta.tenant_id,
+        resourceName: meta.name,
+        actor: actor ?? this.fallbackActor(updatedBy),
+        details: { version: nextVersion },
+        nowIso: now,
+      });
       return {
         record: parsed
           ? { theme: parsed, version: nextVersion, updatedAt: now, updatedBy }
