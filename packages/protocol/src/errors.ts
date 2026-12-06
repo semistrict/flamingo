@@ -23,6 +23,8 @@ export const ERROR_CODES = [
   "STORAGE_LIMIT_EXCEEDED",
   "API_NOT_CONNECTED",
   "UPSTREAM_UNAVAILABLE",
+  "ENCRYPTION_KEY_UNAVAILABLE",
+  "ENCRYPTION_KEY_ACCESS_DENIED",
   "INTERNAL_ERROR",
 ] as const;
 
@@ -151,6 +153,18 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     status: 502,
     retryable: true,
     defaultHint: "The outside API could not be reached; retry with backoff.",
+  },
+  ENCRYPTION_KEY_UNAVAILABLE: {
+    status: 503,
+    retryable: true,
+    defaultHint:
+      "The organization's encryption key provider (details.provider, details.keyRef) could not be reached or is throttling; retry with backoff. If it persists, check the provider's service health.",
+  },
+  ENCRYPTION_KEY_ACCESS_DENIED: {
+    status: 403,
+    retryable: false,
+    defaultHint:
+      "The organization's encryption key (details.keyRef) refused Flamingo: check that the key is enabled and not pending deletion, that its key policy allows kms:Encrypt and kms:Decrypt for the role, and that the role trusts Flamingo's issuer (org_encryption_get shows the values), then retry.",
   },
   INTERNAL_ERROR: {
     status: 500,

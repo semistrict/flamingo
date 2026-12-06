@@ -22,6 +22,8 @@ import type {
   LogsQueryResponse,
   LogsWatchInput,
   LogsWatchResponse,
+  OrgEncryptionConfig,
+  OrgEncryptionSetInput,
   OrgOverview,
   OrgThemeInput,
   PageApi,
@@ -57,6 +59,9 @@ export interface FlamingoBackend {
   orgAuditLog(auth: AuthContext, input: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
   orgThemeGet(auth: AuthContext): Promise<ResolvedOrgTheme>;
   orgThemeSet(auth: AuthContext, input: { theme: OrgThemeInput | null }): Promise<ResolvedOrgTheme>;
+  orgEncryptionGet(auth: AuthContext): Promise<OrgEncryptionConfig>;
+  orgEncryptionSet(auth: AuthContext, input: OrgEncryptionSetInput): Promise<OrgEncryptionConfig>;
+  orgEncryptionRemove(auth: AuthContext): Promise<OrgEncryptionConfig>;
   databaseCreate(auth: AuthContext, input: CreateDatabaseInput): Promise<DatabaseMeta>;
   databaseClone(auth: AuthContext, input: CloneDatabaseInput): Promise<ClonedDatabase>;
   databaseRename(auth: AuthContext, input: { databaseId: string; name: string }): Promise<DatabaseMeta>;

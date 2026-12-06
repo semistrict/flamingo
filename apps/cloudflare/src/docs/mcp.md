@@ -34,7 +34,8 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 
 | Scope | Unlocks |
 | :--- | :--- |
-| `org:read` | `org_overview`, `org_audit_log`, `database_summary`, `database_audit_log`, `templates_list`, `usage_report` |
+| `org:read` | `org_overview`, `org_audit_log`, `org_encryption_get`, `database_summary`, `database_audit_log`, `templates_list`, `usage_report` |
+| `org:manage` (organization admins) | `org_theme_set`, `org_encryption_set`, `org_encryption_remove` |
 | `db:create` / `db:delete` | `database_create`, `database_delete`, `database_template_set`, `database_checkpoint`, `database_rollback` |
 | `data:read` / `data:write` | `records_query`, `records_watch`, `logs_query`, `logs_watch`, `records_mutate`, `pages_preview`, `apis_list`, `apis_fetch` |
 | `db:manage` | `database_create`, `database_clone`, `database_rename`, `database_move`, `database_delete`, `database_template_set`, `extensions_install`, `extensions_remove`, `database_checkpoint`, `database_rollback`, `folders_create`, `folders_rename`, `folders_delete`, `apis_install`, `apis_remove`, `secrets_request` |
@@ -51,7 +52,9 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | Tool | Purpose |
 | :--- | :--- |
 | `org_overview` | List the organization's databases, shared folders, registered agents, and current quota |
-| `org_audit_log` | Query the immutable top-level organization audit log (DB/folder lifecycle, templates, theme, API keys, agents) |
+| `org_audit_log` | Query the immutable top-level organization audit log (DB/folder lifecycle, templates, theme, encryption key changes, API keys, agents) |
+| `org_encryption_get` | Show which key protects the organization's databases (`platform` or your own `aws-kms` key), its status, and the `trust` values (issuer, subject, audience) for your IAM role; see [Encryption Keys](/docs/encryption) |
+| `org_encryption_set` / `org_encryption_remove` | Admins: switch to your own AWS KMS key (verified by an encrypt/decrypt round trip before saving) or back to the platform key; databases' data keys are rewrapped in the background |
 | `database_create` | Create a new database (readable by the org, writable by owners and developers, by default); pass `template` to start from a [template](/docs/templates) or `folderId` to place it in a folder |
 | `database_clone` | Copy a database you own/develop into a new one in the same organization (rules, documents, files, extensions; not secrets, `$identity` values or roles); see [Templates](/docs/templates#clone-a-database-in-your-organization) |
 | `database_rename` | Rename a database without changing its ID |

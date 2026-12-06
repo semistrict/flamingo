@@ -23,6 +23,7 @@ import {
   resolveAuthContext,
   resolveAuthFromBouncerSession,
 } from "./auth.ts";
+import { handleWorkloadIdentityRequest } from "./workload-identity.ts";
 import {
   createBouncerAgentClient,
   createBouncerOrg,
@@ -125,6 +126,10 @@ export async function handleWorkerApiRequest(
     //     /auth/callback, /auth/logout, /auth/session, /auth/switch-org.
     const bouncerResponse = await handleBouncerRequest(request, env);
     if (bouncerResponse) return bouncerResponse;
+
+    // 0b. Workload identity (customer-managed encryption keys): OpenID discovery and JWKS.
+    const workloadResponse = await handleWorkloadIdentityRequest(request, env);
+    if (workloadResponse) return workloadResponse;
 
     if (url.pathname === "/auth/me" && request.method === "GET") {
       const bearer = bearerTokenFrom(request);

@@ -25,3 +25,16 @@ export function utf8Bytes(text: string): Uint8Array<ArrayBuffer> {
   out.set(encoded);
   return out;
 }
+
+/** Standard base64 (with padding), as AWS JSON APIs carry binary values. */
+export function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+export function fromBase64(str: string): Uint8Array<ArrayBuffer> {
+  return fromBase64Url(str.replace(/=+$/, ""));
+}

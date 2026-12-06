@@ -1,0 +1,293 @@
+import { createId, FlamingoError, type KeyProviderId } from "@flamingo/protocol";
+import {
+  DataKey,
+  decryptSecret,
+  deriveSecretsKey,
+  encryptSecret,
+  type EncryptedSecret,
+  type KeyPurpose,
+} from "@flamingo/core";
+import type { GeneratedDataKey, UnwrappedDataKey, WrappedDataKey } from "./org-encryption.ts";
+
+/**
+ * A database's data keys (`_keys`), wrapped by its organization's key provider. The keyring
+ * creates the first key on demand, keeps unwrapped keys in memory, and unwraps them again through
+ * the organization after {@link KEY_REVALIDATE_MS}: revoking Flamingo's access to a customer key
+ * takes effect within that window, and a database in use moves to its organization's new provider
+ * within it too (the organization returns the key rewrapped).
+ *
+ * Usage: `await keyring.ensureReady()` (async: may call the provider), then use the keys it
+ * returns, or the synchronous accessors from inside a storage transaction.
+ */
+
+export const KEY_TABLES_SQL = `
+  CREATE TABLE IF NOT EXISTS _keys (
+    key_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    key_ref TEXT,
+    wrapped TEXT NOT NULL,
+    state TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    rewrapped_at TEXT
+  );
+`;
+
+/** How long an unwrapped key is used before it is unwrapped (access confirmed) again. */
+export const KEY_REVALIDATE_MS = 5 * 60_000;
+
+/**
+ * The key id of values sealed before data keys existed: they were encrypted with a key derived
+ * directly from `SECRETS_KEY` (`deriveSecretsKey`). Still readable; never used for new values.
+ */
+export const LEGACY_KEY_ID = "legacy";
+
+/** A sealed string and the data key it was sealed with. */
+export interface SealedValue extends EncryptedSecret {
+  keyId: string;
+}
+
+/** Encrypt `plaintext` with `key`'s `purpose` subkey, bound to `aad`. */
+export async function sealWithKey(key: DataKey, purpose: KeyPurpose, aad: string, plaintext: string): Promise<SealedValue> {
+  return { keyId: key.keyId, ...(await encryptSecret(await key.cryptoKey(purpose), aad, plaintext)) };
+}
+
+export interface KeyScope {
+  orgId: string;
+  databaseId: string;
+}
+
+/** What the keyring needs from its organization (`OrgDO` over Workers RPC). */
+export interface OrgKeyAccess {
+  generateDataKey(input: { databaseId: string; keyId: string }): Promise<GeneratedDataKey>;
+  unwrapDataKey(input: { databaseId: string; keyId: string; wrapped: WrappedDataKey }): Promise<UnwrappedDataKey>;
+}
+
+export interface Clock {
+  now(): number;
+}
+
+type KeyRow = {
+  key_id: string;
+  provider: KeyProviderId;
+  key_ref: string | null;
+  wrapped: string;
+  state: "current" | "retired";
+};
+
+interface LoadedKey {
+  key: DataKey;
+  /** Until when the key may be used without confirming access again. */
+  validUntil: number;
+}
+
+export class DatabaseKeyring {
+  /** Time source for revalidation (replaceable in tests). */
+  clock: Clock = { now: () => Date.now() };
+  readonly #sql: SqlStorage;
+  readonly #transactionSync: <T>(fn: () => T) => T;
+  readonly #org: (scope: KeyScope) => OrgKeyAccess;
+  readonly #scope: () => KeyScope;
+  readonly #masterSecret: string | undefined;
+  readonly #loaded = new Map<string, LoadedKey>();
+  readonly #loading = new Map<string, Promise<DataKey>>();
+  #creating: Promise<DataKey> | null = null;
+  #legacy: Promise<CryptoKey> | null = null;
+
+  constructor(deps: {
+    sql: SqlStorage;
+    transactionSync<T>(fn: () => T): T;
+    org(scope: KeyScope): OrgKeyAccess;
+    /** The database's org and id (from its metadata). */
+    scope(): KeyScope;
+    /** `SECRETS_KEY`, for values sealed with the {@link LEGACY_KEY_ID} key. */
+    masterSecret: string | undefined;
+  }) {
+    this.#sql = deps.sql;
+    this.#transactionSync = deps.transactionSync;
+    this.#org = deps.org;
+    this.#scope = deps.scope;
+    this.#masterSecret = deps.masterSecret;
+  }
+
+  /* ----------------------------- Async: getting keys ready ----------------------------- */
+
+  /**
+   * Make the current data key (created on first use) and the keys `keyIds` usable — unwrapping or
+   * revalidating them with the provider as needed — and return the current one. Pass `scope` when
+   * the database's metadata is not stored yet (while it is initialized).
+   */
+  async ensureReady(options: { keyIds?: Iterable<string>; scope?: KeyScope } = {}): Promise<DataKey> {
+    const scope = options.scope ?? this.#scope();
+    const [current] = await Promise.all([
+      this.#currentKey(scope),
+      ...[...(options.keyIds ?? [])].filter((id) => id !== LEGACY_KEY_ID).map((id) => this.#key(id, scope)),
+    ]);
+    return current;
+  }
+
+  /** One data key by id (unwrapped or revalidated as needed). */
+  key(keyId: string): Promise<DataKey> {
+    return this.#key(keyId, this.#scope());
+  }
+
+  async #currentKey(scope: KeyScope): Promise<DataKey> {
+    const row = this.#currentRowSync();
+    if (row) return this.#key(row.key_id, scope);
+    this.#creating ??= this.#create(scope).finally(() => (this.#creating = null));
+    return this.#creating;
+  }
+
+  /** Create the database's first data key: generated and wrapped by the organization, then stored. */
+  async #create(scope: KeyScope): Promise<DataKey> {
+    const keyId = createId("dataKey");
+    const generated = await this.#org(scope).generateDataKey({ databaseId: scope.databaseId, keyId });
+    const key = await DataKey.derive(generated.dataKey, { ...scope, keyId });
+    const stored = this.#transactionSync(() => {
+      const existing = this.#currentRowSync();
+      if (existing) return existing.key_id;
+      this.#sql.exec(
+        "INSERT INTO _keys (key_id, provider, key_ref, wrapped, state, created_at) VALUES (?, ?, ?, ?, 'current', ?)",
+        keyId,
+        generated.provider,
+        generated.keyRef,
+        generated.wrapped,
+        new Date().toISOString(),
+      );
+      return keyId;
+    });
+    if (stored !== keyId) return this.#key(stored, scope);
+    this.#loaded.set(keyId, { key, validUntil: this.clock.now() + KEY_REVALIDATE_MS });
+    return key;
+  }
+
+  #key(keyId: string, scope: KeyScope): Promise<DataKey> {
+    const loaded = this.#loaded.get(keyId);
+    if (loaded && loaded.validUntil > this.clock.now()) return Promise.resolve(loaded.key);
+    let loading = this.#loading.get(keyId);
+    if (!loading) {
+      loading = this.#unwrap(keyId, scope).finally(() => this.#loading.delete(keyId));
+      this.#loading.set(keyId, loading);
+    }
+    return loading;
+  }
+
+  async #unwrap(keyId: string, scope: KeyScope): Promise<DataKey> {
+    const row = this.#rowSync(keyId);
+    if (!row) {
+      throw new FlamingoError("INTERNAL_ERROR", `Data key '${keyId}' does not exist in this database.`, { retryable: false });
+    }
+    const wrapped: WrappedDataKey = { provider: row.provider, keyRef: row.key_ref, wrapped: row.wrapped };
+    let result: UnwrappedDataKey;
+    try {
+      result = await this.#org(scope).unwrapDataKey({ databaseId: scope.databaseId, keyId, wrapped });
+    } catch (err) {
+      // Access is gone (or cannot be confirmed): stop using the key until the provider confirms it again.
+      this.#loaded.delete(keyId);
+      throw err;
+    }
+    const key = await DataKey.derive(result.dataKey, { ...scope, keyId });
+    if (result.rewrapped) this.replaceWrappedSync({ keyId, expected: row.wrapped, next: result.rewrapped });
+    this.#loaded.set(keyId, { key, validUntil: this.clock.now() + KEY_REVALIDATE_MS });
+    return key;
+  }
+
+  /* ----------------------------- Sync: inside storage transactions ----------------------------- */
+
+  /** The current data key, which `ensureReady()` must have made ready (throws otherwise). */
+  currentSync(): DataKey {
+    const row = this.#currentRowSync();
+    if (!row) throw this.#notReady("current");
+    return this.keySync(row.key_id);
+  }
+
+  /** A data key `ensureReady({ keyIds })` made ready (throws if it was not, or is due for revalidation). */
+  keySync(keyId: string): DataKey {
+    const loaded = this.#loaded.get(keyId);
+    if (!loaded || loaded.validUntil <= this.clock.now()) throw this.#notReady(keyId);
+    return loaded.key;
+  }
+
+  /** The raw bytes of a purpose's subkey (for synchronous `node:crypto` inside transactions). */
+  subkeySync(purpose: KeyPurpose, keyId?: string): Uint8Array {
+    return (keyId === undefined ? this.currentSync() : this.keySync(keyId)).subkeyBytes(purpose);
+  }
+
+  #notReady(keyId: string): FlamingoError {
+    return new FlamingoError("INTERNAL_ERROR", `Data key '${keyId}' was used before ensureReady() made it ready.`, {
+      retryable: true,
+    });
+  }
+
+  /* ----------------------------- Sealing strings ----------------------------- */
+
+  /** Encrypt `plaintext` with the current key's `purpose` subkey, bound to `aad`. */
+  async seal(purpose: KeyPurpose, aad: string, plaintext: string): Promise<SealedValue> {
+    return sealWithKey(await this.ensureReady(), purpose, aad, plaintext);
+  }
+
+  /** Decrypt a value sealed by {@link seal} (or, for `secrets`, one sealed before data keys existed). */
+  async open(purpose: KeyPurpose, aad: string, sealed: SealedValue): Promise<string> {
+    const cryptoKey =
+      sealed.keyId === LEGACY_KEY_ID ? await this.#legacyKey(purpose) : await (await this.key(sealed.keyId)).cryptoKey(purpose);
+    return decryptSecret(cryptoKey, aad, sealed);
+  }
+
+  #legacyKey(purpose: KeyPurpose): Promise<CryptoKey> {
+    if (purpose !== "secrets") {
+      throw new FlamingoError("INTERNAL_ERROR", `No ${purpose} values were sealed before data keys existed.`, { retryable: false });
+    }
+    if (!this.#masterSecret) {
+      throw new FlamingoError("INTERNAL_ERROR", "Secrets are unavailable: this deployment has no SECRETS_KEY configured.", {
+        retryable: false,
+        hint: "Set the SECRETS_KEY Worker secret (cf deploy --secrets-file <file>).",
+      });
+    }
+    if (!this.#legacy) {
+      const { orgId, databaseId } = this.#scope();
+      this.#legacy = deriveSecretsKey(this.#masterSecret, orgId, databaseId);
+    }
+    return this.#legacy;
+  }
+
+  /* ----------------------------- Wrapped keys (for moving between providers) ----------------------------- */
+
+  listWrappedSync(): Array<WrappedDataKey & { keyId: string }> {
+    return this.#sql
+      .exec<KeyRow>("SELECT key_id, provider, key_ref, wrapped, state FROM _keys ORDER BY created_at")
+      .toArray()
+      .map((r) => ({ keyId: r.key_id, provider: r.provider, keyRef: r.key_ref, wrapped: r.wrapped }));
+  }
+
+  /** Store a key wrapped by another provider, if it is still wrapped as `expected`. */
+  replaceWrappedSync(input: { keyId: string; expected: string; next: WrappedDataKey }): boolean {
+    const changed = this.#sql.exec(
+      "UPDATE _keys SET provider = ?, key_ref = ?, wrapped = ?, rewrapped_at = ? WHERE key_id = ? AND wrapped = ?",
+      input.next.provider,
+      input.next.keyRef,
+      input.next.wrapped,
+      new Date().toISOString(),
+      input.keyId,
+      input.expected,
+    ).rowsWritten;
+    if (changed > 0) {
+      // Confirm access through the new provider on next use.
+      this.#loaded.delete(input.keyId);
+    }
+    return changed > 0;
+  }
+
+  /** Forget every key (the database's data was purged). */
+  purgeSync(): void {
+    this.#sql.exec("DELETE FROM _keys");
+    this.#loaded.clear();
+    this.#legacy = null;
+  }
+
+  #currentRowSync(): KeyRow | null {
+    return this.#sql.exec<KeyRow>("SELECT * FROM _keys WHERE state = 'current' LIMIT 1").toArray()[0] ?? null;
+  }
+
+  #rowSync(keyId: string): KeyRow | null {
+    return this.#sql.exec<KeyRow>("SELECT * FROM _keys WHERE key_id = ?", keyId).toArray()[0] ?? null;
+  }
+}

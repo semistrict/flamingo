@@ -12,6 +12,7 @@ import {
   LogsQuerySchema,
   LogsWatchSchema,
   OrderByClauseSchema,
+  OrgEncryptionSetInputSchema,
   OrgThemeInputSchema,
   PAGE_API_METHODS,
   PageApiSchema,
@@ -93,6 +94,39 @@ export const FLAMINGO_COMMANDS = [
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     run: (backend, auth, input) => backend.orgThemeSet(auth, input),
+  }),
+
+  defineCommand({
+    name: "org_encryption_get",
+    title: "Get Organization Encryption Key",
+    description:
+      "Show which key protects this organization's databases: `provider` 'platform' (Flamingo-managed, the default) or 'aws-kms' (your own AWS KMS key: `keyRef`, `roleArn`, `region`, `audience`), its `status` ('rewrapping' while databases move to it, with `rewrap.pending`), `lastVerifiedAt` and `lastError`. `trust` holds the values for your IAM role's trust policy (`issuer` = Flamingo's OIDC issuer, `subject` = `org:<orgId>`, `audience`), available before you set a key. Never returns key material.",
+    requiredScopes: ["org:read"],
+    input: z.object({}),
+    annotations: READ_ONLY,
+    run: (backend, auth) => backend.orgEncryptionGet(auth),
+  }),
+
+  defineCommand({
+    name: "org_encryption_set",
+    title: "Set Organization Encryption Key",
+    description:
+      "Protect this organization's databases with your own AWS KMS key (customer-managed key): pass `keyArn` (a key ARN, not an alias), `roleArn` (an IAM role trusting Flamingo's OIDC issuer for subject `org:<orgId>`; see org_encryption_get `trust`), optional `audience` (default 'sts.amazonaws.com'). Flamingo first proves the setup works with an encrypt + decrypt round trip through the key and saves nothing if it fails (ENCRYPTION_KEY_ACCESS_DENIED / ENCRYPTION_KEY_UNAVAILABLE explain why). Then every database's data key is rewrapped by the new key in the background; data is never re-encrypted. Requires the organization `admin` role. Setup steps: docs `encryption`.",
+    requiredScopes: ["org:manage"],
+    input: OrgEncryptionSetInputSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    run: (backend, auth, input) => backend.orgEncryptionSet(auth, input),
+  }),
+
+  defineCommand({
+    name: "org_encryption_remove",
+    title: "Remove Organization Encryption Key",
+    description:
+      "Stop using your own KMS key: every database's data key is rewrapped by Flamingo's platform key in the background (the old key must stay usable until org_encryption_get shows `status: 'active'`). Requires the organization `admin` role.",
+    requiredScopes: ["org:manage"],
+    input: z.object({}),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth) => backend.orgEncryptionRemove(auth),
   }),
 
   defineCommand({

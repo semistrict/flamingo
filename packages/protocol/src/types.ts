@@ -811,6 +811,8 @@ export const AUDIT_ACTIONS = [
   "folder.delete",
   "org.theme.set",
   "org.theme.reset",
+  "org.encryption.set",
+  "org.encryption.remove",
   "api_key.create",
   "api_key.revoke",
   "agent.register",

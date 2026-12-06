@@ -17,5 +17,5 @@
 
 ## Platform & Metering
 
-- [Architecture & Durable Object Topology](docs/architecture.md): Understand `OrgDO`, `UserDO`, `MemberDO`, and `DatabaseDO` boundaries, PITR checkpoints/rollbacks, and limits.
+- [Architecture & Durable Object Topology](docs/architecture.md): Understand `OrgDO`, `UserDO`, `MemberDO`, and `DatabaseDO` boundaries, PITR checkpoints/rollbacks, the key hierarchy (per-database data keys wrapped by the org's `platform` or customer `aws-kms` key provider), and limits.
 - [Operation Accounting & Quotas](docs/accounting.md): Track `op.read`/`op.write`/`op.delete`/`rt.event`/`asset.*`/`mcp.tool_call`/`api.call` costs, read `X-Flamingo-Ops` headers, and handle quota limits.

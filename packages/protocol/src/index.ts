@@ -13,3 +13,4 @@ export * from "./project.ts";
 export * from "./extensions.ts";
 export * from "./scopes.ts";
 export * from "./logs.ts";
+export * from "./encryption.ts";

@@ -13,6 +13,7 @@ export const ID_PREFIXES = {
   checkpoint: "chk",
   event: "evt",
   key: "key",
+  dataKey: "dk",
   identity: "idn",
   secretRequest: "sreq",
   audit: "aud",
