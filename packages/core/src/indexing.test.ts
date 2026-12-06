@@ -4,6 +4,7 @@ import {
   conjunctiveEqualities,
   extractIndexEntries,
   fieldsIndexedThroughout,
+  HASHED_INDEX_VALUE_TYPE,
   indexKeyFor,
   matchesWhere,
   planIndexLookup,
@@ -16,15 +17,36 @@ const group = (collectionId: string): QueryScope => ({ kind: "group", collection
 
 describe("index keys", () => {
   it("maps values that are equal under `where` to the same key", () => {
-    expect(indexKeyFor({ $ts: "2026-01-01T00:00:00.000Z" })).toEqual(indexKeyFor(Date.parse("2026-01-01T00:00:00.000Z")));
-    expect(indexKeyFor({ $ref: "users/u1" })).toEqual(indexKeyFor("users/u1"));
-    expect(indexKeyFor({ $dbRef: "db_1" })).toEqual(indexKeyFor("db_1"));
+    const key = (value: unknown) => indexKeyFor("v", value);
+    expect(key({ $ts: "2026-01-01T00:00:00.000Z" })).toEqual(key(Date.parse("2026-01-01T00:00:00.000Z")));
+    expect(key({ $ref: "users/u1" })).toEqual(key("users/u1"));
+    expect(key({ $dbRef: "db_1" })).toEqual(key("db_1"));
     // An unparseable timestamp compares as its text, so it must index as that text.
-    expect(indexKeyFor({ $ts: "not a date" })).toEqual(indexKeyFor("not a date"));
-    expect(indexKeyFor(true)).toEqual({ valType: 3, valNum: 1, valText: null });
-    expect(indexKeyFor(null)).toBeNull();
-    expect(indexKeyFor({ a: 1 })).toBeNull();
-    expect(indexKeyFor("x".repeat(600))?.valText).toHaveLength(512);
+    expect(key({ $ts: "not a date" })).toEqual(key("not a date"));
+    expect(key(true)).toEqual({ valType: 3, valNum: 1, valText: null });
+    expect(key(null)).toBeNull();
+    expect(key({ a: 1 })).toBeNull();
+    expect(key("x".repeat(600))?.valText).toHaveLength(512);
+  });
+
+  it("hashes the field, the value type and the normalised value with an injected hasher", () => {
+    const seen: string[] = [];
+    const hasher = (canonical: string) => {
+      seen.push(canonical);
+      return `h(${canonical})`;
+    };
+    expect(indexKeyFor("status", "open", hasher)).toEqual({ valType: HASHED_INDEX_VALUE_TYPE, valNum: null, valText: 'h(["status",2,null,"open"])' });
+    // Equal values hash alike; the same value in another field, or of another type, does not.
+    expect(indexKeyFor("at", { $ts: "2026-01-01T00:00:00.000Z" }, hasher)).toEqual(indexKeyFor("at", Date.parse("2026-01-01T00:00:00.000Z"), hasher));
+    expect(indexKeyFor("other", "open", hasher)).not.toEqual(indexKeyFor("status", "open", hasher));
+    expect(indexKeyFor("n", 1, hasher)).not.toEqual(indexKeyFor("n", true, hasher));
+    expect(indexKeyFor("n", "1", hasher)).not.toEqual(indexKeyFor("n", 1, hasher));
+    expect(indexKeyFor("x", null, hasher)).toBeNull();
+    // Entries and lookups go through the same conversion.
+    const entries = extractIndexEntries({ tags: ["a", "a", "b"] }, ["tags"], hasher);
+    expect(entries.map((e) => e.valText)).toEqual(['h(["tags",2,null,"a"])', 'h(["tags",2,null,"b"])']);
+    const plan = planIndexLookup(collection("c"), { tags: "b" }, { indexedFields: [{ match: "c/{id}", fields: ["tags"] }], vectorFields: [] }, hasher);
+    expect(plan.lookup).toEqual({ kind: "field", field: "tags", key: { valType: HASHED_INDEX_VALUE_TYPE, valNum: null, valText: entries[1]!.valText } });
   });
 
   it("indexes only declared fields, through nested maps, each array element once", () => {
@@ -92,7 +114,7 @@ describe("index planning", () => {
 
   it("uses a declared field and suggests undeclared ones", () => {
     const plan = planIndexLookup(collection("tasks"), { owner: "u1", "address.city": "Lisbon" }, settings);
-    expect(plan.lookup).toEqual({ kind: "field", field: "address.city", key: indexKeyFor("Lisbon") });
+    expect(plan.lookup).toEqual({ kind: "field", field: "address.city", key: indexKeyFor("address.city", "Lisbon") });
     expect(plan.indexableFields).toEqual(["address.city", "status"]);
     expect(plan.suggestedIndexedFields).toEqual({ match: "tasks/{tasksId}", fields: ["owner"] });
   });
@@ -127,7 +149,7 @@ describe("index planning", () => {
       for (const value of ["a", "a".repeat(600)]) {
         if (!matchesWhere(record, { v: value })) continue;
         const keys = extractIndexEntries(data, ["v"]).map(({ field: _f, ...key }) => key);
-        expect(keys).toContainEqual(indexKeyFor(value));
+        expect(keys).toContainEqual(indexKeyFor("v", value));
       }
     }
   });
