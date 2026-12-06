@@ -13,7 +13,7 @@ import {
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { DEFAULT_RULES_SOURCE, sha256Hex } from "@flamingo/core";
+import { DEFAULT_RULES_SOURCE, HASHED_INDEX_VALUE_TYPE, sha256Hex } from "@flamingo/core";
 import { KEY_REVALIDATE_MS, type DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
 import { cloneDatabase } from "../src/copies.ts";
@@ -88,6 +88,16 @@ async function leaks(dbStub: DbStub) {
 /** The request hash an idempotent create stores (SHA-256 of the request, document data included). */
 function createRequestHash(collection: string, id: string, data: Record<string, unknown>) {
   return sha256Hex(JSON.stringify({ op: "create", col: collection, id, rawData: data }));
+}
+
+/** Index entries holding a plain value, and vector entries holding a plain (unsealed) vector. */
+function plainIndexEntries(dbStub: DbStub) {
+  return runInDurableObject(dbStub, (_i, state) => ({
+    values: state.storage.sql
+      .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM _index_entries WHERE val_type != ${HASHED_INDEX_VALUE_TYPE} OR val_num IS NOT NULL`)
+      .one().n,
+    vectors: state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _vector_entries WHERE length(vec_blob) = dimensions * 4").one().n,
+  }));
 }
 
 /** The storage class SQLite keeps each document body in (`text` = plaintext, `blob` = sealed). */
@@ -360,6 +370,8 @@ describe("record data encryption", () => {
     await seedOrders(dbStub, org.ownerId, 600);
     await dbStub.rulesApply(org.owner, ORDER_RULES);
     await drainAlarms(dbStub);
+    await dbStub.updateRecord(org.owner, "orders/o00001", { embedding: [1, 0, 0] });
+    expect(await plainIndexEntries(dbStub)).toEqual({ values: expect.any(Number), vectors: 1 });
     await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1", idempotencyKey: "n1" });
     const n1Hash = await createRequestHash("notes", "n1", { text: CANARY });
     expect(await findInStorage(dbStub, n1Hash)).toEqual(["_idempotency.request_hash"]);
@@ -375,6 +387,8 @@ describe("record data encryption", () => {
     expect(await rare()).toEqual({ ids: ["o00000"], indexUsed: "idx_entries_col_field(status)" });
 
     await turnOnCustomerKey(org);
+    // The moment it starts encrypting, no plain index value or vector is left (not even until the rebuild).
+    expect(await plainIndexEntries(dbStub)).toEqual({ values: 0, vectors: 0 });
     const pending = (await org.mcp("org_encryption_get")).body;
     expect(pending).toMatchObject({ status: "encrypting", dataEncryption: { pending: [{ databaseId, lastError: null }] } });
     const remaining = pending.dataEncryption.pending[0]!.remainingRows;
@@ -395,6 +409,9 @@ describe("record data encryption", () => {
     expect(await rare()).toEqual({ ids: ["fresh", "o00000"], indexUsed: "idx_entries_col_field(status)" });
     expect(await leaks(dbStub)).toEqual([]);
     expect(await findInStorage(dbStub, n1Hash)).toEqual([]);
+    expect(await plainIndexEntries(dbStub)).toEqual({ values: 0, vectors: 0 });
+    const near = (await dbStub.queryRecords(org.owner, q({ collection: "orders", vector: { field: "embedding", values: [1, 0, 0] }, limit: 1 }))) as QueryResponse;
+    expect(near.records.map((r) => r.id)).toEqual(["o00001"]);
     // A retry is still recognised (and a different request under the same key still refused).
     expect(((await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1", idempotencyKey: "n1" })) as RecordEnvelope).id).toBe("n1");
     expect(await rejection(dbStub.createRecord(org.owner, "notes", { text: "other" }, { id: "n1", idempotencyKey: "n1" }))).toMatchObject({

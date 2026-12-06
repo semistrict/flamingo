@@ -6321,9 +6321,13 @@ export class DatabaseDO extends DurableObject<Env> {
    * encrypted, and get existing rows re-encrypted (the index is rebuilt as keyed hashes after).
    */
   private onDataEncryptionTurnedOnSync(): void {
-    // Full-text entries hold the words of indexed fields in plaintext.
+    // Full-text entries hold the words of indexed fields in plaintext, scalar entries plain values
+    // and vector entries plain vectors: none of them may outlive this transaction. Queries scan
+    // until the index is rebuilt as keyed hashes and sealed vectors, and every entry written from
+    // now on (a write's, or the rebuild's) is in that form, so an interrupted rebuild leaves none.
     if (this.ftsAvailable) this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
-    // Index entries hold plain values: queries scan until the index is rebuilt as keyed hashes.
+    this.ctx.storage.sql.exec("DELETE FROM _index_entries");
+    this.ctx.storage.sql.exec("DELETE FROM _vector_entries");
     this.indexes.markStaleSync();
     // Rows and objects written before are re-encrypted from the alarm (objects need async I/O).
     if (this.dataEncryption.pendingSync()) this.scheduleTaskSync("encrypt_data", Date.now());
