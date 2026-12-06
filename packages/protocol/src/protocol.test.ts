@@ -12,6 +12,7 @@ import {
   renderSiteThemeCss,
   renderSiteThemeHeadMarkup,
   resolveOrgTheme,
+  resolveShellBackgroundCss,
 } from "./index.ts";
 
 describe("@flamingo/protocol", () => {
@@ -120,6 +121,7 @@ describe("@flamingo/protocol", () => {
     expect(def.variables.dark["--primary"]).toBe("oklch(0.69 0.21 355)");
     expect(renderSiteThemeHeadMarkup(null)).toContain('<style id="flamingo-theme">:root{color-scheme:dark;');
     expect(renderSiteThemeHeadMarkup(null, "none")).toBe("");
+    expect(resolveShellBackgroundCss(null, "none")).toEqual({ background: "#fff" });
 
     const custom = {
       theme: OrgThemeInputSchema.parse({

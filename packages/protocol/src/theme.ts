@@ -345,12 +345,16 @@ export function renderSiteThemeHeadMarkup(record: OrgThemeRecord | null, mode: P
   return parts.join("");
 }
 
-/** Background CSS value for the outer shell page (`/sites/...`) to avoid white flashes before iframe paint. */
+/** Background CSS value for the outer shell page (`/sites/...`) to avoid flashes before iframe paint. */
 export function resolveShellBackgroundCss(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): {
   background: string;
   lightBackground?: string;
 } {
-  const effectiveRecord = mode === "flamingo" || mode === "none" ? null : record;
+  // Unstyled pages (`theme: "none"`) have a transparent iframe canvas with default dark browser text.
+  if (mode === "none") {
+    return { background: "#fff" };
+  }
+  const effectiveRecord = mode === "flamingo" ? null : record;
   const resolved = resolveOrgTheme(effectiveRecord);
   if (resolved.appearance === "light") {
     return { background: resolved.variables.light["--background"]! };
