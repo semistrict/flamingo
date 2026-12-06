@@ -508,8 +508,11 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly importers = new WeakMap<AuthContext, string>();
   private readonly logs: DatabaseLogStore;
   /**
-   * A point-in-time restore is set for this object's next session: the `_keys` this session holds
-   * are about to be replaced, so it does not hand them out for a rewrap.
+   * A point-in-time restore is being set, or is set, for this object's next session: the `_keys`
+   * this session holds are about to be replaced, so it does not hand them out for a rewrap (which
+   * would find them current, and be done). Set before the rollback queues its rewrap and cleared
+   * only if the restore fails to arm; the next session (restored) starts without it. Memory is
+   * enough: if the object restarts before the restore is armed, nothing is restored.
    */
   private restorePending = false;
 
@@ -4949,11 +4952,20 @@ export class DatabaseDO extends DurableObject<Env> {
       snapshot: this.columns.checkpointSnapshot.decodeJson<CheckpointSnapshot>(checkpointId, stored.snapshot_json),
     };
     // The restore brings back `_keys` as they were, possibly wrapped by a provider the organization
-    // has left since: queue the database for a rewrap (first, so a rollback never skips it).
-    await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).enqueueKeyRewrap(meta.databaseId);
+    // has left since: queue the database for a rewrap (first, so a rollback never skips it). Keys
+    // are refused to rewraps from before the call: one run against them would find them current
+    // and dequeue the database, and the restore would then bring back keys with nothing queued.
+    this.restorePending = true;
+    try {
+      await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).enqueueKeyRewrap(meta.databaseId);
+    } catch (err) {
+      this.restorePending = false;
+      throw err;
+    }
+    let armed = false;
     try {
       await this.ctx.storage.onNextSessionRestoreBookmark(row.bookmark);
-      this.restorePending = true;
+      armed = true;
       this.recordAuditSync({
         action: "checkpoint.rollback",
         resourceType: "checkpoint",
@@ -4968,6 +4980,9 @@ export class DatabaseDO extends DurableObject<Env> {
         .catch(() => {});
       return { restored: true, checkpointId, bookmark: row.bookmark };
     } catch (err) {
+      if (armed) throw err;
+      // No restore is armed: this session's keys stay (the snapshot fallback below keeps them).
+      this.restorePending = false;
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes("point-in-time recovery") || !row.snapshot) {
         throw err;
