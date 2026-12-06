@@ -17,8 +17,13 @@ import {
   type LogsWatchInput,
   type LogsWatchResponse,
 } from "@flamingo/protocol";
+import type { ColumnCodec, DataCodec } from "./data-codec.ts";
 
-/** A DatabaseDO's log (see `@flamingo/protocol` logs): bounded SQLite storage plus live followers. */
+/**
+ * A DatabaseDO's log (see `@flamingo/protocol` logs): bounded SQLite storage plus live followers.
+ * Messages, routes, actors and details are encoded by the database's codec (level, source, code
+ * and time stay plaintext), so filtering on them happens on decoded entries.
+ */
 
 export const LOG_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _logs (
@@ -50,12 +55,15 @@ type LogRow = {
   ts: number;
   level: LogLevel;
   source: LogSource;
-  message: string;
+  message: SqlStorageValue;
   code: string | null;
-  route: string | null;
-  actor_json: string | null;
-  details_json: string;
+  route: SqlStorageValue;
+  actor_json: SqlStorageValue;
+  details_json: SqlStorageValue;
 };
+
+/** Rows decoded per step while searching messages (newest first). */
+const SEARCH_STEP_ROWS = 200;
 
 interface LogFilter {
   minLevel?: LogLevel;
@@ -106,43 +114,67 @@ function matches(entry: { level: LogLevel; source: LogSource }, filter: LogFilte
   );
 }
 
-function toEntry(row: LogRow): LogEntry {
-  return {
-    seq: row.seq,
-    ts: new Date(row.ts).toISOString(),
-    level: row.level,
-    source: row.source,
-    message: row.message,
-    code: row.code,
-    route: row.route,
-    actor: row.actor_json ? (JSON.parse(row.actor_json) as AuditActor) : null,
-    details: JSON.parse(row.details_json) as Record<string, unknown>,
-  };
+/** Whether `message` contains `search`, ignoring ASCII case. */
+function messageMatches(message: string, search: string): boolean {
+  const fold = (text: string) => text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  return fold(message).includes(fold(search));
 }
 
 export class DatabaseLogStore {
   readonly #followers = new Set<Follower>();
   /** Page entries each viewer logged in the current minute (in memory: a reset only forgives). */
   readonly #pageBudget = new Map<string, { windowStart: number; used: number; dropped: number }>();
+  readonly #message: ColumnCodec;
+  readonly #route: ColumnCodec;
+  readonly #actor: ColumnCodec;
+  readonly #details: ColumnCodec;
 
-  constructor(private readonly sql: SqlStorage) {}
+  constructor(
+    private readonly sql: SqlStorage,
+    codec: DataCodec,
+  ) {
+    this.#message = codec.column("_logs", "message");
+    this.#route = codec.column("_logs", "route");
+    this.#actor = codec.column("_logs", "actor_json");
+    this.#details = codec.column("_logs", "details_json");
+  }
+
+  #toEntry(row: LogRow): LogEntry {
+    return {
+      seq: row.seq,
+      ts: new Date(row.ts).toISOString(),
+      level: row.level,
+      source: row.source,
+      message: this.#message.decodeText(row.seq, row.message) ?? "",
+      code: row.code,
+      route: this.#route.decodeText(row.seq, row.route),
+      actor: this.#actor.decodeJson<AuditActor>(row.seq, row.actor_json),
+      details: this.#details.decodeJson<Record<string, unknown>>(row.seq, row.details_json) ?? {},
+    };
+  }
 
   /** Record entries (oldest first), drop what retention no longer keeps, and wake followers. */
   append(entries: readonly NewLogEntry[]): void {
     if (entries.length === 0) return;
     const now = Date.now();
     for (const entry of entries) {
+      // Encoded values are bound to the entry's `seq`, which the insert assigns.
+      const { seq } = this.sql
+        .exec<{ seq: number }>(
+          `INSERT INTO _logs (ts, level, source, message, code, details_json) VALUES (?, ?, ?, '', ?, '{}') RETURNING seq`,
+          now,
+          entry.level,
+          entry.source,
+          entry.code ?? null,
+        )
+        .one();
       this.sql.exec(
-        `INSERT INTO _logs (ts, level, source, message, code, route, actor_json, details_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        now,
-        entry.level,
-        entry.source,
-        truncate(entry.message),
-        entry.code ?? null,
-        entry.route ?? null,
-        entry.actor ? JSON.stringify(entry.actor) : null,
-        JSON.stringify(entry.details ?? {}),
+        "UPDATE _logs SET message = ?, route = ?, actor_json = ?, details_json = ? WHERE seq = ?",
+        this.#message.encodeText(seq, truncate(entry.message)),
+        this.#route.encodeText(seq, entry.route ?? null),
+        this.#actor.encodeJson(seq, entry.actor ?? null),
+        this.#details.encodeJson(seq, entry.details ?? {}),
+        seq,
       );
     }
     const lastSeq = this.lastSeq();
@@ -188,29 +220,37 @@ export class DatabaseLogStore {
   query(input: LogsQueryInput): LogsQueryResponse {
     const q = parseInput(LogsQuerySchema, input);
     const { where, params } = filterSql(q);
-    if (q.search) {
-      where.push("instr(lower(message), lower(?)) > 0");
-      params.push(q.search);
-    }
     if (q.since) {
       where.push("ts >= ?");
       params.push(Date.parse(q.since));
     }
-    if (q.beforeSeq) {
-      where.push("seq < ?");
-      params.push(q.beforeSeq);
+    // Newest first, `limit + 1` matches (the extra one says whether there are more). A message
+    // search reads on through decoded entries, a step at a time, until it has them.
+    const matched: LogEntry[] = [];
+    for (let beforeSeq = q.beforeSeq || null; matched.length <= q.limit; ) {
+      const step = beforeSeq === null ? [] : ["seq < ?"];
+      const stepParams = beforeSeq === null ? [] : [beforeSeq];
+      const conditions = [...where, ...step];
+      const take = q.search ? SEARCH_STEP_ROWS : q.limit + 1 - matched.length;
+      const rows = this.sql
+        .exec<LogRow>(
+          `SELECT * FROM _logs ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""} ORDER BY seq DESC LIMIT ?`,
+          ...([...params, ...stepParams] as SqlStorageValue[]),
+          take,
+        )
+        .toArray();
+      for (const row of rows) {
+        const entry = this.#toEntry(row);
+        if (!q.search || messageMatches(entry.message, q.search)) matched.push(entry);
+        if (matched.length > q.limit) break;
+      }
+      if (rows.length < take) break;
+      beforeSeq = rows.at(-1)!.seq;
     }
-    const rows = this.sql
-      .exec<LogRow>(
-        `SELECT * FROM _logs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY seq DESC LIMIT ?`,
-        ...(params as SqlStorageValue[]),
-        q.limit + 1,
-      )
-      .toArray();
-    const entries = rows.slice(0, q.limit).map(toEntry);
+    const entries = matched.slice(0, q.limit);
     return {
       entries,
-      nextBeforeSeq: rows.length > q.limit ? entries.at(-1)!.seq : null,
+      nextBeforeSeq: matched.length > q.limit ? entries.at(-1)!.seq : null,
       lastSeq: this.lastSeq(),
     };
   }
@@ -226,7 +266,7 @@ export class DatabaseLogStore {
       return this.sql
         .exec<LogRow>(`SELECT * FROM _logs WHERE ${where.join(" AND ")} ORDER BY seq ASC LIMIT ?`, ...(params as SqlStorageValue[]), w.maxEntries)
         .toArray()
-        .map(toEntry);
+        .map((row) => this.#toEntry(row));
     };
     let entries = read();
     if (entries.length === 0 && w.timeoutMs > 0) {

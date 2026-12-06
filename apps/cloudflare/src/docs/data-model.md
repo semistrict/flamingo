@@ -198,6 +198,8 @@ Equality indexes are declared with `indexedFields` (above). You can also opt spe
 
 Search queries follow the same Security Rules as every other query: every document a search matches must satisfy `allow list`, so combine `search`/`vector` with a `where` filter that your rules require.
 
+> **Encrypted databases:** in a database whose organization protects it with its own key ([encryption](/docs/encryption)), document data is encrypted, equality indexes store keyed hashes instead of values, and queries behave exactly the same, with one exception: **full-text search is not available** (a full-text index would store words in plaintext). `rules_apply` refuses `fullTextFields` there (`INVALID_RULES`) and `search` queries fail with `INVALID_QUERY`; vector search keeps working. Document ids, paths, collection names and declared field names stay readable, so keep personal data out of them.
+
 ### Full-Text Search (BM25 Ranking)
 
 Search across opted-in `fullTextFields` (supports phrases `"token refresh"` and prefix matching `refres*`), optionally combined with `where`, `collectionGroup: true`, or `recursive: true`:

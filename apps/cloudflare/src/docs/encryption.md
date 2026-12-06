@@ -7,15 +7,56 @@ Every Flamingo database has its own random 256-bit **data key**. The data key se
 | `platform` (default) | Flamingo: a key derived per organization from the deployment's master secret | Nothing to do |
 | `aws-kms` | You: a symmetric key in your own AWS KMS | [Set up below](#set-up-your-own-aws-kms-key) |
 
-With your own key, Flamingo cannot unwrap a database's data key without asking your KMS key, every time it loads it. Disable the key or take away Flamingo's access and your databases' protected values become unreadable within minutes ([revocation](#revoking-access)). Every use shows up in your CloudTrail with the organization, database and key id as encryption context.
+With your own key, Flamingo cannot unwrap a database's data key without asking your KMS key, every time it loads it. Disable the key or take away Flamingo's access and your databases' data becomes unreadable within minutes ([revocation](#revoking-access)). Every use shows up in your CloudTrail with the organization, database and key id as encryption context.
 
 ## What the data key protects
+
+In every database:
 
 - **`$secret` values**: write-only fields such as API keys and OAuth client secrets ([outside APIs](/docs/page-apis)).
 - **OAuth tokens** Flamingo stores for outside APIs (each viewer's or the installer's connection).
 - **Identity keys**: the database's `$identity` seal key and signing key, and each AgentSession's signing key. Without them Flamingo can neither mint nor verify `$identity` values.
 
-Not yet covered by your key: document bodies, index values, the change log, database logs, and files (`$asset` objects in object storage). They are encrypted at rest by the hosting platform, but not with your key. This page will list them as they are added.
+In a database whose data key your own key wraps, also its **record data**. Each value is sealed with AES-256-GCM under the data key, bound to where it is stored (a value copied to another document or column fails to open), and records the id of the data key that sealed it:
+
+| What | Encrypted |
+| :--- | :--- |
+| Documents | the whole body (`data`), and the `createdBy` / `updatedBy` stamps |
+| Equality indexes (`indexedFields`) | values are replaced by keyed hashes (HMAC-SHA-256 of the field, the value's type and the value): no value is stored, and lookups hash the queried value the same way |
+| Vector indexes (`vectorFields`) | every stored vector |
+| Change history (LiveQuery and `records_watch` replay) | each change's document before and after |
+| Idempotency | the stored response replayed for a retried request |
+| Checkpoints | the snapshot, and the checkpoint label |
+| Database logs | message, route, actor and details (level, source, code and time stay readable) |
+| Audit log of the database | resource name, actor (name, details) and details |
+| AgentSessions | `metadata` |
+| LiveQuery | each subscription's filter, and each connection's caller |
+| Files | the file name (the file's contents in object storage are not covered yet, see below) |
+| Secret requests | the label shown to the person entering the secret |
+
+What stays readable, so the database can route, order and account for your data without decrypting it: **document ids and paths, collection names, field names declared in `indexedFields`, `vectorFields` or `fullTextFields`, versions, timestamps, owner and session ids, `$ref` edges between documents, sizes and counters**, database roles, the rules bundle (Security Rules source and field settings), installed extensions, member and agent ids and names, file types, sizes and content hashes, and the database's name. Choose ids and collection names accordingly: never put personal or secret data in them.
+
+Not covered by your key yet: **files** (`$asset` objects in object storage). They are encrypted at rest by the hosting platform, but not with your key. A database whose data key the platform key wraps stores its record data the same way, encrypted at rest by the hosting platform only.
+
+### Queries work the same
+
+Encryption happens inside each database: a query decodes each candidate document, filters, checks Security Rules and sorts exactly as in any database, with the same results, limits (the [5,000-document scan cap](/docs/data-model)), `explain` output and errors. Equality filters on `indexedFields` are served from the hashed index as before.
+
+The one exception: **full-text search is not available** in a database that encrypts its data, since a full-text index stores the words of every indexed field in plaintext.
+
+- `rules_plan` reports a bundle with `fullTextFields` as invalid and `rules_apply` refuses it (`INVALID_RULES`, with a diagnostic per entry).
+- A query with `search` fails with `INVALID_QUERY` and a hint: filter with `where` instead, or use vector search.
+- When a database starts encrypting its data, its existing full-text entries are deleted. A bundle applied earlier keeps its `fullTextFields` but nothing is indexed for them. Copying a template or database into a database that encrypts its data leaves `fullTextFields` out.
+- **Vector search keeps working**: vectors are decrypted and scored inside the database.
+
+### Turning it on for existing databases
+
+A database starts encrypting its data when its data key is first wrapped by your key: at creation if your organization already uses its own key, or when the [rewrap](#6-turn-it-on) moves it to your key. From that moment every new value is encrypted, and the database re-encrypts what it already held, in small batches in the background:
+
+- Everything keeps working meanwhile: encrypted and not-yet-encrypted rows are read side by side. Equality queries scan their collection (within the scan cap) until the index has been rebuilt as keyed hashes, which happens as soon as every row is encrypted.
+- `org_encryption_get` shows `status: "encrypting"` and `dataEncryption.pending`: each database still re-encrypting, with `remainingRows` and the `lastError` of its last attempt (for example when your key refused). When every database is done, `status` is `"active"`.
+
+Encryption is permanent for a database: if your organization goes back to the platform key with `org_encryption_remove`, its data key is rewrapped under the platform key and its data stays encrypted. Restoring a checkpoint taken before encryption was turned on restores its documents encrypted, and rebuilds the index to match.
 
 ## Set up your own AWS KMS key
 
@@ -119,7 +160,7 @@ An organization **admin** (`org:manage`) calls:
 
 Pass `audience` if your identity provider uses another client ID than `sts.amazonaws.com`. Flamingo first proves the setup works: it assumes the role, then encrypts and decrypts a throwaway value with your key. If any step fails nothing is saved, and the error (`ENCRYPTION_KEY_ACCESS_DENIED` or `ENCRYPTION_KEY_UNAVAILABLE`) says what AWS answered.
 
-Once saved, new databases get data keys wrapped by your key, and Flamingo **rewraps** every existing database's data key in the background: it unwraps the data key with the previous provider and wraps it with yours. Your data is never re-encrypted, only the small data key. `org_encryption_get` shows `status: "rewrapping"` with `rewrap.pending` (and each database's `lastError`) until every database has moved, then `status: "active"`. A database in use moves within 5 minutes even before the background rewrap reaches it.
+Once saved, new databases get data keys wrapped by your key, and Flamingo **rewraps** every existing database's data key in the background: it unwraps the data key with the previous provider and wraps it with yours. `org_encryption_get` shows `status: "rewrapping"` with `rewrap.pending` (and each database's `lastError`) until every database has moved. A database in use moves within 5 minutes even before the background rewrap reaches it. Each database then [re-encrypts the data it already held](#turning-it-on-for-existing-databases) (`status: "encrypting"`), and finally `status` is `"active"`.
 
 Every change is recorded in the organization audit log (`org.encryption.set`, `org.encryption.remove`), without key material.
 
@@ -131,7 +172,7 @@ Any of these cuts Flamingo off from your key:
 - remove the statement from the key policy;
 - change the role's trust policy, or delete the role.
 
-Each database keeps an unwrapped data key in memory for at most **5 minutes** before unwrapping it again through your key. So within 5 minutes of disabling the key, or of changing the key policy (allow for KMS's own propagation delay), every database stops being able to read `$secret` values and OAuth tokens and to mint or verify `$identity` values. Those calls fail with `ENCRYPTION_KEY_ACCESS_DENIED`. A trust policy change only stops *new* sessions: temporary credentials Flamingo already holds stay valid for up to 15 minutes, so allow up to 20 minutes for that route. Other data (documents, files) is not protected by your key yet ([see above](#what-the-data-key-protects)).
+Each database keeps an unwrapped data key in memory for at most **5 minutes** before unwrapping it again through your key. So within 5 minutes of disabling the key, or of changing the key policy (allow for KMS's own propagation delay), every database stops being able to read `$secret` values and OAuth tokens and to mint or verify `$identity` values, and every database that encrypts its data stops serving it: reads, queries, writes, LiveQuery subscriptions (an `error` frame), `records_watch` and its background work all fail with `ENCRYPTION_KEY_ACCESS_DENIED` (or `ENCRYPTION_KEY_UNAVAILABLE` while AWS cannot be reached) and return no data. Nothing falls back to plaintext, and nothing is written while the key is unusable (failed calls are not logged either, since the log is encrypted too). Deleting a database and moving keys between providers keep working. A trust policy change only stops *new* sessions: temporary credentials Flamingo already holds stay valid for up to 15 minutes, so allow up to 20 minutes for that route. Files in object storage are not protected by your key yet ([see above](#what-the-data-key-protects)).
 
 Restoring access (re-enabling the key, restoring the policy) restores service within the same window; nothing is lost. **Deleting** the key after its waiting period makes everything sealed under it permanently unreadable, Flamingo included.
 
@@ -139,8 +180,8 @@ Restoring access (re-enabling the key, restoring the policy) restores service wi
 
 - **Your KMS key**: turn on automatic rotation in KMS whenever you like. KMS keeps the earlier key material for decryption and the key ARN stays the same, so Flamingo needs no change.
 - **Another KMS key**: call `org_encryption_set` with the new key ARN. Databases are rewrapped as above. Keep the old key enabled, with its policy in place, until `org_encryption_get` shows `status: "active"`.
-- **Back to the platform key**: `org_encryption_remove`. The same rewrap runs in reverse, and the old key must stay usable until it completes.
-- **Data keys**: each value records the id of the data key that sealed it, so data keys can be rotated without rewriting existing values. This release does not offer a data key rotation command yet.
+- **Back to the platform key**: `org_encryption_remove`. The same rewrap runs in reverse, and the old key must stay usable until it completes. Databases that encrypt their data keep doing so, under the platform-wrapped data key.
+- **Data keys**: each value records the id of the data key that sealed it, so data keys can be rotated without rewriting existing values (a database reads values sealed under any of its keys). This release does not offer a data key rotation command yet.
 
 ## Errors
 

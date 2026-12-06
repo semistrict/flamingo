@@ -50,7 +50,7 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | `API_NOT_CONNECTED` | 409 | No | An OAuth outside API (`flamingo:apis`) has no connection for this viewer; connect with `site.apis.connect(apiId)` |
 | `UPSTREAM_UNAVAILABLE` | 502 | Yes | An outside API, the npm CDN, or Google Fonts could not be reached |
 | `ENCRYPTION_KEY_UNAVAILABLE` | 503 | Yes | Your organization's own KMS key could not be reached (outage, timeout, throttling); `details: { provider, keyRef }`. Retry with backoff. See [Encryption Keys](/docs/encryption) |
-| `ENCRYPTION_KEY_ACCESS_DENIED` | 403 | No | Your organization's own KMS key refused Flamingo (access denied, disabled, pending deletion, not found, or the role does not trust Flamingo); `details: { provider, keyRef }`. Fix the key or role, then retry. See [Encryption Keys](/docs/encryption) |
+| `ENCRYPTION_KEY_ACCESS_DENIED` | 403 | No | Your organization's own KMS key refused Flamingo (access denied, disabled, pending deletion, not found, or the role does not trust Flamingo); `details: { provider, keyRef }`. A database protected by that key returns no data until access is restored. Fix the key or role, then retry. See [Encryption Keys](/docs/encryption) |
 
 ## Operation Accounting & Quotas
 

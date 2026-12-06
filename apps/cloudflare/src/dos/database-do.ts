@@ -63,6 +63,7 @@ import {
   type QueryRequest,
   type QueryWhere,
   type QueryResponse,
+  type RulesDiagnostic,
   type ReadRecordAssetInput,
   type ReadRecordAssetResult,
   ReadRecordAssetInputSchema,
@@ -110,7 +111,9 @@ import {
   extractAssetIds,
   extractFullTextValue,
   extractIndexEntries,
+  HASHED_INDEX_VALUE_TYPE,
   INDEX_FORMAT_VERSION,
+  type IndexKeyHasher,
   type IndexLookup,
   planIndexLookup,
   type QueryScope,
@@ -151,15 +154,19 @@ import type { Env } from "../env.ts";
 import { mintAssetDownloadUrl, mintAssetUploadUrl } from "../asset-urls.ts";
 import { jsonError } from "../http.ts";
 import { listOrgExtensions } from "../extensions.ts";
-import { preserveFlamingoErrors } from "./rpc-errors.ts";
+import { defineEntryPoints } from "./entry-points.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
-import { DatabaseKeyring, KEY_TABLES_SQL } from "./database-keyring.ts";
+import { DatabaseKeyring, KEY_TABLES_SQL, LEGACY_KEY_ID } from "./database-keyring.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import type { WrappedDataKey } from "./org-encryption.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
+import { DataCodec, type ColumnCodec } from "./data-codec.ts";
+import { DataEncryption, type DataEncryptionStatus } from "./data-encryption.ts";
+import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow } from "./record-store.ts";
+import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
 import {
   apiBinding,
   INSTALLER_PRINCIPAL,
@@ -252,6 +259,18 @@ interface QueryPage {
   rulesChecked: number;
   rowsScanned: number;
   indexUsed: string;
+}
+
+/** What a checkpoint stores (one value, sealed when the database encrypts its data). */
+interface CheckpointSnapshot {
+  /** Plaintext bodies, whatever form they were stored in. */
+  records: PlainRecordRow[];
+  refs: Array<Record<string, SqlStorageValue>>;
+  rules: Array<Record<string, SqlStorageValue>>;
+  dbRoles: Array<Record<string, SqlStorageValue>>;
+  /** Absent in checkpoints taken before `$secret` fields existed. */
+  secrets?: Array<Record<string, SqlStorageValue>>;
+  apiConnections?: Array<Record<string, SqlStorageValue>>;
 }
 
 interface WsAttachment {
@@ -347,7 +366,6 @@ const DEFAULT_LEASE_OPS = 5_000;
 const ASSET_STAGING_TTL_MS = 15 * 60 * 1000;
 const ASSET_ORPHAN_GRACE_MS = 60 * 60 * 1000;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
-const CHANGE_LOG_KEEP = 500;
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
 const DEFAULT_SUB_MAX_EVENTS_PER_SEC = 250;
 const SUB_RATE_WINDOW_MS = 1_000;
@@ -374,6 +392,12 @@ interface SubRateState {
 const UNLOGGED_METHODS = new Set(["queryLogs", "watchLogs", "recordPageLogs", "recordApiFailure"]);
 /** Methods serving outside API calls (`flamingo:apis`): their failures are logged as `api`. */
 const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "storeApiConnection", "disconnectApi"]);
+/**
+ * Entries that run without the database's data keys (they read and write nothing encrypted), so
+ * moving keys between providers, deleting a database and copy bookkeeping keep working while the
+ * organization's key provider refuses or cannot be reached.
+ */
+const KEYLESS_ENTRIES = ["purgeAllData", "listWrappedKeys", "replaceWrappedKey", "dataEncryptionStatus", "importState", "cancelImport"];
 
 function isAuthContext(value: unknown): value is AuthContext {
   if (!value || typeof value !== "object") return false;
@@ -416,6 +440,24 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly keyring: DatabaseKeyring;
   private readonly keyMaterial: DatabaseKeyMaterial;
   private readonly secretStore: SecretStore;
+  /** Whether this database encrypts its data, and re-encrypting existing rows when it starts to. */
+  private readonly dataEncryption: DataEncryption;
+  /** Encodes every column holding document content or user-supplied text. */
+  private readonly codec: DataCodec;
+  private readonly records: RecordStore;
+  private readonly changeLog: ChangeLog;
+  private readonly columns: {
+    idempotencyResponse: ColumnCodec;
+    sessionMetadata: ColumnCodec;
+    subscriptionQueryHash: ColumnCodec;
+    subscriptionFilter: ColumnCodec;
+    socketAuth: ColumnCodec;
+    assetFilename: ColumnCodec;
+    checkpointLabel: ColumnCodec;
+    checkpointSnapshot: ColumnCodec;
+    secretRequestLabel: ColumnCodec;
+    audit: Record<"resource_name" | "actor_name" | "agent_name" | "actor_json" | "details_json", ColumnCodec>;
+  };
   private readonly apiRefreshes = new Map<string, Promise<ApiCallPlan | null>>();
   private readonly pageApis: PageApiStore;
   private readonly subRateState = new Map<string, SubRateState>();
@@ -435,27 +477,64 @@ export class DatabaseDO extends DurableObject<Env> {
       org: (scope) => env.ORG_DO.getByName(doNames.org(scope.orgId)),
       scope: () => this.getMetaOrThrow(),
       masterSecret: env.SECRETS_KEY,
+      onKeyStoredSync: (provider) => this.dataEncryption.noteKeySync(provider),
     });
+    const meta = {
+      get: (key: string) => this.getMetaValue(key),
+      set: (key: string, value: string) => this.setMetaValue(key, value),
+      delete: (key: string) => void ctx.storage.sql.exec("DELETE FROM _meta WHERE k = ?", key),
+    };
     this.keyMaterial = new DatabaseKeyMaterial({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
       keyring: this.keyring,
-      meta: {
-        get: (key) => this.getMetaValue(key),
-        set: (key, value) => this.setMetaValue(key, value),
-        delete: (key) => void ctx.storage.sql.exec("DELETE FROM _meta WHERE k = ?", key),
-      },
+      meta,
     });
+    this.dataEncryption = new DataEncryption({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      meta,
+      keyring: this.keyring,
+      codec: () => this.codec,
+      initialized: () => this.getMetaValue("org_id") !== null,
+      onTurnedOnSync: () => this.onDataEncryptionTurnedOnSync(),
+    });
+    this.codec = new DataCodec({ keys: this.keyring, encrypting: () => this.dataEncryption.encryptsSync() });
+    this.records = new RecordStore(ctx.storage.sql, this.codec);
+    this.changeLog = new ChangeLog(ctx.storage.sql, this.codec);
+    const column = (table: string, name: string) => this.codec.column(table, name);
+    this.columns = {
+      idempotencyResponse: column("_idempotency", "response_json"),
+      sessionMetadata: column("_sessions", "metadata_json"),
+      subscriptionQueryHash: column("_live_subscriptions", "query_hash"),
+      subscriptionFilter: column("_live_subscriptions", "filter_json"),
+      socketAuth: column("_live_sockets", "auth_json"),
+      assetFilename: column("_assets", "filename"),
+      checkpointLabel: column("_checkpoints", "label"),
+      checkpointSnapshot: column("_checkpoints", "snapshot_json"),
+      secretRequestLabel: column("_secret_requests", "label"),
+      audit: {
+        resource_name: column("_audit_log", "resource_name"),
+        actor_name: column("_audit_log", "actor_name"),
+        agent_name: column("_audit_log", "agent_name"),
+        actor_json: column("_audit_log", "actor_json"),
+        details_json: column("_audit_log", "details_json"),
+      },
+    };
     this.secretStore = new SecretStore(ctx.storage.sql, this.keyring);
-    this.logs = new DatabaseLogStore(ctx.storage.sql);
-    this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, (row) =>
-      this.rowToRecord(row as unknown as Parameters<DatabaseDO["rowToRecord"]>[0]),
+    this.logs = new DatabaseLogStore(ctx.storage.sql, this.codec);
+    this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, () =>
+      this.records
+        .whereSync("collection_path = ?", [RESERVED_APIS_COLLECTION], { orderBy: "path" })
+        .map((record) => this.hydrateLiveParticipants(record)),
     );
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(KEY_TABLES_SQL);
       this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
       this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
       this.ctx.storage.sql.exec(LOG_TABLES_SQL);
+      this.ctx.storage.sql.exec(RECORD_TABLES_SQL);
+      this.ctx.storage.sql.exec(CHANGE_LOG_TABLES_SQL);
       addMissingColumns(this.ctx.storage.sql, PAGE_API_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, SECRET_COLUMN_MIGRATIONS);
       this.ctx.storage.sql.exec(`
@@ -490,23 +569,6 @@ export class DatabaseDO extends DurableObject<Env> {
           version INTEGER NOT NULL DEFAULT 1,
           updated_at TEXT NOT NULL
         );
-
-        CREATE TABLE IF NOT EXISTS _records (
-          collection_path TEXT NOT NULL,
-          collection_name TEXT NOT NULL,
-          id TEXT NOT NULL,
-          path TEXT NOT NULL UNIQUE,
-          version INTEGER NOT NULL DEFAULT 1,
-          data_json TEXT NOT NULL,
-          owner_id TEXT,
-          session_id TEXT,
-          created_by_json TEXT,
-          updated_by_json TEXT,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          PRIMARY KEY (collection_path, id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_records_col_name ON _records (collection_name, id);
 
         CREATE TABLE IF NOT EXISTS _index_entries (
           collection_path TEXT NOT NULL,
@@ -602,15 +664,6 @@ export class DatabaseDO extends DurableObject<Env> {
         );
         CREATE INDEX IF NOT EXISTS idx_vec_col_field ON _vector_entries (collection_path, field);
         CREATE INDEX IF NOT EXISTS idx_vec_cg_field ON _vector_entries (collection_name, field);
-
-        CREATE TABLE IF NOT EXISTS _change_log (
-          seq INTEGER PRIMARY KEY,
-          collection_path TEXT NOT NULL,
-          collection_name TEXT NOT NULL,
-          before_json TEXT,
-          after_json TEXT,
-          ts INTEGER NOT NULL
-        );
 
         CREATE TABLE IF NOT EXISTS _usage_outbox (
           event_id TEXT PRIMARY KEY,
@@ -829,7 +882,7 @@ export class DatabaseDO extends DurableObject<Env> {
       this.setMetaValue("quota_hard_limit", "1");
       this.setMetaValue("quota_resets_at", now);
       this.setMetaValue("rules_version", "1");
-      this.setMetaValue("index_format", String(INDEX_FORMAT_VERSION));
+      this.setMetaValue("index_format", this.expectedIndexFormatSync());
       if (input.importToken) this.setMetaValue("import_token", input.importToken);
       for (const [key, value] of identityKeys) this.setMetaValue(key, value);
 
@@ -1610,7 +1663,7 @@ export class DatabaseDO extends DurableObject<Env> {
   async exportTemplateManifest(): Promise<DatabaseCopyManifest> {
     const meta = this.getMetaOrThrow();
     this.assertNotImportingSync(null);
-    assertTemplateCopyable(this.ctx.storage.sql, meta.databaseId);
+    assertTemplateCopyable(this.records, meta.databaseId);
     return this.copyManifestSync(meta, "template");
   }
 
@@ -1636,7 +1689,7 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   private copyManifestSync(meta: DbMeta, kind: DatabaseCopyKind): DatabaseCopyManifest {
-    const records = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _records").toArray()[0]!.n;
+    const records = this.records.countSync();
     const { bundle } = this.loadRulesSync();
     return {
       kind,
@@ -1651,7 +1704,7 @@ export class DatabaseDO extends DurableObject<Env> {
   /** The page after `cursor` of this database's documents, read by a copy being filled from it. */
   async exportCopyPage(cursor: string | null): Promise<DatabaseCopyPage> {
     this.getMetaOrThrow();
-    return readCopyPage(this.ctx.storage.sql, cursor);
+    return readCopyPage(this.records, { sql: this.ctx.storage.sql, filenames: this.columns.assetFilename }, cursor);
   }
 
   /**
@@ -1690,11 +1743,12 @@ export class DatabaseDO extends DurableObject<Env> {
   private async copyFrom(auth: AuthContext, manifest: DatabaseCopyManifest): Promise<DatabaseCopyResult> {
     const meta = this.assertOrg(auth);
     this.assertDeveloper(auth, "fill this database with a copy");
-    const existing = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _records").toArray()[0];
-    if (existing && existing.n > 0) {
+    if (this.records.countSync() > 0) {
       throw new FlamingoError("INVALID_QUERY", "Only an empty database can be filled with a copy.");
     }
-    await this.rulesApply(auth, manifest.bundle);
+    // A database that encrypts its data keeps no full-text index (it would store words in plaintext).
+    const bundle = this.dataEncryption.encryptsSync() ? { ...manifest.bundle, fullTextFields: [] } : manifest.bundle;
+    await this.rulesApply(auth, bundle);
     for (const extension of manifest.extensions) {
       await this.installExtension(auth, extension);
     }
@@ -1747,7 +1801,7 @@ export class DatabaseDO extends DurableObject<Env> {
        VALUES (?, ?, 'committed', ?, ?, ?, ?, 0, NULL, NULL, ?)`,
       asset.id,
       objectKey,
-      asset.filename,
+      this.columns.assetFilename.encodeText(asset.id, asset.filename),
       asset.mimeType,
       asset.sizeBytes,
       asset.sha256,
@@ -1783,6 +1837,10 @@ export class DatabaseDO extends DurableObject<Env> {
     if (!prepared.ok) {
       return { valid: false, diagnostics: prepared.diagnostics, indexCount: 0, indexedFieldCount: 0 };
     }
+    const refused = this.unsupportedFieldSettingsSync(prepared.bundle);
+    if (refused.length > 0) {
+      return { valid: false, diagnostics: refused, indexCount: 0, indexedFieldCount: 0 };
+    }
     return {
       valid: true,
       diagnostics: [],
@@ -1807,6 +1865,13 @@ export class DatabaseDO extends DurableObject<Env> {
         { details: { diagnostics: prepared.diagnostics } },
       );
     }
+    const refused = this.unsupportedFieldSettingsSync(prepared.bundle);
+    if (refused.length > 0) {
+      throw new FlamingoError("INVALID_RULES", refused.map(formatDiagnostic).join("; "), {
+        details: { diagnostics: refused },
+        hint: "Remove fullTextFields from the bundle; indexedFields and vectorFields keep working in a database that encrypts its data.",
+      });
+    }
     const serialized = serializeRulesBundle(prepared.bundle);
     const reqHash = opts?.idempotencyKey ? await sha256Hex(serialized) : null;
     const now = new Date().toISOString();
@@ -1830,6 +1895,19 @@ export class DatabaseDO extends DurableObject<Env> {
     // it can never hold a rules change back. Until it completes, queries scan instead.
     this.rebuildStaleIndexesSync();
     return result;
+  }
+
+  /**
+   * Field settings this database cannot honour: one that encrypts its data keeps no full-text
+   * index, since FTS5 stores the words of every indexed field in plaintext.
+   */
+  private unsupportedFieldSettingsSync(bundle: PreparedRulesBundle): RulesDiagnostic[] {
+    if (!this.dataEncryption.encryptsSync()) return [];
+    return bundle.fullTextFields.map((spec, i) => ({
+      message:
+        `fullTextFields.${i} ('${spec.match}'): full-text search is not available in this database. It encrypts its data ` +
+        "with its organization's customer-managed key, and a full-text index would store the words of every indexed field in plaintext.",
+    }));
   }
 
   private applyRulesBundleSync(
@@ -2051,7 +2129,7 @@ export class DatabaseDO extends DurableObject<Env> {
       .exec<{
         checkpoint_id: string;
         bookmark: string;
-        label: string | null;
+        label: SqlStorageValue;
         created_at: string;
       }>(
         "SELECT checkpoint_id, bookmark, label, created_at FROM _checkpoints ORDER BY created_at DESC LIMIT 25",
@@ -2060,14 +2138,14 @@ export class DatabaseDO extends DurableObject<Env> {
       .map((c) => ({
         checkpointId: c.checkpoint_id,
         bookmark: c.bookmark,
-        label: c.label,
+        label: this.columns.checkpointLabel.decodeText(c.checkpoint_id, c.label),
         createdAt: c.created_at,
       }));
 
     const assets = this.ctx.storage.sql
       .exec<{
         id: string;
-        filename: string;
+        filename: SqlStorageValue;
         mime_type: string;
         size_bytes: number;
         status: string;
@@ -2079,7 +2157,7 @@ export class DatabaseDO extends DurableObject<Env> {
       .toArray()
       .map((a) => ({
         id: a.id,
-        filename: a.filename,
+        filename: this.columns.assetFilename.decodeText(a.id, a.filename) ?? "",
         mimeType: a.mime_type,
         sizeBytes: Number(a.size_bytes),
         status: a.status,
@@ -2149,7 +2227,7 @@ export class DatabaseDO extends DurableObject<Env> {
       id,
       input.agentId,
       JSON.stringify(participants),
-      JSON.stringify(metadata),
+      this.columns.sessionMetadata.encodeJson(id, metadata),
       JSON.stringify(keypair.publicKeyJwk),
       privateKeySealed,
       now,
@@ -2173,11 +2251,11 @@ export class DatabaseDO extends DurableObject<Env> {
     const cached = this.socketAuthCache.get(att.socketId);
     if (cached) return cached;
     const row = this.ctx.storage.sql
-      .exec<{ auth_json: string }>("SELECT auth_json FROM _live_sockets WHERE socket_id = ?", att.socketId)
+      .exec<{ auth_json: SqlStorageValue }>("SELECT auth_json FROM _live_sockets WHERE socket_id = ?", att.socketId)
       .toArray()[0];
     if (!row) return null;
-    const auth = JSON.parse(row.auth_json) as AuthContext;
-    if (!isAuthenticatedOrgMember(auth) || auth.orgId !== att.orgId) return null;
+    const auth = this.columns.socketAuth.decodeJson<AuthContext>(att.socketId, row.auth_json);
+    if (!auth || !isAuthenticatedOrgMember(auth) || auth.orgId !== att.orgId) return null;
     this.socketAuthCache.set(att.socketId, auth);
     return auth;
   }
@@ -2218,7 +2296,7 @@ export class DatabaseDO extends DurableObject<Env> {
         agent_id: string;
         participants_json: string;
         status: string;
-        metadata_json: string;
+        metadata_json: SqlStorageValue;
         public_key_jwk: string;
         created_at: string;
         updated_at: string;
@@ -2230,7 +2308,7 @@ export class DatabaseDO extends DurableObject<Env> {
       agentId: row.agent_id,
       participants: JSON.parse(row.participants_json) as string[],
       status: row.status as AgentSessionRecord["status"],
-      metadata: JSON.parse(row.metadata_json) as Record<string, unknown>,
+      metadata: this.columns.sessionMetadata.decodeJson<Record<string, unknown>>(row.id, row.metadata_json) ?? {},
       publicKeyJwk: JSON.parse(row.public_key_jwk) as Record<string, unknown>,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -2550,7 +2628,7 @@ export class DatabaseDO extends DurableObject<Env> {
          VALUES (?, ?, 'staging', ?, ?, ?, ?, 0, ?, NULL, ?)`,
         assetId,
         objectKey,
-        req.filename,
+        this.columns.assetFilename.encodeText(assetId, req.filename),
         req.mimeType,
         req.sizeBytes,
         req.sha256 ?? null,
@@ -2593,7 +2671,7 @@ export class DatabaseDO extends DurableObject<Env> {
          VALUES (?, ?, 'staged_verified', ?, ?, ?, ?, 0, ?, NULL, ?)`,
         input.assetId,
         input.objectKey,
-        input.filename,
+        this.columns.assetFilename.encodeText(input.assetId, input.filename),
         input.mimeType,
         input.sizeBytes,
         input.sha256,
@@ -2632,27 +2710,10 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     const input = parsedInput.data;
     const parsedPath = parseDocumentPath(input.path);
-    const row = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        path: string;
-        collection_path: string;
-        version: number;
-        data_json: string;
-        owner_id: string | null;
-        session_id: string | null;
-        created_by_json: string | null;
-        updated_by_json: string | null;
-        created_at: string;
-        updated_at: string;
-      }>("SELECT * FROM _records WHERE path = ?", parsedPath.documentPath)
-      .toArray()[0];
-
-    if (!row) {
+    const rec = this.getRecordSync(parsedPath.documentPath);
+    if (!rec) {
       throw new FlamingoError("NOT_FOUND", `Record '${parsedPath.documentPath}' not found.`);
     }
-
-    const rec = this.rowToRecord(row);
     this.rules().assertAllowed({ method: "get", path: rec.path, auth: hydrated, resource: rec });
 
     const assetId = getAssetIdAtField(rec.data, input.field);
@@ -2663,15 +2724,7 @@ export class DatabaseDO extends DurableObject<Env> {
       );
     }
 
-    const assetRow = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        object_key: string;
-        filename: string;
-        mime_type: string;
-        size_bytes: number;
-      }>("SELECT id, object_key, filename, mime_type, size_bytes FROM _assets WHERE id = ?", assetId)
-      .toArray()[0];
+    const assetRow = this.editableAssetRowSync(assetId);
 
     if (!assetRow) {
       throw new FlamingoError("NOT_FOUND", `Asset '${assetId}' not found.`);
@@ -2735,33 +2788,17 @@ export class DatabaseDO extends DurableObject<Env> {
     const input = parsedInput.data;
     const parsedPath = parseDocumentPath(input.path);
 
-    const row = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        path: string;
-        collection_path: string;
-        version: number;
-        data_json: string;
-        owner_id: string | null;
-        session_id: string | null;
-        created_by_json: string | null;
-        updated_by_json: string | null;
-        created_at: string;
-        updated_at: string;
-      }>("SELECT * FROM _records WHERE path = ?", parsedPath.documentPath)
-      .toArray()[0];
-
-    if (!row) {
+    const existingRec = this.getRecordSync(parsedPath.documentPath);
+    if (!existingRec) {
       throw new FlamingoError("NOT_FOUND", `Record '${parsedPath.documentPath}' not found.`);
     }
-    if (input.ifVersion !== undefined && row.version !== input.ifVersion) {
+    if (input.ifVersion !== undefined && existingRec.version !== input.ifVersion) {
       throw new FlamingoError(
         "VERSION_CONFLICT",
-        `Version mismatch on '${parsedPath.documentPath}': expected v${input.ifVersion}, found v${row.version}.`,
+        `Version mismatch on '${parsedPath.documentPath}': expected v${input.ifVersion}, found v${existingRec.version}.`,
       );
     }
 
-    const existingRec = this.rowToRecord(row);
     // Fail fast before uploading; `updateRecord` re-authorizes with the final document data.
     this.rules().assertAllowed({
       method: "update",
@@ -2779,18 +2816,7 @@ export class DatabaseDO extends DurableObject<Env> {
       );
     }
 
-    const assetRow = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        object_key: string;
-        filename: string;
-        mime_type: string;
-        size_bytes: number;
-      }>(
-        "SELECT id, object_key, filename, mime_type, size_bytes FROM _assets WHERE id = ?",
-        previousAssetId,
-      )
-      .toArray()[0];
+    const assetRow = this.editableAssetRowSync(previousAssetId);
 
     if (!assetRow) {
       throw new FlamingoError("NOT_FOUND", `Asset '${previousAssetId}' not found.`);
@@ -2880,6 +2906,19 @@ export class DatabaseDO extends DurableObject<Env> {
       replacements,
       deduplicated,
     };
+  }
+
+  /** An asset's row for text inspection and edits (filename decoded), or `null`. */
+  private editableAssetRowSync(
+    assetId: string,
+  ): { id: string; object_key: string; filename: string; mime_type: string; size_bytes: number } | null {
+    const row = this.ctx.storage.sql
+      .exec<{ id: string; object_key: string; filename: SqlStorageValue; mime_type: string; size_bytes: number }>(
+        "SELECT id, object_key, filename, mime_type, size_bytes FROM _assets WHERE id = ?",
+        assetId,
+      )
+      .toArray()[0];
+    return row ? { ...row, filename: this.columns.assetFilename.decodeText(row.id, row.filename) ?? "" } : null;
   }
 
   /**
@@ -3066,7 +3105,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   private checkIdempotencySync<T>(key: string, requestHash: string): T | null {
     const row = this.ctx.storage.sql
-      .exec<{ request_hash: string; response_json: string; expires_at: number }>(
+      .exec<{ request_hash: string; response_json: SqlStorageValue; expires_at: number }>(
         "SELECT request_hash, response_json, expires_at FROM _idempotency WHERE key = ?",
         key,
       )
@@ -3078,7 +3117,7 @@ export class DatabaseDO extends DurableObject<Env> {
         `Idempotency-Key '${key}' was already used with a different request payload.`,
       );
     }
-    return JSON.parse(row.response_json) as T;
+    return this.columns.idempotencyResponse.decodeJson<T>(key, row.response_json)!;
   }
 
   private saveIdempotencySync(key: string, requestHash: string, response: unknown): void {
@@ -3087,7 +3126,7 @@ export class DatabaseDO extends DurableObject<Env> {
       "INSERT OR REPLACE INTO _idempotency (key, request_hash, response_json, expires_at) VALUES (?, ?, ?, ?)",
       key,
       requestHash,
-      JSON.stringify(response),
+      this.columns.idempotencyResponse.encodeJson(key, response),
       expiresAt,
     );
     this.scheduleTaskSync("idempotency_gc", expiresAt);
@@ -3152,52 +3191,10 @@ export class DatabaseDO extends DurableObject<Env> {
     this.secretStore.storeSync(docPath, prepared.sealedSecrets, prepared.secretFieldPaths, nowIso);
   }
 
-  private rowToRecord(row: {
-    id: string;
-    path: string;
-    collection_path: string;
-    version: number;
-    data_json: string;
-    owner_id: string | null;
-    session_id: string | null;
-    created_by_json?: string | null;
-    updated_by_json?: string | null;
-    created_at: string;
-    updated_at: string;
-  }): RecordEnvelope {
-    const rec: RecordEnvelope = {
-      id: row.id,
-      path: row.path,
-      collection: row.collection_path,
-      version: row.version,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      ownerId: row.owner_id,
-      sessionId: row.session_id,
-      createdBy: row.created_by_json ? (JSON.parse(row.created_by_json) as IdentityValue) : null,
-      updatedBy: row.updated_by_json ? (JSON.parse(row.updated_by_json) as IdentityValue) : null,
-      data: JSON.parse(row.data_json) as Record<string, unknown>,
-    };
-    return this.hydrateLiveParticipants(rec);
-  }
-
+  /** A document as callers see it: its AgentSession participants as of now. */
   private getRecordSync(docPath: string): RecordEnvelope | null {
-    const row = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        path: string;
-        collection_path: string;
-        version: number;
-        data_json: string;
-        owner_id: string | null;
-        session_id: string | null;
-        created_by_json: string | null;
-        updated_by_json: string | null;
-        created_at: string;
-        updated_at: string;
-      }>("SELECT * FROM _records WHERE path = ?", docPath)
-      .toArray()[0];
-    return row ? this.rowToRecord(row) : null;
+    const record = this.records.getSync(docPath);
+    return record ? this.hydrateLiveParticipants(record) : null;
   }
 
   private writeSearchAndVectorIndexesSync(
@@ -3208,8 +3205,9 @@ export class DatabaseDO extends DurableObject<Env> {
   ): void {
     const { bundle } = this.loadRulesSync();
 
-    // 1. Opt-in Full-Text Search (FTS5)
-    if (this.ftsAvailable) {
+    // 1. Opt-in Full-Text Search (FTS5): never in a database that encrypts its data (it would
+    //    store the words in plaintext).
+    if (this.ftsAvailable && !this.dataEncryption.encryptsSync()) {
       this.ctx.storage.sql.exec("DELETE FROM _fts_entries WHERE record_path = ?", docPath);
       for (const field of fullTextFieldsFor(bundle.fullTextFields, docPath)) {
         const text = extractFullTextValue(data, field);
@@ -3232,7 +3230,7 @@ export class DatabaseDO extends DurableObject<Env> {
     for (const [field, spec] of Object.entries(vectorFieldsFor(bundle.vectorFields, docPath))) {
       const vec = extractVectorValue(data, field, spec);
       if (vec) {
-        const blob = encodeFloat32Vector(vec);
+        const blob = this.codec.vectors.encode(docPath, field, encodeFloat32Vector(vec));
         this.ctx.storage.sql.exec(
           `INSERT OR REPLACE INTO _vector_entries
            (record_path, collection_path, collection_name, field, dimensions, metric, vec_blob)
@@ -3250,18 +3248,38 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /**
+   * The `index_format` the index entries must have to be used: this format version, and for a
+   * database that encrypts its data, keyed hashes under its current data key (`<version>:hmac:<keyId>`).
+   * Anything else (an older format, new field settings, plain values in an encrypting database)
+   * makes the entries stale.
+   */
+  private expectedIndexFormatSync(): string {
+    if (!this.dataEncryption.encryptsSync()) return String(INDEX_FORMAT_VERSION);
+    return `${INDEX_FORMAT_VERSION}:hmac:${this.keyring.currentKeyIdSync()}`;
+  }
+
+  /** How index values are written and looked up: keyed hashes when the database encrypts its data. */
+  private indexHasherSync(): IndexKeyHasher | null {
+    if (!this.dataEncryption.encryptsSync()) return null;
+    return this.codec.indexHasher(this.keyring.currentKeyIdSync()!);
+  }
+
+  /**
    * Whether the index entries match the current format and field settings (else queries scan
-   * instead). Stale entries, e.g. built by an older format, are rebuilt from an alarm.
+   * instead). Stale entries, e.g. built by an older format, are rebuilt from an alarm (once
+   * existing rows are re-encrypted, for a database that just started encrypting its data).
    */
   private indexesCurrentSync(): boolean {
-    if (this.getMetaValue("index_format") === String(INDEX_FORMAT_VERSION)) return true;
-    this.scheduleTaskSync("reindex", Date.now());
+    if (this.getMetaValue("index_format") === this.expectedIndexFormatSync()) return true;
+    if (!this.dataEncryption.migratingSync()) this.scheduleTaskSync("reindex", Date.now());
     return false;
   }
 
   /** Rebuild every index whose entries are stale; on failure queries keep scanning. */
   private rebuildStaleIndexesSync(): void {
-    if (this.getMetaValue("index_format") === String(INDEX_FORMAT_VERSION)) return;
+    if (this.getMetaValue("index_format") === this.expectedIndexFormatSync()) return;
+    // Re-encrypting existing rows rebuilds the index once it completes.
+    if (this.dataEncryption.migratingSync()) return;
     try {
       this.ctx.storage.transactionSync(() => this.reindexAllRecordsSync());
     } catch (err) {
@@ -3280,26 +3298,21 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     this.ctx.storage.sql.exec("DELETE FROM _vector_entries");
 
+    const hasher = this.indexHasherSync();
     for (let after = ""; ; ) {
-      const rows = this.ctx.storage.sql
-        .exec<{ path: string; id: string; collection_path: string; collection_name: string; data_json: string }>(
-          "SELECT path, id, collection_path, collection_name, data_json FROM _records WHERE path > ? ORDER BY path LIMIT 25",
-          after,
-        )
-        .toArray();
-      if (rows.length === 0) break;
-      for (const row of rows) {
-        const data = JSON.parse(row.data_json) as Record<string, unknown>;
-        this.writeScalarIndexesSync(row.collection_path, row.collection_name, row.id, row.path, data);
+      const page = this.records.pageSync(after, 25);
+      if (page.length === 0) break;
+      for (const { record, collectionName } of page) {
+        this.writeScalarIndexesSync(record.collection, collectionName, record.id, record.path, record.data, hasher);
         try {
-          this.writeSearchAndVectorIndexesSync(row.collection_path, row.collection_name, row.path, data);
+          this.writeSearchAndVectorIndexesSync(record.collection, collectionName, record.path, record.data);
         } catch {
           // Ignore records whose existing data does not satisfy a newly added vector schema
         }
       }
-      after = rows[rows.length - 1]!.path;
+      after = page.at(-1)!.record.path;
     }
-    this.setMetaValue("index_format", String(INDEX_FORMAT_VERSION));
+    this.setMetaValue("index_format", this.expectedIndexFormatSync());
   }
 
   private writeRecordIndexesAndRefsSync(
@@ -3330,10 +3343,11 @@ export class DatabaseDO extends DurableObject<Env> {
     id: string,
     docPath: string,
     data: Record<string, unknown>,
+    hasher: IndexKeyHasher | null = this.indexHasherSync(),
   ): void {
     this.ctx.storage.sql.exec("DELETE FROM _index_entries WHERE record_path = ?", docPath);
     const { bundle } = this.loadRulesSync();
-    for (const entry of extractIndexEntries(data, indexedFieldsFor(bundle.indexedFields, docPath))) {
+    for (const entry of extractIndexEntries(data, indexedFieldsFor(bundle.indexedFields, docPath), hasher)) {
       this.ctx.storage.sql.exec(
         `INSERT INTO _index_entries (collection_path, collection_name, field, val_type, val_num, val_text, record_id, record_path)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -3357,19 +3371,7 @@ export class DatabaseDO extends DurableObject<Env> {
   ): number {
     const nextSeq = Number(this.getMetaValue("seq") ?? "0") + 1;
     this.setMetaValue("seq", String(nextSeq));
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _change_log (seq, collection_path, collection_name, before_json, after_json, ts)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      nextSeq,
-      collectionPath,
-      collectionName,
-      before ? JSON.stringify(before) : null,
-      after ? JSON.stringify(after) : null,
-      Date.now(),
-    );
-    if (nextSeq % 100 === 0 && nextSeq > CHANGE_LOG_KEEP) {
-      this.ctx.storage.sql.exec("DELETE FROM _change_log WHERE seq <= ?", nextSeq - CHANGE_LOG_KEEP);
-    }
+    this.changeLog.appendSync({ seq: nextSeq, collectionPath, collectionName, before, after });
     return nextSeq;
   }
 
@@ -3479,35 +3481,6 @@ export class DatabaseDO extends DurableObject<Env> {
         time: new Date(nowIso),
       });
 
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _records
-         (collection_path, collection_name, id, path, version, data_json, owner_id, session_id, created_by_json, updated_by_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
-        col.collectionPath,
-        col.collectionName,
-        id,
-        parsedDoc.documentPath,
-        dataJson,
-        hydrated.uid,
-        hydrated.session?.id ?? null,
-        JSON.stringify(createdBy),
-        JSON.stringify(updatedBy),
-        nowIso,
-        nowIso,
-      );
-      this.commitDocumentWriteSync(parsedDoc.documentPath, col.collectionPath, prepared, nowIso);
-
-      this.writeRecordIndexesAndRefsSync(
-        col.collectionPath,
-        col.collectionName,
-        id,
-        parsedDoc.documentPath,
-        resolvedData,
-      );
-      this.adjustAssetRefCountsSync(hydrated, assetIds, []);
-      this.chargeUsageSync(hydrated, "op.write", 1);
-      this.touchAgentFromAuthSync(hydrated, nowIso);
-
       const created: RecordEnvelope = {
         id,
         path: parsedDoc.documentPath,
@@ -3521,6 +3494,20 @@ export class DatabaseDO extends DurableObject<Env> {
         updatedBy,
         data: resolvedData,
       };
+      this.records.insertSync(created, col.collectionName, dataJson);
+      this.commitDocumentWriteSync(parsedDoc.documentPath, col.collectionPath, prepared, nowIso);
+
+      this.writeRecordIndexesAndRefsSync(
+        col.collectionPath,
+        col.collectionName,
+        id,
+        parsedDoc.documentPath,
+        resolvedData,
+      );
+      this.adjustAssetRefCountsSync(hydrated, assetIds, []);
+      this.chargeUsageSync(hydrated, "op.write", 1);
+      this.touchAgentFromAuthSync(hydrated, nowIso);
+
       const nextSeq = this.recordChangeLogSync(col.collectionPath, col.collectionName, null, created);
       this.recordReservedWriteAuditSync(hydrated, col.collectionPath, id, resolvedData, "create", nowIso);
       if (opts?.idempotencyKey && reqHash) {
@@ -3673,15 +3660,7 @@ export class DatabaseDO extends DurableObject<Env> {
       });
 
       const nextVersion = current.version + 1;
-      this.ctx.storage.sql.exec(
-        `UPDATE _records SET version = ?, data_json = ?, updated_by_json = ?, updated_at = ?
-         WHERE path = ?`,
-        nextVersion,
-        nextJson,
-        JSON.stringify(updatedBy),
-        nowIso,
-        parsedDoc.documentPath,
-      );
+      this.records.updateSync(parsedDoc.documentPath, { version: nextVersion, json: nextJson, updatedBy, updatedAt: nowIso });
       this.commitDocumentWriteSync(parsedDoc.documentPath, parsedDoc.collectionPath, prepared, nowIso);
 
       this.writeRecordIndexesAndRefsSync(
@@ -3816,7 +3795,7 @@ export class DatabaseDO extends DurableObject<Env> {
         }
 
         // Perform deletion of target
-        this.ctx.storage.sql.exec("DELETE FROM _records WHERE path = ?", docPath);
+        this.records.deleteSync(docPath);
         this.ctx.storage.sql.exec("DELETE FROM _index_entries WHERE record_path = ?", docPath);
         if (this.ftsAvailable) {
           this.ctx.storage.sql.exec("DELETE FROM _fts_entries WHERE record_path = ?", docPath);
@@ -3856,12 +3835,7 @@ export class DatabaseDO extends DurableObject<Env> {
             if (refDoc) {
               const cleaned = nullifyRefsToTarget(refDoc.data, docPath);
               const nowIso = new Date().toISOString();
-              this.ctx.storage.sql.exec(
-                "UPDATE _records SET version = version + 1, data_json = ?, updated_at = ? WHERE path = ?",
-                JSON.stringify(cleaned),
-                nowIso,
-                inc.from_path,
-              );
+              this.records.updateSync(inc.from_path, { version: refDoc.version + 1, json: JSON.stringify(cleaned), updatedAt: nowIso });
               const refParsed = parseDocumentPath(inc.from_path);
               this.writeRecordIndexesAndRefsSync(
                 refParsed.collectionPath,
@@ -4015,8 +3989,8 @@ export class DatabaseDO extends DurableObject<Env> {
     >,
   ): { matched: RecordEnvelope[]; scoreByPath: Map<string, number>; rowsScanned: number; indexUsed: string } {
     const scope = queryScopeOf(req);
-    const { rows, scoreByPath, indexUsed } = this.queryCandidatesSync(scope, req);
-    const matched = rows.map((row) => this.rowToRecord(row)).filter((rec) => matchesWhere(rec, req.where));
+    const { candidates, scoreByPath, indexUsed } = this.queryCandidatesSync(scope, req);
+    const matched = candidates.map((rec) => this.hydrateLiveParticipants(rec)).filter((rec) => matchesWhere(rec, req.where));
     const collectionPath = scope.kind === "collection" ? scope.collectionPath : null;
     this.rulesForPath(req.collection).assertQueryAllowed({
       auth: hydrated,
@@ -4026,7 +4000,7 @@ export class DatabaseDO extends DurableObject<Env> {
       documents: matched,
       query: { limit: clampQueryLimit(req.limit), orderBy: req.orderBy },
     });
-    return { matched, scoreByPath, rowsScanned: rows.length, indexUsed };
+    return { matched, scoreByPath, rowsScanned: candidates.length, indexUsed };
   }
 
   /**
@@ -4038,16 +4012,15 @@ export class DatabaseDO extends DurableObject<Env> {
   private queryCandidatesSync(
     scope: QueryScope,
     req: Pick<QueryRequest, "where" | "search" | "vector">,
-  ): { rows: RecordRow[]; scoreByPath: Map<string, number>; indexUsed: string } {
+  ): { candidates: RecordEnvelope[]; scoreByPath: Map<string, number>; indexUsed: string } {
     const { bundle } = this.loadRulesSync();
-    const plan = planIndexLookup(scope, req.where, bundle);
+    const indexesCurrent = this.indexesCurrentSync();
+    const plan = planIndexLookup(scope, req.where, bundle, indexesCurrent ? this.indexHasherSync() : null);
     const sql = this.ctx.storage.sql;
     const bounded = <T>(rows: T[], indexUsed: string): T[] => {
       if (rows.length > MAX_QUERY_SCAN_DOCUMENTS) throw scanLimitExceeded(scope, indexUsed, plan);
       return rows;
     };
-    const recordsAt = (paths: Iterable<string>): RecordRow[] =>
-      [...paths].flatMap((path) => sql.exec<RecordRow>("SELECT * FROM _records WHERE path = ?", path).toArray());
 
     if (req.vector) {
       const { field, values: queryVec, minScore } = req.vector;
@@ -4074,20 +4047,30 @@ export class DatabaseDO extends DurableObject<Env> {
           );
         }
         const metric = vr.metric === "dot" || vr.metric === "l2" ? vr.metric : "cosine";
-        const score = computeVectorScore(queryVec, decodeFloat32Vector(vr.vec_blob), metric);
+        const vector = decodeFloat32Vector(this.codec.vectors.decode(vr.record_path, field, vr.vec_blob, vr.dimensions));
+        const score = computeVectorScore(queryVec, vector, metric);
         if (minScore !== undefined && score < minScore) continue;
         scoreByPath.set(vr.record_path, score);
       }
-      return { rows: recordsAt(scoreByPath.keys()), scoreByPath, indexUsed };
+      return { candidates: this.records.atPathsSync(scoreByPath.keys()), scoreByPath, indexUsed };
     }
 
     if (req.search) {
+      if (this.dataEncryption.encryptsSync()) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          "Full-text search is not available in this database: it encrypts its data with its organization's customer-managed key, and a full-text index would store words in plaintext.",
+          {
+            hint: "Filter with `where` instead (an equality on an indexedFields field is index-served), or use vector search, which works on encrypted data.",
+          },
+        );
+      }
       if (!this.ftsAvailable) {
         throw new FlamingoError("INVALID_QUERY", "Full-text search (FTS5) is not available in this runtime.");
       }
       const indexUsed = "fts5_bm25";
       const ftsQuery = buildSafeFts5Query(req.search.query);
-      if (!ftsQuery) return { rows: [], scoreByPath: new Map(), indexUsed };
+      if (!ftsQuery) return { candidates: [], scoreByPath: new Map(), indexUsed };
       const within = scopeCondition(scope, "record_path");
       const fields = req.search.fields ?? [];
       // One row per document: its best BM25 rank (SQLite's bm25() is negative, more negative = better).
@@ -4109,17 +4092,13 @@ export class DatabaseDO extends DurableObject<Env> {
         indexUsed,
       );
       const scoreByPath = new Map(ftsRows.map((fr) => [fr.record_path, -Number(fr.rank)]));
-      return { rows: recordsAt(scoreByPath.keys()), scoreByPath, indexUsed };
+      return { candidates: this.records.atPathsSync(scoreByPath.keys()), scoreByPath, indexUsed };
     }
 
-    const indexesCurrent = this.indexesCurrentSync();
     const lookup = plan.lookup?.kind === "field" && !indexesCurrent ? null : plan.lookup;
     const { sql: where, params, indexUsed } = candidateRecordsCondition(scope, lookup);
-    const rows = bounded(
-      sql.exec<RecordRow>(`SELECT * FROM _records WHERE ${where} LIMIT ${SCAN_SQL_LIMIT}`, ...params).toArray(),
-      indexUsed,
-    );
-    return { rows, scoreByPath: new Map(), indexUsed };
+    const candidates = bounded(this.records.whereSync(where, params, { limit: SCAN_SQL_LIMIT }), indexUsed);
+    return { candidates, scoreByPath: new Map(), indexUsed };
   }
 
   async batch(
@@ -4398,7 +4377,7 @@ export class DatabaseDO extends DurableObject<Env> {
       id,
       docPath,
       input.field,
-      input.label ?? null,
+      this.columns.secretRequestLabel.encodeText(id, input.label ?? null),
       hydrated.uid,
       now,
       expiresAt,
@@ -4471,7 +4450,7 @@ export class DatabaseDO extends DurableObject<Env> {
         id: string;
         record_path: string;
         field_path: string;
-        label: string | null;
+        label: SqlStorageValue;
         expires_at: number;
         fulfilled_at: number | null;
       }>("SELECT id, record_path, field_path, label, expires_at, fulfilled_at FROM _secret_requests WHERE id = ?", id)
@@ -4481,7 +4460,7 @@ export class DatabaseDO extends DurableObject<Env> {
       id: row.id,
       path: row.record_path,
       field: row.field_path,
-      label: row.label,
+      label: this.columns.secretRequestLabel.decodeText(row.id, row.label),
       expiresAt: Number(row.expires_at),
       fulfilledAt: row.fulfilled_at === null ? null : Number(row.fulfilled_at),
     };
@@ -4490,14 +4469,9 @@ export class DatabaseDO extends DurableObject<Env> {
   /* ----------------------------- `flamingo:pages` Static Site Resolution ----------------------------- */
 
   private computeSiteSummarySync(): DatabaseSiteSummary {
-    const rows = this.ctx.storage.sql
-      .exec<{ id: string; version: number; data_json: string; updated_at: string }>(
-        "SELECT id, version, data_json, updated_at FROM _records WHERE collection_path = ? ORDER BY id ASC",
-        RESERVED_PAGES_COLLECTION,
-      )
-      .toArray();
+    const pages = this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION], { orderBy: "id ASC" });
 
-    if (rows.length === 0) {
+    if (pages.length === 0) {
       return { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
     }
 
@@ -4506,18 +4480,12 @@ export class DatabaseDO extends DurableObject<Env> {
     let maxUpdatedAt: string | null = null;
     const fingerprintParts: string[] = [];
 
-    for (const row of rows) {
-      if (!maxUpdatedAt || row.updated_at > maxUpdatedAt) {
-        maxUpdatedAt = row.updated_at;
+    for (const page of pages) {
+      if (!maxUpdatedAt || page.updatedAt > maxUpdatedAt) {
+        maxUpdatedAt = page.updatedAt;
       }
-      fingerprintParts.push(`${row.id}@${row.version}:${row.updated_at}`);
-
-      let data: Record<string, unknown>;
-      try {
-        data = JSON.parse(row.data_json) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
+      fingerprintParts.push(`${page.id}@${page.version}:${page.updatedAt}`);
+      const data = page.data;
 
       const assetObj = data.asset as { $asset?: string } | undefined;
       let assetMimeType: string | null = null;
@@ -4596,40 +4564,16 @@ export class DatabaseDO extends DurableObject<Env> {
         ? ["/", "/index.html"]
         : [cleanRoute, `${cleanRoute}/index.html`];
 
-    const rows = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        path: string;
-        collection_path: string;
-        version: number;
-        data_json: string;
-        owner_id: string | null;
-        session_id: string | null;
-        created_at: string;
-        updated_at: string;
-      }>("SELECT * FROM _records WHERE collection_path = ?", RESERVED_PAGES_COLLECTION)
-      .toArray();
+    const pages = this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION]);
 
-    let matchedRec: RecordEnvelope | null = null;
+    let matched: RecordEnvelope | null = null;
     for (const targetRoute of candidates) {
-      const found = rows.find((r) => {
-        const d = JSON.parse(r.data_json) as Record<string, unknown>;
-        return d.route === targetRoute;
-      });
-      if (found) {
-        matchedRec = this.rowToRecord(found);
-        break;
-      }
+      matched = pages.find((page) => page.data.route === targetRoute) ?? null;
+      if (matched) break;
     }
-
     // SPA fallback if any page sets `spaFallback: true`
-    if (!matchedRec) {
-      const fallback = rows.find((r) => {
-        const d = JSON.parse(r.data_json) as Record<string, unknown>;
-        return d.spaFallback === true;
-      });
-      if (fallback) matchedRec = this.rowToRecord(fallback);
-    }
+    matched ??= pages.find((page) => page.data.spaFallback === true) ?? null;
+    const matchedRec = matched ? this.hydrateLiveParticipants(matched) : null;
 
     this.chargeUsageSync(hydrated, "op.read", 1);
     if (!matchedRec) return null;
@@ -4705,8 +4649,8 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     const checkpointId = createId("checkpoint");
     const createdAt = new Date().toISOString();
-    const snapshot = {
-      records: this.ctx.storage.sql.exec("SELECT * FROM _records").toArray(),
+    const snapshot: CheckpointSnapshot = {
+      records: this.records.plainRowsSync(),
       refs: this.ctx.storage.sql.exec("SELECT * FROM _refs").toArray(),
       rules: this.ctx.storage.sql.exec("SELECT * FROM _rules").toArray(),
       dbRoles: this.ctx.storage.sql.exec("SELECT * FROM _db_roles").toArray(),
@@ -4718,8 +4662,8 @@ export class DatabaseDO extends DurableObject<Env> {
         "INSERT INTO _checkpoints (checkpoint_id, bookmark, label, snapshot_json, created_at) VALUES (?, ?, ?, ?, ?)",
         checkpointId,
         bookmark,
-        label ?? null,
-        JSON.stringify(snapshot),
+        this.columns.checkpointLabel.encodeText(checkpointId, label ?? null),
+        this.columns.checkpointSnapshot.encodeJson(checkpointId, snapshot),
         createdAt,
       );
       this.recordAuditSync({
@@ -4747,15 +4691,20 @@ export class DatabaseDO extends DurableObject<Env> {
         "Only a database owner/developer can rollback a database.",
       );
     }
-    const row = this.ctx.storage.sql
-      .exec<{ bookmark: string; label: string | null; snapshot_json: string | null }>(
+    const stored = this.ctx.storage.sql
+      .exec<{ bookmark: string; label: SqlStorageValue; snapshot_json: SqlStorageValue }>(
         "SELECT bookmark, label, snapshot_json FROM _checkpoints WHERE checkpoint_id = ?",
         checkpointId,
       )
       .toArray()[0];
-    if (!row) {
+    if (!stored) {
       throw new FlamingoError("NOT_FOUND", `Checkpoint '${checkpointId}' not found.`);
     }
+    const row = {
+      bookmark: stored.bookmark,
+      label: this.columns.checkpointLabel.decodeText(checkpointId, stored.label),
+      snapshot: this.columns.checkpointSnapshot.decodeJson<CheckpointSnapshot>(checkpointId, stored.snapshot_json),
+    };
     try {
       await this.ctx.storage.onNextSessionRestoreBookmark(row.bookmark);
       this.recordAuditSync({
@@ -4773,47 +4722,21 @@ export class DatabaseDO extends DurableObject<Env> {
       return { restored: true, checkpointId, bookmark: row.bookmark };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes("point-in-time recovery") || !row.snapshot_json) {
+      if (!msg.includes("point-in-time recovery") || !row.snapshot) {
         throw err;
       }
       // Local dev / Miniflare fallback when SQLite native PITR bookmarks are unavailable:
       // atomically restore records, indexes, refs, rules, and DB roles from the checkpoint snapshot.
-      const snap = JSON.parse(row.snapshot_json) as {
-        records: Array<Record<string, unknown>>;
-        /** Ignored: indexes are rebuilt from the restored documents and rules. */
-        indexEntries?: Array<Record<string, unknown>>;
-        refs: Array<Record<string, unknown>>;
-        rules: Array<Record<string, unknown>>;
-        dbRoles: Array<Record<string, unknown>>;
-        /** Absent in checkpoints taken before `$secret` fields existed. */
-        secrets?: Array<Record<string, unknown>>;
-        apiConnections?: Array<Record<string, unknown>>;
-      };
+      // Restored documents are encoded as the database encodes data now, whatever form they were
+      // in when the checkpoint was taken, and indexes are rebuilt to match.
+      const snap = row.snapshot;
       this.ctx.storage.transactionSync(() => {
-        this.ctx.storage.sql.exec("DELETE FROM _records");
+        this.records.deleteAllSync();
         this.ctx.storage.sql.exec("DELETE FROM _refs");
         this.ctx.storage.sql.exec("DELETE FROM _rules");
         this.ctx.storage.sql.exec("DELETE FROM _db_roles");
 
-        for (const r of snap.records) {
-          this.ctx.storage.sql.exec(
-            `INSERT INTO _records
-             (collection_path, collection_name, id, path, version, data_json, owner_id, session_id, created_by_json, updated_by_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            r.collection_path,
-            r.collection_name,
-            r.id,
-            r.path,
-            r.version,
-            r.data_json,
-            r.owner_id ?? null,
-            r.session_id ?? null,
-            r.created_by_json ?? null,
-            r.updated_by_json ?? null,
-            r.created_at,
-            r.updated_at,
-          );
-        }
+        this.records.restoreSync(snap.records);
         for (const ref of snap.refs) {
           this.ctx.storage.sql.exec(
             `INSERT INTO _refs (from_path, field_path, to_path, on_delete) VALUES (?, ?, ?, ?)`,
@@ -4849,9 +4772,10 @@ export class DatabaseDO extends DurableObject<Env> {
         {
           for (const sec of snap.secrets ?? []) {
             this.ctx.storage.sql.exec(
-              `INSERT INTO _secrets (record_path, field_path, iv, ct, updated_at) VALUES (?, ?, ?, ?, ?)`,
+              `INSERT INTO _secrets (record_path, field_path, key_id, iv, ct, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
               sec.record_path,
               sec.field_path,
+              sec.key_id ?? LEGACY_KEY_ID,
               sec.iv,
               sec.ct,
               sec.updated_at,
@@ -4861,10 +4785,11 @@ export class DatabaseDO extends DurableObject<Env> {
         {
           for (const c of snap.apiConnections ?? []) {
             this.ctx.storage.sql.exec(
-              `INSERT INTO _api_connections (api_id, principal, iv, ct, expires_at, scopes_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+              `INSERT INTO _api_connections (api_id, principal, key_id, iv, ct, expires_at, scopes_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               c.api_id,
               c.principal,
+              c.key_id ?? LEGACY_KEY_ID,
               c.iv,
               c.ct,
               c.expires_at ?? null,
@@ -4949,24 +4874,10 @@ export class DatabaseDO extends DurableObject<Env> {
       )
       .toArray();
 
-    const pageRows = this.ctx.storage.sql
-      .exec<{ data_json: string }>(
-        "SELECT data_json FROM _records WHERE collection_path = ? ORDER BY id ASC LIMIT 100",
-        RESERVED_PAGES_COLLECTION,
-      )
-      .toArray();
     const pages: Array<{ route: string; contentType: string }> = [];
-    for (const row of pageRows) {
-      try {
-        const parsed = JSON.parse(row.data_json) as { route?: unknown; contentType?: unknown };
-        if (typeof parsed.route === "string") {
-          pages.push({
-            route: parsed.route,
-            contentType: typeof parsed.contentType === "string" ? parsed.contentType : "text/html",
-          });
-        }
-      } catch {
-        // Ignore malformed page JSON
+    for (const { data } of this.records.whereSync("collection_path = ?", [RESERVED_PAGES_COLLECTION], { orderBy: "id ASC", limit: 100 })) {
+      if (typeof data.route === "string") {
+        pages.push({ route: data.route, contentType: typeof data.contentType === "string" ? data.contentType : "text/html" });
       }
     }
     pages.sort((a, b) => a.route.localeCompare(b.route));
@@ -5145,6 +5056,7 @@ export class DatabaseDO extends DurableObject<Env> {
       ...(entry.actor.participants?.length ? { participants: entry.actor.participants } : {}),
       ...(entry.actor.source ? { source: entry.actor.source } : {}),
     };
+    const audit = this.columns.audit;
     this.ctx.storage.sql.exec(
       `INSERT INTO _audit_log
        (id, action, resource_type, resource_id, resource_name, actor_id, actor_type, actor_name, agent_id, agent_name, agent_kind, session_id, source, actor_json, details_json, created_at, ts)
@@ -5153,17 +5065,17 @@ export class DatabaseDO extends DurableObject<Env> {
       entry.action,
       entry.resourceType,
       entry.resourceId,
-      entry.resourceName ?? null,
+      audit.resource_name.encodeText(id, entry.resourceName ?? null),
       actor.id,
       actor.type,
-      actor.name ?? null,
+      audit.actor_name.encodeText(id, actor.name ?? null),
       actor.agentId ?? null,
-      actor.agentName ?? null,
+      audit.agent_name.encodeText(id, actor.agentName ?? null),
       actor.agentKind ?? null,
       actor.sessionId ?? null,
       actor.source ?? null,
-      JSON.stringify(actor),
-      JSON.stringify(entry.details ?? {}),
+      audit.actor_json.encodeJson(id, actor),
+      audit.details_json.encodeJson(id, entry.details ?? {}),
       createdAt,
       ts,
     );
@@ -5237,9 +5149,9 @@ export class DatabaseDO extends DurableObject<Env> {
         action: string;
         resource_type: string;
         resource_id: string;
-        resource_name: string | null;
-        actor_json: string;
-        details_json: string;
+        resource_name: SqlStorageValue;
+        actor_json: SqlStorageValue;
+        details_json: SqlStorageValue;
         created_at: string;
         ts: number;
       }>(
@@ -5264,9 +5176,9 @@ export class DatabaseDO extends DurableObject<Env> {
         action: r.action as AuditAction,
         resourceType: r.resource_type as AuditResourceType,
         resourceId: r.resource_id,
-        resourceName: r.resource_name,
-        actor: JSON.parse(r.actor_json) as AuditActor,
-        details: JSON.parse(r.details_json) as Record<string, unknown>,
+        resourceName: this.columns.audit.resource_name.decodeText(r.id, r.resource_name),
+        actor: this.columns.audit.actor_json.decodeJson<AuditActor>(r.id, r.actor_json)!,
+        details: this.columns.audit.details_json.decodeJson<Record<string, unknown>>(r.id, r.details_json) ?? {},
         createdAt: r.created_at,
         ts: Number(r.ts),
       })),
@@ -5337,10 +5249,7 @@ export class DatabaseDO extends DurableObject<Env> {
     let lastSeq = snapshotSeq;
 
     if (req.afterSeq !== undefined && snapshotSeq > req.afterSeq) {
-      const bounds = this.ctx.storage.sql
-        .exec<{ min_seq: number | null }>("SELECT MIN(seq) AS min_seq FROM _change_log")
-        .toArray()[0];
-      const minSeq = bounds?.min_seq ?? null;
+      const minSeq = this.changeLog.minSeqSync();
       if (minSeq === null || req.afterSeq < minSeq - 1) {
         const skipped = snapshotSeq - req.afterSeq;
         return {
@@ -5363,34 +5272,21 @@ export class DatabaseDO extends DurableObject<Env> {
         };
       }
 
-      const logRows = this.ctx.storage.sql
-        .exec<{
-          seq: number;
-          collection_path: string;
-          collection_name: string;
-          before_json: string | null;
-          after_json: string | null;
-        }>(
-          "SELECT seq, collection_path, collection_name, before_json, after_json FROM _change_log WHERE seq > ? AND seq <= ? ORDER BY seq ASC",
-          req.afterSeq,
-          snapshotSeq,
-        )
-        .toArray();
+      const changes = this.changeLog.rangeSync(req.afterSeq, snapshotSeq);
 
       const rules = this.rules();
       const ruleQuery = { limit: clampQueryLimit(limit), orderBy: req.orderBy };
       const readable = (rec: RecordEnvelope) =>
         rules.authorize({ method: "list", path: rec.path, auth: hydrated, resource: rec, query: ruleQuery }).allowed;
 
-      for (const lr of logRows) {
-        const before = lr.before_json ? (JSON.parse(lr.before_json) as RecordEnvelope) : null;
-        const after = lr.after_json ? (JSON.parse(lr.after_json) as RecordEnvelope) : null;
+      for (const lr of changes) {
+        const { before, after } = lr;
         const docPath = after?.path ?? before?.path ?? "";
         const matchesScope = isRecursive
           ? matchesSubtreePrefix(normalizedCol, docPath)
           : isGroup
-            ? lr.collection_name === normalizedCol
-            : lr.collection_path === normalizedCol;
+            ? lr.collectionName === normalizedCol
+            : lr.collectionPath === normalizedCol;
         if (!matchesScope) continue;
         const matchedBefore = before !== null && matchesWhere(before, req.where);
         const matchedAfter = after !== null && matchesWhere(after, req.where);
@@ -5588,7 +5484,7 @@ export class DatabaseDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO _live_sockets (socket_id, auth_json, created_at) VALUES (?, ?, ?)",
       socketId,
-      JSON.stringify(preAuth),
+      this.columns.socketAuth.encodeJson(socketId, preAuth),
       Date.now(),
     );
     return new Response(null, { status: 101, webSocket: client });
@@ -5751,8 +5647,12 @@ export class DatabaseDO extends DurableObject<Env> {
         isGroup ? 1 : 0,
         isRecursive ? 1 : 0,
         maxEventsPerSec,
-        queryHash,
-        JSON.stringify({ where: frame.where, orderBy: frame.orderBy, limit: frame.limit }),
+        this.columns.subscriptionQueryHash.encodeText([attachment.socketId, frame.subId], queryHash),
+        this.columns.subscriptionFilter.encodeJson([attachment.socketId, frame.subId], {
+          where: frame.where,
+          orderBy: frame.orderBy,
+          limit: frame.limit,
+        }),
         Date.now(),
         snapshotSeq,
       );
@@ -5766,10 +5666,7 @@ export class DatabaseDO extends DurableObject<Env> {
       if (frame.afterSeq !== undefined) {
         const meta = this.getMetaOrThrow();
         if (meta.seq > frame.afterSeq) {
-          const bounds = this.ctx.storage.sql
-            .exec<{ min_seq: number | null }>("SELECT MIN(seq) AS min_seq FROM _change_log")
-            .toArray()[0];
-          const minSeq = bounds?.min_seq ?? null;
+          const minSeq = this.changeLog.minSeqSync();
           if (minSeq === null || frame.afterSeq < minSeq - 1) {
             const skipped = meta.seq - frame.afterSeq;
             this.sendWsFrame(ws, {
@@ -5785,37 +5682,16 @@ export class DatabaseDO extends DurableObject<Env> {
             return;
           }
 
-          const logRows = this.ctx.storage.sql
-            .exec<{
-              seq: number;
-              collection_path: string;
-              collection_name: string;
-              before_json: string | null;
-              after_json: string | null;
-            }>(
-              "SELECT seq, collection_path, collection_name, before_json, after_json FROM _change_log WHERE seq > ? AND seq <= ? ORDER BY seq ASC",
-              frame.afterSeq,
-              snapshotSeq,
-            )
-            .toArray();
           const replayChanges: LiveQueryChange[] = [];
-          for (const lr of logRows) {
-            const before = lr.before_json ? (JSON.parse(lr.before_json) as RecordEnvelope) : null;
-            const after = lr.after_json ? (JSON.parse(lr.after_json) as RecordEnvelope) : null;
-            const docPath = after?.path ?? before?.path ?? "";
+          for (const lr of this.changeLog.rangeSync(frame.afterSeq, snapshotSeq)) {
+            const docPath = lr.after?.path ?? lr.before?.path ?? "";
             const matchesScope = isRecursive
               ? matchesSubtreePrefix(normalizedCol, docPath)
               : isGroup
-                ? lr.collection_name === normalizedCol
-                : lr.collection_path === normalizedCol;
+                ? lr.collectionName === normalizedCol
+                : lr.collectionPath === normalizedCol;
             if (!matchesScope) continue;
-            replayChanges.push({
-              collectionPath: lr.collection_path,
-              collectionName: lr.collection_name,
-              seq: lr.seq,
-              before,
-              after,
-            });
+            replayChanges.push(lr);
           }
           let overflowed = false;
           if (replayChanges.length > 0) {
@@ -5868,7 +5744,8 @@ export class DatabaseDO extends DurableObject<Env> {
     this.cleanupSocket(ws);
   }
 
-  private cleanupSocket(ws: WebSocket): void {
+  /** Forget a socket's subscriptions and caller; `chargeUsage: false` when its caller cannot be read. */
+  private cleanupSocket(ws: WebSocket, chargeUsage = true): void {
     const attachment = ws.deserializeAttachment() as WsAttachment | null;
     if (!attachment) return;
     this.ctx.storage.sql.exec(
@@ -5883,7 +5760,7 @@ export class DatabaseDO extends DurableObject<Env> {
       if (k.startsWith(keyPrefix)) this.pendingSnapshots.delete(k);
     }
     const durationSec = Math.max(1, Math.round((Date.now() - attachment.connectedAt) / 1000));
-    const auth = this.socketAuth(attachment);
+    const auth = chargeUsage ? this.socketAuth(attachment) : null;
     if (auth) {
       this.chargeUsageSync(auth, "rt.conn_sec", durationSec, false);
     }
@@ -6002,8 +5879,8 @@ export class DatabaseDO extends DurableObject<Env> {
           socket_id: string;
           sub_id: string;
           max_events_per_sec: number;
-          query_hash: string;
-          filter_json: string;
+          query_hash: SqlStorageValue;
+          filter_json: SqlStorageValue;
           after_seq: number;
         }>(
           `SELECT socket_id, sub_id, max_events_per_sec, query_hash, filter_json, after_seq
@@ -6032,18 +5909,21 @@ export class DatabaseDO extends DurableObject<Env> {
         const target = socketById.get(sub.socket_id);
         if (!target) continue;
 
-        const parsed = JSON.parse(sub.filter_json) as {
-          where?: QueryWhere;
-          orderBy?: OrderByClause[];
-          limit?: number;
-        };
-        let subFilter = filterByQueryHash.get(sub.query_hash);
+        const subKey = [sub.socket_id, sub.sub_id];
+        const parsed =
+          this.columns.subscriptionFilter.decodeJson<{
+            where?: QueryWhere;
+            orderBy?: OrderByClause[];
+            limit?: number;
+          }>(subKey, sub.filter_json) ?? {};
+        const queryHash = this.columns.subscriptionQueryHash.decodeText(subKey, sub.query_hash)!;
+        let subFilter = filterByQueryHash.get(queryHash);
         if (!subFilter) {
           subFilter = {
             matchedBefore: before !== null && matchesWhere(before, parsed.where),
             matchedAfter: after !== null && matchesWhere(after, parsed.where),
           };
-          filterByQueryHash.set(sub.query_hash, subFilter);
+          filterByQueryHash.set(queryHash, subFilter);
         }
         if (!subFilter.matchedBefore && !subFilter.matchedAfter) continue;
 
@@ -6230,9 +6110,86 @@ export class DatabaseDO extends DurableObject<Env> {
     return this.keyring.listWrappedSync();
   }
 
-  /** Store a data key rewrapped by another provider, if it is still wrapped as `expected`. */
+  /**
+   * Store a data key rewrapped by another provider, if it is still wrapped as `expected`. A move
+   * to a provider the policy names makes the database encrypt its data from now on.
+   */
   async replaceWrappedKey(input: { keyId: string; expected: string; next: WrappedDataKey }): Promise<boolean> {
     return this.keyring.replaceWrappedSync(input);
+  }
+
+  /* ----------------------------- Data encryption ----------------------------- */
+
+  /** Whether this database encrypts its data, and how many existing rows are still to re-encrypt. */
+  async dataEncryptionStatus(): Promise<DataEncryptionStatus> {
+    return this.dataEncryption.statusSync();
+  }
+
+  /**
+   * In the transaction that makes the database encrypt its data: drop what cannot be kept
+   * encrypted, and get existing rows re-encrypted (the index is rebuilt as keyed hashes after).
+   */
+  private onDataEncryptionTurnedOnSync(): void {
+    // Full-text entries hold the words of indexed fields in plaintext.
+    if (this.ftsAvailable) this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
+    // Index entries hold plain values: queries scan until the index is rebuilt as keyed hashes.
+    this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'index_format'");
+    if (this.dataEncryption.migratingSync()) this.scheduleTaskSync("encrypt_data", Date.now());
+    else if (this.getMetaValue("org_id")) this.scheduleTaskSync("reindex", Date.now());
+  }
+
+  /** One bounded batch of re-encryption (alarm task), then the index once every row is done. */
+  private async continueDataEncryption(): Promise<void> {
+    if (this.dataEncryption.migrateBatchSync()) this.rebuildStaleIndexesSync();
+    else this.scheduleTaskSync("encrypt_data", Date.now());
+    await this.reportDataEncryption(null);
+  }
+
+  /** Tell the organization how this database's re-encryption stands (best effort). */
+  private async reportDataEncryption(lastError: string | null): Promise<void> {
+    const meta = this.getMetaSync();
+    if (!meta || !this.dataEncryption.encryptsSync()) return;
+    try {
+      await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).reportDataEncryption({
+        databaseId: meta.databaseId,
+        ...this.dataEncryption.statusSync(),
+        lastError,
+      });
+    } catch (err) {
+      console.error("Could not report data encryption progress to the organization.", err);
+    }
+  }
+
+  /* ----------------------------- Entry points ----------------------------- */
+
+  /** Before every entry (see `defineEntryPoints` below): the data keys an encrypting database needs. */
+  static prepareEntry(db: DatabaseDO): Promise<void> | null {
+    return db.dataEncryption.prepare();
+  }
+
+  /** A LiveQuery frame that arrived while the data keys could not be made usable. */
+  static refuseFrame(db: DatabaseDO, args: readonly unknown[], err: unknown): void {
+    const [ws, message] = args as [WebSocket, string | ArrayBuffer];
+    let subId: string | undefined;
+    try {
+      const frame = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message)) as { subId?: unknown };
+      if (typeof frame.subId === "string") subId = frame.subId;
+    } catch {
+      // Not JSON: the error has no subscription.
+    }
+    const error = toFlamingoError(err);
+    db.sendWsFrame(ws, { op: "error", ...(subId ? { subId } : {}), code: error.code, message: error.message, hint: error.hint });
+  }
+
+  /** A socket closed while the data keys could not be made usable: forget it without reading its caller. */
+  static forgetSocket(db: DatabaseDO, args: readonly unknown[]): void {
+    db.cleanupSocket(args[0] as WebSocket, false);
+  }
+
+  /** The alarm could not make the data keys usable: report it, then fail (the runtime retries it). */
+  static async alarmWithoutKeys(db: DatabaseDO, err: unknown): Promise<never> {
+    await db.reportDataEncryption(toFlamingoError(err).message);
+    throw err;
   }
 
   /* ----------------------------- Unified DO Alarm Multiplexer ----------------------------- */
@@ -6272,6 +6229,8 @@ export class DatabaseDO extends DurableObject<Env> {
         await this.runAssetGc(now);
       } else if (task.kind === "reindex") {
         this.rebuildStaleIndexesSync();
+      } else if (task.kind === "encrypt_data") {
+        await this.continueDataEncryption();
       }
     }
 
@@ -6306,7 +6265,18 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 }
 
-preserveFlamingoErrors(DatabaseDO, (db, method, args, err) => DatabaseDO.logFailedCall(db, method, args, err));
+defineEntryPoints(DatabaseDO, {
+  onError: (db, method, args, err) => DatabaseDO.logFailedCall(db, method, args, err),
+  prepare: (db) => DatabaseDO.prepareEntry(db),
+  unprepared: KEYLESS_ENTRIES,
+  onPrepareFailed: {
+    fetch: (_db, _args, err) => jsonError(err),
+    webSocketMessage: (db, args, err) => DatabaseDO.refuseFrame(db, args, err),
+    webSocketClose: (db, args) => DatabaseDO.forgetSocket(db, args),
+    webSocketError: (db, args) => DatabaseDO.forgetSocket(db, args),
+    alarm: (db, _args, err) => DatabaseDO.alarmWithoutKeys(db, err),
+  },
+});
 
 function inferContentType(route: string): string {
   const lower = route.toLowerCase();
@@ -6321,21 +6291,6 @@ function inferContentType(route: string): string {
   if (lower.endsWith(".txt") || lower.endsWith(".md")) return "text/plain; charset=utf-8";
   return "application/octet-stream";
 }
-
-/** A `_records` row. */
-type RecordRow = {
-  id: string;
-  path: string;
-  collection_path: string;
-  version: number;
-  data_json: string;
-  owner_id: string | null;
-  session_id: string | null;
-  created_by_json?: string | null;
-  updated_by_json?: string | null;
-  created_at: string;
-  updated_at: string;
-};
 
 /** Candidate SQL reads one row past the scan limit, to tell "exactly at the limit" from "over it". */
 const SCAN_SQL_LIMIT = MAX_QUERY_SCAN_DOCUMENTS + 1;
@@ -6382,7 +6337,8 @@ function candidateRecordsCondition(
   if (lookup?.kind === "field" && scope.kind !== "subtree") {
     const within = scopeCondition(scope, "record_path");
     const { valType, valNum, valText } = lookup.key;
-    const [valueColumn, value] = valType === 2 ? ["val_text", valText] : ["val_num", valNum];
+    // Strings and keyed hashes are text; numbers and booleans are numeric.
+    const [valueColumn, value] = valType === 2 || valType === HASHED_INDEX_VALUE_TYPE ? ["val_text", valText] : ["val_num", valNum];
     return {
       sql: `path IN (SELECT record_path FROM _index_entries
                      WHERE ${within.sql} AND field = ? AND val_type = ? AND ${valueColumn} = ?)`,
