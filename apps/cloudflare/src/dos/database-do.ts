@@ -395,9 +395,18 @@ const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "
 /**
  * Entries that run without the database's data keys (they read and write nothing encrypted), so
  * moving keys between providers, deleting a database and copy bookkeeping keep working while the
- * organization's key provider refuses or cannot be reached.
+ * organization's key provider refuses or cannot be reached. `initialize` creates the first key
+ * itself, and a retry of it answers without any key.
  */
-const KEYLESS_ENTRIES = ["purgeAllData", "listWrappedKeys", "replaceWrappedKey", "dataEncryptionStatus", "importState", "cancelImport"];
+const KEYLESS_ENTRIES = [
+  "initialize",
+  "purgeAllData",
+  "listWrappedKeys",
+  "replaceWrappedKey",
+  "dataEncryptionStatus",
+  "importState",
+  "cancelImport",
+];
 
 function isAuthContext(value: unknown): value is AuthContext {
   if (!value || typeof value !== "object") return false;
@@ -867,11 +876,14 @@ export class DatabaseDO extends DurableObject<Env> {
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
   }): Promise<{ initialized: true; databaseId: string }> {
+    // A retry (the database exists): nothing to create, so no call to the key provider either.
+    if (this.getMetaValue("org_id")) return { initialized: true, databaseId: input.databaseId };
     const now = new Date().toISOString();
     // Creates the database's data key with its organization's provider (external I/O: before the transaction).
     const identityKeys = await this.keyMaterial.generate({ orgId: input.orgId, databaseId: input.databaseId });
-    this.ctx.storage.transactionSync(() => {
-      if (this.getMetaValue("org_id")) return;
+    const created = this.ctx.storage.transactionSync(() => {
+      // A concurrent call initialized it meanwhile.
+      if (this.getMetaValue("org_id")) return false;
       this.setMetaValue("org_id", input.orgId);
       this.setMetaValue("database_id", input.databaseId);
       this.setMetaValue("name", input.name);
@@ -928,10 +940,11 @@ export class DatabaseDO extends DurableObject<Env> {
         },
         nowIso: now,
       });
+      return true;
     });
 
-    // Request initial quota lease from OrgDO via Workers RPC
-    await this.refreshQuotaLease(input.orgId, input.databaseId, DEFAULT_LEASE_OPS);
+    // Request initial quota lease from OrgDO via Workers RPC (a database without one leases on first use).
+    if (created) await this.refreshQuotaLease(input.orgId, input.databaseId, DEFAULT_LEASE_OPS);
     return { initialized: true, databaseId: input.databaseId };
   }
 

@@ -279,6 +279,25 @@ describe("encryption keys", () => {
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
   });
 
+  it("answers a retried database initialization without calling the key provider", async () => {
+    const org = await setupOrg("init-retry");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn });
+    const { databaseId, dbStub } = await org.createDatabase("retried");
+    const [key] = await keyRows(dbStub);
+
+    // The retry comes after the key's revalidation window, while the provider is down.
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
+    fakeAws.outage = true;
+    fakeAws.calls.length = 0;
+    expect(await dbStub.initialize({ orgId: org.orgId, databaseId, name: "retried", ownerId: org.ownerId })).toEqual({
+      initialized: true,
+      databaseId,
+    });
+    expect(fakeAws.calls).toEqual([]);
+    expect(await keyRows(dbStub)).toEqual([key]);
+  });
+
   it("rewraps existing databases when the organization changes or removes its key, keeping secrets readable", async () => {
     const org = await setupOrg("rewrap");
     const { databaseId, dbStub } = await org.createDatabase("before-cmk");
