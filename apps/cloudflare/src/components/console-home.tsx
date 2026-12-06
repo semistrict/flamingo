@@ -8,6 +8,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Globe,
   Inbox,
   LayoutTemplate,
   Loader2,
@@ -43,7 +44,7 @@ interface ConsoleHomeProps {
   currentUserId: string;
 }
 
-type MagicView = "all" | "mine" | "recent" | "templates" | "unfiled";
+type MagicView = "sites" | "all" | "mine" | "recent" | "templates" | "unfiled";
 type ActiveSelection = { kind: "magic"; view: MagicView } | { kind: "folder"; folderId: string };
 
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -93,7 +94,7 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
   const [referenceNowMs, setReferenceNowMs] = useState(initialOverview.loadedAt);
   const [newDbIds, setNewDbIds] = useState<Set<string>>(() => new Set());
   const [movingDbIds, setMovingDbIds] = useState<Set<string>>(() => new Set());
-  const [selection, setSelection] = useState<ActiveSelection>({ kind: "magic", view: "all" });
+  const [selection, setSelection] = useState<ActiveSelection>({ kind: "magic", view: "sites" });
   const [filter, setFilter] = useState("");
 
   // Drag-and-drop state for moving databases onto folders / Unfiled
@@ -141,11 +142,13 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
 
   const counts = useMemo(() => {
     const byFolder = new Map<string, number>();
+    let sites = 0;
     let mine = 0;
     let recent = 0;
     let ownTemplates = 0;
     let unfiled = 0;
     for (const db of databases) {
+      if (db.hasSite) sites++;
       if (db.ownerId === currentUserId) mine++;
       if (isCreatedWithin24h(db.createdAt, referenceNowMs)) recent++;
       if (ownTemplateIds.has(db.id)) ownTemplates++;
@@ -156,6 +159,7 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
       }
     }
     return {
+      sites,
       all: databases.length,
       mine,
       recent,
@@ -173,6 +177,8 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
       return databases.filter((db) => db.folderId === selection.folderId);
     }
     switch (selection.view) {
+      case "sites":
+        return databases.filter((db) => db.hasSite);
       case "all":
         return databases;
       case "mine":
@@ -210,6 +216,7 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
       count: number;
       icon: typeof Database;
     }> = [
+      { view: "sites", label: "Sites", shortLabel: "Sites", count: counts.sites, icon: Globe },
       { view: "all", label: "All databases", shortLabel: "All", count: counts.all, icon: Database },
       { view: "mine", label: "Created by me", shortLabel: "Mine", count: counts.mine, icon: User },
       { view: "recent", label: "New (24h)", shortLabel: "24h", count: counts.recent, icon: Clock },
@@ -247,6 +254,14 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
       };
     }
     switch (selection.view) {
+      case "sites":
+        return {
+          title: "Sites",
+          subtitle:
+            viewDatabases.length === 0
+              ? "No databases with a hosted site yet."
+              : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} with a hosted site in ${initialOverview.name}`,
+        };
       case "all":
         return {
           title: "Databases",
@@ -405,6 +420,9 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
         ...prev,
       ]);
       setNewDbIds((prev) => new Set(prev).add(created.id));
+      if (!created.hasSite && selection.kind === "magic" && selection.view === "sites") {
+        setSelection({ kind: "magic", view: "all" });
+      }
       setCreateOpen(false);
       toastManager.add({
         title: `Created "${created.name}"`,
