@@ -3,10 +3,15 @@ import {
   createId,
   FlamingoError,
   formatApiKey,
+  googleFontsUrlForTheme,
   matchPathTemplate,
+  OrgThemeInputSchema,
   parseApiKey,
   parseCollectionPath,
   parseDocumentPath,
+  renderSiteThemeCss,
+  renderSiteThemeHeadMarkup,
+  resolveOrgTheme,
 } from "./index.ts";
 
 describe("@flamingo/protocol", () => {
@@ -99,5 +104,58 @@ describe("@flamingo/protocol", () => {
         hint: "Call rules_test with the current auth and record to verify permissions.",
       },
     });
+  });
+
+  it("resolves default Flamingo theme, merges org overrides, and validates unsafe CSS", () => {
+    const def = resolveOrgTheme(null);
+    expect(def.customized).toBe(false);
+    expect(def.appearance).toBe("dark");
+    expect(def.variables.dark["--primary"]).toBe("oklch(0.69 0.21 355)");
+    expect(renderSiteThemeHeadMarkup(null)).toContain('<style id="flamingo-theme">:root{color-scheme:dark;');
+    expect(renderSiteThemeHeadMarkup(null, "none")).toBe("");
+
+    const custom = {
+      theme: OrgThemeInputSchema.parse({
+        appearance: "system",
+        colors: { primary: "#2563eb" },
+        lightColors: { background: "#ffffff" },
+        fonts: {
+          sans: '"Plus Jakarta Sans", sans-serif',
+          googleFonts: ["Plus Jakarta Sans:wght@400;700"],
+        },
+        radius: "8px",
+        customCss: ".acme-badge { font-weight: 700; }",
+        guidelines: "Use tabular numerals for KPI tables.",
+      }),
+      version: 3,
+      updatedAt: "2026-12-06T00:00:00.000Z",
+      updatedBy: "usr_admin",
+    };
+
+    const resolved = resolveOrgTheme(custom);
+    expect(resolved.customized).toBe(true);
+    expect(resolved.variables.dark["--primary"]).toBe("#2563eb");
+    expect(resolved.variables.dark["--ring"]).toBe("#2563eb");
+    expect(resolved.variables.dark["--chart-1"]).toBe("#2563eb");
+    expect(resolved.variables.light["--background"]).toBe("#ffffff");
+    expect(resolved.variables.dark["--radius"]).toBe("8px");
+    expect(resolved.fontsUrl).toBe("/fonts/css2?family=Plus+Jakarta+Sans:wght@400;700&display=swap");
+    expect(googleFontsUrlForTheme(custom.theme)).toBe(resolved.fontsUrl);
+
+    const headMarkup = renderSiteThemeHeadMarkup(custom, "inherit");
+    expect(headMarkup).toContain('<link rel="stylesheet" href="/fonts/css2?family=Plus+Jakarta+Sans:wght@400;700&display=swap">');
+    expect(headMarkup).toContain("@media (prefers-color-scheme: light)");
+    expect(headMarkup).toContain(".acme-badge { font-weight: 700; }");
+
+    // Pinning a page to Flamingo defaults ignores org overrides.
+    const pinnedCss = renderSiteThemeCss(custom, "flamingo");
+    expect(pinnedCss).not.toContain("#2563eb");
+    expect(pinnedCss).toContain("oklch(0.69 0.21 355)");
+
+    // Reject CSS injection / external imports / style tag breakout.
+    expect(OrgThemeInputSchema.safeParse({ colors: { primary: "red; } body { display: none" } }).success).toBe(false);
+    expect(OrgThemeInputSchema.safeParse({ customCss: "</style><script>alert(1)</script>" }).success).toBe(false);
+    expect(OrgThemeInputSchema.safeParse({ customCss: '@import url("https://evil.test/x.css");' }).success).toBe(false);
+    expect(OrgThemeInputSchema.safeParse({ customCss: "body { background: url(https://evil.test/a.png); }" }).success).toBe(false);
   });
 });

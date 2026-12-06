@@ -35,6 +35,7 @@ function HomePage() {
       initialBouncerOrgs={data.bouncerOrgs}
       initialOrgMembers={data.orgMembers}
       initialOrgInvitations={data.orgInvitations}
+      initialOrgTheme={data.orgTheme}
     />
   );
 }

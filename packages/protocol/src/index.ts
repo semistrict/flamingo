@@ -8,3 +8,4 @@ export * from "./rpc.ts";
 export * from "./secrets.ts";
 export * from "./apis.ts";
 export * from "./site.ts";
+export * from "./theme.ts";

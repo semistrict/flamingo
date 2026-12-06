@@ -156,7 +156,17 @@ Flamingo serves Google Fonts from its own origin under `/fonts/`. Take the embed
 
 The stylesheet's font files load from `/fonts/s/...` automatically. Viewers' browsers never contact Google.
 
-### 6. Call Outside APIs
+### 6. Consistent Styling & Organization Themes
+
+Every HTML page in `flamingo:pages` automatically receives a `<style id="flamingo-theme">` block at the top of `<head>` with `:root` CSS variables and a minimal base sheet (`background`, `color`, `font-family`, `font-size: 14px`, monospace `code`/`pre`, and focus ring):
+
+- **Default across orgs:** If an organization has not customized its theme, Flamingo injects its native styling (matching the Flamingo Console).
+- **Custom per org (admin-only):** Organization admins can customize appearance (`dark`, `light`, or `system`), `:root` colors, fonts (including Google Fonts loaded via `/fonts/css2`), `--radius`, optional `customCss`, and Markdown `guidelines` in the Console's **Organization** tab or via `org_theme_set` (`theme: null` resets to Flamingo default).
+- **For agents & templates:** Use the injected `:root` variables instead of hardcoded colors so every page—and every copied template—inherits the org's theme automatically:
+  `--background`, `--foreground`, `--card`, `--popover`, `--primary`, `--secondary`, `--muted`, `--accent`, `--destructive`, `--warning`, `--success`, `--info`, `--code-background` (each with a matching `-foreground`), `--border`, `--input`, `--ring`, `--chart-1` to `--chart-6`, `--radius`, `--font-sans`, `--font-mono`. Call `org_theme_get` before building a UI to inspect the org's active theme and `guidelines`.
+- **Per-page opt-out:** Set `theme: "none"` on a page record to skip theme injection for a fully bespoke app, or `theme: "flamingo"` to pin a page to native Flamingo defaults.
+
+### 7. Call Outside APIs
 
 Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fetch()`. A database owner installs each API in `flamingo:apis` with its credential, which pages never see; Flamingo can also run OAuth sign-in for each viewer. See [Outside APIs for Pages](page-apis.md).
 
@@ -175,6 +185,7 @@ const res = await site.fetch("https://api.github.com/user/repos");
 | `spaFallback` | `boolean` | When `true`, serves this page for unmatched client-side routes. |
 | `cacheControl` | `string` | Optional custom `Cache-Control` header. |
 | `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (database link, live presence) above HTML pages. |
+| `theme` | `"inherit" \| "flamingo" \| "none"` | Optional page theme mode (default `"inherit"` uses the org's theme or native Flamingo styling; `"none"` disables theme injection). |
 
 ## Browser Details
 

@@ -10,6 +10,7 @@ import type {
   DatabaseRulesBundle,
   DatabaseTemplateInfo,
   OrgOverview,
+  OrgThemeInput,
   PageApi,
   PagePreviewInput,
   PagePreviewResult,
@@ -17,6 +18,7 @@ import type {
   QueryResponse,
   RecordsWatchRequest,
   RecordsWatchResponse,
+  ResolvedOrgTheme,
   RulesPlanResult,
   RulesTestInput,
   RulesTestResult,
@@ -39,6 +41,8 @@ export interface StagedAsset {
  */
 export interface FlamingoBackend {
   tenantOverview(auth: AuthContext): Promise<OrgOverview>;
+  orgThemeGet(auth: AuthContext): Promise<ResolvedOrgTheme>;
+  orgThemeSet(auth: AuthContext, input: { theme: OrgThemeInput | null }): Promise<ResolvedOrgTheme>;
   databaseCreate(auth: AuthContext, input: CreateDatabaseInput): Promise<DatabaseMeta>;
   templatesList(auth: AuthContext): Promise<DatabaseTemplateInfo[]>;
   databaseTemplateSet(

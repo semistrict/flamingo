@@ -4,12 +4,16 @@ import {
   doNames,
   FlamingoError,
   MAX_PROXY_ASSET_BYTES,
+  OrgThemeInputSchema,
+  resolveOrgTheme,
+  type OrgThemeInput,
+  type OrgThemeRecord,
   type TenantOverview,
 } from "@flamingo/protocol";
 import { buildAssetObjectKey, sha256Hex, timingSafeEqualStrings } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { bearerTokenFrom, isSameOriginRequest, jsonError } from "./http.ts";
-import { isBouncerAccessToken, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
+import { assertOrgAdmin, isBouncerAccessToken, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import {
   createBouncerAgentClient,
   createBouncerOrg,
@@ -346,6 +350,40 @@ export async function handleWorkerApiRequest(
       const invitationId = decodeURIComponent(inviteDeleteMatch[1]!);
       const revoked = await revokeBouncerOrgInvitation(env, url.origin, session, invitationId);
       return Response.json(revoked, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (url.pathname === "/api/console/org/theme" && request.method === "GET") {
+      const session = await requireApiSession(request, env, "read organization styling");
+      const record = (await env.ORG_DO.getByName(doNames.org(session.tenantId)).getOrgTheme()) as OrgThemeRecord | null;
+      return Response.json(resolveOrgTheme(record), { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (url.pathname === "/api/console/org/theme" && (request.method === "PUT" || request.method === "DELETE")) {
+      const session = await requireApiSession(request, env, "customize organization styling");
+      const auth = await resolveAuthFromBouncerSession(env, session);
+      await assertOrgAdmin(env, auth, "customize organization styling");
+      let theme: OrgThemeInput | null = null;
+      if (request.method === "PUT") {
+        const raw = (await request.json().catch(() => null)) as { theme?: unknown } | null;
+        if (raw === null || !("theme" in raw)) {
+          throw new FlamingoError("INVALID_QUERY", "Request body must be JSON with a 'theme' object (or null to reset).");
+        }
+        if (raw.theme !== null) {
+          const parsed = OrgThemeInputSchema.safeParse(raw.theme);
+          if (!parsed.success) {
+            throw new FlamingoError(
+              "INVALID_QUERY",
+              `Invalid organization theme: ${parsed.error.issues.map((i) => `${i.path.join(".") || "theme"}: ${i.message}`).join("; ")}`,
+            );
+          }
+          theme = parsed.data;
+        }
+      }
+      const { record } = (await env.ORG_DO.getByName(doNames.org(session.tenantId)).setOrgTheme(
+        theme,
+        session.userId,
+      )) as { record: OrgThemeRecord | null; version: number };
+      return Response.json(resolveOrgTheme(record), { headers: { "Cache-Control": "no-store" } });
     }
 
     // 0b. Platform Admin Bootstrap (strictly gated on env.PLATFORM_ADMIN_SECRET)

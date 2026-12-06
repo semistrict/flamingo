@@ -385,6 +385,29 @@ export function assertDatabaseGrant(auth: Pick<AuthContext, "uid" | "member">, d
   }
 }
 
+/**
+ * Require the caller to currently hold the organization `admin` role (checked fresh against
+ * `MemberDO`), or be a `service` principal.
+ */
+export async function assertOrgAdmin(
+  env: Env,
+  auth: AuthContext,
+  action = "manage organization settings",
+): Promise<void> {
+  if (auth.principalType === "service") return;
+  if (auth.principalType === "anonymous" || !auth.uid) {
+    throw new FlamingoError("UNAUTHENTICATED", `Authentication is required to ${action}.`);
+  }
+  const member = await env.MEMBER_DO.getByName(doNames.member(auth.tenantId, auth.uid)).getMemberContext();
+  const roles = member?.roles ?? auth.member?.roles ?? [];
+  if (!roles.includes("admin")) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", `Only organization admins can ${action}.`, {
+      details: { requiredRole: "admin" },
+      hint: "Ask an organization admin to perform this action, or switch to an organization where you have the admin role.",
+    });
+  }
+}
+
 export async function resolveAuthFromBouncerSession(
   env: Env,
   session: FlamingoSession,

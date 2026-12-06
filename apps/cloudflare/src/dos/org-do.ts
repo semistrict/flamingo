@@ -5,10 +5,13 @@ import {
   FlamingoError,
   formatApiKey,
   generateSecret,
+  OrgThemeInputSchema,
   USAGE_METRICS,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
   type OidcProviderConfig,
+  type OrgThemeInput,
+  type OrgThemeRecord,
   type PrincipalType,
   type QuotaLease,
   type TemplateVisibility,
@@ -164,6 +167,14 @@ export class OrgDO extends DurableObject<Env> {
           metric TEXT NOT NULL,
           units INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY (bucket_hour, database_id, metric)
+        );
+
+        CREATE TABLE IF NOT EXISTS _org_theme (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          theme_json TEXT,
+          version INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL,
+          updated_by TEXT
         );
       `);
       // `import_token`: set while a template is being copied in; NULL once the database is ready.
@@ -1168,6 +1179,75 @@ export class OrgDO extends DurableObject<Env> {
         resetsAt: meta.period_end,
       },
     };
+  }
+
+  /* ----------------------------- Organization Theme ----------------------------- */
+
+  async getOrgThemeState(): Promise<{ record: OrgThemeRecord | null; version: number }> {
+    const row = this.ctx.storage.sql
+      .exec<{ theme_json: string | null; version: number; updated_at: string; updated_by: string | null }>(
+        "SELECT theme_json, version, updated_at, updated_by FROM _org_theme WHERE id = 1",
+      )
+      .toArray()[0];
+    if (!row) return { record: null, version: 0 };
+    if (!row.theme_json) return { record: null, version: row.version };
+    return {
+      record: {
+        theme: JSON.parse(row.theme_json) as OrgThemeInput,
+        version: row.version,
+        updatedAt: row.updated_at,
+        updatedBy: row.updated_by,
+      },
+      version: row.version,
+    };
+  }
+
+  async getOrgTheme(): Promise<OrgThemeRecord | null> {
+    return (await this.getOrgThemeState()).record;
+  }
+
+  async setOrgTheme(
+    input: OrgThemeInput | null,
+    updatedBy: string | null,
+  ): Promise<{ record: OrgThemeRecord | null; version: number }> {
+    this.getMetaOrThrow();
+    let parsed: OrgThemeInput | null = null;
+    if (input !== null) {
+      const result = OrgThemeInputSchema.safeParse(input);
+      if (!result.success) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Invalid organization theme: ${result.error.issues.map((i) => `${i.path.join(".") || "theme"}: ${i.message}`).join("; ")}`,
+        );
+      }
+      parsed = result.data;
+    }
+    const now = new Date().toISOString();
+    return this.ctx.storage.transactionSync(() => {
+      const existing = this.ctx.storage.sql
+        .exec<{ version: number }>("SELECT version FROM _org_theme WHERE id = 1")
+        .toArray()[0];
+      const nextVersion = (existing?.version ?? 0) + 1;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _org_theme (id, theme_json, version, updated_at, updated_by)
+         VALUES (1, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           theme_json = excluded.theme_json,
+           version = excluded.version,
+           updated_at = excluded.updated_at,
+           updated_by = excluded.updated_by`,
+        parsed ? JSON.stringify(parsed) : null,
+        nextVersion,
+        now,
+        updatedBy,
+      );
+      return {
+        record: parsed
+          ? { theme: parsed, version: nextVersion, updatedAt: now, updatedBy }
+          : null,
+        version: nextVersion,
+      };
+    });
   }
 
   async alarm(): Promise<void> {

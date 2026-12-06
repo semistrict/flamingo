@@ -1,10 +1,14 @@
 import {
   doNames,
+  renderSiteThemeHeadMarkup,
+  resolveShellBackgroundCss,
   SITE_LOCATION_MESSAGE,
   SITE_OPEN_LINK_MESSAGE,
   SITE_UNLOAD_MESSAGE,
   toFlamingoError,
   type AuthContext,
+  type OrgThemeRecord,
+  type PageThemeMode,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import type { ResolvedSitePage } from "../dos/database-do.ts";
@@ -51,6 +55,10 @@ function databaseStub(env: Env, tenantId: string, databaseId: string) {
   return env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId));
 }
 
+function orgStub(env: Env, tenantId: string) {
+  return env.ORG_DO.getByName(doNames.org(tenantId));
+}
+
 function isHtml(contentType: string): boolean {
   return contentType.toLowerCase().includes("text/html");
 }
@@ -63,8 +71,12 @@ async function serveShell(
 ): Promise<Response> {
   const { auth, session, setCookie, previewHideChrome } = await resolveSiteViewer(env, request, site, { refresh: true });
   let page: ResolvedSitePage | null;
+  let themeState: { record: OrgThemeRecord | null; version: number };
   try {
-    page = await databaseStub(env, site.tenantId, site.databaseId).resolveSitePage(auth, site.route);
+    [page, themeState] = await Promise.all([
+      databaseStub(env, site.tenantId, site.databaseId).resolveSitePage(auth, site.route),
+      orgStub(env, site.tenantId).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
+    ]);
   } catch (err) {
     const flg = toFlamingoError(err);
     const acceptsHtml = (request.headers.get("Accept") ?? "").includes("text/html");
@@ -106,7 +118,8 @@ async function serveShell(
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Content-Security-Policy", shellCsp(url, env));
   headers.set("X-Content-Type-Options", "nosniff");
-  return new Response(request.method === "HEAD" ? null : renderShell(config, sandboxUrl), { headers });
+  const shellBg = resolveShellBackgroundCss(themeState.record, page.themeMode ?? "inherit");
+  return new Response(request.method === "HEAD" ? null : renderShell(config, sandboxUrl, shellBg), { headers });
 }
 
 function viewerOf(auth: AuthContext, name: string | null): ShellConfig["viewer"] {
@@ -115,8 +128,17 @@ function viewerOf(auth: AuthContext, name: string | null): ShellConfig["viewer"]
     : { uid: auth.uid, name, principalType: auth.principalType };
 }
 
-export function renderShell(config: ShellConfig, sandboxUrl: string): string {
+export function renderShell(
+  config: ShellConfig,
+  sandboxUrl: string,
+  shellBg: { background: string; lightBackground?: string } = {
+    background: config.chrome ? "#0f101a" : "#fff",
+  },
+): string {
   const title = escapeHtml(config.databaseName);
+  const lightRule = shellBg.lightBackground
+    ? `@media (prefers-color-scheme: light) { html, body { background: ${shellBg.lightBackground}; } }\n`
+    : "";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -124,8 +146,8 @@ export function renderShell(config: ShellConfig, sandboxUrl: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${title}</title>
 <style>
-html, body { margin: 0; height: 100%; height: 100dvh; overflow: hidden; background: ${config.chrome ? "#0f101a" : "#fff"}; }
-#${SITE_FRAME_ELEMENT_ID} {
+html, body { margin: 0; height: 100%; height: 100dvh; overflow: hidden; background: ${shellBg.background}; }
+${lightRule}#${SITE_FRAME_ELEMENT_ID} {
   position: fixed; left: 0; right: 0; bottom: 0; top: var(--flamingo-chrome-height, 0px);
   width: 100%; height: calc(100% - var(--flamingo-chrome-height, 0px)); border: 0; display: block;
 }
@@ -150,9 +172,13 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   }
 
   let page: ResolvedSitePage | null;
+  let themeState: { record: OrgThemeRecord | null; version: number };
   try {
     const auth = await currentSiteAuth(env, sandbox.auth, sandbox.databaseId);
-    page = await databaseStub(env, sandbox.tenantId, sandbox.databaseId).resolveSitePage(auth, route);
+    [page, themeState] = await Promise.all([
+      databaseStub(env, sandbox.tenantId, sandbox.databaseId).resolveSitePage(auth, route),
+      orgStub(env, sandbox.tenantId).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
+    ]);
   } catch (err) {
     return jsonError(err, headers);
   }
@@ -162,7 +188,9 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   }
 
   const inject = isHtml(page.contentType);
-  const etag = inject ? page.etag.replace(/"$/, '-sandbox1"') : page.etag;
+  const themeMode: PageThemeMode = page.themeMode ?? "inherit";
+  const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
+  const etag = inject ? page.etag.replace(/"$/, `-sandbox2-${themeTag}"`) : page.etag;
   headers.set("ETag", etag);
   headers.set("Cache-Control", page.cacheControl);
   if (request.headers.get("If-None-Match") === etag) {
@@ -185,7 +213,8 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   if (inject && typeof body === "string") {
     const sandboxBase = `/sandbox/${token}`;
     const siteBase = `/sites/${encodeURIComponent(sandbox.tenantId)}/${encodeURIComponent(sandbox.databaseId)}`;
-    body = injectSandboxBootstrap(body, { siteBase, sandboxBase });
+    const themeMarkup = renderSiteThemeHeadMarkup(themeState.record, themeMode);
+    body = injectSandboxBootstrap(body, { siteBase, sandboxBase }, themeMarkup);
   }
   return new Response(body, { headers });
 }
@@ -196,7 +225,11 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
  * - framed: report the page's location and title to the shell, which mirrors them in the
  *   address bar (including client-side routing via the History API).
  */
-export function injectSandboxBootstrap(html: string, bases: { siteBase: string; sandboxBase: string }): string {
+export function injectSandboxBootstrap(
+  html: string,
+  bases: { siteBase: string; sandboxBase: string },
+  themeMarkup = "",
+): string {
   const script = `<script>(() => {
   const SITE_BASE = ${JSON.stringify(bases.siteBase)};
   const SANDBOX_BASE = ${JSON.stringify(bases.sandboxBase)};
@@ -252,12 +285,21 @@ export function injectSandboxBootstrap(html: string, bases: { siteBase: string; 
     if (title) new MutationObserver(report).observe(title, { childList: true, characterData: true, subtree: true });
   });
 })();</script>`;
-  const head = /<head(\s[^>]*)?>/i.exec(html);
-  if (head) return insertAt(html, head.index + head[0].length, script);
-  const root = /<html(\s[^>]*)?>/i.exec(html);
-  if (root) return insertAt(html, root.index + root[0].length, script);
+  const injected = `${themeMarkup}${script}`;
+  const scan = blankNonMarkup(html);
+  const head = /<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);
+  if (head) return insertAt(html, head.index + head[0].length, injected);
+  const root = /<html(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);
+  if (root) return insertAt(html, root.index + root[0].length, `<head>${injected}</head>`);
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
-  return doctype ? insertAt(html, doctype[0].length, script) : script + html;
+  return doctype ? insertAt(html, doctype[0].length, `<head>${injected}</head>`) : `<head>${injected}</head>${html}`;
+}
+
+function blankNonMarkup(html: string): string {
+  return html.replace(
+    /<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)\b[\s\S]*?(?:<\/\1\s*>|$)/gi,
+    (match) => " ".repeat(match.length),
+  );
 }
 
 function insertAt(text: string, index: number, insert: string): string {

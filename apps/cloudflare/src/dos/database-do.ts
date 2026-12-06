@@ -35,6 +35,7 @@ import {
   type OrderByClause,
   type PageApiStatus,
   type PresenceViewer,
+  type PageThemeMode,
   type QueryRequest,
   type QueryWhere,
   type QueryResponse,
@@ -233,6 +234,7 @@ export interface ResolvedSitePage {
   cacheControl: string;
   etag: string;
   hideChrome?: boolean;
+  themeMode?: PageThemeMode;
   body?: string;
   r2ObjectKey?: string;
 }
@@ -3960,6 +3962,8 @@ export class DatabaseDO extends DurableObject<Env> {
     const etag = `"v${matchedRec.version}-${matchedRec.id}"`;
 
     const hideChrome = data.hideChrome === true;
+    const themeMode: PageThemeMode | undefined =
+      data.theme === "none" || data.theme === "flamingo" ? data.theme : undefined;
 
     // Serve R2-backed $asset if present
     const assetObj = data.asset as { $asset?: string } | undefined;
@@ -3980,6 +3984,7 @@ export class DatabaseDO extends DurableObject<Env> {
         cacheControl,
         etag,
         ...(hideChrome ? { hideChrome: true } : {}),
+        ...(themeMode ? { themeMode } : {}),
         r2ObjectKey: assetRow.object_key,
       };
     }
@@ -3995,6 +4000,7 @@ export class DatabaseDO extends DurableObject<Env> {
       cacheControl,
       etag,
       ...(hideChrome ? { hideChrome: true } : {}),
+      ...(themeMode ? { themeMode } : {}),
       body: typeof data.body === "string" ? data.body : "",
     };
   }

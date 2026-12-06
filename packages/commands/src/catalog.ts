@@ -7,6 +7,7 @@ import {
   FullTextSearchSchema,
   LiveQueryEventTypeSchema,
   OrderByClauseSchema,
+  OrgThemeInputSchema,
   PAGE_API_METHODS,
   PageApiSchema,
   QueryWhereSchema,
@@ -30,6 +31,30 @@ export const FLAMINGO_COMMANDS = [
     input: z.object({}),
     annotations: READ_ONLY,
     run: (backend, auth) => backend.tenantOverview(auth),
+  }),
+
+  defineCommand({
+    name: "org_theme_get",
+    title: "Get Organization Page Theme",
+    description:
+      "Return the effective styling for hosted pages (`flamingo:pages`) in this organization: resolved `:root` CSS variables (Flamingo defaults merged with any org overrides), appearance, fonts URL, and org design guidelines. Call this before authoring hosted pages.",
+    requiredScopes: [["org:read", "tenant:read"]],
+    input: z.object({}),
+    annotations: READ_ONLY,
+    run: (backend, auth) => backend.orgThemeGet(auth),
+  }),
+
+  defineCommand({
+    name: "org_theme_set",
+    title: "Set Organization Page Theme",
+    description:
+      "Customize styling for all hosted pages (`flamingo:pages`) in this organization (appearance, `:root` color overrides, fonts/googleFonts, radius, optional customCss, and agent guidelines), or pass `theme: null` to reset to native Flamingo styling. Requires the organization `admin` role.",
+    requiredScopes: ["org:manage"],
+    input: z.object({
+      theme: OrgThemeInputSchema.nullable(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.orgThemeSet(auth, input),
   }),
 
   defineCommand({

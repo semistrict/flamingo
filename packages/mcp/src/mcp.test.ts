@@ -21,12 +21,24 @@ describe("@flamingo/mcp", () => {
     const all = await toolNames(testAuth(["*"]));
     expect(all).toContain("records_mutate");
     expect(all).toContain("assets_edit");
+    expect(all).toContain("org_theme_get");
+    expect(all).toContain("org_theme_set");
+
+    const memberOrg = await toolNames(testAuth(["org:read", "data:read"]));
+    expect(memberOrg).toContain("org_theme_get");
+    expect(memberOrg).not.toContain("org_theme_set");
 
     const readOnly = await toolNames(testAuth(["data:read"]));
     expect(readOnly).toEqual(["records_query", "records_watch", "assets_read_text", "apis_list", "pages_preview", "docs_get"]);
 
     // assets_edit needs both assets:write and data:write.
     expect(await toolNames(testAuth(["assets:write"]))).toEqual(["assets_upload", "docs_get"]);
+  });
+
+  it("advertises hosted-page theme CSS variables in server instructions", async () => {
+    const client = await connect({ backend: stubBackend({}), auth: testAuth(["org:read"]) });
+    expect(client.getInstructions()).toContain("--background");
+    expect(client.getInstructions()).toContain("org_theme_get");
   });
 
   it("runs a tool's command with defaults applied and meters the call", async () => {

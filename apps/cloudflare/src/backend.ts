@@ -6,14 +6,16 @@ import {
   MAX_PROXY_ASSET_BYTES,
   MAX_QUERY_LIMIT,
   RESERVED_APIS_COLLECTION,
+  resolveOrgTheme,
   type AuthContext,
+  type OrgThemeRecord,
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import { buildAssetObjectKey, sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { assertDatabaseDeveloper, createDatabase, listVisibleTemplates, setDatabaseTemplate } from "./templates.ts";
-import { assertDatabaseGrant } from "./auth.ts";
+import { assertDatabaseGrant, assertOrgAdmin } from "./auth.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "./sites/apis.ts";
 import { previewPage } from "./sites/preview.ts";
@@ -61,6 +63,18 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
 
   return {
     tenantOverview: (auth) => tenantStub(auth).getOverview(),
+    orgThemeGet: async (auth) => {
+      const record = (await tenantStub(auth).getOrgTheme()) as OrgThemeRecord | null;
+      return resolveOrgTheme(record);
+    },
+    orgThemeSet: async (auth, input) => {
+      await assertOrgAdmin(env, auth, "customize organization styling");
+      const { record } = (await tenantStub(auth).setOrgTheme(input.theme, auth.uid)) as {
+        record: OrgThemeRecord | null;
+        version: number;
+      };
+      return resolveOrgTheme(record);
+    },
     databaseCreate: (auth, input) => createDatabase(env, auth, input),
     templatesList: (auth) => listVisibleTemplates(env, auth.tenantId),
     databaseTemplateSet: async (auth, input) => {

@@ -2,8 +2,11 @@ import puppeteer, { type Browser, type BrowserWorker, type Frame, type HTTPReque
 import {
   doNames,
   FlamingoError,
+  renderSiteThemeHeadMarkup,
+  resolveShellBackgroundCss,
   toFlamingoError,
   type AuthContext,
+  type OrgThemeRecord,
   type PagePreviewConsoleEntry,
   type PagePreviewFailedRequest,
   type PagePreviewInput,
@@ -246,7 +249,11 @@ async function preparePreview(
 
   // Mode 2: Draft inline HTML rendered inside this database's live Flamingo sandbox.
   if (input.html !== undefined) {
-    const overview = (await env.ORG_DO.getByName(doNames.org(auth.tenantId)).getOverview()) as TenantOverview;
+    const orgStub = env.ORG_DO.getByName(doNames.org(auth.tenantId));
+    const [overview, themeRecord] = (await Promise.all([
+      orgStub.getOverview(),
+      orgStub.getOrgTheme(),
+    ])) as [TenantOverview, OrgThemeRecord | null];
     const dbMeta = overview.databases.find((d) => d.id === databaseId);
     if (!dbMeta) {
       throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`, {
@@ -272,8 +279,10 @@ async function preparePreview(
       realtimeUrl: `${origin.replace(/^http/, "ws")}${apiBase}/realtime`,
     };
     const shellPathname = `${siteBase}${route.pathname}`;
+    const shellBg = resolveShellBackgroundCss(themeRecord, "inherit");
+    const themeMarkup = renderSiteThemeHeadMarkup(themeRecord, "inherit");
     interceptedHtml.set(shellPathname, {
-      body: renderShell(config, sandboxUrl),
+      body: renderShell(config, sandboxUrl, shellBg),
       headers: {
         "Cache-Control": "no-store",
         "Referrer-Policy": "same-origin",
@@ -282,7 +291,7 @@ async function preparePreview(
       },
     });
     interceptedHtml.set(sandboxPathname, {
-      body: injectSandboxBootstrap(input.html, { siteBase, sandboxBase }),
+      body: injectSandboxBootstrap(input.html, { siteBase, sandboxBase }, themeMarkup),
       headers: {
         ...SANDBOX_RESOURCE_HEADERS,
         "Content-Security-Policy": sandboxCsp(env),

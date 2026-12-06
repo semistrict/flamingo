@@ -1,7 +1,14 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import { env as workerEnv } from "cloudflare:workers";
-import { doNames, type DatabaseTemplateInfo, type OrgOverview } from "@flamingo/protocol";
+import {
+  doNames,
+  resolveOrgTheme,
+  type DatabaseTemplateInfo,
+  type OrgOverview,
+  type OrgThemeRecord,
+  type ResolvedOrgTheme,
+} from "@flamingo/protocol";
 import type { Env } from "@/env.ts";
 import { listVisibleTemplates } from "@/templates.ts";
 import {
@@ -85,6 +92,7 @@ export interface ConsolePageState {
   bouncerOrgs: BouncerOrgItem[];
   orgMembers: BouncerOrgMemberItem[];
   orgInvitations: BouncerOrgInvitationItem[];
+  orgTheme: ResolvedOrgTheme | null;
 }
 
 export const getConsoleState = createServerFn({ method: "GET" }).handler(
@@ -106,18 +114,22 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
         bouncerOrgs: [],
         orgMembers: [],
         orgInvitations: [],
+        orgTheme: null,
       };
     }
 
+    const orgStub = env.ORG_DO.getByName(doNames.org(session.tenantId));
     const [
       rawOverviewResult,
+      rawOrgTheme,
       templates,
       bouncerClientsRes,
       bouncerOrgsRes,
       orgMembersRes,
       orgInvitesRes,
     ] = await Promise.all([
-      env.ORG_DO.getByName(doNames.org(session.tenantId)).getOverview(),
+      orgStub.getOverview(),
+      orgStub.getOrgTheme() as Promise<OrgThemeRecord | null>,
       listVisibleTemplates(env, session.tenantId),
       listBouncerClients(env, url.origin, session),
       listBouncerOrgs(env, url.origin, session),
@@ -162,6 +174,7 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
       bouncerOrgs: bouncerOrgsRes.orgs,
       orgMembers: orgMembersRes.members,
       orgInvitations: orgInvitesRes.invitations,
+      orgTheme: resolveOrgTheme(rawOrgTheme),
     };
   },
 );

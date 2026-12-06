@@ -735,7 +735,8 @@ match /channels/{channelId}/threads/{threadId} {
     expect(sandboxCsp).toContain("connect-src 'none'");
     expect(sandboxCsp).toContain("script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:");
     const pageHtml = await pageRes.text();
-    expect(pageHtml.startsWith("<!doctype html><script>")).toBe(true);
+    expect(pageHtml.startsWith('<!doctype html><head><style id="flamingo-theme">')).toBe(true);
+    expect(pageHtml).toContain("--primary:oklch(0.69 0.21 355);");
     expect(pageHtml).toContain('const SITE_BASE = "/sites/');
     expect(pageHtml).toContain(`const SANDBOX_BASE = "${config.sandboxBase}";`);
     expect(pageHtml).toContain("flamingo:location");
@@ -2835,6 +2836,7 @@ match /approvals/{approvalId} {
           "assets:write",
           "sessions:write",
           "billing:read",
+          "org:manage",
         ],
         bearer_methods_supported: ["header"],
       });
@@ -3561,6 +3563,7 @@ match /approvals/{approvalId} {
             "assets:write",
             "sessions:write",
             "billing:read",
+            "org:manage",
           ],
           member: [
             "org:read",
@@ -3874,5 +3877,229 @@ match /approvals/{approvalId} {
     });
     expect(callMissingRes.status).toBe(200);
     expect(await callMissingRes.text()).toContain("NOT_FOUND");
+  });
+
+  it("injects native Flamingo styling by default, lets org admins customize org styling, and blocks non-admins", async () => {
+    const ctx = await bootstrapTenantAndDb("themed-site");
+    // Promote ownerUserId to org admin while endUserId stays a regular org member.
+    await env.MEMBER_DO.getByName(doNames.member(ctx.tenantId, ctx.ownerUserId)).upsertMember({
+      tenantId: ctx.tenantId,
+      principalId: ctx.ownerUserId,
+      principalType: "user",
+      roles: ["admin", "member"],
+      dbGrants: ["*"],
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+
+    try {
+      const dbStub = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
+        .authenticate({ tenantId: ctx.tenantId, token: ctx.ownerKey })
+        .database(ctx.databaseId);
+
+      await dbStub.batch([
+        {
+          op: "create",
+          collection: "flamingo:pages",
+          data: {
+            route: "/",
+            contentType: "text/html; charset=utf-8",
+            body: "<!doctype html><html><head><title>App</title></head><body><h1>Hello</h1></body></html>",
+          },
+        },
+        {
+          op: "create",
+          collection: "flamingo:pages",
+          data: {
+            route: "/raw",
+            contentType: "text/html; charset=utf-8",
+            theme: "none",
+            body: "<!doctype html><html><head><title>Raw</title></head><body><h1>Raw</h1></body></html>",
+          },
+        },
+        {
+          op: "create",
+          collection: "flamingo:pages",
+          data: {
+            route: "/pinned",
+            contentType: "text/html; charset=utf-8",
+            theme: "flamingo",
+            body: "<!doctype html><html><head><title>Pinned</title></head><body><h1>Pinned</h1></body></html>",
+          },
+        },
+      ]);
+
+      const siteUrl = `https://flamingo.test/sites/${ctx.tenantId}/${ctx.databaseId}`;
+      const fetchPage = async (routePath: string) => {
+        const shellRes = await SELF.fetch(`${siteUrl}${routePath}`, {
+          headers: { Authorization: `Bearer ${ctx.ownerKey}` },
+        });
+        expect(shellRes.status).toBe(200);
+        const shellHtml = await shellRes.text();
+        const config = JSON.parse(
+          /<script type="application\/json" id="flamingo-shell-config">(.*?)<\/script>/.exec(shellHtml)![1]!,
+        ) as { sandboxBase: string };
+        const pageRes = await SELF.fetch(`https://flamingo.test${config.sandboxBase}${routePath}`);
+        expect(pageRes.status).toBe(200);
+        return { shellHtml, etag: pageRes.headers.get("ETag")!, html: await pageRes.text() };
+      };
+
+      // 1. Default across orgs: native Flamingo dark styling injected into both shell & page.
+      const initial = await fetchPage("/");
+      expect(initial.shellHtml).toContain("background: oklch(0.145 0.014 264);");
+      expect(initial.html).toContain('<style id="flamingo-theme">:root{color-scheme:dark;');
+      expect(initial.html).toContain("--primary:oklch(0.69 0.21 355);");
+
+      // 2. Mint OAuth tokens for an org admin (owner) and a regular non-admin member.
+      const orgStub = env.ORG_DO.getByName(doNames.org(ctx.tenantId));
+      const adminTok = await orgStub.issueUserOAuthToken({
+        userId: ctx.ownerUserId,
+        scopes: ["org:read", "org:manage"],
+      });
+      const memberTok = await orgStub.issueUserOAuthToken({
+        userId: ctx.endUserId,
+        scopes: ["org:read", "org:manage"],
+      });
+      const callMcp = async (token: string, name: string, args: Record<string, unknown>) => {
+        const res = await SELF.fetch("https://flamingo.test/mcp", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+        });
+        expect(res.status).toBe(200);
+        const text = await res.text();
+        const json = text.startsWith("{") ? text : text.split("\n").find((l) => l.startsWith("data: "))!.slice(6);
+        const rpc = JSON.parse(json) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+        return { isError: Boolean(rpc.result.isError), payload: JSON.parse(rpc.result.content[0]!.text) };
+      };
+
+      // Regular member can read org theme...
+      const memberRead = await callMcp(memberTok.access_token, "org_theme_get", {});
+      expect(memberRead.isError).toBe(false);
+      expect(memberRead.payload).toMatchObject({ customized: false, appearance: "dark" });
+
+      // ...but is rejected when trying to update org styling (even if token carried org:manage).
+      const memberWrite = await callMcp(memberTok.access_token, "org_theme_set", {
+        theme: { appearance: "light", colors: { primary: "#00aa88" } },
+      });
+      expect(memberWrite.isError).toBe(true);
+      expect(memberWrite.payload.error.code).toBe("FORBIDDEN_SCOPE");
+
+      // 3. Org admin customizes org theme via MCP.
+      const adminWrite = await callMcp(adminTok.access_token, "org_theme_set", {
+        theme: {
+          appearance: "light",
+          colors: { primary: "#2563eb", background: "#f8fafc" },
+          fonts: { sans: '"Plus Jakarta Sans", sans-serif', googleFonts: ["Plus Jakarta Sans:wght@400;700"] },
+          radius: "10px",
+          customCss: ".acme-banner { letter-spacing: 0.02em; }",
+          guidelines: "Use crisp white cards on slate background.",
+        },
+      });
+      expect(adminWrite.isError).toBe(false);
+      expect(adminWrite.payload).toMatchObject({
+        customized: true,
+        version: 1,
+        appearance: "light",
+        guidelines: "Use crisp white cards on slate background.",
+      });
+
+      // Hosted page immediately inherits the org theme, Google Fonts link, custom CSS, shell bg, and new ETag.
+      const customized = await fetchPage("/");
+      expect(customized.etag).not.toBe(initial.etag);
+      expect(customized.shellHtml).toContain("background: #f8fafc;");
+      expect(customized.html).toContain('<link rel="stylesheet" href="/fonts/css2?family=Plus+Jakarta+Sans:wght@400;700&display=swap">');
+      expect(customized.html).toContain(":root{color-scheme:light;");
+      expect(customized.html).toContain("--primary:#2563eb;");
+      expect(customized.html).toContain("--ring:#2563eb;");
+      expect(customized.html).toContain(".acme-banner { letter-spacing: 0.02em; }");
+
+      // 4. Per-page modes: `theme: "none"` skips injection; `theme: "flamingo"` ignores org overrides.
+      const rawPage = await fetchPage("/raw");
+      expect(rawPage.html).not.toContain('id="flamingo-theme"');
+      const pinnedPage = await fetchPage("/pinned");
+      expect(pinnedPage.html).toContain("--primary:oklch(0.69 0.21 355);");
+      expect(pinnedPage.html).not.toContain("#2563eb");
+
+      // 5. Org admin resets back to native Flamingo default; ETag advances monotonically.
+      const reset = await callMcp(adminTok.access_token, "org_theme_set", { theme: null });
+      expect(reset.isError).toBe(false);
+      expect(reset.payload).toMatchObject({ customized: false, appearance: "dark" });
+      const afterReset = await fetchPage("/");
+      expect(afterReset.etag).not.toBe(initial.etag);
+      expect(afterReset.etag).not.toBe(customized.etag);
+      expect(afterReset.html).toContain("--primary:oklch(0.69 0.21 355);");
+      expect(afterReset.html).not.toContain("#2563eb");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // 6. Console HTTP API: org admin can PUT/DELETE /api/console/org/theme; regular member gets 403.
+    fakeBouncer.reset();
+    const restoreBouncer = fakeBouncer.install();
+    try {
+      const makeSessionCookie = async (sub: string, roles: string[]) => {
+        const login = await SELF.fetch(`${APP_ORIGIN}/auth/login`, { redirect: "manual" });
+        const loc = new URL(login.headers.get("Location")!);
+        const txCookie = login.headers.get("Set-Cookie")!.split(";")[0]!;
+        const idToken = fakeBouncer.signIdToken({
+          sub,
+          aud: APP_ORIGIN,
+          nonce: loc.searchParams.get("nonce"),
+          org_id: "org_console_theme",
+          org_name: "Console Theme Org",
+          role: roles[0]!,
+          roles,
+          name: sub,
+        });
+        fakeBouncer.userTokens = { id_token: idToken, access_token: `at_${sub}`, token_type: "Bearer", expires_in: 3600 };
+        const cb = await SELF.fetch(
+          `${APP_ORIGIN}/auth/callback?code=code_${sub}&state=${loc.searchParams.get("state")}`,
+          { headers: { Cookie: txCookie }, redirect: "manual" },
+        );
+        expect(cb.status).toBe(302);
+        return sessionCookieFrom(cb)!;
+      };
+
+      const adminCookie = await makeSessionCookie("usr_theme_admin", ["admin"]);
+      const memberCookie = await makeSessionCookie("usr_theme_member", ["member"]);
+
+      const memberGet = await SELF.fetch(`${APP_ORIGIN}/api/console/org/theme`, {
+        headers: { Cookie: memberCookie },
+      });
+      expect(memberGet.status).toBe(200);
+      expect(await memberGet.json()).toMatchObject({ customized: false, appearance: "dark" });
+
+      const memberPut = await SELF.fetch(`${APP_ORIGIN}/api/console/org/theme`, {
+        method: "PUT",
+        headers: { Cookie: memberCookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+        body: JSON.stringify({ theme: { appearance: "light", colors: { primary: "#dc2626" } } }),
+      });
+      expect(memberPut.status).toBe(403);
+      expect(((await memberPut.json()) as { error: { code: string } }).error.code).toBe("FORBIDDEN_SCOPE");
+
+      const adminPut = await SELF.fetch(`${APP_ORIGIN}/api/console/org/theme`, {
+        method: "PUT",
+        headers: { Cookie: adminCookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+        body: JSON.stringify({ theme: { appearance: "light", colors: { primary: "#16a34a" } } }),
+      });
+      expect(adminPut.status).toBe(200);
+      expect(await adminPut.json()).toMatchObject({ customized: true, appearance: "light" });
+
+      const adminDel = await SELF.fetch(`${APP_ORIGIN}/api/console/org/theme`, {
+        method: "DELETE",
+        headers: { Cookie: adminCookie, Origin: APP_ORIGIN },
+      });
+      expect(adminDel.status).toBe(200);
+      expect(await adminDel.json()).toMatchObject({ customized: false, appearance: "dark" });
+    } finally {
+      restoreBouncer();
+    }
   });
 });

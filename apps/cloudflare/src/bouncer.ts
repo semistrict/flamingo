@@ -27,9 +27,11 @@ export const FLAMINGO_MCP_SCOPES = [
   "billing:read",
 ] as const;
 
+export const FLAMINGO_ADMIN_SCOPES = ["org:manage"] as const;
+
 /** Bouncer role -> permission policy, sealed into `/.well-known/bouncer.json`. */
 const FLAMINGO_BOUNCER_ROLES: Record<string, string[]> = {
-  admin: [...FLAMINGO_MCP_SCOPES],
+  admin: [...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES],
   member: [...FLAMINGO_MCP_SCOPES],
 };
 
@@ -124,7 +126,7 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
       web: {
         protectedResource: {
           resource: `${origin}/mcp`,
-          scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES],
+          scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES],
         },
       },
     });
@@ -289,24 +291,27 @@ export async function verifyBouncerAccessToken(
 
 /* ----------------------------- Identity and provisioning ----------------------------- */
 
-const KNOWN_SCOPE_SET = new Set<string>(FLAMINGO_MCP_SCOPES);
+const KNOWN_SCOPE_SET = new Set<string>([...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES]);
 
 function resolveMcpScopesFromBouncerClaims(
   claims: BouncerAccessTokenClaims,
   actorType: "user" | "agent",
 ): string[] {
+  const user = claimsToUser(claims);
   const scopeTokens =
     typeof claims.scope === "string" ? claims.scope.split(/\s+/).filter(Boolean) : [];
-  const combined = [...new Set([...scopeTokens, ...claimsToUser(claims).permissions])];
+  const combined = [...new Set([...scopeTokens, ...user.permissions])];
   if (combined.includes("*")) return ["*"];
 
   const flamingoScopes = combined.filter((s) => KNOWN_SCOPE_SET.has(s));
   if (flamingoScopes.length > 0) return flamingoScopes;
 
   // Interactive MCP clients (e.g. Claude Code) often request only `openid offline_access` by default;
-  // for authenticated human users in their own/chosen org, grant standard workspace MCP scopes.
+  // for authenticated human users in their own/chosen org, grant standard workspace MCP scopes
+  // (plus `org:manage` only when they hold the org `admin` role or use their personal workspace).
   if (actorType === "user") {
-    return [...FLAMINGO_MCP_SCOPES];
+    const isOrgAdmin = !user.orgId || user.roles.includes("admin");
+    return isOrgAdmin ? [...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES] : [...FLAMINGO_MCP_SCOPES];
   }
   return ["tenant:read", "data:read"];
 }

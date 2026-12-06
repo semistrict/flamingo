@@ -25,7 +25,7 @@ import type {
   BouncerOrgItem,
   BouncerOrgMemberItem,
 } from "@/bouncer.ts";
-import type { DatabaseTemplateInfo } from "@flamingo/protocol";
+import type { DatabaseTemplateInfo, ResolvedOrgTheme } from "@flamingo/protocol";
 import type {
   ConsoleBouncerClient,
   ConsoleOverview,
@@ -62,6 +62,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastManager } from "@/components/ui/toast";
 import { CopyButton } from "@/components/copy-button";
+import { OrgThemeCard } from "@/components/org-theme-card";
 
 interface ConsoleDashboardProps {
   origin: string;
@@ -73,6 +74,7 @@ interface ConsoleDashboardProps {
   initialBouncerOrgs: BouncerOrgItem[];
   initialOrgMembers: BouncerOrgMemberItem[];
   initialOrgInvitations: BouncerOrgInvitationItem[];
+  initialOrgTheme: ResolvedOrgTheme | null;
 }
 
 interface StatusBanner {
@@ -119,6 +121,7 @@ export function ConsoleDashboard({
   initialBouncerOrgs,
   initialOrgMembers,
   initialOrgInvitations,
+  initialOrgTheme,
 }: ConsoleDashboardProps) {
   const [activeTab, setActiveTab] = useState<ConsoleTab>("overview");
   const [databases, setDatabases] = useState(initialOverview.databases);
@@ -1098,6 +1101,15 @@ export function ConsoleDashboard({
                   </CardContent>
                 </Card>
               </div>
+
+              {/* Organization Styling */}
+              {initialOrgTheme && (
+                <OrgThemeCard
+                  orgName={session.orgName ?? initialOverview.name}
+                  isOrgAdmin={session.roles.includes("admin")}
+                  initialTheme={initialOrgTheme}
+                />
+              )}
 
               {/* Pending Invitations */}
               {orgInvitations.length > 0 && (

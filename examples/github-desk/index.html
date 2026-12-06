@@ -6,75 +6,68 @@
     <title>GitHub Desk</title>
     <style>
       :root {
-        color-scheme: light dark;
-        --bg: #f6f7f9; --panel: #ffffff; --fg: #1d2130; --muted: #6a6f80; --line: #e3e5ec;
-        --accent: #e5487f; --accent-soft: rgba(229, 72, 127, 0.12); --ok: #1f9d63; --warn: #c27c0e; --code: #f0f1f5;
+        --primary-soft: color-mix(in oklch, var(--primary) 14%, transparent);
       }
-      @media (prefers-color-scheme: dark) {
-        :root { --bg: #111218; --panel: #191b23; --fg: #e8e9ef; --muted: #9a9eb1; --line: #2a2d39; --accent-soft: rgba(229, 72, 127, 0.18); --code: #22242e; }
-      }
-      * { box-sizing: border-box; }
-      body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
       a { color: inherit; }
       button, input, textarea { font: inherit; color: inherit; }
       .app { display: grid; grid-template-columns: 280px 1fr; min-height: 100vh; }
-      aside { border-right: 1px solid var(--line); background: var(--panel); padding: 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+      aside { border-right: 1px solid var(--border); background: var(--card); color: var(--card-foreground); padding: 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
       main { padding: 24px 28px 48px; min-width: 0; max-width: 1040px; }
       .me { display: flex; align-items: center; gap: 10px; }
-      .avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--accent-soft); display: grid; place-items: center; font-weight: 700; color: var(--accent); }
+      .avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--primary-soft); display: grid; place-items: center; font-weight: 700; color: var(--primary); }
       .me b { display: block; }
-      nav button { all: unset; display: block; width: 100%; padding: 7px 10px; border-radius: 8px; cursor: pointer; }
-      nav button:hover, .repo-link:hover { background: var(--accent-soft); }
-      nav button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-      .section-title { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 4px 0 6px; }
-      .search { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+      nav button { all: unset; display: block; width: 100%; padding: 7px 10px; border-radius: var(--radius); cursor: pointer; }
+      nav button:hover, .repo-link:hover { background: var(--primary-soft); }
+      nav button.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+      .section-title { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); margin: 4px 0 6px; }
+      .search { width: 100%; padding: 7px 10px; border: 1px solid var(--input); border-radius: var(--radius); background: var(--background); }
       .repo-list { overflow: auto; display: flex; flex-direction: column; gap: 2px; }
-      .repo-link { all: unset; display: flex; justify-content: space-between; gap: 6px; padding: 6px 10px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+      .repo-link { all: unset; display: flex; justify-content: space-between; gap: 6px; padding: 6px 10px; border-radius: var(--radius); cursor: pointer; white-space: nowrap; }
       .repo-link span:first-child { overflow: hidden; text-overflow: ellipsis; }
-      .repo-link.active { background: var(--accent-soft); color: var(--accent); }
-      .tiny { font-size: 12px; color: var(--muted); }
+      .repo-link.active { background: var(--primary-soft); color: var(--primary); }
+      .tiny { font-size: 12px; color: var(--muted-foreground); }
       h1 { font-size: 22px; margin: 0; }
       h2 { font-size: 15px; margin: 28px 0 10px; display: flex; align-items: center; gap: 8px; }
-      .count { font-size: 12px; font-weight: 600; background: var(--accent-soft); color: var(--accent); padding: 1px 8px; border-radius: 99px; }
-      .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
-      .rows .row { padding: 11px 14px; border-top: 1px solid var(--line); }
+      .count { font-size: 12px; font-weight: 600; background: var(--primary-soft); color: var(--primary); padding: 1px 8px; border-radius: 99px; }
+      .card { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); }
+      .rows .row { padding: 11px 14px; border-top: 1px solid var(--border); }
       .rows .row:first-child { border-top: 0; }
       .row-head { display: flex; gap: 10px; align-items: baseline; justify-content: space-between; }
       .row-title { font-weight: 600; text-decoration: none; }
-      .row-title:hover { color: var(--accent); }
+      .row-title:hover { color: var(--primary); }
       .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
-      .chip { font-size: 11.5px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
-      .chip.draft { color: var(--warn); border-color: currentColor; }
-      .chip.priv { color: var(--accent); border-color: currentColor; }
-      .ghost { all: unset; cursor: pointer; font-size: 12px; color: var(--muted); padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
-      .ghost:hover { color: var(--accent); background: var(--accent-soft); }
-      .ghost.on { color: var(--accent); }
+      .chip { font-size: 11.5px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted-foreground); }
+      .chip.draft { color: var(--warning); border-color: currentColor; }
+      .chip.priv { color: var(--primary); border-color: currentColor; }
+      .ghost { all: unset; cursor: pointer; font-size: 12px; color: var(--muted-foreground); padding: 2px 8px; border-radius: calc(var(--radius) - 2px); white-space: nowrap; }
+      .ghost:hover { color: var(--primary); background: var(--primary-soft); }
+      .ghost.on { color: var(--primary); }
       .note { margin-top: 8px; }
-      .note textarea { width: 100%; min-height: 64px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); resize: vertical; }
-      .note-text { margin-top: 6px; padding: 7px 10px; border-radius: 8px; background: var(--accent-soft); white-space: pre-wrap; font-size: 13px; }
-      .btn { border: 0; border-radius: 8px; padding: 7px 14px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
-      .btn.secondary { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+      .note textarea { width: 100%; min-height: 64px; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--input); background: var(--background); resize: vertical; }
+      .note-text { margin-top: 6px; padding: 7px 10px; border-radius: var(--radius); background: var(--primary-soft); white-space: pre-wrap; font-size: 13px; }
+      .btn { border: 0; border-radius: var(--radius); padding: 7px 14px; background: var(--primary); color: var(--primary-foreground); font-weight: 600; cursor: pointer; }
+      .btn.secondary { background: transparent; color: var(--foreground); border: 1px solid var(--border); }
       .btn:disabled { opacity: 0.6; cursor: default; }
       .repo-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-      .stats { display: flex; gap: 16px; margin-top: 6px; color: var(--muted); font-size: 13px; }
+      .stats { display: flex; gap: 16px; margin-top: 6px; color: var(--muted-foreground); font-size: 13px; }
       .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
       .chart { padding: 14px 16px; }
       .chart svg { width: 100%; height: 72px; display: block; }
-      .chart rect { fill: var(--accent); opacity: 0.85; }
+      .chart rect { fill: var(--chart-1); opacity: 0.85; }
       .readme { padding: 4px 22px 18px; overflow-wrap: anywhere; }
-      .readme pre { background: var(--code); padding: 10px 12px; border-radius: 8px; overflow: auto; }
-      .readme code { background: var(--code); padding: 1px 4px; border-radius: 4px; font-size: 12.5px; }
+      .readme pre { background: var(--code-background); color: var(--code-foreground); padding: 10px 12px; border-radius: var(--radius); overflow: auto; }
+      .readme code { background: var(--code-background); color: var(--code-foreground); padding: 1px 4px; border-radius: 4px; font-size: 12.5px; }
       .readme pre code { background: none; padding: 0; }
-      .readme .img-alt { color: var(--muted); font-style: italic; }
+      .readme .img-alt { color: var(--muted-foreground); font-style: italic; }
       form.new-issue { padding: 14px; display: grid; gap: 8px; }
-      form.new-issue input, form.new-issue textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+      form.new-issue input, form.new-issue textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--input); border-radius: var(--radius); background: var(--background); }
       form.new-issue textarea { min-height: 90px; resize: vertical; }
       .actions { display: flex; gap: 8px; align-items: center; }
-      .toast { position: fixed; right: 20px; bottom: 20px; background: var(--fg); color: var(--bg); padding: 10px 14px; border-radius: 10px; font-weight: 500; opacity: 0; transform: translateY(8px); transition: 0.2s; pointer-events: none; }
+      .toast { position: fixed; right: 20px; bottom: 20px; background: var(--foreground); color: var(--background); padding: 10px 14px; border-radius: var(--radius); font-weight: 500; opacity: 0; transform: translateY(8px); transition: 0.2s; pointer-events: none; }
       .toast.show { opacity: 1; transform: none; }
-      .empty { padding: 14px; color: var(--muted); }
-      .skeleton { padding: 14px; color: var(--muted); }
-      @media (max-width: 820px) { .app { grid-template-columns: 1fr; } aside { border-right: 0; border-bottom: 1px solid var(--line); } .grid { grid-template-columns: 1fr; } main { padding: 18px 16px 40px; } }
+      .empty { padding: 14px; color: var(--muted-foreground); }
+      .skeleton { padding: 14px; color: var(--muted-foreground); }
+      @media (max-width: 820px) { .app { grid-template-columns: 1fr; } aside { border-right: 0; border-bottom: 1px solid var(--border); } .grid { grid-template-columns: 1fr; } main { padding: 18px 16px 40px; } }
     </style>
   </head>
   <body>

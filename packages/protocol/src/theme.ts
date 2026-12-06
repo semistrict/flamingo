@@ -1,0 +1,365 @@
+import { z } from "zod";
+
+export type ThemeAppearance = "dark" | "light" | "system";
+export type PageThemeMode = "inherit" | "flamingo" | "none";
+
+export const MAX_ORG_THEME_CUSTOM_CSS_BYTES = 32 * 1024;
+export const MAX_ORG_THEME_GUIDELINES_CHARS = 4_000;
+export const MAX_ORG_THEME_GOOGLE_FONTS = 6;
+
+/** CSS variable names injected onto `:root` for every hosted site (`flamingo:pages`). */
+export const THEME_COLOR_TOKENS = {
+  background: "--background",
+  foreground: "--foreground",
+  card: "--card",
+  cardForeground: "--card-foreground",
+  popover: "--popover",
+  popoverForeground: "--popover-foreground",
+  primary: "--primary",
+  primaryForeground: "--primary-foreground",
+  secondary: "--secondary",
+  secondaryForeground: "--secondary-foreground",
+  muted: "--muted",
+  mutedForeground: "--muted-foreground",
+  accent: "--accent",
+  accentForeground: "--accent-foreground",
+  destructive: "--destructive",
+  destructiveForeground: "--destructive-foreground",
+  warning: "--warning",
+  warningForeground: "--warning-foreground",
+  success: "--success",
+  successForeground: "--success-foreground",
+  info: "--info",
+  infoForeground: "--info-foreground",
+  border: "--border",
+  input: "--input",
+  ring: "--ring",
+  codeBackground: "--code-background",
+  codeForeground: "--code-foreground",
+  chart1: "--chart-1",
+  chart2: "--chart-2",
+  chart3: "--chart-3",
+  chart4: "--chart-4",
+  chart5: "--chart-5",
+  chart6: "--chart-6",
+} as const;
+
+export type ThemeColorKey = keyof typeof THEME_COLOR_TOKENS;
+export type ThemeColorOverrides = Partial<Record<ThemeColorKey, string>>;
+
+/** Native Flamingo dark palette (matches Flamingo Console `styles.css`). */
+export const FLAMINGO_DEFAULT_DARK_COLORS: Readonly<Record<ThemeColorKey, string>> = {
+  background: "oklch(0.145 0.014 264)",
+  foreground: "oklch(0.955 0.008 264)",
+  card: "oklch(0.185 0.018 264)",
+  cardForeground: "oklch(0.955 0.008 264)",
+  popover: "oklch(0.195 0.02 264)",
+  popoverForeground: "oklch(0.955 0.008 264)",
+  primary: "oklch(0.69 0.21 355)",
+  primaryForeground: "oklch(0.99 0.005 355)",
+  secondary: "oklch(0.24 0.022 264)",
+  secondaryForeground: "oklch(0.92 0.01 264)",
+  muted: "oklch(0.22 0.018 264)",
+  mutedForeground: "oklch(0.68 0.024 264)",
+  accent: "oklch(0.26 0.026 264)",
+  accentForeground: "oklch(0.96 0.008 264)",
+  destructive: "oklch(0.64 0.21 18)",
+  destructiveForeground: "oklch(0.99 0.005 18)",
+  warning: "oklch(0.77 0.16 70)",
+  warningForeground: "oklch(0.18 0.02 70)",
+  success: "oklch(0.72 0.17 155)",
+  successForeground: "oklch(0.16 0.02 155)",
+  info: "oklch(0.68 0.16 250)",
+  infoForeground: "oklch(0.99 0.005 250)",
+  border: "oklch(0.29 0.024 264)",
+  input: "oklch(0.27 0.022 264)",
+  ring: "oklch(0.69 0.21 355)",
+  codeBackground: "oklch(0.205 0.018 264)",
+  codeForeground: "oklch(0.92 0.01 264)",
+  chart1: "oklch(0.69 0.21 355)",
+  chart2: "oklch(0.74 0.14 195)",
+  chart3: "oklch(0.8 0.16 80)",
+  chart4: "oklch(0.72 0.17 295)",
+  chart5: "oklch(0.74 0.16 155)",
+  chart6: "oklch(0.72 0.15 245)",
+};
+
+/** Native Flamingo light palette (for `appearance: "light"` or `system` light mode). */
+export const FLAMINGO_DEFAULT_LIGHT_COLORS: Readonly<Record<ThemeColorKey, string>> = {
+  background: "oklch(0.985 0.004 264)",
+  foreground: "oklch(0.18 0.02 264)",
+  card: "oklch(1 0 0)",
+  cardForeground: "oklch(0.18 0.02 264)",
+  popover: "oklch(1 0 0)",
+  popoverForeground: "oklch(0.18 0.02 264)",
+  primary: "oklch(0.58 0.22 355)",
+  primaryForeground: "oklch(0.99 0.005 355)",
+  secondary: "oklch(0.945 0.008 264)",
+  secondaryForeground: "oklch(0.24 0.02 264)",
+  muted: "oklch(0.955 0.006 264)",
+  mutedForeground: "oklch(0.47 0.022 264)",
+  accent: "oklch(0.935 0.012 355)",
+  accentForeground: "oklch(0.24 0.02 264)",
+  destructive: "oklch(0.56 0.22 22)",
+  destructiveForeground: "oklch(0.99 0.005 22)",
+  warning: "oklch(0.62 0.16 65)",
+  warningForeground: "oklch(0.99 0.005 65)",
+  success: "oklch(0.54 0.16 155)",
+  successForeground: "oklch(0.99 0.005 155)",
+  info: "oklch(0.54 0.18 250)",
+  infoForeground: "oklch(0.99 0.005 250)",
+  border: "oklch(0.895 0.01 264)",
+  input: "oklch(0.88 0.012 264)",
+  ring: "oklch(0.58 0.22 355)",
+  codeBackground: "oklch(0.945 0.008 264)",
+  codeForeground: "oklch(0.22 0.02 264)",
+  chart1: "oklch(0.58 0.22 355)",
+  chart2: "oklch(0.56 0.14 195)",
+  chart3: "oklch(0.64 0.16 70)",
+  chart4: "oklch(0.56 0.18 295)",
+  chart5: "oklch(0.54 0.16 155)",
+  chart6: "oklch(0.54 0.17 245)",
+};
+
+export const FLAMINGO_DEFAULT_FONTS = {
+  sans: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+  mono: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+} as const;
+
+export const FLAMINGO_DEFAULT_RADIUS = "0.625rem";
+
+/** Concise guide surfaced to agents via MCP instructions, docs, and `org_theme_get`. */
+export const SITE_THEME_GUIDE = [
+  "Hosted pages (`flamingo:pages`) automatically receive Flamingo's (or the org's) theme CSS variables on `:root` and a base sheet setting background, text, font, and focus ring.",
+  "Use CSS variables on `:root` instead of fixed colors:",
+  "--background, --foreground, --card, --popover, --primary, --secondary, --muted, --accent, --destructive, --warning, --success, --info, --code-background",
+  "(each has a matching -foreground), --border, --input, --ring, --chart-1 to --chart-6, --radius, --font-sans, --font-mono.",
+  "Call `org_theme_get` before building pages to check the org's appearance, custom overrides, and guidelines. Set `theme: 'none'` on a page record only for fully bespoke pages.",
+].join(" ");
+
+const UNSAFE_CSS_VALUE_RE = /[;{}<>\\\r\n]|\/\*|\*\/|url\s*\(|expression\s*\(/i;
+const SAFE_RADIUS_RE = /^(?:0|(?:0?\.[0-9]+|[0-9]+(?:\.[0-9]+)?)(?:px|rem|em|%))$/;
+const GOOGLE_FONT_SPEC_RE = /^[A-Za-z0-9 +:@;,._-]{1,120}$/;
+
+const CssColorSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine((v) => !UNSAFE_CSS_VALUE_RE.test(v), "Invalid CSS color value.");
+
+const CssFontFamilySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .refine((v) => !UNSAFE_CSS_VALUE_RE.test(v), "Invalid CSS font-family value.");
+
+const GoogleFontSpecSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine(
+    (v) => GOOGLE_FONT_SPEC_RE.test(v) && !v.includes(".."),
+    "Invalid Google Font spec (use e.g. 'Plus Jakarta Sans:wght@400;600;700').",
+  );
+
+const ThemeColorOverridesSchema = z
+  .object(
+    Object.fromEntries(
+      (Object.keys(THEME_COLOR_TOKENS) as ThemeColorKey[]).map((key) => [key, CssColorSchema.optional()]),
+    ) as Record<ThemeColorKey, z.ZodOptional<typeof CssColorSchema>>,
+  )
+  .strict();
+
+export const OrgThemeFontsSchema = z
+  .object({
+    sans: CssFontFamilySchema.optional(),
+    mono: CssFontFamilySchema.optional(),
+    googleFonts: z.array(GoogleFontSpecSchema).max(MAX_ORG_THEME_GOOGLE_FONTS).optional(),
+  })
+  .strict();
+
+const CustomCssSchema = z
+  .string()
+  .max(MAX_ORG_THEME_CUSTOM_CSS_BYTES, `customCss must be at most ${MAX_ORG_THEME_CUSTOM_CSS_BYTES} bytes.`)
+  .refine((v) => !/<\/style/i.test(v), "customCss cannot contain '</style'.")
+  .refine(
+    (v) => !/@import\b/i.test(v),
+    "customCss cannot use @import; load Google Fonts via fonts.googleFonts instead.",
+  )
+  .refine(
+    (v) => !/url\s*\(\s*['"]?\s*(?:https?:|\/\/)/i.test(v),
+    "customCss cannot reference external URLs; sandboxed pages have no external network access.",
+  );
+
+export const OrgThemeInputSchema = z
+  .object({
+    appearance: z.enum(["dark", "light", "system"]).optional(),
+    colors: ThemeColorOverridesSchema.optional(),
+    darkColors: ThemeColorOverridesSchema.optional(),
+    lightColors: ThemeColorOverridesSchema.optional(),
+    fonts: OrgThemeFontsSchema.optional(),
+    radius: z
+      .string()
+      .trim()
+      .max(32)
+      .refine((v) => SAFE_RADIUS_RE.test(v), "radius must be a CSS length such as '0.625rem', '8px', or '0'.")
+      .optional(),
+    customCss: CustomCssSchema.optional(),
+    guidelines: z.string().trim().max(MAX_ORG_THEME_GUIDELINES_CHARS).optional(),
+  })
+  .strict();
+
+export type OrgThemeInput = z.infer<typeof OrgThemeInputSchema>;
+
+/** Stored org theme record inside `OrgDO`. */
+export interface OrgThemeRecord {
+  theme: OrgThemeInput;
+  version: number;
+  updatedAt: string;
+  updatedBy: string | null;
+}
+
+/** Effective theme returned by `org_theme_get` and the Console API. */
+export interface ResolvedOrgTheme {
+  customized: boolean;
+  version: number;
+  updatedAt: string | null;
+  updatedBy: string | null;
+  appearance: ThemeAppearance;
+  config: OrgThemeInput | null;
+  variables: {
+    dark: Record<string, string>;
+    light: Record<string, string>;
+  };
+  fontsUrl: string | null;
+  guidelines: string | null;
+  guide: string;
+}
+
+function buildVariables(
+  baseColors: Readonly<Record<ThemeColorKey, string>>,
+  overrides: ThemeColorOverrides | undefined,
+  modeOverrides: ThemeColorOverrides | undefined,
+  theme: OrgThemeInput | null,
+): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const [key, cssName] of Object.entries(THEME_COLOR_TOKENS) as Array<[ThemeColorKey, string]>) {
+    vars[cssName] = modeOverrides?.[key] ?? overrides?.[key] ?? baseColors[key];
+  }
+  // If an org customizes `primary` without customizing `ring` or `chart1`, harmonize them automatically.
+  const customPrimary = modeOverrides?.primary ?? overrides?.primary;
+  if (customPrimary) {
+    if (!(modeOverrides?.ring ?? overrides?.ring)) vars["--ring"] = customPrimary;
+    if (!(modeOverrides?.chart1 ?? overrides?.chart1)) vars["--chart-1"] = customPrimary;
+  }
+  vars["--radius"] = theme?.radius ?? FLAMINGO_DEFAULT_RADIUS;
+  vars["--font-sans"] = theme?.fonts?.sans ?? FLAMINGO_DEFAULT_FONTS.sans;
+  vars["--font-mono"] = theme?.fonts?.mono ?? FLAMINGO_DEFAULT_FONTS.mono;
+  return vars;
+}
+
+/** Build `/fonts/css2?family=...&display=swap` for configured Google Fonts, or `null` when none are set. */
+export function googleFontsUrlForTheme(theme: OrgThemeInput | null): string | null {
+  const families = theme?.fonts?.googleFonts?.filter((f) => f.trim().length > 0) ?? [];
+  if (families.length === 0) return null;
+  const query = families.map((family) => `family=${encodeURIComponent(family).replaceAll("%3A", ":").replaceAll("%3B", ";").replaceAll("%40", "@").replaceAll("%2C", ",").replaceAll("%20", "+")}`).join("&");
+  return `/fonts/css2?${query}&display=swap`;
+}
+
+/** Resolve an optional `OrgThemeRecord` against Flamingo's built-in defaults. */
+export function resolveOrgTheme(record: OrgThemeRecord | null): ResolvedOrgTheme {
+  const config = record?.theme ?? null;
+  const appearance: ThemeAppearance = config?.appearance ?? "dark";
+  return {
+    customized: record !== null,
+    version: record?.version ?? 0,
+    updatedAt: record?.updatedAt ?? null,
+    updatedBy: record?.updatedBy ?? null,
+    appearance,
+    config,
+    variables: {
+      dark: buildVariables(FLAMINGO_DEFAULT_DARK_COLORS, config?.colors, config?.darkColors, config),
+      light: buildVariables(FLAMINGO_DEFAULT_LIGHT_COLORS, config?.colors, config?.lightColors, config),
+    },
+    fontsUrl: googleFontsUrlForTheme(config),
+    guidelines: config?.guidelines?.trim() ? config.guidelines.trim() : null,
+    guide: SITE_THEME_GUIDE,
+  };
+}
+
+/** Minimal base CSS applied before a page's own styles, matching T3 Code's lightweight approach. */
+export const SITE_THEME_BASE_CSS =
+  "html{box-sizing:border-box;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}" +
+  "*,*::before,*::after{box-sizing:inherit}" +
+  "body{margin:0;background:var(--background);color:var(--foreground)}" +
+  "code,kbd,pre,samp{font-family:var(--font-mono)}" +
+  ":where(:focus-visible){outline:2px solid var(--ring);outline-offset:2px}";
+
+function formatRootRule(colorScheme: "dark" | "light", variables: Record<string, string>): string {
+  const decls = Object.entries(variables)
+    .map(([k, v]) => `${k}:${v};`)
+    .join("");
+  return `:root{color-scheme:${colorScheme};${decls}}`;
+}
+
+/** Neutralize any accidental `</style` sequence before embedding CSS inside a `<style>` element. */
+function safeInlineStyleCss(css: string): string {
+  return css.replace(/<\/style/gi, "<\\/style");
+}
+
+/** Render the `<style>` CSS body for a hosted site page. */
+export function renderSiteThemeCss(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): string {
+  if (mode === "none") return "";
+  const effectiveRecord = mode === "flamingo" ? null : record;
+  const resolved = resolveOrgTheme(effectiveRecord);
+  let css: string;
+  if (resolved.appearance === "light") {
+    css = `${formatRootRule("light", resolved.variables.light)}${SITE_THEME_BASE_CSS}`;
+  } else if (resolved.appearance === "system") {
+    css = `${formatRootRule("dark", resolved.variables.dark)}@media (prefers-color-scheme: light){${formatRootRule("light", resolved.variables.light)}}${SITE_THEME_BASE_CSS}`;
+  } else {
+    css = `${formatRootRule("dark", resolved.variables.dark)}${SITE_THEME_BASE_CSS}`;
+  }
+  const customCss = effectiveRecord?.theme.customCss?.trim();
+  if (customCss) {
+    css += `\n${safeInlineStyleCss(customCss)}`;
+  }
+  return css;
+}
+
+/** Render `<link>` (optional Google Fonts) + `<style id="flamingo-theme">` for injection into `<head>`. */
+export function renderSiteThemeHeadMarkup(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): string {
+  if (mode === "none") return "";
+  const effectiveRecord = mode === "flamingo" ? null : record;
+  const css = renderSiteThemeCss(effectiveRecord, mode);
+  if (!css) return "";
+  const fontsUrl = googleFontsUrlForTheme(effectiveRecord?.theme ?? null);
+  const parts: string[] = [];
+  if (fontsUrl) {
+    parts.push(`<link rel="stylesheet" href="${fontsUrl}">`);
+  }
+  parts.push(`<style id="flamingo-theme">${css}</style>`);
+  return parts.join("");
+}
+
+/** Background CSS value for the outer shell page (`/sites/...`) to avoid white flashes before iframe paint. */
+export function resolveShellBackgroundCss(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): {
+  background: string;
+  lightBackground?: string;
+} {
+  const effectiveRecord = mode === "flamingo" || mode === "none" ? null : record;
+  const resolved = resolveOrgTheme(effectiveRecord);
+  if (resolved.appearance === "light") {
+    return { background: resolved.variables.light["--background"]! };
+  }
+  if (resolved.appearance === "system") {
+    return {
+      background: resolved.variables.dark["--background"]!,
+      lightBackground: resolved.variables.light["--background"]!,
+    };
+  }
+  return { background: resolved.variables.dark["--background"]! };
+}

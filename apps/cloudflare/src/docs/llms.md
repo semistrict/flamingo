@@ -3,7 +3,7 @@
 > Backend-as-a-service centered on agent interactions: connect a stock coding/chat agent with skills (zero custom code) or back an agent product for end users with isolated nested data, Security Rules with sensible org-wide defaults, atomic `ifVersion` leases, file storage with partial edits, LiveQuery WebSockets, AgentSessions, and hosted apps.
 
 ## Primary Endpoints
-- `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (`org_overview`, `databases_*`, `database_checkpoint`, `database_rollback`, `records_query`, `records_watch`, `records_mutate`, `rules_*`, `security_audit`, `assets_upload`, `assets_read_text`, `assets_edit`, `pages_preview`, `sessions_manage`, `apis_install`, `apis_list`, `apis_remove`, `apis_fetch`, `secrets_request`, `docs_get`).
+- `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (`org_overview`, `org_theme_get`, `org_theme_set`, `databases_*`, `database_checkpoint`, `database_rollback`, `records_query`, `records_watch`, `records_mutate`, `rules_*`, `security_audit`, `assets_upload`, `assets_read_text`, `assets_edit`, `pages_preview`, `sessions_manage`, `apis_install`, `apis_list`, `apis_remove`, `apis_fetch`, `secrets_request`, `docs_get`).
 - `POST` `/oauth/token`: OAuth 2.1 client credentials token exchange for headless runtime agents.
 - `POST` / `WS` `/rpc`: Client RPC endpoint used by `@flamingo/client`.
 - `GET` `/sites/:orgId/:databaseId/*`: Live web app served from `flamingo:pages`, sandboxed and acting as its viewer (readable by org members only by default; set `hideChrome: true` for white-label apps). Pages import `createSiteClient()` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=<Family>`.
@@ -18,6 +18,7 @@
 - Use `ifVersion` on `records_mutate` `update` for atomic compare-and-swap (e.g. claiming tasks/leases across competing agents).
 - Always validate permission changes with `rules_plan`, apply with `rules_apply`, and verify with `security_audit` / `rules_test`.
 - Use `assets_read_text` + `assets_edit` for surgical patches to existing HTML/JS/CSS assets instead of re-uploading full files.
+- Hosted pages (`flamingo:pages`) automatically receive Flamingo's (or the org's) `:root` CSS variables (`--background`, `--foreground`, `--card`, `--muted`, `--border`, `--primary`, `--destructive`, `--warning`, `--success`, `--info`, `--chart-1..6`, `--radius`, `--font-sans`, `--font-mono`). Use these variables instead of hardcoded colors, and call `org_theme_get` before building a UI to follow any org customization and guidelines.
 - Never ask for or relay secrets you do not already hold: install outside APIs with the secret set to `null` and call `secrets_request` so a person types it.
 
 ## Documentation (`/docs` & `/docs/<slug>.md`)

@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { toFlamingoError, type AuthContext } from "@flamingo/protocol";
+import { SITE_THEME_GUIDE, toFlamingoError, type AuthContext } from "@flamingo/protocol";
 import {
   FLAMINGO_COMMANDS,
   isCommandPermitted,
@@ -27,7 +27,10 @@ function textResult(payload: unknown, isError = false) {
  * permit (progressive disclosure), each running the command against `backend` as `auth`.
  */
 export function createFlamingoMcpServer({ backend, auth, recordToolCall }: CreateFlamingoMcpOptions): McpServer {
-  const server = new McpServer({ name: "flamingo", version: "0.1.0" });
+  const server = new McpServer(
+    { name: "flamingo", version: "0.1.0" },
+    { instructions: SITE_THEME_GUIDE },
+  );
 
   const register = (command: FlamingoCommand) => {
     server.registerTool(
