@@ -510,11 +510,11 @@ describe("record data encryption", () => {
     expect(((await dbStub.getRecord(org.owner, "orders/a")) as RecordEnvelope | null)?.data).toMatchObject({ status: "closed" });
     // A checkpoint that recorded nothing (taken before checkpoints recorded it) counts as from before.
     await runInDurableObject(dbStub, (_i, state) =>
-      state.storage.sql.exec("UPDATE _checkpoints SET encrypts_data = NULL WHERE checkpoint_id = ?", encrypted.checkpointId),
+      state.storage.sql.exec("UPDATE _checkpoints SET encryption_state = NULL WHERE checkpoint_id = ?", encrypted.checkpointId),
     );
     expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, encrypted.checkpointId))).toMatchObject({ code: "INVALID_QUERY" });
     await runInDurableObject(dbStub, (_i, state) =>
-      state.storage.sql.exec("UPDATE _checkpoints SET encrypts_data = 1 WHERE checkpoint_id = ?", encrypted.checkpointId),
+      state.storage.sql.exec("UPDATE _checkpoints SET encryption_state = 'encrypted' WHERE checkpoint_id = ?", encrypted.checkpointId),
     );
 
     // The organization going back to the platform key changes nothing: the database still encrypts.

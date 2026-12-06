@@ -166,7 +166,7 @@ import { addMissingColumns } from "./sql-schema.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
 import { DataCodec, type ColumnCodec } from "./data-codec.ts";
-import { DataEncryption, type DataEncryptionStatus } from "./data-encryption.ts";
+import { DataEncryption, type CheckpointEncryption, type DataEncryptionStatus } from "./data-encryption.ts";
 import {
   DatabaseObjects,
   OBJECT_COLUMN_MIGRATIONS,
@@ -174,6 +174,8 @@ import {
   type AssetObjectRow,
   type NewObject,
 } from "./database-objects.ts";
+import { contentCacheControl, PLAIN_DOWNLOAD_CACHE_CONTROL } from "../content-cache.ts";
+import type { AssetTarget } from "../asset-urls.ts";
 import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow, type StoredRecord } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
@@ -260,7 +262,7 @@ function cancelledImport(token: string): string {
 /** Columns added after a table's first version: `[table, column, type]`. */
 const COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["_live_subscriptions", "after_seq", "INTEGER NOT NULL DEFAULT 0"],
-  ["_checkpoints", "encrypts_data", "INTEGER"],
+  ["_checkpoints", "encryption_state", "TEXT"],
 ];
 
 /** A query's authorized page, before asset expansion. */
@@ -303,7 +305,10 @@ export interface ResolvedSitePage {
   route: string;
   databaseName: string;
   contentType: string;
+  /** As the page asks, unless the database encrypts its data (see `contentCacheControl`). */
   cacheControl: string;
+  /** Whether the database encrypts its data (its other responses are cached accordingly). */
+  encryptsData: boolean;
   etag: string;
   hideChrome?: boolean;
   themeMode?: PageThemeMode;
@@ -503,8 +508,11 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly importers = new WeakMap<AuthContext, string>();
   private readonly logs: DatabaseLogStore;
   /**
-   * A point-in-time restore is set for this object's next session: the `_keys` this session holds
-   * are about to be replaced, so it does not hand them out for a rewrap.
+   * A point-in-time restore is being set, or is set, for this object's next session: the `_keys`
+   * this session holds are about to be replaced, so it does not hand them out for a rewrap (which
+   * would find them current, and be done). Set before the rollback queues its rewrap and cleared
+   * only if the restore fails to arm; the next session (restored) starts without it. Memory is
+   * enough: if the object restarts before the restore is armed, nothing is restored.
    */
   private restorePending = false;
 
@@ -565,6 +573,7 @@ export class DatabaseDO extends DurableObject<Env> {
       org: (orgId) => this.env.ORG_DO.getByName(doNames.org(orgId)),
       hasSite: () =>
         ctx.storage.sql.exec("SELECT 1 FROM _records WHERE collection_path = ? LIMIT 1", RESERVED_PAGES_COLLECTION).toArray().length > 0,
+      scheduleMigrationSync: () => this.scheduleTaskSync("encrypt_data", Date.now()),
     });
     this.codec = new DataCodec({ keys: this.keyring, encrypting: () => this.dataEncryption.encryptsSync() });
     this.records = new RecordStore(ctx.storage.sql, this.codec);
@@ -756,8 +765,8 @@ export class DatabaseDO extends DurableObject<Env> {
           label TEXT,
           snapshot_json TEXT,
           created_at TEXT NOT NULL,
-          -- 1 when the database encrypted its data at the checkpoint's bookmark (NULL: not recorded).
-          encrypts_data INTEGER
+          -- The database's encryption at the checkpoint's bookmark (CheckpointEncryption; NULL: not recorded).
+          encryption_state TEXT
         );
 
         CREATE TABLE IF NOT EXISTS _audit_log (
@@ -2683,18 +2692,23 @@ export class DatabaseDO extends DurableObject<Env> {
       row.expiresAt,
       Date.now(),
     );
-    // Its name and key were chosen before the database started encrypting its data: re-encrypt it.
+    // Its name and key were chosen before an await: if the database encrypts its data by now, the
+    // object is re-encrypted (decided here, in the transaction that registers it).
     if (row.object.keyId === null) this.objects.notePlaintextObjectSync();
     if (row.expiresAt !== null) this.scheduleTaskSync("asset_gc", row.expiresAt);
   }
 
-  /** A file's row as far as its object is concerned (`null` when no file has that object). */
-  private assetByObjectKeySync(objectKey: string) {
+  /**
+   * A file's row as far as its object is concerned (`null` when there is no such file): by asset id,
+   * or by the name of its current object (legacy URL tokens).
+   */
+  private assetRowSync(target: AssetTarget) {
+    const [column, value] = "assetId" in target ? ["id", target.assetId] : ["object_key", target.objectKey];
     return (
       this.ctx.storage.sql
         .exec<AssetObjectRow & { id: string; status: string; mime_type: string; size_bytes: number }>(
-          "SELECT id, object_key, object_key_id, status, mime_type, size_bytes FROM _assets WHERE object_key = ?",
-          objectKey,
+          `SELECT id, object_key, object_key_id, status, mime_type, size_bytes FROM _assets WHERE ${column} = ?`,
+          value,
         )
         .toArray()[0] ?? null
     );
@@ -2702,15 +2716,16 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * For the Worker serving a Worker-signed URL (`/v1/assets/get|put/...`): how to read (`"read"`)
-   * or upload (`"upload"`, only while the file awaits its upload) one of this database's objects,
-   * with its key. Fails like every entry once the database's key is revoked, so nothing is served.
+   * or upload (`"upload"`, only while the file awaits its upload) a file's current object, with its
+   * key. The URL names the file, not the object, so it keeps working when the object is renamed
+   * (re-encryption). Fails like every entry once the database's key is revoked, so nothing is served.
    */
   async assetObject(
-    objectKey: string,
+    target: AssetTarget,
     purpose: "read" | "upload",
-  ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number }> {
+  ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number; cacheControl: string }> {
     this.getMetaOrThrow();
-    const row = this.assetByObjectKeySync(objectKey);
+    const row = this.assetRowSync(target);
     if (!row || (purpose === "upload" && row.status !== "staging")) {
       throw new FlamingoError(
         "NOT_FOUND",
@@ -2718,7 +2733,33 @@ export class DatabaseDO extends DurableObject<Env> {
         { hint: purpose === "upload" ? "Create a new upload intent (assets_upload with sizeBytes)." : undefined },
       );
     }
-    return { ref: await this.objects.ref(row), contentType: row.mime_type, sizeBytes: Number(row.size_bytes) };
+    return {
+      ref: await this.objects.ref(row),
+      contentType: row.mime_type,
+      sizeBytes: Number(row.size_bytes),
+      cacheControl: contentCacheControl(this.dataEncryption.encryptsSync(), PLAIN_DOWNLOAD_CACHE_CONTROL),
+    };
+  }
+
+  /**
+   * For the Worker, once it has stored an upload where {@link assetObject} told it: confirm the file
+   * still has its object there. Re-encryption may have moved the file to a new, encrypted object
+   * while the upload ran (or the file expired): then nothing may stay under the old name, which no
+   * file names (in an encrypting database it would be plaintext no migration ever reaches), and the
+   * client is told to upload again.
+   */
+  async assetUploadStored(target: AssetTarget, objectKey: string): Promise<void> {
+    this.getMetaOrThrow();
+    if (this.assetRowSync(target)?.object_key === objectKey) return;
+    if (!this.assetRowSync({ objectKey })) await this.objects.store.delete([objectKey]);
+    throw new FlamingoError(
+      "VERSION_CONFLICT",
+      "The file moved to new storage while it was being uploaded (its database started encrypting its data), so this upload was discarded.",
+      {
+        details: { ...("assetId" in target ? { assetId: target.assetId } : {}), reason: "upload_target_moved" },
+        hint: "Create a new upload intent (assets_upload with sizeBytes) and upload the file to its new uploadUrl.",
+      },
+    );
   }
 
   /** For the Worker rendering this database's site preview: where to write it, and under which key. */
@@ -2760,7 +2801,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
     const assetId = createId("asset");
     const object = await this.objects.newAsset(assetId);
-    const signed = await this.objects.uploadUrl(object.ref, {
+    const signed = await this.objects.uploadUrl(assetId, object.ref, {
       mimeType: req.mimeType,
       sizeBytes: req.sizeBytes,
       origin: this.env.PUBLIC_ORIGIN,
@@ -4779,7 +4820,8 @@ export class DatabaseDO extends DurableObject<Env> {
 
     const data = matchedRec.data;
     const route = typeof data.route === "string" ? data.route : cleanRoute;
-    const cacheControl = sanitizePrivateCacheControl(data.cacheControl);
+    const encryptsData = this.dataEncryption.encryptsSync();
+    const cacheControl = contentCacheControl(encryptsData, sanitizePrivateCacheControl(data.cacheControl));
     const etag = `"v${matchedRec.version}-${matchedRec.id}"`;
 
     const hideChrome = data.hideChrome === true;
@@ -4803,6 +4845,7 @@ export class DatabaseDO extends DurableObject<Env> {
         contentType:
           typeof data.contentType === "string" ? data.contentType : assetRow.mime_type,
         cacheControl,
+        encryptsData,
         etag,
         ...(hideChrome ? { hideChrome: true } : {}),
         ...(themeMode ? { themeMode } : {}),
@@ -4819,6 +4862,7 @@ export class DatabaseDO extends DurableObject<Env> {
           ? data.contentType
           : inferContentType(route),
       cacheControl,
+      encryptsData,
       etag,
       ...(hideChrome ? { hideChrome: true } : {}),
       ...(themeMode ? { themeMode } : {}),
@@ -4837,9 +4881,9 @@ export class DatabaseDO extends DurableObject<Env> {
         "Only a database owner/developer can create PITR checkpoints.",
       );
     }
-    // Read before the bookmark is taken: if the database encrypted its data then, the bookmark
-    // does too (a rollback to a checkpoint from before it encrypted is refused).
-    const encryptsData = this.dataEncryption.encryptsSync();
+    // Read before the bookmark is taken: if the database encrypted its data (and had re-encrypted
+    // everything) then, the bookmark does too (a rollback to a checkpoint from before is refused).
+    const encryptionState = this.dataEncryption.checkpointStateSync();
     let bookmark: string;
     try {
       bookmark = await this.ctx.storage.getCurrentBookmark();
@@ -4858,13 +4902,13 @@ export class DatabaseDO extends DurableObject<Env> {
     };
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
-        "INSERT INTO _checkpoints (checkpoint_id, bookmark, label, snapshot_json, created_at, encrypts_data) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO _checkpoints (checkpoint_id, bookmark, label, snapshot_json, created_at, encryption_state) VALUES (?, ?, ?, ?, ?, ?)",
         checkpointId,
         bookmark,
         this.columns.checkpointLabel.encodeText(checkpointId, label ?? null),
         this.columns.checkpointSnapshot.encodeJson(checkpointId, snapshot),
         createdAt,
-        encryptsData ? 1 : 0,
+        encryptionState,
       );
       this.recordAuditSync({
         action: "checkpoint.create",
@@ -4892,8 +4936,8 @@ export class DatabaseDO extends DurableObject<Env> {
       );
     }
     const stored = this.ctx.storage.sql
-      .exec<{ bookmark: string; label: SqlStorageValue; snapshot_json: SqlStorageValue; encrypts_data: number | null }>(
-        "SELECT bookmark, label, snapshot_json, encrypts_data FROM _checkpoints WHERE checkpoint_id = ?",
+      .exec<{ bookmark: string; label: SqlStorageValue; snapshot_json: SqlStorageValue; encryption_state: CheckpointEncryption | null }>(
+        "SELECT bookmark, label, snapshot_json, encryption_state FROM _checkpoints WHERE checkpoint_id = ?",
         checkpointId,
       )
       .toArray()[0];
@@ -4901,18 +4945,27 @@ export class DatabaseDO extends DurableObject<Env> {
       throw new FlamingoError("NOT_FOUND", `Checkpoint '${checkpointId}' not found.`);
     }
     // Both ways of restoring (the bookmark, the local snapshot) follow the same rule.
-    this.dataEncryption.assertRestorableSync(checkpointId, stored.encrypts_data === null ? null : stored.encrypts_data === 1);
+    this.dataEncryption.assertRestorableSync(checkpointId, stored.encryption_state);
     const row = {
       bookmark: stored.bookmark,
       label: this.columns.checkpointLabel.decodeText(checkpointId, stored.label),
       snapshot: this.columns.checkpointSnapshot.decodeJson<CheckpointSnapshot>(checkpointId, stored.snapshot_json),
     };
     // The restore brings back `_keys` as they were, possibly wrapped by a provider the organization
-    // has left since: queue the database for a rewrap (first, so a rollback never skips it).
-    await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).enqueueKeyRewrap(meta.databaseId);
+    // has left since: queue the database for a rewrap (first, so a rollback never skips it). Keys
+    // are refused to rewraps from before the call: one run against them would find them current
+    // and dequeue the database, and the restore would then bring back keys with nothing queued.
+    this.restorePending = true;
+    try {
+      await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).enqueueKeyRewrap(meta.databaseId);
+    } catch (err) {
+      this.restorePending = false;
+      throw err;
+    }
+    let armed = false;
     try {
       await this.ctx.storage.onNextSessionRestoreBookmark(row.bookmark);
-      this.restorePending = true;
+      armed = true;
       this.recordAuditSync({
         action: "checkpoint.rollback",
         resourceType: "checkpoint",
@@ -4927,6 +4980,9 @@ export class DatabaseDO extends DurableObject<Env> {
         .catch(() => {});
       return { restored: true, checkpointId, bookmark: row.bookmark };
     } catch (err) {
+      if (armed) throw err;
+      // No restore is armed: this session's keys stay (the snapshot fallback below keeps them).
+      this.restorePending = false;
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes("point-in-time recovery") || !row.snapshot) {
         throw err;

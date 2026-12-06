@@ -1,4 +1,4 @@
-import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   createId,
@@ -14,6 +14,7 @@ import { deriveSecretsKey, encryptSecret, secretFieldAad } from "@flamingo/core"
 import { KEY_REVALIDATE_MS, type DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { DatabaseKeyMaterial } from "../src/dos/database-key-material.ts";
 import { apiBinding, parsePageApi } from "../src/dos/page-apis.ts";
+import { buildFlamingoBackend } from "../src/backend.ts";
 import { fakeAws } from "./fake-aws.ts";
 import { APP_ORIGIN, fakeBouncer, sessionCookieFrom } from "./fake-bouncer.ts";
 import {
@@ -552,6 +553,61 @@ describe("encryption keys", () => {
     await drainAlarms(dbStub);
     expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
+  });
+
+  it("keeps a rolled-back database queued when the organization's rewrap runs while the rollback queues it", async () => {
+    const org = await encryptingOrg("rollback-rewrap-race");
+    const { databaseId, dbStub } = await org.createDatabase("racing");
+    const checkpoint = await dbStub.createCheckpoint(org.owner, "checkpoint");
+    const queued = () =>
+      runInDurableObject(org.orgStub, (_i, state) =>
+        state.storage.sql.exec("SELECT database_id FROM _key_rewraps WHERE database_id = ?", databaseId).toArray().length,
+      );
+    // The organization's alarm runs the rewrap right after the rollback queued it, before the
+    // restore is armed (by standing in for the database's organization binding).
+    let ranBetween = false;
+    await runInDurableObject(dbStub, (instance: object) => {
+      const target = instance as { env: typeof env };
+      const real = target.env;
+      target.env = {
+        ...real,
+        ORG_DO: {
+          getByName: (name: string) =>
+            new Proxy(real.ORG_DO.getByName(name), {
+              get: (stub, prop) =>
+                prop === "enqueueKeyRewrap"
+                  ? async (id: string) => {
+                      await stub.enqueueKeyRewrap(id);
+                      // This runs in the database's context: reach the organization through a stub made here.
+                      await runDurableObjectAlarm(env.ORG_DO.getByName(doNames.org(org.orgId)));
+                      ranBetween = true;
+                    }
+                  : Reflect.get(stub, prop),
+            }),
+        } as unknown as typeof real.ORG_DO,
+      };
+    });
+    await dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId);
+    expect(ranBetween).toBe(true);
+    // That run could not take the keys about to be replaced: the database is still queued for the restored ones.
+    expect(await queued()).toBe(1);
+    expect((await org.mcp("org_encryption_get")).body.rewrap.pending).toEqual([
+      expect.objectContaining({ databaseId, lastError: expect.stringContaining("being restored") }),
+    ]);
+    // Once restored (here: the local fallback, no restore armed), the rewrap goes through.
+    await runInDurableObject(org.orgStub, (_i, state) => state.storage.sql.exec("UPDATE _key_rewraps SET next_attempt_at = 0"));
+    await runRewraps(org.orgStub);
+    expect(await queued()).toBe(0);
+  });
+
+  it("refuses a change of the organization's key to a non-admin at the backend itself, not only in the commands", async () => {
+    const org = await setupOrg("backend-admin");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    // The owner is a plain member of the organization.
+    const backend = buildFlamingoBackend(env, ORIGIN);
+    await expect(backend.orgEncryptionSet(org.owner, { provider: "aws-kms", keyArn, roleArn })).rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    await expect(backend.orgEncryptionRemove(org.owner)).rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    expect((await org.mcp("org_encryption_get")).body.provider).toBe("platform");
   });
 
   it("refuses to list its keys while a restore is pending, so a rewrap waits for the restored ones", async () => {

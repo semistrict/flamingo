@@ -14,7 +14,7 @@ Flamingo meters every read, write, realtime delivery, asset byte, and MCP invoca
 | `asset.ingress_bytes` | Upload bytes | Verified byte size on commit (`R2.head()`) or proxy upload. |
 | `asset.storage_byte_hours` | Object storage | Time-weighted integral of `staging + committed + orphan` asset bytes in `_assets`. |
 | `asset.egress_ops` | Presigned GET mints | 1 per expanded presigned GET URL minted on read. |
-| `mcp.tool_call` | MCP tool calls | 1 per `/mcp` invocation, tagged by `principalId` (`agt_...` / `usr_...`) and `sessionId`. |
+| `mcp.tool_call` | MCP tool calls | 1 per `/mcp` invocation, whatever its outcome (calls refused for the caller's role or invalid arguments count too, attributed to no database), tagged by `principalId` (`agt_...` / `usr_...`) and `sessionId`. |
 | `api.call` | Outside API calls | 1 per request forwarded to an API installed in `flamingo:apis` (pages' `site.fetch()`, the HTTP proxy, MCP `apis_fetch`). |
 
 Every usage event carries attribution tags: `{ eventId, orgId, databaseId, principalId, sessionId, metric, units, ts }`.

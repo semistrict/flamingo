@@ -2,15 +2,28 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeEach } from "vitest";
 
 /**
- * Customer-supplied keys (SSE-C) for the local R2 simulator, which accepts `ssecKey` and ignores
- * it: objects are stored and returned in plaintext whatever key is passed, or none.
+ * Customer-supplied keys (SSE-C) and unsatisfiable ranges for the local R2 simulator, which accepts
+ * `ssecKey` and ignores it: objects are stored and returned in plaintext whatever key is passed, or
+ * none.
  *
- * This emulation enforces the contract on every R2 binding of the test isolate (the Worker's and
- * the Durable Objects', which share the `R2Bucket` prototype): an object written with a key can
- * only be read with that exact key, and an object written without one cannot be read with a key.
- * `head()`, which takes no key, refuses an object written with one (real R2's behaviour here is
- * not documented, so Flamingo must not depend on it). It tests Flamingo's use of the binding, not
- * R2's encryption: the simulator still stores the bytes in plaintext.
+ * This emulation enforces the contract of the R2 Workers API reference on every R2 binding of the
+ * test isolate (the Worker's and the Durable Objects', which share the `R2Bucket` prototype):
+ *
+ * - `get()` of a key that does not exist resolves to `null`, whatever key is passed (the object is
+ *   looked up before any key is checked);
+ * - an object written with a key can only be read with that exact key, and an object written
+ *   without one cannot be read with a key;
+ * - `get()` with a range R2 cannot satisfy (one starting at or beyond the object's size, e.g.
+ *   `bytes=0-` on an empty object) throws an error whose message ends with `(10039)`, unless a
+ *   precondition (`onlyIf`) failed first;
+ * - `head()`, which takes no key, refuses an object written with one (real R2's behaviour here is
+ *   not documented, so Flamingo must not depend on it).
+ *
+ * What it cannot prove: that real R2 encrypts anything (the simulator stores the bytes in
+ * plaintext), the exact text of R2's SSE-C errors (undocumented: tests match only that a read
+ * fails), whether R2 checks preconditions before or after the range (assumed before, as HTTP
+ * does), and how R2 treats a suffix range on an empty object (assumed unsatisfiable, its start
+ * being at the object's size). It tests Flamingo's use of the binding, not R2.
  */
 
 const toHex = (key: ArrayBuffer | string | undefined): string | null => {
@@ -18,6 +31,21 @@ const toHex = (key: ArrayBuffer | string | undefined): string | null => {
   if (typeof key === "string") return key.toLowerCase();
   return [...new Uint8Array(key)].map((b) => b.toString(16).padStart(2, "0")).join("");
 };
+
+/**
+ * Where a requested range starts (R2 reads the whole object, from 0, for a missing, malformed or
+ * multi-range `Range` header).
+ */
+function rangeStart(range: R2Range | Headers, size: number): number | null {
+  if (range instanceof Headers) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range.get("Range")?.trim() ?? "");
+    if (!match || (match[1] === "" && match[2] === "")) return null;
+    if (match[1] !== "") return Number(match[1]);
+    return size - Math.min(Number(match[2]), size);
+  }
+  if ("suffix" in range && range.suffix !== undefined) return size - Math.min(range.suffix, size);
+  return "offset" in range && range.offset !== undefined ? range.offset : 0;
+}
 
 export const fakeSsec = {
   /** The key (hex) each object was last written with. */
@@ -52,9 +80,22 @@ export const fakeSsec = {
       return rest as T;
     };
 
-    proto.get = function (this: R2Bucket, key: string, options?: R2GetOptions) {
+    proto.get = async function (this: R2Bucket, key: string, options?: R2GetOptions) {
+      // R2 looks the object up first: a missing object is `null`, with or without a key.
+      const found = await original.head.call(this, key);
+      if (!found) return null;
       check(key, toHex(options?.ssecKey));
-      return original.get.call(this, key, withoutKey(options)) as Promise<R2ObjectBody | null>;
+      const unkeyed = withoutKey(options);
+      const start = unkeyed?.range ? rangeStart(unkeyed.range, found.size) : null;
+      if (unkeyed && start !== null && start >= found.size) {
+        const { range: _range, ...rest } = unkeyed;
+        const whole = await original.get.call(this, key, rest);
+        // A failed precondition answers first (the object, without a body).
+        if (whole && !("body" in whole && whole.body)) return whole;
+        if (whole && "body" in whole) await whole.body.cancel();
+        throw new Error(`get: The requested range is not satisfiable (10039)`);
+      }
+      return original.get.call(this, key, unkeyed) as Promise<R2ObjectBody | null>;
     } as R2Bucket["get"];
     proto.head = function (this: R2Bucket, key: string) {
       heads.push(key);

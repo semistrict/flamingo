@@ -13,15 +13,19 @@ import { KEY_REVALIDATE_MS } from "../src/dos/database-keyring.ts";
 import type { DatabaseSitePreviewState } from "../src/dos/org-do.ts";
 import { R2AssetStore } from "../src/asset-store.ts";
 import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
+import { sealJson } from "../src/sealed.ts";
 import { renderOrServeSitePreview } from "../src/sites/site-preview.ts";
 import { cloneDatabase } from "../src/copies.ts";
 import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
 import { fakeAws } from "./fake-aws.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
 import { fakeSsec, useFakeSsec } from "./fake-r2-ssec.ts";
+import { sitePreviewObjectKey } from "../src/dos/database-objects.ts";
 import {
   advanceKeyringClock,
+  dueTasks,
   drainAlarms,
+  runScheduledTasksNow,
   runAlarm,
   encryptingOrg,
   ORIGIN,
@@ -228,6 +232,40 @@ describe("file encryption", () => {
       const notModified = await download(url, { "If-None-Match": etag });
       const failed = await download(url, { "If-Match": '"not-the-etag"' });
       const head = await SELF.fetch(url, { method: "HEAD" });
+      const lastModified = full.headers.get("Last-Modified")!;
+      const earlier = new Date(Date.parse(lastModified) - 60_000).toUTCString();
+      const later = new Date(Date.parse(lastModified) + 60_000).toUTCString();
+      const status = async (headers: Record<string, string>) => (await download(url, headers)).status;
+      // Every combination of conditional headers, as HTTP evaluates them: If-Match / If-Unmodified-Since
+      // first (412), then If-None-Match / If-Modified-Since (304), then the range.
+      const conditional = {
+        ifMatchFailsAndIfNoneMatchMatches: await status({ "If-Match": '"other"', "If-None-Match": etag }),
+        ifMatchFailsAndNotModifiedSince: await status({ "If-Match": '"other"', "If-Modified-Since": later }),
+        ifMatchPassesAndIfNoneMatchMatches: await status({ "If-Match": etag, "If-None-Match": etag }),
+        ifMatchAny: await status({ "If-Match": "*" }),
+        ifMatchInList: await status({ "If-Match": `"other", ${etag}` }),
+        ifMatchWeak: await status({ "If-Match": `W/${etag}` }),
+        ifNoneMatchWeak: await status({ "If-None-Match": `W/${etag}` }),
+        ifNoneMatchOther: await status({ "If-None-Match": '"other"' }),
+        modifiedSinceEarlier: await status({ "If-Modified-Since": earlier }),
+        notModifiedSince: await status({ "If-Modified-Since": later }),
+        ifNoneMatchOverridesModifiedSince: await status({ "If-None-Match": '"other"', "If-Modified-Since": later }),
+        unmodifiedSinceEarlier: await status({ "If-Unmodified-Since": earlier }),
+        unmodifiedSinceLater: await status({ "If-Unmodified-Since": later }),
+        ifMatchOverridesUnmodifiedSince: await status({ "If-Match": etag, "If-Unmodified-Since": earlier }),
+        unmodifiedSinceFailsAndIfNoneMatchMatches: await status({ "If-Unmodified-Since": earlier, "If-None-Match": etag }),
+        invalidDateIgnored: await status({ "If-Modified-Since": "not a date" }),
+        preconditionBeforeRange: await status({ "If-Match": '"other"', Range: "bytes=99-" }),
+        headIfMatchFails: (await SELF.fetch(url, { method: "HEAD", headers: { "If-Match": '"other"' } })).status,
+        headIfNoneMatch: (await SELF.fetch(url, { method: "HEAD", headers: { "If-None-Match": etag } })).status,
+      };
+      const beyond = await download(url, { Range: "bytes=16-" });
+      // An empty file: no range can be satisfied, and HTTP answers 416 rather than a server error.
+      const emptyId = await intentUpload(dbStub, org.owner, "empty.txt", new Uint8Array(new ArrayBuffer(0)));
+      await dbStub.createRecord(org.owner, "files", { file: { $asset: emptyId } }, { id: "empty" });
+      const emptyUrl = await downloadUrl(dbStub, org.owner, "files/empty", "file");
+      const empty = await download(emptyUrl, { Range: "bytes=0-" });
+      const emptyWhole = await download(emptyUrl);
       return {
         full: [
           full.status,
@@ -235,7 +273,6 @@ describe("file encryption", () => {
           full.headers.get("Content-Type"),
           full.headers.get("Content-Length"),
           full.headers.get("Accept-Ranges"),
-          full.headers.get("Cache-Control"),
           Boolean(etag && full.headers.get("Last-Modified")),
         ],
         range: [range.status, range.text, range.headers.get("Content-Range"), range.headers.get("Content-Length")],
@@ -243,18 +280,142 @@ describe("file encryption", () => {
         notModified: [notModified.status, notModified.text],
         failed: [failed.status, failed.text],
         head: [head.status, head.headers.get("Content-Length"), await head.text()],
+        cacheControl: [full, range, notModified].map((r) => r.headers.get("Cache-Control")),
+        conditional,
+        beyond: [beyond.status, beyond.text, beyond.headers.get("Content-Range")],
+        empty: [empty.status, empty.text, empty.headers.get("Content-Range")],
+        emptyWhole: [emptyWhole.status, emptyWhole.text, emptyWhole.headers.get("Content-Length")],
       };
     };
-    const encrypted = await summarize(await encryptingOrg("downloads-enc"), "enc");
-    const plain = await summarize(await setupOrg("downloads-plain"), "plain");
+    const { cacheControl: encryptedCaching, ...encrypted } = await summarize(await encryptingOrg("downloads-enc"), "enc");
+    const { cacheControl: plainCaching, ...plain } = await summarize(await setupOrg("downloads-plain"), "plain");
+    // Browsers revalidate an encrypting database's files on every use (revoking its key must reach
+    // them too); a plain database's are cached for a while.
+    expect(encryptedCaching).toEqual(Array(3).fill("private, no-cache"));
+    expect(plainCaching).toEqual(Array(3).fill("private, max-age=300"));
     expect(encrypted).toEqual(plain);
     expect(encrypted).toEqual({
-      full: [200, "0123456789abcdef", "text/plain", "16", "bytes", "private, max-age=300", true],
+      full: [200, "0123456789abcdef", "text/plain", "16", "bytes", true],
       range: [206, "2345", "bytes 2-5/16", "4"],
       suffix: [206, "def", "bytes 13-15/16"],
       notModified: [304, ""],
       failed: [412, ""],
       head: [200, "16", ""],
+      conditional: {
+        ifMatchFailsAndIfNoneMatchMatches: 412,
+        ifMatchFailsAndNotModifiedSince: 412,
+        ifMatchPassesAndIfNoneMatchMatches: 304,
+        ifMatchAny: 200,
+        ifMatchInList: 200,
+        ifMatchWeak: 412,
+        ifNoneMatchWeak: 304,
+        ifNoneMatchOther: 200,
+        modifiedSinceEarlier: 200,
+        notModifiedSince: 304,
+        ifNoneMatchOverridesModifiedSince: 200,
+        unmodifiedSinceEarlier: 412,
+        unmodifiedSinceLater: 200,
+        ifMatchOverridesUnmodifiedSince: 200,
+        unmodifiedSinceFailsAndIfNoneMatchMatches: 412,
+        invalidDateIgnored: 200,
+        preconditionBeforeRange: 412,
+        headIfMatchFails: 412,
+        headIfNoneMatch: 304,
+      },
+      beyond: [416, "", "bytes */16"],
+      empty: [416, "", "bytes */0"],
+      emptyWhole: [200, "", "0"],
+    });
+  });
+
+  it("answers every missing object of an encrypting database with the canonical error envelope", async () => {
+    const org = await encryptingOrg("missing-objects");
+    const { databaseId, dbStub } = await org.createDatabase("missing");
+    await populate(org, databaseId, dbStub);
+    const rows = await assetRows(dbStub);
+    const expectEnvelope = async (res: Response, status: number, code: string) => {
+      const text = await res.text();
+      expect([res.status, JSON.parse(text).error]).toEqual([status, expect.objectContaining({ code, message: expect.any(String) })]);
+      expect(text).not.toContain(CANARY);
+    };
+
+    // Committing a record whose file has not been uploaded yet.
+    const intent = (await dbStub.createAssetIntent(org.owner, { filename: "later.txt", mimeType: "text/plain", sizeBytes: 5 })) as AssetIntentResponse;
+    expect(await rejection(dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "early" }))).toMatchObject({
+      code: "ASSET_NOT_UPLOADED",
+      details: { assetId: intent.assetId },
+    });
+
+    // A file whose object is gone: its download, a text read and a copy of the database.
+    const url = await downloadUrl(dbStub, org.owner, "files/f1", "notes");
+    // `populate` uploads the page's file first, then the notes.
+    await env.ASSETS_BUCKET.delete(rows[1]!.object_key);
+    await expectEnvelope(await SELF.fetch(url), 404, "NOT_FOUND");
+    expect(await rejection(dbStub.readRecordAssetText(org.owner, { path: "files/f1", field: "notes" }))).toMatchObject({ code: "NOT_FOUND" });
+    expect(await rejection(cloneDatabase(env, org.owner, { databaseId }))).toMatchObject({ code: "NOT_FOUND" });
+
+    // A page whose file is gone.
+    await env.ASSETS_BUCKET.delete(rows[0]!.object_key);
+    const token = await mintSandboxToken(env, org.owner, databaseId);
+    await expectEnvelope(await SELF.fetch(`${ORIGIN}/sandbox/${token}/`), 404, "NOT_FOUND");
+
+    // A site preview whose object is gone is rendered again (and stored under the database's key).
+    const preview = (await previewState(org, databaseId))!;
+    await env.ASSETS_BUCKET.delete(preview.sitePreviewKey!);
+    const rendered = await renderPreview(org, databaseId);
+    expect([rendered.status, rendered.headers.get("X-Site-Preview-Cache")]).toEqual([200, "MISS"]);
+    await expectUnreadableWithoutItsKey((await previewState(org, databaseId))!.sitePreviewKey!);
+  });
+
+  it("has browsers revalidate an encrypting database's pages and site preview on every use, and keeps a plain database's caching", async () => {
+    const caching = async (org: Org, label: string) => {
+      const { databaseId, dbStub } = await org.createDatabase(label);
+      await populate(org, databaseId, dbStub);
+      await dbStub.createRecord(
+        org.owner,
+        "flamingo:pages",
+        { route: "/cached", contentType: "text/html; charset=utf-8", body: "<p>cached</p>", cacheControl: "max-age=600" },
+        { id: "cached" },
+      );
+      const token = await mintSandboxToken(env, org.owner, databaseId);
+      const page = async (route: string, headers: Record<string, string> = {}) => {
+        const res = await SELF.fetch(`${ORIGIN}/sandbox/${token}/${route}`, { headers });
+        await res.text();
+        return { status: res.status, cacheControl: res.headers.get("Cache-Control"), etag: res.headers.get("ETag") };
+      };
+      const cached = await page("cached");
+      const revalidated = await page("cached", { "If-None-Match": cached.etag! });
+      const preview = await renderPreview(org, databaseId);
+      const previewHit = await renderPreview(org, databaseId);
+      const previewNotModified = await renderOrServeSitePreview({
+        env: { ...env, BROWSER: FAKE_BROWSER },
+        origin: ORIGIN,
+        auth: org.owner,
+        databaseId,
+        ifNoneMatch: preview.headers.get("ETag"),
+        launcher: createFakeLauncher({ title: "Site" }).launcher,
+      });
+      return {
+        home: (await page("")).cacheControl,
+        cached: cached.cacheControl,
+        revalidated: [revalidated.status, revalidated.cacheControl],
+        preview: [preview.headers.get("Cache-Control"), previewHit.headers.get("Cache-Control")],
+        previewNotModified: [previewNotModified.status, previewNotModified.headers.get("Cache-Control")],
+      };
+    };
+    expect(await caching(await encryptingOrg("caching-enc"), "enc")).toEqual({
+      home: "private, no-store",
+      cached: "private, no-cache",
+      revalidated: [304, "private, no-cache"],
+      preview: ["private, no-cache", "private, no-cache"],
+      previewNotModified: [304, "private, no-cache"],
+    });
+    expect(await caching(await setupOrg("caching-plain"), "plain")).toEqual({
+      home: "private, no-store",
+      cached: "private, max-age=600",
+      revalidated: [304, "private, max-age=600"],
+      preview: Array(2).fill("private, max-age=300, stale-while-revalidate=3600"),
+      previewNotModified: [304, "private, max-age=300, stale-while-revalidate=3600"],
     });
   });
 
@@ -424,6 +585,226 @@ describe("file encryption", () => {
     expect(await assetRows(dbStub)).toEqual(after);
     await everythingReads();
     expect((await previewState(org, databaseId))?.sitePreviewKey).toBe(encryptedPreview.sitePreviewKey);
+  });
+
+  it("keeps download and upload URLs issued before re-encryption working", async () => {
+    const org = await setupOrg("urls-across-switch");
+    const { dbStub } = await org.createDatabase("urls");
+    const assetId = await intentUpload(dbStub, org.owner, "kept.txt", enc.encode(`kept ${CANARY}`));
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: assetId } }, { id: "k" });
+    const url = await downloadUrl(dbStub, org.owner, "files/k", "file");
+    const later = enc.encode(`later ${CANARY}`);
+    const intent = (await dbStub.createAssetIntent(org.owner, { filename: "later.txt", mimeType: "text/plain", sizeBytes: later.byteLength })) as AssetIntentResponse;
+    const [, pendingBefore] = await assetRows(dbStub);
+
+    await turnOnCustomerKey(org);
+    await drainAlarms(dbStub);
+    const [keptAfter, pendingAfter] = await assetRows(dbStub);
+    expect(keptAfter!.object_key_id).not.toBeNull();
+    expect(pendingAfter!.object_key).not.toBe(pendingBefore!.object_key);
+
+    // The URL names the file, not its object: it follows the file to its encrypted object.
+    expect(await download(url)).toMatchObject({ status: 200, text: `kept ${CANARY}` });
+    const put = await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body: later });
+    expect(put.status).toBe(200);
+    await expectUnreadableWithoutItsKey(pendingAfter!.object_key);
+    expect(await rawRead(pendingBefore!.object_key)).toBeNull();
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "l" });
+    expect((await download(await downloadUrl(dbStub, org.owner, "files/l", "file"))).text).toBe(`later ${CANARY}`);
+  });
+
+  it("still serves download URLs minted before URLs named files (they name the object)", async () => {
+    const org = await encryptingOrg("legacy-token");
+    const { databaseId, dbStub } = await org.createDatabase("legacy");
+    const assetId = await intentUpload(dbStub, org.owner, "legacy.txt", enc.encode(`legacy ${CANARY}`));
+    const [row] = await assetRows(dbStub);
+    const token = await sealJson(env, "asset-download", { v: 2, org: org.orgId, db: databaseId, key: row!.object_key, exp: Date.now() + 60_000 });
+    expect(assetId).toBe(row!.id);
+    expect(await download(`${ORIGIN}/v1/assets/get/${token}`)).toMatchObject({ status: 200, text: `legacy ${CANARY}` });
+  });
+
+  it("discards an upload whose file moved to an encrypted object while it streamed, and says to upload again", async () => {
+    const org = await setupOrg("upload-in-flight");
+    const { databaseId, dbStub } = await org.createDatabase("in-flight");
+    const body = enc.encode(`in flight ${CANARY}`);
+    const intent = (await dbStub.createAssetIntent(org.owner, { filename: "f.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
+    const [before] = await assetRows(dbStub);
+    await turnOnCustomerKey(org);
+
+    // The migration runs (and moves the file awaiting its upload) while the body streams in. The
+    // write runs in the upload request's context, so it reaches the database through a stub made there.
+    const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
+    const put = proto.put;
+    proto.put = async function (this: R2Bucket, key: string, ...rest: unknown[]) {
+      if (key === before!.object_key) await drainAlarms(env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId)));
+      return (put as (...a: unknown[]) => Promise<R2Object>).call(this, key, ...rest);
+    } as R2Bucket["put"];
+    let res: { status: number; text: string };
+    try {
+      const r = await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body });
+      res = { status: r.status, text: await r.text() };
+    } finally {
+      proto.put = put;
+    }
+    expect([res.status, (JSON.parse(res.text) as { error: unknown }).error]).toEqual([
+      409,
+      expect.objectContaining({ code: "VERSION_CONFLICT", details: { assetId: intent.assetId, reason: "upload_target_moved" }, hint: expect.stringContaining("new upload intent") }),
+    ]);
+    // Nothing stays in plaintext; the file still awaits its upload, now under its key.
+    expect(await rawRead(before!.object_key)).toBeNull();
+    const [after] = await assetRows(dbStub);
+    expect(after).toMatchObject({ status: "staging", object_key_id: expect.any(String) });
+    expect(await rawRead(after!.object_key)).toBeNull();
+  });
+
+  it("keeps a file an earlier upload stored when a repeated upload of it fails", async () => {
+    const org = await encryptingOrg("repeat-upload");
+    const { dbStub } = await org.createDatabase("repeat");
+    const body = enc.encode(`first ${CANARY}`);
+    const intent = (await dbStub.createAssetIntent(org.owner, { filename: "f.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
+    expect((await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body })).status).toBe(200);
+    // The same URL again, with a body shorter than announced (no Content-Length: it streams).
+    const short = new ReadableStream({
+      start(controller) {
+        controller.enqueue(enc.encode("short"));
+        controller.close();
+      },
+    });
+    const repeated = await SELF.fetch(absolute(intent.uploadUrl!), {
+      method: "PUT",
+      headers: { "Content-Type": "text/plain" },
+      body: short,
+      duplex: "half",
+    } as RequestInit);
+    expect(repeated.status).toBe(400);
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "r" });
+    expect((await download(await downloadUrl(dbStub, org.owner, "files/r", "file"))).text).toBe(`first ${CANARY}`);
+  });
+
+  it("refuses to roll back to a checkpoint taken before re-encryption finished, whose rows name deleted plaintext objects", async () => {
+    const org = await setupOrg("rollback-reencrypting");
+    const { databaseId, dbStub } = await org.createDatabase("rollback");
+    const assetId = await proxyUpload(org, databaseId, "a.txt", "text/plain", `rolled ${CANARY}`);
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: assetId } }, { id: "a" });
+    const plain = await dbStub.createCheckpoint(org.owner, "plain");
+    await turnOnCustomerKey(org);
+    // Encrypting, but its file is still the plaintext object: re-encryption deletes that object later.
+    const during = await dbStub.createCheckpoint(org.owner, "during re-encryption");
+    await drainAlarms(dbStub);
+    const after = await dbStub.createCheckpoint(org.owner, "after");
+
+    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, during.checkpointId))).toMatchObject({
+      code: "INVALID_QUERY",
+      details: { checkpointId: during.checkpointId, reason: "checkpoint_during_reencryption" },
+    });
+    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, plain.checkpointId))).toMatchObject({
+      details: { reason: "checkpoint_before_encryption" },
+    });
+    // A checkpoint that recorded nothing counts as from before.
+    await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec("UPDATE _checkpoints SET encryption_state = NULL WHERE checkpoint_id = ?", after.checkpointId),
+    );
+    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, after.checkpointId))).toMatchObject({
+      details: { reason: "checkpoint_before_encryption" },
+    });
+    await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec("UPDATE _checkpoints SET encryption_state = 'encrypted' WHERE checkpoint_id = ?", after.checkpointId),
+    );
+    await dbStub.rollbackToCheckpoint(org.owner, after.checkpointId);
+    expect((await download(await downloadUrl(dbStub, org.owner, "files/a", "file"))).text).toBe(`rolled ${CANARY}`);
+  });
+
+  it("leaves a committed file whose object is missing as it is, and reports it, instead of re-encrypting it into nothing", async () => {
+    const org = await setupOrg("missing-source");
+    const { databaseId, dbStub } = await org.createDatabase("missing-source");
+    const lost = await proxyUpload(org, databaseId, "lost.txt", "text/plain", "lost");
+    const kept = await proxyUpload(org, databaseId, "kept.txt", "text/plain", `kept ${CANARY}`);
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: lost } }, { id: "lost" });
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: kept } }, { id: "kept" });
+    const [lostBefore] = await assetRows(dbStub);
+    await env.ASSETS_BUCKET.delete(lostBefore!.object_key);
+
+    await turnOnCustomerKey(org);
+    await drainAlarms(dbStub);
+    await runScheduledTasksNow(dbStub);
+    const [lostAfter, keptAfter] = await assetRows(dbStub);
+    expect(lostAfter).toEqual(lostBefore);
+    expect(keptAfter!.object_key_id).not.toBeNull();
+    const config = (await org.mcp("org_encryption_get")).body as OrgEncryptionConfig;
+    expect(config.status).toBe("encrypting");
+    expect(config.dataEncryption.pending).toEqual([
+      expect.objectContaining({ databaseId, remainingRows: 1, lastError: expect.stringContaining(lost) }),
+    ]);
+
+    // Once the file is gone (its record deleted, the file collected), re-encryption completes.
+    await dbStub.deleteRecord(org.owner, "files/lost");
+    await runAssetGc(dbStub, Date.now() + 2 * 60 * 60_000);
+    await runScheduledTasksNow(dbStub);
+    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
+    expect((await download(await downloadUrl(dbStub, org.owner, "files/kept", "file"))).text).toBe(`kept ${CANARY}`);
+  });
+
+  it("re-encrypts a file whose plaintext name was chosen before the database started encrypting, even after re-encryption finished", async () => {
+    const org = await setupOrg("late-plaintext");
+    const { dbStub } = await org.createDatabase("late");
+    type Internals = {
+      objects: { newAsset(id: string): Promise<{ ref: { objectKey: string; encryption: null }; keyId: null }>; store: R2AssetStore };
+      ctx: DurableObjectState;
+      insertAssetSync(row: Record<string, unknown>): void;
+    };
+    const assetId = `ast_${crypto.randomUUID().replaceAll("-", "")}`;
+    // A write path chose the object's name and key, and is awaiting its write...
+    const object = await runInDurableObject(dbStub, async (instance) => {
+      const db = instance as unknown as Internals;
+      const chosen = await db.objects.newAsset(assetId);
+      await db.objects.store.put(chosen.ref, `late ${CANARY}`, { contentType: "text/plain" });
+      return chosen;
+    });
+    expect(object.keyId).toBeNull();
+    // ...while the database starts encrypting and re-encrypts everything it has.
+    await turnOnCustomerKey(org);
+    await drainAlarms(dbStub);
+    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+    // Then the write registers its plaintext object.
+    await runInDurableObject(dbStub, (instance) => {
+      const db = instance as unknown as Internals;
+      db.ctx.storage.transactionSync(() =>
+        db.insertAssetSync({ id: assetId, object, status: "staged_verified", filename: "late.txt", mimeType: "text/plain", sizeBytes: 13 + CANARY.length, sha256: null, expiresAt: Date.now() + 60_000 }),
+      );
+    });
+    expect(await dueTasks(dbStub)).toContain("encrypt_data");
+    await drainAlarms(dbStub);
+    const [row] = await assetRows(dbStub);
+    expect(row!.object_key_id).toBe(await currentKeyId(dbStub));
+    await expectUnreadableWithoutItsKey(row!.object_key);
+    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+  });
+
+  it("does not keep a plaintext site preview recorded after the database dropped its plaintext preview", async () => {
+    const org = await setupOrg("late-preview");
+    const { databaseId, dbStub } = await org.createDatabase("late-preview");
+    await populate(org, databaseId, dbStub);
+    await dbStub.updateRecord(org.owner, "flamingo:pages/home", { hideChrome: true });
+    // The new render's plaintext write waits while the database starts encrypting and finishes re-encrypting.
+    const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
+    const put = proto.put;
+    let turnedOn = false;
+    proto.put = async function (this: R2Bucket, key: string, ...rest: unknown[]) {
+      if (key.startsWith(`site-previews/${org.orgId}/`) && !turnedOn) {
+        turnedOn = true;
+        await turnOnCustomerKey(org);
+        await drainAlarms(dbStub);
+      }
+      return (put as (...a: unknown[]) => Promise<R2Object>).call(this, key, ...rest);
+    } as R2Bucket["put"];
+    try {
+      expect((await renderPreview(org, databaseId)).status).toBe(200);
+    } finally {
+      proto.put = put;
+    }
+    expect(turnedOn).toBe(true);
+    expect((await previewState(org, databaseId))?.sitePreviewKey).toBeNull();
+    expect(await rawRead(sitePreviewObjectKey(org.orgId, databaseId))).toBeNull();
   });
 
   it("copies files between encrypting and plain databases in both directions", async () => {

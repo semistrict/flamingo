@@ -65,7 +65,10 @@ export interface StoredObjectInfo {
 
 /** A read of a stored object: its body, or none when the request's preconditions failed. */
 export interface StoredObjectRead extends StoredObjectInfo {
-  /** `null` when a precondition (`onlyIf`) failed: nothing is to be sent. */
+  /**
+   * The object's bytes (those of `range` when one was asked for), or `null` when the range asked
+   * for cannot be satisfied (it starts at or beyond the object's end): nothing is to be sent.
+   */
   body: ReadableStream | null;
   /** The bytes `body` holds when a range was asked for (`null`: the whole object). */
   range: { offset: number; length: number } | null;
@@ -81,10 +84,11 @@ export interface AssetStore {
   /** The object's metadata, or `null` when it does not exist. */
   head(ref: StoredObjectRef): Promise<StoredObjectInfo | null>;
   /**
-   * Read the object, or `null` when it does not exist. `range` and `onlyIf` take an HTTP request's
-   * headers (`Range`; `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`).
+   * Read the object, or `null` when it does not exist. `range` takes an HTTP request's headers
+   * (one `Range`; a missing, malformed or multi-range header reads the whole object). Conditional
+   * headers are the caller's to evaluate, from the metadata returned.
    */
-  get(ref: StoredObjectRef, options?: { range?: Headers; onlyIf?: Headers }): Promise<StoredObjectRead | null>;
+  get(ref: StoredObjectRef, options?: { range?: Headers }): Promise<StoredObjectRead | null>;
   /** Store the object (a stream must be exactly `sizeBytes` long, or the write fails and stores nothing). */
   put(
     ref: StoredObjectRef,

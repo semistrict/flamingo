@@ -22,14 +22,12 @@ import {
   RulesTestInputSchema,
   VectorSearchSchema,
 } from "@flamingo/protocol";
+import { assertCanManageEncryption } from "./backend.ts";
 import { defineCommand } from "./command.ts";
 
 const databaseId = z.string().min(1);
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true } as const;
-
-/** What the organization `admin` role is needed for, in the encryption commands' refusals. */
-const ENCRYPTION_ADMIN_ACTION = "configure the organization's encryption key";
 
 /** When a mutation writes to `flamingo:pages`, pick an HTML route to suggest for `pages_preview`. */
 function suggestedPreviewRoute(operations: readonly z.output<typeof BatchOperationSchema>[]): string | null {
@@ -116,7 +114,7 @@ export const FLAMINGO_COMMANDS = [
     description:
       "Protect this organization's databases with your own AWS KMS key (customer-managed key): pass `keyArn` (a key ARN, not an alias), `roleArn` (an IAM role trusting Flamingo's OIDC issuer for subject `org:<orgId>`; see org_encryption_get `trust`), optional `audience` (default 'sts.amazonaws.com'). Flamingo first proves the setup works with an encrypt + decrypt round trip through the key and saves nothing if it fails (ENCRYPTION_KEY_ACCESS_DENIED / ENCRYPTION_KEY_UNAVAILABLE explain why). Then every database's data key is rewrapped by the new key in the background, and each database encrypts its record data with its data key from then on, re-encrypting what it already held in the background (full-text search is not available in such databases). Requires the organization `admin` role. Setup steps: docs `encryption`.",
     requiredScopes: ["org:manage"],
-    authorize: (backend, auth) => backend.assertOrgAdmin(auth, ENCRYPTION_ADMIN_ACTION),
+    authorize: assertCanManageEncryption,
     input: OrgEncryptionSetInputSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     run: (backend, auth, input) => backend.orgEncryptionSet(auth, input),
@@ -128,7 +126,7 @@ export const FLAMINGO_COMMANDS = [
     description:
       "Stop using your own KMS key: every database's data key is rewrapped by Flamingo's platform key in the background (the old key must stay usable until org_encryption_get shows `status: 'active'`). Requires the organization `admin` role.",
     requiredScopes: ["org:manage"],
-    authorize: (backend, auth) => backend.assertOrgAdmin(auth, ENCRYPTION_ADMIN_ACTION),
+    authorize: assertCanManageEncryption,
     input: z.object({}),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     run: (backend, auth) => backend.orgEncryptionRemove(auth),

@@ -1,5 +1,6 @@
 import {
   doNames,
+  FlamingoError,
   renderShellThemeHeadMarkup,
   renderSiteThemeHeadMarkup,
   resolveOrgTheme,
@@ -297,8 +298,16 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   if (page.object) {
     const obj = await assetStore(env).get(page.object);
     if (!obj?.body) {
-      headers.set("Content-Type", "text/plain; charset=utf-8");
-      return new Response("Asset object missing", { status: 404, headers });
+      headers.delete("ETag");
+      headers.set("Cache-Control", "no-store");
+      headers.set("Content-Type", "application/json");
+      return jsonError(
+        new FlamingoError("NOT_FOUND", `The file of the page at '/${route}' is missing from storage.`, {
+          details: { route: `/${route}` },
+          hint: "Publish the page again (pages push, or write its flamingo:pages document with a new file).",
+        }),
+        headers,
+      );
     }
     body = inject ? await new Response(obj.body).text() : obj.body;
   } else {

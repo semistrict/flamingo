@@ -1006,10 +1006,10 @@ export async function handleWorkerApiRequest(
         throw new FlamingoError("UNAUTHENTICATED", "Asset download link is invalid or expired.");
       }
       // The owning database hands out the object's key now (and refuses once its key is revoked).
-      const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.key, "read");
+      const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.target, "read");
       const headers = new Headers(SANDBOX_RESOURCE_HEADERS);
       headers.set("Content-Type", object.contentType || "application/octet-stream");
-      headers.set("Cache-Control", "private, max-age=300");
+      headers.set("Cache-Control", object.cacheControl);
       const served = await serveStoredObject(assetStore(env), object.ref, request, headers);
       if (!served) throw new FlamingoError("NOT_FOUND", "Asset object not found in storage.");
       return served;
@@ -1047,22 +1047,24 @@ export async function handleWorkerApiRequest(
         }
       }
       // The owning database hands out where (and under which key) the file goes, while it awaits its upload.
-      const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.key, "upload");
-      const store = assetStore(env);
+      if (payload.size > 0 && !request.body) {
+        throw new FlamingoError("INVALID_QUERY", `Expected ${payload.size} bytes for upload, received an empty body.`);
+      }
+      const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
+      const object = await database.assetObject(payload.target, "upload");
       let stored: StoredObjectInfo;
       try {
-        stored = await store.put(object.ref, payload.size === 0 ? new Uint8Array(0) : (request.body ?? new Uint8Array(0)), {
+        // A stream is stored only if it is exactly `size` bytes long.
+        stored = await assetStore(env).put(object.ref, payload.size === 0 || !request.body ? new Uint8Array(0) : request.body, {
           contentType: object.contentType,
           sizeBytes: payload.size,
         });
       } catch {
-        await store.delete([object.ref.objectKey]).catch(() => {});
+        // A failed write stores nothing: an object an earlier upload of this file stored stays as it was.
         throw new FlamingoError("INVALID_QUERY", `Uploaded body did not match expected size (${payload.size} bytes).`);
       }
-      if (stored.sizeBytes !== payload.size) {
-        await store.delete([object.ref.objectKey]).catch(() => {});
-        throw new FlamingoError("INVALID_QUERY", `Uploaded body size did not match expected ${payload.size} bytes.`);
-      }
+      // The file may have moved to a new object while the body streamed in (re-encryption).
+      await database.assetUploadStored(payload.target, object.ref.objectKey);
       return new Response(null, { status: 200, headers: { ...corsHeaders, ETag: stored.httpEtag } });
     }
 

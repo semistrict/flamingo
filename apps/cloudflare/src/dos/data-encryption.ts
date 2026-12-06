@@ -39,6 +39,13 @@ const MIGRATION_BATCH_ROWS = 250;
 /** …and stops early once it has rewritten this much text. */
 const MIGRATION_BATCH_BYTES = 4 * 1024 * 1024;
 
+/**
+ * What a checkpoint records about the database's encryption at its bookmark: `plain` (not
+ * encrypting), `reencrypting` (encrypting, but rows or objects written before were still being
+ * re-encrypted) or `encrypted` (encrypting, everything re-encrypted).
+ */
+export type CheckpointEncryption = "plain" | "reencrypting" | "encrypted";
+
 export interface DataEncryptionStatus {
   /** Whether new values are encrypted. */
   encrypting: boolean;
@@ -133,23 +140,44 @@ export class DataEncryption {
 
   /* ----------------------------- Rolling back ----------------------------- */
 
+  /** What a checkpoint taken now records (read before its bookmark is taken). */
+  checkpointStateSync(): CheckpointEncryption {
+    if (!this.encryptsSync()) return "plain";
+    return this.pendingSync() ? "reencrypting" : "encrypted";
+  }
+
   /**
-   * Refuse to roll back to a checkpoint taken before this database started encrypting its data.
-   * A rollback restores the whole database as it was, so it would bring back the encryption flag
-   * unset, the data key under the provider of the time, and every value in plaintext: a database
-   * serving and writing plaintext without its organization's key. Decided from the database's
-   * state now (the restore cannot have undone it yet) and what the checkpoint recorded when its
-   * bookmark was taken: `encryptingThen` (`null` when it recorded nothing, i.e. it predates the
-   * record, which counts as before).
+   * Refuse to roll back to a checkpoint taken before this database had finished moving to
+   * encrypted storage. Decided from the database's state now (the restore cannot have undone it
+   * yet) and what the checkpoint recorded when its bookmark was taken (`null`: it recorded nothing,
+   * i.e. it predates the record, which counts as before). A rollback restores the whole database as
+   * it was, so:
+   *
+   * - from before it started encrypting, it would bring back the encryption flag unset, the data
+   *   key under the provider of the time and every value in plaintext: a database serving and
+   *   writing plaintext without its organization's key;
+   * - from while it was re-encrypting, it would bring back plaintext rows, and rows naming
+   *   plaintext objects that re-encryption has deleted since (object storage is not rolled back):
+   *   those files would be lost.
    */
-  assertRestorableSync(checkpointId: string, encryptingThen: boolean | null): void {
-    if (!this.encryptsSync() || encryptingThen === true) return;
+  assertRestorableSync(checkpointId: string, then: CheckpointEncryption | null): void {
+    if (!this.encryptsSync() || then === "encrypted") return;
+    if (then === "reencrypting") {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Checkpoint '${checkpointId}' was taken while this database was still re-encrypting the data and files it held before it started encrypting; rolling back to it would bring back plaintext and lose the files re-encrypted since.`,
+        {
+          details: { checkpointId, reason: "checkpoint_during_reencryption" },
+          hint: "Roll back to a checkpoint taken after re-encryption finished (org_encryption_get no longer lists the database in dataEncryption.pending), or write the documents you need back by hand.",
+        },
+      );
+    }
     throw new FlamingoError(
       "INVALID_QUERY",
       `Checkpoint '${checkpointId}' was taken before this database started encrypting its data; rolling back to it would bring its data back unencrypted.`,
       {
         details: { checkpointId, reason: "checkpoint_before_encryption" },
-        hint: "Roll back to a checkpoint taken since the database started encrypting its data, or write the documents you need back by hand.",
+        hint: "Roll back to a checkpoint taken since the database started encrypting its data and finished re-encrypting it, or write the documents you need back by hand.",
       },
     );
   }

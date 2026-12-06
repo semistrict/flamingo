@@ -27,7 +27,7 @@ A database whose data your own KMS key protects ([encryption](/docs/encryption))
 
 - Uploads and downloads go through Flamingo instead of straight to object storage (a direct URL would hand out the file's key). The URLs you get look the same and are used the same way; downloads support `Range` and conditional (`If-None-Match`, `If-Match`) requests as before.
 - Files are limited to **100 MB** (100,000,000 bytes), the largest request body the hosting platform accepts on every plan. A larger `createAssetIntent` fails up front with `ASSET_TOO_LARGE`.
-- Once access to your key is revoked, downloads, uploads and pages fail with `ENCRYPTION_KEY_ACCESS_DENIED` and serve nothing.
+- Once access to your key is revoked, downloads, uploads and pages fail with `ENCRYPTION_KEY_ACCESS_DENIED` and serve nothing. Browsers are told to check back on every use (`Cache-Control: private, no-cache`; a page that asks for `no-store` keeps it), so no cached copy outlives the revocation; the `ETag` keeps that check cheap (`304`).
 - File names in storage (which contain the organization, database and file ids), sizes, content types and SHA-256 hashes stay readable.
 
 ### 2. Automatic Signed Download URLs
