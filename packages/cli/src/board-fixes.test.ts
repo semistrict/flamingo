@@ -72,6 +72,13 @@ function makeFakeBackend(calls: Array<{ tool: string; input: unknown }>): Flamin
           return { valid: true, diagnostics: [], indexCount: 0, unindexedFieldCount: 0 };
         }
         if (prop === "rulesApply") return { version: 2 };
+        if (prop === "rolesList") {
+          return { roles: [{ principalId: "usr_a", roles: ["approver"] }] };
+        }
+        if (prop === "rolesSet") {
+          const inp = input as { principalId: string; roles: string[] };
+          return { principalId: inp.principalId, roles: inp.roles };
+        }
         if (prop === "recordsQuery") return { records: [], nextCursor: null };
         if (prop === "orgOverview") return { orgId: "tnt_cli", databases: [], folders: [] };
         return {};
@@ -144,7 +151,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     await writeFile(join(projDir, "flamingo.rules"), "match /{document=**} {\n  allow read: if request.auth != null;\n}\n");
     await writeFile(
       join(projDir, "seed.json"),
-      JSON.stringify([{ collection: "releases", id: "v0_13_140", data: { tag: "v0.13.140" } }]),
+      JSON.stringify([{ collection: "releases", id: "v0.13.142", data: { tag: "v0.13.142" } }]),
     );
 
     const calls: Array<{ tool: string; input: unknown }> = [];
@@ -164,7 +171,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     // Invalid seed document ID must fail BEFORE database_create is ever called!
     await writeFile(
       join(projDir, "seed.json"),
-      JSON.stringify([{ collection: "releases", id: "v0.13.140", data: { tag: "bad" } }]),
+      JSON.stringify([{ collection: "releases", id: "bad:id", data: { tag: "bad" } }]),
     );
     const createCalls: Array<{ tool: string; input: unknown }> = [];
     const io2 = captureIo(projDir);
@@ -228,5 +235,30 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     expect(provider.discoveryState()).toEqual(state);
     await provider.invalidateCredentials("discovery");
     expect(provider.discoveryState()).toBeUndefined();
+  });
+
+  it("#16593: CLI exposes roles list and roles set subcommands", async () => {
+    const calls: Array<{ tool: string; input: unknown }> = [];
+    const transport = makeMemoryTransport(makeFakeBackend(calls));
+
+    const c1 = captureIo(tmp);
+    expect(
+      await runCli(
+        ["roles", "set", "--db", "db_1", "--principal-id", "usr_alice", "--roles", '["approver","reviewer"]'],
+        { io: c1.io, transport },
+      ),
+    ).toBe(0);
+    expect(c1.err).toEqual([]);
+    expect(calls[0]).toEqual({
+      tool: "rolesSet",
+      input: { databaseId: "db_1", principalId: "usr_alice", roles: ["approver", "reviewer"] },
+    });
+
+    const c2 = captureIo(tmp);
+    expect(await runCli(["roles", "list", "--db", "db_1"], { io: c2.io, transport })).toBe(0);
+    expect(c2.err).toEqual([]);
+    expect(JSON.parse(c2.out.join("\n"))).toEqual({
+      roles: [{ principalId: "usr_a", roles: ["approver"] }],
+    });
   });
 });

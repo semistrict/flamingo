@@ -12,7 +12,7 @@ Paths alternate `collection/docId` segments of arbitrary depth:
 
 ### Path & Size Constraints
 - Collection names: `name` or `namespace:name` (see below); `name` matches `^[a-zA-Z][a-zA-Z0-9_-]{0,63}$` (names prefixed `_` are reserved for system collections such as `_users`, `_sessions`).
-- Document IDs: `^[a-zA-Z0-9_-]{1,128}$` — never `:` (omit on `create` to auto-generate a time-sortable `rec_` ID).
+- Document IDs: `^[a-zA-Z0-9._-]{1,128}$` — never `:`, `.`, or `..` (supports natural keys like `v0.13.142`; omit on `create` to auto-generate a time-sortable `rec_` ID).
 - Max document JSON size: **1 MiB** (store larger binaries as `$asset` fields).
 
 ### Collection Namespaces

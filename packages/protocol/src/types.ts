@@ -296,6 +296,8 @@ export interface AuthContext {
   scopes: string[];
   /** Verified credential expiration timestamp in Unix milliseconds (`null`/omitted if non-expiring). */
   expiresAt?: number | null;
+  /** When true ("View as member"), opt out of owner/developer/admin rule bypass for this request. */
+  enforceRules?: boolean;
 }
 
 export const OidcProviderConfigSchema = z.object({

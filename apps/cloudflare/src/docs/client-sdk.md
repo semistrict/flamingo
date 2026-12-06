@@ -45,8 +45,9 @@ await site.apis.list(); // [{ id, name, hosts, auth, tokens, connected, connectU
 await site.apis.connect("github"); // from a click handler: OAuth sign-in popup
 await site.apis.disconnect("github");
 
-// Pages cannot start downloads themselves
+// Pages cannot start downloads or open popups themselves
 await site.download(csvText, "tasks.csv", "text/csv");
+await site.open("https://github.com/org/repo/pull/42"); // shows Flamingo confirm dialog for off-site URLs
 ```
 
 `db` supports everything on this page except `db.org.*` and `db.admin.*`, and it cannot write the `flamingo:` collections.

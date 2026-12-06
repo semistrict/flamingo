@@ -23,6 +23,7 @@ const OVERRIDDEN_COMMANDS = new Set<FlamingoCommandName>(["docs_get"]);
 const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   records: "Records",
   rules: "Security Rules & Indexes",
+  roles: "Security Rules & Indexes",
   security: "Security Rules & Indexes",
   assets: "Assets",
   apis: "Outside APIs & Secrets",

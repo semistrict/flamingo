@@ -59,6 +59,7 @@ function createFakeLauncher(opts: FakeBrowserDriverOptions = {}) {
   const responded = new Map<string, { status: number; headers: Record<string, string>; body: string }>();
   const continued: string[] = [];
   const aborted: Array<{ url: string; code?: string }> = [];
+  const actionsRun: Array<string> = [];
   let closed = false;
   let visitedUrl: string | null = null;
 
@@ -71,8 +72,19 @@ function createFakeLauncher(opts: FakeBrowserDriverOptions = {}) {
     const makeFrame = (url: string): Frame =>
       ({
         url: () => url,
-        evaluate: async (fn: (...a: unknown[]) => unknown) => {
+        waitForSelector: async (selector: string) => {
+          actionsRun.push(`waitForSelector:${selector}`);
+          return {};
+        },
+        click: async (selector: string) => {
+          actionsRun.push(`click:${selector}`);
+        },
+        evaluate: async (fn: (...a: unknown[]) => unknown, ...args: unknown[]) => {
           const src = fn.toString();
+          if (src.includes("Element not found for fill")) {
+            actionsRun.push(`fill:${String(args[0])}=${String(args[1])}`);
+            return undefined;
+          }
           if (src.includes("readyState")) return true;
           if (src.includes("scrollHeight")) {
             return { title: opts.title ?? "Preview Title", contentHeight: opts.contentHeight ?? 900 };
@@ -208,7 +220,7 @@ function createFakeLauncher(opts: FakeBrowserDriverOptions = {}) {
 
   return {
     launcher,
-    state: () => ({ viewports, userAgents, mediaFeatures, cookies, responded, continued, aborted, closed, visitedUrl }),
+    state: () => ({ viewports, userAgents, mediaFeatures, cookies, responded, continued, aborted, actionsRun, closed, visitedUrl }),
   };
 }
 
@@ -902,5 +914,46 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     // Deleting the database cleans up the R2 preview object
     await orgStub.deleteDatabase({ databaseId, confirmDatabaseId: databaseId });
     expect(await env.ASSETS_BUCKET.get(r2Key)).toBeNull();
+  });
+
+  it("executes click, fill, and wait preview actions in order before capturing (#16585)", async () => {
+    const fake = createFakeLauncher({ title: "Interactive Preview" });
+    const result = await previewPage(
+      { ...env, BROWSER: FAKE_BROWSER },
+      "https://flamingo.test",
+      {
+        orgId: "org_preview_actions",
+        principalType: "user",
+        uid: "usr_preview_actions",
+        issuer: null,
+        member: { id: "mem_1", roles: ["admin"], dbGrants: ["*"] },
+        dbRoles: ["owner"],
+        agent: null,
+        session: null,
+        claims: {},
+        scopes: [],
+      },
+      {
+        html: "<!doctype html><input id='q'><button id='go'>Go</button>",
+        device: "desktop",
+        colorScheme: "dark",
+        fullPage: false,
+        hideChrome: false,
+        waitMs: 0,
+        actions: [
+          { op: "fill", selector: "#q", value: "hello" },
+          { op: "click", selector: "#go" },
+          { op: "wait", ms: 10 },
+        ],
+      },
+      fake.launcher,
+    );
+    expect(result.title).toBe("Interactive Preview");
+    expect(fake.state().actionsRun).toEqual([
+      "waitForSelector:#q",
+      "fill:#q=hello",
+      "waitForSelector:#go",
+      "click:#go",
+    ]);
   });
 });

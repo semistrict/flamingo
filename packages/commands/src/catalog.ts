@@ -405,6 +405,34 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
+    name: "roles_list",
+    title: "List Database Roles",
+    description:
+      "List all database-scoped roles granted to principals (users or agents) in this database. Exposed to Security Rules under `request.auth.token.flamingo.roles`.",
+    requiredScopes: ["rules:read"],
+    input: z.object({ databaseId }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.rolesList(auth, input),
+  }),
+
+  defineCommand({
+    name: "roles_set",
+    title: "Set Database Roles",
+    description:
+      "Grant or replace database-scoped roles (e.g. `['approver']`, `['editor']`, `['developer']`, or `[]` to clear) for a principal (`usr_...` or `agt_...`) in this database.",
+    requiredScopes: ["rules:write"],
+    input: z.object({
+      databaseId,
+      principalId: z.string().min(1).describe("Target user or agent ID (e.g. 'usr_...' or 'agt_...')."),
+      roles: z
+        .array(z.string().min(1))
+        .describe("Database-scoped roles to assign (replaces existing roles; pass [] to revoke all)."),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.rolesSet(auth, input),
+  }),
+
+  defineCommand({
     name: "security_audit",
     title: "Security Audit",
     description:
@@ -766,6 +794,30 @@ export const FLAMINGO_COMMANDS = [
         .boolean()
         .default(true)
         .describe("Hide the Flamingo top bar in the preview screenshot (default true)."),
+      actions: z
+        .array(
+          z.discriminatedUnion("op", [
+            z.object({
+              op: z.literal("click"),
+              selector: z.string().min(1).describe("CSS selector inside the page to click."),
+            }),
+            z.object({
+              op: z.literal("fill"),
+              selector: z.string().min(1).describe("CSS selector of an input, textarea, or select to fill."),
+              value: z.string().describe("Text value to enter."),
+            }),
+            z.object({
+              op: z.literal("wait"),
+              ms: z.number().int().min(0).max(5000).optional().describe("Wait duration in ms (0..5000)."),
+              selector: z.string().min(1).optional().describe("Optional CSS selector to wait for."),
+            }),
+          ]),
+        )
+        .max(20)
+        .optional()
+        .describe(
+          "Optional interactive steps (click, fill, wait) executed inside the page after initial load before taking the screenshot.",
+        ),
     }),
     annotations: READ_ONLY,
     run: (backend, auth, input) => {

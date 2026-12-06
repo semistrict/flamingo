@@ -210,7 +210,7 @@ Hosted sites support **capability-isolated site extensions** packaged as deploya
 
 - **Address bar:** client-side routing (`history.pushState`, hash changes) and the page title are mirrored in the shell's address bar, so links to deep routes work (set `spaFallback: true` on your HTML entry page).
 - **Allowed in pages:** inline and module scripts, `eval`, WebAssembly, forms with JavaScript submit handlers, `alert`/`confirm`, and links between the site's own pages.
-- **Leaving the page:** pages cannot open windows, navigate the browser tab, or start downloads, since any of those could carry data elsewhere. Links to other sites (and `window.open`) show a Flamingo prompt with the full URL, and open in a new tab only when the viewer clicks **Open**. Save files with `site.download(data, filename)`.
+- **Leaving the page:** pages cannot open windows, navigate the browser tab, or start downloads, since any of those could carry data elsewhere. Call `site.open(url)` (or click links to other sites) to show a Flamingo prompt with the full URL, opening in a new tab only when the viewer clicks **Open**. Save files with `site.download(data, filename)`.
 - **Not available in pages:** network requests (use the database and `site.fetch()`), cookies, `localStorage`/`IndexedDB`/service workers (store per-user state in the database instead), and embedding other sites in frames.
 - **Who the page acts as:** each request is checked against the viewer's current membership, so removing someone from the organization or database ends their access to the site immediately.
 - **Security headers:** the shell and the page are each served with a strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and a no-leak `Referrer-Policy`.

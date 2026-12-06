@@ -108,6 +108,14 @@ export interface FlamingoBackend {
     input: { databaseId: string; bundle: DatabaseRulesBundle; idempotencyKey?: string },
   ): Promise<{ version: number }>;
   rulesTest(auth: AuthContext, input: RulesTestInput & { databaseId: string }): Promise<RulesTestResult>;
+  rolesList(
+    auth: AuthContext,
+    input: { databaseId: string },
+  ): Promise<{ roles: Array<{ principalId: string; roles: string[] }> }>;
+  rolesSet(
+    auth: AuthContext,
+    input: { databaseId: string; principalId: string; roles: string[] },
+  ): Promise<{ principalId: string; roles: string[] }>;
   securityAudit(auth: AuthContext, input: { databaseId: string }): Promise<SecurityAuditReport>;
   recordsQuery(auth: AuthContext, input: { databaseId: string; query: QueryRequest }): Promise<QueryResponse>;
   recordsWatch(auth: AuthContext, input: { databaseId: string; watch: RecordsWatchRequest }): Promise<RecordsWatchResponse>;

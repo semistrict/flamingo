@@ -8,6 +8,7 @@ import {
   toFlamingoError,
   type AuthContext,
   type OrgThemeRecord,
+  type PagePreviewAction,
   type PagePreviewConsoleEntry,
   type PagePreviewFailedRequest,
   type PagePreviewInput,
@@ -21,6 +22,7 @@ import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "./preview-token.ts";
 import { mintSandboxToken } from "./sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp } from "./security.ts";
 import { SITE_FRAME_ELEMENT_ID, type ShellConfig } from "./shell-config.ts";
+import { resolveViewerName } from "./viewer.ts";
 
 const MAX_CAPTURE_HEIGHT = 4000;
 const NAVIGATION_TIMEOUT_MS = 20_000;
@@ -290,6 +292,43 @@ async function waitForSiteFrame(page: Page, sandboxBase: string | null, origin: 
   return frame ?? page.mainFrame();
 }
 
+async function runPreviewActions(frame: Frame, actions: readonly PagePreviewAction[]): Promise<void> {
+  for (const action of actions) {
+    if (action.op === "wait") {
+      if (action.selector) {
+        await frame.waitForSelector(action.selector, { timeout: Math.min(action.ms ?? 5_000, 5_000) });
+      } else {
+        await sleep(Math.min(Math.max(action.ms ?? 250, 0), 5_000));
+      }
+      continue;
+    }
+    if (action.op === "click") {
+      await frame.waitForSelector(action.selector, { timeout: 5_000 });
+      await frame.click(action.selector);
+      continue;
+    }
+    if (action.op === "fill") {
+      await frame.waitForSelector(action.selector, { timeout: 5_000 });
+      await frame.evaluate(
+        (selector: string, value: string) => {
+          const el = document.querySelector(selector) as
+            | HTMLInputElement
+            | HTMLTextAreaElement
+            | HTMLSelectElement
+            | null;
+          if (!el) throw new Error(`Element not found for fill: ${selector}`);
+          el.focus();
+          el.value = value;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        },
+        action.selector,
+        action.value,
+      );
+    }
+  }
+}
+
 async function settleFrame(frame: Frame, waitMs: number): Promise<void> {
   await Promise.race([
     frame
@@ -397,11 +436,12 @@ async function preparePreview(
     const sandboxPathname = `${sandboxBase}${route.pathname}`;
     const sandboxUrl = `${sandboxPathname}${route.search}`;
     const apiBase = `/v1/orgs/${encodeURIComponent(auth.orgId)}/dbs/${encodeURIComponent(databaseId)}`;
+    const viewerName = await resolveViewerName(env, previewAuth);
     const config: ShellConfig = {
       orgId: auth.orgId,
       databaseId,
       databaseName: dbMeta.name,
-      viewer: { uid: previewAuth.uid!, name: null, principalType: previewAuth.principalType },
+      viewer: { uid: previewAuth.uid!, name: viewerName, principalType: previewAuth.principalType },
       chrome: !input.hideChrome,
       siteBase,
       sandboxBase,
@@ -678,6 +718,10 @@ export async function previewPage(
       : page.mainFrame();
 
     await settleFrame(targetFrame, input.waitMs);
+    if (input.actions && input.actions.length > 0) {
+      await runPreviewActions(targetFrame, input.actions);
+      await settleFrame(targetFrame, Math.min(input.waitMs, 500));
+    }
 
     const metrics = await targetFrame
       .evaluate(() => {

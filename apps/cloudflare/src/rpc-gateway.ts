@@ -742,10 +742,11 @@ export class FlamingoRpcRoot extends RpcTarget implements FlamingoRpcRootApi {
     });
   }
 
-  site(input: { orgId: string; databaseId: string }): Promise<SiteDatabaseRpcApi> {
+  site(input: { orgId: string; databaseId: string; enforceRules?: boolean }): Promise<SiteDatabaseRpcApi> {
     return rpcGuard(async () => {
       const preview = await resolveSitePreviewCookie(this.env, this.previewCookie, input);
-      const auth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, input));
+      const baseAuth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, input));
+      const auth = input.enforceRules ? { ...baseAuth, enforceRules: true } : baseAuth;
       return new SiteDatabaseCapability(this.env, auth, input.databaseId, this.origin);
     });
   }

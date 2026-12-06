@@ -74,6 +74,11 @@ describe("@flamingo/protocol", () => {
     expect(parseDocumentPath("_sessions/ses_1", { allowSystem: true }).collectionName).toBe(
       "_sessions",
     );
+    // #16587: document IDs allow dots for natural keys (e.g. semver release tags), but never '.' or '..'
+    expect(parseDocumentPath("releases/v0.13.142").id).toBe("v0.13.142");
+    expect(() => parseDocumentPath("releases/.")).toThrow(FlamingoError);
+    expect(() => parseDocumentPath("releases/..")).toThrow(FlamingoError);
+    expect(() => parseDocumentPath("releases/bad:id")).toThrow(FlamingoError);
   });
 
   it("supports namespaced collections and reserves the flamingo: namespace for built-ins", () => {

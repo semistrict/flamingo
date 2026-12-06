@@ -3,7 +3,7 @@ import { FlamingoError } from "./errors.ts";
 /** A collection name, optionally prefixed by a namespace: `posts` or `crm:contacts`. */
 const COLLECTION_SEGMENT_RE = /^(?:([a-zA-Z][a-zA-Z0-9_-]{0,31}):)?[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const SYSTEM_COLLECTION_SEGMENT_RE = /^_[a-zA-Z][a-zA-Z0-9_-]{0,62}$/;
-const DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const DOC_ID_RE = /^[a-zA-Z0-9._-]{1,128}$/;
 
 /** Namespace reserved for Flamingo's built-in collections (`flamingo:<name>`). */
 export const RESERVED_NAMESPACE = "flamingo";
@@ -105,10 +105,10 @@ export function validateCollectionName(name: string, allowSystem = false, topLev
 }
 
 export function validateDocumentId(id: string): void {
-  if (!DOC_ID_RE.test(id)) {
+  if (!DOC_ID_RE.test(id) || id === "." || id === "..") {
     throw new FlamingoError(
       "INVALID_QUERY",
-      `Invalid document ID '${id}'. Must match ^[a-zA-Z0-9_-]{1,128}$.`,
+      `Invalid document ID '${id}'. Must match ^[a-zA-Z0-9._-]{1,128}$ (and cannot be '.' or '..').`,
       { details: { id } },
     );
   }

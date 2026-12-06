@@ -1272,9 +1272,12 @@ export async function handleWorkerApiRequest(
               { orgId, databaseId, sessionId: rtSessionId },
             );
 
+      const enforceRules = url.searchParams.get("enforceRules") === "1";
+      const effectiveAuth = enforceRules ? { ...auth, enforceRules: true } : auth;
+
       const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
       const headers = new Headers(request.headers);
-      headers.set("X-Flamingo-PreAuth", JSON.stringify(auth));
+      headers.set("X-Flamingo-PreAuth", JSON.stringify(effectiveAuth));
       return await dbStub.fetch(new Request(request.url, { method: request.method, headers }));
     }
 

@@ -16,6 +16,7 @@ import {
   type OrgThemeRecord,
   type PageThemeMode,
 } from "@flamingo/protocol";
+import { isDatabaseDeveloper } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import type { ResolvedSitePage } from "../dos/database-do.ts";
 import { htmlPage } from "../html-page.ts";
@@ -32,7 +33,7 @@ import {
   type ShellConfig,
   type ShellExtensionMount,
 } from "./shell-config.ts";
-import { currentSiteAuth, resolveSiteViewer, SiteViewerAuthError } from "./viewer.ts";
+import { currentSiteAuth, resolveSiteViewer, resolveViewerName, SiteViewerAuthError } from "./viewer.ts";
 
 /**
  * Hosted sites (`flamingo:pages`):
@@ -145,7 +146,7 @@ async function serveShell(
   const effectiveExtensions = previewHideChrome
     ? []
     : await listEffectiveExtensions(env, site.orgId, site.databaseId).catch(() => []);
-  const [siteCtx, mountedExtensions] = await Promise.all([
+  const [siteCtx, mountedExtensions, viewerName] = await Promise.all([
     effectiveExtensions.length > 0
       ? databaseStub(env, site.orgId, site.databaseId)
           .getSiteContext(auth)
@@ -170,16 +171,19 @@ async function serveShell(
         };
       }),
     ),
+    resolveViewerName(env, auth, session?.name ?? null),
   ]);
   const resolvedTheme =
     themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
+  const viewerIsDeveloper = isDatabaseDeveloper(auth);
   const config: ShellConfig = {
     orgId: site.orgId,
     databaseId: site.databaseId,
     databaseName: page.databaseName,
-    viewer: viewerOf(auth, session?.name ?? null),
+    viewer: viewerOf(auth, viewerName),
     viewerHandle: siteCtx?.currentUser?.handle ?? null,
     viewerIsOwner: Boolean(siteCtx?.currentUser?.isOwner),
+    viewerIsDeveloper,
     chrome: !page.hideChrome && !previewHideChrome,
     ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
     ...(mountedExtensions.length > 0 ? { extensions: mountedExtensions } : {}),

@@ -111,11 +111,13 @@ const STYLE = `
     transition: background 120ms ease, border-color 120ms ease;
   }
   .presence-btn:hover,
-  .theme-btn:hover {
+  .theme-btn:hover,
+  .member-btn:hover {
     background: rgba(255, 255, 255, 0.1);
     border-color: rgba(255, 255, 255, 0.2);
   }
-  .theme-btn {
+  .theme-btn,
+  .member-btn {
     all: unset;
     display: inline-flex;
     align-items: center;
@@ -129,6 +131,11 @@ const STYLE = `
     cursor: pointer;
     white-space: nowrap;
     transition: background 120ms ease, border-color 120ms ease;
+  }
+  .member-btn.active {
+    background: rgba(251, 191, 36, 0.16);
+    border-color: rgba(251, 191, 36, 0.45);
+    color: #fde68a;
   }
   .avatars {
     display: inline-flex;
@@ -290,6 +297,8 @@ export function mountChrome(opts: {
   realtimeUrl: string;
   appearancePreference?: ThemeAppearance;
   onToggleAppearance?: () => void;
+  viewAsMember?: boolean;
+  onToggleViewAsMember?: () => void;
 }): ChromeHandle {
   document.documentElement.style.setProperty("--flamingo-chrome-height", `${CHROME_HEIGHT_PX}px`);
 
@@ -332,6 +341,20 @@ export function mountChrome(opts: {
       opts.onToggleAppearance!();
     });
   }
+  let memberBtn: HTMLButtonElement | null = null;
+  if (opts.onToggleViewAsMember) {
+    memberBtn = el("button", opts.viewAsMember ? "member-btn active" : "member-btn");
+    memberBtn.type = "button";
+    memberBtn.textContent = opts.viewAsMember ? "Viewing as member" : "View as member";
+    memberBtn.title = opts.viewAsMember
+      ? "Security Rules are enforced for you on this page (click to return to owner/developer bypass)"
+      : "Enforce Security Rules for you on this page instead of bypassing as owner/developer";
+    memberBtn.setAttribute("aria-pressed", opts.viewAsMember ? "true" : "false");
+    memberBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      opts.onToggleViewAsMember!();
+    });
+  }
   const presenceBtn = el("button", "presence-btn");
   presenceBtn.type = "button";
   presenceBtn.setAttribute("aria-haspopup", "true");
@@ -341,7 +364,13 @@ export function mountChrome(opts: {
   const labelEl = el("span", "label", "Presence…");
   presenceBtn.append(dot, avatarsEl, labelEl);
   const popover = el("div", "popover");
-  right.append(actionsSlot, ...(themeBtn ? [themeBtn] : []), presenceBtn, popover);
+  right.append(
+    actionsSlot,
+    ...(memberBtn ? [memberBtn] : []),
+    ...(themeBtn ? [themeBtn] : []),
+    presenceBtn,
+    popover,
+  );
   bar.append(left, right);
   shadow.append(style, bar);
   document.body.prepend(host);

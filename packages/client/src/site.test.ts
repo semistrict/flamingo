@@ -40,6 +40,24 @@ class FakeShellBridge extends RpcTarget {
   closed: string[] = [];
   cache = new Map<string, string>();
   subscribedFrames: LiveQuerySubscribeFrame[] = [];
+  openedUrls: string[] = [];
+
+  info() {
+    return {
+      orgId: "org_1",
+      databaseId: "db_1",
+      databaseName: "Test DB",
+      viewer: { uid: "usr_1", name: "Ada", principalType: "user" as const },
+    };
+  }
+
+  apis() {
+    return [];
+  }
+
+  async open(url: string): Promise<void> {
+    this.openedUrls.push(url);
+  }
 
   database() {
     return new FakeSiteDatabase();
@@ -149,5 +167,32 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
       includeInitial: false,
     });
     q2.close();
+  });
+
+  it("routes site.open(url) over the MessagePort to the shell bridge (#16588)", async () => {
+    const { createSiteClient } = await import("./site.ts");
+    const shell = new FakeShellBridge();
+    const g = globalThis as Record<string, unknown>;
+    const origParent = g.parent;
+    const origLocation = g.location;
+    g.location = { href: "https://flamingo.test/sandbox/tok/index.html", pathname: "/sandbox/tok/index.html" };
+    g.parent = {
+      postMessage(_data: unknown, _origin: string, transfer?: Transferable[]) {
+        const port = transfer?.[0] as MessagePort;
+        newMessagePortRpcSession(port, shell);
+      },
+    };
+    try {
+      const { site } = await createSiteClient({ timeoutMs: 2000 });
+      await site.open("https://example.com/docs");
+      await site.open(new URL("https://example.com/guide?ref=1"));
+      expect(shell.openedUrls).toEqual([
+        "https://example.com/docs",
+        "https://example.com/guide?ref=1",
+      ]);
+    } finally {
+      g.parent = origParent;
+      g.location = origLocation;
+    }
   });
 });

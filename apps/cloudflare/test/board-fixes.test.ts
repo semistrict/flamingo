@@ -9,6 +9,8 @@ import {
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import { rollbackDatabaseCheckpoint } from "../src/rollback.ts";
+import { buildFlamingoBackend } from "../src/backend.ts";
+import { resolveViewerName } from "../src/sites/viewer.ts";
 
 async function bootstrapOrg(label: string, opts?: { opsLimit?: number }) {
   const orgId = createId("org");
@@ -522,5 +524,56 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
         details: [{ expr: "isAgent()", result: true, fn: "isAgent" }],
       },
     ]);
+  });
+
+  it("#16593, #16594, #16585: roles_set/roles_list backend, enforceRules ('View as member'), and viewer display name fallback", async () => {
+    const ctx = await bootstrapOrg("roles-and-view-as-member");
+    await env.USER_DO.getByName(doNames.user(ctx.ownerId)).upsertUser({
+      userId: ctx.ownerId,
+      displayName: "Ada Lovelace",
+    });
+
+    // #16585: resolveViewerName falls back to UserDO displayName when session/claims have no name (e.g. pages_preview).
+    expect(await resolveViewerName(env, ctx.ownerAuth, null)).toBe("Ada Lovelace");
+
+    // #16593: rolesList / rolesSet via FlamingoBackend grant custom DB roles visible in rules.
+    const backend = buildFlamingoBackend(env, "https://flamingo.test");
+    await backend.rolesSet(ctx.ownerAuth, {
+      databaseId: ctx.databaseId,
+      principalId: ctx.memberId,
+      roles: ["approver"],
+    });
+    const listed = await backend.rolesList(ctx.ownerAuth, { databaseId: ctx.databaseId });
+    expect(listed.roles).toContainEqual({ principalId: ctx.memberId, roles: ["approver"] });
+
+    // #16594: With enforceRules: true ("View as member"), an owner/admin no longer bypasses Security Rules.
+    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      rules: `
+        match /prs/{prId} {
+          allow read: if request.auth.token.flamingo.org_member == true;
+          allow update: if request.auth.token.flamingo.org_member == true
+            && resource.data.authorId != request.auth.uid;
+        }
+      `,
+    });
+    await ctx.dbStub.createRecord(
+      ctx.ownerAuth,
+      "prs",
+      { authorId: ctx.ownerId, approved: false },
+      { id: "pr_1" },
+    );
+
+    // Owner normally bypasses rules and can update their own PR.
+    const ownerUpdate = (await ctx.dbStub.updateRecord(ctx.ownerAuth, "prs/pr_1", {
+      approved: true,
+    })) as unknown as RecordEnvelope;
+    expect(ownerUpdate.data.approved).toBe(true);
+
+    // With enforceRules: true ("View as member"), owner hits the rule and is denied approving their own PR!
+    const viewAsMemberAuth: AuthContext = { ...ctx.ownerAuth, enforceRules: true };
+    await expectThrows(
+      () => ctx.dbStub.updateRecord(viewAsMemberAuth, "prs/pr_1", { approved: false }),
+      /RULE_DENIED/,
+    );
   });
 });
