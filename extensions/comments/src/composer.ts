@@ -64,6 +64,7 @@ async function main() {
 
   const ta = document.createElement("textarea");
   ta.className = "ta";
+  ta.autofocus = true;
   ta.placeholder = "Add a comment… type @ to mention";
 
   const mentionMenu = document.createElement("div");
@@ -201,7 +202,22 @@ async function main() {
   row.append(hint, btns);
 
   root.append(quote, ta, mentionMenu, row);
-  setTimeout(() => ta.focus(), 10);
+
+  const focusInput = () => {
+    window.focus();
+    if (document.activeElement !== ta) {
+      ta.focus({ preventScroll: true });
+    }
+  };
+  focusInput();
+  requestAnimationFrame(focusInput);
+  setTimeout(focusInput, 30);
+  window.addEventListener("focus", focusInput);
+  window.addEventListener("message", (ev) => {
+    if (ev.data && typeof ev.data === "object" && (ev.data as { type?: unknown }).type === "flamingo:ext-popover-focus") {
+      focusInput();
+    }
+  });
 }
 
 void main();

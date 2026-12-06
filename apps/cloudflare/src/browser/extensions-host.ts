@@ -120,6 +120,16 @@ async function guard<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+interface PopoverSlot {
+  entry: string;
+  shell: HTMLDivElement;
+  frame: HTMLIFrameElement;
+  statePromise: Promise<unknown>;
+  resolveState: (value: unknown) => void;
+  onDone: (value: unknown) => void;
+  active: boolean;
+}
+
 interface MountedExtensionState {
   mount: ShellExtensionMount;
   permissions: Set<ExtensionPermission>;
@@ -146,11 +156,11 @@ interface MountedExtensionState {
   onMarkerHover: RpcStub<(markerId: string | null) => void> | null;
   onMarkerDetached: RpcStub<(detachedIds: string[]) => void> | null;
   pendingScroll: { anchor: PageAnchor; opts?: { pulse?: boolean; itemId?: string } } | null;
+  // Pre-warmed standby popover iframe ready for 0ms instant open
+  warmPopover: PopoverSlot | null;
   // Active popover if opened by this extension
   popover: {
-    frame: HTMLIFrameElement;
-    state: unknown;
-    resolve: (value: unknown) => void;
+    slot: PopoverSlot;
     close: (value: unknown) => void;
   } | null;
 }
@@ -279,6 +289,21 @@ export function mountExtensionsHost(opts: {
       border: 1px solid var(--border, oklch(0.29 0.024 264));
       background: var(--popover, oklch(0.195 0.02 264));
       box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.12);
+      opacity: 0;
+      transform: translateY(4px) scale(0.985);
+      transition: opacity 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
+      will-change: opacity, transform;
+    }
+    .popover-shell.warm {
+      visibility: hidden;
+      pointer-events: none;
+      left: -9999px;
+      top: -9999px;
+      transition: none;
+    }
+    .popover-shell.open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
     }
     .popover-frame { width: 100%; height: 100%; border: 0; display: block; background: transparent; }
   `;
@@ -293,6 +318,64 @@ export function mountExtensionsHost(opts: {
       { type: EXT_APPEARANCE_MESSAGE, sandboxBase, appearance: currentAppearance },
       "*",
     );
+  }
+
+  function focusPopoverFrame(popFrame: HTMLIFrameElement, sandboxBase: string): void {
+    popFrame.focus({ preventScroll: true });
+    try {
+      popFrame.contentWindow?.focus();
+    } catch {
+      // ignore cross-origin focus errors
+    }
+    popFrame.contentWindow?.postMessage(
+      { type: "flamingo:ext-popover-focus", sandboxBase },
+      "*",
+    );
+  }
+
+  function createPopoverSlot(state: MountedExtensionState, entry: string, warm: boolean): PopoverSlot {
+    let resolveState!: (value: unknown) => void;
+    const statePromise = new Promise<unknown>((resolve) => {
+      resolveState = resolve;
+    });
+    const shell = document.createElement("div");
+    shell.className = warm ? "popover-shell warm" : "popover-shell";
+    const popSurface = state.mount.manifest.surfaces.popover;
+    shell.style.width = `${popSurface?.width ?? 324}px`;
+    shell.style.height = `${popSurface?.height ?? 192}px`;
+
+    const popFrame = document.createElement("iframe");
+    popFrame.className = "popover-frame";
+    popFrame.tabIndex = 0;
+    popFrame.sandbox.value = SITE_SANDBOX_FLAGS;
+    popFrame.allow = "clipboard-write";
+    popFrame.src = `${state.mount.sandboxBase}/${entry}`;
+
+    const slot: PopoverSlot = {
+      entry,
+      shell,
+      frame: popFrame,
+      statePromise,
+      resolveState,
+      onDone: () => {},
+      active: !warm,
+    };
+
+    popFrame.addEventListener("load", () => {
+      pushAppearanceToIframe(popFrame, state.mount.sandboxBase);
+      if (slot.active) {
+        focusPopoverFrame(popFrame, state.mount.sandboxBase);
+      }
+    });
+    shell.append(popFrame);
+    hostShadow.append(shell);
+    return slot;
+  }
+
+  function warmPopoverFor(state: MountedExtensionState): void {
+    const popSurface = state.mount.manifest.surfaces.popover;
+    if (!popSurface || state.warmPopover) return;
+    state.warmPopover = createPopoverSlot(state, popSurface.entry, true);
   }
 
   function ensureSidebarLoaded(state: MountedExtensionState): void {
@@ -473,22 +556,40 @@ export function mountExtensionsHost(opts: {
         const left = Math.max(12, Math.min(maxRight - width - 12, absX));
         const top = Math.max(52, Math.min(window.innerHeight - height - 16, absY));
 
+        // Reuse the pre-warmed standby iframe when available for 0ms instant open!
+        let slot: PopoverSlot;
+        if (this.state.warmPopover && this.state.warmPopover.entry === entry) {
+          slot = this.state.warmPopover;
+          this.state.warmPopover = null;
+          slot.active = true;
+        } else {
+          slot = createPopoverSlot(this.state, entry, false);
+        }
+
         const backdrop = document.createElement("div");
         backdrop.className = "popover-backdrop";
-        const shell = document.createElement("div");
-        shell.className = "popover-shell";
-        shell.style.left = `${left}px`;
-        shell.style.top = `${top}px`;
-        shell.style.width = `${width}px`;
-        shell.style.height = `${height}px`;
-        const popFrame = document.createElement("iframe");
-        popFrame.className = "popover-frame";
-        popFrame.sandbox.value = SITE_SANDBOX_FLAGS;
-        popFrame.allow = "clipboard-write";
-        popFrame.src = `${this.state.mount.sandboxBase}/${entry}`;
-        popFrame.addEventListener("load", () => pushAppearanceToIframe(popFrame, this.state.mount.sandboxBase));
-        shell.append(popFrame);
-        hostShadow.append(backdrop, shell);
+        hostShadow.insertBefore(backdrop, slot.shell);
+
+        slot.shell.style.left = `${left}px`;
+        slot.shell.style.top = `${top}px`;
+        slot.shell.style.width = `${width}px`;
+        slot.shell.style.height = `${height}px`;
+        slot.shell.classList.remove("warm");
+        // Force style flush so the CSS opacity/transform fade-in transition always runs cleanly
+        void slot.shell.offsetWidth;
+        slot.shell.classList.add("open");
+
+        pushAppearanceToIframe(slot.frame, this.state.mount.sandboxBase);
+        slot.resolveState(popOpts.state ?? null);
+
+        // Shift focus out of the page iframe straight into the popover input
+        focusPopoverFrame(slot.frame, this.state.mount.sandboxBase);
+        requestAnimationFrame(() => {
+          if (slot.active) focusPopoverFrame(slot.frame, this.state.mount.sandboxBase);
+        });
+        setTimeout(() => {
+          if (slot.active) focusPopoverFrame(slot.frame, this.state.mount.sandboxBase);
+        }, 45);
 
         return await new Promise<TResult | null>((resolve) => {
           let closed = false;
@@ -498,20 +599,20 @@ export function mountExtensionsHost(opts: {
           const close = (value: unknown) => {
             if (closed) return;
             closed = true;
+            slot.active = false;
             window.removeEventListener("keydown", onKeyDown);
             backdrop.remove();
-            shell.remove();
-            if (this.state.popover?.frame === popFrame) this.state.popover = null;
+            slot.shell.classList.remove("open");
+            slot.shell.remove();
+            if (this.state.popover?.slot === slot) this.state.popover = null;
             resolve(value as TResult | null);
+            // Quietly pre-warm the next standby popover in the background
+            setTimeout(() => warmPopoverFor(this.state), 120);
           };
+          slot.onDone = (v) => close(v);
           backdrop.addEventListener("click", () => close(null));
           window.addEventListener("keydown", onKeyDown);
-          this.state.popover = {
-            frame: popFrame,
-            state: popOpts.state ?? null,
-            resolve: (v) => close(v),
-            close,
-          };
+          this.state.popover = { slot, close };
         });
       });
     }
@@ -768,20 +869,17 @@ export function mountExtensionsHost(opts: {
   }
 
   class ExtensionPopoverHostTarget extends RpcTarget implements ExtensionPopoverHostApi {
-    constructor(
-      private readonly popoverState: unknown,
-      private readonly onDone: (value: unknown) => void,
-    ) {
+    constructor(private readonly slot: PopoverSlot) {
       super();
     }
-    async state(): Promise<unknown> {
-      return this.popoverState;
+    state(): Promise<unknown> {
+      return this.slot.statePromise;
     }
     async submit(result: unknown): Promise<void> {
-      this.onDone(result);
+      this.slot.onDone(result);
     }
     async cancel(): Promise<void> {
-      this.onDone(null);
+      this.slot.onDone(null);
     }
   }
 
@@ -855,12 +953,16 @@ export function mountExtensionsHost(opts: {
       onMarkerHover: null,
       onMarkerDetached: null,
       pendingScroll: null,
+      warmPopover: null,
       popover: null,
     };
     statesById.set(mount.id, state);
 
     if (manifest.surfaces.sidebar?.eager) {
       ensureSidebarLoaded(state);
+    }
+    if (manifest.surfaces.popover) {
+      setTimeout(() => warmPopoverFor(state), 180);
     }
   }
 
@@ -911,14 +1013,18 @@ export function mountExtensionsHost(opts: {
         }
       } else if (msg.type === EXT_POPOVER_CONNECT_MESSAGE && event.ports[0]) {
         for (const state of statesById.values()) {
-          if (
-            state.popover?.frame.contentWindow === event.source &&
-            state.mount.sandboxBase === msg.sandboxBase
-          ) {
-            newMessagePortRpcSession(
-              event.ports[0],
-              new ExtensionPopoverHostTarget(state.popover.state, state.popover.resolve),
-            );
+          if (state.mount.sandboxBase !== msg.sandboxBase) continue;
+          const slot =
+            state.popover?.slot.frame.contentWindow === event.source
+              ? state.popover.slot
+              : state.warmPopover?.frame.contentWindow === event.source
+                ? state.warmPopover
+                : null;
+          if (slot) {
+            newMessagePortRpcSession(event.ports[0], new ExtensionPopoverHostTarget(slot));
+            if (slot.active) {
+              focusPopoverFrame(slot.frame, state.mount.sandboxBase);
+            }
             return true;
           }
         }
@@ -939,7 +1045,8 @@ export function mountExtensionsHost(opts: {
       currentAppearance = appearance;
       for (const state of statesById.values()) {
         pushAppearanceToIframe(state.sidebarFrame, state.mount.sandboxBase);
-        if (state.popover) pushAppearanceToIframe(state.popover.frame, state.mount.sandboxBase);
+        if (state.popover) pushAppearanceToIframe(state.popover.slot.frame, state.mount.sandboxBase);
+        if (state.warmPopover) pushAppearanceToIframe(state.warmPopover.frame, state.mount.sandboxBase);
       }
     },
 

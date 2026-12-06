@@ -1,7 +1,7 @@
 {
   "id": "comments",
   "name": "Comments",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Live Notion + Linear style text highlights, diagram pins, one-level replies, any-emoji reactions, and @mentions.",
   "surfaces": {
     "topbar": {

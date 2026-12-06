@@ -26,8 +26,8 @@ export default defineConfig((ctx) => ({
             name: "Comments",
             description:
               "Live text highlights, diagram pins, one-level replies, any-emoji reactions, and @mentions.",
-            url: "https://github.com/semistrict/flamingo/releases/download/ext-comments-v1.0.0/flamingo-ext-comments-v1.0.0.tar.gz",
-            sha256: "8cec5c2d00f4b37160e620cbba09b6708dc0fb2186bc71f53cb0a07c2f6da277",
+            url: "https://github.com/semistrict/flamingo/releases/download/ext-comments-v1.0.1/flamingo-ext-comments-v1.0.1.tar.gz",
+            sha256: "8b526316118ebe5941e94ddca43c14d5ba61aea85cd1f6511dc11f89097eb10a",
             default: true,
           },
           {
