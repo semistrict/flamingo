@@ -355,7 +355,7 @@ export const FLAMINGO_COMMANDS = [
     name: "database_template_set",
     title: "Share Database as Template",
     description:
-      "Mark a database you own/develop as a template for your organization (or pass `template: null` to stop sharing it). Members can then create copies with database_create({ template }).",
+      "Mark a database you own/develop as a template for your organization (or pass `template: null` to stop sharing it). Members can then create copies with database_create({ template }). Sharing a database that encrypts its data with the organization's own key returns a `notice`: copies receive its contents decrypted (copies in the organization encrypt them again; a public template's copies in other organizations do not).",
     requiredScopes: ["db:manage"],
     input: z.object({
       databaseId,

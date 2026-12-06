@@ -976,6 +976,13 @@ export function defaultCloneName(sourceName: string): string {
   return `${sourceName.slice(0, maxLength - CLONE_NAME_SUFFIX.length)}${CLONE_NAME_SUFFIX}`;
 }
 
+/** What sharing a database that encrypts its data as a template means for its contents. */
+export const ENCRYPTED_TEMPLATE_NOTICE =
+  "This database encrypts its data with your organization's own key. Members who copy this template receive " +
+  "its documents and files: copies in your organization encrypt them again under their own data keys, but if the " +
+  "template is made public, copies in other organizations are stored under those organizations' settings, " +
+  "without your key, and revoking your key does not reach them.";
+
 export interface DatabaseTemplateInfo {
   orgId: string;
   databaseId: string;
@@ -983,6 +990,12 @@ export interface DatabaseTemplateInfo {
   description: string;
   visibility: TemplateVisibility;
   updatedAt: string;
+  /**
+   * Set when sharing a database that encrypts its data: what sharing it means for its contents
+   * (copies made in other organizations are stored under their settings, not encrypted with this
+   * organization's key).
+   */
+  notice?: string;
 }
 
 /**
@@ -1015,6 +1028,11 @@ export interface DatabaseCopyManifest {
   extensions: InstalledExtensionRecord[];
   /** Documents in the source when the manifest was read. */
   records: number;
+  /**
+   * Whether the source encrypts its data with its organization's key. A copy in the same
+   * organization then encrypts its data too, whatever key the organization uses now.
+   */
+  encryptsData: boolean;
 }
 
 /** A file a copied document references (copied object by object in R2). */

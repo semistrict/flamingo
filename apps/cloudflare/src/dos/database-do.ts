@@ -329,6 +329,8 @@ export interface DatabaseInspectorOverview {
     quotaOpsRemaining: number;
     hasSite: boolean;
     siteRoute: string | null;
+    /** Whether the database encrypts its data with its organization's key. */
+    encryptsData: boolean;
   };
   isDeveloper: boolean;
   agents: DatabaseAgentInfo[];
@@ -560,7 +562,7 @@ export class DatabaseDO extends DurableObject<Env> {
       encrypts: () => this.dataEncryption.encryptsSync(),
       scope: () => this.getMetaOrThrow(),
       scheduleDeletesSync: (at) => this.scheduleTaskSync("asset_gc", at),
-      org: (orgId) => env.ORG_DO.getByName(doNames.org(orgId)),
+      org: (orgId) => this.env.ORG_DO.getByName(doNames.org(orgId)),
       hasSite: () =>
         ctx.storage.sql.exec("SELECT 1 FROM _records WHERE collection_path = ? LIMIT 1", RESERVED_PAGES_COLLECTION).toArray().length > 0,
     });
@@ -1786,6 +1788,7 @@ export class DatabaseDO extends DurableObject<Env> {
       bundle: JSON.parse(serializeRulesBundle(bundle)) as DatabaseRulesBundle,
       extensions: kind === "clone" ? this.listInstalledExtensionsInternal() : [],
       records,
+      encryptsData: this.dataEncryption.encryptsSync(),
     };
   }
 
@@ -1837,6 +1840,13 @@ export class DatabaseDO extends DurableObject<Env> {
     this.assertDeveloper(auth, "fill this database with a copy");
     if (this.records.countSync() > 0) {
       throw new FlamingoError("INVALID_QUERY", "Only an empty database can be filled with a copy.");
+    }
+    // A copy of a database of this organization that encrypts its data encrypts its data too,
+    // whatever the organization's key provider is now: encryption is permanent, and a copy must
+    // not be a way around it. (A template copied into another organization follows that one's.)
+    if (manifest.encryptsData && manifest.sourceOrgId === meta.orgId && !this.dataEncryption.encryptsSync()) {
+      this.ctx.storage.transactionSync(() => this.dataEncryption.turnOnSync());
+      await this.dataEncryption.prepare();
     }
     // A database that encrypts its data keeps no full-text index (it would store words in plaintext).
     const bundle = this.dataEncryption.encryptsSync() ? { ...manifest.bundle, fullTextFields: [] } : manifest.bundle;
@@ -2194,6 +2204,7 @@ export class DatabaseDO extends DurableObject<Env> {
         quotaOpsRemaining: meta.quotaOpsRemaining,
         hasSite: siteSummary.hasSite,
         siteRoute: siteSummary.siteRoute,
+        encryptsData: this.dataEncryption.encryptsSync(),
       },
       isDeveloper: isDev,
       agents: this.listAgentsSync(),
@@ -4691,15 +4702,35 @@ export class DatabaseDO extends DurableObject<Env> {
     };
   }
 
+  /**
+   * What the organization keeps about this database's hosted site (its database list, the
+   * console's site link and preview). A database that encrypts its data sends nothing derived from
+   * its pages' content: its entry route only when that is `/`, otherwise none (`null`; the console
+   * opens the site at `/`, and the preview asks for the route with {@link siteEntryRoute}). The
+   * revision is a fingerprint of page ids, versions and update times, which stay readable anyway.
+   */
+  private siteSummaryForOrgSync(): DatabaseSiteSummary {
+    const summary = this.computeSiteSummarySync();
+    if (!this.dataEncryption.encryptsSync() || summary.siteRoute === "/") return summary;
+    return { ...summary, siteRoute: null };
+  }
+
+  /** The site summary for the organization (see {@link siteSummaryForOrgSync}). */
   async getSiteSummary(): Promise<DatabaseSiteSummary> {
     if (!this.getMetaValue("database_id")) {
       return { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
     }
-    return this.computeSiteSummarySync();
+    return this.siteSummaryForOrgSync();
+  }
+
+  /** The route the site opens at (for the Worker rendering its preview; never stored outside this database). */
+  async siteEntryRoute(): Promise<string | null> {
+    if (!this.getMetaValue("database_id")) return null;
+    return this.computeSiteSummarySync().siteRoute;
   }
 
   private async syncSiteSummaryToOrg(meta: DbMeta): Promise<void> {
-    const summary = this.computeSiteSummarySync();
+    const summary = this.siteSummaryForOrgSync();
     try {
       await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).setDatabaseSiteInfo({
         databaseId: meta.databaseId,
@@ -6401,7 +6432,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /** The alarm could not make the data keys usable: report it, then fail (the runtime retries it). */
   static async alarmWithoutKeys(db: DatabaseDO, err: unknown): Promise<never> {
-    await db.reportDataEncryption(toFlamingoError(err).message);
+    await db.reportDataEncryption(errorForOrg(err));
     throw err;
   }
 
@@ -6443,7 +6474,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /** A scheduled task failed (it is retried with backoff): report what the organization shows. */
   private async onTaskFailed(kind: string, err: unknown): Promise<void> {
-    if (kind === "encrypt_data") await this.reportDataEncryption(toFlamingoError(err).message);
+    if (kind === "encrypt_data") await this.reportDataEncryption(errorForOrg(err));
   }
 
   /** Delete expired idempotency entries, and come back when the next one expires. */
@@ -6661,6 +6692,17 @@ function resolveCallerDisplayName(auth: AuthContext): string | null {
   if (auth.actorAgent?.name) return auth.actorAgent.name;
   return auth.uid;
 }
+/**
+ * An error as the organization may store it (`lastError` of a database's re-encryption): Flamingo's
+ * own errors (e.g. the key provider refused) say what failed; any other error's message could quote
+ * stored content (a parser's, say), so it is reported by its code only and logged here instead.
+ */
+function errorForOrg(err: unknown): string {
+  const error = toFlamingoError(err);
+  const ours = err instanceof FlamingoError || error.cause !== err;
+  return ours ? error.message : `${error.code}: an unexpected error stopped the batch (it is retried).`;
+}
+
 /** Deterministic 64-bit FNV-1a hex fingerprint for synchronous site-revision tracking. */
 function fnv1aHex(input: string): string {
   let hash = 0xcbf29ce484222325n;

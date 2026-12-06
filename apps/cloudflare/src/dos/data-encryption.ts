@@ -102,7 +102,16 @@ export class DataEncryption {
 
   /** A data key wrapped by `provider` was just stored (call inside that transaction). */
   noteKeySync(provider: KeyProviderId): void {
-    if (this.encryptsSync() || !encryptsDataUnder(provider)) return;
+    if (encryptsDataUnder(provider)) this.turnOnSync();
+  }
+
+  /**
+   * Start encrypting the database's data, whatever its key provider (call inside a transaction):
+   * when its key moves to a provider the policy names, or when it is filled with a copy of a
+   * database of its organization that encrypts its data. A no-op once it does.
+   */
+  turnOnSync(): void {
+    if (this.encryptsSync()) return;
     this.#meta.set(META.flag, "1");
     if (this.#hasRowsToMigrateSync()) this.#meta.set(META.migration, JSON.stringify({ table: 0, after: 0 } satisfies MigrationCursor));
     this.#objects().startMigrationSync();

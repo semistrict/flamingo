@@ -53,4 +53,6 @@ To duplicate one of your own databases (a staging copy, an experiment, a fresh s
 - **From the SDK:** `const { database, copied } = await client.org.cloneDatabase({ databaseId: "db_..." })`.
 - **From the CLI:** `flamingo database clone --database-id db_... --name "billing (staging)"`.
 
+A copy of a database that encrypts its data with your organization's own key encrypts its data too, as long as it is in your organization; a public template copied into another organization follows that organization's settings ([encryption](/docs/encryption#copies-templates-and-your-organizations-records)).
+
 Cloning copies everything, so only the source's owners and developers can clone it, and the source's audit log records each clone (`database.clone`). Clones have no size cap and keep `$dbRef`s to your organization's other databases; a `$dbRef` to the source itself points at the clone. Like templates, clones never copy database roles, agent sessions, checkpoints, history, or `$secret` values (re-enter them with `secrets_request`), and `$identity` values are left out (set to `null`, counted in `copied.clearedIdentities`) because they are sealed to the database that created them.

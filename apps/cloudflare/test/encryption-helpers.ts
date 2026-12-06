@@ -47,6 +47,36 @@ export function interceptDataKeys(dbStub: DurableObjectStub, between: (org: OrgS
   });
 }
 
+/**
+ * Record every call a database makes to its organization from now on (by standing in for its
+ * organization binding): each as `method(arguments as JSON)`.
+ */
+export async function recordOrgCalls(dbStub: DurableObjectStub): Promise<string[]> {
+  const calls: string[] = [];
+  await runInDurableObject(dbStub, (instance: object) => {
+    const target = instance as { env: typeof env };
+    const real = target.env;
+    target.env = {
+      ...real,
+      ORG_DO: {
+        getByName: (name: string) =>
+          new Proxy(real.ORG_DO.getByName(name), {
+            get: (stub, prop) => {
+              const value = Reflect.get(stub, prop);
+              if (typeof prop !== "string" || typeof value !== "function") return value;
+              return (...args: unknown[]) => {
+                calls.push(`${prop}(${JSON.stringify(args)})`);
+                // An RPC stub's methods are proxies too: call it as a method, never through `.apply`.
+                return (stub as unknown as Record<string, (...a: unknown[]) => unknown>)[prop]!(...args);
+              };
+            },
+          }),
+      } as unknown as typeof real.ORG_DO,
+    };
+  });
+  return calls;
+}
+
 /** Route AWS calls of the test file to the fake account (a fresh state per test). */
 export function useFakeAws() {
   let restoreFetch: () => void = () => undefined;

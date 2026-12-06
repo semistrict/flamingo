@@ -1,5 +1,6 @@
 import {
   DatabaseTemplateInputSchema,
+  ENCRYPTED_TEMPLATE_NOTICE,
   doNames,
   createId,
   FlamingoError,
@@ -202,12 +203,17 @@ export async function setDatabaseTemplate(
       `Invalid template: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
     );
   }
-  return (await env.ORG_DO.getByName(doNames.org(orgId)).setDatabaseTemplate(
+  const info = (await env.ORG_DO.getByName(doNames.org(orgId)).setDatabaseTemplate(
     databaseId,
     parsed ? { ...parsed.data, visibility } : null,
     actor ?? null,
   )) as DatabaseTemplateInfo | null;
+  if (!info) return null;
+  // Sharing is an owner's explicit act, and allowed; what it means for encrypted contents is said here.
+  const { encrypting } = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).dataEncryptionStatus();
+  return encrypting ? { ...info, notice: ENCRYPTED_TEMPLATE_NOTICE } : info;
 }
+
 
 /**
  * Require the caller to hold a grant for `databaseId` and, right now, its owner/developer role
