@@ -187,7 +187,7 @@ function defaultInput(overrides: Partial<PagePreviewInput> = {}): PagePreviewInp
     width: 1280,
     height: 800,
     fullPage: true,
-    colorScheme: "light",
+    colorScheme: "dark",
     as: "caller",
     waitMs: 0,
     hideChrome: true,
@@ -290,9 +290,10 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
       { width: 728, height: 400, deviceScaleFactor: 1 },
       { width: 728, height: 520, deviceScaleFactor: 1 },
     ]);
-    // Standalone HTML served with sandbox CSP.
+    // Standalone HTML served with sandbox CSP and Flamingo's dark/light theme variables.
     const docRes = st.responded.get("https://flamingo.test/__flamingo/preview");
-    expect(docRes?.body).toBe("<!doctype html><h1>Hello</h1>");
+    expect(docRes?.body).toContain('<style id="flamingo-theme">:root{color-scheme:dark;');
+    expect(docRes?.body).toContain("<h1>Hello</h1>");
     expect(docRes?.headers["Content-Security-Policy"]).toContain("sandbox allow-scripts allow-forms allow-modals");
     expect(docRes?.headers["Content-Security-Policy"]).toContain("connect-src 'none'");
     // Flamingo /npm/ and /fonts/ allowed; external host aborted once without duplicate failedRequest entry.
@@ -454,5 +455,31 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
       ),
     ).rejects.toMatchObject({ code: "RATE_LIMITED" });
     expect(rateLimitedFake.state().closed).toBe(true);
+  });
+
+  it("supports both dark (default) and light modes for standalone HTML and silences /favicon.ico 404 noise", async () => {
+    const { auth } = await seedTenantDb();
+    const lightFake = createFakeLauncher({
+      title: "Light Card",
+      contentHeight: 300,
+      requests: [{ url: "https://flamingo.test/favicon.ico", resourceType: "image" }],
+    });
+
+    const lightResult = await previewPage(
+      { ...env, BROWSER: FAKE_BROWSER },
+      "https://flamingo.test",
+      auth,
+      defaultInput({ html: "<!doctype html><p>Light</p>", colorScheme: "light", height: 300 }),
+      lightFake.launcher,
+    );
+
+    const st = lightFake.state();
+    expect(st.mediaFeatures).toEqual([[{ name: "prefers-color-scheme", value: "light" }]]);
+    expect(st.responded.get("https://flamingo.test/__flamingo/preview")?.body).toContain(
+      '<style id="flamingo-theme">:root{color-scheme:light;',
+    );
+    expect(st.responded.get("https://flamingo.test/favicon.ico")?.status).toBe(204);
+    expect(lightResult.colorScheme).toBe("light");
+    expect(lightResult.failedRequests).toEqual([]);
   });
 });

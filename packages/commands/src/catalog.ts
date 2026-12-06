@@ -495,9 +495,9 @@ export const FLAMINGO_COMMANDS = [
         .default(true)
         .describe("Capture full scrollable height up to 4000px (default true); false captures only the initial viewport."),
       colorScheme: z
-        .enum(["light", "dark"])
-        .default("light")
-        .describe("Emulated prefers-color-scheme ('light' or 'dark')."),
+        .enum(["dark", "light"])
+        .default("dark")
+        .describe("Emulated prefers-color-scheme ('dark' or 'light', default 'dark')."),
       as: z
         .enum(["caller", "anonymous"])
         .default("caller")

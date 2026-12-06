@@ -181,6 +181,15 @@ async function settleFrame(frame: Frame, waitMs: number): Promise<void> {
     .catch(() => {});
 }
 
+function injectStandaloneTheme(html: string, themeMarkup: string): string {
+  const head = /<head(\s[^>]*)?>/i.exec(html);
+  if (head) return html.slice(0, head.index + head[0].length) + themeMarkup + html.slice(head.index + head[0].length);
+  const root = /<html(\s[^>]*)?>/i.exec(html);
+  if (root) return html.slice(0, root.index + root[0].length) + themeMarkup + html.slice(root.index + root[0].length);
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+  return doctype ? html.slice(0, doctype[0].length) + themeMarkup + html.slice(doctype[0].length) : themeMarkup + html;
+}
+
 interface PreparedPreview {
   mode: "saved" | "draft" | "standalone";
   targetUrl: string;
@@ -208,8 +217,13 @@ async function preparePreview(
     if (!input.html) {
       throw new FlamingoError("INVALID_QUERY", "Provide 'databaseId' or 'html' to preview.");
     }
+    const standaloneThemeMarkup = renderSiteThemeHeadMarkup(
+      { version: 0, updatedAt: "", updatedBy: null, theme: { appearance: input.colorScheme } },
+      "inherit",
+    );
+    const body = standaloneThemeMarkup ? injectStandaloneTheme(input.html, standaloneThemeMarkup) : input.html;
     interceptedHtml.set(STANDALONE_PREVIEW_PATH, {
-      body: input.html,
+      body,
       headers: {
         ...SANDBOX_RESOURCE_HEADERS,
         "Content-Security-Policy": sandboxCsp(env),
@@ -474,6 +488,11 @@ export async function previewPage(
         if (parsed.origin === originUrl.origin) pathname = parsed.pathname;
       } catch {
         // non-URL string
+      }
+
+      if (pathname === "/favicon.ico" && req.method() === "GET") {
+        void req.respond({ status: 204, body: "" }).catch(() => {});
+        return;
       }
 
       if (pathname && req.method() === "GET" && req.resourceType() === "document") {
