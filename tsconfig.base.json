@@ -13,6 +13,8 @@
     "isolatedModules": true,
     "resolveJsonModule": true,
     "esModuleInterop": true,
-    "verbatimModuleSyntax": true
+    "verbatimModuleSyntax": true,
+    // Code may run straight from source under Node's type stripping (e.g. the `flamingo` bin).
+    "erasableSyntaxOnly": true
   }
 }

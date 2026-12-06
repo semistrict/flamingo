@@ -84,8 +84,11 @@ class Scanner {
   private line = 1;
   private column = 1;
   private peeked: Token | null = null;
+  private readonly src: string;
 
-  constructor(private readonly src: string) {}
+  constructor(src: string) {
+    this.src = src;
+  }
 
   pos(): RulesSourcePos {
     return { line: this.line, column: this.column };

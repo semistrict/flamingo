@@ -28,10 +28,12 @@ import { RulesLimitError, RulesMap, RulesPath, type RulesTimestamp, type RulesVa
 
 /** A parsed and statically validated ruleset, ready for evaluation. */
 export class CompiledRules {
-  constructor(
-    readonly source: string,
-    readonly ast: RulesetAst,
-  ) {}
+  readonly source: string;
+  readonly ast: RulesetAst;
+  constructor(source: string, ast: RulesetAst) {
+    this.source = source;
+    this.ast = ast;
+  }
 }
 
 export type CompileResult =
@@ -203,12 +205,11 @@ class StaticChecker {
 }
 
 class StaticScope {
+  readonly parent: StaticScope | null;
   readonly vars: Set<string>;
   readonly functions = new Map<string, number>();
-  constructor(
-    readonly parent: StaticScope | null,
-    vars: string[],
-  ) {
+  constructor(parent: StaticScope | null, vars: string[]) {
+    this.parent = parent;
     this.vars = new Set(vars);
   }
   hasVar(name: string): boolean {

@@ -95,7 +95,10 @@ export class RulesPath {
 
 /** Nanosecond-precision instant. */
 export class RulesTimestamp {
-  constructor(readonly epochNanos: bigint) {}
+  readonly epochNanos: bigint;
+  constructor(epochNanos: bigint) {
+    this.epochNanos = epochNanos;
+  }
   static fromMillis(ms: number): RulesTimestamp {
     return new RulesTimestamp(BigInt(Math.trunc(ms)) * 1_000_000n);
   }
@@ -116,14 +119,19 @@ export class RulesTimestamp {
 }
 
 export class RulesDuration {
-  constructor(readonly nanos: bigint) {}
+  readonly nanos: bigint;
+  constructor(nanos: bigint) {
+    this.nanos = nanos;
+  }
 }
 
 export class RulesMapDiff {
-  constructor(
-    readonly left: RulesMap,
-    readonly right: RulesMap,
-  ) {}
+  readonly left: RulesMap;
+  readonly right: RulesMap;
+  constructor(left: RulesMap, right: RulesMap) {
+    this.left = left;
+    this.right = right;
+  }
   addedKeys(): RulesSet {
     return new RulesSet(this.left.keys().filter((k) => !this.right.has(k)));
   }

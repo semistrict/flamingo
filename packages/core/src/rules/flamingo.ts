@@ -126,10 +126,13 @@ export interface AuthorizeResult {
 
 /** Rules of one database, ready to authorize requests. */
 export class DatabaseRules {
-  constructor(
-    readonly compiled: CompiledRules,
-    private readonly documents: DocumentSource,
-  ) {}
+  readonly compiled: CompiledRules;
+  private readonly documents: DocumentSource;
+
+  constructor(compiled: CompiledRules, documents: DocumentSource) {
+    this.compiled = compiled;
+    this.documents = documents;
+  }
 
   authorize(input: AuthorizeInput): AuthorizeResult {
     if (isDatabaseDeveloper(input.auth)) return { allowed: true, bypass: "developer", evaluations: [] };

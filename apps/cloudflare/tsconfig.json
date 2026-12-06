@@ -1,6 +1,8 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    // Bundled (never run under Node's type stripping); still uses parameter properties.
+    "erasableSyntaxOnly": false,
     "jsx": "react-jsx",
     "types": ["@cloudflare/workers-types", "vite/client"],
     "rootDir": ".",

@@ -54,8 +54,11 @@ export interface DeclaredFunction {
 export class Scope {
   private readonly vars = new Map<string, RulesValue>();
   private readonly functions = new Map<string, DeclaredFunction>();
+  readonly parent: Scope | null;
 
-  constructor(readonly parent: Scope | null = null) {}
+  constructor(parent: Scope | null = null) {
+    this.parent = parent;
+  }
 
   define(name: string, value: RulesValue): this {
     this.vars.set(name, value);
@@ -117,11 +120,15 @@ export class DocumentAccess {
  * absorb errors (`error || true` is `true`, `error && false` is `false`).
  */
 export class Evaluator {
-  constructor(
-    private readonly reader: DocumentReader,
-    private readonly budget: EvalBudget = new EvalBudget(),
-    private readonly access: DocumentAccess = new DocumentAccess(),
-  ) {}
+  private readonly reader: DocumentReader;
+  private readonly budget: EvalBudget;
+  private readonly access: DocumentAccess;
+
+  constructor(reader: DocumentReader, budget = new EvalBudget(), access = new DocumentAccess()) {
+    this.reader = reader;
+    this.budget = budget;
+    this.access = access;
+  }
 
   evaluate(expr: RulesExpr, scope: Scope): RulesValue {
     if (++this.budget.expressions > MAX_EXPRESSIONS) {

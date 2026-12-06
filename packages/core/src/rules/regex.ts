@@ -133,8 +133,11 @@ const ESCAPED_ASSERTIONS: Record<string, Assertion> = { b: "word", B: "notWord",
 class Parser {
   private i = 0;
   groupCount = 0;
+  private readonly src: string;
 
-  constructor(private readonly src: string) {}
+  constructor(src: string) {
+    this.src = src;
+  }
 
   parse(): Node {
     const node = this.alternation();
@@ -498,13 +501,15 @@ class Matcher {
   private readonly stackSlots: Slots[] = [];
   private readonly noSlots: Slots;
   private steps = 0;
+  private readonly prog: readonly Inst[];
+  private readonly input: string;
+  private readonly slotCount: number;
 
   /** `slotCount` limits which capture slots are tracked (0 when only a yes/no answer is needed). */
-  constructor(
-    private readonly prog: readonly Inst[],
-    private readonly input: string,
-    private readonly slotCount: number,
-  ) {
+  constructor(prog: readonly Inst[], input: string, slotCount: number) {
+    this.prog = prog;
+    this.input = input;
+    this.slotCount = slotCount;
     this.clist = new ThreadList(prog.length);
     this.nlist = new ThreadList(prog.length);
     this.noSlots = new Int32Array(slotCount).fill(-1);
@@ -699,10 +704,12 @@ function expandReplacement(out: string, pieces: readonly Piece[], input: string,
 
 /** A compiled pattern. Immutable; every call allocates its own VM state. */
 export class Regex {
+  readonly pattern: string;
   readonly groupCount: number;
   private readonly prog: readonly Inst[];
 
-  constructor(readonly pattern: string) {
+  constructor(pattern: string) {
+    this.pattern = pattern;
     if (pattern.length > MAX_REGEX_LENGTH) {
       throw new RegexSyntaxError(`pattern exceeds ${MAX_REGEX_LENGTH} characters`);
     }
