@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import type { AuthContext } from "@flamingo/protocol";
+import { FlamingoError, type AuthContext } from "@flamingo/protocol";
 import type { FlamingoBackend } from "./backend.ts";
 
 /** A scope a command needs: one scope, or any one of several. */
@@ -59,4 +59,34 @@ export function isCommandPermitted(
   return command.requiredScopes.every((req) =>
     typeof req === "string" ? hasScope(auth, req) : req.some((scope) => hasScope(auth, scope)),
   );
+}
+
+/**
+ * Run `command` for an entrypoint that receives untrusted JSON (MCP validates tool input itself):
+ * check the caller's scopes, validate `rawInput` against the command's input schema, then run it.
+ * Failures are `FlamingoError`s, ready for the canonical error envelope.
+ */
+export async function runCommand<TName extends string, TInput extends z.ZodObject, TOutput>(
+  command: FlamingoCommand<TName, TInput, TOutput>,
+  backend: FlamingoBackend,
+  auth: AuthContext,
+  rawInput: unknown,
+): Promise<TOutput> {
+  if (!isCommandPermitted(auth, command)) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", `This credential may not run ${command.name}.`, {
+      details: { command: command.name, requiredScopes: command.requiredScopes },
+    });
+  }
+  const parsed = command.input.safeParse(rawInput ?? {});
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
+    throw new FlamingoError("INVALID_QUERY", `Invalid input for ${command.name}: ${issues.join("; ")}`, {
+      details: {
+        command: command.name,
+        issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
+      },
+      hint: `Fix the fields in details.issues and retry. ${command.name}'s description lists every field it takes.`,
+    });
+  }
+  return command.run(backend, auth, parsed.data);
 }

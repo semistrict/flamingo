@@ -44,6 +44,8 @@ import { FlamingoRpcRoot } from "./rpc-gateway.ts";
 import { createDatabase, setDatabaseTemplate } from "./templates.ts";
 import { handleTemplateUsePage } from "./template-use-page.ts";
 import { handleMcpRequest } from "./mcp-handler.ts";
+import { buildFlamingoBackend } from "./backend.ts";
+import { commandNamed, runCommand, type FlamingoCommand } from "@flamingo/commands";
 import { cloneDatabase } from "./copies.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { handleApiRequest, hasScope } from "./sites/apis.ts";
@@ -85,6 +87,13 @@ const ASSET_UPLOAD_PATTERN = new URLPattern({
   pathname: "/v1/orgs/:orgId/dbs/:databaseId/assets/upload",
 });
 const DOCS_PATTERN = new URLPattern({ pathname: "/docs/:slug" });
+/** `/api/console/org/encryption`: the command each method runs. */
+const CONSOLE_ENCRYPTION_COMMANDS: Partial<Record<string, FlamingoCommand>> = {
+  GET: commandNamed("org_encryption_get"),
+  PUT: commandNamed("org_encryption_set"),
+  DELETE: commandNamed("org_encryption_remove"),
+};
+
 const CONSOLE_AGENT_TOKEN_RE = /^\/api\/console\/agents\/([^/]+)\/token$/;
 const CONSOLE_AGENT_DELETE_RE = /^\/api\/console\/agents\/([^/]+)$/;
 const CONSOLE_INVITE_DELETE_RE = /^\/api\/console\/orgs\/invitations\/([^/]+)$/;
@@ -618,6 +627,18 @@ export async function handleWorkerApiRequest(
         auditActorFromSession(session),
       )) as { record: OrgThemeRecord | null; version: number };
       return Response.json(resolveOrgTheme(record), { headers: { "Cache-Control": "no-store" } });
+    }
+
+    // The organization's encryption key: the `org_encryption_*` commands, run as the signed-in user.
+    if (url.pathname === "/api/console/org/encryption") {
+      const command = CONSOLE_ENCRYPTION_COMMANDS[request.method];
+      if (command) {
+        const session = await requireApiSession(request, env, "manage the organization's encryption key");
+        const auth = await resolveAuthFromBouncerSession(env, session);
+        const input = request.method === "PUT" ? await request.json().catch(() => null) : {};
+        const config = await runCommand(command, buildFlamingoBackend(env, url.origin, "console"), auth, input);
+        return Response.json(config, { headers: { "Cache-Control": "no-store" } });
+      }
     }
 
     // 0b. Platform Admin Bootstrap (strictly gated on env.PLATFORM_ADMIN_SECRET)

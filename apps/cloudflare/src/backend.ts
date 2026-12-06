@@ -7,6 +7,7 @@ import {
   MAX_QUERY_LIMIT,
   RESERVED_APIS_COLLECTION,
   resolveOrgTheme,
+  type AuditSource,
   type AuthContext,
   type OrgThemeRecord,
   type QueryResponse,
@@ -39,8 +40,11 @@ import { secretRequestUrl } from "./sites/secret-requests.ts";
 
 const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
 
-/** Flamingo's commands (`@flamingo/commands`) run against this Worker's Durable Objects. */
-export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend {
+/**
+ * Flamingo's commands (`@flamingo/commands`) run against this Worker's Durable Objects.
+ * `source` is the entrypoint the audit log records for each change.
+ */
+export function buildFlamingoBackend(env: Env, origin: string, source: AuditSource = "mcp"): FlamingoBackend {
   const orgStub = (auth: AuthContext) =>
     env.ORG_DO.getByName(doNames.org(auth.orgId));
   const dbStub = (auth: AuthContext, databaseId: string) => {
@@ -61,7 +65,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
       const { record } = (await orgStub(auth).setOrgTheme(
         input.theme,
         auth.uid,
-        auditActorFromAuth(auth, "mcp"),
+        auditActorFromAuth(auth, source),
       )) as {
         record: OrgThemeRecord | null;
         version: number;
@@ -80,32 +84,32 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
       return orgStub(auth).setEncryption({
         config: input,
         issuer: workloadIssuer(env, origin),
-        actor: auditActorFromAuth(auth, "mcp"),
+        actor: auditActorFromAuth(auth, source),
       });
     },
     orgEncryptionRemove: async (auth) => {
       await assertOrgAdmin(env, auth, "configure the organization's encryption key");
-      return orgStub(auth).removeEncryption({ issuer: workloadIssuer(env, origin), actor: auditActorFromAuth(auth, "mcp") });
+      return orgStub(auth).removeEncryption({ issuer: workloadIssuer(env, origin), actor: auditActorFromAuth(auth, source) });
     },
-    databaseCreate: (auth, input) => createDatabase(env, auth, input, "mcp"),
-    databaseClone: (auth, input) => cloneDatabase(env, auth, input, "mcp"),
+    databaseCreate: (auth, input) => createDatabase(env, auth, input, source),
+    databaseClone: (auth, input) => cloneDatabase(env, auth, input, source),
     databaseRename: (auth, input) =>
-      orgStub(auth).renameDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).renameDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
     databaseSummary: (auth, input) => summarizeDatabase(env, auth, input.databaseId),
     databaseAuditLog: (auth, { databaseId, ...query }) =>
       dbStub(auth, databaseId).queryAuditLog(auth, query),
     logsQuery: (auth, { databaseId, ...query }) => dbStub(auth, databaseId).queryLogs(auth, query),
     logsWatch: (auth, { databaseId, ...watch }) => dbStub(auth, databaseId).watchLogs(auth, watch),
     databaseMove: (auth, input) =>
-      orgStub(auth).moveDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).moveDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
     databaseMoveMany: (auth, input) =>
-      orgStub(auth).moveDatabases({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).moveDatabases({ ...input, actor: auditActorFromAuth(auth, source) }),
     folderCreate: (auth, input) =>
-      orgStub(auth).createFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).createFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     folderRename: (auth, input) =>
-      orgStub(auth).renameFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).renameFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     folderDelete: (auth, input) =>
-      orgStub(auth).deleteFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).deleteFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     extensionsList: async (auth, input) => {
       const extensions = input.databaseId
         ? await listEffectiveExtensions(env, auth.orgId, input.databaseId)
@@ -146,11 +150,11 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
         input.databaseId,
         input.template,
         undefined,
-        auditActorFromAuth(auth, "mcp"),
+        auditActorFromAuth(auth, source),
       );
     },
     databaseDelete: (auth, input) =>
-      orgStub(auth).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
     databaseCheckpoint: (auth, input) =>
       dbStub(auth, input.databaseId).createCheckpoint(auth, input.label),
     databaseRollback: (auth, input) =>

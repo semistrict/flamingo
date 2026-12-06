@@ -881,3 +881,8 @@ export type CommandOutput<TName extends FlamingoCommandName> = Awaited<ReturnTyp
 export function findCommand(name: string): FlamingoCommandSpec | undefined {
   return FLAMINGO_COMMANDS.find((command) => command.name === name);
 }
+
+/** The command named `name` (always defined: the name is checked at compile time). */
+export function commandNamed<TName extends FlamingoCommandName>(name: TName): CommandNamed<TName> {
+  return FLAMINGO_COMMANDS.find((command): command is CommandNamed<TName> => command.name === name)!;
+}

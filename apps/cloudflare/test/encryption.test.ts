@@ -15,6 +15,7 @@ import { KEY_REVALIDATE_MS, type DatabaseKeyring } from "../src/dos/database-key
 import type { DatabaseKeyMaterial } from "../src/dos/database-key-material.ts";
 import { apiBinding, parsePageApi } from "../src/dos/page-apis.ts";
 import { fakeAws } from "./fake-aws.ts";
+import { APP_ORIGIN, fakeBouncer, sessionCookieFrom } from "./fake-bouncer.ts";
 
 /**
  * Customer-managed encryption keys: every database's data key is wrapped by its organization's
@@ -510,5 +511,90 @@ describe("encryption keys", () => {
     expect(
       await dbStub.verifyIdentity(org.owner, (later.data as { stamp: IdentityValue }).stamp, { path: later.path, field: "stamp" }),
     ).toMatchObject({ valid: true });
+  });
+
+  it("runs the org_encryption commands for the console's organization settings, as the signed-in user", async () => {
+    fakeBouncer.reset();
+    const restoreBouncer = fakeBouncer.install();
+    try {
+      const bouncerOrgId = `org_console_kms_${crypto.randomUUID().slice(0, 8)}`;
+      const signIn = async (sub: string, roles: string[]) => {
+        const login = await SELF.fetch(`${APP_ORIGIN}/auth/login`, { redirect: "manual" });
+        const loc = new URL(login.headers.get("Location")!);
+        fakeBouncer.userTokens = {
+          id_token: fakeBouncer.signIdToken({
+            sub,
+            aud: APP_ORIGIN,
+            nonce: loc.searchParams.get("nonce"),
+            org_id: bouncerOrgId,
+            org_name: "Console KMS Org",
+            role: roles[0]!,
+            roles,
+            name: sub,
+          }),
+          access_token: `at_${sub}`,
+          token_type: "Bearer",
+          expires_in: 3600,
+        };
+        const callback = await SELF.fetch(`${APP_ORIGIN}/auth/callback?code=code_${sub}&state=${loc.searchParams.get("state")}`, {
+          headers: { Cookie: login.headers.get("Set-Cookie")!.split(";")[0]! },
+          redirect: "manual",
+        });
+        const cookie = sessionCookieFrom(callback)!;
+        return async <T = OrgEncryptionConfig>(method: "GET" | "PUT" | "DELETE", body?: unknown) => {
+          const res = await SELF.fetch(`${APP_ORIGIN}/api/console/org/encryption`, {
+            method,
+            headers: { Cookie: cookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          });
+          return { status: res.status, body: (await res.json()) as T };
+        };
+      };
+      const admin = await signIn("usr_kms_admin", ["admin"]);
+      const member = await signIn("usr_kms_member", ["member"]);
+      type Refusal = { error: { code: string; message: string; hint?: string; details: Record<string, unknown> } };
+
+      // Every member reads the state and the trust values.
+      const initial = await member("GET");
+      expect(initial.status).toBe(200);
+      expect(initial.body).toMatchObject({ provider: "platform", status: "active", trust: { issuer: ISSUER, audience: "sts.amazonaws.com" } });
+      const orgId = initial.body.trust.subject.replace(/^org:/, "");
+      const { keyArn, roleArn } = await customerKey(orgId);
+
+      // Only admins change it.
+      const forbidden = await member<Refusal>("PUT", { provider: "aws-kms", keyArn, roleArn });
+      expect(forbidden.status).toBe(403);
+      expect(forbidden.body.error.code).toBe("FORBIDDEN_SCOPE");
+
+      // The command's own validation runs before any AWS call.
+      fakeAws.calls.length = 0;
+      const malformed = await admin<Refusal>("PUT", { provider: "aws-kms", keyArn: "alias/mine", roleArn });
+      expect(malformed.status).toBe(400);
+      expect(malformed.body.error).toMatchObject({ code: "INVALID_QUERY", message: expect.stringContaining("Expected a KMS key ARN") });
+      expect(fakeAws.calls).toEqual([]);
+
+      // A failed round trip comes back as the canonical envelope, with a hint, and saves nothing.
+      const untrusted = await admin<Refusal>("PUT", { provider: "aws-kms", keyArn, roleArn: "arn:aws:iam::111122223333:role/not-trusting-flamingo" });
+      expect(untrusted.status).toBe(403);
+      expect(untrusted.body.error).toMatchObject({ code: "ENCRYPTION_KEY_ACCESS_DENIED", hint: expect.any(String), details: { provider: "aws-kms", keyRef: keyArn } });
+      expect((await admin("GET")).body.provider).toBe("platform");
+
+      const saved = await admin("PUT", { provider: "aws-kms", keyArn, roleArn });
+      expect(saved.status).toBe(200);
+      expect(saved.body).toMatchObject({ provider: "aws-kms", keyRef: keyArn, roleArn, lastVerifiedAt: expect.any(String) });
+
+      const removed = await admin("DELETE");
+      expect(removed.status).toBe(200);
+      expect(removed.body).toMatchObject({ provider: "platform", keyRef: null });
+
+      // The audit log records the console as the source, and the signed-in user as the actor.
+      const audit = (await env.ORG_DO.getByName(doNames.org(orgId)).queryAuditLog({ resourceType: "org", limit: 10 })) as AuditLogQueryResponse;
+      expect(audit.entries.map((e) => [e.action, e.actor.source])).toEqual([
+        ["org.encryption.remove", "console"],
+        ["org.encryption.set", "console"],
+      ]);
+    } finally {
+      restoreBouncer();
+    }
   });
 });
