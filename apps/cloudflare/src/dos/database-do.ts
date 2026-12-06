@@ -5361,6 +5361,7 @@ export class DatabaseDO extends DurableObject<Env> {
     const meta = this.assertTenant(auth);
     this.assertNotImportingSync(auth);
     const hydrated = this.hydrateAuth(auth);
+    await this.ensureExtensionLoaded(meta, normalizedCol);
     if (wantsSnapshot) {
       await this.ensureQuota(meta, 1);
     }
@@ -5765,13 +5766,14 @@ export class DatabaseDO extends DurableObject<Env> {
         });
       };
       const wantsSnapshot = Boolean(frame.includeInitial) && frame.afterSeq === undefined;
-      if (wantsSnapshot) {
-        try {
+      try {
+        await this.ensureExtensionLoaded(this.getMetaOrThrow(), normalizedCol);
+        if (wantsSnapshot) {
           await this.ensureQuota(this.getMetaOrThrow(), 1);
-        } catch (err) {
-          sendError(err);
-          return;
         }
+      } catch (err) {
+        sendError(err);
+        return;
       }
 
       // From here to registration nothing awaits: the authorization, the snapshot and its `seq`
