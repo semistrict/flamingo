@@ -427,7 +427,17 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       ]);
       ws.close();
 
-      // Declaring the suggested index (plus a dotted path) backfills existing documents.
+      /** Run the database's alarm until the index serves `status` lookups (it is rebuilt in batches). */
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      const untilIndexServes = async () => {
+        for (let runs = 0; ; runs++) {
+          const res = await query({ status: "rare" }).catch(() => null);
+          if (res?.explain?.indexUsed === "idx_entries_col_field(status)") return runs;
+          await runDurableObjectAlarm(dbStub);
+        }
+      };
+
+      // Declaring the suggested index (plus a dotted path) backfills existing documents, in batches.
       const plan = await owner().admin().rulesPlan({
         rules: DEFAULT_RULES_SOURCE,
         indexedFields: [{ match: "orders/{orderId}", fields: ["status", "address.city", "$bad"] }],
@@ -437,6 +447,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         rules: DEFAULT_RULES_SOURCE,
         indexedFields: [{ match: "orders/{orderId}", fields: ["status", "address.city"] }],
       });
+      expect(await untilIndexServes()).toBeGreaterThan(0);
       const served = await query({ status: { $eq: "rare" } });
       expect([served.records.map((r) => r.id), served.explain?.indexUsed, served.explain?.rowsScanned]).toEqual([
         ["o00000"],
@@ -467,12 +478,11 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       expect((await rejection(query({ n: { $gte: 0 } }))).code).toBe("SCAN_LIMIT_EXCEEDED");
 
       // Entries from an older index format are never trusted: queries scan until an alarm rebuilds them.
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
       await runInDurableObject(dbStub, (_instance, state) => {
         state.storage.sql.exec("UPDATE _meta SET v = '2' WHERE k = 'index_format'");
       });
       expect((await rejection(query({ status: "rare" }))).details.indexUsed).toBe("collection_scan");
-      await runDurableObjectAlarm(dbStub);
+      await untilIndexServes();
       expect((await query({ status: "rare" })).explain?.indexUsed).toBe("idx_entries_col_field(status)");
     } finally {
       globalThis.fetch = origFetch;

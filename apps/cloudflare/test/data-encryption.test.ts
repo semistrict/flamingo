@@ -271,6 +271,8 @@ describe("record data encryption", () => {
     const prepare = async (dbStub: DbStub, owner: AuthContext, ownerId: string) => {
       await seedOrders(dbStub, ownerId, MAX_QUERY_SCAN_DOCUMENTS - 1);
       await dbStub.rulesApply(owner, ORDER_RULES);
+      // A large database finishes indexing for the new field settings from its alarm.
+      await drainAlarms(dbStub);
       for (const [i, embedding] of [[1, 0, 0], [0, 1, 0], [0.9, 0.1, 0]].entries()) {
         await dbStub.updateRecord(owner, `orders/o0000${i}`, { embedding });
       }
@@ -364,6 +366,7 @@ describe("record data encryption", () => {
     const { databaseId, dbStub } = await org.createDatabase("populated");
     await seedOrders(dbStub, org.ownerId, 600);
     await dbStub.rulesApply(org.owner, ORDER_RULES);
+    await drainAlarms(dbStub);
     await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1" });
     await dbStub.createSession(org.owner, { agentId: org.ownerId, participants: [], metadata: { purpose: CANARY } });
     await dbStub.recordPageLogs(org.owner, [{ level: "warn", message: `before ${CANARY}` }]);
