@@ -176,6 +176,7 @@ import {
 } from "./database-objects.ts";
 import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow, type StoredRecord } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
+import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
 import {
   apiBinding,
   INSTALLER_PRINCIPAL,
@@ -375,10 +376,10 @@ export interface DatabaseInspectorOverview {
 const DEFAULT_LEASE_OPS = 5_000;
 const ASSET_STAGING_TTL_MS = 15 * 60 * 1000;
 const ASSET_ORPHAN_GRACE_MS = 60 * 60 * 1000;
-/** How long after a failed re-encryption batch the next attempt runs. */
-const DATA_ENCRYPTION_RETRY_MS = 30_000;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
+/** Usage events sent to the organization per flush (a full flush continues at once). */
+const USAGE_FLUSH_BATCH = 500;
 const DEFAULT_SUB_MAX_EVENTS_PER_SEC = 250;
 const SUB_RATE_WINDOW_MS = 1_000;
 
@@ -404,10 +405,6 @@ interface SubRateState {
 const UNLOGGED_METHODS = new Set(["queryLogs", "watchLogs", "recordPageLogs", "recordApiFailure"]);
 /** Methods serving outside API calls (`flamingo:apis`): their failures are logged as `api`. */
 const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "storeApiConnection", "disconnectApi"]);
-/** How long a failed batch of re-sealing values sealed before data keys waits before it is retried. */
-const LEGACY_RESEAL_RETRY_MS = 5 * 60_000;
-/** How long a failed index rebuild batch waits before it is retried. */
-const INDEX_REBUILD_RETRY_MS = 60_000;
 /**
  * Entries that run without the database's data keys (they read and write nothing encrypted), so
  * moving keys between providers, deleting a database and copy bookkeeping keep working while the
@@ -477,6 +474,8 @@ export class DatabaseDO extends DurableObject<Env> {
   /** Whether the index entries can be used, and rebuilding them in batches when they cannot. */
   private readonly indexes: IndexRebuild;
   private readonly changeLog: ChangeLog;
+  /** Background work (usage flushes, garbage collection, index rebuilds, re-encryption) run from the alarm. */
+  private readonly tasks: ScheduledTasks;
   private readonly columns: {
     idempotencyResponse: ColumnCodec;
     sessionMetadata: ColumnCodec;
@@ -507,6 +506,13 @@ export class DatabaseDO extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.tasks = new ScheduledTasks({
+      sql: ctx.storage.sql,
+      setAlarm: (at) => ctx.storage.setAlarm(at),
+      deleteAlarm: () => ctx.storage.deleteAlarm(),
+      run: (kind, now) => this.runTask(kind, now),
+      onFailed: (kind, err) => this.onTaskFailed(kind, err),
+    });
     this.keyring = new DatabaseKeyring({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
@@ -771,12 +777,9 @@ export class DatabaseDO extends DurableObject<Env> {
         CREATE INDEX IF NOT EXISTS idx_db_audit_log_resource ON _audit_log (resource_id, ts DESC, id DESC);
         CREATE INDEX IF NOT EXISTS idx_db_audit_log_actor ON _audit_log (actor_id, ts DESC, id DESC);
 
-        CREATE TABLE IF NOT EXISTS _scheduled_tasks (
-          id TEXT PRIMARY KEY,
-          kind TEXT NOT NULL,
-          run_at INTEGER NOT NULL
-        );
       `);
+      this.ctx.storage.sql.exec(SCHEDULED_TASKS_SQL);
+      addMissingColumns(this.ctx.storage.sql, SCHEDULED_TASK_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, KEY_MATERIAL_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, OBJECT_COLUMN_MIGRATIONS);
@@ -1562,7 +1565,7 @@ export class DatabaseDO extends DurableObject<Env> {
         metric: string;
         units: number;
         ts: number;
-      }>("SELECT * FROM _usage_outbox LIMIT 500")
+      }>("SELECT * FROM _usage_outbox LIMIT ?", USAGE_FLUSH_BATCH)
       .toArray();
     if (rows.length === 0) return { flushed: 0 };
 
@@ -1975,7 +1978,7 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     // The new rules are in force; rebuilding indexes for new field settings is separate work, so
     // it can never hold a rules change back. Until it completes, queries scan instead.
-    this.rebuildStaleIndexesSync();
+    this.startIndexRebuildSync();
     return result;
   }
 
@@ -3379,18 +3382,25 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /**
-   * Rebuild the next batch of stale index entries (alarm task, and right after what made them
-   * stale, so a small database is current at once); the rest continues from the alarm. A failed
-   * batch is retried later, and queries keep not using the stale entries meanwhile.
+   * Rebuild the next batch of stale index entries (alarm task); the rest continues from the alarm.
+   * A failed batch throws (the alarm retries it), and queries keep not using the stale entries meanwhile.
    */
   private rebuildStaleIndexesSync(): void {
     // Re-encrypting existing rows rebuilds the index once it completes.
     if (this.dataEncryption.migratingSync()) return;
+    if (!this.indexes.rebuildBatchSync()) this.scheduleTaskSync("reindex", Date.now());
+  }
+
+  /**
+   * Right after what made the index stale (outside the alarm), rebuild a first batch so a small
+   * database is current at once; if it fails, the alarm takes over (and retries it).
+   */
+  private startIndexRebuildSync(): void {
     try {
-      if (!this.indexes.rebuildBatchSync()) this.scheduleTaskSync("reindex", Date.now());
+      this.rebuildStaleIndexesSync();
     } catch (err) {
-      console.error("An index rebuild batch failed; it is retried later.", err);
-      this.scheduleTaskSync("reindex", Date.now() + INDEX_REBUILD_RETRY_MS);
+      console.error("An index rebuild batch failed; the alarm retries it.", err);
+      this.scheduleTaskSync("reindex", Date.now());
     }
   }
 
@@ -4955,7 +4965,7 @@ export class DatabaseDO extends DurableObject<Env> {
         this.scheduleLegacyResealSync();
       });
       this.cachedRules = null;
-      this.rebuildStaleIndexesSync();
+      this.startIndexRebuildSync();
       this.recordAuditSync({
         action: "checkpoint.rollback",
         resourceType: "checkpoint",
@@ -6305,20 +6315,13 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * One bounded batch of re-encryption (alarm task): rows, then objects in asset storage. The index
-   * is rebuilt as soon as every row is done. A failed batch (e.g. storage unavailable) is retried later.
+   * is rebuilt as soon as every row is done. A failed batch (e.g. storage unavailable, the key
+   * refused) throws: the alarm retries it with backoff and reports the error to the organization.
    */
   private async continueDataEncryption(): Promise<void> {
-    let done: boolean;
-    try {
-      done = await this.dataEncryption.migrateBatch();
-    } catch (err) {
-      console.error("A data encryption batch failed; it is retried.", err);
-      this.scheduleTaskSync("encrypt_data", Date.now() + DATA_ENCRYPTION_RETRY_MS);
-      await this.reportDataEncryption(toFlamingoError(err).message);
-      return;
-    }
-    this.rebuildStaleIndexesSync();
+    const done = await this.dataEncryption.migrateBatch();
     if (!done) this.scheduleTaskSync("encrypt_data", Date.now());
+    this.rebuildStaleIndexesSync();
     await this.reportDataEncryption(null);
   }
 
@@ -6344,14 +6347,9 @@ export class DatabaseDO extends DurableObject<Env> {
     if (this.getMetaValue("org_id") && this.legacySecrets.pendingSync()) this.scheduleTaskSync("reseal_secrets", Date.now());
   }
 
-  /** One batch of re-sealing (alarm task); a failure (e.g. the key provider refused) is retried later. */
+  /** One batch of re-sealing (alarm task; a failure, e.g. the key provider refused, is retried by the alarm). */
   private async continueLegacyReseal(): Promise<void> {
-    try {
-      if (!(await this.legacySecrets.resealBatch())) this.scheduleTaskSync("reseal_secrets", Date.now());
-    } catch (err) {
-      console.error("Re-sealing values sealed before data keys existed failed; it is retried later.", err);
-      this.scheduleTaskSync("reseal_secrets", Date.now() + LEGACY_RESEAL_RETRY_MS);
-    }
+    if (!(await this.legacySecrets.resealBatch())) this.scheduleTaskSync("reseal_secrets", Date.now());
   }
 
   /* ----------------------------- Entry points ----------------------------- */
@@ -6386,56 +6384,52 @@ export class DatabaseDO extends DurableObject<Env> {
     throw err;
   }
 
-  /* ----------------------------- Unified DO Alarm Multiplexer ----------------------------- */
+  /* ----------------------------- Scheduled tasks (the alarm) ----------------------------- */
 
   private scheduleTaskSync(kind: string, runAt: number): void {
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _scheduled_tasks (id, kind, run_at) VALUES (?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET run_at = MIN(run_at, excluded.run_at)`,
-      kind,
-      kind,
-      runAt,
-    );
-    const next = this.ctx.storage.sql
-      .exec<{ min_run: number | null }>("SELECT MIN(run_at) as min_run FROM _scheduled_tasks")
-      .toArray()[0]?.min_run;
-    if (next !== null && next !== undefined) {
-      void this.ctx.storage.setAlarm(next);
-    }
+    this.tasks.scheduleSync(kind, runAt);
   }
 
   override async alarm(): Promise<void> {
-    const now = Date.now();
-    const due = this.ctx.storage.sql
-      .exec<{ id: string; kind: string }>(
-        "SELECT id, kind FROM _scheduled_tasks WHERE run_at <= ?",
-        now,
-      )
-      .toArray();
+    await this.tasks.runDue();
+  }
 
-    for (const task of due) {
-      this.ctx.storage.sql.exec("DELETE FROM _scheduled_tasks WHERE id = ?", task.id);
-      if (task.kind === "usage_flush") {
-        await this.flushUsageOutbox();
-      } else if (task.kind === "idempotency_gc") {
-        this.ctx.storage.sql.exec("DELETE FROM _idempotency WHERE expires_at <= ?", now);
-      } else if (task.kind === "asset_gc") {
+  /** Run one scheduled task (see `ScheduledTasks`: throwing leaves it scheduled for a retry). */
+  private async runTask(kind: string, now: number): Promise<void> {
+    switch (kind) {
+      case "usage_flush":
+        if ((await this.flushUsageOutbox()).flushed === USAGE_FLUSH_BATCH) this.scheduleTaskSync("usage_flush", now);
+        return;
+      case "idempotency_gc":
+        this.collectIdempotencySync(now);
+        return;
+      case "asset_gc":
         await this.runAssetGc(now);
-      } else if (task.kind === "reindex") {
+        return;
+      case "reindex":
         this.rebuildStaleIndexesSync();
-      } else if (task.kind === "encrypt_data") {
+        return;
+      case "encrypt_data":
         await this.continueDataEncryption();
-      } else if (task.kind === "reseal_secrets") {
+        return;
+      case "reseal_secrets":
         await this.continueLegacyReseal();
-      }
+        return;
+      default:
+        console.error(`Unknown scheduled task '${kind}' dropped.`);
     }
+  }
 
-    const next = this.ctx.storage.sql
-      .exec<{ min_run: number | null }>("SELECT MIN(run_at) as min_run FROM _scheduled_tasks")
-      .toArray()[0]?.min_run;
-    if (next !== null && next !== undefined) {
-      await this.ctx.storage.setAlarm(next);
-    }
+  /** A scheduled task failed (it is retried with backoff): report what the organization shows. */
+  private async onTaskFailed(kind: string, err: unknown): Promise<void> {
+    if (kind === "encrypt_data") await this.reportDataEncryption(toFlamingoError(err).message);
+  }
+
+  /** Delete expired idempotency entries, and come back when the next one expires. */
+  private collectIdempotencySync(now: number): void {
+    this.ctx.storage.sql.exec("DELETE FROM _idempotency WHERE expires_at <= ?", now);
+    const next = this.ctx.storage.sql.exec<{ at: number | null }>("SELECT MIN(expires_at) AS at FROM _idempotency").one().at;
+    if (next !== null) this.scheduleTaskSync("idempotency_gc", next);
   }
 
   async runAssetGc(now = Date.now()): Promise<{ deletedAssets: number }> {
@@ -6450,15 +6444,27 @@ export class DatabaseDO extends DurableObject<Env> {
       .toArray();
 
     await this.objects.drainDeletes(now);
-    if (expired.length === 0) return { deletedAssets: 0 };
-
-    // Deleting needs no key, whatever key each object is stored under.
-    await this.objects.store.delete(expired.map((a) => a.object_key));
-    this.ctx.storage.transactionSync(() => {
-      for (const a of expired) {
-        this.ctx.storage.sql.exec("DELETE FROM _assets WHERE id = ?", a.id);
-      }
-    });
+    if (expired.length > 0) {
+      // Deleting needs no key, whatever key each object is stored under.
+      await this.objects.store.delete(expired.map((a) => a.object_key));
+      this.ctx.storage.transactionSync(() => {
+        for (const a of expired) {
+          this.ctx.storage.sql.exec("DELETE FROM _assets WHERE id = ?", a.id);
+        }
+      });
+    }
+    // Come back when the next upload expires or the next orphan's grace period ends.
+    const next = this.ctx.storage.sql
+      .exec<{ at: number | null }>(
+        `SELECT MIN(at) AS at FROM (
+           SELECT expires_at AS at FROM _assets WHERE status IN ('staging', 'staged_verified') AND expires_at IS NOT NULL
+           UNION ALL
+           SELECT orphan_since + ? AS at FROM _assets WHERE status = 'orphan' AND orphan_since IS NOT NULL
+         )`,
+        ASSET_ORPHAN_GRACE_MS,
+      )
+      .one().at;
+    if (next !== null) this.scheduleTaskSync("asset_gc", next);
     return { deletedAssets: expired.length };
   }
 }

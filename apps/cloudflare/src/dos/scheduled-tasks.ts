@@ -1,0 +1,158 @@
+/**
+ * A Durable Object's scheduled tasks, multiplexed onto its one alarm: one row per task kind, due
+ * at `run_at`. Tasks are "continue this work" jobs (flush usage, collect garbage, rebuild the
+ * index, re-encrypt rows): a task that has more to do schedules itself again, and running one
+ * earlier than asked is harmless.
+ *
+ * No task is lost by failing:
+ *
+ * - a due task is **claimed** before it runs: its `run_at` moves to a retry time (exponential
+ *   backoff on its consecutive failures), in storage, so a task that throws, or an object evicted
+ *   while one runs, runs again then;
+ * - it is **removed only after it succeeds**, and only if nobody scheduled it again while it ran
+ *   (`seq` counts schedulings), so work requested meanwhile is never dropped;
+ * - a failure is caught, recorded (`attempts`, `last_error`) and reported, and the other due tasks
+ *   still run: one failing task never starves the rest.
+ */
+
+export const SCHEDULED_TASKS_SQL = `
+  CREATE TABLE IF NOT EXISTS _scheduled_tasks (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    run_at INTEGER NOT NULL,
+    seq INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+  );
+`;
+
+/** Columns tables created by earlier versions lack (see `addMissingColumns`). */
+export const SCHEDULED_TASK_COLUMN_MIGRATIONS = [
+  ["_scheduled_tasks", "seq", "INTEGER NOT NULL DEFAULT 0"],
+  ["_scheduled_tasks", "attempts", "INTEGER NOT NULL DEFAULT 0"],
+  ["_scheduled_tasks", "last_error", "TEXT"],
+] as const;
+
+/** The first retry of a failed task waits this long… */
+export const TASK_RETRY_BASE_MS = 15_000;
+/** …each further consecutive failure doubles it, up to this. */
+export const TASK_RETRY_MAX_MS = 15 * 60_000;
+
+/** How long a task waits before its `attempts`-th consecutive attempt is retried. */
+export function taskRetryDelay(attempts: number): number {
+  return Math.min(TASK_RETRY_MAX_MS, TASK_RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1));
+}
+
+export interface ScheduledTaskState {
+  kind: string;
+  runAt: number;
+  attempts: number;
+  lastError: string | null;
+}
+
+export class ScheduledTasks {
+  readonly #sql: SqlStorage;
+  readonly #setAlarm: (at: number) => Promise<void>;
+  readonly #deleteAlarm: () => Promise<void>;
+  readonly #run: (kind: string, now: number) => Promise<void>;
+  readonly #onFailed: (kind: string, err: unknown, attempts: number) => Promise<void>;
+  /** Time source (tests move it instead of sleeping). */
+  clock: { now(): number } = { now: () => Date.now() };
+  #held = false;
+
+  constructor(deps: {
+    sql: SqlStorage;
+    setAlarm(at: number): Promise<void>;
+    deleteAlarm(): Promise<void>;
+    /** Run one task. Throwing leaves it scheduled for a retry. */
+    run(kind: string, now: number): Promise<void>;
+    /** A task failed (it is retried after a backoff). Must not throw. */
+    onFailed(kind: string, err: unknown, attempts: number): Promise<void>;
+  }) {
+    this.#sql = deps.sql;
+    this.#setAlarm = deps.setAlarm;
+    this.#deleteAlarm = deps.deleteAlarm;
+    this.#run = deps.run;
+    this.#onFailed = deps.onFailed;
+  }
+
+  /** Schedule `kind` to run at `runAt` at the latest (an earlier schedule stands). */
+  scheduleSync(kind: string, runAt: number): void {
+    this.#sql.exec(
+      `INSERT INTO _scheduled_tasks (id, kind, run_at) VALUES (?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET run_at = MIN(run_at, excluded.run_at), seq = seq + 1`,
+      kind,
+      kind,
+      runAt,
+    );
+    void this.#arm();
+  }
+
+  /** Run every due task, one at a time (the alarm). Never throws for a task's failure. */
+  async runDue(): Promise<void> {
+    const now = this.clock.now();
+    const due = this.#sql
+      .exec<{ id: string }>("SELECT id FROM _scheduled_tasks WHERE run_at <= ? ORDER BY run_at, id", now)
+      .toArray();
+    for (const { id } of due) await this.#runOne(id);
+    await this.#arm();
+  }
+
+  /** Every scheduled task, soonest first (status and tests). */
+  listSync(): ScheduledTaskState[] {
+    return this.#sql
+      .exec<{ kind: string; run_at: number; attempts: number; last_error: string | null }>(
+        "SELECT kind, run_at, attempts, last_error FROM _scheduled_tasks ORDER BY run_at, id",
+      )
+      .toArray()
+      .map((t) => ({ kind: t.kind, runAt: t.run_at, attempts: t.attempts, lastError: t.last_error }));
+  }
+
+  /**
+   * Stop arming the object's alarm (tests): the runtime then never runs tasks on its own, and the
+   * test runs them, deterministically, through the alarm handler.
+   */
+  async hold(): Promise<void> {
+    this.#held = true;
+    await this.#deleteAlarm();
+  }
+
+  async #runOne(id: string): Promise<void> {
+    const now = this.clock.now();
+    // Claim it (unless something else already did): it runs again at the retry time unless it succeeds.
+    const task = this.#sql
+      .exec<{ kind: string; seq: number; attempts: number }>(
+        "SELECT kind, seq, attempts FROM _scheduled_tasks WHERE id = ? AND run_at <= ?",
+        id,
+        now,
+      )
+      .toArray()[0];
+    if (!task) return;
+    const claimed = { ...task, attempts: task.attempts + 1 };
+    const retryAt = now + taskRetryDelay(claimed.attempts);
+    this.#sql.exec("UPDATE _scheduled_tasks SET run_at = ?, attempts = ? WHERE id = ?", retryAt, claimed.attempts, id);
+    try {
+      await this.#run(claimed.kind, now);
+    } catch (err) {
+      // Back off, even if the task asked to continue at once before it failed.
+      this.#sql.exec(
+        "UPDATE _scheduled_tasks SET run_at = ?, last_error = ? WHERE id = ?",
+        retryAt,
+        err instanceof Error ? err.message : String(err),
+        id,
+      );
+      console.error(`Scheduled task '${claimed.kind}' failed (attempt ${claimed.attempts}); it is retried.`, err);
+      await this.#onFailed(claimed.kind, err, claimed.attempts);
+      return;
+    }
+    // Done: remove it, unless it was scheduled again while it ran (then it runs as scheduled).
+    this.#sql.exec("DELETE FROM _scheduled_tasks WHERE id = ? AND seq = ?", id, claimed.seq);
+    this.#sql.exec("UPDATE _scheduled_tasks SET attempts = 0, last_error = NULL WHERE id = ?", id);
+  }
+
+  async #arm(): Promise<void> {
+    if (this.#held) return;
+    const next = this.#sql.exec<{ next: number | null }>("SELECT MIN(run_at) AS next FROM _scheduled_tasks").one().next;
+    if (next !== null) await this.#setAlarm(next);
+  }
+}

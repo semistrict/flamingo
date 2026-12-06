@@ -50,11 +50,13 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
 
 1. **Constructor-only `blockConcurrencyWhile()`:** Initialize SQLite tables once in the DO constructor. Run request handlers without global locks and keep external I/O (`R2`, `fetch`, cross-DO RPC) outside `transactionSync()`.
 2. **Atomic SQLite transactions:** Execute record writes, `_index_entries` updates, `_refs` updates, `_assets` ref-count updates, `_idempotency` writes, and `_usage_counters` deductions inside a single synchronous `ctx.storage.transactionSync()`.
-3. **Unified Alarm Multiplexer:** Each DO has one alarm slot (`ctx.storage.setAlarm`). Maintain a `_scheduled_tasks(id, kind, payload_json, run_at)` table and always arm the DO alarm to `MIN(run_at)` for:
-   - Asset orphan & expired staging GC (`DatabaseDO`)
+3. **Unified Alarm Multiplexer:** Each DO has one alarm slot (`ctx.storage.setAlarm`). `DatabaseDO` keeps one `_scheduled_tasks` row per task kind (`apps/cloudflare/src/dos/scheduled-tasks.ts`) and always arms the alarm to `MIN(run_at)` for:
+   - Asset orphan & expired staging GC
    - Usage ledger flush (`DatabaseDO → OrgDO`)
-   - Idempotency key expiry (`DatabaseDO`)
-   - Billing export to Stripe Meters / OpenMeter / webhooks (`OrgDO`)
+   - Idempotency key expiry
+   - Index rebuilds, re-encryption of existing data, re-sealing legacy secrets
+
+   No task is lost by failing: a due task is claimed (moved to a retry time with exponential backoff) before it runs, removed only after it succeeds (and only if it was not scheduled again meanwhile), and a failure is recorded on its row and never stops the other due tasks. Tasks continue unfinished work by scheduling themselves again. (`OrgDO` drives billing export and key rewraps from its own alarm.)
 4. **PITR Checkpoints & Rollback (`DatabaseDO`):** SQLite-backed DOs support 30-day Point-In-Time Recovery via `ctx.storage.getCurrentBookmark()`. Agents can call `database_checkpoint` before risky rules changes or bulk mutations and `database_rollback` to restore a bookmark.
 5. **10 GB Storage Limit Behavior:** On `SQLITE_FULL`, `DatabaseDO` rejects new writes with `STORAGE_LIMIT_EXCEEDED` (`507`) while allowing `GET`, `LIST`, `DELETE`, and asset/record GC to reclaim space.
 

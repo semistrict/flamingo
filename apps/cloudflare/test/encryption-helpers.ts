@@ -2,6 +2,7 @@ import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare
 import { afterEach, beforeEach, expect } from "vitest";
 import { createId, doNames, type AuditActor, type AuthContext, type OrgEncryptionConfig } from "@flamingo/protocol";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
+import type { ScheduledTasks } from "../src/dos/scheduled-tasks.ts";
 import { fakeAws } from "./fake-aws.ts";
 
 /** Organizations, customer keys and databases for the encryption tests. */
@@ -123,9 +124,12 @@ export async function setupOrg(label: string) {
     return { isError: result.isError === true, body: (content.startsWith("{") ? JSON.parse(content) : content) as T };
   };
 
+  /** A new database whose alarm the test drives ({@link holdAlarms}): its tasks run only when the test runs them. */
   const createDatabase = async (name: string) => {
     const meta = await orgStub.createDatabase({ name, ownerId });
-    return { databaseId: meta.id, dbStub: env.DATABASE_DO.getByName(doNames.database(orgId, meta.id)) };
+    const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, meta.id));
+    await holdAlarms(dbStub);
+    return { databaseId: meta.id, dbStub };
   };
   return { orgId, ownerId, owner, orgStub, mcp, createDatabase, accessToken: access_token as string };
 }
@@ -192,17 +196,40 @@ export function advanceKeyringClock(dbStub: DbStub, byMs: number) {
   });
 }
 
+/**
+ * Take a database's alarm away from the runtime (it would otherwise run tasks set for "now" on its
+ * own, at a moment the test does not control). Its tasks then run only when the test runs them
+ * ({@link runAlarm}, {@link drainAlarms}). Holds until the object is constructed again.
+ */
+export function holdAlarms(stub: DurableObjectStub) {
+  return runInDurableObject(stub, (instance) => (instance as unknown as { tasks: ScheduledTasks }).tasks.hold());
+}
+
+/** Run a database's alarm handler once, with its alarm held (see {@link holdAlarms}). */
+export async function runAlarm(stub: DurableObjectStub) {
+  await holdAlarms(stub);
+  await runInDurableObject(stub, (instance) => (instance as unknown as { alarm(): Promise<void> }).alarm());
+}
+
+/** A database's scheduled tasks due now. */
+export function dueTasks(stub: DurableObjectStub) {
+  return runInDurableObject(stub, (_i, state) =>
+    state.storage.sql
+      .exec<{ kind: string }>("SELECT kind FROM _scheduled_tasks WHERE run_at <= ? ORDER BY kind", Date.now())
+      .toArray()
+      .map((t) => t.kind),
+  );
+}
+
 /** Run a database's alarm until none of its scheduled tasks is due (e.g. re-encryption has finished). */
 export async function drainAlarms(stub: DurableObjectStub) {
-  const due = () =>
-    runInDurableObject(stub, (_i, state) =>
-      state.storage.sql.exec("SELECT 1 FROM _scheduled_tasks WHERE run_at <= ?", Date.now()).toArray().length > 0,
-    );
-  while (await due()) await runDurableObjectAlarm(stub);
+  await holdAlarms(stub);
+  while ((await dueTasks(stub)).length > 0) await runAlarm(stub);
 }
 
 /** Make every scheduled task of a database due now (time-travel past retry delays), then run them. */
 export async function runScheduledTasksNow(stub: DurableObjectStub) {
+  await holdAlarms(stub);
   await runInDurableObject(stub, (_i, state) => state.storage.sql.exec("UPDATE _scheduled_tasks SET run_at = 0"));
   await drainAlarms(stub);
 }
