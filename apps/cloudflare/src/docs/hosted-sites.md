@@ -134,7 +134,20 @@ Pin exact versions: pinned URLs are cached for a long time. Import maps work too
 </script>
 ```
 
-### 5. Call Outside APIs
+### 5. Use Google Fonts
+
+Flamingo serves Google Fonts from its own origin under `/fonts/`. Take the embed link Google Fonts gives you and replace `https://fonts.googleapis.com` with `/fonts` (the `preconnect` links are not needed):
+
+```html
+<link rel="stylesheet" href="/fonts/css2?family=Inter:wght@400;700&family=JetBrains+Mono&display=swap" />
+<style>
+  body { font-family: "Inter", sans-serif; }
+</style>
+```
+
+The stylesheet's font files load from `/fonts/s/...` automatically. Viewers' browsers never contact Google.
+
+### 6. Call Outside APIs
 
 Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fetch()`. A database owner installs each API in `flamingo:apis` with its credential, which pages never see; Flamingo can also run OAuth sign-in for each viewer. See [Outside APIs for Pages](page-apis.md).
 

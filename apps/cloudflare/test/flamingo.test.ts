@@ -859,6 +859,66 @@ match /channels/{channelId}/threads/{threadId} {
     }
   });
 
+  it("proxies Google Fonts stylesheets and font files for sandboxed pages", async () => {
+    const requested: Array<{ url: string; userAgent: string | null }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (reqUrl.startsWith("https://fonts.googleapis.com/")) {
+        requested.push({ url: reqUrl, userAgent: new Headers(init?.headers).get("User-Agent") });
+        return new Response(
+          "@font-face { font-family: 'Inter'; src: url(https://fonts.gstatic.com/s/inter/v18/UcC.woff2) format('woff2'); }",
+          { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "private, max-age=86400", "Set-Cookie": "NID=1" } },
+        );
+      }
+      if (reqUrl.startsWith("https://fonts.gstatic.com/")) {
+        requested.push({ url: reqUrl, userAgent: new Headers(init?.headers).get("User-Agent") });
+        return new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), {
+          headers: { "Content-Type": "font/woff2", "Cache-Control": "public, max-age=31536000" },
+        });
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const css = await SELF.fetch("https://flamingo.test/fonts/css2?family=Inter:wght@400;700&display=swap", {
+        headers: { "User-Agent": "Viewer/1.0" },
+      });
+      expect(css.status).toBe(200);
+      expect(requested[0]!.url).toBe("https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap");
+      // One fixed browser User-Agent (WOFF2 subsets), never the viewer's: the edge cache is shared.
+      expect(requested[0]!.userAgent).toMatch(/Chrome\//);
+      expect(css.headers.get("Content-Type")).toBe("text/css; charset=utf-8");
+      expect(css.headers.get("Access-Control-Allow-Origin")).toBe("*");
+      expect(css.headers.get("Content-Security-Policy")).toBe(
+        "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+      );
+      expect(css.headers.get("Set-Cookie")).toBeNull();
+      expect(await css.text()).toBe(
+        "@font-face { font-family: 'Inter'; src: url(/fonts/s/inter/v18/UcC.woff2) format('woff2'); }",
+      );
+
+      const font = await SELF.fetch("https://flamingo.test/fonts/s/inter/v18/UcC.woff2");
+      expect(font.status).toBe(200);
+      expect(requested[1]!.url).toBe("https://fonts.gstatic.com/s/inter/v18/UcC.woff2");
+      expect(font.headers.get("Content-Type")).toBe("font/woff2");
+      expect(font.headers.get("Access-Control-Allow-Origin")).toBe("*");
+      expect(new Uint8Array(await font.arrayBuffer())).toEqual(new Uint8Array([0x77, 0x4f, 0x46, 0x32]));
+
+      const kit = await SELF.fetch("https://flamingo.test/fonts/l/font?kit=abc&skey=def&v=v18");
+      expect(kit.status).toBe(200);
+      expect(requested[2]!.url).toBe("https://fonts.gstatic.com/l/font?kit=abc&skey=def&v=v18");
+
+      for (const bad of ["/fonts/s/inter/..%2F..%2Fsecret", "/fonts/css2", "/fonts/webfonts?family=x"]) {
+        const res = await SELF.fetch(`https://flamingo.test${bad}`);
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
+      }
+      expect(requested.length).toBe(3);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it("installs outside APIs with write-only $secret credentials and proxies calls (static keys, OAuth connect + refresh)", async () => {
     const ctx = await bootstrapTenantAndDb("apis");
     const base = `https://flamingo.test/v1/tenants/${ctx.tenantId}/dbs/${ctx.databaseId}`;

@@ -53,5 +53,5 @@ Every HTTP response (`4xx`/`5xx`), LiveQuery error frame, and MCP tool failure r
 | `RATE_LIMITED` | 429 | Yes | Burst rate limit exceeded. | Respect `Retry-After` header with exponential backoff + jitter. |
 | `STORAGE_LIMIT_EXCEEDED` | 507 | No | `DatabaseDO` reached its 10 GiB SQLite ceiling (`SQLITE_FULL`). | Delete obsolete records/assets or shard into a new `DatabaseDO` via `database_create`. |
 | `API_NOT_CONNECTED` | 409 | No | An OAuth outside API (`flamingo:apis`) has no connection for the caller (`details.apiId`). | In a page call `site.apis.connect(apiId)` from a click handler; otherwise open the API's `connectUrl` from `GET .../apis`. |
-| `UPSTREAM_UNAVAILABLE` | 502 | Yes | An outside API, OAuth token endpoint, or the npm CDN could not be reached. | Retry with exponential backoff. |
+| `UPSTREAM_UNAVAILABLE` | 502 | Yes | An outside API, OAuth token endpoint, the npm CDN, or Google Fonts could not be reached. | Retry with exponential backoff. |
 | `INTERNAL_ERROR` | 500 | Yes | Unexpected runtime or transient DO/R2 failure. | Retry idempotently using the same `Idempotency-Key` (max 3 attempts with backoff). |

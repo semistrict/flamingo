@@ -47,7 +47,7 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | `RATE_LIMITED` | 429 | Yes | Temporary request rate limit hit; retry with exponential backoff |
 | `SUBSCRIPTION_OVERFLOW` | 429 | Yes | LiveQuery skipped updates (rate limit or compacted `afterSeq` backlog); resync with `includeInitial: true` |
 | `API_NOT_CONNECTED` | 409 | No | An OAuth outside API (`flamingo:apis`) has no connection for this viewer; connect with `site.apis.connect(apiId)` |
-| `UPSTREAM_UNAVAILABLE` | 502 | Yes | An outside API or the npm CDN could not be reached |
+| `UPSTREAM_UNAVAILABLE` | 502 | Yes | An outside API, the npm CDN, or Google Fonts could not be reached |
 
 ## Operation Accounting & Quotas
 

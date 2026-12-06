@@ -6,7 +6,7 @@
 - `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (`org_overview`, `databases_*`, `database_checkpoint`, `database_rollback`, `records_query`, `records_mutate`, `rules_*`, `security_audit`, `assets_upload`, `assets_read_text`, `assets_edit`, `sessions_manage`, `apis_install`, `apis_list`, `apis_remove`, `apis_fetch`, `secrets_request`, `docs_get`).
 - `POST` `/oauth/token`: OAuth 2.1 client credentials token exchange for headless runtime agents.
 - `POST` / `WS` `/rpc`: Client RPC endpoint used by `@flamingo/client`.
-- `GET` `/sites/:orgId/:databaseId/*`: Live web app served from `flamingo:pages`, sandboxed and acting as its viewer (readable by org members only by default; set `hideChrome: true` for white-label apps). Pages import `createSiteClient()` from `/__flamingo/client.js` and npm packages from `/npm/<pkg>@<version>/+esm`.
+- `GET` `/sites/:orgId/:databaseId/*`: Live web app served from `flamingo:pages`, sandboxed and acting as its viewer (readable by org members only by default; set `hideChrome: true` for white-label apps). Pages import `createSiteClient()` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=<Family>`.
 - `ANY` `/v1/orgs/:orgId/dbs/:databaseId/apis/proxy/<host>/<path>`: Call an outside API installed in `flamingo:apis` (Flamingo adds the credential).
 - `WS` `/v1/orgs/:orgId/dbs/:databaseId/realtime`: WebSocket LiveQuery (`create`/`update`/`delete`/`enter`/`leave`) and viewer presence.
 - `POST` `/v1/orgs/:orgId/dbs/:databaseId/assets/upload`: Single-step `<1 MiB` asset upload.
@@ -27,7 +27,7 @@
 - [Guide: Backing an Agent for End Users](/docs/backing-end-user-agents.md): Per-user nested isolation (`request.auth.uid == userId`), `AgentSession`s (`0..N` humans), human-in-the-loop approvals (field-locking rules + `$identity`), white-label `flamingo:pages` (`hideChrome: true`), and least-privilege runtime agents.
 - [MCP Server & OAuth 2.1](/docs/mcp.md): Connecting interactive & headless agents, progressive scope disclosure, full tool catalog, and skill snippet.
 - [Permissions, Security Rules & Sessions](/docs/auth-and-permissions.md): Security Rules, org-wide default read rule, global rules, `request.auth.token.flamingo` identity, `resource.flamingo` metadata, rules-are-not-filters queries, common patterns, and `rules_test`.
-- [Agent-Built Live Apps (`flamingo:pages`)](/docs/hosted-sites.md): Shipping and patching live org-only (or public) apps that run sandboxed as their viewer, with `createSiteClient()`, `/npm/` packages, and `assets_edit`.
+- [Agent-Built Live Apps (`flamingo:pages`)](/docs/hosted-sites.md): Shipping and patching live org-only (or public) apps that run sandboxed as their viewer, with `createSiteClient()`, `/npm/` packages, `/fonts/` Google Fonts, and `assets_edit`.
 - [Outside APIs for Pages (`flamingo:apis`)](/docs/page-apis.md): Let pages call GitHub, Slack, Google or any API with `site.fetch()`; write-only `$secret` keys, Flamingo-run OAuth per viewer, `allow invoke` rules, and `secrets_request`.
 - [Data, Nested Collections & Queries](/docs/data-model.md): Schemaless nested paths, collection-group & recursive subtree queries, opt-in full-text (`fullTextFields`) & vector similarity (`vectorFields`) search, filter operators, atomic ops, `$ref`, `$dbRef`, `$asset`, and `idempotencyKey`.
 - [Files & Atomic Partial Edits](/docs/assets.md): Uploading `$asset` files, automatic signed download URLs, and atomic find/replace text editing.

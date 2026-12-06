@@ -34,6 +34,7 @@ import { handleMcpRequest } from "./mcp-handler.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { handleApiRequest, hasScope } from "./sites/apis.ts";
 import { handleBundleRequest } from "./sites/bundles.ts";
+import { handleFontsRequest } from "./sites/fonts.ts";
 import { handleNpmRequest } from "./sites/npm.ts";
 import { handleSitePageRequest } from "./sites/pages.ts";
 import { handleSecretRequestPage } from "./sites/secret-requests.ts";
@@ -748,10 +749,12 @@ export async function handleWorkerApiRequest(
     }
 
     // 5. Hosted sites (`flamingo:pages`): shell + sandbox, browser bundles, /npm packages,
-    //    outside APIs (`flamingo:apis`) and their OAuth connections, human-entered secrets.
+    //    /fonts (Google Fonts), outside APIs (`flamingo:apis`) and their OAuth connections,
+    //    human-entered secrets.
     const siteResponse =
       handleBundleRequest(request, url) ??
       (await handleNpmRequest(request, url)) ??
+      (await handleFontsRequest(request, url)) ??
       (await handleSitePageRequest(request, env, url)) ??
       (await handleApiRequest(request, env, url)) ??
       (await handleSecretRequestPage(request, env, url));

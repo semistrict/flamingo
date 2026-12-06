@@ -21,7 +21,7 @@ Stateless Edge Worker (native fetch + capnweb /rpc + createMcpHandler /mcp + /si
   ├── /rpc: Cap'n Web object-capability RPC with promise pipelining (authenticate -> database -> admin/CRUD)
   ├── /mcp: OAuth 2.1-only Streamable HTTP MCP server
   ├── /sites/:tenantId/:databaseId/*: Hosted site shell (holds the viewer's session) framing `flamingo:pages` in an opaque-origin, network-less sandbox (`/sandbox/<sealed token>/*`); the page reaches its database via a Cap'n Web MessagePort bridge to the shell -> `root.site()`
-  ├── /npm/*: jsDelivr npm proxy for sandboxed pages; /__flamingo/{shell,client}.js browser bundles
+  ├── /npm/*, /fonts/*: jsDelivr npm and Google Fonts proxies for sandboxed pages; /__flamingo/{shell,client}.js browser bundles
   ├── /v1/tenants/:t/dbs/:d/apis/*: Outside API proxy (`flamingo:apis`, `$secret` credentials, OAuth connections) + /oauth/apis/callback
   ├── Verifies OAuth 2.1 tokens (`flgo_<tenantId>_...`), API keys (`flg_<tenantId>_...`), or OIDC/JWKS JWTs (`jose`)
   ├── Resolves membership via Workers RPC -> MemberDO.getByName("mem:<tenantId>:<principalId>")
