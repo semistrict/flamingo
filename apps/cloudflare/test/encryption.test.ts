@@ -1,4 +1,4 @@
-import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   createId,
@@ -20,6 +20,7 @@ import {
   advanceKeyringClock,
   customerKey,
   drainAlarms,
+  encryptingOrg,
   installSecretApi,
   interceptDataKeys,
   ISSUER,
@@ -227,8 +228,7 @@ describe("encryption keys", () => {
     expect((await rejection(githubToken())).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
     fakeAws.setKeyState(keyArn, "enabled");
 
-    // The database moves them on its own, with nobody using it. (The runtime may run the alarm
-    // itself, or retry it after the refusal above: wait for the outcome.)
+    // The database moves them on its own, with nobody using it (from its alarm, which the test runs).
     await runScheduledTasksNow(dbStub);
     const legacyLeft = () => runInDurableObject(dbStub, (_i, state) => legacyRows(state.storage.sql));
     for (let i = 0; i < 20 && (await legacyLeft()) > 0; i++) await runScheduledTasksNow(dbStub);
@@ -523,15 +523,16 @@ describe("encryption keys", () => {
     expect((await org.mcp("org_encryption_get")).body.rewrap.pending).toEqual([]);
   });
 
-  it("queues a rolled-back database for a rewrap, since the rollback may restore a key wrapped by a provider the organization left", async () => {
-    const org = await setupOrg("rollback-rewrap");
+  it("queues a rolled-back database for a rewrap, since the rollback may restore a key wrapped by a key the organization left", async () => {
+    const org = await encryptingOrg("rollback-rewrap");
     const { databaseId, dbStub } = await org.createDatabase("rolled-back");
     await installSecretApi(dbStub, org.owner);
-    const checkpoint = await dbStub.createCheckpoint(org.owner, "before the customer key");
-    const [platformRow] = await runInDurableObject(dbStub, (_i, state) =>
+    const checkpoint = await dbStub.createCheckpoint(org.owner, "under the first customer key");
+    const [firstKeyRow] = await runInDurableObject(dbStub, (_i, state) =>
       state.storage.sql.exec<{ key_id: string; provider: string; key_ref: string | null; wrapped: string }>("SELECT key_id, provider, key_ref, wrapped FROM _keys").toArray(),
     );
-    await turnOnCustomerKeyAndSettle(org, dbStub);
+    expect(firstKeyRow).toMatchObject({ provider: "aws-kms", key_ref: org.keyArn });
+    const { keyArn: secondKey } = await turnOnCustomerKeyAndSettle(org, dbStub);
     expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
 
     await dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId);
@@ -539,17 +540,18 @@ describe("encryption keys", () => {
     await runInDurableObject(dbStub, (_i, state) =>
       state.storage.sql.exec(
         "UPDATE _keys SET provider = ?, key_ref = ?, wrapped = ? WHERE key_id = ?",
-        platformRow!.provider,
-        platformRow!.key_ref,
-        platformRow!.wrapped,
-        platformRow!.key_id,
+        firstKeyRow!.provider,
+        firstKeyRow!.key_ref,
+        firstKeyRow!.wrapped,
+        firstKeyRow!.key_id,
       ),
     );
     expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "rewrapping", rewrap: { pending: [{ databaseId }] } });
     await runRewraps(org.orgStub);
-    expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "aws-kms" });
+    expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "aws-kms", key_ref: secondKey });
     await drainAlarms(dbStub);
     expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+    expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
   });
 
   it("refuses to list its keys while a restore is pending, so a rewrap waits for the restored ones", async () => {

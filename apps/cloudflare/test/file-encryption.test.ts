@@ -1,4 +1,4 @@
-import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   doNames,
@@ -22,6 +22,7 @@ import { fakeSsec, useFakeSsec } from "./fake-r2-ssec.ts";
 import {
   advanceKeyringClock,
   drainAlarms,
+  runAlarm,
   encryptingOrg,
   ORIGIN,
   rejection,
@@ -375,7 +376,7 @@ describe("file encryption", () => {
     try {
       for (let round = 0; round === 0 || (await pendingReport()).length > 0; round++) {
         expect(round).toBeLessThan(20);
-        await runDurableObjectAlarm(dbStub);
+        await runAlarm(dbStub);
         await everythingReads();
         if (round === 0) expect(await pendingReport()).toEqual([expect.objectContaining({ databaseId, remainingRows: expect.any(Number) })]);
         // A failed batch is retried after a pause: let it run now.

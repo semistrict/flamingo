@@ -30,7 +30,9 @@ export interface EncryptedTable {
 export const ENCRYPTED_TABLES: readonly EncryptedTable[] = [
   { table: "_records", rowKey: ["path"], columns: ["data_json", "created_by_json", "updated_by_json"] },
   { table: "_change_log", rowKey: ["seq"], columns: ["before_json", "after_json"] },
-  { table: "_idempotency", rowKey: ["key"], columns: ["response_json"] },
+  // The request hash is a digest of the request, document data included: stored sealed, so it
+  // cannot be compared with a guessed document without the data key.
+  { table: "_idempotency", rowKey: ["key"], columns: ["request_hash", "response_json"] },
   { table: "_checkpoints", rowKey: ["checkpoint_id"], columns: ["label", "snapshot_json"] },
   { table: "_sessions", rowKey: ["id"], columns: ["metadata_json"] },
   { table: "_live_subscriptions", rowKey: ["socket_id", "sub_id"], columns: ["query_hash", "filter_json"] },

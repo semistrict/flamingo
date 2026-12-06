@@ -1,8 +1,9 @@
-import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_QUERY_LIMIT,
   doNames,
+  ENCRYPTED_TEMPLATE_NOTICE,
   MAX_QUERY_SCAN_DOCUMENTS,
   type AgentSessionRecord,
   type AuthContext,
@@ -13,19 +14,24 @@ import {
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { DEFAULT_RULES_SOURCE } from "@flamingo/core";
+import { DEFAULT_RULES_SOURCE, HASHED_INDEX_VALUE_TYPE, sha256Hex } from "@flamingo/core";
 import { KEY_REVALIDATE_MS, type DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
 import { cloneDatabase } from "../src/copies.ts";
+import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
 import { fakeAws } from "./fake-aws.ts";
 import {
   advanceKeyringClock,
   drainAlarms,
+  runAlarm,
   encryptingOrg,
   type DbStub,
+  keyRows,
   ORIGIN,
+  recordOrgCalls,
   rejection,
   runRewraps,
+  runScheduledTasksNow,
   setupOrg,
   turnOnCustomerKey,
   useFakeAws,
@@ -82,6 +88,21 @@ function findInStorage(dbStub: DbStub, needle: string) {
 /** How the canary-free columns ended up: columns that are not allowed to hold it, but do. */
 async function leaks(dbStub: DbStub) {
   return (await findInStorage(dbStub, CANARY)).filter((c) => !PLAINTEXT_COLUMNS.has(c));
+}
+
+/** The request hash an idempotent create stores (SHA-256 of the request, document data included). */
+function createRequestHash(collection: string, id: string, data: Record<string, unknown>) {
+  return sha256Hex(JSON.stringify({ op: "create", col: collection, id, rawData: data }));
+}
+
+/** Index entries holding a plain value, and vector entries holding a plain (unsealed) vector. */
+function plainIndexEntries(dbStub: DbStub) {
+  return runInDurableObject(dbStub, (_i, state) => ({
+    values: state.storage.sql
+      .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM _index_entries WHERE val_type != ${HASHED_INDEX_VALUE_TYPE} OR val_num IS NOT NULL`)
+      .one().n,
+    vectors: state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _vector_entries WHERE length(vec_blob) = dimensions * 4").one().n,
+  }));
 }
 
 /** The storage class SQLite keeps each document body in (`text` = plaintext, `blob` = sealed). */
@@ -167,6 +188,8 @@ describe("record data encryption", () => {
     const org = await encryptingOrg("canary");
     const { databaseId, dbStub } = await org.createDatabase("canary-db");
     const owner = org.owner;
+    // Everything the database tells its organization (which is outside the database's key).
+    const orgCalls = await recordOrgCalls(dbStub);
     await dbStub.rulesApply(owner, {
       rules: DEFAULT_RULES_SOURCE,
       indexedFields: [{ match: "notes/{id}", fields: ["tag", "title", "nested.deep"] }],
@@ -213,6 +236,10 @@ describe("record data encryption", () => {
     await dbStub.createAssetIntent(owner, { filename: `${CANARY}.txt`, mimeType: "text/plain", sizeBytes: 10 });
     await dbStub.createSecretRequest(owner, { path: `notes/${id}`, field: "apiKey", label: `label ${CANARY}` });
     await dbStub.createRecord(owner, "flamingo:pages", { route: `/${CANARY}.txt`, contentType: "text/plain", body: CANARY });
+    // A site whose entry page's route is content (there is no page at `/`).
+    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${CANARY}</title></head><body><p>${CANARY}</p></body></html>`;
+    await dbStub.createRecord(owner, "flamingo:pages", { route: `/${CANARY}/index.html`, contentType: "text/html; charset=utf-8", body: html });
+    await runScheduledTasksNow(dbStub);
 
     // Everything reads back as written.
     const read = (await dbStub.getRecord(owner, `notes/${id}`)) as unknown as RecordEnvelope;
@@ -229,7 +256,10 @@ describe("record data encryption", () => {
     expect(overview.assets?.map((a) => a.filename)).toEqual([`${CANARY}.txt`]);
     expect(overview.checkpoints?.find((c) => c.checkpointId === checkpoint.checkpointId)?.label).toBe(`label ${CANARY}`);
     const audit = (await dbStub.queryAuditLog(owner, { action: "pages.publish" })) as AuditLogQueryResponse;
-    expect(audit.entries[0]).toMatchObject({ resourceName: `/${CANARY}.txt`, details: { route: `/${CANARY}.txt` } });
+    expect(audit.entries.map((e) => [e.resourceName, e.details.route])).toEqual([
+      [`/${CANARY}/index.html`, `/${CANARY}/index.html`],
+      [`/${CANARY}.txt`, `/${CANARY}.txt`],
+    ]);
 
     // And nothing but ids and paths holds it in storage (the subscription is still registered).
     const live = await runInDurableObject(dbStub, (_i, state) => ({
@@ -238,6 +268,15 @@ describe("record data encryption", () => {
     }));
     expect(live).toEqual({ subscriptions: 1, sockets: 1 });
     expect(await leaks(dbStub)).toEqual([]);
+    // No digest of content either: the idempotency entry's request hash cannot be checked against a guess.
+    expect(await findInStorage(dbStub, await createRequestHash("notes", id, body))).toEqual([]);
+
+    // Nor does anything it sent its organization hold content: the site's route stays inside.
+    expect(orgCalls.some((c) => c.startsWith("setDatabaseSiteInfo(") && c.includes('"hasSite":true'))).toBe(true);
+    expect(orgCalls.some((c) => c.startsWith("ingestUsageBatch("))).toBe(true);
+    expect(orgCalls.filter((c) => c.includes(CANARY))).toEqual([]);
+    expect(await dbStub.getSiteSummary()).toMatchObject({ hasSite: true, siteRoute: null });
+    expect(await dbStub.siteEntryRoute()).toBe(`/${CANARY}/index.html`);
     ws.close();
     expect(await findInStorage(dbStub, CANARY)).toEqual(expect.arrayContaining(["_records.path", "_index_entries.record_path"]));
     const index = await runInDurableObject(dbStub, (_i, state) =>
@@ -245,6 +284,10 @@ describe("record data encryption", () => {
     );
     expect(index.length).toBeGreaterThan(0);
     expect(index.every((e) => e.val_type === 0 && e.val_num === null && /^[A-Za-z0-9_-]{43}$/.test(e.val_text))).toBe(true);
+    // Vectors are sealed too (a plain vector is exactly `dimensions * 4` bytes).
+    const vectors = await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _vector_entries").one().n);
+    expect(vectors).toBeGreaterThan(0);
+    expect(await plainIndexEntries(dbStub)).toEqual({ values: 0, vectors: 0 });
   });
 
   it("answers the same query suite identically with and without encryption", async () => {
@@ -352,7 +395,11 @@ describe("record data encryption", () => {
     await seedOrders(dbStub, org.ownerId, 600);
     await dbStub.rulesApply(org.owner, ORDER_RULES);
     await drainAlarms(dbStub);
-    await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1" });
+    await dbStub.updateRecord(org.owner, "orders/o00001", { embedding: [1, 0, 0] });
+    expect(await plainIndexEntries(dbStub)).toEqual({ values: expect.any(Number), vectors: 1 });
+    await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1", idempotencyKey: "n1" });
+    const n1Hash = await createRequestHash("notes", "n1", { text: CANARY });
+    expect(await findInStorage(dbStub, n1Hash)).toEqual(["_idempotency.request_hash"]);
     await dbStub.createSession(org.owner, { agentId: org.ownerId, participants: [], metadata: { purpose: CANARY } });
     await dbStub.recordPageLogs(org.owner, [{ level: "warn", message: `before ${CANARY}` }]);
     await dbStub.createCheckpoint(org.owner, `before ${CANARY}`);
@@ -365,6 +412,8 @@ describe("record data encryption", () => {
     expect(await rare()).toEqual({ ids: ["o00000"], indexUsed: "idx_entries_col_field(status)" });
 
     await turnOnCustomerKey(org);
+    // The moment it starts encrypting, no plain index value or vector is left (not even until the rebuild).
+    expect(await plainIndexEntries(dbStub)).toEqual({ values: 0, vectors: 0 });
     const pending = (await org.mcp("org_encryption_get")).body;
     expect(pending).toMatchObject({ status: "encrypting", dataEncryption: { pending: [{ databaseId, lastError: null }] } });
     const remaining = pending.dataEncryption.pending[0]!.remainingRows;
@@ -373,7 +422,7 @@ describe("record data encryption", () => {
     // Before and during the migration, results stay correct; equality lookups scan meanwhile.
     expect(await rare()).toEqual({ ids: ["o00000"], indexUsed: "collection_scan" });
     await dbStub.createRecord(org.owner, "orders", { status: "rare", n: -1 }, { id: "fresh" });
-    await runDurableObjectAlarm(dbStub);
+    await runAlarm(dbStub);
     const mixed = await bodyTypes(dbStub);
     expect(mixed.map((m) => m.t)).toEqual(["blob", "text"]);
     expect(await rare()).toEqual({ ids: ["fresh", "o00000"], indexUsed: "collection_scan" });
@@ -384,6 +433,15 @@ describe("record data encryption", () => {
     expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 602 }]);
     expect(await rare()).toEqual({ ids: ["fresh", "o00000"], indexUsed: "idx_entries_col_field(status)" });
     expect(await leaks(dbStub)).toEqual([]);
+    expect(await findInStorage(dbStub, n1Hash)).toEqual([]);
+    expect(await plainIndexEntries(dbStub)).toEqual({ values: 0, vectors: 0 });
+    const near = (await dbStub.queryRecords(org.owner, q({ collection: "orders", vector: { field: "embedding", values: [1, 0, 0] }, limit: 1 }))) as QueryResponse;
+    expect(near.records.map((r) => r.id)).toEqual(["o00001"]);
+    // A retry is still recognised (and a different request under the same key still refused).
+    expect(((await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1", idempotencyKey: "n1" })) as RecordEnvelope).id).toBe("n1");
+    expect(await rejection(dbStub.createRecord(org.owner, "notes", { text: "other" }, { id: "n1", idempotencyKey: "n1" }))).toMatchObject({
+      code: "IDEMPOTENCY_CONFLICT",
+    });
     expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
     // Everything written before is still there.
     expect(((await dbStub.queryLogs(org.owner, { search: "before" })) as LogsQueryResponse).entries.map((e) => e.message)).toContain(`before ${CANARY}`);
@@ -422,7 +480,7 @@ describe("record data encryption", () => {
     for (let i = 0; i < 200 && frames.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
     expect(frames).toEqual([expect.objectContaining({ op: "error", subId: "s1", code: "ENCRYPTION_KEY_ACCESS_DENIED" })]);
     ws.close();
-    await expect(runDurableObjectAlarm(dbStub)).rejects.toThrow(/ENCRYPTION_KEY_ACCESS_DENIED/);
+    await expect(runAlarm(dbStub)).rejects.toThrow(/ENCRYPTION_KEY_ACCESS_DENIED/);
 
     // Nothing fell back to plaintext, and keys can still move between providers.
     expect(await leaks(dbStub)).toEqual([]);
@@ -432,19 +490,40 @@ describe("record data encryption", () => {
     expect(((await dbStub.getRecord(org.owner, "notes/n1")) as RecordEnvelope | null)?.data).toEqual({ text: CANARY });
   });
 
-  it("rolls back across the moment encryption was turned on without leaving plaintext or a stale index", async () => {
+  it("refuses to roll back to a checkpoint from before it encrypted its data, and rolls back to later ones encrypted", async () => {
     const org = await setupOrg("rollback");
     const { dbStub } = await org.createDatabase("rollback");
     await dbStub.rulesApply(org.owner, ORDER_RULES);
     await dbStub.createRecord(org.owner, "orders", { status: "open", note: CANARY }, { id: "a" });
-    const checkpoint = await dbStub.createCheckpoint(org.owner, "plaintext days");
+    const plaintextDays = await dbStub.createCheckpoint(org.owner, "plaintext days");
 
     await turnOnCustomerKey(org);
     await drainAlarms(dbStub);
+    const encrypted = await dbStub.createCheckpoint(org.owner, "encrypted");
     await dbStub.updateRecord(org.owner, "orders/a", { status: "closed" });
     await dbStub.createRecord(org.owner, "orders", { status: "open", note: "after" }, { id: "b" });
 
-    await dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId);
+    // Rolling back to the plaintext checkpoint would restore the data unencrypted: refused, nothing changes.
+    const refused = await rejection(dbStub.rollbackToCheckpoint(org.owner, plaintextDays.checkpointId));
+    expect(refused).toMatchObject({ code: "INVALID_QUERY", details: { checkpointId: plaintextDays.checkpointId, reason: "checkpoint_before_encryption" } });
+    expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 2 }]);
+    expect(((await dbStub.getRecord(org.owner, "orders/a")) as RecordEnvelope | null)?.data).toMatchObject({ status: "closed" });
+    // A checkpoint that recorded nothing (taken before checkpoints recorded it) counts as from before.
+    await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec("UPDATE _checkpoints SET encrypts_data = NULL WHERE checkpoint_id = ?", encrypted.checkpointId),
+    );
+    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, encrypted.checkpointId))).toMatchObject({ code: "INVALID_QUERY" });
+    await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec("UPDATE _checkpoints SET encrypts_data = 1 WHERE checkpoint_id = ?", encrypted.checkpointId),
+    );
+
+    // The organization going back to the platform key changes nothing: the database still encrypts.
+    await org.mcp("org_encryption_remove");
+    await runRewraps(org.orgStub);
+    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, plaintextDays.checkpointId))).toMatchObject({ code: "INVALID_QUERY" });
+
+    // A checkpoint taken since it encrypts restores, encrypted, with a current index.
+    await dbStub.rollbackToCheckpoint(org.owner, encrypted.checkpointId);
     expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 1 }]);
     const open = (await dbStub.queryRecords(org.owner, q({ collection: "orders", where: { status: "open" }, explain: true }))) as QueryResponse;
     expect([open.records.map((r) => [r.id, r.data.note]), open.explain?.indexUsed]).toEqual([[["a", CANARY]], "idx_entries_col_field(status)"]);
@@ -465,6 +544,39 @@ describe("record data encryption", () => {
     const keyOf = (stub: DbStub) =>
       runInDurableObject(stub, (_i, state) => state.storage.sql.exec<{ key_id: string }>("SELECT key_id FROM _keys").one().key_id);
     expect(await keyOf(cloneStub)).not.toBe(await keyOf(dbStub));
+  });
+
+  it("keeps copies of an encrypting database encrypted within its organization, after the organization removes its key", async () => {
+    const org = await encryptingOrg("copies-after-remove");
+    const { databaseId, dbStub } = await org.createDatabase("source");
+    await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [] });
+    await dbStub.createRecord(org.owner, "orders", { status: "open", note: CANARY }, { id: "a" });
+    await org.mcp("org_encryption_remove");
+    await runRewraps(org.orgStub);
+    expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "platform" });
+
+    // Sharing it as a template says what that means for its contents.
+    const shared = await setDatabaseTemplate(env, org.orgId, databaseId, { title: "Encrypted source" });
+    expect(shared?.notice).toBe(ENCRYPTED_TEMPLATE_NOTICE);
+
+    // A clone and a copy of the template in the same organization: new platform-wrapped keys, still encrypted.
+    const clone = await cloneDatabase(env, org.owner, { databaseId });
+    const fromTemplate = await createDatabase(env, org.owner, { name: "copy", template: `${org.orgId}/${databaseId}` });
+    for (const id of [clone.database.id, fromTemplate.id]) {
+      const copy = env.DATABASE_DO.getByName(doNames.database(org.orgId, id));
+      expect((await keyRows(copy))[0]).toMatchObject({ provider: "platform" });
+      expect(((await copy.getRecord(org.owner, "orders/a")) as RecordEnvelope | null)?.data).toEqual({ status: "open", note: CANARY });
+      expect(await bodyTypes(copy)).toEqual([{ t: "blob", n: 1 }]);
+      expect(await leaks(copy)).toEqual([]);
+      // What it held before the copy (its creation's audit entries) is re-encrypted like any database's.
+      await drainAlarms(copy);
+      expect(await copy.dataEncryptionStatus()).toEqual({ encrypting: true, remainingRows: 0 });
+    }
+
+    // Sharing a database that does not encrypt its data carries no notice.
+    const plainOrg = await setupOrg("copies-plain");
+    const plain = await plainOrg.createDatabase("plain");
+    expect((await setDatabaseTemplate(env, plainOrg.orgId, plain.databaseId, { title: "Plain" }))?.notice).toBeUndefined();
   });
 
   it("has no full-text search once it encrypts its data; vector search keeps working", async () => {

@@ -1,4 +1,4 @@
-import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { generateKeyPair, SignJWT } from "jose";
 import { newHttpBatchRpcSession } from "capnweb";
@@ -18,6 +18,7 @@ import COMMENTS_EXT_MANIFEST from "../../../extensions/comments/manifest.json?ra
 import COMMENTS_EXT_RULES from "../../../extensions/comments/rules.flg?raw";
 import COMMENTS_EXT_GUIDE from "../../../extensions/comments/agent-guide.md?raw";
 import { getBouncerClient } from "../src/bouncer.ts";
+import { dueTasks, holdAlarms, runAlarm } from "./encryption-helpers.ts";
 import { listOrgExtensions } from "../src/extensions.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, SESSION_COOKIE, sessionCookieFrom } from "./fake-bouncer.ts";
@@ -429,11 +430,13 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
 
       /** Run the database's alarm until the index serves `status` lookups (it is rebuilt in batches). */
       const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      // The test runs the alarm (the runtime would run batches set for "now" on its own, at any moment).
+      await holdAlarms(dbStub);
       const untilIndexServes = async () => {
         for (let runs = 0; ; runs++) {
           const res = await query({ status: "rare" }).catch(() => null);
           if (res?.explain?.indexUsed === "idx_entries_col_field(status)") return runs;
-          await runDurableObjectAlarm(dbStub);
+          await runAlarm(dbStub);
         }
       };
 
@@ -2209,8 +2212,10 @@ match /channels/{channelId}/threads/{threadId} {
       globalThis.fetch = origFetch;
     }
 
-    // Backdate expiry & orphan timestamps inside DatabaseDO SQLite and arm alarm immediately
+    // Backdate expiry & orphan timestamps inside DatabaseDO SQLite and make the collection due
+    // (the test runs the alarm itself: the runtime would run one set for "now" on its own).
     const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+    await holdAlarms(dbStub);
     await runInDurableObject(dbStub, async (_instance, state) => {
       const past = Date.now() - 2 * 60 * 60 * 1000;
       state.storage.sql.exec("UPDATE _assets SET expires_at = ? WHERE id = ?", past, abandonedId);
@@ -2219,11 +2224,9 @@ match /channels/{channelId}/threads/{threadId} {
         "INSERT OR REPLACE INTO _scheduled_tasks (id, kind, run_at) VALUES ('asset_gc', 'asset_gc', ?)",
         past,
       );
-      await state.storage.setAlarm(Date.now());
     });
-
-    const ran = await runDurableObjectAlarm(dbStub);
-    expect(ran).toBe(true);
+    expect(await dueTasks(dbStub)).toContain("asset_gc");
+    await runAlarm(dbStub);
 
     // Both R2 objects should now be physically deleted!
     expect(await env.ASSETS_BUCKET.head(abandonedKey)).toBeNull();

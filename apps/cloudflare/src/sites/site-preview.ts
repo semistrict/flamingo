@@ -66,13 +66,19 @@ export async function renderOrServeSitePreview(input: {
   const orgStub = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const state = (await orgStub.getDatabaseSitePreviewState(databaseId)) as DatabaseSitePreviewState | null;
 
-  if (!state || !state.hasSite || !state.siteRoute) {
+  if (!state || !state.hasSite) {
+    throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' does not have a hosted site.`);
+  }
+  const dbStub = env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
+  // A database that encrypts its data does not tell the organization a route derived from its
+  // pages: ask the database itself (the route is used here, never stored).
+  const siteRoute = state.siteRoute ?? (await dbStub.siteEntryRoute());
+  if (!siteRoute) {
     throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' does not have a hosted site.`);
   }
 
   // Always verify the requesting console user is allowed to read the site's entry route.
-  const routePath = state.siteRoute.replace(/^\/+/, "");
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
+  const routePath = siteRoute.replace(/^\/+/, "");
   let resolved;
   try {
     resolved = await dbStub.resolveSitePage(auth, routePath);
@@ -132,7 +138,7 @@ export async function renderOrServeSitePreview(input: {
             auth,
             {
               databaseId,
-              route: state.siteRoute ?? "/",
+              route: siteRoute,
               device: "desktop",
               width: SITE_PREVIEW_WIDTH,
               height: SITE_PREVIEW_HEIGHT,

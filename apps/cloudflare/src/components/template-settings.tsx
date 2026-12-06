@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { Globe, LayoutTemplate, Loader2, Save, Trash2, Users } from "lucide-react";
-import { MAX_TEMPLATE_RECORDS, type DatabaseTemplateInfo } from "@flamingo/protocol";
+import { ENCRYPTED_TEMPLATE_NOTICE, MAX_TEMPLATE_RECORDS, type DatabaseTemplateInfo } from "@flamingo/protocol";
 import { saveInspectorTemplate } from "@/server/inspector-fns.ts";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -16,11 +16,13 @@ interface TemplateSettingsProps {
   databaseId: string;
   databaseName: string;
   totalRecords: number;
+  /** The database encrypts its data with its organization's key (sharing it is shown with its consequence). */
+  encryptsData: boolean;
   initialTemplate: DatabaseTemplateInfo | null;
 }
 
 /** Share a database as a template: org members can then create copies of it from the console. */
-export function TemplateSettings({ databaseId, databaseName, totalRecords, initialTemplate }: TemplateSettingsProps) {
+export function TemplateSettings({ databaseId, databaseName, totalRecords, encryptsData, initialTemplate }: TemplateSettingsProps) {
   const saveTemplateFn = useServerFn(saveInspectorTemplate);
   const [template, setTemplate] = useState(initialTemplate);
   const [title, setTitle] = useState(initialTemplate?.title ?? databaseName);
@@ -93,6 +95,11 @@ export function TemplateSettings({ databaseId, databaseName, totalRecords, initi
               Every signed-in Flamingo user can use this template. Editing the title or description keeps it public;
               stopping sharing removes it for everyone.
             </span>
+          </Alert>
+        )}
+        {encryptsData && (
+          <Alert>
+            <span>{ENCRYPTED_TEMPLATE_NOTICE}</span>
           </Alert>
         )}
         {tooLarge && (

@@ -1,0 +1,110 @@
+import { runInDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { TASK_RETRY_BASE_MS, taskRetryDelay, type ScheduledTasks } from "../src/dos/scheduled-tasks.ts";
+import { dueTasks, holdAlarms, runAlarm, runScheduledTasksNow, setupOrg, type DbStub } from "./encryption-helpers.ts";
+
+/**
+ * A database's scheduled tasks (usage flushes, garbage collection, index rebuilds, re-encryption)
+ * run from its alarm: none is lost by failing, and one failing task never holds the others back.
+ */
+
+type TaskRow = {
+  kind: string;
+  run_at: number;
+  attempts: number;
+  last_error: string | null;
+};
+
+function taskRows(dbStub: DbStub) {
+  return runInDurableObject(dbStub, (_i, state) =>
+    state.storage.sql.exec<TaskRow>("SELECT kind, run_at, attempts, last_error FROM _scheduled_tasks ORDER BY kind").toArray(),
+  );
+}
+
+/** Make the next `times` calls of `method` on the database object throw. */
+function failNext(dbStub: DbStub, method: string, times: number) {
+  return runInDurableObject(dbStub, (instance) => {
+    const target = instance as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const real = Object.getPrototypeOf(target)[method] as (...args: unknown[]) => unknown;
+    let left = times;
+    target[method] = function (this: unknown, ...args: unknown[]) {
+      if (left > 0) {
+        left--;
+        throw new Error(`${method} is unavailable`);
+      }
+      return real.apply(this, args);
+    };
+  });
+}
+
+/** Schedule tasks directly, due `at` (as the database does when it has work for them). */
+function schedule(dbStub: DbStub, kinds: string[], at = 0) {
+  return runInDurableObject(dbStub, (instance) => {
+    const tasks = (instance as unknown as { tasks: ScheduledTasks }).tasks;
+    for (const kind of kinds) tasks.scheduleSync(kind, at);
+  });
+}
+
+describe("scheduled tasks", () => {
+  it("keeps a failed task scheduled with backoff, runs the other due tasks, and retries it until it succeeds", async () => {
+    const org = await setupOrg("tasks-failure");
+    const { dbStub } = await org.createDatabase("tasks");
+    await holdAlarms(dbStub);
+    // Work for two tasks: usage to send to the organization, an expired idempotency entry to delete.
+    await dbStub.createRecord(org.owner, "notes", { text: "a" }, { id: "a", idempotencyKey: "k1" });
+    await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("UPDATE _idempotency SET expires_at = 1"));
+    const outbox = () =>
+      runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _usage_outbox").one().n);
+    expect(await outbox()).toBeGreaterThan(0);
+
+    // The usage flush fails twice (the organization is unreachable), and sorts first.
+    await failNext(dbStub, "flushUsageOutbox", 2);
+    await schedule(dbStub, ["usage_flush", "idempotency_gc"]);
+    const before = Date.now();
+    await runAlarm(dbStub);
+
+    // The flush is still scheduled, for a retry after the first backoff; the other task ran.
+    const idempotency = await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("SELECT 1 FROM _idempotency").toArray().length);
+    expect(idempotency).toBe(0);
+    const [flush] = await taskRows(dbStub);
+    expect(flush).toMatchObject({ kind: "usage_flush", attempts: 1, last_error: "flushUsageOutbox is unavailable" });
+    expect(flush!.run_at).toBeGreaterThanOrEqual(before + TASK_RETRY_BASE_MS);
+    expect(await dueTasks(dbStub)).toEqual([]);
+
+    // The second failure doubles the wait; the third attempt succeeds and removes the task.
+    await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("UPDATE _scheduled_tasks SET run_at = 0"));
+    const second = Date.now();
+    await runAlarm(dbStub);
+    const [again] = await taskRows(dbStub);
+    expect(again).toMatchObject({ kind: "usage_flush", attempts: 2 });
+    expect(again!.run_at).toBeGreaterThanOrEqual(second + taskRetryDelay(2));
+    expect(taskRetryDelay(2)).toBe(2 * TASK_RETRY_BASE_MS);
+
+    await runScheduledTasksNow(dbStub);
+    expect(await outbox()).toBe(0);
+    expect((await taskRows(dbStub)).map((t) => t.kind)).not.toContain("usage_flush");
+  });
+
+  it("keeps a task that was scheduled again while it ran", async () => {
+    const org = await setupOrg("tasks-rescheduled");
+    const { dbStub } = await org.createDatabase("tasks");
+    await holdAlarms(dbStub);
+    // While the garbage collection runs, a write asks for another collection a day from now.
+    const later = Date.now() + 24 * 60 * 60_000;
+    await runInDurableObject(dbStub, (instance) => {
+      const target = instance as unknown as { tasks: ScheduledTasks; runAssetGc(now: number): Promise<unknown> };
+      const real = Object.getPrototypeOf(target).runAssetGc as (now: number) => Promise<unknown>;
+      target.runAssetGc = async function (this: typeof target, now: number) {
+        const result = await real.call(this, now);
+        this.tasks.scheduleSync("asset_gc", later);
+        return result;
+      };
+    });
+    await schedule(dbStub, ["asset_gc"]);
+    await runAlarm(dbStub);
+    const rows = await taskRows(dbStub);
+    expect(rows).toEqual([expect.objectContaining({ kind: "asset_gc", attempts: 0, last_error: null })]);
+    expect(rows[0]!.run_at).toBeLessThanOrEqual(later);
+    expect(rows[0]!.run_at).toBeGreaterThan(Date.now());
+  });
+});

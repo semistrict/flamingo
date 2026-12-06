@@ -27,7 +27,7 @@ In a database whose data key your own key wraps, also its **record data** and it
 | Equality indexes (`indexedFields`) | values are replaced by keyed hashes (HMAC-SHA-256 of the field, the value's type and the value): no value is stored, and lookups hash the queried value the same way |
 | Vector indexes (`vectorFields`) | every stored vector |
 | Change history (LiveQuery and `records_watch` replay) | each change's document before and after |
-| Idempotency | the stored response replayed for a retried request |
+| Idempotency | the hash of each request (a SHA-256 of the request, its document data included, so it is sealed rather than stored as is) and the stored response replayed for a retried request |
 | Checkpoints | the snapshot, and the checkpoint label |
 | Database logs | message, route, actor and details (level, source, code and time stay readable) |
 | Audit log of the database | resource name, actor (name, details) and details |
@@ -52,6 +52,18 @@ What stays visible in object storage: each object's name (which contains the org
 
 What stays readable, so the database can route, order and account for your data without decrypting it: **document ids and paths, collection names, field names declared in `indexedFields`, `vectorFields` or `fullTextFields`, versions, timestamps, owner and session ids, `$ref` edges between documents, sizes and counters**, database roles, the rules bundle (Security Rules source and field settings), installed extensions, member and agent ids and names, file types, sizes and content hashes, and the database's name. Choose ids and collection names accordingly: never put personal or secret data in them.
 
+### What someone who can read the storage still learns
+
+Encryption hides values, not the shape of the data. Someone able to read a database's storage (but not use your key) can still learn:
+
+- **Equality and frequency of indexed values.** An equality index stores a keyed hash of each value: equal values in the same field have equal hashes, so which documents share a value, and how common each value is, shows (the value itself does not). Fields not declared in `indexedFields` leak nothing of this kind.
+- **Field paths** where they are part of the structure: `$ref` edges record the referencing field (`_refs`), and `$secret` values and secret requests record the document path and field they belong to.
+- **Sizes and timing**: each sealed value is a little longer than its plaintext, so approximate document and value sizes show, as do when documents, logs and changes were written.
+- **Plaintext from before encryption, for a while.** Turning encryption on re-encrypts what the database held, but the hosting platform keeps point-in-time history of every database for **30 days**: changes from before encryption stay in that history until it expires (Flamingo refuses to [roll back](#turning-it-on-for-existing-databases) to them, but the platform keeps them). Storage pages freed by the re-encryption may also keep old plaintext bytes until they are reused. Objects in object storage are copied and their plaintext originals deleted.
+- What the organization's records hold about the database ([above](#copies-templates-and-your-organizations-records)).
+
+Digests of content are not stored, with one exception: the SHA-256 of each file's contents, kept to de-duplicate uploads ([Files](#files)). Idempotency request hashes are sealed like other content.
+
 A database whose data key the platform key wraps stores its record data and files encrypted at rest by the hosting platform only.
 
 ### Queries work the same
@@ -69,11 +81,19 @@ The one exception: **full-text search is not available** in a database that encr
 
 A database starts encrypting its data when its data key is first wrapped by your key: at creation if your organization already uses its own key, or when the [rewrap](#6-turn-it-on) moves it to your key. From that moment every new value is encrypted, and the database re-encrypts what it already held, in small batches in the background:
 
-- Everything keeps working meanwhile: encrypted and not-yet-encrypted rows and files are read side by side. Equality queries scan their collection (within the scan cap) until the index has been rebuilt as keyed hashes, which happens as soon as every row is encrypted.
+- Everything keeps working meanwhile: encrypted and not-yet-encrypted rows and files are read side by side. The index's plain values and vectors are deleted the moment the database starts encrypting (with its full-text entries); equality queries scan their collection and vector queries score the documents themselves (within the scan cap) until the index has been rebuilt as keyed hashes and sealed vectors, which happens as soon as every row is encrypted. Every index entry written from then on is in that form, so an interrupted or failing rebuild never leaves plain entries behind.
 - Files are re-encrypted after the rows: each is copied to a new object under its own key, the database switches to it, and the old object is deleted a minute later (requests already reading it can finish). An interrupted batch is retried; nothing is lost. The site's screenshot is deleted and taken again, encrypted, the next time it is shown.
 - `org_encryption_get` shows `status: "encrypting"` and `dataEncryption.pending`: each database still re-encrypting, with `remainingRows` (rows still to re-encrypt, each file counting as one) and the `lastError` of its last attempt (for example when your key refused). When every database is done, `status` is `"active"`.
 
-Encryption is permanent for a database: if your organization goes back to the platform key with `org_encryption_remove`, its data key is rewrapped under the platform key and its data stays encrypted. Restoring a checkpoint taken before encryption was turned on restores its documents encrypted, and rebuilds the index to match.
+Encryption is permanent for a database: if your organization goes back to the platform key with `org_encryption_remove`, its data key is rewrapped under the platform key and its data stays encrypted.
+
+### Copies, templates and your organization's records
+
+- **Copies within your organization encrypt.** A clone of a database that encrypts its data, or a copy of it made from a template in your organization, encrypts its data too, under its own data key, even after your organization has gone back to the platform key.
+- **Templates are an explicit choice to share content.** An owner or developer may share a database that encrypts its data as a template; `database_template_set` then returns a `notice`, and the console shows it before you share. Every copy receives the documents and files decrypted. Copies in your organization encrypt them again, but if the template is made public, a copy in another organization is stored under that organization's settings: without your key, out of reach of revoking it.
+- **What the organization's records hold about a database** (outside the database's key): its id, name, folder, owner and creation time; template settings (title, description) if it is shared; for its hosted site, whether it has one, a revision fingerprint (of page ids, versions and update times) and when it changed, and its entry route only when that is `/` (otherwise none: the console opens the site at `/`, and the site preview asks the database for its route without storing it); re-encryption progress (`remainingRows`, and `lastError`, which carries Flamingo's own error messages and only the code of any other error, since its message could quote stored content); the name of the stored site screenshot (the screenshot itself is stored under the database's key); usage counts by principal and session; the database's place in the rewrap queue; and organization audit log entries about it (created, renamed, moved, cloned, shared as a template, deleted: ids, names and actors).
+
+**Rollbacks stop at the moment encryption was turned on.** A rollback (`database_rollback`) restores the whole database as it was at the checkpoint, so a checkpoint taken before the database started encrypting would bring its data back unencrypted. Each checkpoint records whether the database encrypted its data when it was taken, and a database that encrypts its data refuses to roll back to one that did not (`INVALID_QUERY`, `details: { checkpointId, reason: "checkpoint_before_encryption" }`); checkpoints taken before checkpoints recorded this count as taken before. Roll back to a checkpoint taken since, or write the documents you need back by hand. Rolling back to a checkpoint taken since works as usual, under the data key of the time ([checkpoints and old keys](#rotation)).
 
 ## Set up your own AWS KMS key
 
@@ -189,7 +209,7 @@ Any of these cuts Flamingo off from your key:
 - remove the statement from the key policy;
 - change the role's trust policy, or delete the role.
 
-Each database keeps an unwrapped data key in memory for at most **5 minutes** before unwrapping it again through your key. So within 5 minutes of disabling the key, or of changing the key policy (allow for KMS's own propagation delay), every database stops being able to read `$secret` values and OAuth tokens and to mint or verify `$identity` values, and every database that encrypts its data stops serving it: reads, queries, writes, LiveQuery subscriptions (an `error` frame), `records_watch`, file downloads and uploads, hosted pages and its background work all fail with `ENCRYPTION_KEY_ACCESS_DENIED` (or `ENCRYPTION_KEY_UNAVAILABLE` while AWS cannot be reached) and return no data. Nothing falls back to plaintext, and nothing is written while the key is unusable (failed calls are not logged either, since the log is encrypted too). Deleting a database and moving keys between providers keep working. A trust policy change only stops *new* sessions: temporary credentials Flamingo already holds stay valid for up to 15 minutes, so allow up to 20 minutes for that route.
+Each database keeps an unwrapped data key in memory for at most **5 minutes** before unwrapping it again through your key. So within 5 minutes of disabling the key, or of changing the key policy (allow for KMS's own propagation delay), every database stops being able to read `$secret` values and OAuth tokens and to mint or verify `$identity` values, and every database that encrypts its data stops serving it: reads, queries, writes, LiveQuery subscriptions (an `error` frame), `records_watch`, file downloads and uploads, hosted pages and its background work all fail with `ENCRYPTION_KEY_ACCESS_DENIED` (or `ENCRYPTION_KEY_UNAVAILABLE` while AWS cannot be reached) and return no data. A database that encrypts its data never goes back to storing plaintext: not while the key is revoked, not when your organization moves back to the platform key, not by a rollback (refused to checkpoints from before it encrypted) and not by a copy within your organization. Nothing is written while the key is unusable (failed calls are not logged either, since the log is encrypted too). Deleting a database and moving keys between providers keep working. A trust policy change only stops *new* sessions: temporary credentials Flamingo already holds stay valid for up to 15 minutes, so allow up to 20 minutes for that route.
 
 Restoring access (re-enabling the key, restoring the policy) restores service within the same window; nothing is lost. **Deleting** the key after its waiting period makes everything sealed under it permanently unreadable, Flamingo included.
 

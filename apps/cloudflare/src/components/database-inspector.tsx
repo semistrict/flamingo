@@ -1295,6 +1295,7 @@ export function DatabaseInspector({
                 databaseId={db.id}
                 databaseName={db.name}
                 totalRecords={overview.totalRecords}
+                encryptsData={overview.database.encryptsData}
                 initialTemplate={overview.template}
               />
             </TabsContent>
