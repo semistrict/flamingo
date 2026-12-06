@@ -1,4 +1,5 @@
 import { assertCanManageEncryption, type FlamingoBackend } from "@flamingo/commands";
+import { rollbackDatabase } from "./rollback.ts";
 import {
   createId,
   doNames,
@@ -157,8 +158,10 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       orgStub(auth).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
     databaseCheckpoint: (auth, input) =>
       dbStub(auth, input.databaseId).createCheckpoint(auth, input.label),
-    databaseRollback: (auth, input) =>
-      dbStub(auth, input.databaseId).rollbackToCheckpoint(auth, input.checkpointId),
+    databaseRollback: (auth, input) => {
+      assertDatabaseGrant(auth, input.databaseId);
+      return rollbackDatabase(env, auth, input.databaseId, input.checkpointId);
+    },
     rulesGet: (auth, input) => dbStub(auth, input.databaseId).rulesGet(auth),
     rulesPlan: (auth, input) => dbStub(auth, input.databaseId).rulesPlan(auth, input.bundle),
     rulesApply: (auth, input) =>

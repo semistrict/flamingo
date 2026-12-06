@@ -69,6 +69,7 @@ import { handleSecretRequestPage } from "./sites/secret-requests.ts";
 import {
   ASSET_DOWNLOAD_PATH_PREFIX,
   ASSET_UPLOAD_PATH_PREFIX,
+  notAwaitingUploadError,
   readAssetDownloadToken,
   readAssetUploadToken,
 } from "./asset-urls.ts";
@@ -1052,17 +1053,20 @@ export async function handleWorkerApiRequest(
       }
       const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
       const object = await database.assetObject(payload.target, "upload");
-      let stored: StoredObjectInfo;
+      let stored: StoredObjectInfo | null;
       try {
-        // A stream is stored only if it is exactly `size` bytes long.
-        stored = await assetStore(env).put(object.ref, payload.size === 0 || !request.body ? new Uint8Array(0) : request.body, {
+        // A stream is stored only if it is exactly `size` bytes long, and only if the file has no
+        // object yet: once uploaded, its bytes never change (the record may have committed, and
+        // verified them, while this body streamed in).
+        stored = await assetStore(env).create(object.ref, payload.size === 0 || !request.body ? new Uint8Array(0) : request.body, {
           contentType: object.contentType,
           sizeBytes: payload.size,
         });
       } catch {
-        // A failed write stores nothing: an object an earlier upload of this file stored stays as it was.
+        // A failed write stores nothing.
         throw new FlamingoError("INVALID_QUERY", `Uploaded body did not match expected size (${payload.size} bytes).`);
       }
+      if (!stored) throw notAwaitingUploadError();
       // The file may have moved to a new object while the body streamed in (re-encryption).
       await database.assetUploadStored(payload.target, object.ref.objectKey);
       return new Response(null, { status: 200, headers: { ...corsHeaders, ETag: stored.httpEtag } });

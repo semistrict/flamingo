@@ -454,7 +454,7 @@ describe("record data encryption", () => {
     expect(await leaks(dbStub)).toEqual([]);
   });
 
-  it("refuses reads, writes, LiveQuery and the alarm once the customer key is revoked", async () => {
+  it("refuses reads, writes, LiveQuery and keyed background work once the customer key is revoked", async () => {
     const org = await encryptingOrg("revoked-data");
     const { databaseId, dbStub } = await org.createDatabase("revoked");
     await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1" });
@@ -480,7 +480,8 @@ describe("record data encryption", () => {
     for (let i = 0; i < 200 && frames.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
     expect(frames).toEqual([expect.objectContaining({ op: "error", subId: "s1", code: "ENCRYPTION_KEY_ACCESS_DENIED" })]);
     ws.close();
-    await expect(runAlarm(dbStub)).rejects.toThrow(/ENCRYPTION_KEY_ACCESS_DENIED/);
+    // The alarm runs no task that needs the key (and keeps itself armed: it does not throw).
+    await runAlarm(dbStub);
 
     // Nothing fell back to plaintext, and keys can still move between providers.
     expect(await leaks(dbStub)).toEqual([]);

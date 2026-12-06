@@ -1,7 +1,20 @@
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { TASK_RETRY_BASE_MS, taskRetryDelay, type ScheduledTasks } from "../src/dos/scheduled-tasks.ts";
-import { dueTasks, holdAlarms, runAlarm, runScheduledTasksNow, setupOrg, type DbStub } from "./encryption-helpers.ts";
+import { KEY_REVALIDATE_MS } from "../src/dos/database-keyring.ts";
+import { fakeAws } from "./fake-aws.ts";
+import {
+  advanceKeyringClock,
+  dueTasks,
+  encryptingOrg,
+  holdAlarms,
+  recordOrgCalls,
+  runAlarm,
+  runScheduledTasksNow,
+  setupOrg,
+  useFakeAws,
+  type DbStub,
+} from "./encryption-helpers.ts";
 
 /**
  * A database's scheduled tasks (usage flushes, garbage collection, index rebuilds, re-encryption)
@@ -44,6 +57,8 @@ function schedule(dbStub: DbStub, kinds: string[], at = 0) {
     for (const kind of kinds) tasks.scheduleSync(kind, at);
   });
 }
+
+useFakeAws();
 
 describe("scheduled tasks", () => {
   it("keeps a failed task scheduled with backoff, runs the other due tasks, and retries it until it succeeds", async () => {
@@ -103,8 +118,68 @@ describe("scheduled tasks", () => {
     await schedule(dbStub, ["asset_gc"]);
     await runAlarm(dbStub);
     const rows = await taskRows(dbStub);
-    expect(rows).toEqual([expect.objectContaining({ kind: "asset_gc", attempts: 0, last_error: null })]);
-    expect(rows[0]!.run_at).toBeLessThanOrEqual(later);
-    expect(rows[0]!.run_at).toBeGreaterThan(Date.now());
+    // It runs exactly when it asked to (not at the retry time its run was claimed with).
+    expect(rows).toEqual([{ kind: "asset_gc", run_at: later, attempts: 0, last_error: null }]);
+  });
+
+  it("runs a task that schedules its own next run at the time it asked for, run after run", async () => {
+    const org = await setupOrg("tasks-self-rescheduling");
+    const { dbStub } = await org.createDatabase("tasks");
+    await holdAlarms(dbStub);
+    // An idempotent write: its entry expires in a day, so the collection asks to run again then.
+    await dbStub.createRecord(org.owner, "notes", { text: "a" }, { id: "a", idempotencyKey: "k1" });
+    const expiresAt = await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec<{ at: number }>("SELECT expires_at AS at FROM _idempotency").one().at,
+    );
+    await schedule(dbStub, ["idempotency_gc"]);
+    for (let run = 0; run < 3; run++) {
+      await runAlarm(dbStub);
+      const rows = await taskRows(dbStub);
+      expect(rows.filter((t) => t.kind === "idempotency_gc")).toEqual([
+        { kind: "idempotency_gc", run_at: expiresAt, attempts: 0, last_error: null },
+      ]);
+      // Nothing is due before then: the alarm sleeps until the entry expires.
+      expect(await dueTasks(dbStub)).not.toContain("idempotency_gc");
+      // Something asks for a collection now (running earlier than asked is harmless): it runs again.
+      await schedule(dbStub, ["idempotency_gc"]);
+    }
+  });
+
+  it("runs the tasks that need no key while the data key cannot be loaded, and backs off the others", async () => {
+    const org = await encryptingOrg("tasks-key-refused");
+    const { dbStub } = await org.createDatabase("tasks");
+    // Work for keyless tasks (usage to send, an expired idempotency entry), and an index rebuild, which needs the key.
+    await dbStub.createRecord(org.owner, "notes", { text: "a" }, { id: "a", idempotencyKey: "k1" });
+    await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("UPDATE _idempotency SET expires_at = 1"));
+    const counts = () =>
+      runInDurableObject(dbStub, (_i, state) => ({
+        outbox: state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _usage_outbox").one().n,
+        idempotency: state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _idempotency").one().n,
+      }));
+    expect(await counts()).toEqual({ outbox: expect.any(Number), idempotency: 1 });
+    await schedule(dbStub, ["usage_flush", "idempotency_gc", "reindex"]);
+
+    // The customer revokes the key, and the database's copy of the data key expires.
+    fakeAws.setKeyState(org.keyArn, "access-revoked");
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
+    const orgCalls = await recordOrgCalls(dbStub);
+    const before = Date.now();
+    await runAlarm(dbStub);
+
+    // The keyless tasks ran; the rebuild is pushed back with the scheduler's backoff, with the key's error.
+    expect(await counts()).toEqual({ outbox: 0, idempotency: 0 });
+    const rows = await taskRows(dbStub);
+    expect(rows).toEqual([expect.objectContaining({ kind: "reindex", attempts: 1, last_error: expect.stringContaining("ENCRYPTION_KEY_ACCESS_DENIED") })]);
+    expect(rows[0]!.run_at).toBeGreaterThanOrEqual(before + TASK_RETRY_BASE_MS);
+    // The organization is told, as before.
+    expect(orgCalls.some((c) => c.startsWith("reportDataEncryption(") && c.includes("AccessDeniedException"))).toBe(true);
+
+    // Each further attempt backs off further; once the key is back, the task runs and is done.
+    await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("UPDATE _scheduled_tasks SET run_at = 0"));
+    await runAlarm(dbStub);
+    expect(await taskRows(dbStub)).toEqual([expect.objectContaining({ kind: "reindex", attempts: 2 })]);
+    fakeAws.setKeyState(org.keyArn, "enabled");
+    await runScheduledTasksNow(dbStub);
+    expect(await taskRows(dbStub)).toEqual([]);
   });
 });

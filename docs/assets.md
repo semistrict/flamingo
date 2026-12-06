@@ -30,7 +30,7 @@ A database that encrypts its data ([encryption](../apps/cloudflare/src/docs/encr
 - **Size limit**: uploads to an encrypting database pass through the Worker, so they are bounded by the smallest request body Cloudflare accepts on any plan, 100 MB (Free and Pro; Business 200 MB, Enterprise configurable). `MAX_ENCRYPTED_ASSET_BYTES` (`packages/protocol/src/limits.ts`) is 100,000,000 bytes: a larger intent fails up front with `ASSET_TOO_LARGE`, whose hint says why. Multipart upload through the Worker (which would lift the limit) is not built.
 - **Copies** (clone, template): the source hands the copy a ref with its key; the copy streams the object into its own storage under its own key (or without one, if it does not encrypt).
 - **Turning it on** for a database that already has files: the `encrypt_data` alarm task, after the rows, copies each plaintext object to an encrypted one (`{assetId}.{keyId}`), switches the row in one transaction, and queues the old object in `_object_deletes` (deleted after a 15-minute grace period, so direct presigned URLs issued earlier stay valid until they expire, or 1 hour for a file still awaiting its upload, so a direct upload URL minted earlier cannot leave plaintext behind). Worker-signed URL tokens name the file (`asset` id), not the object, so the Worker resolves the file's current object at request time: download and upload URLs issued before the switch keep working against the encrypted object. An upload already streaming to the old name when the row switches is discarded (`assetUploadStored` deletes it) and answered `VERSION_CONFLICT` (`details.reason: "upload_target_moved"`). Interrupting at any point loses nothing: before the switch the old object is still in use (the copy is rewritten next time), after it the deletion is queued durably. The plaintext site preview is deleted last, and rendered again (encrypted) when next shown. `org_encryption_get` counts each file still to re-encrypt in `remainingRows`.
-- **What stays visible** in object storage: object names (org, database and asset ids, and the data key id), sizes, content types, upload times, and the plaintext SHA-256 used for de-duplication (in `_assets`).
+- **What stays visible** in object storage: object names (org, database and asset ids, and the data key id), sizes, content types and upload times. `_assets.sha256` (used for de-duplication) stays readable in the database: computed by Flamingo for single-step uploads, edits and copies, but for an upload intent the client's declared value, never checked against the bytes.
 
 ## Upload Modes
 
@@ -46,7 +46,8 @@ Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. Binar
      "sha256": "e3b0c442..."
    }
    ```
-   - `DatabaseDO` checks org/database storage quota lease, inserts a `staging` row in `_assets` (`expires_at = now + 15m`), arms the GC alarm, and mints an upload URL bound to the exact `Content-Length` and `Content-Type`: a SigV4 presigned R2 `PUT` via **`aws4fetch`** when R2 S3 credentials are configured and the database does not encrypt its data, otherwise a Worker-signed `PUT /v1/assets/put/:token` (the Worker streams the body into R2, under the object's key for an encrypting database).
+   - `DatabaseDO` checks org/database storage quota lease, inserts a `staging` row in `_assets` (`expires_at = now + 15m`), arms the GC alarm, and mints an upload URL for the declared size and type that can only **create** the file's object, never replace it: a SigV4 presigned R2 `PUT` carrying a signed `If-None-Match: *` (a repeat gets `412 PreconditionFailed`; `Content-Type` and `Content-Length` are sent but not signed, and the commit checks the size) via **`aws4fetch`** when R2 S3 credentials are configured and the database does not encrypt its data, otherwise a Worker-signed `PUT /v1/assets/put/:token` (the Worker streams the body into R2 only while the file awaits its upload, create-only as well, under the object's key for an encrypting database; a repeat fails with `NOT_FOUND`).
+   - **A file's bytes are written once.** The commit below verifies the object (its size, and a hosted page's HTML), so no upload URL may change it afterwards: a repeated `PUT` of the same URL, even one that passed the "awaiting its upload" check just before the record committed, cannot replace what is stored. To change a file, upload a new one. A browser uploading directly to R2 needs the bucket's CORS policy to allow the `If-None-Match` request header.
    - An encrypting database refuses intents over `MAX_ENCRYPTED_ASSET_BYTES` (100 MB) with `ASSET_TOO_LARGE`.
    - Response:
      ```json
@@ -54,11 +55,11 @@ Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. Binar
        "assetId": "ast_01J9X...",
        "status": "staging",
        "uploadUrl": "https://<acct>.r2.cloudflarestorage.com/...",
-       "uploadHeaders": { "Content-Type": "application/pdf", "Content-Length": "4194304" },
+       "uploadHeaders": { "Content-Type": "application/pdf", "Content-Length": "4194304", "If-None-Match": "*" },
        "expiresAt": "2026-12-04T21:15:00.000Z"
      }
      ```
-     *(If `sha256` matches an existing `committed` asset in the same `DatabaseDO`, Flamingo returns `{ assetId, status: "deduplicated" }` with no `uploadUrl`.)*
+     *(If `sha256` matches an existing `committed` asset in the same `DatabaseDO`, Flamingo returns `{ assetId, status: "deduplicated" }` with no `uploadUrl`. The `sha256` of an intent is the client's claim and is not verified against the uploaded bytes.)*
 
 2. **Upload Bytes Directly to R2:** `PUT <uploadUrl>` with exact `uploadHeaders`.
 
@@ -87,7 +88,7 @@ On every `get`, `list`, `records_query`, and LiveQuery event push, Flamingo walk
 }
 ```
 
-- Download URLs are valid for **15 minutes**: presigned R2 GETs via `aws4fetch` when credentials are configured and the object is stored without a customer key, otherwise Worker-signed `GET /v1/assets/get/:token` URLs. The Worker serves those with the object's `Content-Type`, `ETag`, `Last-Modified`, `Accept-Ranges`, single `Range` requests (`206`, or `416` with `Content-Range: bytes */<size>` for a range starting at or beyond the end) and conditional requests, evaluated in HTTP's order (`If-Match` / `If-Unmodified-Since` failing: `412`; then `If-None-Match` / `If-Modified-Since`: `304`), identically whether or not the object is encrypted. `Cache-Control` is `private, max-age=300` for a plain database and `private, no-cache` for one that encrypts its data, so browsers revalidate every use and revoking its key reaches cached copies too (see `content-cache.ts`; hosted pages and the site preview follow the same rule).
+- Download URLs are valid for **15 minutes**: presigned R2 GETs via `aws4fetch` when credentials are configured and the object is stored without a customer key, otherwise Worker-signed `GET /v1/assets/get/:token` URLs. The Worker serves those with the object's `Content-Type`, `ETag`, `Last-Modified`, `Accept-Ranges`, single `Range` requests (`206`, or `416` with `Content-Range: bytes */<size>` for a range starting at or beyond the end) and conditional requests, evaluated in HTTP's order (`If-Match` / `If-Unmodified-Since` failing: `412`; then `If-None-Match` / `If-Modified-Since`: `304`; then `Range`, honoured with `If-Range` only while its validator still matches: a strong `ETag` or the exact `Last-Modified`, else the whole object with `200`), identically whether or not the object is encrypted. `Cache-Control` is `private, max-age=300` for a plain database and `private, no-cache` for one that encrypts its data, so browsers revalidate every use and revoking its key reaches cached copies too (see `content-cache.ts`; hosted pages and the site preview follow the same rule).
 - Asset read authorization is strictly derived from record read authorization; unreferenced or unauthorized assets never receive a signed GET URL.
 
 ## Reference Counting & Orphan Garbage Collection
@@ -103,3 +104,5 @@ On every `get`, `list`, `records_query`, and LiveQuery event push, Flamingo walk
   2. `status = 'orphan' AND orphan_since < now() - graceTTL`
   3. objects queued in `_object_deletes` whose grace period has passed (replaced by re-encryption)
   Deletes objects through `AssetStore.delete(keys)` first (deleting needs no key), then deletes the `_assets` rows inside `transactionSync()` and credits back the org's storage usage.
+
+**Rollbacks do not bring files back.** A rollback (`database_rollback`) restores the database's SQLite state as it was at the checkpoint, `_assets` rows included, but not object storage. Asset GC deletes an orphaned file's object one hour (`graceTTL`) after its last reference is removed, so rolling back to a checkpoint from when a record still referenced that file restores the reference and the file's row without its object: downloads of it answer `NOT_FOUND`, and a hosted page backed by it answers `NOT_FOUND` with a hint to publish it again. Within the hour, nothing is lost. Re-upload the file and point the record at the new one. (Objects that re-encryption replaces are covered differently: a checkpoint that could name them is refused, see [encryption](../apps/cloudflare/src/docs/encryption.md).)

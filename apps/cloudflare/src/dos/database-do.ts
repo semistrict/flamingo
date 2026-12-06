@@ -175,7 +175,7 @@ import {
   type NewObject,
 } from "./database-objects.ts";
 import { contentCacheControl, PLAIN_DOWNLOAD_CACHE_CONTROL } from "../content-cache.ts";
-import type { AssetTarget } from "../asset-urls.ts";
+import { notAwaitingUploadError, type AssetTarget } from "../asset-urls.ts";
 import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow, type StoredRecord } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
@@ -309,6 +309,7 @@ export interface ResolvedSitePage {
   cacheControl: string;
   /** Whether the database encrypts its data (its other responses are cached accordingly). */
   encryptsData: boolean;
+  /** Changes whenever the page's content can (a hash of its document's data). */
   etag: string;
   hideChrome?: boolean;
   themeMode?: PageThemeMode;
@@ -419,6 +420,18 @@ const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "
  * organization's key provider refuses or cannot be reached. `initialize` creates the first key
  * itself, and a retry of it answers without any key.
  */
+/** What a rollback did; `restart`: a restore is armed, and happens when the object restarts. */
+export interface RollbackResult {
+  restored: true;
+  checkpointId: string;
+  bookmark: string;
+  label: string | null;
+  restart: boolean;
+}
+
+/** The kinds of scheduled task (what each does: `DatabaseDO.TASK_KINDS`). */
+type TaskKind = "usage_flush" | "idempotency_gc" | "asset_gc" | "reindex" | "encrypt_data" | "reseal_secrets";
+
 const KEYLESS_ENTRIES = [
   "initialize",
   "purgeAllData",
@@ -515,6 +528,12 @@ export class DatabaseDO extends DurableObject<Env> {
    * enough: if the object restarts before the restore is armed, nothing is restored.
    */
   private restorePending = false;
+  /**
+   * A point-in-time restore is armed for this object's next session: this session's storage is
+   * about to be replaced, so its next entry restarts the object (`ctx.abort()`) instead of serving
+   * anything (a write would be discarded by the restore).
+   */
+  private restoreArmed = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -2726,13 +2745,8 @@ export class DatabaseDO extends DurableObject<Env> {
   ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number; cacheControl: string }> {
     this.getMetaOrThrow();
     const row = this.assetRowSync(target);
-    if (!row || (purpose === "upload" && row.status !== "staging")) {
-      throw new FlamingoError(
-        "NOT_FOUND",
-        purpose === "upload" ? "This file is not awaiting an upload (it expired, or was uploaded already)." : "File not found.",
-        { hint: purpose === "upload" ? "Create a new upload intent (assets_upload with sizeBytes)." : undefined },
-      );
-    }
+    if (purpose === "upload" && row?.status !== "staging") throw notAwaitingUploadError();
+    if (!row) throw new FlamingoError("NOT_FOUND", "File not found.");
     return {
       ref: await this.objects.ref(row),
       contentType: row.mime_type,
@@ -4822,7 +4836,9 @@ export class DatabaseDO extends DurableObject<Env> {
     const route = typeof data.route === "string" ? data.route : cleanRoute;
     const encryptsData = this.dataEncryption.encryptsSync();
     const cacheControl = contentCacheControl(encryptsData, sanitizePrivateCacheControl(data.cacheControl));
-    const etag = `"v${matchedRec.version}-${matchedRec.id}"`;
+    // From everything the response is made of (a page backed by a file names it, and a file's
+    // bytes never change): a version number would not do, since a rollback can reuse one.
+    const etag = `"p-${(await sha256Hex(JSON.stringify(data))).slice(0, 32)}"`;
 
     const hideChrome = data.hideChrome === true;
     const themeMode: PageThemeMode | undefined =
@@ -4923,10 +4939,15 @@ export class DatabaseDO extends DurableObject<Env> {
     return { checkpointId, bookmark, label, createdAt };
   }
 
-  async rollbackToCheckpoint(
-    auth: AuthContext,
-    checkpointId: string,
-  ): Promise<{ restored: true; checkpointId: string; bookmark: string }> {
+  /**
+   * Roll the database back to a checkpoint. Where the platform keeps point-in-time history, this
+   * arms the restore and returns `restart: true`: the restore happens when the object restarts,
+   * which the next entry into this session does (see {@link prepareEntry}); the caller then
+   * records the rollback in the restored session ({@link recordRestoredRollback}: an entry written
+   * here would be restored away). Use `rollbackDatabase` (`rollback.ts`), which does both.
+   * Otherwise (local development) the checkpoint's snapshot is restored here, and recorded.
+   */
+  async rollbackToCheckpoint(auth: AuthContext, checkpointId: string): Promise<RollbackResult> {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     if (!isDatabaseDeveloper(hydrated)) {
@@ -4962,25 +4983,12 @@ export class DatabaseDO extends DurableObject<Env> {
       this.restorePending = false;
       throw err;
     }
-    let armed = false;
+    const result = { restored: true as const, checkpointId, bookmark: row.bookmark, label: row.label ?? null };
     try {
       await this.ctx.storage.onNextSessionRestoreBookmark(row.bookmark);
-      armed = true;
-      this.recordAuditSync({
-        action: "checkpoint.rollback",
-        resourceType: "checkpoint",
-        resourceId: checkpointId,
-        resourceName: row.label ?? checkpointId,
-        actor: this.actorFromAuth(hydrated),
-        details: { bookmark: row.bookmark, ...(row.label ? { label: row.label } : {}) },
-      });
-      // Clear cached site metadata so OrgDO lazily refreshes it after the restored session starts.
-      await this.env.ORG_DO.getByName(doNames.org(meta.orgId))
-        .resetDatabaseSiteInfo(meta.databaseId)
-        .catch(() => {});
-      return { restored: true, checkpointId, bookmark: row.bookmark };
+      this.restoreArmed = true;
+      return { ...result, restart: true };
     } catch (err) {
-      if (armed) throw err;
       // No restore is armed: this session's keys stay (the snapshot fallback below keeps them).
       this.restorePending = false;
       const msg = err instanceof Error ? err.message : String(err);
@@ -5070,17 +5078,34 @@ export class DatabaseDO extends DurableObject<Env> {
       });
       this.cachedRules = null;
       this.startIndexRebuildSync();
-      this.recordAuditSync({
-        action: "checkpoint.rollback",
-        resourceType: "checkpoint",
-        resourceId: checkpointId,
-        resourceName: row.label ?? checkpointId,
-        actor: this.actorFromAuth(hydrated),
-        details: { bookmark: row.bookmark, ...(row.label ? { label: row.label } : {}) },
-      });
+      this.recordRollbackSync(hydrated, result);
       await this.syncSiteSummaryToOrg(meta);
-      return { restored: true, checkpointId, bookmark: row.bookmark };
+      return { ...result, restart: false };
     }
+  }
+
+  /**
+   * In the session a restore started (after {@link rollbackToCheckpoint} returned `restart: true`):
+   * record the rollback, and have the organization refresh the database's site information.
+   */
+  async recordRestoredRollback(auth: AuthContext, rollback: Omit<RollbackResult, "restart">): Promise<void> {
+    const meta = this.assertOrg(auth);
+    this.recordRollbackSync(this.hydrateAuth(auth), rollback);
+    // Clear cached site metadata so OrgDO lazily refreshes it from the restored database.
+    await this.env.ORG_DO.getByName(doNames.org(meta.orgId))
+      .resetDatabaseSiteInfo(meta.databaseId)
+      .catch(() => {});
+  }
+
+  private recordRollbackSync(auth: AuthContext, rollback: Omit<RollbackResult, "restart">): void {
+    this.recordAuditSync({
+      action: "checkpoint.rollback",
+      resourceType: "checkpoint",
+      resourceId: rollback.checkpointId,
+      resourceName: rollback.label ?? rollback.checkpointId,
+      actor: this.actorFromAuth(auth),
+      details: { bookmark: rollback.bookmark, ...(rollback.label ? { label: rollback.label } : {}) },
+    });
   }
 
   /* ----------------------------- Display Name, Summary & Per-DB Audit Log ----------------------------- */
@@ -6462,8 +6487,13 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /* ----------------------------- Entry points ----------------------------- */
 
-  /** Before every entry (see `defineEntryPoints` below): the data keys an encrypting database needs. */
+  /**
+   * Before every entry (see `defineEntryPoints` below): restart the object if a restore is armed
+   * for its next session (nothing this session would do survives the restore), then make usable
+   * the data keys an encrypting database needs.
+   */
   static prepareEntry(db: DatabaseDO): Promise<void> | null {
+    if (db.restoreArmed) db.ctx.abort("Restarting to restore a checkpoint.");
     return db.dataEncryption.prepare();
   }
 
@@ -6486,15 +6516,38 @@ export class DatabaseDO extends DurableObject<Env> {
     db.cleanupSocket(args[0] as WebSocket, false);
   }
 
-  /** The alarm could not make the data keys usable: report it, then fail (the runtime retries it). */
-  static async alarmWithoutKeys(db: DatabaseDO, err: unknown): Promise<never> {
+  /**
+   * The alarm could not make the data keys usable: run the due tasks that need no key, push back
+   * the others with the scheduler's backoff (which keeps the alarm armed for the next attempt), and
+   * report the failure to the organization. It does not throw: the runtime gives up retrying a
+   * failing alarm after a few attempts, and nothing would arm it again.
+   */
+  static async alarmWithoutKeys(db: DatabaseDO, err: unknown): Promise<void> {
+    await db.tasks.runDue({ blocks: (kind) => DatabaseDO.taskKind(kind)?.needsKeys ?? false, error: err });
     await db.reportDataEncryption(errorForOrg(err));
-    throw err;
   }
 
   /* ----------------------------- Scheduled tasks (the alarm) ----------------------------- */
 
-  private scheduleTaskSync(kind: string, runAt: number): void {
+  /**
+   * Every kind of scheduled task the database runs from its alarm: what it does, and whether it
+   * needs the data keys (of a database that encrypts its data). When those cannot be loaded, the
+   * alarm still runs the tasks that need none ({@link alarmWithoutKeys}).
+   */
+  private static readonly TASK_KINDS: Record<TaskKind, { needsKeys: boolean; run(db: DatabaseDO, now: number): unknown }> = {
+    usage_flush: { needsKeys: false, run: (db, now) => db.continueUsageFlush(now) },
+    idempotency_gc: { needsKeys: false, run: (db, now) => db.collectIdempotencySync(now) },
+    asset_gc: { needsKeys: false, run: (db, now) => db.runAssetGc(now) },
+    reindex: { needsKeys: true, run: (db) => db.rebuildStaleIndexesSync() },
+    encrypt_data: { needsKeys: true, run: (db) => db.continueDataEncryption() },
+    reseal_secrets: { needsKeys: true, run: (db) => db.continueLegacyReseal() },
+  };
+
+  private static taskKind(kind: string) {
+    return Object.hasOwn(DatabaseDO.TASK_KINDS, kind) ? DatabaseDO.TASK_KINDS[kind as TaskKind] : null;
+  }
+
+  private scheduleTaskSync(kind: TaskKind, runAt: number): void {
     this.tasks.scheduleSync(kind, runAt);
   }
 
@@ -6504,28 +6557,17 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /** Run one scheduled task (see `ScheduledTasks`: throwing leaves it scheduled for a retry). */
   private async runTask(kind: string, now: number): Promise<void> {
-    switch (kind) {
-      case "usage_flush":
-        if ((await this.flushUsageOutbox()).flushed === USAGE_FLUSH_BATCH) this.scheduleTaskSync("usage_flush", now);
-        return;
-      case "idempotency_gc":
-        this.collectIdempotencySync(now);
-        return;
-      case "asset_gc":
-        await this.runAssetGc(now);
-        return;
-      case "reindex":
-        this.rebuildStaleIndexesSync();
-        return;
-      case "encrypt_data":
-        await this.continueDataEncryption();
-        return;
-      case "reseal_secrets":
-        await this.continueLegacyReseal();
-        return;
-      default:
-        console.error(`Unknown scheduled task '${kind}' dropped.`);
+    const task = DatabaseDO.taskKind(kind);
+    if (!task) {
+      console.error(`Unknown scheduled task '${kind}' dropped.`);
+      return;
     }
+    await task.run(this, now);
+  }
+
+  /** Send the next batch of usage to the organization (alarm task). */
+  private async continueUsageFlush(now: number): Promise<void> {
+    if ((await this.flushUsageOutbox()).flushed === USAGE_FLUSH_BATCH) this.scheduleTaskSync("usage_flush", now);
   }
 
   /** A scheduled task failed (it is retried with backoff): report what the organization shows. */

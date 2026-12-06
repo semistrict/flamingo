@@ -54,17 +54,53 @@ export class R2AssetStore implements AssetStore {
     body: ReadableStream | ArrayBuffer | Uint8Array | string,
     options: { contentType: string; sizeBytes?: number },
   ): Promise<StoredObjectInfo> {
+    return info((await this.#write(ref, body, options, {}))!);
+  }
+
+  async create(
+    ref: StoredObjectRef,
+    body: ReadableStream | ArrayBuffer | Uint8Array | string,
+    options: { contentType: string; sizeBytes?: number },
+  ): Promise<StoredObjectInfo | null> {
+    const stored = await this.#write(ref, body, options, { onlyIf: new Headers({ "If-None-Match": "*" }) });
+    return stored ? info(stored) : null;
+  }
+
+  /** Write the object; `null` when a precondition in `conditions` failed (nothing stored, the body discarded). */
+  async #write(
+    ref: StoredObjectRef,
+    body: ReadableStream | ArrayBuffer | Uint8Array | string,
+    options: { contentType: string; sizeBytes?: number },
+    conditions: Pick<R2PutOptions, "onlyIf">,
+  ): Promise<R2Object | null> {
     const put = (value: ReadableStream | ArrayBuffer | Uint8Array | string) =>
       this.#bucket.put(ref.objectKey, value, {
+        ...conditions,
         httpMetadata: { contentType: options.contentType },
         ...(ref.encryption ? { ssecKey: keyBuffer(ref) } : {}),
       });
-    if (!(body instanceof ReadableStream)) return info(await put(body));
+    if (!(body instanceof ReadableStream)) return put(body);
     if (options.sizeBytes === undefined) throw new TypeError("Storing a stream needs its sizeBytes.");
     // R2 needs a stream's length up front; a stream of another length fails the write.
     const fixed = new FixedLengthStream(options.sizeBytes);
-    const [stored] = await Promise.all([put(fixed.readable), body.pipeTo(fixed.writable)]);
-    return info(stored);
+    const stop = new AbortController();
+    const piped = body.pipeTo(fixed.writable, { signal: stop.signal });
+    // Handled here too, so a failing pipe is never unhandled while the write is awaited.
+    piped.catch(() => undefined);
+    let stored: R2Object | null;
+    try {
+      stored = await put(fixed.readable);
+    } catch (err) {
+      stop.abort();
+      throw err;
+    }
+    if (stored === null) {
+      // Refused before reading it all: drop the rest of the body.
+      stop.abort();
+      return null;
+    }
+    await piped;
+    return stored;
   }
 
   async delete(objectKeys: string[]): Promise<void> {

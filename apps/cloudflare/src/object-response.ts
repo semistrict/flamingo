@@ -12,7 +12,10 @@ import type { StoredObjectRef } from "@flamingo/protocol";
  * 1. `If-Match` (else `If-Unmodified-Since`) failing: `412 Precondition Failed`;
  * 2. `If-None-Match` (else `If-Modified-Since`) failing: `304 Not Modified`;
  * 3. one `Range` (`GET` only): `206 Partial Content`, or `416 Range Not Satisfiable` with
- *    `Content-Range: bytes *\/<size>` when it starts at or beyond the object's end.
+ *    `Content-Range: bytes *\/<size>` when it starts at or beyond the object's end. With
+ *    `If-Range` (§13.1.5), only while its validator still matches the object (an entity tag
+ *    compared strongly, or a date equal to its `Last-Modified`): otherwise the `Range` is ignored
+ *    and the whole object is sent (`200`), never part of content the client did not ask about.
  */
 export async function serveStoredObject(
   store: AssetStore,
@@ -20,8 +23,23 @@ export async function serveStoredObject(
   request: Request,
   headers: Headers,
 ): Promise<Response | null> {
-  const read = await store.get(ref, request.method === "GET" ? { range: request.headers } : {});
+  const ranged = request.method === "GET" && request.headers.has("Range");
+  let read = await store.get(ref, ranged ? { range: request.headers } : {});
+  if (read && ranged && !ifRangeMatches(request.headers.get("If-Range"), read)) {
+    // The validator is stale: the object as a whole (its metadata is only known from a read).
+    void read.body?.cancel();
+    read = await store.get(ref);
+  }
   return read ? storedObjectResponse(read, request, headers) : null;
+}
+
+/** Whether an `If-Range` validator (absent: no condition) still names the object. */
+function ifRangeMatches(validator: string | null, object: StoredObjectInfo): boolean {
+  if (validator === null) return true;
+  const value = validator.trim();
+  if (value.startsWith('"') || value.startsWith("W/")) return !value.startsWith("W/") && !object.httpEtag.startsWith("W/") && value === object.httpEtag;
+  const date = httpDate(value);
+  return date !== null && date === wholeSeconds(object.uploaded);
 }
 
 function storedObjectResponse(read: StoredObjectRead, request: Request, headers: Headers): Response {
