@@ -20,9 +20,12 @@ import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
 import { fakeAws } from "./fake-aws.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
 import { fakeSsec, useFakeSsec } from "./fake-r2-ssec.ts";
+import { sitePreviewObjectKey } from "../src/dos/database-objects.ts";
 import {
   advanceKeyringClock,
+  dueTasks,
   drainAlarms,
+  runScheduledTasksNow,
   runAlarm,
   encryptingOrg,
   ORIGIN,
@@ -676,6 +679,132 @@ describe("file encryption", () => {
     expect(repeated.status).toBe(400);
     await dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "r" });
     expect((await download(await downloadUrl(dbStub, org.owner, "files/r", "file"))).text).toBe(`first ${CANARY}`);
+  });
+
+  it("refuses to roll back to a checkpoint taken before re-encryption finished, whose rows name deleted plaintext objects", async () => {
+    const org = await setupOrg("rollback-reencrypting");
+    const { databaseId, dbStub } = await org.createDatabase("rollback");
+    const assetId = await proxyUpload(org, databaseId, "a.txt", "text/plain", `rolled ${CANARY}`);
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: assetId } }, { id: "a" });
+    const plain = await dbStub.createCheckpoint(org.owner, "plain");
+    await turnOnCustomerKey(org);
+    // Encrypting, but its file is still the plaintext object: re-encryption deletes that object later.
+    const during = await dbStub.createCheckpoint(org.owner, "during re-encryption");
+    await drainAlarms(dbStub);
+    const after = await dbStub.createCheckpoint(org.owner, "after");
+
+    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, during.checkpointId))).toMatchObject({
+      code: "INVALID_QUERY",
+      details: { checkpointId: during.checkpointId, reason: "checkpoint_during_reencryption" },
+    });
+    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, plain.checkpointId))).toMatchObject({
+      details: { reason: "checkpoint_before_encryption" },
+    });
+    // A checkpoint that recorded nothing counts as from before.
+    await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec("UPDATE _checkpoints SET encryption_state = NULL WHERE checkpoint_id = ?", after.checkpointId),
+    );
+    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, after.checkpointId))).toMatchObject({
+      details: { reason: "checkpoint_before_encryption" },
+    });
+    await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec("UPDATE _checkpoints SET encryption_state = 'encrypted' WHERE checkpoint_id = ?", after.checkpointId),
+    );
+    await dbStub.rollbackToCheckpoint(org.owner, after.checkpointId);
+    expect((await download(await downloadUrl(dbStub, org.owner, "files/a", "file"))).text).toBe(`rolled ${CANARY}`);
+  });
+
+  it("leaves a committed file whose object is missing as it is, and reports it, instead of re-encrypting it into nothing", async () => {
+    const org = await setupOrg("missing-source");
+    const { databaseId, dbStub } = await org.createDatabase("missing-source");
+    const lost = await proxyUpload(org, databaseId, "lost.txt", "text/plain", "lost");
+    const kept = await proxyUpload(org, databaseId, "kept.txt", "text/plain", `kept ${CANARY}`);
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: lost } }, { id: "lost" });
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: kept } }, { id: "kept" });
+    const [lostBefore] = await assetRows(dbStub);
+    await env.ASSETS_BUCKET.delete(lostBefore!.object_key);
+
+    await turnOnCustomerKey(org);
+    await drainAlarms(dbStub);
+    await runScheduledTasksNow(dbStub);
+    const [lostAfter, keptAfter] = await assetRows(dbStub);
+    expect(lostAfter).toEqual(lostBefore);
+    expect(keptAfter!.object_key_id).not.toBeNull();
+    const config = (await org.mcp("org_encryption_get")).body as OrgEncryptionConfig;
+    expect(config.status).toBe("encrypting");
+    expect(config.dataEncryption.pending).toEqual([
+      expect.objectContaining({ databaseId, remainingRows: 1, lastError: expect.stringContaining(lost) }),
+    ]);
+
+    // Once the file is gone (its record deleted, the file collected), re-encryption completes.
+    await dbStub.deleteRecord(org.owner, "files/lost");
+    await runAssetGc(dbStub, Date.now() + 2 * 60 * 60_000);
+    await runScheduledTasksNow(dbStub);
+    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
+    expect((await download(await downloadUrl(dbStub, org.owner, "files/kept", "file"))).text).toBe(`kept ${CANARY}`);
+  });
+
+  it("re-encrypts a file whose plaintext name was chosen before the database started encrypting, even after re-encryption finished", async () => {
+    const org = await setupOrg("late-plaintext");
+    const { dbStub } = await org.createDatabase("late");
+    type Internals = {
+      objects: { newAsset(id: string): Promise<{ ref: { objectKey: string; encryption: null }; keyId: null }>; store: R2AssetStore };
+      ctx: DurableObjectState;
+      insertAssetSync(row: Record<string, unknown>): void;
+    };
+    const assetId = `ast_${crypto.randomUUID().replaceAll("-", "")}`;
+    // A write path chose the object's name and key, and is awaiting its write...
+    const object = await runInDurableObject(dbStub, async (instance) => {
+      const db = instance as unknown as Internals;
+      const chosen = await db.objects.newAsset(assetId);
+      await db.objects.store.put(chosen.ref, `late ${CANARY}`, { contentType: "text/plain" });
+      return chosen;
+    });
+    expect(object.keyId).toBeNull();
+    // ...while the database starts encrypting and re-encrypts everything it has.
+    await turnOnCustomerKey(org);
+    await drainAlarms(dbStub);
+    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+    // Then the write registers its plaintext object.
+    await runInDurableObject(dbStub, (instance) => {
+      const db = instance as unknown as Internals;
+      db.ctx.storage.transactionSync(() =>
+        db.insertAssetSync({ id: assetId, object, status: "staged_verified", filename: "late.txt", mimeType: "text/plain", sizeBytes: 13 + CANARY.length, sha256: null, expiresAt: Date.now() + 60_000 }),
+      );
+    });
+    expect(await dueTasks(dbStub)).toContain("encrypt_data");
+    await drainAlarms(dbStub);
+    const [row] = await assetRows(dbStub);
+    expect(row!.object_key_id).toBe(await currentKeyId(dbStub));
+    await expectUnreadableWithoutItsKey(row!.object_key);
+    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+  });
+
+  it("does not keep a plaintext site preview recorded after the database dropped its plaintext preview", async () => {
+    const org = await setupOrg("late-preview");
+    const { databaseId, dbStub } = await org.createDatabase("late-preview");
+    await populate(org, databaseId, dbStub);
+    await dbStub.updateRecord(org.owner, "flamingo:pages/home", { hideChrome: true });
+    // The new render's plaintext write waits while the database starts encrypting and finishes re-encrypting.
+    const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
+    const put = proto.put;
+    let turnedOn = false;
+    proto.put = async function (this: R2Bucket, key: string, ...rest: unknown[]) {
+      if (key.startsWith(`site-previews/${org.orgId}/`) && !turnedOn) {
+        turnedOn = true;
+        await turnOnCustomerKey(org);
+        await drainAlarms(dbStub);
+      }
+      return (put as (...a: unknown[]) => Promise<R2Object>).call(this, key, ...rest);
+    } as R2Bucket["put"];
+    try {
+      expect((await renderPreview(org, databaseId)).status).toBe(200);
+    } finally {
+      proto.put = put;
+    }
+    expect(turnedOn).toBe(true);
+    expect((await previewState(org, databaseId))?.sitePreviewKey).toBeNull();
+    expect(await rawRead(sitePreviewObjectKey(org.orgId, databaseId))).toBeNull();
   });
 
   it("copies files between encrypting and plain databases in both directions", async () => {

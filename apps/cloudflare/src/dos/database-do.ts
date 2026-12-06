@@ -166,7 +166,7 @@ import { addMissingColumns } from "./sql-schema.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
 import { DataCodec, type ColumnCodec } from "./data-codec.ts";
-import { DataEncryption, type DataEncryptionStatus } from "./data-encryption.ts";
+import { DataEncryption, type CheckpointEncryption, type DataEncryptionStatus } from "./data-encryption.ts";
 import {
   DatabaseObjects,
   OBJECT_COLUMN_MIGRATIONS,
@@ -262,7 +262,7 @@ function cancelledImport(token: string): string {
 /** Columns added after a table's first version: `[table, column, type]`. */
 const COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["_live_subscriptions", "after_seq", "INTEGER NOT NULL DEFAULT 0"],
-  ["_checkpoints", "encrypts_data", "INTEGER"],
+  ["_checkpoints", "encryption_state", "TEXT"],
 ];
 
 /** A query's authorized page, before asset expansion. */
@@ -570,6 +570,7 @@ export class DatabaseDO extends DurableObject<Env> {
       org: (orgId) => this.env.ORG_DO.getByName(doNames.org(orgId)),
       hasSite: () =>
         ctx.storage.sql.exec("SELECT 1 FROM _records WHERE collection_path = ? LIMIT 1", RESERVED_PAGES_COLLECTION).toArray().length > 0,
+      scheduleMigrationSync: () => this.scheduleTaskSync("encrypt_data", Date.now()),
     });
     this.codec = new DataCodec({ keys: this.keyring, encrypting: () => this.dataEncryption.encryptsSync() });
     this.records = new RecordStore(ctx.storage.sql, this.codec);
@@ -761,8 +762,8 @@ export class DatabaseDO extends DurableObject<Env> {
           label TEXT,
           snapshot_json TEXT,
           created_at TEXT NOT NULL,
-          -- 1 when the database encrypted its data at the checkpoint's bookmark (NULL: not recorded).
-          encrypts_data INTEGER
+          -- The database's encryption at the checkpoint's bookmark (CheckpointEncryption; NULL: not recorded).
+          encryption_state TEXT
         );
 
         CREATE TABLE IF NOT EXISTS _audit_log (
@@ -2688,7 +2689,8 @@ export class DatabaseDO extends DurableObject<Env> {
       row.expiresAt,
       Date.now(),
     );
-    // Its name and key were chosen before the database started encrypting its data: re-encrypt it.
+    // Its name and key were chosen before an await: if the database encrypts its data by now, the
+    // object is re-encrypted (decided here, in the transaction that registers it).
     if (row.object.keyId === null) this.objects.notePlaintextObjectSync();
     if (row.expiresAt !== null) this.scheduleTaskSync("asset_gc", row.expiresAt);
   }
@@ -4876,9 +4878,9 @@ export class DatabaseDO extends DurableObject<Env> {
         "Only a database owner/developer can create PITR checkpoints.",
       );
     }
-    // Read before the bookmark is taken: if the database encrypted its data then, the bookmark
-    // does too (a rollback to a checkpoint from before it encrypted is refused).
-    const encryptsData = this.dataEncryption.encryptsSync();
+    // Read before the bookmark is taken: if the database encrypted its data (and had re-encrypted
+    // everything) then, the bookmark does too (a rollback to a checkpoint from before is refused).
+    const encryptionState = this.dataEncryption.checkpointStateSync();
     let bookmark: string;
     try {
       bookmark = await this.ctx.storage.getCurrentBookmark();
@@ -4897,13 +4899,13 @@ export class DatabaseDO extends DurableObject<Env> {
     };
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
-        "INSERT INTO _checkpoints (checkpoint_id, bookmark, label, snapshot_json, created_at, encrypts_data) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO _checkpoints (checkpoint_id, bookmark, label, snapshot_json, created_at, encryption_state) VALUES (?, ?, ?, ?, ?, ?)",
         checkpointId,
         bookmark,
         this.columns.checkpointLabel.encodeText(checkpointId, label ?? null),
         this.columns.checkpointSnapshot.encodeJson(checkpointId, snapshot),
         createdAt,
-        encryptsData ? 1 : 0,
+        encryptionState,
       );
       this.recordAuditSync({
         action: "checkpoint.create",
@@ -4931,8 +4933,8 @@ export class DatabaseDO extends DurableObject<Env> {
       );
     }
     const stored = this.ctx.storage.sql
-      .exec<{ bookmark: string; label: SqlStorageValue; snapshot_json: SqlStorageValue; encrypts_data: number | null }>(
-        "SELECT bookmark, label, snapshot_json, encrypts_data FROM _checkpoints WHERE checkpoint_id = ?",
+      .exec<{ bookmark: string; label: SqlStorageValue; snapshot_json: SqlStorageValue; encryption_state: CheckpointEncryption | null }>(
+        "SELECT bookmark, label, snapshot_json, encryption_state FROM _checkpoints WHERE checkpoint_id = ?",
         checkpointId,
       )
       .toArray()[0];
@@ -4940,7 +4942,7 @@ export class DatabaseDO extends DurableObject<Env> {
       throw new FlamingoError("NOT_FOUND", `Checkpoint '${checkpointId}' not found.`);
     }
     // Both ways of restoring (the bookmark, the local snapshot) follow the same rule.
-    this.dataEncryption.assertRestorableSync(checkpointId, stored.encrypts_data === null ? null : stored.encrypts_data === 1);
+    this.dataEncryption.assertRestorableSync(checkpointId, stored.encryption_state);
     const row = {
       bookmark: stored.bookmark,
       label: this.columns.checkpointLabel.decodeText(checkpointId, stored.label),

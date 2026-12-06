@@ -163,6 +163,13 @@ export async function renderOrServeSitePreview(input: {
             keyId: target.keyId,
             previewVersion: expectedVersion,
           });
+          // Written without a key, the database may have started encrypting meanwhile, and already
+          // dropped the plaintext preview it had: if so, this one goes too (it would never be served).
+          // Asked after recording it, so either this sees the database encrypting or its drop sees it.
+          if (target.keyId === null) {
+            const servable = await dbStub.storedSitePreviewObject({ objectKey: target.ref.objectKey, keyId: null });
+            if (!servable) await orgStub.dropPlaintextSitePreview(databaseId);
+          }
           return pngBytes;
         } finally {
           if (inflightRenders.get(inflightKey) === renderPromise) {

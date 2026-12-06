@@ -25,6 +25,17 @@ import type { MetaAccess } from "./database-key-material.ts";
  * (`_object_deletes`). Interrupting at any point loses nothing: before the switch the old object
  * is still the one in use (the copy is simply rewritten next time), after it the queue still
  * holds the old object's deletion.
+ *
+ * **Invariant: an object that the rows of a restorable checkpoint can name is never deleted.** A
+ * point-in-time rollback restores the database's rows but not object storage, so deleting such an
+ * object would leave a restored row naming nothing. Re-encryption keeps it by its checkpoints: a
+ * checkpoint taken before re-encryption completed is not restorable
+ * (`DataEncryption.assertRestorableSync`), and the objects it deletes (the plaintext originals,
+ * and an upload that landed under a name its file has left) are named only by such checkpoints.
+ * A site preview lives in the organization's records, which a database rollback does not restore,
+ * so replacing it never matters here. Known exception, older than encryption: asset GC deletes an
+ * orphaned file's object after its grace period, although a checkpoint from when a record still
+ * referenced it can restore that row.
  */
 
 export const OBJECT_TABLES_SQL = `
@@ -36,8 +47,20 @@ export const OBJECT_TABLES_SQL = `
 
 export const OBJECT_COLUMN_MIGRATIONS = [["_assets", "object_key_id", "TEXT"]] as const;
 
-/** `"1"` while objects written before the database encrypted its data are still to re-encrypt. */
+/**
+ * Set while objects written before the database encrypted its data are still to re-encrypt: the
+ * current pass's {@link MigrationCursor} as JSON (`"1"`, written by earlier versions: a new pass).
+ */
 const FILES_PENDING_META = "file_encryption";
+
+/** Where a pass over the plaintext files stands: the last rowid handled, and the files found without their object. */
+interface MigrationCursor {
+  after: number;
+  missing: string[];
+}
+
+/** At most this many ids of files whose object is missing are named in the error. */
+const MISSING_IDS_REPORTED = 10;
 
 /** Files re-encrypted per batch at most… */
 const MIGRATION_BATCH_OBJECTS = 25;
@@ -97,6 +120,7 @@ export class DatabaseObjects {
   readonly #scheduleDeletesSync: (at: number) => void;
   readonly #org: (orgId: string) => OrgPreviewAccess;
   readonly #hasSite: () => boolean;
+  readonly #scheduleMigrationSync: () => void;
 
   constructor(deps: {
     env: Env;
@@ -113,6 +137,8 @@ export class DatabaseObjects {
     org(orgId: string): OrgPreviewAccess;
     /** Whether the database has hosted pages (so it may have a site preview). */
     hasSite(): boolean;
+    /** Run the re-encryption ({@link migrateBatch}) soon. */
+    scheduleMigrationSync(): void;
   }) {
     this.store = deps.store;
     this.#env = deps.env;
@@ -125,6 +151,7 @@ export class DatabaseObjects {
     this.#scheduleDeletesSync = deps.scheduleDeletesSync;
     this.#org = deps.org;
     this.#hasSite = deps.hasSite;
+    this.#scheduleMigrationSync = deps.scheduleMigrationSync;
   }
 
   /* ----------------------------- Naming objects and their keys ----------------------------- */
@@ -253,12 +280,18 @@ export class DatabaseObjects {
   /** The database just started encrypting its data: its existing objects (if any) are to be re-encrypted. */
   startMigrationSync(): void {
     const hasFiles = this.#sql.exec("SELECT 1 FROM _assets LIMIT 1").toArray().length > 0;
-    if (hasFiles || this.#hasSite()) this.#meta.set(FILES_PENDING_META, "1");
+    if (hasFiles || this.#hasSite()) this.#meta.set(FILES_PENDING_META, JSON.stringify({ after: 0, missing: [] } satisfies MigrationCursor));
   }
 
-  /** A file was registered stored without a customer key: if the database encrypts its data, re-encrypt it. */
+  /**
+   * A file was registered stored without a customer key (call in the transaction that inserts its
+   * row): its name and key were chosen before an await, during which the database may have started
+   * encrypting its data and even finished re-encrypting. Then it schedules its own re-encryption.
+   */
   notePlaintextObjectSync(): void {
-    if (this.#encrypts()) this.#meta.set(FILES_PENDING_META, "1");
+    if (!this.#encrypts()) return;
+    if (!this.migratingSync()) this.#meta.set(FILES_PENDING_META, JSON.stringify({ after: 0, missing: [] } satisfies MigrationCursor));
+    this.#scheduleMigrationSync();
   }
 
   migratingSync(): boolean {
@@ -271,25 +304,52 @@ export class DatabaseObjects {
     return Math.max(1, this.#sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _assets WHERE object_key_id IS NULL").one().n);
   }
 
-  /** Re-encrypt the next bounded batch of objects. Returns `true` once every object is done. */
+  #cursorSync(): MigrationCursor | null {
+    const raw = this.#meta.get(FILES_PENDING_META);
+    if (raw === null) return null;
+    const parsed = raw.startsWith("{") ? (JSON.parse(raw) as Partial<MigrationCursor>) : {};
+    return { after: parsed.after ?? 0, missing: parsed.missing ?? [] };
+  }
+
+  /**
+   * Re-encrypt the next bounded batch of objects. Returns `true` once every object is done.
+   *
+   * Each pass walks the plaintext files in rowid order. A file whose object is missing although it
+   * is not awaiting its upload is left as it is (re-encrypting it would point its row at an object
+   * that does not exist, and report the file done): at the end of the pass the error names it, the
+   * task is retried with backoff and the organization shows the error as the database's
+   * `lastError`, until the object is back or the file is gone (e.g. its record deleted and the file
+   * collected).
+   */
   async migrateBatch(): Promise<boolean> {
-    if (!this.migratingSync()) return true;
+    const cursor = this.#cursorSync();
+    if (cursor === null) return true;
     if (!this.#encrypts()) {
       this.#meta.delete(FILES_PENDING_META);
       return true;
     }
     const rows = this.#sql
-      .exec<{ id: string; object_key: string; status: string; mime_type: string }>(
-        "SELECT id, object_key, status, mime_type FROM _assets WHERE object_key_id IS NULL ORDER BY rowid LIMIT ?",
+      .exec<PlaintextFile & { rowid: number }>(
+        "SELECT rowid, id, object_key, status, mime_type FROM _assets WHERE object_key_id IS NULL AND rowid > ? ORDER BY rowid LIMIT ?",
+        cursor.after,
         MIGRATION_BATCH_OBJECTS,
       )
       .toArray();
     let bytes = 0;
     for (const row of rows) {
-      bytes += await this.#reencrypt(row);
-      if (bytes >= MIGRATION_BATCH_BYTES) return false;
+      const copied = await this.#reencrypt(row);
+      if (copied === null) cursor.missing.push(row.id);
+      bytes += copied ?? 0;
+      cursor.after = row.rowid;
+      if (bytes >= MIGRATION_BATCH_BYTES) break;
     }
-    if (rows.length === MIGRATION_BATCH_OBJECTS) return false;
+    if (rows.length === MIGRATION_BATCH_OBJECTS || bytes >= MIGRATION_BATCH_BYTES) {
+      this.#meta.set(FILES_PENDING_META, JSON.stringify(cursor));
+      return false;
+    }
+    // The pass is over: the next one starts from the first file again.
+    this.#meta.set(FILES_PENDING_META, JSON.stringify({ after: 0, missing: [] } satisfies MigrationCursor));
+    if (cursor.missing.length > 0) throw missingObjectsError(cursor.missing);
     // Every file is done: the site preview goes too (it is rendered again, encrypted, when next shown).
     const { orgId, databaseId } = this.#scope();
     await this.#org(orgId).dropPlaintextSitePreview(databaseId);
@@ -300,14 +360,19 @@ export class DatabaseObjects {
     });
   }
 
-  /** Copy one plaintext object to an encrypted one and switch its row over. Returns the bytes copied. */
-  async #reencrypt(row: { id: string; object_key: string; status: string; mime_type: string }): Promise<number> {
-    const target = await this.newAsset(row.id);
+  /**
+   * Copy one plaintext object to an encrypted one and switch its row over. Returns the bytes
+   * copied, or `null` when the object is missing although the file is not awaiting its upload (the
+   * row is then left as it is).
+   */
+  async #reencrypt(row: PlaintextFile): Promise<number | null> {
     const source = await this.store.get({ objectKey: row.object_key, encryption: null });
+    // No object: only a file awaiting its upload may have none (the upload goes to the encrypted name from now on).
+    if (!source?.body && row.status !== "staging") return null;
+    const target = await this.newAsset(row.id);
     if (source?.body) {
       await this.store.put(target.ref, source.body, { contentType: row.mime_type, sizeBytes: source.sizeBytes });
     }
-    // No object: an upload still to come goes to the encrypted name from now on.
     const grace = source ? REPLACED_OBJECT_GRACE_MS : PENDING_UPLOAD_GRACE_MS;
     this.#transactionSync(() => {
       const current = this.#sql
@@ -323,4 +388,19 @@ export class DatabaseObjects {
     });
     return source?.sizeBytes ?? 0;
   }
+}
+
+/** A plaintext file, as re-encryption needs it. */
+type PlaintextFile = { id: string; object_key: string; status: string; mime_type: string };
+
+function missingObjectsError(assetIds: string[]): FlamingoError {
+  const named = assetIds.slice(0, MISSING_IDS_REPORTED);
+  return new FlamingoError(
+    "NOT_FOUND",
+    `${assetIds.length} file(s) could not be re-encrypted because their object is missing from storage (${named.join(", ")}${assetIds.length > named.length ? ", …" : ""}); they are left as they are.`,
+    {
+      details: { assetIds: named, missing: assetIds.length },
+      hint: "Upload the files again and point their records at the new files, or delete the records that reference them (unreferenced files are then collected). Re-encryption retries on its own.",
+    },
+  );
 }

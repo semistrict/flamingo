@@ -860,7 +860,8 @@ export class OrgDO extends DurableObject<Env> {
 
   /**
    * Record a database's freshly stored site preview (`keyId`: the data key it is stored under, or
-   * `null`). A previous preview stored under another name (another key) is deleted.
+   * `null`). A previous preview stored under another name (another key) is deleted, and so is this
+   * one if the database no longer has a site (nothing would ever name it).
    */
   async setDatabaseSitePreview(input: {
     databaseId: string;
@@ -887,7 +888,8 @@ export class OrgDO extends DurableObject<Env> {
       updatedAt,
       input.databaseId,
     ).rowsWritten;
-    if (written > 0 && previous && previous !== input.objectKey) await this.deleteSitePreviewObject(previous);
+    if (written === 0) await this.deleteSitePreviewObject(input.objectKey);
+    else if (previous && previous !== input.objectKey) await this.deleteSitePreviewObject(previous);
   }
 
   /**
