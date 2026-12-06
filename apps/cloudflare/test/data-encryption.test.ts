@@ -25,6 +25,7 @@ import {
   type DbStub,
   ORIGIN,
   rejection,
+  runRewraps,
   setupOrg,
   turnOnCustomerKey,
   useFakeAws,
@@ -255,6 +256,8 @@ describe("record data encryption", () => {
     const prepare = async (dbStub: DbStub, owner: AuthContext, ownerId: string) => {
       await seedOrders(dbStub, ownerId, MAX_QUERY_SCAN_DOCUMENTS - 1);
       await dbStub.rulesApply(owner, ORDER_RULES);
+      // A large database finishes indexing for the new field settings from its alarm.
+      await drainAlarms(dbStub);
       for (const [i, embedding] of [[1, 0, 0], [0, 1, 0], [0.9, 0.1, 0]].entries()) {
         await dbStub.updateRecord(owner, `orders/o0000${i}`, { embedding });
       }
@@ -348,6 +351,7 @@ describe("record data encryption", () => {
     const { databaseId, dbStub } = await org.createDatabase("populated");
     await seedOrders(dbStub, org.ownerId, 600);
     await dbStub.rulesApply(org.owner, ORDER_RULES);
+    await drainAlarms(dbStub);
     await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1" });
     await dbStub.createSession(org.owner, { agentId: org.ownerId, participants: [], metadata: { purpose: CANARY } });
     await dbStub.recordPageLogs(org.owner, [{ level: "warn", message: `before ${CANARY}` }]);
@@ -386,7 +390,7 @@ describe("record data encryption", () => {
 
     // It stays encrypted when the organization goes back to the platform key.
     await org.mcp("org_encryption_remove");
-    await runDurableObjectAlarm(org.orgStub);
+    await runRewraps(org.orgStub);
     await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n2" });
     expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 603 }]);
     expect(await leaks(dbStub)).toEqual([]);
@@ -422,7 +426,7 @@ describe("record data encryption", () => {
 
     // Nothing fell back to plaintext, and keys can still move between providers.
     expect(await leaks(dbStub)).toEqual([]);
-    expect(await dbStub.listWrappedKeys()).toHaveLength(1);
+    expect((await dbStub.listWrappedKeys()).keys).toHaveLength(1);
 
     fakeAws.setKeyState(org.keyArn, "enabled");
     expect(((await dbStub.getRecord(org.owner, "notes/n1")) as RecordEnvelope | null)?.data).toEqual({ text: CANARY });

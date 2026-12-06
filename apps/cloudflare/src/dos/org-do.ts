@@ -660,6 +660,10 @@ export class OrgDO extends DurableObject<Env> {
     const folderRow = folderId ? this.assertFolderExistsSync(folderId) : null;
     const resolvedActor = input.actor ?? this.fallbackActor(input.ownerId, input.actorAgent);
 
+    // A provider change while the database's first key is wrapped would not enqueue it (it is not
+    // in the catalog yet): it is checked against this when it joins.
+    const keyGeneration = this.keys.providerGenerationSync();
+
     // Initialize DatabaseDO via Workers RPC first (external I/O outside transactionSync)
     const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, dbId));
     await dbStub.initialize({
@@ -683,7 +687,7 @@ export class OrgDO extends DurableObject<Env> {
       : undefined;
     const finalFolderId = finalFolderRow ? finalFolderRow.id : null;
 
-    this.ctx.storage.transactionSync(() => {
+    const rewrapNeeded = this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
         "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, import_token, import_started_at, has_site) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         dbId,
@@ -707,7 +711,9 @@ export class OrgDO extends DurableObject<Env> {
         },
         nowIso: now,
       });
+      return this.keys.enqueueIfChangedSinceSync(dbId, keyGeneration);
     });
+    if (rewrapNeeded) await this.scheduleAlarm(Date.now());
 
     return {
       database: {
@@ -2494,6 +2500,11 @@ export class OrgDO extends DurableObject<Env> {
   /** A database reports how re-encrypting its existing data stands (shown by `org_encryption_get`). */
   async reportDataEncryption(report: DataEncryptionReport): Promise<void> {
     this.keys.recordDataEncryptionSync(report);
+  }
+
+  /** Queue a database for the rewrap fan-out (before it is rolled back: see `OrgKeyService.enqueueDatabase`). */
+  async enqueueKeyRewrap(databaseId: string): Promise<void> {
+    await this.keys.enqueueDatabase(databaseId);
   }
 
   /** Move a database's data keys to the current provider now (the fan-out does it for every database). */

@@ -55,6 +55,8 @@ export interface StagedAsset {
  * Node runtime implements the same interface.
  */
 export interface FlamingoBackend {
+  /** Refuse (`FORBIDDEN_SCOPE`) unless the caller has the organization `admin` role; `action` says what for. */
+  assertOrgAdmin(auth: AuthContext, action: string): Promise<void>;
   orgOverview(auth: AuthContext): Promise<OrgOverview>;
   orgAuditLog(auth: AuthContext, input: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
   orgThemeGet(auth: AuthContext): Promise<ResolvedOrgTheme>;

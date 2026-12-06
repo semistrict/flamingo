@@ -1,6 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
+  createId,
   doNames,
   type AgentSessionRecord,
   type AuditLogQueryResponse,
@@ -20,14 +21,19 @@ import {
   customerKey,
   drainAlarms,
   installSecretApi,
+  interceptDataKeys,
   ISSUER,
   keyRows,
   ORIGIN,
   readSecret,
   rejection,
   restartFromStorage,
+  runRewraps,
+  runScheduledTasksNow,
   SECRET,
   setupOrg,
+  SYSTEM_ACTOR,
+  turnOnCustomerKeyAndSettle,
   useFakeAws,
 } from "./encryption-helpers.ts";
 
@@ -87,7 +93,56 @@ describe("encryption keys", () => {
       await keyring.ensureReady();
       return { records: records.length, distinct: records.join() !== index.join(), stale, again: keyring.subkeySync("records").join() === records.join() };
     });
-    expect(result).toEqual({ records: 32, distinct: true, stale: expect.stringContaining("ensureReady"), again: true });
+    expect(result).toEqual({ records: 32, distinct: true, stale: expect.stringContaining("could not be confirmed again"), again: true });
+  });
+
+  it("revalidates a key ahead of its window's end, so every entry starts with headroom", async () => {
+    const org = await setupOrg("headroom");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn });
+    const { dbStub } = await org.createDatabase("headroom-db");
+    await dbStub.createRecord(org.owner, "notes", { text: "hi" }, { id: "n1" });
+
+    // Moments before the window ends: the entry confirms access first, instead of starting on a key about to lapse.
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS - 1_000);
+    fakeAws.calls.length = 0;
+    expect(await dbStub.getRecord(org.owner, "notes/n1")).toMatchObject({ data: { text: "hi" } });
+    expect(fakeAws.calls.map((c) => c.operation)).toContain("kms:Decrypt");
+
+    // A provider that cannot be reached right then does not cut the remaining window short.
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS - 1_000);
+    fakeAws.outage = true;
+    expect(await dbStub.getRecord(org.owner, "notes/n1")).toMatchObject({ data: { text: "hi" } });
+    fakeAws.outage = false;
+  });
+
+  it("fails a call whose key access was refused or lapsed partway with the key error, not an internal one", async () => {
+    const org = await setupOrg("lapsed");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn });
+    const { dbStub } = await org.createDatabase("lapsed-db");
+    const subkeyOutcome = () =>
+      runInDurableObject(dbStub, (instance) => {
+        try {
+          (instance as unknown as { keyring: DatabaseKeyring }).keyring.subkeySync("records");
+          return "ok";
+        } catch (err) {
+          return (err as { code?: string }).code ?? "unknown";
+        }
+      });
+    // The window ends during a long call: retryable.
+    await runInDurableObject(dbStub, async (instance) => {
+      const keyring = (instance as unknown as { keyring: DatabaseKeyring }).keyring;
+      await keyring.ensureReady();
+      const start = keyring.clock.now();
+      keyring.clock = { now: () => start + KEY_REVALIDATE_MS + 1 };
+    });
+    const lapsed = await subkeyOutcome();
+    // Meanwhile another entry learns that access was revoked: a call still running sees that refusal.
+    fakeAws.setKeyState(keyArn, "access-revoked");
+    expect((await rejection(dbStub.getRecord(org.owner, "notes/none"))).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
+    const codes = { lapsed, revoked: await subkeyOutcome() };
+    expect(codes).toEqual({ lapsed: "ENCRYPTION_KEY_UNAVAILABLE", revoked: "ENCRYPTION_KEY_ACCESS_DENIED" });
   });
 
   it("keeps secrets sealed before data keys existed readable", async () => {
@@ -113,6 +168,95 @@ describe("encryption keys", () => {
     expect(await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("SELECT key_id FROM _secrets").toArray())).toEqual([
       { key_id: key!.key_id },
     ]);
+  });
+
+  it("moves secrets and OAuth tokens sealed before data keys existed under the customer key, so revoking it covers them", async () => {
+    const org = await setupOrg("legacy-revoked");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn });
+    const { databaseId, dbStub } = await org.createDatabase("legacy-cmk");
+    await installSecretApi(dbStub, org.owner, "Bearer placeholder-0000");
+    const github = (await dbStub.createRecord(
+      org.owner,
+      "flamingo:apis",
+      {
+        hosts: ["api.github.com"],
+        auth: { type: "oauth2", preset: "github", scopes: [], clientId: "Iv1.client", clientSecret: { $secret: "gh_client_secret_xyz" }, tokens: "installer" },
+      },
+      { id: "github" },
+    )) as RecordEnvelope;
+    await dbStub.storeApiConnection(
+      org.owner,
+      "github",
+      "installer",
+      { accessToken: "gho_placeholder", refreshToken: null, expiresAt: null, scopes: [] },
+      apiBinding(parsePageApi(github.data)),
+    );
+    const githubToken = async () =>
+      (await dbStub.planApiCall(org.owner, { host: "api.github.com", path: "/user", method: "GET" })).headers.Authorization;
+
+    // What an earlier version left: values sealed with the key derived straight from SECRETS_KEY.
+    const legacyKey = await deriveSecretsKey("test-secrets-key", org.orgId, databaseId);
+    const secret = await encryptSecret(legacyKey, secretFieldAad("flamingo:apis/example", "auth.headers.Authorization"), SECRET);
+    const tokens = { accessToken: "gho_legacy_token", refreshToken: null, expiresAt: null, scopes: [] };
+    const connection = await encryptSecret(legacyKey, "flamingo:apis/github#connection:installer", JSON.stringify(tokens));
+    const legacyRows = (sql: SqlStorage) =>
+      sql
+        .exec<{ n: number }>(
+          "SELECT (SELECT COUNT(*) FROM _secrets WHERE key_id = 'legacy') + (SELECT COUNT(*) FROM _api_connections WHERE key_id = 'legacy') AS n",
+        )
+        .one().n;
+    // What starting the database does (its constructor), run on the live instance.
+    const startUp = (instance: object) => (instance as unknown as { scheduleLegacyResealSync(): void }).scheduleLegacyResealSync();
+    await runInDurableObject(dbStub, (instance, state) => {
+      const sql = state.storage.sql;
+      sql.exec(
+        "UPDATE _secrets SET key_id = 'legacy', iv = ?, ct = ? WHERE record_path = 'flamingo:apis/example'",
+        secret.iv,
+        secret.ct,
+      );
+      sql.exec("UPDATE _api_connections SET key_id = 'legacy', iv = ?, ct = ?", connection.iv, connection.ct);
+      sql.exec("DELETE FROM _meta WHERE k = 'legacy_secrets_resealed'");
+      startUp(instance);
+    });
+
+    // Even before they move, reading them needs the customer key.
+    fakeAws.setKeyState(keyArn, "access-revoked");
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
+    expect((await rejection(readSecret(dbStub, org.owner))).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
+    expect((await rejection(githubToken())).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
+    fakeAws.setKeyState(keyArn, "enabled");
+
+    // The database moves them on its own, with nobody using it. (The runtime may run the alarm
+    // itself, or retry it after the refusal above: wait for the outcome.)
+    await runScheduledTasksNow(dbStub);
+    const legacyLeft = () => runInDurableObject(dbStub, (_i, state) => legacyRows(state.storage.sql));
+    for (let i = 0; i < 20 && (await legacyLeft()) > 0; i++) await runScheduledTasksNow(dbStub);
+    expect(await legacyLeft()).toBe(0);
+    const [key] = await keyRows(dbStub);
+    expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
+    expect(await githubToken()).toBe("Bearer gho_legacy_token");
+    const keyIds = await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec<{ key_id: string }>("SELECT key_id FROM _secrets UNION SELECT key_id FROM _api_connections").toArray(),
+    );
+    expect(keyIds).toEqual([{ key_id: key!.key_id }]);
+
+    // Revoking the customer key now cuts them off like every other secret.
+    fakeAws.setKeyState(keyArn, "access-revoked");
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
+    expect((await rejection(readSecret(dbStub, org.owner))).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
+    expect((await rejection(githubToken())).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
+
+    // Once none are left, starting the database looks no further than its marker.
+    fakeAws.setKeyState(keyArn, "enabled");
+    const restarted = await runInDurableObject(dbStub, (instance, state) => {
+      startUp(instance);
+      return {
+        marker: state.storage.sql.exec("SELECT v FROM _meta WHERE k = 'legacy_secrets_resealed'").toArray(),
+        tasks: state.storage.sql.exec("SELECT kind FROM _scheduled_tasks WHERE kind = 'reseal_secrets'").toArray(),
+      };
+    });
+    expect(restarted).toEqual({ marker: [{ v: "1" }], tasks: [] });
   });
 
   it("sets, reads and removes a customer key with the org_encryption commands", async () => {
@@ -181,8 +325,8 @@ describe("encryption keys", () => {
 
     // An alias is refused before any call (what it points to could change under wrapped keys).
     fakeAws.calls.length = 0;
-    const badArn = await org.mcp<string>("org_encryption_set", { provider: "aws-kms", keyArn: "alias/mine", roleArn });
-    expect(badArn).toEqual({ isError: true, body: expect.stringContaining("Expected a KMS key ARN") });
+    const badArn = await org.mcp<{ error: { code: string; message: string } }>("org_encryption_set", { provider: "aws-kms", keyArn: "alias/mine", roleArn });
+    expect(badArn).toMatchObject({ isError: true, body: { error: { code: "INVALID_QUERY", message: expect.stringContaining("Expected a KMS key ARN") } } });
     expect(fakeAws.calls).toEqual([]);
   });
 
@@ -279,6 +423,25 @@ describe("encryption keys", () => {
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
   });
 
+  it("answers a retried database initialization without calling the key provider", async () => {
+    const org = await setupOrg("init-retry");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn });
+    const { databaseId, dbStub } = await org.createDatabase("retried");
+    const [key] = await keyRows(dbStub);
+
+    // The retry comes after the key's revalidation window, while the provider is down.
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
+    fakeAws.outage = true;
+    fakeAws.calls.length = 0;
+    expect(await dbStub.initialize({ orgId: org.orgId, databaseId, name: "retried", ownerId: org.ownerId })).toEqual({
+      initialized: true,
+      databaseId,
+    });
+    expect(fakeAws.calls).toEqual([]);
+    expect(await keyRows(dbStub)).toEqual([key]);
+  });
+
   it("rewraps existing databases when the organization changes or removes its key, keeping secrets readable", async () => {
     const org = await setupOrg("rewrap");
     const { databaseId, dbStub } = await org.createDatabase("before-cmk");
@@ -292,7 +455,7 @@ describe("encryption keys", () => {
     expect(set.body.rewrap.pending.map((p) => p.databaseId)).toEqual([databaseId]);
 
     // The fan-out runs from the organization's alarm.
-    expect(await runDurableObjectAlarm(org.orgStub)).toBe(true);
+    await runRewraps(org.orgStub);
     expect(await keyRows(dbStub)).toEqual([{ ...platformKey, provider: "aws-kms", key_ref: keyArn }]);
     // Now under a customer-managed key, the database re-encrypts the data it already held.
     expect((await org.mcp("org_encryption_get")).body).toMatchObject({
@@ -310,16 +473,92 @@ describe("encryption keys", () => {
     // A second customer key, then back to the platform key.
     const second = await customerKey(org.orgId);
     await org.mcp("org_encryption_set", { provider: "aws-kms", ...second });
-    await runDurableObjectAlarm(org.orgStub);
+    await runRewraps(org.orgStub);
     expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "aws-kms", key_ref: second.keyArn });
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
 
     await org.mcp("org_encryption_remove");
-    await runDurableObjectAlarm(org.orgStub);
+    await runRewraps(org.orgStub);
     expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "platform", key_ref: null });
     fakeAws.calls.length = 0;
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
     expect(fakeAws.calls).toEqual([]);
+  });
+
+  it("moves a database created while the organization changes its key, before it is in the organization's catalog", async () => {
+    const org = await setupOrg("create-during-change");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    const databaseId = createId("database");
+    const dbStub = env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId));
+    // The key provider changes right after the organization wrapped the new database's first key.
+    await interceptDataKeys(dbStub, async (orgStub) => {
+      await orgStub.setEncryption({ config: { provider: "aws-kms", keyArn, roleArn }, issuer: ISSUER, actor: SYSTEM_ACTOR });
+    });
+    await org.orgStub.createDatabase({ name: "racing", ownerId: org.ownerId, id: databaseId });
+    expect(await keyRows(dbStub)).toEqual([expect.objectContaining({ provider: "platform" })]);
+
+    expect((await org.mcp("org_encryption_get")).body.rewrap.pending.map((p) => p.databaseId)).toEqual([databaseId]);
+    await runRewraps(org.orgStub);
+    expect(await keyRows(dbStub)).toEqual([expect.objectContaining({ provider: "aws-kms", key_ref: keyArn })]);
+  });
+
+  it("keeps a database queued while its first key is being created, so a provider change cannot miss it", async () => {
+    const org = await setupOrg("first-key-during-change");
+    const { databaseId, dbStub } = await org.createDatabase("first-key");
+    // A database from before data keys: in the catalog, with no key until first use.
+    await runInDurableObject(dbStub, (instance) => (instance as unknown as { keyring: DatabaseKeyring }).keyring.purgeSync());
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    // The provider changes, and the fan-out runs, after the first key was wrapped and before it is stored.
+    await interceptDataKeys(dbStub, async (orgStub) => {
+      await orgStub.setEncryption({ config: { provider: "aws-kms", keyArn, roleArn }, issuer: ISSUER, actor: SYSTEM_ACTOR });
+      await runRewraps(orgStub);
+    });
+    await runInDurableObject(dbStub, (instance) => (instance as unknown as { keyring: DatabaseKeyring }).keyring.ensureReady());
+    expect(await keyRows(dbStub)).toEqual([expect.objectContaining({ provider: "platform" })]);
+
+    expect((await org.mcp("org_encryption_get")).body.rewrap.pending.map((p) => p.databaseId)).toEqual([databaseId]);
+    await runInDurableObject(org.orgStub, (_i, state) => state.storage.sql.exec("UPDATE _key_rewraps SET next_attempt_at = 0"));
+    await runRewraps(org.orgStub);
+    expect(await keyRows(dbStub)).toEqual([expect.objectContaining({ provider: "aws-kms", key_ref: keyArn })]);
+    expect((await org.mcp("org_encryption_get")).body.rewrap.pending).toEqual([]);
+  });
+
+  it("queues a rolled-back database for a rewrap, since the rollback may restore a key wrapped by a provider the organization left", async () => {
+    const org = await setupOrg("rollback-rewrap");
+    const { databaseId, dbStub } = await org.createDatabase("rolled-back");
+    await installSecretApi(dbStub, org.owner);
+    const checkpoint = await dbStub.createCheckpoint(org.owner, "before the customer key");
+    const [platformRow] = await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec<{ key_id: string; provider: string; key_ref: string | null; wrapped: string }>("SELECT key_id, provider, key_ref, wrapped FROM _keys").toArray(),
+    );
+    await turnOnCustomerKeyAndSettle(org, dbStub);
+    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+
+    await dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId);
+    // A point-in-time restore brings back the whole database, its `_keys` too: here, as the checkpoint had them.
+    await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec(
+        "UPDATE _keys SET provider = ?, key_ref = ?, wrapped = ? WHERE key_id = ?",
+        platformRow!.provider,
+        platformRow!.key_ref,
+        platformRow!.wrapped,
+        platformRow!.key_id,
+      ),
+    );
+    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "rewrapping", rewrap: { pending: [{ databaseId }] } });
+    await runRewraps(org.orgStub);
+    expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "aws-kms" });
+    await drainAlarms(dbStub);
+    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+  });
+
+  it("refuses to list its keys while a restore is pending, so a rewrap waits for the restored ones", async () => {
+    const org = await setupOrg("restore-pending");
+    const { dbStub } = await org.createDatabase("restoring");
+    await runInDurableObject(dbStub, (instance) => {
+      (instance as unknown as { restorePending: boolean }).restorePending = true;
+    });
+    expect(await rejection(dbStub.listWrappedKeys())).toMatchObject({ code: "VERSION_CONFLICT", retryable: true });
   });
 
   it("moves a database in use to the new provider when it next unwraps its key", async () => {
@@ -333,7 +572,7 @@ describe("encryption keys", () => {
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
     expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "aws-kms", key_ref: keyArn });
     // The fan-out then has nothing left to do for it; the database re-encrypts its data on its own.
-    await runDurableObjectAlarm(org.orgStub);
+    await runRewraps(org.orgStub);
     await drainAlarms(dbStub);
     expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
   });
@@ -386,7 +625,7 @@ describe("encryption keys", () => {
       keys: state.storage.sql.exec("SELECT provider FROM _keys").toArray(),
     }));
     expect(after).toEqual({
-      meta: ["db_signing_priv_sealed", "db_signing_pub_jwk", "identity_seal_key_sealed", "key_material_sealed"],
+      meta: ["db_signing_priv_sealed", "db_signing_pub_jwk", "identity_seal_key_sealed", "key_material_sealed", "legacy_secrets_resealed"],
       sessions: [{ private_key_jwk: "", sealed: 1 }],
       keys: [{ provider: "platform" }],
     });
@@ -447,10 +686,14 @@ describe("encryption keys", () => {
       const orgId = initial.body.trust.subject.replace(/^org:/, "");
       const { keyArn, roleArn } = await customerKey(orgId);
 
-      // Only admins change it.
+      // Only admins change it, and a member learns that first, whatever they sent.
       const forbidden = await member<Refusal>("PUT", { provider: "aws-kms", keyArn, roleArn });
       expect(forbidden.status).toBe(403);
       expect(forbidden.body.error.code).toBe("FORBIDDEN_SCOPE");
+      const forbiddenMalformed = await member<Refusal>("PUT", { provider: "aws-kms", keyArn: "alias/mine", roleArn });
+      expect(forbiddenMalformed.status).toBe(403);
+      expect(forbiddenMalformed.body.error.code).toBe("FORBIDDEN_SCOPE");
+      expect((await member<Refusal>("DELETE")).body.error.code).toBe("FORBIDDEN_SCOPE");
 
       // The command's own validation runs before any AWS call.
       fakeAws.calls.length = 0;
@@ -463,6 +706,8 @@ describe("encryption keys", () => {
       const untrusted = await admin<Refusal>("PUT", { provider: "aws-kms", keyArn, roleArn: "arn:aws:iam::111122223333:role/not-trusting-flamingo" });
       expect(untrusted.status).toBe(403);
       expect(untrusted.body.error).toMatchObject({ code: "ENCRYPTION_KEY_ACCESS_DENIED", hint: expect.any(String), details: { provider: "aws-kms", keyRef: keyArn } });
+      // The console shows hints verbatim: they name no field paths or tools.
+      expect(untrusted.body.error.hint).not.toMatch(/details\.|org_encryption_/);
       expect((await admin("GET")).body.provider).toBe("platform");
 
       const saved = await admin("PUT", { provider: "aws-kms", keyArn, roleArn });

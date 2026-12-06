@@ -42,6 +42,7 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | `INVALID_QUERY` | 400 | No | Malformed path, query operator, or edit target |
 | `INDEX_REQUIRED` | 400 | No | Reserved for queries that need a composite index (`details.requiredIndex`); not currently returned |
 | `SCAN_LIMIT_EXCEEDED` | 400 | No | Query would read more than 5000 documents. Add `details.suggestedIndexedFields` to the rules bundle's `indexedFields` (`rules_plan` → `rules_apply`), filter by equality on one of `details.indexableFields`, or query a narrower subcollection |
+| `INDEX_REBUILDING` | 503 | Yes | The database is rebuilding its indexes (after you changed `indexedFields`, `fullTextFields` or `vectorFields`, or it started encrypting its data), and this query cannot be answered completely until it finishes: a full-text search, or an equality query over 5,000 documents that the new index will serve. Retry with backoff, usually within seconds to minutes |
 | `DOCUMENT_TOO_LARGE` | 413 | No | Document JSON exceeds the 1 MiB limit |
 | `ASSET_NOT_STAGED` | 422 | No | Referenced `$asset` was not uploaded or its staging intent expired |
 | `QUOTA_EXCEEDED` | 429 | Yes | Organization operation or storage quota exhausted |

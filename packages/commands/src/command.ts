@@ -33,6 +33,12 @@ export interface FlamingoCommand<
   description: string;
   /** Every requirement must hold; a credential with `*` holds them all. */
   requiredScopes: readonly ScopeRequirement[];
+  /**
+   * Checks of the caller beyond its scopes (e.g. an organization role) that need the backend.
+   * They run before the input is validated, so a caller who may not run the command learns
+   * that first, whatever it sent.
+   */
+  authorize?(backend: FlamingoBackend, auth: AuthContext): Promise<void>;
   input: TInput;
   annotations: CommandAnnotations;
   run(backend: FlamingoBackend, auth: AuthContext, input: z.output<TInput>): Promise<TOutput>;
@@ -62,8 +68,9 @@ export function isCommandPermitted(
 }
 
 /**
- * Run `command` for an entrypoint that receives untrusted JSON (MCP validates tool input itself):
- * check the caller's scopes, validate `rawInput` against the command's input schema, then run it.
+ * Run `command` from untrusted JSON, the way every entrypoint does: check the caller's scopes,
+ * then its other permissions (`authorize`), validate `rawInput` against the command's input
+ * schema, then run it. `onValidated` runs just before the command (e.g. to meter the call).
  * Failures are `FlamingoError`s, ready for the canonical error envelope.
  */
 export async function runCommand<TName extends string, TInput extends z.ZodObject, TOutput>(
@@ -71,12 +78,14 @@ export async function runCommand<TName extends string, TInput extends z.ZodObjec
   backend: FlamingoBackend,
   auth: AuthContext,
   rawInput: unknown,
+  options: { onValidated?(input: z.output<TInput>): Promise<void> } = {},
 ): Promise<TOutput> {
   if (!isCommandPermitted(auth, command)) {
     throw new FlamingoError("FORBIDDEN_SCOPE", `This credential may not run ${command.name}.`, {
       details: { command: command.name, requiredScopes: command.requiredScopes },
     });
   }
+  await command.authorize?.(backend, auth);
   const parsed = command.input.safeParse(rawInput ?? {});
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
@@ -88,5 +97,6 @@ export async function runCommand<TName extends string, TInput extends z.ZodObjec
       hint: `Fix the fields in details.issues and retry. ${command.name}'s description lists every field it takes.`,
     });
   }
+  await options.onValidated?.(parsed.data);
   return command.run(backend, auth, parsed.data);
 }

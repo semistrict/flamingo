@@ -20,9 +20,13 @@ describe("@flamingo/commands", () => {
     expect(commandNamed("org_encryption_set").name).toBe("org_encryption_set");
   });
 
-  it("runs a command from untrusted input: scopes first, then the input schema, then the backend", async () => {
+  it("runs a command from untrusted input: scopes, then the caller's role, then the input schema, then the backend", async () => {
     const calls: unknown[] = [];
+    const admins = new Set(["agt_1"]);
     const backend = stubBackend({
+      assertOrgAdmin: async (auth) => {
+        if (!admins.has(auth.uid!)) throw new FlamingoError("FORBIDDEN_SCOPE", "Only organization admins can do that.");
+      },
       orgEncryptionSet: async (_auth, input) => {
         calls.push(input);
         return { provider: "aws-kms" } as never;
@@ -34,10 +38,14 @@ describe("@flamingo/commands", () => {
       keyArn: "arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
       roleArn: "arn:aws:iam::111122223333:role/flamingo",
     };
+    const malformed = { ...input, keyArn: "alias/mine" };
 
     const refusal = (promise: Promise<unknown>) => promise.then(() => null, (err: FlamingoError) => err);
     expect(await refusal(runCommand(set, backend, testAuth(["org:read"]), input))).toMatchObject({ code: "FORBIDDEN_SCOPE" });
-    const invalid = await refusal(runCommand(set, backend, testAuth(), { ...input, keyArn: "alias/mine" }));
+    // A caller without the role is refused for that, whatever it sent.
+    const member = { ...testAuth(), uid: "agt_member" };
+    expect(await refusal(runCommand(set, backend, member, malformed))).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    const invalid = await refusal(runCommand(set, backend, testAuth(), malformed));
     expect(invalid).toMatchObject({ code: "INVALID_QUERY", details: { issues: [{ path: ["keyArn"] }] } });
     expect((invalid as FlamingoError).message).toContain("keyArn: Expected a KMS key ARN");
     expect(calls).toEqual([]);

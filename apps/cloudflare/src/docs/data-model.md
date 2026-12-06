@@ -143,7 +143,7 @@ const tree = await db.queryTree("channels/dev", {
 
 A query reads its candidate documents, filters them with `where`, checks `allow list` on every match, then sorts and paginates. **A query may read at most 5000 candidate documents** (`MAX_QUERY_SCAN_DOCUMENTS`; for vector search, 5000 vectors to score). One that needs more fails with `SCAN_LIMIT_EXCEEDED` instead of returning partial results. LiveQuery subscriptions and `records_watch` count as queries; reading one document by path never does.
 
-Without an index, the candidates are every document in the queried collection (or collection group, or subtree). **Nothing is indexed unless you declare it** with `indexedFields` in the bundle you send to `rules_apply` (existing documents are backfilled):
+Without an index, the candidates are every document in the queried collection (or collection group, or subtree). **Nothing is indexed unless you declare it** with `indexedFields` in the bundle you send to `rules_apply` (existing documents are backfilled in the background, in batches; a small database is done when `rules_apply` returns, a large one shortly after). Until it is done, queries scan instead; a query over 5,000 documents that the new index will serve, and full-text search, fail with the retryable `INDEX_REBUILDING` meanwhile, and vector search scores the documents directly:
 
 ```json
 {

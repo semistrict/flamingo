@@ -158,8 +158,10 @@ import { defineEntryPoints } from "./entry-points.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
 import { DatabaseKeyring, KEY_TABLES_SQL, LEGACY_KEY_ID } from "./database-keyring.ts";
+import { LegacySecrets } from "./legacy-secrets.ts";
+import { IndexRebuild } from "./index-rebuild.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
-import type { WrappedDataKey } from "./org-encryption.ts";
+import type { WrappedDataKey, WrappedDataKeys } from "./org-encryption.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
@@ -172,7 +174,7 @@ import {
   type AssetObjectRow,
   type NewObject,
 } from "./database-objects.ts";
-import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow } from "./record-store.ts";
+import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow, type StoredRecord } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
 import {
   apiBinding,
@@ -402,12 +404,25 @@ interface SubRateState {
 const UNLOGGED_METHODS = new Set(["queryLogs", "watchLogs", "recordPageLogs", "recordApiFailure"]);
 /** Methods serving outside API calls (`flamingo:apis`): their failures are logged as `api`. */
 const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "storeApiConnection", "disconnectApi"]);
+/** How long a failed batch of re-sealing values sealed before data keys waits before it is retried. */
+const LEGACY_RESEAL_RETRY_MS = 5 * 60_000;
+/** How long a failed index rebuild batch waits before it is retried. */
+const INDEX_REBUILD_RETRY_MS = 60_000;
 /**
  * Entries that run without the database's data keys (they read and write nothing encrypted), so
  * moving keys between providers, deleting a database and copy bookkeeping keep working while the
- * organization's key provider refuses or cannot be reached.
+ * organization's key provider refuses or cannot be reached. `initialize` creates the first key
+ * itself, and a retry of it answers without any key.
  */
-const KEYLESS_ENTRIES = ["purgeAllData", "listWrappedKeys", "replaceWrappedKey", "dataEncryptionStatus", "importState", "cancelImport"];
+const KEYLESS_ENTRIES = [
+  "initialize",
+  "purgeAllData",
+  "listWrappedKeys",
+  "replaceWrappedKey",
+  "dataEncryptionStatus",
+  "importState",
+  "cancelImport",
+];
 
 function isAuthContext(value: unknown): value is AuthContext {
   if (!value || typeof value !== "object") return false;
@@ -450,6 +465,8 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly keyring: DatabaseKeyring;
   private readonly keyMaterial: DatabaseKeyMaterial;
   private readonly secretStore: SecretStore;
+  /** Re-sealing values written before data keys existed under the current data key. */
+  private readonly legacySecrets: LegacySecrets;
   /** Whether this database encrypts its data, and re-encrypting existing rows when it starts to. */
   private readonly dataEncryption: DataEncryption;
   /** Its objects in asset storage (files, page files, site preview): names, keys, deletion, re-encryption. */
@@ -457,6 +474,8 @@ export class DatabaseDO extends DurableObject<Env> {
   /** Encodes every column holding document content or user-supplied text. */
   private readonly codec: DataCodec;
   private readonly records: RecordStore;
+  /** Whether the index entries can be used, and rebuilding them in batches when they cannot. */
+  private readonly indexes: IndexRebuild;
   private readonly changeLog: ChangeLog;
   private readonly columns: {
     idempotencyResponse: ColumnCodec;
@@ -480,13 +499,18 @@ export class DatabaseDO extends DurableObject<Env> {
   /** Callers running a copy into this database, with the copy's token. */
   private readonly importers = new WeakMap<AuthContext, string>();
   private readonly logs: DatabaseLogStore;
+  /**
+   * A point-in-time restore is set for this object's next session: the `_keys` this session holds
+   * are about to be replaced, so it does not hand them out for a rewrap.
+   */
+  private restorePending = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.keyring = new DatabaseKeyring({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
-      org: (scope) => env.ORG_DO.getByName(doNames.org(scope.orgId)),
+      org: (scope) => this.env.ORG_DO.getByName(doNames.org(scope.orgId)),
       scope: () => this.getMetaOrThrow(),
       masterSecret: env.SECRETS_KEY,
       onKeyStoredSync: (provider) => this.dataEncryption.noteKeySync(provider),
@@ -497,6 +521,12 @@ export class DatabaseDO extends DurableObject<Env> {
       delete: (key: string) => void ctx.storage.sql.exec("DELETE FROM _meta WHERE k = ?", key),
     };
     this.keyMaterial = new DatabaseKeyMaterial({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      keyring: this.keyring,
+      meta,
+    });
+    this.legacySecrets = new LegacySecrets({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
       keyring: this.keyring,
@@ -528,6 +558,13 @@ export class DatabaseDO extends DurableObject<Env> {
     });
     this.codec = new DataCodec({ keys: this.keyring, encrypting: () => this.dataEncryption.encryptsSync() });
     this.records = new RecordStore(ctx.storage.sql, this.codec);
+    this.indexes = new IndexRebuild({
+      meta,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      records: this.records,
+      expectedFormat: () => this.expectedIndexFormatSync(),
+      reindexRecordSync: (stored) => this.reindexRecordSync(stored),
+    });
     this.changeLog = new ChangeLog(ctx.storage.sql, this.codec);
     const column = (table: string, name: string) => this.codec.column(table, name);
     this.columns = {
@@ -763,6 +800,9 @@ export class DatabaseDO extends DurableObject<Env> {
       } catch {
         this.ftsAvailable = false;
       }
+
+      // Values sealed before data keys existed move under the current data key, from the alarm.
+      this.scheduleLegacyResealSync();
     });
   }
 
@@ -897,11 +937,14 @@ export class DatabaseDO extends DurableObject<Env> {
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
   }): Promise<{ initialized: true; databaseId: string }> {
+    // A retry (the database exists): nothing to create, so no call to the key provider either.
+    if (this.getMetaValue("org_id")) return { initialized: true, databaseId: input.databaseId };
     const now = new Date().toISOString();
     // Creates the database's data key with its organization's provider (external I/O: before the transaction).
     const identityKeys = await this.keyMaterial.generate({ orgId: input.orgId, databaseId: input.databaseId });
-    this.ctx.storage.transactionSync(() => {
-      if (this.getMetaValue("org_id")) return;
+    const created = this.ctx.storage.transactionSync(() => {
+      // A concurrent call initialized it meanwhile.
+      if (this.getMetaValue("org_id")) return false;
       this.setMetaValue("org_id", input.orgId);
       this.setMetaValue("database_id", input.databaseId);
       this.setMetaValue("name", input.name);
@@ -912,9 +955,11 @@ export class DatabaseDO extends DurableObject<Env> {
       this.setMetaValue("quota_hard_limit", "1");
       this.setMetaValue("quota_resets_at", now);
       this.setMetaValue("rules_version", "1");
-      this.setMetaValue("index_format", this.expectedIndexFormatSync());
+      this.indexes.markCurrentSync();
       if (input.importToken) this.setMetaValue("import_token", input.importToken);
       for (const [key, value] of identityKeys) this.setMetaValue(key, value);
+      // A new database has nothing sealed the way values were before data keys existed.
+      this.legacySecrets.markDoneSync();
 
       if (input.ownerId) {
         this.ctx.storage.sql.exec(
@@ -958,10 +1003,11 @@ export class DatabaseDO extends DurableObject<Env> {
         },
         nowIso: now,
       });
+      return true;
     });
 
-    // Request initial quota lease from OrgDO via Workers RPC
-    await this.refreshQuotaLease(input.orgId, input.databaseId, DEFAULT_LEASE_OPS);
+    // Request initial quota lease from OrgDO via Workers RPC (a database without one leases on first use).
+    if (created) await this.refreshQuotaLease(input.orgId, input.databaseId, DEFAULT_LEASE_OPS);
     return { initialized: true, databaseId: input.databaseId };
   }
 
@@ -1975,7 +2021,7 @@ export class DatabaseDO extends DurableObject<Env> {
       const indexSignature = (b: PreparedRulesBundle) =>
         JSON.stringify([b.indexedFields, b.fullTextFields, b.vectorFields]);
       if (indexSignature(cur.bundle) !== indexSignature(next)) {
-        this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'index_format'");
+        this.indexes.markStaleSync();
       }
 
       if (actor) {
@@ -3321,54 +3367,41 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /**
-   * Whether the index entries match the current format and field settings (else queries scan
-   * instead). Stale entries, e.g. built by an older format, are rebuilt from an alarm (once
-   * existing rows are re-encrypted, for a database that just started encrypting its data).
+   * Whether queries may use the index entries. While they are stale (new field settings, an older
+   * format, a database that just started encrypting its data), equality lookups scan and
+   * full-text and vector queries do not use them; the rebuild runs from an alarm (after existing
+   * rows are re-encrypted, for a database that just started encrypting its data).
    */
   private indexesCurrentSync(): boolean {
-    if (this.getMetaValue("index_format") === this.expectedIndexFormatSync()) return true;
+    if (this.indexes.currentSync()) return true;
     if (!this.dataEncryption.migratingSync()) this.scheduleTaskSync("reindex", Date.now());
     return false;
   }
 
-  /** Rebuild every index whose entries are stale; on failure queries keep scanning. */
+  /**
+   * Rebuild the next batch of stale index entries (alarm task, and right after what made them
+   * stale, so a small database is current at once); the rest continues from the alarm. A failed
+   * batch is retried later, and queries keep not using the stale entries meanwhile.
+   */
   private rebuildStaleIndexesSync(): void {
-    if (this.getMetaValue("index_format") === this.expectedIndexFormatSync()) return;
     // Re-encrypting existing rows rebuilds the index once it completes.
     if (this.dataEncryption.migratingSync()) return;
     try {
-      this.ctx.storage.transactionSync(() => this.reindexAllRecordsSync());
+      if (!this.indexes.rebuildBatchSync()) this.scheduleTaskSync("reindex", Date.now());
     } catch (err) {
-      console.error("Index rebuild failed; queries keep scanning until a later rebuild succeeds.", err);
+      console.error("An index rebuild batch failed; it is retried later.", err);
+      this.scheduleTaskSync("reindex", Date.now() + INDEX_REBUILD_RETRY_MS);
     }
   }
 
-  /**
-   * Rebuild the scalar, full-text and vector indexes of every record under the active field
-   * settings, a page of records at a time (bodies never all in memory at once).
-   */
-  private reindexAllRecordsSync(): void {
-    this.ctx.storage.sql.exec("DELETE FROM _index_entries");
-    if (this.ftsAvailable) {
-      this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
+  /** Rewrite one record's scalar, full-text and vector entries under the active field settings. */
+  private reindexRecordSync({ record, collectionName }: StoredRecord): void {
+    this.writeScalarIndexesSync(record.collection, collectionName, record.id, record.path, record.data);
+    try {
+      this.writeSearchAndVectorIndexesSync(record.collection, collectionName, record.path, record.data);
+    } catch {
+      // Ignore records whose existing data does not satisfy a newly added vector schema
     }
-    this.ctx.storage.sql.exec("DELETE FROM _vector_entries");
-
-    const hasher = this.indexHasherSync();
-    for (let after = ""; ; ) {
-      const page = this.records.pageSync(after, 25);
-      if (page.length === 0) break;
-      for (const { record, collectionName } of page) {
-        this.writeScalarIndexesSync(record.collection, collectionName, record.id, record.path, record.data, hasher);
-        try {
-          this.writeSearchAndVectorIndexesSync(record.collection, collectionName, record.path, record.data);
-        } catch {
-          // Ignore records whose existing data does not satisfy a newly added vector schema
-        }
-      }
-      after = page.at(-1)!.record.path;
-    }
-    this.setMetaValue("index_format", this.expectedIndexFormatSync());
   }
 
   private writeRecordIndexesAndRefsSync(
@@ -4064,6 +4097,11 @@ export class DatabaseDO extends DurableObject<Env> {
    * index, an equality index, or the whole scope. Never more than `MAX_QUERY_SCAN_DOCUMENTS`:
    * the SQL reads at most one more, and a query needing more fails (`SCAN_LIMIT_EXCEEDED`)
    * rather than returning part of its matches, since ordering and the rules check need all.
+   *
+   * Stale index entries (being rebuilt) are never used, since they could miss matches: equality
+   * filters scan instead, vector queries score the documents themselves, and full-text queries
+   * fail with the retryable `INDEX_REBUILDING`, as does a scan over the cap that the index would
+   * have narrowed.
    */
   private queryCandidatesSync(
     scope: QueryScope,
@@ -4073,10 +4111,17 @@ export class DatabaseDO extends DurableObject<Env> {
     const indexesCurrent = this.indexesCurrentSync();
     const plan = planIndexLookup(scope, req.where, bundle, indexesCurrent ? this.indexHasherSync() : null);
     const sql = this.ctx.storage.sql;
-    const bounded = <T>(rows: T[], indexUsed: string): T[] => {
-      if (rows.length > MAX_QUERY_SCAN_DOCUMENTS) throw scanLimitExceeded(scope, indexUsed, plan);
+    /** `rebuilding`: the current index would have narrowed these rows (so it is a matter of waiting). */
+    const bounded = <T>(rows: T[], indexUsed: string, rebuilding = false): T[] => {
+      if (rows.length > MAX_QUERY_SCAN_DOCUMENTS) {
+        throw rebuilding ? indexRebuilding(scope, indexUsed) : scanLimitExceeded(scope, indexUsed, plan);
+      }
       return rows;
     };
+
+    if (req.vector && !indexesCurrent) {
+      return this.scoreVectorsWithoutIndexSync(scope, req.vector, (rows, indexUsed) => bounded(rows, indexUsed, true));
+    }
 
     if (req.vector) {
       const { field, values: queryVec, minScore } = req.vector;
@@ -4124,6 +4169,8 @@ export class DatabaseDO extends DurableObject<Env> {
       if (!this.ftsAvailable) {
         throw new FlamingoError("INVALID_QUERY", "Full-text search (FTS5) is not available in this runtime.");
       }
+      // BM25 ranking needs the full-text index itself: a stale one could miss matches.
+      if (!indexesCurrent) throw indexRebuilding(scope, "fts5_bm25");
       const indexUsed = "fts5_bm25";
       const ftsQuery = buildSafeFts5Query(req.search.query);
       if (!ftsQuery) return { candidates: [], scoreByPath: new Map(), indexUsed };
@@ -4151,10 +4198,51 @@ export class DatabaseDO extends DurableObject<Env> {
       return { candidates: this.records.atPathsSync(scoreByPath.keys()), scoreByPath, indexUsed };
     }
 
-    const lookup = plan.lookup?.kind === "field" && !indexesCurrent ? null : plan.lookup;
+    const awaitingIndex = plan.lookup?.kind === "field" && !indexesCurrent;
+    const lookup = awaitingIndex ? null : plan.lookup;
     const { sql: where, params, indexUsed } = candidateRecordsCondition(scope, lookup);
-    const candidates = bounded(this.records.whereSync(where, params, { limit: SCAN_SQL_LIMIT }), indexUsed);
+    const candidates = bounded(this.records.whereSync(where, params, { limit: SCAN_SQL_LIMIT }), indexUsed, awaitingIndex);
     return { candidates, scoreByPath: new Map(), indexUsed };
+  }
+
+  /**
+   * A vector query while the vector entries are stale: score each document of the scope from its
+   * own data, exactly as its entry would (same field settings, same skipped documents).
+   */
+  private scoreVectorsWithoutIndexSync(
+    scope: QueryScope,
+    vector: NonNullable<QueryRequest["vector"]>,
+    bounded: (rows: RecordEnvelope[], indexUsed: string) => RecordEnvelope[],
+  ): { candidates: RecordEnvelope[]; scoreByPath: Map<string, number>; indexUsed: string } {
+    const { field, values: queryVec, minScore } = vector;
+    const { bundle } = this.loadRulesSync();
+    const { sql: where, params, indexUsed } = candidateRecordsCondition(scope, null);
+    const documents = bounded(this.records.whereSync(where, params, { limit: SCAN_SQL_LIMIT }), indexUsed);
+    const scoreByPath = new Map<string, number>();
+    const candidates: RecordEnvelope[] = [];
+    for (const record of documents) {
+      const spec = vectorFieldsFor(bundle.vectorFields, record.path)[field];
+      if (!spec) continue;
+      let values: number[] | null;
+      try {
+        values = extractVectorValue(record.data, field, spec);
+      } catch {
+        continue; // Not indexed either: its data does not satisfy the vector field's schema.
+      }
+      if (!values) continue;
+      if (spec.dimensions !== queryVec.length) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Vector query dimension mismatch on field '${field}': expected ${spec.dimensions}, received ${queryVec.length}.`,
+          { details: { field, expectedDimensions: spec.dimensions, actualDimensions: queryVec.length } },
+        );
+      }
+      const score = computeVectorScore(queryVec, values, spec.metric);
+      if (minScore !== undefined && score < minScore) continue;
+      scoreByPath.set(record.path, score);
+      candidates.push(record);
+    }
+    return { candidates, scoreByPath, indexUsed };
   }
 
   async batch(
@@ -4761,8 +4849,12 @@ export class DatabaseDO extends DurableObject<Env> {
       label: this.columns.checkpointLabel.decodeText(checkpointId, stored.label),
       snapshot: this.columns.checkpointSnapshot.decodeJson<CheckpointSnapshot>(checkpointId, stored.snapshot_json),
     };
+    // The restore brings back `_keys` as they were, possibly wrapped by a provider the organization
+    // has left since: queue the database for a rewrap (first, so a rollback never skips it).
+    await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).enqueueKeyRewrap(meta.databaseId);
     try {
       await this.ctx.storage.onNextSessionRestoreBookmark(row.bookmark);
+      this.restorePending = true;
       this.recordAuditSync({
         action: "checkpoint.rollback",
         resourceType: "checkpoint",
@@ -4813,7 +4905,10 @@ export class DatabaseDO extends DurableObject<Env> {
         }
         // Indexes are rebuilt for the restored documents under the restored field settings.
         this.cachedRules = null;
-        this.reindexAllRecordsSync();
+        this.ctx.storage.sql.exec("DELETE FROM _index_entries");
+        if (this.ftsAvailable) this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
+        this.ctx.storage.sql.exec("DELETE FROM _vector_entries");
+        this.indexes.markStaleSync();
         for (const rl of snap.dbRoles) {
           this.ctx.storage.sql.exec(
             `INSERT INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)`,
@@ -4855,8 +4950,12 @@ export class DatabaseDO extends DurableObject<Env> {
             );
           }
         }
+        // Older checkpoints may hold values sealed before data keys existed.
+        this.legacySecrets.restartSync();
+        this.scheduleLegacyResealSync();
       });
       this.cachedRules = null;
+      this.rebuildStaleIndexesSync();
       this.recordAuditSync({
         action: "checkpoint.rollback",
         resourceType: "checkpoint",
@@ -6161,9 +6260,18 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /* ----------------------------- Data Keys (for OrgDO rewraps) ----------------------------- */
 
-  /** This database's data keys as their providers wrapped them (no key material in the clear). */
-  async listWrappedKeys(): Promise<Array<WrappedDataKey & { keyId: string }>> {
-    return this.keyring.listWrappedSync();
+  /**
+   * This database's data keys as their providers wrapped them (no key material in the clear), and
+   * whether its first key is being created (it is then stored soon, wrapped by whichever provider
+   * the organization had when it wrapped it).
+   */
+  async listWrappedKeys(): Promise<WrappedDataKeys> {
+    if (this.restorePending) {
+      throw new FlamingoError("VERSION_CONFLICT", "This database is being restored to a checkpoint; its keys change when it restarts.", {
+        hint: "Retry after the restore: the rewrap retries on its own.",
+      });
+    }
+    return { keys: this.keyring.listWrappedSync(), firstKeyPending: this.keyring.creatingFirstKeySync() };
   }
 
   /**
@@ -6189,7 +6297,7 @@ export class DatabaseDO extends DurableObject<Env> {
     // Full-text entries hold the words of indexed fields in plaintext.
     if (this.ftsAvailable) this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
     // Index entries hold plain values: queries scan until the index is rebuilt as keyed hashes.
-    this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'index_format'");
+    this.indexes.markStaleSync();
     // Rows and objects written before are re-encrypted from the alarm (objects need async I/O).
     if (this.dataEncryption.pendingSync()) this.scheduleTaskSync("encrypt_data", Date.now());
     if (!this.dataEncryption.migratingSync() && this.getMetaValue("org_id")) this.scheduleTaskSync("reindex", Date.now());
@@ -6226,6 +6334,23 @@ export class DatabaseDO extends DurableObject<Env> {
       });
     } catch (err) {
       console.error("Could not report data encryption progress to the organization.", err);
+    }
+  }
+
+  /* ----------------------------- Values sealed before data keys ----------------------------- */
+
+  /** Schedule re-sealing values sealed before data keys existed, if any may be left. */
+  private scheduleLegacyResealSync(): void {
+    if (this.getMetaValue("org_id") && this.legacySecrets.pendingSync()) this.scheduleTaskSync("reseal_secrets", Date.now());
+  }
+
+  /** One batch of re-sealing (alarm task); a failure (e.g. the key provider refused) is retried later. */
+  private async continueLegacyReseal(): Promise<void> {
+    try {
+      if (!(await this.legacySecrets.resealBatch())) this.scheduleTaskSync("reseal_secrets", Date.now());
+    } catch (err) {
+      console.error("Re-sealing values sealed before data keys existed failed; it is retried later.", err);
+      this.scheduleTaskSync("reseal_secrets", Date.now() + LEGACY_RESEAL_RETRY_MS);
     }
   }
 
@@ -6300,6 +6425,8 @@ export class DatabaseDO extends DurableObject<Env> {
         this.rebuildStaleIndexesSync();
       } else if (task.kind === "encrypt_data") {
         await this.continueDataEncryption();
+      } else if (task.kind === "reseal_secrets") {
+        await this.continueLegacyReseal();
       }
     }
 
@@ -6361,6 +6488,13 @@ function inferContentType(route: string): string {
   if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
   if (lower.endsWith(".txt") || lower.endsWith(".md")) return "text/plain; charset=utf-8";
   return "application/octet-stream";
+}
+
+/** A query the stale index (being rebuilt) would serve, which cannot be answered completely meanwhile. */
+function indexRebuilding(scope: QueryScope, indexUsed: string): FlamingoError {
+  return new FlamingoError("INDEX_REBUILDING", `The indexes of this database are being rebuilt; the query on ${scope.kind === "collection" ? `'${scope.collectionPath}'` : "this scope"} cannot be answered completely until they are.`, {
+    details: { scope, indexUsed },
+  });
 }
 
 /** Candidate SQL reads one row past the scan limit, to tell "exactly at the limit" from "over it". */

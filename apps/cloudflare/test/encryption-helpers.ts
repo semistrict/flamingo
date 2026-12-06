@@ -1,6 +1,6 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { afterEach, beforeEach, expect } from "vitest";
-import { createId, doNames, type AuthContext, type OrgEncryptionConfig } from "@flamingo/protocol";
+import { createId, doNames, type AuditActor, type AuthContext, type OrgEncryptionConfig } from "@flamingo/protocol";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import { fakeAws } from "./fake-aws.ts";
 
@@ -9,6 +9,42 @@ import { fakeAws } from "./fake-aws.ts";
 export const ORIGIN = "https://flamingo.test";
 export const ISSUER = ORIGIN;
 export const SECRET = "Bearer ghp_customer_secret_1234";
+
+export const SYSTEM_ACTOR: AuditActor = { id: null, type: "system", source: "system" };
+
+/**
+ * Run `between` once in a database, after its organization has wrapped a new data key for it and
+ * before the database stores it (by standing in for the database's organization binding).
+ * `between` gets the organization's stub as the database reaches it (stubs are per context).
+ */
+export function interceptDataKeys(dbStub: DurableObjectStub, between: (org: OrgStub) => Promise<void>) {
+  return runInDurableObject(dbStub, (instance: object) => {
+    const target = instance as { env: typeof env };
+    const real = target.env;
+    let pending = true;
+    target.env = {
+      ...real,
+      ORG_DO: {
+        getByName: (name: string) => {
+          const org = real.ORG_DO.getByName(name);
+          return new Proxy(org, {
+            get: (stub, prop) =>
+              prop === "generateDataKey"
+                ? async (input: { databaseId: string; keyId: string }) => {
+                    const generated = await stub.generateDataKey(input);
+                    if (pending) {
+                      pending = false;
+                      await between(org);
+                    }
+                    return generated;
+                  }
+                : Reflect.get(stub, prop),
+          });
+        },
+      } as unknown as typeof real.ORG_DO,
+    };
+  });
+}
 
 /** Route AWS calls of the test file to the fake account (a fresh state per test). */
 export function useFakeAws() {
@@ -83,7 +119,7 @@ export async function setupOrg(label: string) {
     const json = text.startsWith("{") ? text : text.split("\n").find((l) => l.startsWith("data: "))!.slice(6);
     const result = (JSON.parse(json) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
     const content = result.content[0]!.text;
-    // Input the tool schema rejects comes back as text from the MCP SDK, before any command runs.
+    // Results and failures are JSON (the canonical error envelope); anything else is kept as text.
     return { isError: result.isError === true, body: (content.startsWith("{") ? JSON.parse(content) : content) as T };
   };
 
@@ -106,10 +142,11 @@ export async function encryptingOrg(label: string) {
 export async function turnOnCustomerKey(org: Awaited<ReturnType<typeof setupOrg>>) {
   const { keyArn, roleArn } = await customerKey(org.orgId);
   expect((await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn })).isError).toBe(false);
-  await runDurableObjectAlarm(org.orgStub);
+  await runRewraps(org.orgStub);
   return { keyArn, roleArn };
 }
 
+export type OrgStub = DurableObjectStub<import("../src/dos/org-do.ts").OrgDO>;
 export type DbStub = DurableObjectStub<import("../src/dos/database-do.ts").DatabaseDO>;
 
 /** Install an outside API whose Authorization header is a `$secret`. */
@@ -162,6 +199,34 @@ export async function drainAlarms(stub: DurableObjectStub) {
       state.storage.sql.exec("SELECT 1 FROM _scheduled_tasks WHERE run_at <= ?", Date.now()).toArray().length > 0,
     );
   while (await due()) await runDurableObjectAlarm(stub);
+}
+
+/** Make every scheduled task of a database due now (time-travel past retry delays), then run them. */
+export async function runScheduledTasksNow(stub: DurableObjectStub) {
+  await runInDurableObject(stub, (_i, state) => state.storage.sql.exec("UPDATE _scheduled_tasks SET run_at = 0"));
+  await drainAlarms(stub);
+}
+
+/**
+ * Run the organization's due rewraps to completion. Its alarm is set for "now" and the runtime may
+ * already be running it, so this waits on the queue rather than on one alarm run.
+ */
+export async function runRewraps(orgStub: DurableObjectStub) {
+  const due = () =>
+    runInDurableObject(orgStub, (_i, state) =>
+      state.storage.sql.exec("SELECT 1 FROM _key_rewraps WHERE next_attempt_at <= ?", Date.now()).toArray().length > 0,
+    );
+  if (await runDurableObjectAlarm(orgStub)) return;
+  while (await due()) await runDurableObjectAlarm(orgStub);
+}
+
+/** Move an organization to a new customer key and let `dbStub` finish moving to it. */
+export async function turnOnCustomerKeyAndSettle(org: Awaited<ReturnType<typeof setupOrg>>, dbStub: DurableObjectStub) {
+  const key = await customerKey(org.orgId);
+  await org.mcp("org_encryption_set", { provider: "aws-kms", ...key });
+  await runRewraps(org.orgStub);
+  await drainAlarms(dbStub);
+  return key;
 }
 
 /** Construct the DO class again over its storage (as a deploy does), after rewriting it. */

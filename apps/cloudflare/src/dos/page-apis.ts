@@ -154,7 +154,8 @@ export function parsePageApi(data: unknown): PageApi {
   return parsed.data;
 }
 
-function connectionAad(apiId: string, principal: string): string {
+/** What an API connection's sealed tokens are bound to. */
+export function connectionAad(apiId: string, principal: string): string {
   return `${RESERVED_APIS_COLLECTION}/${apiId}#connection:${principal}`;
 }
 
