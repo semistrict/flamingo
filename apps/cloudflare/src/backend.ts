@@ -80,6 +80,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
     rulesTest: (auth, { databaseId, ...input }) => dbStub(auth, databaseId).rulesTest(auth, input),
     securityAudit: (auth, input) => dbStub(auth, input.databaseId).securityAudit(auth),
     recordsQuery: (auth, input) => dbStub(auth, input.databaseId).queryRecords(auth, input.query),
+    recordsWatch: (auth, input) => dbStub(auth, input.databaseId).watchRecords(auth, input.watch),
     recordsMutate: (auth, input) =>
       dbStub(auth, input.databaseId).batch(auth, input.operations, {
         idempotencyKey: input.idempotencyKey,

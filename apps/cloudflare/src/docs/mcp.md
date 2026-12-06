@@ -36,7 +36,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | :--- | :--- |
 | `org:read` | `org_overview`, `templates_list`, `usage_report` |
 | `db:create` / `db:delete` | `database_create`, `database_delete`, `database_template_set`, `database_checkpoint`, `database_rollback` |
-| `data:read` / `data:write` | `records_query`, `records_mutate`, `apis_list`, `apis_fetch` |
+| `data:read` / `data:write` | `records_query`, `records_watch`, `records_mutate`, `apis_list`, `apis_fetch` |
 | `db:manage` | `apis_install`, `apis_remove`, `secrets_request` |
 | `rules:read` / `rules:write` | `rules_get`, `rules_plan`, `rules_test`, `rules_apply`, `security_audit` |
 | `assets:write` | `assets_upload`, `assets_intent`, `assets_read_text`, `assets_edit` |
@@ -63,6 +63,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | Tool | Purpose |
 | :--- | :--- |
 | `records_query` | Filter, sort, and cursor-paginate any collection or collection-group (`collectionGroup: true`) |
+| `records_watch` | Long-poll a collection, collection-group (`collectionGroup: true`), or recursive subtree (`recursive: true`) for up to 30s (`timeoutMs`); returns immediately on data (`returnOnFirst: true`) and supports gapless `afterSeq` resume |
 | `records_mutate` | Atomically run up to 100 `create`, `update`, and `delete` operations with optional `idempotencyKey` and `ifVersion` |
 
 ### 3. Configure & Verify Permissions
@@ -90,7 +91,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | Tool | Purpose |
 | :--- | :--- |
 | `sessions_manage` | Create, inspect, add/remove human participants, or close an `AgentSession` |
-| `docs_get` | Fetch any Flamingo guide as Markdown (`getting-started`, `build-an-agent-board`, `backing-end-user-agents`, `mcp`, `auth-and-permissions`, `hosted-sites`, `data-model`, `assets`, `realtime`, `client-sdk`, `page-apis`, `errors`, `llms`) |
+| `docs_get` | Fetch any Flamingo guide as Markdown (`getting-started`, `build-an-agent-board`, `templates`, `backing-end-user-agents`, `mcp`, `cli`, `auth-and-permissions`, `hosted-sites`, `data-model`, `assets`, `realtime`, `client-sdk`, `page-apis`, `errors`, `llms`) |
 
 ## Recommended Agent Skill Snippet
 

@@ -13,6 +13,8 @@ import type {
   PageApi,
   QueryRequest,
   QueryResponse,
+  RecordsWatchRequest,
+  RecordsWatchResponse,
   RulesPlanResult,
   RulesTestInput,
   RulesTestResult,
@@ -59,6 +61,7 @@ export interface FlamingoBackend {
   rulesTest(auth: AuthContext, input: RulesTestInput & { databaseId: string }): Promise<RulesTestResult>;
   securityAudit(auth: AuthContext, input: { databaseId: string }): Promise<SecurityAuditReport>;
   recordsQuery(auth: AuthContext, input: { databaseId: string; query: QueryRequest }): Promise<QueryResponse>;
+  recordsWatch(auth: AuthContext, input: { databaseId: string; watch: RecordsWatchRequest }): Promise<RecordsWatchResponse>;
   recordsMutate(
     auth: AuthContext,
     input: { databaseId: string; operations: BatchOperation[]; idempotencyKey?: string },

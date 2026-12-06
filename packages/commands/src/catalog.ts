@@ -4,6 +4,7 @@ import {
   BatchOperationSchema,
   DatabaseRulesBundleSchema,
   FullTextSearchSchema,
+  LiveQueryEventTypeSchema,
   OrderByClauseSchema,
   PAGE_API_METHODS,
   PageApiSchema,
@@ -209,6 +210,35 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
+    name: "records_watch",
+    title: "Watch / Long-Poll Records",
+    description: [
+      "Long-poll a collection, collection-group (`collectionGroup: true`), or recursive subtree (`recursive: true`, use `'*'` for the whole database) for up to `timeoutMs` (default 15000, max 30000).",
+      "With `returnOnFirst: true` (default), returns immediately if initial matching records exist (when `includeInitial: true` and no `events` filter) or as soon as the first matching live change (`create`/`update`/`delete`/`enter`/`leave`) arrives.",
+      "Pass `afterSeq: previous.lastSeq` on subsequent calls for gapless catch-up + long-polling without re-fetching a full snapshot, or set `includeInitial: false` to wait only for new changes.",
+      "Set `returnOnFirst: false` to collect up to `maxEvents` changes across the full `timeoutMs` window.",
+    ].join(" "),
+    requiredScopes: ["data:read"],
+    input: z.object({
+      databaseId,
+      collection: z.string().min(1),
+      collectionGroup: z.boolean().default(false),
+      recursive: z.boolean().default(false),
+      where: QueryWhereSchema.optional(),
+      orderBy: z.array(OrderByClauseSchema).max(4).optional(),
+      limit: z.number().int().min(1).max(100).default(50),
+      includeInitial: z.boolean().optional(),
+      afterSeq: z.number().int().nonnegative().optional(),
+      events: z.array(LiveQueryEventTypeSchema).min(1).optional(),
+      timeoutMs: z.number().int().min(0).max(30_000).default(15_000),
+      returnOnFirst: z.boolean().default(true),
+      maxEvents: z.number().int().min(1).max(100).default(50),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, { databaseId, ...watch }) => backend.recordsWatch(auth, { databaseId, watch }),
+  }),
+
+  defineCommand({
     name: "records_mutate",
     title: "Mutate Records",
     description:
@@ -389,15 +419,17 @@ export const FLAMINGO_COMMANDS = [
     name: "docs_get",
     title: "Read Flamingo Docs",
     description:
-      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, backing-end-user-agents, mcp, auth-and-permissions, hosted-sites, data-model, assets, realtime, client-sdk, page-apis, errors).",
+      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, templates, backing-end-user-agents, mcp, cli, auth-and-permissions, hosted-sites, data-model, assets, realtime, client-sdk, page-apis, errors).",
     requiredScopes: [],
     input: z.object({
       slug: z.enum([
         "llms",
         "getting-started",
         "build-an-agent-board",
+        "templates",
         "backing-end-user-agents",
         "mcp",
+        "cli",
         "auth-and-permissions",
         "hosted-sites",
         "data-model",

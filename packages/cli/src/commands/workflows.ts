@@ -1,14 +1,46 @@
 import { spawn } from "node:child_process";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { text } from "node:stream/consumers";
 import { parseRules, printRules } from "@flamingo/core";
-import { FlamingoError } from "@flamingo/protocol";
+import {
+  FlamingoError,
+  OrderByClauseSchema,
+  QueryWhereSchema,
+  parseCollectionPath,
+  parseDocumentPath,
+  type OrderByClause,
+  type QueryWhere,
+} from "@flamingo/protocol";
+import { z } from "zod";
+import { downloadRecordAsset, fetchSingleRecord, putLocalAsset } from "../assets.ts";
 import { login, openBrowser } from "../auth/login.ts";
 import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../cli-command.ts";
-import { pushPagesDirectory } from "../pages.ts";
+import { PROJECT_CONFIG_FILENAME, updateConfigFile } from "../config.ts";
+import {
+  EMBEDDED_DOCS,
+  EMBEDDED_SKILLS,
+  formatDocsIndex,
+  formatSkillsIndex,
+  requireEmbeddedDoc,
+  requireEmbeddedSkill,
+  searchEmbeddedDocs,
+} from "../docs.ts";
+import { listPages, pullPagesDirectory, pushPagesDirectory, watchPagesDirectory } from "../pages.ts";
+import {
+  exportRecords,
+  importRecords,
+  parseImportPayload,
+  readJsonInput,
+  readJsonObject,
+  writeExportFile,
+} from "../records.ts";
 import { pullRules, pushRules, readRulesFile } from "../rules.ts";
+import { parseDurationMs, parseEventFilter, watchRecords } from "../watch.ts";
 
 /**
- * CLI commands that work with local files or the local machine. Whatever they do on the server
- * goes through the same commands as `flamingo <group> <action>` (the MCP tools).
+ * Native CLI workflows: local files & directories, offline embedded documentation & skills,
+ * realtime LiveQuery subscriptions & long-polling, and local project/user configuration.
  */
 
 const RULES_OPTION = { type: "string", valueName: "file", description: "Rules file (default flamingo.rules)" } as const;
@@ -18,8 +50,48 @@ const INDEXES_OPTION = {
   description: "Indexes file (default flamingo.indexes.json)",
 } as const;
 
+function parsePositiveInt(raw: string | boolean | undefined, flag: string): number | undefined {
+  if (typeof raw !== "string") return undefined;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) throw new FlamingoError("INVALID_QUERY", `--${flag} must be a positive integer.`);
+  return n;
+}
+
+function parseNonNegInt(raw: string | boolean | undefined, flag: string): number | undefined {
+  if (typeof raw !== "string") return undefined;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new FlamingoError("INVALID_QUERY", `--${flag} must be a non-negative integer.`);
+  }
+  return n;
+}
+
+/** Combine an optional external AbortSignal with SIGINT/SIGTERM for clean terminal cancellation. */
+function withProcessSignals(parent?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (parent?.aborted) {
+    controller.abort();
+    return { signal: controller.signal, dispose: () => {} };
+  }
+  parent?.addEventListener("abort", abort, { once: true });
+  process.on("SIGINT", abort);
+  process.on("SIGTERM", abort);
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      parent?.removeEventListener("abort", abort);
+      process.off("SIGINT", abort);
+      process.off("SIGTERM", abort);
+    },
+  };
+}
+
+/* ----------------------------- Setup & Context ----------------------------- */
+
 const loginCommand: CliCommand = {
   path: ["login"],
+  category: "Setup & Context",
   summary: "Sign in with OAuth 2.1 in your browser",
   description:
     "Discovers the server's authorization server from its MCP endpoint, registers the CLI as an OAuth client, and has you approve in your browser (authorization code + PKCE). The tokens are stored in your config directory and refreshed as needed.",
@@ -38,6 +110,7 @@ const loginCommand: CliCommand = {
 
 const logoutCommand: CliCommand = {
   path: ["logout"],
+  category: "Setup & Context",
   summary: "Forget the stored sign-in for the server",
   async run(ctx) {
     await ctx.store.remove(ctx.mcpUrl);
@@ -45,30 +118,274 @@ const logoutCommand: CliCommand = {
   },
 };
 
-const pagesPushCommand: CliCommand = {
-  path: ["pages", "push"],
-  summary: "Publish a local directory as the database's live site (flamingo:pages)",
-  positionals: [{ name: "dir" }],
+const useCommand: CliCommand = {
+  path: ["use"],
+  category: "Setup & Context",
+  summary: "Save default --server, --db, and --org (user config or .flamingo.json)",
+  description:
+    "Pass global flags (--server, --db, --org) to save defaults so you do not have to repeat them on every command. Pass an empty string (e.g. --db '') to clear one field, or --clear to reset the config file. Use --local to write .flamingo.json in the current directory.",
   options: {
-    spa: { type: "boolean", description: "Serve /index.html for unknown routes" },
-    prune: { type: "boolean", description: "Delete pages whose files are gone" },
-    "always-asset": { type: "boolean", description: "Store text files as assets too" },
-    "cache-control": { type: "string", valueName: "value", description: 'Cache-Control (default "public, max-age=60")' },
+    local: { type: "boolean", description: `Write ${PROJECT_CONFIG_FILENAME} in the current directory instead of user config` },
+    clear: { type: "boolean", description: "Clear all saved defaults in the target config file" },
   },
-  async run(ctx, { positionals: [dir], options }) {
-    const databaseId = requireDatabaseId(ctx);
-    const result = await pushPagesDirectory(await ctx.connect(), databaseId, dir!, {
-      spa: options.spa === true,
-      prune: options.prune === true,
-      alwaysAsset: options["always-asset"] === true,
-      ...(typeof options["cache-control"] === "string" ? { cacheControl: options["cache-control"] } : {}),
-    });
-    printJson(ctx.io, { ...result, siteUrl: await siteUrl(ctx, databaseId) });
+  async run(ctx, { options }) {
+    const targetPath = options.local === true
+      ? join(ctx.cwd, PROJECT_CONFIG_FILENAME)
+      : ctx.resolvedConfig.userConfigPath;
+
+    if (options.clear === true) {
+      const updated = await updateConfigFile(targetPath, { server: null, db: null, org: null });
+      printJson(ctx.io, { path: targetPath, config: updated });
+      return;
+    }
+
+    const patch: { server?: string | null; db?: string | null; org?: string | null } = {};
+    if (typeof options.server === "string") patch.server = options.server.trim() || null;
+    if (typeof options.db === "string") patch.db = options.db.trim() || null;
+    if (typeof options.org === "string") patch.org = options.org.trim() || null;
+
+    if (Object.keys(patch).length === 0) {
+      printJson(ctx.io, {
+        server: ctx.resolvedConfig.server,
+        db: ctx.resolvedConfig.db,
+        org: ctx.resolvedConfig.org,
+        projectConfigPath: ctx.resolvedConfig.projectConfigPath ?? null,
+        userConfigPath: ctx.resolvedConfig.userConfigPath,
+      });
+      return;
+    }
+
+    const updated = await updateConfigFile(targetPath, patch);
+    printJson(ctx.io, { path: targetPath, config: updated });
   },
 };
 
+const statusCommand: CliCommand = {
+  path: ["status"],
+  category: "Setup & Context",
+  summary: "Show active server, database, config sources, and sign-in status",
+  options: {
+    offline: { type: "boolean", description: "Skip contacting the server (only show local config and credentials)" },
+  },
+  async run(ctx, { options }) {
+    const stored = await ctx.store.get(ctx.mcpUrl);
+    const authMode = ctx.token ? "token" : stored.tokens ? "oauth" : "none";
+    const summary: Record<string, unknown> = {
+      server: ctx.resolvedConfig.server,
+      db: ctx.resolvedConfig.db.value ? ctx.resolvedConfig.db : null,
+      org: ctx.resolvedConfig.org.value ? ctx.resolvedConfig.org : null,
+      auth: { mode: authMode, signedIn: authMode !== "none" },
+      configFiles: {
+        project: ctx.resolvedConfig.projectConfigPath ?? null,
+        user: ctx.resolvedConfig.userConfigPath,
+        credentials: ctx.store.path,
+      },
+    };
+
+    if (options.offline !== true && authMode !== "none") {
+      try {
+        const overview = await (await ctx.connect()).call("org_overview", {});
+        summary.connected = true;
+        summary.organization = {
+          orgId: overview.tenantId,
+          databases: overview.databases.map((d) => ({ id: d.id, name: d.name })),
+        };
+      } catch (err) {
+        summary.connected = false;
+        summary.connectionError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    printJson(ctx.io, summary);
+  },
+};
+
+const devCommand: CliCommand = {
+  path: ["dev"],
+  category: "Setup & Context",
+  summary: "Run the local Flamingo server (in a Flamingo checkout)",
+  run: () =>
+    new Promise<number>((resolve) => {
+      const child = spawn("pnpm", ["--filter", "@flamingo/cloudflare", "dev"], { stdio: "inherit" });
+      child.on("close", (code) => resolve(code ?? 0));
+    }),
+};
+
+/* ----------------------------- Offline Docs & Skills ----------------------------- */
+
+const docsCommand: CliCommand = {
+  path: ["docs"],
+  category: "Docs & Agent Skills (Offline)",
+  summary: "List all embedded guides offline, or read one by slug",
+  description:
+    "Reads Flamingo's complete documentation embedded inside the CLI binary — no network or sign-in required. Run 'flamingo docs' to list guides, 'flamingo docs <slug>' (or 'flamingo docs get <slug>') to read one, 'flamingo docs search <query>' to search, or 'flamingo docs all' to print all guides.",
+  positionals: [{ name: "slug", optional: true }],
+  options: {
+    json: { type: "boolean", description: "Output as JSON" },
+  },
+  async run(ctx, { positionals: [slug], options }) {
+    if (slug) {
+      const doc = requireEmbeddedDoc(slug);
+      if (options.json === true) printJson(ctx.io, doc);
+      else ctx.io.stdout(doc.markdown.trimEnd());
+      return;
+    }
+    if (options.json === true) {
+      printJson(
+        ctx.io,
+        EMBEDDED_DOCS.map(({ slug: s, title, section, description }) => ({ slug: s, title, section, description })),
+      );
+      return;
+    }
+    ctx.io.stdout(formatDocsIndex());
+  },
+};
+
+const docsListCommand: CliCommand = {
+  path: ["docs", "list"],
+  category: "Docs & Agent Skills (Offline)",
+  summary: "List all embedded Flamingo guides (offline)",
+  options: {
+    json: { type: "boolean", description: "Output as JSON" },
+  },
+  async run(ctx, { options }) {
+    if (options.json === true) {
+      printJson(
+        ctx.io,
+        EMBEDDED_DOCS.map(({ slug, title, section, description }) => ({ slug, title, section, description })),
+      );
+      return;
+    }
+    ctx.io.stdout(formatDocsIndex());
+  },
+};
+
+const docsGetCommand: CliCommand = {
+  path: ["docs", "get"],
+  category: "Docs & Agent Skills (Offline)",
+  summary: "Read an embedded Flamingo guide by slug (offline)",
+  description:
+    "Prints the embedded Markdown guide directly from the CLI binary (offline, no login required). Accepts either a positional <slug> or --slug <slug> (MCP-compatible). Pass --json for { slug, title, markdown }.",
+  positionals: [{ name: "slug", optional: true }],
+  options: {
+    slug: { type: "string", valueName: "slug", description: "Guide slug (e.g. hosted-sites, page-apis, realtime, cli)" },
+    json: { type: "boolean", description: "Output as JSON ({ slug, title, section, description, markdown })" },
+    input: { type: "string", valueName: "json", description: "JSON object with { slug } (MCP-compatible)" },
+  },
+  async run(ctx, { positionals: [posSlug], options }) {
+    let slug = posSlug ?? (typeof options.slug === "string" ? options.slug : undefined);
+    if (!slug && typeof options.input === "string") {
+      const parsed = await readJsonObject(options.input, "--input");
+      if (typeof parsed.slug === "string") slug = parsed.slug;
+    }
+    if (!slug) {
+      ctx.io.stdout(formatDocsIndex());
+      return;
+    }
+    const doc = requireEmbeddedDoc(slug);
+    if (options.json === true) {
+      printJson(ctx.io, doc);
+    } else {
+      ctx.io.stdout(doc.markdown.trimEnd());
+    }
+  },
+};
+
+const docsSearchCommand: CliCommand = {
+  path: ["docs", "search"],
+  category: "Docs & Agent Skills (Offline)",
+  summary: "Search across all embedded Flamingo guides (offline)",
+  positionals: [{ name: "query" }],
+  options: {
+    limit: { type: "string", valueName: "number", description: "Maximum number of matches (default 15)" },
+    json: { type: "boolean", description: "Output matches as JSON" },
+  },
+  async run(ctx, { positionals: [query], options }) {
+    const limit = parsePositiveInt(options.limit, "limit") ?? 15;
+    const hits = searchEmbeddedDocs(query!, limit);
+    if (options.json === true) {
+      printJson(ctx.io, { query: query!, hits });
+      return;
+    }
+    if (hits.length === 0) {
+      ctx.io.stderr(`No matches for '${query}'. Run 'flamingo docs' to list all guides.`);
+      return 1;
+    }
+    const lines = hits.map((h) => {
+      const loc = h.heading ? `${h.slug} (${h.heading}, L${h.line})` : `${h.slug} (L${h.line})`;
+      return `${loc}\n  ${h.snippet}`;
+    });
+    ctx.io.stdout(lines.join("\n\n"));
+  },
+};
+
+const docsAllCommand: CliCommand = {
+  path: ["docs", "all"],
+  category: "Docs & Agent Skills (Offline)",
+  summary: "Print all embedded guides concatenated (offline)",
+  options: {
+    section: { type: "string", valueName: "name", description: "Filter to one section (e.g. 'Core Building Blocks')" },
+  },
+  async run(ctx, { options }) {
+    const filter = typeof options.section === "string" ? options.section.trim().toLowerCase() : undefined;
+    const docs = filter ? EMBEDDED_DOCS.filter((d) => d.section.toLowerCase().includes(filter)) : EMBEDDED_DOCS;
+    if (docs.length === 0) {
+      throw new FlamingoError("NOT_FOUND", `No guides matched section '${options.section}'.`);
+    }
+    ctx.io.stdout(
+      docs
+        .map((d) => `<!-- flamingo-doc: ${d.slug} -->\n${d.markdown.trimEnd()}`)
+        .join("\n\n---\n\n"),
+    );
+  },
+};
+
+const skillCommand: CliCommand = {
+  path: ["skill"],
+  category: "Docs & Agent Skills (Offline)",
+  summary: "Print or install an embedded Flamingo agent SKILL.md (offline)",
+  description:
+    "Outputs a self-contained SKILL.md directly from the CLI binary so agents know everything they can do with Flamingo (hosted sites, outside APIs, Security Rules, realtime watch, assets, data model) without visiting the site or cloning source code.",
+  positionals: [{ name: "name", optional: true }],
+  options: {
+    list: { type: "boolean", description: "List all embedded agent skills" },
+    write: { type: "string", valueName: "file", description: "Write the skill Markdown directly to a local file" },
+    json: { type: "boolean", description: "Output as JSON" },
+  },
+  async run(ctx, { positionals: [name], options }) {
+    if (options.list === true) {
+      if (options.json === true) {
+        printJson(
+          ctx.io,
+          EMBEDDED_SKILLS.map(({ name: n, title, description }) => ({ name: n, title, description })),
+        );
+      } else {
+        ctx.io.stdout(formatSkillsIndex());
+      }
+      return;
+    }
+    const skill = requireEmbeddedSkill(name ?? "flamingo");
+    if (typeof options.write === "string") {
+      await mkdir(dirname(options.write), { recursive: true });
+      await writeFile(options.write, `${skill.markdown.trimEnd()}\n`, "utf8");
+      ctx.io.stderr(`Wrote skill '${skill.name}' to ${options.write}.`);
+      return;
+    }
+    if (options.json === true) {
+      printJson(ctx.io, skill);
+    } else {
+      ctx.io.stdout(skill.markdown.trimEnd());
+    }
+  },
+};
+
+/* ----------------------------- Hosted Sites (flamingo:pages) ----------------------------- */
+
 /** The live site's URL, when the credential may read the org (to learn its ID). */
 async function siteUrl(ctx: CliContext, databaseId: string): Promise<string | undefined> {
+  if (ctx.defaultOrgId) {
+    return new URL(`/sites/${ctx.defaultOrgId}/${databaseId}/`, ctx.serverUrl).toString();
+  }
   try {
     const { tenantId } = await (await ctx.connect()).call("org_overview", {});
     return new URL(`/sites/${tenantId}/${databaseId}/`, ctx.serverUrl).toString();
@@ -78,8 +395,432 @@ async function siteUrl(ctx: CliContext, databaseId: string): Promise<string | un
   }
 }
 
+const pagesPushCommand: CliCommand = {
+  path: ["pages", "push"],
+  category: "Hosted Sites (flamingo:pages)",
+  summary: "Publish a local directory as the database's live site (flamingo:pages)",
+  description:
+    "Walks <dir>, skips unchanged files (unless --force), uploads binaries and >64 KiB text files as $assets concurrently, and applies atomic batches. Pass --watch to auto-republish on file edits.",
+  positionals: [{ name: "dir" }],
+  options: {
+    spa: { type: "boolean", description: "Serve /index.html for unknown routes" },
+    prune: { type: "boolean", description: "Delete pages whose files are gone" },
+    "always-asset": { type: "boolean", description: "Store text files as assets too" },
+    "cache-control": { type: "string", valueName: "value", description: 'Cache-Control (default "public, max-age=60")' },
+    "hide-chrome": { type: "boolean", description: "Hide the Flamingo top bar on HTML pages (white-label mode)" },
+    "dry-run": { type: "boolean", description: "Show what would be uploaded/pruned without writing" },
+    force: { type: "boolean", description: "Re-upload all files even when unchanged" },
+    ignore: { type: "string", valueName: "patterns", description: "Comma-separated extra file/dir names or *.ext patterns to skip" },
+    watch: { type: "boolean", description: "Watch <dir> and automatically re-push when files change" },
+  },
+  async run(ctx, { positionals: [dir], options }) {
+    const databaseId = requireDatabaseId(ctx);
+    const ignore =
+      typeof options.ignore === "string"
+        ? options.ignore
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+    const pushOpts = {
+      spa: options.spa === true,
+      prune: options.prune === true,
+      alwaysAsset: options["always-asset"] === true,
+      hideChrome: options["hide-chrome"] === true,
+      dryRun: options["dry-run"] === true,
+      force: options.force === true,
+      ignore,
+      fetch: ctx.fetch,
+      ...(typeof options["cache-control"] === "string" ? { cacheControl: options["cache-control"] } : {}),
+    };
+
+    const connection = await ctx.connect();
+    const url = await siteUrl(ctx, databaseId);
+
+    if (options.watch === true) {
+      const { signal, dispose } = withProcessSignals(ctx.signal);
+      try {
+        ctx.io.stderr(`Watching ${dir} for changes (Ctrl-C to stop)...`);
+        await watchPagesDirectory(
+          dir!,
+          async () => {
+            const result = await pushPagesDirectory(connection, databaseId, dir!, pushOpts);
+            printJson(ctx.io, { ...result, ...(url ? { siteUrl: url } : {}) });
+          },
+          { signal },
+        );
+      } finally {
+        dispose();
+      }
+      return;
+    }
+
+    const result = await pushPagesDirectory(connection, databaseId, dir!, pushOpts);
+    printJson(ctx.io, { ...result, ...(url ? { siteUrl: url } : {}) });
+  },
+};
+
+const pagesPullCommand: CliCommand = {
+  path: ["pages", "pull"],
+  category: "Hosted Sites (flamingo:pages)",
+  summary: "Download the database's live site (flamingo:pages) to a local directory",
+  positionals: [{ name: "dir" }],
+  options: {
+    clean: { type: "boolean", description: "Remove local files in <dir> that do not exist in flamingo:pages" },
+    "dry-run": { type: "boolean", description: "List files that would be downloaded without writing" },
+  },
+  async run(ctx, { positionals: [dir], options }) {
+    const databaseId = requireDatabaseId(ctx);
+    const result = await pullPagesDirectory(await ctx.connect(), databaseId, dir!, {
+      clean: options.clean === true,
+      dryRun: options["dry-run"] === true,
+      fetch: ctx.fetch,
+    });
+    printJson(ctx.io, result);
+  },
+};
+
+const pagesListCommand: CliCommand = {
+  path: ["pages", "list"],
+  category: "Hosted Sites (flamingo:pages)",
+  summary: "List all routes published in flamingo:pages and the live site URL",
+  async run(ctx) {
+    const databaseId = requireDatabaseId(ctx);
+    const connection = await ctx.connect();
+    const [pages, url] = await Promise.all([listPages(connection, databaseId), siteUrl(ctx, databaseId)]);
+    printJson(ctx.io, { databaseId, ...(url ? { siteUrl: url } : {}), pages });
+  },
+};
+
+/* ----------------------------- Realtime Watch & Long-Polling ----------------------------- */
+
+const watchCommand: CliCommand = {
+  path: ["watch"],
+  category: "Realtime Watch",
+  summary: "Watch live changes (collections, collection groups, recursive subtrees, long-polling)",
+  description: [
+    "Subscribes to a Flamingo LiveQuery WebSocket stream — supporting exact collections, --collection-group, and --recursive subtrees (use '*' with --recursive for the entire database).",
+    "Streams NDJSON frames by default, or pass --collect for one aggregated JSON object at exit.",
+    "For agent long-polling, combine --timeout <duration> with --once (returns immediately when initial data exists or on the first live event) and pass --after-seq <lastSeq> on the next call for gapless catch-up.",
+  ].join("\n\n"),
+  positionals: [{ name: "target", optional: true }],
+  options: {
+    collection: { type: "string", valueName: "path", description: "Collection path or subtree prefix (same as positional <target>)" },
+    recursive: { type: "boolean", short: "r", description: "Watch the entire nested subtree under <target> (or '*' for whole DB)" },
+    "collection-group": { type: "boolean", description: "Watch all nested subcollections with this name" },
+    where: { type: "string", valueName: "json", description: "Filter predicate (JSON, @<file>, or -)" },
+    "order-by": { type: "string", valueName: "json", description: "Sort order array (JSON, @<file>, or -)" },
+    limit: { type: "string", valueName: "number", description: "Max records in initial snapshot (default 50, max 100)" },
+    "changes-only": { type: "boolean", description: "Skip the initial snapshot and only watch new live events" },
+    "after-seq": { type: "string", valueName: "seq", description: "Resume gaplessly after sequence number (replays missed changes)" },
+    events: { type: "string", valueName: "list", description: "Comma-separated transitions to match (create,update,delete,enter,leave)" },
+    timeout: { type: "string", valueName: "duration", description: "Stop cleanly after duration (e.g. 500ms, 10s, 2m, or bare seconds)" },
+    once: { type: "boolean", description: "Long-poll: return as soon as initial data or the first matching event arrives" },
+    count: { type: "string", valueName: "number", description: "Stop after receiving N matching live events" },
+    collect: { type: "boolean", description: "Emit one aggregated JSON summary at exit instead of streaming NDJSON lines" },
+    "max-events-per-sec": { type: "string", valueName: "number", description: "Server burst rate cap (1..1000, default 250)" },
+    session: { type: "string", valueName: "id", description: "Bind the subscription to an AgentSession ID" },
+  },
+  async run(ctx, { positionals: [posTarget], options }) {
+    const databaseId = requireDatabaseId(ctx);
+    const recursive = options.recursive === true;
+    const collectionGroup = options["collection-group"] === true;
+    const rawTarget = posTarget ?? (typeof options.collection === "string" ? options.collection : undefined);
+    const collection = rawTarget ?? (recursive ? "*" : undefined);
+    if (!collection) {
+      throw new FlamingoError("INVALID_QUERY", "Specify a collection path (e.g. 'flamingo watch tasks') or pass --recursive.", {
+        hint: "Examples: 'flamingo watch tasks --timeout 10s --once' or 'flamingo watch channels/dev --recursive'.",
+      });
+    }
+
+    let where: QueryWhere | undefined;
+    if (typeof options.where === "string") {
+      const parsed = QueryWhereSchema.safeParse(await readJsonInput(options.where, "--where"));
+      if (!parsed.success) {
+        throw new FlamingoError("INVALID_QUERY", `Invalid --where:\n${z.prettifyError(parsed.error)}`);
+      }
+      where = parsed.data;
+    }
+
+    let orderBy: OrderByClause[] | undefined;
+    if (typeof options["order-by"] === "string") {
+      const parsed = z.array(OrderByClauseSchema).max(4).safeParse(await readJsonInput(options["order-by"], "--order-by"));
+      if (!parsed.success) {
+        throw new FlamingoError("INVALID_QUERY", `Invalid --order-by:\n${z.prettifyError(parsed.error)}`);
+      }
+      orderBy = parsed.data;
+    }
+
+    const limit = parsePositiveInt(options.limit, "limit");
+    const afterSeq = parseNonNegInt(options["after-seq"], "after-seq");
+    const count = parsePositiveInt(options.count, "count");
+    const maxEventsPerSecond = parsePositiveInt(options["max-events-per-sec"], "max-events-per-sec");
+    const timeoutMs = typeof options.timeout === "string" ? parseDurationMs(options.timeout) : undefined;
+    const events = typeof options.events === "string" ? parseEventFilter(options.events) : undefined;
+    const collect = options.collect === true;
+
+    const orgId = await ctx.resolveOrgId();
+    const token = await ctx.resolveToken();
+    const { signal, dispose } = withProcessSignals(ctx.signal);
+
+    const runWatch = (bearerToken: string) =>
+      watchRecords({
+        serverUrl: ctx.serverUrl,
+        orgId,
+        databaseId,
+        token: bearerToken,
+        sessionId: typeof options.session === "string" ? options.session : undefined,
+        collection,
+        collectionGroup,
+        recursive,
+        where,
+        orderBy,
+        limit,
+        includeInitial: options["changes-only"] === true ? false : undefined,
+        afterSeq,
+        maxEventsPerSecond,
+        events,
+        timeoutMs,
+        once: options.once === true,
+        count,
+        onFrame: collect ? undefined : (frame) => ctx.io.stdout(JSON.stringify(frame)),
+        signal,
+        webSocketFactory: ctx.webSocketFactory,
+      });
+
+    try {
+      let result;
+      try {
+        result = await runWatch(token);
+      } catch (err) {
+        // If using stored OAuth credentials and the handshake failed with UNAUTHENTICATED, refresh once and retry.
+        if (!ctx.token && err instanceof FlamingoError && err.code === "UNAUTHENTICATED") {
+          const refreshed = await ctx.resolveToken({ refresh: true });
+          result = await runWatch(refreshed);
+        } else {
+          throw err;
+        }
+      }
+      if (collect) printJson(ctx.io, result);
+    } finally {
+      dispose();
+    }
+  },
+};
+
+/* ----------------------------- Assets (Local Files) ----------------------------- */
+
+const assetsPutCommand: CliCommand = {
+  path: ["assets", "put"],
+  category: "Assets",
+  summary: "Upload a local file (or - for stdin) as an asset (<1 MiB or presigned R2 PUT)",
+  description:
+    "Automatically chooses single-step upload (< 1 MiB) or 2-phase presigned R2 PUT with SHA-256 verification (>= 1 MiB). Optionally attach the resulting { $asset } directly to a record field with --attach.",
+  positionals: [{ name: "file" }],
+  options: {
+    filename: { type: "string", valueName: "name", description: "Override asset filename (default: file basename)" },
+    "mime-type": { type: "string", valueName: "type", description: "Override MIME type (default: inferred from extension)" },
+    attach: { type: "string", valueName: "docPath", description: "Attach { $asset } to this record path after upload" },
+    field: { type: "string", valueName: "name", description: "Field name for --attach (default 'asset')" },
+    "if-version": { type: "string", valueName: "number", description: "Optimistic concurrency version for --attach" },
+  },
+  async run(ctx, { positionals: [file], options }) {
+    const databaseId = requireDatabaseId(ctx);
+    const result = await putLocalAsset(await ctx.connect(), databaseId, {
+      file: file!,
+      filename: typeof options.filename === "string" ? options.filename : undefined,
+      mimeType: typeof options["mime-type"] === "string" ? options["mime-type"] : undefined,
+      attachPath: typeof options.attach === "string" ? options.attach : undefined,
+      field: typeof options.field === "string" ? options.field : undefined,
+      ifVersion: parsePositiveInt(options["if-version"], "if-version"),
+      fetch: ctx.fetch,
+    });
+    printJson(ctx.io, result);
+  },
+};
+
+const assetsDownloadCommand: CliCommand = {
+  path: ["assets", "download"],
+  category: "Assets",
+  summary: "Download a record's $asset field to a local file (or - for stdout)",
+  positionals: [{ name: "path" }, { name: "out", optional: true }],
+  options: {
+    field: { type: "string", valueName: "name", description: "Field path containing the $asset (default 'asset')" },
+  },
+  async run(ctx, { positionals: [docPath, outFile], options }) {
+    const databaseId = requireDatabaseId(ctx);
+    const { result, bytes } = await downloadRecordAsset(await ctx.connect(), databaseId, {
+      docPath: docPath!,
+      field: typeof options.field === "string" ? options.field : undefined,
+      outFile,
+      fetch: ctx.fetch,
+    });
+    if (result.outFile === "-") {
+      if (ctx.io.stdoutBytes) ctx.io.stdoutBytes(bytes);
+      else process.stdout.write(bytes);
+      return;
+    }
+    printJson(ctx.io, result);
+  },
+};
+
+/* ----------------------------- Records (Ergonomic CRUD & Bulk File I/O) ----------------------------- */
+
+const recordsGetCommand: CliCommand = {
+  path: ["records", "get"],
+  category: "Records",
+  summary: "Fetch a single record by document path",
+  positionals: [{ name: "path" }],
+  async run(ctx, { positionals: [docPath] }) {
+    const record = await fetchSingleRecord(await ctx.connect(), requireDatabaseId(ctx), docPath!);
+    printJson(ctx.io, record);
+  },
+};
+
+const recordsCreateCommand: CliCommand = {
+  path: ["records", "create"],
+  category: "Records",
+  summary: "Create one record from inline JSON, @file, or - (stdin)",
+  positionals: [{ name: "collection" }, { name: "data", optional: true }],
+  options: {
+    id: { type: "string", valueName: "id", description: "Optional document ID" },
+    data: { type: "string", valueName: "json", description: "Record JSON object, @<file>, or - for stdin" },
+    "idempotency-key": { type: "string", valueName: "key", description: "Idempotency key for safe retries" },
+  },
+  async run(ctx, { positionals: [collection, posData], options }) {
+    const rawData = posData ?? (typeof options.data === "string" ? options.data : undefined);
+    if (!rawData) {
+      throw new FlamingoError("INVALID_QUERY", "Provide record JSON as the second argument or via --data.");
+    }
+    const cleanCollection = parseCollectionPath(collection!).collectionPath;
+    const data = await readJsonObject(rawData, "record data");
+    const res = await (await ctx.connect()).call("records_mutate", {
+      databaseId: requireDatabaseId(ctx),
+      ...(typeof options["idempotency-key"] === "string" ? { idempotencyKey: options["idempotency-key"] } : {}),
+      operations: [
+        {
+          op: "create",
+          collection: cleanCollection,
+          ...(typeof options.id === "string" ? { id: options.id } : {}),
+          data,
+        },
+      ],
+    });
+    printJson(ctx.io, res.results[0] ?? res);
+  },
+};
+
+const recordsUpdateCommand: CliCommand = {
+  path: ["records", "update"],
+  category: "Records",
+  summary: "Update one record from inline JSON, @file, or - (stdin)",
+  positionals: [{ name: "path" }, { name: "data", optional: true }],
+  options: {
+    data: { type: "string", valueName: "json", description: "Patch JSON object, @<file>, or - for stdin" },
+    "if-version": { type: "string", valueName: "number", description: "Require current version (optimistic compare-and-swap)" },
+    "idempotency-key": { type: "string", valueName: "key", description: "Idempotency key for safe retries" },
+  },
+  async run(ctx, { positionals: [docPath, posData], options }) {
+    const rawData = posData ?? (typeof options.data === "string" ? options.data : undefined);
+    if (!rawData) {
+      throw new FlamingoError("INVALID_QUERY", "Provide patch JSON as the second argument or via --data.");
+    }
+    const { documentPath } = parseDocumentPath(docPath!);
+    const data = await readJsonObject(rawData, "patch data");
+    const ifVersion = parsePositiveInt(options["if-version"], "if-version");
+    const res = await (await ctx.connect()).call("records_mutate", {
+      databaseId: requireDatabaseId(ctx),
+      ...(typeof options["idempotency-key"] === "string" ? { idempotencyKey: options["idempotency-key"] } : {}),
+      operations: [{ op: "update", path: documentPath, ...(ifVersion !== undefined ? { ifVersion } : {}), data }],
+    });
+    printJson(ctx.io, res.results[0] ?? res);
+  },
+};
+
+const recordsDeleteCommand: CliCommand = {
+  path: ["records", "delete"],
+  category: "Records",
+  summary: "Delete one record by document path",
+  positionals: [{ name: "path" }],
+  options: {
+    "if-version": { type: "string", valueName: "number", description: "Require current version before deleting" },
+    "idempotency-key": { type: "string", valueName: "key", description: "Idempotency key for safe retries" },
+  },
+  async run(ctx, { positionals: [docPath], options }) {
+    const { documentPath } = parseDocumentPath(docPath!);
+    const ifVersion = parsePositiveInt(options["if-version"], "if-version");
+    const res = await (await ctx.connect()).call("records_mutate", {
+      databaseId: requireDatabaseId(ctx),
+      ...(typeof options["idempotency-key"] === "string" ? { idempotencyKey: options["idempotency-key"] } : {}),
+      operations: [{ op: "delete", path: documentPath, ...(ifVersion !== undefined ? { ifVersion } : {}) }],
+    });
+    printJson(ctx.io, res.results[0] ?? res);
+  },
+};
+
+const recordsExportCommand: CliCommand = {
+  path: ["records", "export"],
+  category: "Records",
+  summary: "Export records (database, subtree, or collection) to NDJSON or JSON",
+  positionals: [{ name: "out", optional: true }],
+  options: {
+    collection: { type: "string", valueName: "path", description: "Export one collection (or collection group)" },
+    "collection-group": { type: "boolean", description: "Treat --collection as a collection group name" },
+    tree: { type: "string", valueName: "prefix", description: "Export recursively under this prefix (default '*' for whole DB)" },
+    format: { type: "string", valueName: "ndjson|json", description: "Output format: ndjson (default) or json" },
+    "include-system": { type: "boolean", description: "Include reserved flamingo:* collections (e.g. flamingo:pages)" },
+  },
+  async run(ctx, { positionals: [outFile], options }) {
+    const formatRaw = typeof options.format === "string" ? options.format.toLowerCase() : "ndjson";
+    if (formatRaw !== "ndjson" && formatRaw !== "json") {
+      throw new FlamingoError("INVALID_QUERY", "--format must be 'ndjson' or 'json'.");
+    }
+    const records = await exportRecords(await ctx.connect(), requireDatabaseId(ctx), {
+      collection: typeof options.collection === "string" ? options.collection : undefined,
+      collectionGroup: options["collection-group"] === true,
+      tree: typeof options.tree === "string" ? options.tree : undefined,
+      includeSystem: options["include-system"] === true,
+    });
+    const content = await writeExportFile(records, outFile, formatRaw);
+    if (!outFile || outFile === "-") {
+      if (content) ctx.io.stdout(content.trimEnd());
+    } else {
+      printJson(ctx.io, { exported: records.length, outFile, format: formatRaw });
+    }
+  },
+};
+
+const recordsImportCommand: CliCommand = {
+  path: ["records", "import"],
+  category: "Records",
+  summary: "Import records from NDJSON, JSON array, or seed.json (or - for stdin)",
+  positionals: [{ name: "file" }],
+  options: {
+    mode: { type: "string", valueName: "create|upsert", description: "Write mode: create (default) or upsert existing paths" },
+    checkpoint: { type: "boolean", description: "Capture a PITR checkpoint before importing" },
+    "dry-run": { type: "boolean", description: "Validate and count operations without writing" },
+  },
+  async run(ctx, { positionals: [file], options }) {
+    const modeRaw = typeof options.mode === "string" ? options.mode.toLowerCase() : "create";
+    if (modeRaw !== "create" && modeRaw !== "upsert") {
+      throw new FlamingoError("INVALID_QUERY", "--mode must be 'create' or 'upsert'.");
+    }
+    const source = file === "-" ? await text(process.stdin) : await readFile(file!, "utf8");
+    const entries = parseImportPayload(source);
+    const result = await importRecords(await ctx.connect(), requireDatabaseId(ctx), entries, {
+      mode: modeRaw,
+      checkpoint: options.checkpoint === true,
+      dryRun: options["dry-run"] === true,
+    });
+    printJson(ctx.io, result);
+  },
+};
+
+/* ----------------------------- Security Rules & Indexes ----------------------------- */
+
 const rulesPullCommand: CliCommand = {
   path: ["rules", "pull"],
+  category: "Security Rules & Indexes",
   summary: "Write the active rules and indexes to local files",
   options: { out: RULES_OPTION, indexes: INDEXES_OPTION },
   async run(ctx, { options }) {
@@ -94,6 +835,7 @@ const rulesPullCommand: CliCommand = {
 
 const rulesPushCommand: CliCommand = {
   path: ["rules", "push"],
+  category: "Security Rules & Indexes",
   summary: "Validate and apply local rules (and indexes)",
   description:
     "<rules> is Security Rules source, or its JSON AST when the file ends in .json. Without --indexes the database keeps its current indexes.",
@@ -120,6 +862,7 @@ const rulesPushCommand: CliCommand = {
 
 const rulesAstCommand: CliCommand = {
   path: ["rules", "ast"],
+  category: "Security Rules & Indexes",
   summary: "Print the JSON AST of a rules file (offline)",
   positionals: [{ name: "rules" }],
   async run(ctx, { positionals: [path] }) {
@@ -130,6 +873,7 @@ const rulesAstCommand: CliCommand = {
 
 const rulesFmtCommand: CliCommand = {
   path: ["rules", "fmt"],
+  category: "Security Rules & Indexes",
   summary: "Print a rules file in canonical form (offline)",
   positionals: [{ name: "rules" }],
   async run(ctx, { positionals: [path] }) {
@@ -138,23 +882,32 @@ const rulesFmtCommand: CliCommand = {
   },
 };
 
-const devCommand: CliCommand = {
-  path: ["dev"],
-  summary: "Run the local Flamingo server (in a Flamingo checkout)",
-  run: () =>
-    new Promise<number>((resolve) => {
-      const child = spawn("pnpm", ["--filter", "@flamingo/cloudflare", "dev"], { stdio: "inherit" });
-      child.on("close", (code) => resolve(code ?? 0));
-    }),
-};
-
 export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   loginCommand,
   logoutCommand,
+  useCommand,
+  statusCommand,
+  devCommand,
+  docsCommand,
+  docsListCommand,
+  docsGetCommand,
+  docsSearchCommand,
+  docsAllCommand,
+  skillCommand,
   pagesPushCommand,
+  pagesPullCommand,
+  pagesListCommand,
+  watchCommand,
+  assetsPutCommand,
+  assetsDownloadCommand,
+  recordsGetCommand,
+  recordsCreateCommand,
+  recordsUpdateCommand,
+  recordsDeleteCommand,
+  recordsExportCommand,
+  recordsImportCommand,
   rulesPullCommand,
   rulesPushCommand,
   rulesAstCommand,
   rulesFmtCommand,
-  devCommand,
 ];

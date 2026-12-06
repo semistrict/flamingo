@@ -562,9 +562,59 @@ export interface ReadRecordAssetResult {
 
 /* ----------------------------- Realtime LiveQuery ----------------------------- */
 
-export type LiveQueryEventType = "create" | "update" | "delete" | "enter" | "leave";
+export const LIVE_QUERY_EVENT_TYPES = ["create", "update", "delete", "enter", "leave"] as const;
+export const LiveQueryEventTypeSchema = z.enum(LIVE_QUERY_EVENT_TYPES);
+export type LiveQueryEventType = z.infer<typeof LiveQueryEventTypeSchema>;
 
 export type LiveQueryOverflowReason = "rate_limit" | "backlog_expired";
+
+export interface RecordsWatchRequest {
+  collection: string;
+  collectionGroup?: boolean;
+  recursive?: boolean;
+  where?: QueryWhere;
+  orderBy?: OrderByClause[];
+  limit?: number;
+  includeInitial?: boolean;
+  afterSeq?: number;
+  events?: LiveQueryEventType[];
+  /** Maximum wait window in milliseconds (0..30000, default 15000). */
+  timeoutMs?: number;
+  /** Return immediately once initial data (when includeInitial is true) or the first matching event arrives. */
+  returnOnFirst?: boolean;
+  /** Maximum number of live events to collect per call (1..100, default 50). */
+  maxEvents?: number;
+}
+
+export interface RecordsWatchEvent<TData extends Record<string, unknown> = Record<string, unknown>> {
+  seq: number;
+  event: LiveQueryEventType;
+  record: RecordEnvelope<TData>;
+  previous?: RecordEnvelope<TData>;
+}
+
+export interface RecordsWatchOverflow {
+  seq: number;
+  skipped: number;
+  reason: LiveQueryOverflowReason;
+  code: "SUBSCRIPTION_OVERFLOW";
+  message: string;
+  resyncRequired: true;
+}
+
+export type RecordsWatchStopReason = "snapshot" | "event" | "max_events" | "timeout" | "overflow";
+
+export interface RecordsWatchResponse<TData extends Record<string, unknown> = Record<string, unknown>> {
+  collection: string;
+  recursive: boolean;
+  collectionGroup: boolean;
+  lastSeq: number;
+  snapshot: { seq: number; records: RecordEnvelope<TData>[]; truncated?: boolean } | null;
+  events: RecordsWatchEvent<TData>[];
+  overflow: RecordsWatchOverflow | null;
+  timedOut: boolean;
+  reason: RecordsWatchStopReason;
+}
 
 export interface PresenceViewer {
   id: string;

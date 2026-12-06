@@ -2,11 +2,20 @@ import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client";
 import { FlamingoError } from "@flamingo/protocol";
 import { configDir, CredentialStore } from "./auth/credential-store.ts";
-import { resolveCredential } from "./auth/credentials.ts";
-import type { CliArgs, CliCommand, CliContext, CliIo, CliOptionSpec } from "./cli-command.ts";
+import { resolveBearerToken, resolveCredential } from "./auth/credentials.ts";
+import type {
+  CliArgs,
+  CliCommand,
+  CliCommandCategory,
+  CliContext,
+  CliIo,
+  CliOptionSpec,
+} from "./cli-command.ts";
 import { SERVER_COMMANDS } from "./commands/server-commands.ts";
 import { WORKFLOW_COMMANDS } from "./commands/workflows.ts";
+import { resolveCliConfig } from "./config.ts";
 import { connectFlamingo, type FlamingoConnection } from "./connection.ts";
+import type { WebSocketFactory } from "./watch.ts";
 import pkg from "../package.json" with { type: "json" };
 
 export const DEFAULT_SERVER_URL = "http://127.0.0.1:8787";
@@ -15,22 +24,47 @@ export const GLOBAL_OPTIONS = {
   server: {
     type: "string",
     valueName: "url",
-    description: `Flamingo server (FLAMINGO_URL; default ${DEFAULT_SERVER_URL})`,
+    description: `Flamingo server (FLAMINGO_URL / config; default ${DEFAULT_SERVER_URL})`,
   },
   token: {
     type: "string",
     valueName: "token",
     description: "OAuth access token (FLAMINGO_TOKEN); default: your 'flamingo login' sign-in",
   },
-  db: { type: "string", valueName: "id", description: "Database for commands that take one (FLAMINGO_DATABASE_ID)" },
-  help: { type: "boolean", description: "Show help" },
-  version: { type: "boolean", description: "Show the CLI version" },
+  db: {
+    type: "string",
+    valueName: "id",
+    description: "Database for commands that take one (FLAMINGO_DATABASE_ID / config)",
+  },
+  org: {
+    type: "string",
+    valueName: "id",
+    description: "Organization ID for watch/site URLs (FLAMINGO_ORG_ID / config; auto-detected if omitted)",
+  },
+  help: { type: "boolean", short: "h", description: "Show help" },
+  version: { type: "boolean", short: "v", description: "Show the CLI version" },
 } as const satisfies Record<string, CliOptionSpec>;
 
 export const CLI_COMMANDS: readonly CliCommand[] = [...WORKFLOW_COMMANDS, ...SERVER_COMMANDS];
 
+const CATEGORY_ORDER: readonly CliCommandCategory[] = [
+  "Setup & Context",
+  "Docs & Agent Skills (Offline)",
+  "Hosted Sites (flamingo:pages)",
+  "Realtime Watch",
+  "Records",
+  "Assets",
+  "Security Rules & Indexes",
+  "Outside APIs & Secrets",
+  "Orgs, Databases & Sessions",
+];
+
 /** Opens the transport to the server's MCP endpoint. */
-export type TransportFactory = (target: { mcpUrl: string; token: string | undefined; store: CredentialStore }) => Promise<Transport>;
+export type TransportFactory = (target: {
+  mcpUrl: string;
+  token: string | undefined;
+  store: CredentialStore;
+}) => Promise<Transport>;
 
 const httpTransport: TransportFactory = async (target) =>
   new StreamableHTTPClientTransport(new URL(target.mcpUrl), { authProvider: await resolveCredential(target) });
@@ -39,12 +73,20 @@ export interface RunCliOptions {
   io?: CliIo;
   /** How to reach the server (default: Streamable HTTP with the resolved credential). */
   transport?: TransportFactory;
+  /** Custom WebSocket factory for `flamingo watch` (defaults to globalThis.WebSocket). */
+  webSocketFactory?: WebSocketFactory;
+  /** Custom fetch implementation for asset/page transfers (defaults to globalThis.fetch). */
+  fetch?: typeof globalThis.fetch;
+  /** Optional abort signal for long-running commands (`watch`, `pages push --watch`). */
+  signal?: AbortSignal;
 }
 
 const processIo = (): CliIo => ({
   stdout: (m) => process.stdout.write(`${m}\n`),
   stderr: (m) => process.stderr.write(`${m}\n`),
+  stdoutBytes: (b) => process.stdout.write(b),
   env: process.env,
+  cwd: process.cwd(),
 });
 
 /* ----------------------------- Help ----------------------------- */
@@ -54,11 +96,13 @@ function usage(command: CliCommand): string {
   return ["flamingo", ...command.path, ...positionals].join(" ");
 }
 
+function optionFlag(name: string, spec: CliOptionSpec): string {
+  const long = spec.type === "boolean" ? `--${name}` : `--${name} <${spec.valueName ?? "value"}>`;
+  return spec.short ? `-${spec.short}, ${long}` : long;
+}
+
 function optionRows(options: Readonly<Record<string, CliOptionSpec>>): string[] {
-  const rows = Object.entries(options).map(([name, spec]) => [
-    spec.type === "boolean" ? `--${name}` : `--${name} <${spec.valueName ?? "value"}>`,
-    spec.description,
-  ]);
+  const rows = Object.entries(options).map(([name, spec]) => [optionFlag(name, spec), spec.description]);
   const width = Math.max(...rows.map(([flag]) => flag!.length));
   return rows.map(([flag, description]) => `  ${flag!.padEnd(width)}  ${description}`.trimEnd());
 }
@@ -72,34 +116,65 @@ function commandRows(commands: readonly CliCommand[]): string[] {
 }
 
 function overviewHelp(): string {
-  return [
+  const sections: string[] = [
     `Flamingo CLI ${pkg.version}`,
     "",
     "Usage: flamingo <command> [options]",
     "",
-    "Workflows:",
-    ...commandRows(WORKFLOW_COMMANDS),
-    "",
-    "Server commands (each runs the MCP tool of the same name, e.g. records query = records_query):",
-    ...commandRows(SERVER_COMMANDS),
+    "Native CLI for Flamingo: local file & site workflows, realtime LiveQuery watch,",
+    "offline embedded docs & agent skills, and every Flamingo MCP tool.",
+  ];
+
+  const grouped = new Map<CliCommandCategory, CliCommand[]>();
+  for (const cmd of CLI_COMMANDS) {
+    const cat = cmd.category ?? "Orgs, Databases & Sessions";
+    const list = grouped.get(cat) ?? [];
+    list.push(cmd);
+    grouped.set(cat, list);
+  }
+
+  for (const category of CATEGORY_ORDER) {
+    const cmds = grouped.get(category);
+    if (!cmds || cmds.length === 0) continue;
+    sections.push("", `${category}:`, ...commandRows(cmds));
+  }
+
+  sections.push(
     "",
     "Global options:",
     ...optionRows(GLOBAL_OPTIONS),
+    "",
+    "Agent & quickstart tips (offline docs embedded in this binary):",
+    "  flamingo skill                                        Print full agent SKILL.md (offline)",
+    "  flamingo docs                                         List all embedded guides (offline)",
+    "  flamingo docs search <query>                          Search every guide (offline)",
+    "  flamingo watch <col> --timeout 30s --once --collect   Long-poll for data or live changes",
+    "  flamingo pages push <dir> --spa --prune               Publish a local site to flamingo:pages",
+    "",
+    "Run 'flamingo <command> --help' for a command's options.",
+  );
+  return sections.join("\n");
+}
+
+function groupHelp(group: string, commands: readonly CliCommand[]): string {
+  return [
+    `Commands in 'flamingo ${group}':`,
+    ...commandRows(commands),
     "",
     "Run 'flamingo <command> --help' for a command's options.",
   ].join("\n");
 }
 
-function groupHelp(group: string, commands: readonly CliCommand[]): string {
-  return [`Commands in 'flamingo ${group}':`, ...commandRows(commands), "", "Run 'flamingo <command> --help' for a command's options."].join("\n");
-}
-
 function commandHelp(command: CliCommand): string {
+  const subcommands = CLI_COMMANDS.filter(
+    (c) => c.path.length > command.path.length && command.path.every((w, i) => c.path[i] === w),
+  );
   return [
     `${usage(command)}${command.options ? " [options]" : ""}`,
     "",
     command.summary,
     ...(command.description ? ["", command.description] : []),
+    ...(subcommands.length > 0 ? ["", "Subcommands:", ...commandRows(subcommands)] : []),
     ...(command.options ? ["", "Options:", ...optionRows(command.options)] : []),
     "",
     "Global options:",
@@ -110,7 +185,9 @@ function commandHelp(command: CliCommand): string {
 /* ----------------------------- Running ----------------------------- */
 
 const toParseArgs = (options: Readonly<Record<string, CliOptionSpec>>): ParseArgsOptionsConfig =>
-  Object.fromEntries(Object.entries(options).map(([name, { type }]) => [name, { type }]));
+  Object.fromEntries(
+    Object.entries(options).map(([name, { type, short }]) => [name, { type, ...(short ? { short } : {}) }]),
+  );
 
 /** The command whose path is the longest prefix of `words`. */
 function findCliCommand(words: readonly string[]): CliCommand | undefined {
@@ -133,11 +210,19 @@ function reportError(io: CliIo, err: unknown): void {
 
 const str = (value: string | boolean | undefined): string | undefined => (typeof value === "string" ? value : undefined);
 
-export async function runCli(argv: string[], { io = processIo(), transport = httpTransport }: RunCliOptions = {}): Promise<number> {
+export async function runCli(
+  argv: string[],
+  { io = processIo(), transport = httpTransport, webSocketFactory, fetch: fetchFn, signal }: RunCliOptions = {},
+): Promise<number> {
   let connection: FlamingoConnection | undefined;
   try {
     // Find the command from its words first: its options decide how the rest parses.
-    const leading = parseArgs({ args: argv, options: toParseArgs(GLOBAL_OPTIONS), strict: false, allowPositionals: true });
+    const leading = parseArgs({
+      args: argv,
+      options: toParseArgs(GLOBAL_OPTIONS),
+      strict: false,
+      allowPositionals: true,
+    });
     const words = leading.positionals;
     if (leading.values.version) {
       io.stdout(pkg.version);
@@ -181,17 +266,50 @@ export async function runCli(argv: string[], { io = processIo(), transport = htt
       throw new Error(`Usage: ${usage(command)}`);
     }
 
-    const serverUrl = str(values.server) ?? io.env.FLAMINGO_URL ?? DEFAULT_SERVER_URL;
+    const cwd = io.cwd ?? process.cwd();
+    const userConfigDir = configDir(io.env);
+    const resolvedConfig = await resolveCliConfig({
+      flags: {
+        server: str(values.server),
+        db: str(values.db),
+        org: str(values.org),
+      },
+      env: io.env,
+      cwd,
+      userConfigDir,
+      defaultServerUrl: DEFAULT_SERVER_URL,
+    });
+
+    const serverUrl = resolvedConfig.server.value;
     const mcpUrl = new URL("/mcp", serverUrl).toString();
     const token = str(values.token) ?? io.env.FLAMINGO_TOKEN;
-    const store = new CredentialStore(configDir(io.env));
+    const store = new CredentialStore(userConfigDir);
+    let cachedOrgId = resolvedConfig.org.value;
+
+    const connect = async () => (connection ??= await connectFlamingo(await transport({ mcpUrl, token, store })));
+
     const ctx: CliContext = {
       io,
+      cwd,
+      configDir: userConfigDir,
+      resolvedConfig,
       serverUrl,
       mcpUrl,
-      defaultDatabaseId: str(values.db) ?? io.env.FLAMINGO_DATABASE_ID,
+      defaultDatabaseId: resolvedConfig.db.value,
+      defaultOrgId: resolvedConfig.org.value,
+      token,
       store,
-      connect: async () => (connection ??= await connectFlamingo(await transport({ mcpUrl, token, store }))),
+      connect,
+      resolveToken: (opts) => resolveBearerToken({ mcpUrl, token, store, refresh: opts?.refresh }),
+      resolveOrgId: async () => {
+        if (cachedOrgId) return cachedOrgId;
+        const overview = await (await connect()).call("org_overview", {});
+        cachedOrgId = overview.tenantId;
+        return cachedOrgId;
+      },
+      webSocketFactory,
+      fetch: fetchFn,
+      signal,
     };
     return (await command.run(ctx, { positionals: args, options: values })) ?? 0;
   } catch (err) {

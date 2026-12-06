@@ -23,7 +23,7 @@ describe("@flamingo/mcp", () => {
     expect(all).toContain("assets_edit");
 
     const readOnly = await toolNames(testAuth(["data:read"]));
-    expect(readOnly).toEqual(["records_query", "assets_read_text", "apis_list", "docs_get"]);
+    expect(readOnly).toEqual(["records_query", "records_watch", "assets_read_text", "apis_list", "docs_get"]);
 
     // assets_edit needs both assets:write and data:write.
     expect(await toolNames(testAuth(["assets:write"]))).toEqual(["assets_upload", "docs_get"]);

@@ -13,6 +13,7 @@ import clientSdkMd from "./docs/client-sdk.md?raw";
 import errorsMd from "./docs/errors.md?raw";
 import templatesMd from "./docs/templates.md?raw";
 import pageApisMd from "./docs/page-apis.md?raw";
+import cliMd from "./docs/cli.md?raw";
 
 export interface DocPage {
   slug: string;
@@ -70,6 +71,14 @@ export const DOC_PAGES: readonly DocPage[] = [
     description:
       "Connect interactive coding agents and headless runtime agents to /mcp with progressive scope disclosure and full tool catalog.",
     markdown: mcpMd,
+  },
+  {
+    slug: "cli",
+    title: "Flamingo CLI (Native Files, Watch & Offline Docs)",
+    section: "Core Building Blocks",
+    description:
+      "Standalone CLI binary with local directory site push/pull, realtime watch & long-polling, asset upload/download, record import/export, and offline embedded docs & skills.",
+    markdown: cliMd,
   },
   {
     slug: "auth-and-permissions",

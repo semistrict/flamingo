@@ -1,0 +1,165 @@
+# Flamingo CLI (`flamingo`)
+
+The `flamingo` CLI is a standalone native binary that gives both humans and AI agents everything the `/mcp` endpoint does **plus** native capabilities MCP cannot perform on its own:
+
+- **Local files & directories:** push or pull an entire hosted site (`pages push` / `pages pull`), upload or download arbitrary binary assets (`assets put` / `assets download`), and import or export database records (`records import` / `records export`).
+- **Realtime LiveQuery & long-polling:** subscribe to collections, collection-groups, or recursive subtrees (`flamingo watch`), with bounded `--timeout`, return-on-first-data `--once` long-polling, and gapless `--after-seq` resume.
+- **Offline embedded docs & skills:** every Flamingo guide and agent skill is compiled directly into the CLI binary (`flamingo docs`, `flamingo docs search`, `flamingo skill`) — zero network calls or source downloads required.
+- **Project & user defaults:** save your server, organization, and database once with `flamingo use` (or commit `.flamingo.json` per repo).
+- **Every MCP tool:** every command in `@flamingo/commands` is available as `flamingo <group> <action>` (e.g. `records_query` → `flamingo records query`).
+
+## Setup & Context
+
+```sh
+# 1. Sign in with OAuth 2.1 in your browser (tokens refresh automatically)
+flamingo login --server https://flamingo.semistrict.com
+
+# 2. Save default server and database (user config, or --local for .flamingo.json)
+flamingo use --server https://flamingo.semistrict.com --db db_your_database
+
+# 3. Inspect active context and sign-in status
+flamingo status
+```
+
+Headless runtimes and CI pass an OAuth 2.1 access token via `--token` or `FLAMINGO_TOKEN` instead of running `flamingo login`.
+
+Configuration precedence (highest to lowest):
+
+1. CLI flags (`--server`, `--db`, `--org`, `--token`)
+2. Environment variables (`FLAMINGO_URL`, `FLAMINGO_DATABASE_ID`, `FLAMINGO_ORG_ID`, `FLAMINGO_TOKEN`)
+3. Nearest `.flamingo.json` walking upward from the current directory
+4. User defaults in `~/.config/flamingo/config.json` (written by `flamingo use`)
+5. Fallback server `http://127.0.0.1:8787`
+
+## Offline Docs & Agent Skills
+
+All Flamingo documentation is embedded directly in the `flamingo` binary — no network connection, sign-in, or source checkout needed:
+
+```sh
+flamingo skill                           # Print the complete Flamingo agent SKILL.md
+flamingo skill --list                    # List embedded skills (flamingo, agent-board, ...)
+flamingo skill agent-board               # Print the Agent Task Board skill
+flamingo skill --write SKILL.md          # Write the skill straight to a file
+
+flamingo docs                            # List all embedded guides
+flamingo docs get hosted-sites           # Read a guide as Markdown (offline)
+flamingo docs search "site.fetch"        # Search across every embedded guide
+flamingo docs all                        # Dump every guide concatenated
+```
+
+## Hosted Sites (`flamingo:pages`)
+
+Every database hosts a sandboxed live app at `/sites/<orgId>/<databaseId>/` backed by `flamingo:pages`. Use local files directly:
+
+```sh
+# Publish a local directory (only uploads changed files; binaries become $assets)
+flamingo pages push ./dist --spa --prune
+
+# Preview changes without writing
+flamingo pages push ./dist --spa --prune --dry-run
+
+# White-label app (hide the Flamingo top bar) and auto-republish on file edits
+flamingo pages push ./dist --spa --hide-chrome --watch
+
+# Download an existing site to edit locally
+flamingo pages pull ./site
+
+# List all routes, storage modes (inline vs asset), and the live site URL
+flamingo pages list
+```
+
+Inside a hosted page, import `createSiteClient` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=...`. Call outside APIs installed in `flamingo:apis` with `site.fetch(url)`. Read `flamingo docs get hosted-sites` and `flamingo docs get page-apis` for the full reference.
+
+## Realtime Watch & Long-Polling (`flamingo watch`)
+
+Watch live changes over the database's LiveQuery WebSocket — supporting single collections, collection groups (`--collection-group`), and **recursive subtrees** (`--recursive`):
+
+```sh
+# Stream every change in a collection as NDJSON (Ctrl-C to stop)
+flamingo watch tasks --where '{"state":{"$eq":"open"}}'
+
+# Watch an entire nested subtree recursively (e.g. a channel, all its threads & replies)
+flamingo watch channels/dev --recursive
+
+# Watch the whole database recursively for 10 seconds and print one JSON summary
+flamingo watch '*' --recursive --timeout 10s --collect
+
+# Long-polling for agents: return immediately if open tasks exist, otherwise wait up to 30s
+flamingo watch tasks --where '{"state":{"$eq":"open"}}' --timeout 30s --once --collect
+
+# Wait for NEW changes only (skip initial snapshot) and return on the first event
+flamingo watch channels/dev/threads/t_101 --recursive --changes-only --timeout 60s --once --collect
+
+# Gapless resume between tool calls using lastSeq from the previous watch/query
+flamingo watch channels/dev --recursive --after-seq 42 --timeout 30s --once --collect
+
+# Watch across all subcollections named "threads" for create/enter events only
+flamingo watch threads --collection-group --events create,enter --timeout 20s
+```
+
+Key flags:
+
+| Flag | Purpose |
+| :--- | :--- |
+| `--recursive` | Subscribe recursively to a document/collection prefix or `*` for the whole database. |
+| `--collection-group` | Subscribe across every nested subcollection with this name. |
+| `--where <json>` | Filter predicate (inline JSON, `@file`, or `-`). |
+| `--timeout <duration>` | Stop cleanly after `<duration>` (`500ms`, `10s`, `2m`, or bare seconds) with exit code `0`. |
+| `--once` | Long-poll: return immediately if the initial snapshot is non-empty, else on the first matching event or timeout. |
+| `--count <n>` | Stop after receiving `n` matching live events. |
+| `--changes-only` | Omit the initial snapshot; emit only new live events. |
+| `--after-seq <n>` | Replay missed changes since sequence `n` without fetching a full snapshot. |
+| `--events <list>` | Comma-separated event filter (`create,update,delete,enter,leave`). |
+| `--collect` | Print one aggregated JSON summary `{ lastSeq, snapshot, events, overflow, timedOut, reason }` at exit instead of NDJSON lines. |
+
+## Local Assets (`flamingo assets`)
+
+Upload any local file (automatically uses single-step upload `< 1 MiB` or 2-phase presigned R2 `PUT` `>= 1 MiB` with SHA-256 verification) or download a record's `$asset` to disk:
+
+```sh
+# Upload a local file and print { assetId, sizeBytes, sha256, ... }
+flamingo assets put ./diagram.png
+
+# Upload and attach directly to a record field in one step
+flamingo assets put ./report.pdf --attach reports/r_1 --field attachment
+
+# Download a record's $asset field to a local file (or - for stdout)
+flamingo assets download reports/r_1 ./report.pdf --field attachment
+
+# Surgical partial edits on text assets (HTML/JS/CSS/JSON/Markdown)
+flamingo assets read-text --path flamingo:pages/pg_abc --query "Welcome"
+flamingo assets edit --path flamingo:pages/pg_abc --edits '[{"target":"Draft","replacement":"Live"}]'
+```
+
+## Records & Bulk Import / Export (`flamingo records`)
+
+Ergonomic single-record CRUD plus cursor-paginated export and atomic batch import:
+
+```sh
+# Single-record operations (JSON inline, @file, or - for stdin)
+flamingo records get channels/dev/threads/t_101
+flamingo records create tasks '{"title":"Ship CLI","state":"open"}'
+flamingo records update tasks/t_1 '{"state":"done"}' --if-version 2
+flamingo records delete tasks/t_1 --if-version 3
+
+# Query with filters, full-text search, or vector similarity
+flamingo records query --collection tasks --where '{"state":{"$eq":"open"}}' --limit 20
+
+# Export an entire database or subtree to NDJSON (or --format json)
+flamingo records export backup.ndjson
+flamingo records export threads.ndjson --tree channels/dev
+
+# Import from NDJSON, JSON array, or seed.json ({ documents: [...] }) with optional PITR checkpoint
+flamingo records import backup.ndjson --mode upsert --checkpoint
+```
+
+## Security Rules & Indexes (`flamingo rules`)
+
+```sh
+flamingo rules pull                                  # Write flamingo.rules + flamingo.indexes.json
+flamingo rules fmt flamingo.rules                    # Format canonically offline
+flamingo rules ast flamingo.rules                    # Print JSON AST offline
+flamingo rules push flamingo.rules --dry-run         # Validate with rules_plan
+flamingo rules push flamingo.rules --checkpoint      # Checkpoint + apply
+flamingo security audit                              # Exits 1 if audit state is "fail"
+```

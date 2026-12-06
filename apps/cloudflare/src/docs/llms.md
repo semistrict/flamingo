@@ -3,7 +3,7 @@
 > Backend-as-a-service centered on agent interactions: connect a stock coding/chat agent with skills (zero custom code) or back an agent product for end users with isolated nested data, Security Rules with sensible org-wide defaults, atomic `ifVersion` leases, file storage with partial edits, LiveQuery WebSockets, AgentSessions, and hosted apps.
 
 ## Primary Endpoints
-- `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (`org_overview`, `databases_*`, `database_checkpoint`, `database_rollback`, `records_query`, `records_mutate`, `rules_*`, `security_audit`, `assets_upload`, `assets_read_text`, `assets_edit`, `sessions_manage`, `apis_install`, `apis_list`, `apis_remove`, `apis_fetch`, `secrets_request`, `docs_get`).
+- `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (`org_overview`, `databases_*`, `database_checkpoint`, `database_rollback`, `records_query`, `records_watch`, `records_mutate`, `rules_*`, `security_audit`, `assets_upload`, `assets_read_text`, `assets_edit`, `sessions_manage`, `apis_install`, `apis_list`, `apis_remove`, `apis_fetch`, `secrets_request`, `docs_get`).
 - `POST` `/oauth/token`: OAuth 2.1 client credentials token exchange for headless runtime agents.
 - `POST` / `WS` `/rpc`: Client RPC endpoint used by `@flamingo/client`.
 - `GET` `/sites/:orgId/:databaseId/*`: Live web app served from `flamingo:pages`, sandboxed and acting as its viewer (readable by org members only by default; set `hideChrome: true` for white-label apps). Pages import `createSiteClient()` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=<Family>`.
@@ -26,6 +26,7 @@
 - [Templates](/docs/templates.md): Start a database from a template (rules, documents, files and live app copied) via one-click links or `database_create({ template })`; share your own with `database_template_set`; list with `templates_list`.
 - [Guide: Backing an Agent for End Users](/docs/backing-end-user-agents.md): Per-user nested isolation (`request.auth.uid == userId`), `AgentSession`s (`0..N` humans), human-in-the-loop approvals (field-locking rules + `$identity`), white-label `flamingo:pages` (`hideChrome: true`), and least-privilege runtime agents.
 - [MCP Server & OAuth 2.1](/docs/mcp.md): Connecting interactive & headless agents, progressive scope disclosure, full tool catalog, and skill snippet.
+- [Flamingo CLI (`flamingo`)](/docs/cli.md): Standalone binary with local directory site push/pull, realtime `watch` & long-polling, asset upload/download, record import/export, and offline embedded docs & skills.
 - [Permissions, Security Rules & Sessions](/docs/auth-and-permissions.md): Security Rules, org-wide default read rule, global rules, `request.auth.token.flamingo` identity, `resource.flamingo` metadata, rules-are-not-filters queries, common patterns, and `rules_test`.
 - [Agent-Built Live Apps (`flamingo:pages`)](/docs/hosted-sites.md): Shipping and patching live org-only (or public) apps that run sandboxed as their viewer, with `createSiteClient()`, `/npm/` packages, `/fonts/` Google Fonts, and `assets_edit`.
 - [Outside APIs for Pages (`flamingo:apis`)](/docs/page-apis.md): Let pages call GitHub, Slack, Google or any API with `site.fetch()`; write-only `$secret` keys, Flamingo-run OAuth per viewer, `allow invoke` rules, and `secrets_request`.

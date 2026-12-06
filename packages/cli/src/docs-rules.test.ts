@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { compileRules, prepareRulesBundle } from "@flamingo/core";
 import { parseCollectionPath, parseDocumentPath } from "@flamingo/protocol";
+import { buildEmbeddedDocsJson } from "../scripts/sync-docs.ts";
 
 /** Every ```rules block in the developer docs and the user guides must compile. */
 const DOC_DIRS = ["../../../docs", "../../../apps/cloudflare/src/docs"].map((rel) =>
@@ -61,6 +62,13 @@ describe("examples/agent-board template source", () => {
       "channels/qa/threads/t_102",
       "channels/ops/threads/t_104",
     ]);
+  });
+});
+
+describe("embedded CLI docs", () => {
+  it("stays in sync with apps/cloudflare/src/docs/*.md", () => {
+    const embeddedPath = new URL("./docs/embedded.json", import.meta.url).pathname;
+    expect(readFileSync(embeddedPath, "utf8")).toBe(buildEmbeddedDocsJson());
   });
 });
 

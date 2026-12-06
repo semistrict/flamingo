@@ -1,0 +1,279 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { basename, dirname, extname } from "node:path";
+import { buffer } from "node:stream/consumers";
+import { sha256Hex } from "@flamingo/core";
+import {
+  FlamingoError,
+  MAX_PROXY_ASSET_BYTES,
+  parseDocumentPath,
+  type RecordEnvelope,
+} from "@flamingo/protocol";
+import type { FlamingoConnection } from "./connection.ts";
+
+export interface MimeInfo {
+  type: string;
+  text: boolean;
+}
+
+const MIME_BY_EXT: Record<string, MimeInfo> = {
+  ".html": { type: "text/html; charset=utf-8", text: true },
+  ".htm": { type: "text/html; charset=utf-8", text: true },
+  ".js": { type: "application/javascript; charset=utf-8", text: true },
+  ".mjs": { type: "application/javascript; charset=utf-8", text: true },
+  ".cjs": { type: "application/javascript; charset=utf-8", text: true },
+  ".css": { type: "text/css; charset=utf-8", text: true },
+  ".json": { type: "application/json; charset=utf-8", text: true },
+  ".map": { type: "application/json; charset=utf-8", text: true },
+  ".webmanifest": { type: "application/manifest+json; charset=utf-8", text: true },
+  ".svg": { type: "image/svg+xml", text: true },
+  ".txt": { type: "text/plain; charset=utf-8", text: true },
+  ".md": { type: "text/markdown; charset=utf-8", text: true },
+  ".csv": { type: "text/csv; charset=utf-8", text: true },
+  ".xml": { type: "application/xml; charset=utf-8", text: true },
+  ".yaml": { type: "application/yaml; charset=utf-8", text: true },
+  ".yml": { type: "application/yaml; charset=utf-8", text: true },
+  ".png": { type: "image/png", text: false },
+  ".jpg": { type: "image/jpeg", text: false },
+  ".jpeg": { type: "image/jpeg", text: false },
+  ".webp": { type: "image/webp", text: false },
+  ".avif": { type: "image/avif", text: false },
+  ".gif": { type: "image/gif", text: false },
+  ".ico": { type: "image/x-icon", text: false },
+  ".woff2": { type: "font/woff2", text: false },
+  ".woff": { type: "font/woff", text: false },
+  ".ttf": { type: "font/ttf", text: false },
+  ".otf": { type: "font/otf", text: false },
+  ".wasm": { type: "application/wasm", text: false },
+  ".pdf": { type: "application/pdf", text: false },
+  ".mp3": { type: "audio/mpeg", text: false },
+  ".mp4": { type: "video/mp4", text: false },
+  ".webm": { type: "video/webm", text: false },
+  ".zip": { type: "application/zip", text: false },
+};
+
+export function inferMime(filename: string): MimeInfo {
+  const ext = extname(filename).toLowerCase();
+  return MIME_BY_EXT[ext] ?? { type: "application/octet-stream", text: false };
+}
+
+export interface UploadBytesResult {
+  assetId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  deduplicated?: boolean;
+}
+
+/**
+ * Upload raw bytes as a Flamingo asset: single-step `< 1 MiB`, or 2-phase presigned R2 PUT
+ * with SHA-256 verification for larger files.
+ */
+export async function uploadAssetBytes(
+  connection: FlamingoConnection,
+  databaseId: string,
+  input: {
+    bytes: Uint8Array<ArrayBuffer>;
+    filename: string;
+    mimeType?: string;
+    fetch?: typeof globalThis.fetch;
+  },
+): Promise<UploadBytesResult> {
+  const fetchFn = input.fetch ?? globalThis.fetch;
+  const mimeType = input.mimeType ?? inferMime(input.filename).type;
+  const sha256 = await sha256Hex(input.bytes);
+  const sizeBytes = input.bytes.byteLength;
+
+  if (sizeBytes < MAX_PROXY_ASSET_BYTES) {
+    const staged = await connection.call("assets_upload", {
+      databaseId,
+      filename: input.filename,
+      mimeType,
+      contentBase64: Buffer.from(input.bytes).toString("base64"),
+    });
+    return { assetId: staged.assetId, filename: input.filename, mimeType, sizeBytes, sha256 };
+  }
+
+  const intent = await connection.call("assets_upload", {
+    databaseId,
+    filename: input.filename,
+    mimeType,
+    sizeBytes,
+    sha256,
+  });
+
+  if ("uploadUrl" in intent && intent.uploadUrl) {
+    const failed = (reason: string) =>
+      new FlamingoError("ASSET_NOT_UPLOADED", `Uploading ${input.filename} to ${new URL(intent.uploadUrl!).host} failed: ${reason}`);
+    const res = await fetchFn(intent.uploadUrl, {
+      method: "PUT",
+      headers: intent.uploadHeaders,
+      body: input.bytes,
+    }).catch((err: unknown) => {
+      throw failed(err instanceof Error ? err.message : String(err));
+    });
+    if (!res.ok) throw failed(`HTTP ${res.status}`);
+    return { assetId: intent.assetId, filename: input.filename, mimeType, sizeBytes, sha256 };
+  }
+
+  return { assetId: intent.assetId, filename: input.filename, mimeType, sizeBytes, sha256, deduplicated: true };
+}
+
+export interface PutLocalAssetOptions {
+  file: string;
+  filename?: string;
+  mimeType?: string;
+  attachPath?: string;
+  field?: string;
+  ifVersion?: number;
+  fetch?: typeof globalThis.fetch;
+}
+
+export interface PutLocalAssetResult extends UploadBytesResult {
+  attachedTo?: { path: string; field: string };
+}
+
+/** Upload a local file (or `-` for stdin) as an asset, optionally attaching it to a record field. */
+export async function putLocalAsset(
+  connection: FlamingoConnection,
+  databaseId: string,
+  options: PutLocalAssetOptions,
+): Promise<PutLocalAssetResult> {
+  const fromStdin = options.file === "-";
+  const raw = fromStdin ? await buffer(process.stdin) : await readFile(options.file);
+  const bytes = new Uint8Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)) as Uint8Array<ArrayBuffer>;
+  const filename = options.filename ?? (fromStdin ? "upload.bin" : basename(options.file));
+  if (bytes.byteLength === 0) {
+    throw new FlamingoError("INVALID_QUERY", `File '${options.file}' is empty; assets must be at least 1 byte.`);
+  }
+
+  const uploaded = await uploadAssetBytes(connection, databaseId, {
+    bytes,
+    filename,
+    mimeType: options.mimeType,
+    fetch: options.fetch,
+  });
+
+  if (options.attachPath) {
+    const { documentPath } = parseDocumentPath(options.attachPath);
+    const field = options.field ?? "asset";
+    await connection.call("records_mutate", {
+      databaseId,
+      operations: [
+        {
+          op: "update",
+          path: documentPath,
+          ...(options.ifVersion !== undefined ? { ifVersion: options.ifVersion } : {}),
+          data: { [field]: { $asset: uploaded.assetId } },
+        },
+      ],
+    });
+    return { ...uploaded, attachedTo: { path: documentPath, field } };
+  }
+
+  return uploaded;
+}
+
+/** Resolve a nested dot-separated field inside a record's `data` object. */
+function getNestedField(data: Record<string, unknown>, fieldPath: string): unknown {
+  let current: unknown = data;
+  for (const part of fieldPath.split(".")) {
+    if (!current || typeof current !== "object" || Array.isArray(current)) return undefined;
+    current = (current as Record<string, unknown>)[part];
+  }
+  return current;
+}
+
+export interface ExpandedAssetField {
+  $asset: string;
+  url?: string;
+  filename?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  sha256?: string;
+}
+
+export function asExpandedAsset(value: unknown): ExpandedAssetField | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.$asset !== "string") return undefined;
+  return obj as unknown as ExpandedAssetField;
+}
+
+export async function fetchSingleRecord(
+  connection: FlamingoConnection,
+  databaseId: string,
+  docPath: string,
+): Promise<RecordEnvelope> {
+  const parsed = parseDocumentPath(docPath);
+  const page = await connection.call("records_query", {
+    databaseId,
+    collection: parsed.collectionPath,
+    where: { id: { $eq: parsed.id } },
+    limit: 1,
+  });
+  const record = page.records[0];
+  if (!record) {
+    throw new FlamingoError("NOT_FOUND", `Record '${parsed.documentPath}' not found.`);
+  }
+  return record;
+}
+
+export interface DownloadAssetResult {
+  assetId: string;
+  path: string;
+  field: string;
+  outFile: string;
+  sizeBytes: number;
+  mimeType?: string;
+}
+
+/**
+ * Download an expanded `$asset` field from a record to a local file (or return raw bytes when `outFile === "-"`).
+ */
+export async function downloadRecordAsset(
+  connection: FlamingoConnection,
+  databaseId: string,
+  options: {
+    docPath: string;
+    field?: string;
+    outFile?: string;
+    fetch?: typeof globalThis.fetch;
+  },
+): Promise<{ result: DownloadAssetResult; bytes: Uint8Array }> {
+  const field = options.field ?? "asset";
+  const record = await fetchSingleRecord(connection, databaseId, options.docPath);
+  const asset = asExpandedAsset(getNestedField(record.data, field));
+  if (!asset) {
+    throw new FlamingoError("NOT_FOUND", `Field '${field}' on '${record.path}' is not an $asset.`);
+  }
+  if (!asset.url) {
+    throw new FlamingoError(
+      "ASSET_NOT_UPLOADED",
+      `Asset '${asset.$asset}' on '${record.path}.${field}' did not include a signed download URL.`,
+      { hint: "Ensure the asset finished uploading and the server has R2 presigning configured." },
+    );
+  }
+  const fetchFn = options.fetch ?? globalThis.fetch;
+  const res = await fetchFn(asset.url);
+  if (!res.ok) {
+    throw new FlamingoError("INTERNAL_ERROR", `Downloading asset '${asset.$asset}' failed with HTTP ${res.status}.`);
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const outFile = options.outFile ?? (asset.filename ? basename(asset.filename) : `${asset.$asset}.bin`);
+  if (outFile !== "-") {
+    await mkdir(dirname(outFile), { recursive: true });
+    await writeFile(outFile, bytes);
+  }
+  return {
+    bytes,
+    result: {
+      assetId: asset.$asset,
+      path: record.path,
+      field,
+      outFile,
+      sizeBytes: bytes.byteLength,
+      ...(asset.mimeType ? { mimeType: asset.mimeType } : {}),
+    },
+  };
+}

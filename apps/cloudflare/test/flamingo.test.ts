@@ -3586,6 +3586,144 @@ match /approvals/{approvalId} {
     }
   });
 
+  it("supports server-side long-polling over MCP (records_watch: recursive, returnOnFirst, afterSeq, timeout)", async () => {
+    const ctx = await bootstrapTenantAndDb("mcp-watch", { opsLimit: 100_000 });
+    const tenantStub = env.ORG_DO.getByName(doNames.org(ctx.tenantId));
+    const agent = await tenantStub.registerAgent({ name: "watch-bot", kind: "coding", scopes: ["*"] });
+    const tokenRes = await SELF.fetch("https://flamingo.test/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "client_credentials",
+        tenant_id: ctx.tenantId,
+        client_id: agent.clientId,
+        client_secret: agent.clientSecret,
+      }),
+    });
+    const { access_token } = (await tokenRes.json()) as { access_token: string };
+
+    let rpcId = 0;
+    const mcp = async (name: string, args: Record<string, unknown>) => {
+      const res = await SELF.fetch("https://flamingo.test/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${access_token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, arguments: args } }),
+      });
+      const text = await res.text();
+      const json = text.startsWith("{") ? text : text.split("\n").find((l) => l.startsWith("data: "))!.slice(6);
+      const result = (JSON.parse(json) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
+      return { isError: result.isError === true, body: JSON.parse(result.content[0]!.text) as Record<string, unknown> };
+    };
+
+    const created = await mcp("database_create", { name: "watch-db" });
+    expect(created.isError).toBe(false);
+    const databaseId = created.body.id as string;
+
+    // 1. Bounded timeout when collection is empty and no writes arrive
+    const emptyTimeout = await mcp("records_watch", {
+      databaseId,
+      collection: "channels/dev",
+      recursive: true,
+      timeoutMs: 60,
+      returnOnFirst: true,
+    });
+    expect(emptyTimeout.isError).toBe(false);
+    expect(emptyTimeout.body).toMatchObject({
+      collection: "channels/dev",
+      recursive: true,
+      timedOut: true,
+      reason: "timeout",
+      events: [],
+      overflow: null,
+    });
+    const seq0 = emptyTimeout.body.lastSeq as number;
+
+    // 2. Blocking long-poll woken up immediately by a nested recursive write
+    const waitingPromise = mcp("records_watch", {
+      databaseId,
+      collection: "channels/dev",
+      recursive: true,
+      includeInitial: false,
+      timeoutMs: 3_000,
+      returnOnFirst: true,
+    });
+
+    // Give the long-poll a brief tick to register, then write a deeply nested reply
+    await new Promise((r) => setTimeout(r, 60));
+    const write1 = await mcp("records_mutate", {
+      databaseId,
+      operations: [
+        {
+          op: "create",
+          collection: "channels/dev/threads/t_1/replies",
+          id: "r_1",
+          data: { body: "Woke up!" },
+        },
+      ],
+    });
+    expect(write1.isError).toBe(false);
+
+    const woken = await waitingPromise;
+    expect(woken.isError).toBe(false);
+    expect(woken.body).toMatchObject({
+      timedOut: false,
+      reason: "event",
+      snapshot: null,
+    });
+    const wokenEvents = woken.body.events as Array<{ seq: number; event: string; record: { path: string; data: { body: string } } }>;
+    expect(wokenEvents).toHaveLength(1);
+    expect(wokenEvents[0]!.event).toBe("create");
+    expect(wokenEvents[0]!.record.path).toBe("channels/dev/threads/t_1/replies/r_1");
+    expect(wokenEvents[0]!.record.data.body).toBe("Woke up!");
+    const seq1 = woken.body.lastSeq as number;
+    expect(seq1).toBeGreaterThan(seq0);
+
+    // 3. Immediate return on non-empty initial snapshot with returnOnFirst: true
+    const immediate = await mcp("records_watch", {
+      databaseId,
+      collection: "channels/dev",
+      recursive: true,
+      timeoutMs: 3_000,
+      returnOnFirst: true,
+    });
+    expect(immediate.isError).toBe(false);
+    expect(immediate.body).toMatchObject({ timedOut: false, reason: "snapshot", events: [] });
+    const snap = immediate.body.snapshot as { records: Array<{ path: string }> };
+    expect(snap.records.map((r) => r.path)).toContain("channels/dev/threads/t_1/replies/r_1");
+
+    // 4. Gapless afterSeq replay catches a change written between tool calls
+    const write2 = await mcp("records_mutate", {
+      databaseId,
+      operations: [
+        {
+          op: "create",
+          collection: "channels/dev/threads/t_1/replies",
+          id: "r_2",
+          data: { body: "Between turns" },
+        },
+      ],
+    });
+    expect(write2.isError).toBe(false);
+
+    const replayed = await mcp("records_watch", {
+      databaseId,
+      collection: "channels/dev",
+      recursive: true,
+      afterSeq: seq1,
+      timeoutMs: 3_000,
+      returnOnFirst: true,
+    });
+    expect(replayed.isError).toBe(false);
+    expect(replayed.body).toMatchObject({ timedOut: false, reason: "event", snapshot: null });
+    const replayEvents = replayed.body.events as Array<{ event: string; record: { path: string } }>;
+    expect(replayEvents).toHaveLength(1);
+    expect(replayEvents[0]!.record.path).toBe("channels/dev/threads/t_1/replies/r_2");
+  });
+
   it("refuses to talk to Bouncer without an origin key", () => {
     expect(() => getBouncerClient({ ...env, BOUNCER_ORIGIN_SEED: undefined }, APP_ORIGIN)).toThrow(
       "BOUNCER_ORIGIN_SEED is not configured.",

@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { syncEmbeddedDocs } from "./sync-docs.ts";
 
 /**
  * Release binary name suffix -> Bun target. x64 uses Bun's `baseline` builds, which run on any
@@ -36,6 +37,9 @@ function compile(release: string | undefined, workDir: string): void {
   const { status } = spawnSync("bun", args, { cwd: workDir, stdio: "inherit" });
   if (status !== 0) process.exit(status ?? 1);
 }
+
+// Refresh embedded docs before compiling so the standalone binary is always up to date.
+syncEmbeddedDocs();
 
 // `bun build --compile` leaves a temporary `.<id>.bun-build` executable in its working
 // directory (Bun 1.3): build from a scratch directory and delete it afterwards.

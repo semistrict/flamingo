@@ -8,12 +8,27 @@ import {
   type FlamingoCommandName,
   type FlamingoCommandSpec,
 } from "@flamingo/commands";
-import { printJson, type CliCommand, type CliOptionSpec } from "../cli-command.ts";
+import { printJson, type CliCommand, type CliCommandCategory, type CliOptionSpec } from "../cli-command.ts";
 
 /**
  * One CLI subcommand per Flamingo command (each MCP tool): `records_query` becomes
  * `flamingo records query`, its input fields become options, and running it calls the tool.
+ *
+ * Commands replaced by richer offline/native implementations in `workflows.ts` (such as
+ * `docs_get`) are excluded here so every path stays unique.
  */
+
+const OVERRIDDEN_COMMANDS = new Set<FlamingoCommandName>(["docs_get"]);
+
+const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
+  records: "Records",
+  rules: "Security Rules & Indexes",
+  security: "Security Rules & Indexes",
+  assets: "Assets",
+  apis: "Outside APIs & Secrets",
+  secrets: "Outside APIs & Secrets",
+  docs: "Docs & Agent Skills (Offline)",
+};
 
 interface JsonSchema {
   type?: string | string[];
@@ -143,8 +158,10 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
     description: "The whole input as JSON (@<file>, or - for stdin); options override its fields",
   };
 
+  const path = commandPath(command.name);
   return {
-    path: commandPath(command.name),
+    path,
+    category: CATEGORY_BY_GROUP[path[0]] ?? "Orgs, Databases & Sessions",
     summary: command.title,
     description: `${command.description}\n\nMCP tool: ${command.name}`,
     options,
@@ -174,4 +191,6 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
   };
 }
 
-export const SERVER_COMMANDS: readonly CliCommand[] = FLAMINGO_COMMANDS.map(toCliCommand);
+export const SERVER_COMMANDS: readonly CliCommand[] = FLAMINGO_COMMANDS.filter(
+  (command) => !OVERRIDDEN_COMMANDS.has(command.name),
+).map(toCliCommand);

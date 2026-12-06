@@ -81,6 +81,28 @@ Flamingo never silently drops live updates on a noisy or huge subscription:
 - **Per-subscriber enforcement:** Subscriptions follow Security Rules like queries — rules are not filters, so subscribing fails with `RULE_DENIED` if any matching document fails `allow list`. Before delivering any event, Flamingo re-checks `allow list` for that subscriber (a document that stops satisfying the rules arrives as `leave`) and expands `$asset` download URLs.
 - **Gapless reconnects:** Every snapshot and event carries a monotonically increasing `seq` number. Pass `afterSeq` when re-subscribing after a disconnect to replay missed changes without fetching a full snapshot.
 
+## Long-Polling Over MCP (`records_watch`)
+
+Agents connected over `/mcp` (where long-lived WebSockets are not available) can watch collections, collection groups, and recursive subtrees using the `records_watch` tool:
+
+```json
+{
+  "tool": "records_watch",
+  "arguments": {
+    "databaseId": "db_board",
+    "collection": "channels/dev",
+    "recursive": true,
+    "timeoutMs": 20000,
+    "returnOnFirst": true
+  }
+}
+```
+
+- **`returnOnFirst: true` (default):** returns immediately if matching records already exist in the initial snapshot (when `includeInitial: true` and no `events` filter is set), or blocks up to `timeoutMs` (max `30000`) and wakes up the instant a matching mutation commits.
+- **Gapless catch-up:** save `lastSeq` from the response and pass `afterSeq: lastSeq` on the next call to replay missed changes without re-fetching a full snapshot.
+- **New changes only:** pass `includeInitial: false` (or `events: ["create", "enter"]`) to wait exclusively for live transitions.
+- **Windowed collection:** pass `returnOnFirst: false` to gather up to `maxEvents` changes across the full `timeoutMs` window.
+
 ## WebSocket Protocol Frames
 
 If you connect directly over WebSockets instead of `@flamingo/client`:

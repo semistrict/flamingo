@@ -1,16 +1,20 @@
-import { readdir, readFile } from "node:fs/promises";
-import { extname, join, posix, relative, sep } from "node:path";
+import { watch as fsWatch } from "node:fs";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { sha256Hex } from "@flamingo/core";
 import {
   FlamingoError,
   MAX_BATCH_OPS,
-  MAX_PROXY_ASSET_BYTES,
   MAX_QUERY_LIMIT,
   RESERVED_PAGES_COLLECTION,
   type BatchOperation,
   type QueryResponse,
+  type RecordEnvelope,
 } from "@flamingo/protocol";
+import { asExpandedAsset, inferMime, uploadAssetBytes } from "./assets.ts";
 import type { FlamingoConnection } from "./connection.ts";
+
+export { inferMime } from "./assets.ts";
 
 export interface CollectedSiteFile {
   route: string;
@@ -20,52 +24,40 @@ export interface CollectedSiteFile {
   isText: boolean;
 }
 
-const MIME_BY_EXT: Record<string, { type: string; text: boolean }> = {
-  ".html": { type: "text/html; charset=utf-8", text: true },
-  ".htm": { type: "text/html; charset=utf-8", text: true },
-  ".js": { type: "application/javascript; charset=utf-8", text: true },
-  ".mjs": { type: "application/javascript; charset=utf-8", text: true },
-  ".css": { type: "text/css; charset=utf-8", text: true },
-  ".json": { type: "application/json; charset=utf-8", text: true },
-  ".svg": { type: "image/svg+xml", text: true },
-  ".txt": { type: "text/plain; charset=utf-8", text: true },
-  ".md": { type: "text/markdown; charset=utf-8", text: true },
-  ".xml": { type: "application/xml; charset=utf-8", text: true },
-  ".png": { type: "image/png", text: false },
-  ".jpg": { type: "image/jpeg", text: false },
-  ".jpeg": { type: "image/jpeg", text: false },
-  ".webp": { type: "image/webp", text: false },
-  ".gif": { type: "image/gif", text: false },
-  ".ico": { type: "image/x-icon", text: false },
-  ".woff2": { type: "font/woff2", text: false },
-  ".woff": { type: "font/woff", text: false },
-  ".wasm": { type: "application/wasm", text: false },
-};
-
 const INLINE_TEXT_MAX_BYTES = 64 * 1024;
+const UPLOAD_CONCURRENCY = 6;
+const DEFAULT_IGNORES = new Set(["node_modules", "Thumbs.db", ".DS_Store"]);
 
 /** Fields of a `flamingo:pages` document that hold its content (exactly one is set). */
 const CONTENT_FIELDS = ["body", "asset"] as const;
 
-export function inferMime(filename: string): { type: string; text: boolean } {
-  const ext = extname(filename).toLowerCase();
-  return MIME_BY_EXT[ext] ?? { type: "application/octet-stream", text: false };
+function isIgnoredName(name: string, relPosix: string, extraIgnores: readonly string[]): boolean {
+  if (name.startsWith(".") || DEFAULT_IGNORES.has(name)) return true;
+  for (const pattern of extraIgnores) {
+    if (!pattern) continue;
+    if (name === pattern || relPosix === pattern || relPosix.startsWith(`${pattern}/`)) return true;
+    if (pattern.startsWith("*.") && name.endsWith(pattern.slice(1))) return true;
+  }
+  return false;
 }
 
-/** Recursively collect static files under `rootDir` (skipping dotfiles/directories). */
-export async function collectSiteFiles(rootDir: string): Promise<CollectedSiteFile[]> {
+/** Recursively collect static files under `rootDir` (skipping dotfiles, `node_modules`, and optional ignore patterns). */
+export async function collectSiteFiles(
+  rootDir: string,
+  ignore: readonly string[] = [],
+): Promise<CollectedSiteFile[]> {
   const results: CollectedSiteFile[] = [];
 
   const walk = async (dir: string): Promise<void> => {
     const entries = await readdir(dir, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (entry.name.startsWith(".")) continue;
       const fullPath = join(dir, entry.name);
+      const rel = relative(rootDir, fullPath).split(sep).join(posix.sep);
+      if (isIgnoredName(entry.name, rel, ignore)) continue;
       if (entry.isDirectory()) {
         await walk(fullPath);
       } else if (entry.isFile()) {
-        const rel = relative(rootDir, fullPath).split(sep).join(posix.sep);
         const mime = inferMime(entry.name);
         results.push({
           route: `/${rel}`,
@@ -87,12 +79,19 @@ export interface PushPagesOptions {
   prune?: boolean;
   alwaysAsset?: boolean;
   cacheControl?: string;
+  hideChrome?: boolean;
+  dryRun?: boolean;
+  force?: boolean;
+  ignore?: readonly string[];
+  fetch?: typeof globalThis.fetch;
 }
 
 export interface PushPagesResult {
   uploaded: number;
+  unchanged?: number;
   pruned: number;
   routes: string[];
+  dryRun?: boolean;
 }
 
 /** The deterministic page ID of a route, so repeated pushes update pages in place. */
@@ -100,8 +99,8 @@ export async function pageIdForRoute(route: string): Promise<string> {
   return `pg_${(await sha256Hex(route)).slice(0, 20)}`;
 }
 
-async function listPageIds(connection: FlamingoConnection, databaseId: string): Promise<Set<string>> {
-  const ids = new Set<string>();
+async function listPageRecords(connection: FlamingoConnection, databaseId: string): Promise<RecordEnvelope[]> {
+  const records: RecordEnvelope[] = [];
   let cursor: string | null = null;
   do {
     const page: QueryResponse = await connection.call("records_query", {
@@ -109,53 +108,62 @@ async function listPageIds(connection: FlamingoConnection, databaseId: string): 
       collection: RESERVED_PAGES_COLLECTION,
       limit: MAX_QUERY_LIMIT,
       cursor,
-      select: ["route"],
     });
-    for (const record of page.records) ids.add(record.id);
+    records.push(...page.records);
     cursor = page.nextCursor;
   } while (cursor);
-  return ids;
+  return records;
 }
 
-/** Store a file as an asset (one step below 1 MiB, else a presigned upload) and return its ID. */
-async function uploadAsset(
-  connection: FlamingoConnection,
-  databaseId: string,
-  file: CollectedSiteFile,
-): Promise<string> {
-  const filename = file.route.replace(/^\//, "");
-  if (file.bytes.byteLength < MAX_PROXY_ASSET_BYTES) {
-    const staged = await connection.call("assets_upload", {
-      databaseId,
-      filename,
-      mimeType: file.contentType,
-      contentBase64: Buffer.from(file.bytes).toString("base64"),
-    });
-    return staged.assetId;
+function isHtmlType(contentType: string): boolean {
+  return contentType.toLowerCase().includes("text/html");
+}
+
+function isPageUnchanged(
+  existing: RecordEnvelope | undefined,
+  desired: {
+    route: string;
+    contentType: string;
+    cacheControl: string;
+    spaFallback: boolean;
+    hideChrome: boolean;
+    inline: boolean;
+    body?: string;
+    sha256: string;
+  },
+): boolean {
+  const data = existing?.data;
+  if (!data || typeof data !== "object") return false;
+  if (data.route !== desired.route) return false;
+  if (data.contentType !== desired.contentType) return false;
+  if (data.cacheControl !== desired.cacheControl) return false;
+  if (Boolean(data.spaFallback) !== desired.spaFallback) return false;
+  if (Boolean(data.hideChrome) !== desired.hideChrome) return false;
+  if (desired.inline) {
+    return typeof data.body === "string" && data.body === desired.body && data.asset === undefined;
   }
-  const intent = await connection.call("assets_upload", {
-    databaseId,
-    filename,
-    mimeType: file.contentType,
-    sizeBytes: file.bytes.byteLength,
-    sha256: await sha256Hex(file.bytes),
-  });
-  if ("uploadUrl" in intent && intent.uploadUrl) {
-    const failed = (reason: string) =>
-      new FlamingoError("ASSET_NOT_UPLOADED", `Uploading ${file.route} to ${new URL(intent.uploadUrl!).host} failed: ${reason}`);
-    const res = await fetch(intent.uploadUrl, { method: "PUT", headers: intent.uploadHeaders, body: file.bytes }).catch(
-      (err: unknown) => {
-        throw failed(err instanceof Error ? err.message : String(err));
-      },
-    );
-    if (!res.ok) throw failed(`HTTP ${res.status}`);
-  }
-  return intent.assetId;
+  const asset = asExpandedAsset(data.asset);
+  return Boolean(asset && asset.sha256 === desired.sha256 && data.body === undefined);
+}
+
+/** Run `worker` over `items` with bounded concurrency, preserving output order. */
+async function mapPool<T, R>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const run = async () => {
+    while (true) {
+      const idx = next++;
+      if (idx >= items.length) return;
+      out[idx] = await worker(items[idx]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, run));
+  return out;
 }
 
 /**
  * Push a local static directory into a database's `flamingo:pages` collection with
- * `records_mutate` (atomic batches), storing binary and large files as assets.
+ * `records_mutate` (atomic batches), skipping unchanged files and storing binary/large files as assets.
  */
 export async function pushPagesDirectory(
   connection: FlamingoConnection,
@@ -163,42 +171,308 @@ export async function pushPagesDirectory(
   dir: string,
   options: PushPagesOptions = {},
 ): Promise<PushPagesResult> {
-  const files = await collectSiteFiles(dir);
-  const existing = await listPageIds(connection, databaseId);
+  const files = await collectSiteFiles(dir, options.ignore);
+  const existingRecords = await listPageRecords(connection, databaseId);
+  const existingById = new Map<string, RecordEnvelope>(existingRecords.map((r) => [r.id, r]));
   const pushed = new Set<string>();
-  const operations: BatchOperation[] = [];
+  const cacheControl = options.cacheControl ?? "public, max-age=60";
 
+  interface PlannedFile {
+    file: CollectedSiteFile;
+    id: string;
+    inline: boolean;
+    body?: string;
+    sha256: string;
+    spaFallback: boolean;
+    hideChrome: boolean;
+    unchanged: boolean;
+  }
+
+  const planned: PlannedFile[] = [];
   for (const file of files) {
     const id = await pageIdForRoute(file.route);
     pushed.add(id);
     const inline = !options.alwaysAsset && file.isText && file.bytes.byteLength <= INLINE_TEXT_MAX_BYTES;
-    const content = inline
-      ? { body: new TextDecoder().decode(file.bytes) }
-      : { asset: { $asset: await uploadAsset(connection, databaseId, file) } };
+    const body = inline ? new TextDecoder().decode(file.bytes) : undefined;
+    const sha256 = await sha256Hex(file.bytes);
+    const spaFallback = Boolean(options.spa && file.route === "/index.html");
+    const hideChrome = Boolean(options.hideChrome && isHtmlType(file.contentType));
+    const unchanged =
+      !options.force &&
+      isPageUnchanged(existingById.get(id), {
+        route: file.route,
+        contentType: file.contentType,
+        cacheControl,
+        spaFallback,
+        hideChrome,
+        inline,
+        body,
+        sha256,
+      });
+    planned.push({ file, id, inline, body, sha256, spaFallback, hideChrome, unchanged });
+  }
+
+  const toUpload = planned.filter((p) => !p.unchanged);
+  const unchangedCount = planned.length - toUpload.length;
+  const stale = options.prune ? [...existingById.keys()].filter((id) => !pushed.has(id)) : [];
+
+  if (options.dryRun) {
+    return {
+      uploaded: toUpload.length,
+      ...(unchangedCount > 0 ? { unchanged: unchangedCount } : {}),
+      pruned: stale.length,
+      routes: toUpload.map((p) => p.file.route),
+      dryRun: true,
+    };
+  }
+
+  // Upload asset-backed files concurrently, then build mutations in deterministic route order.
+  const assetIds = await mapPool(toUpload, UPLOAD_CONCURRENCY, async (item) => {
+    if (item.inline) return undefined;
+    const uploaded = await uploadAssetBytes(connection, databaseId, {
+      bytes: item.file.bytes,
+      filename: item.file.route.replace(/^\//, ""),
+      mimeType: item.file.contentType,
+      fetch: options.fetch,
+    });
+    return uploaded.assetId;
+  });
+
+  const operations: BatchOperation[] = [];
+  for (let i = 0; i < toUpload.length; i++) {
+    const item = toUpload[i]!;
+    const assetId = assetIds[i];
+    const content = item.inline ? { body: item.body! } : { asset: { $asset: assetId! } };
     const data: Record<string, unknown> = {
-      route: file.route,
-      contentType: file.contentType,
-      cacheControl: options.cacheControl ?? "public, max-age=60",
-      ...(options.spa && file.route === "/index.html" ? { spaFallback: true } : {}),
+      route: item.file.route,
+      contentType: item.file.contentType,
+      cacheControl,
+      ...(item.spaFallback ? { spaFallback: true } : {}),
+      ...(item.hideChrome ? { hideChrome: true } : {}),
       ...content,
     };
-    if (existing.has(id)) {
+    if (existingById.has(item.id)) {
       // An update merges: unset what this push no longer sets.
+      const existingData = existingById.get(item.id)?.data;
       for (const field of [...CONTENT_FIELDS, "spaFallback"]) {
         if (!(field in data)) data[field] = { $unset: true };
       }
-      operations.push({ op: "update", path: `${RESERVED_PAGES_COLLECTION}/${id}`, data });
+      if (!("hideChrome" in data) && existingData && "hideChrome" in existingData) {
+        data.hideChrome = { $unset: true };
+      }
+      operations.push({ op: "update", path: `${RESERVED_PAGES_COLLECTION}/${item.id}`, data });
     } else {
-      operations.push({ op: "create", collection: RESERVED_PAGES_COLLECTION, id, data });
+      operations.push({ op: "create", collection: RESERVED_PAGES_COLLECTION, id: item.id, data });
     }
   }
 
-  const stale = options.prune ? [...existing].filter((id) => !pushed.has(id)) : [];
   for (const id of stale) operations.push({ op: "delete", path: `${RESERVED_PAGES_COLLECTION}/${id}` });
 
   for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
     await connection.call("records_mutate", { databaseId, operations: operations.slice(i, i + MAX_BATCH_OPS) });
   }
 
-  return { uploaded: files.length, pruned: stale.length, routes: files.map((f) => f.route) };
+  return {
+    uploaded: toUpload.length,
+    ...(unchangedCount > 0 ? { unchanged: unchangedCount } : {}),
+    pruned: stale.length,
+    routes: toUpload.map((p) => p.file.route),
+  };
+}
+
+/* ----------------------------- pages list ----------------------------- */
+
+export interface PageSummary {
+  id: string;
+  route: string;
+  contentType: string;
+  storage: "inline" | "asset";
+  sizeBytes: number | null;
+  assetId?: string;
+  spaFallback: boolean;
+  hideChrome: boolean;
+  updatedAt: string;
+}
+
+export async function listPages(connection: FlamingoConnection, databaseId: string): Promise<PageSummary[]> {
+  const records = await listPageRecords(connection, databaseId);
+  const pages: PageSummary[] = records.map((rec) => {
+    const data = rec.data ?? {};
+    const route = typeof data.route === "string" ? data.route : `/${rec.id}`;
+    const contentType = typeof data.contentType === "string" ? data.contentType : "application/octet-stream";
+    const asset = asExpandedAsset(data.asset);
+    const body = typeof data.body === "string" ? data.body : undefined;
+    return {
+      id: rec.id,
+      route,
+      contentType,
+      storage: asset ? "asset" : "inline",
+      sizeBytes: asset ? (asset.sizeBytes ?? null) : body !== undefined ? Buffer.byteLength(body, "utf8") : null,
+      ...(asset ? { assetId: asset.$asset } : {}),
+      spaFallback: data.spaFallback === true,
+      hideChrome: data.hideChrome === true,
+      updatedAt: rec.updatedAt,
+    };
+  });
+  pages.sort((a, b) => a.route.localeCompare(b.route));
+  return pages;
+}
+
+/* ----------------------------- pages pull ----------------------------- */
+
+export interface PullPagesOptions {
+  dryRun?: boolean;
+  clean?: boolean;
+  fetch?: typeof globalThis.fetch;
+}
+
+export interface PullPagesResult {
+  pulled: number;
+  removed: number;
+  files: string[];
+  dryRun?: boolean;
+}
+
+/** Resolve a site route (e.g. `"/"`, `"/assets/app.js"`) safely inside `targetDir`. */
+function routeToLocalPath(targetDir: string, route: string): { rel: string; abs: string } {
+  const clean = route.replace(/^\/+/, "");
+  const rel = clean === "" || clean.endsWith("/") ? `${clean}index.html` : clean;
+  const rootAbs = resolve(targetDir);
+  const abs = resolve(rootAbs, rel);
+  if (abs !== rootAbs && !abs.startsWith(`${rootAbs}${sep}`)) {
+    throw new FlamingoError("INVALID_QUERY", `Refusing to write unsafe route '${route}' outside '${targetDir}'.`);
+  }
+  return { rel, abs };
+}
+
+/** Download every page from `flamingo:pages` into a local directory. */
+export async function pullPagesDirectory(
+  connection: FlamingoConnection,
+  databaseId: string,
+  dir: string,
+  options: PullPagesOptions = {},
+): Promise<PullPagesResult> {
+  const records = await listPageRecords(connection, databaseId);
+  const fetchFn = options.fetch ?? globalThis.fetch;
+  const writtenRel = new Set<string>();
+  const files: string[] = [];
+
+  const sorted = [...records].sort((a, b) => {
+    const ra = typeof a.data?.route === "string" ? a.data.route : a.id;
+    const rb = typeof b.data?.route === "string" ? b.data.route : b.id;
+    return ra.localeCompare(rb);
+  });
+
+  for (const rec of sorted) {
+    const data = rec.data ?? {};
+    const route = typeof data.route === "string" ? data.route : `/${rec.id}`;
+    const { rel, abs } = routeToLocalPath(dir, route);
+    writtenRel.add(rel.split(sep).join(posix.sep));
+    files.push(rel);
+
+    if (options.dryRun) continue;
+
+    let bytes: Uint8Array;
+    if (typeof data.body === "string") {
+      bytes = new TextEncoder().encode(data.body);
+    } else {
+      const asset = asExpandedAsset(data.asset);
+      if (!asset?.url) {
+        throw new FlamingoError(
+          "ASSET_NOT_UPLOADED",
+          `Page '${route}' (${rec.id}) has neither inline body nor downloadable asset URL.`,
+        );
+      }
+      const res = await fetchFn(asset.url);
+      if (!res.ok) {
+        throw new FlamingoError("INTERNAL_ERROR", `Downloading page '${route}' failed with HTTP ${res.status}.`);
+      }
+      bytes = new Uint8Array(await res.arrayBuffer());
+    }
+
+    await mkdir(dirname(abs), { recursive: true });
+    await writeFile(abs, bytes);
+  }
+
+  let removed = 0;
+  if (options.clean) {
+    try {
+      const existingLocal = await collectSiteFiles(dir);
+      for (const local of existingLocal) {
+        const rel = local.route.replace(/^\//, "");
+        if (!writtenRel.has(rel)) {
+          if (!options.dryRun) await rm(local.absPath, { force: true });
+          removed++;
+        }
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+  }
+
+  return {
+    pulled: files.length,
+    removed,
+    files,
+    ...(options.dryRun ? { dryRun: true } : {}),
+  };
+}
+
+/* ----------------------------- pages push --watch ----------------------------- */
+
+export async function watchPagesDirectory(
+  dir: string,
+  onSync: () => Promise<void>,
+  options: { debounceMs?: number; signal?: AbortSignal } = {},
+): Promise<void> {
+  const debounceMs = options.debounceMs ?? 250;
+  await onSync();
+
+  return new Promise<void>((resolvePromise, rejectPromise) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    let rerun = false;
+
+    const trigger = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(async () => {
+        if (running) {
+          rerun = true;
+          return;
+        }
+        running = true;
+        try {
+          await onSync();
+        } catch (err) {
+          watcher.close();
+          rejectPromise(err);
+          return;
+        } finally {
+          running = false;
+          if (rerun) {
+            rerun = false;
+            trigger();
+          }
+        }
+      }, debounceMs);
+    };
+
+    const watcher = fsWatch(dir, { recursive: true }, (_eventType, filename) => {
+      if (filename && filename.split(sep).some((part) => part.startsWith(".") || DEFAULT_IGNORES.has(part))) {
+        return;
+      }
+      trigger();
+    });
+
+    const stop = () => {
+      if (timer) clearTimeout(timer);
+      watcher.close();
+      resolvePromise();
+    };
+
+    if (options.signal) {
+      if (options.signal.aborted) stop();
+      else options.signal.addEventListener("abort", stop, { once: true });
+    }
+  });
 }

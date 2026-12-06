@@ -13,6 +13,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "sync:docs": "node scripts/sync-docs.ts",
     "build:bin": "bun scripts/build-bin.ts"
   },
   "dependencies": {

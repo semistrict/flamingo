@@ -4,5 +4,5 @@
     "types": ["node"],
     "rootDir": "."
   },
-  "include": ["src/**/*.ts", "scripts/**/*.ts", "package.json"]
+  "include": ["src/**/*.ts", "src/**/*.json", "scripts/**/*.ts", "package.json"]
 }

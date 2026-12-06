@@ -29,6 +29,7 @@ import {
   type ExpandedAsset,
   type IdentityValue,
   type LiveQueryClientFrame,
+  type LiveQueryEventType,
   type LiveQueryServerFrame,
   type OperationCounts,
   type OrderByClause,
@@ -41,6 +42,10 @@ import {
   type ReadRecordAssetResult,
   ReadRecordAssetInputSchema,
   type RecordEnvelope,
+  type RecordsWatchEvent,
+  type RecordsWatchRequest,
+  type RecordsWatchResponse,
+  type RecordsWatchStopReason,
   type RulesPlanResult,
   type TemplateSnapshot,
   MAX_TEMPLATE_DATA_BYTES,
@@ -309,6 +314,25 @@ interface SubRateState {
   lastSkippedSeq: number;
 }
 
+/** An in-flight long-poll `watchRecords` call waiting on matching live mutations. */
+interface LongPollWaiter {
+  auth: AuthContext;
+  collection: string;
+  collectionGroup: boolean;
+  recursive: boolean;
+  where?: QueryWhere;
+  orderBy?: OrderByClause[];
+  limit: number;
+  afterSeq: number;
+  lastSeq: number;
+  eventsFilter: Set<LiveQueryEventType> | null;
+  returnOnFirst: boolean;
+  remainingMaxEvents: number;
+  events: RecordsWatchEvent[];
+  resolved: boolean;
+  resolve: (reason: RecordsWatchStopReason) => void;
+}
+
 /**
  * 1 Database = 1 SQLite-backed Cloudflare Durable Object (`db:<tenantId>:<databaseId>`).
  * Hosts schemaless nested documents, auto-indexing, Security Rules, opt-in FTS5 full-text &
@@ -325,6 +349,7 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly subRateState = new Map<string, SubRateState>();
   private readonly socketAuthCache = new Map<string, AuthContext>();
   private readonly pendingSnapshots = new Map<string, PendingSnapshot>();
+  private readonly longPollWaiters = new Set<LongPollWaiter>();
   private dispatchChain: Promise<void> = Promise.resolve();
   /** Callers running a template copy into this database, with the copy's token. */
   private readonly importers = new WeakMap<AuthContext, string>();
@@ -4158,6 +4183,279 @@ export class DatabaseDO extends DurableObject<Env> {
     }
   }
 
+  /* ----------------------------- Long-Poll Watch (MCP & RPC) ----------------------------- */
+
+  /**
+   * Long-poll a collection, collection-group, or recursive subtree inside `DatabaseDO` for up
+   * to `timeoutMs` (capped at 30s). Supports gapless `afterSeq` replay, `returnOnFirst`
+   * immediate return, and full per-record Security Rules enforcement.
+   */
+  async watchRecords(auth: AuthContext, req: RecordsWatchRequest): Promise<RecordsWatchResponse> {
+    const isRecursive = Boolean(req.recursive);
+    const isGroup = Boolean(req.collectionGroup);
+    if (isRecursive && isGroup) {
+      throw new FlamingoError("INVALID_QUERY", "Cannot combine 'recursive: true' and 'collectionGroup: true' in watch.");
+    }
+
+    const normalizedCol = isRecursive
+      ? req.collection.replace(/^\/+|\/+$/g, "") || "*"
+      : req.collection.replace(/^\/+|\/+$/g, "");
+    if (!normalizedCol) {
+      throw new FlamingoError("INVALID_QUERY", "Provide a collection path (or '*' with recursive: true).");
+    }
+
+    const limit = Math.min(Math.max(req.limit ?? 50, 1), MAX_QUERY_LIMIT);
+    const timeoutMs = Math.min(Math.max(req.timeoutMs ?? 15_000, 0), 30_000);
+    const returnOnFirst = req.returnOnFirst ?? true;
+    const maxEvents = Math.min(Math.max(req.maxEvents ?? 50, 1), 100);
+    const eventsFilter = req.events && req.events.length > 0 ? new Set<LiveQueryEventType>(req.events) : null;
+    const wantsSnapshot = req.afterSeq === undefined ? (req.includeInitial ?? true) : false;
+
+    const meta = this.assertTenant(auth);
+    this.assertNotImportingSync(auth);
+    const hydrated = this.hydrateAuth(auth);
+    if (wantsSnapshot) {
+      await this.ensureQuota(meta, 1);
+    }
+
+    // Synchronous authorization, snapshot, and replay capture (zero awaits before waiter registration).
+    const query = {
+      collection: normalizedCol,
+      collectionGroup: isGroup,
+      recursive: isRecursive,
+      where: req.where,
+      orderBy: req.orderBy,
+      limit,
+    };
+    const pageRequest: QueryRequest = { ...query, explain: false };
+    const page = wantsSnapshot ? this.queryPageSync(hydrated, pageRequest) : null;
+    if (!wantsSnapshot) {
+      this.findAuthorizedQueryMatchesSync(hydrated, query);
+    }
+    const snapshotSeq = this.getMetaOrThrow().seq;
+
+    interface RawWatchEvent {
+      seq: number;
+      event: LiveQueryEventType;
+      target: RecordEnvelope;
+      previous?: RecordEnvelope;
+    }
+
+    const replayedRaw: RawWatchEvent[] = [];
+    let lastSeq = snapshotSeq;
+
+    if (req.afterSeq !== undefined && snapshotSeq > req.afterSeq) {
+      const bounds = this.ctx.storage.sql
+        .exec<{ min_seq: number | null }>("SELECT MIN(seq) AS min_seq FROM _change_log")
+        .toArray()[0];
+      const minSeq = bounds?.min_seq ?? null;
+      if (minSeq === null || req.afterSeq < minSeq - 1) {
+        const skipped = snapshotSeq - req.afterSeq;
+        return {
+          collection: normalizedCol,
+          recursive: isRecursive,
+          collectionGroup: isGroup,
+          lastSeq: snapshotSeq,
+          snapshot: null,
+          events: [],
+          overflow: {
+            seq: snapshotSeq,
+            skipped,
+            reason: "backlog_expired",
+            code: "SUBSCRIPTION_OVERFLOW",
+            message: `Skipped ${skipped} update(s) since seq ${req.afterSeq} because the change log compacted. Re-watch with includeInitial: true to resync.`,
+            resyncRequired: true,
+          },
+          timedOut: false,
+          reason: "overflow",
+        };
+      }
+
+      const logRows = this.ctx.storage.sql
+        .exec<{
+          seq: number;
+          collection_path: string;
+          collection_name: string;
+          before_json: string | null;
+          after_json: string | null;
+        }>(
+          "SELECT seq, collection_path, collection_name, before_json, after_json FROM _change_log WHERE seq > ? AND seq <= ? ORDER BY seq ASC",
+          req.afterSeq,
+          snapshotSeq,
+        )
+        .toArray();
+
+      const rules = this.rules();
+      const ruleQuery = { limit: clampQueryLimit(limit), orderBy: req.orderBy };
+      const readable = (rec: RecordEnvelope) =>
+        rules.authorize({ method: "list", path: rec.path, auth: hydrated, resource: rec, query: ruleQuery }).allowed;
+
+      for (const lr of logRows) {
+        const before = lr.before_json ? (JSON.parse(lr.before_json) as RecordEnvelope) : null;
+        const after = lr.after_json ? (JSON.parse(lr.after_json) as RecordEnvelope) : null;
+        const docPath = after?.path ?? before?.path ?? "";
+        const matchesScope = isRecursive
+          ? matchesSubtreePrefix(normalizedCol, docPath)
+          : isGroup
+            ? lr.collection_name === normalizedCol
+            : lr.collection_path === normalizedCol;
+        if (!matchesScope) continue;
+        const matchedBefore = before !== null && matchesWhere(before, req.where);
+        const matchedAfter = after !== null && matchesWhere(after, req.where);
+        if (!matchedBefore && !matchedAfter) continue;
+        const inBefore = matchedBefore && readable(before!);
+        const inAfter = matchedAfter && readable(after!);
+        const event = classifyMembershipChange(before, after, inBefore, inAfter);
+        if (!event) continue;
+        if (eventsFilter && !eventsFilter.has(event)) continue;
+        replayedRaw.push({
+          seq: lr.seq,
+          event,
+          target: inAfter ? after! : before!,
+          ...(event === "update" ? { previous: before! } : {}),
+        });
+        lastSeq = lr.seq;
+        if (returnOnFirst || replayedRaw.length >= maxEvents) break;
+      }
+    }
+
+    const expandRawEvents = async (rawEvents: readonly RawWatchEvent[]): Promise<RecordsWatchEvent[]> => {
+      const out: RecordsWatchEvent[] = [];
+      for (const item of rawEvents) {
+        const record = await this.expandRecordAssets(item.target, hydrated);
+        this.chargeUsageSync(hydrated, "rt.event", 1);
+        out.push({
+          seq: item.seq,
+          event: item.event,
+          record,
+          ...(item.previous ? { previous: item.previous } : {}),
+        });
+      }
+      return out;
+    };
+
+    // Fast path 1: replayed events already satisfy returnOnFirst or maxEvents.
+    if (replayedRaw.length > 0 && (returnOnFirst || replayedRaw.length >= maxEvents)) {
+      const events = await expandRawEvents(replayedRaw);
+      return {
+        collection: normalizedCol,
+        recursive: isRecursive,
+        collectionGroup: isGroup,
+        lastSeq,
+        snapshot: null,
+        events,
+        overflow: null,
+        timedOut: false,
+        reason: returnOnFirst ? "event" : "max_events",
+      };
+    }
+
+    // Fast path 2: initial snapshot has matching records and caller wants immediate return on data.
+    if (page !== null && page.pageSlice.length > 0 && returnOnFirst && !eventsFilter) {
+      const initial = await this.finishQueryPage(hydrated, pageRequest, page);
+      return {
+        collection: normalizedCol,
+        recursive: isRecursive,
+        collectionGroup: isGroup,
+        lastSeq: snapshotSeq,
+        snapshot: {
+          seq: snapshotSeq,
+          records: initial.records,
+          ...(initial.nextCursor ? { truncated: true } : {}),
+        },
+        events: [],
+        overflow: null,
+        timedOut: false,
+        reason: "snapshot",
+      };
+    }
+
+    // Fast path 3: timeoutMs === 0 (non-blocking check).
+    if (timeoutMs === 0) {
+      const snapshot = page
+        ? (() =>
+            this.finishQueryPage(hydrated, pageRequest, page).then((initial) => ({
+              seq: snapshotSeq,
+              records: initial.records,
+              ...(initial.nextCursor ? { truncated: true } : {}),
+            })))()
+        : Promise.resolve(null);
+      const [resolvedSnapshot, events] = await Promise.all([snapshot, expandRawEvents(replayedRaw)]);
+      return {
+        collection: normalizedCol,
+        recursive: isRecursive,
+        collectionGroup: isGroup,
+        lastSeq: Math.max(snapshotSeq, lastSeq),
+        snapshot: resolvedSnapshot,
+        events,
+        overflow: null,
+        timedOut: true,
+        reason: "timeout",
+      };
+    }
+
+    // Register long-poll waiter BEFORE awaiting snapshot/replay expansion so zero writes are missed.
+    let resolveWait!: (reason: RecordsWatchStopReason) => void;
+    const waitPromise = new Promise<RecordsWatchStopReason>((resolve) => {
+      resolveWait = resolve;
+    });
+
+    const waiter: LongPollWaiter = {
+      auth: hydrated,
+      collection: normalizedCol,
+      collectionGroup: isGroup,
+      recursive: isRecursive,
+      where: req.where,
+      orderBy: req.orderBy,
+      limit,
+      afterSeq: snapshotSeq,
+      lastSeq: Math.max(snapshotSeq, lastSeq),
+      eventsFilter,
+      returnOnFirst,
+      remainingMaxEvents: Math.max(1, maxEvents - replayedRaw.length),
+      events: [],
+      resolved: false,
+      resolve: (reason) => {
+        if (waiter.resolved) return;
+        waiter.resolved = true;
+        this.longPollWaiters.delete(waiter);
+        resolveWait(reason);
+      },
+    };
+    this.longPollWaiters.add(waiter);
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      timer = setTimeout(() => waiter.resolve("timeout"), timeoutMs);
+      const resolvedSnapshot = page
+        ? await this.finishQueryPage(hydrated, pageRequest, page).then((initial) => ({
+            seq: snapshotSeq,
+            records: initial.records,
+            ...(initial.nextCursor ? { truncated: true } : {}),
+          }))
+        : null;
+      const replayedEvents = replayedRaw.length > 0 ? await expandRawEvents(replayedRaw) : [];
+
+      const reason = await waitPromise;
+      const allEvents = [...replayedEvents, ...waiter.events];
+      return {
+        collection: normalizedCol,
+        recursive: isRecursive,
+        collectionGroup: isGroup,
+        lastSeq: waiter.lastSeq,
+        snapshot: resolvedSnapshot,
+        events: allEvents,
+        overflow: null,
+        timedOut: reason === "timeout",
+        reason,
+      };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      waiter.resolved = true;
+      this.longPollWaiters.delete(waiter);
+    }
+  }
+
   /* ----------------------------- Hibernating WebSocket LiveQuery ----------------------------- */
 
   override async fetch(request: Request): Promise<Response> {
@@ -4573,6 +4871,12 @@ export class DatabaseDO extends DurableObject<Env> {
   ): Promise<void> {
     if (changes.length === 0) return;
     const liveSockets = this.ctx.getWebSockets();
+    const hasWaiters = !filter?.replay && this.longPollWaiters.size > 0;
+    if (liveSockets.length === 0 && !hasWaiters) return;
+
+    if (hasWaiters) {
+      await this.notifyLongPollWaiters(changes);
+    }
     if (liveSockets.length === 0) return;
 
     const socketById = new Map<string, { ws: WebSocket; att: WsAttachment }>();
@@ -4750,6 +5054,66 @@ export class DatabaseDO extends DurableObject<Env> {
       const pending = this.pendingSnapshots.get(rateKey);
       if (pending) pending.frames.push(overflowFrame);
       else this.sendWsFrame(ov.ws, overflowFrame);
+    }
+  }
+
+  private async notifyLongPollWaiters(changes: readonly LiveQueryChange[]): Promise<void> {
+    if (this.longPollWaiters.size === 0) return;
+    const waiters = [...this.longPollWaiters];
+
+    for (const change of changes) {
+      const { collectionPath, collectionName, seq, before, after } = change;
+      const targetPath = after?.path ?? before?.path ?? "";
+
+      for (const waiter of waiters) {
+        if (waiter.resolved) continue;
+        if (seq <= waiter.afterSeq) continue;
+
+        const matchesScope = waiter.recursive
+          ? matchesSubtreePrefix(waiter.collection, targetPath)
+          : waiter.collectionGroup
+            ? collectionName === waiter.collection
+            : collectionPath === waiter.collection;
+        if (!matchesScope) continue;
+
+        const matchedBefore = before !== null && matchesWhere(before, waiter.where);
+        const matchedAfter = after !== null && matchesWhere(after, waiter.where);
+        if (!matchedBefore && !matchedAfter) continue;
+
+        const ruleQuery = { limit: clampQueryLimit(waiter.limit), orderBy: waiter.orderBy };
+        const readable = (rec: RecordEnvelope) =>
+          this.rules().authorize({
+            method: "list",
+            path: rec.path,
+            auth: waiter.auth,
+            resource: rec,
+            query: ruleQuery,
+          }).allowed;
+        const inBefore = matchedBefore && readable(before!);
+        const inAfter = matchedAfter && readable(after!);
+        const event = classifyMembershipChange(before, after, inBefore, inAfter);
+        if (!event) continue;
+
+        waiter.lastSeq = Math.max(waiter.lastSeq, seq);
+        if (waiter.eventsFilter && !waiter.eventsFilter.has(event)) continue;
+
+        const record = await this.expandRecordAssets(inAfter ? after! : before!, waiter.auth);
+        if (waiter.resolved) continue;
+
+        this.chargeUsageSync(waiter.auth, "rt.event", 1);
+        waiter.events.push({
+          seq,
+          event,
+          record,
+          ...(event === "update" ? { previous: before! } : {}),
+        });
+
+        if (waiter.returnOnFirst) {
+          waiter.resolve("event");
+        } else if (waiter.events.length >= waiter.remainingMaxEvents) {
+          waiter.resolve("max_events");
+        }
+      }
     }
   }
 
