@@ -1,0 +1,425 @@
+import { z } from "zod";
+import {
+  AssetTextEditSchema,
+  BatchOperationSchema,
+  DatabaseRulesBundleSchema,
+  FullTextSearchSchema,
+  OrderByClauseSchema,
+  PAGE_API_METHODS,
+  PageApiSchema,
+  QueryWhereSchema,
+  RulesTestInputSchema,
+  VectorSearchSchema,
+} from "@flamingo/protocol";
+import { defineCommand } from "./command.ts";
+
+const databaseId = z.string().min(1);
+
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true } as const;
+
+/** Every Flamingo command, in the order entrypoints list them. */
+export const FLAMINGO_COMMANDS = [
+  defineCommand({
+    name: "org_overview",
+    title: "Org Overview",
+    description:
+      "Return compact summary of accessible databases, active quotas, registered agents, and IdPs for the active organization. Call this first to discover database IDs.",
+    requiredScopes: [["org:read", "tenant:read"]],
+    input: z.object({}),
+    annotations: READ_ONLY,
+    run: (backend, auth) => backend.tenantOverview(auth),
+  }),
+
+  defineCommand({
+    name: "templates_list",
+    title: "List Templates",
+    description:
+      "Templates you can instantiate with database_create({ template }): your organization's templates plus featured public ones. Each has `orgId`, `databaseId`, `title`, `description`, `visibility`.",
+    requiredScopes: [["org:read", "tenant:read"]],
+    input: z.object({}),
+    annotations: READ_ONLY,
+    run: (backend, auth) => backend.templatesList(auth),
+  }),
+
+  defineCommand({
+    name: "tenant_overview",
+    title: "Tenant Overview (Alias for org_overview)",
+    description: "Legacy alias for org_overview. Returns databases, active quotas, registered agents, and IdPs.",
+    requiredScopes: [["org:read", "tenant:read"]],
+    input: z.object({}),
+    annotations: READ_ONLY,
+    run: (backend, auth) => backend.tenantOverview(auth),
+  }),
+
+  defineCommand({
+    name: "database_create",
+    title: "Create Database",
+    description:
+      "Provision a new isolated database in the organization. Pass `template` (a template slug such as `agent-board`, or `<orgId>/<databaseId>` from templates_list) to copy that template's rules, settings, documents and assets into it; `name` then defaults to the template's title. Pass your own `id` to make retries safe: an existing `id` returns that database unchanged.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      name: z.string().min(1).max(64).optional(),
+      id: z.string().min(1).max(64).optional(),
+      template: z.string().min(1).optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: (backend, auth, input) => backend.databaseCreate(auth, input),
+  }),
+
+  defineCommand({
+    name: "database_template_set",
+    title: "Share Database as Template",
+    description:
+      "Mark a database you own/develop as a template for your organization (or pass `template: null` to stop sharing it). Members can then create copies with database_create({ template }).",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      databaseId,
+      template: z
+        .object({ title: z.string().min(1).max(120), description: z.string().max(2000).optional() })
+        .nullable(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.databaseTemplateSet(auth, input),
+  }),
+
+  defineCommand({
+    name: "database_delete",
+    title: "Delete Database",
+    description:
+      "Permanently delete a database and schedule R2 asset cleanup. Requires confirmDatabaseId matching databaseId.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      databaseId,
+      confirmDatabaseId: z.string().min(1),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    run: (backend, auth, input) => backend.databaseDelete(auth, input),
+  }),
+
+  defineCommand({
+    name: "database_checkpoint",
+    title: "Create PITR Checkpoint",
+    description: "Capture a SQLite Point-In-Time Recovery bookmark before risky mutations or rule updates.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      databaseId,
+      label: z.string().max(128).optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: (backend, auth, input) => backend.databaseCheckpoint(auth, input),
+  }),
+
+  defineCommand({
+    name: "database_rollback",
+    title: "Rollback to Checkpoint",
+    description: "Restore a DatabaseDO to a previously captured PITR checkpoint bookmark.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      databaseId,
+      checkpointId: z.string().min(1),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    run: (backend, auth, input) => backend.databaseRollback(auth, input),
+  }),
+
+  defineCommand({
+    name: "rules_get",
+    title: "Get Security Rules & Indexes",
+    description:
+      "Read the active Security Rules (source text plus its JSON AST), composite indexes, and unindexed fields.",
+    requiredScopes: ["rules:read"],
+    input: z.object({ databaseId }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.rulesGet(auth, input),
+  }),
+
+  defineCommand({
+    name: "rules_plan",
+    title: "Validate Security Rules",
+    description:
+      "Compile proposed Security Rules (source text or JSON AST) plus indexes without applying; returns diagnostics with line/column.",
+    requiredScopes: ["rules:read"],
+    input: z.object({
+      databaseId,
+      bundle: DatabaseRulesBundleSchema,
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.rulesPlan(auth, input),
+  }),
+
+  defineCommand({
+    name: "rules_test",
+    title: "Simulate Security Rules",
+    description:
+      "Evaluate the active (or a draft) Security Rules for a method + document path with a simulated caller (`auth`: null = anonymous), stored `resource`, and `requestData`; returns allow/deny with the trace of evaluated allow statements.",
+    requiredScopes: ["rules:read"],
+    input: RulesTestInputSchema.extend({ databaseId }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.rulesTest(auth, input),
+  }),
+
+  defineCommand({
+    name: "security_audit",
+    title: "Security Audit",
+    description:
+      "Audit the active rules for compile errors, open writes, public reads, and writes gated only on `request.auth != null`.",
+    requiredScopes: ["rules:read"],
+    input: z.object({ databaseId }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.securityAudit(auth, input),
+  }),
+
+  defineCommand({
+    name: "rules_apply",
+    title: "Apply Security Rules & Indexes",
+    description:
+      "Atomically apply versioned Security Rules (source text or JSON AST), composite indexes, and unindexed fields.",
+    requiredScopes: ["rules:write"],
+    input: z.object({
+      databaseId,
+      bundle: DatabaseRulesBundleSchema,
+      idempotencyKey: z.string().min(1).optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    run: (backend, auth, input) => backend.rulesApply(auth, input),
+  }),
+
+  defineCommand({
+    name: "records_query",
+    title: "Query Records",
+    description:
+      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100).",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      databaseId,
+      collection: z.string().min(1),
+      collectionGroup: z.boolean().default(false),
+      recursive: z.boolean().default(false),
+      where: QueryWhereSchema.optional(),
+      search: FullTextSearchSchema.optional(),
+      vector: VectorSearchSchema.optional(),
+      orderBy: z.array(OrderByClauseSchema).max(4).optional(),
+      limit: z.number().int().min(1).max(100).default(25),
+      cursor: z.string().nullable().optional(),
+      select: z.array(z.string().min(1)).optional(),
+      explain: z.boolean().default(false),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, { databaseId, ...query }) => backend.recordsQuery(auth, { databaseId, query }),
+  }),
+
+  defineCommand({
+    name: "records_mutate",
+    title: "Mutate Records",
+    description:
+      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref and idempotencyKey.",
+    requiredScopes: ["data:write"],
+    input: z.object({
+      databaseId,
+      operations: z.array(BatchOperationSchema).min(1).max(100),
+      idempotencyKey: z.string().min(1).optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    run: (backend, auth, input) => backend.recordsMutate(auth, input),
+  }),
+
+  defineCommand({
+    name: "sessions_manage",
+    title: "Manage Agent Sessions",
+    description: "Create, inspect, close, or add/remove 0..N human participants on a first-class AgentSession.",
+    requiredScopes: ["sessions:write"],
+    input: z.object({
+      databaseId,
+      action: z.enum(["create", "get", "add_participant", "remove_participant", "close"]),
+      sessionId: z.string().min(1).optional(),
+      agentId: z.string().min(1).optional(),
+      participants: z.array(z.string().min(1)).optional(),
+      participantId: z.string().min(1).optional(),
+      metadata: z.record(z.string(), z.unknown()).optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.sessionsManage(auth, input),
+  }),
+
+  defineCommand({
+    name: "assets_read_text",
+    title: "Read / Search Text Asset",
+    description:
+      "Read a line range or search substring matches inside a text-based $asset field on a record (e.g. HTML/JS/CSS/JSON/Markdown in flamingo:pages) without downloading the whole file.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      databaseId,
+      path: z.string().min(1),
+      field: z.string().min(1).default("asset"),
+      startLine: z.number().int().min(1).optional(),
+      endLine: z.number().int().min(1).optional(),
+      query: z.string().min(1).max(200).optional(),
+      caseSensitive: z.boolean().optional(),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.assetsReadText(auth, input),
+  }),
+
+  defineCommand({
+    name: "assets_upload",
+    title: "Upload or Presign Asset",
+    description:
+      "Upload small artifacts (<1 MiB via contentBase64) in one step, or mint a 2-phase presigned R2 PUT URL for larger files.",
+    requiredScopes: ["assets:write"],
+    input: z.object({
+      databaseId,
+      filename: z.string().min(1),
+      mimeType: z.string().min(1),
+      sizeBytes: z.number().int().positive().optional(),
+      sha256: z.string().optional(),
+      contentBase64: z.string().optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: (backend, auth, input) => backend.assetsUpload(auth, input),
+  }),
+
+  defineCommand({
+    name: "assets_edit",
+    title: "Partial Edit Text Asset (Find/Replace)",
+    description:
+      "Atomically apply one or more exact find/replace edits to a text-based $asset field on a record (uploads/deduplicates the new R2 object and updates the record's $asset pointer in one step).",
+    requiredScopes: ["assets:write", "data:write"],
+    input: z.object({
+      databaseId,
+      path: z.string().min(1),
+      field: z.string().min(1).default("asset"),
+      edits: z.array(AssetTextEditSchema).min(1).max(100),
+      ifVersion: z.number().int().positive().optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: (backend, auth, input) => backend.assetsEdit(auth, input),
+  }),
+
+  defineCommand({
+    name: "apis_list",
+    title: "List Outside APIs",
+    description:
+      "List the outside APIs installed in a database's flamingo:apis collection (secrets show as { $secret: true, hint }), and whether each OAuth API is connected for you.",
+    requiredScopes: ["data:read"],
+    input: z.object({ databaseId }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.apisList(auth, input),
+  }),
+
+  defineCommand({
+    name: "apis_install",
+    title: "Install Outside API for Pages",
+    description: [
+      "Install (or replace) an outside API that the database's hosted pages may call with site.fetch(url): Flamingo adds the credential, pages never see it.",
+      "`api.hosts`: exact hostnames (e.g. api.github.com). `api.paths`/`api.methods`: allowlists.",
+      "`api.auth`: { type: 'none' } | { type: 'headers', headers: { Authorization: { $secret: 'Bearer …' } }, query: {} } | { type: 'oauth2', preset: 'github' | 'google' | 'slack' (or authorizeUrl + tokenUrl), clientId, clientSecret: { $secret: '…' } | null, scopes: [], tokens: 'viewer' (each viewer connects their own account) | 'installer' (one shared account) }.",
+      "Secrets: pass { $secret: '<value>' } only if you already hold the value; otherwise set it to null and call secrets_request so a person types it.",
+      "OAuth: register the returned callbackUrl with the provider. Viewers connect from the page with site.apis.connect(id).",
+      "Only database owners/developers may call an API until the rules allow others: match /flamingo:apis/{api} { allow invoke: if request.auth != null; }.",
+    ].join(" "),
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      databaseId,
+      id: z
+        .string()
+        .regex(/^[a-zA-Z0-9_-]{1,64}$/)
+        .describe("Document ID in flamingo:apis, e.g. 'github'."),
+      api: PageApiSchema,
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.apisInstall(auth, input),
+  }),
+
+  defineCommand({
+    name: "apis_remove",
+    title: "Remove Outside API",
+    description: "Uninstall an outside API from flamingo:apis, deleting its secrets and every OAuth connection to it.",
+    requiredScopes: ["db:manage"],
+    input: z.object({ databaseId, id: z.string().min(1) }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    run: (backend, auth, input) => backend.apisRemove(auth, input),
+  }),
+
+  defineCommand({
+    name: "secrets_request",
+    title: "Ask a Person for a Secret",
+    description:
+      "Get a one-time link (valid 1 hour) where a database owner types a secret (API key, OAuth client secret) into a document field, e.g. path 'flamingo:apis/github', field 'auth.clientSecret'. The value never passes through you; check apis_list for { $secret: true } afterwards.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      databaseId,
+      path: z.string().min(1),
+      field: z.string().min(1),
+      label: z.string().max(200).optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: (backend, auth, input) => backend.secretsRequest(auth, input),
+  }),
+
+  defineCommand({
+    name: "apis_fetch",
+    title: "Call Outside API",
+    description:
+      "Send an HTTP request to an installed outside API as yourself (Flamingo adds the credential), e.g. to check an installation. Returns status, headers and up to 64 KiB of body text.",
+    requiredScopes: ["data:write"],
+    input: z.object({
+      databaseId,
+      url: z.string().url(),
+      method: z.enum(PAGE_API_METHODS).default("GET"),
+      headers: z.record(z.string(), z.string()).optional(),
+      body: z.string().optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    run: (backend, auth, input) => backend.apisFetch(auth, input),
+  }),
+
+  defineCommand({
+    name: "usage_report",
+    title: "Usage & Quota Report",
+    description: "Inspect op.read/op.write/op.delete/rt.event/asset/mcp usage and remaining tenant quotas.",
+    requiredScopes: ["billing:read"],
+    input: z.object({
+      databaseId: z.string().min(1).optional(),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.usageReport(auth, input),
+  }),
+
+  defineCommand({
+    name: "docs_get",
+    title: "Read Flamingo Docs",
+    description:
+      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, backing-end-user-agents, mcp, auth-and-permissions, hosted-sites, data-model, assets, realtime, client-sdk, page-apis, errors).",
+    requiredScopes: [],
+    input: z.object({
+      slug: z.enum([
+        "llms",
+        "getting-started",
+        "build-an-agent-board",
+        "backing-end-user-agents",
+        "mcp",
+        "auth-and-permissions",
+        "hosted-sites",
+        "data-model",
+        "assets",
+        "realtime",
+        "client-sdk",
+        "page-apis",
+        "errors",
+      ]),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, _auth, input) => backend.docsGet(input.slug),
+  }),
+] as const;
+
+export type FlamingoCommandSpec = (typeof FLAMINGO_COMMANDS)[number];
+export type FlamingoCommandName = FlamingoCommandSpec["name"];
+export type CommandNamed<TName extends FlamingoCommandName> = Extract<FlamingoCommandSpec, { name: TName }>;
+/** What a caller passes (before defaults apply). */
+export type CommandInput<TName extends FlamingoCommandName> = z.input<CommandNamed<TName>["input"]>;
+export type CommandOutput<TName extends FlamingoCommandName> = Awaited<ReturnType<CommandNamed<TName>["run"]>>;
+
+export function findCommand(name: string): FlamingoCommandSpec | undefined {
+  return FLAMINGO_COMMANDS.find((command) => command.name === name);
+}

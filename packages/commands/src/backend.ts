@@ -1,0 +1,124 @@
+import type {
+  ActiveRulesBundle,
+  AssetIntentResponse,
+  AssetTextEdit,
+  AuthContext,
+  BatchOperation,
+  CheckpointRecord,
+  CreateDatabaseInput,
+  DatabaseMeta,
+  DatabaseRulesBundle,
+  DatabaseTemplateInfo,
+  OrgOverview,
+  PageApi,
+  QueryRequest,
+  QueryResponse,
+  RulesPlanResult,
+  RulesTestInput,
+  RulesTestResult,
+  SecurityAuditReport,
+  UsageReport,
+} from "@flamingo/protocol";
+
+/** An asset stored in one step from inline bytes (`assets_upload` with `contentBase64`). */
+export interface StagedAsset {
+  assetId: string;
+  status: "staged_verified";
+  sizeBytes: number;
+  sha256: string;
+}
+
+/**
+ * What the runtime provides to run Flamingo commands: one method per operation, each acting as
+ * the caller `auth`. The Cloudflare Worker implements it over its Durable Objects; a future
+ * Node runtime implements the same interface.
+ */
+export interface FlamingoBackend {
+  tenantOverview(auth: AuthContext): Promise<OrgOverview>;
+  databaseCreate(auth: AuthContext, input: CreateDatabaseInput): Promise<DatabaseMeta>;
+  templatesList(auth: AuthContext): Promise<DatabaseTemplateInfo[]>;
+  databaseTemplateSet(
+    auth: AuthContext,
+    input: { databaseId: string; template: { title: string; description?: string } | null },
+  ): Promise<DatabaseTemplateInfo | null>;
+  databaseDelete(
+    auth: AuthContext,
+    input: { databaseId: string; confirmDatabaseId: string },
+  ): Promise<{ deleted: true; databaseId: string }>;
+  databaseCheckpoint(auth: AuthContext, input: { databaseId: string; label?: string }): Promise<CheckpointRecord>;
+  databaseRollback(
+    auth: AuthContext,
+    input: { databaseId: string; checkpointId: string },
+  ): Promise<{ restored: true; checkpointId: string; bookmark: string }>;
+  rulesGet(auth: AuthContext, input: { databaseId: string }): Promise<ActiveRulesBundle>;
+  rulesPlan(auth: AuthContext, input: { databaseId: string; bundle: DatabaseRulesBundle }): Promise<RulesPlanResult>;
+  rulesApply(
+    auth: AuthContext,
+    input: { databaseId: string; bundle: DatabaseRulesBundle; idempotencyKey?: string },
+  ): Promise<{ version: number }>;
+  rulesTest(auth: AuthContext, input: RulesTestInput & { databaseId: string }): Promise<RulesTestResult>;
+  securityAudit(auth: AuthContext, input: { databaseId: string }): Promise<SecurityAuditReport>;
+  recordsQuery(auth: AuthContext, input: { databaseId: string; query: QueryRequest }): Promise<QueryResponse>;
+  recordsMutate(
+    auth: AuthContext,
+    input: { databaseId: string; operations: BatchOperation[]; idempotencyKey?: string },
+  ): Promise<{ results: unknown[] }>;
+  sessionsManage(
+    auth: AuthContext,
+    input: {
+      databaseId: string;
+      action: "create" | "get" | "add_participant" | "remove_participant" | "close";
+      sessionId?: string;
+      agentId?: string;
+      participants?: string[];
+      participantId?: string;
+      metadata?: Record<string, unknown>;
+    },
+  ): Promise<unknown>;
+  assetsUpload(
+    auth: AuthContext,
+    input: {
+      databaseId: string;
+      filename: string;
+      mimeType: string;
+      sizeBytes?: number;
+      sha256?: string;
+      contentBase64?: string;
+    },
+  ): Promise<StagedAsset | AssetIntentResponse>;
+  assetsReadText(
+    auth: AuthContext,
+    input: {
+      databaseId: string;
+      path: string;
+      field: string;
+      startLine?: number;
+      endLine?: number;
+      query?: string;
+      caseSensitive?: boolean;
+    },
+  ): Promise<unknown>;
+  assetsEdit(
+    auth: AuthContext,
+    input: {
+      databaseId: string;
+      path: string;
+      field: string;
+      edits: AssetTextEdit[];
+      ifVersion?: number;
+    },
+  ): Promise<unknown>;
+  usageReport(auth: AuthContext, input: { databaseId?: string }): Promise<UsageReport>;
+  apisList(auth: AuthContext, input: { databaseId: string }): Promise<unknown>;
+  apisInstall(auth: AuthContext, input: { databaseId: string; id: string; api: PageApi }): Promise<unknown>;
+  apisRemove(auth: AuthContext, input: { databaseId: string; id: string }): Promise<unknown>;
+  apisFetch(
+    auth: AuthContext,
+    input: { databaseId: string; url: string; method: string; headers?: Record<string, string>; body?: string },
+  ): Promise<unknown>;
+  secretsRequest(
+    auth: AuthContext,
+    input: { databaseId: string; path: string; field: string; label?: string },
+  ): Promise<unknown>;
+  docsGet(slug: string): Promise<{ slug: string; markdown: string }>;
+}

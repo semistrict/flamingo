@@ -1,12 +1,161 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
-import type { FlamingoClient } from "@flamingo/client";
-import { collectSiteFiles, pushPagesDirectory, runCli } from "./index.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { InMemoryTransport } from "@modelcontextprotocol/client";
+import { FLAMINGO_COMMANDS, type FlamingoBackend } from "@flamingo/commands";
+import { stubBackend, testAuth } from "@flamingo/commands/testing";
+import { createFlamingoMcpServer } from "@flamingo/mcp";
+import { FlamingoError, type BatchOperation, type QueryResponse } from "@flamingo/protocol";
+import { CLI_COMMANDS, GLOBAL_OPTIONS, collectSiteFiles, pageIdForRoute, runCli } from "./index.ts";
+import { commandPath } from "./commands/server-commands.ts";
 
-describe("@flamingo/cli", () => {
-  it("collects static site files recursively and pushes inline + binary assets with --spa and --prune", async () => {
+let configDir: string;
+beforeEach(async () => {
+  configDir = await mkdtemp(join(tmpdir(), "flamingo-config-"));
+});
+afterEach(async () => {
+  await rm(configDir, { recursive: true, force: true });
+});
+
+/** Run the CLI against the real MCP server (in memory) over `backend`, as a credential with `scopes`. */
+async function flamingo(argv: string[], backend: Partial<FlamingoBackend> = {}, scopes?: string[]) {
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const code = await runCli(argv, {
+    io: { stdout: (m) => stdout.push(m), stderr: (m) => stderr.push(m), env: { FLAMINGO_CONFIG_DIR: configDir } },
+    transport: async () => {
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      await createFlamingoMcpServer({ backend: stubBackend(backend), auth: testAuth(scopes) }).connect(serverSide);
+      return clientSide;
+    },
+  });
+  return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+}
+
+const emptyPage: QueryResponse = { records: [], nextCursor: null, ops: { read: 0, write: 0, delete: 0, quotaRemaining: 1 } };
+
+describe("flamingo CLI: server commands", () => {
+  it("has a subcommand for every MCP tool, with no option shadowing a global one", () => {
+    const paths = CLI_COMMANDS.map((c) => c.path.join(" "));
+    for (const { name } of FLAMINGO_COMMANDS) expect(paths).toContain(commandPath(name).join(" "));
+    expect(new Set(paths).size).toBe(paths.length);
+    for (const command of CLI_COMMANDS) {
+      for (const option of Object.keys(command.options ?? {})) expect(Object.keys(GLOBAL_OPTIONS)).not.toContain(option);
+    }
+  });
+
+  it("runs a tool with options coerced from its input schema and --db as the default database", async () => {
+    const recordsQuery = vi.fn<FlamingoBackend["recordsQuery"]>(async () => emptyPage);
+    const res = await flamingo(
+      ["records", "query", "--collection", "tasks", "--limit", "5", "--explain", "--select", '["title"]', "--db", "db_1"],
+      { recordsQuery },
+    );
+
+    expect(res).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(res.stdout)).toEqual(emptyPage);
+    expect(recordsQuery).toHaveBeenCalledWith(expect.anything(), {
+      databaseId: "db_1",
+      query: { collection: "tasks", collectionGroup: false, recursive: false, limit: 5, explain: true, select: ["title"] },
+    });
+  });
+
+  it("takes the whole input as --input JSON, with options overriding its fields", async () => {
+    const databaseCreate = vi.fn<FlamingoBackend["databaseCreate"]>(async (_auth, input) => ({
+      id: input.id!,
+      tenantId: "tnt_1",
+      name: input.name!,
+      ownerId: null,
+      createdAt: "2026-12-05T00:00:00.000Z",
+    }));
+    const res = await flamingo(["database", "create", "--input", '{"id":"db_9","name":"From JSON"}', "--name", "Board"], {
+      databaseCreate,
+    });
+
+    expect(res.code).toBe(0);
+    expect(databaseCreate).toHaveBeenCalledWith(expect.anything(), { id: "db_9", name: "Board" });
+  });
+
+  it("validates input locally against the command's schema", async () => {
+    const recordsQuery = vi.fn();
+    const res = await flamingo(["records", "query", "--db", "db_1", "--limit", "500"], { recordsQuery });
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("INVALID_QUERY: Invalid input for records_query");
+    expect(res.stderr).toContain("collection");
+    expect(recordsQuery).not.toHaveBeenCalled();
+  });
+
+  it("reports server errors with their hint", async () => {
+    const res = await flamingo(["rules", "get", "--db", "db_x"], {
+      rulesGet: async () => {
+        throw new FlamingoError("NOT_FOUND", "No database 'db_x'.", { hint: "List databases with flamingo org overview." });
+      },
+    });
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe("NOT_FOUND: No database 'db_x'.\nHint: List databases with flamingo org overview.");
+  });
+
+  it("explains which scopes a command the credential cannot see needs", async () => {
+    const operations: BatchOperation[] = [{ op: "delete", path: "tasks/t1" }];
+    const res = await flamingo(["records", "mutate", "--db", "db_1", "--operations", JSON.stringify(operations)], {}, [
+      "data:read",
+    ]);
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("FORBIDDEN_SCOPE: This credential cannot run 'records_mutate'.");
+    expect(res.stderr).toContain("data:write");
+  });
+
+  it("exits non-zero when the security audit fails", async () => {
+    const res = await flamingo(["security", "audit", "--db", "db_1"], {
+      securityAudit: async () => ({
+        version: "1.0.0",
+        state: "fail",
+        checks: [{ id: "open", title: "Open write", state: "fail" }],
+      }),
+    });
+
+    expect(res.code).toBe(1);
+    expect(res.stdout).toContain("Open write");
+  });
+});
+
+describe("flamingo CLI: help and sign-in", () => {
+  it("lists every command, a group's commands, and a command's options", async () => {
+    const overview = await flamingo(["--help"]);
+    expect(overview.code).toBe(0);
+    expect(overview.stdout).toContain("pages push <dir>");
+    expect(overview.stdout).toContain("records query");
+    expect(overview.stdout).toContain("database template-set");
+
+    const group = await flamingo(["rules"]);
+    expect(group.stdout).toContain("rules push <rules>");
+    expect(group.stdout).toContain("rules plan");
+
+    const command = await flamingo(["records", "query", "--help"]);
+    expect(command.stdout).toContain("--collection <string>");
+    expect(command.stdout).toContain("--where <json>");
+    expect(command.stdout).toContain("MCP tool: records_query");
+
+    expect((await flamingo(["records", "frobnicate"])).code).toBe(1);
+  });
+
+  it("asks to sign in when there is no credential", async () => {
+    const stderr: string[] = [];
+    const code = await runCli(["org", "overview"], {
+      io: { stdout: () => {}, stderr: (m) => stderr.push(m), env: { FLAMINGO_CONFIG_DIR: configDir } },
+    });
+
+    expect(code).toBe(1);
+    expect(stderr.join("\n")).toContain("UNAUTHENTICATED: Not signed in to http://127.0.0.1:8787/mcp.");
+    expect(stderr.join("\n")).toContain("flamingo login");
+  });
+});
+
+describe("flamingo CLI: pages push", () => {
+  it("upserts every file in atomic batches, stores binaries as assets, and prunes stale pages", async () => {
     const dir = await mkdtemp(join(tmpdir(), "flamingo-pages-"));
     try {
       await writeFile(join(dir, "index.html"), "<h1>Home</h1>");
@@ -15,125 +164,130 @@ describe("@flamingo/cli", () => {
       await writeFile(join(dir, ".hidden"), "skip-me");
 
       const files = await collectSiteFiles(dir);
-      expect(files.map((f) => f.route)).toEqual(["/assets/logo.png", "/index.html"]);
-      expect(files[0]!.isText).toBe(false);
-      expect(files[1]!.isText).toBe(true);
+      expect(files.map((f) => [f.route, f.isText])).toEqual([
+        ["/assets/logo.png", false],
+        ["/index.html", true],
+      ]);
 
-      const created: Array<{ id?: string; data: Record<string, unknown> }> = [];
-      const deleted: string[] = [];
-
-      const fakeClient = {
-        collection: () => ({
-          query: vi.fn(async () => ({
-            records: [{ id: "pg_stale" }],
-            nextCursor: null,
-          })),
-          get: vi.fn(async () => null),
-          create: vi.fn(async (data: Record<string, unknown>, opts?: { id?: string }) => {
-            created.push({ id: opts?.id, data });
-            return { id: opts?.id };
-          }),
-          update: vi.fn(),
-          delete: vi.fn(async (id: string) => {
-            deleted.push(id);
-            return { deleted: true, path: `flamingo:pages/${id}` };
-          }),
+      const indexId = await pageIdForRoute("/index.html");
+      const logoId = await pageIdForRoute("/assets/logo.png");
+      const mutations: BatchOperation[][] = [];
+      const assetsUpload = vi.fn<FlamingoBackend["assetsUpload"]>(async () => ({
+        assetId: "ast_1",
+        status: "staged_verified",
+        sizeBytes: 4,
+        sha256: "x",
+      }));
+      const res = await flamingo(["pages", "push", dir, "--spa", "--prune", "--db", "db_1"], {
+        recordsQuery: async () => ({
+          ...emptyPage,
+          records: [indexId, "pg_stale"].map((id) => ({ id }) as QueryResponse["records"][number]),
         }),
-      } as unknown as FlamingoClient;
+        assetsUpload,
+        recordsMutate: async (_auth, { operations }) => {
+          mutations.push(operations);
+          return { results: [] };
+        },
+        tenantOverview: async () => ({ tenantId: "org_1" }) as Awaited<ReturnType<FlamingoBackend["tenantOverview"]>>,
+      });
 
-      const res = await pushPagesDirectory(fakeClient, dir, { spa: true, prune: true });
-      expect(res.uploaded).toBe(2);
-      expect(res.pruned).toBe(1);
-      expect(deleted).toEqual(["pg_stale"]);
-
-      const htmlCreate = created.find((c) => c.data.route === "/index.html");
-      expect(htmlCreate?.data.body).toBe("<h1>Home</h1>");
-      expect(htmlCreate?.data.spaFallback).toBe(true);
-
-      const pngCreate = created.find((c) => c.data.route === "/assets/logo.png");
-      expect((pngCreate?.data.asset as { kind?: string })?.kind).toBe("flamingo_asset_upload");
+      expect(res.stderr).toBe("");
+      expect(JSON.parse(res.stdout)).toEqual({
+        uploaded: 2,
+        pruned: 1,
+        routes: ["/assets/logo.png", "/index.html"],
+        siteUrl: "http://127.0.0.1:8787/sites/org_1/db_1/",
+      });
+      expect(assetsUpload).toHaveBeenCalledWith(expect.anything(), {
+        databaseId: "db_1",
+        filename: "assets/logo.png",
+        mimeType: "image/png",
+        contentBase64: Buffer.from([137, 80, 78, 71]).toString("base64"),
+      });
+      expect(mutations).toEqual([
+        [
+          {
+            op: "create",
+            collection: "flamingo:pages",
+            id: logoId,
+            data: {
+              route: "/assets/logo.png",
+              contentType: "image/png",
+              cacheControl: "public, max-age=60",
+              asset: { $asset: "ast_1" },
+            },
+          },
+          {
+            op: "update",
+            path: `flamingo:pages/${indexId}`,
+            data: {
+              route: "/index.html",
+              contentType: "text/html; charset=utf-8",
+              cacheControl: "public, max-age=60",
+              spaFallback: true,
+              body: "<h1>Home</h1>",
+              asset: { $unset: true },
+            },
+          },
+          { op: "delete", path: "flamingo:pages/pg_stale" },
+        ],
+      ]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
 
-  it("returns non-zero exit code when security audit fails", async () => {
-    const out: string[] = [];
-    const fakeClient = {
-      admin: {
-        securityAudit: vi.fn(async () => ({
-          version: "1.0.0",
-          state: "fail",
-          checks: [{ id: "open", title: "Open write", state: "fail" }],
-        })),
-      },
-    } as unknown as FlamingoClient;
-
-    const code = await runCli(
-      ["audit", "--tenant", "tnt_1", "--db", "db_1", "--token", "tok"],
-      { stdout: (m) => out.push(m), stderr: () => {}, env: {} },
-      () => fakeClient,
-    );
-    expect(code).toBe(1);
-    expect(out.join("\n")).toContain("Open write");
-  });
-
+describe("flamingo CLI: rules files", () => {
   it("converts rules between source text and JSON AST offline, and pushes either form", async () => {
     const dir = await mkdtemp(join(tmpdir(), "flamingo-rules-"));
     try {
       const source = `// comments are not part of the AST
 match /tasks/{taskId} { allow read: if request.auth != null; }`;
       await writeFile(join(dir, "flamingo.rules"), source);
-      const io = (out: string[]) => ({ stdout: (m: string) => out.push(m), stderr: (m: string) => out.push(m), env: {} });
 
-      const astOut: string[] = [];
-      expect(await runCli(["rules", "ast", join(dir, "flamingo.rules")], io(astOut))).toBe(0);
-      const ast = JSON.parse(astOut.join("\n")) as { matches: Array<{ allows: unknown[] }> };
-      expect(ast.matches[0]!.allows).toHaveLength(1);
+      const ast = await flamingo(["rules", "ast", join(dir, "flamingo.rules")]);
+      expect(ast.code).toBe(0);
+      const parsed = JSON.parse(ast.stdout) as { matches: Array<{ allows: unknown[] }> };
+      expect(parsed.matches[0]!.allows).toHaveLength(1);
 
-      await writeFile(join(dir, "rules.json"), astOut.join("\n"));
-      const fmtOut: string[] = [];
-      expect(await runCli(["rules", "fmt", join(dir, "rules.json")], io(fmtOut))).toBe(0);
-      expect(fmtOut.join("\n")).toBe(`match /tasks/{taskId} {
+      await writeFile(join(dir, "rules.json"), ast.stdout);
+      const fmt = await flamingo(["rules", "fmt", join(dir, "rules.json")]);
+      expect(fmt.stdout).toBe(`match /tasks/{taskId} {
   allow read: if request.auth != null;
 }`);
 
+      const current = {
+        version: 3,
+        rules: "",
+        ast: { functions: [], matches: [] },
+        indexes: [],
+        unindexedFields: [{ match: "flamingo:pages/{pageId}", fields: ["body"] }],
+        fullTextFields: [],
+        vectorFields: [],
+      } as Awaited<ReturnType<FlamingoBackend["rulesGet"]>>;
       const applied: unknown[] = [];
-      const fakeClient = {
-        admin: {
-          rulesGet: vi.fn(async () => ({
-            version: 3,
-            rules: "",
-            indexes: [],
-            unindexedFields: [{ match: "flamingo:pages/{pageId}", fields: ["body"] }],
-            fullTextFields: [],
-            vectorFields: [],
-          })),
-          rulesPlan: vi.fn(async () => ({ valid: true, diagnostics: [], indexCount: 0, unindexedFieldCount: 1 })),
-          rulesApply: vi.fn(async (bundle: unknown) => {
-            applied.push(bundle);
-            return { version: 4 };
-          }),
+      const backend: Partial<FlamingoBackend> = {
+        rulesGet: async () => current,
+        rulesPlan: async () => ({ valid: true, diagnostics: [], indexCount: 0, unindexedFieldCount: 1 }),
+        rulesApply: async (_auth, { bundle }) => {
+          applied.push(bundle);
+          return { version: 4 };
         },
-      } as unknown as FlamingoClient;
-      const flags = ["--tenant", "org_1", "--db", "db_1", "--token", "tok"];
-      expect(await runCli(["rules", "push", join(dir, "rules.json"), ...flags], io([]), () => fakeClient)).toBe(0);
-      expect(await runCli(["rules", "push", join(dir, "flamingo.rules"), ...flags], io([]), () => fakeClient)).toBe(0);
+      };
+
+      const dryRun = await flamingo(["rules", "push", join(dir, "flamingo.rules"), "--dry-run", "--db", "db_1"], backend);
+      expect(JSON.parse(dryRun.stdout)).toMatchObject({ applied: false, plan: { valid: true } });
+      expect(applied).toEqual([]);
+
+      for (const file of ["rules.json", "flamingo.rules"]) {
+        const res = await flamingo(["rules", "push", join(dir, file), "--db", "db_1"], backend);
+        expect(JSON.parse(res.stdout)).toMatchObject({ applied: true, version: 4 });
+      }
+      const indexes = { indexes: [], unindexedFields: current.unindexedFields, fullTextFields: [], vectorFields: [] };
       expect(applied).toEqual([
-        {
-          rules: ast,
-          indexes: [],
-          unindexedFields: [{ match: "flamingo:pages/{pageId}", fields: ["body"] }],
-          fullTextFields: [],
-          vectorFields: [],
-        },
-        {
-          rules: source,
-          indexes: [],
-          unindexedFields: [{ match: "flamingo:pages/{pageId}", fields: ["body"] }],
-          fullTextFields: [],
-          vectorFields: [],
-        },
+        { rules: parsed, ...indexes },
+        { rules: source, ...indexes },
       ]);
     } finally {
       await rm(dir, { recursive: true, force: true });

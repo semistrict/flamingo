@@ -146,7 +146,7 @@ match /mod:notes/{noteId} {
 ## Editing, Testing & Auditing Rules
 
 - **Inspector → Security Rules:** Edit the rules source with live error checking, view the JSON form, simulate requests in the **Rules Playground**, and run the security audit.
-- **CLI:** `flamingo rules pull` writes `flamingo.rules` (and optionally `--indexes flamingo.indexes.json`); `flamingo rules plan <file>` validates; `flamingo rules push <file> [--checkpoint]` applies; `flamingo rules fmt <file>` reformats offline.
+- **CLI:** `flamingo rules pull` writes `flamingo.rules` and `flamingo.indexes.json`; `flamingo rules push <file> --dry-run` validates; `flamingo rules push <file> [--indexes <file>] [--checkpoint]` applies; `flamingo rules fmt <file>` reformats offline. `flamingo rules test` and `flamingo security audit` run the MCP tools of the same name.
 - **MCP:** `rules_get` → `rules_plan` → `rules_test` → `rules_apply` → `security_audit`. Rules can be sent as source text or as their JSON form; invalid rules are rejected with `INVALID_RULES` and the line and column of each problem.
 - **`rules_test`:** Simulate a `method` and document `path` against your active rules or a draft, as yourself, as an anonymous visitor (`auth: null`), or as any user, agent, role, or session, with a stored `resource` and the `requestData` being written. Returns whether it is allowed and which `allow` statements were evaluated.
 - **`RULE_DENIED` errors** list each evaluated `allow` statement with its line and result, so you can see exactly why a request was denied.

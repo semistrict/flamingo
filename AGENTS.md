@@ -19,9 +19,10 @@ Flamingo is an agent-native, reactive document BaaS built as a TypeScript `pnpm`
 
 - `packages/protocol`: Shared wire schemas, query AST, error envelopes, Zod/Standard Schema types.
 - `packages/core`: Runtime-agnostic engine (Security Rules parser/interpreter, `queryHash` matcher, asset state machine, quota engine, Security Rules audit).
-- `packages/mcp`: Shared MCP tool definitions and handlers (progressive disclosure, tool annotations).
+- `packages/commands`: `@flamingo/commands`, the single definition of every Flamingo command (name, description, Zod input, scopes, annotations) run against a runtime's `FlamingoBackend`. Add or change an operation here, never in an entrypoint.
+- `packages/mcp`: The `/mcp` entrypoint: registers each command the caller's scopes permit as an MCP tool (progressive disclosure).
 - `packages/client`: `@flamingo/client` zero-dependency universal TypeScript SDK.
-- `packages/cli`: `flamingo` CLI (`dev`, `rules`, `gen`, `audit`, `mcp`).
+- `packages/cli`: `flamingo` CLI, an MCP client of `/mcp` (OAuth 2.1 `login`): every command is a subcommand (`records_query` → `flamingo records query`), plus local-file workflows (`pages push`, `rules pull/push`). Standalone binary: `pnpm --filter @flamingo/cli build:bin` (Bun `--compile`; pnpm stays the package manager).
 - `apps/cloudflare`: Cloudflare Worker entrypoint, 4 SQLite Durable Objects, R2 bindings, OAuth 2.1 `/mcp`.
 - `apps/server-node`: Future self-hosted Node + Postgres (+ optional Redis) runtime.
 

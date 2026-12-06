@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { FLAMINGO_COMMANDS, findCommand, isCommandPermitted } from "./index.ts";
+
+describe("@flamingo/commands", () => {
+  it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
+    const names = FLAMINGO_COMMANDS.map((c) => c.name);
+    expect(new Set(names).size).toBe(names.length);
+    for (const command of FLAMINGO_COMMANDS) {
+      expect(command.name).toMatch(/^[a-z]+_[a-z_]+$/);
+      expect(z.toJSONSchema(command.input, { io: "input" })).toMatchObject({ type: "object" });
+    }
+  });
+
+  it("finds commands by name", () => {
+    expect(findCommand("records_query")?.title).toBe("Query Records");
+    expect(findCommand("records_frobnicate")).toBeUndefined();
+  });
+
+  it("requires every scope requirement, any one scope of each alternative, and nothing for docs", () => {
+    const can = (name: string, scopes: string[]) => isCommandPermitted({ scopes }, findCommand(name)!);
+
+    expect(can("org_overview", ["tenant:read"])).toBe(true);
+    expect(can("org_overview", ["org:read"])).toBe(true);
+    expect(can("org_overview", ["data:read"])).toBe(false);
+
+    expect(can("assets_edit", ["assets:write"])).toBe(false);
+    expect(can("assets_edit", ["assets:write", "data:write"])).toBe(true);
+    expect(can("assets_edit", ["*"])).toBe(true);
+
+    expect(can("docs_get", [])).toBe(true);
+  });
+});

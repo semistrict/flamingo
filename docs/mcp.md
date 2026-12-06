@@ -14,7 +14,7 @@ All `/mcp` clients — both interactive coding agents (Claude Code, Cursor, Code
 
 ## Progressive-Disclosure Tool Catalog
 
-Flamingo avoids 1:1 REST wrapping. It exposes **16 cohesive, task-oriented tools** with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Start with `tenant_overview` before calling deeper database or rule tools.
+Flamingo avoids 1:1 REST wrapping. It exposes **cohesive, task-oriented tools** with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Start with `tenant_overview` before calling deeper database or rule tools.
 
 ### 1. Tenant & Database Control Plane
 | Tool | Annotations | Purpose |
@@ -52,6 +52,17 @@ Flamingo avoids 1:1 REST wrapping. It exposes **16 cohesive, task-oriented tools
 | `secrets_request` | `readOnly: false` | One-time `/secrets/...` link (1 hour) for a person to type a `$secret` into a document field (`db:manage`). |
 | `usage_report` | `readOnly` | Operation accounting breakdown by metric (`op.read`, `op.write`, `rt.event`, `asset.*`, `mcp.tool_call`), database, agent, and remaining quota. |
 | `docs_get` | `readOnly` | Fetch any Flamingo agent Markdown doc by slug (`data-model`, `auth-and-sessions`, `assets`, `realtime`, `errors`) directly over MCP when offline from `/llms.txt`. |
+
+## One Command Catalog, Two Entrypoints
+
+Every tool is a command defined once in `@flamingo/commands` (`packages/commands/src/catalog.ts`): its name, description, Zod input schema, required scopes, and annotations, run against the runtime's `FlamingoBackend` (the Worker implements it over its Durable Objects in `apps/cloudflare/src/backend.ts`). Two entrypoints expose the same catalog:
+
+- **`/mcp`** (`@flamingo/mcp`): registers each command the caller's scopes permit as an MCP tool.
+- **`flamingo` CLI** (`@flamingo/cli`): an MCP client of `/mcp`. Each command is a subcommand (`records_query` → `flamingo records query`) whose options come from its input schema (`--collection tasks --limit 5`, JSON for objects and arrays, `--input <json|@file|->` for the whole input, `--db` / `FLAMINGO_DATABASE_ID` as the default `databaseId`). It validates input locally against the same schema, then calls the tool, so CLI and agents share one implementation, one auth path, and one accounting path (`mcp.tool_call`). Its local-file workflows (`pages push`, `rules pull`, `rules push`) are compositions of the same commands.
+
+CLI authentication is OAuth 2.1 like every other `/mcp` client: `flamingo login` discovers the authorization server from the protected resource metadata, registers the CLI (RFC 7591), runs authorization code + PKCE through a `127.0.0.1` loopback redirect, and stores tokens (refreshed automatically) in `~/.config/flamingo/credentials.json` (mode `0600`; `$FLAMINGO_CONFIG_DIR` or `$XDG_CONFIG_HOME` override). Headless callers pass an access token with `--token` / `FLAMINGO_TOKEN` (e.g. from the `client_credentials` grant).
+
+`pnpm --filter @flamingo/cli build:bin` compiles the CLI with Bun into one self-contained executable (`dist/flamingo`; `-- --all` for every release target). pnpm remains the package manager; Bun is only the compiler.
 
 ## Agent Workflow Pattern (Recommended Loop)
 

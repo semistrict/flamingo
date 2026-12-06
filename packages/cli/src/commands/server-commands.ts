@@ -1,0 +1,177 @@
+import { readFile } from "node:fs/promises";
+import { text } from "node:stream/consumers";
+import { z } from "zod";
+import {
+  FLAMINGO_COMMANDS,
+  type CommandInput,
+  type CommandOutput,
+  type FlamingoCommandName,
+  type FlamingoCommandSpec,
+} from "@flamingo/commands";
+import { printJson, type CliCommand, type CliOptionSpec } from "../cli-command.ts";
+
+/**
+ * One CLI subcommand per Flamingo command (each MCP tool): `records_query` becomes
+ * `flamingo records query`, its input fields become options, and running it calls the tool.
+ */
+
+interface JsonSchema {
+  type?: string | string[];
+  enum?: unknown[];
+  const?: unknown;
+  anyOf?: JsonSchema[];
+  oneOf?: JsonSchema[];
+  description?: string;
+  default?: unknown;
+  properties?: Record<string, JsonSchema>;
+  required?: string[];
+}
+
+/** How an option's text becomes an input value. */
+type ValueKind = "string" | "number" | "boolean" | "json";
+
+function valueKind(schema: JsonSchema): ValueKind {
+  const variants = schema.anyOf ?? schema.oneOf ?? [schema];
+  const types = new Set(
+    variants.flatMap((v) => {
+      if (v.type !== undefined) return [v.type].flat();
+      const literals = v.enum ?? ("const" in v ? [v.const] : []);
+      return literals.map((value) => (value === null ? "null" : typeof value));
+    }),
+  );
+  types.delete("null");
+  if (types.size !== 1) return "json";
+  const [type] = types;
+  if (type === "string") return "string";
+  if (type === "number" || type === "integer") return "number";
+  if (type === "boolean") return "boolean";
+  return "json";
+}
+
+/** `databaseId` → `database-id`. */
+export function optionName(field: string): string {
+  return field.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+}
+
+/** `database_template_set` → `["database", "template-set"]`. */
+export function commandPath(name: string): [string, string] {
+  const split = name.indexOf("_");
+  return [name.slice(0, split), name.slice(split + 1).replaceAll("_", "-")];
+}
+
+/** The whole input, as JSON; its own options override its fields. */
+export const INPUT_OPTION = "input";
+
+/** A JSON option value: inline JSON, `@<file>`, or `-` for stdin. */
+async function readJsonArgument(value: string, option: string): Promise<unknown> {
+  const source =
+    value === "-" ? await text(process.stdin) : value.startsWith("@") ? await readFile(value.slice(1), "utf8") : value;
+  try {
+    return JSON.parse(source);
+  } catch {
+    throw new Error(`--${option} must be JSON (or @<file>, or - for stdin).`);
+  }
+}
+
+interface InputField {
+  field: string;
+  option: string;
+  kind: ValueKind;
+  required: boolean;
+  schema: JsonSchema;
+}
+
+function inputFields(command: FlamingoCommandSpec): InputField[] {
+  const schema = z.toJSONSchema(command.input, { io: "input", unrepresentable: "any" }) as JsonSchema;
+  const required = new Set(schema.required ?? []);
+  return Object.entries(schema.properties ?? {}).map(([field, fieldSchema]) => ({
+    field,
+    option: optionName(field),
+    kind: valueKind(fieldSchema),
+    required: required.has(field),
+    schema: fieldSchema,
+  }));
+}
+
+function describeField({ kind, required, schema, field }: InputField): string {
+  const notes = [
+    schema.description,
+    schema.enum ? `one of ${schema.enum.join(", ")}` : undefined,
+    kind === "json" ? "JSON, @<file>, or - for stdin" : undefined,
+    required ? "required" : undefined,
+    schema.default !== undefined ? `default ${JSON.stringify(schema.default)}` : undefined,
+    field === "databaseId" ? "default --db" : undefined,
+  ];
+  return notes.filter(Boolean).join("; ");
+}
+
+async function coerce(value: string | boolean, { kind, option }: InputField): Promise<unknown> {
+  if (typeof value === "boolean") return value;
+  switch (kind) {
+    case "string":
+      return value;
+    case "number": {
+      const n = Number(value);
+      if (value.trim() === "" || Number.isNaN(n)) throw new Error(`--${option} must be a number.`);
+      return n;
+    }
+    case "boolean":
+      return value === "true";
+    case "json":
+      return readJsonArgument(value, option);
+  }
+}
+
+/** Commands whose output decides the exit code, so scripts and CI can act on it. */
+const EXIT_CODES: { [TName in FlamingoCommandName]?: (output: CommandOutput<TName>) => number } = {
+  security_audit: (report) => (report.state === "fail" ? 1 : 0),
+};
+
+function toCliCommand(command: FlamingoCommandSpec): CliCommand {
+  const fields = inputFields(command);
+  const options: Record<string, CliOptionSpec> = {};
+  for (const f of fields) {
+    options[f.option] = {
+      type: f.kind === "boolean" ? "boolean" : "string",
+      description: describeField(f),
+      valueName: f.kind === "json" ? "json" : f.kind,
+    };
+  }
+  options[INPUT_OPTION] = {
+    type: "string",
+    valueName: "json",
+    description: "The whole input as JSON (@<file>, or - for stdin); options override its fields",
+  };
+
+  return {
+    path: commandPath(command.name),
+    summary: command.title,
+    description: `${command.description}\n\nMCP tool: ${command.name}`,
+    options,
+    async run(ctx, args) {
+      const raw = args.options[INPUT_OPTION];
+      const input: Record<string, unknown> = {};
+      if (typeof raw === "string") {
+        const base = await readJsonArgument(raw, INPUT_OPTION);
+        if (base === null || typeof base !== "object" || Array.isArray(base)) {
+          throw new Error(`--${INPUT_OPTION} must be a JSON object.`);
+        }
+        Object.assign(input, base);
+      }
+      for (const f of fields) {
+        const value = args.options[f.option];
+        if (value !== undefined) input[f.field] = await coerce(value, f);
+      }
+      if (fields.some((f) => f.field === "databaseId") && input.databaseId === undefined && ctx.defaultDatabaseId) {
+        input.databaseId = ctx.defaultDatabaseId;
+      }
+      const connection = await ctx.connect();
+      const output = await connection.call(command.name, input as CommandInput<typeof command.name>);
+      printJson(ctx.io, output);
+      const exitCode = EXIT_CODES[command.name] as ((output: unknown) => number) | undefined;
+      return exitCode?.(output) ?? 0;
+    },
+  };
+}
+
+export const SERVER_COMMANDS: readonly CliCommand[] = FLAMINGO_COMMANDS.map(toCliCommand);

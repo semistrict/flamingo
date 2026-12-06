@@ -1,0 +1,85 @@
+import { Client, ProtocolError, type Transport } from "@modelcontextprotocol/client";
+import { z } from "zod";
+import {
+  findCommand,
+  type CommandInput,
+  type CommandOutput,
+  type FlamingoCommandName,
+  type ScopeRequirement,
+} from "@flamingo/commands";
+import { FlamingoError, parseErrorEnvelope } from "@flamingo/protocol";
+import pkg from "../package.json" with { type: "json" };
+
+/** Runs Flamingo commands on a server, as the MCP tools of the same name. */
+export interface FlamingoConnection {
+  call<TName extends FlamingoCommandName>(name: TName, input: CommandInput<TName>): Promise<CommandOutput<TName>>;
+  close(): Promise<void>;
+}
+
+function describeScopes(requirements: readonly ScopeRequirement[]): string {
+  return requirements.map((req) => (typeof req === "string" ? req : req.join(" or "))).join(" and ");
+}
+
+/** The text of a tool result (Flamingo tools answer with one JSON text block). */
+function resultText(content: unknown): string {
+  const first = Array.isArray(content) ? (content[0] as { type?: string; text?: unknown } | undefined) : undefined;
+  return first?.type === "text" && typeof first.text === "string" ? first.text : "";
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Connect an MCP client over `transport` to a Flamingo MCP server. */
+export async function connectFlamingo(transport: Transport): Promise<FlamingoConnection> {
+  const client = new Client({ name: "flamingo-cli", version: pkg.version });
+  await client.connect(transport);
+
+  /** Tools the server hides from this credential are not found: say which scopes they need. */
+  const hiddenToolError = async (name: string, err: unknown): Promise<unknown> => {
+    if (!(err instanceof ProtocolError)) return err;
+    const command = findCommand(name);
+    const listed = await client.listTools().then(
+      (res) => res.tools.some((tool) => tool.name === name),
+      () => true,
+    );
+    if (!command || listed) return err;
+    return new FlamingoError("FORBIDDEN_SCOPE", `This credential cannot run '${name}'.`, {
+      details: { requiredScopes: command.requiredScopes },
+      hint: `Sign in with a credential granted ${describeScopes(command.requiredScopes)} (flamingo login).`,
+    });
+  };
+
+  return {
+    async call(name, input) {
+      const command = findCommand(name);
+      if (!command) throw new FlamingoError("NOT_FOUND", `Unknown command '${name}'.`);
+      // Validate here for precise local errors; the server validates again.
+      const parsed = command.input.safeParse(input);
+      if (!parsed.success) {
+        throw new FlamingoError("INVALID_QUERY", `Invalid input for ${name}:\n${z.prettifyError(parsed.error)}`, {
+          hint: `See 'flamingo ${name.replace("_", " ")} --help'.`,
+        });
+      }
+
+      let result: Awaited<ReturnType<Client["callTool"]>>;
+      try {
+        result = await client.callTool({ name, arguments: input as Record<string, unknown> });
+      } catch (err) {
+        throw await hiddenToolError(name, err);
+      }
+      const text = resultText(result.content);
+      const payload = parseJson(text);
+      if (result.isError) {
+        const body = parseErrorEnvelope(payload);
+        throw body ? FlamingoError.fromBody(body) : new FlamingoError("INTERNAL_ERROR", text || `${name} failed.`);
+      }
+      return payload as CommandOutput<typeof name>;
+    },
+    close: () => client.close(),
+  };
+}

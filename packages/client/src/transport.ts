@@ -58,14 +58,7 @@ export async function throwHttpError(res: Response): Promise<never> {
     // Not JSON: fall through to a generic error.
   }
   const e = parseErrorEnvelope(body);
-  if (e) {
-    throw new FlamingoError(e.code, e.message, {
-      status: res.status,
-      retryable: e.retryable,
-      details: e.details,
-      hint: e.hint,
-    });
-  }
+  if (e) throw FlamingoError.fromBody(e, { status: res.status });
   throw new FlamingoError("INTERNAL_ERROR", `HTTP ${res.status}: ${text}`, { status: res.status });
 }
 

@@ -1,0 +1,20 @@
+{
+  "name": "@flamingo/commands",
+  "version": "0.1.0",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@flamingo/protocol": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "sideEffects": false
+}

@@ -13,6 +13,21 @@ https://flamingo.semistrict.com/mcp
 - **Stock coding & chat agents (interactive):** Connect to `https://flamingo.semistrict.com/mcp`. Your agent discovers OAuth metadata at `/.well-known/oauth-protected-resource/mcp` and completes browser PKCE sign-in on your behalf.
 - **Headless runtime agents:** Register an agent in the Flamingo Console with the exact scopes it needs, then exchange client credentials at `POST /oauth/token`.
 
+## Command Line (`flamingo`)
+
+The `flamingo` CLI runs every MCP tool as a subcommand, so scripts and people can do anything an agent can:
+
+```sh
+flamingo login --server https://flamingo.semistrict.com   # OAuth 2.1 sign-in in your browser
+export FLAMINGO_URL=https://flamingo.semistrict.com FLAMINGO_DATABASE_ID=db_...
+flamingo org overview
+flamingo records query --collection tasks --limit 5
+flamingo rules test --input @request.json
+flamingo pages push ./site --prune
+```
+
+Tool `records_query` is `flamingo records query`; its fields are options (`--collection-group`, `--where '<json>'`), or pass the whole input with `--input <json|@file|->`. Run `flamingo --help` for every command, and `flamingo <command> --help` for its options. Headless runtimes pass an OAuth access token with `--token` or `FLAMINGO_TOKEN` instead of signing in.
+
 ## Progressive Scope Disclosure
 
 Agents only see the tools their token's scopes authorize — keeping agent context windows small and enforcing least privilege:

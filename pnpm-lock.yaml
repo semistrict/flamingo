@@ -26,6 +26,9 @@ importers:
       '@flamingo/client':
         specifier: workspace:*
         version: link:../../packages/client
+      '@flamingo/commands':
+        specifier: workspace:*
+        version: link:../../packages/commands
       '@flamingo/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -117,19 +120,25 @@ importers:
 
   packages/cli:
     dependencies:
-      '@flamingo/client':
+      '@flamingo/commands':
         specifier: workspace:*
-        version: link:../client
+        version: link:../commands
       '@flamingo/core':
         specifier: workspace:*
         version: link:../core
       '@flamingo/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@modelcontextprotocol/client':
+        specifier: 2.4.0
+        version: 2.4.0
       zod:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@flamingo/mcp':
+        specifier: workspace:*
+        version: link:../mcp
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.7
@@ -143,6 +152,15 @@ importers:
         specifier: ^0.13.1
         version: 0.13.1
 
+  packages/commands:
+    dependencies:
+      '@flamingo/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
   packages/core:
     dependencies:
       '@flamingo/protocol':
@@ -154,18 +172,19 @@ importers:
 
   packages/mcp:
     dependencies:
-      '@flamingo/core':
+      '@flamingo/commands':
         specifier: workspace:*
-        version: link:../core
+        version: link:../commands
       '@flamingo/protocol':
         specifier: workspace:*
         version: link:../protocol
       '@modelcontextprotocol/server':
         specifier: 2.4.0
         version: 2.4.0
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
+    devDependencies:
+      '@modelcontextprotocol/client':
+        specifier: 2.4.0
+        version: 2.4.0
 
   packages/protocol:
     dependencies:

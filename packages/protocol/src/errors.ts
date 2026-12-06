@@ -210,6 +210,16 @@ export class FlamingoError extends Error {
     this.hint = options?.hint ?? meta.defaultHint;
   }
 
+  /** The error a canonical envelope body describes (e.g. one received over HTTP, RPC or MCP). */
+  static fromBody(body: FlamingoErrorBody, options?: { status?: number }): FlamingoError {
+    return new FlamingoError(body.code, body.message, {
+      retryable: body.retryable,
+      details: body.details,
+      hint: body.hint,
+      ...(options?.status !== undefined ? { status: options.status } : {}),
+    });
+  }
+
   toEnvelope(): FlamingoErrorEnvelope {
     return {
       error: {
@@ -235,13 +245,7 @@ export function toFlamingoError(err: unknown): FlamingoError {
     if (trimmed.startsWith("{")) {
       try {
         const e = parseErrorEnvelope(JSON.parse(trimmed));
-        if (e) {
-          return new FlamingoError(e.code, e.message, {
-            retryable: e.retryable,
-            details: e.details,
-            hint: e.hint,
-          });
-        }
+        if (e) return FlamingoError.fromBody(e);
       } catch {
         // fall through to standard error handling
       }

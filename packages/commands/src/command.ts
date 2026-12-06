@@ -1,0 +1,55 @@
+import type { z } from "zod";
+import type { AuthContext } from "@flamingo/protocol";
+import type { FlamingoBackend } from "./backend.ts";
+
+/** A scope a command needs: one scope, or any one of several. */
+export type ScopeRequirement = string | readonly string[];
+
+/** Behavior hints shown to callers (MCP tool annotations). */
+export interface CommandAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint?: boolean;
+}
+
+/**
+ * One Flamingo operation, defined once and exposed by every entrypoint: an MCP tool on `/mcp`
+ * and a `flamingo <group> <action>` subcommand of the CLI (which calls that tool).
+ */
+export interface FlamingoCommand<
+  TName extends string = string,
+  TInput extends z.ZodObject = z.ZodObject,
+  TOutput = unknown,
+> {
+  /** `snake_case`; the CLI splits it at the first `_` into `<group> <action>`. */
+  name: TName;
+  title: string;
+  description: string;
+  /** Every requirement must hold; a credential with `*` holds them all. */
+  requiredScopes: readonly ScopeRequirement[];
+  input: TInput;
+  annotations: CommandAnnotations;
+  run(backend: FlamingoBackend, auth: AuthContext, input: z.output<TInput>): Promise<TOutput>;
+}
+
+export function defineCommand<const TName extends string, TInput extends z.ZodObject, TOutput>(
+  command: FlamingoCommand<TName, TInput, TOutput>,
+): FlamingoCommand<TName, TInput, TOutput> {
+  return command;
+}
+
+/** Whether the credential carries a scope; a restricted token stays restricted whatever its principal's roles. */
+export function hasScope(auth: Pick<AuthContext, "scopes">, scope: string): boolean {
+  return auth.scopes.includes("*") || auth.scopes.includes(scope);
+}
+
+/** Whether the caller's scopes let it run `command` (its roles are checked when it runs). */
+export function isCommandPermitted(
+  auth: Pick<AuthContext, "scopes">,
+  command: Pick<FlamingoCommand, "requiredScopes">,
+): boolean {
+  return command.requiredScopes.every((req) =>
+    typeof req === "string" ? hasScope(auth, req) : req.some((scope) => hasScope(auth, scope)),
+  );
+}

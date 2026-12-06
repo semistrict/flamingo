@@ -30,9 +30,10 @@ Objects, and R2.
 | --- | --- | --- |
 | `packages/protocol` | `@flamingo/protocol` | Wire schemas, query AST, error envelopes, IDs, limits |
 | `packages/core` | `@flamingo/core` | Runtime-agnostic engine: Security Rules, query matching, assets, secrets, adapter interfaces |
-| `packages/mcp` | `@flamingo/mcp` | MCP tool definitions and handlers |
+| `packages/commands` | `@flamingo/commands` | Every Flamingo command, defined once (input schema, scopes, annotations) |
+| `packages/mcp` | `@flamingo/mcp` | `/mcp` server: one MCP tool per command |
 | `packages/client` | `@flamingo/client` | TypeScript SDK (Cap'n Web RPC, realtime, `createSiteClient()`) |
-| `packages/cli` | `@flamingo/cli` | `flamingo` CLI |
+| `packages/cli` | `@flamingo/cli` | `flamingo` CLI: an MCP client with one subcommand per command; builds to a standalone binary with Bun |
 | `apps/cloudflare` | `@flamingo/cloudflare` | Worker, Durable Objects (`OrgDO`, `UserDO`, `MemberDO`, `DatabaseDO`), console UI, `/mcp` |
 | `tests/e2e` | `@flamingo/e2e` | Playwright end-to-end suite |
 | `examples/agent-board` | — | Source of the Agent Board template |
