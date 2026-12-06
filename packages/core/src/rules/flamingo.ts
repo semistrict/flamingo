@@ -161,6 +161,8 @@ export interface AuthorizeInput {
   requestData?: Record<string, unknown> | null;
   query?: { limit?: number; orderBy?: OrderByClause[] };
   time?: Date;
+  /** When true (used by `rules_test`), attach failing sub-condition/function checks to evaluations. */
+  trace?: boolean;
 }
 
 export interface AuthorizeResult {
@@ -299,6 +301,7 @@ export class DatabaseRules {
       },
       reader,
       access,
+      { trace: input.trace === true },
     );
   }
 

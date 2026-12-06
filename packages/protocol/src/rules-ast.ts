@@ -169,12 +169,20 @@ export const RulesPathPatternSegmentSchema = z.discriminatedUnion("kind", [
 ]);
 export type RulesPathPatternSegment = z.infer<typeof RulesPathPatternSegmentSchema>;
 
+const comments = z.array(z.string()).optional();
+const inlineComment = z.string().optional();
+const trailingComments = z.array(z.string()).optional();
+
 export const RulesFunctionDeclSchema = z.object({
   name: IDENT,
   params: z.array(IDENT),
-  lets: z.array(z.object({ name: IDENT, value: RulesExprSchema, pos })),
+  lets: z.array(z.object({ name: IDENT, value: RulesExprSchema, pos, comments, inlineComment })),
   body: RulesExprSchema,
   pos,
+  comments,
+  returnComments: comments,
+  returnInlineComment: inlineComment,
+  trailingComments,
 });
 export type RulesFunctionDecl = z.infer<typeof RulesFunctionDeclSchema>;
 
@@ -183,6 +191,8 @@ export const RulesAllowStatementSchema = z.object({
   /** `null` = unconditional (`allow read;`). */
   condition: RulesExprSchema.nullable(),
   pos,
+  comments,
+  inlineComment,
 });
 export type RulesAllowStatement = z.infer<typeof RulesAllowStatementSchema>;
 
@@ -192,6 +202,8 @@ export interface RulesMatchBlock {
   allows: RulesAllowStatement[];
   matches: RulesMatchBlock[];
   pos?: RulesSourcePos;
+  comments?: string[];
+  trailingComments?: string[];
 }
 
 /** JSON input form: nested arrays may be omitted. */
@@ -201,6 +213,8 @@ export interface RulesMatchBlockInput {
   allows?: z.input<typeof RulesAllowStatementSchema>[];
   matches?: RulesMatchBlockInput[];
   pos?: RulesSourcePos;
+  comments?: string[];
+  trailingComments?: string[];
 }
 
 export const RulesMatchBlockSchema: z.ZodType<RulesMatchBlock, RulesMatchBlockInput> = z.lazy(() =>
@@ -210,12 +224,15 @@ export const RulesMatchBlockSchema: z.ZodType<RulesMatchBlock, RulesMatchBlockIn
     allows: z.array(RulesAllowStatementSchema).default([]),
     matches: z.array(RulesMatchBlockSchema).default([]),
     pos,
+    comments,
+    trailingComments,
   }),
 ) as z.ZodType<RulesMatchBlock, RulesMatchBlockInput>;
 
 export const RulesetAstSchema = z.object({
   functions: z.array(RulesFunctionDeclSchema).default([]),
   matches: z.array(RulesMatchBlockSchema).default([]),
+  trailingComments,
 });
 export type RulesetAst = z.infer<typeof RulesetAstSchema>;
 

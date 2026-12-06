@@ -1915,6 +1915,19 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     const rules = new DatabaseRules(compiled, { get: (p) => this.getRecordSync(p) });
 
+    const simulatedActorAgent: ActorAgentContext | null = (() => {
+      const raw = input.auth?.actorAgent;
+      if (!raw) return null;
+      if (typeof raw === "string") {
+        const name = raw.trim();
+        const handle = slugifyMentionHandle(name);
+        return { id: `mcp_${handle}`, name, handle, kind: "coding" };
+      }
+      const name = raw.name.trim();
+      const handle = slugifyMentionHandle(raw.handle ?? name);
+      return { id: raw.id ?? `mcp_${handle}`, name, handle, kind: raw.kind ?? "coding" };
+    })();
+
     const simulated: AuthContext =
       input.auth === undefined
         ? this.hydrateAuth(auth)
@@ -1924,13 +1937,24 @@ export class DatabaseDO extends DurableObject<Env> {
             uid: input.auth.uid,
             issuer: null,
             member: { id: `mem_${meta.orgId}:${input.auth.uid}`, roles: input.auth.roles, dbGrants: ["*"] },
-            dbRoles: [],
+            dbRoles: input.auth.dbRoles ?? [],
             agent:
               input.auth.principalType === "agent"
-                ? { id: input.auth.uid, kind: "runtime", scopes: [] }
+                ? {
+                    id: input.auth.uid,
+                    kind: simulatedActorAgent?.kind ?? "runtime",
+                    scopes: [],
+                    ...(simulatedActorAgent
+                      ? { name: simulatedActorAgent.name, handle: simulatedActorAgent.handle }
+                      : {}),
+                  }
                 : null,
+            actorAgent: simulatedActorAgent,
             session: input.auth.session,
-            claims: input.auth.claims,
+            claims:
+              input.auth.displayName && input.auth.claims.name === undefined
+                ? { name: input.auth.displayName, ...input.auth.claims }
+                : input.auth.claims,
             scopes: [],
           };
     const now = new Date();
@@ -1953,6 +1977,7 @@ export class DatabaseDO extends DurableObject<Env> {
       resource,
       requestData: input.requestData ?? null,
       time: now,
+      trace: true,
     });
     return { ...result, diagnostics: [] };
   }

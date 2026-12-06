@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   OAuthClientMetadata,
   OAuthClientProvider,
+  OAuthDiscoveryState,
   StoredOAuthClientInformation,
   StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
@@ -33,6 +34,7 @@ export class CliOAuthProvider implements OAuthClientProvider {
   #credentials: ServerCredentials;
   #state: string | undefined;
   #codeVerifier: string | undefined;
+  #discoveryState: OAuthDiscoveryState | undefined;
 
   private constructor(
     store: CredentialStore,
@@ -117,8 +119,17 @@ export class CliOAuthProvider implements OAuthClientProvider {
     return this.#codeVerifier;
   }
 
+  saveDiscoveryState(state: OAuthDiscoveryState): void {
+    this.#discoveryState = state;
+  }
+
+  discoveryState(): OAuthDiscoveryState | undefined {
+    return this.#discoveryState;
+  }
+
   async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery"): Promise<void> {
-    if (scope === "verifier") this.#codeVerifier = undefined;
+    if (scope === "all" || scope === "verifier") this.#codeVerifier = undefined;
+    if (scope === "all" || scope === "discovery") this.#discoveryState = undefined;
     if (scope === "all" || scope === "client") await this.#save(({ tokens }) => ({ tokens }));
     if (scope === "all" || scope === "tokens") await this.#save(({ client }) => ({ client }));
   }

@@ -88,7 +88,7 @@ A query (`records_query`, `query()`, collection-group and recursive subtree quer
 | :--- | :--- |
 | `request.auth` | `{ uid, token }` for the signed-in organization member |
 | `request.auth.token` | Verified IdP / OAuth 2.1 claims, plus `flamingo` (server-controlled; a caller-supplied `flamingo` claim is always overridden) |
-| `request.auth.token.flamingo` | `{ principal_type: 'user' \| 'agent' \| 'service', org_id, org_member: bool, roles: [effective org + database roles], agent: null \| { id, kind, scopes }, session: null \| { id, agent_id, participants, status } }` |
+| `request.auth.token.flamingo` | `{ principal_type: 'user' \| 'agent' \| 'service', org_id, org_member: bool, roles: [effective org + database roles], is_developer: bool, display_name: string \| null, extension: string \| null, agent: null \| { id, kind, scopes, name, handle, named }, actor_agent: null \| { id, name, handle, kind, named }, session: null \| { id, agent_id, participants, status } }` |
 | `resource` | Stored document: `{ data, id, __name__ (database-relative path, e.g. /users/usr_1), flamingo: { owner_id, session_id, version, create_time, update_time } }`. `flamingo.*` is server-stamped and unforgeable |
 | `request.resource` | Same shape, for the document **after** a create/update |
 | `request.method` / `request.path` / `request.time` | `get`/`list`/`create`/`update`/`delete`, the database-relative document path (e.g. `/users/usr_1`), server time |

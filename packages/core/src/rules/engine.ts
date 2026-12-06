@@ -23,6 +23,7 @@ import {
   type DocumentReader,
 } from "./evaluate.ts";
 import { parseRules, RulesSyntaxError } from "./parser.ts";
+import { printExpr } from "./printer.ts";
 import { DOCUMENT_FUNCTIONS, GLOBAL_FUNCTIONS, NAMESPACED_FUNCTIONS, NAMESPACES } from "./stdlib.ts";
 import { RulesLimitError, RulesMap, RulesPath, type RulesTimestamp, type RulesValue } from "./values.ts";
 
@@ -270,6 +271,7 @@ export function evaluateRules(
   reader: DocumentReader,
   /** Shared across evaluations that make up one request (a query's documents); fresh by default. */
   access: DocumentAccess = new DocumentAccess(),
+  opts?: { trace?: boolean },
 ): RulesDecision {
   const docPath = documentRulesPath(request.path);
   const root = rootScope(rules, request, docPath);
@@ -286,7 +288,7 @@ export function evaluateRules(
     };
   }
 
-  return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(), access));
+  return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(), access), opts?.trace === true);
 }
 
 /** What a query that matched no documents could have matched: a collection group or a subtree. */
@@ -365,21 +367,33 @@ function rootScope(rules: CompiledRules, request: RulesRequest, docPath: RulesPa
 }
 
 /** OR the candidates' conditions in order, recording each evaluation, until one holds. */
-function evaluateCandidates(candidates: readonly MatchedAllow[], evaluator: Evaluator): RulesDecision {
+function evaluateCandidates(
+  candidates: readonly MatchedAllow[],
+  evaluator: Evaluator,
+  trace = false,
+): RulesDecision {
   const evaluations: AllowEvaluation[] = [];
   let exhausted = false;
   for (const candidate of candidates) {
     const { allow } = candidate;
-    const outcome = allow.condition
-      ? evaluator.evaluateCondition(allow.condition, candidate.scope)
-      : { result: true as const };
-    if ("error" in outcome && outcome.error instanceof RulesLimitError) exhausted = true;
+    const outcome: {
+      result: boolean;
+      error?: import("./values.ts").RulesEvalError;
+      checks?: AllowEvaluation["checks"];
+    } = allow.condition
+      ? trace
+        ? evaluator.evaluateConditionWithTrace(allow.condition, candidate.scope)
+        : evaluator.evaluateCondition(allow.condition, candidate.scope)
+      : { result: true };
+    if (outcome.error instanceof RulesLimitError) exhausted = true;
     evaluations.push({
       match: candidate.match,
       methods: allow.methods,
       ...(allow.pos ? { line: allow.pos.line, column: allow.pos.column } : {}),
       result: outcome.result,
-      ...("error" in outcome && outcome.error ? { error: outcome.error.message } : {}),
+      ...(outcome.error ? { error: outcome.error.message } : {}),
+      ...(trace && allow.condition ? { condition: printExpr(allow.condition) } : {}),
+      ...(outcome.checks ? { checks: outcome.checks } : {}),
     });
     if (outcome.result) return { allowed: true, evaluations };
   }

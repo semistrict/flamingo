@@ -65,6 +65,7 @@ Every stored document is returned wrapped in a standard envelope:
 | `{ "$ref": "projects/prj_1", "$onDelete": "cascade" \| "restrict" \| "nullify" \| "none" }` | Typed reference to another document in the same database with referential delete behavior. |
 | `{ "$dbRef": "db_...", "path": "reports/q4" }` | Reference to another database (or a document inside it) within the same organization. Automatically enriched with `name` and `linkedAt`. |
 | `{ "$ts": "2026-12-05T01:00:00.000Z" }` | ISO-8601 timestamp value (produced by `op.serverTimestamp()`). |
+| `{ "$actor": "caller" }` | Unforgeable server-stamped caller summary, resolved before Security Rules run into `{ id, name, handle, type, isOwner, agentName?, agentHandle? }`. |
 | `{ "$identity": "idn_..." }` | Server-minted, cryptographically verified actor provenance stamp (produced by `op.identity()`). |
 | `{ "$secret": "<value>" }` | Write-only secret (API key, client secret): stored encrypted, and every read shows only `{ "$secret": true, "hint": "…f3a9", "setAt": "…" }`. Writing the marker back keeps the value. Used by [outside APIs](page-apis.md); not copied with templates or clones. |
 

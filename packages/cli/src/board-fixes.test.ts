@@ -1,0 +1,232 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { InMemoryTransport } from "@modelcontextprotocol/client";
+import { createFlamingoMcpServer } from "@flamingo/mcp";
+import type { FlamingoBackend } from "@flamingo/commands";
+import type { AuthContext } from "@flamingo/protocol";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runCli, type TransportFactory } from "./cli.ts";
+import { CliOAuthProvider } from "./auth/oauth-provider.ts";
+import { CredentialStore } from "./auth/credential-store.ts";
+
+const TEST_AUTH: AuthContext = {
+  orgId: "tnt_cli",
+  principalType: "user",
+  uid: "usr_cli",
+  issuer: null,
+  member: { id: "mem_tnt_cli:usr_cli", roles: ["admin"], dbGrants: ["*"] },
+  dbRoles: ["owner", "developer"],
+  agent: null,
+  session: null,
+  claims: {},
+  scopes: ["*"],
+};
+
+function makeFakeBackend(calls: Array<{ tool: string; input: unknown }>): FlamingoBackend {
+  return new Proxy({} as FlamingoBackend, {
+    get(_target, prop: string) {
+      return async (_auth: AuthContext, input: unknown) => {
+        calls.push({ tool: prop, input });
+        if (prop === "databaseCreate") {
+          return {
+            id: "db_created",
+            orgId: "tnt_cli",
+            name: (input as { name?: string }).name ?? "app",
+            ownerId: "usr_cli",
+            createdAt: "2026-12-06T00:00:00.000Z",
+          };
+        }
+        if (prop === "pagesPreview") {
+          return {
+            mimeType: "image/png",
+            device: "desktop",
+            route: "/",
+            status: 200,
+            title: "Preview",
+            width: 1280,
+            height: 800,
+            contentHeight: 800,
+            deviceScaleFactor: 1,
+            isMobile: false,
+            hasTouch: false,
+            as: "caller",
+            console: [],
+            pageErrors: [],
+            failedRequests: [],
+            screenshotBase64: Buffer.from("png").toString("base64"),
+          };
+        }
+        if (prop === "rulesGet") {
+          return {
+            version: 1,
+            rules: "match /{document=**} { allow read: if true; }\n",
+            ast: { functions: [], matches: [] },
+            indexes: [],
+            unindexedFields: [],
+            fullTextFields: [],
+            vectorFields: [],
+          };
+        }
+        if (prop === "rulesPlan") {
+          return { valid: true, diagnostics: [], indexCount: 0, unindexedFieldCount: 0 };
+        }
+        if (prop === "rulesApply") return { version: 2 };
+        if (prop === "recordsQuery") return { records: [], nextCursor: null };
+        if (prop === "orgOverview") return { orgId: "tnt_cli", databases: [], folders: [] };
+        return {};
+      };
+    },
+  });
+}
+
+function makeMemoryTransport(backend: FlamingoBackend): TransportFactory {
+  return async () => {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const server = createFlamingoMcpServer({ backend, auth: TEST_AUTH });
+    await server.connect(serverTransport);
+    return clientTransport;
+  };
+}
+
+describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", () => {
+  let tmp: string;
+  let configHome: string;
+
+  beforeEach(async () => {
+    tmp = await mkdtemp(join(tmpdir(), "flamingo-cli-fixes-"));
+    configHome = join(tmp, "config");
+    await mkdir(configHome, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  function captureIo(cwd = tmp) {
+    const out: string[] = [];
+    const err: string[] = [];
+    return {
+      io: {
+        stdout: (m: string) => out.push(m),
+        stderr: (m: string) => err.push(m),
+        env: { FLAMINGO_CONFIG_DIR: configHome, FLAMINGO_TOKEN: "tok_test" },
+        cwd,
+      },
+      out,
+      err,
+    };
+  }
+
+  it("#16582: resolves .flamingo.json from the target [dir] argument before cwd", async () => {
+    const projDir = join(tmp, "examples", "demo");
+    await mkdir(projDir, { recursive: true });
+    await writeFile(join(projDir, "flamingo.jsonc"), JSON.stringify({ name: "Demo" }));
+    await writeFile(join(projDir, "flamingo.rules"), "match /{document=**} {\n  allow read: if true;\n}\n");
+    await writeFile(join(projDir, ".flamingo.json"), JSON.stringify({ db: "db_from_proj", server: "https://example.test" }));
+
+    const calls: Array<{ tool: string; input: unknown }> = [];
+    const { io, out, err } = captureIo(tmp);
+    const code = await runCli(["sync", "examples/demo", "--dry-run"], {
+      io,
+      transport: makeMemoryTransport(makeFakeBackend(calls)),
+    });
+    expect(err).toEqual([]);
+    expect(code).toBe(0);
+    const res = JSON.parse(out.join("\n")) as { databaseId: string };
+    expect(res.databaseId).toBe("db_from_proj");
+  });
+
+  it("#16583: sync --dry-run validates offline without a database, and --create --seed validates seed IDs before creating", async () => {
+    const projDir = join(tmp, "new-app");
+    await mkdir(projDir, { recursive: true });
+    await writeFile(join(projDir, "flamingo.jsonc"), JSON.stringify({ name: "New App" }));
+    await writeFile(join(projDir, "flamingo.rules"), "match /{document=**} {\n  allow read: if request.auth != null;\n}\n");
+    await writeFile(
+      join(projDir, "seed.json"),
+      JSON.stringify([{ collection: "releases", id: "v0_13_140", data: { tag: "v0.13.140" } }]),
+    );
+
+    const calls: Array<{ tool: string; input: unknown }> = [];
+    const { io, out, err } = captureIo(projDir);
+    const code = await runCli(["sync", "--dry-run"], {
+      io,
+      transport: makeMemoryTransport(makeFakeBackend(calls)),
+    });
+    expect(err).toEqual([]);
+    expect(code).toBe(0);
+    expect(calls).toEqual([]);
+    const dryRes = JSON.parse(out.join("\n")) as { offline: boolean; valid: boolean; seed?: { total: number } };
+    expect(dryRes.offline).toBe(true);
+    expect(dryRes.valid).toBe(true);
+    expect(dryRes.seed?.total).toBe(1);
+
+    // Invalid seed document ID must fail BEFORE database_create is ever called!
+    await writeFile(
+      join(projDir, "seed.json"),
+      JSON.stringify([{ collection: "releases", id: "v0.13.140", data: { tag: "bad" } }]),
+    );
+    const createCalls: Array<{ tool: string; input: unknown }> = [];
+    const io2 = captureIo(projDir);
+    const failCode = await runCli(["sync", "--create", "--seed"], {
+      io: io2.io,
+      transport: makeMemoryTransport(makeFakeBackend(createCalls)),
+    });
+    expect(failCode).toBe(1);
+    expect(createCalls).toEqual([]);
+    expect(io2.err.join("\n")).toContain("Invalid seed document #1");
+  });
+
+  it("#16584 & #16585: accepts camelCase options, boolean false args, --html @file, and prints did-you-mean hints", async () => {
+    const calls: Array<{ tool: string; input: unknown }> = [];
+    const transport = makeMemoryTransport(makeFakeBackend(calls));
+
+    // camelCase option `--folderId` works directly
+    const c1 = captureIo(tmp);
+    const code1 = await runCli(["database", "create", "--name", "Board", "--folderId", "fld_123"], {
+      io: c1.io,
+      transport,
+    });
+    expect(c1.err).toEqual([]);
+    expect(code1).toBe(0);
+    expect(calls[0]).toEqual({
+      tool: "databaseCreate",
+      input: { name: "Board", folderId: "fld_123" },
+    });
+
+    // `--html @file` reads the file contents and `--full-page false` passes false instead of failing with Usage
+    const htmlFile = join(tmp, "preview.html");
+    await writeFile(htmlFile, "<h1>From File</h1>");
+    const c2 = captureIo(tmp);
+    const code2 = await runCli(
+      ["pages", "preview", "--db", "db_1", "--html", `@${htmlFile}`, "--full-page", "false"],
+      { io: c2.io, transport },
+    );
+    expect(c2.err).toEqual([]);
+    expect(code2).toBe(0);
+    expect(calls[1]).toMatchObject({
+      tool: "pagesPreview",
+      input: { databaseId: "db_1", html: "<h1>From File</h1>", fullPage: false },
+    });
+
+    // Unknown close option suggests canonical kebab-case option
+    const c3 = captureIo(tmp);
+    const code3 = await runCli(["database", "create", "--name", "X", "--folder-i"], {
+      io: c3.io,
+      transport,
+    });
+    expect(code3).toBe(1);
+    expect(c3.err.join("\n")).toContain("Did you mean --folder-id?");
+  });
+
+  it("#16586: CliOAuthProvider implements saveDiscoveryState() and discoveryState() alongside codeVerifier", async () => {
+    const store = new CredentialStore(configHome);
+    const provider = await CliOAuthProvider.load(store, "https://flamingo.test/mcp");
+    expect(provider.discoveryState()).toBeUndefined();
+    const state = { authorizationServerUrl: "https://bouncer.test" };
+    provider.saveDiscoveryState(state);
+    expect(provider.discoveryState()).toEqual(state);
+    await provider.invalidateCredentials("discovery");
+    expect(provider.discoveryState()).toBeUndefined();
+  });
+});

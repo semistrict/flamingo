@@ -892,3 +892,82 @@ describe("security audit", () => {
     ]);
   });
 });
+
+describe("rules formatting comments & failing condition trace (#16592, #16590)", () => {
+  it("#16592: preserves leading, inline, and trailing comments through parseRules -> printRules", () => {
+    const src = [
+      "// Helper for org membership",
+      "function isOrgMember() {",
+      "  // Check flag",
+      "  let ok = request.auth != null; // inline let",
+      "  // Final check",
+      "  return ok && request.auth.token.flamingo.org_member == true; // inline return",
+      "}",
+      "",
+      "// Global read policy",
+      "match /{document=**} {",
+      "  // Everyone in the org may read",
+      "  allow read: if isOrgMember(); // inline allow",
+      "  // Trailing comment inside block",
+      "}",
+      "",
+      "// End of file comment",
+      "",
+    ].join("\n");
+
+    const formatted = printRules(parseRules(src));
+    expect(formatted).toBe(src);
+    // Formatting is idempotent
+    expect(printRules(parseRules(formatted))).toBe(formatted);
+  });
+
+  it("#16590: trace mode reports which function or sub-condition made an allow line false", () => {
+    const rules = rulesFor(`
+      function isOrgMember() {
+        return request.auth != null && request.auth.token.flamingo.org_member == true;
+      }
+      function isAgent() {
+        return request.auth.token.flamingo.actor_agent != null;
+      }
+      function canConclude() {
+        return !isAgent() && request.resource.data.status == 'closed';
+      }
+      match /issues/{issueId} {
+        allow update: if isOrgMember() && canConclude();
+      }
+    `);
+
+    const codingAgentAuth: AuthContext = {
+      ...member("usr_alice"),
+      actorAgent: { id: "mcp_robin", name: "Robin", handle: "robin", kind: "coding" },
+    };
+    const res = rules.authorize({
+      method: "update",
+      path: "issues/i1",
+      auth: codingAgentAuth,
+      resource: doc("issues/i1", { status: "open" }),
+      requestData: { status: "closed" },
+      trace: true,
+    });
+    expect(res.allowed).toBe(false);
+    expect(res.evaluations).toHaveLength(1);
+    const ev = res.evaluations[0]!;
+    expect(ev.condition).toBe("isOrgMember() && canConclude()");
+    expect(ev.checks).toEqual([
+      { expr: "isOrgMember()", result: true, fn: "isOrgMember" },
+      {
+        expr: "canConclude()",
+        result: false,
+        fn: "canConclude",
+        details: [
+          {
+            expr: "!isAgent()",
+            result: false,
+            fn: "isAgent",
+            details: [{ expr: "isAgent()", result: true, fn: "isAgent" }],
+          },
+        ],
+      },
+    ]);
+  });
+});

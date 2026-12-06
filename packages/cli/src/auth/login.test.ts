@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runCli } from "../cli.ts";
 import { CredentialStore } from "./credential-store.ts";
 import { resolveCredential } from "./credentials.ts";
 import { login } from "./login.ts";
@@ -130,5 +131,51 @@ describe("flamingo login", () => {
     await expect(provider.redirectToAuthorization(new URL("https://auth.example/authorize"))).rejects.toThrow(
       "has expired",
     );
+  });
+
+  it("#16586 & #16581: login emits no SEP-2352 warning and saves --server to user config", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const serverOrigin = new URL(fake.mcpUrl).origin;
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runCli(["login", "--server", serverOrigin], {
+        io: {
+          stdout: (m) => out.push(m),
+          stderr: (m) => {
+            err.push(m);
+            const urlMatch = /(http:\/\/127\.0\.0\.1:\d+\/authorize\S+)/.exec(m);
+            if (urlMatch) void fetch(urlMatch[1]!);
+          },
+          env: { FLAMINGO_CONFIG_DIR: dir },
+          cwd: dir,
+        },
+      });
+      expect(code).toBe(0);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      const savedConfig = JSON.parse(await readFile(join(dir, "config.json"), "utf8")) as { server?: string };
+      expect(savedConfig.server).toBe(serverOrigin);
+
+      // Subsequent `flamingo status --offline` remembers the saved server and reports signedIn: true.
+      const statusOut: string[] = [];
+      const statusCode = await runCli(["status", "--offline"], {
+        io: {
+          stdout: (m) => statusOut.push(m),
+          stderr: () => {},
+          env: { FLAMINGO_CONFIG_DIR: dir },
+          cwd: dir,
+        },
+      });
+      expect(statusCode).toBe(0);
+      const status = JSON.parse(statusOut.join("\n")) as {
+        server: { value: string; source: string };
+        auth: { signedIn: boolean };
+      };
+      expect(status.server).toEqual({ value: serverOrigin, source: "user" });
+      expect(status.auth.signedIn).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

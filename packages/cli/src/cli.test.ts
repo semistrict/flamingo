@@ -373,7 +373,7 @@ describe("flamingo CLI: rules files", () => {
   it("converts rules between source text and JSON AST offline, and pushes either form", async () => {
     const dir = await mkdtemp(join(tmpdir(), "flamingo-rules-"));
     try {
-      const source = `// comments are not part of the AST
+      const source = `// comments are preserved in the AST
 match /tasks/{taskId} { allow read: if request.auth != null; }`;
       await writeFile(join(dir, "flamingo.rules"), source);
 
@@ -384,7 +384,8 @@ match /tasks/{taskId} { allow read: if request.auth != null; }`;
 
       await writeFile(join(dir, "rules.json"), ast.stdout);
       const fmt = await flamingo(["rules", "fmt", join(dir, "rules.json")]);
-      expect(fmt.stdout).toBe(`match /tasks/{taskId} {
+      expect(fmt.stdout).toBe(`// comments are preserved in the AST
+match /tasks/{taskId} {
   allow read: if request.auth != null;
 }`);
 

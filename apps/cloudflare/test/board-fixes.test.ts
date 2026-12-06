@@ -474,4 +474,53 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     )) as unknown as RecordEnvelope;
     expect(rec.id).toBe("r1");
   });
+
+  it("#16590: rulesTest simulates actorAgent and reports which function/condition failed", async () => {
+    const ctx = await bootstrapOrg("rules-test-actor-agent");
+    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      rules: `
+        function isOrgMember() {
+          return request.auth != null && request.auth.token.flamingo.org_member == true;
+        }
+        function isAgent() {
+          return request.auth.token.flamingo.actor_agent != null;
+        }
+        match /issues/{issueId} {
+          allow update: if isOrgMember() && !isAgent();
+        }
+      `,
+    });
+
+    const asHuman = await ctx.dbStub.rulesTest(ctx.ownerAuth, {
+      method: "update",
+      path: "issues/iss_1",
+      auth: { uid: ctx.memberId, principalType: "user", roles: ["member"] },
+      resource: { data: { status: "open" } },
+      requestData: { status: "closed" },
+    });
+    expect(asHuman.allowed).toBe(true);
+
+    const asCodingAgent = await ctx.dbStub.rulesTest(ctx.ownerAuth, {
+      method: "update",
+      path: "issues/iss_1",
+      auth: {
+        uid: ctx.memberId,
+        principalType: "user",
+        roles: ["member"],
+        actorAgent: "Robin",
+      },
+      resource: { data: { status: "open" } },
+      requestData: { status: "closed" },
+    });
+    expect(asCodingAgent.allowed).toBe(false);
+    expect(asCodingAgent.evaluations[0]?.checks).toEqual([
+      { expr: "isOrgMember()", result: true, fn: "isOrgMember" },
+      {
+        expr: "!isAgent()",
+        result: false,
+        fn: "isAgent",
+        details: [{ expr: "isAgent()", result: true, fn: "isAgent" }],
+      },
+    ]);
+  });
 });

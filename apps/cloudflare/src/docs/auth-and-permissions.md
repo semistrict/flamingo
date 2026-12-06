@@ -77,8 +77,12 @@ A query is checked as a whole — including collection-group queries, subtree (`
 | `request.auth.token.flamingo.principal_type` | `'user'`, `'agent'`, or `'service'` |
 | `request.auth.token.flamingo.org_member` | `true` when the caller belongs to the database's organization (`org_id`) |
 | `request.auth.token.flamingo.roles` | The caller's organization and database roles, e.g. `['editor']` |
-| `request.auth.token.flamingo.agent` | `null`, or `{ id, kind, scopes }` for agents |
+| `request.auth.token.flamingo.is_developer` | `true` when the caller holds `owner`, `developer`, `admin`, or `service` privileges |
+| `request.auth.token.flamingo.display_name` | Caller's verified display name (`claims.name`, `preferred_username`, or `email`), or `null` |
+| `request.auth.token.flamingo.agent` | `null`, or `{ id, kind, scopes, name, handle, named }` for headless `agent` principals |
+| `request.auth.token.flamingo.actor_agent` | `null` for direct human actions, or `{ id, name, handle, kind, named }` when acting through a coding/MCP agent (`--agent` / `X-Flamingo-Agent-Name`) or headless agent |
 | `request.auth.token.flamingo.session` | `null`, or the bound session `{ id, agent_id, participants, status }` |
+| `request.auth.token.flamingo.extension` | `null`, or the extension ID when the request comes from a sandboxed site extension |
 | `resource.data` | The stored document (`resource` is `null` if it does not exist) |
 | `resource.flamingo` | Server-stamped, unforgeable metadata: `owner_id` (creator), `session_id`, `version`, `create_time`, `update_time` |
 | `request.resource.data` | The document as it will be after a `create` / `update` |
@@ -130,6 +134,8 @@ match /mod:notes/{noteId} {
 | You want… | Write |
 | :--- | :--- |
 | Organization members only | `request.auth.token.flamingo.org_member == true` |
+| Direct human action only (block coding/runtime agents) | `request.auth.token.flamingo.actor_agent == null` |
+| Named coding or runtime agent only | `request.auth.token.flamingo.actor_agent != null && request.auth.token.flamingo.actor_agent.named == true` |
 | Only the document's creator | `resource.flamingo.owner_id == request.auth.uid` |
 | A role | `'editor' in request.auth.token.flamingo.roles` |
 | Only an `AgentSession`'s agent and participants (path `{sessionId}`) | `request.auth.token.flamingo.session.id == sessionId` |

@@ -3,3 +3,7 @@ packages:
   - "apps/*"
   - "extensions/*"
   - "tests/*"
+
+onlyBuiltDependencies:
+  - esbuild
+  - workerd

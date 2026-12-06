@@ -149,11 +149,15 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
   const fields = inputFields(command);
   const options: Record<string, CliOptionSpec> = {};
   for (const f of fields) {
-    options[f.option] = {
+    const spec: CliOptionSpec = {
       type: f.kind === "boolean" ? "boolean" : "string",
       description: describeField(f),
       valueName: f.kind === "json" ? "json" : f.kind,
     };
+    options[f.option] = spec;
+    if (f.field !== f.option) {
+      options[f.field] = { ...spec, hidden: true };
+    }
   }
   if (command.name === "pages_preview") {
     options[OUT_OPTION] = {
@@ -186,8 +190,19 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
         Object.assign(input, base);
       }
       for (const f of fields) {
-        const value = args.options[f.option];
-        if (value !== undefined) input[f.field] = await coerce(value, f);
+        const value = args.options[f.option] ?? args.options[f.field];
+        if (value !== undefined) {
+          if (command.name === "pages_preview" && f.field === "html" && typeof value === "string") {
+            input[f.field] =
+              value === "-"
+                ? await text(process.stdin)
+                : value.startsWith("@")
+                  ? await readFile(value.slice(1), "utf8")
+                  : value;
+          } else {
+            input[f.field] = await coerce(value, f);
+          }
+        }
       }
       if (fields.some((f) => f.field === "databaseId") && input.databaseId === undefined && ctx.defaultDatabaseId) {
         input.databaseId = ctx.defaultDatabaseId;
