@@ -103,8 +103,30 @@ describe("scheduled tasks", () => {
     await schedule(dbStub, ["asset_gc"]);
     await runAlarm(dbStub);
     const rows = await taskRows(dbStub);
-    expect(rows).toEqual([expect.objectContaining({ kind: "asset_gc", attempts: 0, last_error: null })]);
-    expect(rows[0]!.run_at).toBeLessThanOrEqual(later);
-    expect(rows[0]!.run_at).toBeGreaterThan(Date.now());
+    // It runs exactly when it asked to (not at the retry time its run was claimed with).
+    expect(rows).toEqual([{ kind: "asset_gc", run_at: later, attempts: 0, last_error: null }]);
+  });
+
+  it("runs a task that schedules its own next run at the time it asked for, run after run", async () => {
+    const org = await setupOrg("tasks-self-rescheduling");
+    const { dbStub } = await org.createDatabase("tasks");
+    await holdAlarms(dbStub);
+    // An idempotent write: its entry expires in a day, so the collection asks to run again then.
+    await dbStub.createRecord(org.owner, "notes", { text: "a" }, { id: "a", idempotencyKey: "k1" });
+    const expiresAt = await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec<{ at: number }>("SELECT expires_at AS at FROM _idempotency").one().at,
+    );
+    await schedule(dbStub, ["idempotency_gc"]);
+    for (let run = 0; run < 3; run++) {
+      await runAlarm(dbStub);
+      const rows = await taskRows(dbStub);
+      expect(rows.filter((t) => t.kind === "idempotency_gc")).toEqual([
+        { kind: "idempotency_gc", run_at: expiresAt, attempts: 0, last_error: null },
+      ]);
+      // Nothing is due before then: the alarm sleeps until the entry expires.
+      expect(await dueTasks(dbStub)).not.toContain("idempotency_gc");
+      // Something asks for a collection now (running earlier than asked is harmless): it runs again.
+      await schedule(dbStub, ["idempotency_gc"]);
+    }
   });
 });

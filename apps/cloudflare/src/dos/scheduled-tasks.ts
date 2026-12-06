@@ -9,8 +9,11 @@
  * - a due task is **claimed** before it runs: its `run_at` moves to a retry time (exponential
  *   backoff on its consecutive failures), in storage, so a task that throws, or an object evicted
  *   while one runs, runs again then;
- * - it is **removed only after it succeeds**, and only if nobody scheduled it again while it ran
- *   (`seq` counts schedulings), so work requested meanwhile is never dropped;
+ * - when it should run if all goes well is kept apart from that retry time: `requested_at` is the
+ *   earliest time it was scheduled for since it was claimed. After a successful run the task runs
+ *   exactly then, or is removed if nobody scheduled it again while it ran, so work requested
+ *   meanwhile is never dropped and a task that schedules its own next run is not pulled forward to
+ *   the retry time;
  * - a failure is caught, recorded (`attempts`, `last_error`) and reported, and the other due tasks
  *   still run: one failing task never starves the rest.
  */
@@ -20,7 +23,7 @@ export const SCHEDULED_TASKS_SQL = `
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     run_at INTEGER NOT NULL,
-    seq INTEGER NOT NULL DEFAULT 0,
+    requested_at INTEGER,
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT
   );
@@ -28,7 +31,7 @@ export const SCHEDULED_TASKS_SQL = `
 
 /** Columns tables created by earlier versions lack (see `addMissingColumns`). */
 export const SCHEDULED_TASK_COLUMN_MIGRATIONS = [
-  ["_scheduled_tasks", "seq", "INTEGER NOT NULL DEFAULT 0"],
+  ["_scheduled_tasks", "requested_at", "INTEGER"],
   ["_scheduled_tasks", "attempts", "INTEGER NOT NULL DEFAULT 0"],
   ["_scheduled_tasks", "last_error", "TEXT"],
 ] as const;
@@ -79,10 +82,13 @@ export class ScheduledTasks {
   /** Schedule `kind` to run at `runAt` at the latest (an earlier schedule stands). */
   scheduleSync(kind: string, runAt: number): void {
     this.#sql.exec(
-      `INSERT INTO _scheduled_tasks (id, kind, run_at) VALUES (?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET run_at = MIN(run_at, excluded.run_at), seq = seq + 1`,
+      `INSERT INTO _scheduled_tasks (id, kind, run_at, requested_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         run_at = MIN(run_at, excluded.run_at),
+         requested_at = MIN(COALESCE(requested_at, excluded.requested_at), excluded.requested_at)`,
       kind,
       kind,
+      runAt,
       runAt,
     );
     void this.#arm();
@@ -127,18 +133,20 @@ export class ScheduledTasks {
 
   async #runOne(id: string): Promise<void> {
     const now = this.clock.now();
-    // Claim it (unless something else already did): it runs again at the retry time unless it succeeds.
+    // Claim it (unless something else already did): it runs again at the retry time unless it
+    // succeeds, and this run answers every request made so far.
     const task = this.#sql
-      .exec<{ kind: string; seq: number; attempts: number }>(
-        "SELECT kind, seq, attempts FROM _scheduled_tasks WHERE id = ? AND run_at <= ?",
-        id,
-        now,
-      )
+      .exec<{ kind: string; attempts: number }>("SELECT kind, attempts FROM _scheduled_tasks WHERE id = ? AND run_at <= ?", id, now)
       .toArray()[0];
     if (!task) return;
     const claimed = { ...task, attempts: task.attempts + 1 };
     const retryAt = now + taskRetryDelay(claimed.attempts);
-    this.#sql.exec("UPDATE _scheduled_tasks SET run_at = ?, attempts = ? WHERE id = ?", retryAt, claimed.attempts, id);
+    this.#sql.exec(
+      "UPDATE _scheduled_tasks SET run_at = ?, requested_at = NULL, attempts = ? WHERE id = ?",
+      retryAt,
+      claimed.attempts,
+      id,
+    );
     try {
       await this.#run(claimed.kind, now);
     } catch (err) {
@@ -153,9 +161,12 @@ export class ScheduledTasks {
       await this.#onFailed(claimed.kind, err, claimed.attempts);
       return;
     }
-    // Done: remove it, unless it was scheduled again while it ran (then it runs as scheduled).
-    this.#sql.exec("DELETE FROM _scheduled_tasks WHERE id = ? AND seq = ?", id, claimed.seq);
-    this.#sql.exec("UPDATE _scheduled_tasks SET attempts = 0, last_error = NULL WHERE id = ?", id);
+    // Done: remove it, unless it was scheduled again while it ran (then it runs exactly as scheduled).
+    this.#sql.exec("DELETE FROM _scheduled_tasks WHERE id = ? AND requested_at IS NULL", id);
+    this.#sql.exec(
+      "UPDATE _scheduled_tasks SET run_at = requested_at, requested_at = NULL, attempts = 0, last_error = NULL WHERE id = ?",
+      id,
+    );
   }
 
   async #arm(): Promise<void> {
