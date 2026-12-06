@@ -4041,6 +4041,11 @@ export class DatabaseDO extends DurableObject<Env> {
    * index, an equality index, or the whole scope. Never more than `MAX_QUERY_SCAN_DOCUMENTS`:
    * the SQL reads at most one more, and a query needing more fails (`SCAN_LIMIT_EXCEEDED`)
    * rather than returning part of its matches, since ordering and the rules check need all.
+   *
+   * Stale index entries (being rebuilt) are never used, since they could miss matches: equality
+   * filters scan instead, vector queries score the documents themselves, and full-text queries
+   * fail with the retryable `INDEX_REBUILDING`, as does a scan over the cap that the index would
+   * have narrowed.
    */
   private queryCandidatesSync(
     scope: QueryScope,
@@ -4050,10 +4055,17 @@ export class DatabaseDO extends DurableObject<Env> {
     const indexesCurrent = this.indexesCurrentSync();
     const plan = planIndexLookup(scope, req.where, bundle, indexesCurrent ? this.indexHasherSync() : null);
     const sql = this.ctx.storage.sql;
-    const bounded = <T>(rows: T[], indexUsed: string): T[] => {
-      if (rows.length > MAX_QUERY_SCAN_DOCUMENTS) throw scanLimitExceeded(scope, indexUsed, plan);
+    /** `rebuilding`: the current index would have narrowed these rows (so it is a matter of waiting). */
+    const bounded = <T>(rows: T[], indexUsed: string, rebuilding = false): T[] => {
+      if (rows.length > MAX_QUERY_SCAN_DOCUMENTS) {
+        throw rebuilding ? indexRebuilding(scope, indexUsed) : scanLimitExceeded(scope, indexUsed, plan);
+      }
       return rows;
     };
+
+    if (req.vector && !indexesCurrent) {
+      return this.scoreVectorsWithoutIndexSync(scope, req.vector, (rows, indexUsed) => bounded(rows, indexUsed, true));
+    }
 
     if (req.vector) {
       const { field, values: queryVec, minScore } = req.vector;
@@ -4101,6 +4113,8 @@ export class DatabaseDO extends DurableObject<Env> {
       if (!this.ftsAvailable) {
         throw new FlamingoError("INVALID_QUERY", "Full-text search (FTS5) is not available in this runtime.");
       }
+      // BM25 ranking needs the full-text index itself: a stale one could miss matches.
+      if (!indexesCurrent) throw indexRebuilding(scope, "fts5_bm25");
       const indexUsed = "fts5_bm25";
       const ftsQuery = buildSafeFts5Query(req.search.query);
       if (!ftsQuery) return { candidates: [], scoreByPath: new Map(), indexUsed };
@@ -4128,10 +4142,51 @@ export class DatabaseDO extends DurableObject<Env> {
       return { candidates: this.records.atPathsSync(scoreByPath.keys()), scoreByPath, indexUsed };
     }
 
-    const lookup = plan.lookup?.kind === "field" && !indexesCurrent ? null : plan.lookup;
+    const awaitingIndex = plan.lookup?.kind === "field" && !indexesCurrent;
+    const lookup = awaitingIndex ? null : plan.lookup;
     const { sql: where, params, indexUsed } = candidateRecordsCondition(scope, lookup);
-    const candidates = bounded(this.records.whereSync(where, params, { limit: SCAN_SQL_LIMIT }), indexUsed);
+    const candidates = bounded(this.records.whereSync(where, params, { limit: SCAN_SQL_LIMIT }), indexUsed, awaitingIndex);
     return { candidates, scoreByPath: new Map(), indexUsed };
+  }
+
+  /**
+   * A vector query while the vector entries are stale: score each document of the scope from its
+   * own data, exactly as its entry would (same field settings, same skipped documents).
+   */
+  private scoreVectorsWithoutIndexSync(
+    scope: QueryScope,
+    vector: NonNullable<QueryRequest["vector"]>,
+    bounded: (rows: RecordEnvelope[], indexUsed: string) => RecordEnvelope[],
+  ): { candidates: RecordEnvelope[]; scoreByPath: Map<string, number>; indexUsed: string } {
+    const { field, values: queryVec, minScore } = vector;
+    const { bundle } = this.loadRulesSync();
+    const { sql: where, params, indexUsed } = candidateRecordsCondition(scope, null);
+    const documents = bounded(this.records.whereSync(where, params, { limit: SCAN_SQL_LIMIT }), indexUsed);
+    const scoreByPath = new Map<string, number>();
+    const candidates: RecordEnvelope[] = [];
+    for (const record of documents) {
+      const spec = vectorFieldsFor(bundle.vectorFields, record.path)[field];
+      if (!spec) continue;
+      let values: number[] | null;
+      try {
+        values = extractVectorValue(record.data, field, spec);
+      } catch {
+        continue; // Not indexed either: its data does not satisfy the vector field's schema.
+      }
+      if (!values) continue;
+      if (spec.dimensions !== queryVec.length) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Vector query dimension mismatch on field '${field}': expected ${spec.dimensions}, received ${queryVec.length}.`,
+          { details: { field, expectedDimensions: spec.dimensions, actualDimensions: queryVec.length } },
+        );
+      }
+      const score = computeVectorScore(queryVec, values, spec.metric);
+      if (minScore !== undefined && score < minScore) continue;
+      scoreByPath.set(record.path, score);
+      candidates.push(record);
+    }
+    return { candidates, scoreByPath, indexUsed };
   }
 
   async batch(
@@ -6362,6 +6417,13 @@ function inferContentType(route: string): string {
   if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
   if (lower.endsWith(".txt") || lower.endsWith(".md")) return "text/plain; charset=utf-8";
   return "application/octet-stream";
+}
+
+/** A query the stale index (being rebuilt) would serve, which cannot be answered completely meanwhile. */
+function indexRebuilding(scope: QueryScope, indexUsed: string): FlamingoError {
+  return new FlamingoError("INDEX_REBUILDING", `The indexes of this database are being rebuilt; the query on ${scope.kind === "collection" ? `'${scope.collectionPath}'` : "this scope"} cannot be answered completely until they are.`, {
+    details: { scope, indexUsed },
+  });
 }
 
 /** Candidate SQL reads one row past the scan limit, to tell "exactly at the limit" from "over it". */

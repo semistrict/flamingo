@@ -14,6 +14,7 @@ export const ERROR_CODES = [
   "INVALID_RULES",
   "INDEX_REQUIRED",
   "SCAN_LIMIT_EXCEEDED",
+  "INDEX_REBUILDING",
   "DOCUMENT_TOO_LARGE",
   "ASSET_TOO_LARGE",
   "ASSET_NOT_UPLOADED",
@@ -106,6 +107,12 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     retryable: false,
     defaultHint:
       "Declare details.suggestedIndexedFields in the rules bundle's indexedFields (rules_plan, then rules_apply), or add an equality filter on one of details.indexableFields, or query a narrower (sub)collection.",
+  },
+  INDEX_REBUILDING: {
+    status: 503,
+    retryable: true,
+    defaultHint:
+      "The database is rebuilding its indexes after a change to its indexed, full-text or vector fields (or to its encryption), and this query cannot be answered completely until that finishes. Retry with backoff; it usually takes seconds to minutes.",
   },
   DOCUMENT_TOO_LARGE: {
     status: 413,

@@ -4,7 +4,7 @@ import { DEFAULT_QUERY_LIMIT, type QueryRequest, type QueryResponse, type Record
 import { DEFAULT_RULES_SOURCE } from "@flamingo/core";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
-import { type DbStub, setupOrg } from "./encryption-helpers.ts";
+import { type DbStub, rejection, setupOrg } from "./encryption-helpers.ts";
 
 /**
  * Index maintenance: a stale index (new field settings, a new index format, a database that
@@ -67,7 +67,9 @@ describe("index maintenance", () => {
     expect(midway.index_format).toBeUndefined();
     expect(JSON.parse(midway.index_rebuild!)).toMatchObject({ after: expect.stringMatching(/^orders\/o/) });
 
+    // Meanwhile a query the index will serve cannot be answered completely: retry, not "add an index".
     const rare = q({ collection: "orders", where: { status: "rare" }, explain: true });
+    expect(await rejection(dbStub.queryRecords(org.owner, rare))).toMatchObject({ code: "INDEX_REBUILDING", retryable: true });
 
     // Writes on both sides of the rebuild's cursor.
     await dbStub.createRecord(org.owner, "orders", { status: "rare", n: -1 }, { id: "fresh" });
@@ -84,6 +86,42 @@ describe("index maintenance", () => {
     expect({ ids: res.records.map((r) => r.id).sort(), indexUsed: res.explain?.indexUsed }).toEqual({
       ids: ["fresh", "o00000", "o05999"],
       indexUsed: "idx_entries_col_field(status)",
+    });
+  });
+
+  it("never answers full-text or vector queries from a stale index", async () => {
+    const org = await setupOrg("stale-search");
+    const { dbStub } = await org.createDatabase("search");
+    await dbStub.rulesApply(org.owner, {
+      rules: DEFAULT_RULES_SOURCE,
+      fullTextFields: [{ match: "notes/{noteId}", fields: ["text"] }],
+      vectorFields: [{ match: "notes/{noteId}", fields: { embedding: { dimensions: 3, metric: "cosine" as const } } }],
+    });
+    await dbStub.createRecord(org.owner, "notes", { text: "quick fox", embedding: [1, 0, 0] }, { id: "a" });
+    await dbStub.createRecord(org.owner, "notes", { text: "quick dog", embedding: [0, 1, 0] }, { id: "b" });
+    await dbStub.createRecord(org.owner, "notes", { text: "slow cat", embedding: [0.9, 0.1, 0] }, { id: "c" });
+
+    // A rebuild that failed partway: the index is stale and holds only some entries.
+    const outcome = await runInDurableObject(dbStub, async (instance, state) => {
+      state.storage.sql.exec("DELETE FROM _meta WHERE k = 'index_format'");
+      state.storage.sql.exec("DELETE FROM _fts_entries WHERE record_path != 'notes/a'");
+      state.storage.sql.exec("DELETE FROM _vector_entries WHERE record_path != 'notes/a'");
+      const db = instance as unknown as { queryRecords(auth: unknown, req: QueryRequest): Promise<QueryResponse> };
+      const search = await db.queryRecords(org.owner, q({ collection: "notes", search: { query: "quick" } })).then(
+        (res) => res.records.map((r) => r.id),
+        // The canonical envelope, as every entry into the database reports a failure.
+        (err: Error) => {
+          const { code, retryable, hint } = JSON.parse(err.message).error as { code: string; retryable: boolean; hint: string };
+          return { code, retryable, hint };
+        },
+      );
+      const vector = await db.queryRecords(org.owner, q({ collection: "notes", vector: { field: "embedding", values: [1, 0, 0] } }));
+      return { search, vector: vector.records.map((r) => r.id) };
+    });
+    expect(outcome).toEqual({
+      search: { code: "INDEX_REBUILDING", retryable: true, hint: expect.any(String) },
+      // Answered from the documents themselves, best match first.
+      vector: ["a", "c", "b"],
     });
   });
 });

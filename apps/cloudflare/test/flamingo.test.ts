@@ -481,7 +481,12 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       await runInDurableObject(dbStub, (_instance, state) => {
         state.storage.sql.exec("UPDATE _meta SET v = '2' WHERE k = 'index_format'");
       });
-      expect((await rejection(query({ status: "rare" }))).details.indexUsed).toBe("collection_scan");
+      // Over the scan cap meanwhile, a query the index will serve is told to retry, not to declare an index.
+      expect(await rejection(query({ status: "rare" }))).toMatchObject({
+        code: "INDEX_REBUILDING",
+        retryable: true,
+        details: { indexUsed: "collection_scan" },
+      });
       await untilIndexServes();
       expect((await query({ status: "rare" })).explain?.indexUsed).toBe("idx_entries_col_field(status)");
     } finally {
