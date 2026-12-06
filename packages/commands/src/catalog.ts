@@ -11,6 +11,7 @@ import {
   OrgThemeInputSchema,
   PAGE_API_METHODS,
   PageApiSchema,
+  PREVIEW_DEVICE_PRESETS,
   QueryWhereSchema,
   RulesTestInputSchema,
   VectorSearchSchema,
@@ -476,20 +477,46 @@ export const FLAMINGO_COMMANDS = [
         .max(512_000)
         .optional()
         .describe("Inline HTML document to render (up to 512 KiB)."),
+      device: z
+        .enum(PREVIEW_DEVICE_PRESETS)
+        .default("desktop")
+        .describe(
+          "Simulated device preset: 'desktop' (1280x800, 1x), 'mobile' (390x844, 2x, touch + mobile UA), 'mobile-landscape' (844x390), 'tablet' (820x1180, 2x, touch), or 'tablet-landscape' (1180x820). Explicit width/height/deviceScaleFactor/isMobile/hasTouch/userAgent override the preset.",
+        ),
       width: z
         .number()
         .int()
         .min(240)
-        .max(1600)
-        .default(1280)
-        .describe("Viewport width in CSS pixels (240..1600, default 1280; use ~390 for mobile)."),
+        .max(1920)
+        .optional()
+        .describe("Viewport width in CSS pixels (240..1920; overrides the device preset)."),
       height: z
         .number()
         .int()
         .min(240)
         .max(2400)
-        .default(800)
-        .describe("Initial viewport height in CSS pixels (240..2400, default 800)."),
+        .optional()
+        .describe("Initial viewport height in CSS pixels (240..2400; overrides the device preset)."),
+      deviceScaleFactor: z
+        .number()
+        .min(1)
+        .max(3)
+        .optional()
+        .describe("Device pixel ratio (1..3; overrides the device preset, e.g. 2 for Retina/mobile)."),
+      isMobile: z
+        .boolean()
+        .optional()
+        .describe("Emulate mobile viewport meta tag and mobile browser mode (overrides the device preset)."),
+      hasTouch: z
+        .boolean()
+        .optional()
+        .describe("Emulate touch input and coarse pointer media queries (overrides the device preset)."),
+      userAgent: z
+        .string()
+        .min(1)
+        .max(512)
+        .optional()
+        .describe("Custom User-Agent header (overrides the device preset)."),
       fullPage: z
         .boolean()
         .default(true)

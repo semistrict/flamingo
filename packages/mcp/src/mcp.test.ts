@@ -88,9 +88,13 @@ describe("@flamingo/mcp", () => {
     const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () => ({
       screenshotBase64: pngBase64,
       mimeType: "image/png",
+      device: "desktop",
       width: 728,
       height: 420,
       contentHeight: 420,
+      deviceScaleFactor: 1,
+      isMobile: false,
+      hasTouch: false,
       title: "Team Board",
       route: "/",
       siteUrl: "https://flamingo.test/sites/tnt_1/db_1/",

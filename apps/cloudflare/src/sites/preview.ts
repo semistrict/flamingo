@@ -3,6 +3,7 @@ import {
   doNames,
   FlamingoError,
   renderSiteThemeHeadMarkup,
+  resolvePreviewDevice,
   resolveShellBackgroundCss,
   toFlamingoError,
   type AuthContext,
@@ -391,6 +392,7 @@ export async function previewPage(
 
   const originUrl = new URL(origin);
   const r2Host = env.R2_ACCOUNT_ID ? `${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : null;
+  const device = resolvePreviewDevice(input);
 
   const consoleEntries: PagePreviewConsoleEntry[] = [];
   const pageErrors: string[] = [];
@@ -432,7 +434,17 @@ export async function previewPage(
     browser = await launcher(env.BROWSER);
     const page = await browser.newPage();
 
-    await page.setViewport({ width: input.width, height: input.height, deviceScaleFactor: 1 });
+    if (device.userAgent) {
+      await page.setUserAgent(device.userAgent);
+    }
+    await page.setViewport({
+      width: device.width,
+      height: device.height,
+      deviceScaleFactor: device.deviceScaleFactor,
+      isMobile: device.isMobile,
+      hasTouch: device.hasTouch,
+      isLandscape: device.isLandscape,
+    });
     await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: input.colorScheme }]);
 
     if (prepared.previewCookieToken) {
@@ -558,7 +570,7 @@ export async function previewPage(
           contentHeight: Number.isFinite(h) ? Math.ceil(h) : 0,
         };
       })
-      .catch(() => ({ title: "", contentHeight: input.height }));
+      .catch(() => ({ title: "", contentHeight: device.height }));
 
     let chromeHeight = 0;
     if (prepared.framed && !input.hideChrome) {
@@ -571,10 +583,10 @@ export async function previewPage(
         .catch(() => 0);
     }
 
-    let captureHeight = input.height;
+    let captureHeight = device.height;
     let screenshotHeightTruncated = false;
     if (input.fullPage) {
-      const desired = Math.max(metrics.contentHeight + chromeHeight, input.height);
+      const desired = Math.max(metrics.contentHeight + chromeHeight, device.height);
       if (desired > MAX_CAPTURE_HEIGHT) {
         captureHeight = MAX_CAPTURE_HEIGHT;
         screenshotHeightTruncated = true;
@@ -583,8 +595,15 @@ export async function previewPage(
       }
     }
 
-    if (captureHeight !== input.height) {
-      await page.setViewport({ width: input.width, height: captureHeight, deviceScaleFactor: 1 });
+    if (captureHeight !== device.height) {
+      await page.setViewport({
+        width: device.width,
+        height: captureHeight,
+        deviceScaleFactor: device.deviceScaleFactor,
+        isMobile: device.isMobile,
+        hasTouch: device.hasTouch,
+        isLandscape: device.isLandscape,
+      });
       await targetFrame
         .evaluate(
           () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
@@ -611,9 +630,13 @@ export async function previewPage(
     return {
       screenshotBase64,
       mimeType: "image/png",
-      width: input.width,
+      device: device.device,
+      width: device.width,
       height: captureHeight,
       contentHeight: metrics.contentHeight,
+      deviceScaleFactor: device.deviceScaleFactor,
+      isMobile: device.isMobile,
+      hasTouch: device.hasTouch,
       title: metrics.title,
       ...(prepared.routeDisplay !== undefined ? { route: prepared.routeDisplay } : {}),
       ...(prepared.siteUrl !== undefined ? { siteUrl: prepared.siteUrl } : {}),

@@ -126,17 +126,21 @@ describe("flamingo CLI: server commands", () => {
     const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () => ({
       screenshotBase64: Buffer.from(pngBytes).toString("base64"),
       mimeType: "image/png",
+      device: "mobile",
       width: 390,
-      height: 600,
-      contentHeight: 600,
+      height: 844,
+      contentHeight: 844,
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
       title: "Draft Card",
-      colorScheme: "light",
+      colorScheme: "dark",
       console: [{ type: "log", text: "ready" }],
       pageErrors: [],
       failedRequests: [],
     }));
     const outFile = join(configDir, "preview.png");
-    const res = await flamingo(["pages", "preview", "--html", "<h1>Hi</h1>", "--width", "390", "--out", outFile], {
+    const res = await flamingo(["pages", "preview", "--html", "<h1>Hi</h1>", "--device", "mobile", "--out", outFile], {
       pagesPreview,
     });
 
@@ -144,9 +148,13 @@ describe("flamingo CLI: server commands", () => {
     expect(res.stderr).toBe("");
     const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
     expect(parsed).toMatchObject({
+      device: "mobile",
       width: 390,
-      height: 600,
-      contentHeight: 600,
+      height: 844,
+      contentHeight: 844,
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
       title: "Draft Card",
       screenshotBytes: pngBytes.byteLength,
       savedTo: outFile,

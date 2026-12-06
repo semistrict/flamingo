@@ -115,13 +115,100 @@ export interface PagePreviewFailedRequest {
   status?: number;
 }
 
+/** Supported simulated device presets for `pages_preview`. */
+export const PREVIEW_DEVICE_PRESETS = [
+  "desktop",
+  "mobile",
+  "mobile-landscape",
+  "tablet",
+  "tablet-landscape",
+] as const;
+
+export type PreviewDevicePreset = (typeof PREVIEW_DEVICE_PRESETS)[number];
+
+/** Resolved browser emulation profile for a `pages_preview` render. */
+export interface PreviewDeviceProfile {
+  device: PreviewDevicePreset;
+  width: number;
+  height: number;
+  deviceScaleFactor: number;
+  isMobile: boolean;
+  hasTouch: boolean;
+  isLandscape: boolean;
+  /** Custom User-Agent header (undefined keeps Chromium's default desktop UA). */
+  userAgent?: string;
+}
+
+const MOBILE_USER_AGENT =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+const TABLET_USER_AGENT =
+  "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+
+export const PREVIEW_DEVICES: Readonly<Record<PreviewDevicePreset, PreviewDeviceProfile>> = {
+  desktop: {
+    device: "desktop",
+    width: 1280,
+    height: 800,
+    deviceScaleFactor: 1,
+    isMobile: false,
+    hasTouch: false,
+    isLandscape: true,
+  },
+  mobile: {
+    device: "mobile",
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    isLandscape: false,
+    userAgent: MOBILE_USER_AGENT,
+  },
+  "mobile-landscape": {
+    device: "mobile-landscape",
+    width: 844,
+    height: 390,
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    isLandscape: true,
+    userAgent: MOBILE_USER_AGENT,
+  },
+  tablet: {
+    device: "tablet",
+    width: 820,
+    height: 1180,
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    isLandscape: false,
+    userAgent: TABLET_USER_AGENT,
+  },
+  "tablet-landscape": {
+    device: "tablet-landscape",
+    width: 1180,
+    height: 820,
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    isLandscape: true,
+    userAgent: TABLET_USER_AGENT,
+  },
+};
+
 /** Input to `pages_preview`: render a saved `flamingo:pages` route or inline HTML in headless Chromium. */
 export interface PagePreviewInput {
   databaseId?: string;
   route?: string;
   html?: string;
-  width: number;
-  height: number;
+  device: PreviewDevicePreset;
+  width?: number;
+  height?: number;
+  deviceScaleFactor?: number;
+  isMobile?: boolean;
+  hasTouch?: boolean;
+  userAgent?: string;
   fullPage: boolean;
   colorScheme: "light" | "dark";
   as: "caller" | "anonymous";
@@ -129,13 +216,37 @@ export interface PagePreviewInput {
   hideChrome: boolean;
 }
 
+/** Merge a `device` preset with any explicit per-call overrides. */
+export function resolvePreviewDevice(
+  input: Pick<PagePreviewInput, "device" | "width" | "height" | "deviceScaleFactor" | "isMobile" | "hasTouch" | "userAgent">,
+): PreviewDeviceProfile {
+  const base = PREVIEW_DEVICES[input.device];
+  const width = input.width ?? base.width;
+  const height = input.height ?? base.height;
+  const userAgent = input.userAgent ?? base.userAgent;
+  return {
+    device: base.device,
+    width,
+    height,
+    deviceScaleFactor: input.deviceScaleFactor ?? base.deviceScaleFactor,
+    isMobile: input.isMobile ?? base.isMobile,
+    hasTouch: input.hasTouch ?? base.hasTouch,
+    isLandscape: input.width !== undefined || input.height !== undefined ? width >= height : base.isLandscape,
+    ...(userAgent ? { userAgent } : {}),
+  };
+}
+
 /** Rendered screenshot + layout/console diagnostics returned by `pages_preview`. */
 export interface PagePreviewResult {
   screenshotBase64: string;
   mimeType: "image/png";
+  device: PreviewDevicePreset;
   width: number;
   height: number;
   contentHeight: number;
+  deviceScaleFactor: number;
+  isMobile: boolean;
+  hasTouch: boolean;
   title: string;
   route?: string;
   siteUrl?: string;

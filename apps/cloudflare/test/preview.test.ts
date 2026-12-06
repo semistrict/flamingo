@@ -33,7 +33,15 @@ interface FakeBrowserDriverOptions {
 }
 
 function createFakeLauncher(opts: FakeBrowserDriverOptions = {}) {
-  const viewports: Array<{ width: number; height: number; deviceScaleFactor?: number }> = [];
+  const viewports: Array<{
+    width: number;
+    height: number;
+    deviceScaleFactor?: number;
+    isMobile?: boolean;
+    hasTouch?: boolean;
+    isLandscape?: boolean;
+  }> = [];
+  const userAgents: string[] = [];
   const mediaFeatures: Array<Array<{ name: string; value: string }>> = [];
   const cookies: Array<Record<string, unknown>> = [];
   const responded = new Map<string, { status: number; headers: Record<string, string>; body: string }>();
@@ -65,7 +73,17 @@ function createFakeLauncher(opts: FakeBrowserDriverOptions = {}) {
     let childFrameUrl: string | null = null;
 
     const page = {
-      setViewport: async (vp: { width: number; height: number; deviceScaleFactor?: number }) => {
+      setUserAgent: async (ua: string) => {
+        userAgents.push(ua);
+      },
+      setViewport: async (vp: {
+        width: number;
+        height: number;
+        deviceScaleFactor?: number;
+        isMobile?: boolean;
+        hasTouch?: boolean;
+        isLandscape?: boolean;
+      }) => {
         viewports.push(vp);
       },
       emulateMediaFeatures: async (features: Array<{ name: string; value: string }>) => {
@@ -178,14 +196,13 @@ function createFakeLauncher(opts: FakeBrowserDriverOptions = {}) {
 
   return {
     launcher,
-    state: () => ({ viewports, mediaFeatures, cookies, responded, continued, aborted, closed, visitedUrl }),
+    state: () => ({ viewports, userAgents, mediaFeatures, cookies, responded, continued, aborted, closed, visitedUrl }),
   };
 }
 
 function defaultInput(overrides: Partial<PagePreviewInput> = {}): PagePreviewInput {
   return {
-    width: 1280,
-    height: 800,
+    device: "desktop",
     fullPage: true,
     colorScheme: "dark",
     as: "caller",
@@ -287,8 +304,8 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     expect(st.mediaFeatures).toEqual([[{ name: "prefers-color-scheme", value: "dark" }]]);
     // Initial viewport 728x400 expanded to fit contentHeight 520.
     expect(st.viewports).toEqual([
-      { width: 728, height: 400, deviceScaleFactor: 1 },
-      { width: 728, height: 520, deviceScaleFactor: 1 },
+      { width: 728, height: 400, deviceScaleFactor: 1, isMobile: false, hasTouch: false, isLandscape: true },
+      { width: 728, height: 520, deviceScaleFactor: 1, isMobile: false, hasTouch: false, isLandscape: true },
     ]);
     // Standalone HTML served with sandbox CSP and Flamingo's dark/light theme variables.
     const docRes = st.responded.get("https://flamingo.test/__flamingo/preview");
@@ -481,5 +498,62 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     expect(st.responded.get("https://flamingo.test/favicon.ico")?.status).toBe(204);
     expect(lightResult.colorScheme).toBe("light");
     expect(lightResult.failedRequests).toEqual([]);
+  });
+
+  it("emulates simulated device presets (mobile/tablet) and allows explicit viewport/UA overrides", async () => {
+    const { auth } = await seedTenantDb();
+
+    // Mobile preset defaults to 390x844 @ 2x with mobile touch emulation + iPhone UA
+    const mobileFake = createFakeLauncher({ title: "Mobile View", contentHeight: 1100 });
+    const mobileRes = await previewPage(
+      { ...env, BROWSER: FAKE_BROWSER },
+      "https://flamingo.test",
+      auth,
+      defaultInput({ html: "<!doctype html><h1>Mobile</h1>", device: "mobile" }),
+      mobileFake.launcher,
+    );
+    expect(mobileFake.state().userAgents[0]).toContain("iPhone");
+    expect(mobileFake.state().viewports).toEqual([
+      { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true, isLandscape: false },
+      { width: 390, height: 1100, deviceScaleFactor: 2, isMobile: true, hasTouch: true, isLandscape: false },
+    ]);
+    expect(mobileRes).toMatchObject({
+      device: "mobile",
+      width: 390,
+      height: 1100,
+      contentHeight: 1100,
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    });
+
+    // Tablet preset with explicit overrides
+    const customFake = createFakeLauncher({ title: "Custom Tablet", contentHeight: 700 });
+    const customRes = await previewPage(
+      { ...env, BROWSER: FAKE_BROWSER },
+      "https://flamingo.test",
+      auth,
+      defaultInput({
+        html: "<!doctype html><h1>Tablet</h1>",
+        device: "tablet",
+        width: 1024,
+        height: 768,
+        deviceScaleFactor: 1,
+        userAgent: "CustomAgent/1.0",
+      }),
+      customFake.launcher,
+    );
+    expect(customFake.state().userAgents).toEqual(["CustomAgent/1.0"]);
+    expect(customFake.state().viewports).toEqual([
+      { width: 1024, height: 768, deviceScaleFactor: 1, isMobile: true, hasTouch: true, isLandscape: true },
+    ]);
+    expect(customRes).toMatchObject({
+      device: "tablet",
+      width: 1024,
+      height: 768,
+      deviceScaleFactor: 1,
+      isMobile: true,
+      hasTouch: true,
+    });
   });
 });
