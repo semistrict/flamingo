@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { RuleMethodSchema, RulesetAstSchema, type AllowMethod } from "./rules-ast.ts";
 
-import { DEFAULT_QUERY_LIMIT, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_OR_BRANCHES, MAX_QUERY_LIMIT } from "./limits.ts";
+import { DEFAULT_QUERY_LIMIT, MAX_ASSET_BYTES, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_OR_BRANCHES, MAX_QUERY_LIMIT } from "./limits.ts";
 import type { InstalledExtensionRecord } from "./extensions.ts";
 
 /* ----------------------------- Records ----------------------------- */
@@ -511,7 +511,7 @@ export type AssetStatus = "staging" | "staged_verified" | "committed" | "orphan"
 export const AssetIntentRequestSchema = z.object({
   filename: z.string().min(1).max(255),
   mimeType: z.string().min(1).max(128),
-  sizeBytes: z.number().int().min(1).max(5 * 1024 * 1024 * 1024),
+  sizeBytes: z.number().int().min(1).max(MAX_ASSET_BYTES),
   sha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
 });
 export type AssetIntentRequest = z.infer<typeof AssetIntentRequestSchema>;
@@ -522,6 +522,22 @@ export interface AssetIntentResponse {
   uploadUrl?: string;
   uploadHeaders?: Record<string, string>;
   expiresAt?: string;
+}
+
+/**
+ * The customer-supplied key an object is stored under (the object storage encrypts it with that
+ * key and cannot read it without), and the id of the data key it was derived from.
+ */
+export interface ObjectEncryption {
+  keyId: string;
+  /** 32 raw bytes, unique to the object. Never put in a URL, a token or a response. */
+  key: Uint8Array;
+}
+
+/** An object in asset storage, and the key it is stored under (`null`: stored without a customer key). */
+export interface StoredObjectRef {
+  objectKey: string;
+  encryption: ObjectEncryption | null;
 }
 
 export interface AssetRecord {
@@ -1004,7 +1020,8 @@ export interface DatabaseCopyManifest {
 /** A file a copied document references (copied object by object in R2). */
 export interface DatabaseCopyAsset {
   id: string;
-  objectKey: string;
+  /** Where the source stores it, and the key to read it with (crosses Workers RPC only). */
+  object: StoredObjectRef;
   filename: string;
   mimeType: string;
   sizeBytes: number;

@@ -75,7 +75,7 @@ export interface PendingRewrap {
  */
 export interface PendingDataEncryption {
   databaseId: string;
-  /** Rows not yet re-encrypted. */
+  /** Rows not yet re-encrypted, counting each file (object in asset storage) not yet re-encrypted as one. */
   remainingRows: number;
   /** Why the last attempt failed (e.g. the key refused), or `null`. */
   lastError: string | null;

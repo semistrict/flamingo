@@ -334,10 +334,16 @@ function Coverage() {
           Identity keys: each database&apos;s <code className="font-mono text-xs text-foreground">$identity</code>{" "}
           seal and signing keys, and each agent session&apos;s signing key.
         </li>
+        <li>
+          With your own key, also each database&apos;s record data (documents, index values, the change
+          log, database logs and the rest of its content) and its files: uploaded files, hosted page
+          files and the site&apos;s preview image, each stored under a key of its own.
+        </li>
       </ul>
       <p className="text-muted-foreground">
-        Not covered yet: document bodies, index values, the change log, database logs and files. The
-        hosting platform encrypts them at rest, but not with your key.{" "}
+        Still readable: ids, collection names, sizes and timestamps, and in file storage each
+        file&apos;s name (with the organization, database and file ids), size, content type and
+        SHA-256 hash. With your own key, files are limited to 100 MB.{" "}
         <GuideLink hash="what-the-data-key-protects">Details</GuideLink>
       </p>
     </section>
@@ -656,7 +662,11 @@ function Revocation() {
             A trust policy change only stops new sessions: credentials Flamingo already holds stay valid
             for up to 15 minutes, so allow <strong className="text-foreground">up to 20 minutes</strong>.
           </li>
-          <li>Documents and files are not protected by your key yet, so revoking it does not affect them.</li>
+          <li>
+            Databases encrypted with your key stop serving their documents and files in the same window:
+            reads, writes, queries, file downloads and uploads, and hosted pages fail, and nothing falls
+            back to plaintext.
+          </li>
           <li>Restoring access restores service within the same window. Nothing is lost.</li>
           <li>
             <strong className="text-foreground">Deleting the key</strong>, once its waiting period ends,

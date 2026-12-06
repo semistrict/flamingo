@@ -100,7 +100,7 @@ export const FLAMINGO_COMMANDS = [
     name: "org_encryption_get",
     title: "Get Organization Encryption Key",
     description:
-      "Show which key protects this organization's databases: `provider` 'platform' (Flamingo-managed, the default) or 'aws-kms' (your own AWS KMS key: `keyRef`, `roleArn`, `region`, `audience`), its `status` ('rewrapping' while databases move to it, with `rewrap.pending`; then 'encrypting' while databases re-encrypt the data they held before, with `dataEncryption.pending` and each database's `remainingRows`), `lastVerifiedAt` and `lastError`. `trust` holds the values for your IAM role's trust policy (`issuer` = Flamingo's OIDC issuer, `subject` = `org:<orgId>`, `audience`), available before you set a key. Never returns key material.",
+      "Show which key protects this organization's databases: `provider` 'platform' (Flamingo-managed, the default) or 'aws-kms' (your own AWS KMS key: `keyRef`, `roleArn`, `region`, `audience`), its `status` ('rewrapping' while databases move to it, with `rewrap.pending`; then 'encrypting' while databases re-encrypt the data they held before, with `dataEncryption.pending` and each database's `remainingRows`, counting each file still to re-encrypt as one), `lastVerifiedAt` and `lastError`. `trust` holds the values for your IAM role's trust policy (`issuer` = Flamingo's OIDC issuer, `subject` = `org:<orgId>`, `audience`), available before you set a key. Never returns key material.",
     requiredScopes: ["org:read"],
     input: z.object({}),
     annotations: READ_ONLY,

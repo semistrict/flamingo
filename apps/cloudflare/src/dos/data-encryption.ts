@@ -4,8 +4,8 @@ import type { DatabaseKeyring } from "./database-keyring.ts";
 import type { MetaAccess } from "./database-key-material.ts";
 
 /**
- * Whether a database encrypts its record data with its data key, and moving an existing database
- * to encrypted storage.
+ * Whether a database encrypts its record data (and its objects in asset storage) with its data
+ * key, and moving an existing database to encrypted storage.
  *
  * A database encrypts its data once its data key has been wrapped by a provider the policy
  * ({@link encryptsDataUnder}) names: at creation, or from the moment a rewrap moves the key there.
@@ -42,8 +42,21 @@ const MIGRATION_BATCH_BYTES = 4 * 1024 * 1024;
 export interface DataEncryptionStatus {
   /** Whether new values are encrypted. */
   encrypting: boolean;
-  /** Existing rows still to re-encrypt (they stay readable meanwhile); 0 once done. */
+  /**
+   * Existing rows still to re-encrypt, counting each object in asset storage still to re-encrypt
+   * as one (all stay readable meanwhile); 0 once done.
+   */
   remainingRows: number;
+}
+
+/** Re-encrypting the objects in asset storage written before the database encrypted its data. */
+export interface ObjectMigration {
+  /** Start (in the transaction that turns encryption on). */
+  startMigrationSync(): void;
+  migratingSync(): boolean;
+  remainingSync(): number;
+  /** Re-encrypt the next bounded batch; `true` once every object is done. */
+  migrateBatch(): Promise<boolean>;
 }
 
 export class DataEncryption {
@@ -54,6 +67,7 @@ export class DataEncryption {
   readonly #codec: () => DataCodec;
   readonly #initialized: () => boolean;
   readonly #onTurnedOnSync: () => void;
+  readonly #objects: () => ObjectMigration;
 
   constructor(deps: {
     sql: SqlStorage;
@@ -68,6 +82,8 @@ export class DataEncryption {
      * what cannot be kept encrypted, schedule the re-encryption of existing rows).
      */
     onTurnedOnSync(): void;
+    /** The database's objects in asset storage (re-encrypted after its rows). */
+    objects(): ObjectMigration;
   }) {
     this.#sql = deps.sql;
     this.#transactionSync = deps.transactionSync;
@@ -76,6 +92,7 @@ export class DataEncryption {
     this.#codec = deps.codec;
     this.#initialized = deps.initialized;
     this.#onTurnedOnSync = deps.onTurnedOnSync;
+    this.#objects = deps.objects;
   }
 
   /** The predicate: whether this database encrypts its data. */
@@ -88,6 +105,7 @@ export class DataEncryption {
     if (this.encryptsSync() || !encryptsDataUnder(provider)) return;
     this.#meta.set(META.flag, "1");
     if (this.#hasRowsToMigrateSync()) this.#meta.set(META.migration, JSON.stringify({ table: 0, after: 0 } satisfies MigrationCursor));
+    this.#objects().startMigrationSync();
     this.#onTurnedOnSync();
   }
 
@@ -109,6 +127,23 @@ export class DataEncryption {
   /** Whether rows written before the database encrypted its data are still being re-encrypted. */
   migratingSync(): boolean {
     return this.#meta.get(META.migration) !== null;
+  }
+
+  /** Whether anything written before the database encrypted its data (rows or objects) is still to re-encrypt. */
+  pendingSync(): boolean {
+    return this.migratingSync() || this.#objects().migratingSync();
+  }
+
+  /**
+   * Re-encrypt the next bounded batch: rows first (in one transaction), then the objects in asset
+   * storage. Returns `true` once everything is encrypted.
+   */
+  async migrateBatch(): Promise<boolean> {
+    if (this.migratingSync()) {
+      this.migrateBatchSync();
+      return !this.pendingSync();
+    }
+    return this.#objects().migrateBatch();
   }
 
   /** Start re-encrypting from the beginning (e.g. a rollback restored older rows). */
@@ -168,8 +203,13 @@ export class DataEncryption {
   }
 
   statusSync(): DataEncryptionStatus {
+    if (!this.encryptsSync()) return { encrypting: false, remainingRows: 0 };
+    return { encrypting: true, remainingRows: this.#remainingRowsSync() + this.#objects().remainingSync() };
+  }
+
+  #remainingRowsSync(): number {
     const raw = this.#meta.get(META.migration);
-    if (!this.encryptsSync() || raw === null) return { encrypting: this.encryptsSync(), remainingRows: 0 };
+    if (raw === null) return 0;
     const cursor = JSON.parse(raw) as MigrationCursor;
     let remaining = 0;
     ENCRYPTED_TABLES.forEach(({ table }, i) => {
@@ -177,7 +217,7 @@ export class DataEncryption {
       const after = i === cursor.table ? cursor.after : 0;
       remaining += this.#sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE rowid > ?`, after).one().n;
     });
-    return { encrypting: true, remainingRows: remaining };
+    return remaining;
   }
 
   #hasRowsToMigrateSync(): boolean {

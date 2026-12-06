@@ -13,7 +13,9 @@ import {
   type OrgThemeRecord,
   type OrgOverview,
 } from "@flamingo/protocol";
-import { buildAssetObjectKey, sha256Hex, timingSafeEqualStrings } from "@flamingo/core";
+import { timingSafeEqualStrings, type StoredObjectInfo } from "@flamingo/core";
+import { assetStore } from "./asset-store.ts";
+import { serveStoredObject } from "./object-response.ts";
 import type { Env } from "./env.ts";
 import { bearerTokenFrom, isSameOriginRequest, jsonError } from "./http.ts";
 import {
@@ -1003,22 +1005,14 @@ export async function handleWorkerApiRequest(
       if (!payload) {
         throw new FlamingoError("UNAUTHENTICATED", "Asset download link is invalid or expired.");
       }
-      const obj =
-        request.method === "HEAD"
-          ? await env.ASSETS_BUCKET.head(payload.key)
-          : await env.ASSETS_BUCKET.get(payload.key);
-      if (!obj) {
-        throw new FlamingoError("NOT_FOUND", "Asset object not found in storage.");
-      }
+      // The owning database hands out the object's key now (and refuses once its key is revoked).
+      const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.key, "read");
       const headers = new Headers(SANDBOX_RESOURCE_HEADERS);
-      headers.set("Content-Type", payload.ct || obj.httpMetadata?.contentType || "application/octet-stream");
-      headers.set("Content-Length", String(obj.size));
-      if (obj.httpEtag) headers.set("ETag", obj.httpEtag);
+      headers.set("Content-Type", object.contentType || "application/octet-stream");
       headers.set("Cache-Control", "private, max-age=300");
-      return new Response(request.method === "HEAD" ? null : (obj as R2ObjectBody).body, {
-        status: 200,
-        headers,
-      });
+      const served = await serveStoredObject(assetStore(env), object.ref, request, headers);
+      if (!served) throw new FlamingoError("NOT_FOUND", "Asset object not found in storage.");
+      return served;
     }
 
     // 7b. Worker-Signed Asset Upload (PUT /v1/assets/put/:token)
@@ -1052,57 +1046,27 @@ export async function handleWorkerApiRequest(
           );
         }
       }
-      let stored: R2Object | null;
-      if (payload.size === 0) {
-        stored = await env.ASSETS_BUCKET.put(payload.key, new Uint8Array(0), {
-          httpMetadata: { contentType: payload.ct },
+      // The owning database hands out where (and under which key) the file goes, while it awaits its upload.
+      const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.key, "upload");
+      const store = assetStore(env);
+      let stored: StoredObjectInfo;
+      try {
+        stored = await store.put(object.ref, payload.size === 0 ? new Uint8Array(0) : (request.body ?? new Uint8Array(0)), {
+          contentType: object.contentType,
+          sizeBytes: payload.size,
         });
-      } else if (request.body && typeof FixedLengthStream !== "undefined") {
-        const fixed = new FixedLengthStream(payload.size);
-        const pump = request.body.pipeTo(fixed.writable).catch(() => {
-          // Handled via put rejection / size verification below.
-        });
-        try {
-          stored = await env.ASSETS_BUCKET.put(payload.key, fixed.readable, {
-            httpMetadata: { contentType: payload.ct },
-          });
-          await pump;
-        } catch {
-          await env.ASSETS_BUCKET.delete(payload.key).catch(() => {});
-          throw new FlamingoError(
-            "INVALID_QUERY",
-            `Uploaded body did not match expected size (${payload.size} bytes).`,
-          );
-        }
-      } else {
-        const bytes = new Uint8Array(await request.arrayBuffer());
-        if (bytes.byteLength !== payload.size) {
-          throw new FlamingoError(
-            "INVALID_QUERY",
-            `Expected ${payload.size} bytes for upload, received ${bytes.byteLength} bytes.`,
-          );
-        }
-        stored = await env.ASSETS_BUCKET.put(payload.key, bytes, {
-          httpMetadata: { contentType: payload.ct },
-        });
+      } catch {
+        await store.delete([object.ref.objectKey]).catch(() => {});
+        throw new FlamingoError("INVALID_QUERY", `Uploaded body did not match expected size (${payload.size} bytes).`);
       }
-      if (!stored || stored.size !== payload.size) {
-        await env.ASSETS_BUCKET.delete(payload.key).catch(() => {});
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          `Uploaded body size did not match expected ${payload.size} bytes.`,
-        );
+      if (stored.sizeBytes !== payload.size) {
+        await store.delete([object.ref.objectKey]).catch(() => {});
+        throw new FlamingoError("INVALID_QUERY", `Uploaded body size did not match expected ${payload.size} bytes.`);
       }
-      return new Response(null, {
-        status: 200,
-        headers: {
-          ...corsHeaders,
-          ...(stored.httpEtag ? { ETag: stored.httpEtag } : {}),
-        },
-      });
+      return new Response(null, { status: 200, headers: { ...corsHeaders, ETag: stored.httpEtag } });
     }
 
-    // 7. Single-Step Binary Proxy Upload (< 1 MiB) straight to R2 + DatabaseDO
+    // 7. Single-Step Binary Proxy Upload (< 1 MiB): the DatabaseDO stores it under its key
     const uploadMatch = ASSET_UPLOAD_PATTERN.exec(url);
     if (uploadMatch && request.method === "POST") {
       const orgId = uploadMatch.pathname.groups.orgId!;
@@ -1118,49 +1082,21 @@ export async function handleWorkerApiRequest(
         });
       }
 
-      const contentLengthHeader = request.headers.get("Content-Length");
-      if (contentLengthHeader && Number(contentLengthHeader) >= MAX_PROXY_ASSET_BYTES) {
-        throw new FlamingoError(
-          "ASSET_TOO_LARGE",
-          "Proxy upload endpoint is limited to files < 1 MiB. Use createAssetIntent for presigned R2 PUT.",
-        );
-      }
-
-      const buf = await request.arrayBuffer();
-      if (buf.byteLength >= MAX_PROXY_ASSET_BYTES) {
-        throw new FlamingoError(
-          "ASSET_TOO_LARGE",
-          "Proxy upload endpoint is limited to files < 1 MiB. Use createAssetIntent for presigned R2 PUT.",
-        );
-      }
-
-      const bytes = new Uint8Array(buf);
-      const filename = url.searchParams.get("filename") || "upload.bin";
-      const mimeType = request.headers.get("Content-Type") || "application/octet-stream";
-      const assetId = createId("asset");
-      const objectKey = buildAssetObjectKey(orgId, databaseId, assetId);
-      const sha256 = await sha256Hex(bytes);
-
-      await env.ASSETS_BUCKET.put(objectKey, bytes, {
-        httpMetadata: { contentType: mimeType },
-      });
-
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
-      try {
-        const staged = await dbStub.registerVerifiedProxyAsset(auth, {
-          assetId,
-          objectKey,
-          filename,
-          mimeType,
-          sizeBytes: bytes.byteLength,
-          sha256,
+      const tooLarge = () =>
+        new FlamingoError("ASSET_TOO_LARGE", "Proxy upload endpoint is limited to files < 1 MiB.", {
+          hint: "Create an upload intent instead (createAssetIntent / assets_upload with sizeBytes), then PUT the file to its uploadUrl.",
         });
-        return Response.json(staged, { status: 201 });
-      } catch (err) {
-        // Not registered, so asset GC would never find it: remove the object now.
-        await env.ASSETS_BUCKET.delete(objectKey);
-        throw err;
-      }
+      const contentLengthHeader = request.headers.get("Content-Length");
+      if (contentLengthHeader && Number(contentLengthHeader) >= MAX_PROXY_ASSET_BYTES) throw tooLarge();
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      if (bytes.byteLength >= MAX_PROXY_ASSET_BYTES) throw tooLarge();
+
+      const staged = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).uploadSmallAsset(auth, {
+        filename: url.searchParams.get("filename") || "upload.bin",
+        mimeType: request.headers.get("Content-Type") || "application/octet-stream",
+        bytes,
+      });
+      return Response.json(staged, { status: 201 });
     }
 
     // 8. Hibernating WebSocket LiveQuery Upgrade -> DatabaseDO

@@ -6,6 +6,7 @@ import type {
   QueryRequest,
   QueryResponse,
   RecordEnvelope,
+  StoredObjectRef,
   UsageEvent,
 } from "@flamingo/protocol";
 
@@ -54,21 +55,54 @@ export interface RealtimeBus {
   publish(event: MutationEventEnvelope): Promise<void>;
 }
 
-/** Adapter seam for Cloudflare R2 + aws4fetch (v1) and future S3/MinIO. */
+/** What the asset store knows about a stored object (never its contents). */
+export interface StoredObjectInfo {
+  sizeBytes: number;
+  /** The entity tag, quoted, as an HTTP `ETag` header carries it. */
+  httpEtag: string;
+  uploaded: Date;
+}
+
+/** A read of a stored object: its body, or none when the request's preconditions failed. */
+export interface StoredObjectRead extends StoredObjectInfo {
+  /** `null` when a precondition (`onlyIf`) failed: nothing is to be sent. */
+  body: ReadableStream | null;
+  /** The bytes `body` holds when a range was asked for (`null`: the whole object). */
+  range: { offset: number; length: number } | null;
+}
+
+/**
+ * Adapter seam for the objects a database owns (files, hosted page files, site previews): Cloudflare
+ * R2 + aws4fetch (v1) and future S3/MinIO. Every call names a {@link StoredObjectRef}, whose
+ * `encryption` the caller must decide (`null` explicitly for an object stored without a customer
+ * key), so no call site can forget an object's key.
+ */
 export interface AssetStore {
-  head(objectKey: string): Promise<{ sizeBytes: number; etag?: string } | null>;
-  put(objectKey: string, body: ArrayBuffer | Uint8Array, contentType: string): Promise<void>;
+  /** The object's metadata, or `null` when it does not exist. */
+  head(ref: StoredObjectRef): Promise<StoredObjectInfo | null>;
+  /**
+   * Read the object, or `null` when it does not exist. `range` and `onlyIf` take an HTTP request's
+   * headers (`Range`; `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`).
+   */
+  get(ref: StoredObjectRef, options?: { range?: Headers; onlyIf?: Headers }): Promise<StoredObjectRead | null>;
+  /** Store the object (a stream must be exactly `sizeBytes` long, or the write fails and stores nothing). */
+  put(
+    ref: StoredObjectRef,
+    body: ReadableStream | ArrayBuffer | Uint8Array | string,
+    options: { contentType: string; sizeBytes?: number },
+  ): Promise<StoredObjectInfo>;
+  /** Delete objects by key (a missing object is not an error; deleting needs no key). */
   delete(objectKeys: string[]): Promise<void>;
-  presignPut(params: {
-    objectKey: string;
-    contentType: string;
-    contentLength: number;
-    expiresInSeconds?: number;
-  }): Promise<{ url: string; headers: Record<string, string>; expiresAt: string }>;
-  presignGet(params: {
-    objectKey: string;
-    expiresInSeconds?: number;
-  }): Promise<{ url: string; expiresAt: string }>;
+  /**
+   * A URL to upload the object directly to storage, or `null` when the store cannot sign one: not
+   * configured, or the object is stored under a customer key (signing would hand the key out).
+   */
+  presignPut(
+    ref: StoredObjectRef,
+    params: { contentType: string; contentLength: number; expiresInSeconds?: number },
+  ): Promise<{ url: string; headers: Record<string, string>; expiresAt: string } | null>;
+  /** A URL to download the object directly from storage, or `null` (as for {@link presignPut}). */
+  presignGet(ref: StoredObjectRef, params?: { expiresInSeconds?: number }): Promise<{ url: string; expiresAt: string } | null>;
 }
 
 /** Adapter seam for DatabaseDO -> OrgDO RPC (v1) and future Stripe/OpenMeter/Postgres sinks. */

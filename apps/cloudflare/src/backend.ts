@@ -13,7 +13,6 @@ import {
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { buildAssetObjectKey, sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
 import {
@@ -224,23 +223,10 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         if (binary.byteLength >= MAX_PROXY_ASSET_BYTES) {
           throw new FlamingoError(
             "ASSET_TOO_LARGE",
-            "Inline MCP upload is limited to <1 MiB; omit contentBase64 and pass sizeBytes to get a presigned PUT URL.",
+            "Inline MCP upload is limited to <1 MiB; omit contentBase64 and pass sizeBytes to get an upload URL.",
           );
         }
-        const assetId = createId("asset");
-        const objectKey = buildAssetObjectKey(auth.orgId, input.databaseId, assetId);
-        const sha256 = await sha256Hex(binary);
-        await env.ASSETS_BUCKET.put(objectKey, binary, {
-          httpMetadata: { contentType: input.mimeType },
-        });
-        return db.registerVerifiedProxyAsset(auth, {
-          assetId,
-          objectKey,
-          filename: input.filename,
-          mimeType: input.mimeType,
-          sizeBytes: binary.byteLength,
-          sha256,
-        });
+        return db.uploadSmallAsset(auth, { filename: input.filename, mimeType: input.mimeType, bytes: binary });
       }
       if (!input.sizeBytes) {
         throw new FlamingoError(

@@ -58,6 +58,8 @@ import {
   type LogsWatchResponse,
   PageLogBatchSchema,
   MAX_LOG_MESSAGE_LENGTH,
+  MAX_PROXY_ASSET_BYTES,
+  type StoredObjectRef,
   type PresenceViewer,
   type PageThemeMode,
   type QueryRequest,
@@ -89,14 +91,12 @@ import {
 import {
   applyAssetTextEdits,
   applyAtomicPatch,
-  AssetPresigner,
   collectSecretRefs,
   getAtFieldPath,
   planSecretWrites,
   setAtFieldPath,
   mapDbRefs,
   buildAssetFieldUpdatePatch,
-  buildAssetObjectKey,
   buildSafeFts5Query,
   classifyMembershipChange,
   compileExtensionRules,
@@ -151,7 +151,7 @@ import {
   verifySealedIdentity,
 } from "@flamingo/core";
 import type { Env } from "../env.ts";
-import { mintAssetDownloadUrl, mintAssetUploadUrl } from "../asset-urls.ts";
+import { assetStore } from "../asset-store.ts";
 import { jsonError } from "../http.ts";
 import { listOrgExtensions } from "../extensions.ts";
 import { defineEntryPoints } from "./entry-points.ts";
@@ -165,6 +165,13 @@ import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
 import { DataCodec, type ColumnCodec } from "./data-codec.ts";
 import { DataEncryption, type DataEncryptionStatus } from "./data-encryption.ts";
+import {
+  DatabaseObjects,
+  OBJECT_COLUMN_MIGRATIONS,
+  OBJECT_TABLES_SQL,
+  type AssetObjectRow,
+  type NewObject,
+} from "./database-objects.ts";
 import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
 import {
@@ -297,7 +304,8 @@ export interface ResolvedSitePage {
   hideChrome?: boolean;
   themeMode?: PageThemeMode;
   body?: string;
-  r2ObjectKey?: string;
+  /** The page's file, and the key to read it with (for the Worker serving the page only). */
+  object?: StoredObjectRef;
 }
 
 export interface DatabaseSiteSummary {
@@ -365,6 +373,8 @@ export interface DatabaseInspectorOverview {
 const DEFAULT_LEASE_OPS = 5_000;
 const ASSET_STAGING_TTL_MS = 15 * 60 * 1000;
 const ASSET_ORPHAN_GRACE_MS = 60 * 60 * 1000;
+/** How long after a failed re-encryption batch the next attempt runs. */
+const DATA_ENCRYPTION_RETRY_MS = 30_000;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
 const DEFAULT_SUB_MAX_EVENTS_PER_SEC = 250;
@@ -442,6 +452,8 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly secretStore: SecretStore;
   /** Whether this database encrypts its data, and re-encrypting existing rows when it starts to. */
   private readonly dataEncryption: DataEncryption;
+  /** Its objects in asset storage (files, page files, site preview): names, keys, deletion, re-encryption. */
+  private readonly objects: DatabaseObjects;
   /** Encodes every column holding document content or user-supplied text. */
   private readonly codec: DataCodec;
   private readonly records: RecordStore;
@@ -498,6 +510,21 @@ export class DatabaseDO extends DurableObject<Env> {
       codec: () => this.codec,
       initialized: () => this.getMetaValue("org_id") !== null,
       onTurnedOnSync: () => this.onDataEncryptionTurnedOnSync(),
+      objects: () => this.objects,
+    });
+    this.objects = new DatabaseObjects({
+      env,
+      store: assetStore(env),
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      meta,
+      keyring: this.keyring,
+      encrypts: () => this.dataEncryption.encryptsSync(),
+      scope: () => this.getMetaOrThrow(),
+      scheduleDeletesSync: (at) => this.scheduleTaskSync("asset_gc", at),
+      org: (orgId) => env.ORG_DO.getByName(doNames.org(orgId)),
+      hasSite: () =>
+        ctx.storage.sql.exec("SELECT 1 FROM _records WHERE collection_path = ? LIMIT 1", RESERVED_PAGES_COLLECTION).toArray().length > 0,
     });
     this.codec = new DataCodec({ keys: this.keyring, encrypting: () => this.dataEncryption.encryptsSync() });
     this.records = new RecordStore(ctx.storage.sql, this.codec);
@@ -598,6 +625,7 @@ export class DatabaseDO extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS _assets (
           id TEXT PRIMARY KEY,
           object_key TEXT NOT NULL UNIQUE,
+          object_key_id TEXT,
           status TEXT NOT NULL,
           filename TEXT NOT NULL,
           mime_type TEXT NOT NULL,
@@ -714,6 +742,8 @@ export class DatabaseDO extends DurableObject<Env> {
       `);
       addMissingColumns(this.ctx.storage.sql, COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, KEY_MATERIAL_COLUMN_MIGRATIONS);
+      addMissingColumns(this.ctx.storage.sql, OBJECT_COLUMN_MIGRATIONS);
+      this.ctx.storage.sql.exec(OBJECT_TABLES_SQL);
       // The org this database belongs to was first stored as `tenant_id`.
       this.ctx.storage.sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
 
@@ -936,15 +966,17 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   async purgeAllData(): Promise<{ purged: true }> {
-    const keys = this.ctx.storage.sql
-      .exec<{ object_key: string }>("SELECT object_key FROM _assets")
-      .toArray()
-      .map((r) => r.object_key);
-    if (keys.length > 0) {
-      await this.env.ASSETS_BUCKET.delete(keys);
-    }
+    const keys = [
+      ...this.ctx.storage.sql
+        .exec<{ object_key: string }>("SELECT object_key FROM _assets")
+        .toArray()
+        .map((r) => r.object_key),
+      ...this.objects.queuedDeletesSync(),
+    ];
+    for (let i = 0; i < keys.length; i += 1000) await this.objects.store.delete(keys.slice(i, i + 1000));
     this.ctx.storage.sql.exec(`
       DELETE FROM _records;
+      DELETE FROM _object_deletes;
       DELETE FROM _index_entries;
       DELETE FROM _vector_entries;
       DELETE FROM _refs;
@@ -1704,7 +1736,11 @@ export class DatabaseDO extends DurableObject<Env> {
   /** The page after `cursor` of this database's documents, read by a copy being filled from it. */
   async exportCopyPage(cursor: string | null): Promise<DatabaseCopyPage> {
     this.getMetaOrThrow();
-    return readCopyPage(this.records, { sql: this.ctx.storage.sql, filenames: this.columns.assetFilename }, cursor);
+    return readCopyPage(
+      this.records,
+      { sql: this.ctx.storage.sql, filenames: this.columns.assetFilename, objects: this.objects },
+      cursor,
+    );
   }
 
   /**
@@ -1764,7 +1800,7 @@ export class DatabaseDO extends DurableObject<Env> {
       const page: DatabaseCopyPage = await source.exportCopyPage(cursor);
       for (const asset of page.assets) {
         if (copiedAssets.has(asset.id)) continue;
-        await this.copyAsset(meta, asset);
+        await this.copyAsset(asset);
         copiedAssets.add(asset.id);
       }
       for (const record of page.records) {
@@ -1783,29 +1819,29 @@ export class DatabaseDO extends DurableObject<Env> {
     return result;
   }
 
-  /** Copy a source file into this database's R2 space and register it, unreferenced until written. */
-  private async copyAsset(meta: DbMeta, asset: DatabaseCopyAsset): Promise<void> {
-    const source = await this.env.ASSETS_BUCKET.get(asset.objectKey);
-    if (!source) {
+  /**
+   * Copy a source file into this database's storage and register it, unreferenced until written:
+   * read with the source's key, written under this database's (plaintext if it does not encrypt).
+   */
+  private async copyAsset(asset: DatabaseCopyAsset): Promise<void> {
+    const source = await this.objects.store.get(asset.object);
+    if (!source?.body) {
       throw new FlamingoError("NOT_FOUND", `File '${asset.id}' (${asset.filename}) is missing from storage.`);
     }
-    const objectKey = buildAssetObjectKey(meta.orgId, meta.databaseId, asset.id);
+    const target = await this.objects.newAsset(asset.id);
     // Stream the object (files may be far larger than the Worker's memory).
-    const body = new FixedLengthStream(source.size);
-    await Promise.all([
-      source.body.pipeTo(body.writable),
-      this.env.ASSETS_BUCKET.put(objectKey, body.readable, { httpMetadata: { contentType: asset.mimeType } }),
-    ]);
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _assets (id, object_key, status, filename, mime_type, size_bytes, sha256, ref_count, expires_at, orphan_since, created_at)
-       VALUES (?, ?, 'committed', ?, ?, ?, ?, 0, NULL, NULL, ?)`,
-      asset.id,
-      objectKey,
-      this.columns.assetFilename.encodeText(asset.id, asset.filename),
-      asset.mimeType,
-      asset.sizeBytes,
-      asset.sha256,
-      Date.now(),
+    await this.objects.store.put(target.ref, source.body, { contentType: asset.mimeType, sizeBytes: source.sizeBytes });
+    this.ctx.storage.transactionSync(() =>
+      this.insertAssetSync({
+        id: asset.id,
+        object: target,
+        status: "committed",
+        filename: asset.filename,
+        mimeType: asset.mimeType,
+        sizeBytes: asset.sizeBytes,
+        sha256: asset.sha256,
+        expiresAt: null,
+      }),
     );
   }
 
@@ -2553,22 +2589,84 @@ export class DatabaseDO extends DurableObject<Env> {
     });
   }
 
-  /* ----------------------------- Assets (R2 + aws4fetch) ----------------------------- */
+  /* ----------------------------- Assets (objects in asset storage) ----------------------------- */
 
-  private getPresigner(): AssetPresigner | null {
-    if (
-      !this.env.R2_ACCOUNT_ID ||
-      !this.env.R2_ACCESS_KEY_ID ||
-      !this.env.R2_SECRET_ACCESS_KEY
-    ) {
-      return null;
+  /** Register a file's row (inside a transaction), recording the data key its object is stored under. */
+  private insertAssetSync(row: {
+    id: string;
+    object: NewObject;
+    status: "staging" | "staged_verified" | "committed";
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+    sha256: string | null;
+    expiresAt: number | null;
+  }): void {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _assets (id, object_key, object_key_id, status, filename, mime_type, size_bytes, sha256, ref_count, expires_at, orphan_since, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?)`,
+      row.id,
+      row.object.ref.objectKey,
+      row.object.keyId,
+      row.status,
+      this.columns.assetFilename.encodeText(row.id, row.filename),
+      row.mimeType,
+      row.sizeBytes,
+      row.sha256,
+      row.expiresAt,
+      Date.now(),
+    );
+    // Its name and key were chosen before the database started encrypting its data: re-encrypt it.
+    if (row.object.keyId === null) this.objects.notePlaintextObjectSync();
+    if (row.expiresAt !== null) this.scheduleTaskSync("asset_gc", row.expiresAt);
+  }
+
+  /** A file's row as far as its object is concerned (`null` when no file has that object). */
+  private assetByObjectKeySync(objectKey: string) {
+    return (
+      this.ctx.storage.sql
+        .exec<AssetObjectRow & { id: string; status: string; mime_type: string; size_bytes: number }>(
+          "SELECT id, object_key, object_key_id, status, mime_type, size_bytes FROM _assets WHERE object_key = ?",
+          objectKey,
+        )
+        .toArray()[0] ?? null
+    );
+  }
+
+  /**
+   * For the Worker serving a Worker-signed URL (`/v1/assets/get|put/...`): how to read (`"read"`)
+   * or upload (`"upload"`, only while the file awaits its upload) one of this database's objects,
+   * with its key. Fails like every entry once the database's key is revoked, so nothing is served.
+   */
+  async assetObject(
+    objectKey: string,
+    purpose: "read" | "upload",
+  ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number }> {
+    this.getMetaOrThrow();
+    const row = this.assetByObjectKeySync(objectKey);
+    if (!row || (purpose === "upload" && row.status !== "staging")) {
+      throw new FlamingoError(
+        "NOT_FOUND",
+        purpose === "upload" ? "This file is not awaiting an upload (it expired, or was uploaded already)." : "File not found.",
+        { hint: purpose === "upload" ? "Create a new upload intent (assets_upload with sizeBytes)." : undefined },
+      );
     }
-    return new AssetPresigner({
-      endpoint: `https://${this.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-      bucket: this.env.R2_BUCKET_NAME ?? "flamingo-assets",
-      accessKeyId: this.env.R2_ACCESS_KEY_ID,
-      secretAccessKey: this.env.R2_SECRET_ACCESS_KEY,
-    });
+    return { ref: await this.objects.ref(row), contentType: row.mime_type, sizeBytes: Number(row.size_bytes) };
+  }
+
+  /** For the Worker rendering this database's site preview: where to write it, and under which key. */
+  async sitePreviewObject(): Promise<NewObject> {
+    this.getMetaOrThrow();
+    return this.objects.newSitePreview();
+  }
+
+  /**
+   * For the Worker serving this database's stored site preview: how to read it, or `null` when it
+   * must not be served (stored without a customer key while this database encrypts its data).
+   */
+  async storedSitePreviewObject(stored: { objectKey: string; keyId: string | null }): Promise<StoredObjectRef | null> {
+    this.getMetaOrThrow();
+    return this.objects.storedSitePreview(stored);
   }
 
   async createAssetIntent(
@@ -2577,6 +2675,7 @@ export class DatabaseDO extends DurableObject<Env> {
   ): Promise<AssetIntentResponse> {
     const meta = this.assertOrg(auth);
     assertCanStageAssets(auth);
+    this.objects.assertAcceptsSize(req.sizeBytes);
     await this.ensureQuota(meta, 1);
 
     // Optional per-database SHA-256 deduplication (strictly scoped to this DatabaseDO)
@@ -2593,50 +2692,25 @@ export class DatabaseDO extends DurableObject<Env> {
     }
 
     const assetId = createId("asset");
-    const objectKey = buildAssetObjectKey(meta.orgId, meta.databaseId, assetId);
-    const now = Date.now();
-    const expiresAt = now + ASSET_STAGING_TTL_MS;
-
-    const presigner = this.getPresigner();
-    const signed = presigner
-      ? await presigner.presignPut({
-          objectKey,
-          contentType: req.mimeType,
-          contentLength: req.sizeBytes,
-          expiresInSeconds: 900,
-        })
-      : this.env.SESSION_SECRET
-        ? await mintAssetUploadUrl(this.env, this.env.PUBLIC_ORIGIN, {
-            objectKey,
-            mimeType: req.mimeType,
-            sizeBytes: req.sizeBytes,
-            expiresInSeconds: 900,
-          })
-        : {
-            // Fallback when neither R2 S3 presigning secrets nor SESSION_SECRET are bound
-            url: `https://r2.local/${objectKey}`,
-            headers: {
-              "Content-Type": req.mimeType,
-              "Content-Length": String(req.sizeBytes),
-            },
-            expiresAt: new Date(expiresAt).toISOString(),
-          };
-
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _assets (id, object_key, status, filename, mime_type, size_bytes, sha256, ref_count, expires_at, orphan_since, created_at)
-         VALUES (?, ?, 'staging', ?, ?, ?, ?, 0, ?, NULL, ?)`,
-        assetId,
-        objectKey,
-        this.columns.assetFilename.encodeText(assetId, req.filename),
-        req.mimeType,
-        req.sizeBytes,
-        req.sha256 ?? null,
-        expiresAt,
-        now,
-      );
-      this.scheduleTaskSync("asset_gc", expiresAt);
+    const object = await this.objects.newAsset(assetId);
+    const signed = await this.objects.uploadUrl(object.ref, {
+      mimeType: req.mimeType,
+      sizeBytes: req.sizeBytes,
+      origin: this.env.PUBLIC_ORIGIN,
     });
+
+    this.ctx.storage.transactionSync(() =>
+      this.insertAssetSync({
+        id: assetId,
+        object,
+        status: "staging",
+        filename: req.filename,
+        mimeType: req.mimeType,
+        sizeBytes: req.sizeBytes,
+        sha256: req.sha256 ?? null,
+        expiresAt: Date.now() + ASSET_STAGING_TTL_MS,
+      }),
+    );
 
     return {
       assetId,
@@ -2647,47 +2721,53 @@ export class DatabaseDO extends DurableObject<Env> {
     };
   }
 
-  /** Register a `< 1 MiB` single-step asset already streamed into R2 by the Edge Worker. */
-  async registerVerifiedProxyAsset(
+  /**
+   * Store a small file (`< 1 MiB`, uploaded in one request through the Worker) under this
+   * database's key and register it, verified and unreferenced until a record points at it.
+   */
+  async uploadSmallAsset(
     auth: AuthContext,
-    input: {
-      assetId: string;
-      objectKey: string;
-      filename: string;
-      mimeType: string;
-      sizeBytes: number;
-      sha256: string;
-    },
+    input: { filename: string; mimeType: string; bytes: Uint8Array },
   ): Promise<{ assetId: string; status: "staged_verified"; sizeBytes: number; sha256: string }> {
     const meta = this.assertOrg(auth);
     assertCanStageAssets(auth);
+    if (input.bytes.byteLength >= MAX_PROXY_ASSET_BYTES) {
+      throw new FlamingoError("ASSET_TOO_LARGE", "Single-request uploads are limited to files < 1 MiB.", {
+        hint: "Create an upload intent instead (assets_upload with sizeBytes), then PUT the file to its uploadUrl.",
+      });
+    }
     await this.ensureQuota(meta, 1);
-    const now = Date.now();
-    const expiresAt = now + ASSET_STAGING_TTL_MS;
+    return this.storeVerifiedAsset(auth, { assetId: createId("asset"), ...input });
+  }
 
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _assets (id, object_key, status, filename, mime_type, size_bytes, sha256, ref_count, expires_at, orphan_since, created_at)
-         VALUES (?, ?, 'staged_verified', ?, ?, ?, ?, 0, ?, NULL, ?)`,
-        input.assetId,
-        input.objectKey,
-        this.columns.assetFilename.encodeText(input.assetId, input.filename),
-        input.mimeType,
-        input.sizeBytes,
-        input.sha256,
-        expiresAt,
-        now,
-      );
-      this.chargeUsageSync(auth, "asset.ingress_bytes", input.sizeBytes, false);
-      this.scheduleTaskSync("asset_gc", expiresAt);
-    });
-
-    return {
-      assetId: input.assetId,
-      status: "staged_verified",
-      sizeBytes: input.sizeBytes,
-      sha256: input.sha256,
-    };
+  /** Write a file's bytes to storage and register it as `staged_verified` (removing the object if that fails). */
+  private async storeVerifiedAsset(
+    auth: AuthContext,
+    input: { assetId: string; filename: string; mimeType: string; bytes: Uint8Array },
+  ): Promise<{ assetId: string; status: "staged_verified"; sizeBytes: number; sha256: string }> {
+    const object = await this.objects.newAsset(input.assetId);
+    const sha256 = await sha256Hex(input.bytes);
+    await this.objects.store.put(object.ref, input.bytes, { contentType: input.mimeType });
+    try {
+      this.ctx.storage.transactionSync(() => {
+        this.insertAssetSync({
+          id: input.assetId,
+          object,
+          status: "staged_verified",
+          filename: input.filename,
+          mimeType: input.mimeType,
+          sizeBytes: input.bytes.byteLength,
+          sha256,
+          expiresAt: Date.now() + ASSET_STAGING_TTL_MS,
+        });
+        this.chargeUsageSync(auth, "asset.ingress_bytes", input.bytes.byteLength, false);
+      });
+    } catch (err) {
+      // Not registered, so asset GC would never find it: remove the object now.
+      await this.objects.store.delete([object.ref.objectKey]);
+      throw err;
+    }
+    return { assetId: input.assetId, status: "staged_verified", sizeBytes: input.bytes.byteLength, sha256 };
   }
 
   /**
@@ -2742,11 +2822,10 @@ export class DatabaseDO extends DurableObject<Env> {
       );
     }
 
-    const obj = await this.env.ASSETS_BUCKET.get(assetRow.object_key);
-    if (!obj) {
-      throw new FlamingoError("NOT_FOUND", `R2 object for asset '${assetId}' is missing.`);
+    const text = await this.objects.readText(assetRow);
+    if (text === null) {
+      throw new FlamingoError("NOT_FOUND", `The stored object of asset '${assetId}' is missing.`);
     }
-    const text = await obj.text();
     const slice = readAssetTextSlice(text, {
       startLine: input.startLine,
       endLine: input.endLine,
@@ -2834,11 +2913,10 @@ export class DatabaseDO extends DurableObject<Env> {
       );
     }
 
-    const obj = await this.env.ASSETS_BUCKET.get(assetRow.object_key);
-    if (!obj) {
-      throw new FlamingoError("NOT_FOUND", `R2 object for asset '${previousAssetId}' is missing.`);
+    const sourceText = await this.objects.readText(assetRow);
+    if (sourceText === null) {
+      throw new FlamingoError("NOT_FOUND", `The stored object of asset '${previousAssetId}' is missing.`);
     }
-    const sourceText = await obj.text();
     const { content, replacements } = applyAssetTextEdits(sourceText, input.edits);
 
     // Lint/validate resulting HTML when partially editing a `flamingo:pages` HTML asset
@@ -2875,17 +2953,11 @@ export class DatabaseDO extends DurableObject<Env> {
       deduplicated = true;
     } else {
       newAssetId = createId("asset");
-      const objectKey = buildAssetObjectKey(meta.orgId, meta.databaseId, newAssetId);
-      await this.env.ASSETS_BUCKET.put(objectKey, newBytes, {
-        httpMetadata: { contentType: assetRow.mime_type },
-      });
-      await this.registerVerifiedProxyAsset(hydrated, {
+      await this.storeVerifiedAsset(hydrated, {
         assetId: newAssetId,
-        objectKey,
         filename: assetRow.filename,
         mimeType: assetRow.mime_type,
-        sizeBytes: newBytes.byteLength,
-        sha256,
+        bytes: newBytes,
       });
     }
 
@@ -2911,10 +2983,10 @@ export class DatabaseDO extends DurableObject<Env> {
   /** An asset's row for text inspection and edits (filename decoded), or `null`. */
   private editableAssetRowSync(
     assetId: string,
-  ): { id: string; object_key: string; filename: string; mime_type: string; size_bytes: number } | null {
+  ): (AssetObjectRow & { id: string; filename: string; mime_type: string; size_bytes: number }) | null {
     const row = this.ctx.storage.sql
-      .exec<{ id: string; object_key: string; filename: SqlStorageValue; mime_type: string; size_bytes: number }>(
-        "SELECT id, object_key, filename, mime_type, size_bytes FROM _assets WHERE id = ?",
+      .exec<AssetObjectRow & { id: string; filename: SqlStorageValue; mime_type: string; size_bytes: number }>(
+        "SELECT id, object_key, object_key_id, filename, mime_type, size_bytes FROM _assets WHERE id = ?",
         assetId,
       )
       .toArray()[0];
@@ -2945,14 +3017,13 @@ export class DatabaseDO extends DurableObject<Env> {
       const assetId = (data.asset as Record<string, unknown>).$asset;
       if (typeof assetId === "string") {
         const assetRow = this.ctx.storage.sql
-          .exec<{ object_key: string; size_bytes: number }>(
-            "SELECT object_key, size_bytes FROM _assets WHERE id = ?",
+          .exec<AssetObjectRow & { size_bytes: number }>(
+            "SELECT object_key, object_key_id, size_bytes FROM _assets WHERE id = ?",
             assetId,
           )
           .toArray()[0];
         if (assetRow && assetRow.size_bytes <= MAX_EDITABLE_ASSET_BYTES) {
-          const obj = await this.env.ASSETS_BUCKET.get(assetRow.object_key);
-          if (obj) html = await obj.text();
+          html = await this.objects.readText(assetRow);
         }
       }
     }
@@ -2975,13 +3046,13 @@ export class DatabaseDO extends DurableObject<Env> {
     }
   }
 
-  /** Verify staging assets exist in R2 via native R2 `head()` before committing a record write. */
+  /** Verify staging assets were uploaded (with the right size) before committing a record write. */
   private async verifyStagingAssetsInR2(assetIds: string[]): Promise<void> {
     if (assetIds.length === 0) return;
     for (const assetId of assetIds) {
       const row = this.ctx.storage.sql
-        .exec<{ id: string; object_key: string; status: string; size_bytes: number }>(
-          "SELECT id, object_key, status, size_bytes FROM _assets WHERE id = ?",
+        .exec<AssetObjectRow & { id: string; status: string; size_bytes: number }>(
+          "SELECT id, object_key, object_key_id, status, size_bytes FROM _assets WHERE id = ?",
           assetId,
         )
         .toArray()[0];
@@ -2992,7 +3063,7 @@ export class DatabaseDO extends DurableObject<Env> {
       if (row.status === "committed" || row.status === "staged_verified") {
         continue;
       }
-      const head = await this.env.ASSETS_BUCKET.head(row.object_key);
+      const head = await this.objects.store.head(await this.objects.ref(row));
       if (!head) {
         throw new FlamingoError(
           "ASSET_NOT_UPLOADED",
@@ -3000,11 +3071,11 @@ export class DatabaseDO extends DurableObject<Env> {
           { details: { assetId } },
         );
       }
-      if (head.size !== row.size_bytes) {
+      if (head.sizeBytes !== row.size_bytes) {
         throw new FlamingoError(
           "ASSET_NOT_UPLOADED",
-          `Asset '${assetId}' size mismatch: expected ${row.size_bytes} bytes, found ${head.size}.`,
-          { details: { assetId, expectedBytes: row.size_bytes, actualBytes: head.size } },
+          `Asset '${assetId}' size mismatch: expected ${row.size_bytes} bytes, found ${head.sizeBytes}.`,
+          { details: { assetId, expectedBytes: row.size_bytes, actualBytes: head.sizeBytes } },
         );
       }
     }
@@ -3060,32 +3131,17 @@ export class DatabaseDO extends DurableObject<Env> {
     const ids = extractAssetIds(record.data);
     if (ids.length === 0) return record;
 
-    const presigner = this.getPresigner();
     const assetOrigin = origin ?? this.env.PUBLIC_ORIGIN;
     const expandedData = await expandAssetsInData(record.data, async (assetId) => {
       const row = this.ctx.storage.sql
-        .exec<{
-          id: string;
-          object_key: string;
-          mime_type: string;
-          size_bytes: number;
-          sha256: string | null;
-        }>("SELECT id, object_key, mime_type, size_bytes, sha256 FROM _assets WHERE id = ?", assetId)
+        .exec<AssetObjectRow & { id: string; mime_type: string; size_bytes: number; sha256: string | null }>(
+          "SELECT id, object_key, object_key_id, mime_type, size_bytes, sha256 FROM _assets WHERE id = ?",
+          assetId,
+        )
         .toArray()[0];
       if (!row) return null;
 
-      const signed = presigner
-        ? await presigner.presignGet({ objectKey: row.object_key, expiresInSeconds: 900 })
-        : this.env.SESSION_SECRET
-          ? await mintAssetDownloadUrl(this.env, assetOrigin, {
-              objectKey: row.object_key,
-              mimeType: row.mime_type,
-              expiresInSeconds: 900,
-            })
-          : {
-              url: `https://r2.local/${row.object_key}`,
-              expiresAt: new Date(Date.now() + 900_000).toISOString(),
-            };
+      const signed = await this.objects.downloadUrl(row, assetOrigin);
 
       this.chargeUsageSync(auth, "asset.egress_ops", 1, false);
       return {
@@ -4594,8 +4650,8 @@ export class DatabaseDO extends DurableObject<Env> {
     const assetObj = data.asset as { $asset?: string } | undefined;
     if (assetObj && typeof assetObj.$asset === "string") {
       const assetRow = this.ctx.storage.sql
-        .exec<{ object_key: string; mime_type: string }>(
-          "SELECT object_key, mime_type FROM _assets WHERE id = ?",
+        .exec<AssetObjectRow & { mime_type: string }>(
+          "SELECT object_key, object_key_id, mime_type FROM _assets WHERE id = ?",
           assetObj.$asset,
         )
         .toArray()[0];
@@ -4610,7 +4666,7 @@ export class DatabaseDO extends DurableObject<Env> {
         etag,
         ...(hideChrome ? { hideChrome: true } : {}),
         ...(themeMode ? { themeMode } : {}),
-        r2ObjectKey: assetRow.object_key,
+        object: await this.objects.ref(assetRow),
       };
     }
 
@@ -6134,14 +6190,27 @@ export class DatabaseDO extends DurableObject<Env> {
     if (this.ftsAvailable) this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
     // Index entries hold plain values: queries scan until the index is rebuilt as keyed hashes.
     this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'index_format'");
-    if (this.dataEncryption.migratingSync()) this.scheduleTaskSync("encrypt_data", Date.now());
-    else if (this.getMetaValue("org_id")) this.scheduleTaskSync("reindex", Date.now());
+    // Rows and objects written before are re-encrypted from the alarm (objects need async I/O).
+    if (this.dataEncryption.pendingSync()) this.scheduleTaskSync("encrypt_data", Date.now());
+    if (!this.dataEncryption.migratingSync() && this.getMetaValue("org_id")) this.scheduleTaskSync("reindex", Date.now());
   }
 
-  /** One bounded batch of re-encryption (alarm task), then the index once every row is done. */
+  /**
+   * One bounded batch of re-encryption (alarm task): rows, then objects in asset storage. The index
+   * is rebuilt as soon as every row is done. A failed batch (e.g. storage unavailable) is retried later.
+   */
   private async continueDataEncryption(): Promise<void> {
-    if (this.dataEncryption.migrateBatchSync()) this.rebuildStaleIndexesSync();
-    else this.scheduleTaskSync("encrypt_data", Date.now());
+    let done: boolean;
+    try {
+      done = await this.dataEncryption.migrateBatch();
+    } catch (err) {
+      console.error("A data encryption batch failed; it is retried.", err);
+      this.scheduleTaskSync("encrypt_data", Date.now() + DATA_ENCRYPTION_RETRY_MS);
+      await this.reportDataEncryption(toFlamingoError(err).message);
+      return;
+    }
+    this.rebuildStaleIndexesSync();
+    if (!done) this.scheduleTaskSync("encrypt_data", Date.now());
     await this.reportDataEncryption(null);
   }
 
@@ -6253,9 +6322,11 @@ export class DatabaseDO extends DurableObject<Env> {
       )
       .toArray();
 
+    await this.objects.drainDeletes(now);
     if (expired.length === 0) return { deletedAssets: 0 };
 
-    await this.env.ASSETS_BUCKET.delete(expired.map((a) => a.object_key));
+    // Deleting needs no key, whatever key each object is stored under.
+    await this.objects.store.delete(expired.map((a) => a.object_key));
     this.ctx.storage.transactionSync(() => {
       for (const a of expired) {
         this.ctx.storage.sql.exec("DELETE FROM _assets WHERE id = ?", a.id);

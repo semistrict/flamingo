@@ -6,6 +6,7 @@ import {
   type AuthContext,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
+import { assetStore } from "../asset-store.ts";
 import type { DatabaseSitePreviewState } from "../dos/org-do.ts";
 import { previewPage, type PreviewBrowserLauncher } from "./preview.ts";
 
@@ -17,9 +18,7 @@ const CACHE_CONTROL_HIT = "private, max-age=300, stale-while-revalidate=3600";
 /** Deduplicate concurrent Chromium renders for the same database + version within one isolate. */
 const inflightRenders = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
 
-export function sitePreviewObjectKey(orgId: string, databaseId: string): string {
-  return `site-previews/${orgId}/${databaseId}.png`;
-}
+export { sitePreviewObjectKey } from "../dos/database-objects.ts";
 
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(b64);
@@ -49,6 +48,10 @@ function pngResponse(
  * Serve an R2-cached PNG thumbnail of a database's hosted site for the console home page,
  * rendering on-demand via Cloudflare Browser Rendering (`previewPage`) whenever no fresh
  * screenshot exists for the current site revision + org theme version.
+ *
+ * The screenshot is the database's content: the database names where it is stored and the key it
+ * is stored under (a database that encrypts its data stores it under a customer key, and never
+ * serves one stored without), and refuses both once its key is revoked.
  */
 export async function renderOrServeSitePreview(input: {
   env: Env;
@@ -94,10 +97,18 @@ export async function renderOrServeSitePreview(input: {
     });
   }
 
+  const store = assetStore(env);
+  /** The stored screenshot (any version), or `null` when there is none the database lets us serve. */
+  const readStored = async () => {
+    if (!state.sitePreviewKey) return null;
+    const ref = await dbStub.storedSitePreviewObject({ objectKey: state.sitePreviewKey, keyId: state.sitePreviewKeyId });
+    return ref ? store.get(ref) : null;
+  };
+
   // Fast path: fresh cached PNG already in R2.
   if (!forceRefresh && state.sitePreviewKey && state.sitePreviewVersion === expectedVersion) {
-    const cached = await env.ASSETS_BUCKET.get(state.sitePreviewKey);
-    if (cached) {
+    const cached = await readStored();
+    if (cached?.body) {
       return pngResponse(cached.body, {
         etag,
         cacheControl: CACHE_CONTROL_HIT,
@@ -106,7 +117,6 @@ export async function renderOrServeSitePreview(input: {
     }
   }
 
-  const objectKey = sitePreviewObjectKey(auth.orgId, databaseId);
   const resolvedTheme = resolveOrgTheme(state.orgThemeRecord);
   const colorScheme = resolvedTheme.appearance === "light" ? "light" : "dark";
   const inflightKey = `${auth.orgId}:${databaseId}:${expectedVersion}:${forceRefresh ? "refresh" : "std"}`;
@@ -135,17 +145,13 @@ export async function renderOrServeSitePreview(input: {
             launcher,
           );
           const pngBytes = base64ToBytes(result.screenshotBase64);
-          await env.ASSETS_BUCKET.put(objectKey, pngBytes, {
-            httpMetadata: { contentType: "image/png" },
-            customMetadata: {
-              orgId: auth.orgId,
-              databaseId,
-              previewVersion: expectedVersion,
-            },
-          });
+          // Where and under which key, asked right before writing (the database may have started encrypting).
+          const target = await dbStub.sitePreviewObject();
+          await store.put(target.ref, pngBytes, { contentType: "image/png" });
           await orgStub.setDatabaseSitePreview({
             databaseId,
-            objectKey,
+            objectKey: target.ref.objectKey,
+            keyId: target.keyId,
             previewVersion: expectedVersion,
           });
           return pngBytes;
@@ -168,8 +174,8 @@ export async function renderOrServeSitePreview(input: {
   } catch (err) {
     // If Chromium is unavailable or transiently rate-limited, fall back to a stale R2 screenshot when present.
     if (!forceRefresh && state.sitePreviewKey) {
-      const stale = await env.ASSETS_BUCKET.get(state.sitePreviewKey).catch(() => null);
-      if (stale) {
+      const stale = await readStored().catch(() => null);
+      if (stale?.body) {
         return pngResponse(stale.body, {
           cacheControl: "no-store",
           cacheStatus: "STALE",

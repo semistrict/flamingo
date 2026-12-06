@@ -17,6 +17,7 @@ import {
   type PageThemeMode,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
+import { assetStore } from "../asset-store.ts";
 import type { ResolvedSitePage } from "../dos/database-do.ts";
 import { htmlPage } from "../html-page.ts";
 import { jsonError } from "../http.ts";
@@ -293,13 +294,13 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   headers.set("Content-Type", page.contentType);
 
   let body: ReadableStream | string;
-  if (page.r2ObjectKey) {
-    const obj = await env.ASSETS_BUCKET.get(page.r2ObjectKey);
-    if (!obj) {
+  if (page.object) {
+    const obj = await assetStore(env).get(page.object);
+    if (!obj?.body) {
       headers.set("Content-Type", "text/plain; charset=utf-8");
       return new Response("Asset object missing", { status: 404, headers });
     }
-    body = inject ? await obj.text() : obj.body;
+    body = inject ? await new Response(obj.body).text() : obj.body;
   } else {
     body = page.body ?? "";
   }
