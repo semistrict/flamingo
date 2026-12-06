@@ -15,6 +15,7 @@ import { KEY_REVALIDATE_MS, type DatabaseKeyring } from "../src/dos/database-key
 import type { DatabaseKeyMaterial } from "../src/dos/database-key-material.ts";
 import { apiBinding, parsePageApi } from "../src/dos/page-apis.ts";
 import { buildFlamingoBackend } from "../src/backend.ts";
+import { rollbackDatabase } from "../src/rollback.ts";
 import { fakeAws } from "./fake-aws.ts";
 import { APP_ORIGIN, fakeBouncer, sessionCookieFrom } from "./fake-bouncer.ts";
 import {
@@ -785,5 +786,34 @@ describe("encryption keys", () => {
     } finally {
       restoreBouncer();
     }
+  });
+
+  it("restarts the database after arming a restore, and records the rollback in the restored session", async () => {
+    const org = await setupOrg("rollback-restart");
+    const { databaseId, dbStub } = await org.createDatabase("restart");
+    const checkpoint = await dbStub.createCheckpoint(org.owner, "before");
+    // Point-in-time restores exist only on the platform: here arming one succeeds and does nothing,
+    // and this session is marked to tell whether the object restarted.
+    const armed: string[] = [];
+    await runInDurableObject(dbStub, (instance, state) => {
+      (instance as unknown as { marked: boolean }).marked = true;
+      state.storage.onNextSessionRestoreBookmark = async (bookmark: string) => {
+        armed.push(bookmark);
+        return "undo";
+      };
+    });
+
+    const result = await rollbackDatabase(env, org.owner, databaseId, checkpoint.checkpointId);
+    expect(result).toEqual({ restored: true, checkpointId: checkpoint.checkpointId, bookmark: checkpoint.bookmark });
+    expect(armed).toEqual([checkpoint.bookmark]);
+    // The session that armed the restore is gone: a new one (which the platform starts restored)
+    // serves, through a new stub (one that saw its object reset is not reused).
+    const restarted = env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId));
+    expect(await runInDurableObject(restarted, (instance) => (instance as unknown as { marked?: boolean }).marked)).toBeUndefined();
+    // The rollback is recorded there, once (an entry written by the old session would be restored away).
+    const audit = (await restarted.queryAuditLog(org.owner, { action: "checkpoint.rollback" })) as AuditLogQueryResponse;
+    expect(audit.entries).toEqual([
+      expect.objectContaining({ resourceId: checkpoint.checkpointId, resourceName: "before", details: { bookmark: checkpoint.bookmark, label: "before" } }),
+    ]);
   });
 });

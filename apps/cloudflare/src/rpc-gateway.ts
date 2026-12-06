@@ -1,4 +1,5 @@
 import { RpcTarget } from "capnweb";
+import { rollbackDatabase } from "./rollback.ts";
 import {
   doNames,
   extensionCollectionFor,
@@ -145,7 +146,7 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
   }
 
   rollback(checkpointId: string) {
-    return rpcGuard(() => this.stub().rollbackToCheckpoint(this.auth, checkpointId));
+    return rpcGuard(() => rollbackDatabase(this.env, this.auth, this.databaseId, checkpointId));
   }
 
   listExtensions() {
