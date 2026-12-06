@@ -121,26 +121,27 @@ describe("encryption keys", () => {
     const { keyArn, roleArn } = await customerKey(org.orgId);
     await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn });
     const { dbStub } = await org.createDatabase("lapsed-db");
-    const codes = await runInDurableObject(dbStub, async (instance) => {
-      const keyring = (instance as unknown as { keyring: DatabaseKeyring }).keyring;
-      const code = () => {
+    const subkeyOutcome = () =>
+      runInDurableObject(dbStub, (instance) => {
         try {
-          keyring.subkeySync("records");
+          (instance as unknown as { keyring: DatabaseKeyring }).keyring.subkeySync("records");
           return "ok";
         } catch (err) {
           return (err as { code?: string }).code ?? "unknown";
         }
-      };
+      });
+    // The window ends during a long call: retryable.
+    await runInDurableObject(dbStub, async (instance) => {
+      const keyring = (instance as unknown as { keyring: DatabaseKeyring }).keyring;
       await keyring.ensureReady();
       const start = keyring.clock.now();
-      // The window ends during a long call: retryable.
       keyring.clock = { now: () => start + KEY_REVALIDATE_MS + 1 };
-      const lapsed = code();
-      // Meanwhile another entry learns that access was revoked: this call sees that refusal.
-      fakeAws.setKeyState(keyArn, "access-revoked");
-      await keyring.ensureReady().catch(() => undefined);
-      return { lapsed, revoked: code() };
     });
+    const lapsed = await subkeyOutcome();
+    // Meanwhile another entry learns that access was revoked: a call still running sees that refusal.
+    fakeAws.setKeyState(keyArn, "access-revoked");
+    expect((await rejection(dbStub.getRecord(org.owner, "notes/none"))).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
+    const codes = { lapsed, revoked: await subkeyOutcome() };
     expect(codes).toEqual({ lapsed: "ENCRYPTION_KEY_UNAVAILABLE", revoked: "ENCRYPTION_KEY_ACCESS_DENIED" });
   });
 
@@ -219,23 +220,12 @@ describe("encryption keys", () => {
       startUp(instance);
     });
 
-    // Until they move, the keyring opens them only while the provider grants access to the current key.
-    const gate = await runInDurableObject(dbStub, async (instance) => {
-      const keyring = (instance as unknown as { keyring: DatabaseKeyring }).keyring;
-      const aad = secretFieldAad("flamingo:apis/example", "auth.headers.Authorization");
-      const opened = await keyring.open("secrets", aad, { keyId: "legacy", ...secret });
-      fakeAws.setKeyState(keyArn, "access-revoked");
-      const now = keyring.clock.now();
-      keyring.clock = { now: () => now + KEY_REVALIDATE_MS + 1 };
-      const refused = await keyring.open("secrets", aad, { keyId: "legacy", ...secret }).then(
-        () => "opened",
-        // The organization's refusal, as it crossed Workers RPC (the canonical envelope).
-        (err: Error) => JSON.parse(err.message.slice(err.message.indexOf("{"))).error.code as string,
-      );
-      fakeAws.setKeyState(keyArn, "enabled");
-      return { opened, refused };
-    });
-    expect(gate).toEqual({ opened: SECRET, refused: "ENCRYPTION_KEY_ACCESS_DENIED" });
+    // Even before they move, reading them needs the customer key.
+    fakeAws.setKeyState(keyArn, "access-revoked");
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
+    expect((await rejection(readSecret(dbStub, org.owner))).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
+    expect((await rejection(githubToken())).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
+    fakeAws.setKeyState(keyArn, "enabled");
 
     // The database moves them on its own, with nobody using it. (The runtime may run the alarm
     // itself, or retry it after the refusal above: wait for the outcome.)
