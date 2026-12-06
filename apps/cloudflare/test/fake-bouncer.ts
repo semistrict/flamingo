@@ -41,7 +41,7 @@ function oauthError(error: string, description: string, status = 400): Response 
  * A stand-in for Bouncer that speaks its app protocol (docs/app-protocol.md in the Bouncer repo):
  * it publishes an ML-DSA-65 signing key and an ML-KEM-768 policy key in its JWKS, checks the
  * app's client assertion against the keys in the app's own `/.well-known/bouncer.json`, issues
- * `bat_` app tokens, and accepts only those on the management API.
+ * `bapp_` app tokens, and accepts only those on the management API.
  *
  * One instance serves every test: the Worker caches Bouncer's JWKS and its sealed
  * `bouncer.json` across requests, so the keys must not change between tests.
@@ -220,7 +220,7 @@ class FakeBouncer {
       return oauthError("invalid_client", "missing or invalid client assertion", 401);
     }
     if (grant === "client_credentials") {
-      const token = `bat_${crypto.randomUUID()}`;
+      const token = `bapp_${crypto.randomUUID()}`;
       this.appTokens.add(token);
       return Response.json({ access_token: token, token_type: "Bearer", expires_in: 600 });
     }
