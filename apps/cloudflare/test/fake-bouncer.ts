@@ -64,6 +64,10 @@ class FakeBouncer {
   refuseRefresh = false;
 
   private readonly appTokens = new Set<string>();
+  /** Opaque access tokens (`bat_...`) and the claims Bouncer fixed when it minted them. */
+  private readonly opaqueTokens = new Map<string, Record<string, unknown>>();
+  /** Every `/oauth/introspect` call: the token, the resource asked about, and the caller's bearer. */
+  readonly introspections: Array<{ token: string; resource: string; bearer: string }> = [];
   private readonly apiHandlers = new Map<string, ApiHandler>();
 
   /** Clear recorded requests, token responses, and management API handlers. */
@@ -71,6 +75,7 @@ class FakeBouncer {
     this.tokenRequests.length = 0;
     this.apiCalls.length = 0;
     this.revokedTokens.length = 0;
+    this.introspections.length = 0;
     this.userTokens = {};
     this.agentTokens = {};
     this.refuseRefresh = false;
@@ -96,6 +101,23 @@ class FakeBouncer {
       { typ: "at+jwt", kid: this.signingKey.kid },
       { iss: BOUNCER_ISSUER, aud: `${APP_ORIGIN}/mcp`, scope: "openid", actor_type: "user", role: "member", ...claims },
     );
+  }
+
+  /** Mint an opaque access token (`bat_` + 43 characters) carrying `claims`, as Bouncer does by default. */
+  issueOpaqueAccessToken(claims: Record<string, unknown>): string {
+    const token = `bat_${toB64Url(crypto.getRandomValues(new Uint8Array(32)))}`;
+    const nowSec = Math.floor(Date.now() / 1000);
+    this.opaqueTokens.set(token, {
+      iss: BOUNCER_ISSUER,
+      aud: `${APP_ORIGIN}/mcp`,
+      scope: "openid",
+      actor_type: "user",
+      role: "member",
+      iat: nowSec,
+      exp: nowSec + 3600,
+      ...claims,
+    });
+    return token;
   }
 
   /**
@@ -186,6 +208,7 @@ class FakeBouncer {
       if (token) this.revokedTokens.push(token);
       return new Response(null, { status: 200 });
     }
+    if (url.pathname === "/oauth/introspect" && request.method === "POST") return this.introspect(request);
     if (url.pathname.startsWith("/api/v1/")) return this.api(request, url);
     return oauthError("not_found", `${request.method} ${url.pathname}`, 404);
   }
@@ -231,6 +254,17 @@ class FakeBouncer {
       return Response.json({ token_type: "Bearer", expires_in: 3600, ...this.userTokens });
     }
     return oauthError("unsupported_grant_type", String(grant));
+  }
+
+  /** RFC 7662, authenticated with the app token: active only for the exact audience the token was minted for. */
+  private async introspect(request: Request): Promise<Response> {
+    const bearer = request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? "";
+    const form = new URLSearchParams(await request.text());
+    this.introspections.push({ token: form.get("token") ?? "", resource: form.get("resource") ?? "", bearer });
+    if (!this.appTokens.has(bearer)) return oauthError("invalid_client", "app token required", 401);
+    const claims = this.opaqueTokens.get(form.get("token") ?? "");
+    if (!claims || claims.aud !== form.get("resource")) return Response.json({ active: false });
+    return Response.json({ active: true, token_type: "Bearer", ...claims });
   }
 
   private async api(request: Request, url: URL): Promise<Response> {

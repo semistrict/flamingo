@@ -2899,6 +2899,42 @@ match /approvals/{approvalId} {
       const agentBody = await agentRes.text();
       expect(agentBody).toContain("Bouncer MCP Org");
       expect(agentBody).toContain("bouncer-mcp-db");
+
+      // 6. Opaque bat_ access tokens (Bouncer's default) are introspected with Flamingo's app token.
+      const mcpCall = (token: string) =>
+        SELF.fetch(resource, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "tenant_overview", arguments: {} } }),
+        });
+      const opaqueUserToken = fakeBouncer.issueOpaqueAccessToken({
+        sub: "usr_ada_pairwise",
+        client_id: "dcr_claude_code",
+        scope: "openid offline_access",
+        role: "admin",
+        roles: ["admin"],
+        permissions: ["tenant:read", "db:manage", "data:read", "data:write"],
+        org_id: "org_bouncer_mcp",
+        org_name: "Bouncer MCP Org",
+      });
+      expect(opaqueUserToken).toMatch(/^bat_[A-Za-z0-9_-]{43}$/);
+      const opaqueRes = await mcpCall(opaqueUserToken);
+      expect(opaqueRes.status).toBe(200);
+      expect(await opaqueRes.text()).toContain("bouncer-mcp-db");
+      expect(fakeBouncer.introspections.at(-1)).toMatchObject({ token: opaqueUserToken, resource });
+      expect(fakeBouncer.introspections.at(-1)!.bearer).toMatch(/^bapp_/);
+      // Minted for another resource, or unknown to Bouncer: not active here.
+      const otherAudience = fakeBouncer.issueOpaqueAccessToken({
+        sub: "usr_ada_pairwise",
+        client_id: "dcr_claude_code",
+        aud: "https://other.semistrict.com/mcp",
+      });
+      expect((await mcpCall(otherAudience)).status).toBe(401);
+      expect((await mcpCall(`bat_${"A".repeat(43)}`)).status).toBe(401);
     } finally {
       restore();
     }
