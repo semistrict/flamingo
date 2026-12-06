@@ -33,7 +33,7 @@ Read only the doc matching the branch you are working on:
 - **DO topology, routing, PITR, Alarms, or adapter seams** → [docs/architecture.md](docs/architecture.md)
 - **Collections, nested paths, `$asset`/`$ref`/`$ts` markers, atomic ops, queries, opt-in indexing, the query scan cap, or idempotency** → [docs/data-model.md](docs/data-model.md)
 - **OIDC/JWKS user delegation, `UserDO`/`MemberDO`, first-class `Agent`/`AgentSession`, or Security Rules (`request.auth`, `resource`, rules are not filters)** → [docs/auth-and-sessions.md](docs/auth-and-sessions.md)
-- **R2 object-storage assets, presigned PUT/GET, `<1MB` proxy uploads, ref-counting, or orphan GC** → [docs/assets.md](docs/assets.md)
+- **R2 object-storage assets, presigned PUT/GET, `<1MB` proxy uploads, ref-counting, orphan GC, or the `AssetStore` seam and per-object encryption keys** → [docs/assets.md](docs/assets.md), `apps/cloudflare/src/dos/database-objects.ts`, `apps/cloudflare/src/asset-store.ts`
 - **LiveQuery WebSockets, DO hibernation, `queryHash`, or 5-event delivery** → [docs/realtime.md](docs/realtime.md)
 - **Operation units, `OrgDO`→`DatabaseDO` quota leasing, `X-Flamingo-Ops`, or billing export** → [docs/accounting.md](docs/accounting.md)
 - **MCP `/mcp` endpoint, OAuth 2.1 flows, tool schemas, annotations, or progressive disclosure** → [docs/mcp.md](docs/mcp.md)
