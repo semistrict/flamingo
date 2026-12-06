@@ -7,6 +7,8 @@ import {
   MAX_PROXY_ASSET_BYTES,
   OrgThemeInputSchema,
   resolveOrgTheme,
+  type LogLevel,
+  type LogSource,
   type OrgThemeInput,
   type OrgThemeRecord,
   type OrgOverview,
@@ -90,6 +92,7 @@ const CONSOLE_DATABASE_RE = /^\/api\/console\/databases\/([^/]+)$/;
 const CONSOLE_DATABASE_FOLDER_RE = /^\/api\/console\/databases\/([^/]+)\/folder$/;
 const CONSOLE_DATABASE_CLONE_RE = /^\/api\/console\/databases\/([^/]+)\/clone$/;
 const CONSOLE_DATABASE_AUDIT_RE = /^\/api\/console\/databases\/([^/]+)\/audit-log$/;
+const CONSOLE_DATABASE_LOGS_RE = /^\/api\/console\/databases\/([^/]+)\/logs(\/watch)?$/;
 const CONSOLE_DATABASE_SITE_PREVIEW_RE = /^\/api\/console\/databases\/([^/]+)\/site-preview$/;
 
 
@@ -100,6 +103,16 @@ const CONSOLE_DATABASE_SITE_PREVIEW_RE = /^\/api\/console\/databases\/([^/]+)\/s
  * TanStack Start `/_serverFn/*`, and static assets) so `src/server.ts` delegates them
  * to TanStack Start.
  */
+/** `?minLevel=warn&source=page,api` as a log filter (validated by the database). */
+function logFilterFromSearch(params: URLSearchParams): { minLevel?: LogLevel; sources?: LogSource[] } {
+  const source = params.get("source");
+  return {
+    ...(params.get("minLevel") ? { minLevel: params.get("minLevel") as LogLevel } : {}),
+    ...(source ? { sources: source.split(",").filter(Boolean) as LogSource[] } : {}),
+  };
+}
+
+
 export async function handleWorkerApiRequest(
   request: Request,
   env: Env,
@@ -319,6 +332,26 @@ export async function handleWorkerApiRequest(
         actor: auditActorFromSession(session),
       });
       return Response.json(updated, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    const dbLogsMatch = CONSOLE_DATABASE_LOGS_RE.exec(url.pathname);
+    if (dbLogsMatch && request.method === "GET") {
+      const session = await requireApiSession(request, env, "read database logs");
+      const databaseId = decodeURIComponent(dbLogsMatch[1]!);
+      const auth = await resolveAuthFromBouncerSession(env, session, { databaseId });
+      const db = env.DATABASE_DO.getByName(doNames.database(session.orgId, databaseId));
+      const filter = logFilterFromSearch(url.searchParams);
+      const number = (name: string) => (url.searchParams.has(name) ? Number(url.searchParams.get(name)) : undefined);
+      const result =
+        dbLogsMatch[2] === "/watch"
+          ? await db.watchLogs(auth, { ...filter, afterSeq: number("afterSeq"), timeoutMs: number("timeoutMs") })
+          : await db.queryLogs(auth, {
+              ...filter,
+              search: url.searchParams.get("search") || undefined,
+              beforeSeq: number("beforeSeq"),
+              limit: number("limit"),
+            });
+      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
     }
 
     const dbAuditMatch = CONSOLE_DATABASE_AUDIT_RE.exec(url.pathname);

@@ -45,6 +45,11 @@ import {
   type SecurityAuditReport,
   type OrgOverview,
   type OrgRpcApi,
+  type LogsQueryInput,
+  type LogsQueryResponse,
+  type LogsWatchInput,
+  type LogsWatchResponse,
+  type PageLogInput,
   type UsageReport,
 } from "@flamingo/protocol";
 import { isDatabaseDeveloper } from "@flamingo/core";
@@ -153,6 +158,14 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
 
   auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> {
     return rpcGuard(() => this.stub().queryAuditLog(this.auth, input));
+  }
+
+  logs(input?: LogsQueryInput): Promise<LogsQueryResponse> {
+    return rpcGuard(() => this.stub().queryLogs(this.auth, input ?? {}));
+  }
+
+  watchLogs(input?: LogsWatchInput): Promise<LogsWatchResponse> {
+    return rpcGuard(() => this.stub().watchLogs(this.auth, input ?? {}));
   }
 }
 
@@ -317,10 +330,13 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
  */
 export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpcApi {
   readonly #db: DatabaseCapability;
+  readonly #log: (entries: PageLogInput[]) => Promise<{ accepted: number; dropped: number }>;
 
   constructor(env: Env, auth: AuthContext, databaseId: string, origin?: string) {
     super();
     this.#db = new DatabaseCapability(env, auth, databaseId, origin);
+    this.#log = (entries) =>
+      env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId)).recordPageLogs(auth, entries);
   }
 
   get(path: string): Promise<RecordEnvelope | null> {
@@ -393,6 +409,10 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
     expected?: { path?: string; field?: string },
   ): ReturnType<DatabaseRpcApi["verifyIdentity"]> {
     return this.#db.verifyIdentity(identity, expected);
+  }
+
+  reportLogs(entries: PageLogInput[]): Promise<{ accepted: number; dropped: number }> {
+    return rpcGuard(() => this.#log(entries));
   }
 
   /** Not available to pages; answers with a clear error instead of an unknown-method failure. */

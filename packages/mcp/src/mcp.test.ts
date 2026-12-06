@@ -45,6 +45,8 @@ describe("@flamingo/mcp", () => {
 
     const readOnly = await toolNames(testAuth(["data:read"]));
     expect(readOnly).toEqual([
+      "logs_query",
+      "logs_watch",
       "extensions_list",
       "records_query",
       "records_watch",

@@ -36,7 +36,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | :--- | :--- |
 | `org:read` | `org_overview`, `org_audit_log`, `database_summary`, `database_audit_log`, `templates_list`, `usage_report` |
 | `db:create` / `db:delete` | `database_create`, `database_delete`, `database_template_set`, `database_checkpoint`, `database_rollback` |
-| `data:read` / `data:write` | `records_query`, `records_watch`, `records_mutate`, `pages_preview`, `apis_list`, `apis_fetch` |
+| `data:read` / `data:write` | `records_query`, `records_watch`, `logs_query`, `logs_watch`, `records_mutate`, `pages_preview`, `apis_list`, `apis_fetch` |
 | `db:manage` | `database_create`, `database_clone`, `database_rename`, `database_move`, `database_delete`, `database_template_set`, `extensions_install`, `extensions_remove`, `database_checkpoint`, `database_rollback`, `folders_create`, `folders_rename`, `folders_delete`, `apis_install`, `apis_remove`, `secrets_request` |
 | `rules:read` / `rules:write` | `rules_get`, `rules_plan`, `rules_test`, `rules_apply`, `security_audit` |
 | `assets:write` | `assets_upload`, `assets_intent`, `assets_read_text`, `assets_edit` |
@@ -57,6 +57,8 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `database_rename` | Rename a database without changing its ID |
 | `database_summary` | Inspect a database's collections, document counts, hosted page routes, installed APIs, assets, and folder at a glance |
 | `database_audit_log` | Query a database's sharded control-plane audit log (lifecycle events, page publishes, API installs, rules, add-ons, roles, checkpoints) |
+| `logs_query` | Read a database's [log](/docs/logs): hosted page console output and errors, failed requests, and outside API failures (owners/developers; filter by `minLevel`, `sources`, `search`, `since`) |
+| `logs_watch` | Follow the log: long-poll for entries after `afterSeq` (up to 30s) |
 | `database_move` | Move one (`databaseId`) or multiple (`databaseIds`) databases into a shared organization folder (`folderId`), or pass `folderId: null` to unfile |
 | `folders_create` | Create a shared organization folder for grouping databases |
 | `folders_rename` | Rename a shared organization folder |

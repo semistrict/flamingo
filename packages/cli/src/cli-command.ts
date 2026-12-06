@@ -37,6 +37,7 @@ export type CliCommandCategory =
   | "Docs & Agent Skills (Offline)"
   | "Hosted Sites (flamingo:pages)"
   | "Realtime Watch"
+  | "Logs & Errors"
   | "Assets"
   | "Records"
   | "Security Rules & Indexes"

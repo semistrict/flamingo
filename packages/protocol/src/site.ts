@@ -1,5 +1,6 @@
 import type { PageApiStatus } from "./apis.ts";
 import type { DatabaseRpcApi } from "./rpc.ts";
+import type { PageLogInput } from "./logs.ts";
 import type { LiveQueryClientFrame, LiveQueryServerFrame, PrincipalType } from "./types.ts";
 
 /**
@@ -21,6 +22,8 @@ export const SITE_OPEN_LINK_MESSAGE = "flamingo:open-link";
 export const SITE_READY_MESSAGE = "flamingo:ready";
 /** Sent by the shell to override (or reset to system) a page's light/dark appearance live. */
 export const SITE_APPEARANCE_MESSAGE = "flamingo:appearance";
+/** Sent by a sandboxed page's head bootstrap with one console call or uncaught error (`PageLogInput`) for the database log. */
+export const SITE_LOG_MESSAGE = "flamingo:log";
 
 /**
  * Every message a sandboxed page sends its shell carries the page's sandbox base
@@ -52,7 +55,10 @@ export type SiteDatabaseRpcApi = Pick<
   | "readAssetText"
   | "editAsset"
   | "verifyIdentity"
->;
+> & {
+  /** Add the page's console output and errors to the database log, as its viewer (rate-limited). */
+  reportLogs(entries: PageLogInput[]): Promise<{ accepted: number; dropped: number }>;
+};
 
 export interface SiteViewer {
   /** Verified principal ID (always a signed-in member of the site's organization). */

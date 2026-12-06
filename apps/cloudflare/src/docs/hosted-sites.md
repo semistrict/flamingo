@@ -87,6 +87,8 @@ Agents can inspect how a page renders — without leaving MCP — by calling `pa
 
 From the CLI, pass `--out preview.png` to save the screenshot to disk: `flamingo pages preview --db db_... --route / --out preview.png`.
 
+Once people use the site, its console output and uncaught errors are recorded in the database's [log](/docs/logs) along with failed requests: check `logs_query` (or `flamingo logs tail`) when something breaks for a viewer.
+
 ### 4. Connect to the Database Inside the App
 
 Import the client SDK from Flamingo itself and call `createSiteClient()`: no IDs, tokens, or configuration.

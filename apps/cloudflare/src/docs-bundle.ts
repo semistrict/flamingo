@@ -10,6 +10,7 @@ import extensionsMd from "./docs/extensions.md?raw";
 import dataModelMd from "./docs/data-model.md?raw";
 import assetsMd from "./docs/assets.md?raw";
 import realtimeMd from "./docs/realtime.md?raw";
+import logsMd from "./docs/logs.md?raw";
 import clientSdkMd from "./docs/client-sdk.md?raw";
 import errorsMd from "./docs/errors.md?raw";
 import templatesMd from "./docs/templates.md?raw";
@@ -136,6 +137,14 @@ export const DOC_PAGES: readonly DocPage[] = [
     description:
       "5-event LiveQuery WebSocket streams, per-subscriber Security Rules enforcement, seq reconnect catch-up, and live viewer presence.",
     markdown: realtimeMd,
+  },
+  {
+    slug: "logs",
+    title: "Logs & Errors",
+    section: "Core Building Blocks",
+    description:
+      "Follow each database's log: hosted page console output and uncaught errors, failed requests (rule denials, invalid queries, conflicts), and outside API failures — via logs_query/logs_watch, flamingo logs tail, and the Inspector.",
+    markdown: logsMd,
   },
   {
     slug: "client-sdk",

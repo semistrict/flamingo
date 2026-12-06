@@ -190,6 +190,18 @@ Key flags:
 | `--events <list>` | Comma-separated event filter (`create,update,delete,enter,leave`). |
 | `--collect` | Print one aggregated JSON summary `{ lastSeq, snapshot, events, overflow, timedOut, reason }` at exit instead of NDJSON lines. |
 
+## Logs (`flamingo logs`)
+
+Follow a database's [log](/docs/logs) — its hosted pages' console output and uncaught errors, failed requests, and outside API failures:
+
+```sh
+flamingo logs tail                                   # Last 20 entries, then follow (Ctrl-C to stop)
+flamingo logs tail --level warn --source page,api    # Only warnings and errors from pages and outside APIs
+flamingo logs tail -n 0 --timeout 2m --json          # Only new entries, as NDJSON, for two minutes
+flamingo logs query --min-level error --search "TypeError"
+flamingo logs watch --after-seq 1234 --timeout-ms 20000   # One long-poll (agents)
+```
+
 ## Local Assets (`flamingo assets`)
 
 Upload any local file (automatically uses single-step upload `< 1 MiB` or 2-phase presigned R2 `PUT` `>= 1 MiB` with SHA-256 verification) or download a record's `$asset` to disk:

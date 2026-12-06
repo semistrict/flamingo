@@ -25,6 +25,7 @@ import {
 import { assertDatabaseGrant, assertOrgAdmin, auditActorFromAuth } from "./auth.ts";
 import { cloneDatabase } from "./copies.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
+import { readBoundedText } from "./http.ts";
 import {
   installExtensionFromSource,
   listEffectiveExtensions,
@@ -36,34 +37,6 @@ import { previewPage } from "./sites/preview.ts";
 import { secretRequestUrl } from "./sites/secret-requests.ts";
 
 const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
-
-/** Read at most `limit` bytes of a body as text, cancelling the rest (bodies may be huge or endless). */
-async function readBoundedText(res: Response, limit: number): Promise<{ text: string; truncated: boolean }> {
-  if (!res.body) return { text: "", truncated: false };
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  let truncated = false;
-  while (size < limit) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    size += value.byteLength;
-  }
-  if (size >= limit) {
-    truncated = true;
-    await reader.cancel();
-  }
-  const bytes = new Uint8Array(Math.min(size, limit));
-  let offset = 0;
-  for (const chunk of chunks) {
-    const part = chunk.subarray(0, bytes.byteLength - offset);
-    bytes.set(part, offset);
-    offset += part.byteLength;
-    if (offset >= bytes.byteLength) break;
-  }
-  return { text: new TextDecoder().decode(bytes), truncated };
-}
 
 /** Flamingo's commands (`@flamingo/commands`) run against this Worker's Durable Objects. */
 export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend {
@@ -101,6 +74,8 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
     databaseSummary: (auth, input) => summarizeDatabase(env, auth, input.databaseId),
     databaseAuditLog: (auth, { databaseId, ...query }) =>
       dbStub(auth, databaseId).queryAuditLog(auth, query),
+    logsQuery: (auth, { databaseId, ...query }) => dbStub(auth, databaseId).queryLogs(auth, query),
+    logsWatch: (auth, { databaseId, ...watch }) => dbStub(auth, databaseId).watchLogs(auth, watch),
     databaseMove: (auth, input) =>
       orgStub(auth).moveDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
     databaseMoveMany: (auth, input) =>

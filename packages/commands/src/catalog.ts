@@ -9,6 +9,8 @@ import {
   FlamingoError,
   FullTextSearchSchema,
   LiveQueryEventTypeSchema,
+  LogsQuerySchema,
+  LogsWatchSchema,
   OrderByClauseSchema,
   OrgThemeInputSchema,
   PAGE_API_METHODS,
@@ -174,6 +176,28 @@ export const FLAMINGO_COMMANDS = [
     }),
     annotations: READ_ONLY,
     run: (backend, auth, input) => backend.databaseAuditLog(auth, input),
+  }),
+
+  defineCommand({
+    name: "logs_query",
+    title: "Query Database Logs",
+    description:
+      "Read a database's log, newest first: console output and uncaught errors of its hosted pages (`source: 'page'`, as viewers use the site), calls against it that failed (`'request'`: rule denials, invalid queries, quota, version conflicts — from MCP, RPC, HTTP and pages), and outside API calls that were refused or failed upstream (`'api'`). Filter by `minLevel`, `sources`, `search` text and `since`; page back with `beforeSeq: previous.nextBeforeSeq`. Owners/developers only. Kept 7 days (newest 10,000 entries).",
+    requiredScopes: ["data:read"],
+    input: LogsQuerySchema.extend({ databaseId }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.logsQuery(auth, input),
+  }),
+
+  defineCommand({
+    name: "logs_watch",
+    title: "Follow Database Logs",
+    description:
+      "Long-poll a database's log (see logs_query): returns entries after `afterSeq` (oldest first), waiting up to `timeoutMs` (default 15000, max 30000) for the first matching one. Pass `afterSeq: previous.lastSeq` on each next call to follow the log without gaps; omit it to wait for new entries only. Filter by `minLevel` and `sources`. Owners/developers only.",
+    requiredScopes: ["data:read"],
+    input: LogsWatchSchema.extend({ databaseId }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.logsWatch(auth, input),
   }),
 
   defineCommand({
@@ -786,7 +810,7 @@ export const FLAMINGO_COMMANDS = [
     name: "docs_get",
     title: "Read Flamingo Docs",
     description:
-      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, templates, backing-end-user-agents, mcp, cli, auth-and-permissions, hosted-sites, data-model, assets, realtime, client-sdk, page-apis, errors).",
+      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, templates, backing-end-user-agents, mcp, cli, auth-and-permissions, hosted-sites, data-model, assets, realtime, logs, client-sdk, page-apis, errors).",
     requiredScopes: [],
     input: z.object({
       slug: z.enum([
@@ -802,6 +826,7 @@ export const FLAMINGO_COMMANDS = [
         "data-model",
         "assets",
         "realtime",
+        "logs",
         "client-sdk",
         "page-apis",
         "errors",

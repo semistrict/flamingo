@@ -39,4 +39,5 @@ Read only the doc matching the branch you are working on:
 - **MCP `/mcp` endpoint, OAuth 2.1 flows, tool schemas, annotations, or progressive disclosure** → [docs/mcp.md](docs/mcp.md)
 - **`@flamingo/client` TypeScript SDK API, Standard Schema typing, or examples** → [docs/client-sdk.md](docs/client-sdk.md)
 - **Error codes, HTTP/MCP status mapping, or recovery hints** → [docs/errors.md](docs/errors.md)
+- **Database logs (page console capture, failed-request logging, `logs_query`/`logs_watch`)** → [apps/cloudflare/src/docs/logs.md](apps/cloudflare/src/docs/logs.md), `apps/cloudflare/src/dos/database-logs.ts`
 - **Consumer-facing agent index (served at `/llms.txt`)** → [llms.txt](llms.txt)

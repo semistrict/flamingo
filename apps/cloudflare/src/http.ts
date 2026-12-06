@@ -62,3 +62,31 @@ export function isSameOriginRequest(request: Request, url: URL): boolean {
   const origin = request.headers.get("Origin");
   return origin === null || origin === url.origin;
 }
+
+/** Read at most `limit` bytes of a body as text, cancelling the rest (bodies may be huge or endless). */
+export async function readBoundedText(res: Response, limit: number): Promise<{ text: string; truncated: boolean }> {
+  if (!res.body) return { text: "", truncated: false };
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let truncated = false;
+  while (size < limit) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.byteLength;
+  }
+  if (size >= limit) {
+    truncated = true;
+    await reader.cancel();
+  }
+  const bytes = new Uint8Array(Math.min(size, limit));
+  let offset = 0;
+  for (const chunk of chunks) {
+    const part = chunk.subarray(0, bytes.byteLength - offset);
+    bytes.set(part, offset);
+    offset += part.byteLength;
+    if (offset >= bytes.byteLength) break;
+  }
+  return { text: new TextDecoder().decode(bytes), truncated };
+}

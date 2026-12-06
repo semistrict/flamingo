@@ -5,9 +5,11 @@ import { newHttpBatchRpcSession } from "capnweb";
 import {
   createId,
   doNames,
+  type AuthContext,
   type FlamingoRpcRootApi,
   type LiveQueryServerFrame,
   type DatabaseCopyPage,
+  type LogsWatchResponse,
 } from "@flamingo/protocol";
 import { packTarGz } from "@flamingo/core";
 import COMMENTS_EXT_MANIFEST from "../../../extensions/comments/manifest.json?raw";
@@ -799,6 +801,106 @@ match /channels/{channelId}/threads/{threadId} {
     }
   });
 
+  it("keeps a database log of page console output, failed requests and outside API failures for its developers", async () => {
+    const ctx = await bootstrapOrgAndDb("logs", { opsLimit: 20_000 });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+    const db = (token: string) =>
+      newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").authenticate({ orgId: ctx.orgId, token }).database(ctx.databaseId);
+    const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+    const viewer: AuthContext = {
+      orgId: ctx.orgId,
+      principalType: "user",
+      uid: ctx.endUserId,
+      issuer: null,
+      member: { id: `mem_${ctx.orgId}:${ctx.endUserId}`, roles: ["member"], dbGrants: ["*"] },
+      dbRoles: [],
+      agent: null,
+      session: null,
+      claims: {},
+      scopes: ["data:read", "data:write"],
+    };
+
+    try {
+      // 1. A failed request is logged once, at the method the caller invoked, with its code and caller.
+      await expect(Promise.resolve(db(ctx.endUserKey).create("notes", { text: "not mine to write" }))).rejects.toThrow("RULE_DENIED");
+      const afterDenial = await db(ctx.ownerKey).admin().logs();
+      expect(afterDenial.entries).toMatchObject([
+        {
+          level: "warn",
+          source: "request",
+          code: "RULE_DENIED",
+          message: expect.stringMatching(/^createRecord notes failed: /),
+          actor: { id: ctx.endUserId, type: "user" },
+          details: { method: "createRecord", status: 403, target: "notes" },
+        },
+      ]);
+
+      // 2. Pages report their console output and errors as their viewer.
+      await dbStub.recordPageLogs(viewer, [
+        { level: "info", message: "booted", route: "/" },
+        { level: "error", message: "TypeError: x is undefined", route: "/tasks", stack: "at render (app.js:1:2)", repeat: 3 },
+      ]);
+      const pageErrors = await db(ctx.ownerKey).admin().logs({ sources: ["page"], minLevel: "error" });
+      expect(pageErrors.entries).toMatchObject([
+        {
+          level: "error",
+          source: "page",
+          message: "TypeError: x is undefined (×3)",
+          route: "/tasks",
+          actor: { id: ctx.endUserId },
+          details: { stack: "at render (app.js:1:2)", repeat: 3 },
+        },
+      ]);
+      expect((await db(ctx.ownerKey).admin().logs({ search: "BOOTED" })).entries.map((e) => e.message)).toEqual(["booted"]);
+      // Each viewer has a per-minute budget; what is over it is dropped and counted.
+      const burst = Array.from({ length: 50 }, (_, i) => ({ level: "debug" as const, message: `tick ${i}` }));
+      const sent = [];
+      for (let i = 0; i < 3; i++) sent.push(await dbStub.recordPageLogs(viewer, burst));
+      expect(sent.map((s) => s.dropped)).toEqual([0, 0, 32]);
+      await expect(Promise.resolve(dbStub.recordPageLogs(viewer, [{ level: "loud", message: "x" } as never]))).rejects.toThrow("INVALID_QUERY");
+
+      // 3. Outside API calls the database refuses are logged as `api`, upstream failures with their status.
+      await expect(Promise.resolve(dbStub.planApiCall(viewer, { host: "api.nowhere.test", path: "/v1", method: "GET" }))).rejects.toThrow("NOT_FOUND");
+      await dbStub.recordApiFailure(viewer, {
+        apiId: "example",
+        method: "GET",
+        url: "https://api.example.com/v1/items",
+        status: 401,
+        message: "GET api.example.com/v1/items returned 401 Unauthorized",
+        body: '{"error":"bad key"}',
+      });
+      const apiEntries = await db(ctx.ownerKey).admin().logs({ sources: ["api"] });
+      expect(apiEntries.entries).toMatchObject([
+        { level: "warn", code: "401", details: { apiId: "example", status: 401, body: '{"error":"bad key"}' } },
+        { level: "warn", code: "NOT_FOUND", details: { method: "planApiCall" } },
+      ]);
+
+      // 4. Followers get new entries as they arrive, and page back through older ones. (Followed at the
+      //    database: this harness cannot hold one HTTP batch request open while sending another.)
+      const developer: AuthContext = { ...viewer, uid: ctx.ownerUserId, member: { id: `mem_${ctx.orgId}:${ctx.ownerUserId}`, roles: ["member"], dbGrants: ["*"] } };
+      const { lastSeq } = await db(ctx.ownerKey).admin().logs({ limit: 1 });
+      const following = dbStub.watchLogs(developer, { afterSeq: lastSeq, minLevel: "warn", timeoutMs: 10_000 });
+      await dbStub.recordPageLogs(viewer, [{ level: "info", message: "below the filter" }]).catch(() => undefined);
+      await expect(Promise.resolve(db(ctx.endUserKey).update("missing/doc", { text: "x" }))).rejects.toThrow("NOT_FOUND");
+      const followed = (await following) as LogsWatchResponse;
+      expect(followed).toMatchObject({ timedOut: false, entries: [{ source: "request", message: expect.stringMatching(/^updateRecord missing\/doc failed/) }] });
+      expect((await db(ctx.ownerKey).admin().watchLogs({ afterSeq: followed.lastSeq, timeoutMs: 0 })).timedOut).toBe(true);
+      const firstPage = await db(ctx.ownerKey).admin().logs({ limit: 2 });
+      const older = await db(ctx.ownerKey).admin().logs({ limit: 2, beforeSeq: firstPage.nextBeforeSeq! });
+      expect(older.entries[0]!.seq).toBeLessThan(firstPage.entries[1]!.seq);
+
+      // 5. Only owners and developers read the log; reading it is not itself logged.
+      const before = (await db(ctx.ownerKey).admin().logs({ limit: 1 })).lastSeq;
+      await expect(Promise.resolve(db(ctx.endUserKey).admin().logs())).rejects.toThrow("FORBIDDEN_SCOPE");
+      await expect(Promise.resolve(db(ctx.ownerKey).admin().logs({ minLevel: "loud" as never }))).rejects.toThrow("INVALID_QUERY");
+      expect((await db(ctx.ownerKey).admin().logs({ limit: 1 })).lastSeq).toBe(before);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it("serves `flamingo:pages` as a shell framing the site in a cookie-less, network-less sandbox", async () => {
     const ctx = await bootstrapOrgAndDb("site");
 
@@ -904,6 +1006,9 @@ match /channels/{channelId}/threads/{threadId} {
     expect(pageHtml).toContain(`const SANDBOX_BASE = "${config.sandboxBase}";`);
     expect(pageHtml).toContain("flamingo:location");
     expect(pageHtml).toContain("flamingo:open-link");
+    // Console output and uncaught errors are sent to the shell for the database log.
+    expect(pageHtml).toContain("flamingo:log");
+    expect(pageHtml).toContain("unhandledrejection");
     expect(pageHtml.endsWith("<h1>Flamingo Site</h1><script src='./app.js'></script>")).toBe(true);
 
     // The sandbox URL re-checks the viewer on every request: losing access to the database ends it.

@@ -6,7 +6,7 @@ import { InMemoryTransport, UnauthorizedError } from "@modelcontextprotocol/clie
 import { FLAMINGO_COMMANDS, type FlamingoBackend } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
-import { FlamingoError, type BatchOperation, type QueryResponse } from "@flamingo/protocol";
+import { FlamingoError, type BatchOperation, type LogEntry, type QueryResponse } from "@flamingo/protocol";
 import { CLI_COMMANDS, GLOBAL_OPTIONS, collectSiteFiles, pageIdForRoute, runCli } from "./index.ts";
 import { commandPath } from "./commands/server-commands.ts";
 
@@ -58,6 +58,44 @@ describe("flamingo CLI: server commands", () => {
       databaseId: "db_1",
       query: { collection: "tasks", collectionGroup: false, recursive: false, limit: 5, explain: true, select: ["title"] },
     });
+  });
+
+  it("tails a database log: recent entries oldest first, then new ones followed from lastSeq", async () => {
+    const entry = (seq: number, message: string): LogEntry => ({
+      seq,
+      ts: `2026-12-06T00:00:0${seq}.000Z`,
+      level: "warn",
+      source: "request",
+      message,
+      code: "RULE_DENIED",
+      route: null,
+      actor: { id: "usr_1", type: "user", name: "Alice" },
+      details: {},
+    });
+    const logsQuery = vi.fn<FlamingoBackend["logsQuery"]>(async () => ({
+      entries: [entry(2, "second"), entry(1, "first")],
+      nextBeforeSeq: null,
+      lastSeq: 2,
+    }));
+    const logsWatch = vi.fn<FlamingoBackend["logsWatch"]>(async (_auth, input) =>
+      input.afterSeq === 2
+        ? { entries: [entry(3, "third")], lastSeq: 3, timedOut: false }
+        : { entries: [], lastSeq: input.afterSeq ?? 3, timedOut: true },
+    );
+    const res = await flamingo(["logs", "tail", "--db", "db_1", "-n", "2", "--level", "warn", "--timeout", "1s"], {
+      logsQuery,
+      logsWatch,
+    });
+
+    expect(res.code).toBe(0);
+    expect(res.stdout.split("\n")).toEqual([
+      "2026-12-06T00:00:01.000Z WARN  request first [RULE_DENIED] (Alice)",
+      "2026-12-06T00:00:02.000Z WARN  request second [RULE_DENIED] (Alice)",
+      "2026-12-06T00:00:03.000Z WARN  request third [RULE_DENIED] (Alice)",
+    ]);
+    expect(logsQuery).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_1", minLevel: "warn", limit: 2 }));
+    expect(logsWatch.mock.calls[0]![1]).toMatchObject({ databaseId: "db_1", minLevel: "warn", afterSeq: 2 });
+    expect(logsWatch.mock.calls[1]![1]).toMatchObject({ afterSeq: 3 });
   });
 
   it("takes the whole input as --input JSON, with options overriding its fields", async () => {

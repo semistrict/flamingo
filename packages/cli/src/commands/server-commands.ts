@@ -28,6 +28,7 @@ const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   apis: "Outside APIs & Secrets",
   secrets: "Outside APIs & Secrets",
   docs: "Docs & Agent Skills (Offline)",
+  logs: "Logs & Errors",
 };
 
 interface JsonSchema {

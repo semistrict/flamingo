@@ -10,7 +10,7 @@ import { sha256Hex, toBase64Url } from "@flamingo/core";
 import { requestTokens } from "../oauth-tokens.ts";
 import type { Env } from "../env.ts";
 
-import { bearerTokenFrom, buildCookieHeader, clearCookieHeader, jsonError, parseCookies } from "../http.ts";
+import { bearerTokenFrom, buildCookieHeader, clearCookieHeader, jsonError, parseCookies, readBoundedText } from "../http.ts";
 import { sealJson, unsealJson } from "../sealed.ts";
 import { escapeHtml } from "./pages.ts";
 import { SITE_REQUEST_HEADER } from "./shell-config.ts";
@@ -205,6 +205,25 @@ async function proxy(
  * the API's allowlists and `allow invoke` rules, add the credential (refreshing OAuth tokens),
  * and return the API's response. Shared by the HTTP proxy and MCP `apis_fetch`.
  */
+/** How much of a failed upstream response's body the database log keeps. */
+const FAILED_BODY_LOG_BYTES = 2_048;
+
+/** The URL as logged: without the query parameters Flamingo added (they may hold credentials). */
+function loggedUrl(target: URL, addedQuery: Record<string, string>): string {
+  const url = new URL(target);
+  for (const name of Object.keys(addedQuery)) url.searchParams.delete(name);
+  return url.href;
+}
+
+/** Log a failed outside API call in its database; logging never fails the call itself. */
+async function recordApiFailure(
+  db: ReturnType<typeof databaseStub>,
+  auth: AuthContext,
+  failure: { apiId: string; method: string; url: string; status: number | null; message: string; body?: string },
+): Promise<void> {
+  await db.recordApiFailure(auth, failure).catch(() => undefined);
+}
+
 export async function callInstalledApi(
   env: Env,
   auth: AuthContext,
@@ -240,7 +259,19 @@ export async function callInstalledApi(
       redirect: "manual",
     });
   } catch (err) {
-    throw new FlamingoError("UPSTREAM_UNAVAILABLE", `${target.hostname} could not be reached: ${String(err)}`);
+    const message = `${target.hostname} could not be reached: ${String(err)}`;
+    await recordApiFailure(db, auth, { apiId: credentials.apiId, method: request.method, url: loggedUrl(target, credentials.query), status: null, message });
+    throw new FlamingoError("UPSTREAM_UNAVAILABLE", message);
+  }
+  if (upstream.status >= 400) {
+    await recordApiFailure(db, auth, {
+      apiId: credentials.apiId,
+      method: request.method,
+      url: loggedUrl(target, credentials.query),
+      status: upstream.status,
+      message: `${request.method} ${target.hostname}${target.pathname} returned ${upstream.status} ${upstream.statusText}`.trim(),
+      body: (await readBoundedText(upstream.clone(), FAILED_BODY_LOG_BYTES)).text,
+    });
   }
   const responseHeaders = new Headers({ "Cache-Control": "no-store" });
   for (const [name, value] of upstream.headers) {

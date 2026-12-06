@@ -113,6 +113,13 @@ const DOC_MANIFEST: readonly Omit<EmbeddedDocEntry, "markdown">[] = [
       "5-event LiveQuery WebSocket streams, per-subscriber Security Rules enforcement, seq reconnect catch-up, and live viewer presence.",
   },
   {
+    slug: "logs",
+    title: "Logs & Errors",
+    section: "Core Building Blocks",
+    description:
+      "Follow each database's log: hosted page console output and uncaught errors, failed requests (rule denials, invalid queries, conflicts), and outside API failures — via logs_query/logs_watch, flamingo logs tail, and the Inspector.",
+  },
+  {
     slug: "client-sdk",
     title: "TypeScript SDK (@flamingo/client)",
     section: "SDK & Reference",

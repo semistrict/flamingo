@@ -25,6 +25,7 @@ import {
   ScrollText,
   Search,
   ShieldCheck,
+  Terminal,
   Trash2,
   Users,
 } from "lucide-react";
@@ -83,6 +84,7 @@ import { toastManager } from "@/components/ui/toast";
 import { CopyableId } from "@/components/copyable-id";
 import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
 import { AuditLogPanel } from "@/components/audit-log-panel";
+import { LogsPanel } from "@/components/logs-panel";
 
 export const INSPECTOR_TABS = [
   "records",
@@ -90,6 +92,7 @@ export const INSPECTOR_TABS = [
   "checkpoints",
   "internals",
   "template",
+  "logs",
   "audit",
 ] as const;
 export type InspectorTab = (typeof INSPECTOR_TABS)[number];
@@ -99,7 +102,7 @@ export interface InspectorSearch {
   collection?: string;
 }
 
-const DEVELOPER_ONLY_TABS = new Set<InspectorTab>(["rules", "checkpoints", "internals", "template"]);
+const DEVELOPER_ONLY_TABS = new Set<InspectorTab>(["rules", "checkpoints", "internals", "template", "logs"]);
 
 interface DatabaseInspectorProps {
   overview: InspectorOverviewDto;
@@ -839,6 +842,10 @@ export function DatabaseInspector({
                   <TabsTrigger value="template">
                     <LayoutTemplate className="size-3.5" />
                     Template
+                  </TabsTrigger>
+                  <TabsTrigger value="logs">
+                    <Terminal className="size-3.5" />
+                    Logs
                   </TabsTrigger>
                 </>
               )}
@@ -1638,6 +1645,11 @@ export function DatabaseInspector({
                   </Card>
                 </div>
               </div>
+            </TabsContent>
+          )}
+          {overview.isDeveloper && (
+            <TabsContent value="logs">
+              <LogsPanel databaseId={overview.database.id} />
             </TabsContent>
           )}
           <TabsContent value="audit">

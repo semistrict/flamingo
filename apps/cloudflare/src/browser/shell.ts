@@ -1,4 +1,4 @@
-import { newMessagePortRpcSession, newWebSocketRpcSession, RpcTarget, type RpcStub } from "capnweb";
+import { newHttpBatchRpcSession, newMessagePortRpcSession, newWebSocketRpcSession, RpcTarget, type RpcStub } from "capnweb";
 import { HttpTransport, throwHttpError } from "@flamingo/client";
 import {
   FlamingoError,
@@ -6,6 +6,9 @@ import {
   SITE_CONNECT_MESSAGE,
   API_CONNECTED_MESSAGE,
   SITE_LOCATION_MESSAGE,
+  SITE_LOG_MESSAGE,
+  LOG_LEVELS,
+  MAX_PAGE_LOG_BATCH,
   SITE_OPEN_LINK_MESSAGE,
   SITE_PAGE_BRIDGE_CONNECT_MESSAGE,
   SITE_READY_MESSAGE,
@@ -14,6 +17,7 @@ import {
   type FlamingoRpcRootApi,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
+  type PageLogInput,
   type PageApiStatus,
   type SiteBridgeApi,
   type SiteDatabaseRpcApi,
@@ -78,6 +82,56 @@ class ServerConnection {
   }
 }
 const server = new ServerConnection();
+
+/** How long the shell gathers a page's log entries before sending them. */
+const PAGE_LOG_FLUSH_MS = 2_000;
+
+/**
+ * The page's console output and uncaught errors, sent to the database log in batches (as the
+ * viewer, over one HTTP request each); identical consecutive entries are sent once, with a count.
+ */
+class PageLogBuffer {
+  #entries: PageLogInput[] = [];
+  #timer: ReturnType<typeof setTimeout> | null = null;
+
+  add(entry: unknown): void {
+    if (!isPageLogInput(entry)) return;
+    const last = this.#entries.at(-1);
+    if (last && last.level === entry.level && last.message === entry.message && last.route === entry.route) {
+      last.repeat = (last.repeat ?? 1) + 1;
+      return;
+    }
+    this.#entries.push({ level: entry.level, message: entry.message, route: entry.route, stack: entry.stack });
+    if (this.#entries.length >= MAX_PAGE_LOG_BATCH) this.flush();
+    else this.#timer ??= setTimeout(() => this.flush(), PAGE_LOG_FLUSH_MS);
+  }
+
+  flush(): void {
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = null;
+    const batch = this.#entries.splice(0);
+    if (batch.length === 0) return;
+    newHttpBatchRpcSession<FlamingoRpcRootApi>(`${location.origin}/rpc`)
+      .site({ orgId: config.orgId, databaseId: config.databaseId })
+      .reportLogs(batch)
+      .catch(() => undefined);
+  }
+}
+
+function isPageLogInput(value: unknown): value is PageLogInput {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  return (
+    LOG_LEVELS.includes(v.level as PageLogInput["level"]) &&
+    typeof v.message === "string" &&
+    (v.route === undefined || typeof v.route === "string") &&
+    (v.stack === undefined || typeof v.stack === "string")
+  );
+}
+
+const pageLogs = new PageLogBuffer();
+// Best effort: send what the page logged before the viewer leaves.
+addEventListener("pagehide", () => pageLogs.flush());
 
 class Subscription extends RpcTarget implements SiteSubscription {
   constructor(private readonly onClose: () => void) {
@@ -374,7 +428,11 @@ window.addEventListener("message", (event) => {
     case SITE_PAGE_BRIDGE_CONNECT_MESSAGE:
       if (event.ports[0]) extensionsHost?.connectPageBridge(event.ports[0]);
       break;
+    case SITE_LOG_MESSAGE:
+      pageLogs.add((message as { entry?: unknown }).entry);
+      break;
     case SITE_UNLOAD_MESSAGE:
+      pageLogs.flush();
       for (const { bridge, port } of bridges) bridge.shutdown(port);
       bridges = [];
       extensionsHost?.pageUnloaded();

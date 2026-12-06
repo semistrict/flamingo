@@ -1,0 +1,55 @@
+# Logs
+
+Every database keeps a log of what went wrong (and what its pages printed) while people and agents used it, so you and your agents can find and fix problems without reproducing them.
+
+| Source | What is logged |
+| :--- | :--- |
+| `page` | `console.debug/log/info/warn/error`, uncaught errors and unhandled promise rejections of your hosted pages (`flamingo:pages`), as real viewers use the site. Each entry carries the page route and the viewer. |
+| `request` | Calls against the database that failed — rule denials, invalid queries, version conflicts, quota — from MCP, the CLI, the SDK, HTTP and pages alike, with the error code and the caller. |
+| `api` | Outside API calls (`flamingo:apis`) that were refused (host, path, method, missing secret or connection) or failed upstream (4xx/5xx status, with the start of the response body, or unreachable host). |
+
+Entries have a `level` (`debug`, `info`, `warn`, `error`): `console.log` is `info`, failed requests are `warn` (or `error` for server failures), and uncaught page errors are `error`.
+
+Only the database's owners and developers (and their agents) can read its log, since it shows every caller's failures. It keeps the newest 10,000 entries from the last 7 days. Each viewer's page may log up to 120 entries a minute; more are dropped, and the next entry says how many.
+
+## From an Agent (MCP)
+
+Look at recent errors first:
+
+```json
+{ "tool": "logs_query", "arguments": { "databaseId": "db_...", "minLevel": "warn", "limit": 20 } }
+```
+
+`logs_query` returns entries newest first, plus `lastSeq` (the newest entry's sequence number) and `nextBeforeSeq` for paging back. Filter with `minLevel`, `sources` (`["page"]`, `["request", "api"]`, …), `search` (message text) and `since` (ISO time).
+
+Then follow the log while you reproduce a problem — for example after `pages_preview`, or while a person tries the site:
+
+```json
+{ "tool": "logs_watch", "arguments": { "databaseId": "db_...", "afterSeq": 1234, "minLevel": "warn", "timeoutMs": 20000 } }
+```
+
+`logs_watch` returns entries after `afterSeq` (oldest first) as soon as one arrives, or `timedOut: true` after `timeoutMs`. Pass the response's `lastSeq` as the next `afterSeq` to follow without gaps.
+
+## From the CLI
+
+```sh
+flamingo logs tail                          # Recent entries, then follow new ones (Ctrl-C to stop)
+flamingo logs tail --level warn --source page,api
+flamingo logs tail -n 0 --timeout 2m --json # Only new entries, as NDJSON, for two minutes
+flamingo logs query --min-level error --search "TypeError"
+```
+
+## From the Console
+
+Open the database in the Database Inspector and choose **Logs**: filter by level, source and text, expand an entry for its details (stack trace, error details, upstream response), and leave **Live** on to see entries as they happen.
+
+## From the SDK
+
+```ts
+const { entries, lastSeq } = await client.admin.logs({ minLevel: "warn" });
+const next = await client.admin.watchLogs({ afterSeq: lastSeq, timeoutMs: 20_000 });
+```
+
+## Writing Useful Page Logs
+
+Pages need nothing special: Flamingo captures `console` calls and uncaught errors on every hosted page. Log what you will want to search for later — `console.error("checkout failed", { orderId, status })` — and let errors reach the console (or rethrow them) instead of swallowing them. Logged objects are written as JSON, and messages are cut at 4,000 characters.

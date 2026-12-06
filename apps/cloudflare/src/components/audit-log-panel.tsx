@@ -129,8 +129,13 @@ function formatDetails(entry: AuditLogEntry): string {
       const parts: string[] = [];
       if (typeof d.folderName === "string" && d.folderName) parts.push(`in ${d.folderName}`);
       if (typeof d.template === "string" && d.template) parts.push(`from ${d.template}`);
+      if (typeof d.clonedFrom === "string" && d.clonedFrom) parts.push(`cloned from ${d.clonedFrom}`);
       return parts.join(" · ") || "Unfiled";
     }
+    case "database.clone":
+      return [typeof d.cloneName === "string" ? d.cloneName : "", typeof d.cloneId === "string" ? d.cloneId : ""]
+        .filter(Boolean)
+        .join(" · ");
     case "database.delete": {
       return typeof d.previousFolderName === "string" && d.previousFolderName
         ? `was in ${d.previousFolderName}`

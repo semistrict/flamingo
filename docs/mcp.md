@@ -43,6 +43,7 @@ Flamingo avoids 1:1 REST wrapping. It exposes **cohesive, task-oriented tools** 
 | `records_query` | `readOnly` | Filter, sort, and cursor-paginate a collection or collection-group (`default limit: 25`, `max: 100`, optional `explain: true`). |
 | `records_mutate` | `destructive: true, idempotent` | Single or atomic batch (`<= 100`) `create` / `update` / `delete` supporting `$inc`, `$addUnique`, `$remove`, `$asset`, `$ref`, `ifVersion`, and `idempotencyKey`. |
 | `sessions_manage` | `destructive: false, idempotent` | Create, inspect, close, or add/remove human participants (`0..N`) on a first-class `AgentSession` (`ses_...`). |
+| `logs_query` / `logs_watch` | `readOnly` | Owners/developers read or long-poll (`afterSeq`, up to 30s) the database's log in `DatabaseDO` `_logs`: hosted page console output and uncaught errors (captured by the sandbox bootstrap, sent by the shell via `site().reportLogs`, rate-limited per viewer), failed RPC calls (recorded once per call by the `preserveFlamingoErrors` hook, as `request` or `api`), and upstream outside API failures. Kept 7 days / 10,000 entries. |
 
 ### 4. Assets, Accounting & SDK Generation
 | Tool | Annotations | Purpose |

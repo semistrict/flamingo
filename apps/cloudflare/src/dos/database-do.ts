@@ -50,6 +50,13 @@ import {
   type OperationCounts,
   type OrderByClause,
   type PageApiStatus,
+  type PageLogInput,
+  type LogsQueryInput,
+  type LogsQueryResponse,
+  type LogsWatchInput,
+  type LogsWatchResponse,
+  PageLogBatchSchema,
+  MAX_LOG_MESSAGE_LENGTH,
   type PresenceViewer,
   type PageThemeMode,
   type QueryRequest,
@@ -147,6 +154,7 @@ import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
+import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
 import {
   apiBinding,
   INSTALLER_PRINCIPAL,
@@ -357,6 +365,18 @@ interface SubRateState {
 }
 
 /** An in-flight long-poll `watchRecords` call waiting on matching live mutations. */
+/** The log's own methods: their failures are the caller's to see, not the database's. */
+const UNLOGGED_METHODS = new Set(["queryLogs", "watchLogs", "recordPageLogs", "recordApiFailure"]);
+/** Methods serving outside API calls (`flamingo:apis`): their failures are logged as `api`. */
+const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "storeApiConnection", "disconnectApi"]);
+
+function isAuthContext(value: unknown): value is AuthContext {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Partial<AuthContext>;
+  return typeof v.orgId === "string" && typeof v.principalType === "string" && Array.isArray(v.scopes);
+}
+
+
 interface LongPollWaiter {
   auth: AuthContext;
   collection: string;
@@ -397,16 +417,19 @@ export class DatabaseDO extends DurableObject<Env> {
   private dispatchChain: Promise<void> = Promise.resolve();
   /** Callers running a copy into this database, with the copy's token. */
   private readonly importers = new WeakMap<AuthContext, string>();
+  private readonly logs: DatabaseLogStore;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.secretStore = new SecretStore(ctx.storage.sql, env.SECRETS_KEY, () => this.getMetaOrThrow());
+    this.logs = new DatabaseLogStore(ctx.storage.sql);
     this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, (row) =>
       this.rowToRecord(row as unknown as Parameters<DatabaseDO["rowToRecord"]>[0]),
     );
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
       this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
+      this.ctx.storage.sql.exec(LOG_TABLES_SQL);
       addMissingColumns(this.ctx.storage.sql, PAGE_API_COLUMN_MIGRATIONS);
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _meta (
@@ -1455,6 +1478,104 @@ export class DatabaseDO extends DurableObject<Env> {
       throw new FlamingoError("FORBIDDEN_SCOPE", `Only a database owner/developer can ${action}.`);
     }
     return hydrated;
+  }
+
+  /* ----------------------------- Logs ----------------------------- */
+
+  /** This database's log, newest first (owners and developers: it shows every caller's failures). */
+  async queryLogs(auth: AuthContext, input: LogsQueryInput): Promise<LogsQueryResponse> {
+    this.assertOrg(auth);
+    this.assertDeveloper(auth, "read this database's logs");
+    return this.logs.query(input);
+  }
+
+  /** Follow this database's log: entries after `afterSeq`, waiting up to `timeoutMs` for one. */
+  async watchLogs(auth: AuthContext, input: LogsWatchInput): Promise<LogsWatchResponse> {
+    this.assertOrg(auth);
+    this.assertDeveloper(auth, "read this database's logs");
+    return this.logs.watch(input);
+  }
+
+  /** Record the console output and errors a hosted page reported while `auth` (its viewer) used it. */
+  async recordPageLogs(auth: AuthContext, input: PageLogInput[]): Promise<{ accepted: number; dropped: number }> {
+    this.assertOrg(auth);
+    const parsed = PageLogBatchSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new FlamingoError("INVALID_QUERY", `Invalid page log entries: ${parsed.error.issues[0]?.message ?? "malformed"}.`);
+    }
+    const actor = this.actorFromAuth(this.hydrateAuth(auth));
+    return this.logs.appendPageEntries(
+      auth.uid ?? actor.id ?? "anonymous",
+      parsed.data.map((entry) => ({
+        level: entry.level,
+        source: "page" as const,
+        message: entry.repeat && entry.repeat > 1 ? `${entry.message} (×${entry.repeat})` : entry.message,
+        route: entry.route ?? null,
+        actor,
+        details: {
+          ...(entry.stack ? { stack: entry.stack.slice(0, MAX_LOG_MESSAGE_LENGTH) } : {}),
+          ...(entry.repeat && entry.repeat > 1 ? { repeat: entry.repeat } : {}),
+        },
+      })),
+    );
+  }
+
+  /**
+   * Record an outside API call that failed upstream (the Worker sends it; calls this database
+   * refused are logged where they are refused).
+   */
+  async recordApiFailure(
+    auth: AuthContext,
+    input: { apiId: string | null; method: string; url: string; status: number | null; message: string; body?: string },
+  ): Promise<void> {
+    this.assertOrg(auth);
+    this.logs.append([
+      {
+        level: input.status !== null && input.status < 500 ? "warn" : "error",
+        source: "api",
+        message: input.message,
+        code: input.status !== null ? String(input.status) : "UPSTREAM_UNAVAILABLE",
+        actor: this.actorFromAuth(auth),
+        details: {
+          apiId: input.apiId,
+          method: input.method,
+          url: input.url,
+          status: input.status,
+          ...(input.body ? { body: input.body.slice(0, MAX_LOG_MESSAGE_LENGTH) } : {}),
+        },
+      },
+    ]);
+  }
+
+  /**
+   * Log a call someone made that failed (`preserveFlamingoErrors` hook). Static, so it is neither
+   * an RPC method nor wrapped itself. Internal calls without a caller, calls to a database that
+   * does not exist (logging would create it), and the log's own methods are not logged.
+   */
+  static logFailedCall(db: DatabaseDO, method: string, args: readonly unknown[], err: unknown): void {
+    try {
+      const auth = args[0];
+      if (!isAuthContext(auth) || UNLOGGED_METHODS.has(method) || !db.getMetaValue("org_id")) return;
+      const error = toFlamingoError(err);
+      const target = typeof args[1] === "string" ? args[1] : undefined;
+      db.logs.append([
+        {
+          level: error.status >= 500 ? "error" : "warn",
+          source: API_METHODS.has(method) ? "api" : "request",
+          message: `${method}${target ? ` ${target}` : ""} failed: ${error.message}`,
+          code: error.code,
+          actor: db.actorFromAuth(auth),
+          details: {
+            method,
+            status: error.status,
+            ...(target ? { target } : {}),
+            ...(Object.keys(error.details).length > 0 ? { details: error.details } : {}),
+          },
+        },
+      ]);
+    } catch {
+      // A log that cannot be written must not change the error the caller gets.
+    }
   }
 
   /* ----------------------------- Copies (templates & clones) ----------------------------- */
@@ -6344,7 +6465,7 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 }
 
-preserveFlamingoErrors(DatabaseDO);
+preserveFlamingoErrors(DatabaseDO, (db, method, args, err) => DatabaseDO.logFailedCall(db, method, args, err));
 
 function inferContentType(route: string): string {
   const lower = route.toLowerCase();

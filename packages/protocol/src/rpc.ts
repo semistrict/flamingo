@@ -31,6 +31,7 @@ import type {
   UsageReport,
 } from "./types.ts";
 import type { SiteDatabaseRpcApi } from "./site.ts";
+import type { LogsQueryInput, LogsQueryResponse, LogsWatchInput, LogsWatchResponse } from "./logs.ts";
 import type { ExtensionDatabaseRpcApi, InstalledExtensionRecord } from "./extensions.ts";
 
 export interface DatabaseFolder {
@@ -110,6 +111,10 @@ export interface DatabaseAdminRpcApi {
   listExtensions(): Promise<{ extensions: InstalledExtensionRecord[]; agents: DatabaseAgentInfo[] }>;
   removeExtension(extensionId: string): Promise<{ removed: boolean; extensionId: string }>;
   auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
+  /** This database's log of page console output, failed requests and outside API failures, newest first. */
+  logs(input?: LogsQueryInput): Promise<LogsQueryResponse>;
+  /** Follow the log: entries after `afterSeq`, waiting up to `timeoutMs` for one. */
+  watchLogs(input?: LogsWatchInput): Promise<LogsWatchResponse>;
 }
 
 /** Capability scoped to a single DatabaseDO for the authenticated caller. */

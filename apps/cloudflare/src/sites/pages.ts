@@ -8,6 +8,8 @@ import {
   SITE_LOCATION_MESSAGE,
   SITE_OPEN_LINK_MESSAGE,
   SITE_READY_MESSAGE,
+  SITE_LOG_MESSAGE,
+  MAX_LOG_MESSAGE_LENGTH,
   SITE_UNLOAD_MESSAGE,
   toFlamingoError,
   type AuthContext,
@@ -281,7 +283,7 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
     inject &&
     effectiveExtensions.some((ext) => ext.manifest.permissions.some((p) => p.startsWith("page:")));
   const etag = inject
-    ? page.etag.replace(/"$/, `-sandbox2-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
+    ? page.etag.replace(/"$/, `-sandbox3-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
     : page.etag;
   headers.set("ETag", etag);
   headers.set("Cache-Control", page.cacheControl);
@@ -344,6 +346,35 @@ export function injectSandboxBootstrap(
     } else {
       delete document.documentElement.dataset.flamingoAppearance;
     }
+  });
+  // Console output and uncaught errors go to the database log (the shell batches and sends them).
+  const describe = (value) => {
+    if (typeof value === "string") return value;
+    if (value instanceof Error) return value.stack || String(value);
+    try {
+      return JSON.stringify(value) ?? String(value);
+    } catch {
+      return String(value);
+    }
+  };
+  const log = (level, message, stack) =>
+    send({ type: ${JSON.stringify(SITE_LOG_MESSAGE)}, entry: { level, message: String(message).slice(0, ${MAX_LOG_MESSAGE_LENGTH}), route: route(), ...(stack ? { stack: String(stack).slice(0, ${MAX_LOG_MESSAGE_LENGTH}) } : {}) } });
+  for (const [method, level] of [["debug", "debug"], ["log", "info"], ["info", "info"], ["warn", "warn"], ["error", "error"]]) {
+    const original = console[method];
+    console[method] = function (...args) {
+      try {
+        log(level, args.map(describe).join(" "));
+      } catch {}
+      return original.apply(this, args);
+    };
+  }
+  addEventListener("error", (event) => {
+    const error = event.error;
+    log("error", error instanceof Error ? error.message : event.message || "Uncaught error", error instanceof Error ? error.stack : event.filename ? event.filename + ":" + event.lineno + ":" + event.colno : undefined);
+  });
+  addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason;
+    log("error", "Unhandled rejection: " + (reason instanceof Error ? reason.message : describe(reason)), reason instanceof Error ? reason.stack : undefined);
   });
   send({ type: ${JSON.stringify(SITE_READY_MESSAGE)} });
   const report = () =>

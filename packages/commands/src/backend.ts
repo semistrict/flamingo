@@ -18,6 +18,10 @@ import type {
   DatabaseTemplateInfo,
   FeaturedExtensionEntry,
   InstalledExtensionRecord,
+  LogsQueryInput,
+  LogsQueryResponse,
+  LogsWatchInput,
+  LogsWatchResponse,
   OrgOverview,
   OrgThemeInput,
   PageApi,
@@ -61,6 +65,8 @@ export interface FlamingoBackend {
     auth: AuthContext,
     input: AuditLogQueryInput & { databaseId: string },
   ): Promise<AuditLogQueryResponse>;
+  logsQuery(auth: AuthContext, input: LogsQueryInput & { databaseId: string }): Promise<LogsQueryResponse>;
+  logsWatch(auth: AuthContext, input: LogsWatchInput & { databaseId: string }): Promise<LogsWatchResponse>;
   databaseMove(auth: AuthContext, input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta>;
   databaseMoveMany(
     auth: AuthContext,

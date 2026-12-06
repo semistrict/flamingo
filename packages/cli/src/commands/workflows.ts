@@ -7,17 +7,24 @@ import { packTarGz, parseRules, printRules, sha256Hex, type TarEntry } from "@fl
 import {
   ExtensionManifestSchema,
   FlamingoError,
+  LOG_LEVELS,
+  LOG_SOURCES,
+  LogLevelSchema,
+  LogSourceSchema,
   OrderByClauseSchema,
   QueryWhereSchema,
   parseCollectionPath,
   parseDocumentPath,
+  type LogEntry,
+  type LogLevel,
+  type LogSource,
   type OrderByClause,
   type QueryWhere,
 } from "@flamingo/protocol";
 import { z } from "zod";
 import { downloadRecordAsset, fetchSingleRecord, putLocalAsset } from "../assets.ts";
 import { login, openBrowser } from "../auth/login.ts";
-import { printJson, requireDatabaseId, type CliCommand, type CliContext } from "../cli-command.ts";
+import { printJson, requireDatabaseId, type CliArgs, type CliCommand, type CliContext } from "../cli-command.ts";
 import { PROJECT_CONFIG_FILENAME, updateConfigFile } from "../config.ts";
 import {
   EMBEDDED_DOCS,
@@ -1524,6 +1531,91 @@ const extensionsPushCommand: CliCommand = {
   },
 };
 
+/* ----------------------------- Database Logs ----------------------------- */
+
+/** One log entry as a terminal line: time, level, source, message, code, route and actor. */
+export function formatLogEntry(entry: LogEntry): string {
+  const who = entry.actor?.agentName ?? entry.actor?.name ?? entry.actor?.id;
+  return [
+    entry.ts,
+    entry.level.toUpperCase().padEnd(5),
+    entry.source.padEnd(7),
+    entry.message,
+    entry.code ? `[${entry.code}]` : "",
+    entry.route ? `@${entry.route}` : "",
+    who ? `(${who})` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function parseLogFilter(options: CliArgs["options"]): { minLevel?: LogLevel; sources?: LogSource[] } {
+  const filter: { minLevel?: LogLevel; sources?: LogSource[] } = {};
+  if (typeof options.level === "string") {
+    const level = LogLevelSchema.safeParse(options.level);
+    if (!level.success) throw new FlamingoError("INVALID_QUERY", `--level must be one of ${LOG_LEVELS.join(", ")}.`);
+    filter.minLevel = level.data;
+  }
+  if (typeof options.source === "string") {
+    const sources = z.array(LogSourceSchema).min(1).safeParse(options.source.split(",").map((s) => s.trim()).filter(Boolean));
+    if (!sources.success) throw new FlamingoError("INVALID_QUERY", `--source takes a comma-separated list of ${LOG_SOURCES.join(", ")}.`);
+    filter.sources = sources.data;
+  }
+  return filter;
+}
+
+/** Resolves when `signal` aborts (never rejects). */
+function aborted(signal: AbortSignal): Promise<void> {
+  return signal.aborted ? Promise.resolve() : new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+}
+
+const logsTailCommand: CliCommand = {
+  path: ["logs", "tail"],
+  category: "Logs & Errors",
+  summary: "Follow a database's log: page console output, failed requests and outside API failures",
+  description: [
+    "Prints the most recent log entries of the database (--lines, default 20), then follows new ones as they arrive until interrupted (or --timeout).",
+    "Entries come from its hosted pages' console and uncaught errors ('page'), calls against it that failed ('request'), and outside API calls that failed ('api'). Filter with --level (shows that level and above) and --source; pass --json for NDJSON.",
+    "For one-shot reads use 'flamingo logs query' and 'flamingo logs watch --after-seq <lastSeq>'.",
+  ].join("\n\n"),
+  options: {
+    lines: { type: "string", short: "n", valueName: "number", description: "Recent entries to show first (default 20, 0 for none, max 200)" },
+    level: { type: "string", valueName: "level", description: "Only this level and above (debug, info, warn, error)" },
+    source: { type: "string", valueName: "list", description: "Comma-separated sources (page, request, api)" },
+    timeout: { type: "string", valueName: "duration", description: "Stop following after duration (e.g. 30s, 5m)" },
+    json: { type: "boolean", description: "Print entries as NDJSON instead of text lines" },
+  },
+  async run(ctx, { options }) {
+    const databaseId = requireDatabaseId(ctx);
+    const filter = parseLogFilter(options);
+    const lines = Math.min(parseNonNegInt(options.lines, "lines") ?? 20, 200);
+    const timeoutMs = typeof options.timeout === "string" ? parseDurationMs(options.timeout) : undefined;
+    const print = (entry: LogEntry) => ctx.io.stdout(options.json === true ? JSON.stringify(entry) : formatLogEntry(entry));
+
+    const connection = await ctx.connect();
+    const recent = await connection.call("logs_query", { databaseId, ...filter, limit: Math.max(lines, 1) });
+    if (lines > 0) for (const entry of [...recent.entries].reverse()) print(entry);
+    let afterSeq = recent.lastSeq;
+
+    const { signal, dispose } = withProcessSignals(ctx.signal);
+    const deadline = timeoutMs === undefined ? Number.POSITIVE_INFINITY : Date.now() + timeoutMs;
+    const stopped = aborted(signal);
+    try {
+      while (!signal.aborted && Date.now() < deadline) {
+        const next = await Promise.race([
+          connection.call("logs_watch", { databaseId, ...filter, afterSeq, timeoutMs: Math.min(25_000, deadline - Date.now()) }),
+          stopped,
+        ]);
+        if (!next) break;
+        for (const entry of next.entries) print(entry);
+        afterSeq = next.lastSeq;
+      }
+    } finally {
+      dispose();
+    }
+  },
+};
+
 export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   loginCommand,
   logoutCommand,
@@ -1547,6 +1639,7 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   extensionsPackCommand,
   extensionsPushCommand,
   watchCommand,
+  logsTailCommand,
   assetsPutCommand,
   assetsDownloadCommand,
   recordsGetCommand,

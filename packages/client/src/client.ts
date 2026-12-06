@@ -15,6 +15,10 @@ import {
   type BatchOperation,
   type CheckpointRecord,
   type CloneDatabaseInput,
+  type LogsQueryInput,
+  type LogsQueryResponse,
+  type LogsWatchInput,
+  type LogsWatchResponse,
   type ClonedDatabase,
   type CreateDatabaseInput,
   type DatabaseFolder,
@@ -624,6 +628,12 @@ export class FlamingoClient {
       this.transport.withDatabase((db) => db.admin().rollback(checkpointId)),
     auditLog: (input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> =>
       this.transport.withDatabase((db) => db.admin().auditLog(input)),
+    /** This database's log (page console output, failed requests, outside API failures), newest first. */
+    logs: (input?: LogsQueryInput): Promise<LogsQueryResponse> =>
+      this.transport.withDatabase((db) => db.admin().logs(input)),
+    /** Follow the log: entries after `afterSeq`, waiting up to `timeoutMs` for one. */
+    watchLogs: (input?: LogsWatchInput): Promise<LogsWatchResponse> =>
+      this.transport.withDatabase((db) => db.admin().watchLogs(input)),
   };
 
   readonly sessions = {

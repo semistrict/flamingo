@@ -20,6 +20,7 @@
 - Use `assets_read_text` + `assets_edit` for surgical patches to existing HTML/JS/CSS assets instead of re-uploading full files.
 - Hosted pages (`flamingo:pages`) automatically receive Flamingo's (or the org's) `:root` CSS variables (`--background`, `--foreground`, `--card`, `--muted`, `--border`, `--primary`, `--destructive`, `--warning`, `--success`, `--info`, `--chart-1..6`, `--radius`, `--font-sans`, `--font-mono`). Use these variables instead of hardcoded colors, and call `org_theme_get` before building a UI to follow any org customization and guidelines.
 - After creating or editing `flamingo:pages` (or before saving draft HTML), call `pages_preview` (desktop and `device: "mobile"`, `colorScheme: "dark"` default or `"light"`) to visually inspect the rendered PNG screenshot, `contentHeight`, console logs, and runtime/network errors before sharing the site URL.
+- When a page, rule or outside API misbehaves, read the database's log before guessing: `logs_query({ databaseId, minLevel: "warn" })` shows viewers' console errors, failed requests (with error codes and callers) and outside API failures; follow it with `logs_watch` while you reproduce the problem.
 - Never ask for or relay secrets you do not already hold: install outside APIs with the secret set to `null` and call `secrets_request` so a person types it.
 
 ## Documentation (`/docs` & `/docs/<slug>.md`)
@@ -36,5 +37,6 @@
 - [Data, Nested Collections & Queries](/docs/data-model.md): Schemaless nested paths, collection-group & recursive subtree queries, opt-in full-text (`fullTextFields`) & vector similarity (`vectorFields`) search, filter operators, atomic ops, `$ref`, `$dbRef`, `$asset`, and `idempotencyKey`.
 - [Files & Atomic Partial Edits](/docs/assets.md): Uploading `$asset` files, automatic signed download URLs, and atomic find/replace text editing.
 - [Realtime LiveQuery & Presence](/docs/realtime.md): Exact, collection-group, and recursive subtree (`subscribeTree`) streams, per-subscriber Security Rules enforcement, `SUBSCRIPTION_OVERFLOW` skipped-update protection, `afterSeq` reconnects, and live viewer presence.
+- [Logs & Errors](/docs/logs.md): Each database's log of hosted page console output and uncaught errors, failed requests, and outside API failures; read with `logs_query`, follow with `logs_watch` / `flamingo logs tail`.
 - [TypeScript SDK (`@flamingo/client`)](/docs/client-sdk.md): `createSiteClient`, `createClient`, Standard Schema typing, batches, `editAsset`, and `admin()`.
 - [Self-Healing Errors & Quotas](/docs/errors.md): Canonical error envelope, recovery hints, and usage accounting.

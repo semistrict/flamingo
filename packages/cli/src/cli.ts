@@ -58,6 +58,7 @@ const CATEGORY_ORDER: readonly CliCommandCategory[] = [
   "Docs & Agent Skills (Offline)",
   "Hosted Sites (flamingo:pages)",
   "Realtime Watch",
+  "Logs & Errors",
   "Records",
   "Assets",
   "Security Rules & Indexes",
