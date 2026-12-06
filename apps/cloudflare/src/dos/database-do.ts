@@ -115,7 +115,6 @@ import {
   extractRefs,
   extractVectorValue,
   formatHtmlLintSummary,
-  generateAes256SealKey,
   generateEd25519Keypair,
   getAssetIdAtField,
   isAuthenticatedOrgMember,
@@ -151,7 +150,10 @@ import { jsonError } from "../http.ts";
 import { listOrgExtensions } from "../extensions.ts";
 import { preserveFlamingoErrors } from "./rpc-errors.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
-import { SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
+import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
+import { DatabaseKeyring, KEY_TABLES_SQL } from "./database-keyring.ts";
+import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
+import type { WrappedDataKey } from "./org-encryption.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
@@ -407,6 +409,9 @@ export class DatabaseDO extends DurableObject<Env> {
   private cachedExtensionRules = new Map<string, { sha256: string; compiled: CompiledRules }>();
   private orgExtensionsCache: { loadedAt: number; records: InstalledExtensionRecord[] } | null = null;
   private ftsAvailable = true;
+  /** The database's data keys (wrapped by its organization's key provider). */
+  private readonly keyring: DatabaseKeyring;
+  private readonly keyMaterial: DatabaseKeyMaterial;
   private readonly secretStore: SecretStore;
   private readonly apiRefreshes = new Map<string, Promise<ApiCallPlan | null>>();
   private readonly pageApis: PageApiStore;
@@ -421,16 +426,35 @@ export class DatabaseDO extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.secretStore = new SecretStore(ctx.storage.sql, env.SECRETS_KEY, () => this.getMetaOrThrow());
+    this.keyring = new DatabaseKeyring({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      org: (scope) => env.ORG_DO.getByName(doNames.org(scope.orgId)),
+      scope: () => this.getMetaOrThrow(),
+      masterSecret: env.SECRETS_KEY,
+    });
+    this.keyMaterial = new DatabaseKeyMaterial({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      keyring: this.keyring,
+      meta: {
+        get: (key) => this.getMetaValue(key),
+        set: (key, value) => this.setMetaValue(key, value),
+        delete: (key) => void ctx.storage.sql.exec("DELETE FROM _meta WHERE k = ?", key),
+      },
+    });
+    this.secretStore = new SecretStore(ctx.storage.sql, this.keyring);
     this.logs = new DatabaseLogStore(ctx.storage.sql);
-    this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, (row) =>
+    this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, (row) =>
       this.rowToRecord(row as unknown as Parameters<DatabaseDO["rowToRecord"]>[0]),
     );
     ctx.blockConcurrencyWhile(async () => {
+      this.ctx.storage.sql.exec(KEY_TABLES_SQL);
       this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
       this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
       this.ctx.storage.sql.exec(LOG_TABLES_SQL);
       addMissingColumns(this.ctx.storage.sql, PAGE_API_COLUMN_MIGRATIONS);
+      addMissingColumns(this.ctx.storage.sql, SECRET_COLUMN_MIGRATIONS);
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _meta (
           k TEXT PRIMARY KEY,
@@ -537,6 +561,7 @@ export class DatabaseDO extends DurableObject<Env> {
           metadata_json TEXT NOT NULL,
           public_key_jwk TEXT NOT NULL,
           private_key_jwk TEXT NOT NULL,
+          private_key_sealed TEXT,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
@@ -632,6 +657,7 @@ export class DatabaseDO extends DurableObject<Env> {
         );
       `);
       addMissingColumns(this.ctx.storage.sql, COLUMN_MIGRATIONS);
+      addMissingColumns(this.ctx.storage.sql, KEY_MATERIAL_COLUMN_MIGRATIONS);
       // The org this database belongs to was first stored as `tenant_id`.
       this.ctx.storage.sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
 
@@ -786,10 +812,8 @@ export class DatabaseDO extends DurableObject<Env> {
     actor?: AuditActor | null;
   }): Promise<{ initialized: true; databaseId: string }> {
     const now = new Date().toISOString();
-    const [sealKeyJwk, dbKeypair] = await Promise.all([
-      generateAes256SealKey(),
-      generateEd25519Keypair(),
-    ]);
+    // Creates the database's data key with its organization's provider (external I/O: before the transaction).
+    const identityKeys = await this.keyMaterial.generate({ orgId: input.orgId, databaseId: input.databaseId });
     this.ctx.storage.transactionSync(() => {
       if (this.getMetaValue("org_id")) return;
       this.setMetaValue("org_id", input.orgId);
@@ -804,9 +828,7 @@ export class DatabaseDO extends DurableObject<Env> {
       this.setMetaValue("rules_version", "1");
       this.setMetaValue("index_format", String(INDEX_FORMAT_VERSION));
       if (input.importToken) this.setMetaValue("import_token", input.importToken);
-      this.setMetaValue("identity_seal_key_jwk", JSON.stringify(sealKeyJwk));
-      this.setMetaValue("db_signing_pub_jwk", JSON.stringify(dbKeypair.publicKeyJwk));
-      this.setMetaValue("db_signing_priv_jwk", JSON.stringify(dbKeypair.privateKeyJwk));
+      for (const [key, value] of identityKeys) this.setMetaValue(key, value);
 
       if (input.ownerId) {
         this.ctx.storage.sql.exec(
@@ -887,6 +909,7 @@ export class DatabaseDO extends DurableObject<Env> {
       DELETE FROM _audit_log;
       DELETE FROM _meta;
     `);
+    this.keyring.purgeSync();
     if (this.ftsAvailable) {
       this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
     }
@@ -2121,16 +2144,17 @@ export class DatabaseDO extends DurableObject<Env> {
     const participants = [...new Set(input.participants ?? [])];
     const metadata = input.metadata ?? {};
     const keypair = await generateEd25519Keypair();
+    const privateKeySealed = await this.keyMaterial.sealSessionKey(id, keypair.privateKeyJwk);
 
     this.ctx.storage.sql.exec(
-      `INSERT INTO _sessions (id, agent_id, participants_json, status, metadata_json, public_key_jwk, private_key_jwk, created_at, updated_at)
-       VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
+      `INSERT INTO _sessions (id, agent_id, participants_json, status, metadata_json, public_key_jwk, private_key_jwk, private_key_sealed, created_at, updated_at)
+       VALUES (?, ?, ?, 'active', ?, ?, '', ?, ?, ?)`,
       id,
       input.agentId,
       JSON.stringify(participants),
       JSON.stringify(metadata),
       JSON.stringify(keypair.publicKeyJwk),
-      JSON.stringify(keypair.privateKeyJwk),
+      privateKeySealed,
       now,
       now,
     );
@@ -2218,28 +2242,10 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /* ----------------------------- Cryptographic `$identity` Sealing & Verification ----------------------------- */
 
-  private getDbCryptoKeysSync(): {
-    sealKeyJwk: JsonWebKey;
-    dbPubJwk: JsonWebKey;
-    dbPrivJwk: JsonWebKey;
-  } {
-    const sealRaw = this.getMetaValue("identity_seal_key_jwk");
-    const pubRaw = this.getMetaValue("db_signing_pub_jwk");
-    const privRaw = this.getMetaValue("db_signing_priv_jwk");
-    if (!sealRaw || !pubRaw || !privRaw) {
-      throw new FlamingoError("INTERNAL_ERROR", "Database identity cryptographic keys are missing.");
-    }
-    return {
-      sealKeyJwk: JSON.parse(sealRaw) as JsonWebKey,
-      dbPubJwk: JSON.parse(pubRaw) as JsonWebKey,
-      dbPrivJwk: JSON.parse(privRaw) as JsonWebKey,
-    };
-  }
-
   private resolveIdentityPublicKeySync(keyId: string): JsonWebKey | null {
     const meta = this.getMetaOrThrow();
     if (keyId === meta.databaseId) {
-      return this.getDbCryptoKeysSync().dbPubJwk;
+      return this.keyMaterial.signingPublicKeySync();
     }
     const ses = this.ctx.storage.sql
       .exec<{ public_key_jwk: string }>("SELECT public_key_jwk FROM _sessions WHERE id = ?", keyId)
@@ -2254,7 +2260,7 @@ export class DatabaseDO extends DurableObject<Env> {
     fieldPath: string,
     requireActiveSession: boolean,
   ): Promise<IdentityValue> {
-    const { sealKeyJwk, dbPrivJwk } = this.getDbCryptoKeysSync();
+    const { sealKeyJwk, dbPrivJwk } = await this.keyMaterial.identityKeys();
 
     if (auth.session) {
       const sesRow = this.ctx.storage.sql
@@ -2264,7 +2270,11 @@ export class DatabaseDO extends DurableObject<Env> {
           participants_json: string;
           status: string;
           private_key_jwk: string;
-        }>("SELECT id, agent_id, participants_json, status, private_key_jwk FROM _sessions WHERE id = ?", auth.session.id)
+          private_key_sealed: string | null;
+        }>(
+          "SELECT id, agent_id, participants_json, status, private_key_jwk, private_key_sealed FROM _sessions WHERE id = ?",
+          auth.session.id,
+        )
         .toArray()[0];
       if (!sesRow || sesRow.status === "closed") {
         throw new FlamingoError(
@@ -2283,7 +2293,7 @@ export class DatabaseDO extends DurableObject<Env> {
         actorType: auth.principalType,
         participants: JSON.parse(sesRow.participants_json) as string[],
         keyId: sesRow.id,
-        signingPrivateKeyJwk: JSON.parse(sesRow.private_key_jwk) as JsonWebKey,
+        signingPrivateKeyJwk: await this.keyMaterial.sessionPrivateKey(sesRow.id, sesRow),
         sealKeyJwk,
       });
     }
@@ -2321,7 +2331,7 @@ export class DatabaseDO extends DurableObject<Env> {
     recordPath: string,
     fieldPath: string,
   ): Promise<{ valid: boolean; reason?: string; payload?: SealedIdentityPayload }> {
-    const { sealKeyJwk } = this.getDbCryptoKeysSync();
+    const { sealKeyJwk } = await this.keyMaterial.identityKeys();
     const res = await verifySealedIdentity({
       identity,
       orgId: meta.orgId,
@@ -6394,6 +6404,18 @@ export class DatabaseDO extends DurableObject<Env> {
         }
       }
     }
+  }
+
+  /* ----------------------------- Data Keys (for OrgDO rewraps) ----------------------------- */
+
+  /** This database's data keys as their providers wrapped them (no key material in the clear). */
+  async listWrappedKeys(): Promise<Array<WrappedDataKey & { keyId: string }>> {
+    return this.keyring.listWrappedSync();
+  }
+
+  /** Store a data key rewrapped by another provider, if it is still wrapped as `expected`. */
+  async replaceWrappedKey(input: { keyId: string; expected: string; next: WrappedDataKey }): Promise<boolean> {
+    return this.keyring.replaceWrappedSync(input);
   }
 
   /* ----------------------------- Unified DO Alarm Multiplexer ----------------------------- */

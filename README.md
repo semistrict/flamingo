@@ -65,7 +65,8 @@ bucket name. Secrets are declared there with `bindings.secret()`; declare any op
 | Secret | Purpose |
 | --- | --- |
 | `SESSION_SECRET` | Seals hosted-site sandbox tokens and outside-API OAuth state |
-| `SECRETS_KEY` | Master key for `$secret` field values and stored OAuth tokens |
+| `SECRETS_KEY` | Master secret of the `platform` key provider: it wraps each database's data key, which seals `$secret` values, stored OAuth tokens and identity/session keys |
+| `WORKLOAD_IDENTITY_KEY` | RS256 private key (PKCS#8 PEM, e.g. `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048`) for customer-managed encryption keys: Flamingo signs short-lived OIDC tokens with it and publishes its public key at `/.well-known/jwks.json` (optional) |
 | `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Presigned asset URLs (optional) |
 | `BOUNCER_ORIGIN_SEED` | Required. ML-DSA-65 origin key seed (`bqs_...`, from `generateOriginKeyPair()` in `@bouncer/client`): Flamingo's identity to Bouncer. Its public key and Flamingo's sealed policy are served at `/.well-known/bouncer.json`; it signs every Bouncer token request and seals the sign-in session cookie |
 

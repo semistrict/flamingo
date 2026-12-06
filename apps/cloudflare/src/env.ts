@@ -33,6 +33,11 @@ export interface Env {
   SESSION_SECRET?: string;
   /** Master secret for `$secret` field values and OAuth tokens (each database derives its own key). */
   SECRETS_KEY?: string;
+  /**
+   * RS256 private key (PKCS#8 PEM) Flamingo signs workload identity tokens with, published at
+   * `/.well-known/jwks.json`: how it reaches an organization's own KMS key (customer-managed keys).
+   */
+  WORKLOAD_IDENTITY_KEY?: string;
 
   /** Featured public templates: JSON `{ "<slug>": "<orgId>/<databaseId>" }` (docs buttons, template lists). */
   FEATURED_TEMPLATES?: string;

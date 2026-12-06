@@ -10,7 +10,7 @@ import {
   type PageApiStatus,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { decryptSecret, encryptSecret, type EncryptedSecret } from "@flamingo/core";
+import { LEGACY_KEY_ID, type DatabaseKeyring, type SealedValue } from "./database-keyring.ts";
 import type { SecretStore } from "./secret-store.ts";
 
 /**
@@ -22,6 +22,7 @@ export const PAGE_API_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _api_connections (
     api_id TEXT NOT NULL,
     principal TEXT NOT NULL,
+    key_id TEXT NOT NULL DEFAULT '${LEGACY_KEY_ID}',
     iv TEXT NOT NULL,
     ct TEXT NOT NULL,
     expires_at INTEGER,
@@ -46,6 +47,7 @@ export const PAGE_API_TABLES_SQL = `
 /** Columns added after a table first shipped: `[table, column, type]`. */
 export const PAGE_API_COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["_secret_requests", "binding", "TEXT"],
+  ["_api_connections", "key_id", `TEXT NOT NULL DEFAULT '${LEGACY_KEY_ID}'`],
 ];
 
 /** Connection key of an OAuth API whose tokens are shared by everyone (`tokens: "installer"`). */
@@ -89,9 +91,7 @@ export type ApiCallStep =
     };
 
 /** A connection's tokens encrypted for storage. */
-export interface SealedConnection {
-  iv: string;
-  ct: string;
+export interface SealedConnection extends SealedValue {
   expiresAt: number | null;
   scopes: string[];
 }
@@ -162,6 +162,7 @@ export class PageApiStore {
   constructor(
     private readonly sql: SqlStorage,
     private readonly secrets: SecretStore,
+    private readonly keyring: DatabaseKeyring,
     private readonly rowToRecord: (row: Record<string, SqlStorageValue>) => RecordEnvelope,
   ) {}
 
@@ -226,7 +227,7 @@ export class PageApiStore {
 
   private async credentialValue(
     installed: InstalledApi,
-    sealed: Map<string, EncryptedSecret>,
+    sealed: Map<string, SealedValue>,
     fieldPath: string,
     value: unknown,
   ): Promise<string> {
@@ -281,20 +282,19 @@ export class PageApiStore {
   }
 
   /** The stored connection row (its ciphertext doubles as the connection's revision), or `null`. */
-  connectionRowSync(apiId: string, principal: string): { iv: string; ct: string } | null {
-    return (
-      this.sql
-        .exec<{ iv: string; ct: string }>(
-          "SELECT iv, ct FROM _api_connections WHERE api_id = ? AND principal = ?",
-          apiId,
-          principal,
-        )
-        .toArray()[0] ?? null
-    );
+  connectionRowSync(apiId: string, principal: string): SealedValue | null {
+    const row = this.sql
+      .exec<{ key_id: string; iv: string; ct: string }>(
+        "SELECT key_id, iv, ct FROM _api_connections WHERE api_id = ? AND principal = ?",
+        apiId,
+        principal,
+      )
+      .toArray()[0];
+    return row ? { keyId: row.key_id, iv: row.iv, ct: row.ct } : null;
   }
 
-  async decryptConnection(apiId: string, principal: string, row: { iv: string; ct: string }): Promise<ApiTokens> {
-    return JSON.parse(await decryptSecret(await this.secrets.key(), connectionAad(apiId, principal), row)) as ApiTokens;
+  async decryptConnection(apiId: string, principal: string, row: SealedValue): Promise<ApiTokens> {
+    return JSON.parse(await this.keyring.open("secrets", connectionAad(apiId, principal), row)) as ApiTokens;
   }
 
   hasConnectionSync(apiId: string, principal: string): boolean {
@@ -307,19 +307,20 @@ export class PageApiStore {
 
   /** Encrypt tokens for storage (async: do it before the checks and the synchronous write). */
   async sealConnection(apiId: string, principal: string, tokens: ApiTokens): Promise<SealedConnection> {
-    const sealed = await encryptSecret(await this.secrets.key(), connectionAad(apiId, principal), JSON.stringify(tokens));
+    const sealed = await this.keyring.seal("secrets", connectionAad(apiId, principal), JSON.stringify(tokens));
     return { ...sealed, expiresAt: tokens.expiresAt, scopes: tokens.scopes };
   }
 
   writeConnectionSync(apiId: string, principal: string, sealed: SealedConnection): void {
     const now = new Date().toISOString();
     this.sql.exec(
-      `INSERT INTO _api_connections (api_id, principal, iv, ct, expires_at, scopes_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(api_id, principal) DO UPDATE SET iv = excluded.iv, ct = excluded.ct,
+      `INSERT INTO _api_connections (api_id, principal, key_id, iv, ct, expires_at, scopes_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(api_id, principal) DO UPDATE SET key_id = excluded.key_id, iv = excluded.iv, ct = excluded.ct,
          expires_at = excluded.expires_at, scopes_json = excluded.scopes_json, updated_at = excluded.updated_at`,
       apiId,
       principal,
+      sealed.keyId,
       sealed.iv,
       sealed.ct,
       sealed.expiresAt,

@@ -31,6 +31,8 @@ import {
   type PrincipalType,
   type QuotaLease,
   type TemplateVisibility,
+  type OrgEncryptionConfig,
+  type OrgEncryptionSetInput,
   type OrgOverview,
   type UsageEvent,
   type UsageMetric,
@@ -44,6 +46,14 @@ import {
 import type { Env } from "../env.ts";
 import { preserveFlamingoErrors } from "./rpc-errors.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
+import {
+  databaseKeyHolder,
+  ORG_ENCRYPTION_TABLES_SQL,
+  OrgKeyService,
+  type GeneratedDataKey,
+  type UnwrappedDataKey,
+  type WrappedDataKey,
+} from "./org-encryption.ts";
 
 export interface VerifiedCredential {
   orgId: string;
@@ -136,8 +146,22 @@ const DEFAULT_STORAGE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
  * OIDC IdP configs, org-wide quota leasing to DatabaseDOs, and immutable usage ledger.
  */
 export class OrgDO extends DurableObject<Env> {
+  private readonly keys: OrgKeyService;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.keys = new OrgKeyService({
+      sql: ctx.storage.sql,
+      env,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      orgId: () => this.getMetaOrThrow().org_id,
+      recordAuditSync: ({ action, actor, details }) => {
+        const meta = this.getMetaOrThrow();
+        this.recordAuditSync({ action, resourceType: "org", resourceId: meta.org_id, resourceName: meta.name, actor, details });
+      },
+      scheduleRewraps: (at) => this.scheduleAlarm(at),
+      database: (databaseId) => databaseKeyHolder(env, this.getMetaOrThrow().org_id, databaseId),
+    });
     ctx.blockConcurrencyWhile(async () => {
       // One transaction, so the one-time renames and their data rewrite land together.
       this.ctx.storage.transactionSync(() => {
@@ -315,6 +339,7 @@ export class OrgDO extends DurableObject<Env> {
             seeded_at TEXT NOT NULL
           );
         `);
+        this.ctx.storage.sql.exec(ORG_ENCRYPTION_TABLES_SQL);
         // `import_token`: set while a copy fills the database; NULL once it is ready.
         addMissingColumns(this.ctx.storage.sql, [
           ["_databases", "import_token", "TEXT"],
@@ -2397,11 +2422,49 @@ export class OrgDO extends DurableObject<Env> {
     return { extensions, seededDefaults };
   }
 
+  /* ----------------------------- Encryption Keys ----------------------------- */
+
+  /** The organization's encryption configuration (`issuer`: this deployment's workload identity issuer). */
+  async getEncryption(issuer: string): Promise<OrgEncryptionConfig> {
+    return this.keys.configSync(issuer);
+  }
+
+  async setEncryption(input: { config: OrgEncryptionSetInput; issuer: string; actor: AuditActor }): Promise<OrgEncryptionConfig> {
+    return this.keys.set(input.config, input.issuer, input.actor);
+  }
+
+  async removeEncryption(input: { issuer: string; actor: AuditActor }): Promise<OrgEncryptionConfig> {
+    return this.keys.remove(input.issuer, input.actor);
+  }
+
+  /** A new data key for one of this organization's databases, wrapped by its current provider. */
+  async generateDataKey(input: { databaseId: string; keyId: string }): Promise<GeneratedDataKey> {
+    return this.keys.generateDataKey(input.databaseId, input.keyId);
+  }
+
+  async unwrapDataKey(input: { databaseId: string; keyId: string; wrapped: WrappedDataKey }): Promise<UnwrappedDataKey> {
+    return this.keys.unwrapDataKey(input.databaseId, input.keyId, input.wrapped);
+  }
+
+  /** Move a database's data keys to the current provider now (the fan-out does it for every database). */
+  async rewrapDatabaseKeys(databaseId: string): Promise<{ rewrapped: number }> {
+    return this.keys.rewrapDatabase(databaseId);
+  }
+
+  /** Set the alarm for `at` unless it is already set earlier. */
+  private async scheduleAlarm(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || at < current) await this.ctx.storage.setAlarm(at);
+  }
+
   async alarm(): Promise<void> {
     // Prune expired OAuth tokens and single-use PKCE authorization codes.
     const now = Date.now();
     this.ctx.storage.sql.exec("DELETE FROM _oauth_tokens WHERE expires_at < ?", now);
     this.ctx.storage.sql.exec("DELETE FROM _oauth_auth_codes WHERE expires_at < ?", now);
+    // Move databases to the organization's current key provider, a batch at a time.
+    const next = await this.keys.runDueRewraps(now);
+    if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now()));
   }
 }
 

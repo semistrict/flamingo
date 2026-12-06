@@ -43,6 +43,8 @@ export default defineConfig((ctx) => ({
       ),
       SESSION_SECRET: bindings.secret(),
       SECRETS_KEY: bindings.secret(),
+      // RS256 private key (PKCS#8 PEM) for workload identity tokens (customer-managed encryption keys).
+      WORKLOAD_IDENTITY_KEY: bindings.secret(),
       // ML-DSA-65 origin key seed (`bqs_...`), published in `/.well-known/bouncer.json`.
       BOUNCER_ORIGIN_SEED: bindings.secret(),
       // Org bootstrap without Bouncer, for local development and end-to-end tests only.

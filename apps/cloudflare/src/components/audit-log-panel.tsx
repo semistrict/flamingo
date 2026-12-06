@@ -41,6 +41,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "folder.delete": "Deleted folder",
   "org.theme.set": "Updated theme",
   "org.theme.reset": "Reset theme",
+  "org.encryption.set": "Set encryption key",
+  "org.encryption.remove": "Removed encryption key",
   "api_key.create": "Created API key",
   "api_key.revoke": "Revoked API key",
   "agent.register": "Registered agent",
