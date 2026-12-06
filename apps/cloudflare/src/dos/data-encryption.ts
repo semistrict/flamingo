@@ -1,4 +1,4 @@
-import type { KeyProviderId } from "@flamingo/protocol";
+import { FlamingoError, type KeyProviderId } from "@flamingo/protocol";
 import { ColumnCodec, ENCRYPTED_TABLES, type DataCodec } from "./data-codec.ts";
 import type { DatabaseKeyring } from "./database-keyring.ts";
 import type { MetaAccess } from "./database-key-material.ts";
@@ -122,6 +122,29 @@ export class DataEncryption {
     return this.encryptsSync() ? this.#keyring.prepareAll() : null;
   }
 
+  /* ----------------------------- Rolling back ----------------------------- */
+
+  /**
+   * Refuse to roll back to a checkpoint taken before this database started encrypting its data.
+   * A rollback restores the whole database as it was, so it would bring back the encryption flag
+   * unset, the data key under the provider of the time, and every value in plaintext: a database
+   * serving and writing plaintext without its organization's key. Decided from the database's
+   * state now (the restore cannot have undone it yet) and what the checkpoint recorded when its
+   * bookmark was taken: `encryptingThen` (`null` when it recorded nothing, i.e. it predates the
+   * record, which counts as before).
+   */
+  assertRestorableSync(checkpointId: string, encryptingThen: boolean | null): void {
+    if (!this.encryptsSync() || encryptingThen === true) return;
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Checkpoint '${checkpointId}' was taken before this database started encrypting its data; rolling back to it would bring its data back unencrypted.`,
+      {
+        details: { checkpointId, reason: "checkpoint_before_encryption" },
+        hint: "Roll back to a checkpoint taken since the database started encrypting its data, or write the documents you need back by hand.",
+      },
+    );
+  }
+
   /* ----------------------------- Re-encrypting existing rows ----------------------------- */
 
   /** Whether rows written before the database encrypted its data are still being re-encrypted. */
@@ -144,11 +167,6 @@ export class DataEncryption {
       return !this.pendingSync();
     }
     return this.#objects().migrateBatch();
-  }
-
-  /** Start re-encrypting from the beginning (e.g. a rollback restored older rows). */
-  restartMigrationSync(): void {
-    if (this.encryptsSync()) this.#meta.set(META.migration, JSON.stringify({ table: 0, after: 0 } satisfies MigrationCursor));
   }
 
   /**

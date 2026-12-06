@@ -433,19 +433,40 @@ describe("record data encryption", () => {
     expect(((await dbStub.getRecord(org.owner, "notes/n1")) as RecordEnvelope | null)?.data).toEqual({ text: CANARY });
   });
 
-  it("rolls back across the moment encryption was turned on without leaving plaintext or a stale index", async () => {
+  it("refuses to roll back to a checkpoint from before it encrypted its data, and rolls back to later ones encrypted", async () => {
     const org = await setupOrg("rollback");
     const { dbStub } = await org.createDatabase("rollback");
     await dbStub.rulesApply(org.owner, ORDER_RULES);
     await dbStub.createRecord(org.owner, "orders", { status: "open", note: CANARY }, { id: "a" });
-    const checkpoint = await dbStub.createCheckpoint(org.owner, "plaintext days");
+    const plaintextDays = await dbStub.createCheckpoint(org.owner, "plaintext days");
 
     await turnOnCustomerKey(org);
     await drainAlarms(dbStub);
+    const encrypted = await dbStub.createCheckpoint(org.owner, "encrypted");
     await dbStub.updateRecord(org.owner, "orders/a", { status: "closed" });
     await dbStub.createRecord(org.owner, "orders", { status: "open", note: "after" }, { id: "b" });
 
-    await dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId);
+    // Rolling back to the plaintext checkpoint would restore the data unencrypted: refused, nothing changes.
+    const refused = await rejection(dbStub.rollbackToCheckpoint(org.owner, plaintextDays.checkpointId));
+    expect(refused).toMatchObject({ code: "INVALID_QUERY", details: { checkpointId: plaintextDays.checkpointId, reason: "checkpoint_before_encryption" } });
+    expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 2 }]);
+    expect(((await dbStub.getRecord(org.owner, "orders/a")) as RecordEnvelope | null)?.data).toMatchObject({ status: "closed" });
+    // A checkpoint that recorded nothing (taken before checkpoints recorded it) counts as from before.
+    await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec("UPDATE _checkpoints SET encrypts_data = NULL WHERE checkpoint_id = ?", encrypted.checkpointId),
+    );
+    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, encrypted.checkpointId))).toMatchObject({ code: "INVALID_QUERY" });
+    await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec("UPDATE _checkpoints SET encrypts_data = 1 WHERE checkpoint_id = ?", encrypted.checkpointId),
+    );
+
+    // The organization going back to the platform key changes nothing: the database still encrypts.
+    await org.mcp("org_encryption_remove");
+    await runRewraps(org.orgStub);
+    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, plaintextDays.checkpointId))).toMatchObject({ code: "INVALID_QUERY" });
+
+    // A checkpoint taken since it encrypts restores, encrypted, with a current index.
+    await dbStub.rollbackToCheckpoint(org.owner, encrypted.checkpointId);
     expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 1 }]);
     const open = (await dbStub.queryRecords(org.owner, q({ collection: "orders", where: { status: "open" }, explain: true }))) as QueryResponse;
     expect([open.records.map((r) => [r.id, r.data.note]), open.explain?.indexUsed]).toEqual([[["a", CANARY]], "idx_entries_col_field(status)"]);

@@ -73,7 +73,9 @@ A database starts encrypting its data when its data key is first wrapped by your
 - Files are re-encrypted after the rows: each is copied to a new object under its own key, the database switches to it, and the old object is deleted a minute later (requests already reading it can finish). An interrupted batch is retried; nothing is lost. The site's screenshot is deleted and taken again, encrypted, the next time it is shown.
 - `org_encryption_get` shows `status: "encrypting"` and `dataEncryption.pending`: each database still re-encrypting, with `remainingRows` (rows still to re-encrypt, each file counting as one) and the `lastError` of its last attempt (for example when your key refused). When every database is done, `status` is `"active"`.
 
-Encryption is permanent for a database: if your organization goes back to the platform key with `org_encryption_remove`, its data key is rewrapped under the platform key and its data stays encrypted. Restoring a checkpoint taken before encryption was turned on restores its documents encrypted, and rebuilds the index to match.
+Encryption is permanent for a database: if your organization goes back to the platform key with `org_encryption_remove`, its data key is rewrapped under the platform key and its data stays encrypted.
+
+**Rollbacks stop at the moment encryption was turned on.** A rollback (`database_rollback`) restores the whole database as it was at the checkpoint, so a checkpoint taken before the database started encrypting would bring its data back unencrypted. Each checkpoint records whether the database encrypted its data when it was taken, and a database that encrypts its data refuses to roll back to one that did not (`INVALID_QUERY`, `details: { checkpointId, reason: "checkpoint_before_encryption" }`); checkpoints taken before checkpoints recorded this count as taken before. Roll back to a checkpoint taken since, or write the documents you need back by hand. Rolling back to a checkpoint taken since works as usual, under the data key of the time ([checkpoints and old keys](#rotation)).
 
 ## Set up your own AWS KMS key
 

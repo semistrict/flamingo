@@ -109,6 +109,14 @@ export class ScheduledTasks {
   }
 
   /**
+   * Arm the alarm for the soonest task, if any (on start: the alarm is not part of the stored
+   * data, so storage restored to a point in time may hold due tasks and no alarm).
+   */
+  async resume(): Promise<void> {
+    await this.#arm();
+  }
+
+  /**
    * Stop arming the object's alarm (tests): the runtime then never runs tasks on its own, and the
    * test runs them, deterministically, through the alarm handler.
    */
