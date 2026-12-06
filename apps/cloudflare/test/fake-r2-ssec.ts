@@ -105,6 +105,8 @@ export const fakeSsec = {
     proto.put = async function (this: R2Bucket, key: string, value: Parameters<R2Bucket["put"]>[1], options?: R2PutOptions) {
       const hex = toHex(options?.ssecKey);
       const stored = await original.put.call(this, key, value, withoutKey(options));
+      // A precondition failed: nothing was stored.
+      if (stored === null) return stored;
       if (hex === null) keys.delete(key);
       else keys.set(key, hex);
       writes.push({ objectKey: key, key: hex });

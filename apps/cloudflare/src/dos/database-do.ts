@@ -175,7 +175,7 @@ import {
   type NewObject,
 } from "./database-objects.ts";
 import { contentCacheControl, PLAIN_DOWNLOAD_CACHE_CONTROL } from "../content-cache.ts";
-import type { AssetTarget } from "../asset-urls.ts";
+import { notAwaitingUploadError, type AssetTarget } from "../asset-urls.ts";
 import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow, type StoredRecord } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
@@ -2729,13 +2729,8 @@ export class DatabaseDO extends DurableObject<Env> {
   ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number; cacheControl: string }> {
     this.getMetaOrThrow();
     const row = this.assetRowSync(target);
-    if (!row || (purpose === "upload" && row.status !== "staging")) {
-      throw new FlamingoError(
-        "NOT_FOUND",
-        purpose === "upload" ? "This file is not awaiting an upload (it expired, or was uploaded already)." : "File not found.",
-        { hint: purpose === "upload" ? "Create a new upload intent (assets_upload with sizeBytes)." : undefined },
-      );
-    }
+    if (purpose === "upload" && row?.status !== "staging") throw notAwaitingUploadError();
+    if (!row) throw new FlamingoError("NOT_FOUND", "File not found.");
     return {
       ref: await this.objects.ref(row),
       contentType: row.mime_type,

@@ -1,5 +1,5 @@
 import type { AssetStore } from "@flamingo/core";
-import type { StoredObjectRef } from "@flamingo/protocol";
+import { FlamingoError, type StoredObjectRef } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 import { sealJson, unsealJson } from "./sealed.ts";
 
@@ -108,6 +108,16 @@ export async function assetUploadUrl(
     headers,
     expiresAt: new Date(exp).toISOString(),
   };
+}
+
+/**
+ * An upload URL for a file that no longer awaits its upload: it expired, or its bytes were stored
+ * already (a file's object is written once; an upload can never replace it).
+ */
+export function notAwaitingUploadError(): FlamingoError {
+  return new FlamingoError("NOT_FOUND", "This file is not awaiting an upload (it expired, or was uploaded already).", {
+    hint: "Create a new upload intent (assets_upload with sizeBytes).",
+  });
 }
 
 export async function readAssetDownloadToken(env: Env, token: string): Promise<AssetToken | null> {

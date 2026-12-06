@@ -95,11 +95,22 @@ export interface AssetStore {
     body: ReadableStream | ArrayBuffer | Uint8Array | string,
     options: { contentType: string; sizeBytes?: number },
   ): Promise<StoredObjectInfo>;
+  /**
+   * Store the object only if none exists under its name (atomically: of concurrent writes at most
+   * one succeeds); `null` when one does, and nothing is stored. Same body rules as {@link put}.
+   */
+  create(
+    ref: StoredObjectRef,
+    body: ReadableStream | ArrayBuffer | Uint8Array | string,
+    options: { contentType: string; sizeBytes?: number },
+  ): Promise<StoredObjectInfo | null>;
   /** Delete objects by key (a missing object is not an error; deleting needs no key). */
   delete(objectKeys: string[]): Promise<void>;
   /**
    * A URL to upload the object directly to storage, or `null` when the store cannot sign one: not
    * configured, or the object is stored under a customer key (signing would hand the key out).
+   * Like {@link create}, the URL only creates the object: once one exists, it cannot replace it.
+   * The returned `headers` must be sent exactly.
    */
   presignPut(
     ref: StoredObjectRef,

@@ -681,6 +681,58 @@ describe("file encryption", () => {
     expect((await download(await downloadUrl(dbStub, org.owner, "files/r", "file"))).text).toBe(`first ${CANARY}`);
   });
 
+  it("never lets an upload URL change a file's bytes once uploaded, even one racing the commit", async () => {
+    for (const org of [await encryptingOrg("race-commit-enc"), await setupOrg("race-commit-plain")]) {
+      const { databaseId, dbStub } = await org.createDatabase("race");
+      const first = enc.encode(`first ${CANARY}`);
+      const intent = (await dbStub.createAssetIntent(org.owner, { filename: "f.html", mimeType: "text/plain", sizeBytes: first.byteLength })) as AssetIntentResponse;
+      const upload = (body: Uint8Array<ArrayBuffer>) =>
+        SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body });
+      expect((await upload(first)).status).toBe(200);
+
+      // The same URL again, with other bytes of the same size: it passes the "awaiting its upload"
+      // check, and the record commits while its body streams in.
+      const [row] = await assetRows(dbStub);
+      const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
+      const put = proto.put;
+      proto.put = async function (this: R2Bucket, key: string, ...rest: unknown[]) {
+        if (key === row!.object_key) {
+          proto.put = put;
+          const stub = env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId));
+          await stub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "r" });
+        }
+        return (put as (...a: unknown[]) => Promise<R2Object>).call(this, key, ...rest);
+      } as R2Bucket["put"];
+      let res: Response;
+      try {
+        res = await upload(enc.encode(`other ${CANARY}`));
+      } finally {
+        proto.put = put;
+      }
+      expect([res.status, (JSON.parse(await res.text()) as { error: { code: string } }).error.code]).toEqual([404, "NOT_FOUND"]);
+      expect((await download(await downloadUrl(dbStub, org.owner, "files/r", "file"))).text).toBe(`first ${CANARY}`);
+      // Once committed, the URL is refused up front.
+      expect((await upload(enc.encode(`later ${CANARY}`))).status).toBe(404);
+      expect((await download(await downloadUrl(dbStub, org.owner, "files/r", "file"))).text).toBe(`first ${CANARY}`);
+    }
+  });
+
+  it("binds a direct upload URL to creating the object, so it cannot replace an uploaded file", async () => {
+    const presigner = new AssetPresigner({
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      bucket: "flamingo-assets",
+      accessKeyId: "AKIDEXAMPLE",
+      secretAccessKey: "secret",
+    });
+    const signed = await new R2AssetStore(env.ASSETS_BUCKET, presigner).presignPut(
+      { objectKey: "orgs/o/dbs/d/assets/a", encryption: null },
+      { contentType: "text/plain", contentLength: 3 },
+    );
+    expect(signed!.headers).toMatchObject({ "If-None-Match": "*" });
+    // The condition is signed: a request without it (which could overwrite) fails the signature.
+    expect(new URL(signed!.url).searchParams.get("X-Amz-SignedHeaders")!.split(";")).toContain("if-none-match");
+  });
+
   it("refuses to roll back to a checkpoint taken before re-encryption finished, whose rows name deleted plaintext objects", async () => {
     const org = await setupOrg("rollback-reencrypting");
     const { databaseId, dbStub } = await org.createDatabase("rollback");

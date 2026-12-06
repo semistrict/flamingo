@@ -336,6 +336,9 @@ export class AssetPresigner {
     const headers: Record<string, string> = {
       "Content-Type": params.contentType,
       "Content-Length": String(params.contentLength),
+      // Create-only, and signed (a request without it fails the signature): once the object exists,
+      // a repeated upload cannot replace the bytes the database verified when the file was committed.
+      "If-None-Match": "*",
     };
 
     const signed = await this.aws.sign(
