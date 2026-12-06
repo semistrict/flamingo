@@ -19,13 +19,15 @@ await db.collection("posts").create({
 
 - Files under **1 MiB** upload in a single request (`POST /v1/orgs/:orgId/dbs/:dbId/assets/upload`).
 - Larger files (up to **5 GiB**) use a 2-phase presigned upload (`createAssetIntent` → direct `PUT` → attach `{ "$asset": "ast_..." }` to a record).
-- Identical content (matching SHA-256 hash) is automatically deduplicated.
+- Identical content (matching SHA-256 hash) is automatically deduplicated. For a 2-phase upload the hash is the one you declare in `createAssetIntent`; Flamingo does not check it against the bytes you upload.
+- An upload URL stores the file once: send the returned `uploadHeaders` exactly (a direct storage URL includes `If-None-Match: *`). Once the file is uploaded, the URL cannot replace it, even before the file is attached to a record; to change a file, upload a new one.
+- Unreferenced files are deleted one hour after the last record referencing them stops doing so. A rollback (`database_rollback`) restores records but not files: rolling back past that point brings back a reference to a file that is gone (downloads answer `NOT_FOUND`).
 
 ### Files in a database encrypted with your organization's key
 
 A database whose data your own KMS key protects ([encryption](/docs/encryption)) also stores its files under that key: each file gets its own key, derived from the database's data key, and object storage cannot return a file's contents without it. This covers every file (uploaded, awaiting commit, or unreferenced), hosted page files, and the console's preview image of the site.
 
-- Uploads and downloads go through Flamingo instead of straight to object storage (a direct URL would hand out the file's key). The URLs you get look the same and are used the same way; downloads support `Range` and conditional (`If-None-Match`, `If-Match`) requests as before.
+- Uploads and downloads go through Flamingo instead of straight to object storage (a direct URL would hand out the file's key). The URLs you get look the same and are used the same way; downloads support `Range` (with `If-Range`) and conditional (`If-None-Match`, `If-Match`) requests as before.
 - Files are limited to **100 MB** (100,000,000 bytes), the largest request body the hosting platform accepts on every plan. A larger `createAssetIntent` fails up front with `ASSET_TOO_LARGE`.
 - Once access to your key is revoked, downloads, uploads and pages fail with `ENCRYPTION_KEY_ACCESS_DENIED` and serve nothing. Browsers are told to check back on every use (`Cache-Control: private, no-cache`; a page that asks for `no-store` keeps it), so no cached copy outlives the revocation; the `ETag` keeps that check cheap (`304`).
 - File names in storage (which contain the organization, database and file ids), sizes, content types and SHA-256 hashes stay readable.

@@ -309,6 +309,7 @@ export interface ResolvedSitePage {
   cacheControl: string;
   /** Whether the database encrypts its data (its other responses are cached accordingly). */
   encryptsData: boolean;
+  /** Changes whenever the page's content can (a hash of its document's data). */
   etag: string;
   hideChrome?: boolean;
   themeMode?: PageThemeMode;
@@ -4835,7 +4836,9 @@ export class DatabaseDO extends DurableObject<Env> {
     const route = typeof data.route === "string" ? data.route : cleanRoute;
     const encryptsData = this.dataEncryption.encryptsSync();
     const cacheControl = contentCacheControl(encryptsData, sanitizePrivateCacheControl(data.cacheControl));
-    const etag = `"v${matchedRec.version}-${matchedRec.id}"`;
+    // From everything the response is made of (a page backed by a file names it, and a file's
+    // bytes never change): a version number would not do, since a rollback can reuse one.
+    const etag = `"p-${(await sha256Hex(JSON.stringify(data))).slice(0, 32)}"`;
 
     const hideChrome = data.hideChrome === true;
     const themeMode: PageThemeMode | undefined =

@@ -396,7 +396,7 @@ export const FLAMINGO_COMMANDS = [
     name: "database_rollback",
     title: "Rollback to Checkpoint",
     description:
-      "Restore a DatabaseDO to a previously captured PITR checkpoint bookmark. A database that encrypts its data with its organization's own key refuses checkpoints taken before it started encrypting (they would restore its data unencrypted).",
+      "Restore a DatabaseDO to a previously captured PITR checkpoint bookmark: its documents, rules, roles and other SQLite state, but not the files in object storage. A file whose last reference was removed after the checkpoint has its object deleted an hour later, so a rollback past that restores the reference without the file (downloads answer NOT_FOUND). A database that encrypts its data with its organization's own key refuses checkpoints taken before it started encrypting, or before it finished re-encrypting what it held (they would restore its data unencrypted, or name files deleted since).",
     requiredScopes: ["db:manage"],
     input: z.object({
       databaseId,

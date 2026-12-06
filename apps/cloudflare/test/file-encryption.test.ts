@@ -260,6 +260,20 @@ describe("file encryption", () => {
         headIfMatchFails: (await SELF.fetch(url, { method: "HEAD", headers: { "If-Match": '"other"' } })).status,
         headIfNoneMatch: (await SELF.fetch(url, { method: "HEAD", headers: { "If-None-Match": etag } })).status,
       };
+      // If-Range: the range only while the validator still matches (strongly, or the exact
+      // Last-Modified date); otherwise the whole, current object.
+      const ifRange = async (validator: string, rangeHeader = "bytes=2-5") => {
+        const res = await download(url, { Range: rangeHeader, "If-Range": validator });
+        return [res.status, res.text];
+      };
+      const ifRangeCases = {
+        etagMatches: await ifRange(etag),
+        etagStale: await ifRange('"stale"'),
+        weakEtag: await ifRange(`W/${etag}`),
+        dateMatches: await ifRange(lastModified),
+        dateEarlier: await ifRange(earlier),
+        staleBeyondEnd: await ifRange('"stale"', "bytes=16-"),
+      };
       const beyond = await download(url, { Range: "bytes=16-" });
       // An empty file: no range can be satisfied, and HTTP answers 416 rather than a server error.
       const emptyId = await intentUpload(dbStub, org.owner, "empty.txt", new Uint8Array(new ArrayBuffer(0)));
@@ -283,6 +297,7 @@ describe("file encryption", () => {
         head: [head.status, head.headers.get("Content-Length"), await head.text()],
         cacheControl: [full, range, notModified].map((r) => r.headers.get("Cache-Control")),
         conditional,
+        ifRange: ifRangeCases,
         beyond: [beyond.status, beyond.text, beyond.headers.get("Content-Range")],
         empty: [empty.status, empty.text, empty.headers.get("Content-Range")],
         emptyWhole: [emptyWhole.status, emptyWhole.text, emptyWhole.headers.get("Content-Length")],
@@ -322,6 +337,14 @@ describe("file encryption", () => {
         preconditionBeforeRange: 412,
         headIfMatchFails: 412,
         headIfNoneMatch: 304,
+      },
+      ifRange: {
+        etagMatches: [206, "2345"],
+        etagStale: [200, "0123456789abcdef"],
+        weakEtag: [200, "0123456789abcdef"],
+        dateMatches: [206, "2345"],
+        dateEarlier: [200, "0123456789abcdef"],
+        staleBeyondEnd: [200, "0123456789abcdef"],
       },
       beyond: [416, "", "bytes */16"],
       empty: [416, "", "bytes */0"],
@@ -418,6 +441,32 @@ describe("file encryption", () => {
       preview: Array(2).fill("private, max-age=300, stale-while-revalidate=3600"),
       previewNotModified: [304, "private, max-age=300, stale-while-revalidate=3600"],
     });
+  });
+
+  it("gives a hosted page a new ETag whenever its content can change, even at a version a rollback reused", async () => {
+    const org = await setupOrg("page-etag");
+    const { databaseId, dbStub } = await org.createDatabase("etag");
+    const write = (body: string) =>
+      dbStub.updateRecord(org.owner, "flamingo:pages/notes", { route: "/notes", contentType: "text/plain", body });
+    await dbStub.createRecord(org.owner, "flamingo:pages", { route: "/notes", contentType: "text/plain", body: "one" }, { id: "notes" });
+    const checkpoint = await dbStub.createCheckpoint(org.owner, "one");
+    await write("two");
+    const token = await mintSandboxToken(env, org.owner, databaseId);
+    const page = async (headers: Record<string, string> = {}) => {
+      const res = await SELF.fetch(`${ORIGIN}/sandbox/${token}/notes`, { headers });
+      return { status: res.status, text: await res.text(), etag: res.headers.get("ETag")! };
+    };
+    const two = await page();
+    expect(two.text).toBe("two");
+
+    // Back to "one", then written again: the page is at the version "two" had, with other content.
+    await dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId);
+    await write("three");
+    const revalidated = await page({ "If-None-Match": two.etag });
+    expect([revalidated.status, revalidated.text]).toEqual([200, "three"]);
+    expect(revalidated.etag).not.toBe(two.etag);
+    // Unchanged content still revalidates.
+    expect((await page({ "If-None-Match": revalidated.etag })).status).toBe(304);
   });
 
   it("never hands out a direct storage URL for an encrypting database, even with presigning credentials", async () => {
