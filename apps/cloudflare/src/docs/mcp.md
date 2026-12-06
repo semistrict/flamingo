@@ -93,7 +93,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | Tool | Purpose |
 | :--- | :--- |
 | `assets_upload` | Upload a `<1 MiB` file directly and receive `{ assetId }` |
-| `assets_intent` | Mint a presigned upload URL for larger files (up to 5 GiB) |
+| `assets_intent` | Mint an upload URL for larger files (up to 5 GiB; 100 MB in a database encrypted with your organization's key) |
 | `assets_read_text` | Read line slices or search matches inside a text `$asset` (HTML, JS, CSS, JSON, Markdown, SVG) |
 | `assets_edit` | Atomically apply exact find/replace edits to a text `$asset` (fails cleanly on missing or ambiguous targets unless `replaceAll: true`) |
 | `pages_preview` | Render a saved `flamingo:pages` route or inline draft HTML in headless Chromium (`device`: `desktop`/`mobile`/`mobile-landscape`/`tablet`/`tablet-landscape`, `colorScheme`: `dark` default or `light`) and return a PNG screenshot, `contentHeight`, console logs, uncaught `pageErrors`, and failed/blocked requests |

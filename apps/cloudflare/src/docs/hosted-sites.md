@@ -70,6 +70,8 @@ Over MCP, a stock agent does the exact same thing with `assets_upload` + `record
 
 Link between pages and files with **relative** URLs (`./app.js`, `../styles.css`): the sandbox serves your site from its own path.
 
+In a database encrypted with your organization's key ([encryption](/docs/encryption)), page files are stored under that key like every other file (each page file is a file, so at most 100 MB). The site is served exactly the same way; once access to the key is revoked, its pages fail with `ENCRYPTION_KEY_ACCESS_DENIED` instead of being served.
+
 ### 2. Patch Live Code Surgically with `assets_edit`
 
 Once `app.js` or `index.html` is stored as an `$asset`, your agent never needs to regenerate or re-upload the entire file to make a small change:

@@ -7,6 +7,7 @@ import {
 } from "@flamingo/protocol";
 import { clearIdentityValues, extractAssetIds, extractDbRefs, stripSecrets } from "@flamingo/core";
 import type { ColumnCodec } from "./data-codec.ts";
+import type { DatabaseObjects } from "./database-objects.ts";
 import type { RecordStore } from "./record-store.ts";
 
 /**
@@ -80,13 +81,13 @@ export function assertTemplateCopyable(records: RecordStore, databaseId: string)
 /**
  * The documents after `cursor` (a document path; `null` = from the start), in path order, ready to
  * copy: secrets stripped (they are sealed to this database and never leave it) and `$identity`
- * values cleared, with the committed files they reference.
+ * values cleared, with the committed files they reference (and the keys to read their objects).
  */
-export function readCopyPage(
+export async function readCopyPage(
   records: RecordStore,
-  assets: { sql: SqlStorage; filenames: ColumnCodec },
+  assets: CopyAssetSource,
   cursor: string | null,
-): DatabaseCopyPage {
+): Promise<DatabaseCopyPage> {
   const rows = records.pageSync(cursor ?? "", COPY_PAGE_RECORDS);
 
   const page: DatabaseCopyPage["records"] = [];
@@ -103,31 +104,45 @@ export function readCopyPage(
   const morePages = page.length < rows.length || rows.length === COPY_PAGE_RECORDS;
   return {
     records: page,
-    assets: readReferencedAssets(assets, page),
+    assets: await readReferencedAssets(assets, page),
     clearedIdentities,
     nextCursor: morePages ? rows[page.length - 1]!.record.path : null,
   };
 }
 
-function readReferencedAssets(
-  assets: { sql: SqlStorage; filenames: ColumnCodec },
-  records: DatabaseCopyPage["records"],
-): DatabaseCopyAsset[] {
+/** Where a copy's files come from: the source's file rows, and how to read their objects. */
+export interface CopyAssetSource {
+  sql: SqlStorage;
+  filenames: ColumnCodec;
+  objects: Pick<DatabaseObjects, "ref">;
+}
+
+async function readReferencedAssets(assets: CopyAssetSource, records: DatabaseCopyPage["records"]): Promise<DatabaseCopyAsset[]> {
   const ids = [...new Set(records.flatMap((r) => extractAssetIds(r.data)))];
   if (ids.length === 0) return [];
-  return assets.sql
-    .exec<{ id: string; object_key: string; filename: SqlStorageValue; mime_type: string; size_bytes: number; sha256: string | null }>(
-      `SELECT id, object_key, filename, mime_type, size_bytes, sha256 FROM _assets
+  const rows = assets.sql
+    .exec<{
+      id: string;
+      object_key: string;
+      object_key_id: string | null;
+      filename: SqlStorageValue;
+      mime_type: string;
+      size_bytes: number;
+      sha256: string | null;
+    }>(
+      `SELECT id, object_key, object_key_id, filename, mime_type, size_bytes, sha256 FROM _assets
        WHERE status IN ('committed', 'staged_verified') AND id IN (SELECT value FROM json_each(?))`,
       JSON.stringify(ids),
     )
-    .toArray()
-    .map((a) => ({
+    .toArray();
+  return Promise.all(
+    rows.map(async (a) => ({
       id: a.id,
-      objectKey: a.object_key,
+      object: await assets.objects.ref(a),
       filename: assets.filenames.decodeText(a.id, a.filename) ?? "",
       mimeType: a.mime_type,
       sizeBytes: Number(a.size_bytes),
       sha256: a.sha256,
-    }));
+    })),
+  );
 }

@@ -20,12 +20,13 @@ import { cloneDatabase } from "../src/copies.ts";
 import { fakeAws } from "./fake-aws.ts";
 import {
   advanceKeyringClock,
-  customerKey,
   drainAlarms,
+  encryptingOrg,
   type DbStub,
   ORIGIN,
   rejection,
   setupOrg,
+  turnOnCustomerKey,
   useFakeAws,
 } from "./encryption-helpers.ts";
 
@@ -80,22 +81,6 @@ function findInStorage(dbStub: DbStub, needle: string) {
 /** How the canary-free columns ended up: columns that are not allowed to hold it, but do. */
 async function leaks(dbStub: DbStub) {
   return (await findInStorage(dbStub, CANARY)).filter((c) => !PLAINTEXT_COLUMNS.has(c));
-}
-
-/** An organization using a customer key from the start (its new databases encrypt their data). */
-async function encryptingOrg(label: string) {
-  const org = await setupOrg(label);
-  const { keyArn, roleArn } = await customerKey(org.orgId);
-  expect((await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn })).isError).toBe(false);
-  return { ...org, keyArn, roleArn };
-}
-
-/** Move a platform organization to a customer key and run the rewrap fan-out. */
-async function turnOnCustomerKey(org: Awaited<ReturnType<typeof setupOrg>>) {
-  const { keyArn, roleArn } = await customerKey(org.orgId);
-  expect((await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn })).isError).toBe(false);
-  await runDurableObjectAlarm(org.orgStub);
-  return { keyArn, roleArn };
 }
 
 /** The storage class SQLite keeps each document body in (`text` = plaintext, `blob` = sealed). */

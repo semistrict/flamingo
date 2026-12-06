@@ -269,8 +269,13 @@ export interface S3PresignConfig {
   region?: string;
 }
 
-export function buildAssetObjectKey(orgId: string, databaseId: string, assetId: string): string {
-  return `orgs/${orgId}/dbs/${databaseId}/assets/${assetId}`;
+/**
+ * Where a file is stored. An object stored under a customer key derived from a data key carries
+ * that key's id in its name (`keyId`), so re-encrypting a file writes a new object beside the old one.
+ */
+export function buildAssetObjectKey(orgId: string, databaseId: string, assetId: string, keyId: string | null = null): string {
+  const base = `orgs/${orgId}/dbs/${databaseId}/assets/${assetId}`;
+  return keyId === null ? base : `${base}.${keyId}`;
 }
 
 /** Web Crypto SHA-256 hex digest (Workers + Node compatible). */

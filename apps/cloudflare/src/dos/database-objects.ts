@@ -1,0 +1,321 @@
+import { createHmac } from "node:crypto";
+import { buildAssetObjectKey, type AssetStore } from "@flamingo/core";
+import { FlamingoError, MAX_ENCRYPTED_ASSET_BYTES, type ObjectEncryption, type StoredObjectRef } from "@flamingo/protocol";
+import type { Env } from "../env.ts";
+import { assetDownloadUrl, assetUploadUrl, type AssetUrlContext } from "../asset-urls.ts";
+import type { DatabaseKeyring, KeyScope } from "./database-keyring.ts";
+import type { MetaAccess } from "./database-key-material.ts";
+
+/**
+ * The objects a database owns in asset storage: its files (`$asset` objects in every state, which
+ * include hosted page files) and its site preview image. This module decides each object's name
+ * and the key it is stored under; every read and write goes through the {@link AssetStore} seam.
+ *
+ * A database that encrypts its data stores every new object with a customer-supplied key (R2
+ * SSE-C) unique to the object: HMAC-SHA-256 of the object's name under the `assets` subkey of a
+ * data key. One object's key opens nothing else, and without the data key nobody (Flamingo
+ * included) can derive it. Each file's row records the id of the data key its object is stored
+ * under (`_assets.object_key_id`; `NULL` = stored without a customer key), so plaintext objects,
+ * objects under older data keys and current ones coexist, and every read dispatches per object.
+ *
+ * Objects written before the database encrypted its data are re-encrypted by
+ * {@link DatabaseObjects.migrateBatch} (from the `encrypt_data` alarm task): each is copied to a
+ * new, encrypted object (its name carries the data key id), the row is switched to it in one
+ * transaction, and the old object is deleted after a grace period through a durable queue
+ * (`_object_deletes`). Interrupting at any point loses nothing: before the switch the old object
+ * is still the one in use (the copy is simply rewritten next time), after it the queue still
+ * holds the old object's deletion.
+ */
+
+export const OBJECT_TABLES_SQL = `
+  CREATE TABLE IF NOT EXISTS _object_deletes (
+    object_key TEXT PRIMARY KEY,
+    delete_after INTEGER NOT NULL
+  );
+`;
+
+export const OBJECT_COLUMN_MIGRATIONS = [["_assets", "object_key_id", "TEXT"]] as const;
+
+/** `"1"` while objects written before the database encrypted its data are still to re-encrypt. */
+const FILES_PENDING_META = "file_encryption";
+
+/** Files re-encrypted per batch at most… */
+const MIGRATION_BATCH_OBJECTS = 25;
+/** …stopping early once this much has been copied. */
+const MIGRATION_BATCH_BYTES = 256 * 1024 * 1024;
+/** How long a re-encrypted file's old object stays (requests already reading it can finish). */
+const REPLACED_OBJECT_GRACE_MS = 60_000;
+/**
+ * How long the old name of a file still awaiting its upload stays reserved: an upload URL minted
+ * before the switch may still write there (that upload then fails to commit, and is deleted).
+ */
+const PENDING_UPLOAD_GRACE_MS = 60 * 60_000;
+
+const OBJECT_KEY_INFO = "flamingo-object-v1\u0000";
+
+/** The customer key of one object: HMAC-SHA-256 of its name under an `assets` subkey. */
+export function deriveObjectKey(assetsSubkey: Uint8Array, objectKey: string): Uint8Array {
+  return new Uint8Array(createHmac("sha256", assetsSubkey).update(OBJECT_KEY_INFO + objectKey, "utf8").digest());
+}
+
+/** Where a database's site preview image is stored (with the data key id when stored under a customer key). */
+export function sitePreviewObjectKey(orgId: string, databaseId: string, keyId: string | null = null): string {
+  return `site-previews/${orgId}/${databaseId}${keyId === null ? "" : `.${keyId}`}.png`;
+}
+
+/** A file's row, as far as its object is concerned. */
+export type AssetObjectRow = {
+  object_key: string;
+  object_key_id: string | null;
+};
+
+/** An object to write, and the data key id to record for it. */
+export interface NewObject {
+  ref: StoredObjectRef;
+  keyId: string | null;
+}
+
+/** What re-encrypting files needs from the organization. */
+export interface OrgPreviewAccess {
+  /** Delete the database's site preview if it is stored without a customer key. */
+  dropPlaintextSitePreview(databaseId: string): Promise<void>;
+}
+
+export class DatabaseObjects {
+  readonly store: AssetStore;
+  readonly #env: Env;
+  readonly #sql: SqlStorage;
+  readonly #transactionSync: <T>(fn: () => T) => T;
+  readonly #meta: MetaAccess;
+  readonly #keyring: DatabaseKeyring;
+  readonly #encrypts: () => boolean;
+  readonly #scope: () => KeyScope;
+  readonly #scheduleDeletesSync: (at: number) => void;
+  readonly #org: (orgId: string) => OrgPreviewAccess;
+  readonly #hasSite: () => boolean;
+
+  constructor(deps: {
+    env: Env;
+    store: AssetStore;
+    sql: SqlStorage;
+    transactionSync<T>(fn: () => T): T;
+    meta: MetaAccess;
+    keyring: DatabaseKeyring;
+    /** Whether the database encrypts its data (`DataEncryption.encryptsSync`). */
+    encrypts(): boolean;
+    scope(): KeyScope;
+    /** Run {@link drainDeletes} at (or soon after) `at`. */
+    scheduleDeletesSync(at: number): void;
+    org(orgId: string): OrgPreviewAccess;
+    /** Whether the database has hosted pages (so it may have a site preview). */
+    hasSite(): boolean;
+  }) {
+    this.store = deps.store;
+    this.#env = deps.env;
+    this.#sql = deps.sql;
+    this.#transactionSync = deps.transactionSync;
+    this.#meta = deps.meta;
+    this.#keyring = deps.keyring;
+    this.#encrypts = deps.encrypts;
+    this.#scope = deps.scope;
+    this.#scheduleDeletesSync = deps.scheduleDeletesSync;
+    this.#org = deps.org;
+    this.#hasSite = deps.hasSite;
+  }
+
+  /* ----------------------------- Naming objects and their keys ----------------------------- */
+
+  /** How to read the object of a file's row (with the key its row records). */
+  async ref(row: AssetObjectRow): Promise<StoredObjectRef> {
+    return {
+      objectKey: row.object_key,
+      encryption: row.object_key_id === null ? null : await this.#encryption(row.object_key, row.object_key_id),
+    };
+  }
+
+  /** Where a new file's object goes, under the current data key when the database encrypts its data. */
+  async newAsset(assetId: string): Promise<NewObject> {
+    const { orgId, databaseId } = this.#scope();
+    return this.#newObject((keyId) => buildAssetObjectKey(orgId, databaseId, assetId, keyId));
+  }
+
+  /** Where the site preview image is written now. */
+  async newSitePreview(): Promise<NewObject> {
+    const { orgId, databaseId } = this.#scope();
+    return this.#newObject((keyId) => sitePreviewObjectKey(orgId, databaseId, keyId));
+  }
+
+  /**
+   * How to read the stored site preview, or `null` when it must not be served: not this database's
+   * preview, or stored without a customer key while the database encrypts its data.
+   */
+  async storedSitePreview(stored: { objectKey: string; keyId: string | null }): Promise<StoredObjectRef | null> {
+    const { orgId, databaseId } = this.#scope();
+    if (stored.objectKey !== sitePreviewObjectKey(orgId, databaseId, stored.keyId)) return null;
+    if (stored.keyId === null && this.#encrypts()) return null;
+    return this.ref({ object_key: stored.objectKey, object_key_id: stored.keyId });
+  }
+
+  async #newObject(name: (keyId: string | null) => string): Promise<NewObject> {
+    if (!this.#encrypts()) return { ref: { objectKey: name(null), encryption: null }, keyId: null };
+    const keyId = (await this.#keyring.ensureReady()).keyId;
+    const objectKey = name(keyId);
+    return { ref: { objectKey, encryption: await this.#encryption(objectKey, keyId) }, keyId };
+  }
+
+  /** The object's customer key (unwrapping or revalidating the data key as needed: fails once access is revoked). */
+  async #encryption(objectKey: string, keyId: string): Promise<ObjectEncryption> {
+    const dataKey = await this.#keyring.key(keyId);
+    return { keyId, key: deriveObjectKey(dataKey.subkeyBytes("assets"), objectKey) };
+  }
+
+  /* ----------------------------- Uploads and URLs ----------------------------- */
+
+  /**
+   * Refuse a file larger than this database accepts: one that encrypts its data takes uploads
+   * through the Worker only, so at most {@link MAX_ENCRYPTED_ASSET_BYTES}.
+   */
+  assertAcceptsSize(sizeBytes: number): void {
+    if (!this.#encrypts() || sizeBytes <= MAX_ENCRYPTED_ASSET_BYTES) return;
+    throw new FlamingoError(
+      "ASSET_TOO_LARGE",
+      `This database encrypts its data, so it accepts files of at most ${MAX_ENCRYPTED_ASSET_BYTES} bytes (100 MB); this one has ${sizeBytes}.`,
+      {
+        details: { sizeBytes, maxBytes: MAX_ENCRYPTED_ASSET_BYTES },
+        hint: "Files of a database encrypted with your organization's key are uploaded through Flamingo (a direct storage URL would hand out the file's key), and the platform caps a request body at 100 MB. Split the file, or store it in a database that does not encrypt its data.",
+      },
+    );
+  }
+
+  /** How URLs to this database's objects are minted (Worker-signed ones relative to `origin`). */
+  urlContext(origin: string | undefined): AssetUrlContext {
+    const { orgId, databaseId } = this.#scope();
+    return { env: this.#env, store: this.store, orgId, databaseId, origin };
+  }
+
+  async downloadUrl(row: AssetObjectRow, origin: string | undefined): Promise<{ url: string; expiresAt: string }> {
+    return assetDownloadUrl(this.urlContext(origin), await this.ref(row));
+  }
+
+  async uploadUrl(
+    ref: StoredObjectRef,
+    input: { mimeType: string; sizeBytes: number; origin: string | undefined },
+  ): Promise<{ url: string; headers: Record<string, string>; expiresAt: string }> {
+    return assetUploadUrl(this.urlContext(input.origin), ref, input);
+  }
+
+  /** The text of a file's object, or `null` when the object is missing. */
+  async readText(row: AssetObjectRow): Promise<string | null> {
+    const read = await this.store.get(await this.ref(row));
+    return read?.body ? new Response(read.body).text() : null;
+  }
+
+  /* ----------------------------- Deleting ----------------------------- */
+
+  /** Delete objects later (at `after`), durably: the deletion survives restarts and is retried. */
+  queueDeleteSync(objectKey: string, after: number): void {
+    this.#sql.exec(
+      `INSERT INTO _object_deletes (object_key, delete_after) VALUES (?, ?)
+       ON CONFLICT(object_key) DO UPDATE SET delete_after = MAX(delete_after, excluded.delete_after)`,
+      objectKey,
+      after,
+    );
+    this.#scheduleDeletesSync(after);
+  }
+
+  /** Delete the queued objects that are due (at most 1,000 at a time), and schedule the next ones. */
+  async drainDeletes(now: number): Promise<number> {
+    const due = this.#sql
+      .exec<{ object_key: string }>("SELECT object_key FROM _object_deletes WHERE delete_after <= ? LIMIT 1000", now)
+      .toArray()
+      .map((r) => r.object_key);
+    if (due.length > 0) {
+      await this.store.delete(due);
+      this.#sql.exec("DELETE FROM _object_deletes WHERE object_key IN (SELECT value FROM json_each(?))", JSON.stringify(due));
+    }
+    const next = this.#sql.exec<{ at: number | null }>("SELECT MIN(delete_after) AS at FROM _object_deletes").one().at;
+    if (next !== null) this.#scheduleDeletesSync(next);
+    return due.length;
+  }
+
+  /** Every queued object key, due or not (the database is being purged). */
+  queuedDeletesSync(): string[] {
+    return this.#sql.exec<{ object_key: string }>("SELECT object_key FROM _object_deletes").toArray().map((r) => r.object_key);
+  }
+
+  /* ----------------------------- Re-encrypting existing objects ----------------------------- */
+
+  /** The database just started encrypting its data: its existing objects (if any) are to be re-encrypted. */
+  startMigrationSync(): void {
+    const hasFiles = this.#sql.exec("SELECT 1 FROM _assets LIMIT 1").toArray().length > 0;
+    if (hasFiles || this.#hasSite()) this.#meta.set(FILES_PENDING_META, "1");
+  }
+
+  /** A file was registered stored without a customer key: if the database encrypts its data, re-encrypt it. */
+  notePlaintextObjectSync(): void {
+    if (this.#encrypts()) this.#meta.set(FILES_PENDING_META, "1");
+  }
+
+  migratingSync(): boolean {
+    return this.#meta.get(FILES_PENDING_META) !== null;
+  }
+
+  /** Objects still to re-encrypt (the site preview counts as one until it is dealt with). */
+  remainingSync(): number {
+    if (!this.migratingSync()) return 0;
+    return Math.max(1, this.#sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _assets WHERE object_key_id IS NULL").one().n);
+  }
+
+  /** Re-encrypt the next bounded batch of objects. Returns `true` once every object is done. */
+  async migrateBatch(): Promise<boolean> {
+    if (!this.migratingSync()) return true;
+    if (!this.#encrypts()) {
+      this.#meta.delete(FILES_PENDING_META);
+      return true;
+    }
+    const rows = this.#sql
+      .exec<{ id: string; object_key: string; status: string; mime_type: string }>(
+        "SELECT id, object_key, status, mime_type FROM _assets WHERE object_key_id IS NULL ORDER BY rowid LIMIT ?",
+        MIGRATION_BATCH_OBJECTS,
+      )
+      .toArray();
+    let bytes = 0;
+    for (const row of rows) {
+      bytes += await this.#reencrypt(row);
+      if (bytes >= MIGRATION_BATCH_BYTES) return false;
+    }
+    if (rows.length === MIGRATION_BATCH_OBJECTS) return false;
+    // Every file is done: the site preview goes too (it is rendered again, encrypted, when next shown).
+    const { orgId, databaseId } = this.#scope();
+    await this.#org(orgId).dropPlaintextSitePreview(databaseId);
+    return this.#transactionSync(() => {
+      if (this.#sql.exec("SELECT 1 FROM _assets WHERE object_key_id IS NULL LIMIT 1").toArray().length > 0) return false;
+      this.#meta.delete(FILES_PENDING_META);
+      return true;
+    });
+  }
+
+  /** Copy one plaintext object to an encrypted one and switch its row over. Returns the bytes copied. */
+  async #reencrypt(row: { id: string; object_key: string; status: string; mime_type: string }): Promise<number> {
+    const target = await this.newAsset(row.id);
+    const source = await this.store.get({ objectKey: row.object_key, encryption: null });
+    if (source?.body) {
+      await this.store.put(target.ref, source.body, { contentType: row.mime_type, sizeBytes: source.sizeBytes });
+    }
+    // No object: an upload still to come goes to the encrypted name from now on.
+    const grace = source ? REPLACED_OBJECT_GRACE_MS : PENDING_UPLOAD_GRACE_MS;
+    this.#transactionSync(() => {
+      const current = this.#sql
+        .exec<AssetObjectRow>("SELECT object_key, object_key_id FROM _assets WHERE id = ?", row.id)
+        .toArray()[0];
+      if (current?.object_key !== row.object_key || current.object_key_id !== null) {
+        // The file was deleted or changed meanwhile: the copy is not needed.
+        this.queueDeleteSync(target.ref.objectKey, Date.now());
+        return;
+      }
+      this.#sql.exec("UPDATE _assets SET object_key = ?, object_key_id = ? WHERE id = ?", target.ref.objectKey, target.keyId, row.id);
+      this.queueDeleteSync(row.object_key, Date.now() + grace);
+    });
+    return source?.sizeBytes ?? 0;
+  }
+}

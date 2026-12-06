@@ -17,7 +17,7 @@ In every database:
 - **OAuth tokens** Flamingo stores for outside APIs (each viewer's or the installer's connection).
 - **Identity keys**: the database's `$identity` seal key and signing key, and each AgentSession's signing key. Without them Flamingo can neither mint nor verify `$identity` values.
 
-In a database whose data key your own key wraps, also its **record data**. Each value is sealed with AES-256-GCM under the data key, bound to where it is stored (a value copied to another document or column fails to open), and records the id of the data key that sealed it:
+In a database whose data key your own key wraps, also its **record data** and its **files**. Each value is sealed with AES-256-GCM under the data key, bound to where it is stored (a value copied to another document or column fails to open), and records the id of the data key that sealed it:
 
 | What | Encrypted |
 | :--- | :--- |
@@ -31,12 +31,26 @@ In a database whose data key your own key wraps, also its **record data**. Each 
 | Audit log of the database | resource name, actor (name, details) and details |
 | AgentSessions | `metadata` |
 | LiveQuery | each subscription's filter, and each connection's caller |
-| Files | the file name (the file's contents in object storage are not covered yet, see below) |
+| Files | the file name (the file's contents: see [Files](#files) below) |
 | Secret requests | the label shown to the person entering the secret |
+
+### Files
+
+Every object the database keeps in object storage is stored under a key of its own, derived from the data key (HMAC-SHA-256 of the object's name under the data key's file subkey) and handed to object storage with each request (customer-supplied key encryption). Object storage keeps only a hash of that key and cannot return the object's contents without it; no key is ever put in a URL or a token. This covers:
+
+- files (`$asset` values) in every state: uploaded and awaiting commit, referenced by records, unreferenced and awaiting cleanup;
+- hosted page files (`flamingo:pages` documents backed by a file);
+- the console's screenshot of the database's hosted site.
+
+Uploads and downloads of these files go through Flamingo rather than straight to object storage (a direct storage URL would have to carry the file's key), which limits a file to **100 MB** (100,000,000 bytes, the largest request body the hosting platform accepts on every plan; larger uploads fail up front with `ASSET_TOO_LARGE`). Each download asks the database for the file's key, so revoking your key stops downloads as it stops everything else. Copying a database or a template reads each file with the source's key and stores it under the copy's own.
+
+What stays visible in object storage: each object's name (which contains the organization, database and file ids, and the data key id), its size, content type and upload time, and the SHA-256 hash of the file's contents, which Flamingo keeps to de-duplicate uploads. Extension bundles are code shared by every installation of an extension, not your database's content, and are not stored under your key.
+
+### What stays readable
 
 What stays readable, so the database can route, order and account for your data without decrypting it: **document ids and paths, collection names, field names declared in `indexedFields`, `vectorFields` or `fullTextFields`, versions, timestamps, owner and session ids, `$ref` edges between documents, sizes and counters**, database roles, the rules bundle (Security Rules source and field settings), installed extensions, member and agent ids and names, file types, sizes and content hashes, and the database's name. Choose ids and collection names accordingly: never put personal or secret data in them.
 
-Not covered by your key yet: **files** (`$asset` objects in object storage). They are encrypted at rest by the hosting platform, but not with your key. A database whose data key the platform key wraps stores its record data the same way, encrypted at rest by the hosting platform only.
+A database whose data key the platform key wraps stores its record data and files encrypted at rest by the hosting platform only.
 
 ### Queries work the same
 
@@ -53,8 +67,9 @@ The one exception: **full-text search is not available** in a database that encr
 
 A database starts encrypting its data when its data key is first wrapped by your key: at creation if your organization already uses its own key, or when the [rewrap](#6-turn-it-on) moves it to your key. From that moment every new value is encrypted, and the database re-encrypts what it already held, in small batches in the background:
 
-- Everything keeps working meanwhile: encrypted and not-yet-encrypted rows are read side by side. Equality queries scan their collection (within the scan cap) until the index has been rebuilt as keyed hashes, which happens as soon as every row is encrypted.
-- `org_encryption_get` shows `status: "encrypting"` and `dataEncryption.pending`: each database still re-encrypting, with `remainingRows` and the `lastError` of its last attempt (for example when your key refused). When every database is done, `status` is `"active"`.
+- Everything keeps working meanwhile: encrypted and not-yet-encrypted rows and files are read side by side. Equality queries scan their collection (within the scan cap) until the index has been rebuilt as keyed hashes, which happens as soon as every row is encrypted.
+- Files are re-encrypted after the rows: each is copied to a new object under its own key, the database switches to it, and the old object is deleted a minute later (requests already reading it can finish). An interrupted batch is retried; nothing is lost. The site's screenshot is deleted and taken again, encrypted, the next time it is shown.
+- `org_encryption_get` shows `status: "encrypting"` and `dataEncryption.pending`: each database still re-encrypting, with `remainingRows` (rows still to re-encrypt, each file counting as one) and the `lastError` of its last attempt (for example when your key refused). When every database is done, `status` is `"active"`.
 
 Encryption is permanent for a database: if your organization goes back to the platform key with `org_encryption_remove`, its data key is rewrapped under the platform key and its data stays encrypted. Restoring a checkpoint taken before encryption was turned on restores its documents encrypted, and rebuilds the index to match.
 
@@ -172,7 +187,7 @@ Any of these cuts Flamingo off from your key:
 - remove the statement from the key policy;
 - change the role's trust policy, or delete the role.
 
-Each database keeps an unwrapped data key in memory for at most **5 minutes** before unwrapping it again through your key. So within 5 minutes of disabling the key, or of changing the key policy (allow for KMS's own propagation delay), every database stops being able to read `$secret` values and OAuth tokens and to mint or verify `$identity` values, and every database that encrypts its data stops serving it: reads, queries, writes, LiveQuery subscriptions (an `error` frame), `records_watch` and its background work all fail with `ENCRYPTION_KEY_ACCESS_DENIED` (or `ENCRYPTION_KEY_UNAVAILABLE` while AWS cannot be reached) and return no data. Nothing falls back to plaintext, and nothing is written while the key is unusable (failed calls are not logged either, since the log is encrypted too). Deleting a database and moving keys between providers keep working. A trust policy change only stops *new* sessions: temporary credentials Flamingo already holds stay valid for up to 15 minutes, so allow up to 20 minutes for that route. Files in object storage are not protected by your key yet ([see above](#what-the-data-key-protects)).
+Each database keeps an unwrapped data key in memory for at most **5 minutes** before unwrapping it again through your key. So within 5 minutes of disabling the key, or of changing the key policy (allow for KMS's own propagation delay), every database stops being able to read `$secret` values and OAuth tokens and to mint or verify `$identity` values, and every database that encrypts its data stops serving it: reads, queries, writes, LiveQuery subscriptions (an `error` frame), `records_watch`, file downloads and uploads, hosted pages and its background work all fail with `ENCRYPTION_KEY_ACCESS_DENIED` (or `ENCRYPTION_KEY_UNAVAILABLE` while AWS cannot be reached) and return no data. Nothing falls back to plaintext, and nothing is written while the key is unusable (failed calls are not logged either, since the log is encrypted too). Deleting a database and moving keys between providers keep working. A trust policy change only stops *new* sessions: temporary credentials Flamingo already holds stay valid for up to 15 minutes, so allow up to 20 minutes for that route.
 
 Restoring access (re-enabling the key, restoring the policy) restores service within the same window; nothing is lost. **Deleting** the key after its waiting period makes everything sealed under it permanently unreadable, Flamingo included.
 

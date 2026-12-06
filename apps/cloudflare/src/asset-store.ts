@@ -1,0 +1,118 @@
+import { AssetPresigner, type AssetStore, type StoredObjectInfo, type StoredObjectRead } from "@flamingo/core";
+import type { StoredObjectRef } from "@flamingo/protocol";
+import type { Env } from "./env.ts";
+
+/**
+ * The asset store over the `ASSETS_BUCKET` R2 binding: the only code that touches the bucket for
+ * objects a database owns. An object with `encryption` is stored with a customer-supplied key
+ * (R2 SSE-C, `ssecKey`): R2 encrypts it with that key, keeps only the key's MD5, and cannot return
+ * its contents without the key.
+ *
+ * R2's `head()` takes no customer key, so the metadata of an encrypted object is read with a keyed
+ * `get()` whose body is discarded.
+ *
+ * Extension bundles (content-addressed code shared by installations, `extensions/...`) are not
+ * database content and are read and written by `extensions.ts` directly.
+ */
+export class R2AssetStore implements AssetStore {
+  readonly #bucket: R2Bucket;
+  readonly #presigner: AssetPresigner | null;
+
+  constructor(bucket: R2Bucket, presigner: AssetPresigner | null) {
+    this.#bucket = bucket;
+    this.#presigner = presigner;
+  }
+
+  async head(ref: StoredObjectRef): Promise<StoredObjectInfo | null> {
+    if (!ref.encryption) {
+      const obj = await this.#bucket.head(ref.objectKey);
+      return obj ? info(obj) : null;
+    }
+    const obj = await this.#bucket.get(ref.objectKey, { ssecKey: keyBuffer(ref) });
+    if (!obj) return null;
+    await obj.body.cancel();
+    return info(obj);
+  }
+
+  async get(ref: StoredObjectRef, options: { range?: Headers; onlyIf?: Headers } = {}): Promise<StoredObjectRead | null> {
+    const obj = await this.#bucket.get(ref.objectKey, {
+      ...(options.range?.has("Range") ? { range: options.range } : {}),
+      ...(options.onlyIf ? { onlyIf: options.onlyIf } : {}),
+      ...(ref.encryption ? { ssecKey: keyBuffer(ref) } : {}),
+    });
+    if (!obj) return null;
+    const body = "body" in obj ? (obj as R2ObjectBody).body : null;
+    return { ...info(obj), body, range: body ? byteRange(obj) : null };
+  }
+
+  async put(
+    ref: StoredObjectRef,
+    body: ReadableStream | ArrayBuffer | Uint8Array | string,
+    options: { contentType: string; sizeBytes?: number },
+  ): Promise<StoredObjectInfo> {
+    const put = (value: ReadableStream | ArrayBuffer | Uint8Array | string) =>
+      this.#bucket.put(ref.objectKey, value, {
+        httpMetadata: { contentType: options.contentType },
+        ...(ref.encryption ? { ssecKey: keyBuffer(ref) } : {}),
+      });
+    if (!(body instanceof ReadableStream)) return info(await put(body));
+    if (options.sizeBytes === undefined) throw new TypeError("Storing a stream needs its sizeBytes.");
+    // R2 needs a stream's length up front; a stream of another length fails the write.
+    const fixed = new FixedLengthStream(options.sizeBytes);
+    const [stored] = await Promise.all([put(fixed.readable), body.pipeTo(fixed.writable)]);
+    return info(stored);
+  }
+
+  async delete(objectKeys: string[]): Promise<void> {
+    if (objectKeys.length > 0) await this.#bucket.delete(objectKeys);
+  }
+
+  async presignPut(
+    ref: StoredObjectRef,
+    params: { contentType: string; contentLength: number; expiresInSeconds?: number },
+  ): Promise<{ url: string; headers: Record<string, string>; expiresAt: string } | null> {
+    if (!this.#presigner || ref.encryption) return null;
+    return this.#presigner.presignPut({ objectKey: ref.objectKey, ...params });
+  }
+
+  async presignGet(ref: StoredObjectRef, params: { expiresInSeconds?: number } = {}): Promise<{ url: string; expiresAt: string } | null> {
+    if (!this.#presigner || ref.encryption) return null;
+    return this.#presigner.presignGet({ objectKey: ref.objectKey, ...params });
+  }
+}
+
+/** The deployment's asset store (direct presigning when R2 S3 credentials are configured). */
+export function assetStore(env: Env): R2AssetStore {
+  const presigner =
+    env.R2_ACCOUNT_ID && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY
+      ? new AssetPresigner({
+          endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+          bucket: env.R2_BUCKET_NAME ?? "flamingo-assets",
+          accessKeyId: env.R2_ACCESS_KEY_ID,
+          secretAccessKey: env.R2_SECRET_ACCESS_KEY,
+        })
+      : null;
+  return new R2AssetStore(env.ASSETS_BUCKET, presigner);
+}
+
+function info(obj: R2Object): StoredObjectInfo {
+  return { sizeBytes: obj.size, httpEtag: obj.httpEtag, uploaded: obj.uploaded };
+}
+
+/** The customer key as R2 takes it (an `ArrayBuffer` of exactly its 32 bytes). */
+function keyBuffer(ref: StoredObjectRef): ArrayBuffer {
+  const key = ref.encryption!.key;
+  return key.buffer.slice(key.byteOffset, key.byteOffset + key.byteLength) as ArrayBuffer;
+}
+
+/** The byte range R2 returned (`null` when it returned the whole object). */
+function byteRange(obj: R2Object): { offset: number; length: number } | null {
+  const r = obj.range as { offset?: number; length?: number; suffix?: number } | undefined;
+  if (!r) return null;
+  // The binding returns every field, absent ones `undefined`.
+  if (typeof r.suffix === "number") return { offset: obj.size - r.suffix, length: r.suffix };
+  const offset = r.offset ?? 0;
+  const length = r.length ?? obj.size - offset;
+  if (offset === 0 && length === obj.size) return null;
+  return { offset, length };
+}

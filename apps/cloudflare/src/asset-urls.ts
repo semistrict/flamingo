@@ -1,102 +1,115 @@
+import type { AssetStore } from "@flamingo/core";
+import type { StoredObjectRef } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 import { sealJson, unsealJson } from "./sealed.ts";
 
 /**
- * Worker-signed R2 asset URLs used when direct R2 S3 presigning credentials
- * (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) are not configured.
- * Tokens are AES-256-GCM sealed under `SESSION_SECRET` with strict purpose isolation
- * and short expiration, and served directly from the Worker's `ASSETS_BUCKET` binding.
+ * Upload and download URLs for a database's files.
+ *
+ * A file is uploaded and downloaded directly from R2 through a presigned URL when R2 S3
+ * credentials (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) are configured and the
+ * file is stored without a customer key. Otherwise (no credentials, or a database that encrypts
+ * its data) the URL is **Worker-signed**: a token AES-256-GCM sealed under `SESSION_SECRET`, with
+ * strict purpose isolation and a short expiry, naming the database and the object (never a key).
+ * The Worker serves it by asking the owning `DatabaseDO` for the object's key at request time
+ * (`assetObject`), so revoking the database's key stops it at once.
  */
 
 export const ASSET_DOWNLOAD_PATH_PREFIX = "/v1/assets/get/";
 export const ASSET_UPLOAD_PATH_PREFIX = "/v1/assets/put/";
 
-export interface AssetDownloadTokenPayload {
-  v: 1;
+/** How long a minted upload or download URL stays valid. */
+const ASSET_URL_TTL_SECONDS = 900;
+
+/** The object a Worker-signed URL is for, and the database that owns it. */
+export interface AssetTokenPayload {
+  v: 2;
+  org: string;
+  db: string;
   key: string;
-  ct: string;
   exp: number;
 }
 
-export interface AssetUploadTokenPayload {
-  v: 1;
-  key: string;
-  ct: string;
+export interface AssetUploadTokenPayload extends AssetTokenPayload {
   size: number;
-  exp: number;
+}
+
+export interface AssetUrlContext {
+  env: Env;
+  store: AssetStore;
+  orgId: string;
+  databaseId: string;
+  /** The origin Worker-signed URLs are relative to (absent: a relative URL, absolutized later). */
+  origin: string | undefined;
+}
+
+/** A URL to download `ref` (direct when the store can sign one, else Worker-signed). */
+export async function assetDownloadUrl(ctx: AssetUrlContext, ref: StoredObjectRef): Promise<{ url: string; expiresAt: string }> {
+  const direct = await ctx.store.presignGet(ref, { expiresInSeconds: ASSET_URL_TTL_SECONDS });
+  if (direct) return direct;
+  const exp = Date.now() + ASSET_URL_TTL_SECONDS * 1000;
+  if (!ctx.env.SESSION_SECRET) return placeholderUrl(ref, exp);
+  const token = await sealJson(ctx.env, "asset-download", tokenPayload(ctx, ref, exp));
+  return { url: `${normalizedOrigin(ctx.origin)}${ASSET_DOWNLOAD_PATH_PREFIX}${token}`, expiresAt: new Date(exp).toISOString() };
+}
+
+/** A URL to upload `ref` (`sizeBytes` exactly), direct when the store can sign one, else Worker-signed. */
+export async function assetUploadUrl(
+  ctx: AssetUrlContext,
+  ref: StoredObjectRef,
+  input: { mimeType: string; sizeBytes: number },
+): Promise<{ url: string; headers: Record<string, string>; expiresAt: string }> {
+  const direct = await ctx.store.presignPut(ref, {
+    contentType: input.mimeType,
+    contentLength: input.sizeBytes,
+    expiresInSeconds: ASSET_URL_TTL_SECONDS,
+  });
+  if (direct) return direct;
+  const exp = Date.now() + ASSET_URL_TTL_SECONDS * 1000;
+  const headers = { "Content-Type": input.mimeType, "Content-Length": String(input.sizeBytes) };
+  if (!ctx.env.SESSION_SECRET) return { ...placeholderUrl(ref, exp), headers };
+  const token = await sealJson(ctx.env, "asset-upload", {
+    ...tokenPayload(ctx, ref, exp),
+    size: input.sizeBytes,
+  } satisfies AssetUploadTokenPayload);
+  return {
+    url: `${normalizedOrigin(ctx.origin)}${ASSET_UPLOAD_PATH_PREFIX}${token}`,
+    headers,
+    expiresAt: new Date(exp).toISOString(),
+  };
+}
+
+export async function readAssetDownloadToken(env: Env, token: string): Promise<AssetTokenPayload | null> {
+  const payload = await unsealJson<AssetTokenPayload>(env, "asset-download", token);
+  return payload && validToken(payload) ? payload : null;
+}
+
+export async function readAssetUploadToken(env: Env, token: string): Promise<AssetUploadTokenPayload | null> {
+  const payload = await unsealJson<AssetUploadTokenPayload>(env, "asset-upload", token);
+  return payload && validToken(payload) && typeof payload.size === "number" ? payload : null;
+}
+
+function tokenPayload(ctx: AssetUrlContext, ref: StoredObjectRef, exp: number): AssetTokenPayload {
+  return { v: 2, org: ctx.orgId, db: ctx.databaseId, key: ref.objectKey, exp };
+}
+
+function validToken(payload: AssetTokenPayload): boolean {
+  return (
+    payload.v === 2 &&
+    typeof payload.org === "string" &&
+    typeof payload.db === "string" &&
+    typeof payload.key === "string" &&
+    payload.exp > Date.now()
+  );
+}
+
+/** Neither presigning credentials nor `SESSION_SECRET`: a URL that names the object (local development only). */
+function placeholderUrl(ref: StoredObjectRef, exp: number): { url: string; expiresAt: string } {
+  return { url: `https://r2.local/${ref.objectKey}`, expiresAt: new Date(exp).toISOString() };
 }
 
 function normalizedOrigin(origin?: string): string {
   return origin ? origin.replace(/\/+$/, "") : "";
-}
-
-export async function mintAssetDownloadUrl(
-  env: Env,
-  origin: string | undefined,
-  input: { objectKey: string; mimeType: string; expiresInSeconds?: number },
-): Promise<{ url: string; expiresAt: string }> {
-  const exp = Date.now() + (input.expiresInSeconds ?? 900) * 1000;
-  const token = await sealJson(env, "asset-download", {
-    v: 1,
-    key: input.objectKey,
-    ct: input.mimeType,
-    exp,
-  } satisfies AssetDownloadTokenPayload);
-  return {
-    url: `${normalizedOrigin(origin)}${ASSET_DOWNLOAD_PATH_PREFIX}${token}`,
-    expiresAt: new Date(exp).toISOString(),
-  };
-}
-
-export async function readAssetDownloadToken(
-  env: Env,
-  token: string,
-): Promise<AssetDownloadTokenPayload | null> {
-  const payload = await unsealJson<AssetDownloadTokenPayload>(env, "asset-download", token);
-  if (!payload || payload.v !== 1 || typeof payload.key !== "string" || payload.exp <= Date.now()) {
-    return null;
-  }
-  return payload;
-}
-
-export async function mintAssetUploadUrl(
-  env: Env,
-  origin: string | undefined,
-  input: { objectKey: string; mimeType: string; sizeBytes: number; expiresInSeconds?: number },
-): Promise<{ url: string; headers: Record<string, string>; expiresAt: string }> {
-  const exp = Date.now() + (input.expiresInSeconds ?? 900) * 1000;
-  const token = await sealJson(env, "asset-upload", {
-    v: 1,
-    key: input.objectKey,
-    ct: input.mimeType,
-    size: input.sizeBytes,
-    exp,
-  } satisfies AssetUploadTokenPayload);
-  return {
-    url: `${normalizedOrigin(origin)}${ASSET_UPLOAD_PATH_PREFIX}${token}`,
-    headers: {
-      "Content-Type": input.mimeType,
-      "Content-Length": String(input.sizeBytes),
-    },
-    expiresAt: new Date(exp).toISOString(),
-  };
-}
-
-export async function readAssetUploadToken(
-  env: Env,
-  token: string,
-): Promise<AssetUploadTokenPayload | null> {
-  const payload = await unsealJson<AssetUploadTokenPayload>(env, "asset-upload", token);
-  if (
-    !payload ||
-    payload.v !== 1 ||
-    typeof payload.key !== "string" ||
-    typeof payload.size !== "number" ||
-    payload.exp <= Date.now()
-  ) {
-    return null;
-  }
-  return payload;
 }
 
 function absolutizeWorkerAssetUrl(url: unknown, base: string): string | null {

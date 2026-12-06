@@ -21,6 +21,15 @@ await db.collection("posts").create({
 - Larger files (up to **5 GiB**) use a 2-phase presigned upload (`createAssetIntent` → direct `PUT` → attach `{ "$asset": "ast_..." }` to a record).
 - Identical content (matching SHA-256 hash) is automatically deduplicated.
 
+### Files in a database encrypted with your organization's key
+
+A database whose data your own KMS key protects ([encryption](/docs/encryption)) also stores its files under that key: each file gets its own key, derived from the database's data key, and object storage cannot return a file's contents without it. This covers every file (uploaded, awaiting commit, or unreferenced), hosted page files, and the console's preview image of the site.
+
+- Uploads and downloads go through Flamingo instead of straight to object storage (a direct URL would hand out the file's key). The URLs you get look the same and are used the same way; downloads support `Range` and conditional (`If-None-Match`, `If-Match`) requests as before.
+- Files are limited to **100 MB** (100,000,000 bytes), the largest request body the hosting platform accepts on every plan. A larger `createAssetIntent` fails up front with `ASSET_TOO_LARGE`.
+- Once access to your key is revoked, downloads, uploads and pages fail with `ENCRYPTION_KEY_ACCESS_DENIED` and serve nothing.
+- File names in storage (which contain the organization, database and file ids), sizes, content types and SHA-256 hashes stay readable.
+
 ### 2. Automatic Signed Download URLs
 
 When you read or query a record containing `{ "$asset": "ast_..." }` (after Security Rules checks), Flamingo automatically expands it with a short-lived signed download URL:

@@ -1,5 +1,5 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
-import { afterEach, beforeEach } from "vitest";
+import { afterEach, beforeEach, expect } from "vitest";
 import { createId, doNames, type AuthContext, type OrgEncryptionConfig } from "@flamingo/protocol";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import { fakeAws } from "./fake-aws.ts";
@@ -60,7 +60,7 @@ export async function setupOrg(label: string) {
     name: "security-bot",
     kind: "runtime",
     roles: ["admin"],
-    scopes: ["org:read", "org:manage", "db:manage", "data:read", "data:write"],
+    scopes: ["org:read", "org:manage", "db:manage", "data:read", "data:write", "assets:write"],
   });
   const tokenRes = await SELF.fetch(`${ORIGIN}/oauth/token`, {
     method: "POST",
@@ -91,7 +91,23 @@ export async function setupOrg(label: string) {
     const meta = await orgStub.createDatabase({ name, ownerId });
     return { databaseId: meta.id, dbStub: env.DATABASE_DO.getByName(doNames.database(orgId, meta.id)) };
   };
-  return { orgId, ownerId, owner, orgStub, mcp, createDatabase };
+  return { orgId, ownerId, owner, orgStub, mcp, createDatabase, accessToken: access_token as string };
+}
+
+/** An organization using a customer key from the start (its new databases encrypt their data). */
+export async function encryptingOrg(label: string) {
+  const org = await setupOrg(label);
+  const { keyArn, roleArn } = await customerKey(org.orgId);
+  expect((await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn })).isError).toBe(false);
+  return { ...org, keyArn, roleArn };
+}
+
+/** Move a platform organization to a customer key and run the rewrap fan-out. */
+export async function turnOnCustomerKey(org: Awaited<ReturnType<typeof setupOrg>>) {
+  const { keyArn, roleArn } = await customerKey(org.orgId);
+  expect((await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn })).isError).toBe(false);
+  await runDurableObjectAlarm(org.orgStub);
+  return { keyArn, roleArn };
 }
 
 export type DbStub = DurableObjectStub<import("../src/dos/database-do.ts").DatabaseDO>;

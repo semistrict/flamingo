@@ -115,7 +115,8 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
   ASSET_TOO_LARGE: {
     status: 413,
     retryable: false,
-    defaultHint: "Use 2-phase presigned upload (/assets/intents -> direct R2 PUT) for files >= 1 MiB.",
+    defaultHint:
+      "Use the 2-phase upload (/assets/intents -> PUT to uploadUrl) for files >= 1 MiB; a database that encrypts its data accepts files up to 100 MB.",
   },
   ASSET_NOT_UPLOADED: {
     status: 400,

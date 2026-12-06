@@ -44,6 +44,7 @@ import {
   timingSafeEqualStrings,
 } from "@flamingo/core";
 import type { Env } from "../env.ts";
+import { assetStore } from "../asset-store.ts";
 import { preserveFlamingoErrors } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
 import {
@@ -76,6 +77,8 @@ export interface DatabaseSitePreviewState {
   siteUpdatedAt: string | null;
   siteRevision: string | null;
   sitePreviewKey: string | null;
+  /** The data key the preview is stored under (`null`: stored without a customer key). */
+  sitePreviewKeyId: string | null;
   sitePreviewVersion: string | null;
   sitePreviewUpdatedAt: string | null;
   expectedPreviewVersion: string | null;
@@ -94,12 +97,13 @@ type DatabaseCatalogRow = {
   site_updated_at: string | null;
   site_revision: string | null;
   site_preview_key: string | null;
+  site_preview_key_id: string | null;
   site_preview_version: string | null;
   site_preview_updated_at: string | null;
 };
 
 const DATABASE_CATALOG_SELECT =
-  "id, name, owner_id, folder_id, created_at, has_site, site_route, site_updated_at, site_revision, site_preview_key, site_preview_version, site_preview_updated_at";
+  "id, name, owner_id, folder_id, created_at, has_site, site_route, site_updated_at, site_revision, site_preview_key, site_preview_key_id, site_preview_version, site_preview_updated_at";
 
 function computeExpectedPreviewVersion(siteRevision: string | null, orgThemeVersion: number): string | null {
   if (!siteRevision) return null;
@@ -196,6 +200,7 @@ export class OrgDO extends DurableObject<Env> {
             site_updated_at TEXT,
             site_revision TEXT,
             site_preview_key TEXT,
+            site_preview_key_id TEXT,
             site_preview_version TEXT,
             site_preview_updated_at TEXT
           );
@@ -351,6 +356,7 @@ export class OrgDO extends DurableObject<Env> {
           ["_databases", "site_updated_at", "TEXT"],
           ["_databases", "site_revision", "TEXT"],
           ["_databases", "site_preview_key", "TEXT"],
+          ["_databases", "site_preview_key_id", "TEXT"],
           ["_databases", "site_preview_version", "TEXT"],
           ["_databases", "site_preview_updated_at", "TEXT"],
         ]);
@@ -768,14 +774,13 @@ export class OrgDO extends DurableObject<Env> {
              site_updated_at = NULL,
              site_revision = NULL,
              site_preview_key = NULL,
+             site_preview_key_id = NULL,
              site_preview_version = NULL,
              site_preview_updated_at = NULL
          WHERE id = ?`,
         input.databaseId,
       );
-      if (existing.site_preview_key) {
-        await this.env.ASSETS_BUCKET.delete(existing.site_preview_key).catch(() => {});
-      }
+      if (existing.site_preview_key) await this.deleteSitePreviewObject(existing.site_preview_key);
       return;
     }
 
@@ -838,6 +843,7 @@ export class OrgDO extends DurableObject<Env> {
       siteUpdatedAt: hasSite ? row.site_updated_at : null,
       siteRevision: hasSite ? row.site_revision : null,
       sitePreviewKey: hasSite ? row.site_preview_key : null,
+      sitePreviewKeyId: hasSite ? row.site_preview_key_id : null,
       sitePreviewVersion: hasSite ? row.site_preview_version : null,
       sitePreviewUpdatedAt: hasSite ? row.site_preview_updated_at : null,
       expectedPreviewVersion,
@@ -846,25 +852,65 @@ export class OrgDO extends DurableObject<Env> {
     };
   }
 
+  /**
+   * Record a database's freshly stored site preview (`keyId`: the data key it is stored under, or
+   * `null`). A previous preview stored under another name (another key) is deleted.
+   */
   async setDatabaseSitePreview(input: {
     databaseId: string;
     objectKey: string;
+    keyId: string | null;
     previewVersion: string;
     updatedAt?: string;
   }): Promise<void> {
     this.getMetaOrThrow();
     const updatedAt = input.updatedAt ?? new Date().toISOString();
-    this.ctx.storage.sql.exec(
+    const previous = this.ctx.storage.sql
+      .exec<{ site_preview_key: string | null }>("SELECT site_preview_key FROM _databases WHERE id = ?", input.databaseId)
+      .toArray()[0]?.site_preview_key;
+    const written = this.ctx.storage.sql.exec(
       `UPDATE _databases
        SET site_preview_key = ?,
+           site_preview_key_id = ?,
            site_preview_version = ?,
            site_preview_updated_at = ?
        WHERE id = ? AND has_site = 1`,
       input.objectKey,
+      input.keyId,
       input.previewVersion,
       updatedAt,
       input.databaseId,
+    ).rowsWritten;
+    if (written > 0 && previous && previous !== input.objectKey) await this.deleteSitePreviewObject(previous);
+  }
+
+  /**
+   * Delete a database's site preview if it is stored without a customer key (the database now
+   * encrypts its data; the preview is rendered again, encrypted, when next shown).
+   */
+  async dropPlaintextSitePreview(databaseId: string): Promise<void> {
+    const row = this.ctx.storage.sql
+      .exec<{ site_preview_key: string | null; site_preview_key_id: string | null }>(
+        "SELECT site_preview_key, site_preview_key_id FROM _databases WHERE id = ?",
+        databaseId,
+      )
+      .toArray()[0];
+    if (!row?.site_preview_key || row.site_preview_key_id !== null) return;
+    // Deleted first: if that fails, the row still names it and the next attempt retries.
+    await assetStore(this.env).delete([row.site_preview_key]);
+    this.ctx.storage.sql.exec(
+      `UPDATE _databases SET site_preview_key = NULL, site_preview_version = NULL, site_preview_updated_at = NULL
+       WHERE id = ? AND site_preview_key = ? AND site_preview_key_id IS NULL`,
+      databaseId,
+      row.site_preview_key,
     );
+  }
+
+  /** Delete a site preview object (best effort: a leftover preview is replaced or deleted later). */
+  private async deleteSitePreviewObject(objectKey: string): Promise<void> {
+    await assetStore(this.env)
+      .delete([objectKey])
+      .catch((err: unknown) => console.error("Could not delete a site preview.", err));
   }
 
   /** Mark a copy complete (only the provisioning that started it can). */
@@ -920,9 +966,7 @@ export class OrgDO extends DurableObject<Env> {
       doNames.database(meta.org_id, input.databaseId),
     );
     await dbStub.purgeAllData();
-    if (existing.site_preview_key) {
-      await this.env.ASSETS_BUCKET.delete(existing.site_preview_key).catch(() => {});
-    }
+    if (existing.site_preview_key) await this.deleteSitePreviewObject(existing.site_preview_key);
 
     this.ctx.storage.transactionSync(() => {
       const prevFolder = existing.folder_id
