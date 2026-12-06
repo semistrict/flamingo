@@ -24,7 +24,7 @@ import {
 } from "./evaluate.ts";
 import { parseRules, RulesSyntaxError } from "./parser.ts";
 import { DOCUMENT_FUNCTIONS, GLOBAL_FUNCTIONS, NAMESPACED_FUNCTIONS, NAMESPACES } from "./stdlib.ts";
-import { RulesMap, RulesPath, type RulesTimestamp, type RulesValue } from "./values.ts";
+import { RulesLimitError, RulesMap, RulesPath, type RulesTimestamp, type RulesValue } from "./values.ts";
 
 /** A parsed and statically validated ruleset, ready for evaluation. */
 export class CompiledRules {
@@ -244,6 +244,8 @@ export interface RulesRequest {
 export interface RulesDecision {
   allowed: boolean;
   evaluations: AllowEvaluation[];
+  /** A work limit cut evaluation short: an inconclusive result must count as a denial. */
+  exhausted?: boolean;
 }
 
 interface MatchedAllow {
@@ -279,6 +281,7 @@ export function evaluateRules(
     return {
       allowed: false,
       evaluations: [{ match: "/", methods: [], result: false, error: err.message }],
+      exhausted: true,
     };
   }
 
@@ -313,7 +316,7 @@ export function evaluateListForSpan(
     }
   } catch (err) {
     if (!(err instanceof MatchLimitExceeded)) throw err;
-    return { allowed: false, evaluations: [{ match: "/", methods: [], result: false, error: err.message }] };
+    return { allowed: false, evaluations: [{ match: "/", methods: [], result: false, error: err.message }], exhausted: true };
   }
   return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(), access));
 }
@@ -363,11 +366,13 @@ function rootScope(rules: CompiledRules, request: RulesRequest, docPath: RulesPa
 /** OR the candidates' conditions in order, recording each evaluation, until one holds. */
 function evaluateCandidates(candidates: readonly MatchedAllow[], evaluator: Evaluator): RulesDecision {
   const evaluations: AllowEvaluation[] = [];
+  let exhausted = false;
   for (const candidate of candidates) {
     const { allow } = candidate;
     const outcome = allow.condition
       ? evaluator.evaluateCondition(allow.condition, candidate.scope)
       : { result: true as const };
+    if ("error" in outcome && outcome.error instanceof RulesLimitError) exhausted = true;
     evaluations.push({
       match: candidate.match,
       methods: allow.methods,
@@ -377,7 +382,7 @@ function evaluateCandidates(candidates: readonly MatchedAllow[], evaluator: Eval
     });
     if (outcome.result) return { allowed: true, evaluations };
   }
-  return { allowed: false, evaluations };
+  return { allowed: false, evaluations, ...(exhausted ? { exhausted } : {}) };
 }
 
 /**

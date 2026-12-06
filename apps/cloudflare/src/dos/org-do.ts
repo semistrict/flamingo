@@ -332,19 +332,35 @@ export class OrgDO extends DurableObject<Env> {
       .toArray()[0];
 
     if (existing?.import_token) {
-      const pending = await this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, dbId)).pendingImportToken();
-      if (pending !== existing.import_token) {
-        // The copy completed (its database opened) but was never marked finished here.
-        this.ctx.storage.sql.exec("UPDATE _databases SET import_token = NULL, import_started_at = NULL WHERE id = ?", dbId);
+      const token = existing.import_token;
+      const destination = this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, dbId));
+      const state = await destination.importState(token);
+      const stalled = Date.now() - (existing.import_started_at ?? 0) >= TEMPLATE_IMPORT_TIMEOUT_MS;
+      if (state === "completed") {
+        // The copy completed (its database recorded it) but was never marked finished here.
+        this.ctx.storage.sql.exec(
+          "UPDATE _databases SET import_token = NULL, import_started_at = NULL WHERE id = ? AND import_token = ?",
+          dbId,
+          token,
+        );
         existing = { ...existing, import_token: null };
-      } else if (Date.now() - (existing.import_started_at ?? 0) < TEMPLATE_IMPORT_TIMEOUT_MS) {
-        throw new FlamingoError("VERSION_CONFLICT", `Database '${dbId}' is still being copied from a template.`, {
-          hint: "Wait a moment and retry with the same id: you'll get the database once the copy is complete.",
-        });
-      } else {
-        // A stalled copy: nothing else could write to it (it never opened), so start over.
+      } else if (state === "cancelled" || (state === "pending" && stalled && (await destination.cancelImport(token)))) {
+        // A cancelled or stalled copy never opened, so nothing anyone saved is lost: start over.
         await this.deleteDatabase({ databaseId: dbId, confirmDatabaseId: dbId });
         existing = undefined;
+      } else {
+        throw new FlamingoError(
+          "VERSION_CONFLICT",
+          state === "unknown"
+            ? `Database '${dbId}' has an unfinished template copy whose state is unknown.`
+            : `Database '${dbId}' is still being copied from a template.`,
+          {
+            hint:
+              state === "unknown"
+                ? "Delete the database and copy the template again under a new id."
+                : "Wait a moment and retry with the same id: you'll get the database once the copy is complete.",
+          },
+        );
       }
     }
     if (existing) {
@@ -413,13 +429,22 @@ export class OrgDO extends DurableObject<Env> {
     );
   }
 
-  /** Remove a database whose template copy failed, if it is still that same, unfinished copy. */
+  /**
+   * Remove a database whose template copy failed: only if it is still that copy here and the
+   * database itself agrees to cancel it (if it completed and opened, it is kept).
+   */
   async abortImport(databaseId: string, importToken: string): Promise<void> {
+    const meta = this.getMetaOrThrow();
     const row = this.ctx.storage.sql
       .exec<{ import_token: string | null }>("SELECT import_token FROM _databases WHERE id = ?", databaseId)
       .toArray()[0];
     if (row?.import_token !== importToken) return;
-    await this.deleteDatabase({ databaseId, confirmDatabaseId: databaseId });
+    const destination = this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, databaseId));
+    if (await destination.cancelImport(importToken)) {
+      await this.deleteDatabase({ databaseId, confirmDatabaseId: databaseId });
+    } else if ((await destination.importState(importToken)) === "completed") {
+      await this.finishImport(databaseId, importToken);
+    }
   }
 
   async deleteDatabase(input: {

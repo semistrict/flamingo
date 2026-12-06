@@ -101,10 +101,6 @@ async function createDatabaseFromTemplate(
   }
   const template = await getVisibleTemplate(env, caller, input.template);
   const org = env.ORG_DO.getByName(doNames.org(caller.tenantId));
-  if (input.id && (await org.getDatabaseMeta(input.id))) {
-    // Retrying with an existing id returns that database untouched (or says it is still copying).
-    return (await org.provisionDatabase({ name: template.title, id: input.id, ownerId: caller.uid })).database;
-  }
   // Validate the template (size, self-containment) before creating anything.
   const snapshot = await env.DATABASE_DO.getByName(
     doNames.database(template.orgId, template.databaseId),

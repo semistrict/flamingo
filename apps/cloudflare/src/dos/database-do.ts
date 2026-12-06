@@ -188,6 +188,11 @@ interface WsPresence {
 }
 
 /** Hibernation-safe socket state (attachments are capped at 2 KiB; the caller lives in `_live_sockets`). */
+/** The `import_token` value of a database whose template copy was cancelled (closed for good). */
+function cancelledImport(token: string): string {
+  return `cancelled:${token}`;
+}
+
 /** Columns added after a table's first version: `[table, column, type]`. */
 const COLUMN_MIGRATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["_live_subscriptions", "after_seq", "INTEGER NOT NULL DEFAULT 0"],
@@ -585,9 +590,30 @@ export class DatabaseDO extends DurableObject<Env> {
     }
   }
 
-  /** The unfinished template copy this database is waiting for, if any. */
-  async pendingImportToken(): Promise<string | null> {
-    return this.getMetaValue("import_token");
+  /**
+   * Where the template copy holding `token` stands: still `pending`, `completed` (this database
+   * recorded it), `cancelled`, or `unknown` (no record of it here).
+   */
+  async importState(token: string): Promise<"pending" | "completed" | "cancelled" | "unknown"> {
+    const current = this.getMetaValue("import_token");
+    if (current === token) return "pending";
+    if (current === cancelledImport(token)) return "cancelled";
+    if (this.getMetaValue("import_completed") === token) return "completed";
+    return "unknown";
+  }
+
+  /**
+   * Cancel the pending template copy holding `token`, atomically: once this returns `true` the
+   * database stays closed for good (the copy's own later writes are refused too), so it can be
+   * removed without losing anything anyone was told was saved. `false`: it already completed or
+   * belongs to another copy.
+   */
+  async cancelImport(token: string): Promise<boolean> {
+    const current = this.getMetaValue("import_token");
+    if (current === cancelledImport(token)) return true;
+    if (current !== token) return false;
+    this.setMetaValue("import_token", cancelledImport(token));
+    return true;
   }
 
   /**
@@ -1070,7 +1096,14 @@ export class DatabaseDO extends DurableObject<Env> {
     this.importers.set(auth, importToken);
     try {
       const result = await this.copyTemplate(auth, snapshot);
-      this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'import_token' AND v = ?", importToken);
+      // Open the database, recording the completion, unless the copy was cancelled meanwhile.
+      this.ctx.storage.transactionSync(() => {
+        if (this.getMetaValue("import_token") !== importToken) {
+          throw new FlamingoError("VERSION_CONFLICT", "This template copy was cancelled.");
+        }
+        this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'import_token'");
+        this.setMetaValue("import_completed", importToken);
+      });
       return result;
     } finally {
       this.importers.delete(auth);

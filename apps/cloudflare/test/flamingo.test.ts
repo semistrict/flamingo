@@ -640,6 +640,10 @@ match /channels/{channelId}/threads/{threadId} {
       await otherOrg.finishImport(importing.database.id, "tok_1");
       await otherOrg.abortImport(importing.database.id, "tok_1");
       expect(await otherOrg.getDatabaseMeta(importing.database.id)).not.toBeNull();
+      // A failed copy is cancelled at the database first, then removed.
+      const failed = await otherOrg.provisionDatabase({ name: "failed", ownerId: other.endUserId, importToken: "tok_2" });
+      await otherOrg.abortImport(failed.database.id, "tok_2");
+      expect(await otherOrg.getDatabaseMeta(failed.database.id)).toBeNull();
 
       // Templates are self-contained: a reference to another database blocks copying (nothing is created).
       const elsewhere = await rpc(source.tenantId, source.ownerKey).createDatabase({ name: "elsewhere" });

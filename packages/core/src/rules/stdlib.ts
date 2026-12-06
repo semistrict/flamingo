@@ -2,6 +2,7 @@ import type { RulesSourcePos } from "@flamingo/protocol";
 import {
   RulesDuration,
   RulesEvalError,
+  RulesLimitError,
   RulesMap,
   RulesMapDiff,
   RulesPath,
@@ -68,7 +69,7 @@ function runRegex<T>(run: () => T, pos: RulesSourcePos | undefined): T {
   try {
     return run();
   } catch (err) {
-    if (err instanceof RegexLimitError) throw new RulesEvalError(err.message, pos);
+    if (err instanceof RegexLimitError) throw new RulesLimitError(err.message, pos);
     throw err;
   }
 }

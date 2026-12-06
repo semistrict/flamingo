@@ -726,6 +726,22 @@ describe("rules evaluation", () => {
     ).toThrow("Operation 'list' on 'threads' denied by rules");
   });
 
+  it("denies empty queries whose check runs out of work budget", () => {
+    // Enough nested recursive wildcards that matching the span's paths exceeds the budget.
+    const nested = "match /{a=**} { match /{b=**} { match /{c=**} { match /{d=**} { match /{e=**} { match /{f=**} { allow list: if resource.data.open == true; } } } } } }";
+    const rules = rulesFor(nested);
+    expect(() =>
+      rules.assertQueryAllowed({
+        auth: member("usr_alice"),
+        scope: "threads",
+        collectionPath: null,
+        span: { kind: "group", collectionId: "threads" },
+        documents: [],
+        query: {},
+      }),
+    ).toThrow("denied by rules");
+  });
+
   it("admits empty queries that a rule for one fixed document could satisfy", () => {
     const rules = rulesFor(`match /settings/global { allow list: if request.auth != null; }`);
     expect(() =>

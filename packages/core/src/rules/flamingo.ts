@@ -193,8 +193,7 @@ export class DatabaseRules {
         },
         access,
       );
-      const couldAllow = decision.evaluations.some((e) => e.result || e.error !== undefined);
-      if (!couldAllow) throw denied(input.scope, decision.evaluations);
+      if (!couldAdmitSomeDocument(decision)) throw denied(input.scope, decision.evaluations);
     }
     // Collection groups and subtrees span paths of any depth, so no single probe stands for them:
     // with no matches they are denied unless an `allow list` for a path in the span could hold.
@@ -206,7 +205,7 @@ export class DatabaseRules {
         this.reader(null, null, null),
         access,
       );
-      if (!decision.evaluations.some((e) => e.result || e.error !== undefined)) throw denied(input.scope, decision.evaluations);
+      if (!couldAdmitSomeDocument(decision)) throw denied(input.scope, decision.evaluations);
     }
   }
 
@@ -267,6 +266,14 @@ export class DatabaseRules {
     return path.segments.join("/");
   }
 
+}
+
+/**
+ * For a query that matched nothing: a condition that held, or that errored on the unknown
+ * document, could admit some document. One cut short by a work limit proves nothing: deny.
+ */
+function couldAdmitSomeDocument(decision: RulesDecision): boolean {
+  return decision.allowed || (!decision.exhausted && decision.evaluations.some((e) => e.error !== undefined));
 }
 
 /** `request.query` for a `list` request. */

@@ -3,6 +3,7 @@ import { callGlobal, callMethod, GLOBAL_FUNCTIONS, NAMESPACES } from "./stdlib.t
 import {
   RulesDuration,
   RulesEvalError,
+  RulesLimitError,
   RulesMap,
   RulesPath,
   RulesSet,
@@ -100,7 +101,7 @@ export class DocumentAccess {
     const key = `${after ? "after" : "before"}:${path.toString()}`;
     if (this.cache.has(key)) return this.cache.get(key)!;
     if (this.cache.size >= MAX_DOCUMENT_ACCESS) {
-      throw new RulesEvalError(
+      throw new RulesLimitError(
         `Exceeded the limit of ${MAX_DOCUMENT_ACCESS} documents read with get()/exists() per request`,
         pos,
       );
@@ -124,7 +125,7 @@ export class Evaluator {
 
   evaluate(expr: RulesExpr, scope: Scope): RulesValue {
     if (++this.budget.expressions > MAX_EXPRESSIONS) {
-      throw new RulesEvalError(`Exceeded the limit of ${MAX_EXPRESSIONS} evaluated expressions`, expr.pos);
+      throw new RulesLimitError(`Exceeded the limit of ${MAX_EXPRESSIONS} evaluated expressions`, expr.pos);
     }
     switch (expr.kind) {
       case "null":
@@ -328,7 +329,7 @@ export class Evaluator {
       );
     }
     if (++this.budget.callDepth > MAX_CALL_DEPTH) {
-      throw new RulesEvalError(`Exceeded the maximum function call depth of ${MAX_CALL_DEPTH}`, pos);
+      throw new RulesLimitError(`Exceeded the maximum function call depth of ${MAX_CALL_DEPTH}`, pos);
     }
     try {
       const local = new Scope(fn.scope);

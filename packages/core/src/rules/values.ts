@@ -33,6 +33,14 @@ export class RulesEvalError extends Error {
   }
 }
 
+/** An evaluation stopped by a work limit: it says nothing about the request, so it must never admit one. */
+export class RulesLimitError extends RulesEvalError {
+  constructor(message: string, pos?: RulesSourcePos | null) {
+    super(message, pos);
+    this.name = "RulesLimitError";
+  }
+}
+
 export class RulesMap {
   readonly entries: ReadonlyMap<string, RulesValue>;
   constructor(entries: Iterable<[string, RulesValue]> = []) {
