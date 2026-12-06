@@ -3,7 +3,6 @@ import {
   AssetTextEditSchema,
   AuditLogQuerySchema,
   BatchOperationSchema,
-  DatabaseAddonsPatchSchema,
   DatabaseFolderNameSchema,
   DatabaseNameSchema,
   DatabaseRulesBundleSchema,
@@ -119,14 +118,14 @@ export const FLAMINGO_COMMANDS = [
     name: "database_create",
     title: "Create Database",
     description:
-      "Provision a new isolated database in the organization. Pass `template` (a template slug such as `agent-board`, or `<orgId>/<databaseId>` from templates_list) to copy that template's rules, settings, documents and assets into it; `name` then defaults to the template's title. Pass `folderId` to place the database directly in a shared folder from org_overview. Pass `addons: { comments: true }` to enable live Notion-style page comments & diagram pins. Pass your own `id` to make retries safe: an existing `id` returns that database unchanged.",
+      "Provision a new isolated database in the organization. Pass `template` (a template slug such as `agent-board`, or `<orgId>/<databaseId>` from templates_list) to copy that template's rules, settings, documents and assets into it; `name` then defaults to the template's title. Pass `folderId` to place the database directly in a shared folder from org_overview. Pass `extensions` (e.g. `[\"comments\"]` or release tarball URLs) to mount site extensions on creation. Pass your own `id` to make retries safe: an existing `id` returns that database unchanged.",
     requiredScopes: ["db:manage"],
     input: z.object({
       name: z.string().min(1).max(64).optional(),
       id: z.string().min(1).max(64).optional(),
       template: z.string().min(1).optional(),
       folderId: z.string().min(1).optional(),
-      addons: DatabaseAddonsPatchSchema.optional(),
+      extensions: z.array(z.string().min(1)).optional(),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     run: (backend, auth, input) => backend.databaseCreate(auth, input),
@@ -149,7 +148,7 @@ export const FLAMINGO_COMMANDS = [
     name: "database_summary",
     title: "Summarize Database Contents",
     description:
-      "Inspect a database's metadata and contents at a glance: name, folder, collections with document counts and last-updated timestamps, hosted page routes, installed API IDs, asset count/bytes, rules version, add-ons, and template status. Useful when organizing or auditing databases.",
+      "Inspect a database's metadata and contents at a glance: name, folder, collections with document counts and last-updated timestamps, hosted page routes, installed API IDs, asset count/bytes, rules version, extensions, and template status. Useful when organizing or auditing databases.",
     requiredScopes: [["org:read", "tenant:read"]],
     input: z.object({
       databaseId,
@@ -162,7 +161,7 @@ export const FLAMINGO_COMMANDS = [
     name: "database_audit_log",
     title: "Database Audit Log",
     description:
-      "Query a database's sharded control-plane audit log (newest first): database create/rename/move, template changes, Security Rules applies, add-ons, role changes, PITR checkpoints/rollbacks, hosted page publishes/deletes (`flamingo:pages`), and installed API changes (`flamingo:apis`). Excludes ordinary data-plane record CRUD.",
+      "Query a database's sharded control-plane audit log (newest first): database create/rename/move, template changes, Security Rules applies, extensions, role changes, PITR checkpoints/rollbacks, hosted page publishes/deletes (`flamingo:pages`), and installed API changes (`flamingo:apis`). Excludes ordinary data-plane record CRUD.",
     requiredScopes: [["org:read", "tenant:read"]],
     input: AuditLogQuerySchema.extend({
       databaseId,
@@ -241,20 +240,46 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
-    name: "database_addons",
-    title: "Configure Database Add-ons",
+    name: "extensions_list",
+    title: "List Site Extensions",
     description:
-      "Inspect or toggle built-in database add-ons (e.g. `addons: { comments: true }` for live Notion-style text highlights, diagram/visual pins, one-level replies, any-emoji reactions, and `@agent` mentions backed by `flamingo:comments`). Omit `addons` to read active add-ons and recorded agent handles.",
+      "List installed site extensions (database-scoped and org-wide) along with their namespaces (`ext:<id>`), permissions, and `agentGuide` markdown, plus any featured release catalog entries. Pass `databaseId` for a database's effective extensions, or omit for org-wide extensions.",
+    requiredScopes: ["db:read"],
+    input: z.object({
+      databaseId: databaseId.optional(),
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.extensionsList(auth, input),
+  }),
+
+  defineCommand({
+    name: "extensions_install",
+    title: "Install Site Extension",
+    description:
+      "Install a deployable Flamingo extension artifact (`.tar.gz` release URL or featured slug such as `comments`) on a database (`scope: 'database'`) or organization-wide (`scope: 'org'`, requires org admin). Unpacks static UI assets into R2 by SHA-256 and enforces the extension's `ext:<id>` Security Rules.",
     requiredScopes: ["db:manage"],
     input: z.object({
-      databaseId,
-      addons: DatabaseAddonsPatchSchema.optional(),
+      databaseId: databaseId.optional(),
+      scope: z.enum(["database", "org"]).optional(),
+      source: z.string().min(1).describe("Featured extension slug (e.g. 'comments') or https:// .tar.gz release URL"),
+      sha256: z.string().min(16).max(128).optional().describe("Optional expected SHA-256 hex digest of the tarball"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: async (backend, auth, input): Promise<unknown> =>
-      input.addons
-        ? backend.databaseAddonsSet(auth, { databaseId: input.databaseId, addons: input.addons })
-        : backend.databaseAddonsGet(auth, { databaseId: input.databaseId }),
+    run: (backend, auth, input) => backend.extensionsInstall(auth, input),
+  }),
+
+  defineCommand({
+    name: "extensions_remove",
+    title: "Remove Site Extension",
+    description: "Uninstall a site extension by ID from a database or organization.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      databaseId: databaseId.optional(),
+      scope: z.enum(["database", "org"]).optional(),
+      extensionId: z.string().min(1),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.extensionsRemove(auth, input),
   }),
 
   defineCommand({

@@ -1,20 +1,7 @@
 import type { Env } from "../env.ts";
+import { SITE_SANDBOX_FLAGS } from "./shell-config.ts";
 
-/**
- * Browser security policy of hosted sites.
- *
- * The shell (`/sites/...`) is Flamingo's own code at the console origin. The page itself
- * (`/sandbox/...`) gets an opaque origin from the CSP `sandbox` directive (also when opened
- * directly, not framed): no cookies, no storage, no access to the shell, and `connect-src
- * 'none'` so it cannot reach the network. Its only way out is the shell's MessagePort bridge.
- */
-
-/**
- * Sandbox flags for the page. Never `allow-same-origin` (that would give it the console's
- * cookies), and nothing that lets it leave the frame (popups, top navigation, downloads): those
- * could carry data to other sites. Links out, OAuth popups and downloads go through the shell.
- */
-export const SITE_SANDBOX_FLAGS = ["allow-scripts", "allow-forms", "allow-modals"].join(" ");
+export { SITE_SANDBOX_FLAGS };
 
 function r2Origin(env: Env): string {
   return env.R2_ACCOUNT_ID ? ` https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : "";

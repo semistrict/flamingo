@@ -14,29 +14,15 @@ export const RESERVED_PAGES_COLLECTION = `${RESERVED_NAMESPACE}:pages`;
 /** Built-in collection of outside APIs (host -> credential mappings) that hosted pages may call. */
 export const RESERVED_APIS_COLLECTION = `${RESERVED_NAMESPACE}:apis`;
 
-/** Built-in collection of Notion-style page comments & visual pins (enabled via the `comments` add-on). */
-export const RESERVED_COMMENTS_COLLECTION = `${RESERVED_NAMESPACE}:comments`;
-export const RESERVED_COMMENT_REPLIES_SUBCOLLECTION = "replies";
-
 /** Built-in collections of the reserved namespace; they only exist at the top level. */
 const RESERVED_COLLECTIONS: ReadonlySet<string> = new Set([
   RESERVED_PAGES_COLLECTION,
   RESERVED_APIS_COLLECTION,
-  RESERVED_COMMENTS_COLLECTION,
 ]);
 
 /** Whether a collection or document path lives in the reserved `flamingo:` namespace. */
 export function isReservedPath(path: string): boolean {
   return normalizePath(path).startsWith(`${RESERVED_NAMESPACE}:`);
-}
-
-/** Whether a collection or document path lives under `flamingo:comments`. */
-export function isReservedCommentsPath(raw: string): boolean {
-  const normalized = normalizePath(raw);
-  return (
-    normalized === RESERVED_COMMENTS_COLLECTION ||
-    normalized.startsWith(`${RESERVED_COMMENTS_COLLECTION}/`)
-  );
 }
 
 /** Normalize an agent or user display name into a lowercase `@handle` slug. */
@@ -154,18 +140,6 @@ export function parseCollectionPath(raw: string, options?: { allowSystem?: boole
       validateDocumentId(seg);
     }
   }
-  if (segments[0] === RESERVED_COMMENTS_COLLECTION) {
-    if (
-      segments.length > 3 ||
-      (segments.length === 3 && segments[2] !== RESERVED_COMMENT_REPLIES_SUBCOLLECTION)
-    ) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Collection '${raw}' is invalid under '${RESERVED_COMMENTS_COLLECTION}'. Only one level of '${RESERVED_COMMENT_REPLIES_SUBCOLLECTION}' subcollection is supported.`,
-        { details: { path: raw, segments } },
-      );
-    }
-  }
   return {
     collectionPath: normalized,
     collectionName: segments[segments.length - 1]!,
@@ -197,18 +171,6 @@ export function parseDocumentPath(raw: string, options?: { allowSystem?: boolean
       validateCollectionName(seg, allowSystem, i === 0);
     } else {
       validateDocumentId(seg);
-    }
-  }
-  if (segments[0] === RESERVED_COMMENTS_COLLECTION) {
-    if (
-      segments.length > 4 ||
-      (segments.length === 4 && segments[2] !== RESERVED_COMMENT_REPLIES_SUBCOLLECTION)
-    ) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Document '${raw}' is invalid under '${RESERVED_COMMENTS_COLLECTION}'. Only threads and one-level '${RESERVED_COMMENT_REPLIES_SUBCOLLECTION}' documents are supported.`,
-        { details: { path: raw, segments } },
-      );
     }
   }
   const id = segments[segments.length - 1]!;

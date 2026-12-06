@@ -2,6 +2,7 @@ import {
   DatabaseRulesBundleSchema,
   RulesSourceSchema,
   FlamingoError,
+  isGenericAgentDisplayName,
   type AllowEvaluation,
   type AuthContext,
   type OrderByClause,
@@ -51,13 +52,46 @@ export function isDatabaseDeveloper(auth: AuthContext): boolean {
  */
 export function authToRulesValue(auth: AuthContext): RulesValue {
   if (auth.principalType === "anonymous" || !auth.uid) return null;
+  const claimName =
+    (typeof auth.claims.name === "string" && auth.claims.name.trim()) ||
+    (typeof auth.claims.preferred_username === "string" && auth.claims.preferred_username.trim()) ||
+    (typeof auth.claims.email === "string" && auth.claims.email.trim()) ||
+    null;
+  const agentName = auth.agent?.name ?? null;
+  const actorAgent = auth.actorAgent ?? (auth.agent
+    ? {
+        id: auth.agent.id,
+        name: auth.agent.name ?? auth.agent.id,
+        handle: auth.agent.handle ?? auth.agent.id,
+        kind: auth.agent.kind,
+      }
+    : null);
   const flamingo = RulesMap.of({
     principal_type: auth.principalType,
     org_id: auth.tenantId,
     org_member: auth.member !== null,
     roles: getEffectiveRoles(auth),
+    is_developer: isDatabaseDeveloper(auth),
+    extension: auth.extensionId ?? null,
+    display_name: claimName,
     agent: auth.agent
-      ? RulesMap.of({ id: auth.agent.id, kind: auth.agent.kind, scopes: [...auth.agent.scopes] })
+      ? RulesMap.of({
+          id: auth.agent.id,
+          kind: auth.agent.kind,
+          scopes: [...auth.agent.scopes],
+          name: agentName,
+          handle: auth.agent.handle ?? null,
+          named: !isGenericAgentDisplayName(agentName),
+        })
+      : null,
+    actor_agent: actorAgent
+      ? RulesMap.of({
+          id: actorAgent.id,
+          name: actorAgent.name,
+          handle: actorAgent.handle,
+          kind: actorAgent.kind,
+          named: !isGenericAgentDisplayName(actorAgent.name),
+        })
       : null,
     session: auth.session
       ? RulesMap.of({
@@ -128,14 +162,18 @@ export interface AuthorizeResult {
 export class DatabaseRules {
   readonly compiled: CompiledRules;
   private readonly documents: DocumentSource;
+  private readonly bypassDeveloper: boolean;
 
-  constructor(compiled: CompiledRules, documents: DocumentSource) {
+  constructor(compiled: CompiledRules, documents: DocumentSource, opts?: { bypassDeveloper?: boolean }) {
     this.compiled = compiled;
     this.documents = documents;
+    this.bypassDeveloper = opts?.bypassDeveloper ?? true;
   }
 
   authorize(input: AuthorizeInput): AuthorizeResult {
-    if (isDatabaseDeveloper(input.auth)) return { allowed: true, bypass: "developer", evaluations: [] };
+    if (this.bypassDeveloper && isDatabaseDeveloper(input.auth)) {
+      return { allowed: true, bypass: "developer", evaluations: [] };
+    }
     const decision = this.evaluate(input);
     return { allowed: decision.allowed, bypass: null, evaluations: decision.evaluations };
   }
@@ -162,7 +200,7 @@ export class DatabaseRules {
     documents: readonly RulesDocument[];
     query: AuthorizeInput["query"];
   }): void {
-    if (isDatabaseDeveloper(input.auth)) return;
+    if (this.bypassDeveloper && isDatabaseDeveloper(input.auth)) return;
     // Denials name the queried collection, never the offending document: its ID may be private.
     const denied = (path: string, evaluations: AllowEvaluation[], hint?: string) =>
       ruleDenied(

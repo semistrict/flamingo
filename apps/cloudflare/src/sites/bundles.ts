@@ -1,18 +1,21 @@
 import SHELL_JS from "../../dist-browser/shell.js?raw";
 import CLIENT_JS from "../../dist-browser/client.js?raw";
-import COMMENTS_FRAME_JS from "../../dist-browser/comments-frame.js?raw";
+import PAGE_BRIDGE_JS from "../../dist-browser/page-bridge.js?raw";
+import EXTENSION_SDK_JS from "../../dist-browser/extension-sdk.js?raw";
 import { SANDBOX_RESOURCE_HEADERS } from "./security.ts";
 
 /**
- * Browser scripts for hosted sites, built by `scripts/build-browser.ts`:
- * - `/__flamingo/shell.js`: the shell's script (frames the page, bridges it to the database).
- * - `/__flamingo/client.js`: the client SDK pages import (`createSiteClient()`).
- * - `/__flamingo/comments-frame.js`: lightweight DOM overlay for text highlights & diagram pins.
+ * Browser scripts for hosted sites and extensions, built by `scripts/build-browser.ts`:
+ * - `/__flamingo/shell.js`: the site shell's script (frames the page & extensions, bridges over Cap'n Web).
+ * - `/__flamingo/client.js`: the client SDK hosted pages import (`createSiteClient()`).
+ * - `/__flamingo/page-bridge.js`: generic Cap'n Web Page Bridge (selection/visual actions, highlights, markers, scroll).
+ * - `/__flamingo/extension-sdk.js`: the Cap'n Web SDK sandboxed extensions import (`connectExtensionHost()`).
  */
 const BUNDLES: Readonly<Record<string, string>> = {
   "/__flamingo/shell.js": SHELL_JS,
   "/__flamingo/client.js": CLIENT_JS,
-  "/__flamingo/comments-frame.js": COMMENTS_FRAME_JS,
+  "/__flamingo/page-bridge.js": PAGE_BRIDGE_JS,
+  "/__flamingo/extension-sdk.js": EXTENSION_SDK_JS,
 };
 
 /** FNV-1a: a content version for cache busting (not security-relevant). */
@@ -26,22 +29,21 @@ function contentVersion(text: string): string {
 }
 
 const SHELL_VERSION = contentVersion(SHELL_JS);
-const COMMENTS_FRAME_VERSION = contentVersion(COMMENTS_FRAME_JS);
+const PAGE_BRIDGE_VERSION = contentVersion(PAGE_BRIDGE_JS);
+const EXTENSION_SDK_VERSION = contentVersion(EXTENSION_SDK_JS);
 
-/**
- * The shell page's script URL, versioned by content: a shell page and its script always come
- * from the same deployment, and the script can be cached for good.
- */
+/** Versioned script URLs so immutable caching never serves stale bundles across deploys. */
 export const SHELL_SCRIPT_URL = `/__flamingo/shell.js?v=${SHELL_VERSION}`;
-export const COMMENTS_FRAME_SCRIPT_URL = `/__flamingo/comments-frame.js?v=${COMMENTS_FRAME_VERSION}`;
+export const PAGE_BRIDGE_SCRIPT_URL = `/__flamingo/page-bridge.js?v=${PAGE_BRIDGE_VERSION}`;
+export const EXTENSION_SDK_SCRIPT_URL = `/__flamingo/extension-sdk.js?v=${EXTENSION_SDK_VERSION}`;
 
 export function handleBundleRequest(request: Request, url: URL): Response | null {
   const source = BUNDLES[url.pathname];
   if (source === undefined || (request.method !== "GET" && request.method !== "HEAD")) return null;
   const pinned =
     (url.pathname === "/__flamingo/shell.js" && url.searchParams.get("v") === SHELL_VERSION) ||
-    (url.pathname === "/__flamingo/comments-frame.js" &&
-      url.searchParams.get("v") === COMMENTS_FRAME_VERSION);
+    (url.pathname === "/__flamingo/page-bridge.js" && url.searchParams.get("v") === PAGE_BRIDGE_VERSION) ||
+    (url.pathname === "/__flamingo/extension-sdk.js" && url.searchParams.get("v") === EXTENSION_SDK_VERSION);
   return new Response(request.method === "HEAD" ? null : source, {
     headers: {
       ...SANDBOX_RESOURCE_HEADERS,

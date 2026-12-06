@@ -83,18 +83,15 @@ describe("@flamingo/protocol", () => {
       segments: ["flamingo:pages", "pg_1"],
     });
     expect(() => parseCollectionPath("flamingo:secrets")).toThrow(
-      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis, flamingo:comments).",
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis).",
     );
     expect(() => parseCollectionPath("users/u1/flamingo:pages")).toThrow(
-      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis, flamingo:comments).",
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis).",
     );
     expect(parseCollectionPath("flamingo:apis").collectionPath).toBe("flamingo:apis");
-    expect(parseCollectionPath("flamingo:comments").collectionPath).toBe("flamingo:comments");
-    expect(parseDocumentPath("flamingo:comments/thr_1/replies/rep_1").collectionPath).toBe(
-      "flamingo:comments/thr_1/replies",
-    );
-    expect(() => parseCollectionPath("flamingo:comments/thr_1/replies/rep_1/replies")).toThrow(
-      "Only one level of 'replies'",
+    expect(parseCollectionPath("ext:comments").collectionPath).toBe("ext:comments");
+    expect(parseDocumentPath("ext:comments/thr_1/replies/rep_1").collectionPath).toBe(
+      "ext:comments/thr_1/replies",
     );
     expect(() => parseCollectionPath("crm:")).toThrow("Invalid collection segment 'crm:'");
     expect(() => parseCollectionPath("a:b:c")).toThrow("Invalid collection segment 'a:b:c'");
@@ -193,9 +190,7 @@ describe("@flamingo/protocol", () => {
         "name": "agent-board", /* inline block comment */
         "description": "URLs like https://example.com//a/*b*/ stay intact",
         "rules": "flamingo.rules",
-        "addons": {
-          "comments": true,
-        },
+        "extensions": ["comments"],
         "pages": {
           "dir": "pages",
           "spa": true,
@@ -222,7 +217,7 @@ describe("@flamingo/protocol", () => {
     const manifest = DatabaseProjectManifestSchema.parse(parsed);
     expect(manifest.name).toBe("agent-board");
     expect(manifest.description).toBe("URLs like https://example.com//a/*b*/ stay intact");
-    expect(manifest.addons?.comments).toBe(true);
+    expect(manifest.extensions).toEqual(["comments"]);
     expect(manifest.pages?.routes?.["/embed.html"]?.theme).toBe("none");
     expect(typeof manifest.apis).toBe("object");
 

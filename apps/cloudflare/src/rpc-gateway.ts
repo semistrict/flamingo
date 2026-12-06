@@ -1,7 +1,10 @@
 import { RpcTarget } from "capnweb";
 import {
   doNames,
+  extensionCollectionFor,
+  extensionIdFromPath,
   FlamingoError,
+  isExtensionPath,
   toFlamingoError,
   type ActiveRulesBundle,
   type AgentSessionRecord,
@@ -13,9 +16,9 @@ import {
   type BatchOperation,
   type CheckpointRecord,
   type CreateSessionInput,
-  type DatabaseAddonsPatch,
   type DatabaseAdminRpcApi,
   type DatabaseFolder,
+  type DatabaseAgentInfo,
   type DatabaseMeta,
   type DatabaseRpcApi,
   type DatabaseRulesBundle,
@@ -25,6 +28,8 @@ import {
   type DatabaseTemplateInput,
   type EditRecordAssetInput,
   type EditRecordAssetResult,
+  type ExtensionDatabaseRpcApi,
+  type ExtensionPermission,
   type FlamingoRpcRootApi,
   isReservedPath,
   type SiteDatabaseRpcApi,
@@ -53,6 +58,7 @@ import { absolutizeAssetUrls } from "./asset-urls.ts";
 import { auditActorFromAuth, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import type { FlamingoSession } from "./bouncer.ts";
 import { resolveSitePreviewCookie, siteViewerAuth } from "./sites/viewer.ts";
+import { listEffectiveExtensions } from "./extensions.ts";
 
 /** Serialize FlamingoError into Error.message so Cap'n Web preserves canonical error envelopes across the wire. */
 async function rpcGuard<T>(fn: () => Promise<T>): Promise<T> {
@@ -134,12 +140,12 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
     return rpcGuard(() => this.stub().rollbackToCheckpoint(this.auth, checkpointId));
   }
 
-  getAddons() {
-    return rpcGuard(() => this.stub().getAddons(this.auth));
+  listExtensions() {
+    return rpcGuard(() => this.stub().listExtensions(this.auth));
   }
 
-  setAddons(patch: DatabaseAddonsPatch) {
-    return rpcGuard(() => this.stub().setAddons(this.auth, patch));
+  removeExtension(extensionId: string) {
+    return rpcGuard(() => this.stub().removeExtension(this.auth, extensionId));
   }
 
   auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> {
@@ -401,6 +407,160 @@ function assertSiteWritable(path: string): void {
       `Hosted pages cannot write to '${path}': the flamingo: collections are managed by database owners (MCP, Inspector).`,
     );
   }
+  if (isExtensionPath(path)) {
+    throw new FlamingoError(
+      "FORBIDDEN_SCOPE",
+      `Hosted pages cannot write to '${path}': extension namespaces (ext:*) are isolated from page scripts.`,
+    );
+  }
+}
+
+/**
+ * Attenuated database capability minted for a mounted site extension.
+ * Enforces collection isolation (`ext:<extensionId>/*` for writes, plus optional read-only app data
+ * if `db:read` is granted) and stamps `auth.extensionId` for Security Rules evaluation.
+ */
+export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionDatabaseRpcApi {
+  readonly #db: DatabaseCapability;
+  readonly #env: Env;
+  readonly #auth: AuthContext;
+  readonly #databaseId: string;
+  readonly #extensionId: string;
+  readonly #permissions: Set<ExtensionPermission>;
+
+  constructor(
+    env: Env,
+    auth: AuthContext,
+    databaseId: string,
+    extensionId: string,
+    permissions: readonly ExtensionPermission[],
+    origin?: string,
+  ) {
+    super();
+    this.#env = env;
+    this.#auth = { ...auth, extensionId };
+    this.#databaseId = databaseId;
+    this.#extensionId = extensionId;
+    this.#permissions = new Set(permissions);
+    this.#db = new DatabaseCapability(env, this.#auth, databaseId, origin);
+  }
+
+  #assertReadable(path: string): void {
+    const extId = extensionIdFromPath(path);
+    if (extId === this.#extensionId) {
+      if (!this.#permissions.has("db:namespace")) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          `Extension '${this.#extensionId}' was not granted 'db:namespace' permission.`,
+        );
+      }
+      return;
+    }
+    if (extId !== null || isReservedPath(path)) {
+      throw new FlamingoError(
+        "FORBIDDEN_SCOPE",
+        `Extension '${this.#extensionId}' cannot access '${path}'.`,
+      );
+    }
+    if (!this.#permissions.has("db:read")) {
+      throw new FlamingoError(
+        "FORBIDDEN_SCOPE",
+        `Extension '${this.#extensionId}' can only read its own namespace '${extensionCollectionFor(this.#extensionId)}' (missing 'db:read' permission).`,
+      );
+    }
+  }
+
+  #assertWritable(path: string): void {
+    const extId = extensionIdFromPath(path);
+    if (extId !== this.#extensionId || !this.#permissions.has("db:namespace")) {
+      throw new FlamingoError(
+        "FORBIDDEN_SCOPE",
+        `Extension '${this.#extensionId}' can only write inside '${extensionCollectionFor(this.#extensionId)}/*'.`,
+      );
+    }
+  }
+
+  get(path: string): Promise<RecordEnvelope | null> {
+    return rpcGuard(async () => {
+      this.#assertReadable(path);
+      return this.#db.get(path);
+    });
+  }
+
+  create(
+    collection: string,
+    data: Record<string, unknown>,
+    opts?: { id?: string; idempotencyKey?: string },
+  ): Promise<RecordEnvelope> {
+    return rpcGuard(async () => {
+      this.#assertWritable(collection);
+      return this.#db.create(collection, data, opts);
+    });
+  }
+
+  update(
+    path: string,
+    patch: Record<string, unknown>,
+    opts?: { ifVersion?: number; idempotencyKey?: string },
+  ): Promise<RecordEnvelope> {
+    return rpcGuard(async () => {
+      this.#assertWritable(path);
+      return this.#db.update(path, patch, opts);
+    });
+  }
+
+  delete(
+    path: string,
+    opts?: { ifVersion?: number; idempotencyKey?: string },
+  ): Promise<{ deleted: true; path: string }> {
+    return rpcGuard(async () => {
+      this.#assertWritable(path);
+      return this.#db.delete(path, opts);
+    });
+  }
+
+  query(req: QueryRequest): Promise<QueryResponse> {
+    return rpcGuard(async () => {
+      if (req.collectionGroup) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          `Extension '${this.#extensionId}' cannot run unrestricted collectionGroup queries.`,
+        );
+      }
+      this.#assertReadable(req.collection);
+      return this.#db.query(req);
+    });
+  }
+
+  batch(operations: BatchOperation[], opts?: { idempotencyKey?: string }): Promise<{ results: unknown[] }> {
+    return rpcGuard(async () => {
+      for (const op of operations) {
+        this.#assertWritable(op.op === "create" ? op.collection : op.path);
+      }
+      return this.#db.batch(operations, opts);
+    });
+  }
+
+  verifyIdentity(
+    identity: IdentityValue,
+    expected?: { path?: string; field?: string },
+  ): ReturnType<DatabaseRpcApi["verifyIdentity"]> {
+    return this.#db.verifyIdentity(identity, expected);
+  }
+
+  actors(): Promise<DatabaseAgentInfo[]> {
+    return rpcGuard(async () => {
+      if (!this.#permissions.has("actors:read")) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          `Extension '${this.#extensionId}' was not granted 'actors:read' permission.`,
+        );
+      }
+      return this.#env.DATABASE_DO.getByName(
+        doNames.database(this.#auth.tenantId, this.#databaseId),
+      ).listActors(this.#auth);
+    });
+  }
 }
 
 export class TenantCapability extends RpcTarget implements TenantRpcApi {
@@ -553,6 +713,33 @@ export class FlamingoRpcRoot extends RpcTarget implements FlamingoRpcRootApi {
       const preview = await resolveSitePreviewCookie(this.env, this.previewCookie, input);
       const auth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, input));
       return new SiteDatabaseCapability(this.env, auth, input.databaseId, this.origin);
+    });
+  }
+
+  extension(input: {
+    tenantId: string;
+    databaseId: string;
+    extensionId: string;
+  }): Promise<ExtensionDatabaseRpcApi> {
+    return rpcGuard(async () => {
+      const preview = await resolveSitePreviewCookie(this.env, this.previewCookie, input);
+      const auth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, input));
+      const installed = await listEffectiveExtensions(this.env, input.tenantId, input.databaseId);
+      const ext = installed.find((e) => e.id === input.extensionId);
+      if (!ext) {
+        throw new FlamingoError(
+          "NOT_FOUND",
+          `Extension '${input.extensionId}' is not installed on database '${input.databaseId}'.`,
+        );
+      }
+      return new ExtensionDatabaseCapability(
+        this.env,
+        auth,
+        input.databaseId,
+        ext.id,
+        ext.manifest.permissions,
+        this.origin,
+      );
     });
   }
 }

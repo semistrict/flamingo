@@ -8,14 +8,14 @@ import type {
   BatchOperation,
   CheckpointRecord,
   CreateDatabaseInput,
-  DatabaseAddonsConfig,
-  DatabaseAddonsPatch,
   DatabaseAgentInfo,
   DatabaseFolder,
   DatabaseMeta,
   DatabaseRulesBundle,
   DatabaseSummary,
   DatabaseTemplateInfo,
+  FeaturedExtensionEntry,
+  InstalledExtensionRecord,
   OrgOverview,
   OrgThemeInput,
   PageApi,
@@ -66,14 +66,18 @@ export interface FlamingoBackend {
   folderCreate(auth: AuthContext, input: { name: string }): Promise<DatabaseFolder>;
   folderRename(auth: AuthContext, input: { folderId: string; name: string }): Promise<DatabaseFolder>;
   folderDelete(auth: AuthContext, input: { folderId: string }): Promise<{ deleted: true; folderId: string }>;
-  databaseAddonsGet(
+  extensionsList(
     auth: AuthContext,
-    input: { databaseId: string },
-  ): Promise<{ addons: DatabaseAddonsConfig; agents: DatabaseAgentInfo[] }>;
-  databaseAddonsSet(
+    input: { databaseId?: string },
+  ): Promise<{ extensions: InstalledExtensionRecord[]; featured: FeaturedExtensionEntry[]; agents?: DatabaseAgentInfo[] }>;
+  extensionsInstall(
     auth: AuthContext,
-    input: { databaseId: string; addons: DatabaseAddonsPatch },
-  ): Promise<{ addons: DatabaseAddonsConfig; rulesVersion: number }>;
+    input: { databaseId?: string; scope?: "database" | "org"; source: string; sha256?: string },
+  ): Promise<InstalledExtensionRecord>;
+  extensionsRemove(
+    auth: AuthContext,
+    input: { databaseId?: string; scope?: "database" | "org"; extensionId: string },
+  ): Promise<{ removed: boolean; extensionId: string }>;
   templatesList(auth: AuthContext): Promise<DatabaseTemplateInfo[]>;
   databaseTemplateSet(
     auth: AuthContext,

@@ -17,10 +17,10 @@ import {
   type AuditLogQueryInput,
   type AuditLogQueryResponse,
   type AuditResourceType,
-  type DatabaseAddonsPatch,
   type DatabaseFolder,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
+  type InstalledExtensionRecord,
   type OidcProviderConfig,
   type OrgThemeInput,
   type OrgThemeRecord,
@@ -295,6 +295,12 @@ export class OrgDO extends DurableObject<Env> {
         CREATE INDEX IF NOT EXISTS idx_audit_log_action ON _audit_log (action, ts DESC, id DESC);
         CREATE INDEX IF NOT EXISTS idx_audit_log_resource ON _audit_log (resource_id, ts DESC, id DESC);
         CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON _audit_log (actor_id, ts DESC, id DESC);
+
+        CREATE TABLE IF NOT EXISTS _org_extensions (
+          extension_id TEXT PRIMARY KEY,
+          record_json TEXT NOT NULL,
+          installed_at TEXT NOT NULL
+        );
       `);
       // `import_token`: set while a template is being copied in; NULL once the database is ready.
       const dbColumns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(_databases)").toArray();
@@ -510,7 +516,6 @@ export class OrgDO extends DurableObject<Env> {
     ownerId: string | null;
     id?: string;
     folderId?: string | null;
-    addons?: DatabaseAddonsPatch;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
     templateRef?: string | null;
@@ -530,7 +535,6 @@ export class OrgDO extends DurableObject<Env> {
     id?: string;
     folderId?: string | null;
     importToken?: string;
-    addons?: DatabaseAddonsPatch;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
     templateRef?: string | null;
@@ -611,7 +615,7 @@ export class OrgDO extends DurableObject<Env> {
 
     // Initialize DatabaseDO via Workers RPC first (external I/O outside transactionSync)
     const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, dbId));
-    const initRes = await dbStub.initialize({
+    await dbStub.initialize({
       tenantId: meta.tenant_id,
       databaseId: dbId,
       name: input.name,
@@ -620,7 +624,6 @@ export class OrgDO extends DurableObject<Env> {
       folderName: folderRow?.name ?? null,
       templateRef: input.templateRef ?? null,
       ...(input.importToken ? { importToken: input.importToken } : {}),
-      ...(input.addons ? { addons: input.addons } : {}),
       ...(input.actorAgent ? { actorAgent: input.actorAgent } : {}),
       actor: resolvedActor,
     });
@@ -667,7 +670,6 @@ export class OrgDO extends DurableObject<Env> {
         ownerId: input.ownerId,
         folderId: finalFolderId,
         createdAt: now,
-        addons: initRes.addons,
         hasSite: false,
         siteRoute: null,
         siteUpdatedAt: null,
@@ -2278,6 +2280,44 @@ export class OrgDO extends DurableObject<Env> {
         version: nextVersion,
       };
     });
+  }
+
+  /* ----------------------------- Org-Wide Extensions ----------------------------- */
+
+  async installExtension(record: InstalledExtensionRecord): Promise<InstalledExtensionRecord> {
+    const normalized: InstalledExtensionRecord = { ...record, scope: "org" };
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _org_extensions (extension_id, record_json, installed_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(extension_id) DO UPDATE SET
+         record_json = excluded.record_json,
+         installed_at = excluded.installed_at`,
+      normalized.id,
+      JSON.stringify(normalized),
+      normalized.installedAt,
+    );
+    return normalized;
+  }
+
+  async removeExtension(extensionId: string): Promise<{ removed: boolean; extensionId: string }> {
+    const existing = this.ctx.storage.sql
+      .exec<{ extension_id: string }>(
+        "SELECT extension_id FROM _org_extensions WHERE extension_id = ?",
+        extensionId,
+      )
+      .toArray();
+    if (existing.length === 0) return { removed: false, extensionId };
+    this.ctx.storage.sql.exec("DELETE FROM _org_extensions WHERE extension_id = ?", extensionId);
+    return { removed: true, extensionId };
+  }
+
+  async listExtensions(): Promise<InstalledExtensionRecord[]> {
+    return this.ctx.storage.sql
+      .exec<{ record_json: string }>(
+        "SELECT record_json FROM _org_extensions ORDER BY installed_at ASC",
+      )
+      .toArray()
+      .map((row) => JSON.parse(row.record_json) as InstalledExtensionRecord);
   }
 
   async alarm(): Promise<void> {

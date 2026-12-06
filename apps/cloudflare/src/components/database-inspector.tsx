@@ -43,7 +43,8 @@ import {
   deleteInspectorRecord,
   listCollectionRecords,
   rollbackInspectorCheckpoint,
-  updateInspectorAddons,
+  installInspectorExtension,
+  removeInspectorExtension,
   updateInspectorRecord,
   type InspectorOverviewDto,
   type InspectorRecordItem,
@@ -193,7 +194,8 @@ export function DatabaseInspector({
   const deleteRecordFn = useServerFn(deleteInspectorRecord);
   const createCheckpointFn = useServerFn(createInspectorCheckpoint);
   const rollbackCheckpointFn = useServerFn(rollbackInspectorCheckpoint);
-  const updateAddonsFn = useServerFn(updateInspectorAddons);
+  const installExtensionFn = useServerFn(installInspectorExtension);
+  const removeExtensionFn = useServerFn(removeInspectorExtension);
 
   const db = overview.database;
   const activeTab: InspectorTab =
@@ -201,8 +203,11 @@ export function DatabaseInspector({
       ? search.tab
       : "records";
   const siteBaseUrl = `/sites/${encodeURIComponent(db.tenantId)}/${encodeURIComponent(db.id)}`;
-  const [commentsEnabled, setCommentsEnabled] = useState(Boolean(overview.addons?.comments));
-  const [togglingComments, setTogglingComments] = useState(false);
+  const [extensionsDialogOpen, setExtensionsDialogOpen] = useState(false);
+  const [installedExtensions, setInstalledExtensions] = useState(overview.extensions ?? []);
+  const [extensionSourceUrl, setExtensionSourceUrl] = useState("");
+  const [extensionBusy, setExtensionBusy] = useState(false);
+  const [extensionError, setExtensionError] = useState<string | null>(null);
 
   const [selectedCollection, setSelectedCollection] = useState<string | null>(initialCollection);
   const [records, setRecords] = useState<InspectorRecordItem[]>(initialRecords);
@@ -754,28 +759,18 @@ export function DatabaseInspector({
 
             {overview.isDeveloper && (
               <Button
-                variant={commentsEnabled ? "secondary" : "outline"}
+                variant={installedExtensions.length > 0 ? "secondary" : "outline"}
                 size="sm"
-                disabled={togglingComments}
-                onClick={async () => {
-                  const next = !commentsEnabled;
-                  setTogglingComments(true);
-                  try {
-                    const res = await updateAddonsFn({
-                      data: { databaseId: db.id, addons: { comments: next } },
-                    });
-                    if (res.ok) {
-                      setCommentsEnabled(res.addons.comments);
-                      await router.invalidate();
-                    }
-                  } finally {
-                    setTogglingComments(false);
-                  }
+                onClick={() => {
+                  setExtensionError(null);
+                  setExtensionsDialogOpen(true);
                 }}
-                title="Toggle Notion-style text highlights, diagram pins, and live comments on hosted pages"
+                title="Manage capability-isolated site extensions installed on this database"
               >
                 <MessageSquare className="size-3.5" />
-                <span>Comments: {commentsEnabled ? "On" : "Off"}</span>
+                <span>
+                  Extensions{installedExtensions.length > 0 ? ` (${installedExtensions.length})` : ""}
+                </span>
               </Button>
             )}
 
@@ -1801,6 +1796,183 @@ export function DatabaseInspector({
                 <span>Confirm Rollback</span>
               )}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={extensionsDialogOpen} onOpenChange={(open) => !extensionBusy && setExtensionsDialogOpen(open)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Site Extensions</DialogTitle>
+            <DialogDescription>
+              Capability-isolated extensions mounted on hosted sites in this database. Each runs in its own sandbox
+              over Cap&apos;n Web with data scoped to <code className="font-mono">ext:&lt;id&gt;</code>.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-col gap-4 py-2">
+            {extensionError && (
+              <Alert variant="destructive" className="text-xs">
+                {extensionError}
+              </Alert>
+            )}
+
+            <div className="flex flex-col gap-2">
+              <div className="text-xs font-medium text-muted-foreground">Installed</div>
+              {installedExtensions.length === 0 ? (
+                <div className="rounded-md border border-border/70 bg-muted/30 px-3 py-3 text-xs text-muted-foreground">
+                  No extensions installed yet.
+                </div>
+              ) : (
+                installedExtensions.map((ext) => (
+                  <div
+                    key={`${ext.scope}:${ext.id}`}
+                    className="flex items-center justify-between gap-3 rounded-md border border-border bg-card px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-sm font-medium">
+                        <span>{ext.name}</span>
+                        <Badge variant="secondary" className="font-mono text-[10px]">
+                          v{ext.version}
+                        </Badge>
+                        {ext.scope === "org" && (
+                          <Badge variant="outline" className="text-[10px]">
+                            Org-wide
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="truncate font-mono text-[11px] text-muted-foreground">
+                        {ext.namespace} · {ext.sha256.slice(0, 12)}
+                      </div>
+                    </div>
+                    {ext.scope === "database" && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={extensionBusy}
+                        onClick={async () => {
+                          setExtensionBusy(true);
+                          setExtensionError(null);
+                          try {
+                            const res = await removeExtensionFn({
+                              data: { databaseId: db.id, extensionId: ext.id },
+                            });
+                            if (res.ok) {
+                              setInstalledExtensions((prev) =>
+                                prev.filter((item) => !(item.scope === "database" && item.id === ext.id)),
+                              );
+                              await router.invalidate();
+                            } else {
+                              setExtensionError(res.error);
+                            }
+                          } finally {
+                            setExtensionBusy(false);
+                          }
+                        }}
+                      >
+                        Remove
+                      </Button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            {overview.featuredExtensions.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <div className="text-xs font-medium text-muted-foreground">Featured Extensions</div>
+                {overview.featuredExtensions.map((feat) => {
+                  const already = installedExtensions.some((e) => e.id === feat.id);
+                  return (
+                    <div
+                      key={feat.slug}
+                      className="flex items-center justify-between gap-3 rounded-md border border-border/70 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium">{feat.name}</div>
+                        <div className="text-xs text-muted-foreground">{feat.description}</div>
+                      </div>
+                      <Button
+                        size="xs"
+                        variant={already ? "secondary" : "default"}
+                        disabled={extensionBusy || already}
+                        onClick={async () => {
+                          setExtensionBusy(true);
+                          setExtensionError(null);
+                          try {
+                            const res = await installExtensionFn({
+                              data: { databaseId: db.id, source: feat.slug },
+                            });
+                            if (res.ok) {
+                              setInstalledExtensions((prev) => [
+                                ...prev.filter((e) => e.id !== res.extension.id),
+                                res.extension,
+                              ]);
+                              await router.invalidate();
+                            } else {
+                              setExtensionError(res.error);
+                            }
+                          } finally {
+                            setExtensionBusy(false);
+                          }
+                        }}
+                      >
+                        {already ? "Installed" : "Install"}
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2">
+              <div className="text-xs font-medium text-muted-foreground">
+                Install from Release Tarball URL (`.tar.gz`)
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  placeholder="https://github.com/org/repo/releases/download/.../ext.tar.gz"
+                  value={extensionSourceUrl}
+                  onChange={(e) => setExtensionSourceUrl(e.target.value)}
+                  disabled={extensionBusy}
+                />
+                <Button
+                  size="sm"
+                  disabled={extensionBusy || !extensionSourceUrl.trim()}
+                  onClick={async () => {
+                    setExtensionBusy(true);
+                    setExtensionError(null);
+                    try {
+                      const res = await installExtensionFn({
+                        data: { databaseId: db.id, source: extensionSourceUrl.trim() },
+                      });
+                      if (res.ok) {
+                        setInstalledExtensions((prev) => [
+                          ...prev.filter((e) => e.id !== res.extension.id),
+                          res.extension,
+                        ]);
+                        setExtensionSourceUrl("");
+                        await router.invalidate();
+                      } else {
+                        setExtensionError(res.error);
+                      }
+                    } finally {
+                      setExtensionBusy(false);
+                    }
+                  }}
+                >
+                  Install
+                </Button>
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                Or push a local extension directly from the CLI:{" "}
+                <code className="font-mono">flamingo extensions push ./extensions/comments --db {db.id}</code>
+              </div>
+            </div>
+          </div>
+
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline">Close</Button>} />
           </DialogFooter>
         </DialogContent>
       </Dialog>

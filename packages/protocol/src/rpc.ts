@@ -12,8 +12,6 @@ import type {
   BatchOperation,
   CreateDatabaseInput,
   CreateSessionInput,
-  DatabaseAddonsConfig,
-  DatabaseAddonsPatch,
   DatabaseAgentInfo,
   DatabaseRulesBundle,
   EditRecordAssetInput,
@@ -31,6 +29,7 @@ import type {
   UsageReport,
 } from "./types.ts";
 import type { SiteDatabaseRpcApi } from "./site.ts";
+import type { ExtensionDatabaseRpcApi, InstalledExtensionRecord } from "./extensions.ts";
 
 export interface DatabaseFolder {
   id: string;
@@ -46,7 +45,6 @@ export interface DatabaseMeta {
   ownerId: string | null;
   folderId?: string | null;
   createdAt: string;
-  addons?: DatabaseAddonsConfig;
   /** Whether this database currently publishes at least one HTML page in `flamingo:pages`. */
   hasSite?: boolean;
   /** Primary entry route for the hosted site (typically `"/"`), or `null` when `hasSite` is false. */
@@ -103,8 +101,8 @@ export interface DatabaseAdminRpcApi {
   listRoles(): Promise<Array<{ principalId: string; roles: string[] }>>;
   checkpoint(label?: string): Promise<CheckpointRecord>;
   rollback(checkpointId: string): Promise<{ restored: true; checkpointId: string; bookmark: string }>;
-  getAddons(): Promise<{ addons: DatabaseAddonsConfig; agents: DatabaseAgentInfo[] }>;
-  setAddons(patch: DatabaseAddonsPatch): Promise<{ addons: DatabaseAddonsConfig; rulesVersion: number }>;
+  listExtensions(): Promise<{ extensions: InstalledExtensionRecord[]; agents: DatabaseAgentInfo[] }>;
+  removeExtension(extensionId: string): Promise<{ removed: boolean; extensionId: string }>;
   auditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
 }
 
@@ -199,4 +197,14 @@ export interface FlamingoRpcRootApi {
    * to the site's organization, otherwise anonymous. Data-plane only (see `SiteDatabaseRpcApi`).
    */
   site(input: { tenantId: string; databaseId: string }): Promise<SiteDatabaseRpcApi>;
+  /**
+   * An attenuated database capability minted for a mounted site extension.
+   * Scoped to `ext:<extensionId>/*` (plus read-only app data if `db:read` is granted)
+   * and stamped with `request.auth.token.flamingo.extension = extensionId`.
+   */
+  extension(input: {
+    tenantId: string;
+    databaseId: string;
+    extensionId: string;
+  }): Promise<ExtensionDatabaseRpcApi>;
 }

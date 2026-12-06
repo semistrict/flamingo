@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-browser/
+dist-artifact/
 .turbo/
 coverage/
 playwright-report/

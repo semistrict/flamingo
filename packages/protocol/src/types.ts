@@ -247,37 +247,12 @@ export interface ActorAgentContext {
   kind: "coding" | "runtime";
 }
 
-/* ----------------------------- Database Add-ons & Agents ----------------------------- */
-
-export const DatabaseAddonNameSchema = z.enum(["comments"]);
-export type DatabaseAddonName = z.infer<typeof DatabaseAddonNameSchema>;
-
-export const DatabaseAddonsConfigSchema = z.object({
-  comments: z.boolean().default(false),
-});
-export type DatabaseAddonsConfig = z.infer<typeof DatabaseAddonsConfigSchema>;
-
-export const DatabaseAddonsPatchSchema = z.object({
-  comments: z.boolean().optional(),
-});
-export type DatabaseAddonsPatch = z.infer<typeof DatabaseAddonsPatchSchema>;
-
 export interface DatabaseAgentInfo {
   id: string;
   name: string;
   handle: string;
   kind: "coding" | "runtime";
   lastSeenAt: string;
-}
-
-export interface CommentAuthorStamp {
-  id: string;
-  name: string;
-  handle: string | null;
-  type: PrincipalType;
-  isOwner: boolean;
-  agentName?: string | null;
-  agentHandle?: string | null;
 }
 
 export interface MemberContext {
@@ -311,6 +286,8 @@ export interface AuthContext {
   agent: AgentContext | null;
   /** Optional active agent metadata (populated for both headless agents and interactive MCP coding agents). */
   actorAgent?: ActorAgentContext | null;
+  /** Non-null when this request originates from an attenuated sandboxed extension capability. */
+  extensionId?: string | null;
   session: Pick<AgentSessionRecord, "id" | "agentId" | "participants" | "status"> | null;
   claims: Record<string, unknown>;
   scopes: string[];
@@ -826,7 +803,8 @@ export const AUDIT_ACTIONS = [
   "api_key.revoke",
   "agent.register",
   "rules.apply",
-  "addons.update",
+  "extension.install",
+  "extension.remove",
   "role.set",
   "checkpoint.create",
   "checkpoint.rollback",
@@ -846,7 +824,7 @@ export const AUDIT_RESOURCE_TYPES = [
   "api_key",
   "agent",
   "rules",
-  "addons",
+  "extension",
   "role",
   "checkpoint",
   "page",
@@ -915,7 +893,7 @@ export interface DatabaseSummary {
     rulesVersion: number;
     isTemplate: boolean;
   };
-  addons: DatabaseAddonsConfig;
+  extensions: Array<{ id: string; version: string; scope: "database" | "org" }>;
   totalRecords: number;
   collections: Array<{
     path: string;
@@ -943,7 +921,8 @@ export interface CreateDatabaseInput {
   id?: string;
   template?: string;
   folderId?: string | null;
-  addons?: DatabaseAddonsPatch;
+  /** Optional extension slugs or tarball URLs to install when creating the database. */
+  extensions?: string[];
 }
 
 export interface DatabaseTemplateInfo {

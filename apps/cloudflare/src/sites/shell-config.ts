@@ -1,4 +1,12 @@
-import type { DatabaseAgentInfo, SiteViewer, ThemeAppearance } from "@flamingo/protocol";
+import type { ExtensionManifest, SiteViewer, ThemeAppearance } from "@flamingo/protocol";
+
+export interface ShellExtensionMount {
+  id: string;
+  namespace: string;
+  sha256: string;
+  sandboxBase: string;
+  manifest: ExtensionManifest;
+}
 
 /** Configuration the Worker embeds in a site's shell page for the shell script (`/__flamingo/shell.js`). */
 export interface ShellConfig {
@@ -6,16 +14,15 @@ export interface ShellConfig {
   databaseId: string;
   databaseName: string;
   viewer: SiteViewer;
+  viewerHandle?: string | null;
   /** Whether the viewer holds database owner/developer privileges. */
   viewerIsOwner?: boolean;
   /** Show the Flamingo top bar (database link, live presence). */
   chrome: boolean;
   /** Effective page theme appearance mode (`"system"` enables the viewer dark/light toggle). */
   appearance?: ThemeAppearance;
-  /** Enable the built-in Notion-style comments & visual pins overlay. */
-  comments?: boolean;
-  /** Active database agents exposed for `@` mention autocomplete. */
-  agents?: DatabaseAgentInfo[];
+  /** Mounted site extensions (org-wide + database-scoped), with zero built-in vs. user-built distinction. */
+  extensions?: ShellExtensionMount[];
   /** `/sites/<tenantId>/<databaseId>`: the address-bar base of the site. */
   siteBase: string;
   /** `/sandbox/<token>`: where the sandboxed page's files are served. */
@@ -31,3 +38,8 @@ export const SITE_FRAME_ELEMENT_ID = "flamingo-site";
 export const SANDBOX_EXPIRED_MESSAGE = "flamingo:sandbox-expired";
 /** Header the shell sends on cookie-authenticated API proxy calls (cross-site requests cannot set it). */
 export const SITE_REQUEST_HEADER = "X-Flamingo-Site";
+/**
+ * Sandbox flags for hosted site pages and extensions. Never `allow-same-origin` (that would give
+ * the frame the console's cookies), and nothing that lets it leave the frame.
+ */
+export const SITE_SANDBOX_FLAGS = ["allow-scripts", "allow-forms", "allow-modals"].join(" ");

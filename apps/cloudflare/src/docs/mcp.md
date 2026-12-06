@@ -37,7 +37,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `org:read` | `org_overview`, `org_audit_log`, `database_summary`, `database_audit_log`, `templates_list`, `usage_report` |
 | `db:create` / `db:delete` | `database_create`, `database_delete`, `database_template_set`, `database_checkpoint`, `database_rollback` |
 | `data:read` / `data:write` | `records_query`, `records_watch`, `records_mutate`, `pages_preview`, `apis_list`, `apis_fetch` |
-| `db:manage` | `database_create`, `database_rename`, `database_move`, `database_delete`, `database_template_set`, `database_addons`, `database_checkpoint`, `database_rollback`, `folders_create`, `folders_rename`, `folders_delete`, `apis_install`, `apis_remove`, `secrets_request` |
+| `db:manage` | `database_create`, `database_rename`, `database_move`, `database_delete`, `database_template_set`, `extensions_install`, `extensions_remove`, `database_checkpoint`, `database_rollback`, `folders_create`, `folders_rename`, `folders_delete`, `apis_install`, `apis_remove`, `secrets_request` |
 | `rules:read` / `rules:write` | `rules_get`, `rules_plan`, `rules_test`, `rules_apply`, `security_audit` |
 | `assets:write` | `assets_upload`, `assets_intent`, `assets_read_text`, `assets_edit` |
 | `sessions:write` | `sessions_manage` |

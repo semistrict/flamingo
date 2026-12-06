@@ -3,7 +3,6 @@ import { OAUTH_PRESETS, PAGE_API_METHODS, RESERVED_PROXY_HEADERS, type OAuthPres
 import { SecretValueSchema } from "./secrets.ts";
 import {
   CompositeIndexSpecSchema,
-  DatabaseAddonsPatchSchema,
   DatabaseTemplateInputSchema,
   FullTextFieldsSpecSchema,
   UnindexedFieldsSpecSchema,
@@ -290,7 +289,7 @@ export const DatabaseProjectManifestSchema = z
     unindexedFields: z.array(UnindexedFieldsSpecSchema).optional(),
     fullTextFields: z.array(FullTextFieldsSpecSchema).optional(),
     vectorFields: z.array(VectorFieldsSpecSchema).optional(),
-    addons: DatabaseAddonsPatchSchema.optional(),
+    extensions: z.array(z.string().min(1)).optional(),
     pages: ProjectPagesConfigSchema.optional(),
     /**
      * Outside APIs (`flamingo:apis`): either a directory path containing `<id>.jsonc` / `<id>.json`

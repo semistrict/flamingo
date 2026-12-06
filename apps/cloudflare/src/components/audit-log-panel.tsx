@@ -44,7 +44,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "api_key.revoke": "Revoked API key",
   "agent.register": "Registered agent",
   "rules.apply": "Applied rules",
-  "addons.update": "Updated add-ons",
+  "extension.install": "Installed extension",
+  "extension.remove": "Removed extension",
   "role.set": "Updated role",
   "checkpoint.create": "Created checkpoint",
   "checkpoint.rollback": "Rolled back DB",
@@ -81,7 +82,8 @@ const DB_FILTER_ACTIONS: AuditAction[] = [
   "apis.install",
   "apis.remove",
   "rules.apply",
-  "addons.update",
+  "extension.install",
+  "extension.remove",
   "role.set",
   "checkpoint.create",
   "checkpoint.rollback",
@@ -91,7 +93,13 @@ function actionTone(action: AuditAction): string {
   if (action.endsWith(".delete") || action.endsWith(".remove") || action.endsWith(".revoke")) {
     return "border-rose-500/40 bg-rose-500/10 text-rose-200";
   }
-  if (action.endsWith(".create") || action === "pages.publish" || action === "apis.install" || action === "agent.register") {
+  if (
+    action.endsWith(".create") ||
+    action === "pages.publish" ||
+    action === "apis.install" ||
+    action === "extension.install" ||
+    action === "agent.register"
+  ) {
     return "border-emerald-500/40 bg-emerald-500/10 text-emerald-200";
   }
   if (action.endsWith(".move") || action.endsWith(".rename") || action === "checkpoint.rollback") {
@@ -149,9 +157,13 @@ function formatDetails(entry: AuditLogEntry): string {
       const idx = typeof d.indexesCount === "number" && d.indexesCount > 0 ? `${d.indexesCount} indexes` : "";
       return [v, idx].filter(Boolean).join(" · ");
     }
-    case "addons.update": {
-      const addons = d.addons as { comments?: boolean } | undefined;
-      return addons?.comments !== undefined ? `comments=${addons.comments ? "on" : "off"}` : "";
+    case "extension.install": {
+      const version = typeof d.version === "string" ? `v${d.version}` : "";
+      const scope = typeof d.scope === "string" ? d.scope : "";
+      return [version, scope].filter(Boolean).join(" · ");
+    }
+    case "extension.remove": {
+      return typeof d.scope === "string" ? d.scope : "";
     }
     case "role.set": {
       const roles = Array.isArray(d.roles) ? (d.roles as string[]).join(", ") : "";

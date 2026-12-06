@@ -3,11 +3,8 @@ import {
   createId,
   doNames,
   FlamingoError,
-  isReservedCommentsPath,
   MAX_PROXY_ASSET_BYTES,
   OrgThemeInputSchema,
-  RESERVED_COMMENT_REPLIES_SUBCOLLECTION,
-  RESERVED_COMMENTS_COLLECTION,
   resolveOrgTheme,
   type OrgThemeInput,
   type OrgThemeRecord,
@@ -50,6 +47,13 @@ import { handleFontsRequest } from "./sites/fonts.ts";
 import { handleNpmRequest } from "./sites/npm.ts";
 import { handleSitePageRequest } from "./sites/pages.ts";
 import { renderOrServeSitePreview } from "./sites/site-preview.ts";
+import { handleExtensionSandboxRequest } from "./sites/extensions.ts";
+import {
+  installExtensionFromSource,
+  installExtensionFromTarball,
+  listEffectiveExtensions,
+  parseFeaturedExtensions,
+} from "./extensions.ts";
 import { SANDBOX_RESOURCE_HEADERS } from "./sites/security.ts";
 import { handleSecretRequestPage } from "./sites/secret-requests.ts";
 import {
@@ -65,8 +69,11 @@ import { resolveSitePreviewCookie, resolveSiteViewer, siteViewerAuth } from "./s
 const REALTIME_PATTERN = new URLPattern({
   pathname: "/v1/(orgs|tenants)/:tenantId/dbs/:databaseId/realtime",
 });
-const COMMENTS_API_PATTERN = new URLPattern({
-  pathname: "/v1/(orgs|tenants)/:tenantId/dbs/:databaseId/comments",
+const DB_EXTENSIONS_PATTERN = new URLPattern({
+  pathname: "/v1/(orgs|tenants)/:tenantId/dbs/:databaseId/extensions",
+});
+const ORG_EXTENSIONS_PATTERN = new URLPattern({
+  pathname: "/v1/(orgs|tenants)/:tenantId/extensions",
 });
 const ASSET_UPLOAD_PATTERN = new URLPattern({
   pathname: "/v1/(orgs|tenants)/:tenantId/dbs/:databaseId/assets/upload",
@@ -818,16 +825,19 @@ export async function handleWorkerApiRequest(
       handleBundleRequest(request, url) ??
       (await handleNpmRequest(request, url)) ??
       (await handleFontsRequest(request, url)) ??
+      (await handleExtensionSandboxRequest(request, env, url)) ??
       (await handleSitePageRequest(request, env, url)) ??
       (await handleApiRequest(request, env, url)) ??
       (await handleSecretRequestPage(request, env, url));
     if (siteResponse) return siteResponse;
 
-    // 6b. Same-Origin JSON endpoint for the `flamingo:comments` add-on UI
-    const commentsMatch = COMMENTS_API_PATTERN.exec(url);
-    if (commentsMatch) {
-      const tenantId = decodeURIComponent(commentsMatch.pathname.groups.tenantId!);
-      const databaseId = decodeURIComponent(commentsMatch.pathname.groups.databaseId!);
+    // 6b. Generic Extensions API (database-scoped or org-wide: list, install from tarball or release URL, remove)
+    const dbExtMatch = DB_EXTENSIONS_PATTERN.exec(url);
+    const orgExtMatch = dbExtMatch ? null : ORG_EXTENSIONS_PATTERN.exec(url);
+    if (dbExtMatch || orgExtMatch) {
+      const tenantId = decodeURIComponent((dbExtMatch ?? orgExtMatch)!.pathname.groups.tenantId!);
+      const databaseId = dbExtMatch ? decodeURIComponent(dbExtMatch.pathname.groups.databaseId!) : undefined;
+      const scope: "database" | "org" = databaseId ? "database" : "org";
       const bearer = bearerTokenFrom(request);
       if (
         !bearer &&
@@ -838,72 +848,80 @@ export async function handleWorkerApiRequest(
       ) {
         throw new FlamingoError("FORBIDDEN_SCOPE", "Cross-origin cookie write rejected.");
       }
-      const { auth } = await resolveSiteViewer(env, request, { tenantId, databaseId });
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId));
+      const session = bearer ? null : (await readBouncerSession(request, env, { refresh: true })).session;
+      const auth = bearer
+        ? await resolveAuthContext(env, {
+            tenantId,
+            token: bearer,
+            origin: url.origin,
+            databaseId,
+          })
+        : session
+          ? await resolveAuthFromBouncerSession(env, session, { tenantId, databaseId })
+          : (() => {
+              throw new FlamingoError("UNAUTHENTICATED", "Sign in or provide a Bearer token to manage extensions.");
+            })();
+
       if (request.method === "GET") {
-        const res = await dbStub.queryRecords(auth, {
-          collection: RESERVED_COMMENTS_COLLECTION,
-          collectionGroup: false,
-          recursive: true,
-          limit: 100,
-          explain: false,
+        const extensions = databaseId
+          ? await listEffectiveExtensions(env, tenantId, databaseId)
+          : await env.ORG_DO.getByName(doNames.org(tenantId)).listExtensions();
+        return Response.json({
+          extensions,
+          featured: parseFeaturedExtensions(env),
         });
-        return Response.json(res, { headers: { "Cache-Control": "private, no-store" } });
       }
       if (request.method === "POST") {
-        const body = (await request.json().catch(() => ({}))) as {
-          threadId?: string;
-          route?: string;
-          anchor?: Record<string, unknown>;
-          body?: string;
-          mentions?: string[];
-        };
-        const text = typeof body.body === "string" ? body.body.trim() : "";
-        if (!text) throw new FlamingoError("INVALID_QUERY", "Comment body cannot be empty.");
-        if (typeof body.threadId === "string" && body.threadId.trim()) {
-          const replyCol = `${RESERVED_COMMENTS_COLLECTION}/${body.threadId.trim()}/${RESERVED_COMMENT_REPLIES_SUBCOLLECTION}`;
-          const created = await dbStub.createRecord(auth, replyCol, {
-            body: text,
-            ...(Array.isArray(body.mentions) ? { mentions: body.mentions } : {}),
+        const ct = (request.headers.get("Content-Type") ?? "").toLowerCase();
+        if (ct.includes("application/json")) {
+          const body = (await request.json().catch(() => ({}))) as {
+            source?: string;
+            sha256?: string;
+          };
+          if (typeof body.source !== "string" || !body.source.trim()) {
+            throw new FlamingoError("INVALID_QUERY", "Missing 'source' (featured slug or https:// .tar.gz URL).");
+          }
+          const installed = await installExtensionFromSource(env, auth, {
+            scope,
+            databaseId,
+            source: body.source,
+            expectedSha256: typeof body.sha256 === "string" ? body.sha256 : undefined,
           });
-          return Response.json(created, { status: 201 });
+          return Response.json(installed, { status: 201 });
         }
-        const created = await dbStub.createRecord(auth, RESERVED_COMMENTS_COLLECTION, {
-          route: typeof body.route === "string" && body.route.trim() ? body.route.trim() : "/",
-          anchor: body.anchor && typeof body.anchor === "object" ? body.anchor : { type: "page" },
-          body: text,
-          status: "open",
-          ...(Array.isArray(body.mentions) ? { mentions: body.mentions } : {}),
+        // Raw `.tar.gz` binary upload (used by `flamingo extensions install ./dir`)
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        const sourceUrl = request.headers.get("X-Flamingo-Extension-Source");
+        const expectedSha256 = request.headers.get("X-Flamingo-Extension-Sha256") ?? undefined;
+        const installed = await installExtensionFromTarball(env, auth, {
+          scope,
+          databaseId,
+          tarball: bytes,
+          sourceUrl,
+          expectedSha256,
         });
-        return Response.json(created, { status: 201 });
-      }
-      if (request.method === "PATCH") {
-        const body = (await request.json().catch(() => ({}))) as {
-          path?: string;
-          patch?: Record<string, unknown>;
-          ifVersion?: number;
-        };
-        if (typeof body.path !== "string" || !isReservedCommentsPath(body.path)) {
-          throw new FlamingoError("INVALID_QUERY", `Path must target a document under ${RESERVED_COMMENTS_COLLECTION}.`);
-        }
-        if (!body.patch || typeof body.patch !== "object") {
-          throw new FlamingoError("INVALID_QUERY", "Missing patch object.");
-        }
-        const updated = await dbStub.updateRecord(auth, body.path, body.patch, {
-          ifVersion: body.ifVersion,
-        });
-        return Response.json(updated);
+        return Response.json(installed, { status: 201 });
       }
       if (request.method === "DELETE") {
-        const body = (await request.json().catch(() => ({}))) as {
-          path?: string;
-          ifVersion?: number;
-        };
-        if (typeof body.path !== "string" || !isReservedCommentsPath(body.path)) {
-          throw new FlamingoError("INVALID_QUERY", `Path must target a document under ${RESERVED_COMMENTS_COLLECTION}.`);
+        const body = (await request.json().catch(() => ({}))) as { extensionId?: string; id?: string };
+        const extensionId =
+          url.searchParams.get("id") ||
+          (typeof body.extensionId === "string" ? body.extensionId : typeof body.id === "string" ? body.id : "");
+        if (!extensionId.trim()) {
+          throw new FlamingoError("INVALID_QUERY", "Provide extensionId to remove.");
         }
-        const deleted = await dbStub.deleteRecord(auth, body.path, { ifVersion: body.ifVersion });
-        return Response.json(deleted);
+        const res = databaseId
+          ? await env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId)).removeExtension(
+              auth,
+              extensionId.trim(),
+            )
+          : await (async () => {
+              if (auth.principalType !== "service" && !auth.member?.roles.includes("admin")) {
+                throw new FlamingoError("FORBIDDEN_SCOPE", "Org-wide extensions require the 'admin' role.");
+              }
+              return env.ORG_DO.getByName(doNames.org(tenantId)).removeExtension(extensionId.trim());
+            })();
+        return Response.json(res);
       }
       return new Response("Method Not Allowed", { status: 405 });
     }

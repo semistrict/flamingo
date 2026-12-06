@@ -7,12 +7,12 @@ import {
   toFlamingoError,
   type ActiveRulesBundle,
   type AssetTextEdit,
-  type DatabaseAddonsConfig,
-  type DatabaseAddonsPatch,
   type DatabaseAgentInfo,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
   type EditRecordAssetResult,
+  type FeaturedExtensionEntry,
+  type InstalledExtensionRecord,
   type QueryResponse,
   type ReadRecordAssetResult,
   type RecordEnvelope,
@@ -24,6 +24,11 @@ import {
 import type { Env } from "@/env.ts";
 import { auditActorFromAuth, resolveAuthFromBouncerSession } from "@/auth.ts";
 import type { DatabaseInspectorOverview } from "@/dos/database-do.ts";
+import {
+  installExtensionFromSource,
+  listEffectiveExtensions,
+  parseFeaturedExtensions,
+} from "@/extensions.ts";
 import { assertDatabaseDeveloper, setDatabaseTemplate } from "@/templates.ts";
 import { toPublicSessionUser, type PublicSessionUser } from "./console-fns.ts";
 import { readServerFnSession } from "./session.server.ts";
@@ -56,7 +61,8 @@ export interface InspectorOverviewDto {
     siteRoute: string | null;
   };
   isDeveloper: boolean;
-  addons: DatabaseAddonsConfig;
+  extensions: InstalledExtensionRecord[];
+  featuredExtensions: FeaturedExtensionEntry[];
   agents: DatabaseAgentInfo[];
   totalRecords: number;
   collections: Array<{
@@ -260,6 +266,9 @@ export const getInspectorState = createServerFn({ method: "GET" })
         }
       }
 
+      const extensions = await listEffectiveExtensions(env, session.tenantId, data.databaseId).catch(() => []);
+      const featuredExtensions = parseFeaturedExtensions(env);
+
       return {
         authenticated: true,
         origin: url.origin,
@@ -267,7 +276,8 @@ export const getInspectorState = createServerFn({ method: "GET" })
         overview: {
           database: rawOverview.database,
           isDeveloper: rawOverview.isDeveloper,
-          addons: rawOverview.addons ?? { comments: false },
+          extensions,
+          featuredExtensions,
           agents: rawOverview.agents ?? [],
           totalRecords: rawOverview.totalRecords,
           collections: sortedCollections,
@@ -654,24 +664,45 @@ export const editInspectorAsset = createServerFn({ method: "POST" })
     },
   );
 
-export const updateInspectorAddons = createServerFn({ method: "POST" })
-  .validator((input: { databaseId: string; addons: DatabaseAddonsPatch }) => input)
+export const installInspectorExtension = createServerFn({ method: "POST" })
+  .validator((input: { databaseId: string; source: string; sha256?: string }) => input)
   .handler(
     async ({
       data,
     }): Promise<
-      { ok: true; addons: DatabaseAddonsConfig; rulesVersion: number } | { ok: false; error: string }
+      { ok: true; extension: InstalledExtensionRecord } | { ok: false; error: string }
     > => {
+      try {
+        const { env, auth, dbStub } = await requireInspectorContext(data.databaseId);
+        if (!auth || !dbStub) {
+          return { ok: false, error: "Sign in with Bouncer to install extensions." };
+        }
+        const extension = await installExtensionFromSource(env, auth, {
+          scope: "database",
+          databaseId: data.databaseId,
+          source: data.source,
+          expectedSha256: data.sha256,
+        });
+        return { ok: true, extension };
+      } catch (err) {
+        return { ok: false, error: formatErr(err) };
+      }
+    },
+  );
+
+export const removeInspectorExtension = createServerFn({ method: "POST" })
+  .validator((input: { databaseId: string; extensionId: string }) => input)
+  .handler(
+    async ({
+      data,
+    }): Promise<{ ok: true; removed: boolean; extensionId: string } | { ok: false; error: string }> => {
       try {
         const { auth, dbStub } = await requireInspectorContext(data.databaseId);
         if (!auth || !dbStub) {
-          return { ok: false, error: "Sign in with Bouncer to configure database add-ons." };
+          return { ok: false, error: "Sign in with Bouncer to remove extensions." };
         }
-        const res = (await dbStub.setAddons(auth, data.addons)) as unknown as {
-          addons: DatabaseAddonsConfig;
-          rulesVersion: number;
-        };
-        return { ok: true, addons: res.addons, rulesVersion: res.rulesVersion };
+        const res = await dbStub.removeExtension(auth, data.extensionId);
+        return { ok: true, removed: res.removed, extensionId: res.extensionId };
       } catch (err) {
         return { ok: false, error: formatErr(err) };
       }

@@ -1,0 +1,72 @@
+// Security Rules for the Flamingo Comments extension (`ext:comments`).
+// Mutual distrust:
+//  - Hosted page scripts (`extension == null && actor_agent == null`) cannot write here.
+//  - Only the sandboxed `comments` extension OR a named MCP/CLI agent (`actor_agent.named == true`) may write.
+//  - Generic CLI placeholders like `flamingo-cli` (`actor_agent.named == false`) are rejected.
+//  - Replies are limited strictly to one level deep; reactions are per-user keyed by `uid`.
+
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+function isDeveloper() {
+  return isOrgMember() && request.auth.token.flamingo.is_developer == true;
+}
+
+function isNamedAgent() {
+  return request.auth != null
+    && request.auth.token.flamingo.actor_agent != null
+    && request.auth.token.flamingo.actor_agent.named == true;
+}
+
+function isAuthorizedWriter() {
+  return isOrgMember() && (
+    request.auth.token.flamingo.extension == "comments"
+    || isNamedAgent()
+  );
+}
+
+function validAuthor() {
+  return request.resource.data.author is map
+    && request.resource.data.author.id == request.auth.uid
+    && request.resource.data.author.isOwner == request.auth.token.flamingo.is_developer
+    && (request.auth.token.flamingo.actor_agent == null
+        || request.resource.data.author.agentName == request.auth.token.flamingo.actor_agent.name);
+}
+
+match /ext:comments/{threadId} {
+  allow read: if isOrgMember();
+  allow create: if isAuthorizedWriter() && validAuthor();
+  allow update: if isAuthorizedWriter() && (
+    (isDeveloper() && request.resource.data.author == resource.data.author)
+    || (resource.flamingo.owner_id == request.auth.uid
+        && request.resource.data.author == resource.data.author)
+    || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedBy', 'resolvedAt'])
+  );
+  allow delete: if isAuthorizedWriter() && (
+    isDeveloper() || resource.flamingo.owner_id == request.auth.uid
+  );
+}
+
+match /ext:comments/{threadId}/replies/{replyId} {
+  allow read: if isOrgMember();
+  allow create: if isAuthorizedWriter() && validAuthor();
+  allow update: if isAuthorizedWriter() && (
+    (isDeveloper() && request.resource.data.author == resource.data.author)
+    || (resource.flamingo.owner_id == request.auth.uid
+        && request.resource.data.author == resource.data.author)
+  );
+  allow delete: if isAuthorizedWriter() && (
+    isDeveloper() || resource.flamingo.owner_id == request.auth.uid
+  );
+}
+
+match /ext:comments/{threadId}/reactions/{uid} {
+  allow read: if isOrgMember();
+  allow create, update, delete: if isAuthorizedWriter() && request.auth.uid == uid;
+}
+
+match /ext:comments/{threadId}/replies/{replyId}/reactions/{uid} {
+  allow read: if isOrgMember();
+  allow create, update, delete: if isAuthorizedWriter() && request.auth.uid == uid;
+}

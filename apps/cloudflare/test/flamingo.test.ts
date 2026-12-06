@@ -9,6 +9,10 @@ import {
   type LiveQueryServerFrame,
   type TemplateSnapshot,
 } from "@flamingo/protocol";
+import { packTarGz } from "@flamingo/core";
+import COMMENTS_EXT_MANIFEST from "../../../extensions/comments/manifest.json?raw";
+import COMMENTS_EXT_RULES from "../../../extensions/comments/rules.flg?raw";
+import COMMENTS_EXT_GUIDE from "../../../extensions/comments/agent-guide.md?raw";
 import { getBouncerClient } from "../src/bouncer.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, SESSION_COOKIE, sessionCookieFrom } from "./fake-bouncer.ts";
@@ -4110,7 +4114,7 @@ match /approvals/{approvalId} {
     }
   });
 
-  it("supports opt-in comments add-on, sandboxed iframe overlay, diagram pins, one-level replies, reactions, and MCP agent name piping", async () => {
+  it("supports generic capability-based site extensions (tarball install, R2 opaque-origin sandbox, Cap'n Web mutual distrust, rules.flg isolation, and standalone comments extension)", async () => {
     const ctx = await bootstrapTenantAndDb("comments-addon");
     const { tenantId, databaseId: dbId, ownerUserId, endUserId, ownerKey, endUserKey } = ctx;
     const tenantStub = env.ORG_DO.getByName(doNames.org(tenantId));
@@ -4145,12 +4149,71 @@ match /approvals/{approvalId} {
       headers: { Authorization: `Bearer ${ownerKey}` },
     });
     expect(shellOffRes.status).toBe(200);
-    expect(await shellOffRes.text()).toContain('"comments":false');
+    expect(await shellOffRes.text()).not.toContain('"extensions":');
 
-    const frameBundleRes = await SELF.fetch("https://flamingo.test/__flamingo/comments-frame.js");
-    expect(frameBundleRes.status).toBe(200);
-    expect(frameBundleRes.headers.get("Content-Type")).toContain("javascript");
+    // Verify generic browser bundles serve cleanly
+    const pageBridgeRes = await SELF.fetch("https://flamingo.test/__flamingo/page-bridge.js");
+    expect(pageBridgeRes.status).toBe(200);
+    expect(pageBridgeRes.headers.get("Content-Type")).toContain("javascript");
+    const extSdkRes = await SELF.fetch("https://flamingo.test/__flamingo/extension-sdk.js");
+    expect(extSdkRes.status).toBe(200);
+    expect(extSdkRes.headers.get("Content-Type")).toContain("javascript");
 
+    const enc = new TextEncoder();
+
+    // 1. Reject an extension tarball whose rules.flg tries to match outside `ext:<id>`
+    const maliciousTarball = await packTarGz([
+      { path: "manifest.json", bytes: enc.encode(COMMENTS_EXT_MANIFEST) },
+      { path: "rules.flg", bytes: enc.encode("match /tasks/{id} { allow write: if true; }\n") },
+      { path: "dist/sidebar.html", bytes: enc.encode("<!doctype html><html><body>bad</body></html>") },
+      { path: "dist/composer.html", bytes: enc.encode("<!doctype html><html><body>bad</body></html>") },
+    ]);
+    const badUploadRes = await SELF.fetch(
+      `https://flamingo.test/v1/orgs/${tenantId}/dbs/${dbId}/extensions`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ownerKey}`, "Content-Type": "application/gzip" },
+        body: maliciousTarball as unknown as BodyInit,
+      },
+    );
+    expect(badUploadRes.status).toBe(400);
+    expect(await badUploadRes.text()).toContain("ext:comments");
+
+    // 2. Pack & install the real `extensions/comments` tarball into the database (stored in R2 by sha256)
+    const commentsTarball = await packTarGz([
+      { path: "manifest.json", bytes: enc.encode(COMMENTS_EXT_MANIFEST) },
+      { path: "rules.flg", bytes: enc.encode(COMMENTS_EXT_RULES) },
+      { path: "agent-guide.md", bytes: enc.encode(COMMENTS_EXT_GUIDE) },
+      {
+        path: "dist/sidebar.html",
+        bytes: enc.encode("<!doctype html><html><head><title>Comments</title></head><body>Sidebar</body></html>"),
+      },
+      {
+        path: "dist/composer.html",
+        bytes: enc.encode("<!doctype html><html><head><title>Composer</title></head><body>Composer</body></html>"),
+      },
+    ]);
+    const uploadRes = await SELF.fetch(
+      `https://flamingo.test/v1/orgs/${tenantId}/dbs/${dbId}/extensions`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ownerKey}`, "Content-Type": "application/gzip" },
+        body: commentsTarball as unknown as BodyInit,
+      },
+    );
+    expect(uploadRes.status).toBe(201);
+    const installedExt = (await uploadRes.json()) as {
+      id: string;
+      namespace: string;
+      sha256: string;
+      agentGuide: string | null;
+    };
+    expect(installedExt.id).toBe("comments");
+    expect(installedExt.namespace).toBe("ext:comments");
+    expect(installedExt.sha256).toHaveLength(64);
+    expect(installedExt.agentGuide).toContain("ext:comments");
+
+    // 3. Register a named coding agent (`Claude Code`) and verify `extensions_list` surfaces `agentGuide`
     const codingAgent = await tenantStub.registerAgent({
       name: "Claude Code",
       kind: "coding",
@@ -4192,20 +4255,22 @@ match /approvals/{approvalId} {
     expect(initRes.status).toBe(200);
     await initRes.text();
 
-    const enableRes = await SELF.fetch("https://flamingo.test/mcp", {
+    const listExtRes = await SELF.fetch("https://flamingo.test/mcp", {
       method: "POST",
       headers: mcpHeaders,
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 2,
         method: "tools/call",
-        params: { name: "database_addons", arguments: { databaseId: dbId, addons: { comments: true } } },
+        params: { name: "extensions_list", arguments: { databaseId: dbId } },
       }),
     });
-    expect(enableRes.status).toBe(200);
-    expect(await enableRes.text()).toContain('\\"comments\\": true');
+    expect(listExtRes.status).toBe(200);
+    const listExtText = await listExtRes.text();
+    expect(listExtText).toContain('\\"namespace\\": \\"ext:comments\\"');
+    expect(listExtText).toContain("ext:comments/{threadId}");
 
-    // Set a custom org theme and verify the comments shell & frame inherit it.
+    // 4. Set a custom org theme and verify shell, sandboxed page bridge, AND extension sandbox iframe inherit it
     await tenantStub.setOrgTheme(
       {
         appearance: "light",
@@ -4223,246 +4288,306 @@ match /approvals/{approvalId} {
     expect(shellOnRes.status).toBe(200);
     expect(shellOnRes.headers.get("Content-Security-Policy")).toContain("font-src 'self' data:");
     const shellOnHtml = await shellOnRes.text();
-    expect(shellOnHtml).toContain('"comments":true');
-    expect(shellOnHtml).toContain('"handle":"claude-code"');
+    expect(shellOnHtml).toContain('"extensions":[{');
+    expect(shellOnHtml).toContain('"namespace":"ext:comments"');
     expect(shellOnHtml).toContain('<style id="flamingo-shell-theme">:root{color-scheme:light;');
     expect(shellOnHtml).toContain("--primary:#0f766e;");
     expect(shellOnHtml).toContain("--radius:10px;");
     expect(shellOnHtml).toContain("/fonts/css2?family=Plus+Jakarta+Sans:wght@400;600&display=swap");
     expect(shellOnHtml).not.toContain(".only-in-sandbox");
-    expect(shellOnHtml).toContain("--flamingo-comments-drawer-width");
+    expect(shellOnHtml).toContain("--flamingo-ext-sidebar-width");
 
+    // Verify sandboxed page injects generic `/__flamingo/page-bridge.js`
     const sandboxMatch = /data-src="([^"]+)"/.exec(shellOnHtml);
     expect(sandboxMatch).toBeTruthy();
     const sandboxHtmlRes = await SELF.fetch(`https://flamingo.test${sandboxMatch![1]!}`);
     expect(sandboxHtmlRes.status).toBe(200);
-    expect(await sandboxHtmlRes.text()).toContain("/__flamingo/comments-frame.js");
+    expect(await sandboxHtmlRes.text()).toContain("/__flamingo/page-bridge.js");
 
-    const cleanShellRes = await SELF.fetch(`https://flamingo.test/sites/${tenantId}/${dbId}/clean`, {
-      headers: { Authorization: `Bearer ${ownerKey}` },
+    // Verify extension sidebar iframe is served from R2 at `/sandbox-ext/<token>/sidebar.html` with strict sandbox CSP + org theme
+    const extBaseMatch = /"sandboxBase":"(\/sandbox-ext\/[^"]+)"/.exec(shellOnHtml);
+    expect(extBaseMatch).toBeTruthy();
+    const extHtmlRes = await SELF.fetch(`https://flamingo.test${extBaseMatch![1]!}/sidebar.html`);
+    expect(extHtmlRes.status).toBe(200);
+    expect(extHtmlRes.headers.get("Content-Security-Policy")).toContain("sandbox allow-scripts");
+    expect(extHtmlRes.headers.get("Content-Security-Policy")).toContain("connect-src 'none'");
+    const extHtml = await extHtmlRes.text();
+    expect(extHtml).toContain('<style id="flamingo-shell-theme">:root{color-scheme:light;');
+    expect(extHtml).toContain("--primary:#0f766e;");
+    expect(extHtml).toContain("Sidebar");
+
+    // 5. Mutual distrust over Cap'n Web (`site()` vs `extension()` capabilities)
+    const origFetch = globalThis.fetch;
+    const ownerPreviewToken = await mintSitePreviewToken(env, {
+      tenantId,
+      databaseId: dbId,
+      auth: ownerAuth,
+      hideChrome: false,
     });
-    expect(cleanShellRes.status).toBe(200);
-    expect(await cleanShellRes.text()).toContain('"comments":false');
-
-    const commentsUrl = `https://flamingo.test/v1/tenants/${tenantId}/dbs/${dbId}/comments`;
-    const peerRes = await SELF.fetch(commentsUrl, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${endUserKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        route: "/",
-        anchor: {
-          type: "point",
-          selector: "#arch-svg",
-          xRatio: 0.42,
-          yRatio: 0.65,
-          tagName: "svg",
-          label: "Auth flow diagram",
-        },
-        body: "Should this arrow point to MemberDO? @claude-code",
-        author: { id: "spoof", name: "Fake", isOwner: true },
-      }),
-    });
-    expect(peerRes.status).toBe(201);
-    const peerThread = (await peerRes.json()) as {
-      id: string;
-      path: string;
-      data: { author: { id: string; isOwner: boolean }; mentions: string[]; anchor: { type: string } };
-    };
-    expect(peerThread.data.author.id).toBe(endUserId);
-    expect(peerThread.data.author.isOwner).toBe(false);
-    expect(peerThread.data.mentions).toContain("claude-code");
-    expect(peerThread.data.anchor.type).toBe("point");
-
-    const ownerRes = await SELF.fetch(commentsUrl, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${ownerKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        route: "/",
-        anchor: { type: "text", exact: "Architecture", prefix: "", suffix: "" },
-        body: "@claude-code simplify heading",
-      }),
-    });
-    expect(ownerRes.status).toBe(201);
-    const ownerThread = (await ownerRes.json()) as { id: string; path: string };
-
-    const badEdit = await SELF.fetch(commentsUrl, {
-      method: "PATCH",
-      headers: { Authorization: `Bearer ${endUserKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ path: ownerThread.path, patch: { body: "Tampered" } }),
-    });
-    expect(badEdit.status).toBe(403);
-
-    const reactRes = await SELF.fetch(commentsUrl, {
-      method: "PATCH",
-      headers: { Authorization: `Bearer ${endUserKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ path: ownerThread.path, patch: { reactions: { "🦕": [endUserId, ownerUserId] } } }),
-    });
-    expect(reactRes.status).toBe(200);
-    const reacted = (await reactRes.json()) as { data: { reactions: Record<string, string[]> } };
-    expect(reacted.data.reactions["🦕"]).toEqual([endUserId]);
-
-    const mutateRes = await SELF.fetch("https://flamingo.test/mcp", {
-      method: "POST",
-      headers: mcpHeaders,
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 3,
-        method: "tools/call",
-        params: {
-          name: "records_mutate",
-          arguments: {
-            databaseId: dbId,
-            operations: [
-              {
-                op: "create",
-                collection: `flamingo:comments/${peerThread.id}/replies`,
-                data: { body: "Updated the diagram arrow!" },
-              },
-              {
-                op: "update",
-                path: peerThread.path,
-                data: { status: "resolved" },
-              },
-            ],
-          },
-        },
-      }),
-    });
-    expect(mutateRes.status).toBe(200);
-    const mutateText = await mutateRes.text();
-    expect(mutateText).toContain("Claude Code");
-    expect(mutateText).toContain('\\"status\\": \\"resolved\\"');
-
-    // Generic CLI client (`flamingo-cli`) MUST provide an explicit display name to post comments.
-    const cliAgent = await tenantStub.registerAgent({
-      name: "flamingo-cli",
-      kind: "coding",
+    const peerAuth = {
+      tenantId,
+      principalType: "user" as const,
+      uid: endUserId,
+      issuer: "https://idp.test",
+      member: { id: `mem_${tenantId}:${endUserId}`, roles: ["member"], dbGrants: ["*"] },
+      dbRoles: [],
+      agent: null,
+      session: null,
+      claims: { name: "Bob" },
       scopes: ["*"],
+    };
+    const peerPreviewToken = await mintSitePreviewToken(env, {
+      tenantId,
+      databaseId: dbId,
+      auth: peerAuth,
+      hideChrome: false,
     });
-    await dbStub.setPrincipalRoles(ownerAuth, cliAgent.agentId, ["developer"]);
-    const cliTokenRes = await SELF.fetch("https://flamingo.test/oauth/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        grant_type: "client_credentials",
-        tenant_id: tenantId,
-        client_id: cliAgent.clientId,
-        client_secret: cliAgent.clientSecret,
-      }),
-    });
-    expect(cliTokenRes.status).toBe(200);
-    const { access_token: cliAccessToken } = (await cliTokenRes.json()) as { access_token: string };
-    const cliMcpHeaders = {
-      Authorization: `Bearer ${cliAccessToken}`,
-      "Content-Type": "application/json",
-      Accept: "application/json, text/event-stream",
+    const rpcWithPreview = (cookieToken: string) => {
+      globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(String(input), init);
+        const headers = new Headers(req.headers);
+        headers.set("Cookie", `${SITE_PREVIEW_COOKIE}=${cookieToken}`);
+        return SELF.fetch(new Request(req, { headers }));
+      }) as typeof fetch;
+      return newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
     };
 
-    const cliInitRes = await SELF.fetch("https://flamingo.test/mcp", {
-      method: "POST",
-      headers: cliMcpHeaders,
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 10,
-        method: "initialize",
-        params: {
-          protocolVersion: "2025-03-26",
-          capabilities: {},
-          clientInfo: { name: "flamingo-cli", version: "0.1.0" },
-        },
-      }),
-    });
-    expect(cliInitRes.status).toBe(200);
-    await cliInitRes.text();
+    try {
+      // 5a. Hosted page (`site()`) CANNOT write to `ext:comments` (mutual distrust!)
+      await expect(
+        rpcWithPreview(ownerPreviewToken)
+          .site({ tenantId, databaseId: dbId })
+          .create("ext:comments", { route: "/", body: "Spoofed by page", author: { $actor: "caller" } }),
+      ).rejects.toThrow(/FORBIDDEN_SCOPE|extension namespaces/);
 
-    const genericCommentRes = await SELF.fetch("https://flamingo.test/mcp", {
-      method: "POST",
-      headers: cliMcpHeaders,
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 11,
-        method: "tools/call",
-        params: {
-          name: "records_mutate",
-          arguments: {
-            databaseId: dbId,
-            operations: [
-              {
-                op: "create",
-                collection: "flamingo:comments",
-                data: { route: "/", anchor: { type: "page" }, body: "Anonymous CLI comment" },
-              },
-            ],
+      // 5b. Comments extension (`extension({ extensionId: "comments" })`) CANNOT write to app collections
+      await expect(
+        rpcWithPreview(ownerPreviewToken)
+          .extension({ tenantId, databaseId: dbId, extensionId: "comments" })
+          .create("tasks", { title: "Escalated write" }),
+      ).rejects.toThrow(/FORBIDDEN_SCOPE|can only write inside 'ext:comments/);
+
+      // 5c. Peer org member posts a diagram pin comment through the `comments` extension capability
+      const peerThread = await rpcWithPreview(peerPreviewToken)
+        .extension({ tenantId, databaseId: dbId, extensionId: "comments" })
+        .create("ext:comments", {
+          route: "/",
+          status: "open",
+          anchor: {
+            type: "point",
+            selector: "#arch-svg",
+            xRatio: 0.42,
+            yRatio: 0.65,
+            tagName: "svg",
+            label: "Auth flow diagram",
           },
-        },
-      }),
-    });
-    expect(genericCommentRes.status).toBe(200);
-    const genericCommentText = await genericCommentRes.text();
-    expect(genericCommentText).toContain("requires a display name");
-    expect(genericCommentText).toContain("--agent");
+          body: "Should this arrow point to MemberDO? @claude-code",
+          mentions: ["claude-code"],
+          author: { $actor: "caller" },
+          resolvedBy: null,
+          resolvedAt: null,
+        });
+      expect((peerThread.data.author as { id: string; isOwner: boolean }).id).toBe(endUserId);
+      expect((peerThread.data.author as { id: string; isOwner: boolean }).isOwner).toBe(false);
 
-    // Passing X-Flamingo-Agent-Name (what `flamingo --agent "Codex"` sends) succeeds and overrides `flamingo-cli`.
-    const namedCommentRes = await SELF.fetch("https://flamingo.test/mcp", {
-      method: "POST",
-      headers: { ...cliMcpHeaders, "X-Flamingo-Agent-Name": "Codex" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 12,
-        method: "tools/call",
-        params: {
-          name: "records_mutate",
-          arguments: {
-            databaseId: dbId,
-            operations: [
-              {
-                op: "create",
-                collection: "flamingo:comments",
-                data: { route: "/", anchor: { type: "page" }, body: "Named via header" },
-              },
-            ],
+      // 5d. Owner posts a text comment through the `comments` extension capability
+      const ownerThread = await rpcWithPreview(ownerPreviewToken)
+        .extension({ tenantId, databaseId: dbId, extensionId: "comments" })
+        .create("ext:comments", {
+          route: "/",
+          status: "open",
+          anchor: { type: "text", exact: "Architecture", prefix: "", suffix: "", selector: "h1" },
+          body: "@claude-code simplify heading",
+          mentions: ["claude-code"],
+          author: { $actor: "caller" },
+          resolvedBy: null,
+          resolvedAt: null,
+        });
+
+      // 5e. Peer CANNOT edit owner's comment body (enforced purely by `extensions/comments/rules.flg`)
+      await expect(
+        rpcWithPreview(peerPreviewToken)
+          .extension({ tenantId, databaseId: dbId, extensionId: "comments" })
+          .update(ownerThread.path, { body: "Tampered" }),
+      ).rejects.toThrow(/RULE_DENIED/);
+
+      // 5f. Peer CAN resolve owner's thread (`affectedKeys().hasOnly(['status', 'resolvedBy', 'resolvedAt'])`)
+      const resolvedByPeer = await rpcWithPreview(peerPreviewToken)
+        .extension({ tenantId, databaseId: dbId, extensionId: "comments" })
+        .update(ownerThread.path, {
+          status: "resolved",
+          resolvedBy: { $actor: "caller" },
+          resolvedAt: { $ts: "server" },
+        });
+      expect(resolvedByPeer.data.status).toBe("resolved");
+
+      // 5g. Per-user reactions: peer can write own `reactions/{endUserId}`, CANNOT write `reactions/{ownerUserId}`
+      const peerReaction = await rpcWithPreview(peerPreviewToken)
+        .extension({ tenantId, databaseId: dbId, extensionId: "comments" })
+        .create(`${ownerThread.path}/reactions`, { emojis: ["🦕"] }, { id: endUserId });
+      expect(peerReaction.data.emojis).toEqual(["🦕"]);
+
+      await expect(
+        rpcWithPreview(peerPreviewToken)
+          .extension({ tenantId, databaseId: dbId, extensionId: "comments" })
+          .create(`${ownerThread.path}/reactions`, { emojis: ["😈"] }, { id: ownerUserId }),
+      ).rejects.toThrow(/RULE_DENIED/);
+
+      // 5h. Enforced 1-level replies via `rules.flg` (2nd-level nested replies denied!)
+      const firstReply = await rpcWithPreview(peerPreviewToken)
+        .extension({ tenantId, databaseId: dbId, extensionId: "comments" })
+        .create(`${peerThread.path}/replies`, {
+          body: "First-level reply",
+          mentions: [],
+          author: { $actor: "caller" },
+        });
+      await expect(
+        rpcWithPreview(peerPreviewToken)
+          .extension({ tenantId, databaseId: dbId, extensionId: "comments" })
+          .create(`${firstReply.path}/replies`, {
+            body: "Illegal 2nd-level reply",
+            author: { $actor: "caller" },
+          }),
+      ).rejects.toThrow(/RULE_DENIED/);
+
+      // 6. Named MCP agent (`Claude Code`) replies & resolves via standard `records_mutate`
+      globalThis.fetch = origFetch;
+      const mutateRes = await SELF.fetch("https://flamingo.test/mcp", {
+        method: "POST",
+        headers: mcpHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: {
+            name: "records_mutate",
+            arguments: {
+              databaseId: dbId,
+              operations: [
+                {
+                  op: "create",
+                  collection: `ext:comments/${peerThread.id}/replies`,
+                  data: { body: "Updated the diagram arrow!", author: { $actor: "caller" } },
+                },
+                {
+                  op: "update",
+                  path: peerThread.path,
+                  data: { status: "resolved", resolvedBy: { $actor: "caller" }, resolvedAt: { $ts: "server" } },
+                },
+              ],
+            },
           },
-        },
-      }),
-    });
-    expect(namedCommentRes.status).toBe(200);
-    const namedCommentText = await namedCommentRes.text();
-    expect(namedCommentText).toContain('\\"agentName\\": \\"Codex\\"');
+        }),
+      });
+      expect(mutateRes.status).toBe(200);
+      const mutateText = await mutateRes.text();
+      expect(mutateText).toContain("Claude Code");
+      expect(mutateText).toContain('\\"status\\": \\"resolved\\"');
 
-    // Payload `displayName` also works even when caller only identified as `flamingo-cli`, and is stripped from stored doc.
-    const payloadNamedRes = await SELF.fetch("https://flamingo.test/mcp", {
-      method: "POST",
-      headers: cliMcpHeaders,
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 13,
-        method: "tools/call",
-        params: {
-          name: "records_mutate",
-          arguments: {
-            databaseId: dbId,
-            operations: [
-              {
-                op: "create",
-                collection: `flamingo:comments/${peerThread.id}/replies`,
-                data: { body: "Named via payload", displayName: "Antigravity" },
-              },
-            ],
+      // 7. Generic CLI caller (`flamingo-cli`) is REJECTED by `rules.flg` unless a real display name is passed!
+      const cliAgent = await tenantStub.registerAgent({
+        name: "flamingo-cli",
+        kind: "coding",
+        scopes: ["*"],
+      });
+      await dbStub.setPrincipalRoles(ownerAuth, cliAgent.agentId, ["developer"]);
+      const cliTokenRes = await SELF.fetch("https://flamingo.test/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          grant_type: "client_credentials",
+          tenant_id: tenantId,
+          client_id: cliAgent.clientId,
+          client_secret: cliAgent.clientSecret,
+        }),
+      });
+      expect(cliTokenRes.status).toBe(200);
+      const { access_token: cliAccessToken } = (await cliTokenRes.json()) as { access_token: string };
+      const cliMcpHeaders = {
+        Authorization: `Bearer ${cliAccessToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      };
+
+      const cliInitRes = await SELF.fetch("https://flamingo.test/mcp", {
+        method: "POST",
+        headers: cliMcpHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 10,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "flamingo-cli", version: "0.1.0" },
           },
-        },
-      }),
-    });
-    expect(payloadNamedRes.status).toBe(200);
-    const payloadNamedText = await payloadNamedRes.text();
-    expect(payloadNamedText).toContain('\\"agentName\\": \\"Antigravity\\"');
-    expect(payloadNamedText).not.toContain('\\"displayName\\"');
+        }),
+      });
+      expect(cliInitRes.status).toBe(200);
+      await cliInitRes.text();
 
-    // `_db_agents` should list real agent names and never include `flamingo-cli`.
-    const siteCtx = await dbStub.getSiteContext(ownerAuth);
-    const agentNames = siteCtx.agents.map((a) => a.name);
-    expect(agentNames).toContain("Codex");
-    expect(agentNames).toContain("Antigravity");
-    expect(agentNames).not.toContain("flamingo-cli");
+      const genericCommentRes = await SELF.fetch("https://flamingo.test/mcp", {
+        method: "POST",
+        headers: cliMcpHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 11,
+          method: "tools/call",
+          params: {
+            name: "records_mutate",
+            arguments: {
+              databaseId: dbId,
+              operations: [
+                {
+                  op: "create",
+                  collection: "ext:comments",
+                  data: { route: "/", anchor: { type: "page" }, body: "Anonymous CLI comment", author: { $actor: "caller" } },
+                },
+              ],
+            },
+          },
+        }),
+      });
+      expect(genericCommentRes.status).toBe(200);
+      expect(await genericCommentRes.text()).toContain("RULE_DENIED");
+
+      // Passing X-Flamingo-Agent-Name (what `flamingo --agent "Codex"` sends) succeeds and stamps `Codex`!
+      const namedCommentRes = await SELF.fetch("https://flamingo.test/mcp", {
+        method: "POST",
+        headers: { ...cliMcpHeaders, "X-Flamingo-Agent-Name": "Codex" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 12,
+          method: "tools/call",
+          params: {
+            name: "records_mutate",
+            arguments: {
+              databaseId: dbId,
+              operations: [
+                {
+                  op: "create",
+                  collection: "ext:comments",
+                  data: { route: "/", anchor: { type: "page" }, body: "Named via header", author: { $actor: "caller" } },
+                },
+              ],
+            },
+          },
+        }),
+      });
+      expect(namedCommentRes.status).toBe(200);
+      expect(await namedCommentRes.text()).toContain('\\"agentName\\": \\"Codex\\"');
+
+      // 8. `actors()` on the Cap'n Web extension capability lists real named agents, never `flamingo-cli`
+      const actors = await rpcWithPreview(ownerPreviewToken)
+        .extension({ tenantId, databaseId: dbId, extensionId: "comments" })
+        .actors();
+      const actorNames = actors.map((a) => a.name);
+      expect(actorNames).toContain("Claude Code");
+      expect(actorNames).toContain("Codex");
+      expect(actorNames).not.toContain("flamingo-cli");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it("Worker-signed asset download and 2-phase upload work without R2 S3 presigning secrets", async () => {
@@ -4897,22 +5022,51 @@ match /approvals/{approvalId} {
       });
       expect(renamed.name).toBe("customer-portal");
 
-      // 3. Populate data-plane records, hosted page, rules, add-ons, and checkpoint
+      // 3. Populate data-plane records, hosted page, extension, and checkpoint
       await openDb().create("tasks", { title: "ordinary data plane record" });
       await openDb().create("flamingo:pages", {
         route: "/",
         contentType: "text/html; charset=utf-8",
         body: "<!doctype html><html><body><h1>Portal</h1></body></html>",
       });
-      await openDb().admin().setAddons({ comments: true });
+      const tinyExtTar = await packTarGz([
+        {
+          path: "manifest.json",
+          bytes: new TextEncoder().encode(
+            JSON.stringify({
+              id: "audit-ext",
+              name: "Audit Ext",
+              version: "1.0.0",
+              permissions: ["db:namespace"],
+              surfaces: {},
+              rulesFile: "rules.flg",
+            }),
+          ),
+        },
+        {
+          path: "rules.flg",
+          bytes: new TextEncoder().encode(
+            "match /ext:audit-ext/{id} { allow read, write: if request.auth != null; }\n",
+          ),
+        },
+      ]);
+      const extInstallRes = await SELF.fetch(
+        `https://flamingo.test/v1/orgs/${ctx.tenantId}/dbs/${ctx.databaseId}/extensions`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${ctx.ownerKey}`, "Content-Type": "application/gzip" },
+          body: tinyExtTar as unknown as BodyInit,
+        },
+      );
+      expect(extInstallRes.status).toBe(201);
       await openDb().admin().checkpoint("pre-launch");
 
-      // 4. database_summary inspects collections, pages, add-ons, and folder in one call
+      // 4. database_summary inspects collections, pages, extensions, and folder in one call
       const summary = await openTenant().databaseSummary({ databaseId: ctx.databaseId });
       expect(summary.database.name).toBe("customer-portal");
       expect(summary.database.folderId).toBe(folder.id);
       expect(summary.database.folderName).toBe("Apps");
-      expect(summary.addons.comments).toBe(true);
+      expect(summary.extensions.map((e) => e.id)).toContain("audit-ext");
       expect(summary.totalRecords).toBe(2);
       expect(summary.collections.map((c) => c.path)).toContain("tasks");
       expect(summary.pages).toEqual([{ route: "/", contentType: "text/html; charset=utf-8" }]);
@@ -4925,7 +5079,7 @@ match /approvals/{approvalId} {
       expect(dbActions).toContain("database.move");
       expect(dbActions).toContain("database.rename");
       expect(dbActions).toContain("pages.publish");
-      expect(dbActions).toContain("addons.update");
+      expect(dbActions).toContain("extension.install");
       expect(dbActions).toContain("checkpoint.create");
       expect(dbAudit.entries.some((e) => e.resourceId.startsWith("tasks/"))).toBe(false);
 

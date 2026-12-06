@@ -21,15 +21,6 @@ export const SITE_OPEN_LINK_MESSAGE = "flamingo:open-link";
 export const SITE_READY_MESSAGE = "flamingo:ready";
 /** Sent by the shell to override (or reset to system) a page's light/dark appearance live. */
 export const SITE_APPEARANCE_MESSAGE = "flamingo:appearance";
-/** Bidirectional `postMessage` types between the sandboxed comments overlay and the trusted shell. */
-export const SITE_COMMENTS_READY_MESSAGE = "flamingo:comments-ready";
-export const SITE_COMMENTS_NEW_MESSAGE = "flamingo:comments-new";
-export const SITE_COMMENTS_SELECT_MESSAGE = "flamingo:comments-select";
-export const SITE_COMMENTS_HOVER_MESSAGE = "flamingo:comments-hover";
-export const SITE_COMMENTS_DETACHED_MESSAGE = "flamingo:comments-detached";
-export const SITE_COMMENTS_PIN_MODE_MESSAGE = "flamingo:comments-pin-mode";
-export const SITE_COMMENTS_SYNC_MESSAGE = "flamingo:comments-sync";
-export const SITE_COMMENTS_SCROLL_MESSAGE = "flamingo:comments-scroll";
 
 /**
  * Every message a sandboxed page sends its shell carries the page's sandbox base

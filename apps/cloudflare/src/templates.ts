@@ -16,6 +16,7 @@ import {
 import { isDatabaseDeveloper } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { assertDatabaseGrant, auditActorFromAuth } from "./auth.ts";
+import { installExtensionFromSource } from "./extensions.ts";
 
 /**
  * Template databases: any database can be marked as a template; instantiating one copies its
@@ -84,32 +85,42 @@ export async function createDatabase(
   input: CreateDatabaseInput,
   source: AuditSource = "api",
 ): Promise<DatabaseMeta> {
-  if (input.template) {
-    return createDatabaseFromTemplate(
-      env,
-      caller,
-      {
-        template: input.template,
-        name: input.name,
-        id: input.id,
-        folderId: input.folderId,
-      },
-      source,
-    );
+  const created = input.template
+    ? await createDatabaseFromTemplate(
+        env,
+        caller,
+        {
+          template: input.template,
+          name: input.name,
+          id: input.id,
+          folderId: input.folderId,
+        },
+        source,
+      )
+    : await (async () => {
+        const name = input.name?.trim();
+        if (!name) {
+          throw new FlamingoError("INVALID_QUERY", "Database 'name' is required (or pass a 'template' to copy).");
+        }
+        return env.ORG_DO.getByName(doNames.org(caller.tenantId)).createDatabase({
+          name,
+          id: input.id,
+          ownerId: caller.uid,
+          folderId: input.folderId ?? null,
+          actorAgent: caller.actorAgent ?? null,
+          actor: auditActorFromAuth(caller, source),
+        });
+      })();
+  if (Array.isArray(input.extensions) && input.extensions.length > 0) {
+    for (const extSource of input.extensions) {
+      await installExtensionFromSource(env, caller, {
+        scope: "database",
+        databaseId: created.id,
+        source: extSource,
+      });
+    }
   }
-  const name = input.name?.trim();
-  if (!name) {
-    throw new FlamingoError("INVALID_QUERY", "Database 'name' is required (or pass a 'template' to copy).");
-  }
-  return env.ORG_DO.getByName(doNames.org(caller.tenantId)).createDatabase({
-    name,
-    id: input.id,
-    ownerId: caller.uid,
-    folderId: input.folderId ?? null,
-    addons: input.addons,
-    actorAgent: caller.actorAgent ?? null,
-    actor: auditActorFromAuth(caller, source),
-  });
+  return created;
 }
 
 /**

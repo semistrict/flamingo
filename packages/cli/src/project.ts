@@ -22,11 +22,11 @@ import {
   type ActiveRulesBundle,
   type BatchOperation,
   type CompositeIndexSpec,
-  type DatabaseAddonsConfig,
   type DatabaseProjectManifest,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
   type FullTextFieldsSpec,
+  type InstalledExtensionRecord,
   type PageApi,
   type PageThemeMode,
   type ProjectApiSpec,
@@ -40,8 +40,8 @@ import {
 import type { FlamingoConnection } from "./connection.ts";
 import { listPages, pullPagesDirectory, pushPagesDirectory, type PageSummary, type PushPagesResult } from "./pages.ts";
 
-export type SyncSection = "rules" | "addons" | "apis" | "pages" | "template" | "seed";
-export const ALL_SYNC_SECTIONS: readonly SyncSection[] = ["rules", "addons", "apis", "pages", "template", "seed"];
+export type SyncSection = "rules" | "extensions" | "apis" | "pages" | "template" | "seed";
+export const ALL_SYNC_SECTIONS: readonly SyncSection[] = ["rules", "extensions", "apis", "pages", "template", "seed"];
 
 export interface LoadedProject {
   dir: string;
@@ -462,11 +462,12 @@ export interface SyncProjectResult {
     version?: number;
     indexesCount: number;
   };
-  addons?: {
+  extensions?: {
     changed: boolean;
     applied: boolean;
-    current: DatabaseAddonsConfig;
-    desired: DatabaseAddonsConfig;
+    installed: string[];
+    unchanged: string[];
+    removed: string[];
   };
   apis?: {
     installed: string[];
@@ -514,7 +515,7 @@ export async function syncProject(
       manifest.unindexedFields !== undefined ||
       manifest.fullTextFields !== undefined ||
       manifest.vectorFields !== undefined);
-  const wantAddons = sectionEnabled(options.only, "addons") && manifest.addons !== undefined;
+  const wantExtensions = sectionEnabled(options.only, "extensions") && manifest.extensions !== undefined;
   const wantApis =
     sectionEnabled(options.only, "apis") &&
     (Object.keys(project.apis).length > 0 || manifest.apis !== undefined || project.apisDir !== undefined);
@@ -523,10 +524,10 @@ export async function syncProject(
   const wantSeed = Boolean(options.seed) && sectionEnabled(options.only, "seed");
 
   // 1. Inspect live state in parallel for all enabled sections
-  const [liveRules, liveAddonsRes, liveApisRes, liveTemplates] = await Promise.all([
+  const [liveRules, liveExtensionsRes, liveApisRes, liveTemplates] = await Promise.all([
     wantRules ? (connection.call("rules_get", { databaseId }) as Promise<ActiveRulesBundle>) : Promise.resolve(null),
-    wantAddons
-      ? (connection.call("database_addons", { databaseId }) as Promise<{ addons: DatabaseAddonsConfig }>)
+    wantExtensions
+      ? (connection.call("extensions_list", { databaseId }) as Promise<{ extensions: InstalledExtensionRecord[] }>)
       : Promise.resolve(null),
     wantApis
       ? (connection.call("apis_list", { databaseId }) as Promise<{ apis: LiveApiRecord[] }>)
@@ -587,15 +588,34 @@ export async function syncProject(
     }
   }
 
-  // 2b. Add-ons plan
-  let addonsChanged = false;
-  let desiredAddons: DatabaseAddonsConfig | undefined;
-  if (wantAddons && liveAddonsRes) {
-    desiredAddons = {
-      comments: manifest.addons?.comments ?? liveAddonsRes.addons.comments,
-    };
-    addonsChanged = force || desiredAddons.comments !== liveAddonsRes.addons.comments;
-    if (addonsChanged) hasChanges = true;
+  // 2b. Extensions plan
+  const extensionsToInstall: string[] = [];
+  const extensionsUnchanged: string[] = [];
+  const extensionsToRemove: string[] = [];
+  if (wantExtensions && liveExtensionsRes) {
+    const desired = manifest.extensions ?? [];
+    const liveDbExts = liveExtensionsRes.extensions.filter((e) => e.scope === "database");
+    const liveIds = new Set(liveExtensionsRes.extensions.map((e) => e.id));
+    const liveSources = new Set(
+      liveExtensionsRes.extensions.map((e) => e.sourceUrl).filter((s): s is string => typeof s === "string"),
+    );
+    for (const src of desired) {
+      const already = liveIds.has(src) || liveSources.has(src);
+      if (force || !already) {
+        extensionsToInstall.push(src);
+      } else {
+        extensionsUnchanged.push(src);
+      }
+    }
+    if (prune) {
+      const desiredSet = new Set(desired);
+      for (const live of liveDbExts) {
+        if (!desiredSet.has(live.id) && (!live.sourceUrl || !desiredSet.has(live.sourceUrl))) {
+          extensionsToRemove.push(live.id);
+        }
+      }
+    }
+    if (extensionsToInstall.length > 0 || extensionsToRemove.length > 0) hasChanges = true;
   }
 
   // 2c. APIs plan
@@ -732,13 +752,14 @@ export async function syncProject(
             },
           }
         : {}),
-      ...(wantAddons && liveAddonsRes && desiredAddons
+      ...(wantExtensions && liveExtensionsRes
         ? {
-            addons: {
-              changed: addonsChanged,
+            extensions: {
+              changed: extensionsToInstall.length > 0 || extensionsToRemove.length > 0,
               applied: false,
-              current: liveAddonsRes.addons,
-              desired: desiredAddons,
+              installed: extensionsToInstall,
+              unchanged: extensionsUnchanged,
+              removed: extensionsToRemove,
             },
           }
         : {}),
@@ -796,11 +817,21 @@ export async function syncProject(
     appliedRulesVersion = res.version;
   }
 
-  if (wantAddons && desiredAddons && addonsChanged) {
-    await connection.call("database_addons", {
-      databaseId,
-      addons: desiredAddons,
-    });
+  if (wantExtensions) {
+    for (const source of extensionsToInstall) {
+      await connection.call("extensions_install", {
+        databaseId,
+        scope: "database",
+        source,
+      });
+    }
+    for (const extensionId of extensionsToRemove) {
+      await connection.call("extensions_remove", {
+        databaseId,
+        scope: "database",
+        extensionId,
+      });
+    }
   }
 
   if (wantApis) {
@@ -864,13 +895,14 @@ export async function syncProject(
           },
         }
       : {}),
-    ...(wantAddons && liveAddonsRes && desiredAddons
+    ...(wantExtensions && liveExtensionsRes
       ? {
-          addons: {
-            changed: addonsChanged,
-            applied: addonsChanged,
-            current: liveAddonsRes.addons,
-            desired: desiredAddons,
+          extensions: {
+            changed: extensionsToInstall.length > 0 || extensionsToRemove.length > 0,
+            applied: extensionsToInstall.length > 0 || extensionsToRemove.length > 0,
+            installed: extensionsToInstall,
+            unchanged: extensionsUnchanged,
+            removed: extensionsToRemove,
           },
         }
       : {}),
@@ -1026,10 +1058,10 @@ export async function pullProject(
   const root = resolve(dir);
   const pagesDirRel = options.pagesDir ?? DEFAULT_PAGES_DIR;
 
-  const [overview, rulesBundle, addonsRes, apisRes, pagesList, templatesList] = await Promise.all([
+  const [overview, rulesBundle, extensionsRes, apisRes, pagesList, templatesList] = await Promise.all([
     connection.call("org_overview", {}) as Promise<{ databases: Array<{ id: string; name: string }> }>,
     connection.call("rules_get", { databaseId }) as Promise<ActiveRulesBundle>,
-    connection.call("database_addons", { databaseId }) as Promise<{ addons: DatabaseAddonsConfig }>,
+    connection.call("extensions_list", { databaseId }) as Promise<{ extensions: InstalledExtensionRecord[] }>,
     connection.call("apis_list", { databaseId }) as Promise<{ apis: LiveApiRecord[] }>,
     listPages(connection, databaseId),
     connection.call("templates_list", {}) as Promise<DatabaseTemplateInfo[]>,
@@ -1048,7 +1080,10 @@ export async function pullProject(
   if (rulesBundle.unindexedFields?.length) manifestObj.unindexedFields = rulesBundle.unindexedFields;
   if (rulesBundle.fullTextFields?.length) manifestObj.fullTextFields = rulesBundle.fullTextFields;
   if (rulesBundle.vectorFields?.length) manifestObj.vectorFields = rulesBundle.vectorFields;
-  if (addonsRes.addons.comments) manifestObj.addons = { comments: true };
+  const dbExts = extensionsRes.extensions
+    .filter((e) => e.scope === "database")
+    .map((e) => e.sourceUrl ?? e.id);
+  if (dbExts.length > 0) manifestObj.extensions = dbExts;
   if (pagesList.length > 0) manifestObj.pages = inferPagesManifestConfig(pagesList, pagesDirRel);
   if (apisRes.apis.length > 0) manifestObj.apis = DEFAULT_APIS_DIR;
   if (templateMeta) {
@@ -1217,8 +1252,8 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
     '  // "indexes": [],',
     '  // "unindexedFields": [{ "match": "flamingo:pages/{pageId}", "fields": ["body"] }],',
     ...(options.comments
-      ? ['  "addons": {', '    "comments": true,', "  },"]
-      : ['  // "addons": { "comments": true },']),
+      ? ['  "extensions": ["comments"],']
+      : ['  // "extensions": ["comments"],']),
     ...(withPages
       ? [
           '  "pages": {',

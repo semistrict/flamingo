@@ -76,7 +76,7 @@ Example `flamingo.jsonc`:
   "unindexedFields": [
     { "match": "flamingo:pages/{pageId}", "fields": ["body"] },
   ],
-  "addons": { "comments": true },
+  "extensions": ["comments"],
   "pages": {
     "dir": "pages",
     "spa": true,
@@ -110,7 +110,7 @@ flamingo sync my-app --create --seed
 flamingo sync my-app --prune --watch
 flamingo sync my-app --only rules,pages --no-checkpoint
 
-# Pull a live database's rules, indexes, addons, APIs (secrets redacted), and pages onto disk
+# Pull a live database's rules, indexes, extensions, APIs (secrets redacted), and pages onto disk
 flamingo pull ./downloaded-app --db db_your_database
 ```
 

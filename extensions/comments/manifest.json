@@ -1,0 +1,37 @@
+{
+  "id": "comments",
+  "name": "Comments",
+  "version": "1.0.0",
+  "description": "Live Notion + Linear style text highlights, diagram pins, one-level replies, any-emoji reactions, and @mentions.",
+  "surfaces": {
+    "topbar": {
+      "label": "Comments",
+      "icon": "comment",
+      "badge": true
+    },
+    "sidebar": {
+      "entry": "sidebar.html",
+      "width": 360,
+      "pushOnDesktop": true,
+      "eager": true
+    },
+    "popover": {
+      "entry": "composer.html",
+      "width": 328,
+      "height": 192
+    }
+  },
+  "permissions": [
+    "db:namespace",
+    "viewer:identity",
+    "actors:read",
+    "presence:read",
+    "page:selection",
+    "page:visual-pin",
+    "page:highlights",
+    "page:markers",
+    "page:scroll"
+  ],
+  "rulesFile": "rules.flg",
+  "agentGuideFile": "agent-guide.md"
+}

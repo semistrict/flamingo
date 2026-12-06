@@ -20,6 +20,7 @@
     "@flamingo/client": "workspace:*",
     "@flamingo/commands": "workspace:*",
     "@flamingo/core": "workspace:*",
+    "@flamingo/extension-sdk": "workspace:*",
     "@flamingo/mcp": "workspace:*",
     "@flamingo/protocol": "workspace:*",
     "@modelcontextprotocol/server": "2.4.0",

@@ -7,6 +7,7 @@ import {
   API_CONNECTED_MESSAGE,
   SITE_LOCATION_MESSAGE,
   SITE_OPEN_LINK_MESSAGE,
+  SITE_PAGE_BRIDGE_CONNECT_MESSAGE,
   SITE_READY_MESSAGE,
   SITE_UNLOAD_MESSAGE,
   toFlamingoError,
@@ -28,7 +29,7 @@ import {
   type ShellConfig,
 } from "../sites/shell-config.ts";
 import { mountChrome, type ChromeHandle } from "./chrome.ts";
-import { mountCommentsShell, type CommentsShellHandle } from "./comments-shell.ts";
+import { mountExtensionsHost, type ExtensionsHostHandle } from "./extensions-host.ts";
 import { promptOpenLink } from "./link-prompt.ts";
 
 /**
@@ -287,6 +288,7 @@ const chrome: ChromeHandle | null = config.chrome
               saveAppearancePreference(appearancePref);
               applyShellAppearance(appearancePref);
               pushFrameAppearance(appearancePref);
+              extensionsHost?.setAppearance(appearancePref);
               chrome?.setAppearance?.(appearancePref);
             },
           }
@@ -294,9 +296,16 @@ const chrome: ChromeHandle | null = config.chrome
     })
   : null;
 
-const comments: CommentsShellHandle | null = config.comments
-  ? mountCommentsShell({ config, frame, http })
-  : null;
+const extensionsHost: ExtensionsHostHandle | null =
+  config.extensions && config.extensions.length > 0
+    ? mountExtensionsHost({
+        config,
+        frame,
+        http,
+        serverRoot: () => server.root(),
+        initialAppearance: appearancePref,
+      })
+    : null;
 
 /** Bridges of the document currently in the frame (it may connect more than once). */
 let bridges: Array<{ bridge: SiteBridge; port: MessagePort }> = [];
@@ -324,12 +333,14 @@ function syncLocation(message: { path?: unknown; search?: unknown; hash?: unknow
   if (next.href !== location.href) {
     history.replaceState(null, "", next);
     chrome?.pageChanged();
-    comments?.routeChanged(path);
+    extensionsHost?.routeChanged(path);
   }
   document.title = typeof message.title === "string" && message.title ? message.title.slice(0, 200) : config.databaseName;
 }
 
 window.addEventListener("message", (event) => {
+  // First let mounted sandboxed extensions claim their own Cap'n Web MessagePort handshakes.
+  if (extensionsHost?.handleWindowMessage(event)) return;
   if (event.source !== frame.contentWindow || !frame.contentWindow) return;
   const message = event.data as { type?: unknown; sandboxBase?: unknown; url?: unknown } | null;
   // Only documents of this site (served under its sandbox token) talk to this shell: a document
@@ -342,9 +353,13 @@ window.addEventListener("message", (event) => {
     case SITE_CONNECT_MESSAGE:
       if (event.ports[0]) connectPage(event.ports[0]);
       break;
+    case SITE_PAGE_BRIDGE_CONNECT_MESSAGE:
+      if (event.ports[0]) extensionsHost?.connectPageBridge(event.ports[0]);
+      break;
     case SITE_UNLOAD_MESSAGE:
       for (const { bridge, port } of bridges) bridge.shutdown(port);
       bridges = [];
+      extensionsHost?.pageUnloaded();
       break;
     case SITE_LOCATION_MESSAGE:
       syncLocation(message as Parameters<typeof syncLocation>[0]);
@@ -354,9 +369,6 @@ window.addEventListener("message", (event) => {
       break;
     case SITE_OPEN_LINK_MESSAGE:
       if (typeof message.url === "string") promptOpenLink(message.url);
-      break;
-    default:
-      if (comments && message) comments.handleFrameMessage(message as Record<string, unknown>);
       break;
   }
 });

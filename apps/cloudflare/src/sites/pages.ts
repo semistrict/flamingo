@@ -17,7 +17,9 @@ import {
 import type { Env } from "../env.ts";
 import type { ResolvedSitePage } from "../dos/database-do.ts";
 import { jsonError } from "../http.ts";
-import { COMMENTS_FRAME_SCRIPT_URL, SHELL_SCRIPT_URL } from "./bundles.ts";
+import { PAGE_BRIDGE_SCRIPT_URL, SHELL_SCRIPT_URL } from "./bundles.ts";
+import { listEffectiveExtensions } from "../extensions.ts";
+import { mintExtSandboxToken } from "./extensions.ts";
 import { mintSandboxToken, readSandboxToken } from "./sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp, SITE_SANDBOX_FLAGS } from "./security.ts";
 import {
@@ -25,6 +27,7 @@ import {
   SHELL_CONFIG_ELEMENT_ID,
   SITE_FRAME_ELEMENT_ID,
   type ShellConfig,
+  type ShellExtensionMount,
 } from "./shell-config.ts";
 import { currentSiteAuth, resolveSiteViewer } from "./viewer.ts";
 
@@ -108,12 +111,36 @@ async function serveShell(
 
   const siteBase = `/sites/${encodeURIComponent(site.tenantId)}/${encodeURIComponent(site.databaseId)}`;
   const apiBase = `/v1/tenants/${encodeURIComponent(site.tenantId)}/dbs/${encodeURIComponent(site.databaseId)}`;
-  const siteCtx = page.commentsEnabled
-    ? await databaseStub(env, site.tenantId, site.databaseId)
-        .getSiteContext(auth)
-        .catch(() => ({ addons: { comments: true }, agents: [], currentUser: null }))
-    : null;
   const themeMode: PageThemeMode = page.themeMode ?? "inherit";
+  const effectiveExtensions = previewHideChrome
+    ? []
+    : await listEffectiveExtensions(env, site.tenantId, site.databaseId).catch(() => []);
+  const [siteCtx, mountedExtensions] = await Promise.all([
+    effectiveExtensions.length > 0
+      ? databaseStub(env, site.tenantId, site.databaseId)
+          .getSiteContext(auth)
+          .catch(() => ({ agents: [], currentUser: null }))
+      : Promise.resolve(null),
+    Promise.all(
+      effectiveExtensions.map(async (ext): Promise<ShellExtensionMount> => {
+        const extToken = await mintExtSandboxToken(env, {
+          sha256: ext.sha256,
+          extensionId: ext.id,
+          tenantId: site.tenantId,
+          databaseId: site.databaseId,
+          themeMode,
+          auth,
+        });
+        return {
+          id: ext.id,
+          namespace: ext.namespace,
+          sha256: ext.sha256,
+          sandboxBase: `/sandbox-ext/${extToken}`,
+          manifest: ext.manifest,
+        };
+      }),
+    ),
+  ]);
   const resolvedTheme =
     themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
   const config: ShellConfig = {
@@ -121,11 +148,11 @@ async function serveShell(
     databaseId: site.databaseId,
     databaseName: page.databaseName,
     viewer: viewerOf(auth, session?.name ?? null),
+    viewerHandle: siteCtx?.currentUser?.handle ?? null,
     viewerIsOwner: Boolean(siteCtx?.currentUser?.isOwner),
     chrome: !page.hideChrome && !previewHideChrome,
     ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
-    comments: Boolean(page.commentsEnabled) && !previewHideChrome,
-    agents: siteCtx?.agents ?? [],
+    ...(mountedExtensions.length > 0 ? { extensions: mountedExtensions } : {}),
     siteBase,
     sandboxBase,
     apiBase,
@@ -178,7 +205,7 @@ ${lightRule}#${SITE_FRAME_ELEMENT_ID} {
 }
 @media (min-width: 820px) {
   #${SITE_FRAME_ELEMENT_ID} {
-    width: calc(100% - var(--flamingo-comments-drawer-width, 0px));
+    width: calc(100% - var(--flamingo-ext-sidebar-width, 0px));
   }
 }
 </style>
@@ -220,9 +247,14 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   const inject = isHtml(page.contentType);
   const themeMode: PageThemeMode = page.themeMode ?? "inherit";
   const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
-  const injectComments = inject && Boolean(page.commentsEnabled);
+  const effectiveExtensions = inject
+    ? await listEffectiveExtensions(env, sandbox.tenantId, sandbox.databaseId).catch(() => [])
+    : [];
+  const injectPageBridge =
+    inject &&
+    effectiveExtensions.some((ext) => ext.manifest.permissions.some((p) => p.startsWith("page:")));
   const etag = inject
-    ? page.etag.replace(/"$/, `-sandbox2-${themeTag}${injectComments ? "-comments1" : ""}"`)
+    ? page.etag.replace(/"$/, `-sandbox2-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
     : page.etag;
   headers.set("ETag", etag);
   headers.set("Cache-Control", page.cacheControl);
@@ -247,7 +279,7 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
     const sandboxBase = `/sandbox/${token}`;
     const siteBase = `/sites/${encodeURIComponent(sandbox.tenantId)}/${encodeURIComponent(sandbox.databaseId)}`;
     const themeMarkup = renderSiteThemeHeadMarkup(themeState.record, themeMode);
-    body = injectSandboxBootstrap(body, { siteBase, sandboxBase, comments: injectComments }, themeMarkup);
+    body = injectSandboxBootstrap(body, { siteBase, sandboxBase, pageBridge: injectPageBridge }, themeMarkup);
   }
   return new Response(body, { headers });
 }
@@ -260,11 +292,11 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
  */
 export function injectSandboxBootstrap(
   html: string,
-  bases: { siteBase: string; sandboxBase: string; comments?: boolean },
+  bases: { siteBase: string; sandboxBase: string; pageBridge?: boolean },
   themeMarkup = "",
 ): string {
-  const commentsTag = bases.comments
-    ? `<script src="${COMMENTS_FRAME_SCRIPT_URL}" defer></script>`
+  const pageBridgeTag = bases.pageBridge
+    ? `<script src="${PAGE_BRIDGE_SCRIPT_URL}" defer></script>`
     : "";
   const script = `<script>(() => {
   const SITE_BASE = ${JSON.stringify(bases.siteBase)};
@@ -331,7 +363,7 @@ export function injectSandboxBootstrap(
     const title = document.querySelector("title");
     if (title) new MutationObserver(report).observe(title, { childList: true, characterData: true, subtree: true });
   });
-})();</script>${commentsTag}`;
+})();</script>${pageBridgeTag}`;
   const injected = `${themeMarkup}${script}`;
   const scan = blankNonMarkup(html);
   const head = /<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);

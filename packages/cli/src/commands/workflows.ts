@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
-import { parseRules, printRules } from "@flamingo/core";
+import { packTarGz, parseRules, printRules, sha256Hex, type TarEntry } from "@flamingo/core";
 import {
+  ExtensionManifestSchema,
   FlamingoError,
   OrderByClauseSchema,
   QueryWhereSchema,
@@ -267,7 +268,7 @@ const initCommand: CliCommand = {
 const syncCommand: CliCommand = {
   path: ["sync"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Sync a flamingo.jsonc project directory (rules, indexes, addons, APIs, pages) to a live DB",
+  summary: "Sync a flamingo.jsonc project directory (rules, indexes, extensions, APIs, pages) to a live DB",
   description:
     "Reads flamingo.jsonc (plus flamingo.rules, pages/, apis/*.jsonc) in <dir> (default '.'), validates with rules_plan, captures an automatic safety checkpoint before mutating (unless --no-checkpoint), and applies only changed sections. Pass --create to create a brand-new database and bind .flamingo.json.",
   positionals: [{ name: "dir", optional: true }],
@@ -306,7 +307,7 @@ const syncCommand: CliCommand = {
         "flamingo-app";
       const created = (await connection.call("database_create", {
         name: dbName,
-        ...(loaded.manifest.addons ? { addons: loaded.manifest.addons } : {}),
+        ...(loaded.manifest.extensions ? { extensions: loaded.manifest.extensions } : {}),
       })) as { id: string };
       databaseId = created.id;
       isNewDatabase = true;
@@ -409,7 +410,7 @@ const diffCommand: CliCommand = {
 const pullCommand: CliCommand = {
   path: ["pull"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Pull a live database's rules, indexes, addons, APIs, and pages into a project directory",
+  summary: "Pull a live database's rules, indexes, extensions, APIs, and pages into a project directory",
   description:
     "Materializes the live database's developer-configured state into <dir> (default '.') as flamingo.jsonc, flamingo.rules, pages/, and apis/*.jsonc (with secrets redacted to null). Also writes .flamingo.json unless --no-link is passed.",
   positionals: [{ name: "dir", optional: true }],
@@ -1118,6 +1119,169 @@ const rulesFmtCommand: CliCommand = {
   },
 };
 
+/* ----------------------------- Extensions (Local Pack & Push) ----------------------------- */
+
+async function collectExtensionDirEntries(dir: string): Promise<{
+  id: string;
+  version: string;
+  entries: TarEntry[];
+}> {
+  const absDir = resolve(dir);
+  const manifestPath = join(absDir, "manifest.json");
+  let rawManifest: unknown;
+  try {
+    rawManifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  } catch (err) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Could not read valid JSON from '${manifestPath}': ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  const parsed = ExtensionManifestSchema.safeParse(rawManifest);
+  if (!parsed.success) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Invalid manifest.json: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
+    );
+  }
+  const manifest = parsed.data;
+  const entries: TarEntry[] = [
+    { path: "manifest.json", bytes: new Uint8Array(await readFile(manifestPath)) },
+  ];
+
+  const rulesFile = manifest.rulesFile ?? "rules.flg";
+  try {
+    entries.push({ path: rulesFile, bytes: new Uint8Array(await readFile(join(absDir, rulesFile))) });
+  } catch {
+    if (manifest.rulesFile) {
+      throw new FlamingoError("NOT_FOUND", `Declared rulesFile '${rulesFile}' not found in '${absDir}'.`);
+    }
+  }
+
+  const guideFile = manifest.agentGuideFile ?? "agent-guide.md";
+  try {
+    entries.push({ path: guideFile, bytes: new Uint8Array(await readFile(join(absDir, guideFile))) });
+  } catch {
+    if (manifest.agentGuideFile) {
+      throw new FlamingoError("NOT_FOUND", `Declared agentGuideFile '${guideFile}' not found in '${absDir}'.`);
+    }
+  }
+
+  const distDir = join(absDir, "dist");
+  const walk = async (cur: string, relPrefix: string): Promise<void> => {
+    const items = await readdir(cur, { withFileTypes: true });
+    for (const item of items) {
+      if (item.name.startsWith(".")) continue;
+      const full = join(cur, item.name);
+      const rel = relPrefix ? `${relPrefix}/${item.name}` : item.name;
+      if (item.isDirectory()) {
+        await walk(full, rel);
+      } else if (item.isFile()) {
+        entries.push({ path: `dist/${rel}`, bytes: new Uint8Array(await readFile(full)) });
+      }
+    }
+  };
+  try {
+    await walk(distDir, "");
+  } catch {
+    throw new FlamingoError(
+      "NOT_FOUND",
+      `Missing 'dist/' directory inside '${absDir}'. Build your extension before packing.`,
+    );
+  }
+  return { id: manifest.id, version: manifest.version, entries };
+}
+
+const extensionsPackCommand: CliCommand = {
+  path: ["extensions", "pack"],
+  category: "Hosted Sites (flamingo:pages)",
+  summary: "Pack an extension directory (manifest.json + dist/) into a deployable .tar.gz artifact",
+  positionals: [{ name: "dir" }],
+  options: {
+    out: { type: "string", valueName: "file", description: "Output .tar.gz file path" },
+  },
+  async run(ctx, { positionals: [dir], options }) {
+    const { id, version, entries } = await collectExtensionDirEntries(resolve(ctx.cwd, dir!));
+    const tarball = await packTarGz(entries);
+    const sha256 = await sha256Hex(tarball);
+    const outPath =
+      typeof options.out === "string"
+        ? resolve(ctx.cwd, options.out)
+        : resolve(ctx.cwd, dir!, `flamingo-ext-${id}-v${version}.tar.gz`);
+    await mkdir(dirname(outPath), { recursive: true });
+    await writeFile(outPath, tarball);
+    printJson(ctx.io, { id, version, artifact: outPath, bytes: tarball.byteLength, sha256 });
+  },
+};
+
+const extensionsPushCommand: CliCommand = {
+  path: ["extensions", "push"],
+  category: "Hosted Sites (flamingo:pages)",
+  summary: "Pack & upload a local extension directory or .tar.gz tarball to a database (or --org-wide)",
+  positionals: [{ name: "path" }],
+  options: {
+    "org-wide": {
+      type: "boolean",
+      description: "Install across every database in the organization (requires org admin)",
+    },
+  },
+  async run(ctx, { positionals: [targetPath], options }) {
+    const absPath = resolve(ctx.cwd, targetPath!);
+    const st = await stat(absPath);
+    let tarball: Uint8Array;
+    if (st.isDirectory()) {
+      const { entries } = await collectExtensionDirEntries(absPath);
+      tarball = await packTarGz(entries);
+    } else {
+      tarball = new Uint8Array(await readFile(absPath));
+    }
+    const sha256 = await sha256Hex(tarball);
+    const orgWide = options["org-wide"] === true;
+    const databaseId = orgWide ? undefined : requireDatabaseId(ctx);
+    const orgId = await ctx.resolveOrgId();
+    const endpoint = orgWide
+      ? new URL(`/v1/orgs/${encodeURIComponent(orgId)}/extensions`, ctx.serverUrl)
+      : new URL(
+          `/v1/orgs/${encodeURIComponent(orgId)}/dbs/${encodeURIComponent(databaseId!)}/extensions`,
+          ctx.serverUrl,
+        );
+    const fetchImpl = ctx.fetch ?? globalThis.fetch;
+    const upload = async (bearer: string) =>
+      fetchImpl(endpoint.toString(), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bearer}`,
+          "Content-Type": "application/gzip",
+          "X-Flamingo-Extension-Sha256": sha256,
+        },
+        body: tarball as unknown as BodyInit,
+      });
+
+    let token = await ctx.resolveToken();
+    let res = await upload(token);
+    if (res.status === 401 && !ctx.token) {
+      token = await ctx.resolveToken({ refresh: true });
+      res = await upload(token);
+    }
+    const textBody = await res.text();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(textBody);
+    } catch {
+      payload = { raw: textBody };
+    }
+    if (!res.ok) {
+      const errObj = (payload as { error?: { code?: string; message?: string; hint?: string } })?.error;
+      throw new FlamingoError(
+        (errObj?.code as "INVALID_QUERY") || "INTERNAL_ERROR",
+        errObj?.message || `Extension upload failed (HTTP ${res.status}).`,
+        { hint: errObj?.hint },
+      );
+    }
+    printJson(ctx.io, payload);
+  },
+};
+
 export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   loginCommand,
   logoutCommand,
@@ -1137,6 +1301,8 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   pagesPushCommand,
   pagesPullCommand,
   pagesListCommand,
+  extensionsPackCommand,
+  extensionsPushCommand,
   watchCommand,
   assetsPutCommand,
   assetsDownloadCommand,
