@@ -4,10 +4,11 @@ import type { Env } from "./env.ts";
 
 /**
  * Small JSON values sealed with AES-256-GCM under `SESSION_SECRET`, for values the browser
- * carries but must not read or forge: cookies, sandbox URLs, OAuth state.
+ * carries but must not read or forge: sandbox URLs, outside-API OAuth state. (Bouncer's SDK
+ * seals the sign-in session itself.)
  * Each purpose gets its own key, so a value sealed for one cannot be replayed as another.
  */
-export type SealPurpose = "cookie" | "sandbox-token" | "api-oauth-state";
+export type SealPurpose = "sandbox-token" | "api-oauth-state";
 
 const keyCache = new Map<string, Promise<CryptoKey>>();
 
@@ -23,8 +24,7 @@ function sealingKey(env: Env, purpose: SealPurpose): Promise<CryptoKey> {
   const cacheKey = `${purpose}\u0000${secret}`;
   let key = keyCache.get(cacheKey);
   if (!key) {
-    // Cookies keep the original derivation (SHA-256 of the secret) so existing sessions stay valid.
-    const material = purpose === "cookie" ? secret : `flamingo:${purpose}\u0000${secret}`;
+    const material = `flamingo:${purpose}\u0000${secret}`;
     key = crypto.subtle
       .digest("SHA-256", utf8Bytes(material))
       .then((hash) => crypto.subtle.importKey("raw", hash, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]));

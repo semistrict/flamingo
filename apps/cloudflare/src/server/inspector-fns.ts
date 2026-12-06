@@ -19,11 +19,11 @@ import {
   type SecurityAuditReport,
 } from "@flamingo/protocol";
 import type { Env } from "@/env.ts";
-import { readBouncerSession } from "@/bouncer.ts";
 import { resolveAuthFromBouncerSession } from "@/auth.ts";
 import type { DatabaseInspectorOverview } from "@/dos/database-do.ts";
 import { assertDatabaseDeveloper, setDatabaseTemplate } from "@/templates.ts";
-import type { PublicSessionUser } from "./console-fns.ts";
+import { toPublicSessionUser, type PublicSessionUser } from "./console-fns.ts";
+import { readServerFnSession } from "./session.server.ts";
 
 export interface InspectorRecordItem {
   id: string;
@@ -185,29 +185,26 @@ async function requireInspectorContext(databaseId: string) {
   const url = new URL(request.url);
   setResponseHeader("Cache-Control", "no-store");
 
-  const bouncerSess = await readBouncerSession(request, env);
-  if (bouncerSess?.refreshedCookieHeader) {
-    setResponseHeader("Set-Cookie", bouncerSess.refreshedCookieHeader);
-  }
-  if (!bouncerSess) {
-    return { env, url, bouncerSess: null, auth: null, dbStub: null };
+  const session = await readServerFnSession(request, env);
+  if (!session) {
+    return { env, url, session: null, auth: null, dbStub: null };
   }
 
-  const tenantId = bouncerSess.session.tenantId;
-  const auth = await resolveAuthFromBouncerSession(env, bouncerSess.session, {
+  const tenantId = session.tenantId;
+  const auth = await resolveAuthFromBouncerSession(env, session, {
     tenantId,
     databaseId,
   });
   const dbStub = env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId));
-  return { env, url, bouncerSess, auth, dbStub };
+  return { env, url, session, auth, dbStub };
 }
 
 export const getInspectorState = createServerFn({ method: "GET" })
   .validator((input: { databaseId: string; collection?: string }) => input)
   .handler(async ({ data }): Promise<InspectorPageData> => {
     try {
-      const { env, url, bouncerSess, auth, dbStub } = await requireInspectorContext(data.databaseId);
-      if (!bouncerSess || !auth || !dbStub) {
+      const { env, url, session, auth, dbStub } = await requireInspectorContext(data.databaseId);
+      if (!session || !auth || !dbStub) {
         return {
           authenticated: false,
           origin: url.origin,
@@ -259,18 +256,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
       return {
         authenticated: true,
         origin: url.origin,
-        session: {
-          userId: bouncerSess.session.userId,
-          orgWorkspaceId: bouncerSess.session.tenantId,
-          bouncerSub: bouncerSess.session.bouncerSub,
-          issuer: bouncerSess.session.issuer,
-          name: bouncerSess.session.name ?? null,
-          username: bouncerSess.session.username ?? null,
-          roles: bouncerSess.session.roles,
-          permissions: bouncerSess.session.permissions,
-          bouncerOrgId: bouncerSess.session.orgId ?? null,
-          orgName: bouncerSess.session.orgName ?? null,
-        },
+        session: toPublicSessionUser(session),
         overview: {
           database: rawOverview.database,
           isDeveloper: rawOverview.isDeveloper,

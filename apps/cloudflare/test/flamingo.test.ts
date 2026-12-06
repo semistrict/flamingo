@@ -1,7 +1,6 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { generateKeyPair, SignJWT } from "jose";
-import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { newHttpBatchRpcSession } from "capnweb";
 import {
   createId,
@@ -10,48 +9,9 @@ import {
   type LiveQueryServerFrame,
   type TemplateSnapshot,
 } from "@flamingo/protocol";
-import { PQ_AUTH_SCHEME, verifyAppAuthToken, type BouncerPqPublicKeyEntry } from "@bouncer/client";
-import {
-  buildProtectedResourceMetadata,
-  buildWellKnownBouncerJson,
-  getBouncerClient,
-} from "../src/bouncer.ts";
-
-const testTextEncoder = new TextEncoder();
-
-function toB64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function createMlDsa65TestKey(kid: string) {
-  const seed = new Uint8Array(32);
-  crypto.getRandomValues(seed);
-  const { publicKey, secretKey } = ml_dsa65.keygen(seed);
-  const jwk = {
-    kty: "AKP" as const,
-    alg: "ML-DSA-65" as const,
-    use: "sig" as const,
-    kid,
-    pub: toB64Url(publicKey),
-  };
-  return { kid, seed, publicKey, secretKey, jwk };
-}
-
-function signMlDsa65TestJwt(
-  secretKey: Uint8Array,
-  header: { alg?: string; typ?: string; kid: string },
-  payload: Record<string, unknown>,
-): string {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const fullHeader = { alg: "ML-DSA-65", ...header };
-  const fullPayload = { iat: nowSec, exp: nowSec + 3600, ...payload };
-  const h = toB64Url(testTextEncoder.encode(JSON.stringify(fullHeader)));
-  const p = toB64Url(testTextEncoder.encode(JSON.stringify(fullPayload)));
-  const sig = ml_dsa65.sign(testTextEncoder.encode(`${h}.${p}`), secretKey);
-  return `${h}.${p}.${toB64Url(sig)}`;
-}
+import { getBouncerClient } from "../src/bouncer.ts";
+import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, SESSION_COOKIE, sessionCookieFrom } from "./fake-bouncer.ts";
+import { createMlDsa65TestKey, signMlDsa65TestJwt, toB64Url } from "./ml-dsa-jwt.ts";
 
 const SESSION_TASK_RULES = `function inSession(sessionId) {
   return request.auth != null
@@ -1011,7 +971,7 @@ match /channels/{channelId}/threads/{threadId} {
 
       // 3. The proxy adds the credential, drops cookies and Flamingo auth, and strips Set-Cookie.
       const res = await proxy(ctx.ownerKey, "api.example.com/v1/items?x=1", {
-        headers: { Cookie: "flg_session=abc", "X-Custom": "kept" },
+        headers: { Cookie: `${SESSION_COOKIE}=abc`, "X-Custom": "kept" },
       });
       expect(res.status).toBe(200);
       expect(res.headers.get("Set-Cookie")).toBeNull();
@@ -2059,66 +2019,30 @@ match /approvals/{approvalId} {
     }
   });
 
-  it("restricts the superadmin API to Bouncer admins (signed admin_hash) across organizations", async () => {
-    const bouncerKey = createMlDsa65TestKey("bouncer-superadmin-key");
-    const bouncerOrigin = "https://bouncer.semistrict.com";
-    const appOrigin = "https://flamingo.test";
-    // Same config id as the other Bouncer tests: the Worker caches it per issuer + origin.
-    const configId = "cfg_test_flamingo_1";
-    const hashAdmin = async (email: string) =>
-      toB64Url(
-        new Uint8Array(
-          await crypto.subtle.digest("SHA-256", testTextEncoder.encode(`bouncer:admin:v1:${appOrigin}:${email}`)),
-        ),
-      );
-    const idTokenFor = (sub: string, adminHash: string | null) =>
-      signMlDsa65TestJwt(
-        bouncerKey.secretKey,
-        { kid: bouncerKey.kid },
-        {
-          iss: bouncerOrigin,
-          sub,
-          aud: appOrigin,
-          roles: ["admin"],
-          permissions: ["*"],
-          name: sub,
-          org_id: `org_${sub}`,
-          org_name: `Org ${sub}`,
-          config_id: configId,
-          ...(adminHash ? { admin_hash: adminHash } : {}),
-        },
-      );
-
-    let nextIdToken = "";
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (reqUrl === `${bouncerOrigin}/oauth/config`) return Response.json({ config_id: configId });
-      if (reqUrl === `${bouncerOrigin}/oauth/token`) {
-        return Response.json({ access_token: "bnc_access", id_token: nextIdToken, token_type: "Bearer", expires_in: 3600 });
-      }
-      if (reqUrl === `${bouncerOrigin}/.well-known/jwks.json`) return Response.json({ keys: [bouncerKey.jwk] });
-      if (reqUrl.startsWith(appOrigin)) {
-        return SELF.fetch(input instanceof Request ? input : new Request(reqUrl, init));
-      }
-      return origFetch(input, init);
-    }) as typeof fetch;
-
-    const signIn = async (idToken: string) => {
-      nextIdToken = idToken;
-      const loginRes = await SELF.fetch(`${appOrigin}/auth/login?return_to=/`, { redirect: "manual" });
-      const state = new URL(loginRes.headers.get("Location")!).searchParams.get("state")!;
-      const cbRes = await SELF.fetch(`${appOrigin}/auth/callback?code=c&state=${encodeURIComponent(state)}`, {
-        headers: { Cookie: loginRes.headers.get("Set-Cookie")!.split(";")[0]! },
-        redirect: "manual",
+  it("restricts the superadmin API to Bouncer app admins across organizations", async () => {
+    const appOrigin = APP_ORIGIN;
+    // `app_role` is the user's role in Flamingo itself; `role` is their role in the token's org.
+    const idTokenFor = (sub: string, appRole: "admin" | "member", org: { id: string; role: string } | null) =>
+      fakeBouncer.signIdToken({
+        sub,
+        app_role: appRole,
+        role: org?.role ?? appRole,
+        roles: [org?.role ?? appRole],
+        permissions: [],
+        name: sub,
+        ...(org ? { org_id: org.id, org_name: `Org ${org.id}` } : {}),
       });
-      return cbRes.headers.getSetCookie().find((c) => c.startsWith("flg_session="))!.split(";")[0]!;
-    };
+
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const signIn = (idToken: string) => fakeBouncer.signIn({ id_token: idToken });
 
     try {
-      const superadmin = await signIn(idTokenFor("usr_admin", await hashAdmin("admin@example.com")));
-      const regular = await signIn(idTokenFor("usr_regular", null));
-      const forged = await signIn(idTokenFor("usr_forger", await hashAdmin("someone@else.com")));
+      // An app admin stays a superadmin while signed in to an organization where they are a member.
+      const superadmin = await signIn(idTokenFor("usr_admin", "admin", { id: "org_team", role: "member" }));
+      const regular = await signIn(idTokenFor("usr_regular", "member", null));
+      // Whoever creates an organization is its admin: that is no Flamingo superadmin.
+      const orgAdmin = await signIn(idTokenFor("usr_org_admin", "member", { id: "org_own", role: "admin" }));
 
       const me = await SELF.fetch(`${appOrigin}/v1/superadmin/me`, { headers: { Cookie: superadmin } });
       expect(me.status).toBe(200);
@@ -2127,40 +2051,23 @@ match /approvals/{approvalId} {
         user: { superadmin: boolean };
       };
       expect(authMe.user.superadmin).toBe(true);
-      for (const cookie of [regular, forged]) {
+      for (const cookie of [regular, orgAdmin]) {
         expect((await SELF.fetch(`${appOrigin}/v1/superadmin/me`, { headers: { Cookie: cookie } })).status).toBe(403);
       }
       expect((await SELF.fetch(`${appOrigin}/v1/superadmin/me`)).status).toBe(401);
 
-      // OAuth: a Bouncer user access token (e.g. from the device-authorization grant) works too.
-      const accessToken = (claims: Record<string, unknown>) =>
-        signMlDsa65TestJwt(
-          bouncerKey.secretKey,
-          { typ: "at+jwt", kid: bouncerKey.kid },
-          // Real Bouncer access tokens always name the OAuth client that obtained them.
-          { iss: bouncerOrigin, aud: `${appOrigin}/mcp`, scope: "openid", client_id: "dcr_flamingo_cli", ...claims },
-        );
+      // OAuth: a Bouncer user token (e.g. from device login) works too.
       const bearerMe = (token: string) =>
         SELF.fetch(`${appOrigin}/v1/superadmin/me`, { headers: { Authorization: `Bearer ${token}` } });
-      const adminHash = await hashAdmin("admin@example.com");
-      const userToken = accessToken({ sub: "usr_admin", actor_type: "user", admin_hash: adminHash, config_id: configId });
-      // A token minted under someone else's Bouncer config (with a made-up admins list) is rejected.
-      expect(
-        (await bearerMe(accessToken({ sub: "usr_admin", actor_type: "user", admin_hash: adminHash, config_id: "cfg_attacker" }))).status,
-      ).toBe(401);
-      expect((await bearerMe(userToken)).status).toBe(200);
+      const userToken = fakeBouncer.signAccessToken({ sub: "usr_admin", app_role: "admin", org_id: "org_team", client_id: appOrigin });
       expect(await (await bearerMe(userToken)).json()).toEqual({ superadmin: true, userId: "usr_admin" });
-      expect((await bearerMe(accessToken({ sub: "usr_regular", actor_type: "user", config_id: configId }))).status).toBe(403);
-      // ID tokens carry admin_hash for every grant (Bouncer omits it from some access tokens).
-      expect((await bearerMe(idTokenFor("usr_admin", adminHash))).status).toBe(200);
-      expect((await bearerMe(idTokenFor("usr_regular", null))).status).toBe(403);
-      // An admin_hash for someone outside BOUNCER_ADMINS fails token verification outright.
-      expect((await bearerMe(idTokenFor("usr_forger", await hashAdmin("someone@else.com")))).status).toBe(401);
+      expect((await bearerMe(idTokenFor("usr_admin", "admin", null))).status).toBe(200);
+      expect((await bearerMe(idTokenFor("usr_regular", "member", null))).status).toBe(403);
+      expect((await bearerMe(idTokenFor("usr_org_admin", "member", { id: "org_own", role: "admin" }))).status).toBe(403);
+      // A token without app_role (Bouncer before app_role) is no superadmin, whatever its role.
+      expect((await bearerMe(fakeBouncer.signAccessToken({ sub: "usr_old", role: "admin", client_id: appOrigin }))).status).toBe(403);
       expect(
-        (await bearerMe(accessToken({ sub: "usr_forger", actor_type: "user", admin_hash: await hashAdmin("someone@else.com"), config_id: configId }))).status,
-      ).toBe(401);
-      expect(
-        (await bearerMe(accessToken({ sub: "agt_1", actor_type: "agent", client_id: "cli_1", admin_hash: adminHash }))).status,
+        (await bearerMe(fakeBouncer.signAccessToken({ sub: "agt_1", actor_type: "agent", app_role: "admin", role: "admin", client_id: "cli_1" }))).status,
       ).toBe(403);
 
       // A database in some other organization: superadmins can list it and run SQL against it.
@@ -2255,257 +2162,155 @@ match /approvals/{approvalId} {
       expect(clicked.status).toBe(200);
       expect((await listDatabases()).length).toBe(before + 1);
     } finally {
-      globalThis.fetch = origFetch;
+      restore();
     }
   });
 
-  it("authenticates users via Bouncer OIDC (PKCE + ML-DSA-65 AKP JWKS + session cookies + Bearer JWT)", async () => {
-    // Generate an ephemeral Post-Quantum ML-DSA-65 keypair to act as Bouncer's AKP JWKS issuer
-    const bouncerKey = createMlDsa65TestKey("bouncer-test-key-1");
-    const pubJwk = bouncerKey.jwk;
+  it("authenticates users via Bouncer OIDC (PKCE + client assertion + ML-DSA-65 JWKS + session cookies + Bearer JWT)", async () => {
+    const bouncerOrigin = BOUNCER_ISSUER;
+    const appOrigin = APP_ORIGIN;
+    const userSub = "usr_bouncer_pairwise_1";
 
-    const bouncerOrigin = "https://bouncer.semistrict.com";
-    const appOrigin = "https://flamingo.test";
-    const configId = "cfg_test_flamingo_1";
+    const idToken = fakeBouncer.signIdToken({
+      sub: userSub,
+      role: "admin",
+      roles: ["admin"],
+      permissions: ["*"],
+      name: "Ramon",
+      preferred_username: "ramon",
+      org_id: "org_semistrict",
+      org_name: "Semistrict",
+    });
 
-    const idToken = signMlDsa65TestJwt(
-      bouncerKey.secretKey,
-      { kid: bouncerKey.kid },
-      {
-        iss: bouncerOrigin,
-        sub: "usr_bouncer_pairwise_1",
-        aud: appOrigin,
-        role: "admin",
-        roles: ["admin"],
-        permissions: ["*"],
-        name: "Ramon",
-        preferred_username: "ramon",
-        org_id: "org_semistrict",
-        org_name: "Semistrict",
-        config_id: configId,
-      },
-    );
-
-    const agentAtJwt = signMlDsa65TestJwt(
-      bouncerKey.secretKey,
-      { typ: "at+jwt", kid: bouncerKey.kid },
-      {
-        iss: bouncerOrigin,
-        sub: "agt_cli_pi_console_1",
-        aud: `${appOrigin}/mcp`,
-        client_id: "cli_pi_console_1",
-        scope: "tenant:read data:read data:write",
-        jti: "at_console_agent_1",
-        actor_type: "agent",
-        role: "member",
-        roles: ["member"],
-        permissions: ["tenant:read", "data:read", "data:write"],
-        org_id: "org_semistrict",
-        org_name: "Semistrict",
-        agent_name: "pi-console-bot",
-        agent_kind: "coding",
-      },
-    );
+    const agentAtJwt = fakeBouncer.signAccessToken({
+      sub: "agt_cli_pi_console_1",
+      client_id: "cli_pi_console_1",
+      scope: "tenant:read data:read data:write",
+      jti: "at_console_agent_1",
+      actor_type: "agent",
+      role: "member",
+      roles: ["member"],
+      permissions: ["tenant:read", "data:read", "data:write"],
+      org_id: "org_semistrict",
+      org_name: "Semistrict",
+      agent_name: "pi-console-bot",
+      agent_kind: "coding",
+    });
 
     // Real Bouncer user access tokens are ML-DSA-65 JWTs too: each one alone exceeds a browser's
     // 4096-byte cookie limit, so the session must keep tokens server-side.
-    const userAtJwt = signMlDsa65TestJwt(
-      bouncerKey.secretKey,
-      { typ: "at+jwt", kid: bouncerKey.kid },
-      {
-        iss: bouncerOrigin,
-        sub: "usr_bouncer_pairwise_1",
-        aud: appOrigin,
-        client_id: appOrigin,
-        scope: "openid offline_access",
-        actor_type: "user",
-        org_id: "org_semistrict",
-      },
-    );
+    const userAtJwt = fakeBouncer.signAccessToken({
+      sub: userSub,
+      aud: appOrigin,
+      client_id: appOrigin,
+      scope: "openid offline_access",
+      org_id: "org_semistrict",
+    });
     expect(userAtJwt.length).toBeGreaterThan(4096);
 
     // Classical ES256 token from Bouncer must be rejected now that Bouncer is ML-DSA-65 only
     const legacyEs256 = await generateKeyPair("ES256");
     const legacyEs256IdToken = await new SignJWT({ role: "admin" })
-      .setProtectedHeader({ alg: "ES256", kid: bouncerKey.kid })
+      .setProtectedHeader({ alg: "ES256", kid: fakeBouncer.signingKey.kid })
       .setIssuer(bouncerOrigin)
-      .setSubject("usr_bouncer_pairwise_1")
+      .setSubject(userSub)
       .setAudience(appOrigin)
       .setIssuedAt()
       .setExpirationTime("1h")
       .sign(legacyEs256.privateKey);
 
-    let revokedClientId = "";
-    let createdClientBody: Record<string, unknown> = {};
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      const method = init?.method ?? "GET";
-      if (reqUrl.startsWith(`${appOrigin}/`)) {
-        return SELF.fetch(new Request(input, init));
-      }
-      if (reqUrl === `${bouncerOrigin}/oauth/config`) {
-        return Response.json({ config_id: configId });
-      }
-      if (reqUrl === `${bouncerOrigin}/oauth/token`) {
-        const bodyStr = typeof init?.body === "string" ? init.body : "";
-        if (bodyStr.includes("grant_type=client_credentials")) {
-          return Response.json({
-            access_token: agentAtJwt,
-            token_type: "Bearer",
-            expires_in: 3600,
-            scope: "tenant:read data:read data:write",
-          });
-        }
-        return Response.json({
-          access_token: userAtJwt,
-          id_token: idToken,
-          refresh_token: "bnc_refresh_1",
-          token_type: "Bearer",
-          expires_in: 3600,
-          scope: "openid offline_access",
-        });
-      }
-      if (reqUrl === `${bouncerOrigin}/api/v1/orgs/org_semistrict/clients` && method === "GET") {
-        return Response.json({
-          object: "list",
-          data: [
-            {
-              client_id: "cli_pi_console_1",
-              client_name: "pi-console-bot",
-              client_type: "confidential",
-              org_id: "org_semistrict",
-              token_endpoint_auth_method: "client_secret_post",
-              client_secret_prefix: "bcs_1234",
-              grant_types: ["client_credentials"],
-              scopes: ["tenant:read", "data:read", "data:write"],
-              scope: "tenant:read data:read data:write",
-              allowed_resources: [`${appOrigin}/mcp`, appOrigin],
-              role: "member",
-              roles: ["member"],
-              permissions: ["tenant:read", "data:read", "data:write"],
-              agent_name: "pi-console-bot",
-              agent_kind: "coding",
-              created_at: Date.now(),
-              updated_at: Date.now(),
-            },
-          ],
-        });
-      }
-      if (reqUrl === `${bouncerOrigin}/api/v1/clients` && method === "POST") {
-        createdClientBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        return Response.json(
+    const staticClient = (extra: Record<string, unknown> = {}) => ({
+      client_id: "cli_pi_console_1",
+      client_name: "pi-console-bot",
+      client_type: "confidential",
+      org_id: "org_semistrict",
+      token_endpoint_auth_method: "client_secret_post",
+      client_secret_prefix: "bcs_1234",
+      grant_types: ["client_credentials"],
+      scopes: ["tenant:read", "data:read", "data:write"],
+      scope: "tenant:read data:read data:write",
+      allowed_resources: [`${appOrigin}/mcp`, appOrigin],
+      role: "member",
+      roles: ["member"],
+      permissions: ["tenant:read", "data:read", "data:write"],
+      agent_name: "pi-console-bot",
+      agent_kind: "coding",
+      created_at: Date.now(),
+      updated_at: Date.now(),
+      ...extra,
+    });
+
+    fakeBouncer.reset();
+    fakeBouncer.userTokens = {
+      access_token: userAtJwt,
+      id_token: idToken,
+      refresh_token: "bnc_refresh_1",
+      scope: "openid offline_access",
+    };
+    fakeBouncer.agentTokens = { access_token: agentAtJwt, scope: "tenant:read data:read data:write" };
+    fakeBouncer.onApi("GET", "/api/v1/orgs/org_semistrict/clients", () =>
+      Response.json({ object: "list", data: [staticClient()] }),
+    );
+    fakeBouncer.onApi("POST", "/api/v1/clients", () =>
+      Response.json(staticClient({ client_secret: "bcs_secret_initial_1" }), { status: 201 }),
+    );
+    fakeBouncer.onApi("PATCH", "/api/v1/clients/cli_pi_console_1", () =>
+      Response.json(staticClient({ client_secret_prefix: "bcs_5678", client_secret: "bcs_secret_rotated_2" })),
+    );
+    fakeBouncer.onApi("DELETE", "/api/v1/clients/cli_pi_console_1", () =>
+      Response.json({ deleted: true, client_id: "cli_pi_console_1" }),
+    );
+    fakeBouncer.onApi("GET", "/api/v1/orgs", () =>
+      Response.json({
+        object: "list",
+        data: [
           {
-            client_id: "cli_pi_console_1",
-            client_name: "pi-console-bot",
-            client_type: "confidential",
-            org_id: "org_semistrict",
-            token_endpoint_auth_method: "client_secret_post",
-            client_secret_prefix: "bcs_1234",
-            client_secret: "bcs_secret_initial_1",
-            grant_types: ["client_credentials"],
-            scopes: ["tenant:read", "data:read", "data:write"],
-            scope: "tenant:read data:read data:write",
-            allowed_resources: [`${appOrigin}/mcp`, appOrigin],
-            role: "member",
-            roles: ["member"],
-            permissions: ["tenant:read", "data:read", "data:write"],
-            agent_name: "pi-console-bot",
-            agent_kind: "coding",
-            created_at: Date.now(),
-            updated_at: Date.now(),
+            organization: {
+              id: "org_semistrict",
+              name: "Semistrict",
+              slug: "semistrict",
+              domains: ["example.com"],
+              auto_join_domains: false,
+            },
+            membership: { status: "active", role: { slug: "admin" }, roles: [{ slug: "admin" }] },
           },
-          { status: 201 },
-        );
-      }
-      if (reqUrl === `${bouncerOrigin}/api/v1/clients/cli_pi_console_1` && method === "PATCH") {
-        return Response.json({
-          client_id: "cli_pi_console_1",
-          client_name: "pi-console-bot",
-          client_type: "confidential",
-          org_id: "org_semistrict",
-          token_endpoint_auth_method: "client_secret_post",
-          client_secret_prefix: "bcs_5678",
-          client_secret: "bcs_secret_rotated_2",
-          grant_types: ["client_credentials"],
-          scopes: ["tenant:read", "data:read", "data:write"],
-          scope: "tenant:read data:read data:write",
-          allowed_resources: [`${appOrigin}/mcp`, appOrigin],
-          role: "member",
-          roles: ["member"],
-          permissions: ["tenant:read", "data:read", "data:write"],
-          agent_name: "pi-console-bot",
-          agent_kind: "coding",
+        ],
+      }),
+    );
+    fakeBouncer.onApi("GET", "/api/v1/orgs/org_semistrict/members", () =>
+      Response.json({
+        object: "list",
+        data: [
+          {
+            id: "mem_1",
+            user_sub: userSub,
+            status: "active",
+            role: { slug: "admin" },
+            roles: [{ slug: "admin" }],
+            created_at: Date.now(),
+          },
+        ],
+      }),
+    );
+    fakeBouncer.onApi("GET", "/api/v1/orgs/org_semistrict/invitations", () =>
+      Response.json({ object: "list", data: [] }),
+    );
+    fakeBouncer.onApi("POST", "/api/v1/orgs/org_semistrict/invitations", () =>
+      Response.json(
+        {
+          id: "inv_test_1",
+          invited_hint: "co***@example.com",
+          role_slug: "member",
+          role_slugs: ["member"],
+          state: "pending",
+          accept_invitation_url: `${bouncerOrigin}/invite?token=tok_abc`,
+          expires_at: Date.now() + 86400_000,
           created_at: Date.now(),
-          updated_at: Date.now(),
-        });
-      }
-      if (reqUrl === `${bouncerOrigin}/api/v1/clients/cli_pi_console_1` && method === "DELETE") {
-        revokedClientId = "cli_pi_console_1";
-        return Response.json({ deleted: true, client_id: "cli_pi_console_1" });
-      }
-      if (reqUrl === `${bouncerOrigin}/api/v1/orgs` && method === "GET") {
-        return Response.json({
-          object: "list",
-          data: [
-            {
-              organization: {
-                id: "org_semistrict",
-                name: "Semistrict",
-                slug: "semistrict",
-                domains: ["example.com"],
-                auto_join_domains: false,
-              },
-              membership: {
-                status: "active",
-                role: { slug: "admin" },
-                roles: [{ slug: "admin" }],
-              },
-            },
-          ],
-        });
-      }
-      if (reqUrl === `${bouncerOrigin}/api/v1/orgs/org_semistrict/members` && method === "GET") {
-        return Response.json({
-          object: "list",
-          data: [
-            {
-              id: "mem_1",
-              user_sub: "usr_bouncer_pairwise_1",
-              status: "active",
-              role: { slug: "admin" },
-              roles: [{ slug: "admin" }],
-              created_at: Date.now(),
-            },
-          ],
-        });
-      }
-      if (reqUrl === `${bouncerOrigin}/api/v1/orgs/org_semistrict/invitations` && method === "GET") {
-        return Response.json({ object: "list", data: [] });
-      }
-      if (reqUrl === `${bouncerOrigin}/api/v1/orgs/org_semistrict/invitations` && method === "POST") {
-        return Response.json(
-          {
-            id: "inv_test_1",
-            invited_hint: "co***@example.com",
-            role_slug: "member",
-            role_slugs: ["member"],
-            state: "pending",
-            accept_invitation_url: `${bouncerOrigin}/invite?token=tok_abc`,
-            expires_at: Date.now() + 86400_000,
-            created_at: Date.now(),
-          },
-          { status: 201 },
-        );
-      }
-      if (reqUrl === `${bouncerOrigin}/.well-known/jwks.json`) {
-        return Response.json({ keys: [pubJwk] });
-      }
-      if (reqUrl === `${bouncerOrigin}/oauth/revoke`) {
-        return Response.json({ revoked: true });
-      }
-      return origFetch(input, init);
-    }) as typeof fetch;
+        },
+        { status: 201 },
+      ),
+    );
+    const restore = fakeBouncer.install();
 
     try {
       // 1. Unauthenticated /auth/me returns authenticated: false
@@ -2513,7 +2318,7 @@ match /approvals/{approvalId} {
       expect(meBefore.status).toBe(200);
       expect(await meBefore.json()).toMatchObject({ authenticated: false });
 
-      // 2. GET /auth/login registers Bouncer config, sets flg_oauth_tx cookie, redirects to Bouncer
+      // 2. GET /auth/login sets the flg_oauth_tx cookie and redirects to Bouncer (no network call)
       const loginRes = await SELF.fetch(`${appOrigin}/auth/login?return_to=/`, {
         redirect: "manual",
       });
@@ -2522,10 +2327,17 @@ match /approvals/{approvalId} {
       expect(location.origin).toBe(bouncerOrigin);
       expect(location.pathname).toBe("/oauth/authorize");
       expect(location.searchParams.get("client_id")).toBe(appOrigin);
-      expect(location.searchParams.get("config_id")).toBe(configId);
+      expect(location.searchParams.get("config_id")).toBeNull();
       expect(location.searchParams.get("code_challenge_method")).toBe("S256");
       const state = location.searchParams.get("state")!;
       const txCookieHeader = loginRes.headers.get("Set-Cookie")!.split(";")[0]!;
+
+      // A callback whose sign-in state expired (no state cookie) lands back with bouncer_error.
+      const staleCallback = await SELF.fetch(`${appOrigin}/auth/callback?code=x&state=${encodeURIComponent(state)}`, {
+        redirect: "manual",
+      });
+      expect(staleCallback.status).toBe(302);
+      expect(new URL(staleCallback.headers.get("Location")!).searchParams.get("bouncer_error")).toBe("invalid_state");
 
       // 3. GET /auth/callback exchanges code, verifies ML-DSA-65 id_token, provisions UserDO/TenantDO/MemberDO
       const cbRes = await SELF.fetch(
@@ -2536,14 +2348,22 @@ match /approvals/{approvalId} {
         },
       );
       expect(cbRes.status).toBe(302);
-      expect(cbRes.headers.get("Location")).toBe("/");
+      expect(cbRes.headers.get("Location")).toBe(`${appOrigin}/`);
+      // The code exchange is authenticated with Flamingo's client assertion (the fake verifies it
+      // against the key in Flamingo's own bouncer.json).
+      expect(Object.fromEntries(fakeBouncer.tokenRequests.at(-1)!)).toMatchObject({
+        grant_type: "authorization_code",
+        code: "bnc_code_123",
+        client_id: appOrigin,
+        client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      });
       const setCookies = cbRes.headers.getSetCookie();
-      const sessionSetCookie = setCookies.find((c) => c.startsWith("flg_session="))!;
+      const sessionSetCookie = setCookies.find((c) => c.startsWith(`${SESSION_COOKIE}=`))!;
       // Browsers silently drop a cookie whose name + value exceeds 4096 bytes.
       expect(sessionSetCookie.length).toBeLessThan(4096);
       const sessionCookie = sessionSetCookie.split(";")[0]!;
 
-      // 4. GET /auth/me with flg_session cookie returns synced Bouncer user + Semistrict org tenant
+      // 4. GET /auth/me with the session cookie returns synced Bouncer user + Semistrict org tenant
       const meAfter = await SELF.fetch(`${appOrigin}/auth/me`, {
         headers: { Cookie: sessionCookie },
       });
@@ -2612,7 +2432,7 @@ match /approvals/{approvalId} {
       expect(createdAgent.clientSecret).toBe("bcs_secret_initial_1");
       expect(createdAgent.accessToken).toBe(agentAtJwt);
       expect(createdAgent.tokenEndpoint).toBe(`${bouncerOrigin}/oauth/token`);
-      expect(createdClientBody).toMatchObject({
+      expect(fakeBouncer.apiCalls.find((c) => c.method === "POST" && c.path === "/api/v1/clients")?.body).toMatchObject({
         client_name: "pi-console-bot",
         client_type: "confidential",
         org_id: "org_semistrict",
@@ -2722,127 +2542,119 @@ match /approvals/{approvalId} {
         headers: { Cookie: sessionCookie },
       });
       expect(delAgentRes.status).toBe(200);
-      expect(revokedClientId).toBe("cli_pi_console_1");
 
-      // 8. Logout clears session cookie and ends the server-side session
+      // Every management call ran with Flamingo's app token, acting for the signed-in user.
+      expect(fakeBouncer.apiCalls.map((c) => `${c.method} ${c.path} as ${c.actSub}`).sort()).toEqual(
+        [
+          "POST /api/v1/clients",
+          "PATCH /api/v1/clients/cli_pi_console_1",
+          "GET /api/v1/orgs/org_semistrict/clients",
+          "GET /api/v1/orgs",
+          "GET /api/v1/orgs/org_semistrict/members",
+          "GET /api/v1/orgs/org_semistrict/invitations",
+          "POST /api/v1/orgs/org_semistrict/invitations",
+          "DELETE /api/v1/clients/cli_pi_console_1",
+        ]
+          .map((call) => `${call} as ${userSub}`)
+          .sort(),
+      );
+
+      // 8. Logout revokes the refresh token, clears the cookie, and ends Bouncer's session too.
       const logoutRes = await SELF.fetch(`${appOrigin}/auth/logout`, {
         method: "POST",
-        headers: { Cookie: sessionCookie },
+        headers: { Cookie: sessionCookie, Origin: appOrigin },
+        redirect: "manual",
       });
-      expect(logoutRes.status).toBe(200);
-      expect(logoutRes.headers.get("Set-Cookie")).toContain("Max-Age=0");
-      const meAfterLogout = await SELF.fetch(`${appOrigin}/auth/me`, {
-        headers: { Cookie: sessionCookie },
+      expect(logoutRes.status).toBe(303);
+      expect(new URL(logoutRes.headers.get("Location")!).pathname).toBe("/oauth/logout");
+      expect(logoutRes.headers.get("Set-Cookie")).toMatch(new RegExp(`^${SESSION_COOKIE}=;.*Max-Age=0`));
+      expect(fakeBouncer.revokedTokens).toEqual(["bnc_refresh_1"]);
+      // A sign-out from another site is refused.
+      const crossSite = await SELF.fetch(`${appOrigin}/auth/logout`, {
+        method: "POST",
+        headers: { Cookie: sessionCookie, Origin: "https://evil.example" },
       });
-      expect(await meAfterLogout.json()).toMatchObject({ authenticated: false });
+      expect(crossSite.status).toBe(403);
+      expect(await crossSite.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
     } finally {
-      globalThis.fetch = origFetch;
+      restore();
     }
   });
 
-  it("keeps Bouncer browser sessions server-side across token refresh and organization switches", async () => {
-    const bouncerKey = createMlDsa65TestKey("bouncer-session-key");
-    const bouncerOrigin = "https://bouncer.semistrict.com";
-    const appOrigin = "https://flamingo.test";
-    // Same config id as the other Bouncer tests: the Worker caches it per issuer + origin.
-    const configId = "cfg_test_flamingo_1";
-    const nowSec = () => Math.floor(Date.now() / 1000);
-    const idToken = (sub: string, orgId: string, orgName: string, exp: number) =>
-      signMlDsa65TestJwt(
-        bouncerKey.secretKey,
-        { kid: bouncerKey.kid },
-        { iss: bouncerOrigin, sub, aud: appOrigin, org_id: orgId, org_name: orgName, config_id: configId, exp },
-      );
-    const accessToken = (sub: string) =>
-      signMlDsa65TestJwt(
-        bouncerKey.secretKey,
-        { typ: "at+jwt", kid: bouncerKey.kid },
-        { iss: bouncerOrigin, sub, aud: appOrigin, client_id: appOrigin, actor_type: "user" },
-      );
-
-    let nextTokens: Record<string, string> = {};
-    const grants: URLSearchParams[] = [];
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (reqUrl === `${bouncerOrigin}/oauth/config`) return Response.json({ config_id: configId });
-      if (reqUrl === `${bouncerOrigin}/oauth/token`) {
-        grants.push(new URLSearchParams(String(init?.body)));
-        return Response.json({ ...nextTokens, token_type: "Bearer", expires_in: 3600 });
-      }
-      if (reqUrl === `${bouncerOrigin}/.well-known/jwks.json`) return Response.json({ keys: [bouncerKey.jwk] });
-      return origFetch(input, init);
-    }) as typeof fetch;
-
+  it("refreshes Bouncer browser sessions only where the response carries the new cookie, and switches organizations", async () => {
+    const appOrigin = APP_ORIGIN;
+    const sub = "usr_session_a";
+    const idToken = (orgId: string, orgName: string) =>
+      fakeBouncer.signIdToken({ sub, org_id: orgId, org_name: orgName });
+    const grants = fakeBouncer.tokenRequests;
     const me = async (cookie: string) => {
       const res = await SELF.fetch(`${appOrigin}/auth/me`, { headers: { Cookie: cookie } });
       return {
-        setCookie: res.headers.get("Set-Cookie"),
-        body: (await res.json()) as { authenticated: boolean; user?: { bouncerSub: string; orgName: string } },
+        cookie: sessionCookieFrom(res),
+        body: (await res.json()) as {
+          authenticated: boolean;
+          user?: { bouncerSub: string; orgName: string };
+          tenant?: { tenantId: string };
+        },
       };
     };
 
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
     try {
-      // Sign in with an ID token that expires within the refresh window (60s).
-      nextTokens = {
-        id_token: idToken("usr_session_a", "org_a", "Org A", nowSec() + 30),
-        access_token: accessToken("usr_session_a"),
-        refresh_token: "rt_1",
-      };
-      const loginRes = await SELF.fetch(`${appOrigin}/auth/login?return_to=/`, { redirect: "manual" });
-      const state = new URL(loginRes.headers.get("Location")!).searchParams.get("state")!;
-      const cbRes = await SELF.fetch(`${appOrigin}/auth/callback?code=c&state=${encodeURIComponent(state)}`, {
-        headers: { Cookie: loginRes.headers.get("Set-Cookie")!.split(";")[0]! },
-        redirect: "manual",
-      });
-      const cookie = cbRes.headers.getSetCookie().find((c) => c.startsWith("flg_session="))!.split(";")[0]!;
+      const cookie = await fakeBouncer.signIn({ id_token: idToken("org_a", "Org A"), refresh_token: "rt_1" });
+      const signedIn = await me(cookie);
+      expect(signedIn.body).toMatchObject({ authenticated: true, user: { bouncerSub: sub, orgName: "Org A" } });
+      expect(signedIn.cookie).toBeNull();
 
-      // The next read refreshes through Bouncer and updates the stored session in place.
-      nextTokens = {
-        id_token: idToken("usr_session_a", "org_a", "Org A", nowSec() + 3600),
-        access_token: accessToken("usr_session_a"),
-        refresh_token: "rt_2",
-      };
+      // Past refreshAfterSec (300s), an API call that sets no cookie must not spend the
+      // single-use refresh token: it reads the session as is.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 301_000);
+      const grantCount = grants.length;
+      const apiKey = await SELF.fetch(`${appOrigin}/api/console/api-keys`, { method: "POST", headers: { Cookie: cookie } });
+      expect(apiKey.status).toBe(201);
+      expect(apiKey.headers.get("Set-Cookie")).toBeNull();
+      expect(grants.length).toBe(grantCount);
+
+      // A response that can carry the new cookie refreshes through Bouncer (with the client assertion).
+      fakeBouncer.userTokens = { access_token: "bnc_access", id_token: idToken("org_a", "Org A"), refresh_token: "rt_2" };
       const refreshed = await me(cookie);
-      expect(refreshed.body).toMatchObject({ authenticated: true, user: { bouncerSub: "usr_session_a", orgName: "Org A" } });
-      expect(refreshed.setCookie).toMatch(/^flg_session=.*Max-Age=2592000/);
+      expect(refreshed.body).toMatchObject({ authenticated: true, user: { bouncerSub: sub, orgName: "Org A" } });
+      expect(refreshed.cookie).not.toBeNull();
       expect(Object.fromEntries(grants.at(-1)!)).toMatchObject({
         grant_type: "refresh_token",
         refresh_token: "rt_1",
-        organization_id: "org_a",
+        client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
       });
 
-      // The original cookie still points at the (now fresh) session: no second refresh.
-      const grantCount = grants.length;
-      expect((await me(cookie)).body).toMatchObject({ authenticated: true });
-      expect(grants.length).toBe(grantCount);
-
-      // Switching organization uses the rotated refresh token; a different pairwise sub moves the
-      // session to that user's UserDO, so only the newly issued cookie works.
-      nextTokens = {
-        id_token: idToken("usr_session_b", "org_b", "Org B", nowSec() + 3600),
-        access_token: accessToken("usr_session_b"),
-        refresh_token: "rt_3",
-      };
-      const switchRes = await SELF.fetch(`${appOrigin}/api/console/orgs/switch`, {
+      // Switching organization re-scopes the session with the rotated refresh token. The pairwise
+      // sub stays the same; the workspace follows the organization.
+      fakeBouncer.userTokens = { access_token: "bnc_access", id_token: idToken("org_b", "Org B"), refresh_token: "rt_3" };
+      const switchRes = await SELF.fetch(`${appOrigin}/auth/switch-org`, {
         method: "POST",
-        headers: { Cookie: cookie, "Content-Type": "application/json" },
-        body: JSON.stringify({ orgId: "org_b" }),
+        headers: { Cookie: refreshed.cookie!, Origin: appOrigin, "Content-Type": "application/json" },
+        body: JSON.stringify({ organization_id: "org_b" }),
       });
-      expect(await switchRes.json()).toMatchObject({ switched: true, orgId: "org_b", orgName: "Org B" });
+      expect(await switchRes.json()).toMatchObject({ user: { sub, orgId: "org_b", orgName: "Org B" } });
       expect(Object.fromEntries(grants.at(-1)!)).toMatchObject({
         grant_type: "refresh_token",
         refresh_token: "rt_2",
         organization_id: "org_b",
       });
-      const switchedCookie = switchRes.headers.get("Set-Cookie")!.split(";")[0]!;
-      expect((await me(switchedCookie)).body).toMatchObject({
-        authenticated: true,
-        user: { bouncerSub: "usr_session_b", orgName: "Org B" },
-      });
-      expect((await me(cookie)).body).toMatchObject({ authenticated: false });
+      const switched = await me(sessionCookieFrom(switchRes)!);
+      expect(switched.body).toMatchObject({ authenticated: true, user: { bouncerSub: sub, orgName: "Org B" } });
+      expect(switched.body.tenant!.tenantId).not.toBe(signedIn.body.tenant!.tenantId);
+
+      // Bouncer refusing the refresh ends the session and clears the cookie.
+      vi.setSystemTime(Date.now() + 301_000);
+      fakeBouncer.refuseRefresh = true;
+      const ended = await SELF.fetch(`${appOrigin}/auth/me`, { headers: { Cookie: sessionCookieFrom(switchRes)! } });
+      expect(await ended.json()).toMatchObject({ authenticated: false });
+      expect(ended.headers.get("Set-Cookie")).toMatch(new RegExp(`^${SESSION_COOKIE}=;.*Max-Age=0`));
     } finally {
-      globalThis.fetch = origFetch;
+      vi.useRealTimers();
+      restore();
     }
   });
 
@@ -2943,91 +2755,53 @@ match /approvals/{approvalId} {
     }
   });
 
-  it("verifies Bouncer OAuth 2.1 ML-DSA-65 at+jwt access tokens (user & agent) on /mcp and serves authoritative RFC 9728 & Bouncer-PQ metadata", async () => {
-    const mcpKey = createMlDsa65TestKey("bouncer-mcp-key-1");
-    const pubJwk = mcpKey.jwk;
-
-    const bouncerOrigin = "https://bouncer.semistrict.com";
-    const appOrigin = "https://flamingo.test";
+  it("verifies Bouncer OAuth 2.1 ML-DSA-65 at+jwt access tokens (user & agent) on /mcp and serves RFC 9728 metadata", async () => {
+    const bouncerOrigin = BOUNCER_ISSUER;
+    const appOrigin = APP_ORIGIN;
     const resource = `${appOrigin}/mcp`;
 
-    const userAccessToken = signMlDsa65TestJwt(
-      mcpKey.secretKey,
-      { typ: "at+jwt", kid: mcpKey.kid },
-      {
-        iss: bouncerOrigin,
-        sub: "usr_ada_pairwise",
-        aud: resource,
-        client_id: "dcr_claude_code",
-        scope: "openid offline_access",
-        jti: "at_user_1",
-        actor_type: "user",
-        // User tokens are bound to Flamingo's own Bouncer config (shared test config id).
-        config_id: "cfg_test_flamingo_1",
-        role: "admin",
-        roles: ["admin"],
-        permissions: ["tenant:read", "db:manage", "data:read", "data:write"],
-        org_id: "org_bouncer_mcp",
-        org_name: "Bouncer MCP Org",
-        name: "Ada Lovelace",
-        preferred_username: "ada",
-      },
-    );
+    const userAccessToken = fakeBouncer.signAccessToken({
+      sub: "usr_ada_pairwise",
+      aud: resource,
+      client_id: "dcr_claude_code",
+      scope: "openid offline_access",
+      jti: "at_user_1",
+      actor_type: "user",
+      role: "admin",
+      roles: ["admin"],
+      permissions: ["tenant:read", "db:manage", "data:read", "data:write"],
+      org_id: "org_bouncer_mcp",
+      org_name: "Bouncer MCP Org",
+      name: "Ada Lovelace",
+      preferred_username: "ada",
+    });
 
-    const agentAccessToken = signMlDsa65TestJwt(
-      mcpKey.secretKey,
-      { typ: "at+jwt", kid: mcpKey.kid },
-      {
-        iss: bouncerOrigin,
-        sub: "agt_cli_pi_durable",
-        aud: resource,
-        client_id: "cli_pi_durable",
-        scope: "tenant:read data:read",
-        jti: "at_agent_1",
-        actor_type: "agent",
-        role: "member",
-        roles: ["member"],
-        permissions: ["tenant:read", "data:read"],
-        org_id: "org_bouncer_mcp",
-        org_name: "Bouncer MCP Org",
-        agent_name: "Pi Durable",
-        agent_kind: "runtime",
-      },
-    );
+    const agentAccessToken = fakeBouncer.signAccessToken({
+      sub: "agt_cli_pi_durable",
+      aud: resource,
+      client_id: "cli_pi_durable",
+      scope: "tenant:read data:read",
+      jti: "at_agent_1",
+      actor_type: "agent",
+      role: "member",
+      roles: ["member"],
+      permissions: ["tenant:read", "data:read"],
+      org_id: "org_bouncer_mcp",
+      org_name: "Bouncer MCP Org",
+      agent_name: "Pi Durable",
+      agent_kind: "runtime",
+    });
 
-    const idTokenNotAccess = signMlDsa65TestJwt(
-      mcpKey.secretKey,
-      { typ: "JWT", kid: mcpKey.kid },
-      {
-        iss: bouncerOrigin,
-        sub: "usr_ada_pairwise",
-        aud: resource,
-        role: "admin",
-      },
-    );
+    const idTokenNotAccess = fakeBouncer.signIdToken({ sub: "usr_ada_pairwise", aud: resource, role: "admin" });
 
-    const wrongAudienceToken = signMlDsa65TestJwt(
-      mcpKey.secretKey,
-      { typ: "at+jwt", kid: mcpKey.kid },
-      {
-        iss: bouncerOrigin,
-        sub: "usr_ada_pairwise",
-        aud: "https://other.semistrict.com/mcp",
-        actor_type: "user",
-      },
-    );
+    const wrongAudienceToken = fakeBouncer.signAccessToken({
+      sub: "usr_ada_pairwise",
+      aud: "https://other.semistrict.com/mcp",
+      client_id: "dcr_claude_code",
+    });
 
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (reqUrl === `${bouncerOrigin}/.well-known/jwks.json`) {
-        return Response.json({ keys: [pubJwk] });
-      }
-      if (reqUrl === `${bouncerOrigin}/oauth/config`) {
-        return Response.json({ config_id: "cfg_test_flamingo_1" });
-      }
-      return origFetch(input, init);
-    }) as typeof fetch;
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
 
     try {
       // 1. Unauthenticated /mcp returns 401 with RFC 9728 path-scoped WWW-Authenticate
@@ -3041,20 +2815,28 @@ match /approvals/{approvalId} {
         `resource_metadata="${appOrigin}/.well-known/oauth-protected-resource/mcp"`,
       );
 
-      // 2. RFC 9728 metadata delegates to Bouncer and includes authoritative `bouncer.orgs: true`
+      // 2. RFC 9728 metadata names Bouncer as the authorization server
       const prmRes = await SELF.fetch(`${appOrigin}/.well-known/oauth-protected-resource/mcp`);
       expect(prmRes.status).toBe(200);
-      const prm = (await prmRes.json()) as {
-        resource: string;
-        authorization_servers: string[];
-        bouncer: { orgs: boolean; origin: string; access_token_format: string };
-      };
-      expect(prm.resource).toBe(resource);
-      expect(prm.authorization_servers).toEqual([bouncerOrigin]);
-      expect(prm.bouncer.orgs).toBe(true);
-      expect(prm.bouncer.origin).toBe(appOrigin);
-      // Bouncer mints at+jwt (not opaque) access tokens for /mcp, which Flamingo verifies offline.
-      expect(prm.bouncer.access_token_format).toBe("jwt");
+      expect(await prmRes.json()).toEqual({
+        resource,
+        authorization_servers: [bouncerOrigin],
+        scopes_supported: [
+          "openid",
+          "offline_access",
+          "org:read",
+          "tenant:read",
+          "db:manage",
+          "rules:read",
+          "rules:write",
+          "data:read",
+          "data:write",
+          "assets:write",
+          "sessions:write",
+          "billing:read",
+        ],
+        bearer_methods_supported: ["header"],
+      });
 
       // 3. Reject id_token (typ: "JWT") and wrong audience on /mcp
       const badTyp = await SELF.fetch(resource, {
@@ -3118,7 +2900,7 @@ match /approvals/{approvalId} {
       expect(agentBody).toContain("Bouncer MCP Org");
       expect(agentBody).toContain("bouncer-mcp-db");
     } finally {
-      globalThis.fetch = origFetch;
+      restore();
     }
   });
 
@@ -3701,101 +3483,76 @@ match /approvals/{approvalId} {
     }
   });
 
-  it("serves /.well-known/bouncer.json and signs verifiable Post-Quantum ML-DSA-65 Bouncer-PQ origin assertions", async () => {
-    const appOrigin = "https://flamingo.test";
-    // Bouncer fetches this unauthenticated and follows no redirects.
-    const wkRes = await SELF.fetch(`${appOrigin}/.well-known/bouncer.json`, { redirect: "manual" });
-    expect(wkRes.status).toBe(200);
-    expect(wkRes.headers.get("Content-Type")).toBe("application/json");
-    expect(wkRes.headers.get("Cache-Control")).toBe("public, max-age=300");
-    const wk = (await wkRes.json()) as Record<string, unknown> & {
-      origin: string;
-      orgs: boolean;
-      keys: BouncerPqPublicKeyEntry[];
-    };
-    expect(wk.origin).toBe(appOrigin);
-    expect(wk.orgs).toBe(true);
-    // The key derived from vitest.config.ts's test BOUNCER_ORIGIN_SEED.
-    expect(wk.keys.map(({ kid, alg, use }) => ({ kid, alg, use }))).toEqual([
-      { kid: "pq_06HlHs9JG3nK", alg: "ML-DSA-65", use: "sig" },
-    ]);
-    // Admins are never published.
-    expect(Object.keys(wk).filter((k) => k.includes("admin"))).toEqual([]);
-
-    // With BOUNCER_ORIGIN_SEED configured, /.well-known/bouncer.json publishes the ML-DSA-65 key
-    // and origin verification sends a request-bound Bouncer-PQ ML-DSA-65 assertion signed by it.
-    const seed = new Uint8Array(32);
-    crypto.getRandomValues(seed);
-    const pqEnv = {
-      ...env,
-      BOUNCER_ORIGIN_SEED: `bqs_${toB64Url(seed)}`,
-      BOUNCER_REQUIRE_PQ_APP_AUTH: "true",
-    };
-
-    const pqDoc = (await buildWellKnownBouncerJson(pqEnv, appOrigin)) as {
-      origin: string;
-      require_pq_app_auth: boolean;
-      request_name: boolean;
-      request_username: boolean;
-      keys: BouncerPqPublicKeyEntry[];
-    };
-    expect(pqDoc.origin).toBe(appOrigin);
-    expect(pqDoc.require_pq_app_auth).toBe(true);
-    expect(pqDoc.request_name).toBe(true);
-    expect(pqDoc.request_username).toBe(true);
-    expect(pqDoc.keys.length).toBe(1);
-    const pubEntry = pqDoc.keys[0]!;
-    expect(pubEntry.alg).toBe("ML-DSA-65");
-    expect(pubEntry.use).toBe("sig");
-    expect(pubEntry.kid.startsWith("pq_")).toBe(true);
-
-    // RFC 9728 metadata carries the same origin key, so Bouncer can discover it there too.
-    const pqPrm = (await buildProtectedResourceMetadata(pqEnv, appOrigin)) as {
-      resource: string;
-      bouncer: { origin: string; require_pq_app_auth: boolean; keys: BouncerPqPublicKeyEntry[] };
-    };
-    expect(pqPrm.resource).toBe(`${appOrigin}/mcp`);
-    expect(pqPrm.bouncer.origin).toBe(appOrigin);
-    expect(pqPrm.bouncer.require_pq_app_auth).toBe(true);
-    expect(pqPrm.bouncer.keys).toEqual([pubEntry]);
-
-    const targetUrl = "https://bouncer.semistrict.com/api/v1/origin/verify";
-    let verifyRequest: { authorization: string; body: string } | null = null;
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (reqUrl === targetUrl && init?.method === "POST") {
-        verifyRequest = {
-          authorization: new Headers(init.headers).get("Authorization") ?? "",
-          body: String(init.body),
-        };
-        return Response.json({ verified: true, origin: appOrigin, kid: pubEntry.kid });
-      }
-      return origFetch(input, init);
-    }) as typeof fetch;
+  it("serves /.well-known/bouncer.json with Flamingo's origin key and its policy sealed to Bouncer", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
     try {
-      const bouncer = getBouncerClient(pqEnv, appOrigin);
-      await bouncer.verifyOrigin({ name: "Flamingo" });
-    } finally {
-      globalThis.fetch = origFetch;
-    }
+      // Bouncer fetches this unauthenticated and follows no redirects.
+      const wkRes = await SELF.fetch(`${APP_ORIGIN}/.well-known/bouncer.json`, { redirect: "manual" });
+      expect(wkRes.status).toBe(200);
+      expect(wkRes.headers.get("Content-Type")).toBe("application/json");
+      expect(wkRes.headers.get("Cache-Control")).toBe("public, max-age=300");
+      const raw = await wkRes.text();
+      const wk = JSON.parse(raw) as {
+        origin: string;
+        keys: Array<{ kid: string; alg: string; use: string }>;
+        policy: { alg: string; kid: string };
+      };
+      expect(wk.origin).toBe(APP_ORIGIN);
+      // The key derived from vitest.config.ts's test BOUNCER_ORIGIN_SEED.
+      expect(wk.keys.map(({ kid, alg, use }) => ({ kid, alg, use }))).toEqual([
+        { kid: "pq_06HlHs9JG3nK", alg: "ML-DSA-65", use: "sig" },
+      ]);
+      expect(wk.policy).toMatchObject({ alg: "ML-KEM-768+A256GCM", kid: "kem_test" });
+      // Admins are sealed: only Bouncer can read them.
+      expect(raw).not.toContain("admin@example.com");
 
-    const sent = verifyRequest as { authorization: string; body: string } | null;
-    expect(sent?.body).toBe(JSON.stringify({ name: "Flamingo" }));
-    expect(sent?.authorization.startsWith(`${PQ_AUTH_SCHEME} `)).toBe(true);
-    const assertion = await verifyAppAuthToken(
-      sent!.authorization.slice(PQ_AUTH_SCHEME.length + 1),
-      pubEntry.public_key,
-      {
-        expectedOrigin: appOrigin,
-        expectedIssuer: "https://bouncer.semistrict.com",
-        expectedMethod: "POST",
-        expectedUrl: targetUrl,
-        expectedBody: sent!.body,
-      },
+      expect(await fakeBouncer.readPolicy()).toEqual({
+        v: 1,
+        name: "Flamingo",
+        admins: ["admin@example.com"],
+        orgs: true,
+        roles: {
+          admin: [
+            "org:read",
+            "tenant:read",
+            "db:manage",
+            "rules:read",
+            "rules:write",
+            "data:read",
+            "data:write",
+            "assets:write",
+            "sessions:write",
+            "billing:read",
+          ],
+          member: [
+            "org:read",
+            "tenant:read",
+            "db:manage",
+            "rules:read",
+            "rules:write",
+            "data:read",
+            "data:write",
+            "assets:write",
+            "sessions:write",
+            "billing:read",
+          ],
+        },
+        request_name: true,
+        request_username: true,
+        native_clients: true,
+      });
+
+      const post = await SELF.fetch(`${APP_ORIGIN}/.well-known/bouncer.json`, { method: "POST" });
+      expect(post.status).toBe(405);
+    } finally {
+      restore();
+    }
+  });
+
+  it("refuses to talk to Bouncer without an origin key", () => {
+    expect(() => getBouncerClient({ ...env, BOUNCER_ORIGIN_SEED: undefined }, APP_ORIGIN)).toThrow(
+      "BOUNCER_ORIGIN_SEED is not configured.",
     );
-    expect(assertion.kid).toBe(pubEntry.kid);
-    expect(assertion.htu).toBe(targetUrl);
-    expect(assertion.jti.startsWith("pqa_")).toBe(true);
   });
 });

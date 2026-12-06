@@ -38,6 +38,7 @@ interface AuthContext {
 - Each `OrgDO` configures one or more OIDC/JWKS providers (`{ issuer, jwksUri, audience, claimMap }`) — compatible with Bouncer or any standards-compliant OIDC issuer / custom JWTs.
 - The Edge Worker verifies JWTs with `jose` (Web Crypto, JWKS cached with `kid` rotation) and maps `(issuer, sub)` to the global `UserDO` (`usr_...`), then fetches org roles/grants from `MemberDO`.
 - Whoever creates a `Database` automatically receives database-scoped `["owner", "developer"]` roles in `_db_roles` inside that `DatabaseDO`.
+- **Browser sign-in (Bouncer):** `@bouncer/client`'s web layer serves `GET /auth/login` (`return_to`, `organization_id`, `prompt=login`), `/auth/callback`, `GET|POST /auth/logout`, `GET /auth/session`, and `POST /auth/switch-org` (`organization_id`). The session lives in the `__Host-bouncer_session` cookie, sealed with keys derived from `BOUNCER_ORIGIN_SEED` (rotating the seed signs everyone out). Flamingo derives `usr_`/`tnt_` ids from it and provisions the `OrgDO`/`UserDO`/`MemberDO` on first sight. Refresh tokens are single use, so only responses that carry the refreshed cookie (page loads, server functions, `/auth/me`) refresh a session; API calls and `/rpc` read it as is. A failed sign-in lands on `return_to?bouncer_error=<code>`.
 
 ### 2. First-Class Agents (`agt_...`)
 - Registered inside `OrgDO` and assigned a `MemberDO` (`mem:<orgId>:<agt_id>`).
@@ -244,9 +245,16 @@ match /audit/{entryId} {
 
 ## Superadmins
 
-Platform operators listed in `BOUNCER_ADMINS` (Worker var, comma-separated emails) are **superadmins**. Bouncer marks them with a signed `admin_hash` claim (`SHA-256("bouncer:admin:v1:<origin>:<email>")`), so Flamingo recognizes them without ever seeing the email. `/auth/me` reports `user.superadmin`.
+Flamingo's Bouncer policy (admins, organizations, roles) is sealed to Bouncer inside `/.well-known/bouncer.json`, so only Bouncer can read it. Bouncer sets the `app_role: "admin"` claim for the emails in `BOUNCER_ADMINS` (Worker var, comma-separated), for Bouncer's own superadmins, and for Flamingo's admin members on Bouncer, whatever organization the token is for. Flamingo treats those users as **superadmins** (agent tokens never are). `/auth/me` reports `user.superadmin`.
 
-The superadmin API works across every organization and accepts a Bouncer browser session or `Authorization: Bearer <token>` with a Bouncer user **ID token** (audience `<origin>`) or access token (resource `<origin>/mcp`) that carries `admin_hash` — e.g. obtained with Bouncer's device-authorization grant (`/oauth/device_authorization` with `client_id = <origin>` and a `bouncer_policy` listing the admin hashes; Bouncer binds `admin_hash` into the ID token), so CLIs and agents can act as a superadmin after one browser approval:
+The superadmin API works across every organization. It accepts a Bouncer browser session, or `Authorization: Bearer <token>` with a Bouncer user **ID token** (audience `<origin>`) or access token (resource `<origin>/mcp`). CLIs and agents get such a token through device login under Flamingo's own client ID: `client_id = https://flamingo.semistrict.com` (Flamingo's policy allows native clients), for example with `@bouncer/client`:
+
+```ts
+const cli = new BouncerClient({ origin: "https://flamingo.semistrict.com" });
+const device = await cli.startDeviceLogin();
+console.log(`Visit ${device.verification_uri} and enter ${device.user_code}`);
+const { idToken } = await cli.pollDeviceLogin({ deviceCode: device.device_code, intervalSec: device.interval });
+```
 
 | Route | Purpose |
 | :--- | :--- |

@@ -61,7 +61,7 @@ async function serveShell(
   url: URL,
   site: { tenantId: string; databaseId: string; route: string },
 ): Promise<Response> {
-  const { auth, session, refreshedCookieHeader } = await resolveSiteViewer(env, request, site);
+  const { auth, session, setCookie } = await resolveSiteViewer(env, request, site, { refresh: true });
   let page: ResolvedSitePage | null;
   try {
     page = await databaseStub(env, site.tenantId, site.databaseId).resolveSitePage(auth, site.route);
@@ -82,7 +82,7 @@ async function serveShell(
   const sandboxBase = `/sandbox/${await mintSandboxToken(env, auth, site.databaseId)}`;
   const sandboxUrl = `${sandboxBase}/${site.route}${url.search}`;
   const headers = new Headers({ "Cache-Control": "no-store", "Referrer-Policy": "same-origin" });
-  if (refreshedCookieHeader) headers.append("Set-Cookie", refreshedCookieHeader);
+  for (const cookie of setCookie) headers.append("Set-Cookie", cookie);
 
   // A site's files (scripts, images) opened directly are served from the sandbox.
   if (!isHtml(page.contentType)) {

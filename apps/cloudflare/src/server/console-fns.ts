@@ -10,11 +10,12 @@ import {
   listBouncerOrgInvitations,
   listBouncerOrgMembers,
   listBouncerOrgs,
-  readBouncerSession,
   type BouncerOrgInvitationItem,
   type BouncerOrgItem,
   type BouncerOrgMemberItem,
+  type FlamingoSession,
 } from "@/bouncer.ts";
+import { readServerFnSession } from "./session.server.ts";
 
 export interface PublicSessionUser {
   userId: string;
@@ -27,6 +28,22 @@ export interface PublicSessionUser {
   permissions: string[];
   bouncerOrgId: string | null;
   orgName: string | null;
+}
+
+/** The parts of a session the browser may see. */
+export function toPublicSessionUser(session: FlamingoSession): PublicSessionUser {
+  return {
+    userId: session.userId,
+    orgWorkspaceId: session.tenantId,
+    bouncerSub: session.bouncerSub,
+    issuer: session.issuer,
+    name: session.name,
+    username: session.username,
+    roles: session.roles,
+    permissions: session.permissions,
+    bouncerOrgId: session.orgId,
+    orgName: session.orgName,
+  };
 }
 
 export interface ConsoleDatabaseItem {
@@ -78,12 +95,8 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
 
     setResponseHeader("Cache-Control", "no-store");
 
-    const bouncerSess = await readBouncerSession(request, env);
-    if (bouncerSess?.refreshedCookieHeader) {
-      setResponseHeader("Set-Cookie", bouncerSess.refreshedCookieHeader);
-    }
-
-    if (!bouncerSess) {
+    const session = await readServerFnSession(request, env);
+    if (!session) {
       return {
         origin: url.origin,
         bouncerIssuer: getBouncerIssuerUrl(env),
@@ -104,17 +117,12 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
       orgMembersRes,
       orgInvitesRes,
     ] = await Promise.all([
-      env.ORG_DO.getByName(doNames.org(bouncerSess.session.tenantId)).getOverview(),
-      listVisibleTemplates(env, bouncerSess.session.tenantId),
-      listBouncerClients(env, url.origin, bouncerSess.session.accessToken, bouncerSess.session.orgId),
-      listBouncerOrgs(env, url.origin, bouncerSess.session.accessToken),
-      listBouncerOrgMembers(env, url.origin, bouncerSess.session.accessToken, bouncerSess.session.orgId),
-      listBouncerOrgInvitations(
-        env,
-        url.origin,
-        bouncerSess.session.accessToken,
-        bouncerSess.session.orgId,
-      ),
+      env.ORG_DO.getByName(doNames.org(session.tenantId)).getOverview(),
+      listVisibleTemplates(env, session.tenantId),
+      listBouncerClients(env, url.origin, session),
+      listBouncerOrgs(env, url.origin, session),
+      listBouncerOrgMembers(env, url.origin, session),
+      listBouncerOrgInvitations(env, url.origin, session),
     ]);
     const rawOverview = rawOverviewResult as unknown as OrgOverview;
 
@@ -138,18 +146,7 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
     return {
       origin: url.origin,
       bouncerIssuer: getBouncerIssuerUrl(env),
-      session: {
-        userId: bouncerSess.session.userId,
-        orgWorkspaceId: bouncerSess.session.tenantId,
-        bouncerSub: bouncerSess.session.bouncerSub,
-        issuer: bouncerSess.session.issuer,
-        name: bouncerSess.session.name ?? null,
-        username: bouncerSess.session.username ?? null,
-        roles: bouncerSess.session.roles,
-        permissions: bouncerSess.session.permissions,
-        bouncerOrgId: bouncerSess.session.orgId ?? null,
-        orgName: bouncerSess.session.orgName ?? null,
-      },
+      session: toPublicSessionUser(session),
       overview,
       bouncerClients: bouncerClientsRes.clients.map((c) => ({
         client_id: c.client_id,
@@ -190,13 +187,10 @@ export const getOAuthAuthorizeState = createServerFn({ method: "GET" }).handler(
 
     setResponseHeader("Cache-Control", "no-store");
 
-    const bouncerSess = await readBouncerSession(request, env);
-    if (bouncerSess?.refreshedCookieHeader) {
-      setResponseHeader("Set-Cookie", bouncerSess.refreshedCookieHeader);
-    }
+    const session = await readServerFnSession(request, env);
 
     return {
-      orgId: params.get("org_id") ?? params.get("tenant_id") ?? bouncerSess?.session.tenantId ?? "",
+      orgId: params.get("org_id") ?? params.get("tenant_id") ?? session?.tenantId ?? "",
       clientId: params.get("client_id") ?? "",
       redirectUri: params.get("redirect_uri") ?? "",
       state: params.get("state") ?? "",
@@ -204,20 +198,7 @@ export const getOAuthAuthorizeState = createServerFn({ method: "GET" }).handler(
       codeChallenge: params.get("code_challenge") ?? "",
       codeChallengeMethod: params.get("code_challenge_method") ?? "S256",
       loginUrl: `/auth/login?return_to=${encodeURIComponent(url.pathname + url.search)}`,
-      session: bouncerSess
-        ? {
-            userId: bouncerSess.session.userId,
-            orgWorkspaceId: bouncerSess.session.tenantId,
-            bouncerSub: bouncerSess.session.bouncerSub,
-            issuer: bouncerSess.session.issuer,
-            name: bouncerSess.session.name ?? null,
-            username: bouncerSess.session.username ?? null,
-            roles: bouncerSess.session.roles,
-            permissions: bouncerSess.session.permissions,
-            bouncerOrgId: bouncerSess.session.orgId ?? null,
-            orgName: bouncerSess.session.orgName ?? null,
-          }
-        : null,
+      session: session ? toPublicSessionUser(session) : null,
     };
   },
 );

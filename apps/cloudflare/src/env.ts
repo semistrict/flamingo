@@ -23,12 +23,8 @@ export interface Env {
   BOUNCER_ISSUER?: string;
   BOUNCER_ADMINS?: string;
   BOUNCER_ORGS?: string;
-  /** 32-byte FIPS 204 ML-DSA-65 origin key seed (`bqs_...`); its public key is published at `/.well-known/bouncer.json`. */
+  /** 32-byte FIPS 204 ML-DSA-65 origin key seed (`bqs_...`): Flamingo's identity to Bouncer, published in `/.well-known/bouncer.json`. */
   BOUNCER_ORIGIN_SEED?: string;
-  /** Optional explicit key ID (`kid`) for `BOUNCER_ORIGIN_SEED` (defaults to `pq_<sha256(pk).slice(0,12)>`). */
-  BOUNCER_ORIGIN_KID?: string;
-  /** Set to `"true"` to advertise `require_pq_app_auth: true` in `/.well-known/bouncer.json`. */
-  BOUNCER_REQUIRE_PQ_APP_AUTH?: string;
   SESSION_SECRET?: string;
   /** Master secret for `$secret` field values and OAuth tokens (each database derives its own key). */
   SECRETS_KEY?: string;

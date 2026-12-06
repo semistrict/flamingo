@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, errors as joseErrors, jwtVerify } from "jose";
-import { BouncerError, decodeBase64UrlJson, PQ_ALG, verifyIdToken } from "@bouncer/client";
+import { BouncerError, decodeBase64UrlJson, verifyIdToken } from "@bouncer/client";
 import {
   doNames,
   FlamingoError,
@@ -17,6 +17,9 @@ import {
   verifyBouncerIdToken,
   type FlamingoSession,
 } from "./bouncer.ts";
+
+/** The JWS `alg` of Post-Quantum ML-DSA-65 (FIPS 204) tokens, which `jose` cannot verify. */
+const ML_DSA_65_ALG = "ML-DSA-65";
 
 const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
@@ -254,7 +257,7 @@ async function verifyWithOidcProviders(
   jwt: string,
   providers: OidcProviderConfig[],
 ): Promise<{ provider: OidcProviderConfig; claims: Record<string, unknown> }> {
-  const isMlDsa65 = decodeJwtHeaderUnsafe(jwt)?.alg === PQ_ALG;
+  const isMlDsa65 = decodeJwtHeaderUnsafe(jwt)?.alg === ML_DSA_65_ALG;
   let lastError: unknown;
   for (const provider of providers) {
     try {

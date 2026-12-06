@@ -100,6 +100,15 @@ function formatApiError(data: unknown, status: number): string {
   return `Request failed (HTTP ${status})`;
 }
 
+/** Re-scope the Bouncer session to another organization (Bouncer's `POST /auth/switch-org`). */
+function switchOrganization(organizationId: string): Promise<Response> {
+  return fetch("/auth/switch-org", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ organization_id: organizationId }),
+  });
+}
+
 export function ConsoleDashboard({
   origin,
   bouncerIssuer,
@@ -245,7 +254,7 @@ export function ConsoleDashboard({
         const res = await fetch("/api/console/orgs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: trimmed, switchTo: true }),
+          body: JSON.stringify({ name: trimmed }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -253,10 +262,7 @@ export function ConsoleDashboard({
           toastManager.add({ title: "Failed to create organization", description: msg, type: "error" });
           return;
         }
-        const created = data as {
-          organization: { id: string; name: string; slug: string };
-          switched: boolean;
-        };
+        const created = data as { organization: { id: string; name: string; slug: string } };
         setNewOrgName("");
         setOrgs((prev) => [
           ...prev,
@@ -272,12 +278,16 @@ export function ConsoleDashboard({
         ]);
         toastManager.add({
           title: `Created organization "${created.organization.name}"`,
-          description: created.switched ? "Switching active org…" : undefined,
+          description: "Switching active org…",
           type: "success",
         });
-        if (created.switched) {
-          window.location.reload();
+        const switched = await switchOrganization(created.organization.id);
+        if (!switched.ok) {
+          const msg = formatApiError(await switched.json().catch(() => ({})), switched.status);
+          toastManager.add({ title: "Failed to switch org", description: msg, type: "error" });
+          return;
         }
+        window.location.reload();
       } catch (err) {
         toastManager.add({
           title: "Network error",
@@ -295,11 +305,7 @@ export function ConsoleDashboard({
     setSwitchingOrgId(targetOrgId);
     await trackRequest(async () => {
       try {
-        const res = await fetch("/api/console/orgs/switch", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ orgId: targetOrgId }),
-        });
+        const res = await switchOrganization(targetOrgId);
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           const msg = formatApiError(data, res.status);

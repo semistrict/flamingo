@@ -1,6 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env.ts";
-import type { FlamingoSession } from "../bouncer.ts";
 import { preserveFlamingoErrors } from "./rpc-errors.ts";
 
 export interface UserProfile {
@@ -37,43 +36,10 @@ export class UserDO extends DurableObject<Env> {
           tenant_id TEXT PRIMARY KEY,
           joined_at TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS _browser_sessions (
-          sid TEXT PRIMARY KEY,
-          session_json TEXT NOT NULL,
-          expires_at INTEGER NOT NULL
-        );
+        -- Browser sessions now live in Bouncer's sealed session cookie.
+        DROP TABLE IF EXISTS _browser_sessions;
       `);
     });
-  }
-
-  /** Create or replace a browser session; it lives `ttlMs` from now. Prunes expired sessions. */
-  async putSession(sid: string, session: FlamingoSession, ttlMs: number): Promise<void> {
-    const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec("DELETE FROM _browser_sessions WHERE expires_at <= ?", now);
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _browser_sessions (sid, session_json, expires_at) VALUES (?, ?, ?)
-         ON CONFLICT(sid) DO UPDATE SET session_json = excluded.session_json, expires_at = excluded.expires_at`,
-        sid,
-        JSON.stringify(session),
-        now + ttlMs,
-      );
-    });
-  }
-
-  async getSession(sid: string): Promise<FlamingoSession | null> {
-    const row = this.ctx.storage.sql
-      .exec<{ session_json: string }>(
-        "SELECT session_json FROM _browser_sessions WHERE sid = ? AND expires_at > ?",
-        sid,
-        Date.now(),
-      )
-      .toArray()[0];
-    return row ? (JSON.parse(row.session_json) as FlamingoSession) : null;
-  }
-
-  async deleteSession(sid: string): Promise<void> {
-    this.ctx.storage.sql.exec("DELETE FROM _browser_sessions WHERE sid = ?", sid);
   }
 
   async upsertUser(input: {

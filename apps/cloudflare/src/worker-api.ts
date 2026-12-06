@@ -11,21 +11,19 @@ import type { Env } from "./env.ts";
 import { bearerTokenFrom, isSameOriginRequest, jsonError } from "./http.ts";
 import { isAccessTokenJwt, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import {
-  bouncerApi,
-  buildProtectedResourceMetadata,
-  buildWellKnownBouncerJson,
-  completeBouncerCallback,
   createBouncerAgentClient,
-  getBouncerClient,
-  handleBouncerLogout,
-  isBouncerSuperadmin,
+  createBouncerOrg,
+  createBouncerOrgInvitation,
+  deleteBouncerAgentClient,
+  handleBouncerRequest,
+  isBouncerAppAdmin,
   mintBouncerAgentToken,
   readBouncerSession,
+  revokeBouncerOrgInvitation,
   rotateAndMintBouncerAgentToken,
-  startBouncerLogin,
-  switchBouncerOrgSession,
   verifyBouncerAccessToken,
   verifyBouncerIdToken,
+  type FlamingoSession,
 } from "./bouncer.ts";
 import { FlamingoRpcRoot } from "./rpc-gateway.ts";
 import { createDatabase, setDatabaseTemplate } from "./templates.ts";
@@ -67,19 +65,11 @@ export async function handleWorkerApiRequest(
   try {
     const url = new URL(request.url);
 
-    // 0a. Bouncer OIDC Login, Callback, Session Inspection, Logout
-    if (url.pathname === "/auth/login" && request.method === "GET") {
-      return await startBouncerLogin(request, env);
-    }
-    if (url.pathname === "/auth/callback" && request.method === "GET") {
-      return await completeBouncerCallback(request, env);
-    }
-    if (
-      url.pathname === "/auth/logout" &&
-      (request.method === "GET" || request.method === "POST")
-    ) {
-      return await handleBouncerLogout(request, env);
-    }
+    // 0a. Bouncer: /.well-known/bouncer.json, RFC 9728 metadata for /mcp, and /auth/login,
+    //     /auth/callback, /auth/logout, /auth/session, /auth/switch-org.
+    const bouncerResponse = await handleBouncerRequest(request, env);
+    if (bouncerResponse) return bouncerResponse;
+
     if (url.pathname === "/auth/me" && request.method === "GET") {
       const bearer = bearerTokenFrom(request);
       if (bearer) {
@@ -106,34 +96,28 @@ export async function handleWorkerApiRequest(
           { headers: { "Cache-Control": "no-store" } },
         );
       }
-      const bouncerSess = await readBouncerSession(request, env);
-      if (!bouncerSess) {
-        return Response.json(
-          { authenticated: false, loginUrl: `${url.origin}/auth/login` },
-          { headers: { "Cache-Control": "no-store" } },
-        );
-      }
-      const tenantStub = env.ORG_DO.getByName(doNames.org(bouncerSess.session.tenantId));
-      const overview = await tenantStub.getOverview();
+      const { session, setCookie } = await readBouncerSession(request, env, { refresh: true });
       const headers = new Headers({ "Cache-Control": "no-store" });
-      if (bouncerSess.refreshedCookieHeader) {
-        headers.set("Set-Cookie", bouncerSess.refreshedCookieHeader);
+      for (const cookie of setCookie) headers.append("Set-Cookie", cookie);
+      if (!session) {
+        return Response.json({ authenticated: false, loginUrl: `${url.origin}/auth/login` }, { headers });
       }
+      const overview = await env.ORG_DO.getByName(doNames.org(session.tenantId)).getOverview();
       return Response.json(
         {
           authenticated: true,
           authMethod: "bouncer_session",
           user: {
-            id: bouncerSess.session.userId,
-            bouncerSub: bouncerSess.session.bouncerSub,
-            issuer: bouncerSess.session.issuer,
-            name: bouncerSess.session.name,
-            username: bouncerSess.session.username,
-            roles: bouncerSess.session.roles,
-            permissions: bouncerSess.session.permissions,
-            orgId: bouncerSess.session.orgId,
-            orgName: bouncerSess.session.orgName,
-            superadmin: await isBouncerSuperadmin(env, bouncerSess.session, url.origin),
+            id: session.userId,
+            bouncerSub: session.bouncerSub,
+            issuer: session.issuer,
+            name: session.name,
+            username: session.username,
+            roles: session.roles,
+            permissions: session.permissions,
+            orgId: session.orgId,
+            orgName: session.orgName,
+            superadmin: session.appAdmin,
           },
           tenant: overview,
         },
@@ -145,7 +129,7 @@ export async function handleWorkerApiRequest(
     const templateUse = await handleTemplateUsePage(request, env, url);
     if (templateUse) return templateUse;
 
-    // Superadmin API: Bouncer admins (BOUNCER_ADMINS), across every organization.
+    // Superadmin API: Bouncer app admins (BOUNCER_ADMINS), across every organization.
     const superadminTemplateMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/template$/.exec(url.pathname);
     if (superadminTemplateMatch && (request.method === "PUT" || request.method === "DELETE")) {
       await requireSuperadmin(request, env, url.origin);
@@ -203,12 +187,9 @@ export async function handleWorkerApiRequest(
       throw new FlamingoError("FORBIDDEN_SCOPE", "Console actions are only accepted from Flamingo's own pages.");
     }
     if (url.pathname === "/api/console/databases" && request.method === "POST") {
-      const bouncerSess = await readBouncerSession(request, env);
-      if (!bouncerSess) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to create a database.");
-      }
+      const session = await requireApiSession(request, env, "create a database");
       const body = (await request.json()) as { name?: string; id?: string; template?: string };
-      const dbMeta = await createDatabase(env, await resolveAuthFromBouncerSession(env, bouncerSess.session), {
+      const dbMeta = await createDatabase(env, await resolveAuthFromBouncerSession(env, session), {
         name: body.name,
         id: body.id,
         template: body.template,
@@ -217,13 +198,10 @@ export async function handleWorkerApiRequest(
     }
 
     if (url.pathname === "/api/console/api-keys" && request.method === "POST") {
-      const bouncerSess = await readBouncerSession(request, env);
-      if (!bouncerSess) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to issue an API key.");
-      }
-      const tenantStub = env.ORG_DO.getByName(doNames.org(bouncerSess.session.tenantId));
+      const session = await requireApiSession(request, env, "issue an API key");
+      const tenantStub = env.ORG_DO.getByName(doNames.org(session.tenantId));
       const key = await tenantStub.issueApiKey({
-        principalId: bouncerSess.session.userId,
+        principalId: session.userId,
         principalType: "user",
         scopes: ["*"],
       });
@@ -231,17 +209,7 @@ export async function handleWorkerApiRequest(
     }
 
     if (url.pathname === "/api/console/agents" && request.method === "POST") {
-      const bouncerSess = await readBouncerSession(request, env);
-      if (!bouncerSess) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to register an agent.");
-      }
-      if (!bouncerSess.session.accessToken) {
-        throw new FlamingoError(
-          "UNAUTHENTICATED",
-          "Missing Bouncer API access token in session.",
-          { hint: "Sign out and sign back in with Bouncer to manage Bouncer OAuth clients." },
-        );
-      }
+      const session = await requireApiSession(request, env, "register an agent");
       const body = (await request.json()) as {
         name?: string;
         kind?: "coding" | "runtime";
@@ -250,17 +218,11 @@ export async function handleWorkerApiRequest(
       if (!body.name?.trim()) {
         throw new FlamingoError("INVALID_QUERY", "Agent 'name' is required.");
       }
-      const client = await createBouncerAgentClient(
-        env,
-        url.origin,
-        bouncerSess.session.accessToken,
-        {
-          name: body.name.trim(),
-          kind: body.kind ?? "coding",
-          scopes: body.scopes ?? ["*"],
-          orgId: bouncerSess.session.orgId,
-        },
-      );
+      const client = await createBouncerAgentClient(env, url.origin, session, {
+        name: body.name.trim(),
+        kind: body.kind ?? "coding",
+        scopes: body.scopes ?? ["*"],
+      });
       if (!client.client_secret) {
         throw new FlamingoError(
           "INTERNAL_ERROR",
@@ -273,9 +235,6 @@ export async function handleWorkerApiRequest(
         scope: client.scope || undefined,
       });
       const headers = new Headers({ "Cache-Control": "no-store" });
-      if (bouncerSess.refreshedCookieHeader) {
-        headers.set("Set-Cookie", bouncerSess.refreshedCookieHeader);
-      }
       return Response.json(
         {
           agentId: `agt_${client.client_id}`,
@@ -296,10 +255,7 @@ export async function handleWorkerApiRequest(
 
     const agentTokenMatch = CONSOLE_AGENT_TOKEN_RE.exec(url.pathname);
     if (agentTokenMatch && request.method === "POST") {
-      const bouncerSess = await readBouncerSession(request, env);
-      if (!bouncerSess) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to mint agent tokens.");
-      }
+      const session = await requireApiSession(request, env, "mint agent tokens");
       const clientId = decodeURIComponent(agentTokenMatch[1]!);
       const body = (await request.json().catch(() => ({}))) as {
         clientSecret?: string;
@@ -307,9 +263,6 @@ export async function handleWorkerApiRequest(
         scope?: string;
       };
       const headers = new Headers({ "Cache-Control": "no-store" });
-      if (bouncerSess.refreshedCookieHeader) {
-        headers.set("Set-Cookie", bouncerSess.refreshedCookieHeader);
-      }
       if (body.clientSecret && !body.rotate) {
         const tok = await mintBouncerAgentToken(env, url.origin, {
           clientId,
@@ -329,17 +282,10 @@ export async function handleWorkerApiRequest(
           { headers },
         );
       }
-      if (!bouncerSess.session.accessToken) {
-        throw new FlamingoError(
-          "UNAUTHENTICATED",
-          "Missing Bouncer API access token in session.",
-          { hint: "Sign out and sign back in with Bouncer to rotate client secrets." },
-        );
-      }
       const rotated = await rotateAndMintBouncerAgentToken(
         env,
         url.origin,
-        bouncerSess.session.accessToken,
+        session,
         clientId,
         body.scope,
       );
@@ -360,123 +306,43 @@ export async function handleWorkerApiRequest(
 
     const agentDeleteMatch = CONSOLE_AGENT_DELETE_RE.exec(url.pathname);
     if (agentDeleteMatch && request.method === "DELETE") {
-      const bouncerSess = await readBouncerSession(request, env);
-      if (!bouncerSess || !bouncerSess.session.accessToken) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to revoke agent clients.");
-      }
+      const session = await requireApiSession(request, env, "revoke agent clients");
       const clientId = decodeURIComponent(agentDeleteMatch[1]!);
-      const bouncer = getBouncerClient(env, url.origin);
-      const deleted = await bouncerApi(
-        bouncer.deleteClient(bouncerSess.session.accessToken, clientId),
-      );
+      const deleted = await deleteBouncerAgentClient(env, url.origin, session, clientId);
       return Response.json(deleted, { headers: { "Cache-Control": "no-store" } });
     }
 
     // Console Organization management (Bouncer Orgs + instant org switching + coworker invites)
+    // Switching organizations is Bouncer's `POST /auth/switch-org` (handleBouncerRequest).
     if (url.pathname === "/api/console/orgs" && request.method === "POST") {
-      const bouncerSess = await readBouncerSession(request, env);
-      if (!bouncerSess || !bouncerSess.session.accessToken) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to create an organization.");
-      }
-      const body = (await request.json()) as { name?: string; switchTo?: boolean };
+      const session = await requireApiSession(request, env, "create an organization");
+      const body = (await request.json()) as { name?: string };
       if (!body.name?.trim()) {
         throw new FlamingoError("INVALID_QUERY", "Organization 'name' is required.");
       }
-      const bouncer = getBouncerClient(env, url.origin);
-      const created = await bouncerApi(
-        bouncer.createOrg(bouncerSess.session.accessToken, { name: body.name.trim() }),
-      );
-      const headers = new Headers({ "Cache-Control": "no-store" });
-      if (body.switchTo !== false && bouncerSess.session.refreshToken) {
-        const switched = await switchBouncerOrgSession(
-          request,
-          env,
-          bouncerSess,
-          created.id,
-        );
-        headers.set("Set-Cookie", switched.cookieHeader);
-        return Response.json(
-          { organization: created, switched: true, orgId: switched.session.tenantId },
-          { status: 201, headers },
-        );
-      }
-      return Response.json({ organization: created, switched: false }, { status: 201, headers });
-    }
-
-    if (url.pathname === "/api/console/orgs/switch" && request.method === "POST") {
-      const bouncerSess = await readBouncerSession(request, env);
-      if (!bouncerSess) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to switch organizations.");
-      }
-      const body = (await request.json()) as { orgId?: string };
-      if (!body.orgId?.trim()) {
-        throw new FlamingoError("INVALID_QUERY", "Target 'orgId' is required.");
-      }
-      const switched = await switchBouncerOrgSession(
-        request,
-        env,
-        bouncerSess,
-        body.orgId.trim(),
-      );
-      const headers = new Headers({ "Cache-Control": "no-store" });
-      headers.set("Set-Cookie", switched.cookieHeader);
-      return Response.json(
-        {
-          switched: true,
-          orgId: switched.session.orgId,
-          orgName: switched.session.orgName,
-          workspaceId: switched.session.tenantId,
-        },
-        { headers },
-      );
+      const created = await createBouncerOrg(env, url.origin, session, body.name.trim());
+      return Response.json({ organization: created }, { status: 201, headers: { "Cache-Control": "no-store" } });
     }
 
     if (url.pathname === "/api/console/orgs/invitations" && request.method === "POST") {
-      const bouncerSess = await readBouncerSession(request, env);
-      if (!bouncerSess || !bouncerSess.session.accessToken) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to invite members.");
-      }
-      if (!bouncerSess.session.orgId) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          "Your current session is a personal workspace without a shared Bouncer organization.",
-          { hint: "Create a shared organization in the Organization tab first, then invite coworkers." },
-        );
-      }
+      const session = await requireApiSession(request, env, "invite members");
       const body = (await request.json()) as { email?: string; role?: string };
       if (!body.email?.trim()) {
         throw new FlamingoError("INVALID_QUERY", "Coworker 'email' is required.");
       }
-      const bouncer = getBouncerClient(env, url.origin);
-      const invite = await bouncerApi(
-        bouncer.createOrgInvitation(bouncerSess.session.accessToken, bouncerSess.session.orgId, {
-          email: body.email.trim(),
-          role_slugs: [body.role?.trim() || "member"],
-          send_email: true,
-        }),
-      );
+      const invite = await createBouncerOrgInvitation(env, url.origin, session, {
+        email: body.email.trim(),
+        role: body.role?.trim() || "member",
+      });
       const headers = new Headers({ "Cache-Control": "no-store" });
-      if (bouncerSess.refreshedCookieHeader) {
-        headers.set("Set-Cookie", bouncerSess.refreshedCookieHeader);
-      }
       return Response.json(invite, { status: 201, headers });
     }
 
     const inviteDeleteMatch = CONSOLE_INVITE_DELETE_RE.exec(url.pathname);
     if (inviteDeleteMatch && request.method === "DELETE") {
-      const bouncerSess = await readBouncerSession(request, env);
-      if (!bouncerSess || !bouncerSess.session.accessToken || !bouncerSess.session.orgId) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to revoke invitations.");
-      }
+      const session = await requireApiSession(request, env, "revoke invitations");
       const invitationId = decodeURIComponent(inviteDeleteMatch[1]!);
-      const bouncer = getBouncerClient(env, url.origin);
-      const revoked = await bouncerApi(
-        bouncer.revokeOrgInvitation(
-          bouncerSess.session.accessToken,
-          bouncerSess.session.orgId,
-          invitationId,
-        ),
-      );
+      const revoked = await revokeBouncerOrgInvitation(env, url.origin, session, invitationId);
       return Response.json(revoked, { headers: { "Cache-Control": "no-store" } });
     }
 
@@ -540,28 +406,9 @@ export async function handleWorkerApiRequest(
     // 1. Cap'n Web Object-Capability RPC (HTTP batch POST & WebSocket Upgrade)
     if (url.pathname === "/rpc") {
       // Browsers let any site open WebSockets: only same-origin pages may use the session cookie.
-      const bouncerSess = isSameOriginRequest(request, url) ? await readBouncerSession(request, env) : null;
-      return await newWorkersRpcResponse(
-        request,
-        new FlamingoRpcRoot(env, url.origin, bouncerSess?.session ?? null),
-      );
-    }
-
-    // 2. OAuth 2.1 Protected Resource Metadata (RFC 9728 — delegates MCP auth to Bouncer)
-    //    and Bouncer origin/PQ metadata (`/.well-known/bouncer.json`)
-    if (
-      (url.pathname === "/.well-known/oauth-protected-resource" ||
-        url.pathname === "/.well-known/oauth-protected-resource/mcp") &&
-      request.method === "GET"
-    ) {
-      return Response.json(await buildProtectedResourceMetadata(env, url.origin, "/mcp"), {
-        headers: { "Cache-Control": "public, max-age=300" },
-      });
-    }
-    if (url.pathname === "/.well-known/bouncer.json" && request.method === "GET") {
-      return Response.json(await buildWellKnownBouncerJson(env, url.origin), {
-        headers: { "Cache-Control": "public, max-age=300" },
-      });
+      // A WebSocket upgrade cannot set cookies, so the session is read without refreshing.
+      const session = isSameOriginRequest(request, url) ? await apiSession(request, env) : null;
+      return await newWorkersRpcResponse(request, new FlamingoRpcRoot(env, url.origin, session));
     }
 
     if (url.pathname === "/.well-known/oauth-authorization-server") {
@@ -614,8 +461,8 @@ export async function handleWorkerApiRequest(
 
     if (url.pathname === "/oauth/authorize" && request.method === "POST") {
       const params = await readOAuthParams(request);
-      const bouncerSess = await readBouncerSession(request, env);
-      const tenantId = params.tenant_id || bouncerSess?.session.tenantId;
+      const session = await apiSession(request, env);
+      const tenantId = params.tenant_id || session?.tenantId;
       const clientId = params.client_id;
       const redirectUri = params.redirect_uri;
       const codeChallenge = params.code_challenge;
@@ -630,8 +477,8 @@ export async function handleWorkerApiRequest(
       }
 
       const auth =
-        !userToken && bouncerSess
-          ? await resolveAuthFromBouncerSession(env, bouncerSess.session, {
+        !userToken && session
+          ? await resolveAuthFromBouncerSession(env, session, {
               tenantId,
               databaseId: params.database_id,
               sessionId: params.session_id,
@@ -846,7 +693,7 @@ export async function handleWorkerApiRequest(
           })
         : await siteViewerAuth(
             env,
-            isSameOriginRequest(request, url) ? ((await readBouncerSession(request, env))?.session ?? null) : null,
+            isSameOriginRequest(request, url) ? await apiSession(request, env) : null,
             { tenantId, databaseId, sessionId: rtSessionId },
           );
 
@@ -896,29 +743,42 @@ async function readOAuthParams(request: Request): Promise<Record<string, string 
 }
 
 /**
- * Require a superadmin (a `BOUNCER_ADMINS` user), authenticated by a Bouncer user ID token or
+ * The signed-in browser user for an API call, read without refreshing: these responses do not
+ * carry the session cookie, and refresh tokens are single use. Page loads refresh the session.
+ */
+async function apiSession(request: Request, env: Env): Promise<FlamingoSession | null> {
+  return (await readBouncerSession(request, env, { refresh: false })).session;
+}
+
+async function requireApiSession(request: Request, env: Env, action: string): Promise<FlamingoSession> {
+  const session = await apiSession(request, env);
+  if (!session) {
+    throw new FlamingoError("UNAUTHENTICATED", `Sign in with Bouncer to ${action}.`, {
+      hint: "Sign in at /auth/login, or reload the page to renew your session.",
+    });
+  }
+  return session;
+}
+
+/**
+ * Require a superadmin (a Bouncer app admin, see `isBouncerAppAdmin`), authenticated by a Bouncer user ID token or
  * access token (`Authorization: Bearer`, e.g. from the device-authorization grant) or by a Bouncer
  * browser session. Returns the caller's id.
  */
 async function requireSuperadmin(request: Request, env: Env, origin: string): Promise<{ userId: string }> {
   const bearer = bearerTokenFrom(request);
   if (bearer) {
-    // Bouncer puts `admin_hash` in ID tokens, and in access tokens only for some grants.
     const claims = isAccessTokenJwt(bearer)
       ? await verifyBouncerAccessToken(env, bearer, `${origin}/mcp`)
       : await verifyBouncerIdToken(env, bearer, origin);
-    const isUser = claims.actor_type !== "agent";
-    if (isUser && (await isBouncerSuperadmin(env, { adminHash: claims.admin_hash as string | undefined, issuer: claims.iss }, origin))) {
+    if (isBouncerAppAdmin(claims)) {
       return { userId: claims.sub };
     }
     throw new FlamingoError("FORBIDDEN_SCOPE", "The superadmin API is restricted to Flamingo superadmins.");
   }
-  const bouncerSess = await readBouncerSession(request, env);
-  if (!bouncerSess) {
-    throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer (or send a Bouncer access token) to use the superadmin API.");
-  }
-  if (!(await isBouncerSuperadmin(env, bouncerSess.session, origin))) {
+  const session = await requireApiSession(request, env, "use the superadmin API (or send a Bouncer access token)");
+  if (!session.appAdmin) {
     throw new FlamingoError("FORBIDDEN_SCOPE", "The superadmin API is restricted to Flamingo superadmins.");
   }
-  return { userId: bouncerSess.session.userId };
+  return { userId: session.userId };
 }

@@ -64,10 +64,10 @@ bucket name. Secrets are declared there with `bindings.secret()`; declare any op
 
 | Secret | Purpose |
 | --- | --- |
-| `SESSION_SECRET` | Signs browser session cookies |
+| `SESSION_SECRET` | Seals hosted-site sandbox tokens and outside-API OAuth state |
 | `SECRETS_KEY` | Master key for `$secret` field values and stored OAuth tokens |
 | `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Presigned asset URLs (optional) |
-| `BOUNCER_ORIGIN_SEED` | ML-DSA-65 origin key seed (`bqs_...`, from `generateOriginKeyPair()` in `@bouncer/client`); its public key is published at `/.well-known/bouncer.json`, where Bouncer looks up this origin's keys |
+| `BOUNCER_ORIGIN_SEED` | Required. ML-DSA-65 origin key seed (`bqs_...`, from `generateOriginKeyPair()` in `@bouncer/client`): Flamingo's identity to Bouncer. Its public key and Flamingo's sealed policy are served at `/.well-known/bouncer.json`; it signs every Bouncer token request and seals the sign-in session cookie |
 
 For local development put them in `apps/cloudflare/.dev.vars`. To deploy, sign in with
 `cf auth login`, then supply secrets on the first deploy with a `.env`-format file:

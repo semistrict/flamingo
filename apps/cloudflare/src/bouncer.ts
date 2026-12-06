@@ -3,24 +3,16 @@ import {
   BouncerError,
   claimsToUser,
   DEFAULT_BOUNCER_ISSUER,
-  hashAdminEmail,
-  verifyIdToken,
   type BouncerAccessTokenClaims,
-  type BouncerAuthResult,
   type BouncerIdTokenClaims,
   type BouncerOAuthClient,
+  type BouncerUser,
+  type ManagementRequestOptions,
 } from "@bouncer/client";
-import { doNames, FlamingoError, generateSecret } from "@flamingo/protocol";
-import { sha256Hex, timingSafeEqualStrings } from "@flamingo/core";
+import { doNames, FlamingoError, type ErrorCode } from "@flamingo/protocol";
+import { sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
-import { sealJson, unsealJson } from "./sealed.ts";
-import { buildCookieHeader, clearCookieHeader, parseCookies } from "./http.ts";
-
-export const SESSION_COOKIE_NAME = "flg_session";
-export const OAUTH_TX_COOKIE_NAME = "flg_oauth_tx";
-
-const SESSION_TTL_SEC = 30 * 24 * 60 * 60; // aligned with Bouncer rotating refresh tokens
-const SESSION_REFRESH_BUFFER_MS = 60_000;
+import { jsonError } from "./http.ts";
 
 export const FLAMINGO_MCP_SCOPES = [
   "org:read",
@@ -35,7 +27,7 @@ export const FLAMINGO_MCP_SCOPES = [
   "billing:read",
 ] as const;
 
-/** Bouncer role -> permission policy shared by `/oauth/config`, RFC 9728 metadata, and `/.well-known/bouncer.json`. */
+/** Bouncer role -> permission policy, sealed into `/.well-known/bouncer.json`. */
 const FLAMINGO_BOUNCER_ROLES: Record<string, string[]> = {
   admin: [...FLAMINGO_MCP_SCOPES],
   member: [...FLAMINGO_MCP_SCOPES],
@@ -45,14 +37,15 @@ const FLAMINGO_BOUNCER_ROLES: Record<string, string[]> = {
 export type BouncerClaims = BouncerIdTokenClaims | BouncerAccessTokenClaims;
 
 /**
- * A signed-in browser session. Stored server-side in the user's `UserDO`: Bouncer's ML-DSA-65
- * tokens are each larger than the 4096 bytes a browser keeps per cookie, so `flg_session` only
- * carries a sealed {@link SessionPointer}.
+ * A Bouncer user as Flamingo sees them: deterministic Flamingo ids derived from Bouncer's
+ * `(issuer, sub, org)`, and the roles they hold in that workspace. Built from a browser session
+ * or a verified bearer token alike.
  */
 export interface FlamingoSession {
   userId: string;
   tenantId: string;
   issuer: string;
+  /** The user's pairwise Bouncer `sub`: who management API calls act for (`actSub`). */
   bouncerSub: string;
   name: string | null;
   username: string | null;
@@ -60,31 +53,14 @@ export interface FlamingoSession {
   permissions: string[];
   orgId: string | null;
   orgName: string | null;
-  /** Bouncer's signed `admin_hash` claim: present only for emails listed in `BOUNCER_ADMINS`. */
-  adminHash: string | null;
-  accessToken: string | null;
-  refreshToken: string | null;
-  expiresAt: number; // unix ms
+  /** Whether Bouncer made this user an admin of Flamingo itself (`app_role`). */
+  appAdmin: boolean;
 }
 
-/** The sealed contents of `flg_session`: where to find the {@link FlamingoSession}. */
-interface SessionPointer {
-  userId: string;
-  sid: string;
-}
-
-/** A session read through the browser's `flg_session` cookie. */
+/** A request's browser session (if any) and the `Set-Cookie` values its response must carry. */
 export interface BrowserSession {
-  session: FlamingoSession;
-  sid: string;
-}
-
-interface OAuthTxCookie {
-  state: string;
-  codeVerifier: string;
-  returnTo: string;
-  origin: string;
-  createdAt: number;
+  session: FlamingoSession | null;
+  setCookie: string[];
 }
 
 /* ----------------------------- Bouncer SDK client ----------------------------- */
@@ -100,69 +76,57 @@ function getBouncerAdmins(env: Env): string[] {
     .filter(Boolean);
 }
 
-const adminHashCache = new Map<string, Promise<string[]>>();
-
-/** `hashAdminEmail(origin, email)` for every `BOUNCER_ADMINS` email: the `admin_hash` values Bouncer may sign. */
-function getBouncerAdminHashes(env: Env, origin: string): Promise<string[]> {
-  const admins = getBouncerAdmins(env);
-  const cacheKey = JSON.stringify([origin, admins]);
-  let hashes = adminHashCache.get(cacheKey);
-  if (!hashes) {
-    hashes = Promise.all(admins.map((email) => hashAdminEmail(origin, email)));
-    adminHashCache.set(cacheKey, hashes);
-  }
-  return hashes;
-}
-
 /**
- * Superadmin = a Bouncer user whose verified ID or access token carries an `admin_hash` matching
- * one of the `BOUNCER_ADMINS` emails (`hashAdminEmail(origin, email)`), so the email itself never
- * leaves Bouncer.
+ * Whether verified Bouncer claims make the user an admin of Flamingo itself (a superadmin across
+ * every organization): Bouncer's `app_role` is `admin` for the policy's `admins`
+ * (`BOUNCER_ADMINS`), Bouncer's own superadmins, and the app's admin members, whatever
+ * organization the token is for. Superadmin is for people: agent tokens never qualify.
  */
-export async function isBouncerSuperadmin(
-  env: Env,
-  identity: { adminHash: string | null | undefined; issuer: string },
-  origin: string,
-): Promise<boolean> {
-  if (!identity.adminHash || identity.issuer !== getBouncerIssuerUrl(env)) return false;
-  for (const hash of await getBouncerAdminHashes(env, origin)) {
-    if (await timingSafeEqualStrings(hash, identity.adminHash)) {
-      return true;
-    }
-  }
-  return false;
+export function isBouncerAppAdmin(claims: BouncerClaims): boolean {
+  if ("actor_type" in claims && claims.actor_type === "agent") return false;
+  return claims.app_role === "admin";
 }
 
 const clientCache = new Map<string, BouncerClient>();
 
 /**
- * Memoized `@bouncer/client` instance for Flamingo served at `origin`, so the registered
- * `config_id` and JWKS stay cached across requests in the same isolate. The optional
- * Post-Quantum `Bouncer-PQ` origin key comes from `BOUNCER_ORIGIN_SEED` (32-byte FIPS 204
- * seed, `bqs_...`) and `BOUNCER_ORIGIN_KID` (default derived from the public key).
+ * Memoized `@bouncer/client` web-app client for Flamingo served at `origin`. Flamingo's policy
+ * (admins, orgs, roles, ...) is sealed into `/.well-known/bouncer.json`; the ML-DSA-65 origin key
+ * from `BOUNCER_ORIGIN_SEED` signs every token request and seals the browser session cookie.
  */
 export function getBouncerClient(env: Env, origin: string): BouncerClient {
+  const seed = env.BOUNCER_ORIGIN_SEED?.trim();
+  if (!seed) {
+    throw new FlamingoError("INTERNAL_ERROR", "BOUNCER_ORIGIN_SEED is not configured.", {
+      hint: "Generate a seed with generateOriginKeyPair() from @bouncer/client and set it as the BOUNCER_ORIGIN_SEED secret.",
+    });
+  }
   const issuer = getBouncerIssuerUrl(env);
   const admins = getBouncerAdmins(env);
   const orgs = env.BOUNCER_ORGS !== "false";
-  const seed = env.BOUNCER_ORIGIN_SEED?.trim() || undefined;
-  const kid = env.BOUNCER_ORIGIN_KID?.trim() || undefined;
-  const cacheKey = JSON.stringify([issuer, origin, admins, orgs, seed ?? "", kid ?? ""]);
+  const cacheKey = JSON.stringify([issuer, origin, admins, orgs, seed]);
   let client = clientCache.get(cacheKey);
   if (!client) {
     client = new BouncerClient({
       origin,
       issuer,
-      redirectUri: `${origin}/auth/callback`,
-      waitlist: false,
+      originKey: { seed },
+      name: "Flamingo",
       admins,
       orgs,
       defaultRole: "member",
       roles: FLAMINGO_BOUNCER_ROLES,
       requestName: true,
       requestUsername: true,
+      // CLIs sign in with device login under Flamingo's origin (docs/auth-and-sessions.md).
+      nativeClients: true,
       offlineAccess: true,
-      ...(seed ? { originKey: { seed, kid } } : {}),
+      web: {
+        protectedResource: {
+          resource: `${origin}/mcp`,
+          scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES],
+        },
+      },
     });
     clientCache.set(cacheKey, client);
   }
@@ -189,7 +153,7 @@ function toApiError(err: unknown): unknown {
     case 401:
       return new FlamingoError("UNAUTHENTICATED", err.message, {
         ...options,
-        hint: "Sign out and sign back in with Bouncer to refresh your Bouncer API access token.",
+        hint: "Bouncer rejected Flamingo's app token: check that BOUNCER_ORIGIN_SEED matches a key published in /.well-known/bouncer.json.",
       });
     case 403:
       return new FlamingoError("FORBIDDEN_SCOPE", err.message, {
@@ -212,7 +176,7 @@ async function bouncerAuth<T>(label: string, op: Promise<T>): Promise<T> {
 }
 
 /** Await a Bouncer management API call, translating `BouncerError` into `FlamingoError`. */
-export async function bouncerApi<T>(op: Promise<T>): Promise<T> {
+async function bouncerApi<T>(op: Promise<T>): Promise<T> {
   try {
     return await op;
   } catch (err) {
@@ -224,25 +188,83 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
+/* ----------------------------- Sign-in routes and browser sessions ----------------------------- */
+
+const ROUTE_ERROR_CODES: Record<number, ErrorCode> = {
+  400: "INVALID_QUERY",
+  401: "UNAUTHENTICATED",
+  403: "FORBIDDEN_SCOPE",
+  404: "NOT_FOUND",
+  405: "INVALID_QUERY",
+  503: "UPSTREAM_UNAVAILABLE",
+};
+
+/** A failed Bouncer route response re-issued in Flamingo's canonical error envelope, keeping its headers. */
+async function inFlamingoEnvelope(response: Response): Promise<Response> {
+  const body = (await response.json().catch(() => null)) as { error?: unknown; error_description?: unknown } | null;
+  const bouncerError = typeof body?.error === "string" ? body.error : null;
+  const description = typeof body?.error_description === "string" ? body.error_description : null;
+  const code = ROUTE_ERROR_CODES[response.status] ?? "INTERNAL_ERROR";
+  const wrapped = jsonError(
+    new FlamingoError(code, description ?? bouncerError ?? `Bouncer route failed with HTTP ${response.status}.`, {
+      details: { bouncerError, status: response.status },
+      ...(bouncerError === "session_ended" ? { hint: "Sign in again at /auth/login." } : {}),
+    }),
+  );
+  const headers = new Headers(response.headers);
+  headers.set("Content-Type", "application/json");
+  headers.delete("Content-Length");
+  return new Response(wrapped.body, { status: response.status, headers });
+}
+
+/**
+ * Serve every route Bouncer needs: `/.well-known/bouncer.json`, the RFC 9728 metadata for `/mcp`,
+ * and `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/session`, `/auth/switch-org`.
+ * Returns `null` for any other request. Failures come back in Flamingo's error envelope.
+ */
+export async function handleBouncerRequest(request: Request, env: Env): Promise<Response | null> {
+  const response = await bouncerAuth(
+    "Bouncer sign-in",
+    getBouncerClient(env, new URL(request.url).origin).handleRequest(request),
+  );
+  if (!response || response.status < 400) return response;
+  return inFlamingoEnvelope(response);
+}
+
+/**
+ * The request's browser session. With `refresh: true` an aging session is refreshed with Bouncer
+ * and the response **must** carry `setCookie`: refresh tokens are single use, so dropping the new
+ * cookie ends the session at the next refresh. Pass `refresh: false` wherever the response does
+ * not forward it (WebSocket upgrades, APIs that never set cookies).
+ */
+export async function readBouncerSession(
+  request: Request,
+  env: Env,
+  options: { refresh: boolean },
+): Promise<BrowserSession> {
+  const { user, setCookie } = await bouncerAuth(
+    "Bouncer session",
+    getBouncerClient(env, new URL(request.url).origin).getSession(request, options),
+  );
+  if (!user) return { session: null, setCookie };
+  const session = await bouncerIdentity(getBouncerIssuerUrl(env), user);
+  await provisionBouncerIdentity(env, session);
+  return { session, setCookie };
+}
+
 /* ----------------------------- Token verification ----------------------------- */
 
-/** Verify a Bouncer ML-DSA-65 ID token whose audience is Flamingo's `origin`. */
+/**
+ * Verify a Bouncer ML-DSA-65 ID token whose audience is Flamingo's `origin`. Bouncer reads
+ * Flamingo's policy only from Flamingo's own `/.well-known/bouncer.json`, so its claims need no
+ * further binding.
+ */
 export async function verifyBouncerIdToken(
   env: Env,
   idToken: string,
   origin: string,
 ): Promise<BouncerIdTokenClaims> {
-  const client = getBouncerClient(env, origin);
-  // Bind to this app's own Bouncer config: anyone can mint ID tokens for this origin under a
-  // config or policy they made up, with roles and admin_hash of their choosing.
-  const verify = async () =>
-    verifyIdToken(idToken, {
-      issuer: client.issuer,
-      audience: client.clientId,
-      expectedConfigId: await client.getConfigId(),
-      expectedAdminHashes: await getBouncerAdminHashes(env, origin),
-    });
-  return bouncerAuth("Bouncer ID token", verify());
+  return bouncerAuth("Bouncer ID token", getBouncerClient(env, origin).verifyIdToken(idToken));
 }
 
 /**
@@ -257,32 +279,14 @@ export async function verifyBouncerAccessToken(
   if (!expectedResource) {
     throw new FlamingoError("UNAUTHENTICATED", "Expected resource URI is required to verify access token.");
   }
-  const origin = new URL(expectedResource).origin;
-  const client = getBouncerClient(env, origin);
-  const claims = await bouncerAuth(
+  const client = getBouncerClient(env, new URL(expectedResource).origin);
+  return bouncerAuth(
     "Bouncer access token",
-    client.verifyAccessToken(accessToken, {
-      resource: expectedResource,
-      expectedAdminHashes: await getBouncerAdminHashes(env, origin),
-    }),
+    client.verifyAccessToken(accessToken, { resource: expectedResource }),
   );
-  // User tokens must come from this app's own Bouncer config, which is what binds their roles,
-  // permissions and admin_hash. Agent (client_credentials) tokens carry no config_id, so the
-  // binding can't go in the SDK options above, which apply to both.
-  if (claims.actor_type !== "agent") {
-    const expectedConfigId = await client.getConfigId();
-    if (claims.config_id !== expectedConfigId) {
-      throw new FlamingoError(
-        "UNAUTHENTICATED",
-        "Bouncer access token was not issued under this app's Bouncer configuration.",
-        { details: { expectedConfigId, configId: claims.config_id ?? null } },
-      );
-    }
-  }
-  return claims;
 }
 
-/* ----------------------------- Identity sync to Durable Objects ----------------------------- */
+/* ----------------------------- Identity and provisioning ----------------------------- */
 
 const KNOWN_SCOPE_SET = new Set<string>(FLAMINGO_MCP_SCOPES);
 
@@ -307,13 +311,83 @@ function resolveMcpScopesFromBouncerClaims(
 }
 
 /**
+ * Flamingo's view of a Bouncer user: `userId` and `tenantId` derived deterministically from
+ * `(issuer, sub, org)`, so no lookup is needed. Without an organization the user works in their
+ * personal workspace, which they administer.
+ */
+async function bouncerIdentity(issuer: string, user: BouncerUser): Promise<FlamingoSession> {
+  const userId = `usr_${(await sha256Hex(`${issuer}|${user.sub}`)).slice(0, 24)}`;
+  const orgId = user.orgId ?? null;
+  const tenantSeed = orgId ? `${issuer}|org|${orgId}` : `${issuer}|personal|${user.sub}`;
+  const tenantId = `tnt_${(await sha256Hex(tenantSeed)).slice(0, 20)}`;
+  const username = user.username ?? null;
+  return {
+    userId,
+    tenantId,
+    issuer,
+    bouncerSub: user.sub,
+    name: user.name ?? username,
+    username,
+    roles: orgId ? [...new Set(["member", ...user.roles])] : [...new Set(["admin", "member", ...user.roles])],
+    permissions: user.permissions,
+    orgId,
+    orgName: user.orgName ?? null,
+    appAdmin: user.isAdmin,
+  };
+}
+
+/** What was last provisioned per `(userId, tenantId)` in this isolate, so unchanged users skip the DO writes. */
+const provisioned = new Map<string, string>();
+const MAX_PROVISIONED_ENTRIES = 10_000;
+
+/**
+ * Create or update the user's `OrgDO`, `UserDO` link, and `MemberDO` (idempotent). Skipped when
+ * this isolate already provisioned the same identity, so per-request session reads stay cheap.
+ */
+async function provisionBouncerIdentity(env: Env, identity: FlamingoSession): Promise<void> {
+  const key = `${identity.userId}|${identity.tenantId}`;
+  const fingerprint = JSON.stringify([identity.roles, identity.name, identity.orgName]);
+  if (provisioned.get(key) === fingerprint) return;
+
+  await env.ORG_DO.getByName(doNames.org(identity.tenantId)).initTenant({
+    tenantId: identity.tenantId,
+    name: identity.orgName ?? (identity.name ? `${identity.name}'s Workspace` : "Personal Workspace"),
+    opsLimit: 250_000,
+  });
+  const userStub = env.USER_DO.getByName(doNames.user(identity.userId));
+  await userStub.upsertUser({
+    userId: identity.userId,
+    issuer: identity.issuer,
+    externalSub: identity.bouncerSub,
+    displayName: identity.name,
+  });
+  await userStub.linkTenant(identity.tenantId);
+  await env.MEMBER_DO.getByName(doNames.member(identity.tenantId, identity.userId)).upsertMember({
+    tenantId: identity.tenantId,
+    principalId: identity.userId,
+    principalType: "user",
+    roles: identity.roles,
+    dbGrants: ["*"],
+  });
+
+  if (provisioned.size >= MAX_PROVISIONED_ENTRIES) provisioned.clear();
+  provisioned.set(key, fingerprint);
+}
+
+/** Provision the user behind verified Bouncer user claims (an ID token or a user `at+jwt`). */
+export async function syncBouncerIdentityToDos(env: Env, claims: BouncerClaims): Promise<FlamingoSession> {
+  const identity = await bouncerIdentity(claims.iss.replace(/\/+$/, ""), claimsToUser(claims));
+  await provisionBouncerIdentity(env, identity);
+  return identity;
+}
+
+/**
  * Sync a verified Bouncer `at+jwt` access token (either interactive `user` or `client_credentials` `agent`)
- * to Flamingo's `TenantDO`, `UserDO` (for users), and `MemberDO`.
+ * to Flamingo's `OrgDO`, `UserDO` (for users), and `MemberDO`.
  */
 export async function syncBouncerAccessTokenToDos(
   env: Env,
   claims: BouncerAccessTokenClaims,
-  explicitTenantId?: string,
 ): Promise<{
   principalId: string;
   principalType: "user" | "agent";
@@ -326,7 +400,7 @@ export async function syncBouncerAccessTokenToDos(
   const scopes = resolveMcpScopesFromBouncerClaims(claims, actorType);
 
   if (actorType === "user") {
-    const synced = await syncBouncerIdentityToDos(env, claims, explicitTenantId);
+    const synced = await syncBouncerIdentityToDos(env, claims);
     return {
       principalId: synced.userId,
       principalType: "user",
@@ -343,24 +417,16 @@ export async function syncBouncerAccessTokenToDos(
     : `agt_${(await sha256Hex(`${issuer}|${claims.sub}`)).slice(0, 20)}`;
 
   const { orgId, orgName, roles: bouncerRoles } = claimsToUser(claims);
-
-  let tenantId = explicitTenantId;
-  if (!tenantId) {
-    const tenantSeed = orgId ? `${issuer}|org|${orgId}` : `${issuer}|agent|${claims.sub}`;
-    tenantId = `tnt_${(await sha256Hex(tenantSeed)).slice(0, 20)}`;
-  }
-
+  const tenantSeed = orgId ? `${issuer}|org|${orgId}` : `${issuer}|agent|${claims.sub}`;
+  const tenantId = `tnt_${(await sha256Hex(tenantSeed)).slice(0, 20)}`;
   const roles = [...new Set(["agent", ...bouncerRoles])];
 
-  const tenantStub = env.ORG_DO.getByName(doNames.org(tenantId));
-  await tenantStub.initTenant({
+  await env.ORG_DO.getByName(doNames.org(tenantId)).initTenant({
     tenantId,
     name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
     opsLimit: 250_000,
   });
-
-  const memberStub = env.MEMBER_DO.getByName(doNames.member(tenantId, principalId));
-  await memberStub.upsertMember({
+  await env.MEMBER_DO.getByName(doNames.member(tenantId, principalId)).upsertMember({
     tenantId,
     principalId,
     principalType: "agent",
@@ -368,409 +434,38 @@ export async function syncBouncerAccessTokenToDos(
     dbGrants: ["*"],
   });
 
-  const agentKind: "coding" | "runtime" = claims.agent_kind === "coding" ? "coding" : "runtime";
-
   return {
     principalId,
     principalType: "agent",
-    agentKind,
+    agentKind: claims.agent_kind === "coding" ? "coding" : "runtime",
     tenantId,
     roles,
     scopes,
   };
 }
 
-/**
- * Deterministic Flamingo `userId` and `tenantId` derived from Bouncer `(issuer, sub, org_id)`.
- * Auto-provisions `UserDO`, `TenantDO`, and `MemberDO` idempotently on first sign-in.
- */
-export async function syncBouncerIdentityToDos(
-  env: Env,
-  claims: BouncerClaims,
-  explicitTenantId?: string,
-): Promise<{
-  userId: string;
-  tenantId: string;
-  roles: string[];
-  permissions: string[];
-  name: string | null;
-  username: string | null;
-  orgId: string | null;
-  orgName: string | null;
-}> {
-  const issuer = claims.iss.replace(/\/+$/, "");
-  const userHash = (await sha256Hex(`${issuer}|${claims.sub}`)).slice(0, 24);
-  const userId = `usr_${userHash}`;
-
-  const user = claimsToUser(claims);
-  const orgId = user.orgId ?? null;
-  const orgName = user.orgName ?? null;
-
-  let tenantId = explicitTenantId;
-  if (!tenantId) {
-    const tenantSeed = orgId ? `${issuer}|org|${orgId}` : `${issuer}|personal|${claims.sub}`;
-    tenantId = `tnt_${(await sha256Hex(tenantSeed)).slice(0, 20)}`;
-  }
-
-  const username = user.username ?? null;
-  const displayName = user.name ?? username;
-  const bouncerRoles = user.roles;
-  const permissions = user.permissions;
-
-  // In a personal tenant (no org_id), the user is always owner/admin of their own workspace.
-  const tenantRoles = orgId
-    ? [...new Set(["member", ...bouncerRoles])]
-    : [...new Set(["admin", "member", ...bouncerRoles])];
-
-  // 1. Ensure TenantDO exists
-  const tenantStub = env.ORG_DO.getByName(doNames.org(tenantId));
-  await tenantStub.initTenant({
-    tenantId,
-    name: orgName ?? (displayName ? `${displayName}'s Workspace` : "Personal Workspace"),
-    opsLimit: 250_000,
-  });
-
-  // 2. Upsert global UserDO and link tenant
-  const userStub = env.USER_DO.getByName(doNames.user(userId));
-  await userStub.upsertUser({
-    userId,
-    issuer,
-    externalSub: claims.sub,
-    displayName,
-  });
-  await userStub.linkTenant(tenantId);
-
-  // 3. Upsert MemberDO for (tenantId, userId)
-  const memberStub = env.MEMBER_DO.getByName(doNames.member(tenantId, userId));
-  await memberStub.upsertMember({
-    tenantId,
-    principalId: userId,
-    principalType: "user",
-    roles: tenantRoles,
-    dbGrants: ["*"],
-  });
-
-  return {
-    userId,
-    tenantId,
-    roles: tenantRoles,
-    permissions,
-    name: displayName,
-    username,
-    orgId,
-    orgName,
-  };
-}
-
-/* ----------------------------- Discovery documents ----------------------------- */
+/* ----------------------------- Management API (acting for the signed-in user) ----------------------------- */
 
 /**
- * Authoritative `/.well-known/bouncer.json` document publishing Flamingo's org/role policy
- * and optional Post-Quantum `ML-DSA-65` origin verification public key(s) for `Bouncer-PQ`.
+ * Management API calls run with Flamingo's app token, which alone has full control of the app's
+ * organizations and clients. Every call made for a signed-in user acts for that user instead, so
+ * only their own organizations, roles and permissions apply.
  */
-export async function buildWellKnownBouncerJson(
-  env: Env,
-  origin: string,
-): Promise<Record<string, unknown>> {
-  return getBouncerClient(env, origin).getWellKnownBouncerJson({
-    requirePqAppAuth: env.BOUNCER_REQUIRE_PQ_APP_AUTH === "true",
-  });
+function actingFor(session: FlamingoSession): ManagementRequestOptions {
+  return { actSub: session.bouncerSub };
 }
 
-/**
- * Authoritative RFC 9728 Protected Resource Metadata served by Flamingo for Bouncer & MCP clients.
- * Bouncer fetches this over HTTPS to verify origin ownership and enable Org Picker (`bouncer.orgs: true`).
- */
-export async function buildProtectedResourceMetadata(
-  env: Env,
-  origin: string,
-  resourcePath = "/mcp",
-): Promise<Record<string, unknown>> {
-  const metadata = await getBouncerClient(env, origin).getProtectedResourceMetadata({
-    resource: `${origin}${resourcePath}`,
-    scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES],
-    requirePqAppAuth: env.BOUNCER_REQUIRE_PQ_APP_AUTH === "true",
-    // Serve discovery without a `/oauth/config` round-trip to Bouncer.
-    includeConfigId: false,
-  });
-  // Bouncer mints opaque `bat_` access tokens unless the resource opts out here; Flamingo
-  // verifies ML-DSA-65 at+jwt tokens offline until it moves to an SDK that introspects.
-  return { ...metadata, bouncer: { ...(metadata.bouncer as Record<string, unknown>), access_token_format: "jwt" } };
-}
-
-/* ----------------------------- Sealed cookies ----------------------------- */
-
-function userDo(env: Env, userId: string) {
-  return env.USER_DO.getByName(doNames.user(userId));
-}
-
-async function sessionCookieHeader(env: Env, pointer: SessionPointer, secure: boolean): Promise<string> {
-  return buildCookieHeader(SESSION_COOKIE_NAME, await sealJson(env, "cookie", pointer), {
-    maxAge: SESSION_TTL_SEC,
-    secure,
-  });
-}
-
-/** Store a new session and return the cookie that points at it. */
-async function startSession(
-  env: Env,
-  session: FlamingoSession,
-  secure: boolean,
-): Promise<{ browser: BrowserSession; cookieHeader: string }> {
-  const sid = generateSecret(32);
-  await userDo(env, session.userId).putSession(sid, session, SESSION_TTL_SEC * 1000);
-  return {
-    browser: { session, sid },
-    cookieHeader: await sessionCookieHeader(env, { userId: session.userId, sid }, secure),
-  };
-}
-
-/**
- * Replace `current` with `next` and re-issue the cookie (sliding its expiry). A session whose
- * user changed (a different pairwise `sub`) moves to that user's `UserDO`.
- */
-async function replaceSession(
-  env: Env,
-  current: BrowserSession,
-  next: FlamingoSession,
-  secure: boolean,
-): Promise<{ browser: BrowserSession; cookieHeader: string }> {
-  if (next.userId !== current.session.userId) {
-    const started = await startSession(env, next, secure);
-    await userDo(env, current.session.userId).deleteSession(current.sid);
-    return started;
-  }
-  await userDo(env, next.userId).putSession(current.sid, next, SESSION_TTL_SEC * 1000);
-  return {
-    browser: { session: next, sid: current.sid },
-    cookieHeader: await sessionCookieHeader(env, { userId: next.userId, sid: current.sid }, secure),
-  };
-}
-
-/** Resolve `flg_session` to its stored session, without refreshing. */
-async function loadBrowserSession(request: Request, env: Env): Promise<BrowserSession | null> {
-  const raw = parseCookies(request)[SESSION_COOKIE_NAME];
-  if (!raw) return null;
-  const pointer = await unsealJson<Partial<SessionPointer>>(env, "cookie", raw);
-  if (typeof pointer?.userId !== "string" || typeof pointer.sid !== "string") return null;
-  const session = await userDo(env, pointer.userId).getSession(pointer.sid);
-  return session ? { session, sid: pointer.sid } : null;
-}
-
-/* ----------------------------- Browser OIDC session ----------------------------- */
-
-/** Provision DOs for a verified Bouncer sign-in and build the browser session. */
-async function sessionFromAuthResult(
-  env: Env,
-  result: BouncerAuthResult,
-  previous?: FlamingoSession,
-): Promise<FlamingoSession> {
-  const synced = await syncBouncerIdentityToDos(env, result.claims);
-  return {
-    userId: synced.userId,
-    tenantId: synced.tenantId,
-    issuer: result.claims.iss,
-    bouncerSub: result.claims.sub,
-    name: synced.name,
-    username: synced.username,
-    roles: synced.roles,
-    permissions: synced.permissions,
-    orgId: synced.orgId,
-    orgName: synced.orgName,
-    adminHash: typeof result.claims.admin_hash === "string" ? result.claims.admin_hash : null,
-    accessToken: result.accessToken || previous?.accessToken || null,
-    refreshToken: result.refreshToken ?? previous?.refreshToken ?? null,
-    expiresAt: result.claims.exp * 1000,
-  };
-}
-
-function sanitizeReturnTo(raw: string | null): string {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "/";
-  return raw;
-}
-
-/**
- * Start Bouncer OIDC PKCE login (`GET /auth/login`).
- */
-export async function startBouncerLogin(request: Request, env: Env): Promise<Response> {
-  const url = new URL(request.url);
-  const client = getBouncerClient(env, url.origin);
-  const organizationId = url.searchParams.get("organization_id") ?? undefined;
-  const authorization = await bouncerAuth(
-    "Bouncer login",
-    client.createAuthorizationUrl({
-      organizationId,
-      ...(url.searchParams.get("prompt") === "login" ? { prompt: "login" as const } : {}),
-    }),
-  );
-
-  const txCookie = await sealJson(env, "cookie", {
-    state: authorization.state,
-    codeVerifier: authorization.codeVerifier,
-    returnTo: sanitizeReturnTo(url.searchParams.get("return_to")),
-    origin: url.origin,
-    createdAt: Date.now(),
-  } satisfies OAuthTxCookie);
-
-  const headers = new Headers({ Location: authorization.url, "Cache-Control": "no-store" });
-  headers.append(
-    "Set-Cookie",
-    buildCookieHeader(OAUTH_TX_COOKIE_NAME, txCookie, {
-      maxAge: 600,
-      secure: url.protocol === "https:",
-    }),
-  );
-  return new Response(null, { status: 302, headers });
-}
-
-/**
- * Complete Bouncer OIDC PKCE callback (`GET /auth/callback`).
- */
-export async function completeBouncerCallback(request: Request, env: Env): Promise<Response> {
-  const url = new URL(request.url);
-  const secure = url.protocol === "https:";
-
-  const errorParam = url.searchParams.get("error");
-  if (errorParam) {
-    const desc = url.searchParams.get("error_description") ?? errorParam;
-    throw new FlamingoError("UNAUTHENTICATED", `Bouncer login failed: ${desc}`);
-  }
-
-  const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
-  if (!code || !state) {
-    throw new FlamingoError("INVALID_QUERY", "Missing 'code' or 'state' query parameter.");
-  }
-
-  const rawTx = parseCookies(request)[OAUTH_TX_COOKIE_NAME];
-  if (!rawTx) {
-    throw new FlamingoError("UNAUTHENTICATED", "Missing or expired login transaction cookie.");
-  }
-  const tx = await unsealJson<OAuthTxCookie>(env, "cookie", rawTx);
-  if (!tx || tx.state !== state || Date.now() - tx.createdAt > 15 * 60_000) {
-    throw new FlamingoError("UNAUTHENTICATED", "Invalid or expired OAuth state.");
-  }
-
-  const client = getBouncerClient(env, tx.origin);
-  const result = await bouncerAuth(
-    "Bouncer token exchange failed",
-    client.exchangeCode({ code, codeVerifier: tx.codeVerifier }),
-  );
-  const { cookieHeader } = await startSession(env, await sessionFromAuthResult(env, result), secure);
-
-  const headers = new Headers({
-    Location: sanitizeReturnTo(tx.returnTo),
-    "Cache-Control": "no-store",
-  });
-  headers.append("Set-Cookie", clearCookieHeader(OAUTH_TX_COOKIE_NAME, secure));
-  headers.append("Set-Cookie", cookieHeader);
-  return new Response(null, { status: 302, headers });
-}
-
-/**
- * Read (and transparently refresh via Bouncer if expired) the browser session.
- */
-export async function readBouncerSession(
-  request: Request,
-  env: Env,
-): Promise<(BrowserSession & { refreshedCookieHeader?: string }) | null> {
-  const current = await loadBrowserSession(request, env);
-  if (!current) return null;
-  const { session } = current;
-
-  const stillValid = session.expiresAt > Date.now() + SESSION_REFRESH_BUFFER_MS;
-  // Still valid AND already has a Bouncer access token for the management API.
-  if (stillValid && session.accessToken) {
-    return current;
-  }
-  if (!session.refreshToken) {
-    return stillValid ? current : null;
-  }
-
-  // Transparent refresh via Bouncer's rotating refresh_token
-  const url = new URL(request.url);
-  try {
-    const client = getBouncerClient(env, url.origin);
-    const result = await client.refresh({
-      refreshToken: session.refreshToken,
-      ...(session.orgId ? { organizationId: session.orgId } : {}),
-    });
-    const next = await sessionFromAuthResult(env, result, session);
-    const replaced = await replaceSession(env, current, next, url.protocol === "https:");
-    return { ...replaced.browser, refreshedCookieHeader: replaced.cookieHeader };
-  } catch (err) {
-    console.warn("Bouncer session refresh failed", err);
-    return stillValid ? current : null;
-  }
-}
-
-/** Switch the user's active Bouncer organization via refresh_token without re-authenticating. */
-export async function switchBouncerOrgSession(
-  request: Request,
-  env: Env,
-  current: BrowserSession,
-  targetOrgId: string,
-): Promise<{ session: FlamingoSession; cookieHeader: string }> {
-  const { session } = current;
-  if (!session.refreshToken) {
+/** The Bouncer organization the session is in, required for org-scoped management calls. */
+function requireSessionOrg(session: FlamingoSession): string {
+  if (!session.orgId) {
     throw new FlamingoError(
-      "UNAUTHENTICATED",
-      "Missing refresh token in session.",
-      { hint: "Sign out and sign back in with Bouncer to switch organizations." },
+      "INVALID_QUERY",
+      "Your current session is a personal workspace without a shared Bouncer organization.",
+      { hint: "Create a shared organization in the Organization tab first, then invite coworkers." },
     );
   }
-  const url = new URL(request.url);
-  const client = getBouncerClient(env, url.origin);
-  const result = await bouncerAuth(
-    "Failed to switch organization",
-    client.refresh({ refreshToken: session.refreshToken, organizationId: targetOrgId }),
-  );
-  const next = await sessionFromAuthResult(env, result, session);
-  const replaced = await replaceSession(env, current, next, url.protocol === "https:");
-  return { session: next, cookieHeader: replaced.cookieHeader };
+  return session.orgId;
 }
-
-/**
- * Logout handler (`GET /auth/logout` or `POST /auth/logout`).
- * Revokes the refresh token at Bouncer (best-effort), deletes the stored session, and clears `flg_session`.
- */
-export async function handleBouncerLogout(request: Request, env: Env): Promise<Response> {
-  const url = new URL(request.url);
-  const secure = url.protocol === "https:";
-  const client = getBouncerClient(env, url.origin);
-  const current = await loadBrowserSession(request, env);
-  if (current) {
-    await userDo(env, current.session.userId).deleteSession(current.sid);
-    if (current.session.refreshToken) {
-      // An unrevoked refresh token still expires on its own.
-      await client.revokeToken(current.session.refreshToken).catch((err: unknown) => {
-        console.warn("Bouncer refresh token revocation failed", err);
-      });
-    }
-  }
-
-  const clear = clearCookieHeader(SESSION_COOKIE_NAME, secure);
-  if (request.method === "POST" || request.headers.get("Accept")?.includes("application/json")) {
-    return Response.json(
-      { loggedOut: true },
-      { headers: { "Set-Cookie": clear, "Cache-Control": "no-store" } },
-    );
-  }
-  const target =
-    url.searchParams.get("global") === "1"
-      ? client.createLogoutUrl({ postLogoutRedirectUri: `${url.origin}/` })
-      : "/";
-  return new Response(null, {
-    status: 302,
-    headers: {
-      Location: target,
-      "Set-Cookie": clear,
-      "Cache-Control": "no-store",
-    },
-  });
-}
-
-/* ----------------------------- Static agent clients & token minting ----------------------------- */
 
 export interface AgentTokenGrant {
   access_token: string;
@@ -785,18 +480,11 @@ export interface AgentTokenGrant {
 export async function listBouncerClients(
   env: Env,
   origin: string,
-  accessToken: string | null,
-  orgId: string | null,
+  session: FlamingoSession,
 ): Promise<{ clients: BouncerOAuthClient[]; error?: string }> {
-  if (!accessToken) {
-    return {
-      clients: [],
-      error: "Sign out and sign back in with Bouncer to load Bouncer OAuth clients.",
-    };
-  }
   try {
     const client = getBouncerClient(env, origin);
-    return { clients: await client.listClients(accessToken, orgId ?? undefined) };
+    return { clients: await client.listClients(session.orgId ?? undefined, actingFor(session)) };
   } catch (err) {
     return { clients: [], error: errorMessage(err, "Unable to load Bouncer clients.") };
   }
@@ -806,12 +494,11 @@ export async function listBouncerClients(
 export async function createBouncerAgentClient(
   env: Env,
   origin: string,
-  accessToken: string,
+  session: FlamingoSession,
   input: {
     name: string;
     kind: "coding" | "runtime";
     scopes: string[];
-    orgId: string | null;
   },
 ): Promise<BouncerOAuthClient> {
   const scopes =
@@ -820,21 +507,34 @@ export async function createBouncerAgentClient(
       : input.scopes;
   const client = getBouncerClient(env, origin);
   return bouncerApi(
-    client.createClient(accessToken, {
-      client_name: input.name,
-      client_type: "confidential",
-      token_endpoint_auth_method: "client_secret_post",
-      ...(input.orgId ? { org_id: input.orgId } : {}),
-      grant_types: ["client_credentials"],
-      scopes,
-      allowed_resources: [`${origin}/mcp`, origin],
-      role: "member",
-      roles: ["member"],
-      permissions: scopes,
-      agent_name: input.name,
-      agent_kind: input.kind,
-    }),
+    client.createClient(
+      {
+        client_name: input.name,
+        client_type: "confidential",
+        token_endpoint_auth_method: "client_secret_post",
+        ...(session.orgId ? { org_id: session.orgId } : {}),
+        grant_types: ["client_credentials"],
+        scopes,
+        allowed_resources: [`${origin}/mcp`, origin],
+        role: "member",
+        roles: ["member"],
+        permissions: scopes,
+        agent_name: input.name,
+        agent_kind: input.kind,
+      },
+      actingFor(session),
+    ),
   );
+}
+
+/** Permanently delete a static agent client in Bouncer. */
+export async function deleteBouncerAgentClient(
+  env: Env,
+  origin: string,
+  session: FlamingoSession,
+  clientId: string,
+): Promise<{ deleted: true; client_id: string }> {
+  return bouncerApi(getBouncerClient(env, origin).deleteClient(clientId, actingFor(session)));
 }
 
 /** Exchange Bouncer `client_credentials` for a verified ML-DSA-65 `at+jwt` bearer token bound to `${origin}/mcp`. */
@@ -874,13 +574,13 @@ export async function mintBouncerAgentToken(
 export async function rotateAndMintBouncerAgentToken(
   env: Env,
   origin: string,
-  accessToken: string,
+  session: FlamingoSession,
   clientId: string,
   scope?: string,
 ): Promise<AgentTokenGrant & { client: BouncerOAuthClient; client_secret: string }> {
   const client = getBouncerClient(env, origin);
   const updated = await bouncerApi(
-    client.updateClient(accessToken, clientId, { rotate_secret: true }),
+    client.updateClient(clientId, { rotate_secret: true }, actingFor(session)),
   );
   if (!updated.client_secret) {
     throw new FlamingoError(
@@ -900,7 +600,7 @@ export async function rotateAndMintBouncerAgentToken(
   };
 }
 
-/* ----------------------------- Organizations (Console view models) ----------------------------- */
+/* ----------------------------- Organizations ----------------------------- */
 
 export interface BouncerOrgItem {
   id: string;
@@ -941,15 +641,56 @@ function roleSlugs(
   );
 }
 
+/** Create a Bouncer organization; the signed-in user becomes its admin. */
+export async function createBouncerOrg(
+  env: Env,
+  origin: string,
+  session: FlamingoSession,
+  name: string,
+): Promise<{ id: string }> {
+  return bouncerApi(getBouncerClient(env, origin).createOrg({ name }, actingFor(session)));
+}
+
+/** Invite a coworker by email to the session's organization. */
+export async function createBouncerOrgInvitation(
+  env: Env,
+  origin: string,
+  session: FlamingoSession,
+  input: { email: string; role: string },
+): Promise<BouncerOrgInvitationItem> {
+  return bouncerApi(
+    getBouncerClient(env, origin).createOrgInvitation(
+      requireSessionOrg(session),
+      { email: input.email, role_slugs: [input.role], send_email: true },
+      actingFor(session),
+    ),
+  );
+}
+
+/** Revoke a pending invitation to the session's organization. */
+export async function revokeBouncerOrgInvitation(
+  env: Env,
+  origin: string,
+  session: FlamingoSession,
+  invitationId: string,
+): Promise<{ revoked: true; id: string }> {
+  return bouncerApi(
+    getBouncerClient(env, origin).revokeOrgInvitation(
+      requireSessionOrg(session),
+      invitationId,
+      actingFor(session),
+    ),
+  );
+}
+
 export async function listBouncerOrgs(
   env: Env,
   origin: string,
-  accessToken: string | null,
+  session: FlamingoSession,
 ): Promise<{ orgs: BouncerOrgItem[]; error?: string }> {
-  if (!accessToken) return { orgs: [] };
   try {
     const client = getBouncerClient(env, origin);
-    const entries = await client.listOrgs(accessToken);
+    const entries = await client.listOrgs(actingFor(session));
     return {
       orgs: entries.map(({ organization, membership }) => ({
         id: organization.id,
@@ -969,13 +710,12 @@ export async function listBouncerOrgs(
 export async function listBouncerOrgMembers(
   env: Env,
   origin: string,
-  accessToken: string | null,
-  orgId: string | null,
+  session: FlamingoSession,
 ): Promise<{ members: BouncerOrgMemberItem[]; error?: string }> {
-  if (!accessToken || !orgId) return { members: [] };
+  if (!session.orgId) return { members: [] };
   try {
     const client = getBouncerClient(env, origin);
-    const members = await client.listOrgMembers(accessToken, orgId);
+    const members = await client.listOrgMembers(session.orgId, actingFor(session));
     return {
       members: members.map((m) => {
         const roles = roleSlugs(m);
@@ -997,13 +737,12 @@ export async function listBouncerOrgMembers(
 export async function listBouncerOrgInvitations(
   env: Env,
   origin: string,
-  accessToken: string | null,
-  orgId: string | null,
+  session: FlamingoSession,
 ): Promise<{ invitations: BouncerOrgInvitationItem[]; error?: string }> {
-  if (!accessToken || !orgId) return { invitations: [] };
+  if (!session.orgId) return { invitations: [] };
   try {
     const client = getBouncerClient(env, origin);
-    return { invitations: await client.listOrgInvitations(accessToken, orgId) };
+    return { invitations: await client.listOrgInvitations(session.orgId, actingFor(session)) };
   } catch (err) {
     return {
       invitations: [],

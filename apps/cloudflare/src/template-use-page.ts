@@ -20,36 +20,48 @@ export async function handleTemplateUsePage(request: Request, env: Env, url: URL
   if (!match || (request.method !== "GET" && request.method !== "POST")) return null;
   const ref = decodeURIComponent(match[1]!);
 
-  const bouncerSess = await readBouncerSession(request, env);
-  if (!bouncerSess) {
+  // A navigation (the link, or the confirm form's POST): its response carries a refreshed cookie.
+  const { session, setCookie } = await readBouncerSession(request, env, { refresh: true });
+  const withSessionCookie = (response: Response) => {
+    const out = new Response(response.body, response);
+    for (const cookie of setCookie) out.headers.append("Set-Cookie", cookie);
+    return out;
+  };
+  if (!session) {
     const loginUrl = new URL("/auth/login", url.origin);
     loginUrl.searchParams.set("return_to", url.pathname);
-    return Response.redirect(loginUrl.toString(), 302);
+    return withSessionCookie(Response.redirect(loginUrl.toString(), 302));
   }
   try {
-    const caller = await resolveAuthFromBouncerSession(env, bouncerSess.session);
+    const caller = await resolveAuthFromBouncerSession(env, session);
     if (request.method === "GET") {
       const template = await getVisibleTemplate(env, caller, ref);
-      const org = bouncerSess.session.orgName ? ` <strong>${escapeHtml(bouncerSess.session.orgName)}</strong>` : "";
-      return htmlPage({
-        title: "Use template",
-        body: `<h1>Copy “${escapeHtml(template.title)}”?</h1>
+      const org = session.orgName ? ` <strong>${escapeHtml(session.orgName)}</strong>` : "";
+      return withSessionCookie(
+        htmlPage({
+          title: "Use template",
+          body: `<h1>Copy “${escapeHtml(template.title)}”?</h1>
 ${template.description ? `<p>${escapeHtml(template.description)}</p>` : ""}
 <p>This creates a new database in your organization${org} with the template's Security Rules, documents and files. You'll be its owner.</p>
 <form method="post"><button type="submit">Create my copy</button> <a href="/">Cancel</a></form>`,
-      });
+        }),
+      );
     }
     if (!isPositivelySameOrigin(request, url)) {
       throw new FlamingoError("FORBIDDEN_SCOPE", "Confirm the copy from its Flamingo page.");
     }
     const created = await createDatabase(env, caller, { template: ref });
-    return Response.redirect(new URL(`/databases/${encodeURIComponent(created.id)}`, url.origin).toString(), 303);
+    return withSessionCookie(
+      Response.redirect(new URL(`/databases/${encodeURIComponent(created.id)}`, url.origin).toString(), 303),
+    );
   } catch (err) {
     const flg = toFlamingoError(err);
-    return htmlPage({
-      title: "Use template",
-      status: flg.status,
-      body: `<h1>Could not use this template</h1><p>${escapeHtml(flg.message)}</p><p>${escapeHtml(flg.hint)}</p>`,
-    });
+    return withSessionCookie(
+      htmlPage({
+        title: "Use template",
+        status: flg.status,
+        body: `<h1>Could not use this template</h1><p>${escapeHtml(flg.message)}</p><p>${escapeHtml(flg.hint)}</p>`,
+      }),
+    );
   }
 }

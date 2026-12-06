@@ -25,12 +25,16 @@ export async function siteViewerAuth(
   });
 }
 
-/** {@link siteViewerAuth} for a request; a bearer token, when sent, authenticates instead of the cookie. */
+/**
+ * {@link siteViewerAuth} for a request; a bearer token, when sent, authenticates instead of the
+ * cookie. With `refresh: true` the response must carry `setCookie` (see `readBouncerSession`).
+ */
 export async function resolveSiteViewer(
   env: Env,
   request: Request,
   scope: { tenantId: string; databaseId: string; sessionId?: string },
-): Promise<{ auth: AuthContext; session: FlamingoSession | null; refreshedCookieHeader?: string }> {
+  options: { refresh: boolean } = { refresh: false },
+): Promise<{ auth: AuthContext; session: FlamingoSession | null; setCookie: string[] }> {
   const bearer = bearerTokenFrom(request);
   if (bearer) {
     const auth = await resolveAuthContext(env, {
@@ -39,16 +43,13 @@ export async function resolveSiteViewer(
       origin: new URL(request.url).origin,
       allowAnonymous: true,
     });
-    return { auth, session: null };
+    return { auth, session: null, setCookie: [] };
   }
   // A cross-site request (e.g. a form post from another site) must not carry the viewer's authority.
-  const browser = isSameOriginRequest(request, new URL(request.url)) ? await readBouncerSession(request, env) : null;
-  const session = browser?.session ?? null;
-  return {
-    auth: await siteViewerAuth(env, session, scope),
-    session,
-    ...(browser?.refreshedCookieHeader ? { refreshedCookieHeader: browser.refreshedCookieHeader } : {}),
-  };
+  const { session, setCookie } = isSameOriginRequest(request, new URL(request.url))
+    ? await readBouncerSession(request, env, options)
+    : { session: null, setCookie: [] };
+  return { auth: await siteViewerAuth(env, session, scope), session, setCookie };
 }
 
 /**
