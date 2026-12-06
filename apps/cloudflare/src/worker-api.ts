@@ -9,12 +9,13 @@ import {
 import { buildAssetObjectKey, sha256Hex, timingSafeEqualStrings } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { bearerTokenFrom, isSameOriginRequest, jsonError } from "./http.ts";
-import { isAccessTokenJwt, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
+import { isBouncerAccessToken, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import {
   createBouncerAgentClient,
   createBouncerOrg,
   createBouncerOrgInvitation,
   deleteBouncerAgentClient,
+  getBouncerIssuerUrl,
   handleBouncerRequest,
   isBouncerAppAdmin,
   mintBouncerAgentToken,
@@ -446,7 +447,10 @@ export async function handleWorkerApiRequest(
       };
       const tenantId = body.tenant_id ?? url.searchParams.get("tenant_id");
       if (!tenantId) {
-        throw new FlamingoError("INVALID_QUERY", "tenant_id is required for OAuth client registration.");
+        // Clients live in one organization's OrgDO: there is no tenant-less client registry.
+        throw new FlamingoError("INVALID_QUERY", "tenant_id is required for OAuth client registration.", {
+          hint: "MCP clients should register with Bouncer, the authorization server named in /.well-known/oauth-protected-resource/mcp. Flamingo's own /oauth/register is for clients of one organization (pass its tenant_id).",
+        });
       }
       const tenantStub = env.ORG_DO.getByName(doNames.org(tenantId));
       const client = await tenantStub.registerOAuthClient({
@@ -768,7 +772,7 @@ async function requireApiSession(request: Request, env: Env, action: string): Pr
 async function requireSuperadmin(request: Request, env: Env, origin: string): Promise<{ userId: string }> {
   const bearer = bearerTokenFrom(request);
   if (bearer) {
-    const claims = isAccessTokenJwt(bearer)
+    const claims = isBouncerAccessToken(bearer, getBouncerIssuerUrl(env))
       ? await verifyBouncerAccessToken(env, bearer, `${origin}/mcp`)
       : await verifyBouncerIdToken(env, bearer, origin);
     if (isBouncerAppAdmin(claims)) {

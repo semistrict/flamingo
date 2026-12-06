@@ -268,8 +268,9 @@ export async function verifyBouncerIdToken(
 }
 
 /**
- * Verify a Bouncer ML-DSA-65 OAuth 2.1 JWT access token (`typ: "at+jwt"`) issued for an
- * RFC 8707 `resource`. Rejects ID tokens and audience mismatches.
+ * Verify a Bouncer OAuth 2.1 access token issued for an RFC 8707 `resource`: an opaque `bat_...`
+ * token (introspected) or an ML-DSA-65 `at+jwt` (verified offline). Rejects ID tokens and
+ * audience mismatches.
  */
 export async function verifyBouncerAccessToken(
   env: Env,
