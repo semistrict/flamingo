@@ -486,13 +486,16 @@ export async function buildProtectedResourceMetadata(
   origin: string,
   resourcePath = "/mcp",
 ): Promise<Record<string, unknown>> {
-  return getBouncerClient(env, origin).getProtectedResourceMetadata({
+  const metadata = await getBouncerClient(env, origin).getProtectedResourceMetadata({
     resource: `${origin}${resourcePath}`,
     scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES],
     requirePqAppAuth: env.BOUNCER_REQUIRE_PQ_APP_AUTH === "true",
     // Serve discovery without a `/oauth/config` round-trip to Bouncer.
     includeConfigId: false,
   });
+  // Bouncer mints opaque `bat_` access tokens unless the resource opts out here; Flamingo
+  // verifies ML-DSA-65 at+jwt tokens offline until it moves to an SDK that introspects.
+  return { ...metadata, bouncer: { ...(metadata.bouncer as Record<string, unknown>), access_token_format: "jwt" } };
 }
 
 /* ----------------------------- Sealed cookies ----------------------------- */

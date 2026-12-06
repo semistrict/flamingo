@@ -3047,12 +3047,14 @@ match /approvals/{approvalId} {
       const prm = (await prmRes.json()) as {
         resource: string;
         authorization_servers: string[];
-        bouncer: { orgs: boolean; origin: string };
+        bouncer: { orgs: boolean; origin: string; access_token_format: string };
       };
       expect(prm.resource).toBe(resource);
       expect(prm.authorization_servers).toEqual([bouncerOrigin]);
       expect(prm.bouncer.orgs).toBe(true);
       expect(prm.bouncer.origin).toBe(appOrigin);
+      // Bouncer mints at+jwt (not opaque) access tokens for /mcp, which Flamingo verifies offline.
+      expect(prm.bouncer.access_token_format).toBe("jwt");
 
       // 3. Reject id_token (typ: "JWT") and wrong audience on /mcp
       const badTyp = await SELF.fetch(resource, {
