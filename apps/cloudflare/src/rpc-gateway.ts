@@ -44,6 +44,7 @@ import {
   setDatabaseTemplate,
 } from "./templates.ts";
 import type { Env } from "./env.ts";
+import { absolutizeAssetUrls } from "./asset-urls.ts";
 import { resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import type { FlamingoSession } from "./bouncer.ts";
 import { resolveSitePreviewCookie, siteViewerAuth } from "./sites/viewer.ts";
@@ -135,6 +136,7 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
     private readonly env: Env,
     private readonly auth: AuthContext,
     private readonly databaseId: string,
+    private readonly origin?: string,
   ) {
     super();
   }
@@ -144,7 +146,7 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
   }
 
   get(path: string): Promise<RecordEnvelope | null> {
-    return rpcGuard(() => this.stub().getRecord(this.auth, path));
+    return rpcGuard(async () => absolutizeAssetUrls(await this.stub().getRecord(this.auth, path), this.origin));
   }
 
   create(
@@ -153,8 +155,14 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
     opts?: { id?: string; idempotencyKey?: string },
   ): Promise<RecordEnvelope> {
     // Only public options cross the RPC boundary (internal ones carry callbacks).
-    return rpcGuard(() =>
-      this.stub().createRecord(this.auth, collection, data, { id: opts?.id, idempotencyKey: opts?.idempotencyKey }),
+    return rpcGuard(async () =>
+      absolutizeAssetUrls(
+        await this.stub().createRecord(this.auth, collection, data, {
+          id: opts?.id,
+          idempotencyKey: opts?.idempotencyKey,
+        }),
+        this.origin,
+      ),
     );
   }
 
@@ -163,8 +171,14 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
     patch: Record<string, unknown>,
     opts?: { ifVersion?: number; idempotencyKey?: string },
   ): Promise<RecordEnvelope> {
-    return rpcGuard(() =>
-      this.stub().updateRecord(this.auth, path, patch, { ifVersion: opts?.ifVersion, idempotencyKey: opts?.idempotencyKey }),
+    return rpcGuard(async () =>
+      absolutizeAssetUrls(
+        await this.stub().updateRecord(this.auth, path, patch, {
+          ifVersion: opts?.ifVersion,
+          idempotencyKey: opts?.idempotencyKey,
+        }),
+        this.origin,
+      ),
     );
   }
 
@@ -178,18 +192,25 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
   }
 
   query(req: QueryRequest): Promise<QueryResponse> {
-    return rpcGuard(() => this.stub().queryRecords(this.auth, req));
+    return rpcGuard(async () => absolutizeAssetUrls(await this.stub().queryRecords(this.auth, req), this.origin));
   }
 
   batch(
     operations: BatchOperation[],
     opts?: { idempotencyKey?: string },
   ): Promise<{ results: unknown[] }> {
-    return rpcGuard(() => this.stub().batch(this.auth, operations, { idempotencyKey: opts?.idempotencyKey }));
+    return rpcGuard(async () =>
+      absolutizeAssetUrls(
+        await this.stub().batch(this.auth, operations, { idempotencyKey: opts?.idempotencyKey }),
+        this.origin,
+      ),
+    );
   }
 
   createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse> {
-    return rpcGuard(() => this.stub().createAssetIntent(this.auth, req));
+    return rpcGuard(async () =>
+      absolutizeAssetUrls(await this.stub().createAssetIntent(this.auth, req), this.origin),
+    );
   }
 
   readAssetText(input: ReadRecordAssetInput): Promise<ReadRecordAssetResult> {
@@ -261,9 +282,9 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
   readonly #db: DatabaseCapability;
   readonly #anonymous: boolean;
 
-  constructor(env: Env, auth: AuthContext, databaseId: string) {
+  constructor(env: Env, auth: AuthContext, databaseId: string, origin?: string) {
     super();
-    this.#db = new DatabaseCapability(env, auth, databaseId);
+    this.#db = new DatabaseCapability(env, auth, databaseId, origin);
     this.#anonymous = auth.principalType === "anonymous";
   }
 
@@ -415,7 +436,7 @@ export class TenantCapability extends RpcTarget implements TenantRpcApi {
               databaseId,
               sessionId: opts?.sessionId ?? this.auth.session?.id,
             });
-      return new DatabaseCapability(this.env, dbAuth, databaseId);
+      return new DatabaseCapability(this.env, dbAuth, databaseId, this.origin);
     });
   }
 }
@@ -461,7 +482,7 @@ export class FlamingoRpcRoot extends RpcTarget implements FlamingoRpcRootApi {
     return rpcGuard(async () => {
       const preview = await resolveSitePreviewCookie(this.env, this.previewCookie, input);
       const auth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, input));
-      return new SiteDatabaseCapability(this.env, auth, input.databaseId);
+      return new SiteDatabaseCapability(this.env, auth, input.databaseId, this.origin);
     });
   }
 }

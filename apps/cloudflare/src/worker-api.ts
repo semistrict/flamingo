@@ -43,7 +43,14 @@ import { handleBundleRequest } from "./sites/bundles.ts";
 import { handleFontsRequest } from "./sites/fonts.ts";
 import { handleNpmRequest } from "./sites/npm.ts";
 import { handleSitePageRequest } from "./sites/pages.ts";
+import { SANDBOX_RESOURCE_HEADERS } from "./sites/security.ts";
 import { handleSecretRequestPage } from "./sites/secret-requests.ts";
+import {
+  ASSET_DOWNLOAD_PATH_PREFIX,
+  ASSET_UPLOAD_PATH_PREFIX,
+  readAssetDownloadToken,
+  readAssetUploadToken,
+} from "./asset-urls.ts";
 import { sitePreviewCookieFrom } from "./sites/preview-token.ts";
 import { SITE_REQUEST_HEADER } from "./sites/shell-config.ts";
 import { resolveSitePreviewCookie, resolveSiteViewer, siteViewerAuth } from "./sites/viewer.ts";
@@ -742,6 +749,115 @@ export async function handleWorkerApiRequest(
         return Response.json(deleted);
       }
       return new Response("Method Not Allowed", { status: 405 });
+    }
+
+    // 7a. Worker-Signed Asset Download (GET/HEAD /v1/assets/get/:token)
+    if (url.pathname.startsWith(ASSET_DOWNLOAD_PATH_PREFIX)) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
+      }
+      const token = url.pathname.slice(ASSET_DOWNLOAD_PATH_PREFIX.length);
+      const payload = token ? await readAssetDownloadToken(env, token) : null;
+      if (!payload) {
+        throw new FlamingoError("UNAUTHENTICATED", "Asset download link is invalid or expired.");
+      }
+      const obj =
+        request.method === "HEAD"
+          ? await env.ASSETS_BUCKET.head(payload.key)
+          : await env.ASSETS_BUCKET.get(payload.key);
+      if (!obj) {
+        throw new FlamingoError("NOT_FOUND", "Asset object not found in storage.");
+      }
+      const headers = new Headers(SANDBOX_RESOURCE_HEADERS);
+      headers.set("Content-Type", payload.ct || obj.httpMetadata?.contentType || "application/octet-stream");
+      headers.set("Content-Length", String(obj.size));
+      if (obj.httpEtag) headers.set("ETag", obj.httpEtag);
+      headers.set("Cache-Control", "private, max-age=300");
+      return new Response(request.method === "HEAD" ? null : (obj as R2ObjectBody).body, {
+        status: 200,
+        headers,
+      });
+    }
+
+    // 7b. Worker-Signed Asset Upload (PUT /v1/assets/put/:token)
+    if (url.pathname.startsWith(ASSET_UPLOAD_PATH_PREFIX)) {
+      const corsHeaders = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "PUT, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Content-Length",
+      };
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: corsHeaders });
+      }
+      if (request.method !== "PUT") {
+        return new Response("Method not allowed", {
+          status: 405,
+          headers: { ...corsHeaders, Allow: "PUT, OPTIONS" },
+        });
+      }
+      const token = url.pathname.slice(ASSET_UPLOAD_PATH_PREFIX.length);
+      const payload = token ? await readAssetUploadToken(env, token) : null;
+      if (!payload) {
+        throw new FlamingoError("UNAUTHENTICATED", "Asset upload link is invalid or expired.");
+      }
+      const contentLengthHeader = request.headers.get("Content-Length");
+      if (contentLengthHeader !== null) {
+        const declared = Number(contentLengthHeader);
+        if (!Number.isFinite(declared) || declared !== payload.size) {
+          throw new FlamingoError(
+            "INVALID_QUERY",
+            `Expected ${payload.size} bytes for upload, received Content-Length ${contentLengthHeader}.`,
+          );
+        }
+      }
+      let stored: R2Object | null;
+      if (payload.size === 0) {
+        stored = await env.ASSETS_BUCKET.put(payload.key, new Uint8Array(0), {
+          httpMetadata: { contentType: payload.ct },
+        });
+      } else if (request.body && typeof FixedLengthStream !== "undefined") {
+        const fixed = new FixedLengthStream(payload.size);
+        const pump = request.body.pipeTo(fixed.writable).catch(() => {
+          // Handled via put rejection / size verification below.
+        });
+        try {
+          stored = await env.ASSETS_BUCKET.put(payload.key, fixed.readable, {
+            httpMetadata: { contentType: payload.ct },
+          });
+          await pump;
+        } catch {
+          await env.ASSETS_BUCKET.delete(payload.key).catch(() => {});
+          throw new FlamingoError(
+            "INVALID_QUERY",
+            `Uploaded body did not match expected size (${payload.size} bytes).`,
+          );
+        }
+      } else {
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        if (bytes.byteLength !== payload.size) {
+          throw new FlamingoError(
+            "INVALID_QUERY",
+            `Expected ${payload.size} bytes for upload, received ${bytes.byteLength} bytes.`,
+          );
+        }
+        stored = await env.ASSETS_BUCKET.put(payload.key, bytes, {
+          httpMetadata: { contentType: payload.ct },
+        });
+      }
+      if (!stored || stored.size !== payload.size) {
+        await env.ASSETS_BUCKET.delete(payload.key).catch(() => {});
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Uploaded body size did not match expected ${payload.size} bytes.`,
+        );
+      }
+      return new Response(null, {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          ...(stored.httpEtag ? { ETag: stored.httpEtag } : {}),
+        },
+      });
     }
 
     // 7. Single-Step Binary Proxy Upload (< 1 MiB) straight to R2 + DatabaseDO

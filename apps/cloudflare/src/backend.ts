@@ -14,6 +14,7 @@ import {
 } from "@flamingo/protocol";
 import { buildAssetObjectKey, sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
+import { absolutizeAssetUrls } from "./asset-urls.ts";
 import { assertDatabaseDeveloper, createDatabase, listVisibleTemplates, setDatabaseTemplate } from "./templates.ts";
 import { assertDatabaseGrant, assertOrgAdmin } from "./auth.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
@@ -96,12 +97,17 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
       }),
     rulesTest: (auth, { databaseId, ...input }) => dbStub(auth, databaseId).rulesTest(auth, input),
     securityAudit: (auth, input) => dbStub(auth, input.databaseId).securityAudit(auth),
-    recordsQuery: (auth, input) => dbStub(auth, input.databaseId).queryRecords(auth, input.query),
-    recordsWatch: (auth, input) => dbStub(auth, input.databaseId).watchRecords(auth, input.watch),
-    recordsMutate: (auth, input) =>
-      dbStub(auth, input.databaseId).batch(auth, input.operations, {
-        idempotencyKey: input.idempotencyKey,
-      }),
+    recordsQuery: async (auth, input) =>
+      absolutizeAssetUrls(await dbStub(auth, input.databaseId).queryRecords(auth, input.query), origin),
+    recordsWatch: async (auth, input) =>
+      absolutizeAssetUrls(await dbStub(auth, input.databaseId).watchRecords(auth, input.watch), origin),
+    recordsMutate: async (auth, input) =>
+      absolutizeAssetUrls(
+        await dbStub(auth, input.databaseId).batch(auth, input.operations, {
+          idempotencyKey: input.idempotencyKey,
+        }),
+        origin,
+      ),
     sessionsManage: async (auth, input) => {
       const db = dbStub(auth, input.databaseId);
       switch (input.action) {
@@ -171,12 +177,15 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
           "Provide either contentBase64 (<1 MiB) or sizeBytes for a presigned PUT intent.",
         );
       }
-      return db.createAssetIntent(auth, {
-        filename: input.filename,
-        mimeType: input.mimeType,
-        sizeBytes: input.sizeBytes,
-        sha256: input.sha256,
-      });
+      return absolutizeAssetUrls(
+        await db.createAssetIntent(auth, {
+          filename: input.filename,
+          mimeType: input.mimeType,
+          sizeBytes: input.sizeBytes,
+          sha256: input.sha256,
+        }),
+        origin,
+      );
     },
     assetsReadText: (auth, input) =>
       dbStub(auth, input.databaseId).readRecordAssetText(auth, {

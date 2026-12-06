@@ -4314,4 +4314,71 @@ match /approvals/{approvalId} {
     expect(mutateText).toContain("Claude Code");
     expect(mutateText).toContain('\\"status\\": \\"resolved\\"');
   });
+
+  it("Worker-signed asset download and 2-phase upload work without R2 S3 presigning secrets", async () => {
+    const ctx = await bootstrapTenantAndDb("signed-assets");
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+
+    try {
+      const openDb = () =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
+          .authenticate({ tenantId: ctx.tenantId, token: ctx.ownerKey })
+          .database(ctx.databaseId);
+
+      // 1. Create a 2-phase upload intent (no R2 S3 secrets configured -> Worker-signed /v1/assets/put/:token)
+      const payloadBytes = new TextEncoder().encode("hello worker-signed r2 asset!\n");
+      const intent = await openDb().createAssetIntent({
+        filename: "greeting.txt",
+        mimeType: "text/plain; charset=utf-8",
+        sizeBytes: payloadBytes.byteLength,
+      });
+      expect(intent.status).toBe("staging");
+      expect(intent.uploadUrl).toMatch(/^https:\/\/flamingo\.test\/v1\/assets\/put\//);
+
+      // 2. Upload mismatched size fails cleanly
+      const badPut = await SELF.fetch(intent.uploadUrl!, {
+        method: "PUT",
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        body: "short",
+      });
+      expect(badPut.status).toBe(400);
+
+      // 3. Upload exact bytes succeeds
+      const putRes = await SELF.fetch(intent.uploadUrl!, {
+        method: "PUT",
+        headers: intent.uploadHeaders,
+        body: payloadBytes,
+      });
+      expect(putRes.status).toBe(200);
+
+      // 4. Attach to a record and read back: expanded $asset.url is a real Worker-signed download URL
+      const created = await openDb().create("files", {
+        name: "greeting.txt",
+        file: { $asset: intent.assetId },
+      });
+      const asset = created.data.file as { $asset: string; url: string; sizeBytes: number; mimeType: string };
+      expect(asset.$asset).toBe(intent.assetId);
+      expect(asset.url).toMatch(/^https:\/\/flamingo\.test\/v1\/assets\/get\//);
+      expect(asset.sizeBytes).toBe(payloadBytes.byteLength);
+
+      // 5. GET and HEAD on the signed download URL return the exact bytes and sandbox-safe headers
+      const getRes = await SELF.fetch(asset.url);
+      expect(getRes.status).toBe(200);
+      expect(getRes.headers.get("Content-Type")).toContain("text/plain");
+      expect(getRes.headers.get("Cross-Origin-Resource-Policy")).toBe("cross-origin");
+      expect(await getRes.text()).toBe("hello worker-signed r2 asset!\n");
+
+      const headRes = await SELF.fetch(asset.url, { method: "HEAD" });
+      expect(headRes.status).toBe(200);
+      expect(headRes.headers.get("Content-Length")).toBe(String(payloadBytes.byteLength));
+
+      // 6. Tampered token is rejected with 401
+      const badGet = await SELF.fetch(`${asset.url}tampered`);
+      expect(badGet.status).toBe(401);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

@@ -8,7 +8,12 @@ import type { Env } from "./env.ts";
  * seals the sign-in session itself.)
  * Each purpose gets its own key, so a value sealed for one cannot be replayed as another.
  */
-export type SealPurpose = "sandbox-token" | "api-oauth-state" | "site-preview";
+export type SealPurpose =
+  | "sandbox-token"
+  | "api-oauth-state"
+  | "site-preview"
+  | "asset-download"
+  | "asset-upload";
 
 const keyCache = new Map<string, Promise<CryptoKey>>();
 

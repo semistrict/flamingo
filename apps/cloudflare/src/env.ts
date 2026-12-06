@@ -18,6 +18,8 @@ export interface Env {
   R2_BUCKET_NAME?: string;
   R2_ACCESS_KEY_ID?: string;
   R2_SECRET_ACCESS_KEY?: string;
+  /** Optional canonical public origin (e.g. https://flamingo.semistrict.com) for Worker-signed asset URLs. */
+  PUBLIC_ORIGIN?: string;
 
   // Optional platform bootstrap secret for creating tenants
   PLATFORM_ADMIN_SECRET?: string;

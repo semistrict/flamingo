@@ -124,6 +124,7 @@ import {
   verifySealedIdentity,
 } from "@flamingo/core";
 import type { Env } from "../env.ts";
+import { mintAssetDownloadUrl, mintAssetUploadUrl } from "../asset-urls.ts";
 import { jsonError } from "../http.ts";
 import { preserveFlamingoErrors } from "./rpc-errors.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
@@ -226,6 +227,7 @@ interface WsAttachment {
   socketId: string;
   tenantId: string;
   connectedAt: number;
+  origin?: string;
   presence?: WsPresence;
 }
 
@@ -2266,15 +2268,22 @@ export class DatabaseDO extends DurableObject<Env> {
           contentLength: req.sizeBytes,
           expiresInSeconds: 900,
         })
-      : {
-          // Local dev / Miniflare fallback URL when R2 S3 secrets aren't bound
-          url: `https://r2.local/${objectKey}`,
-          headers: {
-            "Content-Type": req.mimeType,
-            "Content-Length": String(req.sizeBytes),
-          },
-          expiresAt: new Date(expiresAt).toISOString(),
-        };
+      : this.env.SESSION_SECRET
+        ? await mintAssetUploadUrl(this.env, this.env.PUBLIC_ORIGIN, {
+            objectKey,
+            mimeType: req.mimeType,
+            sizeBytes: req.sizeBytes,
+            expiresInSeconds: 900,
+          })
+        : {
+            // Fallback when neither R2 S3 presigning secrets nor SESSION_SECRET are bound
+            url: `https://r2.local/${objectKey}`,
+            headers: {
+              "Content-Type": req.mimeType,
+              "Content-Length": String(req.sizeBytes),
+            },
+            expiresAt: new Date(expiresAt).toISOString(),
+          };
 
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
@@ -2685,11 +2694,13 @@ export class DatabaseDO extends DurableObject<Env> {
   private async expandRecordAssets(
     record: RecordEnvelope,
     auth: AuthContext,
+    origin?: string,
   ): Promise<RecordEnvelope> {
     const ids = extractAssetIds(record.data);
     if (ids.length === 0) return record;
 
     const presigner = this.getPresigner();
+    const assetOrigin = origin ?? this.env.PUBLIC_ORIGIN;
     const expandedData = await expandAssetsInData(record.data, async (assetId) => {
       const row = this.ctx.storage.sql
         .exec<{
@@ -2704,10 +2715,16 @@ export class DatabaseDO extends DurableObject<Env> {
 
       const signed = presigner
         ? await presigner.presignGet({ objectKey: row.object_key, expiresInSeconds: 900 })
-        : {
-            url: `https://r2.local/${row.object_key}`,
-            expiresAt: new Date(Date.now() + 900_000).toISOString(),
-          };
+        : this.env.SESSION_SECRET
+          ? await mintAssetDownloadUrl(this.env, assetOrigin, {
+              objectKey: row.object_key,
+              mimeType: row.mime_type,
+              expiresInSeconds: 900,
+            })
+          : {
+              url: `https://r2.local/${row.object_key}`,
+              expiresAt: new Date(Date.now() + 900_000).toISOString(),
+            };
 
       this.chargeUsageSync(auth, "asset.egress_ops", 1, false);
       return {
@@ -3554,10 +3571,15 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /** Expand a page's assets for the caller and charge the read. */
-  private async finishQueryPage(hydrated: AuthContext, req: QueryRequest, page: QueryPage): Promise<QueryResponse> {
+  private async finishQueryPage(
+    hydrated: AuthContext,
+    req: QueryRequest,
+    page: QueryPage,
+    origin?: string,
+  ): Promise<QueryResponse> {
     const { pageSlice, nextCursor, rulesChecked, rowsScanned, indexUsed } = page;
     const expanded = await Promise.all(
-      pageSlice.map((rec) => this.expandRecordAssets(selectRecordFields(rec, req.select), hydrated)),
+      pageSlice.map((rec) => this.expandRecordAssets(selectRecordFields(rec, req.select), hydrated, origin)),
     );
 
     const opsCharged = Math.max(1, expanded.length);
@@ -4816,7 +4838,12 @@ export class DatabaseDO extends DurableObject<Env> {
 
     this.pruneDeadSocketsSync();
     this.ctx.acceptWebSocket(server, [socketId]);
-    const attachment: WsAttachment = { socketId, tenantId: meta.tenantId, connectedAt: Date.now() };
+    const attachment: WsAttachment = {
+      socketId,
+      tenantId: meta.tenantId,
+      connectedAt: Date.now(),
+      origin: new URL(request.url).origin,
+    };
     server.serializeAttachment(attachment);
     if (preAuth) {
       // The verified caller, in full (claims included): rules see the same `request.auth` as over HTTP.
@@ -5075,7 +5102,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
       if (page && pending) {
         try {
-          const initial = await this.finishQueryPage(auth, pageRequest, page);
+          const initial = await this.finishQueryPage(auth, pageRequest, page, attachment.origin);
           // Superseded (re-subscribed or unsubscribed) while expanding: this snapshot is obsolete.
           if (this.pendingSnapshots.get(subKey) !== pending) return;
           this.sendWsFrame(ws, {
@@ -5352,7 +5379,7 @@ export class DatabaseDO extends DurableObject<Env> {
           continue;
         }
 
-        const record = await this.expandRecordAssets(inAfter ? after! : before!, subAuth);
+        const record = await this.expandRecordAssets(inAfter ? after! : before!, subAuth, target.att.origin);
 
         rate.sentInWindow += 1;
         const eventFrame: LiveQueryServerFrame = {
