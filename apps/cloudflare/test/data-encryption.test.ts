@@ -13,7 +13,7 @@ import {
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { DEFAULT_RULES_SOURCE } from "@flamingo/core";
+import { DEFAULT_RULES_SOURCE, sha256Hex } from "@flamingo/core";
 import { KEY_REVALIDATE_MS, type DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
 import { cloneDatabase } from "../src/copies.ts";
@@ -83,6 +83,11 @@ function findInStorage(dbStub: DbStub, needle: string) {
 /** How the canary-free columns ended up: columns that are not allowed to hold it, but do. */
 async function leaks(dbStub: DbStub) {
   return (await findInStorage(dbStub, CANARY)).filter((c) => !PLAINTEXT_COLUMNS.has(c));
+}
+
+/** The request hash an idempotent create stores (SHA-256 of the request, document data included). */
+function createRequestHash(collection: string, id: string, data: Record<string, unknown>) {
+  return sha256Hex(JSON.stringify({ op: "create", col: collection, id, rawData: data }));
 }
 
 /** The storage class SQLite keeps each document body in (`text` = plaintext, `blob` = sealed). */
@@ -239,6 +244,8 @@ describe("record data encryption", () => {
     }));
     expect(live).toEqual({ subscriptions: 1, sockets: 1 });
     expect(await leaks(dbStub)).toEqual([]);
+    // No digest of content either: the idempotency entry's request hash cannot be checked against a guess.
+    expect(await findInStorage(dbStub, await createRequestHash("notes", id, body))).toEqual([]);
     ws.close();
     expect(await findInStorage(dbStub, CANARY)).toEqual(expect.arrayContaining(["_records.path", "_index_entries.record_path"]));
     const index = await runInDurableObject(dbStub, (_i, state) =>
@@ -353,7 +360,9 @@ describe("record data encryption", () => {
     await seedOrders(dbStub, org.ownerId, 600);
     await dbStub.rulesApply(org.owner, ORDER_RULES);
     await drainAlarms(dbStub);
-    await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1" });
+    await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1", idempotencyKey: "n1" });
+    const n1Hash = await createRequestHash("notes", "n1", { text: CANARY });
+    expect(await findInStorage(dbStub, n1Hash)).toEqual(["_idempotency.request_hash"]);
     await dbStub.createSession(org.owner, { agentId: org.ownerId, participants: [], metadata: { purpose: CANARY } });
     await dbStub.recordPageLogs(org.owner, [{ level: "warn", message: `before ${CANARY}` }]);
     await dbStub.createCheckpoint(org.owner, `before ${CANARY}`);
@@ -385,6 +394,12 @@ describe("record data encryption", () => {
     expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 602 }]);
     expect(await rare()).toEqual({ ids: ["fresh", "o00000"], indexUsed: "idx_entries_col_field(status)" });
     expect(await leaks(dbStub)).toEqual([]);
+    expect(await findInStorage(dbStub, n1Hash)).toEqual([]);
+    // A retry is still recognised (and a different request under the same key still refused).
+    expect(((await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1", idempotencyKey: "n1" })) as RecordEnvelope).id).toBe("n1");
+    expect(await rejection(dbStub.createRecord(org.owner, "notes", { text: "other" }, { id: "n1", idempotencyKey: "n1" }))).toMatchObject({
+      code: "IDEMPOTENCY_CONFLICT",
+    });
     expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
     // Everything written before is still there.
     expect(((await dbStub.queryLogs(org.owner, { search: "before" })) as LogsQueryResponse).entries.map((e) => e.message)).toContain(`before ${CANARY}`);

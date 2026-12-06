@@ -478,6 +478,7 @@ export class DatabaseDO extends DurableObject<Env> {
   /** Background work (usage flushes, garbage collection, index rebuilds, re-encryption) run from the alarm. */
   private readonly tasks: ScheduledTasks;
   private readonly columns: {
+    idempotencyRequest: ColumnCodec;
     idempotencyResponse: ColumnCodec;
     sessionMetadata: ColumnCodec;
     subscriptionQueryHash: ColumnCodec;
@@ -575,6 +576,7 @@ export class DatabaseDO extends DurableObject<Env> {
     this.changeLog = new ChangeLog(ctx.storage.sql, this.codec);
     const column = (table: string, name: string) => this.codec.column(table, name);
     this.columns = {
+      idempotencyRequest: column("_idempotency", "request_hash"),
       idempotencyResponse: column("_idempotency", "response_json"),
       sessionMetadata: column("_sessions", "metadata_json"),
       subscriptionQueryHash: column("_live_subscriptions", "query_hash"),
@@ -3213,15 +3215,19 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /* ----------------------------- Record CRUD, Indexing, Refs & Idempotency ----------------------------- */
 
+  /**
+   * The response stored for a retried request, or `null`. `requestHash` is the SHA-256 of the
+   * request; it is stored like other content (sealed when the database encrypts its data).
+   */
   private checkIdempotencySync<T>(key: string, requestHash: string): T | null {
     const row = this.ctx.storage.sql
-      .exec<{ request_hash: string; response_json: SqlStorageValue; expires_at: number }>(
+      .exec<{ request_hash: SqlStorageValue; response_json: SqlStorageValue; expires_at: number }>(
         "SELECT request_hash, response_json, expires_at FROM _idempotency WHERE key = ?",
         key,
       )
       .toArray()[0];
     if (!row || row.expires_at < Date.now()) return null;
-    if (row.request_hash !== requestHash) {
+    if (this.columns.idempotencyRequest.decodeText(key, row.request_hash) !== requestHash) {
       throw new FlamingoError(
         "IDEMPOTENCY_CONFLICT",
         `Idempotency-Key '${key}' was already used with a different request payload.`,
@@ -3235,7 +3241,7 @@ export class DatabaseDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO _idempotency (key, request_hash, response_json, expires_at) VALUES (?, ?, ?, ?)",
       key,
-      requestHash,
+      this.columns.idempotencyRequest.encodeText(key, requestHash),
       this.columns.idempotencyResponse.encodeJson(key, response),
       expiresAt,
     );

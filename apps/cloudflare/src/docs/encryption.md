@@ -27,7 +27,7 @@ In a database whose data key your own key wraps, also its **record data** and it
 | Equality indexes (`indexedFields`) | values are replaced by keyed hashes (HMAC-SHA-256 of the field, the value's type and the value): no value is stored, and lookups hash the queried value the same way |
 | Vector indexes (`vectorFields`) | every stored vector |
 | Change history (LiveQuery and `records_watch` replay) | each change's document before and after |
-| Idempotency | the stored response replayed for a retried request |
+| Idempotency | the hash of each request (a SHA-256 of the request, its document data included, so it is sealed rather than stored as is) and the stored response replayed for a retried request |
 | Checkpoints | the snapshot, and the checkpoint label |
 | Database logs | message, route, actor and details (level, source, code and time stay readable) |
 | Audit log of the database | resource name, actor (name, details) and details |
