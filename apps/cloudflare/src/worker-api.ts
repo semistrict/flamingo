@@ -3,8 +3,11 @@ import {
   createId,
   doNames,
   FlamingoError,
+  isReservedCommentsPath,
   MAX_PROXY_ASSET_BYTES,
   OrgThemeInputSchema,
+  RESERVED_COMMENT_REPLIES_SUBCOLLECTION,
+  RESERVED_COMMENTS_COLLECTION,
   resolveOrgTheme,
   type OrgThemeInput,
   type OrgThemeRecord,
@@ -42,10 +45,14 @@ import { handleNpmRequest } from "./sites/npm.ts";
 import { handleSitePageRequest } from "./sites/pages.ts";
 import { handleSecretRequestPage } from "./sites/secret-requests.ts";
 import { sitePreviewCookieFrom } from "./sites/preview-token.ts";
+import { SITE_REQUEST_HEADER } from "./sites/shell-config.ts";
 import { resolveSitePreviewCookie, resolveSiteViewer, siteViewerAuth } from "./sites/viewer.ts";
 
 const REALTIME_PATTERN = new URLPattern({
   pathname: "/v1/(orgs|tenants)/:tenantId/dbs/:databaseId/realtime",
+});
+const COMMENTS_API_PATTERN = new URLPattern({
+  pathname: "/v1/(orgs|tenants)/:tenantId/dbs/:databaseId/comments",
 });
 const ASSET_UPLOAD_PATTERN = new URLPattern({
   pathname: "/v1/(orgs|tenants)/:tenantId/dbs/:databaseId/assets/upload",
@@ -651,6 +658,91 @@ export async function handleWorkerApiRequest(
       (await handleApiRequest(request, env, url)) ??
       (await handleSecretRequestPage(request, env, url));
     if (siteResponse) return siteResponse;
+
+    // 6b. Same-Origin JSON endpoint for the `flamingo:comments` add-on UI
+    const commentsMatch = COMMENTS_API_PATTERN.exec(url);
+    if (commentsMatch) {
+      const tenantId = decodeURIComponent(commentsMatch.pathname.groups.tenantId!);
+      const databaseId = decodeURIComponent(commentsMatch.pathname.groups.databaseId!);
+      const bearer = bearerTokenFrom(request);
+      if (
+        !bearer &&
+        request.method !== "GET" &&
+        request.method !== "HEAD" &&
+        request.headers.get(SITE_REQUEST_HEADER) !== "1" &&
+        !isSameOriginRequest(request, url)
+      ) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "Cross-origin cookie write rejected.");
+      }
+      const { auth } = await resolveSiteViewer(env, request, { tenantId, databaseId });
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId));
+      if (request.method === "GET") {
+        const res = await dbStub.queryRecords(auth, {
+          collection: RESERVED_COMMENTS_COLLECTION,
+          collectionGroup: false,
+          recursive: true,
+          limit: 100,
+          explain: false,
+        });
+        return Response.json(res, { headers: { "Cache-Control": "private, no-store" } });
+      }
+      if (request.method === "POST") {
+        const body = (await request.json().catch(() => ({}))) as {
+          threadId?: string;
+          route?: string;
+          anchor?: Record<string, unknown>;
+          body?: string;
+          mentions?: string[];
+        };
+        const text = typeof body.body === "string" ? body.body.trim() : "";
+        if (!text) throw new FlamingoError("INVALID_QUERY", "Comment body cannot be empty.");
+        if (typeof body.threadId === "string" && body.threadId.trim()) {
+          const replyCol = `${RESERVED_COMMENTS_COLLECTION}/${body.threadId.trim()}/${RESERVED_COMMENT_REPLIES_SUBCOLLECTION}`;
+          const created = await dbStub.createRecord(auth, replyCol, {
+            body: text,
+            ...(Array.isArray(body.mentions) ? { mentions: body.mentions } : {}),
+          });
+          return Response.json(created, { status: 201 });
+        }
+        const created = await dbStub.createRecord(auth, RESERVED_COMMENTS_COLLECTION, {
+          route: typeof body.route === "string" && body.route.trim() ? body.route.trim() : "/",
+          anchor: body.anchor && typeof body.anchor === "object" ? body.anchor : { type: "page" },
+          body: text,
+          status: "open",
+          ...(Array.isArray(body.mentions) ? { mentions: body.mentions } : {}),
+        });
+        return Response.json(created, { status: 201 });
+      }
+      if (request.method === "PATCH") {
+        const body = (await request.json().catch(() => ({}))) as {
+          path?: string;
+          patch?: Record<string, unknown>;
+          ifVersion?: number;
+        };
+        if (typeof body.path !== "string" || !isReservedCommentsPath(body.path)) {
+          throw new FlamingoError("INVALID_QUERY", `Path must target a document under ${RESERVED_COMMENTS_COLLECTION}.`);
+        }
+        if (!body.patch || typeof body.patch !== "object") {
+          throw new FlamingoError("INVALID_QUERY", "Missing patch object.");
+        }
+        const updated = await dbStub.updateRecord(auth, body.path, body.patch, {
+          ifVersion: body.ifVersion,
+        });
+        return Response.json(updated);
+      }
+      if (request.method === "DELETE") {
+        const body = (await request.json().catch(() => ({}))) as {
+          path?: string;
+          ifVersion?: number;
+        };
+        if (typeof body.path !== "string" || !isReservedCommentsPath(body.path)) {
+          throw new FlamingoError("INVALID_QUERY", `Path must target a document under ${RESERVED_COMMENTS_COLLECTION}.`);
+        }
+        const deleted = await dbStub.deleteRecord(auth, body.path, { ifVersion: body.ifVersion });
+        return Response.json(deleted);
+      }
+      return new Response("Method Not Allowed", { status: 405 });
+    }
 
     // 7. Single-Step Binary Proxy Upload (< 1 MiB) straight to R2 + DatabaseDO
     const uploadMatch = ASSET_UPLOAD_PATTERN.exec(url);

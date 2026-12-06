@@ -1,4 +1,9 @@
-import { RESERVED_PAGES_COLLECTION, type UnindexedFieldsSpec } from "@flamingo/protocol";
+import {
+  RESERVED_COMMENT_REPLIES_SUBCOLLECTION,
+  RESERVED_COMMENTS_COLLECTION,
+  RESERVED_PAGES_COLLECTION,
+  type UnindexedFieldsSpec,
+} from "@flamingo/protocol";
 import { prepareRulesBundle, type PreparedRulesBundle } from "./flamingo.ts";
 
 /**
@@ -15,13 +20,33 @@ match /{document=**} {
 }
 `;
 
+/**
+ * Security Rules snippet appended when the built-in `comments` add-on is enabled.
+ * Org members can read, post, reply, react, and resolve threads; only the comment's creator
+ * (or a database owner/developer, who bypasses rules) may edit text or delete comments.
+ */
+export const COMMENTS_RULES_SNIPPET = `
+// Flamingo Comments add-on: org members can read, comment, reply, react, and resolve threads.
+match /${RESERVED_COMMENTS_COLLECTION}/{threadId} {
+  allow read, create, update: if request.auth != null && request.auth.token.flamingo.org_member == true;
+  allow delete: if request.auth != null && resource.flamingo.owner_id == request.auth.uid;
+}
+match /${RESERVED_COMMENTS_COLLECTION}/{threadId}/${RESERVED_COMMENT_REPLIES_SUBCOLLECTION}/{replyId} {
+  allow read, create, update: if request.auth != null && request.auth.token.flamingo.org_member == true;
+  allow delete: if request.auth != null && resource.flamingo.owner_id == request.auth.uid;
+}
+`;
+
 export const DEFAULT_UNINDEXED_FIELDS: readonly UnindexedFieldsSpec[] = [
   { match: `${RESERVED_PAGES_COLLECTION}/{pageId}`, fields: ["body"] },
 ];
 
-export function defaultRulesBundle(): PreparedRulesBundle {
+export function defaultRulesBundle(opts?: { comments?: boolean }): PreparedRulesBundle {
+  const rules = opts?.comments
+    ? `${DEFAULT_RULES_SOURCE}${COMMENTS_RULES_SNIPPET}`
+    : DEFAULT_RULES_SOURCE;
   const result = prepareRulesBundle({
-    rules: DEFAULT_RULES_SOURCE,
+    rules,
     indexes: [],
     unindexedFields: DEFAULT_UNINDEXED_FIELDS,
   });

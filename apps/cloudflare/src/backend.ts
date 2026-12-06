@@ -76,6 +76,8 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
       return resolveOrgTheme(record);
     },
     databaseCreate: (auth, input) => createDatabase(env, auth, input),
+    databaseAddonsGet: (auth, input) => dbStub(auth, input.databaseId).getAddons(auth),
+    databaseAddonsSet: (auth, input) => dbStub(auth, input.databaseId).setAddons(auth, input.addons),
     templatesList: (auth) => listVisibleTemplates(env, auth.tenantId),
     databaseTemplateSet: async (auth, input) => {
       await assertDatabaseDeveloper(env, auth, input.databaseId);

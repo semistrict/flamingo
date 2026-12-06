@@ -25,6 +25,7 @@ import {
   type ShellConfig,
 } from "../sites/shell-config.ts";
 import { mountChrome, type ChromeHandle } from "./chrome.ts";
+import { mountCommentsShell, type CommentsShellHandle } from "./comments-shell.ts";
 import { promptOpenLink } from "./link-prompt.ts";
 
 /**
@@ -223,6 +224,10 @@ const chrome: ChromeHandle | null = config.chrome
   ? mountChrome({ databaseName: config.databaseName, databaseId: config.databaseId, realtimeUrl: config.realtimeUrl })
   : null;
 
+const comments: CommentsShellHandle | null = config.comments
+  ? mountCommentsShell({ config, frame, http })
+  : null;
+
 /** Bridges of the document currently in the frame (it may connect more than once). */
 let bridges: Array<{ bridge: SiteBridge; port: MessagePort }> = [];
 
@@ -249,6 +254,7 @@ function syncLocation(message: { path?: unknown; search?: unknown; hash?: unknow
   if (next.href !== location.href) {
     history.replaceState(null, "", next);
     chrome?.pageChanged();
+    comments?.routeChanged(path);
   }
   document.title = typeof message.title === "string" && message.title ? message.title.slice(0, 200) : config.databaseName;
 }
@@ -275,6 +281,9 @@ window.addEventListener("message", (event) => {
       break;
     case SITE_OPEN_LINK_MESSAGE:
       if (typeof message.url === "string") promptOpenLink(message.url);
+      break;
+    default:
+      if (comments && message) comments.handleFrameMessage(message as Record<string, unknown>);
       break;
   }
 });

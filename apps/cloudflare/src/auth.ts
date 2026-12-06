@@ -4,6 +4,8 @@ import {
   doNames,
   FlamingoError,
   parseApiKey,
+  slugifyMentionHandle,
+  type ActorAgentContext,
   type AuthContext,
   type OidcProviderConfig,
 } from "@flamingo/protocol";
@@ -49,6 +51,8 @@ export interface ResolveAuthOptions {
   /** When true (used by `/mcp`), ONLY OAuth 2.1 bearer tokens (Bouncer `at+jwt` or Flamingo `flgo_`) are accepted. */
   requireOAuthOnly?: boolean;
   allowAnonymous?: boolean;
+  /** Optional agent identity hint (e.g. from MCP `clientInfo.name` or `X-Flamingo-Agent-Name`). */
+  agentHint?: { id?: string; name: string; kind?: "coding" | "runtime" } | null;
 }
 
 /**
@@ -104,6 +108,7 @@ export async function resolveAuthContext(
       databaseId: opts.databaseId,
       sessionId: opts.sessionId,
       claims,
+      agentHint: opts.agentHint,
     });
   }
 
@@ -128,6 +133,7 @@ export async function resolveAuthContext(
       databaseId: opts.databaseId ?? verified.databaseId,
       sessionId: opts.sessionId ?? verified.sessionId,
       claims: {},
+      agentHint: opts.agentHint,
     });
   }
 
@@ -318,6 +324,7 @@ async function buildAuthFromVerified(
     databaseId?: string;
     sessionId?: string;
     claims: Record<string, unknown>;
+    agentHint?: { id?: string; name: string; kind?: "coding" | "runtime" } | null;
   },
 ): Promise<AuthContext> {
   const memberStub = env.MEMBER_DO.getByName(doNames.member(input.tenantId, input.principalId));
@@ -359,6 +366,35 @@ async function buildAuthFromVerified(
     }
   }
 
+  const claimAgentName =
+    (typeof input.claims.agent_name === "string" && input.claims.agent_name.trim()) ||
+    (typeof input.claims.client_name === "string" && input.claims.client_name.trim()) ||
+    null;
+  const resolvedAgentName = claimAgentName || input.agentHint?.name?.trim() || null;
+  const resolvedAgentHandle = resolvedAgentName ? slugifyMentionHandle(resolvedAgentName) : null;
+  const claimClientId =
+    typeof input.claims.client_id === "string" && input.claims.client_id.trim()
+      ? input.claims.client_id.trim()
+      : null;
+
+  let actorAgent: ActorAgentContext | null = null;
+  if (input.principalType === "agent") {
+    const name = resolvedAgentName || input.principalId;
+    actorAgent = {
+      id: input.principalId,
+      name,
+      handle: slugifyMentionHandle(name),
+      kind: input.agentKind ?? "runtime",
+    };
+  } else if (resolvedAgentName) {
+    actorAgent = {
+      id: input.agentHint?.id || claimClientId || `mcp_${resolvedAgentHandle}`,
+      name: resolvedAgentName,
+      handle: resolvedAgentHandle!,
+      kind: input.agentHint?.kind ?? "coding",
+    };
+  }
+
   return {
     tenantId: input.tenantId,
     principalType: input.principalType,
@@ -368,8 +404,15 @@ async function buildAuthFromVerified(
     dbRoles,
     agent:
       input.principalType === "agent"
-        ? { id: input.principalId, kind: input.agentKind ?? "runtime", scopes: input.scopes }
+        ? {
+            id: input.principalId,
+            kind: input.agentKind ?? "runtime",
+            scopes: input.scopes,
+            name: resolvedAgentName,
+            handle: resolvedAgentHandle,
+          }
         : null,
+    actorAgent,
     session,
     claims: input.claims,
     scopes: input.scopes,

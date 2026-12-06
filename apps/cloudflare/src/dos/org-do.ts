@@ -7,6 +7,8 @@ import {
   generateSecret,
   OrgThemeInputSchema,
   USAGE_METRICS,
+  type ActorAgentContext,
+  type DatabaseAddonsPatch,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
   type OidcProviderConfig,
@@ -311,7 +313,13 @@ export class OrgDO extends DurableObject<Env> {
    * the creating user/principal the database-scoped `owner` role.
    */
   /** Create a database, or return the existing one when `id` is already taken. */
-  async createDatabase(input: { name: string; ownerId: string | null; id?: string }): Promise<DatabaseMeta> {
+  async createDatabase(input: {
+    name: string;
+    ownerId: string | null;
+    id?: string;
+    addons?: DatabaseAddonsPatch;
+    actorAgent?: ActorAgentContext | null;
+  }): Promise<DatabaseMeta> {
     return (await this.provisionDatabase(input)).database;
   }
 
@@ -326,6 +334,8 @@ export class OrgDO extends DurableObject<Env> {
     ownerId: string | null;
     id?: string;
     importToken?: string;
+    addons?: DatabaseAddonsPatch;
+    actorAgent?: ActorAgentContext | null;
   }): Promise<{ database: DatabaseMeta; created: boolean }> {
     const meta = this.getMetaOrThrow();
     const dbId = input.id ?? createId("database");
@@ -389,12 +399,14 @@ export class OrgDO extends DurableObject<Env> {
 
     // Initialize DatabaseDO via Workers RPC first (external I/O outside transactionSync)
     const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, dbId));
-    await dbStub.initialize({
+    const initRes = await dbStub.initialize({
       tenantId: meta.tenant_id,
       databaseId: dbId,
       name: input.name,
       ownerId: input.ownerId,
       ...(input.importToken ? { importToken: input.importToken } : {}),
+      ...(input.addons ? { addons: input.addons } : {}),
+      ...(input.actorAgent ? { actorAgent: input.actorAgent } : {}),
     });
 
     this.ctx.storage.sql.exec(
@@ -408,7 +420,14 @@ export class OrgDO extends DurableObject<Env> {
     );
 
     return {
-      database: { id: dbId, tenantId: meta.tenant_id, name: input.name, ownerId: input.ownerId, createdAt: now },
+      database: {
+        id: dbId,
+        tenantId: meta.tenant_id,
+        name: input.name,
+        ownerId: input.ownerId,
+        createdAt: now,
+        addons: initRes.addons,
+      },
       created: true,
     };
   }

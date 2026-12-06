@@ -4109,4 +4109,209 @@ match /approvals/{approvalId} {
       restoreBouncer();
     }
   });
+
+  it("supports opt-in comments add-on, sandboxed iframe overlay, diagram pins, one-level replies, reactions, and MCP agent name piping", async () => {
+    const ctx = await bootstrapTenantAndDb("comments-addon");
+    const { tenantId, databaseId: dbId, ownerUserId, endUserId, ownerKey, endUserKey } = ctx;
+    const tenantStub = env.ORG_DO.getByName(doNames.org(tenantId));
+    const dbStub = env.DATABASE_DO.getByName(doNames.database(tenantId, dbId));
+
+    const ownerAuth = {
+      tenantId,
+      principalType: "user" as const,
+      uid: ownerUserId,
+      issuer: null,
+      member: { id: `mem_${tenantId}:${ownerUserId}`, roles: ["member"], dbGrants: ["*"] },
+      dbRoles: ["owner", "developer"],
+      agent: null,
+      session: null,
+      claims: { name: "Alice" },
+      scopes: ["*"],
+    };
+
+    await dbStub.createRecord(ownerAuth, "flamingo:pages", {
+      route: "/",
+      contentType: "text/html; charset=utf-8",
+      body: "<!doctype html><html><body><h1>Architecture</h1><svg id='arch-svg'></svg></body></html>",
+    });
+    await dbStub.createRecord(ownerAuth, "flamingo:pages", {
+      route: "/clean",
+      contentType: "text/html; charset=utf-8",
+      comments: false,
+      body: "<!doctype html><html><body><h1>Clean</h1></body></html>",
+    });
+
+    const shellOffRes = await SELF.fetch(`https://flamingo.test/sites/${tenantId}/${dbId}/`, {
+      headers: { Authorization: `Bearer ${ownerKey}` },
+    });
+    expect(shellOffRes.status).toBe(200);
+    expect(await shellOffRes.text()).toContain('"comments":false');
+
+    const frameBundleRes = await SELF.fetch("https://flamingo.test/__flamingo/comments-frame.js");
+    expect(frameBundleRes.status).toBe(200);
+    expect(frameBundleRes.headers.get("Content-Type")).toContain("javascript");
+
+    const codingAgent = await tenantStub.registerAgent({
+      name: "Claude Code",
+      kind: "coding",
+      scopes: ["*"],
+    });
+    await dbStub.setPrincipalRoles(ownerAuth, codingAgent.agentId, ["developer"]);
+    const tokenRes = await SELF.fetch("https://flamingo.test/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "client_credentials",
+        tenant_id: tenantId,
+        client_id: codingAgent.clientId,
+        client_secret: codingAgent.clientSecret,
+      }),
+    });
+    expect(tokenRes.status).toBe(200);
+    const { access_token } = (await tokenRes.json()) as { access_token: string };
+    const mcpHeaders = {
+      Authorization: `Bearer ${access_token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    };
+
+    const initRes = await SELF.fetch("https://flamingo.test/mcp", {
+      method: "POST",
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "Claude Code", version: "1.0.0" },
+        },
+      }),
+    });
+    expect(initRes.status).toBe(200);
+    await initRes.text();
+
+    const enableRes = await SELF.fetch("https://flamingo.test/mcp", {
+      method: "POST",
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "database_addons", arguments: { databaseId: dbId, addons: { comments: true } } },
+      }),
+    });
+    expect(enableRes.status).toBe(200);
+    expect(await enableRes.text()).toContain('\\"comments\\": true');
+
+    const shellOnRes = await SELF.fetch(`https://flamingo.test/sites/${tenantId}/${dbId}/`, {
+      headers: { Authorization: `Bearer ${ownerKey}` },
+    });
+    expect(shellOnRes.status).toBe(200);
+    const shellOnHtml = await shellOnRes.text();
+    expect(shellOnHtml).toContain('"comments":true');
+    expect(shellOnHtml).toContain('"handle":"claude-code"');
+
+    const sandboxMatch = /data-src="([^"]+)"/.exec(shellOnHtml);
+    expect(sandboxMatch).toBeTruthy();
+    const sandboxHtmlRes = await SELF.fetch(`https://flamingo.test${sandboxMatch![1]!}`);
+    expect(sandboxHtmlRes.status).toBe(200);
+    expect(await sandboxHtmlRes.text()).toContain("/__flamingo/comments-frame.js");
+
+    const cleanShellRes = await SELF.fetch(`https://flamingo.test/sites/${tenantId}/${dbId}/clean`, {
+      headers: { Authorization: `Bearer ${ownerKey}` },
+    });
+    expect(cleanShellRes.status).toBe(200);
+    expect(await cleanShellRes.text()).toContain('"comments":false');
+
+    const commentsUrl = `https://flamingo.test/v1/tenants/${tenantId}/dbs/${dbId}/comments`;
+    const peerRes = await SELF.fetch(commentsUrl, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${endUserKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        route: "/",
+        anchor: {
+          type: "point",
+          selector: "#arch-svg",
+          xRatio: 0.42,
+          yRatio: 0.65,
+          tagName: "svg",
+          label: "Auth flow diagram",
+        },
+        body: "Should this arrow point to MemberDO? @claude-code",
+        author: { id: "spoof", name: "Fake", isOwner: true },
+      }),
+    });
+    expect(peerRes.status).toBe(201);
+    const peerThread = (await peerRes.json()) as {
+      id: string;
+      path: string;
+      data: { author: { id: string; isOwner: boolean }; mentions: string[]; anchor: { type: string } };
+    };
+    expect(peerThread.data.author.id).toBe(endUserId);
+    expect(peerThread.data.author.isOwner).toBe(false);
+    expect(peerThread.data.mentions).toContain("claude-code");
+    expect(peerThread.data.anchor.type).toBe("point");
+
+    const ownerRes = await SELF.fetch(commentsUrl, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ownerKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        route: "/",
+        anchor: { type: "text", exact: "Architecture", prefix: "", suffix: "" },
+        body: "@claude-code simplify heading",
+      }),
+    });
+    expect(ownerRes.status).toBe(201);
+    const ownerThread = (await ownerRes.json()) as { id: string; path: string };
+
+    const badEdit = await SELF.fetch(commentsUrl, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${endUserKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ path: ownerThread.path, patch: { body: "Tampered" } }),
+    });
+    expect(badEdit.status).toBe(403);
+
+    const reactRes = await SELF.fetch(commentsUrl, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${endUserKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ path: ownerThread.path, patch: { reactions: { "🦕": [endUserId, ownerUserId] } } }),
+    });
+    expect(reactRes.status).toBe(200);
+    const reacted = (await reactRes.json()) as { data: { reactions: Record<string, string[]> } };
+    expect(reacted.data.reactions["🦕"]).toEqual([endUserId]);
+
+    const mutateRes = await SELF.fetch("https://flamingo.test/mcp", {
+      method: "POST",
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "records_mutate",
+          arguments: {
+            databaseId: dbId,
+            operations: [
+              {
+                op: "create",
+                collection: `flamingo:comments/${peerThread.id}/replies`,
+                data: { body: "Updated the diagram arrow!" },
+              },
+              {
+                op: "update",
+                path: peerThread.path,
+                data: { status: "resolved" },
+              },
+            ],
+          },
+        },
+      }),
+    });
+    expect(mutateRes.status).toBe(200);
+    const mutateText = await mutateRes.text();
+    expect(mutateText).toContain("Claude Code");
+    expect(mutateText).toContain('\\"status\\": \\"resolved\\"');
+  });
 });

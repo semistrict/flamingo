@@ -17,6 +17,15 @@ export const SITE_LOCATION_MESSAGE = "flamingo:location";
 export const SITE_UNLOAD_MESSAGE = "flamingo:unload";
 /** Sent by a sandboxed page asking to open a link outside the site (the shell asks the viewer first). */
 export const SITE_OPEN_LINK_MESSAGE = "flamingo:open-link";
+/** Bidirectional `postMessage` types between the sandboxed comments overlay and the trusted shell. */
+export const SITE_COMMENTS_READY_MESSAGE = "flamingo:comments-ready";
+export const SITE_COMMENTS_NEW_MESSAGE = "flamingo:comments-new";
+export const SITE_COMMENTS_SELECT_MESSAGE = "flamingo:comments-select";
+export const SITE_COMMENTS_HOVER_MESSAGE = "flamingo:comments-hover";
+export const SITE_COMMENTS_DETACHED_MESSAGE = "flamingo:comments-detached";
+export const SITE_COMMENTS_PIN_MODE_MESSAGE = "flamingo:comments-pin-mode";
+export const SITE_COMMENTS_SYNC_MESSAGE = "flamingo:comments-sync";
+export const SITE_COMMENTS_SCROLL_MESSAGE = "flamingo:comments-scroll";
 
 /**
  * Every message a sandboxed page sends its shell carries the page's sandbox base

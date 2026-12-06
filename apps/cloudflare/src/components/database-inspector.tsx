@@ -17,6 +17,7 @@ import {
   Layers,
   ListTree,
   Loader2,
+  MessageSquare,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -41,6 +42,7 @@ import {
   deleteInspectorRecord,
   listCollectionRecords,
   rollbackInspectorCheckpoint,
+  updateInspectorAddons,
   updateInspectorRecord,
   type InspectorOverviewDto,
   type InspectorRecordItem,
@@ -169,9 +171,12 @@ export function DatabaseInspector({
   const deleteRecordFn = useServerFn(deleteInspectorRecord);
   const createCheckpointFn = useServerFn(createInspectorCheckpoint);
   const rollbackCheckpointFn = useServerFn(rollbackInspectorCheckpoint);
+  const updateAddonsFn = useServerFn(updateInspectorAddons);
 
   const db = overview.database;
   const siteBaseUrl = `/sites/${encodeURIComponent(db.tenantId)}/${encodeURIComponent(db.id)}`;
+  const [commentsEnabled, setCommentsEnabled] = useState(Boolean(overview.addons?.comments));
+  const [togglingComments, setTogglingComments] = useState(false);
 
   const [selectedCollection, setSelectedCollection] = useState<string | null>(initialCollection);
   const [records, setRecords] = useState<InspectorRecordItem[]>(initialRecords);
@@ -695,6 +700,33 @@ export function DatabaseInspector({
                 <strong className="text-foreground">{livePresence.length}</strong> online
               </span>
             </div>
+
+            {overview.isDeveloper && (
+              <Button
+                variant={commentsEnabled ? "secondary" : "outline"}
+                size="sm"
+                disabled={togglingComments}
+                onClick={async () => {
+                  const next = !commentsEnabled;
+                  setTogglingComments(true);
+                  try {
+                    const res = await updateAddonsFn({
+                      data: { databaseId: db.id, addons: { comments: next } },
+                    });
+                    if (res.ok) {
+                      setCommentsEnabled(res.addons.comments);
+                      await router.invalidate();
+                    }
+                  } finally {
+                    setTogglingComments(false);
+                  }
+                }}
+                title="Toggle Notion-style text highlights, diagram pins, and live comments on hosted pages"
+              >
+                <MessageSquare className="size-3.5" />
+                <span>Comments: {commentsEnabled ? "On" : "Off"}</span>
+              </Button>
+            )}
 
             <Button variant="outline" size="sm" disabled={refreshing} onClick={refreshAll}>
               <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />

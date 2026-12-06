@@ -10,17 +10,25 @@ import {
   parseCollectionPath,
   parseDocumentPath,
   isReservedPath,
+  isReservedCommentsPath,
   RESERVED_APIS_COLLECTION,
+  RESERVED_COMMENTS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
+  slugifyMentionHandle,
   toFlamingoError,
+  type ActorAgentContext,
   type AgentSessionRecord,
   type AssetIntentRequest,
   type AssetIntentResponse,
   type AuthContext,
   type BatchOperation,
   type CheckpointRecord,
+  type CommentAuthorStamp,
   type CreateSessionInput,
   type ActiveRulesBundle,
+  type DatabaseAddonsConfig,
+  type DatabaseAddonsPatch,
+  type DatabaseAgentInfo,
   type DatabaseRulesBundle,
   type DbRefMarker,
   type EditRecordAssetInput,
@@ -72,6 +80,7 @@ import {
   buildAssetObjectKey,
   buildSafeFts5Query,
   classifyMembershipChange,
+  COMMENTS_RULES_SNIPPET,
   computeQueryHash,
   computeVectorScore,
   DatabaseRules,
@@ -235,6 +244,7 @@ export interface ResolvedSitePage {
   etag: string;
   hideChrome?: boolean;
   themeMode?: PageThemeMode;
+  commentsEnabled?: boolean;
   body?: string;
   r2ObjectKey?: string;
 }
@@ -249,6 +259,8 @@ export interface DatabaseInspectorOverview {
     quotaOpsRemaining: number;
   };
   isDeveloper: boolean;
+  addons: DatabaseAddonsConfig;
+  agents: DatabaseAgentInfo[];
   totalRecords: number;
   collections: Array<{
     path: string;
@@ -376,6 +388,14 @@ export class DatabaseDO extends DurableObject<Env> {
           principal_id TEXT PRIMARY KEY,
           roles_json TEXT NOT NULL,
           updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS _db_agents (
+          agent_id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          handle TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS _rules (
@@ -673,8 +693,13 @@ export class DatabaseDO extends DurableObject<Env> {
     ownerId: string | null;
     /** Opens the database only once the template copy holding this token completes. */
     importToken?: string;
-  }): Promise<{ initialized: true; databaseId: string }> {
+    addons?: DatabaseAddonsPatch;
+    actorAgent?: ActorAgentContext | null;
+  }): Promise<{ initialized: true; databaseId: string; addons: DatabaseAddonsConfig }> {
     const now = new Date().toISOString();
+    const addons: DatabaseAddonsConfig = {
+      comments: Boolean(input.addons?.comments),
+    };
     const [sealKeyJwk, dbKeypair] = await Promise.all([
       generateAes256SealKey(),
       generateEd25519Keypair(),
@@ -685,6 +710,7 @@ export class DatabaseDO extends DurableObject<Env> {
       this.setMetaValue("database_id", input.databaseId);
       this.setMetaValue("name", input.name);
       this.setMetaValue("owner_id", input.ownerId ?? "");
+      this.setMetaValue("addons_json", JSON.stringify(addons));
       this.setMetaValue("seq", "0");
       this.setMetaValue("quota_ops_remaining", "0");
       this.setMetaValue("quota_storage_remaining", "0");
@@ -706,16 +732,20 @@ export class DatabaseDO extends DurableObject<Env> {
         );
       }
 
+      if (input.actorAgent) {
+        this.upsertAgentSync(input.actorAgent, now);
+      }
+
       this.ctx.storage.sql.exec(
         "INSERT OR IGNORE INTO _rules (id, bundle_json, version, updated_at) VALUES (1, ?, 1, ?)",
-        serializeRulesBundle(defaultRulesBundle()),
+        serializeRulesBundle(defaultRulesBundle({ comments: addons.comments })),
         now,
       );
     });
 
     // Request initial quota lease from TenantDO via Workers RPC
     await this.refreshQuotaLease(input.tenantId, input.databaseId, DEFAULT_LEASE_OPS);
-    return { initialized: true, databaseId: input.databaseId };
+    return { initialized: true, databaseId: input.databaseId, addons: this.getAddonsSync() };
   }
 
   async purgeAllData(): Promise<{ purged: true }> {
@@ -739,6 +769,7 @@ export class DatabaseDO extends DurableObject<Env> {
       DELETE FROM _idempotency;
       DELETE FROM _usage_outbox;
       DELETE FROM _db_roles;
+      DELETE FROM _db_agents;
       DELETE FROM _rules;
       DELETE FROM _secrets;
       DELETE FROM _api_connections;
@@ -753,6 +784,295 @@ export class DatabaseDO extends DurableObject<Env> {
     this.socketAuthCache.clear();
     this.cachedRules = null;
     return { purged: true };
+  }
+
+  /* ----------------------------- Database Add-ons & Active Agents ----------------------------- */
+
+  private getAddonsSync(): DatabaseAddonsConfig {
+    const raw = this.getMetaValue("addons_json");
+    if (!raw) return { comments: false };
+    try {
+      const parsed = JSON.parse(raw) as Partial<DatabaseAddonsConfig>;
+      return { comments: Boolean(parsed.comments) };
+    } catch {
+      return { comments: false };
+    }
+  }
+
+  private upsertAgentSync(agent: ActorAgentContext, nowIso = new Date().toISOString()): void {
+    const cleanName = agent.name.trim().slice(0, 80) || "Agent";
+    const handle = slugifyMentionHandle(agent.handle || cleanName);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _db_agents (agent_id, name, handle, kind, last_seen_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(agent_id) DO UPDATE SET
+         name = excluded.name,
+         handle = excluded.handle,
+         kind = excluded.kind,
+         last_seen_at = excluded.last_seen_at`,
+      agent.id,
+      cleanName,
+      handle,
+      agent.kind,
+      nowIso,
+    );
+  }
+
+  private touchAgentFromAuthSync(auth: AuthContext, nowIso = new Date().toISOString()): void {
+    if (auth.actorAgent) {
+      this.upsertAgentSync(auth.actorAgent, nowIso);
+      return;
+    }
+    if (auth.agent) {
+      const name =
+        (typeof auth.agent.name === "string" && auth.agent.name.trim()) ||
+        (typeof auth.claims.agent_name === "string" && auth.claims.agent_name.trim()) ||
+        auth.agent.id;
+      this.upsertAgentSync(
+        {
+          id: auth.agent.id,
+          name,
+          handle: auth.agent.handle || slugifyMentionHandle(name),
+          kind: auth.agent.kind,
+        },
+        nowIso,
+      );
+    }
+  }
+
+  private listAgentsSync(): DatabaseAgentInfo[] {
+    return this.ctx.storage.sql
+      .exec<{
+        agent_id: string;
+        name: string;
+        handle: string;
+        kind: string;
+        last_seen_at: string;
+      }>("SELECT agent_id, name, handle, kind, last_seen_at FROM _db_agents ORDER BY last_seen_at DESC LIMIT 25")
+      .toArray()
+      .map((r) => ({
+        id: r.agent_id,
+        name: r.name,
+        handle: r.handle,
+        kind: r.kind === "coding" ? "coding" : "runtime",
+        lastSeenAt: r.last_seen_at,
+      }));
+  }
+
+  async touchAgent(auth: AuthContext): Promise<{ recorded: boolean }> {
+    this.assertTenant(auth);
+    if (!auth.actorAgent && !auth.agent) return { recorded: false };
+    this.touchAgentFromAuthSync(auth);
+    return { recorded: true };
+  }
+
+  async getAddons(
+    auth: AuthContext,
+  ): Promise<{ addons: DatabaseAddonsConfig; agents: DatabaseAgentInfo[] }> {
+    this.assertTenant(auth);
+    return {
+      addons: this.getAddonsSync(),
+      agents: this.listAgentsSync(),
+    };
+  }
+
+  async setAddons(
+    auth: AuthContext,
+    patch: DatabaseAddonsPatch,
+  ): Promise<{ addons: DatabaseAddonsConfig; rulesVersion: number }> {
+    this.assertTenant(auth);
+    const hydrated = this.hydrateAuth(auth);
+    if (!isDatabaseDeveloper(hydrated)) {
+      throw new FlamingoError(
+        "RULE_DENIED",
+        "Only a database owner/developer can configure database add-ons.",
+      );
+    }
+
+    const now = new Date().toISOString();
+    return this.ctx.storage.transactionSync(() => {
+      this.touchAgentFromAuthSync(hydrated, now);
+      const current = this.getAddonsSync();
+      const next: DatabaseAddonsConfig = {
+        comments: patch.comments !== undefined ? Boolean(patch.comments) : current.comments,
+      };
+      this.setMetaValue("addons_json", JSON.stringify(next));
+
+      let { version, bundle } = this.loadRulesSync();
+      if (next.comments && !bundle.source.includes(RESERVED_COMMENTS_COLLECTION)) {
+        const prepared = prepareRulesBundle({
+          rules: `${bundle.source.trimEnd()}\n${COMMENTS_RULES_SNIPPET}`,
+          indexes: bundle.indexes,
+          unindexedFields: bundle.unindexedFields,
+          fullTextFields: bundle.fullTextFields,
+          vectorFields: bundle.vectorFields,
+        });
+        if (prepared.ok) {
+          version += 1;
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO _rules (id, bundle_json, version, updated_at) VALUES (1, ?, ?, ?)",
+            serializeRulesBundle(prepared.bundle),
+            version,
+            now,
+          );
+          this.setMetaValue("rules_version", String(version));
+          this.cachedRules = { version, bundle: prepared.bundle };
+        }
+      }
+
+      return { addons: next, rulesVersion: version };
+    });
+  }
+
+  async getSiteContext(auth?: AuthContext | null): Promise<{
+    addons: DatabaseAddonsConfig;
+    agents: DatabaseAgentInfo[];
+    currentUser: {
+      uid: string | null;
+      name: string | null;
+      handle: string | null;
+      isOwner: boolean;
+    } | null;
+  }> {
+    const addons = this.getAddonsSync();
+    const agents = this.listAgentsSync();
+    if (!auth || auth.principalType === "anonymous") {
+      return { addons, agents, currentUser: null };
+    }
+    const hydrated = this.hydrateAuth(auth);
+    const meta = this.getMetaOrThrow();
+    const displayName = resolveCallerDisplayName(hydrated);
+    const isOwner =
+      isDatabaseDeveloper(hydrated) || (Boolean(meta.ownerId) && hydrated.uid === meta.ownerId);
+    return {
+      addons,
+      agents,
+      currentUser: {
+        uid: hydrated.uid,
+        name: displayName,
+        handle: displayName ? slugifyMentionHandle(displayName) : null,
+        isOwner,
+      },
+    };
+  }
+
+  private buildCommentAuthorStamp(meta: DbMeta, hydrated: AuthContext): CommentAuthorStamp {
+    const displayName = resolveCallerDisplayName(hydrated) ?? hydrated.uid ?? "Member";
+    const isOwner =
+      isDatabaseDeveloper(hydrated) || (Boolean(meta.ownerId) && hydrated.uid === meta.ownerId);
+    const agentName =
+      hydrated.actorAgent?.name ??
+      hydrated.agent?.name ??
+      (typeof hydrated.claims.agent_name === "string" && hydrated.claims.agent_name.trim()
+        ? hydrated.claims.agent_name.trim()
+        : null);
+    const agentHandle =
+      hydrated.actorAgent?.handle ??
+      hydrated.agent?.handle ??
+      (agentName ? slugifyMentionHandle(agentName) : null);
+    return {
+      id: hydrated.uid ?? "anonymous",
+      name: displayName,
+      handle: slugifyMentionHandle(displayName),
+      type: hydrated.principalType,
+      isOwner,
+      ...(agentName ? { agentName, agentHandle } : {}),
+    };
+  }
+
+  private prepareReservedCommentCreate(
+    meta: DbMeta,
+    hydrated: AuthContext,
+    collectionPath: string,
+    data: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const author = this.buildCommentAuthorStamp(meta, hydrated);
+    const bodyText = typeof data.body === "string" ? data.body : "";
+    const mentions = normalizeMentions(data.mentions, bodyText);
+    const next: Record<string, unknown> = {
+      ...data,
+      author,
+      mentions,
+      reactions: sanitizeReactionsMap(data.reactions),
+    };
+    if (collectionPath === RESERVED_COMMENTS_COLLECTION) {
+      const status = data.status === "resolved" ? "resolved" : "open";
+      next.status = status;
+      if (status === "resolved") {
+        next.resolvedBy = author;
+        next.resolvedAt = new Date().toISOString();
+      } else {
+        next.resolvedBy = null;
+        next.resolvedAt = null;
+      }
+    }
+    return next;
+  }
+
+  private prepareReservedCommentUpdate(
+    meta: DbMeta,
+    hydrated: AuthContext,
+    current: RecordEnvelope,
+    nextData: Record<string, unknown>,
+    nowIso: string,
+  ): Record<string, unknown> {
+    const isThreadRoot = current.collection === RESERVED_COMMENTS_COLLECTION;
+    const isCreator = Boolean(hydrated.uid && current.ownerId && hydrated.uid === current.ownerId);
+    const isDev = isDatabaseDeveloper(hydrated);
+
+    if (!isCreator && !isDev) {
+      const protectedTextFields = isThreadRoot
+        ? (["body", "anchor", "route"] as const)
+        : (["body"] as const);
+      for (const field of protectedTextFields) {
+        if (JSON.stringify(current.data[field]) !== JSON.stringify(nextData[field])) {
+          throw new FlamingoError(
+            "RULE_DENIED",
+            `Only the comment author or database owner can edit '${field}' on '${current.path}'. Other org members may react${isThreadRoot ? " or resolve/reopen the thread" : ""}.`,
+            { details: { path: current.path, field } },
+          );
+        }
+      }
+    }
+
+    const sanitized: Record<string, unknown> = {
+      ...nextData,
+      author: current.data.author ?? this.buildCommentAuthorStamp(meta, hydrated),
+      reactions: mergeReactionsSafely(
+        current.data.reactions,
+        nextData.reactions,
+        hydrated.uid,
+        isDev,
+      ),
+    };
+
+    if (typeof sanitized.body === "string") {
+      const bodyChanged = sanitized.body !== current.data.body;
+      const mentionsUnchanged =
+        JSON.stringify(sanitized.mentions) === JSON.stringify(current.data.mentions);
+      if (bodyChanged && mentionsUnchanged) {
+        sanitized.mentions = normalizeMentions(undefined, sanitized.body);
+      } else {
+        sanitized.mentions = normalizeMentions(sanitized.mentions, sanitized.body);
+      }
+    }
+
+    if (isThreadRoot) {
+      const prevStatus = current.data.status === "resolved" ? "resolved" : "open";
+      const nextStatus = sanitized.status === "resolved" ? "resolved" : "open";
+      sanitized.status = nextStatus;
+      if (nextStatus === "resolved" && prevStatus !== "resolved") {
+        sanitized.resolvedBy = this.buildCommentAuthorStamp(meta, hydrated);
+        sanitized.resolvedAt = nowIso;
+      } else if (nextStatus === "open" && prevStatus !== "open") {
+        sanitized.resolvedBy = null;
+        sanitized.resolvedAt = null;
+      } else {
+        sanitized.resolvedBy = current.data.resolvedBy ?? null;
+        sanitized.resolvedAt = current.data.resolvedAt ?? null;
+      }
+    }
+    return sanitized;
   }
 
   /* ----------------------------- Cross-Database References ($dbRef) ----------------------------- */
@@ -1437,6 +1757,8 @@ export class DatabaseDO extends DurableObject<Env> {
         quotaOpsRemaining: meta.quotaOpsRemaining,
       },
       isDeveloper: isDev,
+      addons: this.getAddonsSync(),
+      agents: this.listAgentsSync(),
       totalRecords,
       collections,
       activePresence,
@@ -2736,7 +3058,10 @@ export class DatabaseDO extends DurableObject<Env> {
     await this.ensureQuota(meta, 1);
 
     const nowIso = new Date().toISOString();
-    const withTimestamps = resolveInlineServerTimestamps(rawData, nowIso);
+    const preparedRawData = isReservedCommentsPath(col.collectionPath)
+      ? this.prepareReservedCommentCreate(meta, hydrated, col.collectionPath, rawData)
+      : rawData;
+    const withTimestamps = resolveInlineServerTimestamps(preparedRawData, nowIso);
     const withDbRefs = await this.resolveDbRefsForWrite(meta, withTimestamps, nowIso);
     const withSecretsData = await processIdentityFieldsForWrite(withDbRefs, {
       mintForField: (fieldPath) =>
@@ -2821,6 +3146,7 @@ export class DatabaseDO extends DurableObject<Env> {
       );
       this.adjustAssetRefCountsSync(hydrated, assetIds, []);
       this.chargeUsageSync(hydrated, "op.write", 1);
+      this.touchAgentFromAuthSync(hydrated, nowIso);
 
       const created: RecordEnvelope = {
         id,
@@ -2947,7 +3273,9 @@ export class DatabaseDO extends DurableObject<Env> {
         );
       }
 
-      const nextData = resolvedNextData;
+      const nextData = isReservedCommentsPath(parsedDoc.collectionPath)
+        ? this.prepareReservedCommentUpdate(meta, hydrated, current, resolvedNextData, nowIso)
+        : resolvedNextData;
       const nextJson = JSON.stringify(nextData);
       if (new TextEncoder().encode(nextJson).byteLength > MAX_DOCUMENT_BYTES) {
         throw new FlamingoError("DOCUMENT_TOO_LARGE", "Updated document JSON exceeds 1 MiB limit.");
@@ -2988,6 +3316,7 @@ export class DatabaseDO extends DurableObject<Env> {
       const removed = [...oldAssets].filter((a) => !newAssets.has(a));
       this.adjustAssetRefCountsSync(hydrated, added, removed);
       this.chargeUsageSync(hydrated, "op.write", 1);
+      this.touchAgentFromAuthSync(hydrated, nowIso);
 
       const updated: RecordEnvelope = {
         ...current,
@@ -3964,6 +4293,8 @@ export class DatabaseDO extends DurableObject<Env> {
     const hideChrome = data.hideChrome === true;
     const themeMode: PageThemeMode | undefined =
       data.theme === "none" || data.theme === "flamingo" ? data.theme : undefined;
+    const addons = this.getAddonsSync();
+    const commentsEnabled = addons.comments && data.comments !== false;
 
     // Serve R2-backed $asset if present
     const assetObj = data.asset as { $asset?: string } | undefined;
@@ -3985,6 +4316,7 @@ export class DatabaseDO extends DurableObject<Env> {
         etag,
         ...(hideChrome ? { hideChrome: true } : {}),
         ...(themeMode ? { themeMode } : {}),
+        ...(commentsEnabled ? { commentsEnabled: true } : {}),
         r2ObjectKey: assetRow.object_key,
       };
     }
@@ -4001,6 +4333,7 @@ export class DatabaseDO extends DurableObject<Env> {
       etag,
       ...(hideChrome ? { hideChrome: true } : {}),
       ...(themeMode ? { themeMode } : {}),
+      ...(commentsEnabled ? { commentsEnabled: true } : {}),
       body: typeof data.body === "string" ? data.body : "",
     };
   }
@@ -5258,4 +5591,76 @@ function serializeRulesBundle(bundle: PreparedRulesBundle): string {
 
 function formatDiagnostic(d: { message: string; line?: number; column?: number }): string {
   return d.line ? `${d.message} (line ${d.line}, column ${d.column})` : d.message;
+}
+
+function resolveCallerDisplayName(auth: AuthContext): string | null {
+  if (auth.principalType === "agent") {
+    const agentName =
+      auth.agent?.name ??
+      auth.actorAgent?.name ??
+      (typeof auth.claims.agent_name === "string" ? auth.claims.agent_name : null);
+    if (agentName && agentName.trim()) return agentName.trim();
+  }
+  const claimName =
+    (typeof auth.claims.name === "string" && auth.claims.name.trim()) ||
+    (typeof auth.claims.preferred_username === "string" && auth.claims.preferred_username.trim()) ||
+    (typeof auth.claims.email === "string" && auth.claims.email.trim()) ||
+    null;
+  if (claimName) return claimName;
+  if (auth.actorAgent?.name) return auth.actorAgent.name;
+  return auth.uid;
+}
+
+const MENTION_TOKEN_RE = /(?:^|[\s(])@([a-zA-Z0-9][a-zA-Z0-9_.-]{0,47})/g;
+
+function normalizeMentions(explicit: unknown, body: string): string[] {
+  const found = new Set<string>();
+  if (Array.isArray(explicit)) {
+    for (const item of explicit) {
+      if (typeof item === "string" && item.trim()) {
+        found.add(slugifyMentionHandle(item));
+      }
+    }
+  }
+  let match: RegExpExecArray | null;
+  MENTION_TOKEN_RE.lastIndex = 0;
+  while ((match = MENTION_TOKEN_RE.exec(body)) !== null) {
+    const token = match[1];
+    if (token) found.add(slugifyMentionHandle(token));
+  }
+  return [...found];
+}
+
+function sanitizeReactionsMap(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string[]> = {};
+  for (const [emoji, users] of Object.entries(raw as Record<string, unknown>)) {
+    const key = emoji.trim().slice(0, 32);
+    if (!key || !Array.isArray(users)) continue;
+    const cleanUsers = [
+      ...new Set(users.filter((u): u is string => typeof u === "string" && u.trim().length > 0)),
+    ];
+    if (cleanUsers.length > 0) out[key] = cleanUsers;
+  }
+  return out;
+}
+
+function mergeReactionsSafely(
+  prevRaw: unknown,
+  nextRaw: unknown,
+  callerUid: string | null,
+  isDev: boolean,
+): Record<string, string[]> {
+  const prev = sanitizeReactionsMap(prevRaw);
+  const next = sanitizeReactionsMap(nextRaw);
+  if (isDev || !callerUid) return next;
+  const merged: Record<string, string[]> = {};
+  const allEmojis = new Set([...Object.keys(prev), ...Object.keys(next)]);
+  for (const emoji of allEmojis) {
+    const prevOthers = (prev[emoji] ?? []).filter((u) => u !== callerUid);
+    const callerWants = (next[emoji] ?? []).includes(callerUid);
+    const list = callerWants ? [...prevOthers, callerUid] : prevOthers;
+    if (list.length > 0) merged[emoji] = list;
+  }
+  return merged;
 }

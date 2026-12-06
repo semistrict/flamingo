@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   AssetTextEditSchema,
   BatchOperationSchema,
+  DatabaseAddonsPatchSchema,
   DatabaseRulesBundleSchema,
   FlamingoError,
   FullTextSearchSchema,
@@ -82,15 +83,33 @@ export const FLAMINGO_COMMANDS = [
     name: "database_create",
     title: "Create Database",
     description:
-      "Provision a new isolated database in the organization. Pass `template` (a template slug such as `agent-board`, or `<orgId>/<databaseId>` from templates_list) to copy that template's rules, settings, documents and assets into it; `name` then defaults to the template's title. Pass your own `id` to make retries safe: an existing `id` returns that database unchanged.",
+      "Provision a new isolated database in the organization. Pass `template` (a template slug such as `agent-board`, or `<orgId>/<databaseId>` from templates_list) to copy that template's rules, settings, documents and assets into it; `name` then defaults to the template's title. Pass `addons: { comments: true }` to enable live Notion-style page comments & diagram pins. Pass your own `id` to make retries safe: an existing `id` returns that database unchanged.",
     requiredScopes: ["db:manage"],
     input: z.object({
       name: z.string().min(1).max(64).optional(),
       id: z.string().min(1).max(64).optional(),
       template: z.string().min(1).optional(),
+      addons: DatabaseAddonsPatchSchema.optional(),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     run: (backend, auth, input) => backend.databaseCreate(auth, input),
+  }),
+
+  defineCommand({
+    name: "database_addons",
+    title: "Configure Database Add-ons",
+    description:
+      "Inspect or toggle built-in database add-ons (e.g. `addons: { comments: true }` for live Notion-style text highlights, diagram/visual pins, one-level replies, any-emoji reactions, and `@agent` mentions backed by `flamingo:comments`). Omit `addons` to read active add-ons and recorded agent handles.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      databaseId,
+      addons: DatabaseAddonsPatchSchema.optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: async (backend, auth, input): Promise<unknown> =>
+      input.addons
+        ? backend.databaseAddonsSet(auth, { databaseId: input.databaseId, addons: input.addons })
+        : backend.databaseAddonsGet(auth, { databaseId: input.databaseId }),
   }),
 
   defineCommand({

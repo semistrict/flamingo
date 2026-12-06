@@ -83,7 +83,13 @@ export async function createDatabase(env: Env, caller: AuthContext, input: Creat
   if (!name) {
     throw new FlamingoError("INVALID_QUERY", "Database 'name' is required (or pass a 'template' to copy).");
   }
-  return env.ORG_DO.getByName(doNames.org(caller.tenantId)).createDatabase({ name, id: input.id, ownerId: caller.uid });
+  return env.ORG_DO.getByName(doNames.org(caller.tenantId)).createDatabase({
+    name,
+    id: input.id,
+    ownerId: caller.uid,
+    addons: input.addons,
+    actorAgent: caller.actorAgent ?? null,
+  });
 }
 
 /**

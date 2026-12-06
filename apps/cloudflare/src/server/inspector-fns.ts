@@ -7,6 +7,9 @@ import {
   toFlamingoError,
   type ActiveRulesBundle,
   type AssetTextEdit,
+  type DatabaseAddonsConfig,
+  type DatabaseAddonsPatch,
+  type DatabaseAgentInfo,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
   type EditRecordAssetResult,
@@ -51,6 +54,8 @@ export interface InspectorOverviewDto {
     quotaOpsRemaining: number;
   };
   isDeveloper: boolean;
+  addons: DatabaseAddonsConfig;
+  agents: DatabaseAgentInfo[];
   totalRecords: number;
   collections: Array<{
     path: string;
@@ -260,6 +265,8 @@ export const getInspectorState = createServerFn({ method: "GET" })
         overview: {
           database: rawOverview.database,
           isDeveloper: rawOverview.isDeveloper,
+          addons: rawOverview.addons ?? { comments: false },
+          agents: rawOverview.agents ?? [],
           totalRecords: rawOverview.totalRecords,
           collections: sortedCollections,
           activePresence: rawOverview.activePresence,
@@ -632,6 +639,30 @@ export const editInspectorAsset = createServerFn({ method: "POST" })
           replacements: res.replacements,
           deduplicated: res.deduplicated,
         };
+      } catch (err) {
+        return { ok: false, error: formatErr(err) };
+      }
+    },
+  );
+
+export const updateInspectorAddons = createServerFn({ method: "POST" })
+  .validator((input: { databaseId: string; addons: DatabaseAddonsPatch }) => input)
+  .handler(
+    async ({
+      data,
+    }): Promise<
+      { ok: true; addons: DatabaseAddonsConfig; rulesVersion: number } | { ok: false; error: string }
+    > => {
+      try {
+        const { auth, dbStub } = await requireInspectorContext(data.databaseId);
+        if (!auth || !dbStub) {
+          return { ok: false, error: "Sign in with Bouncer to configure database add-ons." };
+        }
+        const res = (await dbStub.setAddons(auth, data.addons)) as unknown as {
+          addons: DatabaseAddonsConfig;
+          rulesVersion: number;
+        };
+        return { ok: true, addons: res.addons, rulesVersion: res.rulesVersion };
       } catch (err) {
         return { ok: false, error: formatErr(err) };
       }

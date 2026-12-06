@@ -79,12 +79,19 @@ describe("@flamingo/protocol", () => {
       segments: ["flamingo:pages", "pg_1"],
     });
     expect(() => parseCollectionPath("flamingo:secrets")).toThrow(
-      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis).",
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis, flamingo:comments).",
     );
     expect(() => parseCollectionPath("users/u1/flamingo:pages")).toThrow(
-      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis).",
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis, flamingo:comments).",
     );
     expect(parseCollectionPath("flamingo:apis").collectionPath).toBe("flamingo:apis");
+    expect(parseCollectionPath("flamingo:comments").collectionPath).toBe("flamingo:comments");
+    expect(parseDocumentPath("flamingo:comments/thr_1/replies/rep_1").collectionPath).toBe(
+      "flamingo:comments/thr_1/replies",
+    );
+    expect(() => parseCollectionPath("flamingo:comments/thr_1/replies/rep_1/replies")).toThrow(
+      "Only one level of 'replies'",
+    );
     expect(() => parseCollectionPath("crm:")).toThrow("Invalid collection segment 'crm:'");
     expect(() => parseCollectionPath("a:b:c")).toThrow("Invalid collection segment 'a:b:c'");
     expect(() => parseDocumentPath("posts/a:b")).toThrow("Invalid document ID 'a:b'");

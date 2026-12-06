@@ -232,6 +232,52 @@ export interface AgentContext {
   id: string;
   kind: "coding" | "runtime";
   scopes: string[];
+  name?: string | null;
+  handle?: string | null;
+}
+
+/**
+ * Identity of an agent acting directly or on behalf of an authenticated user (e.g. an
+ * interactive coding agent connected over OAuth 2.1 `/mcp`).
+ */
+export interface ActorAgentContext {
+  id: string;
+  name: string;
+  handle: string;
+  kind: "coding" | "runtime";
+}
+
+/* ----------------------------- Database Add-ons & Agents ----------------------------- */
+
+export const DatabaseAddonNameSchema = z.enum(["comments"]);
+export type DatabaseAddonName = z.infer<typeof DatabaseAddonNameSchema>;
+
+export const DatabaseAddonsConfigSchema = z.object({
+  comments: z.boolean().default(false),
+});
+export type DatabaseAddonsConfig = z.infer<typeof DatabaseAddonsConfigSchema>;
+
+export const DatabaseAddonsPatchSchema = z.object({
+  comments: z.boolean().optional(),
+});
+export type DatabaseAddonsPatch = z.infer<typeof DatabaseAddonsPatchSchema>;
+
+export interface DatabaseAgentInfo {
+  id: string;
+  name: string;
+  handle: string;
+  kind: "coding" | "runtime";
+  lastSeenAt: string;
+}
+
+export interface CommentAuthorStamp {
+  id: string;
+  name: string;
+  handle: string | null;
+  type: PrincipalType;
+  isOwner: boolean;
+  agentName?: string | null;
+  agentHandle?: string | null;
 }
 
 export interface MemberContext {
@@ -263,6 +309,8 @@ export interface AuthContext {
   /** Database-scoped roles (e.g. 'owner', 'developer', 'editor', 'viewer') within the target DatabaseDO. */
   dbRoles: string[];
   agent: AgentContext | null;
+  /** Optional active agent metadata (populated for both headless agents and interactive MCP coding agents). */
+  actorAgent?: ActorAgentContext | null;
   session: Pick<AgentSessionRecord, "id" | "agentId" | "participants" | "status"> | null;
   claims: Record<string, unknown>;
   scopes: string[];
@@ -765,6 +813,7 @@ export interface CreateDatabaseInput {
   name?: string;
   id?: string;
   template?: string;
+  addons?: DatabaseAddonsPatch;
 }
 
 export interface DatabaseTemplateInfo {

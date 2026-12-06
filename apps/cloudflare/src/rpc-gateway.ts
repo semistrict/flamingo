@@ -11,6 +11,7 @@ import {
   type BatchOperation,
   type CheckpointRecord,
   type CreateSessionInput,
+  type DatabaseAddonsPatch,
   type DatabaseAdminRpcApi,
   type DatabaseMeta,
   type DatabaseRpcApi,
@@ -118,6 +119,14 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
 
   rollback(checkpointId: string) {
     return rpcGuard(() => this.stub().rollbackToCheckpoint(this.auth, checkpointId));
+  }
+
+  getAddons() {
+    return rpcGuard(() => this.stub().getAddons(this.auth));
+  }
+
+  setAddons(patch: DatabaseAddonsPatch) {
+    return rpcGuard(() => this.stub().setAddons(this.auth, patch));
   }
 }
 

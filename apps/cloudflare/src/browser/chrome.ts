@@ -288,6 +288,8 @@ export function mountChrome(opts: { databaseName: string; databaseId: string; re
   left.append(brand, el("span", "sep", "/"), dbPill);
 
   const right = el("div", "right");
+  const actionsSlot = document.createElement("slot");
+  actionsSlot.name = "actions";
   const presenceBtn = el("button", "presence-btn");
   presenceBtn.type = "button";
   presenceBtn.setAttribute("aria-haspopup", "true");
@@ -297,7 +299,7 @@ export function mountChrome(opts: { databaseName: string; databaseId: string; re
   const labelEl = el("span", "label", "Presence…");
   presenceBtn.append(dot, avatarsEl, labelEl);
   const popover = el("div", "popover");
-  right.append(presenceBtn, popover);
+  right.append(actionsSlot, presenceBtn, popover);
   bar.append(left, right);
   shadow.append(style, bar);
   document.body.prepend(host);
@@ -400,6 +402,7 @@ export function mountChrome(opts: { databaseName: string; databaseId: string; re
         status = "live";
         viewers = msg.viewers;
         selfId = msg.selfId ?? null;
+        window.dispatchEvent(new CustomEvent("flamingo:presence", { detail: { viewers, selfId } }));
         render();
       }
     });

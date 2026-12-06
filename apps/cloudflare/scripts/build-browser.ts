@@ -9,6 +9,7 @@ import { build, type InlineConfig } from "vite";
 const entries: Array<{ entry: string; fileName: string; format: "iife" | "es" }> = [
   { entry: "src/browser/shell.ts", fileName: "shell.js", format: "iife" },
   { entry: "src/browser/client.ts", fileName: "client.js", format: "es" },
+  { entry: "src/browser/comments-frame.ts", fileName: "comments-frame.js", format: "iife" },
 ];
 
 for (const [i, { entry, fileName, format }] of entries.entries()) {

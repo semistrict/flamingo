@@ -9,6 +9,9 @@ import type {
   BatchOperation,
   CreateDatabaseInput,
   CreateSessionInput,
+  DatabaseAddonsConfig,
+  DatabaseAddonsPatch,
+  DatabaseAgentInfo,
   DatabaseRulesBundle,
   EditRecordAssetInput,
   EditRecordAssetResult,
@@ -32,6 +35,7 @@ export interface DatabaseMeta {
   name: string;
   ownerId: string | null;
   createdAt: string;
+  addons?: DatabaseAddonsConfig;
 }
 
 export interface OrgOverview {
@@ -77,6 +81,8 @@ export interface DatabaseAdminRpcApi {
   listRoles(): Promise<Array<{ principalId: string; roles: string[] }>>;
   checkpoint(label?: string): Promise<CheckpointRecord>;
   rollback(checkpointId: string): Promise<{ restored: true; checkpointId: string; bookmark: string }>;
+  getAddons(): Promise<{ addons: DatabaseAddonsConfig; agents: DatabaseAgentInfo[] }>;
+  setAddons(patch: DatabaseAddonsPatch): Promise<{ addons: DatabaseAddonsConfig; rulesVersion: number }>;
 }
 
 /** Capability scoped to a single DatabaseDO for the authenticated caller. */

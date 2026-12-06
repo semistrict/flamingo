@@ -1,4 +1,4 @@
-import type { SiteViewer } from "@flamingo/protocol";
+import type { DatabaseAgentInfo, SiteViewer } from "@flamingo/protocol";
 
 /** Configuration the Worker embeds in a site's shell page for the shell script (`/__flamingo/shell.js`). */
 export interface ShellConfig {
@@ -6,8 +6,14 @@ export interface ShellConfig {
   databaseId: string;
   databaseName: string;
   viewer: SiteViewer;
+  /** Whether the viewer holds database owner/developer privileges. */
+  viewerIsOwner?: boolean;
   /** Show the Flamingo top bar (database link, live presence). */
   chrome: boolean;
+  /** Enable the built-in Notion-style comments & visual pins overlay. */
+  comments?: boolean;
+  /** Active database agents exposed for `@` mention autocomplete. */
+  agents?: DatabaseAgentInfo[];
   /** `/sites/<tenantId>/<databaseId>`: the address-bar base of the site. */
   siteBase: string;
   /** `/sandbox/<token>`: where the sandboxed page's files are served. */

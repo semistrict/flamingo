@@ -6,6 +6,9 @@ import type {
   BatchOperation,
   CheckpointRecord,
   CreateDatabaseInput,
+  DatabaseAddonsConfig,
+  DatabaseAddonsPatch,
+  DatabaseAgentInfo,
   DatabaseMeta,
   DatabaseRulesBundle,
   DatabaseTemplateInfo,
@@ -44,6 +47,14 @@ export interface FlamingoBackend {
   orgThemeGet(auth: AuthContext): Promise<ResolvedOrgTheme>;
   orgThemeSet(auth: AuthContext, input: { theme: OrgThemeInput | null }): Promise<ResolvedOrgTheme>;
   databaseCreate(auth: AuthContext, input: CreateDatabaseInput): Promise<DatabaseMeta>;
+  databaseAddonsGet(
+    auth: AuthContext,
+    input: { databaseId: string },
+  ): Promise<{ addons: DatabaseAddonsConfig; agents: DatabaseAgentInfo[] }>;
+  databaseAddonsSet(
+    auth: AuthContext,
+    input: { databaseId: string; addons: DatabaseAddonsPatch },
+  ): Promise<{ addons: DatabaseAddonsConfig; rulesVersion: number }>;
   templatesList(auth: AuthContext): Promise<DatabaseTemplateInfo[]>;
   databaseTemplateSet(
     auth: AuthContext,

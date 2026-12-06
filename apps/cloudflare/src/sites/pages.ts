@@ -13,7 +13,7 @@ import {
 import type { Env } from "../env.ts";
 import type { ResolvedSitePage } from "../dos/database-do.ts";
 import { jsonError } from "../http.ts";
-import { SHELL_SCRIPT_URL } from "./bundles.ts";
+import { COMMENTS_FRAME_SCRIPT_URL, SHELL_SCRIPT_URL } from "./bundles.ts";
 import { mintSandboxToken, readSandboxToken } from "./sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp, SITE_SANDBOX_FLAGS } from "./security.ts";
 import {
@@ -104,12 +104,20 @@ async function serveShell(
 
   const siteBase = `/sites/${encodeURIComponent(site.tenantId)}/${encodeURIComponent(site.databaseId)}`;
   const apiBase = `/v1/tenants/${encodeURIComponent(site.tenantId)}/dbs/${encodeURIComponent(site.databaseId)}`;
+  const siteCtx = page.commentsEnabled
+    ? await databaseStub(env, site.tenantId, site.databaseId)
+        .getSiteContext(auth)
+        .catch(() => ({ addons: { comments: true }, agents: [], currentUser: null }))
+    : null;
   const config: ShellConfig = {
     tenantId: site.tenantId,
     databaseId: site.databaseId,
     databaseName: page.databaseName,
     viewer: viewerOf(auth, session?.name ?? null),
+    viewerIsOwner: Boolean(siteCtx?.currentUser?.isOwner),
     chrome: !page.hideChrome && !previewHideChrome,
+    comments: Boolean(page.commentsEnabled) && !previewHideChrome,
+    agents: siteCtx?.agents ?? [],
     siteBase,
     sandboxBase,
     apiBase,
@@ -190,7 +198,10 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   const inject = isHtml(page.contentType);
   const themeMode: PageThemeMode = page.themeMode ?? "inherit";
   const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
-  const etag = inject ? page.etag.replace(/"$/, `-sandbox2-${themeTag}"`) : page.etag;
+  const injectComments = inject && Boolean(page.commentsEnabled);
+  const etag = inject
+    ? page.etag.replace(/"$/, `-sandbox2-${themeTag}${injectComments ? "-comments1" : ""}"`)
+    : page.etag;
   headers.set("ETag", etag);
   headers.set("Cache-Control", page.cacheControl);
   if (request.headers.get("If-None-Match") === etag) {
@@ -214,7 +225,7 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
     const sandboxBase = `/sandbox/${token}`;
     const siteBase = `/sites/${encodeURIComponent(sandbox.tenantId)}/${encodeURIComponent(sandbox.databaseId)}`;
     const themeMarkup = renderSiteThemeHeadMarkup(themeState.record, themeMode);
-    body = injectSandboxBootstrap(body, { siteBase, sandboxBase }, themeMarkup);
+    body = injectSandboxBootstrap(body, { siteBase, sandboxBase, comments: injectComments }, themeMarkup);
   }
   return new Response(body, { headers });
 }
@@ -227,9 +238,12 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
  */
 export function injectSandboxBootstrap(
   html: string,
-  bases: { siteBase: string; sandboxBase: string },
+  bases: { siteBase: string; sandboxBase: string; comments?: boolean },
   themeMarkup = "",
 ): string {
+  const commentsTag = bases.comments
+    ? `<script src="${COMMENTS_FRAME_SCRIPT_URL}" defer></script>`
+    : "";
   const script = `<script>(() => {
   const SITE_BASE = ${JSON.stringify(bases.siteBase)};
   const SANDBOX_BASE = ${JSON.stringify(bases.sandboxBase)};
@@ -284,7 +298,7 @@ export function injectSandboxBootstrap(
     const title = document.querySelector("title");
     if (title) new MutationObserver(report).observe(title, { childList: true, characterData: true, subtree: true });
   });
-})();</script>`;
+})();</script>${commentsTag}`;
   const injected = `${themeMarkup}${script}`;
   const scan = blankNonMarkup(html);
   const head = /<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);
