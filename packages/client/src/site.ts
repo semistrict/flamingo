@@ -11,7 +11,48 @@ import {
   type SiteViewer,
 } from "@flamingo/protocol";
 import { FlamingoClient } from "./client.ts";
+import type { FlamingoCacheStorage } from "./cache.ts";
 import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type TenantHandle } from "./transport.ts";
+
+/**
+ * Cache adapter forwarding to the shell's scoped IndexedDB over the Cap'n Web `MessagePort`.
+ * Fails open (returns null / no-ops) if the shell does not expose cache methods.
+ */
+class BridgeCacheStorage implements FlamingoCacheStorage {
+  constructor(private readonly bridge: RpcStub<SiteBridgeApi>) {}
+
+  async get(key: string): Promise<string | null> {
+    try {
+      return await this.bridge.cacheGet(key);
+    } catch {
+      return null;
+    }
+  }
+
+  async set(key: string, value: string): Promise<void> {
+    try {
+      await this.bridge.cacheSet(key, value);
+    } catch {
+      // Best-effort cache.
+    }
+  }
+
+  async delete(key: string): Promise<void> {
+    try {
+      await this.bridge.cacheDelete(key);
+    } catch {
+      // Best-effort cache.
+    }
+  }
+
+  async clear(): Promise<void> {
+    try {
+      await this.bridge.cacheClear();
+    } catch {
+      // Best-effort cache.
+    }
+  }
+}
 
 /**
  * Hosted pages (`flamingo:pages`) run in a sandbox without network access; their shell page is
@@ -19,7 +60,11 @@ import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type Te
  * the shell acts as the person viewing the page, within this one database.
  */
 export class BridgeTransport implements FlamingoTransport {
-  constructor(private readonly bridge: RpcStub<SiteBridgeApi>) {}
+  readonly cache: FlamingoCacheStorage;
+
+  constructor(private readonly bridge: RpcStub<SiteBridgeApi>) {
+    this.cache = new BridgeCacheStorage(bridge);
+  }
 
   async withDatabase<T>(fn: (db: DatabaseHandle) => Promise<T>): Promise<T> {
     const db = this.bridge.database();

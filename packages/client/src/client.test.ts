@@ -167,10 +167,14 @@ describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
       },
     );
     const ws2 = MockWebSocket.instances[1]!;
+    ws2.emit("open");
+    await Promise.resolve();
+    await Promise.resolve();
+    const sub2Frame = JSON.parse(ws2.sent[1]!) as { subId: string };
     ws2.emit("message", {
       data: JSON.stringify({
         op: "overflow",
-        subId: "sub_x",
+        subId: sub2Frame.subId,
         seq: 120,
         skipped: 99,
         reason: "backlog_expired",

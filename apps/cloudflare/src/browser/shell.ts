@@ -30,6 +30,7 @@ import {
 } from "../sites/shell-config.ts";
 import { mountChrome, type ChromeHandle } from "./chrome.ts";
 import { mountExtensionsHost, type ExtensionsHostHandle } from "./extensions-host.ts";
+import { createScopedShellCache } from "./cache.ts";
 import { promptOpenLink } from "./link-prompt.ts";
 
 /**
@@ -50,6 +51,7 @@ const http = new HttpTransport({
   databaseId: config.databaseId,
   mode: "site",
 });
+const shellCache = createScopedShellCache(config.tenantId, config.databaseId, config.viewer.uid);
 
 /** Cap'n Web errors carry only a message: send the canonical envelope as JSON, as the server does. */
 async function guard<T>(fn: () => Promise<T>): Promise<T> {
@@ -205,6 +207,22 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
+  cacheGet(key: string): Promise<string | null> {
+    return shellCache.get(key);
+  }
+
+  cacheSet(key: string, value: string): Promise<void> {
+    return shellCache.set(key, value);
+  }
+
+  cacheDelete(key: string): Promise<void> {
+    return shellCache.delete(key);
+  }
+
+  cacheClear(): Promise<void> {
+    return shellCache.clear();
   }
 
   disconnectApi(apiId: string): Promise<void> {

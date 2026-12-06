@@ -94,6 +94,14 @@ export interface SiteBridgeApi {
   disconnectApi(apiId: string): Promise<void>;
   /** Save bytes as a file (sandboxed pages cannot start downloads themselves). */
   download(bytes: Uint8Array, filename: string, mimeType: string): Promise<void>;
+  /**
+   * Scoped persistent cache backed by IndexedDB in the shell, partitioned strictly by
+   * `(tenantId, databaseId, viewer.uid)` with a per-database LRU byte cap.
+   */
+  cacheGet(key: string): Promise<string | null>;
+  cacheSet(key: string, value: string): Promise<void>;
+  cacheDelete(key: string): Promise<void>;
+  cacheClear(): Promise<void>;
 }
 
 /** One console message recorded while rendering a page preview. */

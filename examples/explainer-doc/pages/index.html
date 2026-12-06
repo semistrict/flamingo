@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RFC-014: Reactive LiveQuery &amp; Multiplexed Sync</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="layout">
+      <aside class="toc" aria-label="Table of contents">
+        <p class="toc-title">On this page</p>
+        <ul>
+          <li><a href="#overview">1. Overview</a></li>
+          <li><a href="#topology">2. System Topology</a></li>
+          <li><a href="#protocol">3. Sync &amp; Catch-Up Sequence</a></li>
+          <li><a href="#lifecycle">4. LiveQuery State Machine</a></li>
+          <li><a href="#guarantees">5. Guarantees &amp; Limits</a></li>
+          <li><a href="#readiness">6. Rollout Checklist</a></li>
+          <li><a href="#signoffs">7. Reviewer Sign-Offs</a></li>
+          <li><a href="#questions">8. Open Questions</a></li>
+        </ul>
+        <div class="sync-pill" id="sync-pill" data-status="connecting">
+          <span class="sync-dot"></span>
+          <span id="sync-label">Connecting…</span>
+        </div>
+      </aside>
+
+      <article>
+        <header class="doc-header">
+          <div class="meta-row">
+            <span class="badge primary" id="rfc-code">RFC-014</span>
+            <span class="badge" id="rfc-status">In Review</span>
+            <span id="rfc-meta">Platform Architecture · Target 2026-Q4 · v1.3</span>
+          </div>
+          <h1>Reactive LiveQuery &amp; Multiplexed Sync Architecture</h1>
+          <p class="lead">
+            How sandboxed pages subscribe to live database changes through a single multiplexed
+            WebSocket with atomic snapshots, per-subscriber Security Rules, and gapless reconnects.
+          </p>
+          <div class="callout">
+            <strong>Living Document</strong>
+            This explainer is standard HTML + Mermaid diagrams hosted in <code>flamingo:pages</code>.
+            Only the rollout checklist, sign-offs, and Q&amp;A at the bottom are wired to
+            <code>collection.live()</code> — zero frontend framework required.
+          </div>
+        </header>
+
+        <section id="overview">
+          <h2>1. Overview</h2>
+          <p>
+            Hosted pages execute inside an opaque-origin sandbox with <code>connect-src 'none'</code>.
+            They cannot read cookies or open network connections directly. Instead, every page talks to
+            its parent Flamingo shell over a dedicated <code>MessageChannel</code> port using Cap'n Web RPC.
+          </p>
+          <p>
+            On the client, <code>collection.live()</code> wraps the raw 5-event LiveQuery protocol
+            (<code>create</code>, <code>update</code>, <code>delete</code>, <code>enter</code>,
+            <code>leave</code>) into a materialized, ordered view. Under the hood, the shell multiplexes
+            all active subscriptions for a page onto a single hibernating WebSocket connected to
+            <code>DatabaseDO</code>.
+          </p>
+        </section>
+
+        <section id="topology">
+          <h2>2. System Topology</h2>
+          <p>
+            A single browser tab may watch multiple collections (status metadata, checklists, comments).
+            All of them share one <code>MessagePort</code> into the shell and one WebSocket into the
+            database actor:
+          </p>
+          <figure class="diagram-card">
+            <pre class="mermaid">
+flowchart LR
+  subgraph Sandbox["Sandboxed Page (Origin: null)"]
+    L1["collection('checklist').live()"]
+    L2["collection('signoffs').live()"]
+    L3["collection('questions').live()"]
+    BT["BridgeTransport"]
+    L1 --> BT
+    L2 --> BT
+    L3 --> BT
+  end
+
+  subgraph Shell["Trusted Flamingo Shell"]
+    SB["SiteBridge (Cap'n Web RPC)"]
+    MUX["SharedRealtimeSocket"]
+    SB --> MUX
+  end
+
+  subgraph Edge["Cloudflare Edge"]
+    DO["DatabaseDO (SQLite + Hibernating WS)"]
+    CL["_change_log &amp; _live_subscriptions"]
+    RULES["Security Rules (allow list)"]
+    DO --- CL
+    DO --- RULES
+  end
+
+  BT -- "MessagePort" --> SB
+  MUX -- "1 Multiplexed WebSocket" --> DO
+            </pre>
+            <figcaption>
+              <span>Figure 1 — Sandboxed page to DatabaseDO capability &amp; WebSocket path</span>
+              <span>Tip: hover to pin a comment</span>
+            </figcaption>
+          </figure>
+        </section>
+
+        <section id="protocol">
+          <h2>3. Sync &amp; Catch-Up Sequence</h2>
+          <p>
+            When a subscription registers, <code>DatabaseDO</code> synchronously captures the authorized
+            snapshot and records <code>snapshotSeq</code> before returning to the event loop. Any writes
+            that commit while <code>$asset</code> URLs expand are buffered in <code>pendingSnapshots</code>
+            and delivered in strict <code>seq</code> order immediately after the snapshot.
+          </p>
+          <figure class="diagram-card">
+            <pre class="mermaid">
+sequenceDiagram
+  autonumber
+  participant Page as Sandboxed Page (live)
+  participant Shell as Shell (SharedRealtimeSocket)
+  participant DO as DatabaseDO
+
+  Page->>Shell: subscribe(sub_1, checklist)
+  Shell->>DO: WS subscribe (includeInitial: true)
+  DO-->>Shell: snapshot (seq: 42, records: [...])
+  Shell-->>Page: snapshot -> status: "live"
+
+  Note over DO: Concurrent write commits at seq 43
+  DO-->>Shell: event("update", seq: 43, record)
+  Shell-->>Page: upsert + re-sort in place
+
+  Note over Shell,DO: Laptop sleeps -> WebSocket drops
+  Shell->>DO: Reconnect WS + subscribe(afterSeq: 43, includeInitial: false)
+  alt Change log still retains seq 44..48
+    DO-->>Shell: replay events (seq 44..48)
+    Shell-->>Page: gapless catch-up
+  else Change log compacted past seq 43
+    DO-->>Shell: overflow (reason: "backlog_expired", resyncRequired: true)
+    Shell-->>Page: status: "reconnecting" (keeps current UI visible)
+    Page->>Shell: resync (includeInitial: true)
+    DO-->>Shell: fresh snapshot (seq: 90)
+    Shell-->>Page: status: "live"
+  end
+            </pre>
+            <figcaption>
+              <span>Figure 2 — Initial snapshot, live mutation delivery, and gapless reconnect</span>
+              <span>Protocol v1</span>
+            </figcaption>
+          </figure>
+        </section>
+
+        <section id="lifecycle">
+          <h2>4. LiveQuery State Machine</h2>
+          <p>
+            Each <code>LiveQuery</code> instance exposes an immutable snapshot
+            (<code>getSnapshot()</code>) and a standard listener hook (<code>subscribe(fn)</code>),
+            making it usable directly from vanilla DOM code or any UI framework's external store hook.
+          </p>
+          <figure class="diagram-card">
+            <pre class="mermaid">
+stateDiagram-v2
+  [*] --> connecting
+  connecting --> live: snapshot received
+  connecting --> error: RULE_DENIED / invalid query
+  live --> live: create / update / enter / leave / delete
+  live --> reconnecting: overflow or manual resync()
+  reconnecting --> live: fresh snapshot received
+  reconnecting --> error: resync rejected
+  error --> reconnecting: manual resync()
+  live --> closed: close()
+  connecting --> closed: close()
+  reconnecting --> closed: close()
+  error --> closed: close()
+  closed --> [*]
+            </pre>
+            <figcaption>
+              <span>Figure 3 — Client LiveQuery lifecycle</span>
+              <span>External-store contract</span>
+            </figcaption>
+          </figure>
+        </section>
+
+        <section id="guarantees">
+          <h2>5. Guarantees &amp; Limits</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Property</th>
+                <th>Behavior</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Deduplication</td>
+                <td>Subscriptions with equivalent canonicalized <code>where</code> share one <code>queryHash</code> evaluation per write.</td>
+              </tr>
+              <tr>
+                <td>Security Rules</td>
+                <td>Evaluated per subscriber on register and on every mutation; revoking access delivers <code>leave</code> without leaking new fields.</td>
+              </tr>
+              <tr>
+                <td>Backpressure</td>
+                <td>Per-subscription cap (default 250 events/s, max 1,000); bursts emit <code>SUBSCRIPTION_OVERFLOW</code> and trigger automatic resync.</td>
+              </tr>
+              <tr>
+                <td>Ordering</td>
+                <td><code>LiveQuery</code> maintains client-side <code>orderBy</code> sorting across all 5 live transitions.</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section id="readiness">
+          <h2>6. Rollout Checklist <span class="badge" id="checklist-progress">0 / 0</span></h2>
+          <p class="muted">Live-synced from the <code>checklist</code> collection — toggle any item to test real-time updates across tabs.</p>
+          <div class="card">
+            <ul class="checklist" id="checklist"></ul>
+          </div>
+        </section>
+
+        <section id="signoffs">
+          <h2>7. Reviewer Sign-Offs</h2>
+          <div class="card">
+            <div class="signoff-header">
+              <span class="muted" id="signoff-summary">Loading sign-offs…</span>
+              <button class="btn primary" type="button" id="signoff-btn" disabled>Sign off</button>
+            </div>
+            <div class="signoff-list" id="signoff-list"></div>
+          </div>
+        </section>
+
+        <section id="questions">
+          <h2>8. Open Questions</h2>
+          <div class="card">
+            <div class="qa-list" id="qa-list"></div>
+            <form class="qa-form" id="qa-form">
+              <input id="qa-input" type="text" placeholder="Ask an open question about RFC-014…" required />
+              <button class="btn primary" type="submit">Post</button>
+            </form>
+          </div>
+        </section>
+      </article>
+    </div>
+
+    <script type="module">
+      import mermaid from "/npm/mermaid@11.4.1/+esm";
+      import { createSiteClient } from "/__flamingo/client.js";
+
+      // 1. Render all Mermaid diagrams using the active theme appearance.
+      const isLight =
+        document.documentElement.dataset.flamingoAppearance === "light" ||
+        (!document.documentElement.dataset.flamingoAppearance &&
+          matchMedia("(prefers-color-scheme: light)").matches);
+
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: "strict",
+        theme: isLight ? "neutral" : "dark",
+        fontFamily: "inherit",
+      });
+      await mermaid.run({ querySelector: ".mermaid" });
+
+      // 2. Connect to Flamingo and wire lightweight live widgets (no UI framework needed).
+      const { db, site } = await createSiteClient();
+
+      const syncPill = document.getElementById("sync-pill");
+      const syncLabel = document.getElementById("sync-label");
+      const setSyncStatus = (status) => {
+        syncPill.dataset.status = status;
+        syncLabel.textContent =
+          status === "live"
+            ? "Live sync active"
+            : status === "reconnecting"
+              ? "Resyncing…"
+              : status === "error"
+                ? "Sync error"
+                : "Connecting…";
+      };
+
+      // Live RFC header metadata
+      const metaLive = db.collection("meta").live({ limit: 5 });
+      metaLive.subscribe(({ status, byId }) => {
+        setSyncStatus(status);
+        const rfc = byId.get("rfc")?.data;
+        if (!rfc) return;
+        document.getElementById("rfc-code").textContent = rfc.code ?? "RFC-014";
+        document.getElementById("rfc-status").textContent = rfc.status ?? "In Review";
+        document.getElementById("rfc-meta").textContent =
+          `${rfc.owner ?? ""} · Target ${rfc.targetRelease ?? ""} · ${rfc.revision ?? ""}`;
+      });
+
+      // Live rollout checklist
+      const checklistEl = document.getElementById("checklist");
+      const progressEl = document.getElementById("checklist-progress");
+      const checklistLive = db
+        .collection("checklist")
+        .live({ orderBy: [{ field: "order", dir: "asc" }], limit: 50 });
+
+      checklistLive.subscribe(({ records }) => {
+        const doneCount = records.filter((r) => r.data.done).length;
+        progressEl.textContent = `${doneCount} / ${records.length}`;
+        progressEl.className = doneCount === records.length && records.length > 0 ? "badge success" : "badge";
+
+        checklistEl.replaceChildren(
+          ...records.map((rec) => {
+            const li = document.createElement("li");
+            if (rec.data.done) li.className = "done";
+
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.id = `chk-${rec.id}`;
+            checkbox.checked = Boolean(rec.data.done);
+            checkbox.onchange = () =>
+              db.collection("checklist").update(rec.id, { done: checkbox.checked });
+
+            const label = document.createElement("label");
+            label.htmlFor = checkbox.id;
+            label.textContent = String(rec.data.label ?? rec.id);
+
+            const owner = document.createElement("span");
+            owner.className = "badge";
+            owner.textContent = String(rec.data.owner ?? "");
+
+            li.append(checkbox, label, owner);
+            return li;
+          }),
+        );
+      });
+
+      // Live reviewer sign-offs
+      const signoffListEl = document.getElementById("signoff-list");
+      const signoffSummaryEl = document.getElementById("signoff-summary");
+      const signoffBtn = document.getElementById("signoff-btn");
+      const signoffsLive = db.collection("signoffs").live({ limit: 100 });
+
+      signoffsLive.subscribe(({ records, byId }) => {
+        signoffSummaryEl.textContent = `${records.length} reviewer${records.length === 1 ? "" : "s"} signed off`;
+        signoffListEl.replaceChildren(
+          ...records.map((rec) => {
+            const chip = document.createElement("div");
+            chip.className = "signoff-chip";
+            const check = document.createElement("span");
+            check.textContent = "✓";
+            check.style.color = "var(--success)";
+            const name = document.createElement("strong");
+            name.textContent = String(rec.data.name ?? rec.id);
+            const role = document.createElement("span");
+            role.className = "muted";
+            role.textContent = rec.data.role ? `(${rec.data.role})` : "";
+            chip.append(check, name, role);
+            return chip;
+          }),
+        );
+
+        const uid = site.viewer.uid;
+        if (!uid) {
+          signoffBtn.disabled = true;
+          signoffBtn.textContent = "Sign in to approve";
+          return;
+        }
+        const alreadySigned = byId.has(uid);
+        signoffBtn.disabled = false;
+        signoffBtn.textContent = alreadySigned ? "Withdraw sign-off" : `Sign off as ${site.viewer.name ?? uid}`;
+        signoffBtn.className = alreadySigned ? "btn" : "btn primary";
+        signoffBtn.onclick = async () => {
+          signoffBtn.disabled = true;
+          try {
+            if (alreadySigned) {
+              await db.collection("signoffs").delete(uid);
+            } else {
+              await db.collection("signoffs").create(
+                { name: site.viewer.name ?? uid, role: "Reviewer", note: "Approved via explainer doc." },
+                { id: uid },
+              );
+            }
+          } finally {
+            signoffBtn.disabled = false;
+          }
+        };
+      });
+
+      // Live open questions
+      const qaListEl = document.getElementById("qa-list");
+      const qaForm = document.getElementById("qa-form");
+      const qaInput = document.getElementById("qa-input");
+      const questionsLive = db
+        .collection("questions")
+        .live({ orderBy: [{ field: "createdAt", dir: "asc" }], limit: 50 });
+
+      questionsLive.subscribe(({ records }) => {
+        qaListEl.replaceChildren(
+          ...records.map((rec) => {
+            const item = document.createElement("div");
+            item.className = "qa-item";
+
+            const meta = document.createElement("div");
+            meta.className = "qa-meta";
+            const author = document.createElement("span");
+            author.textContent = String(rec.data.author ?? "Anonymous");
+            const badge = document.createElement("span");
+            badge.className = rec.data.resolved ? "badge success" : "badge";
+            badge.textContent = rec.data.resolved ? "Resolved" : "Open";
+            meta.append(author, badge);
+
+            const body = document.createElement("div");
+            body.textContent = String(rec.data.body ?? "");
+
+            item.append(meta, body);
+            if (rec.data.answer) {
+              const ans = document.createElement("div");
+              ans.className = "qa-answer";
+              ans.textContent = `Answer: ${rec.data.answer}`;
+              item.append(ans);
+            }
+            return item;
+          }),
+        );
+      });
+
+      qaForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const text = qaInput.value.trim();
+        if (!text) return;
+        qaInput.value = "";
+        await db.collection("questions").create({
+          author: site.viewer.name ?? site.viewer.uid ?? "Anonymous",
+          body: text,
+          answer: "",
+          resolved: false,
+        });
+      });
+    </script>
+  </body>
+</html>

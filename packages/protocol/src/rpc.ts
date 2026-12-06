@@ -112,22 +112,22 @@ export interface DatabaseRpcApi {
   create(
     collection: string,
     data: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
+    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<RecordEnvelope>;
   update(
     path: string,
     patch: Record<string, unknown>,
-    opts?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
+    opts?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<RecordEnvelope>;
   delete(
     path: string,
-    opts?: { ifVersion?: number; idempotencyKey?: string },
-  ): Promise<{ deleted: true; path: string }>;
+    opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
+  ): Promise<{ deleted: true; path: string; commitSeq?: number }>;
   query(req: QueryRequest): Promise<QueryResponse>;
   batch(
     operations: BatchOperation[],
-    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean },
-  ): Promise<{ results: unknown[] }>;
+    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
+  ): Promise<{ results: unknown[]; commitSeq?: number }>;
   createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse>;
   readAssetText(input: ReadRecordAssetInput): Promise<ReadRecordAssetResult>;
   editAsset(input: EditRecordAssetInput): Promise<EditRecordAssetResult>;

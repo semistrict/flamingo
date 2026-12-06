@@ -1,0 +1,36 @@
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+// All organization members can read workspace data and the hosted app.
+match /{document=**} {
+  allow read: if isOrgMember();
+}
+
+// Teams (allows atomic counter increments when minting new issue identifiers).
+match /teams/{teamId} {
+  allow create, update: if isOrgMember();
+}
+
+// Projects, cycles, and labels.
+match /projects/{projectId} {
+  allow create, update, delete: if isOrgMember();
+}
+
+match /cycles/{cycleId} {
+  allow create, update, delete: if isOrgMember();
+}
+
+match /labels/{labelId} {
+  allow create, update, delete: if isOrgMember();
+}
+
+// Issues and nested issue comments.
+match /issues/{issueId} {
+  allow create, update, delete: if isOrgMember();
+
+  match /comments/{commentId} {
+    allow create: if isOrgMember();
+    allow update, delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
+  }
+}

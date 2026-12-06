@@ -1,0 +1,24 @@
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+// Every organization member can read the explainer doc and all live widgets.
+match /{document=**} {
+  allow read: if isOrgMember();
+}
+
+// Rollout checklist items can be toggled by any org member.
+match /checklist/{itemId} {
+  allow create, update: if isOrgMember();
+}
+
+// Each org member can record or withdraw their own sign-off (doc id == uid).
+match /signoffs/{uid} {
+  allow create, update, delete: if isOrgMember() && request.auth.uid == uid;
+}
+
+// Any org member can post or answer open questions on the RFC.
+match /questions/{questionId} {
+  allow create, update: if isOrgMember();
+  allow delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
+}

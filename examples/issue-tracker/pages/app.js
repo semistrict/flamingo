@@ -1,0 +1,1289 @@
+import {
+  html,
+  render,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "/npm/htm@3.1.1/preact/standalone/+esm";
+import { createSiteClient, op } from "/__flamingo/client.js";
+import { useHotkeys, useLiveQuery } from "./hooks.js";
+
+/* ----------------------------- Domain Metadata ----------------------------- */
+
+const STATUSES = [
+  { id: "in_progress", label: "In Progress", symbol: "◐", color: "#f59e0b" },
+  { id: "in_review", label: "In Review", symbol: "◔", color: "#8b5cf6" },
+  { id: "todo", label: "Todo", symbol: "○", color: "#94a3b8" },
+  { id: "backlog", label: "Backlog", symbol: "◌", color: "#64748b" },
+  { id: "done", label: "Done", symbol: "●", color: "#10b981" },
+  { id: "canceled", label: "Canceled", symbol: "⊘", color: "#ef4444" },
+];
+
+const BOARD_STATUSES = ["backlog", "todo", "in_progress", "in_review", "done"];
+
+const PRIORITIES = [
+  { id: 1, label: "Urgent", symbol: "▲", color: "#ef4444" },
+  { id: 2, label: "High", symbol: "▮▮▮", color: "#f97316" },
+  { id: 3, label: "Medium", symbol: "▮▮", color: "#eab308" },
+  { id: 4, label: "Low", symbol: "▮", color: "#64748b" },
+  { id: 0, label: "No priority", symbol: "—", color: "#64748b" },
+];
+
+const STATUS_BY_ID = Object.fromEntries(STATUSES.map((s) => [s.id, s]));
+const PRIORITY_BY_ID = Object.fromEntries(PRIORITIES.map((p) => [p.id, p]));
+
+function initials(name) {
+  if (!name) return "?";
+  return name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() ?? "")
+    .join("");
+}
+
+function relativeTime(iso) {
+  if (!iso) return "";
+  const secs = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+  if (secs < 60) return "just now";
+  if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
+  return `${Math.floor(secs / 86400)}d ago`;
+}
+
+function nextStatusId(current) {
+  const order = ["backlog", "todo", "in_progress", "in_review", "done"];
+  const idx = order.indexOf(current);
+  return order[(idx + 1) % order.length];
+}
+
+function nextPriorityId(current) {
+  const order = [1, 2, 3, 4, 0];
+  const idx = order.indexOf(current ?? 0);
+  return order[(idx + 1) % order.length];
+}
+
+/* ----------------------------- Subcomponents ----------------------------- */
+
+function StatusIcon({ statusId, onClick, title }) {
+  const meta = STATUS_BY_ID[statusId] ?? STATUS_BY_ID.todo;
+  if (!onClick) {
+    return html`<span style=${{ color: meta.color, fontSize: "13px" }} title=${meta.label}>${meta.symbol}</span>`;
+  }
+  return html`
+    <button
+      type="button"
+      class="status-btn"
+      style=${{ color: meta.color }}
+      title=${title ?? `${meta.label} (click to advance)`}
+      onClick=${(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+    >
+      ${meta.symbol}
+    </button>
+  `;
+}
+
+function PriorityIcon({ priority, onClick }) {
+  const meta = PRIORITY_BY_ID[priority ?? 0] ?? PRIORITY_BY_ID[0];
+  return html`
+    <button
+      type="button"
+      class="prio-btn"
+      style=${{ color: meta.color, fontSize: priority === 1 ? "11px" : "9px", letterSpacing: "-1px" }}
+      title=${`${meta.label} (click to cycle)`}
+      onClick=${(e) => {
+        e.stopPropagation();
+        onClick?.();
+      }}
+    >
+      ${meta.symbol}
+    </button>
+  `;
+}
+
+function IssueDetailDrawer({
+  db,
+  site,
+  issue,
+  projects,
+  cycles,
+  labels,
+  onPatch,
+  onDelete,
+  onClose,
+  notify,
+}) {
+  const [title, setTitle] = useState(issue.data.title ?? "");
+  const [description, setDescription] = useState(issue.data.description ?? "");
+  const [commentText, setCommentText] = useState("");
+  const [posting, setPosting] = useState(false);
+
+  // Sync local inputs when switching issues or receiving remote edits
+  useEffect(() => {
+    setTitle(issue.data.title ?? "");
+    setDescription(issue.data.description ?? "");
+  }, [issue.id, issue.version]);
+
+  // Dynamic nested live query for this issue's comments (multiplexed on the same WebSocket!)
+  const comments = useLiveQuery(
+    () =>
+      db
+        .collection(`issues/${issue.id}/comments`)
+        .live({ orderBy: [{ field: "createdAt", dir: "asc" }], limit: 100 }),
+    [db, issue.id],
+  );
+
+  const commitTitle = () => {
+    const trimmed = title.trim();
+    if (trimmed && trimmed !== issue.data.title) {
+      onPatch(issue.id, { title: trimmed });
+    }
+  };
+
+  const commitDescription = () => {
+    if (description !== (issue.data.description ?? "")) {
+      onPatch(issue.id, { description });
+    }
+  };
+
+  const toggleLabel = (labelId) => {
+    const current = Array.isArray(issue.data.labels) ? issue.data.labels : [];
+    const next = current.includes(labelId)
+      ? current.filter((l) => l !== labelId)
+      : [...current, labelId];
+    onPatch(issue.id, { labels: next });
+  };
+
+  const submitComment = async (e) => {
+    e?.preventDefault();
+    const body = commentText.trim();
+    if (!body || posting) return;
+    setPosting(true);
+    try {
+      await db.collection(`issues/${issue.id}/comments`).create({
+        author: site.viewer.name ?? site.viewer.uid ?? "Anonymous",
+        body,
+      });
+      setCommentText("");
+    } catch (err) {
+      notify(err.message ?? "Failed to post comment", true);
+    } finally {
+      setPosting(false);
+    }
+  };
+
+  const activeLabels = Array.isArray(issue.data.labels) ? issue.data.labels : [];
+
+  return html`
+    <aside class="drawer" aria-label="Issue details">
+      <div class="drawer-header">
+        <span class="issue-id">${issue.data.identifier}</span>
+        <div style=${{ display: "flex", gap: "4px" }}>
+          <button
+            type="button"
+            class="icon-btn danger"
+            title="Delete issue"
+            onClick=${() => onDelete(issue)}
+          >
+            Delete
+          </button>
+          <button type="button" class="icon-btn" title="Close (Esc)" onClick=${onClose}>
+            ✕
+          </button>
+        </div>
+      </div>
+
+      <div class="drawer-body">
+        <input
+          class="drawer-title-input"
+          value=${title}
+          onInput=${(e) => setTitle(e.currentTarget.value)}
+          onBlur=${commitTitle}
+          onKeyDown=${(e) => {
+            if (e.key === "Enter") {
+              e.currentTarget.blur();
+            }
+          }}
+        />
+
+        <textarea
+          class="drawer-desc"
+          placeholder="Add a description…"
+          value=${description}
+          onInput=${(e) => setDescription(e.currentTarget.value)}
+          onBlur=${commitDescription}
+        />
+
+        <div class="prop-grid">
+          <span class="prop-label">Status</span>
+          <select
+            class="prop-select"
+            value=${issue.data.status ?? "todo"}
+            onChange=${(e) => onPatch(issue.id, { status: e.currentTarget.value })}
+          >
+            ${STATUSES.map((s) => html`<option value=${s.id}>${s.symbol} ${s.label}</option>`)}
+          </select>
+
+          <span class="prop-label">Priority</span>
+          <select
+            class="prop-select"
+            value=${String(issue.data.priority ?? 0)}
+            onChange=${(e) => onPatch(issue.id, { priority: Number(e.currentTarget.value) })}
+          >
+            ${PRIORITIES.map((p) => html`<option value=${String(p.id)}>${p.label}</option>`)}
+          </select>
+
+          <span class="prop-label">Assignee</span>
+          <input
+            class="prop-input"
+            placeholder="Unassigned"
+            value=${issue.data.assignee ?? ""}
+            onChange=${(e) => onPatch(issue.id, { assignee: e.currentTarget.value.trim() })}
+          />
+
+          <span class="prop-label">Project</span>
+          <select
+            class="prop-select"
+            value=${issue.data.projectId ?? ""}
+            onChange=${(e) => onPatch(issue.id, { projectId: e.currentTarget.value })}
+          >
+            <option value="">No project</option>
+            ${projects.map((p) => html`<option value=${p.id}>${p.data.name}</option>`)}
+          </select>
+
+          <span class="prop-label">Cycle</span>
+          <select
+            class="prop-select"
+            value=${issue.data.cycleId ?? ""}
+            onChange=${(e) => onPatch(issue.id, { cycleId: e.currentTarget.value })}
+          >
+            <option value="">No cycle</option>
+            ${cycles.map((c) => html`<option value=${c.id}>${c.data.name}</option>`)}
+          </select>
+
+          <span class="prop-label">Estimate</span>
+          <select
+            class="prop-select"
+            value=${String(issue.data.estimate ?? "")}
+            onChange=${(e) =>
+              onPatch(issue.id, {
+                estimate: e.currentTarget.value ? Number(e.currentTarget.value) : null,
+              })}
+          >
+            <option value="">None</option>
+            ${[1, 2, 3, 5, 8].map((pt) => html`<option value=${String(pt)}>${pt} pts</option>`)}
+          </select>
+
+          <span class="prop-label">Labels</span>
+          <div class="label-picker">
+            ${labels.map(
+              (lbl) => html`
+                <button
+                  type="button"
+                  class=${`label-toggle ${activeLabels.includes(lbl.id) ? "active" : ""}`}
+                  onClick=${() => toggleLabel(lbl.id)}
+                >
+                  <span class="dot" style=${{ background: lbl.data.color }}></span>
+                  ${lbl.data.name}
+                </button>
+              `,
+            )}
+          </div>
+        </div>
+
+        <div class="comments-section">
+          <div style=${{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <strong style=${{ fontSize: "12.5px" }}>
+              Activity &amp; Comments (${comments.records.length})
+            </strong>
+            <span style=${{ fontSize: "11px", color: "var(--muted-foreground)" }}>
+              ${comments.status === "live" ? "live" : comments.status}
+            </span>
+          </div>
+
+          ${comments.records.length === 0
+            ? html`<div style=${{ fontSize: "12px", color: "var(--muted-foreground)" }}>
+                No comments yet.
+              </div>`
+            : comments.records.map(
+                (c) => html`
+                  <div class="comment-card" key=${c.id}>
+                    <div class="comment-head">
+                      <strong>${c.data.author ?? "Anonymous"}</strong>
+                      <span>${relativeTime(c.createdAt)}</span>
+                    </div>
+                    <div style=${{ whiteSpace: "pre-wrap" }}>${c.data.body}</div>
+                  </div>
+                `,
+              )}
+
+          <form class="comment-form" onSubmit=${submitComment}>
+            <textarea
+              placeholder="Write a comment… (⌘/Ctrl+Enter to send)"
+              value=${commentText}
+              onInput=${(e) => setCommentText(e.currentTarget.value)}
+              onKeyDown=${(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  submitComment(e);
+                }
+              }}
+            />
+            <div style=${{ display: "flex", justifyContent: "flex-end" }}>
+              <button type="submit" class="icon-btn primary" disabled=${posting || !commentText.trim()}>
+                ${posting ? "Posting…" : "Comment"}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </aside>
+  `;
+}
+
+function CreateIssueModal({
+  teams,
+  projects,
+  cycles,
+  labels,
+  defaultTeamId,
+  defaultStatus,
+  viewerName,
+  onCreate,
+  onClose,
+}) {
+  const [teamId, setTeamId] = useState(defaultTeamId || teams[0]?.id || "eng");
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [status, setStatus] = useState(defaultStatus || "todo");
+  const [priority, setPriority] = useState(2);
+  const [projectId, setProjectId] = useState("");
+  const [cycleId, setCycleId] = useState("");
+  const [assignee, setAssignee] = useState(viewerName ?? "");
+  const [selectedLabels, setSelectedLabels] = useState([]);
+  const [saving, setSaving] = useState(false);
+  const titleRef = useRef(null);
+
+  useEffect(() => {
+    titleRef.current?.focus();
+  }, []);
+
+  const toggleLabel = (id) =>
+    setSelectedLabels((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!title.trim() || saving) return;
+    setSaving(true);
+    try {
+      await onCreate({
+        teamId,
+        title: title.trim(),
+        description: description.trim(),
+        status,
+        priority: Number(priority),
+        projectId,
+        cycleId,
+        assignee: assignee.trim(),
+        labels: selectedLabels,
+        estimate: null,
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return html`
+    <div class="backdrop" onClick=${onClose}>
+      <form class="modal" onClick=${(e) => e.stopPropagation()} onSubmit=${submit}>
+        <div class="modal-header">
+          <span>New Issue</span>
+          <button type="button" class="icon-btn" onClick=${onClose}>✕</button>
+        </div>
+        <div class="modal-body">
+          <input
+            ref=${titleRef}
+            class="prop-input"
+            style=${{ fontSize: "15px", fontWeight: 600, padding: "8px 10px" }}
+            placeholder="Issue title"
+            required
+            value=${title}
+            onInput=${(e) => setTitle(e.currentTarget.value)}
+          />
+          <textarea
+            class="drawer-desc"
+            placeholder="Add description…"
+            value=${description}
+            onInput=${(e) => setDescription(e.currentTarget.value)}
+          />
+          <div style=${{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+            <select class="filter-select" value=${teamId} onChange=${(e) => setTeamId(e.currentTarget.value)}>
+              ${teams.map((t) => html`<option value=${t.id}>${t.data.icon} ${t.data.name}</option>`)}
+            </select>
+            <select class="filter-select" value=${status} onChange=${(e) => setStatus(e.currentTarget.value)}>
+              ${STATUSES.map((s) => html`<option value=${s.id}>${s.symbol} ${s.label}</option>`)}
+            </select>
+            <select
+              class="filter-select"
+              value=${String(priority)}
+              onChange=${(e) => setPriority(Number(e.currentTarget.value))}
+            >
+              ${PRIORITIES.map((p) => html`<option value=${String(p.id)}>${p.label}</option>`)}
+            </select>
+            <select class="filter-select" value=${projectId} onChange=${(e) => setProjectId(e.currentTarget.value)}>
+              <option value="">No project</option>
+              ${projects.map((p) => html`<option value=${p.id}>${p.data.name}</option>`)}
+            </select>
+            <select class="filter-select" value=${cycleId} onChange=${(e) => setCycleId(e.currentTarget.value)}>
+              <option value="">No cycle</option>
+              ${cycles.map((c) => html`<option value=${c.id}>${c.data.name}</option>`)}
+            </select>
+            <input
+              class="filter-select"
+              style=${{ width: "140px", cursor: "text" }}
+              placeholder="Assignee"
+              value=${assignee}
+              onInput=${(e) => setAssignee(e.currentTarget.value)}
+            />
+          </div>
+          <div class="label-picker">
+            ${labels.map(
+              (lbl) => html`
+                <button
+                  type="button"
+                  class=${`label-toggle ${selectedLabels.includes(lbl.id) ? "active" : ""}`}
+                  onClick=${() => toggleLabel(lbl.id)}
+                >
+                  <span class="dot" style=${{ background: lbl.data.color }}></span>
+                  ${lbl.data.name}
+                </button>
+              `,
+            )}
+          </div>
+        </div>
+        <div class="modal-footer">
+          <span style=${{ fontSize: "11.5px", color: "var(--muted-foreground)" }}>
+            Synced live to Flamingo
+          </span>
+          <div style=${{ display: "flex", gap: "6px" }}>
+            <button type="button" class="icon-btn bordered" onClick=${onClose}>Cancel</button>
+            <button type="submit" class="icon-btn primary" disabled=${saving || !title.trim()}>
+              ${saving ? "Creating…" : "Create Issue"}
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  `;
+}
+
+function CommandPalette({ actions, onClose }) {
+  const [query, setQuery] = useState("");
+  const [activeIdx, setActiveIdx] = useState(0);
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return actions.slice(0, 14);
+    return actions
+      .filter((a) => `${a.label} ${a.keywords ?? ""}`.toLowerCase().includes(q))
+      .slice(0, 14);
+  }, [actions, query]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [query]);
+
+  const run = (item) => {
+    if (!item) return;
+    onClose();
+    item.run();
+  };
+
+  return html`
+    <div class="backdrop" onClick=${onClose}>
+      <div class="modal" onClick=${(e) => e.stopPropagation()}>
+        <input
+          ref=${inputRef}
+          class="cmd-input"
+          placeholder="Type a command or search issues…"
+          value=${query}
+          onInput=${(e) => setQuery(e.currentTarget.value)}
+          onKeyDown=${(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setActiveIdx((i) => Math.min(i + 1, Math.max(0, filtered.length - 1)));
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActiveIdx((i) => Math.max(i - 1, 0));
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              run(filtered[activeIdx]);
+            }
+          }}
+        />
+        <div class="cmd-list">
+          ${filtered.length === 0
+            ? html`<div class="empty-state" style=${{ padding: "24px" }}>No matching commands or issues.</div>`
+            : filtered.map(
+                (item, idx) => html`
+                  <button
+                    type="button"
+                    key=${item.id}
+                    class=${`cmd-item ${idx === activeIdx ? "active" : ""}`}
+                    onMouseEnter=${() => setActiveIdx(idx)}
+                    onClick=${() => run(item)}
+                  >
+                    <span>${item.icon ?? "→"}</span>
+                    <span style=${{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      ${item.label}
+                    </span>
+                    ${item.hint ? html`<span class="hint">${item.hint}</span>` : null}
+                  </button>
+                `,
+              )}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/* ----------------------------- Main Application ----------------------------- */
+
+function IssueTrackerApp({ db, site }) {
+  // Five live collections, all multiplexed over one WebSocket in the Flamingo shell,
+  // with built-in optimistic mutations and IndexedDB cache hydration.
+  const teamsQ = useLiveQuery(() => db.collection("teams").live({ limit: 20 }), [db]);
+  const projectsQ = useLiveQuery(() => db.collection("projects").live({ limit: 50 }), [db]);
+  const cyclesQ = useLiveQuery(() => db.collection("cycles").live({ limit: 50 }), [db]);
+  const labelsQ = useLiveQuery(() => db.collection("labels").live({ limit: 50 }), [db]);
+  const issuesQ = useLiveQuery(
+    () => db.collection("issues").live({ orderBy: [{ field: "number", dir: "desc" }], limit: 200 }),
+    [db],
+  );
+
+  // Navigation & view state
+  const [activeTeam, setActiveTeam] = useState("all");
+  const [navFilter, setNavFilter] = useState({ kind: "view", id: "all" }); // view | project | cycle
+  const [displayMode, setDisplayMode] = useState("list"); // list | board
+  const [search, setSearch] = useState("");
+  const [priorityFilter, setPriorityFilter] = useState("all");
+  const [labelFilter, setLabelFilter] = useState("all");
+  const [sortBy, setSortBy] = useState("priority"); // priority | number | updated
+  const [collapsed, setCollapsed] = useState({});
+
+  // Selection, modals, and drag-and-drop state (optimistic updates are handled natively by @flamingo/client)
+  const [selectedId, setSelectedId] = useState(null);
+  const [openIssueId, setOpenIssueId] = useState(null);
+  const [createModal, setCreateModal] = useState(null); // null | { status }
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [draggedId, setDraggedId] = useState(null);
+  const [dragOverStatus, setDragOverStatus] = useState(null);
+  const [toast, setToast] = useState(null);
+
+  const searchRef = useRef(null);
+  const toastTimerRef = useRef(null);
+
+  const notify = useCallback((message, isError = false) => {
+    setToast({ message, isError });
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  const allIssues = issuesQ.records;
+  const viewerName = site.viewer.name ?? site.viewer.uid ?? "";
+
+  const visibleIssues = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = allIssues.filter((rec) => {
+      const d = rec.data;
+      if (activeTeam !== "all" && d.teamId !== activeTeam) return false;
+      if (navFilter.kind === "view") {
+        if (navFilter.id === "active" && !["todo", "in_progress", "in_review"].includes(d.status)) return false;
+        if (navFilter.id === "backlog" && d.status !== "backlog") return false;
+        if (navFilter.id === "mine" && (!viewerName || (d.assignee ?? "").toLowerCase() !== viewerName.toLowerCase())) {
+          return false;
+        }
+      } else if (navFilter.kind === "project" && d.projectId !== navFilter.id) {
+        return false;
+      } else if (navFilter.kind === "cycle" && d.cycleId !== navFilter.id) {
+        return false;
+      }
+      if (priorityFilter !== "all" && String(d.priority ?? 0) !== priorityFilter) return false;
+      if (labelFilter !== "all" && !(Array.isArray(d.labels) && d.labels.includes(labelFilter))) return false;
+      if (q) {
+        const hay = `${d.identifier ?? ""} ${d.title ?? ""} ${d.description ?? ""} ${d.assignee ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    return [...list].sort((a, b) => {
+      if (sortBy === "priority") {
+        const pa = a.data.priority || 99;
+        const pb = b.data.priority || 99;
+        if (pa !== pb) return pa - pb;
+      } else if (sortBy === "updated") {
+        if (a.updatedAt !== b.updatedAt) return b.updatedAt.localeCompare(a.updatedAt);
+      }
+      return (b.data.number ?? 0) - (a.data.number ?? 0);
+    });
+  }, [allIssues, activeTeam, navFilter, priorityFilter, labelFilter, search, sortBy, viewerName]);
+
+  const openIssue = useMemo(
+    () => allIssues.find((i) => i.id === openIssueId) ?? null,
+    [allIssues, openIssueId],
+  );
+
+  // Direct write: @flamingo/client applies the patch optimistically at 0ms and rolls back on error.
+  const patchIssue = useCallback(
+    async (id, patch) => {
+      try {
+        await db.collection("issues").update(id, patch);
+      } catch (err) {
+        notify(err.message ?? "Update failed", true);
+      }
+    },
+    [db, notify],
+  );
+
+  const createIssue = useCallback(
+    async (input) => {
+      const team = teamsQ.byId.get(input.teamId);
+      const teamKey = team?.data.key ?? "ENG";
+      let number = (team?.data.nextNumber ?? 100);
+      try {
+        if (team) {
+          const updatedTeam = await db.collection("teams").update(team.id, { nextNumber: op.inc(1) });
+          number = (updatedTeam.data.nextNumber ?? number + 1) - 1;
+        }
+        const identifier = `${teamKey}-${number}`;
+        const created = await db.collection("issues").create({ ...input, number, identifier });
+        setSelectedId(created.id);
+        setOpenIssueId(created.id);
+        notify(`Created ${identifier}`);
+      } catch (err) {
+        notify(err.message ?? "Failed to create issue", true);
+        throw err;
+      }
+    },
+    [db, teamsQ.byId, notify],
+  );
+
+  const deleteIssue = useCallback(
+    async (issue) => {
+      try {
+        await db.collection("issues").delete(issue.id);
+        if (openIssueId === issue.id) setOpenIssueId(null);
+        if (selectedId === issue.id) setSelectedId(null);
+        notify(`Deleted ${issue.data.identifier}`);
+      } catch (err) {
+        notify(err.message ?? "Delete failed", true);
+      }
+    },
+    [db, openIssueId, selectedId, notify],
+  );
+
+  // Keyboard shortcuts
+  useHotkeys(
+    (e, { inInput }) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+        return;
+      }
+      if (e.key === "Escape") {
+        if (cmdOpen) setCmdOpen(false);
+        else if (createModal) setCreateModal(null);
+        else if (openIssueId) setOpenIssueId(null);
+        return;
+      }
+      if (inInput || cmdOpen || createModal) return;
+
+      const key = e.key.toLowerCase();
+      if (key === "c") {
+        e.preventDefault();
+        setCreateModal({ status: "todo" });
+      } else if (key === "/") {
+        e.preventDefault();
+        searchRef.current?.focus();
+      } else if (key === "b") {
+        e.preventDefault();
+        setDisplayMode((m) => (m === "list" ? "board" : "list"));
+      } else if (key === "j" || key === "arrowdown") {
+        e.preventDefault();
+        if (visibleIssues.length === 0) return;
+        const idx = visibleIssues.findIndex((i) => i.id === selectedId);
+        const next = visibleIssues[Math.min(idx + 1, visibleIssues.length - 1)];
+        if (next) setSelectedId(next.id);
+      } else if (key === "k" || key === "arrowup") {
+        e.preventDefault();
+        if (visibleIssues.length === 0) return;
+        const idx = visibleIssues.findIndex((i) => i.id === selectedId);
+        const prev = visibleIssues[Math.max(idx - 1, 0)];
+        if (prev) setSelectedId(prev.id);
+      } else if (key === "enter" && selectedId) {
+        e.preventDefault();
+        setOpenIssueId(selectedId);
+      } else if (key === "s" && selectedId) {
+        const cur = visibleIssues.find((i) => i.id === selectedId);
+        if (cur) {
+          e.preventDefault();
+          patchIssue(cur.id, { status: nextStatusId(cur.data.status) });
+        }
+      } else if (key === "p" && selectedId) {
+        const cur = visibleIssues.find((i) => i.id === selectedId);
+        if (cur) {
+          e.preventDefault();
+          patchIssue(cur.id, { priority: nextPriorityId(cur.data.priority) });
+        }
+      }
+    },
+    [cmdOpen, createModal, openIssueId, visibleIssues, selectedId, patchIssue],
+  );
+
+  // Command palette actions
+  const paletteActions = useMemo(() => {
+    const cmds = [
+      { id: "new", icon: "+", label: "Create new issue", hint: "C", run: () => setCreateModal({ status: "todo" }) },
+      {
+        id: "toggle-view",
+        icon: "⊞",
+        label: `Switch to ${displayMode === "list" ? "Board" : "List"} view`,
+        hint: "B",
+        run: () => setDisplayMode((m) => (m === "list" ? "board" : "list")),
+      },
+      { id: "v-all", icon: "☰", label: "Go to All Issues", run: () => setNavFilter({ kind: "view", id: "all" }) },
+      { id: "v-active", icon: "◐", label: "Go to Active Issues", run: () => setNavFilter({ kind: "view", id: "active" }) },
+      { id: "v-backlog", icon: "◌", label: "Go to Backlog", run: () => setNavFilter({ kind: "view", id: "backlog" }) },
+      ...projectsQ.records.map((p) => ({
+        id: `prj-${p.id}`,
+        icon: "◆",
+        label: `Project: ${p.data.name}`,
+        run: () => setNavFilter({ kind: "project", id: p.id }),
+      })),
+      ...allIssues.map((i) => ({
+        id: `iss-${i.id}`,
+        icon: STATUS_BY_ID[i.data.status]?.symbol ?? "○",
+        label: `${i.data.identifier} ${i.data.title}`,
+        keywords: `${i.data.assignee ?? ""} ${i.data.status ?? ""}`,
+        hint: i.data.assignee || "Unassigned",
+        run: () => {
+          setSelectedId(i.id);
+          setOpenIssueId(i.id);
+        },
+      })),
+    ];
+    return cmds;
+  }, [displayMode, projectsQ.records, allIssues]);
+
+  // Overall sync status across queries
+  const syncStatus = useMemo(() => {
+    const list = [teamsQ.status, projectsQ.status, cyclesQ.status, labelsQ.status, issuesQ.status];
+    if (list.includes("error")) return "error";
+    if (list.includes("reconnecting")) return "reconnecting";
+    if (list.every((s) => s === "live")) return "live";
+    return "connecting";
+  }, [teamsQ.status, projectsQ.status, cyclesQ.status, labelsQ.status, issuesQ.status]);
+
+  const viewTitle = useMemo(() => {
+    if (navFilter.kind === "project") return projectsQ.byId.get(navFilter.id)?.data.name ?? "Project";
+    if (navFilter.kind === "cycle") return cyclesQ.byId.get(navFilter.id)?.data.name ?? "Cycle";
+    if (navFilter.id === "active") return "Active Issues";
+    if (navFilter.id === "backlog") return "Backlog";
+    if (navFilter.id === "mine") return "My Issues";
+    return "All Issues";
+  }, [navFilter, projectsQ.byId, cyclesQ.byId]);
+
+  const groupedByStatus = useMemo(() => {
+    const map = new Map();
+    for (const s of STATUSES) map.set(s.id, []);
+    for (const issue of visibleIssues) {
+      const key = map.has(issue.data.status) ? issue.data.status : "todo";
+      map.get(key).push(issue);
+    }
+    return map;
+  }, [visibleIssues]);
+
+  return html`
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="workspace-row">
+          <div class="workspace-brand">
+            <span class="brand-mark">F</span>
+            <span>${site.info.databaseName || "Workspace"}</span>
+          </div>
+          <button
+            type="button"
+            class="icon-btn bordered"
+            title="New issue (C)"
+            onClick=${() => setCreateModal({ status: "todo" })}
+          >
+            +
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-heading">Views</div>
+          ${[
+            { id: "all", label: "All Issues", icon: "☰", count: allIssues.length },
+            {
+              id: "active",
+              label: "Active",
+              icon: "◐",
+              count: allIssues.filter((i) => ["todo", "in_progress", "in_review"].includes(i.data.status)).length,
+            },
+            {
+              id: "backlog",
+              label: "Backlog",
+              icon: "◌",
+              count: allIssues.filter((i) => i.data.status === "backlog").length,
+            },
+            {
+              id: "mine",
+              label: "My Issues",
+              icon: "◎",
+              count: viewerName
+                ? allIssues.filter((i) => (i.data.assignee ?? "").toLowerCase() === viewerName.toLowerCase()).length
+                : 0,
+            },
+          ].map(
+            (v) => html`
+              <button
+                type="button"
+                key=${v.id}
+                class=${`nav-item ${navFilter.kind === "view" && navFilter.id === v.id ? "active" : ""}`}
+                onClick=${() => setNavFilter({ kind: "view", id: v.id })}
+              >
+                <span>${v.icon}</span>
+                <span>${v.label}</span>
+                <span class="count">${v.count}</span>
+              </button>
+            `,
+          )}
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-heading">Teams</div>
+          <button
+            type="button"
+            class=${`nav-item ${activeTeam === "all" ? "active" : ""}`}
+            onClick=${() => setActiveTeam("all")}
+          >
+            <span>◈</span>
+            <span>All Teams</span>
+          </button>
+          ${teamsQ.records.map(
+            (t) => html`
+              <button
+                type="button"
+                key=${t.id}
+                class=${`nav-item ${activeTeam === t.id ? "active" : ""}`}
+                onClick=${() => setActiveTeam(t.id)}
+              >
+                <span>${t.data.icon ?? "•"}</span>
+                <span>${t.data.name}</span>
+                <span class="count">${t.data.key}</span>
+              </button>
+            `,
+          )}
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-heading">Cycles</div>
+          ${cyclesQ.records.map((c) => {
+            const cycIssues = allIssues.filter((i) => i.data.cycleId === c.id);
+            const done = cycIssues.filter((i) => i.data.status === "done").length;
+            const pct = cycIssues.length ? Math.round((done / cycIssues.length) * 100) : 0;
+            return html`
+              <div key=${c.id}>
+                <button
+                  type="button"
+                  class=${`nav-item ${navFilter.kind === "cycle" && navFilter.id === c.id ? "active" : ""}`}
+                  onClick=${() => setNavFilter({ kind: "cycle", id: c.id })}
+                >
+                  <span>⟳</span>
+                  <span>${c.data.name}</span>
+                  <span class="count">${pct}%</span>
+                </button>
+                <div class="cycle-bar"><span style=${{ width: `${pct}%` }}></span></div>
+              </div>
+            `;
+          })}
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-heading">Projects</div>
+          ${projectsQ.records.map(
+            (p) => html`
+              <button
+                type="button"
+                key=${p.id}
+                class=${`nav-item ${navFilter.kind === "project" && navFilter.id === p.id ? "active" : ""}`}
+                onClick=${() => setNavFilter({ kind: "project", id: p.id })}
+              >
+                <span class="dot" style=${{ background: p.data.color ?? "var(--primary)" }}></span>
+                <span style=${{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  ${p.data.name}
+                </span>
+                <span class="count">${allIssues.filter((i) => i.data.projectId === p.id).length}</span>
+              </button>
+            `,
+          )}
+        </div>
+
+        <div class="sidebar-footer">
+          <span class="sync-status" data-status=${syncStatus}>
+            <span class="sync-dot"></span>
+            <span>
+              ${issuesQ.hasPending
+                ? "Saving…"
+                : issuesQ.fromCache
+                  ? "Syncing…"
+                  : syncStatus === "live"
+                    ? "Live"
+                    : syncStatus}
+            </span>
+          </span>
+          <button type="button" class="icon-btn" onClick=${() => setCmdOpen(true)} title="Command Palette">
+            <span class="kbd">⌘K</span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div class="topbar-title">
+            <span>${viewTitle}</span>
+            <span class="pill-count">${visibleIssues.length}</span>
+          </div>
+
+          <div class="search-box">
+            <input
+              ref=${searchRef}
+              placeholder="Search issues…"
+              value=${search}
+              onInput=${(e) => setSearch(e.currentTarget.value)}
+            />
+            <span class="kbd">/</span>
+          </div>
+
+          <select
+            class="filter-select"
+            aria-label="Filter by priority"
+            value=${priorityFilter}
+            onChange=${(e) => setPriorityFilter(e.currentTarget.value)}
+          >
+            <option value="all">All priorities</option>
+            ${PRIORITIES.map((p) => html`<option value=${String(p.id)}>${p.label}</option>`)}
+          </select>
+
+          <select
+            class="filter-select"
+            aria-label="Filter by label"
+            value=${labelFilter}
+            onChange=${(e) => setLabelFilter(e.currentTarget.value)}
+          >
+            <option value="all">All labels</option>
+            ${labelsQ.records.map((l) => html`<option value=${l.id}>${l.data.name}</option>`)}
+          </select>
+
+          <select
+            class="filter-select"
+            aria-label="Sort issues"
+            value=${sortBy}
+            onChange=${(e) => setSortBy(e.currentTarget.value)}
+          >
+            <option value="priority">Sort: Priority</option>
+            <option value="number">Sort: Newest</option>
+            <option value="updated">Sort: Updated</option>
+          </select>
+
+          <div class="topbar-right">
+            <div class="segmented" role="group" aria-label="Display mode">
+              <button
+                type="button"
+                class=${displayMode === "list" ? "active" : ""}
+                onClick=${() => setDisplayMode("list")}
+              >
+                List
+              </button>
+              <button
+                type="button"
+                class=${displayMode === "board" ? "active" : ""}
+                onClick=${() => setDisplayMode("board")}
+              >
+                Board
+              </button>
+            </div>
+            <button
+              type="button"
+              class="icon-btn primary"
+              onClick=${() => setCreateModal({ status: "todo" })}
+            >
+              + New Issue
+            </button>
+          </div>
+        </header>
+
+        <div class="content-wrap">
+          <div class="content-scroll">
+            ${issuesQ.status === "error"
+              ? html`
+                  <div class="empty-state">
+                    <p>${issuesQ.error?.message ?? "Failed to load issues."}</p>
+                    <button type="button" class="icon-btn bordered" onClick=${issuesQ.resync}>Retry</button>
+                  </div>
+                `
+              : displayMode === "list"
+                ? html`
+                    <div>
+                      ${STATUSES.map((status) => {
+                        const rows = groupedByStatus.get(status.id) ?? [];
+                        if (rows.length === 0 && (status.id === "canceled" || search)) return null;
+                        const isCollapsed = Boolean(collapsed[status.id]);
+                        return html`
+                          <section class="status-group" key=${status.id}>
+                            <div
+                              class="status-group-header"
+                              onClick=${() =>
+                                setCollapsed((prev) => ({ ...prev, [status.id]: !prev[status.id] }))}
+                            >
+                              <${StatusIcon} statusId=${status.id} />
+                              <span>${status.label}</span>
+                              <span class="pill-count">${rows.length}</span>
+                              <button
+                                type="button"
+                                class="icon-btn add-inline"
+                                title=${`Add to ${status.label}`}
+                                onClick=${(e) => {
+                                  e.stopPropagation();
+                                  setCreateModal({ status: status.id });
+                                }}
+                              >
+                                +
+                              </button>
+                            </div>
+                            ${!isCollapsed &&
+                            rows.map((issue) => {
+                              const project = projectsQ.byId.get(issue.data.projectId);
+                              const issueLabels = (issue.data.labels ?? [])
+                                .map((id) => labelsQ.byId.get(id))
+                                .filter(Boolean);
+                              return html`
+                                <div
+                                  key=${issue.id}
+                                  class=${`issue-row ${selectedId === issue.id ? "selected" : ""}`}
+                                  onClick=${() => {
+                                    setSelectedId(issue.id);
+                                    setOpenIssueId(issue.id);
+                                  }}
+                                >
+                                  <${PriorityIcon}
+                                    priority=${issue.data.priority}
+                                    onClick=${() =>
+                                      patchIssue(issue.id, { priority: nextPriorityId(issue.data.priority) })}
+                                  />
+                                  <span class="issue-id">${issue.data.identifier}</span>
+                                  <${StatusIcon}
+                                    statusId=${issue.data.status}
+                                    onClick=${() =>
+                                      patchIssue(issue.id, { status: nextStatusId(issue.data.status) })}
+                                  />
+                                  <span class="issue-title">${issue.data.title}</span>
+                                  <div class="issue-meta">
+                                    ${issueLabels.map(
+                                      (l) => html`
+                                        <span class="label-pill" key=${l.id}>
+                                          <span class="dot" style=${{ background: l.data.color }}></span>
+                                          ${l.data.name}
+                                        </span>
+                                      `,
+                                    )}
+                                    ${project
+                                      ? html`
+                                          <span class="project-pill">
+                                            <span class="dot" style=${{ background: project.data.color }}></span>
+                                            ${project.data.name}
+                                          </span>
+                                        `
+                                      : null}
+                                    ${issue.data.estimate
+                                      ? html`<span class="pill-count">${issue.data.estimate}</span>`
+                                      : null}
+                                    <span class="avatar" title=${issue.data.assignee || "Unassigned"}>
+                                      ${initials(issue.data.assignee)}
+                                    </span>
+                                  </div>
+                                </div>
+                              `;
+                            })}
+                          </section>
+                        `;
+                      })}
+                      ${visibleIssues.length === 0 && issuesQ.status === "live"
+                        ? html`<div class="empty-state">No issues match the current filters. Press <span class="kbd">C</span> to create one.</div>`
+                        : null}
+                    </div>
+                  `
+                : html`
+                    <div class="board">
+                      ${BOARD_STATUSES.map((statusId) => {
+                        const status = STATUS_BY_ID[statusId];
+                        const cards = groupedByStatus.get(statusId) ?? [];
+                        return html`
+                          <section
+                            key=${statusId}
+                            class=${`board-col ${dragOverStatus === statusId ? "drag-over" : ""}`}
+                            onDragOver=${(e) => {
+                              e.preventDefault();
+                              if (dragOverStatus !== statusId) setDragOverStatus(statusId);
+                            }}
+                            onDragLeave=${() => {
+                              if (dragOverStatus === statusId) setDragOverStatus(null);
+                            }}
+                            onDrop=${(e) => {
+                              e.preventDefault();
+                              setDragOverStatus(null);
+                              const droppedId = draggedId || e.dataTransfer?.getData("text/plain");
+                              setDraggedId(null);
+                              if (!droppedId) return;
+                              const existing = allIssues.find((i) => i.id === droppedId);
+                              if (existing && existing.data.status !== statusId) {
+                                patchIssue(droppedId, { status: statusId });
+                              }
+                            }}
+                          >
+                            <div class="board-col-header">
+                              <${StatusIcon} statusId=${statusId} />
+                              <span>${status.label}</span>
+                              <span class="pill-count">${cards.length}</span>
+                              <button
+                                type="button"
+                                class="icon-btn"
+                                style=${{ marginLeft: "auto" }}
+                                onClick=${() => setCreateModal({ status: statusId })}
+                              >
+                                +
+                              </button>
+                            </div>
+                            <div class="board-col-body">
+                              ${cards.map((issue) => {
+                                const issueLabels = (issue.data.labels ?? [])
+                                  .map((id) => labelsQ.byId.get(id))
+                                  .filter(Boolean);
+                                return html`
+                                  <article
+                                    key=${issue.id}
+                                    draggable=${true}
+                                    class=${`board-card ${selectedId === issue.id ? "selected" : ""} ${draggedId === issue.id ? "dragging" : ""}`}
+                                    onDragStart=${(e) => {
+                                      setDraggedId(issue.id);
+                                      e.dataTransfer?.setData("text/plain", issue.id);
+                                    }}
+                                    onDragEnd=${() => {
+                                      setDraggedId(null);
+                                      setDragOverStatus(null);
+                                    }}
+                                    onClick=${() => {
+                                      setSelectedId(issue.id);
+                                      setOpenIssueId(issue.id);
+                                    }}
+                                  >
+                                    <div class="board-card-top">
+                                      <span class="issue-id">${issue.data.identifier}</span>
+                                      <span class="avatar" title=${issue.data.assignee || "Unassigned"}>
+                                        ${initials(issue.data.assignee)}
+                                      </span>
+                                    </div>
+                                    <div class="board-card-title">${issue.data.title}</div>
+                                    <div class="board-card-footer">
+                                      <${PriorityIcon}
+                                        priority=${issue.data.priority}
+                                        onClick=${() =>
+                                          patchIssue(issue.id, { priority: nextPriorityId(issue.data.priority) })}
+                                      />
+                                      ${issueLabels.map(
+                                        (l) => html`
+                                          <span class="label-pill" key=${l.id}>
+                                            <span class="dot" style=${{ background: l.data.color }}></span>
+                                            ${l.data.name}
+                                          </span>
+                                        `,
+                                      )}
+                                    </div>
+                                  </article>
+                                `;
+                              })}
+                            </div>
+                          </section>
+                        `;
+                      })}
+                    </div>
+                  `}
+          </div>
+
+          ${openIssue
+            ? html`
+                <${IssueDetailDrawer}
+                  db=${db}
+                  site=${site}
+                  issue=${openIssue}
+                  projects=${projectsQ.records}
+                  cycles=${cyclesQ.records}
+                  labels=${labelsQ.records}
+                  onPatch=${patchIssue}
+                  onDelete=${deleteIssue}
+                  onClose=${() => setOpenIssueId(null)}
+                  notify=${notify}
+                />
+              `
+            : null}
+        </div>
+      </main>
+
+      ${createModal
+        ? html`
+            <${CreateIssueModal}
+              teams=${teamsQ.records}
+              projects=${projectsQ.records}
+              cycles=${cyclesQ.records}
+              labels=${labelsQ.records}
+              defaultTeamId=${activeTeam === "all" ? teamsQ.records[0]?.id : activeTeam}
+              defaultStatus=${createModal.status}
+              viewerName=${viewerName}
+              onCreate=${createIssue}
+              onClose=${() => setCreateModal(null)}
+            />
+          `
+        : null}
+
+      ${cmdOpen ? html`<${CommandPalette} actions=${paletteActions} onClose=${() => setCmdOpen(false)} />` : null}
+      ${toast ? html`<div class=${`toast ${toast.isError ? "error" : ""}`}>${toast.message}</div>` : null}
+    </div>
+  `;
+}
+
+/* ----------------------------- Bootstrap ----------------------------- */
+
+const rootEl = document.getElementById("app");
+render(html`<div class="empty-state">Connecting to Flamingo…</div>`, rootEl);
+
+try {
+  const { db, site } = await createSiteClient();
+  render(html`<${IssueTrackerApp} db=${db} site=${site} />`, rootEl);
+} catch (err) {
+  render(
+    html`<div class="empty-state">Could not connect to database: ${err?.message ?? String(err)}</div>`,
+    rootEl,
+  );
+}

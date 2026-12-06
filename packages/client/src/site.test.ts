@@ -38,6 +38,8 @@ class FakeSubscription extends RpcTarget {
 class FakeShellBridge extends RpcTarget {
   uploads: Array<{ filename: string; mimeType: string; bytes: number[] }> = [];
   closed: string[] = [];
+  cache = new Map<string, string>();
+  subscribedFrames: LiveQuerySubscribeFrame[] = [];
 
   database() {
     return new FakeSiteDatabase();
@@ -49,14 +51,36 @@ class FakeShellBridge extends RpcTarget {
   }
 
   async subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void) {
+    this.subscribedFrames.push(frame);
     const callback = (onFrame as unknown as RpcStub<(frame: LiveQueryServerFrame) => void>).dup();
     queueMicrotask(() => {
-      void callback({ op: "snapshot", subId: frame.subId, seq: 7, records: [record(frame.collection, { title: "a" })] });
+      if (frame.afterSeq !== undefined) {
+        void callback({ op: "subscribed", subId: frame.subId, queryHash: `col:${frame.collection}:{}` });
+        void callback({ op: "synced", subId: frame.subId, seq: frame.afterSeq });
+      } else {
+        void callback({ op: "snapshot", subId: frame.subId, seq: 7, records: [record(frame.collection, { title: "a" })] });
+      }
     });
     return new FakeSubscription(() => {
       this.closed.push(frame.subId);
       callback[Symbol.dispose]();
     });
+  }
+
+  async cacheGet(key: string): Promise<string | null> {
+    return this.cache.get(key) ?? null;
+  }
+
+  async cacheSet(key: string, value: string): Promise<void> {
+    this.cache.set(key, value);
+  }
+
+  async cacheDelete(key: string): Promise<void> {
+    this.cache.delete(key);
+  }
+
+  async cacheClear(): Promise<void> {
+    this.cache.clear();
   }
 }
 
@@ -101,5 +125,29 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
     await expect(db.tenant.overview()).rejects.toThrow(
       "Hosted pages can only use their own database; organization operations are not available.",
     );
+  });
+
+  it("persists live query snapshots through the shell cache over MessagePort and resumes with afterSeq on reload", async () => {
+    const shell = new FakeShellBridge();
+
+    // First page load: gets snapshot seq 7 and caches it via SiteBridge.cacheSet
+    const db1 = connect(shell);
+    const q1 = db1.collection("notes").live();
+    await expect.poll(() => q1.getSnapshot().status).toBe("live");
+    expect(q1.getSnapshot().records.map((r) => r.data.title)).toEqual(["a"]);
+    await expect.poll(() => shell.cache.size).toBe(1);
+    q1.close();
+
+    // Second page load (fresh client, same shell cache): hydrates from MessagePort cache and resumes with afterSeq: 7
+    const db2 = connect(shell);
+    const q2 = db2.collection("notes").live();
+    await expect.poll(() => q2.getSnapshot().status).toBe("live");
+    expect(q2.getSnapshot().records.map((r) => r.data.title)).toEqual(["a"]);
+    expect(shell.subscribedFrames[1]).toMatchObject({
+      collection: "notes",
+      afterSeq: 7,
+      includeInitial: false,
+    });
+    q2.close();
   });
 });

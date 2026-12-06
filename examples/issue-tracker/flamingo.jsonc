@@ -1,0 +1,34 @@
+// Flamingo database project manifest (JSONC — comments and trailing commas are supported).
+// Bootstrap a brand-new Issue Tracker workspace with:
+//   flamingo sync examples/issue-tracker --create --seed
+{
+  "schemaVersion": 1,
+  "name": "issue-tracker",
+  "description": "Full-featured keyboard-first issue tracker built with Preact + HTM over Flamingo's multiplexed LiveQuery store with optimistic mutations and shell IndexedDB cache hydration.",
+  "rules": "flamingo.rules",
+  "indexes": [
+    {
+      "name": "issues_team_status",
+      "collection": "issues",
+      "collectionGroup": false,
+      "fields": [
+        { "field": "teamId", "dir": "asc" },
+        { "field": "status", "dir": "asc" },
+      ],
+    },
+  ],
+  "unindexedFields": [
+    { "match": "issues/{issueId}", "fields": ["description"] },
+    { "match": "issues/{issueId}/comments/{commentId}", "fields": ["body"] },
+    { "match": "flamingo:pages/{pageId}", "fields": ["body"] },
+  ],
+  "fullTextFields": [
+    { "match": "issues/{issueId}", "fields": ["title", "description", "identifier"] },
+  ],
+  "pages": {
+    "dir": "pages",
+    "spa": true,
+    "theme": "inherit",
+  },
+  "seed": "seed.jsonc",
+}

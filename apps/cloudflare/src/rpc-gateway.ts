@@ -174,7 +174,7 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
   create(
     collection: string,
     data: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
+    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     // Only public options cross the RPC boundary (internal ones carry callbacks).
     return rpcGuard(async () =>
@@ -183,6 +183,7 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
           id: opts?.id,
           idempotencyKey: opts?.idempotencyKey,
           ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+          clientMutationId: opts?.clientMutationId,
         }),
         this.origin,
       ),
@@ -192,7 +193,7 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
   update(
     path: string,
     patch: Record<string, unknown>,
-    opts?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
+    opts?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     return rpcGuard(async () =>
       absolutizeAssetUrls(
@@ -200,6 +201,7 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
           ifVersion: opts?.ifVersion,
           idempotencyKey: opts?.idempotencyKey,
           ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+          clientMutationId: opts?.clientMutationId,
         }),
         this.origin,
       ),
@@ -208,10 +210,14 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
 
   delete(
     path: string,
-    opts?: { ifVersion?: number; idempotencyKey?: string },
-  ): Promise<{ deleted: true; path: string }> {
+    opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
+  ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
     return rpcGuard(() =>
-      this.stub().deleteRecord(this.auth, path, { ifVersion: opts?.ifVersion, idempotencyKey: opts?.idempotencyKey }),
+      this.stub().deleteRecord(this.auth, path, {
+        ifVersion: opts?.ifVersion,
+        idempotencyKey: opts?.idempotencyKey,
+        clientMutationId: opts?.clientMutationId,
+      }),
     );
   }
 
@@ -221,13 +227,14 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
 
   batch(
     operations: BatchOperation[],
-    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean },
-  ): Promise<{ results: unknown[] }> {
+    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
+  ): Promise<{ results: unknown[]; commitSeq?: number }> {
     return rpcGuard(async () =>
       absolutizeAssetUrls(
         await this.stub().batch(this.auth, operations, {
           idempotencyKey: opts?.idempotencyKey,
           ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+          clientMutationId: opts?.clientMutationId,
         }),
         this.origin,
       ),
@@ -322,7 +329,7 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
   create(
     collection: string,
     data: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string },
+    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     return rpcGuard(async () => {
       assertSiteWritable(collection);
@@ -333,7 +340,7 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
   update(
     path: string,
     patch: Record<string, unknown>,
-    opts?: { ifVersion?: number; idempotencyKey?: string },
+    opts?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     return rpcGuard(async () => {
       assertSiteWritable(path);
@@ -343,8 +350,8 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
 
   delete(
     path: string,
-    opts?: { ifVersion?: number; idempotencyKey?: string },
-  ): Promise<{ deleted: true; path: string }> {
+    opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
+  ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
     return rpcGuard(async () => {
       assertSiteWritable(path);
       return this.#db.delete(path, opts);
@@ -355,7 +362,10 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
     return this.#db.query(req);
   }
 
-  batch(operations: BatchOperation[], opts?: { idempotencyKey?: string }): Promise<{ results: unknown[] }> {
+  batch(
+    operations: BatchOperation[],
+    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
+  ): Promise<{ results: unknown[]; commitSeq?: number }> {
     return rpcGuard(async () => {
       for (const op of operations) assertSiteWritable(op.op === "create" ? op.collection : op.path);
       return this.#db.batch(operations, opts);

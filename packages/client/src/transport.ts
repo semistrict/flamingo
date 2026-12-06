@@ -9,6 +9,7 @@ import {
   type LiveQuerySubscribeFrame,
   type TenantRpcApi,
 } from "@flamingo/protocol";
+import { IndexedDBCacheStorage, type FlamingoCacheStorage } from "./cache.ts";
 
 /**
  * How a `FlamingoClient` reaches Flamingo. `HttpTransport` talks to the HTTP API directly
@@ -33,6 +34,8 @@ export interface FlamingoTransport {
   uploadAsset(bytes: Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }>;
   /** Open a live query; returns a function that closes it. */
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void;
+  /** Optional persistent cache backing instant live-query hydration + `afterSeq` delta resume. */
+  readonly cache?: FlamingoCacheStorage;
 }
 
 export interface FlamingoClientConfig {
@@ -43,6 +46,14 @@ export interface FlamingoClientConfig {
   sessionId?: string;
   fetch?: typeof globalThis.fetch;
   WebSocket?: typeof globalThis.WebSocket;
+  /**
+   * Persistent cache storage. Direct browser clients only auto-enable IndexedDB when
+   * `cacheScope` (e.g. the signed-in viewer's UID) is provided so account switches never
+   * disclose another viewer's cached records. Pass `false` to disable caching.
+   */
+  cache?: FlamingoCacheStorage | false;
+  /** Viewer partition key (e.g. user UID) required to enable default browser IndexedDB caching. */
+  cacheScope?: string;
 }
 
 /** The canonical `FlamingoError` of an RPC failure (Cap'n Web carries envelopes as JSON messages). */
@@ -62,9 +73,185 @@ export async function throwHttpError(res: Response): Promise<never> {
   throw new FlamingoError("INTERNAL_ERROR", `HTTP ${res.status}: ${text}`, { status: res.status });
 }
 
+interface ActiveRealtimeSub {
+  frame: LiveQuerySubscribeFrame;
+  onFrame: (frame: LiveQueryServerFrame) => void;
+  lastSeq: number;
+  hasReceivedData: boolean;
+}
+
+/**
+ * Multiplexes all live-query subscriptions for one `HttpTransport` over a single WebSocket,
+ * automatically reconnecting with exponential backoff and gapless `afterSeq` catch-up.
+ */
+class SharedRealtimeSocket {
+  private readonly subs = new Map<string, ActiveRealtimeSub>();
+  private ws: WebSocket | null = null;
+  private authReady = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
+
+  constructor(
+    private readonly url: string,
+    private readonly WsCtor: typeof globalThis.WebSocket,
+    private readonly getToken?: () => string | null | Promise<string | null>,
+    private readonly sessionId?: string,
+  ) {}
+
+  subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
+    const sub: ActiveRealtimeSub = {
+      frame,
+      onFrame,
+      lastSeq: frame.afterSeq ?? 0,
+      hasReceivedData: false,
+    };
+    this.subs.set(frame.subId, sub);
+
+    if (this.ws && this.authReady) {
+      this.sendFrame(this.ws, frame);
+    } else if (!this.ws && !this.reconnectTimer) {
+      this.open();
+    }
+
+    return () => {
+      if (!this.subs.delete(frame.subId)) return;
+      if (this.ws && this.authReady && this.ws.readyState === this.ws.OPEN) {
+        this.ws.send(JSON.stringify({ op: "unsubscribe", subId: frame.subId }));
+      }
+      if (this.subs.size === 0) {
+        this.teardown();
+      }
+    };
+  }
+
+  private sendFrame(ws: WebSocket, frame: LiveQuerySubscribeFrame): void {
+    try {
+      ws.send(JSON.stringify(frame));
+    } catch {
+      // Socket closed mid-send; close handler will reconnect.
+    }
+  }
+
+  private open(): void {
+    if (this.subs.size === 0) return;
+    const ws = new this.WsCtor(this.url);
+    this.ws = ws;
+    this.authReady = false;
+
+    ws.addEventListener("open", async () => {
+      if (this.ws !== ws) return;
+      let token: string | null | undefined;
+      try {
+        token = await this.getToken?.();
+      } catch {
+        // Transient token refresh failure: close this stalled socket and retry with backoff.
+        if (this.ws !== ws) return;
+        this.ws = null;
+        this.authReady = false;
+        try {
+          ws.close();
+        } catch {
+          // Ignore close errors.
+        }
+        if (this.subs.size > 0) {
+          this.scheduleReconnect();
+        }
+        return;
+      }
+      if (this.ws !== ws) return;
+      this.reconnectAttempts = 0;
+      if (token) {
+        ws.send(JSON.stringify({ op: "auth", token, sessionId: this.sessionId }));
+      }
+      this.authReady = true;
+      for (const sub of this.subs.values()) {
+        const outbound: LiveQuerySubscribeFrame =
+          sub.hasReceivedData && sub.lastSeq > 0
+            ? { ...sub.frame, includeInitial: false, afterSeq: sub.lastSeq }
+            : sub.frame;
+        this.sendFrame(ws, outbound);
+      }
+    });
+
+    ws.addEventListener("message", (evt) => {
+      if (this.ws !== ws) return;
+      let parsed: LiveQueryServerFrame;
+      try {
+        parsed = JSON.parse(String(evt.data)) as LiveQueryServerFrame;
+      } catch (err) {
+        for (const sub of [...this.subs.values()]) {
+          sub.onFrame({
+            op: "error",
+            subId: sub.frame.subId,
+            code: "INTERNAL_ERROR",
+            message: `Malformed live query frame: ${String(err)}`,
+          });
+        }
+        return;
+      }
+
+      if (parsed.op === "auth_ok" || parsed.op === "pong" || parsed.op === "presence") {
+        return;
+      }
+
+      const subId = "subId" in parsed ? parsed.subId : undefined;
+      if (subId) {
+        // Route strictly by subId: never deliver late frames for a closed subscription to another subscriber.
+        const target = this.subs.get(subId);
+        if (!target) return;
+        if (parsed.op === "snapshot" || parsed.op === "event" || parsed.op === "synced") {
+          target.hasReceivedData = true;
+          target.lastSeq = Math.max(target.lastSeq, parsed.seq);
+        }
+        target.onFrame(parsed);
+        return;
+      }
+
+      if (parsed.op === "error") {
+        for (const sub of [...this.subs.values()]) {
+          sub.onFrame(parsed);
+        }
+      }
+    });
+
+    ws.addEventListener("close", () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.authReady = false;
+      if (this.subs.size > 0) {
+        this.scheduleReconnect();
+      }
+    });
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer || this.subs.size === 0) return;
+    const delayMs = Math.min(250 * 2 ** this.reconnectAttempts, 10_000);
+    this.reconnectAttempts += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.open();
+    }, delayMs);
+  }
+
+  private teardown(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectAttempts = 0;
+    this.authReady = false;
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      ws.close();
+    }
+  }
+}
+
 /**
  * Promise-pipelined Cap'n Web HTTP batch RPC for control and data operations, binary HTTP for
- * `<1 MiB` asset uploads (presigned R2 PUTs above that), and WebSockets for live queries.
+ * `<1 MiB` asset uploads (presigned R2 PUTs above that), and a multiplexed WebSocket for live queries.
  *
  * `mode: "site"` (used by a hosted site's shell) reaches the database as the site's viewer
  * through `root.site()`, with the browser session cookie instead of a token.
@@ -73,6 +260,8 @@ export class HttpTransport implements FlamingoTransport {
   private readonly baseUrl: string;
   private readonly fetchFn: typeof globalThis.fetch;
   private readonly WsCtor: typeof globalThis.WebSocket;
+  private realtime: SharedRealtimeSocket | null = null;
+  readonly cache?: FlamingoCacheStorage;
 
   constructor(
     private readonly config: FlamingoClientConfig & { mode?: "token" | "site" },
@@ -80,6 +269,13 @@ export class HttpTransport implements FlamingoTransport {
     this.baseUrl = config.url.replace(/\/+$/, "");
     this.fetchFn = config.fetch ?? globalThis.fetch.bind(globalThis);
     this.WsCtor = config.WebSocket ?? globalThis.WebSocket;
+    if (config.cache === false) {
+      this.cache = undefined;
+    } else if (config.cache) {
+      this.cache = config.cache;
+    } else if (config.mode !== "site" && config.cacheScope && typeof indexedDB !== "undefined") {
+      this.cache = new IndexedDBCacheStorage(this.baseUrl, config.tenantId, config.databaseId, config.cacheScope);
+    }
   }
 
   private dbUrl(suffix: string): string {
@@ -158,34 +354,14 @@ export class HttpTransport implements FlamingoTransport {
   }
 
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
-    const ws = new this.WsCtor(this.dbUrl("/realtime").replace(/^http/, "ws"));
-    let closed = false;
-
-    ws.addEventListener("open", async () => {
-      if (closed) return;
-      const token = await this.config.getToken?.();
-      if (token) {
-        ws.send(JSON.stringify({ op: "auth", token, sessionId: this.config.sessionId }));
-      }
-      ws.send(JSON.stringify(frame));
-    });
-    ws.addEventListener("message", (evt) => {
-      let parsed: LiveQueryServerFrame;
-      try {
-        parsed = JSON.parse(String(evt.data)) as LiveQueryServerFrame;
-      } catch (err) {
-        onFrame({ op: "error", subId: frame.subId, code: "INTERNAL_ERROR", message: `Malformed live query frame: ${String(err)}` });
-        return;
-      }
-      onFrame(parsed);
-    });
-
-    return () => {
-      closed = true;
-      if (ws.readyState === ws.OPEN) {
-        ws.send(JSON.stringify({ op: "unsubscribe", subId: frame.subId }));
-      }
-      ws.close();
-    };
+    if (!this.realtime) {
+      this.realtime = new SharedRealtimeSocket(
+        this.dbUrl("/realtime").replace(/^http/, "ws"),
+        this.WsCtor,
+        this.config.getToken,
+        this.config.sessionId,
+      );
+    }
+    return this.realtime.subscribe(frame, onFrame);
   }
 }

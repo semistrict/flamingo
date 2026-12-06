@@ -338,6 +338,7 @@ interface LiveQueryChange {
   seq: number;
   before: RecordEnvelope | null;
   after: RecordEnvelope | null;
+  clientMutationId?: string;
 }
 
 interface SubRateState {
@@ -3269,7 +3270,13 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     rawCollection: string,
     rawData: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean; _deferSiteSync?: boolean },
+    opts?: {
+      id?: string;
+      idempotencyKey?: string;
+      ignoreHtmlErrors?: boolean;
+      clientMutationId?: string;
+      _deferSiteSync?: boolean;
+    },
   ): Promise<RecordEnvelope> {
     const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
@@ -3399,6 +3406,7 @@ export class DatabaseDO extends DurableObject<Env> {
         seq,
         before: null,
         after: record,
+        ...(opts?.clientMutationId ? { clientMutationId: opts.clientMutationId } : {}),
       };
       // Queued for delivery at the commit, so listeners see changes in `seq` order.
       await this.dispatchLiveQueryChanges([change]);
@@ -3406,7 +3414,8 @@ export class DatabaseDO extends DurableObject<Env> {
         await this.syncSiteSummaryToOrg(meta);
       }
     }
-    return this.expandRecordAssets(record, hydrated);
+    const expanded = await this.expandRecordAssets(record, hydrated);
+    return seq > 0 ? { ...expanded, commitSeq: seq } : expanded;
   }
 
   async updateRecord(
@@ -3417,6 +3426,7 @@ export class DatabaseDO extends DurableObject<Env> {
       ifVersion?: number;
       idempotencyKey?: string;
       ignoreHtmlErrors?: boolean;
+      clientMutationId?: string;
       _deferSiteSync?: boolean;
       /** Runs inside the write transaction (after version checks); throwing aborts the update. */
       _inTransaction?: (current: RecordEnvelope) => void;
@@ -3474,7 +3484,14 @@ export class DatabaseDO extends DurableObject<Env> {
     });
 
     const reqHash = opts?.idempotencyKey
-      ? await sha256Hex(JSON.stringify({ op: "update", path: parsedDoc.documentPath, patch, opts }))
+      ? await sha256Hex(
+          JSON.stringify({
+            op: "update",
+            path: parsedDoc.documentPath,
+            patch,
+            ifVersion: opts.ifVersion,
+          }),
+        )
       : null;
 
     const rules = this.rulesForPath(parsedDoc.documentPath);
@@ -3587,6 +3604,7 @@ export class DatabaseDO extends DurableObject<Env> {
         seq,
         before,
         after,
+        ...(opts?.clientMutationId ? { clientMutationId: opts.clientMutationId } : {}),
       };
       // Queued for delivery at the commit, so listeners see changes in `seq` order.
       await this.dispatchLiveQueryChanges([change]);
@@ -3594,14 +3612,15 @@ export class DatabaseDO extends DurableObject<Env> {
         await this.syncSiteSummaryToOrg(meta);
       }
     }
-    return this.expandRecordAssets(after, hydrated);
+    const expanded = await this.expandRecordAssets(after, hydrated);
+    return seq > 0 ? { ...expanded, commitSeq: seq } : expanded;
   }
 
   async deleteRecord(
     auth: AuthContext,
     rawPath: string,
-    opts?: { ifVersion?: number; idempotencyKey?: string; _deferSiteSync?: boolean },
-  ): Promise<{ deleted: true; path: string }> {
+    opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string; _deferSiteSync?: boolean },
+  ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
     const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
     const parsedDoc = parseDocumentPath(rawPath);
@@ -3609,7 +3628,9 @@ export class DatabaseDO extends DurableObject<Env> {
     await this.ensureQuota(meta, 1);
 
     const reqHash = opts?.idempotencyKey
-      ? await sha256Hex(JSON.stringify({ op: "delete", path: parsedDoc.documentPath, opts }))
+      ? await sha256Hex(
+          JSON.stringify({ op: "delete", path: parsedDoc.documentPath, ifVersion: opts.ifVersion }),
+        )
       : null;
 
     const rules = this.rulesForPath(parsedDoc.documentPath);
@@ -3744,19 +3765,23 @@ export class DatabaseDO extends DurableObject<Env> {
       };
 
       deleteOneSync(parsedDoc.documentPath, opts?.ifVersion);
-      const out = { deleted: true as const, path: parsedDoc.documentPath };
+      const commitSeq = dispatched.reduce((max, item) => Math.max(max, item.seq), this.getMetaOrThrow().seq);
+      const out = { deleted: true as const, path: parsedDoc.documentPath, commitSeq };
       if (opts?.idempotencyKey && reqHash) {
         this.saveIdempotencySync(opts.idempotencyKey, reqHash, out);
       }
       return out;
     });
 
-    const liveChanges: LiveQueryChange[] = dispatched.map((item) => ({
+    const liveChanges: LiveQueryChange[] = dispatched.map((item, idx) => ({
       collectionPath: item.colPath,
       collectionName: item.colName,
       seq: item.seq,
       before: item.before,
       after: item.after,
+      ...(opts?.clientMutationId && idx === dispatched.length - 1
+        ? { clientMutationId: opts.clientMutationId }
+        : {}),
     }));
     if (liveChanges.length > 0) {
       await this.dispatchLiveQueryChanges(liveChanges);
@@ -4141,8 +4166,8 @@ export class DatabaseDO extends DurableObject<Env> {
   async batch(
     auth: AuthContext,
     operations: BatchOperation[],
-    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean },
-  ): Promise<{ results: unknown[] }> {
+    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
+  ): Promise<{ results: unknown[]; commitSeq?: number }> {
     const meta = this.assertTenant(auth);
     if (operations.length === 0 || operations.length > MAX_BATCH_OPS) {
       throw new FlamingoError("INVALID_QUERY", `Batch must contain 1..${MAX_BATCH_OPS} operations.`);
@@ -4154,46 +4179,55 @@ export class DatabaseDO extends DurableObject<Env> {
       : null;
 
     if (opts?.idempotencyKey && reqHash) {
-      const hit = this.checkIdempotencySync<{ results: unknown[] }>(opts.idempotencyKey, reqHash);
+      const hit = this.checkIdempotencySync<{ results: unknown[]; commitSeq?: number }>(
+        opts.idempotencyKey,
+        reqHash,
+      );
       if (hit) return hit;
     }
 
     // Each operation commits on its own and queues its LiveQuery changes as it commits.
     const results: unknown[] = [];
     let touchedPages = false;
-    for (const opItem of operations) {
+    let commitSeq = 0;
+    for (let i = 0; i < operations.length; i++) {
+      const opItem = operations[i]!;
+      const mutId = i === operations.length - 1 ? opts?.clientMutationId : undefined;
       if (opItem.op === "create") {
         if (parseCollectionPath(opItem.collection).collectionPath === RESERVED_PAGES_COLLECTION) {
           touchedPages = true;
         }
-        results.push(
-          await this.createRecord(auth, opItem.collection, opItem.data, {
-            id: opItem.id,
-            ignoreHtmlErrors: opts?.ignoreHtmlErrors,
-            _deferSiteSync: true,
-          }),
-        );
+        const res = await this.createRecord(auth, opItem.collection, opItem.data, {
+          id: opItem.id,
+          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+          clientMutationId: mutId,
+          _deferSiteSync: true,
+        });
+        if (typeof res.commitSeq === "number") commitSeq = Math.max(commitSeq, res.commitSeq);
+        results.push(res);
       } else if (opItem.op === "update") {
         if (parseDocumentPath(opItem.path).collectionPath === RESERVED_PAGES_COLLECTION) {
           touchedPages = true;
         }
-        results.push(
-          await this.updateRecord(auth, opItem.path, opItem.data, {
-            ifVersion: opItem.ifVersion,
-            ignoreHtmlErrors: opts?.ignoreHtmlErrors,
-            _deferSiteSync: true,
-          }),
-        );
+        const res = await this.updateRecord(auth, opItem.path, opItem.data, {
+          ifVersion: opItem.ifVersion,
+          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+          clientMutationId: mutId,
+          _deferSiteSync: true,
+        });
+        if (typeof res.commitSeq === "number") commitSeq = Math.max(commitSeq, res.commitSeq);
+        results.push(res);
       } else {
         if (parseDocumentPath(opItem.path).collectionPath === RESERVED_PAGES_COLLECTION) {
           touchedPages = true;
         }
-        results.push(
-          await this.deleteRecord(auth, opItem.path, {
-            ifVersion: opItem.ifVersion,
-            _deferSiteSync: true,
-          }),
-        );
+        const res = await this.deleteRecord(auth, opItem.path, {
+          ifVersion: opItem.ifVersion,
+          clientMutationId: mutId,
+          _deferSiteSync: true,
+        });
+        if (typeof res.commitSeq === "number") commitSeq = Math.max(commitSeq, res.commitSeq);
+        results.push(res);
       }
     }
 
@@ -4201,7 +4235,7 @@ export class DatabaseDO extends DurableObject<Env> {
       await this.syncSiteSummaryToOrg(meta);
     }
 
-    const out = { results };
+    const out = commitSeq > 0 ? { results, commitSeq } : { results };
     if (opts?.idempotencyKey && reqHash) {
       this.saveIdempotencySync(opts.idempotencyKey, reqHash, out);
     }
@@ -5858,14 +5892,18 @@ export class DatabaseDO extends DurableObject<Env> {
               after,
             });
           }
+          let overflowed = false;
           if (replayChanges.length > 0) {
-            await this.dispatchLiveQueryChanges(replayChanges, {
+            overflowed = await this.dispatchLiveQueryChanges(replayChanges, {
               onlySocketId: attachment.socketId,
               onlySubId: frame.subId,
               replay: true,
             });
           }
+          if (overflowed) return;
         }
+        // Replay finished cleanly (or 0 missed changes): confirm cache is caught up to snapshotSeq.
+        this.sendWsFrame(ws, { op: "synced", subId: frame.subId, seq: snapshotSeq });
         return;
       }
 
@@ -5992,27 +6030,30 @@ export class DatabaseDO extends DurableObject<Env> {
   private dispatchLiveQueryChanges(
     changes: readonly LiveQueryChange[],
     filter?: { onlySocketId?: string; onlySubId?: string; replay?: boolean },
-  ): Promise<void> {
+  ): Promise<boolean> {
     // One dispatch at a time, in call order: events reach every listener in `seq` order even
     // when asset expansion takes longer for some of them.
     const run = this.dispatchChain.then(() => this.dispatchLiveQueryChangesNow(changes, filter));
-    this.dispatchChain = run.catch(() => undefined);
+    this.dispatchChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
     return run;
   }
 
   private async dispatchLiveQueryChangesNow(
     changes: readonly LiveQueryChange[],
     filter?: { onlySocketId?: string; onlySubId?: string; replay?: boolean },
-  ): Promise<void> {
-    if (changes.length === 0) return;
+  ): Promise<boolean> {
+    if (changes.length === 0) return false;
     const liveSockets = this.ctx.getWebSockets();
     const hasWaiters = !filter?.replay && this.longPollWaiters.size > 0;
-    if (liveSockets.length === 0 && !hasWaiters) return;
+    if (liveSockets.length === 0 && !hasWaiters) return false;
 
     if (hasWaiters) {
       await this.notifyLongPollWaiters(changes);
     }
-    if (liveSockets.length === 0) return;
+    if (liveSockets.length === 0) return false;
 
     const socketById = new Map<string, { ws: WebSocket; att: WsAttachment }>();
     for (const ws of liveSockets) {
@@ -6159,6 +6200,7 @@ export class DatabaseDO extends DurableObject<Env> {
           event,
           record,
           ...(event === "update" ? { previous: before! } : {}),
+          ...(change.clientMutationId ? { clientMutationId: change.clientMutationId } : {}),
         };
         const pending = this.pendingSnapshots.get(rateKey);
         if (!pending) {
@@ -6191,6 +6233,7 @@ export class DatabaseDO extends DurableObject<Env> {
       if (pending) pending.frames.push(overflowFrame);
       else this.sendWsFrame(ov.ws, overflowFrame);
     }
+    return batchOverflow.size > 0;
   }
 
   private async notifyLongPollWaiters(changes: readonly LiveQueryChange[]): Promise<void> {

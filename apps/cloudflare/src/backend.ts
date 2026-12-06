@@ -331,7 +331,10 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
         ...(auth2.type === "oauth2" ? { callbackUrl: `${origin}${API_OAUTH_CALLBACK_PATH}` } : {}),
       };
     },
-    apisRemove: (auth, input) => dbStub(auth, input.databaseId).deleteRecord(auth, `${RESERVED_APIS_COLLECTION}/${input.id}`),
+    apisRemove: async (auth, input) => {
+      const res = await dbStub(auth, input.databaseId).deleteRecord(auth, `${RESERVED_APIS_COLLECTION}/${input.id}`);
+      return { deleted: res.deleted, path: res.path };
+    },
     apisFetch: async (auth, input) => {
       dbStub(auth, input.databaseId); // checks the database grant
       const res = await callInstalledApi(

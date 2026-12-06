@@ -1,0 +1,24 @@
+// Flamingo database project manifest (JSONC — comments and trailing commas are supported).
+// Bootstrap a brand-new Explainer Doc database with:
+//   flamingo sync examples/explainer-doc --create --seed
+{
+  "schemaVersion": 1,
+  "name": "explainer-doc",
+  "description": "Mostly-static technical architecture explainer with Mermaid diagrams and lightweight live status, checklist, sign-offs, and Q&A.",
+  "rules": "flamingo.rules",
+  "indexes": [],
+  "unindexedFields": [
+    { "match": "questions/{questionId}", "fields": ["body", "answer"] },
+    { "match": "flamingo:pages/{pageId}", "fields": ["body"] },
+  ],
+  "extensions": [
+    // Enables text highlights and pins directly on the Mermaid SVG diagrams.
+    "comments",
+  ],
+  "pages": {
+    "dir": "pages",
+    "spa": false,
+    "theme": "inherit",
+  },
+  "seed": "seed.jsonc",
+}

@@ -82,6 +82,8 @@ export interface RecordEnvelope<TData extends Record<string, unknown> = Record<s
   createdBy: IdentityValue | null;
   updatedBy: IdentityValue | null;
   score?: number;
+  /** Database change-log sequence number at which a write committed (present on write responses). */
+  commitSeq?: number;
   data: TData;
 }
 
@@ -689,6 +691,7 @@ export type LiveQueryClientFrame = z.infer<typeof LiveQueryClientFrameSchema>;
 export type LiveQueryServerFrame =
   | { op: "auth_ok"; principalId: string | null; expiresAt: number | null }
   | { op: "subscribed"; subId: string; queryHash: string }
+  | { op: "synced"; subId: string; seq: number }
   | { op: "unsubscribed"; subId: string }
   | { op: "presence"; viewers: PresenceViewer[]; selfId: string }
   | { op: "snapshot"; subId: string; seq: number; records: RecordEnvelope[]; truncated?: boolean }
@@ -699,6 +702,8 @@ export type LiveQueryServerFrame =
       event: LiveQueryEventType;
       record: RecordEnvelope;
       previous?: RecordEnvelope;
+      /** Optional caller-supplied mutation ID echoed back so the originating client never double-applies optimistic ops. */
+      clientMutationId?: string;
     }
   | {
       op: "overflow";

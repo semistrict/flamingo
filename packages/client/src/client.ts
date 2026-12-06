@@ -1,5 +1,9 @@
 import { HttpTransport, type FlamingoClientConfig, type FlamingoTransport, type RpcHandles } from "./transport.ts";
+import { createLiveQuery, type LiveQuery, type LiveQueryOptions, type LiveQueryState } from "./live.ts";
+import { MutationLedger, type OptimisticOp } from "./mutations.ts";
+import { canonicalizeQueryKey } from "./query-eval.ts";
 import {
+  createId,
   DEFAULT_QUERY_LIMIT,
   FlamingoError,
   type ActiveRulesBundle,
@@ -154,11 +158,26 @@ function validateWithSchema<T>(schema: StandardSchemaLike<T> | undefined, data: 
  */
 export class FlamingoClient {
   private readonly transport: FlamingoTransport;
+  private readonly ledger = new MutationLedger();
+  private readonly sharedLives = new Map<
+    string,
+    { live: LiveQuery<Record<string, unknown>>; refs: number }
+  >();
+  private readonly lastSnapshots = new Map<
+    string,
+    { records: readonly RecordEnvelope[]; seq: number }
+  >();
 
   /** HTTP client config (as `createClient()`), or any {@link FlamingoTransport}. */
   constructor(configOrTransport: FlamingoClientConfig | FlamingoTransport) {
     this.transport =
       "withDatabase" in configOrTransport ? configOrTransport : new HttpTransport(configOrTransport);
+  }
+
+  /** Clear cached live-query snapshots (both in-memory and persistent IndexedDB / shell cache). */
+  async clearCache(): Promise<void> {
+    this.lastSnapshots.clear();
+    await this.transport.cache?.clear();
   }
 
   /**
@@ -219,6 +238,17 @@ export class FlamingoClient {
     return this.transport.uploadAsset(bytes, asset.filename, asset.mimeType);
   }
 
+  private hasAssetUpload(node: unknown): boolean {
+    if (node instanceof AssetUpload) return true;
+    if (Array.isArray(node)) return node.some((item) => this.hasAssetUpload(item));
+    if (node !== null && typeof node === "object") {
+      for (const v of Object.values(node as Record<string, unknown>)) {
+        if (this.hasAssetUpload(v)) return true;
+      }
+    }
+    return false;
+  }
+
   private async resolveAssets(node: unknown): Promise<unknown> {
     if (node instanceof AssetUpload) {
       return this.uploadAsset(node);
@@ -252,9 +282,30 @@ export class FlamingoClient {
         data: Record<string, unknown>,
         options?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
       ): Promise<RecordEnvelope<TData>> => {
-        const resolved = (await this.resolveAssets(data)) as Record<string, unknown>;
-        const rec = await this.transport.withDatabase((db) => db.create(cleanPath, resolved, options));
-        return { ...rec, data: validateWithSchema(opts?.schema, rec.data) };
+        const resolved = this.hasAssetUpload(data)
+          ? ((await this.resolveAssets(data)) as Record<string, unknown>)
+          : data;
+        // Preserve deterministic idempotency hashes on retries: only synthesize a client ID
+        // when no idempotencyKey is set (or when the caller passed an explicit id).
+        const hasImplicitKeyedCreate = Boolean(options?.idempotencyKey && !options.id);
+        const id = hasImplicitKeyedCreate ? undefined : (options?.id ?? createId("record"));
+        const mutId = id
+          ? this.ledger.begin([{ kind: "create", collection: cleanPath, id, path: `${cleanPath}/${id}`, data: resolved }])
+          : null;
+        try {
+          const rec = await this.transport.withDatabase((db) =>
+            db.create(cleanPath, resolved, {
+              ...options,
+              ...(id ? { id } : {}),
+              ...(mutId ? { clientMutationId: mutId } : {}),
+            }),
+          );
+          if (mutId) this.ledger.confirm(mutId, rec.commitSeq);
+          return { ...rec, data: validateWithSchema(opts?.schema, rec.data) };
+        } catch (err) {
+          if (mutId) this.ledger.rollback(mutId);
+          throw err;
+        }
       },
 
       update: async (
@@ -262,18 +313,39 @@ export class FlamingoClient {
         patch: Record<string, unknown>,
         options?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
       ): Promise<RecordEnvelope<TData>> => {
-        const resolved = (await this.resolveAssets(patch)) as Record<string, unknown>;
-        const rec = await this.transport.withDatabase((db) =>
-          db.update(`${cleanPath}/${id}`, resolved, options),
-        );
-        return { ...rec, data: validateWithSchema(opts?.schema, rec.data) };
+        const resolved = this.hasAssetUpload(patch)
+          ? ((await this.resolveAssets(patch)) as Record<string, unknown>)
+          : patch;
+        const path = `${cleanPath}/${id}`;
+        const mutId = this.ledger.begin([{ kind: "update", path, patch: resolved }]);
+        try {
+          const rec = await this.transport.withDatabase((db) =>
+            db.update(path, resolved, { ...options, clientMutationId: mutId }),
+          );
+          this.ledger.confirm(mutId, rec.commitSeq);
+          return { ...rec, data: validateWithSchema(opts?.schema, rec.data) };
+        } catch (err) {
+          this.ledger.rollback(mutId);
+          throw err;
+        }
       },
 
       delete: async (
         id: string,
         options?: { ifVersion?: number; idempotencyKey?: string },
-      ): Promise<{ deleted: true; path: string }> => {
-        return this.transport.withDatabase((db) => db.delete(`${cleanPath}/${id}`, options));
+      ): Promise<{ deleted: true; path: string; commitSeq?: number }> => {
+        const path = `${cleanPath}/${id}`;
+        const mutId = this.ledger.begin([{ kind: "delete", path }]);
+        try {
+          const res = await this.transport.withDatabase((db) =>
+            db.delete(path, { ...options, clientMutationId: mutId }),
+          );
+          this.ledger.confirm(mutId, res.commitSeq);
+          return res;
+        } catch (err) {
+          this.ledger.rollback(mutId);
+          throw err;
+        }
       },
 
       query: async (q: QueryOptions = {}): Promise<QueryResponse<TData>> => {
@@ -330,6 +402,15 @@ export class FlamingoClient {
 
       subscribe: (subOpts: SubscribeOptions, callbacks: SubscribeCallbacks<TData>): (() => void) =>
         this.subscribeInternal(cleanPath, false, false, subOpts, callbacks),
+
+      live: (liveOpts: LiveQueryOptions = {}): LiveQuery<TData> =>
+        this.acquireLiveQuery<TData>({
+          collection: cleanPath,
+          collectionGroup: false,
+          recursive: false,
+          options: liveOpts,
+          validateData: opts?.schema ? (data) => validateWithSchema(opts.schema, data) : undefined,
+        }),
     };
   }
 
@@ -364,6 +445,15 @@ export class FlamingoClient {
       },
       subscribe: (subOpts: SubscribeOptions, callbacks: SubscribeCallbacks<TData>): (() => void) =>
         this.subscribeInternal(collectionName, true, false, subOpts, callbacks),
+
+      live: (liveOpts: LiveQueryOptions = {}): LiveQuery<TData> =>
+        this.acquireLiveQuery<TData>({
+          collection: collectionName,
+          collectionGroup: true,
+          recursive: false,
+          options: liveOpts,
+          validateData: opts?.schema ? (data) => validateWithSchema(opts.schema, data) : undefined,
+        }),
     };
   }
 
@@ -408,11 +498,63 @@ export class FlamingoClient {
     return this.subscribeInternal(cleanPrefix, false, true, subOpts, callbacks);
   }
 
+  /**
+   * Managed reactive live query over a document or collection prefix (e.g. `"issues/iss_1"`
+   * watches the issue and all nested subcollections underneath it).
+   */
+  liveTree<TData extends Record<string, unknown> = Record<string, unknown>>(
+    prefix: string,
+    liveOpts: LiveQueryOptions = {},
+  ): LiveQuery<TData> {
+    const cleanPrefix = prefix.replace(/^\/+|\/+$/g, "") || "*";
+    return this.acquireLiveQuery<TData>({
+      collection: cleanPrefix,
+      collectionGroup: false,
+      recursive: true,
+      options: liveOpts,
+    });
+  }
+
   async batch(
     operations: BatchOperation[],
     options?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean },
-  ): Promise<{ results: unknown[] }> {
-    return this.transport.withDatabase((db) => db.batch(operations, options));
+  ): Promise<{ results: unknown[]; commitSeq?: number }> {
+    // Do not inject random IDs when an idempotencyKey is set, or retries will hash differently.
+    const preserveRequestHash = Boolean(options?.idempotencyKey);
+    const normalizedOps: BatchOperation[] = operations.map((opItem) =>
+      opItem.op === "create" && !opItem.id && !preserveRequestHash
+        ? { ...opItem, id: createId("record") }
+        : opItem,
+    );
+    const optimisticOps: OptimisticOp[] = [];
+    for (const opItem of normalizedOps) {
+      if (opItem.op === "create") {
+        if (!opItem.id) continue;
+        const cleanCol = opItem.collection.replace(/^\/+|\/+$/g, "");
+        optimisticOps.push({
+          kind: "create",
+          collection: cleanCol,
+          id: opItem.id,
+          path: `${cleanCol}/${opItem.id}`,
+          data: opItem.data,
+        });
+      } else if (opItem.op === "update") {
+        optimisticOps.push({ kind: "update", path: opItem.path.replace(/^\/+|\/+$/g, ""), patch: opItem.data });
+      } else {
+        optimisticOps.push({ kind: "delete", path: opItem.path.replace(/^\/+|\/+$/g, "") });
+      }
+    }
+    const mutId = optimisticOps.length > 0 ? this.ledger.begin(optimisticOps) : null;
+    try {
+      const res = await this.transport.withDatabase((db) =>
+        db.batch(normalizedOps, { ...options, ...(mutId ? { clientMutationId: mutId } : {}) }),
+      );
+      if (mutId) this.ledger.confirm(mutId, res.commitSeq);
+      return res;
+    } catch (err) {
+      if (mutId) this.ledger.rollback(mutId);
+      throw err;
+    }
   }
 
   async verifyIdentity(
@@ -504,6 +646,107 @@ export class FlamingoClient {
       this.transport.withDatabase((db) => db.closeSession(sessionId)),
   };
 
+  private acquireLiveQuery<TData extends Record<string, unknown>>(params: {
+    collection: string;
+    collectionGroup: boolean;
+    recursive: boolean;
+    options: LiveQueryOptions;
+    validateData?: (data: unknown) => TData;
+  }): LiveQuery<TData> {
+    const key = canonicalizeQueryKey({
+      collection: params.collection,
+      collectionGroup: params.collectionGroup,
+      recursive: params.recursive,
+      where: params.options.where,
+      orderBy: params.options.orderBy,
+      limit: params.options.limit,
+    });
+
+    // Queries with custom Standard Schema validators keep an isolated instance so each schema runs.
+    if (params.validateData) {
+      return createLiveQuery({
+        transport: this.transport,
+        collection: params.collection,
+        collectionGroup: params.collectionGroup,
+        recursive: params.recursive,
+        options: params.options,
+        validateData: params.validateData,
+        ledger: this.ledger,
+        cache: this.transport.cache,
+      });
+    }
+
+    let entry = this.sharedLives.get(key);
+    if (!entry) {
+      const prev = this.lastSnapshots.get(key);
+      const live = createLiveQuery({
+        transport: this.transport,
+        collection: params.collection,
+        collectionGroup: params.collectionGroup,
+        recursive: params.recursive,
+        options: params.options,
+        ledger: this.ledger,
+        cache: this.transport.cache,
+        initialRecords: prev?.records,
+        initialSeq: prev?.seq,
+        onRevoked: () => {
+          this.lastSnapshots.delete(key);
+        },
+      });
+      entry = { live, refs: 0 };
+      this.sharedLives.set(key, entry);
+    }
+    entry.refs += 1;
+
+    const handleUnsubs = new Set<() => void>();
+    let handleClosed = false;
+    const shared = entry;
+
+    const closeHandle = () => {
+      if (handleClosed) return;
+      handleClosed = true;
+      for (const unsub of handleUnsubs) unsub();
+      handleUnsubs.clear();
+      shared.refs -= 1;
+      if (shared.refs <= 0) {
+        const snap = shared.live.getSnapshot();
+        if (snap.status === "error" || snap.seq === 0) {
+          this.lastSnapshots.delete(key);
+        } else if (!snap.hasPending) {
+          this.lastSnapshots.set(key, { records: snap.records, seq: snap.seq });
+        }
+        shared.live.close();
+        if (this.sharedLives.get(key) === shared) {
+          this.sharedLives.delete(key);
+        }
+      }
+    };
+
+    return {
+      getSnapshot: () => {
+        const snap = shared.live.getSnapshot() as LiveQueryState<TData>;
+        return handleClosed ? { ...snap, status: "closed" } : snap;
+      },
+      subscribe: (listener, subOptions) => {
+        if (handleClosed) return () => {};
+        const unsub = shared.live.subscribe(
+          listener as (state: LiveQueryState<Record<string, unknown>>) => void,
+          subOptions,
+        );
+        handleUnsubs.add(unsub);
+        return () => {
+          handleUnsubs.delete(unsub);
+          unsub();
+        };
+      },
+      resync: () => {
+        if (!handleClosed) shared.live.resync();
+      },
+      close: closeHandle,
+      [Symbol.dispose]: closeHandle,
+    };
+  }
+
   private subscribeInternal<TData extends Record<string, unknown>>(
     collection: string,
     collectionGroup: boolean,
@@ -586,5 +829,5 @@ export function createClient(config: FlamingoClientConfig): FlamingoClient {
   return new FlamingoClient(config);
 }
 
-export { FlamingoError, isFlamingoError } from "@flamingo/protocol";
+export { createId, FlamingoError, isFlamingoError } from "@flamingo/protocol";
 export type { DatabaseRpcApi };
