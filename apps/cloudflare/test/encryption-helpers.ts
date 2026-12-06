@@ -83,7 +83,7 @@ export async function setupOrg(label: string) {
     const json = text.startsWith("{") ? text : text.split("\n").find((l) => l.startsWith("data: "))!.slice(6);
     const result = (JSON.parse(json) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
     const content = result.content[0]!.text;
-    // Input the tool schema rejects comes back as text from the MCP SDK, before any command runs.
+    // Results and failures are JSON (the canonical error envelope); anything else is kept as text.
     return { isError: result.isError === true, body: (content.startsWith("{") ? JSON.parse(content) : content) as T };
   };
 

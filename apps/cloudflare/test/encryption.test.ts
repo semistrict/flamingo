@@ -181,8 +181,8 @@ describe("encryption keys", () => {
 
     // An alias is refused before any call (what it points to could change under wrapped keys).
     fakeAws.calls.length = 0;
-    const badArn = await org.mcp<string>("org_encryption_set", { provider: "aws-kms", keyArn: "alias/mine", roleArn });
-    expect(badArn).toEqual({ isError: true, body: expect.stringContaining("Expected a KMS key ARN") });
+    const badArn = await org.mcp<{ error: { code: string; message: string } }>("org_encryption_set", { provider: "aws-kms", keyArn: "alias/mine", roleArn });
+    expect(badArn).toMatchObject({ isError: true, body: { error: { code: "INVALID_QUERY", message: expect.stringContaining("Expected a KMS key ARN") } } });
     expect(fakeAws.calls).toEqual([]);
   });
 
@@ -447,10 +447,14 @@ describe("encryption keys", () => {
       const orgId = initial.body.trust.subject.replace(/^org:/, "");
       const { keyArn, roleArn } = await customerKey(orgId);
 
-      // Only admins change it.
+      // Only admins change it, and a member learns that first, whatever they sent.
       const forbidden = await member<Refusal>("PUT", { provider: "aws-kms", keyArn, roleArn });
       expect(forbidden.status).toBe(403);
       expect(forbidden.body.error.code).toBe("FORBIDDEN_SCOPE");
+      const forbiddenMalformed = await member<Refusal>("PUT", { provider: "aws-kms", keyArn: "alias/mine", roleArn });
+      expect(forbiddenMalformed.status).toBe(403);
+      expect(forbiddenMalformed.body.error.code).toBe("FORBIDDEN_SCOPE");
+      expect((await member<Refusal>("DELETE")).body.error.code).toBe("FORBIDDEN_SCOPE");
 
       // The command's own validation runs before any AWS call.
       fakeAws.calls.length = 0;
@@ -463,6 +467,8 @@ describe("encryption keys", () => {
       const untrusted = await admin<Refusal>("PUT", { provider: "aws-kms", keyArn, roleArn: "arn:aws:iam::111122223333:role/not-trusting-flamingo" });
       expect(untrusted.status).toBe(403);
       expect(untrusted.body.error).toMatchObject({ code: "ENCRYPTION_KEY_ACCESS_DENIED", hint: expect.any(String), details: { provider: "aws-kms", keyRef: keyArn } });
+      // The console shows hints verbatim: they name no field paths or tools.
+      expect(untrusted.body.error.hint).not.toMatch(/details\.|org_encryption_/);
       expect((await admin("GET")).body.provider).toBe("platform");
 
       const saved = await admin("PUT", { provider: "aws-kms", keyArn, roleArn });

@@ -1,8 +1,9 @@
-import { McpServer } from "@modelcontextprotocol/server";
+import { McpServer, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { SITE_PREVIEW_GUIDE, SITE_THEME_GUIDE, toFlamingoError, type AuthContext } from "@flamingo/protocol";
 import {
   FLAMINGO_COMMANDS,
   isCommandPermitted,
+  runCommand,
   type FlamingoBackend,
   type FlamingoCommand,
 } from "@flamingo/commands";
@@ -23,6 +24,22 @@ function textResult(payload: unknown, isError = false) {
 }
 
 /**
+ * A command's input schema as the tool lists it, accepting any arguments as they are: the tool
+ * runs the command through `runCommand`, which checks that the caller may run it before it
+ * validates the arguments (and reports invalid ones as the canonical error envelope).
+ */
+function listedInputSchema(input: FlamingoCommand["input"]): StandardSchemaWithJSON {
+  return {
+    "~standard": {
+      version: 1,
+      vendor: "flamingo",
+      validate: (value: unknown) => ({ value }),
+      jsonSchema: input["~standard"].jsonSchema,
+    },
+  };
+}
+
+/**
  * The `/mcp` entrypoint to Flamingo's commands: one tool per command the caller's scopes
  * permit (progressive disclosure), each running the command against `backend` as `auth`.
  */
@@ -38,14 +55,17 @@ export function createFlamingoMcpServer({ backend, auth, recordToolCall }: Creat
       {
         title: command.title,
         description: command.description,
-        inputSchema: command.input,
+        inputSchema: listedInputSchema(command.input),
         annotations: command.annotations,
       },
-      async (input) => {
+      async (rawInput: unknown) => {
         try {
-          const databaseId = typeof input.databaseId === "string" ? input.databaseId : undefined;
-          await recordToolCall?.(auth, command.name, databaseId);
-          const output = await command.run(backend, auth, input);
+          const output = await runCommand(command, backend, auth, rawInput, {
+            onValidated: async (input) => {
+              const databaseId = typeof input.databaseId === "string" ? input.databaseId : undefined;
+              await recordToolCall?.(auth, command.name, databaseId);
+            },
+          });
           return command.formatResult ? { content: command.formatResult(output) } : textResult(output);
         } catch (err) {
           return textResult(toFlamingoError(err).toEnvelope(), true);

@@ -158,13 +158,13 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     status: 503,
     retryable: true,
     defaultHint:
-      "The organization's encryption key provider (details.provider, details.keyRef) could not be reached or is throttling; retry with backoff. If it persists, check the provider's service health.",
+      "The organization's encryption key could not be reached, or its provider is throttling requests. Retry with backoff; if it persists, check the key provider's service health for the key's region.",
   },
   ENCRYPTION_KEY_ACCESS_DENIED: {
     status: 403,
     retryable: false,
     defaultHint:
-      "The organization's encryption key (details.keyRef) refused Flamingo: check that the key is enabled and not pending deletion, that its key policy allows kms:Encrypt and kms:Decrypt for the role, and that the role trusts Flamingo's issuer (org_encryption_get shows the values), then retry.",
+      "The organization's encryption key refused Flamingo. Check that the key is enabled and not pending deletion, that its key policy lets the role encrypt and decrypt with it (kms:Encrypt, kms:Decrypt), and that the role trusts Flamingo's issuer, subject and audience shown in the organization's encryption settings. Then retry.",
   },
   INTERNAL_ERROR: {
     status: 500,

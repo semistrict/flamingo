@@ -109,6 +109,36 @@ describe("@flamingo/mcp", () => {
     });
   });
 
+  it("checks the caller's role before its arguments, and reports invalid arguments as the canonical error envelope", async () => {
+    const orgEncryptionSet = vi.fn<FlamingoBackend["orgEncryptionSet"]>();
+    const recordToolCall = vi.fn(async () => {});
+    const call = async (admin: boolean, keyArn: string) => {
+      const client = await connect({
+        backend: stubBackend({
+          orgEncryptionSet,
+          assertOrgAdmin: async () => {
+            if (!admin) throw new FlamingoError("FORBIDDEN_SCOPE", "Only organization admins can configure the organization's encryption key.");
+          },
+        }),
+        auth: testAuth(),
+        recordToolCall,
+      });
+      const result = await client.callTool({
+        name: "org_encryption_set",
+        arguments: { provider: "aws-kms", keyArn, roleArn: "arn:aws:iam::111122223333:role/flamingo" },
+      });
+      return { isError: result.isError, body: JSON.parse((result.content as Array<{ text: string }>)[0]!.text) };
+    };
+
+    expect(await call(false, "alias/mine")).toMatchObject({ isError: true, body: { error: { code: "FORBIDDEN_SCOPE" } } });
+    expect(await call(true, "alias/mine")).toMatchObject({
+      isError: true,
+      body: { error: { code: "INVALID_QUERY", message: expect.stringContaining("Expected a KMS key ARN"), hint: expect.any(String) } },
+    });
+    expect(orgEncryptionSet).not.toHaveBeenCalled();
+    expect(recordToolCall).not.toHaveBeenCalled();
+  });
+
   it("returns pages_preview as a JSON metadata text block plus an MCP image content block", async () => {
     const pngBase64 = btoa("\x89PNG\r\n\x1a\n");
     const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () => ({
