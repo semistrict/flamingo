@@ -47,6 +47,7 @@ Flamingo avoids 1:1 REST wrapping. It exposes **cohesive, task-oriented tools** 
 | Tool | Annotations | Purpose |
 | :--- | :--- | :--- |
 | `assets_upload` | `readOnly: false` | For files `< 1 MiB` (base64/utf8 text), uploads in one step via R2 binding and returns `{ assetId }`; for larger files, mints a 2-phase presigned PUT URL (never stuff multi-MB binaries into JSON-RPC). |
+| `pages_preview` | `readOnly` | Render a saved `flamingo:pages` route or inline HTML in headless Chromium (Cloudflare Browser Rendering) and return a PNG screenshot (MCP `image` content block), `contentHeight`, console output, uncaught `pageErrors`, and `failedRequests`. |
 | `apis_install` / `apis_remove` | `destructive` (remove) | Install, replace, or uninstall an outside API in `flamingo:apis` (`db:manage`). |
 | `apis_list` / `apis_fetch` | `readOnly` (list), `openWorld` (fetch) | List installed APIs with OAuth connection status; call one as yourself. |
 | `secrets_request` | `readOnly: false` | One-time `/secrets/...` link (1 hour) for a person to type a `$secret` into a document field (`db:manage`). |

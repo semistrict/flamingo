@@ -27,10 +27,28 @@ function describeScopes(requirements: readonly ScopeRequirement[]): string {
   return requirements.map((req) => (typeof req === "string" ? req : req.join(" or "))).join(" and ");
 }
 
-/** The text of a tool result (Flamingo tools answer with one JSON text block). */
+/** The text of a tool result (Flamingo tools answer with a JSON text block, optionally followed by an image block). */
 function resultText(content: unknown): string {
-  const first = Array.isArray(content) ? (content[0] as { type?: string; text?: unknown } | undefined) : undefined;
-  return first?.type === "text" && typeof first.text === "string" ? first.text : "";
+  if (!Array.isArray(content)) return "";
+  const block = content.find(
+    (item): item is { type: "text"; text: string } =>
+      item !== null && typeof item === "object" && (item as { type?: unknown }).type === "text" && typeof (item as { text?: unknown }).text === "string",
+  );
+  return block?.text ?? "";
+}
+
+/** First binary image content block in a tool result, if any (e.g. `pages_preview`). */
+function resultImage(content: unknown): { data: string; mimeType: string } | null {
+  if (!Array.isArray(content)) return null;
+  const block = content.find(
+    (item): item is { type: "image"; data: string; mimeType: string } =>
+      item !== null &&
+      typeof item === "object" &&
+      (item as { type?: unknown }).type === "image" &&
+      typeof (item as { data?: unknown }).data === "string" &&
+      typeof (item as { mimeType?: unknown }).mimeType === "string",
+  );
+  return block ? { data: block.data, mimeType: block.mimeType } : null;
 }
 
 function parseJson(text: string): unknown {
@@ -97,6 +115,10 @@ export async function connectFlamingo(transport: Transport): Promise<FlamingoCon
       if (result.isError) {
         const body = parseErrorEnvelope(payload);
         throw body ? FlamingoError.fromBody(body) : new FlamingoError("INTERNAL_ERROR", text || `${name} failed.`);
+      }
+      const image = resultImage(result.content);
+      if (image && payload !== null && typeof payload === "object" && !Array.isArray(payload)) {
+        return { ...payload, screenshotBase64: image.data, mimeType: image.mimeType } as CommandOutput<typeof name>;
       }
       return payload as CommandOutput<typeof name>;
     },

@@ -42,7 +42,8 @@ export function createFlamingoMcpServer({ backend, auth, recordToolCall }: Creat
         try {
           const databaseId = typeof input.databaseId === "string" ? input.databaseId : undefined;
           await recordToolCall?.(auth, command.name, databaseId);
-          return textResult(await command.run(backend, auth, input));
+          const output = await command.run(backend, auth, input);
+          return command.formatResult ? { content: command.formatResult(output) } : textResult(output);
         } catch (err) {
           return textResult(toFlamingoError(err).toEnvelope(), true);
         }

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -119,6 +119,40 @@ describe("flamingo CLI: server commands", () => {
 
     expect(res.code).toBe(1);
     expect(res.stdout).toContain("Open write");
+  });
+
+  it("writes the PNG screenshot to --out and prints clean metadata JSON for pages preview", async () => {
+    const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () => ({
+      screenshotBase64: Buffer.from(pngBytes).toString("base64"),
+      mimeType: "image/png",
+      width: 390,
+      height: 600,
+      contentHeight: 600,
+      title: "Draft Card",
+      colorScheme: "light",
+      console: [{ type: "log", text: "ready" }],
+      pageErrors: [],
+      failedRequests: [],
+    }));
+    const outFile = join(configDir, "preview.png");
+    const res = await flamingo(["pages", "preview", "--html", "<h1>Hi</h1>", "--width", "390", "--out", outFile], {
+      pagesPreview,
+    });
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe("");
+    const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
+    expect(parsed).toMatchObject({
+      width: 390,
+      height: 600,
+      contentHeight: 600,
+      title: "Draft Card",
+      screenshotBytes: pngBytes.byteLength,
+      savedTo: outFile,
+    });
+    expect(parsed).not.toHaveProperty("screenshotBase64");
+    expect(new Uint8Array(await readFile(outFile))).toEqual(pngBytes);
   });
 });
 

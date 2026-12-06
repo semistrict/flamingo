@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { text } from "node:stream/consumers";
 import { z } from "zod";
 import {
@@ -76,6 +76,8 @@ export function commandPath(name: string): [string, string] {
 
 /** The whole input, as JSON; its own options override its fields. */
 export const INPUT_OPTION = "input";
+/** Where `flamingo pages preview` writes the PNG screenshot, instead of dropping the binary bytes. */
+const OUT_OPTION = "out";
 
 /** A JSON option value: inline JSON, `@<file>`, or `-` for stdin. */
 async function readJsonArgument(value: string, option: string): Promise<unknown> {
@@ -152,6 +154,13 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
       valueName: f.kind === "json" ? "json" : f.kind,
     };
   }
+  if (command.name === "pages_preview") {
+    options[OUT_OPTION] = {
+      type: "string",
+      valueName: "path",
+      description: "Write the rendered PNG screenshot to this file path",
+    };
+  }
   options[INPUT_OPTION] = {
     type: "string",
     valueName: "json",
@@ -184,7 +193,20 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
       }
       const connection = await ctx.connect();
       const output = await connection.call(command.name, input as CommandInput<typeof command.name>);
-      printJson(ctx.io, output);
+      if (command.name === "pages_preview") {
+        const preview = output as CommandOutput<"pages_preview">;
+        const { screenshotBase64, ...meta } = preview;
+        const bytes = Buffer.from(screenshotBase64, "base64");
+        const outPath = args.options[OUT_OPTION];
+        if (typeof outPath === "string") {
+          await writeFile(outPath, bytes);
+          printJson(ctx.io, { ...meta, screenshotBytes: bytes.byteLength, savedTo: outPath });
+        } else {
+          printJson(ctx.io, { ...meta, screenshotBytes: bytes.byteLength });
+        }
+      } else {
+        printJson(ctx.io, output);
+      }
       const exitCode = EXIT_CODES[command.name] as ((output: unknown) => number) | undefined;
       return exitCode?.(output) ?? 0;
     },

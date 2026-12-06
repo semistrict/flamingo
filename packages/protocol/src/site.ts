@@ -91,3 +91,55 @@ export interface SiteBridgeApi {
   /** Save bytes as a file (sandboxed pages cannot start downloads themselves). */
   download(bytes: Uint8Array, filename: string, mimeType: string): Promise<void>;
 }
+
+/** One console message recorded while rendering a page preview. */
+export interface PagePreviewConsoleEntry {
+  type: string;
+  text: string;
+}
+
+/** One failed or sandbox-blocked request recorded while rendering a page preview. */
+export interface PagePreviewFailedRequest {
+  url: string;
+  method: string;
+  reason: string;
+  status?: number;
+}
+
+/** Input to `pages_preview`: render a saved `flamingo:pages` route or inline HTML in headless Chromium. */
+export interface PagePreviewInput {
+  databaseId?: string;
+  route?: string;
+  html?: string;
+  width: number;
+  height: number;
+  fullPage: boolean;
+  colorScheme: "light" | "dark";
+  as: "caller" | "anonymous";
+  waitMs: number;
+  hideChrome: boolean;
+}
+
+/** Rendered screenshot + layout/console diagnostics returned by `pages_preview`. */
+export interface PagePreviewResult {
+  screenshotBase64: string;
+  mimeType: "image/png";
+  width: number;
+  height: number;
+  contentHeight: number;
+  title: string;
+  route?: string;
+  siteUrl?: string;
+  status?: number;
+  colorScheme: "light" | "dark";
+  as?: "caller" | "anonymous";
+  console: PagePreviewConsoleEntry[];
+  pageErrors: string[];
+  failedRequests: PagePreviewFailedRequest[];
+  truncated?: {
+    console?: boolean;
+    pageErrors?: boolean;
+    failedRequests?: boolean;
+    screenshotHeight?: boolean;
+  };
+}

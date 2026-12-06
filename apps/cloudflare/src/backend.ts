@@ -16,6 +16,7 @@ import { assertDatabaseDeveloper, createDatabase, listVisibleTemplates, setDatab
 import { assertDatabaseGrant } from "./auth.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "./sites/apis.ts";
+import { previewPage } from "./sites/preview.ts";
 import { secretRequestUrl } from "./sites/secret-requests.ts";
 
 const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
@@ -263,6 +264,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
         expiresAt: new Date(request.expiresAt).toISOString(),
       };
     },
+    pagesPreview: (auth, input) => previewPage(env, origin, auth, input),
     docsGet: async (slug) => ({ slug, markdown: getEmbeddedDoc(slug) }),
   };
 }

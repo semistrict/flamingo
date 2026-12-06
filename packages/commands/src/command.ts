@@ -13,6 +13,11 @@ export interface CommandAnnotations {
   openWorldHint?: boolean;
 }
 
+/** One MCP content block returned by a command (text JSON or binary image). */
+export type CommandContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
 /**
  * One Flamingo operation, defined once and exposed by every entrypoint: an MCP tool on `/mcp`
  * and a `flamingo <group> <action>` subcommand of the CLI (which calls that tool).
@@ -31,6 +36,8 @@ export interface FlamingoCommand<
   input: TInput;
   annotations: CommandAnnotations;
   run(backend: FlamingoBackend, auth: AuthContext, input: z.output<TInput>): Promise<TOutput>;
+  /** Optional custom MCP content blocks (default: one JSON text block). */
+  formatResult?(output: TOutput): CommandContentBlock[];
 }
 
 export function defineCommand<const TName extends string, TInput extends z.ZodObject, TOutput>(

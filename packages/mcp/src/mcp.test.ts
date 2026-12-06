@@ -23,7 +23,7 @@ describe("@flamingo/mcp", () => {
     expect(all).toContain("assets_edit");
 
     const readOnly = await toolNames(testAuth(["data:read"]));
-    expect(readOnly).toEqual(["records_query", "records_watch", "assets_read_text", "apis_list", "docs_get"]);
+    expect(readOnly).toEqual(["records_query", "records_watch", "assets_read_text", "apis_list", "pages_preview", "docs_get"]);
 
     // assets_edit needs both assets:write and data:write.
     expect(await toolNames(testAuth(["assets:write"]))).toEqual(["assets_upload", "docs_get"]);
@@ -68,6 +68,62 @@ describe("@flamingo/mcp", () => {
     expect(result.isError).toBe(true);
     expect(JSON.parse((result.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
       error: { code: "NOT_FOUND", message: "No database 'db_x'." },
+    });
+  });
+
+  it("returns pages_preview as a JSON metadata text block plus an MCP image content block", async () => {
+    const pngBase64 = btoa("\x89PNG\r\n\x1a\n");
+    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () => ({
+      screenshotBase64: pngBase64,
+      mimeType: "image/png",
+      width: 728,
+      height: 420,
+      contentHeight: 420,
+      title: "Team Board",
+      route: "/",
+      siteUrl: "https://flamingo.test/sites/tnt_1/db_1/",
+      status: 200,
+      colorScheme: "dark",
+      as: "caller",
+      console: [{ type: "log", text: "booted" }],
+      pageErrors: [],
+      failedRequests: [],
+    }));
+    const client = await connect({ backend: stubBackend({ pagesPreview }), auth: testAuth(["data:read"]) });
+
+    const result = await client.callTool({
+      name: "pages_preview",
+      arguments: { databaseId: "db_1", width: 728, colorScheme: "dark" },
+    });
+
+    expect(result.isError).toBeFalsy();
+    const content = result.content as Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+    expect(content).toHaveLength(2);
+    expect(content[0]!.type).toBe("text");
+    const meta = JSON.parse(content[0]!.text!) as Record<string, unknown>;
+    expect(meta).toMatchObject({
+      width: 728,
+      height: 420,
+      contentHeight: 420,
+      title: "Team Board",
+      colorScheme: "dark",
+      console: [{ type: "log", text: "booted" }],
+    });
+    expect(meta).not.toHaveProperty("screenshotBase64");
+    expect(content[1]).toEqual({ type: "image", data: pngBase64, mimeType: "image/png" });
+
+    // Neither databaseId nor html -> canonical INVALID_QUERY error
+    const missing = await client.callTool({ name: "pages_preview", arguments: {} });
+    expect(missing.isError).toBe(true);
+    expect(JSON.parse((missing.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
+      error: { code: "INVALID_QUERY" },
+    });
+
+    // route without databaseId -> canonical INVALID_QUERY error
+    const routeOnly = await client.callTool({ name: "pages_preview", arguments: { route: "/tasks" } });
+    expect(routeOnly.isError).toBe(true);
+    expect(JSON.parse((routeOnly.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
+      error: { code: "INVALID_QUERY" },
     });
   });
 });

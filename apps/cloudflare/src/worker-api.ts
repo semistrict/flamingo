@@ -37,7 +37,8 @@ import { handleFontsRequest } from "./sites/fonts.ts";
 import { handleNpmRequest } from "./sites/npm.ts";
 import { handleSitePageRequest } from "./sites/pages.ts";
 import { handleSecretRequestPage } from "./sites/secret-requests.ts";
-import { resolveSiteViewer, siteViewerAuth } from "./sites/viewer.ts";
+import { sitePreviewCookieFrom } from "./sites/preview-token.ts";
+import { resolveSitePreviewCookie, resolveSiteViewer, siteViewerAuth } from "./sites/viewer.ts";
 
 const REALTIME_PATTERN = new URLPattern({
   pathname: "/v1/(orgs|tenants)/:tenantId/dbs/:databaseId/realtime",
@@ -408,8 +409,10 @@ export async function handleWorkerApiRequest(
     if (url.pathname === "/rpc") {
       // Browsers let any site open WebSockets: only same-origin pages may use the session cookie.
       // A WebSocket upgrade cannot set cookies, so the session is read without refreshing.
-      const session = isSameOriginRequest(request, url) ? await apiSession(request, env) : null;
-      return await newWorkersRpcResponse(request, new FlamingoRpcRoot(env, url.origin, session));
+      const sameOrigin = isSameOriginRequest(request, url);
+      const session = sameOrigin ? await apiSession(request, env) : null;
+      const previewCookie = sameOrigin ? sitePreviewCookieFrom(request) : null;
+      return await newWorkersRpcResponse(request, new FlamingoRpcRoot(env, url.origin, session, previewCookie));
     }
 
     if (url.pathname === "/.well-known/oauth-authorization-server") {
@@ -686,6 +689,11 @@ export async function handleWorkerApiRequest(
         url.searchParams.get("sessionId") ??
         undefined;
       // Browsers let any site open WebSockets: only same-origin pages may use the session cookie.
+      const sameOrigin = isSameOriginRequest(request, url);
+      const preview =
+        !rtToken && sameOrigin
+          ? await resolveSitePreviewCookie(env, sitePreviewCookieFrom(request), { tenantId, databaseId })
+          : null;
       const auth = rtToken
         ? await resolveAuthContext(env, {
             tenantId,
@@ -695,11 +703,13 @@ export async function handleWorkerApiRequest(
             sessionId: rtSessionId,
             allowAnonymous: true,
           })
-        : await siteViewerAuth(
-            env,
-            isSameOriginRequest(request, url) ? await apiSession(request, env) : null,
-            { tenantId, databaseId, sessionId: rtSessionId },
-          );
+        : preview
+          ? preview.auth
+          : await siteViewerAuth(
+              env,
+              sameOrigin ? await apiSession(request, env) : null,
+              { tenantId, databaseId, sessionId: rtSessionId },
+            );
 
       const dbStub = env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId));
       const headers = new Headers(request.headers);

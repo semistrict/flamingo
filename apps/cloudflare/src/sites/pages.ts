@@ -61,7 +61,7 @@ async function serveShell(
   url: URL,
   site: { tenantId: string; databaseId: string; route: string },
 ): Promise<Response> {
-  const { auth, session, setCookie } = await resolveSiteViewer(env, request, site, { refresh: true });
+  const { auth, session, setCookie, previewHideChrome } = await resolveSiteViewer(env, request, site, { refresh: true });
   let page: ResolvedSitePage | null;
   try {
     page = await databaseStub(env, site.tenantId, site.databaseId).resolveSitePage(auth, site.route);
@@ -97,7 +97,7 @@ async function serveShell(
     databaseId: site.databaseId,
     databaseName: page.databaseName,
     viewer: viewerOf(auth, session?.name ?? null),
-    chrome: !page.hideChrome,
+    chrome: !page.hideChrome && !previewHideChrome,
     siteBase,
     sandboxBase,
     apiBase,
@@ -115,7 +115,7 @@ function viewerOf(auth: AuthContext, name: string | null): ShellConfig["viewer"]
     : { uid: auth.uid, name, principalType: auth.principalType };
 }
 
-function renderShell(config: ShellConfig, sandboxUrl: string): string {
+export function renderShell(config: ShellConfig, sandboxUrl: string): string {
   const title = escapeHtml(config.databaseName);
   return `<!doctype html>
 <html lang="en">

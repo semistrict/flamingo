@@ -25,6 +25,7 @@ export default defineConfig((ctx) => ({
       // Org bootstrap without Bouncer, for local development and end-to-end tests only.
       ...(ctx.mode === "production" ? {} : { PLATFORM_ADMIN_SECRET: bindings.secret() }),
       ASSETS_BUCKET: bindings.r2({ name: "flamingo-assets" }),
+      BROWSER: bindings.browser(),
       ORG_DO: bindings.durableObject({ worker: "flamingo", exportName: "OrgDO" }),
       USER_DO: bindings.durableObject({ worker: "flamingo", exportName: "UserDO" }),
       MEMBER_DO: bindings.durableObject({ worker: "flamingo", exportName: "MemberDO" }),

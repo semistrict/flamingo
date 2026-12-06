@@ -3,6 +3,7 @@ import type { Env } from "../env.ts";
 import { resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
 import { readBouncerSession, type FlamingoSession } from "../bouncer.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
+import { readSitePreviewToken, sitePreviewCookieFrom } from "./preview-token.ts";
 
 /**
  * Who a hosted site's visitor is inside the site's database: their browser session when it
@@ -25,6 +26,17 @@ export async function siteViewerAuth(
   });
 }
 
+export async function resolveSitePreviewCookie(
+  env: Env,
+  rawToken: string | null | undefined,
+  scope: { tenantId: string; databaseId: string },
+): Promise<{ auth: AuthContext; hideChrome: boolean } | null> {
+  const preview = await readSitePreviewToken(env, rawToken, scope);
+  if (!preview) return null;
+  const auth = await currentSiteAuth(env, preview.auth, scope.databaseId);
+  return { auth, hideChrome: preview.hideChrome };
+}
+
 /**
  * {@link siteViewerAuth} for a request; a bearer token, when sent, authenticates instead of the
  * cookie. With `refresh: true` the response must carry `setCookie` (see `readBouncerSession`).
@@ -34,7 +46,7 @@ export async function resolveSiteViewer(
   request: Request,
   scope: { tenantId: string; databaseId: string; sessionId?: string },
   options: { refresh: boolean } = { refresh: false },
-): Promise<{ auth: AuthContext; session: FlamingoSession | null; setCookie: string[] }> {
+): Promise<{ auth: AuthContext; session: FlamingoSession | null; setCookie: string[]; previewHideChrome?: boolean }> {
   const bearer = bearerTokenFrom(request);
   if (bearer) {
     const auth = await resolveAuthContext(env, {
@@ -45,8 +57,15 @@ export async function resolveSiteViewer(
     });
     return { auth, session: null, setCookie: [] };
   }
+  const sameOrigin = isSameOriginRequest(request, new URL(request.url));
+  if (sameOrigin) {
+    const preview = await resolveSitePreviewCookie(env, sitePreviewCookieFrom(request), scope);
+    if (preview) {
+      return { auth: preview.auth, session: null, setCookie: [], previewHideChrome: preview.hideChrome };
+    }
+  }
   // A cross-site request (e.g. a form post from another site) must not carry the viewer's authority.
-  const { session, setCookie } = isSameOriginRequest(request, new URL(request.url))
+  const { session, setCookie } = sameOrigin
     ? await readBouncerSession(request, env, options)
     : { session: null, setCookie: [] };
   return { auth: await siteViewerAuth(env, session, scope), session, setCookie };

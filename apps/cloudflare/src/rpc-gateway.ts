@@ -45,7 +45,7 @@ import {
 import type { Env } from "./env.ts";
 import { resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import type { FlamingoSession } from "./bouncer.ts";
-import { siteViewerAuth } from "./sites/viewer.ts";
+import { resolveSitePreviewCookie, siteViewerAuth } from "./sites/viewer.ts";
 
 /** Serialize FlamingoError into Error.message so Cap'n Web preserves canonical error envelopes across the wire. */
 async function rpcGuard<T>(fn: () => Promise<T>): Promise<T> {
@@ -421,6 +421,7 @@ export class FlamingoRpcRoot extends RpcTarget implements FlamingoRpcRootApi {
     private readonly env: Env,
     private readonly origin?: string,
     private readonly cookieSession?: FlamingoSession | null,
+    private readonly previewCookie?: string | null,
   ) {
     super();
   }
@@ -449,7 +450,8 @@ export class FlamingoRpcRoot extends RpcTarget implements FlamingoRpcRootApi {
 
   site(input: { tenantId: string; databaseId: string }): Promise<SiteDatabaseRpcApi> {
     return rpcGuard(async () => {
-      const auth = await siteViewerAuth(this.env, this.cookieSession ?? null, input);
+      const preview = await resolveSitePreviewCookie(this.env, this.previewCookie, input);
+      const auth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, input));
       return new SiteDatabaseCapability(this.env, auth, input.databaseId);
     });
   }

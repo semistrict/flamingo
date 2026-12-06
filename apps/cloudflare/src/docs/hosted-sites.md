@@ -86,7 +86,16 @@ Once `app.js` or `index.html` is stored as an `$asset`, your agent never needs t
 2. Call `assets_edit` with exact `{ target, replacement }` edits.
 3. The live site serves the updated asset on the next load.
 
-### 3. Connect to the Database Inside the App
+### 3. Visually Preview Before Sharing (`pages_preview`)
+
+Agents can inspect how a page renders — without leaving MCP — by calling `pages_preview`:
+
+- **Saved page:** `pages_preview({ databaseId, route: "/", width: 1280, colorScheme: "light" })` opens the real hosted site in headless Chromium (with `createSiteClient()`, `/npm/`, `/fonts/`, and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `as: "anonymous"` to test the public-visitor experience or `width: 390` to check mobile layout.
+- **Draft HTML before saving:** `pages_preview({ databaseId, html: "<!doctype html>..." })` renders unsaved HTML inside that database's live sandbox (so `createSiteClient()` and existing sibling assets still work), or omit `databaseId` to preview standalone HTML in the same network-less sandbox.
+
+From the CLI, pass `--out preview.png` to save the screenshot to disk: `flamingo pages preview --db db_... --route / --out preview.png`.
+
+### 4. Connect to the Database Inside the App
 
 Import the client SDK from Flamingo itself and call `createSiteClient()`: no IDs, tokens, or configuration.
 

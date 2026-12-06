@@ -11,6 +11,8 @@ import type {
   DatabaseTemplateInfo,
   OrgOverview,
   PageApi,
+  PagePreviewInput,
+  PagePreviewResult,
   QueryRequest,
   QueryResponse,
   RecordsWatchRequest,
@@ -123,5 +125,6 @@ export interface FlamingoBackend {
     auth: AuthContext,
     input: { databaseId: string; path: string; field: string; label?: string },
   ): Promise<unknown>;
+  pagesPreview(auth: AuthContext, input: PagePreviewInput): Promise<PagePreviewResult>;
   docsGet(slug: string): Promise<{ slug: string; markdown: string }>;
 }

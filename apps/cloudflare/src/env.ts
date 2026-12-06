@@ -1,3 +1,4 @@
+import type { BrowserWorker } from "@cloudflare/puppeteer";
 import type { OrgDO } from "./dos/org-do.ts";
 import type { UserDO } from "./dos/user-do.ts";
 import type { MemberDO } from "./dos/member-do.ts";
@@ -9,6 +10,8 @@ export interface Env {
   MEMBER_DO: DurableObjectNamespace<MemberDO>;
   DATABASE_DO: DurableObjectNamespace<DatabaseDO>;
   ASSETS_BUCKET: R2Bucket;
+  /** Cloudflare Browser Rendering binding for `pages_preview` (headless Chromium). */
+  BROWSER?: BrowserWorker;
 
   // Optional R2 S3 presigning credentials (declare with bindings.secret() in cloudflare.config.ts)
   R2_ACCOUNT_ID?: string;

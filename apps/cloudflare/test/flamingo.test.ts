@@ -10,6 +10,7 @@ import {
   type TemplateSnapshot,
 } from "@flamingo/protocol";
 import { getBouncerClient } from "../src/bouncer.ts";
+import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, SESSION_COOKIE, sessionCookieFrom } from "./fake-bouncer.ts";
 import { createMlDsa65TestKey, signMlDsa65TestJwt, toB64Url } from "./ml-dsa-jwt.ts";
 
@@ -3728,5 +3729,150 @@ match /approvals/{approvalId} {
     expect(() => getBouncerClient({ ...env, BOUNCER_ORIGIN_SEED: undefined }, APP_ORIGIN)).toThrow(
       "BOUNCER_ORIGIN_SEED is not configured.",
     );
+  });
+
+  it("scopes the site-preview cookie to one database's site data plane and exposes pages_preview on /mcp", async () => {
+    const ctx = await bootstrapTenantAndDb("site-preview", { opsLimit: 10_000 });
+    const orgStub = env.ORG_DO.getByName(doNames.org(ctx.tenantId));
+    const otherDb = await orgStub.createDatabase({ name: "other-db", ownerId: ctx.ownerUserId });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+
+    try {
+      const root = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
+      const db1 = root.authenticate({ tenantId: ctx.tenantId, token: ctx.ownerKey }).database(ctx.databaseId);
+      const db2 = root.authenticate({ tenantId: ctx.tenantId, token: ctx.ownerKey }).database(otherDb.id);
+      await Promise.all([
+        db1.create("flamingo:pages", {
+          route: "/",
+          contentType: "text/html; charset=utf-8",
+          body: "<!doctype html><h1>Private Site 1</h1>",
+        }),
+        db1.create("tasks", { title: "Secret Task 1" }, { id: "t1" }),
+        db2.create("flamingo:pages", {
+          route: "/",
+          contentType: "text/html; charset=utf-8",
+          body: "<!doctype html><h1>Private Site 2</h1>",
+        }),
+        db2.create("tasks", { title: "Secret Task 2" }, { id: "t2" }),
+      ]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    const previewToken = await mintSitePreviewToken(env, {
+      tenantId: ctx.tenantId,
+      databaseId: ctx.databaseId,
+      hideChrome: true,
+      auth: {
+        tenantId: ctx.tenantId,
+        principalType: "user",
+        uid: ctx.endUserId,
+        issuer: null,
+        member: { id: `mem_${ctx.tenantId}:${ctx.endUserId}`, roles: ["member"], dbGrants: ["*"] },
+        dbRoles: [],
+        agent: null,
+        session: null,
+        claims: {},
+        scopes: ["data:read"],
+      },
+    });
+    const cookieHeader = `${SITE_PREVIEW_COOKIE}=${encodeURIComponent(previewToken)}`;
+
+    // 1. Accepted on the target database's hosted site shell (with chrome hidden)
+    const site1Res = await SELF.fetch(`https://flamingo.test/sites/${ctx.tenantId}/${ctx.databaseId}/`, {
+      headers: { Cookie: cookieHeader },
+    });
+    expect(site1Res.status).toBe(200);
+    const shellHtml = await site1Res.text();
+    const shellCfg = JSON.parse(
+      /<script type="application\/json" id="flamingo-shell-config">(.*?)<\/script>/.exec(shellHtml)![1]!,
+    ) as { chrome: boolean; viewer: { uid: string | null } };
+    expect(shellCfg.chrome).toBe(false);
+    expect(shellCfg.viewer.uid).toBe(ctx.endUserId);
+
+    // 2. Rejected on a different database in the same org (treated as anonymous -> 403)
+    const site2Res = await SELF.fetch(`https://flamingo.test/sites/${ctx.tenantId}/${otherDb.id}/`, {
+      headers: { Cookie: cookieHeader },
+    });
+    expect(site2Res.status).toBe(403);
+
+    // 3. Accepted on Cap'n Web `/rpc` site() for target db only; never grants /auth/me or console actions
+    const rpcFetch: typeof fetch = (input, init) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const headers = new Headers(req.headers);
+      headers.set("Cookie", cookieHeader);
+      return SELF.fetch(new Request(req, { headers }));
+    };
+    const origFetch2 = globalThis.fetch;
+    globalThis.fetch = rpcFetch;
+    try {
+      const site1 = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").site({
+        tenantId: ctx.tenantId,
+        databaseId: ctx.databaseId,
+      });
+      expect((await site1.get("tasks/t1"))?.data).toMatchObject({ title: "Secret Task 1" });
+
+      const site2 = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").site({
+        tenantId: ctx.tenantId,
+        databaseId: otherDb.id,
+      });
+      await expect((async () => await site2.get("tasks/t2"))()).rejects.toThrow("RULE_DENIED");
+    } finally {
+      globalThis.fetch = origFetch2;
+    }
+
+    const authMe = await SELF.fetch("https://flamingo.test/auth/me", { headers: { Cookie: cookieHeader } });
+    expect(await authMe.json()).toMatchObject({ authenticated: false });
+
+    const consoleRes = await SELF.fetch("https://flamingo.test/api/console/databases", {
+      method: "POST",
+      headers: { Cookie: cookieHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "nope" }),
+    });
+    expect(consoleRes.status).toBe(401);
+
+    // 4. `pages_preview` is listed on `/mcp` for data:read callers and validates routes cleanly
+    const tokenRes = await SELF.fetch("https://flamingo.test/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "client_credentials",
+        tenant_id: ctx.tenantId,
+        client_id: ctx.agentCreds.clientId,
+        client_secret: ctx.agentCreds.clientSecret,
+      }),
+    });
+    const { access_token } = (await tokenRes.json()) as { access_token: string };
+    const listRes = await SELF.fetch("https://flamingo.test/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${access_token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    expect(listRes.status).toBe(200);
+    expect(await listRes.text()).toContain("pages_preview");
+
+    const callMissingRes = await SELF.fetch("https://flamingo.test/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${access_token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "pages_preview", arguments: { databaseId: ctx.databaseId, route: "/missing" } },
+      }),
+    });
+    expect(callMissingRes.status).toBe(200);
+    expect(await callMissingRes.text()).toContain("NOT_FOUND");
   });
 });

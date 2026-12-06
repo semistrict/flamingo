@@ -3,6 +3,7 @@ import {
   AssetTextEditSchema,
   BatchOperationSchema,
   DatabaseRulesBundleSchema,
+  FlamingoError,
   FullTextSearchSchema,
   LiveQueryEventTypeSchema,
   OrderByClauseSchema,
@@ -401,6 +402,99 @@ export const FLAMINGO_COMMANDS = [
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     run: (backend, auth, input) => backend.apisFetch(auth, input),
+  }),
+
+  defineCommand({
+    name: "pages_preview",
+    title: "Preview HTML / Hosted Page",
+    description: [
+      "Render a saved flamingo:pages route or inline HTML in headless Chromium and return a PNG screenshot, contentHeight, console output, uncaught pageErrors, and failed/blocked requests so you can visually verify layout and fix runtime errors before sharing a site.",
+      "Pass { databaseId, route } to render a saved hosted page with live database data (createSiteClient()), /npm/, /fonts/, and Security Rules.",
+      "Pass { databaseId, html } to preview unsaved draft HTML inside that database's live Flamingo sandbox (createSiteClient() and sibling flamingo:pages assets work).",
+      "Pass { html } without databaseId to preview standalone inline HTML in the same network-less sandbox (/npm/ and /fonts/ work).",
+    ].join(" "),
+    requiredScopes: ["data:read"],
+    input: z.object({
+      databaseId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Target database ID. Required for a saved route; optional for inline html."),
+      route: z
+        .string()
+        .min(1)
+        .max(2048)
+        .optional()
+        .describe("Saved flamingo:pages route (e.g. '/' or '/tasks?tab=open'). Defaults to '/' when databaseId is given without html."),
+      html: z
+        .string()
+        .min(1)
+        .max(512_000)
+        .optional()
+        .describe("Inline HTML document to render (up to 512 KiB)."),
+      width: z
+        .number()
+        .int()
+        .min(240)
+        .max(1600)
+        .default(1280)
+        .describe("Viewport width in CSS pixels (240..1600, default 1280; use ~390 for mobile)."),
+      height: z
+        .number()
+        .int()
+        .min(240)
+        .max(2400)
+        .default(800)
+        .describe("Initial viewport height in CSS pixels (240..2400, default 800)."),
+      fullPage: z
+        .boolean()
+        .default(true)
+        .describe("Capture full scrollable height up to 4000px (default true); false captures only the initial viewport."),
+      colorScheme: z
+        .enum(["light", "dark"])
+        .default("light")
+        .describe("Emulated prefers-color-scheme ('light' or 'dark')."),
+      as: z
+        .enum(["caller", "anonymous"])
+        .default("caller")
+        .describe("Viewer identity for database sites: 'caller' (default) or 'anonymous' (public visitor)."),
+      waitMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(5000)
+        .default(250)
+        .describe("Extra settle delay in ms after load (0..5000, default 250) for async createSiteClient() renders."),
+      hideChrome: z
+        .boolean()
+        .default(true)
+        .describe("Hide the Flamingo top bar in the preview screenshot (default true)."),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => {
+      if (!input.databaseId && !input.html) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          "Provide 'databaseId' (to preview a hosted flamingo:pages route) or 'html' (to preview inline HTML).",
+          {
+            hint: "Pass { databaseId, route: '/' } for a saved site page, { databaseId, html } for draft HTML in that database's sandbox, or { html } for standalone HTML.",
+          },
+        );
+      }
+      if (input.route !== undefined && !input.databaseId) {
+        throw new FlamingoError("INVALID_QUERY", "'route' requires 'databaseId'.", {
+          hint: "Pass databaseId alongside route, or pass html alone for a standalone preview.",
+        });
+      }
+      return backend.pagesPreview(auth, input);
+    },
+    formatResult: (result) => {
+      const { screenshotBase64, ...meta } = result;
+      return [
+        { type: "text", text: JSON.stringify(meta, null, 2) },
+        { type: "image", data: screenshotBase64, mimeType: result.mimeType },
+      ];
+    },
   }),
 
   defineCommand({
