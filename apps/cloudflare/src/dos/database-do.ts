@@ -174,6 +174,7 @@ import {
   type AssetObjectRow,
   type NewObject,
 } from "./database-objects.ts";
+import { contentCacheControl, PLAIN_DOWNLOAD_CACHE_CONTROL } from "../content-cache.ts";
 import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow, type StoredRecord } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
@@ -303,7 +304,10 @@ export interface ResolvedSitePage {
   route: string;
   databaseName: string;
   contentType: string;
+  /** As the page asks, unless the database encrypts its data (see `contentCacheControl`). */
   cacheControl: string;
+  /** Whether the database encrypts its data (its other responses are cached accordingly). */
+  encryptsData: boolean;
   etag: string;
   hideChrome?: boolean;
   themeMode?: PageThemeMode;
@@ -2708,7 +2712,7 @@ export class DatabaseDO extends DurableObject<Env> {
   async assetObject(
     objectKey: string,
     purpose: "read" | "upload",
-  ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number }> {
+  ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number; cacheControl: string }> {
     this.getMetaOrThrow();
     const row = this.assetByObjectKeySync(objectKey);
     if (!row || (purpose === "upload" && row.status !== "staging")) {
@@ -2718,7 +2722,12 @@ export class DatabaseDO extends DurableObject<Env> {
         { hint: purpose === "upload" ? "Create a new upload intent (assets_upload with sizeBytes)." : undefined },
       );
     }
-    return { ref: await this.objects.ref(row), contentType: row.mime_type, sizeBytes: Number(row.size_bytes) };
+    return {
+      ref: await this.objects.ref(row),
+      contentType: row.mime_type,
+      sizeBytes: Number(row.size_bytes),
+      cacheControl: contentCacheControl(this.dataEncryption.encryptsSync(), PLAIN_DOWNLOAD_CACHE_CONTROL),
+    };
   }
 
   /** For the Worker rendering this database's site preview: where to write it, and under which key. */
@@ -4779,7 +4788,8 @@ export class DatabaseDO extends DurableObject<Env> {
 
     const data = matchedRec.data;
     const route = typeof data.route === "string" ? data.route : cleanRoute;
-    const cacheControl = sanitizePrivateCacheControl(data.cacheControl);
+    const encryptsData = this.dataEncryption.encryptsSync();
+    const cacheControl = contentCacheControl(encryptsData, sanitizePrivateCacheControl(data.cacheControl));
     const etag = `"v${matchedRec.version}-${matchedRec.id}"`;
 
     const hideChrome = data.hideChrome === true;
@@ -4803,6 +4813,7 @@ export class DatabaseDO extends DurableObject<Env> {
         contentType:
           typeof data.contentType === "string" ? data.contentType : assetRow.mime_type,
         cacheControl,
+        encryptsData,
         etag,
         ...(hideChrome ? { hideChrome: true } : {}),
         ...(themeMode ? { themeMode } : {}),
@@ -4819,6 +4830,7 @@ export class DatabaseDO extends DurableObject<Env> {
           ? data.contentType
           : inferContentType(route),
       cacheControl,
+      encryptsData,
       etag,
       ...(hideChrome ? { hideChrome: true } : {}),
       ...(themeMode ? { themeMode } : {}),

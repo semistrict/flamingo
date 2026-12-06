@@ -7,13 +7,15 @@ import {
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
+import { contentCacheControl } from "../content-cache.ts";
 import type { DatabaseSitePreviewState } from "../dos/org-do.ts";
 import { previewPage, type PreviewBrowserLauncher } from "./preview.ts";
 
 const SITE_PREVIEW_WIDTH = 1280;
 const SITE_PREVIEW_HEIGHT = 800;
 const SITE_PREVIEW_WAIT_MS = 500;
-const CACHE_CONTROL_HIT = "private, max-age=300, stale-while-revalidate=3600";
+/** How a plain database's preview is cached (an encrypting database's is revalidated on every use). */
+const PLAIN_CACHE_CONTROL = "private, max-age=300, stale-while-revalidate=3600";
 
 /** Deduplicate concurrent Chromium renders for the same database + version within one isolate. */
 const inflightRenders = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
@@ -89,6 +91,7 @@ export async function renderOrServeSitePreview(input: {
     throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' does not have a matching site page.`);
   }
 
+  const cacheControl = contentCacheControl(resolved.encryptsData, PLAIN_CACHE_CONTROL);
   const expectedVersion = state.expectedPreviewVersion ?? `v0-t${state.orgThemeVersion}`;
   const etag = `"${expectedVersion}"`;
 
@@ -97,7 +100,7 @@ export async function renderOrServeSitePreview(input: {
       status: 304,
       headers: {
         ETag: etag,
-        "Cache-Control": CACHE_CONTROL_HIT,
+        "Cache-Control": cacheControl,
         "Cross-Origin-Resource-Policy": "same-origin",
       },
     });
@@ -117,7 +120,7 @@ export async function renderOrServeSitePreview(input: {
     if (cached?.body) {
       return pngResponse(cached.body, {
         etag,
-        cacheControl: CACHE_CONTROL_HIT,
+        cacheControl,
         cacheStatus: "HIT",
       });
     }
@@ -174,7 +177,7 @@ export async function renderOrServeSitePreview(input: {
     const pngBytes = await renderPromise;
     return pngResponse(pngBytes, {
       etag,
-      cacheControl: CACHE_CONTROL_HIT,
+      cacheControl,
       cacheStatus: "MISS",
     });
   } catch (err) {

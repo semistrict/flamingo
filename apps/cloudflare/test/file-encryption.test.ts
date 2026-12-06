@@ -269,7 +269,6 @@ describe("file encryption", () => {
           full.headers.get("Content-Type"),
           full.headers.get("Content-Length"),
           full.headers.get("Accept-Ranges"),
-          full.headers.get("Cache-Control"),
           Boolean(etag && full.headers.get("Last-Modified")),
         ],
         range: [range.status, range.text, range.headers.get("Content-Range"), range.headers.get("Content-Length")],
@@ -277,17 +276,22 @@ describe("file encryption", () => {
         notModified: [notModified.status, notModified.text],
         failed: [failed.status, failed.text],
         head: [head.status, head.headers.get("Content-Length"), await head.text()],
+        cacheControl: [full, range, notModified].map((r) => r.headers.get("Cache-Control")),
         conditional,
         beyond: [beyond.status, beyond.text, beyond.headers.get("Content-Range")],
         empty: [empty.status, empty.text, empty.headers.get("Content-Range")],
         emptyWhole: [emptyWhole.status, emptyWhole.text, emptyWhole.headers.get("Content-Length")],
       };
     };
-    const encrypted = await summarize(await encryptingOrg("downloads-enc"), "enc");
-    const plain = await summarize(await setupOrg("downloads-plain"), "plain");
+    const { cacheControl: encryptedCaching, ...encrypted } = await summarize(await encryptingOrg("downloads-enc"), "enc");
+    const { cacheControl: plainCaching, ...plain } = await summarize(await setupOrg("downloads-plain"), "plain");
+    // Browsers revalidate an encrypting database's files on every use (revoking its key must reach
+    // them too); a plain database's are cached for a while.
+    expect(encryptedCaching).toEqual(Array(3).fill("private, no-cache"));
+    expect(plainCaching).toEqual(Array(3).fill("private, max-age=300"));
     expect(encrypted).toEqual(plain);
     expect(encrypted).toEqual({
-      full: [200, "0123456789abcdef", "text/plain", "16", "bytes", "private, max-age=300", true],
+      full: [200, "0123456789abcdef", "text/plain", "16", "bytes", true],
       range: [206, "2345", "bytes 2-5/16", "4"],
       suffix: [206, "def", "bytes 13-15/16"],
       notModified: [304, ""],
@@ -357,6 +361,58 @@ describe("file encryption", () => {
     const rendered = await renderPreview(org, databaseId);
     expect([rendered.status, rendered.headers.get("X-Site-Preview-Cache")]).toEqual([200, "MISS"]);
     await expectUnreadableWithoutItsKey((await previewState(org, databaseId))!.sitePreviewKey!);
+  });
+
+  it("has browsers revalidate an encrypting database's pages and site preview on every use, and keeps a plain database's caching", async () => {
+    const caching = async (org: Org, label: string) => {
+      const { databaseId, dbStub } = await org.createDatabase(label);
+      await populate(org, databaseId, dbStub);
+      await dbStub.createRecord(
+        org.owner,
+        "flamingo:pages",
+        { route: "/cached", contentType: "text/html; charset=utf-8", body: "<p>cached</p>", cacheControl: "max-age=600" },
+        { id: "cached" },
+      );
+      const token = await mintSandboxToken(env, org.owner, databaseId);
+      const page = async (route: string, headers: Record<string, string> = {}) => {
+        const res = await SELF.fetch(`${ORIGIN}/sandbox/${token}/${route}`, { headers });
+        await res.text();
+        return { status: res.status, cacheControl: res.headers.get("Cache-Control"), etag: res.headers.get("ETag") };
+      };
+      const cached = await page("cached");
+      const revalidated = await page("cached", { "If-None-Match": cached.etag! });
+      const preview = await renderPreview(org, databaseId);
+      const previewHit = await renderPreview(org, databaseId);
+      const previewNotModified = await renderOrServeSitePreview({
+        env: { ...env, BROWSER: FAKE_BROWSER },
+        origin: ORIGIN,
+        auth: org.owner,
+        databaseId,
+        ifNoneMatch: preview.headers.get("ETag"),
+        launcher: createFakeLauncher({ title: "Site" }).launcher,
+      });
+      return {
+        home: (await page("")).cacheControl,
+        cached: cached.cacheControl,
+        revalidated: [revalidated.status, revalidated.cacheControl],
+        preview: [preview.headers.get("Cache-Control"), previewHit.headers.get("Cache-Control")],
+        previewNotModified: [previewNotModified.status, previewNotModified.headers.get("Cache-Control")],
+      };
+    };
+    expect(await caching(await encryptingOrg("caching-enc"), "enc")).toEqual({
+      home: "private, no-store",
+      cached: "private, no-cache",
+      revalidated: [304, "private, no-cache"],
+      preview: ["private, no-cache", "private, no-cache"],
+      previewNotModified: [304, "private, no-cache"],
+    });
+    expect(await caching(await setupOrg("caching-plain"), "plain")).toEqual({
+      home: "private, no-store",
+      cached: "private, max-age=600",
+      revalidated: [304, "private, max-age=600"],
+      preview: Array(2).fill("private, max-age=300, stale-while-revalidate=3600"),
+      previewNotModified: [304, "private, max-age=300, stale-while-revalidate=3600"],
+    });
   });
 
   it("never hands out a direct storage URL for an encrypting database, even with presigning credentials", async () => {

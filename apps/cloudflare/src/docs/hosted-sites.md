@@ -190,7 +190,7 @@ Every HTML page written to `flamingo:pages` — whether created/updated via `rec
 | `body` | `string` | Inline response body for small HTML/CSS/JS files. |
 | `asset` | `{ "$asset": "ast_..." }` | Uploaded file served directly from asset storage (supports `assets_edit`). |
 | `spaFallback` | `boolean` | When `true`, serves this page for unmatched client-side routes. |
-| `cacheControl` | `string` | Optional custom `Cache-Control` header. |
+| `cacheControl` | `string` | Optional custom `Cache-Control` header (always `private`; default `private, no-store`). In a database that encrypts its data, any caching becomes `private, no-cache`: browsers revalidate on every use, so revoking the key reaches cached pages too. |
 | `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (database link, live presence) above HTML pages. |
 | `theme` | `"inherit" \| "flamingo" \| "none"` | Optional page theme mode (default `"inherit"` uses the org's theme or native Flamingo styling; `"none"` disables theme injection). |
 

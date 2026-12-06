@@ -1009,7 +1009,7 @@ export async function handleWorkerApiRequest(
       const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.key, "read");
       const headers = new Headers(SANDBOX_RESOURCE_HEADERS);
       headers.set("Content-Type", object.contentType || "application/octet-stream");
-      headers.set("Cache-Control", "private, max-age=300");
+      headers.set("Cache-Control", object.cacheControl);
       const served = await serveStoredObject(assetStore(env), object.ref, request, headers);
       if (!served) throw new FlamingoError("NOT_FOUND", "Asset object not found in storage.");
       return served;
