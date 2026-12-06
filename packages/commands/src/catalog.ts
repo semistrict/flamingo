@@ -244,7 +244,7 @@ export const FLAMINGO_COMMANDS = [
     title: "List Site Extensions",
     description:
       "List installed site extensions (database-scoped and org-wide) along with their namespaces (`ext:<id>`), permissions, and `agentGuide` markdown, plus any featured release catalog entries. Pass `databaseId` for a database's effective extensions, or omit for org-wide extensions.",
-    requiredScopes: ["db:read"],
+    requiredScopes: [["org:read", "tenant:read", "data:read"]],
     input: z.object({
       databaseId: databaseId.optional(),
     }),
