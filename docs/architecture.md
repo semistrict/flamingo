@@ -9,7 +9,7 @@ Flamingo maps every top-level state boundary to a dedicated **SQLite-backed Clou
 | **`OrgDO`** | `tnt:<orgId>` | Top-level org config, billing plan, database catalog, OIDC/JWKS IdP configs, registered `Agent`s, org-wide quota leases, durable SQLite usage ledger, and Alarm-driven billing export. |
 | **`UserDO`** | `usr:<userId>` (lookup via `idp:<sha256(issuer|sub)>` alias DO or deterministic ID) | Global human user identity mapping from external OIDC `(issuer, sub)`, global user profile, and index of `orgId`s the user belongs to. |
 | **`MemberDO`** | `mem:<orgId>:<principalId>` | Per-org membership for a human `User` or first-class `Agent`: roles, scoped database grants, per-principal quota caps, and per-principal usage attribution. |
-| **`DatabaseDO`** | `db:<orgId>:<databaseId>` | Isolated reactive BaaS (up to 10 GB embedded SQLite): schemaless collections/records, auto-indexes, Security Rules, `AgentSession`s, asset ledger/GC, `$ref` links, hibernating LiveQuery WebSockets, PITR checkpoints, and local op-quota lease. |
+| **`DatabaseDO`** | `db:<orgId>:<databaseId>` | Isolated reactive BaaS (up to 10 GB embedded SQLite): schemaless collections/records, opt-in equality indexes with a 5000-document query scan cap, Security Rules, `AgentSession`s, asset ledger/GC, `$ref` links, hibernating LiveQuery WebSockets, PITR checkpoints, and local op-quota lease. |
 
 The `tnt:` routing prefix keeps the name the org Durable Object was created under (as `TenantDO`): the name selects the stored instance, so it never changes.
 

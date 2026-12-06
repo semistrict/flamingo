@@ -372,7 +372,7 @@ export const FLAMINGO_COMMANDS = [
     name: "rules_get",
     title: "Get Security Rules & Indexes",
     description:
-      "Read the active Security Rules (source text plus its JSON AST), composite indexes, and unindexed fields.",
+      "Read the active Security Rules (source text plus its JSON AST) and field settings: composite indexes, indexedFields (equality indexes), fullTextFields, and vectorFields.",
     requiredScopes: ["rules:read"],
     input: z.object({ databaseId }),
     annotations: READ_ONLY,
@@ -383,7 +383,7 @@ export const FLAMINGO_COMMANDS = [
     name: "rules_plan",
     title: "Validate Security Rules",
     description:
-      "Compile proposed Security Rules (source text or JSON AST) plus indexes without applying; returns diagnostics with line/column.",
+      "Compile proposed Security Rules (source text or JSON AST) plus field settings without applying; returns diagnostics with line/column (invalid indexedFields paths included).",
     requiredScopes: ["rules:read"],
     input: z.object({
       databaseId,
@@ -419,7 +419,7 @@ export const FLAMINGO_COMMANDS = [
     name: "rules_apply",
     title: "Apply Security Rules & Indexes",
     description:
-      "Atomically apply versioned Security Rules (source text or JSON AST), composite indexes, and unindexed fields.",
+      "Atomically apply versioned Security Rules (source text or JSON AST) and field settings. Nothing is equality-indexed unless declared in `indexedFields` ([{ match: 'tasks/{taskId}', fields: ['status', 'address.city'] }]); existing documents are re-indexed when field settings change.",
     requiredScopes: ["rules:write"],
     input: z.object({
       databaseId,
@@ -434,7 +434,7 @@ export const FLAMINGO_COMMANDS = [
     name: "records_query",
     title: "Query Records",
     description:
-      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100).",
+      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED, whose details.suggestedIndexedFields is ready for rules_apply.",
     requiredScopes: ["data:read"],
     input: z.object({
       databaseId,

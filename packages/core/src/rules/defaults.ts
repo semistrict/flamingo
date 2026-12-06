@@ -1,4 +1,3 @@
-import { RESERVED_PAGES_COLLECTION, type UnindexedFieldsSpec } from "@flamingo/protocol";
 import { prepareRulesBundle, type PreparedRulesBundle } from "./flamingo.ts";
 
 /**
@@ -15,15 +14,10 @@ match /{document=**} {
 }
 `;
 
-export const DEFAULT_UNINDEXED_FIELDS: readonly UnindexedFieldsSpec[] = [
-  { match: `${RESERVED_PAGES_COLLECTION}/{pageId}`, fields: ["body"] },
-];
-
 export function defaultRulesBundle(): PreparedRulesBundle {
   const result = prepareRulesBundle({
     rules: DEFAULT_RULES_SOURCE,
     indexes: [],
-    unindexedFields: DEFAULT_UNINDEXED_FIELDS,
   });
   if (!result.ok) {
     throw new Error(`Default rules failed to compile: ${JSON.stringify(result.diagnostics)}`);

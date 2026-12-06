@@ -13,6 +13,7 @@ export const ERROR_CODES = [
   "INVALID_QUERY",
   "INVALID_RULES",
   "INDEX_REQUIRED",
+  "SCAN_LIMIT_EXCEEDED",
   "DOCUMENT_TOO_LARGE",
   "ASSET_TOO_LARGE",
   "ASSET_NOT_UPLOADED",
@@ -97,6 +98,12 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     status: 400,
     retryable: false,
     defaultHint: "Apply details.requiredIndex via rules_plan and rules_apply, then re-run the query.",
+  },
+  SCAN_LIMIT_EXCEEDED: {
+    status: 400,
+    retryable: false,
+    defaultHint:
+      "Declare details.suggestedIndexedFields in the rules bundle's indexedFields (rules_plan, then rules_apply), or add an equality filter on one of details.indexableFields, or query a narrower (sub)collection.",
   },
   DOCUMENT_TOO_LARGE: {
     status: 413,

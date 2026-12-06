@@ -17,10 +17,9 @@
       ],
     },
   ],
-  "unindexedFields": [
-    { "match": "issues/{issueId}", "fields": ["description"] },
-    { "match": "issues/{issueId}/comments/{commentId}", "fields": ["body"] },
-    { "match": "flamingo:pages/{pageId}", "fields": ["body"] },
+  // Equality filters on these fields are index-served (nothing is indexed unless declared).
+  "indexedFields": [
+    { "match": "issues/{issueId}", "fields": ["teamId", "status", "assignee"] },
   ],
   "fullTextFields": [
     { "match": "issues/{issueId}", "fields": ["title", "description", "identifier"] },

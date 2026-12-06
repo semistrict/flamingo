@@ -31,9 +31,9 @@ Flamingo avoids 1:1 REST wrapping. It exposes **cohesive, task-oriented tools** 
 ### 2. Rules, Indexes & Security Verification
 | Tool | Annotations | Purpose |
 | :--- | :--- | :--- |
-| `rules_get` | `readOnly` | Fetch the active Security Rules as `{ version, rules: <source>, ast: <JSON AST>, indexes, unindexedFields, fullTextFields, vectorFields }`. |
-| `rules_plan` | `readOnly` | Compile a proposed bundle `{ rules: <source or JSON AST>, indexes, unindexedFields, fullTextFields, vectorFields }` without applying; returns `{ valid, diagnostics: [{ message, line, column }], indexCount, unindexedFieldCount }`. |
-| `rules_apply` | `destructive: true, idempotent` | Atomically apply a versioned bundle `{ rules, indexes, unindexedFields, fullTextFields, vectorFields }` (supports `idempotencyKey`). A JSON AST is stored as canonical source. Invalid rules fail with `INVALID_RULES`. |
+| `rules_get` | `readOnly` | Fetch the active Security Rules as `{ version, rules: <source>, ast: <JSON AST>, indexes, indexedFields, fullTextFields, vectorFields }`. |
+| `rules_plan` | `readOnly` | Compile a proposed bundle `{ rules: <source or JSON AST>, indexes, indexedFields, fullTextFields, vectorFields }` without applying; returns `{ valid, diagnostics: [{ message, line, column }], indexCount, indexedFieldCount }`. Invalid `indexedFields` paths (empty or `$`-prefixed segments, system fields, vector fields) are diagnostics. |
+| `rules_apply` | `destructive: true, idempotent` | Atomically apply a versioned bundle `{ rules, indexes, indexedFields, fullTextFields, vectorFields }` (supports `idempotencyKey`). Nothing is equality-indexed unless listed in `indexedFields`; changed field settings re-index existing documents. A JSON AST is stored as canonical source. Invalid rules fail with `INVALID_RULES`. |
 | `rules_test` | `readOnly` | Owners/developers simulate `{ method, path, rules?, auth?, resource?, requestData? }` against the active (or a draft) ruleset (`auth` omitted = the caller, always an org member); returns `{ allowed, bypass, evaluations, diagnostics }`. |
 | `security_audit` | `readOnly` | Run a security audit of the rules (compile errors, open writes, writes gated only on `request.auth != null`, empty rulesets) and return `{ state, checks: [{ id, state, line, warning, solution }] }`. |
 

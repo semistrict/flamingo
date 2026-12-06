@@ -11,6 +11,7 @@ import {
   MAX_BATCH_OPS,
   MAX_DOCUMENT_BYTES,
   MAX_QUERY_LIMIT,
+  MAX_QUERY_SCAN_DOCUMENTS,
   parseCollectionPath,
   parseDocumentPath,
   isGenericAgentDisplayName,
@@ -110,8 +111,10 @@ import {
   extractFullTextValue,
   extractIndexEntries,
   INDEX_FORMAT_VERSION,
-  isSystemQueryField,
-  MAX_INDEXED_STRING_LENGTH,
+  type IndexLookup,
+  planIndexLookup,
+  type QueryScope,
+  scanLimitExceeded,
   extractRefs,
   extractVectorValue,
   formatHtmlLintSummary,
@@ -141,7 +144,7 @@ import {
   sha256Hex,
   sortRecords,
   fullTextFieldsFor,
-  unindexedFieldsFor,
+  indexedFieldsFor,
   vectorFieldsFor,
   verifySealedIdentity,
 } from "@flamingo/core";
@@ -397,7 +400,7 @@ interface LongPollWaiter {
 
 /**
  * 1 Database = 1 SQLite-backed Cloudflare Durable Object (`db:<orgId>:<databaseId>`).
- * Hosts schemaless nested documents, auto-indexing, Security Rules, opt-in FTS5 full-text &
+ * Hosts schemaless nested documents, opt-in equality indexing, Security Rules, opt-in FTS5 full-text &
  * Float32 vector indexing, database-scoped roles, first-class AgentSessions (0..N humans),
  * R2 Assets, `flamingo:pages` static site hosting, hibernating LiveQuery WebSockets,
  * PITR bookmarks, and synchronous operation accounting with OrgDO quota leasing.
@@ -1466,7 +1469,7 @@ export class DatabaseDO extends DurableObject<Env> {
       rules: bundle.source,
       ast: bundle.compiled.ast,
       indexes: bundle.indexes,
-      unindexedFields: bundle.unindexedFields,
+      indexedFields: bundle.indexedFields,
       fullTextFields: bundle.fullTextFields,
       vectorFields: bundle.vectorFields,
     };
@@ -1755,13 +1758,13 @@ export class DatabaseDO extends DurableObject<Env> {
     this.assertOrg(auth);
     const prepared = prepareRulesBundle(bundle);
     if (!prepared.ok) {
-      return { valid: false, diagnostics: prepared.diagnostics, indexCount: 0, unindexedFieldCount: 0 };
+      return { valid: false, diagnostics: prepared.diagnostics, indexCount: 0, indexedFieldCount: 0 };
     }
     return {
       valid: true,
       diagnostics: [],
       indexCount: prepared.bundle.indexes.length,
-      unindexedFieldCount: prepared.bundle.unindexedFields.length,
+      indexedFieldCount: prepared.bundle.indexedFields.length,
     };
   }
 
@@ -1802,13 +1805,7 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     // The new rules are in force; rebuilding indexes for new field settings is separate work, so
     // it can never hold a rules change back. Until it completes, queries scan instead.
-    if (!this.indexesCurrentSync()) {
-      try {
-        this.ctx.storage.transactionSync(() => this.reindexAllRecordsSync());
-      } catch (err) {
-        console.error("Index rebuild failed; queries keep scanning until the next rules apply.", err);
-      }
-    }
+    this.rebuildStaleIndexesSync();
     return result;
   }
 
@@ -1839,7 +1836,7 @@ export class DatabaseDO extends DurableObject<Env> {
       // New field settings make the existing index entries stale (indexes are query candidate
       // sets: a stale one could hide matching documents); queries scan until they are rebuilt.
       const indexSignature = (b: PreparedRulesBundle) =>
-        JSON.stringify([b.unindexedFields, b.fullTextFields, b.vectorFields]);
+        JSON.stringify([b.indexedFields, b.fullTextFields, b.vectorFields]);
       if (indexSignature(cur.bundle) !== indexSignature(next)) {
         this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'index_format'");
       }
@@ -1855,7 +1852,7 @@ export class DatabaseDO extends DurableObject<Env> {
           details: {
             version: nextVersion,
             indexesCount: next.indexes.length,
-            unindexedFieldsCount: next.unindexedFields.length,
+            indexedFieldsCount: next.indexedFields.length,
             fullTextFieldsCount: next.fullTextFields.length,
             vectorFieldsCount: next.vectorFields.length,
           },
@@ -3193,17 +3190,6 @@ export class DatabaseDO extends DurableObject<Env> {
     return row ? this.rowToRecord(row) : null;
   }
 
-  private getUnindexedFieldsForPath(path: string): string[] {
-    const { bundle } = this.loadRulesSync();
-    // Vector fields are never scalar B-tree indexed.
-    return [
-      ...new Set([
-        ...unindexedFieldsFor(bundle.unindexedFields, path),
-        ...Object.keys(vectorFieldsFor(bundle.vectorFields, path)),
-      ]),
-    ];
-  }
-
   private writeSearchAndVectorIndexesSync(
     collectionPath: string,
     collectionName: string,
@@ -3253,9 +3239,24 @@ export class DatabaseDO extends DurableObject<Env> {
     }
   }
 
-  /** Whether the index entries were written in the current format (else queries scan instead). */
+  /**
+   * Whether the index entries match the current format and field settings (else queries scan
+   * instead). Stale entries, e.g. built by an older format, are rebuilt from an alarm.
+   */
   private indexesCurrentSync(): boolean {
-    return this.getMetaValue("index_format") === String(INDEX_FORMAT_VERSION);
+    if (this.getMetaValue("index_format") === String(INDEX_FORMAT_VERSION)) return true;
+    this.scheduleTaskSync("reindex", Date.now());
+    return false;
+  }
+
+  /** Rebuild every index whose entries are stale; on failure queries keep scanning. */
+  private rebuildStaleIndexesSync(): void {
+    if (this.getMetaValue("index_format") === String(INDEX_FORMAT_VERSION)) return;
+    try {
+      this.ctx.storage.transactionSync(() => this.reindexAllRecordsSync());
+    } catch (err) {
+      console.error("Index rebuild failed; queries keep scanning until a later rebuild succeeds.", err);
+    }
   }
 
   /**
@@ -3321,8 +3322,8 @@ export class DatabaseDO extends DurableObject<Env> {
     data: Record<string, unknown>,
   ): void {
     this.ctx.storage.sql.exec("DELETE FROM _index_entries WHERE record_path = ?", docPath);
-    const unindexed = this.getUnindexedFieldsForPath(docPath);
-    for (const entry of extractIndexEntries(data, unindexed)) {
+    const { bundle } = this.loadRulesSync();
+    for (const entry of extractIndexEntries(data, indexedFieldsFor(bundle.indexedFields, docPath))) {
       this.ctx.storage.sql.exec(
         `INSERT INTO _index_entries (collection_path, collection_name, field, val_type, val_num, val_text, record_id, record_path)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -3982,6 +3983,7 @@ export class DatabaseDO extends DurableObject<Env> {
             explain: {
               indexUsed,
               rowsScanned,
+              scanLimit: MAX_QUERY_SCAN_DOCUMENTS,
               rulesChecked,
               opsCharged,
             },
@@ -4002,284 +4004,112 @@ export class DatabaseDO extends DurableObject<Env> {
       "collection" | "collectionGroup" | "recursive" | "where" | "search" | "vector" | "orderBy" | "limit"
     >,
   ): { matched: RecordEnvelope[]; scoreByPath: Map<string, number>; rowsScanned: number; indexUsed: string } {
-    if (req.recursive && req.collectionGroup) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        "Cannot combine 'recursive: true' and 'collectionGroup: true' in the same query.",
-      );
-    }
+    const scope = queryScopeOf(req);
+    const { rows, scoreByPath, indexUsed } = this.queryCandidatesSync(scope, req);
+    const matched = rows.map((row) => this.rowToRecord(row)).filter((rec) => matchesWhere(rec, req.where));
+    const collectionPath = scope.kind === "collection" ? scope.collectionPath : null;
+    this.rulesForPath(req.collection).assertQueryAllowed({
+      auth: hydrated,
+      scope: scope.kind === "collection" ? scope.collectionPath : scope.kind === "group" ? scope.collectionId : scope.prefix,
+      collectionPath,
+      ...(scope.kind === "collection" ? {} : { span: scope }),
+      documents: matched,
+      query: { limit: clampQueryLimit(req.limit), orderBy: req.orderBy },
+    });
+    return { matched, scoreByPath, rowsScanned: rows.length, indexUsed };
+  }
 
-    let indexUsed = "collection_scan";
-    const scoreByPath = new Map<string, number>();
-
-    type RecordRow = {
-      id: string;
-      path: string;
-      collection_path: string;
-      version: number;
-      data_json: string;
-      owner_id: string | null;
-      session_id: string | null;
-      created_by_json?: string | null;
-      updated_by_json?: string | null;
-      created_at: string;
-      updated_at: string;
+  /**
+   * Every document a query could match, before `where` filtering: from the vector or full-text
+   * index, an equality index, or the whole scope. Never more than `MAX_QUERY_SCAN_DOCUMENTS`:
+   * the SQL reads at most one more, and a query needing more fails (`SCAN_LIMIT_EXCEEDED`)
+   * rather than returning part of its matches, since ordering and the rules check need all.
+   */
+  private queryCandidatesSync(
+    scope: QueryScope,
+    req: Pick<QueryRequest, "where" | "search" | "vector">,
+  ): { rows: RecordRow[]; scoreByPath: Map<string, number>; indexUsed: string } {
+    const { bundle } = this.loadRulesSync();
+    const plan = planIndexLookup(scope, req.where, bundle);
+    const sql = this.ctx.storage.sql;
+    const bounded = <T>(rows: T[], indexUsed: string): T[] => {
+      if (rows.length > MAX_QUERY_SCAN_DOCUMENTS) throw scanLimitExceeded(scope, indexUsed, plan);
+      return rows;
     };
-
-    const cleanPrefix = req.collection.replace(/^\/+|\/+$/g, "");
-    let candidateRows: RecordRow[];
+    const recordsAt = (paths: Iterable<string>): RecordRow[] =>
+      [...paths].flatMap((path) => sql.exec<RecordRow>("SELECT * FROM _records WHERE path = ?", path).toArray());
 
     if (req.vector) {
-      // Opt-in Vector Similarity Search (Float32 BLOB)
-      const queryVec = req.vector.values;
-      let vecRows: Array<{
-        record_path: string;
-        dimensions: number;
-        metric: string;
-        vec_blob: ArrayBuffer;
-      }>;
-      if (req.recursive) {
-        if (cleanPrefix === "*" || !cleanPrefix) {
-          vecRows = this.ctx.storage.sql
-            .exec<typeof vecRows[number]>(
-              "SELECT record_path, dimensions, metric, vec_blob FROM _vector_entries WHERE field = ?",
-              req.vector.field,
-            )
-            .toArray();
-        } else {
-          vecRows = this.ctx.storage.sql
-            .exec<typeof vecRows[number]>(
-              "SELECT record_path, dimensions, metric, vec_blob FROM _vector_entries WHERE field = ? AND (record_path = ? OR (record_path >= ? AND record_path < ?))",
-              req.vector.field,
-              cleanPrefix,
-              ...subtreeRange(cleanPrefix),
-            )
-            .toArray();
-        }
-      } else if (req.collectionGroup) {
-        vecRows = this.ctx.storage.sql
-          .exec<typeof vecRows[number]>(
-            "SELECT record_path, dimensions, metric, vec_blob FROM _vector_entries WHERE collection_name = ? AND field = ?",
-            req.collection,
-            req.vector.field,
+      const { field, values: queryVec, minScore } = req.vector;
+      const indexUsed = `idx_vec(${field})`;
+      const within = scopeCondition(scope, "record_path");
+      const vecRows = bounded(
+        sql
+          .exec<{ record_path: string; dimensions: number; metric: string; vec_blob: ArrayBuffer }>(
+            `SELECT record_path, dimensions, metric, vec_blob FROM _vector_entries
+             WHERE field = ? AND ${within.sql} LIMIT ${SCAN_SQL_LIMIT}`,
+            field,
+            ...within.params,
           )
-          .toArray();
-      } else {
-        const col = parseCollectionPath(req.collection);
-        vecRows = this.ctx.storage.sql
-          .exec<typeof vecRows[number]>(
-            "SELECT record_path, dimensions, metric, vec_blob FROM _vector_entries WHERE collection_path = ? AND field = ?",
-            col.collectionPath,
-            req.vector.field,
-          )
-          .toArray();
-      }
-
-      const scoredPaths: Array<{ path: string; score: number }> = [];
+          .toArray(),
+        indexUsed,
+      );
+      const scoreByPath = new Map<string, number>();
       for (const vr of vecRows) {
         if (vr.dimensions !== queryVec.length) {
           throw new FlamingoError(
             "INVALID_QUERY",
-            `Vector query dimension mismatch on field '${req.vector.field}': expected ${vr.dimensions}, received ${queryVec.length}.`,
-            {
-              details: {
-                field: req.vector.field,
-                expectedDimensions: vr.dimensions,
-                actualDimensions: queryVec.length,
-              },
-            },
+            `Vector query dimension mismatch on field '${field}': expected ${vr.dimensions}, received ${queryVec.length}.`,
+            { details: { field, expectedDimensions: vr.dimensions, actualDimensions: queryVec.length } },
           );
         }
-        const stored = decodeFloat32Vector(vr.vec_blob);
-        const metric =
-          vr.metric === "dot" || vr.metric === "l2" ? vr.metric : "cosine";
-        const score = computeVectorScore(queryVec, stored, metric);
-        if (req.vector.minScore !== undefined && score < req.vector.minScore) continue;
-        scoredPaths.push({ path: vr.record_path, score });
+        const metric = vr.metric === "dot" || vr.metric === "l2" ? vr.metric : "cosine";
+        const score = computeVectorScore(queryVec, decodeFloat32Vector(vr.vec_blob), metric);
+        if (minScore !== undefined && score < minScore) continue;
         scoreByPath.set(vr.record_path, score);
       }
+      return { rows: recordsAt(scoreByPath.keys()), scoreByPath, indexUsed };
+    }
 
-      candidateRows = [];
-      for (const sp of scoredPaths) {
-        const recRow = this.ctx.storage.sql
-          .exec<RecordRow>("SELECT * FROM _records WHERE path = ?", sp.path)
-          .toArray()[0];
-        if (recRow) candidateRows.push(recRow);
-      }
-      indexUsed = `idx_vec(${req.vector.field})`;
-    } else if (req.search) {
-      // Opt-in Full-Text Search (SQLite FTS5 BM25)
+    if (req.search) {
       if (!this.ftsAvailable) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          "Full-text search (FTS5) is not available in this runtime.",
-        );
+        throw new FlamingoError("INVALID_QUERY", "Full-text search (FTS5) is not available in this runtime.");
       }
+      const indexUsed = "fts5_bm25";
       const ftsQuery = buildSafeFts5Query(req.search.query);
-      if (!ftsQuery) {
-        candidateRows = [];
-      } else {
-        let ftsRows: Array<{ record_path: string; field: string; rank: number }>;
-        if (req.recursive) {
-          if (cleanPrefix === "*" || !cleanPrefix) {
-            ftsRows = this.ctx.storage.sql
-              .exec<typeof ftsRows[number]>(
-                "SELECT record_path, field, bm25(_fts_entries) AS rank FROM _fts_entries WHERE _fts_entries MATCH ? ORDER BY rank ASC",
-                ftsQuery,
-              )
-              .toArray();
-          } else {
-            ftsRows = this.ctx.storage.sql
-              .exec<typeof ftsRows[number]>(
-                "SELECT record_path, field, bm25(_fts_entries) AS rank FROM _fts_entries WHERE _fts_entries MATCH ? AND (record_path = ? OR (record_path >= ? AND record_path < ?)) ORDER BY rank ASC",
-                ftsQuery,
-                cleanPrefix,
-                ...subtreeRange(cleanPrefix),
-              )
-              .toArray();
-          }
-        } else if (req.collectionGroup) {
-          ftsRows = this.ctx.storage.sql
-            .exec<typeof ftsRows[number]>(
-              "SELECT record_path, field, bm25(_fts_entries) AS rank FROM _fts_entries WHERE _fts_entries MATCH ? AND collection_name = ? ORDER BY rank ASC",
-              ftsQuery,
-              req.collection,
-            )
-            .toArray();
-        } else {
-          const col = parseCollectionPath(req.collection);
-          ftsRows = this.ctx.storage.sql
-            .exec<typeof ftsRows[number]>(
-              "SELECT record_path, field, bm25(_fts_entries) AS rank FROM _fts_entries WHERE _fts_entries MATCH ? AND collection_path = ? ORDER BY rank ASC",
-              ftsQuery,
-              col.collectionPath,
-            )
-            .toArray();
-        }
-
-        const fieldFilter = req.search.fields?.length ? new Set(req.search.fields) : null;
-        for (const fr of ftsRows) {
-          if (fieldFilter && !fieldFilter.has(fr.field)) continue;
-          // SQLite bm25() returns negative scores where more negative = better; negate so higher = better
-          const positiveScore = -Number(fr.rank);
-          const prev = scoreByPath.get(fr.record_path);
-          if (prev === undefined || positiveScore > prev) {
-            scoreByPath.set(fr.record_path, positiveScore);
-          }
-        }
-
-        candidateRows = [];
-        for (const p of scoreByPath.keys()) {
-          const recRow = this.ctx.storage.sql
-            .exec<RecordRow>("SELECT * FROM _records WHERE path = ?", p)
-            .toArray()[0];
-          if (recRow) candidateRows.push(recRow);
-        }
-      }
-      indexUsed = "fts5_bm25";
-    } else if (req.recursive) {
-      if (cleanPrefix === "*" || !cleanPrefix) {
-        candidateRows = this.ctx.storage.sql
-          .exec<RecordRow>("SELECT * FROM _records")
-          .toArray();
-        indexUsed = "subtree_scan(*)";
-      } else {
-        candidateRows = this.ctx.storage.sql
-          .exec<RecordRow>(
-            "SELECT * FROM _records WHERE path = ? OR (path >= ? AND path < ?)",
-            cleanPrefix,
-            ...subtreeRange(cleanPrefix),
+      if (!ftsQuery) return { rows: [], scoreByPath: new Map(), indexUsed };
+      const within = scopeCondition(scope, "record_path");
+      const fields = req.search.fields ?? [];
+      // One row per document: its best BM25 rank (SQLite's bm25() is negative, more negative = better).
+      // bm25() only works in the full-text query itself, so its rows are materialized before grouping.
+      const ftsRows = bounded(
+        sql
+          .exec<{ record_path: string; rank: number }>(
+            `WITH ranked AS MATERIALIZED (
+               SELECT record_path, bm25(_fts_entries) AS rank FROM _fts_entries
+               WHERE _fts_entries MATCH ? AND ${within.sql}
+               ${fields.length > 0 ? `AND field IN (${fields.map(() => "?").join(", ")})` : ""}
+             )
+             SELECT record_path, MIN(rank) AS rank FROM ranked GROUP BY record_path LIMIT ${SCAN_SQL_LIMIT}`,
+            ftsQuery,
+            ...within.params,
+            ...fields,
           )
-          .toArray();
-        indexUsed = "idx_records_path_prefix";
-      }
-    } else if (req.collectionGroup) {
-      candidateRows = this.ctx.storage.sql
-        .exec<RecordRow>(
-          "SELECT * FROM _records WHERE collection_name = ?",
-          req.collection,
-        )
-        .toArray();
-      indexUsed = "idx_records_col_name";
-    } else {
-      const col = parseCollectionPath(req.collection);
-      // Fast path: a single-field equality on an indexed data field narrows candidates through the
-      // _index_entries B-tree. The index must yield every matching record (a superset is fine:
-      // `where` still filters), or a protected match could escape the rules check.
-      const eqField = this.findFirstIndexedEq(req.where);
-      if (eqField) {
-        const valCol = typeof eqField.val === "string" ? "val_text" : "val_num";
-        const valType = typeof eqField.val === "number" ? 1 : typeof eqField.val === "boolean" ? 3 : 2;
-        const bindVal =
-          typeof eqField.val === "boolean"
-            ? eqField.val ? 1 : 0
-            : typeof eqField.val === "string"
-              ? eqField.val.slice(0, MAX_INDEXED_STRING_LENGTH)
-              : eqField.val;
-        candidateRows = this.ctx.storage.sql
-          .exec<RecordRow>(
-            `SELECT r.* FROM _records r
-             INNER JOIN _index_entries i ON i.record_path = r.path
-             WHERE i.collection_path = ? AND i.field = ? AND i.val_type = ? AND i.${valCol} = ?`,
-            col.collectionPath,
-            eqField.field,
-            valType,
-            bindVal,
-          )
-          .toArray();
-        indexUsed = `idx_entries_col_field(${eqField.field})`;
-      } else {
-        candidateRows = this.ctx.storage.sql
-          .exec<RecordRow>(
-            "SELECT * FROM _records WHERE collection_path = ?",
-            col.collectionPath,
-          )
-          .toArray();
-      }
+          .toArray(),
+        indexUsed,
+      );
+      const scoreByPath = new Map(ftsRows.map((fr) => [fr.record_path, -Number(fr.rank)]));
+      return { rows: recordsAt(scoreByPath.keys()), scoreByPath, indexUsed };
     }
 
-    const matched = candidateRows.map((row) => this.rowToRecord(row)).filter((rec) => matchesWhere(rec, req.where));
-    const isPlainCollection = !req.recursive && !req.collectionGroup;
-    const collectionPath = isPlainCollection ? parseCollectionPath(req.collection).collectionPath : null;
-    this.rulesForPath(req.collection).assertQueryAllowed({
-      auth: hydrated,
-      scope: collectionPath ?? (cleanPrefix || "*"),
-      collectionPath,
-      ...(req.collectionGroup
-        ? { span: { kind: "group" as const, collectionId: req.collection } }
-        : req.recursive
-          ? { span: { kind: "subtree" as const, prefix: cleanPrefix || "*" } }
-          : {}),
-      documents: matched,
-      query: { limit: clampQueryLimit(req.limit), orderBy: req.orderBy },
-    });
-    return { matched, scoreByPath, rowsScanned: candidateRows.length, indexUsed };
-  }
-
-  /** The first `where` equality the scalar index can answer completely, if any. */
-  private findFirstIndexedEq(
-    where?: Record<string, unknown>,
-  ): { field: string; val: string | number | boolean } | null {
-    if (!where || !this.indexesCurrentSync()) return null;
-    // Fields some documents keep out of the scalar index (unindexed or vector) never qualify.
-    const { bundle } = this.loadRulesSync();
-    const sometimesUnindexed = new Set([
-      ...bundle.unindexedFields.flatMap((spec) => spec.fields),
-      ...bundle.vectorFields.flatMap((spec) => Object.keys(spec.fields)),
-    ]);
-    for (const [k, v] of Object.entries(where)) {
-      if (k.startsWith("$") || k.includes(".") || isSystemQueryField(k) || sometimesUnindexed.has(k)) continue;
-      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
-        return { field: k, val: v };
-      }
-      if (v && typeof v === "object" && !Array.isArray(v) && "$eq" in v) {
-        const eq = (v as { $eq: unknown }).$eq;
-        if (typeof eq === "string" || typeof eq === "number" || typeof eq === "boolean") {
-          return { field: k, val: eq };
-        }
-      }
-    }
-    return null;
+    const indexesCurrent = this.indexesCurrentSync();
+    const lookup = plan.lookup?.kind === "field" && !indexesCurrent ? null : plan.lookup;
+    const { sql: where, params, indexUsed } = candidateRecordsCondition(scope, lookup);
+    const rows = bounded(
+      sql.exec<RecordRow>(`SELECT * FROM _records WHERE ${where} LIMIT ${SCAN_SQL_LIMIT}`, ...params).toArray(),
+      indexUsed,
+    );
+    return { rows, scoreByPath: new Map(), indexUsed };
   }
 
   async batch(
@@ -4867,7 +4697,6 @@ export class DatabaseDO extends DurableObject<Env> {
     const createdAt = new Date().toISOString();
     const snapshot = {
       records: this.ctx.storage.sql.exec("SELECT * FROM _records").toArray(),
-      indexEntries: this.ctx.storage.sql.exec("SELECT * FROM _index_entries").toArray(),
       refs: this.ctx.storage.sql.exec("SELECT * FROM _refs").toArray(),
       rules: this.ctx.storage.sql.exec("SELECT * FROM _rules").toArray(),
       dbRoles: this.ctx.storage.sql.exec("SELECT * FROM _db_roles").toArray(),
@@ -4941,7 +4770,8 @@ export class DatabaseDO extends DurableObject<Env> {
       // atomically restore records, indexes, refs, rules, and DB roles from the checkpoint snapshot.
       const snap = JSON.parse(row.snapshot_json) as {
         records: Array<Record<string, unknown>>;
-        indexEntries: Array<Record<string, unknown>>;
+        /** Ignored: indexes are rebuilt from the restored documents and rules. */
+        indexEntries?: Array<Record<string, unknown>>;
         refs: Array<Record<string, unknown>>;
         rules: Array<Record<string, unknown>>;
         dbRoles: Array<Record<string, unknown>>;
@@ -4951,7 +4781,6 @@ export class DatabaseDO extends DurableObject<Env> {
       };
       this.ctx.storage.transactionSync(() => {
         this.ctx.storage.sql.exec("DELETE FROM _records");
-        this.ctx.storage.sql.exec("DELETE FROM _index_entries");
         this.ctx.storage.sql.exec("DELETE FROM _refs");
         this.ctx.storage.sql.exec("DELETE FROM _rules");
         this.ctx.storage.sql.exec("DELETE FROM _db_roles");
@@ -4975,21 +4804,6 @@ export class DatabaseDO extends DurableObject<Env> {
             r.updated_at,
           );
         }
-        for (const e of snap.indexEntries) {
-          this.ctx.storage.sql.exec(
-            `INSERT INTO _index_entries
-             (collection_path, collection_name, field, val_type, val_num, val_text, record_id, record_path)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            e.collection_path,
-            e.collection_name,
-            e.field,
-            e.val_type,
-            e.val_num ?? null,
-            e.val_text ?? null,
-            e.record_id,
-            e.record_path,
-          );
-        }
         for (const ref of snap.refs) {
           this.ctx.storage.sql.exec(
             `INSERT INTO _refs (from_path, field_path, to_path, on_delete) VALUES (?, ?, ?, ?)`,
@@ -5008,6 +4822,9 @@ export class DatabaseDO extends DurableObject<Env> {
             ru.updated_at,
           );
         }
+        // Indexes are rebuilt for the restored documents under the restored field settings.
+        this.cachedRules = null;
+        this.reindexAllRecordsSync();
         for (const rl of snap.dbRoles) {
           this.ctx.storage.sql.exec(
             `INSERT INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)`,
@@ -6431,6 +6248,8 @@ export class DatabaseDO extends DurableObject<Env> {
         this.ctx.storage.sql.exec("DELETE FROM _idempotency WHERE expires_at <= ?", now);
       } else if (task.kind === "asset_gc") {
         await this.runAssetGc(now);
+      } else if (task.kind === "reindex") {
+        this.rebuildStaleIndexesSync();
       }
     }
 
@@ -6481,6 +6300,86 @@ function inferContentType(route: string): string {
   return "application/octet-stream";
 }
 
+/** A `_records` row. */
+type RecordRow = {
+  id: string;
+  path: string;
+  collection_path: string;
+  version: number;
+  data_json: string;
+  owner_id: string | null;
+  session_id: string | null;
+  created_by_json?: string | null;
+  updated_by_json?: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Candidate SQL reads one row past the scan limit, to tell "exactly at the limit" from "over it". */
+const SCAN_SQL_LIMIT = MAX_QUERY_SCAN_DOCUMENTS + 1;
+
+/** Every document a query spans: one collection, a collection group, or a subtree (`*` = everything). */
+function queryScopeOf(req: Pick<QueryRequest, "collection" | "collectionGroup" | "recursive">): QueryScope {
+  if (req.recursive && req.collectionGroup) {
+    throw new FlamingoError("INVALID_QUERY", "Cannot combine 'recursive: true' and 'collectionGroup: true' in the same query.");
+  }
+  if (req.recursive) return { kind: "subtree", prefix: req.collection.replace(/^\/+|\/+$/g, "") || "*" };
+  if (req.collectionGroup) return { kind: "group", collectionId: req.collection };
+  return { kind: "collection", collectionPath: parseCollectionPath(req.collection).collectionPath };
+}
+
+/** SQL restricting a table with `collection_path` / `collection_name` columns to a query scope. */
+function scopeCondition(scope: QueryScope, pathColumn: string): { sql: string; params: SqlStorageValue[] } {
+  switch (scope.kind) {
+    case "collection":
+      return { sql: "collection_path = ?", params: [scope.collectionPath] };
+    case "group":
+      return { sql: "collection_name = ?", params: [scope.collectionId] };
+    case "subtree":
+      return scope.prefix === "*"
+        ? { sql: "1 = 1", params: [] }
+        : {
+            sql: `(${pathColumn} = ? OR (${pathColumn} >= ? AND ${pathColumn} < ?))`,
+            params: [scope.prefix, ...subtreeRange(scope.prefix)],
+          };
+  }
+}
+
+/** SQL selecting a query's candidate `_records` rows, and how `explain` names it. */
+function candidateRecordsCondition(
+  scope: QueryScope,
+  lookup: IndexLookup | null,
+): { sql: string; params: SqlStorageValue[]; indexUsed: string } {
+  if (lookup?.kind === "documentId" && scope.kind === "collection") {
+    return {
+      sql: "path = ? AND collection_path = ?",
+      params: [`${scope.collectionPath}/${lookup.id}`, scope.collectionPath],
+      indexUsed: "records_pk(id)",
+    };
+  }
+  if (lookup?.kind === "field" && scope.kind !== "subtree") {
+    const within = scopeCondition(scope, "record_path");
+    const { valType, valNum, valText } = lookup.key;
+    const [valueColumn, value] = valType === 2 ? ["val_text", valText] : ["val_num", valNum];
+    return {
+      sql: `path IN (SELECT record_path FROM _index_entries
+                     WHERE ${within.sql} AND field = ? AND val_type = ? AND ${valueColumn} = ?)`,
+      params: [...within.params, lookup.field, valType, value],
+      indexUsed: `${scope.kind === "group" ? "idx_entries_cg_field" : "idx_entries_col_field"}(${lookup.field})`,
+    };
+  }
+  const within = scopeCondition(scope, "path");
+  const indexUsed =
+    scope.kind === "collection"
+      ? "collection_scan"
+      : scope.kind === "group"
+        ? "idx_records_col_name"
+        : scope.prefix === "*"
+          ? "subtree_scan(*)"
+          : "idx_records_path_prefix";
+  return { ...within, indexUsed };
+}
+
 /**
  * `[low, high)` bounds of every path strictly under `prefix` (`a/b` → `["a/b/", "a/b0"]`, since
  * `0` follows `/`): a literal, case-sensitive prefix match that can use the path index.
@@ -6525,7 +6424,7 @@ function serializeRulesBundle(bundle: PreparedRulesBundle): string {
   return JSON.stringify({
     rules: bundle.source,
     indexes: bundle.indexes,
-    unindexedFields: bundle.unindexedFields,
+    indexedFields: bundle.indexedFields,
     fullTextFields: bundle.fullTextFields,
     vectorFields: bundle.vectorFields,
   });

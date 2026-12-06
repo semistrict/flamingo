@@ -230,7 +230,7 @@ match /tasks/{taskId} {
 match /flamingo:apis/{api} {
   allow invoke: if isOrgMember();
 }`,
-                    unindexedFields: [{ match: "flamingo:pages/{pageId}", fields: ["body"] }],
+                    indexedFields: [{ match: "tasks/{taskId}", fields: ["status"] }],
                     indexes: [],
                   },
                 },

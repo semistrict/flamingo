@@ -31,7 +31,7 @@ Flamingo is an agent-native, reactive document BaaS built as a TypeScript `pnpm`
 Read only the doc matching the branch you are working on:
 
 - **DO topology, routing, PITR, Alarms, or adapter seams** → [docs/architecture.md](docs/architecture.md)
-- **Collections, nested paths, `$asset`/`$ref`/`$ts` markers, atomic ops, queries, auto-indexing, or idempotency** → [docs/data-model.md](docs/data-model.md)
+- **Collections, nested paths, `$asset`/`$ref`/`$ts` markers, atomic ops, queries, opt-in indexing, the query scan cap, or idempotency** → [docs/data-model.md](docs/data-model.md)
 - **OIDC/JWKS user delegation, `UserDO`/`MemberDO`, first-class `Agent`/`AgentSession`, or Security Rules (`request.auth`, `resource`, rules are not filters)** → [docs/auth-and-sessions.md](docs/auth-and-sessions.md)
 - **R2 object-storage assets, presigned PUT/GET, `<1MB` proxy uploads, ref-counting, or orphan GC** → [docs/assets.md](docs/assets.md)
 - **LiveQuery WebSockets, DO hibernation, `queryHash`, or 5-event delivery** → [docs/realtime.md](docs/realtime.md)

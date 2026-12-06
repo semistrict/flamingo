@@ -34,7 +34,7 @@ import {
   type ProjectPagesConfig,
   type ProjectSeedDocument,
   type SecretRef,
-  type UnindexedFieldsSpec,
+  type IndexedFieldsSpec,
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
 import type { FlamingoConnection } from "./connection.ts";
@@ -512,7 +512,7 @@ export async function syncProject(
     sectionEnabled(options.only, "rules") &&
     (project.rulesSource !== undefined ||
       manifest.indexes !== undefined ||
-      manifest.unindexedFields !== undefined ||
+      manifest.indexedFields !== undefined ||
       manifest.fullTextFields !== undefined ||
       manifest.vectorFields !== undefined);
   const wantExtensions = sectionEnabled(options.only, "extensions") && manifest.extensions !== undefined;
@@ -546,7 +546,7 @@ export async function syncProject(
     | {
         rules: string;
         indexes: CompositeIndexSpec[];
-        unindexedFields: UnindexedFieldsSpec[];
+        indexedFields: IndexedFieldsSpec[];
         fullTextFields: FullTextFieldsSpec[];
         vectorFields: VectorFieldsSpec[];
       }
@@ -555,14 +555,14 @@ export async function syncProject(
   if (wantRules && liveRules) {
     const nextRules = project.rulesSource ?? liveRules.rules;
     const nextIndexes = manifest.indexes ?? liveRules.indexes ?? [];
-    const nextUnindexed = manifest.unindexedFields ?? liveRules.unindexedFields ?? [];
+    const nextIndexedFields = manifest.indexedFields ?? liveRules.indexedFields ?? [];
     const nextFullText = manifest.fullTextFields ?? liveRules.fullTextFields ?? [];
     const nextVector = manifest.vectorFields ?? liveRules.vectorFields ?? [];
 
     desiredRulesBundle = {
       rules: nextRules,
       indexes: nextIndexes,
-      unindexedFields: nextUnindexed,
+      indexedFields: nextIndexedFields,
       fullTextFields: nextFullText,
       vectorFields: nextVector,
     };
@@ -570,9 +570,9 @@ export async function syncProject(
     const sameRules = canonicalizeRules(nextRules) === canonicalizeRules(liveRules.rules);
     const sameIndexes =
       stableJson(normalizeIndexes(nextIndexes)) === stableJson(normalizeIndexes(liveRules.indexes ?? []));
-    const sameUnindexed =
-      stableJson(normalizeMatchFields(nextUnindexed)) ===
-      stableJson(normalizeMatchFields(liveRules.unindexedFields ?? []));
+    const sameIndexedFields =
+      stableJson(normalizeMatchFields(nextIndexedFields)) ===
+      stableJson(normalizeMatchFields(liveRules.indexedFields ?? []));
     const sameFullText =
       stableJson(normalizeMatchFields(nextFullText)) ===
       stableJson(normalizeMatchFields(liveRules.fullTextFields ?? []));
@@ -580,7 +580,7 @@ export async function syncProject(
       stableJson(normalizeVectorFields(nextVector)) ===
       stableJson(normalizeVectorFields(liveRules.vectorFields ?? []));
 
-    rulesChanged = force || !(sameRules && sameIndexes && sameUnindexed && sameFullText && sameVector);
+    rulesChanged = force || !(sameRules && sameIndexes && sameIndexedFields && sameFullText && sameVector);
     if (rulesChanged) {
       // Validate server-side with rules_plan before taking a checkpoint or mutating anything
       await connection.call("rules_plan", { databaseId, bundle: desiredRulesBundle });
@@ -1077,7 +1077,7 @@ export async function pullProject(
   };
 
   if (rulesBundle.indexes?.length) manifestObj.indexes = rulesBundle.indexes;
-  if (rulesBundle.unindexedFields?.length) manifestObj.unindexedFields = rulesBundle.unindexedFields;
+  if (rulesBundle.indexedFields?.length) manifestObj.indexedFields = rulesBundle.indexedFields;
   if (rulesBundle.fullTextFields?.length) manifestObj.fullTextFields = rulesBundle.fullTextFields;
   if (rulesBundle.vectorFields?.length) manifestObj.vectorFields = rulesBundle.vectorFields;
   const dbExts = extensionsRes.extensions
@@ -1248,9 +1248,10 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
     '  "schemaVersion": 1,',
     `  "name": ${JSON.stringify(name)},`,
     '  "rules": "flamingo.rules",',
-    "  // Composite, full-text, vector, or unindexed field specs:",
+    "  // Equality-indexed fields (nothing is indexed unless declared; queries read at most 5000 documents):",
+    '  // "indexedFields": [{ "match": "tasks/{taskId}", "fields": ["status"] }],',
+    "  // Composite, full-text, or vector index specs:",
     '  // "indexes": [],',
-    '  // "unindexedFields": [{ "match": "flamingo:pages/{pageId}", "fields": ["body"] }],',
     ...(options.comments
       ? ['  "extensions": ["comments"],']
       : ['  // "extensions": ["comments"],']),

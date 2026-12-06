@@ -12,7 +12,7 @@ Objects, and R2.
   simulation and a `security_audit`.
 - **Schemaless nested data.** Collections of JSON documents, atomic ops (`$inc`, `$addUnique`,
   `$remove`, `$unset`, `$serverTimestamp`, `$identity`), `$ref` links with referential actions,
-  auto-indexing, and idempotent writes.
+  opt-in equality indexes, a 5000-document query scan cap, and idempotent writes.
 - **Realtime.** Hibernating LiveQuery WebSockets with 5-event delivery (`create`, `update`,
   `delete`, `enter`, `leave`).
 - **Assets.** Presigned R2 uploads and downloads, small proxy uploads, atomic find/replace text

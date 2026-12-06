@@ -7,10 +7,6 @@
   "description": "Mostly-static technical architecture explainer with Mermaid diagrams and lightweight live status, checklist, sign-offs, and Q&A.",
   "rules": "flamingo.rules",
   "indexes": [],
-  "unindexedFields": [
-    { "match": "questions/{questionId}", "fields": ["body", "answer"] },
-    { "match": "flamingo:pages/{pageId}", "fields": ["body"] },
-  ],
   "pages": {
     "dir": "pages",
     "spa": false,

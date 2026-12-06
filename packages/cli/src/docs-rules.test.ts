@@ -36,13 +36,12 @@ describe("examples/agent-board template source", () => {
   const dir = new URL("../../../examples/agent-board/", import.meta.url).pathname;
   const seed = JSON.parse(readFileSync(join(dir, "seed.json"), "utf8")) as {
     indexes: unknown[];
-    unindexedFields: unknown[];
     documents: Array<{ collection: string; id: string; data: Record<string, unknown> }>;
   };
 
   it("has rules and index settings that form a valid bundle", () => {
     const rules = readFileSync(join(dir, "flamingo.rules"), "utf8");
-    const prepared = prepareRulesBundle({ rules, indexes: seed.indexes, unindexedFields: seed.unindexedFields });
+    const prepared = prepareRulesBundle({ rules, indexes: seed.indexes });
     expect(prepared.ok ? [] : prepared.diagnostics).toEqual([]);
   });
 

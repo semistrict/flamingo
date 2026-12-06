@@ -89,7 +89,7 @@ function makeMockBackend() {
         rules: "match /{document=**} {\n  allow read: if request.auth != null;\n}\n",
         ast: { functions: [], matches: [] } as unknown as ActiveRulesBundle["ast"],
         indexes: [],
-        unindexedFields: [],
+        indexedFields: [],
         fullTextFields: [],
         vectorFields: [],
       },
@@ -209,7 +209,7 @@ function makeMockBackend() {
         valid: true,
         diagnostics: [],
         indexCount: input.bundle.indexes?.length ?? 0,
-        unindexedFieldCount: input.bundle.unindexedFields?.length ?? 0,
+        indexedFieldCount: input.bundle.indexedFields?.length ?? 0,
       };
     },
     rulesApply: async (_auth, input) => {
@@ -224,7 +224,7 @@ function makeMockBackend() {
           collectionGroup: Boolean(idx.collectionGroup),
           fields: idx.fields.map((f) => ({ field: f.field, dir: f.dir ?? "asc" })),
         })),
-        unindexedFields: input.bundle.unindexedFields ?? [],
+        indexedFields: input.bundle.indexedFields ?? [],
         fullTextFields: input.bundle.fullTextFields ?? [],
         vectorFields: (input.bundle.vectorFields ?? []).map((v) => ({
           match: v.match,
@@ -454,8 +454,8 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
   "schemaVersion": 1,
   "name": "my-board",
   "rules": "flamingo.rules",
-  "unindexedFields": [
-    { "match": "flamingo:pages/{pageId}", "fields": ["body"] },
+  "indexedFields": [
+    { "match": "tasks/{taskId}", "fields": ["status"] },
   ],
   "extensions": ["comments"],
   "pages": {

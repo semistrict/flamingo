@@ -10,7 +10,7 @@ import {
   prepareRulesBundle,
   printRules,
   runSecurityAudit,
-  unindexedFieldsFor,
+  indexedFieldsFor,
   type AuthorizeInput,
   type RulesDocument,
 } from "../index.ts";
@@ -323,10 +323,32 @@ describe("rules bundles", () => {
     });
   });
 
-  it("resolves unindexed fields by path template", () => {
-    const bundle = defaultRulesBundle();
-    expect(unindexedFieldsFor(bundle.unindexedFields, "flamingo:pages/p1")).toEqual(["body"]);
-    expect(unindexedFieldsFor(bundle.unindexedFields, "tasks/t1")).toEqual([]);
+  it("indexes nothing by default and resolves declared indexed fields by path template", () => {
+    expect(defaultRulesBundle().indexedFields).toEqual([]);
+    const specs = [
+      { match: "tasks/{taskId}", fields: ["status", "address.city"] },
+      { match: "users/{userId}/{rest=**}", fields: ["status", "kind"] },
+    ];
+    expect(indexedFieldsFor(specs, "tasks/t1")).toEqual(["status", "address.city"]);
+    expect(indexedFieldsFor(specs, "users/u1/notes/n1")).toEqual(["status", "kind"]);
+    expect(indexedFieldsFor(specs, "other/o1")).toEqual([]);
+  });
+
+  it("rejects invalid indexed field declarations with diagnostics", () => {
+    const result = prepareRulesBundle({
+      rules: "match /{document=**} { allow read: if true; }",
+      indexedFields: [{ match: "tasks/{taskId}", fields: ["ok", "a..b", "meta.$x", "createdAt", "embedding"] }],
+      vectorFields: [{ match: "tasks/{taskId}", fields: { embedding: { dimensions: 3 } } }],
+    });
+    expect(result).toEqual({
+      ok: false,
+      diagnostics: [
+        { message: "indexedFields.0.fields.1: 'a..b' has an empty path segment." },
+        { message: "indexedFields.0.fields.2: 'meta.$x' has a segment starting with '$'." },
+        { message: "indexedFields.0.fields.3: 'createdAt' is a system field, not document data." },
+        { message: "indexedFields.0.fields.4: 'embedding' is declared as a vector field." },
+      ],
+    });
   });
 });
 

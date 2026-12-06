@@ -4,7 +4,7 @@ import {
   CompositeIndexSpecSchema,
   FullTextFieldsSpecSchema,
   RulesetAstSchema,
-  UnindexedFieldsSpecSchema,
+  IndexedFieldsSpecSchema,
   VectorFieldsSpecSchema,
   type DatabaseRulesBundle,
   type RulesetAst,
@@ -15,7 +15,7 @@ import type { FlamingoConnection } from "./connection.ts";
 /** `flamingo.indexes.json`: a database's indexes, kept next to its rules. */
 export const IndexesFileSchema = z.object({
   indexes: z.array(CompositeIndexSpecSchema).default([]),
-  unindexedFields: z.array(UnindexedFieldsSpecSchema).default([]),
+  indexedFields: z.array(IndexedFieldsSpecSchema).default([]),
   fullTextFields: z.array(FullTextFieldsSpecSchema).default([]),
   vectorFields: z.array(VectorFieldsSpecSchema).default([]),
 });
@@ -36,7 +36,7 @@ export async function pullRules(
   const active = await connection.call("rules_get", { databaseId });
   const indexes: IndexesFile = {
     indexes: active.indexes,
-    unindexedFields: active.unindexedFields,
+    indexedFields: active.indexedFields,
     fullTextFields: active.fullTextFields,
     vectorFields: active.vectorFields,
   };
@@ -65,7 +65,7 @@ export async function pushRules(
   const bundle: DatabaseRulesBundle = {
     rules,
     indexes: indexes.indexes,
-    unindexedFields: indexes.unindexedFields,
+    indexedFields: indexes.indexedFields,
     fullTextFields: indexes.fullTextFields,
     vectorFields: indexes.vectorFields,
   };

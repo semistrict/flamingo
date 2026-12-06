@@ -5,13 +5,15 @@ import { newHttpBatchRpcSession } from "capnweb";
 import {
   createId,
   doNames,
+  MAX_QUERY_SCAN_DOCUMENTS,
+  parseErrorEnvelope,
   type AuthContext,
   type FlamingoRpcRootApi,
   type LiveQueryServerFrame,
   type DatabaseCopyPage,
   type LogsWatchResponse,
 } from "@flamingo/protocol";
-import { packTarGz } from "@flamingo/core";
+import { DEFAULT_RULES_SOURCE, packTarGz } from "@flamingo/core";
 import COMMENTS_EXT_MANIFEST from "../../../extensions/comments/manifest.json?raw";
 import COMMENTS_EXT_RULES from "../../../extensions/comments/rules.flg?raw";
 import COMMENTS_EXT_GUIDE from "../../../extensions/comments/agent-guide.md?raw";
@@ -115,7 +117,11 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
         .database(ctx.databaseId)
         .admin();
-      const applyRes = await admin.rulesApply({ rules: SESSION_TASK_RULES, indexes: [] });
+      const applyRes = await admin.rulesApply({
+        rules: SESSION_TASK_RULES,
+        indexes: [],
+        indexedFields: [{ match: "sessions/{sessionId}/tasks/{taskId}", fields: ["status"] }],
+      });
       expect(applyRes.version).toBe(2);
 
       // End-user (non-developer) cannot acquire `db.admin()` capability!
@@ -195,7 +201,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         { kind: "literal", value: "tasks" },
         { kind: "wildcard", name: "taskId" },
       ]);
-      expect(active.unindexedFields).toEqual([]);
+      expect(active.indexedFields).toEqual([{ match: "sessions/{sessionId}/tasks/{taskId}", fields: ["status"] }]);
 
       // 7. rules_test simulates callers against active or draft rules with a rule trace
       const adminRpc = () =>
@@ -230,7 +236,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         valid: false,
         diagnostics: [{ message: "Unknown variable 'nope'", line: 2, column: 18 }],
         indexCount: 0,
-        unindexedFieldCount: 0,
+        indexedFieldCount: 0,
       });
       await expect(adminRpc().rulesApply({ rules: badRules })).rejects.toThrow("INVALID_RULES");
 
@@ -317,6 +323,157 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         false,
       ]);
       ws.close();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("indexes only declared fields and caps every query at MAX_QUERY_SCAN_DOCUMENTS candidates", async () => {
+    const ctx = await bootstrapOrgAndDb("scan-cap");
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+    try {
+      const owner = () =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
+          .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
+          .database(ctx.databaseId);
+      const query = (where?: Record<string, unknown>, extra?: { collectionGroup?: boolean; collection?: string }) =>
+        owner().query({
+          collection: extra?.collection ?? "orders",
+          collectionGroup: extra?.collectionGroup ?? false,
+          ...(where ? { where } : {}),
+          limit: 10,
+          explain: true,
+        });
+      /** The canonical error envelope a failed RPC carries. */
+      const rejection = async (pending: Promise<unknown>) => {
+        const err = await Promise.resolve(pending).then(
+          () => expect.unreachable("query should fail"),
+          (e: unknown) => e as Error,
+        );
+        return parseErrorEnvelope(JSON.parse(err.message))!;
+      };
+
+      // Exactly MAX_QUERY_SCAN_DOCUMENTS orders (written in bulk; queries never look at how).
+      await runInDurableObject(env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId)), (_instance, state) => {
+        const now = new Date().toISOString();
+        for (let i = 0; i < MAX_QUERY_SCAN_DOCUMENTS; i++) {
+          const id = `o${String(i).padStart(5, "0")}`;
+          const data = { status: i === 0 ? "rare" : "common", address: { city: i % 2 === 0 ? "Porto" : "Lisbon" }, n: i };
+          state.storage.sql.exec(
+            `INSERT INTO _records (collection_path, collection_name, id, path, data_json, owner_id, created_at, updated_at)
+             VALUES ('orders', 'orders', ?, ?, ?, ?, ?, ?)`,
+            id,
+            `orders/${id}`,
+            JSON.stringify(data),
+            ctx.ownerUserId,
+            now,
+            now,
+          );
+        }
+      });
+
+      // At the limit a scan succeeds; an equality on an undeclared field scans the collection.
+      const all = await query();
+      expect([all.records.length, all.explain]).toMatchObject([
+        10,
+        { indexUsed: "collection_scan", rowsScanned: MAX_QUERY_SCAN_DOCUMENTS, scanLimit: MAX_QUERY_SCAN_DOCUMENTS },
+      ]);
+      const rare = await query({ status: "rare" });
+      expect([rare.records.map((r) => r.id), rare.explain?.indexUsed, rare.explain?.rowsScanned]).toEqual([
+        ["o00000"],
+        "collection_scan",
+        MAX_QUERY_SCAN_DOCUMENTS,
+      ]);
+      // An id equality is a point read.
+      const byId = await query({ id: "o04999" });
+      expect([byId.records.map((r) => r.data.n), byId.explain?.indexUsed, byId.explain?.rowsScanned]).toEqual([
+        [4999],
+        "records_pk(id)",
+        1,
+      ]);
+
+      // One more document: scanning now fails, with nothing returned and the fix in the details.
+      await owner().create("orders", { status: "common", address: { city: "Lisbon" }, n: 5000 }, { id: "o05000" });
+      const tooMany = await rejection(query({ status: "rare" }));
+      expect(tooMany).toMatchObject({
+        code: "SCAN_LIMIT_EXCEEDED",
+        retryable: false,
+        details: {
+          limit: MAX_QUERY_SCAN_DOCUMENTS,
+          scope: { kind: "collection", collectionPath: "orders" },
+          indexUsed: "collection_scan",
+          indexableFields: [],
+          suggestedIndexedFields: { match: "orders/{ordersId}", fields: ["status"] },
+        },
+      });
+      expect(tooMany.hint).toContain("indexedFields");
+
+      // A LiveQuery subscription is a query too.
+      const wsRes = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {
+        headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.ownerKey}` },
+      });
+      const ws = wsRes.webSocket!;
+      ws.accept();
+      const frame = new Promise<LiveQueryServerFrame>((resolve) =>
+        ws.addEventListener("message", (evt) => resolve(JSON.parse(String(evt.data)) as LiveQueryServerFrame), { once: true }),
+      );
+      ws.send(JSON.stringify({ op: "subscribe", subId: "orders", collection: "orders", collectionGroup: false, includeInitial: true }));
+      const subscribeFailure = await frame;
+      expect(subscribeFailure.op === "error" && [subscribeFailure.subId, subscribeFailure.code]).toEqual([
+        "orders",
+        "SCAN_LIMIT_EXCEEDED",
+      ]);
+      ws.close();
+
+      // Declaring the suggested index (plus a dotted path) backfills existing documents.
+      const plan = await owner().admin().rulesPlan({
+        rules: DEFAULT_RULES_SOURCE,
+        indexedFields: [{ match: "orders/{orderId}", fields: ["status", "address.city", "$bad"] }],
+      });
+      expect(plan).toMatchObject({ valid: false, diagnostics: [{ message: "indexedFields.0.fields.2: '$bad' has a segment starting with '$'." }] });
+      await owner().admin().rulesApply({
+        rules: DEFAULT_RULES_SOURCE,
+        indexedFields: [{ match: "orders/{orderId}", fields: ["status", "address.city"] }],
+      });
+      const served = await query({ status: { $eq: "rare" } });
+      expect([served.records.map((r) => r.id), served.explain?.indexUsed, served.explain?.rowsScanned]).toEqual([
+        ["o00000"],
+        "idx_entries_col_field(status)",
+        1,
+      ]);
+      const lisbon = await query({ "address.city": "Lisbon", n: { $gte: 4999 } });
+      expect([lisbon.records.map((r) => r.id), lisbon.explain?.indexUsed, lisbon.explain?.rowsScanned]).toEqual([
+        ["o04999", "o05000"],
+        "idx_entries_col_field(address.city)",
+        2501,
+      ]);
+      // Exactly at the limit through the index: every "common" order.
+      const common = await query({ status: "common" });
+      expect([common.explain?.indexUsed, common.explain?.rowsScanned]).toEqual([
+        "idx_entries_col_field(status)",
+        MAX_QUERY_SCAN_DOCUMENTS,
+      ]);
+      // An index declared for one collection does not serve the collection group.
+      const group = await rejection(query({ status: "rare" }, { collectionGroup: true }));
+      expect(group.details).toMatchObject({
+        scope: { kind: "group", collectionId: "orders" },
+        indexUsed: "idx_records_col_name",
+        indexableFields: [],
+        suggestedIndexedFields: { match: "{document=**}", fields: ["status"] },
+      });
+      // Range filters are never index-served.
+      expect((await rejection(query({ n: { $gte: 0 } }))).code).toBe("SCAN_LIMIT_EXCEEDED");
+
+      // Entries from an older index format are never trusted: queries scan until an alarm rebuilds them.
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      await runInDurableObject(dbStub, (_instance, state) => {
+        state.storage.sql.exec("UPDATE _meta SET v = '2' WHERE k = 'index_format'");
+      });
+      expect((await rejection(query({ status: "rare" }))).details.indexUsed).toBe("collection_scan");
+      await runDurableObjectAlarm(dbStub);
+      expect((await query({ status: "rare" })).explain?.indexUsed).toBe("idx_entries_col_field(status)");
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -529,7 +686,7 @@ match /channels/{channelId}/threads/{threadId} {
       const sourceDb = () => rpc(source.orgId, source.ownerKey).database(source.databaseId);
       await sourceDb().admin().rulesApply({
         rules: boardRules,
-        unindexedFields: [{ match: "channels/{channelId}/threads/{threadId}", fields: ["body"] }],
+        indexedFields: [{ match: "channels/{channelId}/threads/{threadId}", fields: ["status"] }],
       });
       // A reference to the template database itself becomes a reference to each copy.
       await sourceDb().create("channels", { title: "Dev", home: { $dbRef: source.databaseId, path: "channels/dev" } }, { id: "dev" });
@@ -576,9 +733,21 @@ match /channels/{channelId}/threads/{threadId} {
       // The copy belongs to the caller (owner role), with the template's rules, settings and documents.
       const copyDb = () => rpc(other.orgId, other.endUserKey).database(copy.id);
       const active = await copyDb().admin().rulesGet();
-      expect([active.rules, active.unindexedFields]).toEqual([
+      expect([active.rules, active.indexedFields]).toEqual([
         boardRules,
-        [{ match: "channels/{channelId}/threads/{threadId}", fields: ["body"] }],
+        [{ match: "channels/{channelId}/threads/{threadId}", fields: ["status"] }],
+      ]);
+      // Copied documents are indexed under the copied field settings.
+      const blocked = await copyDb().query({
+        collection: "channels/dev/threads",
+        collectionGroup: false,
+        where: { status: "blocked" },
+        limit: 10,
+        explain: true,
+      });
+      expect([blocked.records.map((r) => r.id), blocked.explain?.indexUsed]).toEqual([
+        ["t_2"],
+        "idx_entries_col_field(status)",
       ]);
       const threads = await copyDb().query({ collection: "channels/dev/threads", collectionGroup: false, limit: 10, explain: false });
       expect(threads.records.map((r) => [r.path, r.data.status, r.ownerId])).toEqual([
@@ -668,7 +837,7 @@ match /channels/{channelId}/threads/{threadId} {
   allow read, create, update, delete: if request.auth.token.flamingo.org_member == true;
 }
 `;
-      await sourceDb().admin().rulesApply({ rules, unindexedFields: [{ match: "channels/{channelId}", fields: ["notes"] }] });
+      await sourceDb().admin().rulesApply({ rules, indexedFields: [{ match: "channels/{channelId}", fields: ["notes"] }] });
       const elsewhere = await org(ctx.ownerKey).createDatabase({ name: "elsewhere" });
       const gone = await org(ctx.ownerKey).createDatabase({ name: "gone" });
       await sourceDb().create(
@@ -753,7 +922,7 @@ match /channels/{channelId}/threads/{threadId} {
 
       const cloneDb = () => org(ctx.ownerKey).database(clone.id);
       const active = await cloneDb().admin().rulesGet();
-      expect([active.rules, active.unindexedFields]).toEqual([rules, [{ match: "channels/{channelId}", fields: ["notes"] }]]);
+      expect([active.rules, active.indexedFields]).toEqual([rules, [{ match: "channels/{channelId}", fields: ["notes"] }]]);
       // References to the source now mean the clone; references to the org's other databases, even
       // deleted ones, are kept.
       expect((await cloneDb().get("channels/dev"))!.data).toMatchObject({
@@ -3048,6 +3217,12 @@ match /approvals/{approvalId} {
           orgId: ctx.orgId,
           token: ctx.ownerKey,
         });
+
+      // `$dbRef` fields index by target database ID once declared.
+      await ownerOrg()
+        .database(ctx.databaseId)
+        .admin()
+        .rulesApply({ rules: DEFAULT_RULES_SOURCE, indexedFields: [{ match: "workspaces/{workspaceId}", fields: ["analyticsDb"] }] });
 
       // 1. Write record referencing db2 (whole DB + specific record path) -> auto-enriched with orgId, name, linkedAt
       const created = await ownerOrg()

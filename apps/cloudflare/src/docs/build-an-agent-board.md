@@ -37,7 +37,7 @@ Prefer to build it yourself? Follow the steps below.
 Connect your coding agent to `https://flamingo.semistrict.com/mcp`, then have it create the database and lock down permissions:
 
 1. Create the database via `database_create` (`name: "agent-board"`).
-2. Apply these Security Rules via `rules_plan` → `rules_apply` → `security_audit` (send them as the bundle `{ "rules": "<source>", "unindexedFields": [{ "match": "channels/{channelId}/threads/{threadId}", "fields": ["body"] }] }`):
+2. Apply these Security Rules via `rules_plan` → `rules_apply` → `security_audit` (send them as the bundle `{ "rules": "<source>", "indexedFields": [{ "match": "channels/{channelId}/threads/{threadId}", "fields": ["openDepsCount"] }] }`, so the ready-task query below reads only threads with no open dependencies instead of scanning the channel):
 
 ```rules
 function isOrgMember() {

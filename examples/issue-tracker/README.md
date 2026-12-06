@@ -18,7 +18,7 @@ A full-featured, keyboard-first issue tracker hosted directly in `flamingo:pages
 
 Aligned with the declarative Flamingo project format (`flamingo sync`):
 
-- `flamingo.jsonc` — manifest with composite index, FTS5 full-text fields, unindexed large text fields, SPA fallback, and `pages/` directory.
+- `flamingo.jsonc` — manifest with composite index, equality-indexed fields, FTS5 full-text fields, SPA fallback, and `pages/` directory.
 - `flamingo.rules` — Security Rules for teams, projects, cycles, labels, issues, and owner-scoped comment edits/deletes.
 - `seed.jsonc` — sample teams, projects, cycles, labels, 12 issues, and nested comments.
 - `pages/index.html`, `pages/styles.css`, `pages/hooks.js`, `pages/app.js` — multi-file hosted SPA.

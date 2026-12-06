@@ -108,6 +108,7 @@ interface DatabaseInspectorProps {
   overview: InspectorOverviewDto;
   initialCollection: string | null;
   initialRecords: InspectorRecordItem[];
+  initialRecordsError: string | null;
   search?: InspectorSearch;
 }
 
@@ -187,6 +188,7 @@ export function DatabaseInspector({
   overview,
   initialCollection,
   initialRecords,
+  initialRecordsError,
   search = {},
 }: DatabaseInspectorProps) {
   const router = useRouter();
@@ -214,6 +216,8 @@ export function DatabaseInspector({
 
   const [selectedCollection, setSelectedCollection] = useState<string | null>(initialCollection);
   const [records, setRecords] = useState<InspectorRecordItem[]>(initialRecords);
+  // Why the selected collection could not be listed (e.g. SCAN_LIMIT_EXCEEDED: message and hint).
+  const [recordsError, setRecordsError] = useState<string | null>(initialRecordsError);
   const [selectedPath, setSelectedPath] = useState<string | null>(initialRecords[0]?.path ?? null);
   const [detailMode, setDetailMode] = useState<"fields" | "json">("fields");
   const [loadingRecords, setLoadingRecords] = useState(false);
@@ -482,15 +486,12 @@ export function DatabaseInspector({
     try {
       const res = await listRecordsFn({ data: { databaseId: db.id, collection: colPath } });
       if (!res.ok) {
-        toastManager.add({
-          title: "Failed to load collection",
-          description: res.error,
-          type: "error",
-        });
+        setRecordsError(res.error);
         setRecords([]);
         setSelectedPath(null);
         return;
       }
+      setRecordsError(null);
       setRecords(res.records);
       const next =
         (preferPath && res.records.find((r) => r.path === preferPath)?.path) ??
@@ -533,6 +534,7 @@ export function DatabaseInspector({
         const res = await listRecordsFn({
           data: { databaseId: db.id, collection: selectedCollection },
         });
+        setRecordsError(res.ok ? null : res.error);
         if (res.ok) {
           setRecords(res.records);
           if (selectedPath && !res.records.some((r) => r.path === selectedPath)) {
@@ -987,6 +989,11 @@ export function DatabaseInspector({
                       <Loader2 className="size-3.5 animate-spin" />
                       <span>Loading {selectedCollection}…</span>
                     </div>
+                  ) : recordsError ? (
+                    <div role="alert" className="m-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-xs">
+                      <p className="font-medium text-destructive">Could not list {selectedCollection}</p>
+                      <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{recordsError}</p>
+                    </div>
                   ) : filteredRecords.length === 0 ? (
                     <div className="px-4 py-10 text-center text-xs text-muted-foreground">
                       {records.length === 0
@@ -1390,7 +1397,7 @@ export function DatabaseInspector({
             </TabsContent>
           )}
 
-          {/* TAB 4: Assets, Roles, Sessions & Auto-Indexes */}
+          {/* TAB 4: Assets, Roles, Sessions & Indexes */}
           {overview.isDeveloper && (
             <TabsContent value="internals">
               <div className="space-y-4">
@@ -1557,11 +1564,11 @@ export function DatabaseInspector({
                   </CardContent>
                 </Card>
 
-                {/* Auto-Indexes & Sessions */}
+                {/* Indexed Fields & Sessions */}
                 <div className="grid gap-4 lg:grid-cols-2">
                   <Card>
                     <CardHeader>
-                      <CardTitle>Auto-Indexed Fields</CardTitle>
+                      <CardTitle>Indexed Fields</CardTitle>
                     </CardHeader>
                     <CardContent>
                       <Table>
@@ -1576,7 +1583,7 @@ export function DatabaseInspector({
                           {(overview.indexes ?? []).length === 0 ? (
                             <TableRow>
                               <TableCell colSpan={3} className="text-muted-foreground">
-                                No index entries yet.
+                                No index entries. Declare indexedFields in the rules bundle to index fields.
                               </TableCell>
                             </TableRow>
                           ) : (

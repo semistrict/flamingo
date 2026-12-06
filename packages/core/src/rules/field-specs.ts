@@ -1,7 +1,7 @@
 import {
   matchPathTemplate,
   type FullTextFieldsSpec,
-  type UnindexedFieldsSpec,
+  type IndexedFieldsSpec,
   type VectorFieldSpec,
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
@@ -12,8 +12,8 @@ function matching<T extends { match: string }>(specs: readonly T[], docPath: str
   return specs.filter((spec) => matchPathTemplate(spec.match, docPath) !== null);
 }
 
-/** Fields excluded from automatic single-field indexing for a document path. */
-export function unindexedFieldsFor(specs: readonly UnindexedFieldsSpec[], docPath: string): string[] {
+/** Fields equality-indexed for a document path. */
+export function indexedFieldsFor(specs: readonly IndexedFieldsSpec[], docPath: string): string[] {
   return [...new Set(matching(specs, docPath).flatMap((spec) => spec.fields))];
 }
 

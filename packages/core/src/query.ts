@@ -64,9 +64,13 @@ export function getFieldValue(record: RecordEnvelope, fieldPath: string): unknow
   if (SYSTEM_FIELDS.has(fieldPath)) {
     return (record as unknown as Record<string, unknown>)[fieldPath];
   }
-  const parts = fieldPath.split(".");
-  let current: unknown = record.data;
-  for (const part of parts) {
+  return getDataFieldValue(record.data, fieldPath);
+}
+
+/** The value at a dotted path through nested maps of document data (never through arrays). */
+export function getDataFieldValue(data: Record<string, unknown>, fieldPath: string): unknown {
+  let current: unknown = data;
+  for (const part of fieldPath.split(".")) {
     if (current === null || typeof current !== "object" || Array.isArray(current)) {
       return undefined;
     }
@@ -75,7 +79,11 @@ export function getFieldValue(record: RecordEnvelope, fieldPath: string): unknow
   return current;
 }
 
-function normalizeComparable(v: unknown): unknown {
+/**
+ * The value equality and ordering compare: timestamps as epoch milliseconds (or their text when
+ * unparseable), `$ref` / `$dbRef` markers as their target.
+ */
+export function normalizeComparable(v: unknown): unknown {
   if (isTimestampMarker(v)) {
     const ms = Date.parse(v.$ts);
     return Number.isFinite(ms) ? ms : v.$ts;

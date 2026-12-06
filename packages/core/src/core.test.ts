@@ -98,8 +98,6 @@ describe("@flamingo/core", () => {
     expect("title" in patched).toBe(false);
     expect(patched.touchedAt).toEqual({ $ts: "2026-12-04T20:30:00.000Z" });
 
-    const idx = extractIndexEntries({ a: 1, b: "hi", skipMe: "huge" }, ["skipMe"]);
-    expect(idx.map((e) => e.field).sort()).toEqual(["a", "b"]);
   });
 
   it("canonicalizes query hashes and classifies 5-event LiveQuery transitions", () => {
@@ -308,7 +306,7 @@ describe("@flamingo/core", () => {
       linkedAt: "2026-12-05T03:00:00.000Z",
     });
 
-    const entries = extractIndexEntries(enriched);
+    const entries = extractIndexEntries(enriched, ["projectDb", "relatedDbs"]);
     expect(entries.some((e) => e.field === "projectDb" && e.valText === "db_proj1")).toBe(true);
     expect(entries.some((e) => e.field === "relatedDbs" && e.valText === "db_proj2")).toBe(true);
 

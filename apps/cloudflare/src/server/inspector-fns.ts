@@ -124,6 +124,8 @@ export interface InspectorPageData {
   overview: InspectorOverviewDto | null;
   selectedCollection: string | null;
   records: InspectorRecordItem[];
+  /** Why the selected collection's documents could not be listed (message and hint). */
+  recordsError: string | null;
   error: string | null;
 }
 
@@ -225,6 +227,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
           overview: null,
           selectedCollection: null,
           records: [],
+          recordsError: null,
           error: null,
         };
       }
@@ -251,6 +254,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
           : (sortedCollections[0]?.path ?? null);
 
       let records: InspectorRecordItem[] = [];
+      let recordsError: string | null = null;
       if (selectedCollection) {
         try {
           const queryRes = (await dbStub.queryRecords(auth, {
@@ -261,8 +265,8 @@ export const getInspectorState = createServerFn({ method: "GET" })
             explain: false,
           })) as unknown as QueryResponse;
           records = queryRes.records.map(toRecordItem);
-        } catch {
-          records = [];
+        } catch (err) {
+          recordsError = formatErr(err);
         }
       }
 
@@ -292,6 +296,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
         },
         selectedCollection,
         records,
+        recordsError,
         error: null,
       };
     } catch (err) {
@@ -302,6 +307,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
         overview: null,
         selectedCollection: null,
         records: [],
+        recordsError: null,
         error: formatErr(err),
       };
     }
@@ -423,7 +429,7 @@ export const deleteInspectorRecord = createServerFn({ method: "POST" })
     }
   });
 
-/** Publish new rules source, keeping the database's current indexes and unindexed fields. */
+/** Publish new rules source, keeping the database's current index and search field settings. */
 export const applyInspectorRules = createServerFn({ method: "POST" })
   .validator((input: { databaseId: string; rules: string }) => input)
   .handler(
@@ -442,7 +448,7 @@ export const applyInspectorRules = createServerFn({ method: "POST" })
         await dbStub.rulesApply(auth, {
           rules: data.rules,
           indexes: current.indexes,
-          unindexedFields: current.unindexedFields,
+          indexedFields: current.indexedFields,
           fullTextFields: current.fullTextFields,
           vectorFields: current.vectorFields,
         });

@@ -24,7 +24,7 @@ A collection segment may carry a namespace: `namespace:name`, e.g. `crm:contacts
 - `crm:contacts/c1`
 - `crm:contacts/c1/crm:notes/n1`
 
-Namespaces keep collections from different features or agents apart, and the same names appear in Security Rules (`match /crm:contacts/{contactId}`, `get(/crm:owners/$(request.auth.uid))`) and in field settings such as `unindexedFields` (`crm:contacts/{contactId}`).
+Namespaces keep collections from different features or agents apart, and the same names appear in Security Rules (`match /crm:contacts/{contactId}`, `get(/crm:owners/$(request.auth.uid))`) and in field settings such as `indexedFields` (`crm:contacts/{contactId}`).
 
 The `flamingo:` namespace is reserved for Flamingo's built-in top-level collections: `flamingo:pages`, the [hosted site](hosted-sites.md), and `flamingo:apis`, the [outside APIs pages may call](page-apis.md). Any other `flamingo:` collection, or a nested built-in collection, fails with `INVALID_QUERY`.
 
@@ -139,9 +139,47 @@ const tree = await db.queryTree("channels/dev", {
 });
 ```
 
+## Indexes & the 5000-Document Scan Limit
+
+A query reads its candidate documents, filters them with `where`, checks `allow list` on every match, then sorts and paginates. **A query may read at most 5000 candidate documents** (`MAX_QUERY_SCAN_DOCUMENTS`; for vector search, 5000 vectors to score). One that needs more fails with `SCAN_LIMIT_EXCEEDED` instead of returning partial results. LiveQuery subscriptions and `records_watch` count as queries; reading one document by path never does.
+
+Without an index, the candidates are every document in the queried collection (or collection group, or subtree). **Nothing is indexed unless you declare it** with `indexedFields` in the bundle you send to `rules_apply` (existing documents are backfilled):
+
+```json
+{
+  "rules": "match /tasks/{taskId} { allow read: if request.auth.token.flamingo.org_member == true; }",
+  "indexedFields": [
+    { "match": "tasks/{taskId}", "fields": ["status", "address.city"] }
+  ]
+}
+```
+
+- Fields may be dotted paths into nested maps (`address.city`); arrays index each element.
+- An equality filter on a declared field (`status: "open"` or `status: { $eq: "open" }`, at the top level or inside `$and`) then reads only the matching documents. Equality on `id` always reads just that document.
+- The index must cover **every** document the query could match: `tasks/{taskId}` serves queries on `tasks`, and `users/{userId}/notes/{noteId}` serves every user's `notes`. Collection-group queries are served only by `{document=**}`; recursive subtree queries are never index-served.
+- Range filters (`$gt`, …), `$in`, `$contains`, `$or` branches and `orderBy` never use these indexes.
+- `rules_plan` rejects field paths with empty or `$`-prefixed segments, system fields such as `id` or `createdAt`, and fields that are also `vectorFields`.
+
+`explain: true` returns `{ indexUsed, rowsScanned, scanLimit, rulesChecked, opsCharged }`. When a query hits the limit, its error says how to fix it:
+
+```json
+{
+  "code": "SCAN_LIMIT_EXCEEDED",
+  "details": {
+    "limit": 5000,
+    "scope": { "kind": "collection", "collectionPath": "tasks" },
+    "indexUsed": "collection_scan",
+    "indexableFields": [],
+    "suggestedIndexedFields": { "match": "tasks/{tasksId}", "fields": ["status"] }
+  }
+}
+```
+
+Add `suggestedIndexedFields` to your bundle's `indexedFields` and re-apply it; without a suggestion, filter by equality on one of `indexableFields`, or query a narrower subcollection.
+
 ## Opt-In Full-Text & Vector Search
 
-By default, fields are indexed for exact/range queries only. You can opt specific fields into **full-text search** and **vector similarity search** for any document path with `fullTextFields` and `vectorFields` in the bundle you send to `rules_apply` (existing records are backfilled automatically):
+Equality indexes are declared with `indexedFields` (above). You can also opt specific fields into **full-text search** and **vector similarity search** for any document path with `fullTextFields` and `vectorFields` in the bundle you send to `rules_apply` (existing records are backfilled automatically):
 
 ```json
 {
@@ -175,7 +213,7 @@ const hits = await db.collectionGroup("threads").query({
 
 ### Vector Similarity Search (`cosine`, `dot`, `l2`)
 
-Store embeddings as a plain `number[]` (or `{ "$vector": number[] }`) on opted-in `vectorFields` (validated against `dimensions` on write and excluded from scalar indexes automatically). Query top-K nearest neighbors, combined with `where` filters:
+Store embeddings as a plain `number[]` (or `{ "$vector": number[] }`) on opted-in `vectorFields` (validated against `dimensions` on write; a vector field cannot also be an `indexedFields` field). Query top-K nearest neighbors, combined with `where` filters:
 
 ```ts
 const similar = await db.collectionGroup("threads").query({
@@ -193,4 +231,3 @@ const similar = await db.collectionGroup("threads").query({
 
 - Execute up to **100** `create`, `update`, and `delete` operations atomically in a single `batch()` call.
 - Pass an `idempotencyKey` on `create`, `update`, `delete`, `batch`, or `rulesApply` so retries safely replay the original result without duplicating writes.
-- Exclude large text blobs from automatic field indexing with the rules bundle's `unindexedFields` (`[{ "match": "transcripts/{id}", "fields": ["body"] }]`).

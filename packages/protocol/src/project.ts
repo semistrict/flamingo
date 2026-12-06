@@ -5,7 +5,7 @@ import {
   CompositeIndexSpecSchema,
   DatabaseTemplateInputSchema,
   FullTextFieldsSpecSchema,
-  UnindexedFieldsSpecSchema,
+  IndexedFieldsSpecSchema,
   VectorFieldsSpecSchema,
 } from "./types.ts";
 
@@ -286,7 +286,7 @@ export const DatabaseProjectManifestSchema = z
     /** Relative path to the Security Rules file (default: `"flamingo.rules"` if present). */
     rules: z.string().min(1).optional(),
     indexes: z.array(CompositeIndexSpecSchema).optional(),
-    unindexedFields: z.array(UnindexedFieldsSpecSchema).optional(),
+    indexedFields: z.array(IndexedFieldsSpecSchema).optional(),
     fullTextFields: z.array(FullTextFieldsSpecSchema).optional(),
     vectorFields: z.array(VectorFieldsSpecSchema).optional(),
     extensions: z.array(z.string().min(1)).optional(),

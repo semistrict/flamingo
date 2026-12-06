@@ -113,6 +113,7 @@ function DatabaseInspectorRoute() {
       overview={data.overview}
       initialCollection={data.selectedCollection}
       initialRecords={data.records}
+      initialRecordsError={data.recordsError}
       search={search}
     />
   );

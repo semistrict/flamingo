@@ -73,8 +73,9 @@ Example `flamingo.jsonc`:
   "name": "agent-board",
   "rules": "flamingo.rules",
   "indexes": [],
-  "unindexedFields": [
-    { "match": "flamingo:pages/{pageId}", "fields": ["body"] },
+  // Equality-indexed fields: nothing is indexed unless declared, and a query reads at most 5000 documents.
+  "indexedFields": [
+    { "match": "channels/{channelId}/threads/{threadId}", "fields": ["state"] },
   ],
   "extensions": ["comments"],
   "pages": {

@@ -178,8 +178,12 @@ export const QueryRequestSchema = z.object({
 export type QueryRequest = z.infer<typeof QueryRequestSchema>;
 
 export interface QueryExplain {
+  /** How candidates were found, e.g. `idx_entries_col_field(status)` or `collection_scan`. */
   indexUsed: string;
+  /** Candidate documents (or vector entries) read before `where` filtering. */
   rowsScanned: number;
+  /** Most candidates a query may read (`MAX_QUERY_SCAN_DOCUMENTS`); more fails with `SCAN_LIMIT_EXCEEDED`. */
+  scanLimit: number;
   /** Documents checked against `allow list` (rules are not filters: all must pass). */
   rulesChecked: number;
   opsCharged: number;
@@ -346,13 +350,16 @@ export const VectorFieldSpecSchema = z.object({
 });
 export type VectorFieldSpec = z.infer<typeof VectorFieldSpecSchema>;
 
-/** Excludes large fields (e.g. page bodies) from automatic single-field indexing. */
-export const UnindexedFieldsSpecSchema = z.object({
-  /** Document path template, e.g. `flamingo:pages/{pageId}` or `users/{userId}/{rest=**}`. */
+/**
+ * Opt-in equality indexing of fields (dotted paths into nested maps, e.g. `address.city`) for
+ * documents matching `match`. Nothing is indexed unless declared.
+ */
+export const IndexedFieldsSpecSchema = z.object({
+  /** Document path template, e.g. `tasks/{taskId}` or `users/{userId}/{rest=**}`. */
   match: z.string().min(1),
   fields: z.array(z.string().min(1)).min(1),
 });
-export type UnindexedFieldsSpec = z.infer<typeof UnindexedFieldsSpecSchema>;
+export type IndexedFieldsSpec = z.infer<typeof IndexedFieldsSpecSchema>;
 
 /** Opt-in FTS5 full-text indexing of string fields for documents matching `match`. */
 export const FullTextFieldsSpecSchema = z.object({
@@ -379,13 +386,13 @@ export const RulesSourceSchema = z
  * - `rules`: Security Rules, either as source text
  *   (`match /users/{userId} { ... }`) or as its JSON AST.
  * - `indexes`: composite indexes.
- * - `unindexedFields`: single-field index exemptions.
+ * - `indexedFields`: opt-in equality indexes, which let queries skip scanning.
  * - `fullTextFields` / `vectorFields`: opt-in full-text and vector search indexes.
  */
 export const DatabaseRulesBundleSchema = z.object({
   rules: z.union([RulesSourceSchema, RulesetAstSchema]),
   indexes: z.array(CompositeIndexSpecSchema).default([]),
-  unindexedFields: z.array(UnindexedFieldsSpecSchema).default([]),
+  indexedFields: z.array(IndexedFieldsSpecSchema).default([]),
   fullTextFields: z.array(FullTextFieldsSpecSchema).default([]),
   vectorFields: z.array(VectorFieldsSpecSchema).default([]),
 });
@@ -397,7 +404,7 @@ export interface ActiveRulesBundle {
   rules: string;
   ast: z.infer<typeof RulesetAstSchema>;
   indexes: CompositeIndexSpec[];
-  unindexedFields: UnindexedFieldsSpec[];
+  indexedFields: IndexedFieldsSpec[];
   fullTextFields: FullTextFieldsSpec[];
   vectorFields: VectorFieldsSpec[];
 }
@@ -465,7 +472,7 @@ export interface RulesPlanResult {
   valid: boolean;
   diagnostics: RulesDiagnostic[];
   indexCount: number;
-  unindexedFieldCount: number;
+  indexedFieldCount: number;
 }
 
 /** One evaluated `allow` statement in a rules decision trace. */
@@ -984,7 +991,7 @@ export interface DatabaseCopyManifest {
   sourceOrgId: string;
   /** `$dbRef`s to the source itself are re-pointed at the copy. */
   sourceDatabaseId: string;
-  /** Serialized rules bundle (`{ rules, indexes, unindexedFields, fullTextFields, vectorFields }`). */
+  /** Serialized rules bundle (`{ rules, indexes, indexedFields, fullTextFields, vectorFields }`). */
   bundle: DatabaseRulesBundle;
   /** Installed database extensions (clones only; their files are shared by content hash). */
   extensions: InstalledExtensionRecord[];

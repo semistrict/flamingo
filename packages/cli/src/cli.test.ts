@@ -393,14 +393,14 @@ match /tasks/{taskId} { allow read: if request.auth != null; }`;
         rules: "",
         ast: { functions: [], matches: [] },
         indexes: [],
-        unindexedFields: [{ match: "flamingo:pages/{pageId}", fields: ["body"] }],
+        indexedFields: [{ match: "tasks/{taskId}", fields: ["status"] }],
         fullTextFields: [],
         vectorFields: [],
       } as Awaited<ReturnType<FlamingoBackend["rulesGet"]>>;
       const applied: unknown[] = [];
       const backend: Partial<FlamingoBackend> = {
         rulesGet: async () => current,
-        rulesPlan: async () => ({ valid: true, diagnostics: [], indexCount: 0, unindexedFieldCount: 1 }),
+        rulesPlan: async () => ({ valid: true, diagnostics: [], indexCount: 0, indexedFieldCount: 1 }),
         rulesApply: async (_auth, { bundle }) => {
           applied.push(bundle);
           return { version: 4 };
@@ -415,7 +415,7 @@ match /tasks/{taskId} { allow read: if request.auth != null; }`;
         const res = await flamingo(["rules", "push", join(dir, file), "--db", "db_1"], backend);
         expect(JSON.parse(res.stdout)).toMatchObject({ applied: true, version: 4 });
       }
-      const indexes = { indexes: [], unindexedFields: current.unindexedFields, fullTextFields: [], vectorFields: [] };
+      const indexes = { indexes: [], indexedFields: current.indexedFields, fullTextFields: [], vectorFields: [] };
       expect(applied).toEqual([
         { rules: parsed, ...indexes },
         { rules: source, ...indexes },

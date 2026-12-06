@@ -40,7 +40,8 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | `IDEMPOTENCY_CONFLICT` | 409 | No | Same `idempotencyKey` reused with a different request payload |
 | `REF_RESTRICTED` | 409 | No | Cannot delete a document referenced by another record with `$onDelete: "restrict"` |
 | `INVALID_QUERY` | 400 | No | Malformed path, query operator, or edit target |
-| `INDEX_REQUIRED` | 400 | No | Query requires a composite index listed in `details.requiredIndex` |
+| `INDEX_REQUIRED` | 400 | No | Reserved for queries that need a composite index (`details.requiredIndex`); not currently returned |
+| `SCAN_LIMIT_EXCEEDED` | 400 | No | Query would read more than 5000 documents. Add `details.suggestedIndexedFields` to the rules bundle's `indexedFields` (`rules_plan` → `rules_apply`), filter by equality on one of `details.indexableFields`, or query a narrower subcollection |
 | `DOCUMENT_TOO_LARGE` | 413 | No | Document JSON exceeds the 1 MiB limit |
 | `ASSET_NOT_STAGED` | 422 | No | Referenced `$asset` was not uploaded or its staging intent expired |
 | `QUOTA_EXCEEDED` | 429 | Yes | Organization operation or storage quota exhausted |

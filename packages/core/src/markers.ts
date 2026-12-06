@@ -18,13 +18,6 @@ export interface ExtractedDbRef {
   targetPath: string | null;
 }
 
-export interface IndexEntryValue {
-  field: string;
-  valType: 1 | 2 | 3; // 1 = number/ts, 2 = string/ref, 3 = boolean (0/1 in valNum)
-  valNum: number | null;
-  valText: string | null;
-}
-
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -225,55 +218,6 @@ export function nullifyRefsToTarget(
     return out;
   };
   return walk(data) as Record<string, unknown>;
-}
-
-/**
- * Extract top-level scalar/array/timestamp/ref values for automatic single-field indexing,
- * skipping any field listed in `unindexedFields`.
- */
-/** Index keys keep this many leading characters of a string (and of `$ref` / `$dbRef` targets). */
-export const MAX_INDEXED_STRING_LENGTH = 512;
-/** Bump when index entries change shape: databases with older entries rebuild them before using them. */
-export const INDEX_FORMAT_VERSION = 2;
-
-export function extractIndexEntries(
-  data: Record<string, unknown>,
-  unindexedFields: readonly string[] = [],
-): IndexEntryValue[] {
-  const excluded = new Set(unindexedFields);
-  const entries: IndexEntryValue[] = [];
-
-  const pushScalar = (field: string, val: unknown): void => {
-    if (typeof val === "number" && Number.isFinite(val)) {
-      entries.push({ field, valType: 1, valNum: val, valText: null });
-    } else if (typeof val === "string") {
-      // Truncate overly long strings in index key to avoid B-tree bloat
-      entries.push({ field, valType: 2, valNum: null, valText: val.slice(0, MAX_INDEXED_STRING_LENGTH) });
-    } else if (typeof val === "boolean") {
-      entries.push({ field, valType: 3, valNum: val ? 1 : 0, valText: null });
-    } else if (isTimestampMarker(val)) {
-      const ms = Date.parse(val.$ts);
-      if (Number.isFinite(ms)) {
-        entries.push({ field, valType: 1, valNum: ms, valText: null });
-      }
-    } else if (isRefMarker(val)) {
-      entries.push({ field, valType: 2, valNum: null, valText: val.$ref.slice(0, MAX_INDEXED_STRING_LENGTH) });
-    } else if (isDbRefMarker(val)) {
-      entries.push({ field, valType: 2, valNum: null, valText: val.$dbRef.slice(0, MAX_INDEXED_STRING_LENGTH) });
-    }
-  };
-
-  for (const [field, val] of Object.entries(data)) {
-    if (excluded.has(field)) continue;
-    if (Array.isArray(val)) {
-      for (const item of val) {
-        pushScalar(field, item);
-      }
-    } else {
-      pushScalar(field, val);
-    }
-  }
-  return entries;
 }
 
 /**

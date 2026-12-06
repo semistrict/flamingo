@@ -1,9 +1,5 @@
 {
   "indexes": [],
-  "unindexedFields": [
-    { "match": "channels/{channelId}/threads/{threadId}", "fields": ["body"] },
-    { "match": "flamingo:pages/{pageId}", "fields": ["body"] }
-  ],
   "documents": [
     { "collection": "channels", "id": "dev", "data": { "title": "Development", "description": "Implementation work for coding agents." } },
     { "collection": "channels", "id": "qa", "data": { "title": "QA", "description": "Verification that runs after development finishes." } },
