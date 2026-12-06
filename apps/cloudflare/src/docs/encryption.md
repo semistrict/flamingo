@@ -17,6 +17,8 @@ In every database:
 - **OAuth tokens** Flamingo stores for outside APIs (each viewer's or the installer's connection).
 - **Identity keys**: the database's `$identity` seal key and signing key, and each AgentSession's signing key. Without them Flamingo can neither mint nor verify `$identity` values.
 
+Values of this kind written before data keys existed are moved under the database's data key in the background, without anyone using the database; until each is moved, it opens only while your key grants access, like every other value.
+
 In a database whose data key your own key wraps, also its **record data**. Each value is sealed with AES-256-GCM under the data key, bound to where it is stored (a value copied to another document or column fails to open), and records the id of the data key that sealed it:
 
 | What | Encrypted |

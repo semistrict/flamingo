@@ -27,6 +27,7 @@ import {
   rejection,
   restartFromStorage,
   runRewraps,
+  runScheduledTasksNow,
   SECRET,
   setupOrg,
   useFakeAws,
@@ -162,6 +163,106 @@ describe("encryption keys", () => {
     expect(await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("SELECT key_id FROM _secrets").toArray())).toEqual([
       { key_id: key!.key_id },
     ]);
+  });
+
+  it("moves secrets and OAuth tokens sealed before data keys existed under the customer key, so revoking it covers them", async () => {
+    const org = await setupOrg("legacy-revoked");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn });
+    const { databaseId, dbStub } = await org.createDatabase("legacy-cmk");
+    await installSecretApi(dbStub, org.owner, "Bearer placeholder-0000");
+    const github = (await dbStub.createRecord(
+      org.owner,
+      "flamingo:apis",
+      {
+        hosts: ["api.github.com"],
+        auth: { type: "oauth2", preset: "github", scopes: [], clientId: "Iv1.client", clientSecret: { $secret: "gh_client_secret_xyz" }, tokens: "installer" },
+      },
+      { id: "github" },
+    )) as RecordEnvelope;
+    await dbStub.storeApiConnection(
+      org.owner,
+      "github",
+      "installer",
+      { accessToken: "gho_placeholder", refreshToken: null, expiresAt: null, scopes: [] },
+      apiBinding(parsePageApi(github.data)),
+    );
+    const githubToken = async () =>
+      (await dbStub.planApiCall(org.owner, { host: "api.github.com", path: "/user", method: "GET" })).headers.Authorization;
+
+    // What an earlier version left: values sealed with the key derived straight from SECRETS_KEY.
+    const legacyKey = await deriveSecretsKey("test-secrets-key", org.orgId, databaseId);
+    const secret = await encryptSecret(legacyKey, secretFieldAad("flamingo:apis/example", "auth.headers.Authorization"), SECRET);
+    const tokens = { accessToken: "gho_legacy_token", refreshToken: null, expiresAt: null, scopes: [] };
+    const connection = await encryptSecret(legacyKey, "flamingo:apis/github#connection:installer", JSON.stringify(tokens));
+    const legacyRows = (sql: SqlStorage) =>
+      sql
+        .exec<{ n: number }>(
+          "SELECT (SELECT COUNT(*) FROM _secrets WHERE key_id = 'legacy') + (SELECT COUNT(*) FROM _api_connections WHERE key_id = 'legacy') AS n",
+        )
+        .one().n;
+    // What starting the database does (its constructor), run on the live instance.
+    const startUp = (instance: object) => (instance as unknown as { scheduleLegacyResealSync(): void }).scheduleLegacyResealSync();
+    await runInDurableObject(dbStub, (instance, state) => {
+      const sql = state.storage.sql;
+      sql.exec(
+        "UPDATE _secrets SET key_id = 'legacy', iv = ?, ct = ? WHERE record_path = 'flamingo:apis/example'",
+        secret.iv,
+        secret.ct,
+      );
+      sql.exec("UPDATE _api_connections SET key_id = 'legacy', iv = ?, ct = ?", connection.iv, connection.ct);
+      sql.exec("DELETE FROM _meta WHERE k = 'legacy_secrets_resealed'");
+      startUp(instance);
+    });
+
+    // Until they move, the keyring opens them only while the provider grants access to the current key.
+    const gate = await runInDurableObject(dbStub, async (instance) => {
+      const keyring = (instance as unknown as { keyring: DatabaseKeyring }).keyring;
+      const aad = secretFieldAad("flamingo:apis/example", "auth.headers.Authorization");
+      const opened = await keyring.open("secrets", aad, { keyId: "legacy", ...secret });
+      fakeAws.setKeyState(keyArn, "access-revoked");
+      const now = keyring.clock.now();
+      keyring.clock = { now: () => now + KEY_REVALIDATE_MS + 1 };
+      const refused = await keyring.open("secrets", aad, { keyId: "legacy", ...secret }).then(
+        () => "opened",
+        // The organization's refusal, as it crossed Workers RPC (the canonical envelope).
+        (err: Error) => JSON.parse(err.message.slice(err.message.indexOf("{"))).error.code as string,
+      );
+      fakeAws.setKeyState(keyArn, "enabled");
+      return { opened, refused };
+    });
+    expect(gate).toEqual({ opened: SECRET, refused: "ENCRYPTION_KEY_ACCESS_DENIED" });
+
+    // The database moves them on its own, with nobody using it. (The runtime may run the alarm
+    // itself, or retry it after the refusal above: wait for the outcome.)
+    await runScheduledTasksNow(dbStub);
+    const legacyLeft = () => runInDurableObject(dbStub, (_i, state) => legacyRows(state.storage.sql));
+    for (let i = 0; i < 20 && (await legacyLeft()) > 0; i++) await runScheduledTasksNow(dbStub);
+    expect(await legacyLeft()).toBe(0);
+    const [key] = await keyRows(dbStub);
+    expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
+    expect(await githubToken()).toBe("Bearer gho_legacy_token");
+    const keyIds = await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec<{ key_id: string }>("SELECT key_id FROM _secrets UNION SELECT key_id FROM _api_connections").toArray(),
+    );
+    expect(keyIds).toEqual([{ key_id: key!.key_id }]);
+
+    // Revoking the customer key now cuts them off like every other secret.
+    fakeAws.setKeyState(keyArn, "access-revoked");
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
+    expect((await rejection(readSecret(dbStub, org.owner))).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
+    expect((await rejection(githubToken())).code).toBe("ENCRYPTION_KEY_ACCESS_DENIED");
+
+    // Once none are left, starting the database looks no further than its marker.
+    fakeAws.setKeyState(keyArn, "enabled");
+    const restarted = await runInDurableObject(dbStub, (instance, state) => {
+      startUp(instance);
+      return {
+        marker: state.storage.sql.exec("SELECT v FROM _meta WHERE k = 'legacy_secrets_resealed'").toArray(),
+        tasks: state.storage.sql.exec("SELECT kind FROM _scheduled_tasks WHERE kind = 'reseal_secrets'").toArray(),
+      };
+    });
+    expect(restarted).toEqual({ marker: [{ v: "1" }], tasks: [] });
   });
 
   it("sets, reads and removes a customer key with the org_encryption commands", async () => {
@@ -454,7 +555,7 @@ describe("encryption keys", () => {
       keys: state.storage.sql.exec("SELECT provider FROM _keys").toArray(),
     }));
     expect(after).toEqual({
-      meta: ["db_signing_priv_sealed", "db_signing_pub_jwk", "identity_seal_key_sealed", "key_material_sealed"],
+      meta: ["db_signing_priv_sealed", "db_signing_pub_jwk", "identity_seal_key_sealed", "key_material_sealed", "legacy_secrets_resealed"],
       sessions: [{ private_key_jwk: "", sealed: 1 }],
       keys: [{ provider: "platform" }],
     });

@@ -45,7 +45,8 @@ export const KEY_REVALIDATE_MARGIN_MS = 60_000;
 
 /**
  * The key id of values sealed before data keys existed: they were encrypted with a key derived
- * directly from `SECRETS_KEY` (`deriveSecretsKey`). Still readable; never used for new values.
+ * directly from `SECRETS_KEY` (`deriveSecretsKey`). Never used for new values; existing ones are
+ * re-sealed under the current data key (`LegacySecrets`) and readable meanwhile.
  */
 export const LEGACY_KEY_ID = "legacy";
 
@@ -292,10 +293,19 @@ export class DatabaseKeyring {
     return sealWithKey(await this.ensureReady(), purpose, aad, plaintext);
   }
 
-  /** Decrypt a value sealed by {@link seal} (or, for `secrets`, one sealed before data keys existed). */
+  /**
+   * Decrypt a value sealed by {@link seal} (or, for `secrets`, one sealed before data keys
+   * existed: only while the organization's provider grants access to the current key, as for
+   * every other value, until `LegacySecrets` re-seals it).
+   */
   async open(purpose: KeyPurpose, aad: string, sealed: SealedValue): Promise<string> {
-    const cryptoKey =
-      sealed.keyId === LEGACY_KEY_ID ? await this.#legacyKey(purpose) : await (await this.key(sealed.keyId)).cryptoKey(purpose);
+    let cryptoKey: CryptoKey;
+    if (sealed.keyId === LEGACY_KEY_ID) {
+      await this.ensureReady();
+      cryptoKey = await this.#legacyKey(purpose);
+    } else {
+      cryptoKey = await (await this.key(sealed.keyId)).cryptoKey(purpose);
+    }
     return decryptSecret(cryptoKey, aad, sealed);
   }
 

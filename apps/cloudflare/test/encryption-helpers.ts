@@ -148,6 +148,12 @@ export async function drainAlarms(stub: DurableObjectStub) {
   while (await due()) await runDurableObjectAlarm(stub);
 }
 
+/** Make every scheduled task of a database due now (time-travel past retry delays), then run them. */
+export async function runScheduledTasksNow(stub: DurableObjectStub) {
+  await runInDurableObject(stub, (_i, state) => state.storage.sql.exec("UPDATE _scheduled_tasks SET run_at = 0"));
+  await drainAlarms(stub);
+}
+
 /**
  * Run the organization's due rewraps to completion. Its alarm is set for "now" and the runtime may
  * already be running it, so this waits on the queue rather than on one alarm run.

@@ -158,6 +158,7 @@ import { defineEntryPoints } from "./entry-points.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
 import { DatabaseKeyring, KEY_TABLES_SQL, LEGACY_KEY_ID } from "./database-keyring.ts";
+import { LegacySecrets } from "./legacy-secrets.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import type { WrappedDataKey } from "./org-encryption.ts";
 import { addMissingColumns } from "./sql-schema.ts";
@@ -392,6 +393,8 @@ interface SubRateState {
 const UNLOGGED_METHODS = new Set(["queryLogs", "watchLogs", "recordPageLogs", "recordApiFailure"]);
 /** Methods serving outside API calls (`flamingo:apis`): their failures are logged as `api`. */
 const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "storeApiConnection", "disconnectApi"]);
+/** How long a failed batch of re-sealing values sealed before data keys waits before it is retried. */
+const LEGACY_RESEAL_RETRY_MS = 5 * 60_000;
 /**
  * Entries that run without the database's data keys (they read and write nothing encrypted), so
  * moving keys between providers, deleting a database and copy bookkeeping keep working while the
@@ -449,6 +452,8 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly keyring: DatabaseKeyring;
   private readonly keyMaterial: DatabaseKeyMaterial;
   private readonly secretStore: SecretStore;
+  /** Re-sealing values written before data keys existed under the current data key. */
+  private readonly legacySecrets: LegacySecrets;
   /** Whether this database encrypts its data, and re-encrypting existing rows when it starts to. */
   private readonly dataEncryption: DataEncryption;
   /** Encodes every column holding document content or user-supplied text. */
@@ -494,6 +499,12 @@ export class DatabaseDO extends DurableObject<Env> {
       delete: (key: string) => void ctx.storage.sql.exec("DELETE FROM _meta WHERE k = ?", key),
     };
     this.keyMaterial = new DatabaseKeyMaterial({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      keyring: this.keyring,
+      meta,
+    });
+    this.legacySecrets = new LegacySecrets({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
       keyring: this.keyring,
@@ -742,6 +753,9 @@ export class DatabaseDO extends DurableObject<Env> {
       } catch {
         this.ftsAvailable = false;
       }
+
+      // Values sealed before data keys existed move under the current data key, from the alarm.
+      this.scheduleLegacyResealSync();
     });
   }
 
@@ -897,6 +911,8 @@ export class DatabaseDO extends DurableObject<Env> {
       this.setMetaValue("index_format", this.expectedIndexFormatSync());
       if (input.importToken) this.setMetaValue("import_token", input.importToken);
       for (const [key, value] of identityKeys) this.setMetaValue(key, value);
+      // A new database has nothing sealed the way values were before data keys existed.
+      this.legacySecrets.markDoneSync();
 
       if (input.ownerId) {
         this.ctx.storage.sql.exec(
@@ -4812,6 +4828,9 @@ export class DatabaseDO extends DurableObject<Env> {
             );
           }
         }
+        // Older checkpoints may hold values sealed before data keys existed.
+        this.legacySecrets.restartSync();
+        this.scheduleLegacyResealSync();
       });
       this.cachedRules = null;
       this.recordAuditSync({
@@ -6173,6 +6192,23 @@ export class DatabaseDO extends DurableObject<Env> {
     }
   }
 
+  /* ----------------------------- Values sealed before data keys ----------------------------- */
+
+  /** Schedule re-sealing values sealed before data keys existed, if any may be left. */
+  private scheduleLegacyResealSync(): void {
+    if (this.getMetaValue("org_id") && this.legacySecrets.pendingSync()) this.scheduleTaskSync("reseal_secrets", Date.now());
+  }
+
+  /** One batch of re-sealing (alarm task); a failure (e.g. the key provider refused) is retried later. */
+  private async continueLegacyReseal(): Promise<void> {
+    try {
+      if (!(await this.legacySecrets.resealBatch())) this.scheduleTaskSync("reseal_secrets", Date.now());
+    } catch (err) {
+      console.error("Re-sealing values sealed before data keys existed failed; it is retried later.", err);
+      this.scheduleTaskSync("reseal_secrets", Date.now() + LEGACY_RESEAL_RETRY_MS);
+    }
+  }
+
   /* ----------------------------- Entry points ----------------------------- */
 
   /** Before every entry (see `defineEntryPoints` below): the data keys an encrypting database needs. */
@@ -6244,6 +6280,8 @@ export class DatabaseDO extends DurableObject<Env> {
         this.rebuildStaleIndexesSync();
       } else if (task.kind === "encrypt_data") {
         await this.continueDataEncryption();
+      } else if (task.kind === "reseal_secrets") {
+        await this.continueLegacyReseal();
       }
     }
 
