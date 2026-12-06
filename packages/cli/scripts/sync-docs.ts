@@ -120,6 +120,13 @@ const DOC_MANIFEST: readonly Omit<EmbeddedDocEntry, "markdown">[] = [
       "Follow each database's log: hosted page console output and uncaught errors, failed requests (rule denials, invalid queries, conflicts), and outside API failures — via logs_query/logs_watch, flamingo logs tail, and the Inspector.",
   },
   {
+    slug: "encryption",
+    title: "Encryption Keys (Customer-Managed)",
+    section: "Core Building Blocks",
+    description:
+      "Protect each database's data key with your own AWS KMS key (customer-managed keys): what it covers, IAM trust and key policies, revocation within 5 minutes, and rotation.",
+  },
+  {
     slug: "client-sdk",
     title: "TypeScript SDK (@flamingo/client)",
     section: "SDK & Reference",

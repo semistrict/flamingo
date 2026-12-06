@@ -3,7 +3,7 @@
 > Backend-as-a-service centered on agent interactions: connect a stock coding/chat agent with skills (zero custom code) or back an agent product for end users with isolated nested data, Security Rules with sensible org-wide defaults, atomic `ifVersion` leases, file storage with partial edits, LiveQuery WebSockets, AgentSessions, and hosted apps.
 
 ## Primary Endpoints
-- `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (`org_overview`, `org_theme_get`, `org_theme_set`, `databases_*`, `database_checkpoint`, `database_rollback`, `records_query`, `records_watch`, `records_mutate`, `rules_*`, `security_audit`, `assets_upload`, `assets_read_text`, `assets_edit`, `pages_preview`, `sessions_manage`, `apis_install`, `apis_list`, `apis_remove`, `apis_fetch`, `secrets_request`, `docs_get`).
+- `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (`org_overview`, `org_theme_get`, `org_theme_set`, `org_encryption_get`, `org_encryption_set`, `org_encryption_remove`, `databases_*`, `database_checkpoint`, `database_rollback`, `records_query`, `records_watch`, `records_mutate`, `rules_*`, `security_audit`, `assets_upload`, `assets_read_text`, `assets_edit`, `pages_preview`, `sessions_manage`, `apis_install`, `apis_list`, `apis_remove`, `apis_fetch`, `secrets_request`, `docs_get`).
 - `POST` `/oauth/token`: OAuth 2.1 client credentials token exchange for headless runtime agents.
 - `POST` / `WS` `/rpc`: Client RPC endpoint used by `@flamingo/client`.
 - `GET` `/sites/:orgId/:databaseId/*`: Live web app served from `flamingo:pages`, sandboxed and acting as its signed-in org-member viewer (strictly restricted to signed-in members of the organization; set `hideChrome: true` for white-label apps). Pages import `createSiteClient()` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=<Family>`.
@@ -38,5 +38,6 @@
 - [Files & Atomic Partial Edits](/docs/assets.md): Uploading `$asset` files, automatic signed download URLs, and atomic find/replace text editing.
 - [Realtime LiveQuery & Presence](/docs/realtime.md): Exact, collection-group, and recursive subtree (`subscribeTree`) streams, per-subscriber Security Rules enforcement, `SUBSCRIPTION_OVERFLOW` skipped-update protection, `afterSeq` reconnects, and live viewer presence.
 - [Logs & Errors](/docs/logs.md): Each database's log of hosted page console output and uncaught errors, failed requests, and outside API failures; read with `logs_query`, follow with `logs_watch` / `flamingo logs tail`.
+- [Encryption Keys (Customer-Managed)](/docs/encryption.md): Each database's data key seals `$secret` values, OAuth tokens and identity keys; protect it with your own AWS KMS key (`org_encryption_get` / `org_encryption_set` / `org_encryption_remove`), IAM trust and key policies, 5-minute revocation, rotation.
 - [TypeScript SDK (`@flamingo/client`)](/docs/client-sdk.md): `createSiteClient`, `createClient`, Standard Schema typing, batches, `editAsset`, and `admin()`.
 - [Self-Healing Errors & Quotas](/docs/errors.md): Canonical error envelope, recovery hints, and usage accounting.

@@ -44,6 +44,7 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
 | `db_` | Database | `ses_` | First-class Agent Session |
 | `usr_` | Global User | `ast_` | Asset |
 | `mem_` | Org Member | `chk_` | PITR Checkpoint Bookmark |
+| `dk_` | Database data key (`_keys`) | | |
 
 ## Durable Object Operational Rules
 
@@ -56,6 +57,25 @@ All IDs are lexicographically sortable UUIDv7/ULID strings with fixed prefixes s
    - Billing export to Stripe Meters / OpenMeter / webhooks (`OrgDO`)
 4. **PITR Checkpoints & Rollback (`DatabaseDO`):** SQLite-backed DOs support 30-day Point-In-Time Recovery via `ctx.storage.getCurrentBookmark()`. Agents can call `database_checkpoint` before risky rules changes or bulk mutations and `database_rollback` to restore a bookmark.
 5. **10 GB Storage Limit Behavior:** On `SQLITE_FULL`, `DatabaseDO` rejects new writes with `STORAGE_LIMIT_EXCEEDED` (`507`) while allowing `GET`, `LIST`, `DELETE`, and asset/record GC to reclaim space.
+
+## Key Hierarchy
+
+```
+Key provider (per org, OrgDO)            platform: AES-256-GCM KEK = HKDF(SECRETS_KEY, "flamingo-kek-v1", "org:<orgId>")
+  │  wrap / unwrap, bound to              aws-kms:  customer's KMS key (Encrypt / Decrypt), reached via OIDC federation
+  │  { flamingo:org, flamingo:database, flamingo:key }  (AAD for platform, KMS encryption context for aws-kms)
+  ▼
+Data key (per database, 256-bit random, DatabaseDO `_keys`: key_id, provider, key_ref, wrapped, state)
+  │  HKDF-SHA256(data key, "flamingo-data-key-v1", purpose ‖ orgId ‖ databaseId ‖ keyId)
+  ▼
+Purpose subkeys: secrets (used today) · records · index · assets (reserved for the next wave)
+```
+
+- **What is sealed today** (AES-256-GCM, `secrets` subkey, AAD naming the value): `_secrets` (`$secret` values), `_api_connections` (outside API OAuth tokens), the `$identity` seal key and database signing key (`_meta` `identity_seal_key_sealed` / `db_signing_priv_sealed`), and each session's signing key (`_sessions.private_key_sealed`). Each ciphertext stores the `key_id` that sealed it, so rotating a data key is a new `_keys` row. Ciphertext written before data keys existed carries key id `legacy` (the old per-database HKDF key of `SECRETS_KEY`) and stays readable; plaintext identity/session JWKs left by earlier versions are sealed on first use (verified round trip, plaintext removed in the same transaction).
+- **Providers** (`@flamingo/core`, runtime-agnostic): `KeyProvider { wrap, unwrap }` with `PlatformKeyProvider` and `AwsKmsKeyProvider` (STS `AssumeRoleWithWebIdentity` with a 5-minute RS256 token, `iss` = public origin, `sub` = `org:<orgId>`, signed with `WORKLOAD_IDENTITY_KEY` and published at `/.well-known/openid-configuration` + `/.well-known/jwks.json`; then KMS JSON 1.1 calls signed with `aws4fetch`). Temporary credentials (15-minute sessions) are cached in memory per provider until a minute before expiry. Access denied / disabled / pending deletion / not found map to `ENCRYPTION_KEY_ACCESS_DENIED`; throttling, timeouts (10 s) and 5xx to `ENCRYPTION_KEY_UNAVAILABLE`.
+- **`OrgDO` (`OrgKeyService`, `dos/org-encryption.ts`)** keeps the org's provider configurations (`_key_providers`: the current one plus retired ones still able to unwrap keys they wrapped) and serves `generateDataKey` / `unwrapDataKey` to its databases over Workers RPC. When a key comes in wrapped by a non-current provider, `unwrapDataKey` also returns it rewrapped by the current one. Changing the provider enqueues every database in `_key_rewraps`; the alarm rewraps up to 10 databases per run (`rewrapDatabase`: list wrapped keys, unwrap with the old provider, wrap with the current one, compare-and-swap into `_keys`), retrying failures with backoff (30 s doubling, max 1 h).
+- **`DatabaseDO` (`DatabaseKeyring`, `dos/database-keyring.ts`)** creates the data key on first use (at `initialize`, since the identity keys are sealed then), caches unwrapped keys in memory, and unwraps again through `OrgDO` after `KEY_REVALIDATE_MS` (5 minutes): revoking a customer key takes effect within that window, and a database in use picks up a provider change within it. All external I/O happens before `transactionSync()`. API for synchronous consumers: `await keyring.ensureReady({ keyIds })`, then inside the transaction `keyring.currentSync()` / `keySync(keyId)` / `subkeySync(purpose, keyId?)` (raw bytes for `node:crypto`); async code uses `DataKey.cryptoKey(purpose)` or `keyring.seal` / `keyring.open`.
+- **PITR**: `_keys` rolls back with the database. A restored row wrapped by a retired provider still unwraps (retired configurations are kept) and is rewrapped on next use.
 
 ## Runtime-Agnostic Adapter Seams (`@flamingo/core`)
 
