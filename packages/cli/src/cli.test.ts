@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { InMemoryTransport } from "@modelcontextprotocol/client";
+import { InMemoryTransport, UnauthorizedError } from "@modelcontextprotocol/client";
 import { FLAMINGO_COMMANDS, type FlamingoBackend } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
@@ -150,6 +150,22 @@ describe("flamingo CLI: help and sign-in", () => {
 
     expect(code).toBe(1);
     expect(stderr.join("\n")).toContain("UNAUTHENTICATED: Not signed in to http://127.0.0.1:8787/mcp.");
+    expect(stderr.join("\n")).toContain("flamingo login");
+  });
+
+  it("explains a credential the server rejects", async () => {
+    const stderr: string[] = [];
+    const code = await runCli(["org", "overview", "--token", "expired"], {
+      io: { stdout: () => {}, stderr: (m) => stderr.push(m), env: { FLAMINGO_CONFIG_DIR: configDir } },
+      transport: async () => {
+        const [clientSide] = InMemoryTransport.createLinkedPair();
+        clientSide.start = () => Promise.reject(new UnauthorizedError());
+        return clientSide;
+      },
+    });
+
+    expect(code).toBe(1);
+    expect(stderr.join("\n")).toContain("UNAUTHENTICATED: The server rejected this credential.");
     expect(stderr.join("\n")).toContain("flamingo login");
   });
 });

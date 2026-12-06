@@ -1,4 +1,11 @@
-import { Client, ProtocolError, type Transport } from "@modelcontextprotocol/client";
+import {
+  Client,
+  ProtocolError,
+  SdkErrorCode,
+  SdkHttpError,
+  UnauthorizedError,
+  type Transport,
+} from "@modelcontextprotocol/client";
 import { z } from "zod";
 import {
   findCommand,
@@ -34,10 +41,23 @@ function parseJson(text: string): unknown {
   }
 }
 
+/** The server rejected the credential (HTTP 401): say how to get a valid one. */
+function asAuthError(err: unknown): unknown {
+  const rejected =
+    err instanceof UnauthorizedError ||
+    (err instanceof SdkHttpError && err.code === SdkErrorCode.ClientHttpAuthentication);
+  if (!rejected) return err;
+  return new FlamingoError("UNAUTHENTICATED", "The server rejected this credential.", {
+    hint: "Run 'flamingo login', or pass a valid OAuth access token with --token / FLAMINGO_TOKEN (API keys are not accepted).",
+  });
+}
+
 /** Connect an MCP client over `transport` to a Flamingo MCP server. */
 export async function connectFlamingo(transport: Transport): Promise<FlamingoConnection> {
   const client = new Client({ name: "flamingo-cli", version: pkg.version });
-  await client.connect(transport);
+  await client.connect(transport).catch((err: unknown) => {
+    throw asAuthError(err);
+  });
 
   /** Tools the server hides from this credential are not found: say which scopes they need. */
   const hiddenToolError = async (name: string, err: unknown): Promise<unknown> => {
@@ -70,7 +90,7 @@ export async function connectFlamingo(transport: Transport): Promise<FlamingoCon
       try {
         result = await client.callTool({ name, arguments: input as Record<string, unknown> });
       } catch (err) {
-        throw await hiddenToolError(name, err);
+        throw await hiddenToolError(name, asAuthError(err));
       }
       const text = resultText(result.content);
       const payload = parseJson(text);
