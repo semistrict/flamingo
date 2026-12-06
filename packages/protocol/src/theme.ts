@@ -345,6 +345,31 @@ export function renderSiteThemeHeadMarkup(record: OrgThemeRecord | null, mode: P
   return parts.join("");
 }
 
+/**
+ * Render `:root` CSS variables and optional Google Fonts `<link>` for the outer Flamingo shell
+ * (`/sites/...`) so built-in overlays such as Comments inherit the org's custom theme tokens
+ * without executing untrusted page `customCss` in the authenticated shell.
+ */
+export function renderShellThemeHeadMarkup(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): string {
+  const effectiveRecord = mode === "flamingo" ? null : record;
+  const resolved = resolveOrgTheme(effectiveRecord);
+  let css: string;
+  if (resolved.appearance === "light") {
+    css = formatRootRule("light", resolved.variables.light);
+  } else if (resolved.appearance === "system") {
+    css = `${formatRootRule("dark", resolved.variables.dark)}@media (prefers-color-scheme: light){${formatRootRule("light", resolved.variables.light)}}`;
+  } else {
+    css = formatRootRule("dark", resolved.variables.dark);
+  }
+  const fontsUrl = googleFontsUrlForTheme(effectiveRecord?.theme ?? null);
+  const parts: string[] = [];
+  if (fontsUrl) {
+    parts.push(`<link rel="stylesheet" href="${fontsUrl}">`);
+  }
+  parts.push(`<style id="flamingo-shell-theme">${css}</style>`);
+  return parts.join("");
+}
+
 /** Background CSS value for the outer shell page (`/sites/...`) to avoid flashes before iframe paint. */
 export function resolveShellBackgroundCss(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): {
   background: string;

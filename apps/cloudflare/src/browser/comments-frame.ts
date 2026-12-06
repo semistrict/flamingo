@@ -5,8 +5,9 @@
  * Responsibilities inside the sandboxed iframe:
  *  - Notion-style text selection -> floating "Comment" pill + W3C TextQuoteSelector
  *  - Non-destructive highlights via CSS Custom Highlight API (`::highlight(flamingo-comment)`)
- *  - Figma-style pin mode (`C` or shell toggle) -> click any SVG/diagram/canvas/image/element
+ *  - Contextual bottom-right "Pin" button on hover over diagrams/visuals (SVG, canvas, images, figures)
  *  - Floating circular pin markers repositioned on scroll/resize/DOM mutations
+ *  - Inherits the org's custom CSS variables (`--popover`, `--primary`, `--border`, `--radius`, `--font-sans`, etc.)
  *  - Talks exclusively to the trusted Flamingo shell over `postMessage` scoped to `sandboxBase`
  */
 
@@ -15,7 +16,6 @@ import {
   SITE_COMMENTS_DETACHED_MESSAGE,
   SITE_COMMENTS_HOVER_MESSAGE,
   SITE_COMMENTS_NEW_MESSAGE,
-  SITE_COMMENTS_PIN_MODE_MESSAGE,
   SITE_COMMENTS_READY_MESSAGE,
   SITE_COMMENTS_SCROLL_MESSAGE,
   SITE_COMMENTS_SELECT_MESSAGE,
@@ -50,7 +50,43 @@ interface SyncedThread {
   mentionsAgent: boolean;
 }
 
-const PALETTE = ["#f472b6", "#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#fb7185", "#2dd4bf", "#818cf8"];
+const PIN_PALETTE = [
+  "var(--primary, #f472b6)",
+  "var(--chart-2, #38bdf8)",
+  "var(--chart-5, #34d399)",
+  "var(--chart-3, #fbbf24)",
+  "var(--chart-4, #a78bfa)",
+  "var(--chart-6, #818cf8)",
+];
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgIcon(paths: string[], size = 13): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.6");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const p = document.createElementNS(SVG_NS, "path");
+    p.setAttribute("d", d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
+const ICON_COMMENT = [
+  "M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H6.5L3.25 13.75A.5.5 0 0 1 2.5 13.36V3.5Z",
+];
+const ICON_PIN = [
+  "M8 14.25s4.25-3.6 4.25-7.25a4.25 4.25 0 1 0-8.5 0c0 3.65 4.25 7.25 4.25 7.25Z",
+  "M8 8.75a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5Z",
+];
 
 function colorForId(id: string): string {
   let h = 2166136261;
@@ -58,7 +94,7 @@ function colorForId(id: string): string {
     h ^= id.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
-  return PALETTE[Math.abs(h) % PALETTE.length]!;
+  return PIN_PALETTE[Math.abs(h) % PIN_PALETTE.length]!;
 }
 
 function initialsFor(name: string): string {
@@ -84,6 +120,36 @@ function isEditable(el: EventTarget | null): boolean {
   if (tag === "input" || tag === "textarea" || tag === "select" || tag === "option") return true;
   if ((el as HTMLElement).isContentEditable) return true;
   return Boolean(el.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']"));
+}
+
+const DIAGRAM_SELECTOR = "svg, canvas, img, figure, [data-diagram], [data-visual], [role='img']";
+const MIN_DIAGRAM_WIDTH = 96;
+const MIN_DIAGRAM_HEIGHT = 64;
+
+function isEligibleDiagram(el: Element): boolean {
+  if (isOverlayNode(el)) return false;
+  if (el.closest("button, a, nav, header")) return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width >= MIN_DIAGRAM_WIDTH && rect.height >= MIN_DIAGRAM_HEIGHT;
+}
+
+function findDiagramElement(target: EventTarget | null): Element | null {
+  if (!(target instanceof Element) || isOverlayNode(target)) return null;
+  // Walk up from target to find the closest eligible visual/diagram element.
+  // If inside an SVG sub-element (rect, path, g, text), `closest("svg")` snaps cleanly to the SVG itself.
+  let cur: Element | null = target.closest(DIAGRAM_SELECTOR);
+  while (cur) {
+    const tag = cur.tagName.toLowerCase();
+    // If we hit a <figure> that contains a primary visual (svg/canvas/img), prefer that inner visual if large enough,
+    // otherwise keep the <figure> itself.
+    if (tag === "figure") {
+      const inner = cur.querySelector("svg, canvas, img");
+      if (inner && isEligibleDiagram(inner)) return inner;
+    }
+    if (isEligibleDiagram(cur)) return cur;
+    cur = cur.parentElement ? cur.parentElement.closest(DIAGRAM_SELECTOR) : null;
+  }
+  return null;
 }
 
 function buildCssSelector(el: Element): string {
@@ -124,7 +190,9 @@ function describeElement(el: Element): string {
   if (tag === "svg") {
     const titleEl = el.querySelector("title");
     if (titleEl?.textContent?.trim()) return `Diagram: ${titleEl.textContent.trim().slice(0, 70)}`;
-    return "SVG diagram";
+    const figCap = el.closest("figure")?.querySelector("figcaption")?.textContent?.trim();
+    if (figCap) return figCap.slice(0, 72);
+    return "Diagram";
   }
   if (tag === "canvas") return "Canvas visual";
   if (tag === "img") return "Image";
@@ -292,10 +360,10 @@ function resolvePoint(anchor: PointAnchor): { el: Element; x: number; y: number 
     const highlightCss = document.createElement("style");
     highlightCss.setAttribute("data-flamingo-comments-highlight", "1");
     highlightCss.textContent = `
-      ::highlight(flamingo-comment) { background-color: rgba(251, 191, 36, 0.30); color: inherit; }
-      ::highlight(flamingo-comment-active) { background-color: rgba(244, 114, 182, 0.42); color: inherit; }
-      ::highlight(flamingo-comment-draft) { background-color: rgba(56, 189, 248, 0.32); color: inherit; }
-      html[data-flamingo-pin-mode="1"], html[data-flamingo-pin-mode="1"] * { cursor: crosshair !important; }
+      ::highlight(flamingo-comment) { background-color: color-mix(in oklch, var(--warning, #fbbf24) 26%, transparent); color: inherit; }
+      ::highlight(flamingo-comment-active) { background-color: color-mix(in oklch, var(--primary, #f472b6) 34%, transparent); color: inherit; }
+      ::highlight(flamingo-comment-draft) { background-color: color-mix(in oklch, var(--info, #38bdf8) 28%, transparent); color: inherit; }
+      [data-flamingo-pin-target="1"], [data-flamingo-pin-target="1"] * { cursor: crosshair !important; }
     `;
     (document.head || document.documentElement).appendChild(highlightCss);
 
@@ -304,60 +372,102 @@ function resolvePoint(anchor: PointAnchor): { el: Element; x: number; y: number 
     const shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = `
-      :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+      :host {
+        all: initial;
+        font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+        color: var(--popover-foreground, #eceef7);
+      }
+      * { box-sizing: border-box; }
       .layer { position: fixed; inset: 0; pointer-events: none; }
       .sel-pill {
         position: fixed; pointer-events: auto; display: none; align-items: center; gap: 6px;
-        padding: 6px 12px; border-radius: 999px; background: #141626;
-        border: 1px solid rgba(255,255,255,0.2); color: #f8fafc; font-size: 12px; font-weight: 600;
-        cursor: pointer; box-shadow: 0 10px 28px rgba(0,0,0,0.42); transform: translate(-50%, -100%);
+        padding: 5px 10px; border-radius: min(var(--radius, 0.625rem), 10px);
+        background: var(--popover, oklch(0.195 0.02 264));
+        border: 1px solid var(--border, oklch(0.29 0.024 264));
+        color: var(--popover-foreground, oklch(0.955 0.008 264));
+        font-family: inherit; font-size: 12px; font-weight: 500; letter-spacing: -0.005em;
+        cursor: pointer; box-shadow: 0 8px 24px rgba(0,0,0,0.22), 0 1px 3px rgba(0,0,0,0.12);
+        transform: translate(-50%, -100%);
+        transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
       }
-      .sel-pill:hover { background: #1e2138; border-color: rgba(244,114,182,0.65); }
-      .pin-banner {
-        position: fixed; top: 12px; left: 50%; transform: translateX(-50%); pointer-events: auto;
-        display: none; align-items: center; gap: 10px; padding: 7px 14px; border-radius: 999px;
-        background: rgba(20,22,38,0.96); border: 1px solid rgba(244,114,182,0.55); color: #fdf2f8;
-        font-size: 12px; font-weight: 500; box-shadow: 0 10px 28px rgba(0,0,0,0.4);
+      .sel-pill:hover {
+        background: var(--accent, oklch(0.26 0.026 264));
+        color: var(--accent-foreground, var(--popover-foreground, #ffffff));
+        border-color: color-mix(in oklch, var(--primary, #f472b6) 55%, var(--border, #444));
       }
-      .pin-banner.visible { display: inline-flex; }
-      .pin-cancel {
-        all: unset; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,0.12);
-        cursor: pointer; font-size: 11px;
+      .diagram-outline {
+        position: fixed; pointer-events: none; display: none;
+        border-radius: var(--radius, 0.625rem);
+        border: 1.5px dashed color-mix(in oklch, var(--primary, #f472b6) 75%, transparent);
+        background: color-mix(in oklch, var(--primary, #f472b6) 5%, transparent);
+        transition: opacity 120ms ease;
+      }
+      .diagram-outline.visible { display: block; }
+      .diagram-pin-btn {
+        position: fixed; pointer-events: auto; display: none; align-items: center; gap: 5px;
+        padding: 5px 9px; border-radius: min(var(--radius, 0.625rem), 999px);
+        background: color-mix(in oklch, var(--popover, oklch(0.195 0.02 264)) 94%, transparent);
+        backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+        border: 1px solid var(--border, oklch(0.29 0.024 264));
+        color: var(--popover-foreground, oklch(0.955 0.008 264));
+        font-family: inherit; font-size: 11.5px; font-weight: 500; line-height: 1;
+        cursor: pointer; user-select: none;
+        box-shadow: 0 4px 14px rgba(0,0,0,0.18), 0 1px 2px rgba(0,0,0,0.1);
+        transform: translate(-100%, -100%);
+        transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+      }
+      .diagram-pin-btn.visible { display: inline-flex; }
+      .diagram-pin-btn:hover {
+        border-color: color-mix(in oklch, var(--primary, #f472b6) 65%, var(--border, #444));
+        background: var(--accent, oklch(0.26 0.026 264));
+        color: var(--accent-foreground, var(--popover-foreground, #ffffff));
+      }
+      .diagram-pin-btn.placing {
+        background: var(--primary, oklch(0.69 0.21 355));
+        border-color: var(--primary, oklch(0.69 0.21 355));
+        color: var(--primary-foreground, #ffffff);
+      }
+      .diagram-pin-btn .kbd {
+        font-size: 10px; opacity: 0.85; padding: 1px 4px; border-radius: 4px;
+        background: color-mix(in oklch, currentColor 14%, transparent);
       }
       .pin-marker {
-        position: fixed; pointer-events: auto; width: 28px; height: 28px; border-radius: 50% 50% 50% 4px;
-        transform: translate(-4px, -24px); display: inline-flex; align-items: center; justify-content: center;
-        font-size: 11px; font-weight: 700; color: #0b0c14; border: 2px solid #0f101a;
-        box-shadow: 0 4px 14px rgba(0,0,0,0.42); cursor: pointer; user-select: none;
+        position: fixed; pointer-events: auto; width: 26px; height: 26px; border-radius: 50% 50% 50% 4px;
+        transform: translate(-4px, -22px); display: inline-flex; align-items: center; justify-content: center;
+        font-family: inherit; font-size: 10.5px; font-weight: 700;
+        color: var(--primary-foreground, #ffffff);
+        border: 2px solid var(--background, oklch(0.145 0.014 264));
+        box-shadow: 0 3px 10px rgba(0,0,0,0.28); cursor: pointer; user-select: none;
         transition: transform 120ms ease, box-shadow 120ms ease;
       }
       .pin-marker:hover, .pin-marker.active {
-        transform: translate(-4px, -26px) scale(1.12);
-        box-shadow: 0 0 0 3px rgba(244,114,182,0.45), 0 6px 18px rgba(0,0,0,0.5);
+        transform: translate(-4px, -24px) scale(1.12);
+        box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring, var(--primary, #f472b6)) 40%, transparent), 0 5px 14px rgba(0,0,0,0.34);
         z-index: 5;
       }
       .pin-marker.agent-tag::after {
         content: ""; position: absolute; top: -2px; right: -2px; width: 8px; height: 8px;
-        border-radius: 999px; background: #f472b6; border: 1.5px solid #0f101a;
+        border-radius: 999px; background: var(--primary, #f472b6);
+        border: 1.5px solid var(--background, oklch(0.145 0.014 264));
       }
     `;
 
     const pinsLayer = document.createElement("div");
     pinsLayer.className = "layer";
+
+    const diagramOutline = document.createElement("div");
+    diagramOutline.className = "diagram-outline";
+
+    const diagramPinBtn = document.createElement("button");
+    diagramPinBtn.type = "button";
+    diagramPinBtn.className = "diagram-pin-btn";
+
     const selPill = document.createElement("button");
     selPill.type = "button";
     selPill.className = "sel-pill";
-    selPill.textContent = "💬 Comment";
-    const pinBanner = document.createElement("div");
-    pinBanner.className = "pin-banner";
-    const bannerTxt = document.createElement("span");
-    bannerTxt.textContent = "📍 Click any diagram, image, or element to drop a comment pin";
-    const cancelBtn = document.createElement("button");
-    cancelBtn.type = "button";
-    cancelBtn.className = "pin-cancel";
-    cancelBtn.textContent = "Esc";
-    pinBanner.append(bannerTxt, cancelBtn);
-    shadow.append(style, pinsLayer, selPill, pinBanner);
+    selPill.append(svgIcon(ICON_COMMENT, 13), document.createTextNode("Comment"));
+
+    shadow.append(style, diagramOutline, pinsLayer, diagramPinBtn, selPill);
     document.body.appendChild(host);
 
     let threads: SyncedThread[] = [];
@@ -365,20 +475,105 @@ function resolvePoint(anchor: PointAnchor): { el: Element; x: number; y: number 
     let hoveredThreadId: string | null = null;
     let draftAnchor: FrameAnchor | null = null;
     let draftRange: Range | null = null;
-    let pinMode = false;
+    let hoveredDiagram: Element | null = null;
+    let activePinDiagram: Element | null = null;
+    let hoveringPinBtn = false;
+    let hideHoverTimer: ReturnType<typeof setTimeout> | null = null;
     let pendingRange: Range | null = null;
     const threadRanges = new Map<string, Range>();
     let lastDetachedKey = "";
 
-    const setPinMode = (next: boolean, notifyShell = true) => {
-      pinMode = next;
-      document.documentElement.toggleAttribute("data-flamingo-pin-mode", pinMode);
-      pinBanner.classList.toggle("visible", pinMode);
-      if (pinMode) selPill.style.display = "none";
-      if (notifyShell) post({ type: SITE_COMMENTS_PIN_MODE_MESSAGE, enabled: pinMode });
+    const renderDiagramControl = () => {
+      const target = activePinDiagram ?? hoveredDiagram;
+      if (!target || !target.isConnected) {
+        diagramPinBtn.classList.remove("visible", "placing");
+        diagramOutline.classList.remove("visible");
+        return;
+      }
+      const rect = target.getBoundingClientRect();
+      const offscreen =
+        rect.width < MIN_DIAGRAM_WIDTH ||
+        rect.height < MIN_DIAGRAM_HEIGHT ||
+        rect.bottom < 20 ||
+        rect.top > window.innerHeight - 20 ||
+        rect.right < 20 ||
+        rect.left > window.innerWidth - 20;
+      if (offscreen) {
+        diagramPinBtn.classList.remove("visible", "placing");
+        diagramOutline.classList.remove("visible");
+        return;
+      }
+
+      const insetRight = Math.min(window.innerWidth - 8, Math.max(88, rect.right - 10));
+      const insetBottom = Math.min(window.innerHeight - 8, Math.max(40, rect.bottom - 10));
+      diagramPinBtn.style.left = `${insetRight}px`;
+      diagramPinBtn.style.top = `${insetBottom}px`;
+
+      diagramPinBtn.replaceChildren();
+      if (activePinDiagram) {
+        diagramPinBtn.classList.add("visible", "placing");
+        const kbd = document.createElement("span");
+        kbd.className = "kbd";
+        kbd.textContent = "Esc";
+        diagramPinBtn.append(svgIcon(ICON_PIN, 12), document.createTextNode("Click to place pin"), kbd);
+        diagramPinBtn.title = "Click anywhere on this visual to place a pin (or click here / Esc to cancel)";
+        diagramOutline.style.left = `${rect.left}px`;
+        diagramOutline.style.top = `${rect.top}px`;
+        diagramOutline.style.width = `${rect.width}px`;
+        diagramOutline.style.height = `${rect.height}px`;
+        diagramOutline.classList.add("visible");
+      } else {
+        diagramPinBtn.classList.add("visible");
+        diagramPinBtn.classList.remove("placing");
+        diagramPinBtn.append(svgIcon(ICON_PIN, 12), document.createTextNode("Pin"));
+        diagramPinBtn.title = "Pin a comment onto this diagram or visual";
+        diagramOutline.classList.remove("visible");
+      }
     };
 
-    cancelBtn.addEventListener("click", () => setPinMode(false));
+    const setActivePinDiagram = (next: Element | null) => {
+      if (activePinDiagram && activePinDiagram !== next) {
+        activePinDiagram.removeAttribute("data-flamingo-pin-target");
+      }
+      activePinDiagram = next;
+      if (activePinDiagram) {
+        activePinDiagram.setAttribute("data-flamingo-pin-target", "1");
+        selPill.style.display = "none";
+      }
+      renderDiagramControl();
+    };
+
+    diagramPinBtn.addEventListener("mouseenter", () => {
+      hoveringPinBtn = true;
+      if (hideHoverTimer) {
+        clearTimeout(hideHoverTimer);
+        hideHoverTimer = null;
+      }
+    });
+    diagramPinBtn.addEventListener("mouseleave", () => {
+      hoveringPinBtn = false;
+      if (!activePinDiagram) {
+        hideHoverTimer = setTimeout(() => {
+          if (!hoveringPinBtn && !activePinDiagram) {
+            hoveredDiagram = null;
+            renderDiagramControl();
+          }
+        }, 120);
+      }
+    });
+    diagramPinBtn.addEventListener("mousedown", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    diagramPinBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (activePinDiagram) {
+        setActivePinDiagram(null);
+      } else if (hoveredDiagram) {
+        setActivePinDiagram(hoveredDiagram);
+      }
+    });
 
     let raf: number | null = null;
     const scheduleRender = () => {
@@ -460,11 +655,13 @@ function resolvePoint(anchor: PointAnchor): { el: Element; x: number; y: number 
           preview.className = "pin-marker active";
           preview.style.left = `${pos.x}px`;
           preview.style.top = `${pos.y}px`;
-          preview.style.background = "#38bdf8";
+          preview.style.background = "var(--primary, #f472b6)";
           preview.textContent = "+";
           pinsLayer.append(preview);
         }
       }
+
+      renderDiagramControl();
 
       const key = detached.sort().join(",");
       if (key !== lastDetachedKey) {
@@ -474,7 +671,7 @@ function resolvePoint(anchor: PointAnchor): { el: Element; x: number; y: number 
     };
 
     const updateSelectionPill = () => {
-      if (pinMode) {
+      if (activePinDiagram) {
         selPill.style.display = "none";
         return;
       }
@@ -529,6 +726,33 @@ function resolvePoint(anchor: PointAnchor): { el: Element; x: number; y: number 
       post({ type: SITE_COMMENTS_NEW_MESSAGE, anchor, x: rect.left, y: rect.bottom + 10 });
     });
 
+    document.addEventListener(
+      "pointermove",
+      (ev) => {
+        if (activePinDiagram || hoveringPinBtn) return;
+        const found = findDiagramElement(ev.target);
+        if (found) {
+          if (hideHoverTimer) {
+            clearTimeout(hideHoverTimer);
+            hideHoverTimer = null;
+          }
+          if (hoveredDiagram !== found) {
+            hoveredDiagram = found;
+            renderDiagramControl();
+          }
+        } else if (hoveredDiagram && !hideHoverTimer) {
+          hideHoverTimer = setTimeout(() => {
+            hideHoverTimer = null;
+            if (!hoveringPinBtn && !activePinDiagram) {
+              hoveredDiagram = null;
+              renderDiagramControl();
+            }
+          }, 140);
+        }
+      },
+      { passive: true },
+    );
+
     document.addEventListener("mouseup", () => setTimeout(updateSelectionPill, 15));
     document.addEventListener("keyup", () => setTimeout(updateSelectionPill, 15));
 
@@ -538,22 +762,30 @@ function resolvePoint(anchor: PointAnchor): { el: Element; x: number; y: number 
         const path = ev.composedPath ? ev.composedPath() : [ev.target];
         if (path.some((n) => isOverlayNode(n))) return;
 
-        if (pinMode) {
+        if (activePinDiagram) {
           ev.preventDefault();
           ev.stopPropagation();
-          const targetEl = ev.target instanceof Element ? ev.target : document.body;
-          const rect = targetEl.getBoundingClientRect();
+          const rect = activePinDiagram.getBoundingClientRect();
+          const inside =
+            ev.clientX >= rect.left &&
+            ev.clientX <= rect.right &&
+            ev.clientY >= rect.top &&
+            ev.clientY <= rect.bottom;
+          if (!inside) {
+            setActivePinDiagram(null);
+            return;
+          }
           const xRatio = rect.width > 0 ? Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)) : 0.5;
           const yRatio = rect.height > 0 ? Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height)) : 0.5;
           const anchor: PointAnchor = {
             type: "point",
-            selector: buildCssSelector(targetEl),
+            selector: buildCssSelector(activePinDiagram),
             xRatio: Number(xRatio.toFixed(4)),
             yRatio: Number(yRatio.toFixed(4)),
-            tagName: targetEl.tagName.toLowerCase(),
-            label: describeElement(targetEl),
+            tagName: activePinDiagram.tagName.toLowerCase(),
+            label: describeElement(activePinDiagram),
           };
-          setPinMode(false);
+          setActivePinDiagram(null);
           draftAnchor = anchor;
           draftRange = null;
           scheduleRender();
@@ -578,14 +810,8 @@ function resolvePoint(anchor: PointAnchor): { el: Element; x: number; y: number 
     );
 
     document.addEventListener("keydown", (ev) => {
-      const path = ev.composedPath ? ev.composedPath() : [ev.target];
-      const inEditable = path.some((n) => isEditable(n));
-      if (ev.key === "Escape") {
-        if (pinMode) setPinMode(false);
-        return;
-      }
-      if (!inEditable && !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key.toLowerCase() === "c") {
-        setPinMode(!pinMode);
+      if (ev.key === "Escape" && activePinDiagram) {
+        setActivePinDiagram(null);
       }
     });
 
@@ -616,8 +842,6 @@ function resolvePoint(anchor: PointAnchor): { el: Element; x: number; y: number 
           draftRange = null;
         }
         scheduleRender();
-      } else if (msg.type === SITE_COMMENTS_PIN_MODE_MESSAGE) {
-        setPinMode(Boolean(msg.enabled), false);
       } else if (msg.type === SITE_COMMENTS_SCROLL_MESSAGE && typeof msg.threadId === "string") {
         const r = threadRanges.get(msg.threadId);
         if (r) {

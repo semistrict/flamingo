@@ -26,6 +26,7 @@ export function shellCsp(url: URL, env: Env): string {
     "default-src 'none'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
     "img-src 'self' data:",
     // The shell talks to Flamingo for the page: RPC, live queries, uploads (incl. presigned R2 PUTs).
     `connect-src 'self' ${wsOrigin}${r2Origin(env)}`,

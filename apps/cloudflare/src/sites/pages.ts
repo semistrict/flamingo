@@ -1,5 +1,6 @@
 import {
   doNames,
+  renderShellThemeHeadMarkup,
   renderSiteThemeHeadMarkup,
   resolveShellBackgroundCss,
   SITE_LOCATION_MESSAGE,
@@ -126,8 +127,13 @@ async function serveShell(
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Content-Security-Policy", shellCsp(url, env));
   headers.set("X-Content-Type-Options", "nosniff");
-  const shellBg = resolveShellBackgroundCss(themeState.record, page.themeMode ?? "inherit");
-  return new Response(request.method === "HEAD" ? null : renderShell(config, sandboxUrl, shellBg), { headers });
+  const themeMode: PageThemeMode = page.themeMode ?? "inherit";
+  const shellBg = resolveShellBackgroundCss(themeState.record, themeMode);
+  const shellThemeMarkup = renderShellThemeHeadMarkup(themeState.record, themeMode);
+  return new Response(
+    request.method === "HEAD" ? null : renderShell(config, sandboxUrl, shellBg, shellThemeMarkup),
+    { headers },
+  );
 }
 
 function viewerOf(auth: AuthContext, name: string | null): ShellConfig["viewer"] {
@@ -142,6 +148,7 @@ export function renderShell(
   shellBg: { background: string; lightBackground?: string } = {
     background: config.chrome ? "#0f101a" : "#fff",
   },
+  shellThemeMarkup = "",
 ): string {
   const title = escapeHtml(config.databaseName);
   const lightRule = shellBg.lightBackground
@@ -153,11 +160,18 @@ export function renderShell(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${title}</title>
+${shellThemeMarkup}
 <style>
 html, body { margin: 0; height: 100%; height: 100dvh; overflow: hidden; background: ${shellBg.background}; }
 ${lightRule}#${SITE_FRAME_ELEMENT_ID} {
   position: fixed; left: 0; right: 0; bottom: 0; top: var(--flamingo-chrome-height, 0px);
   width: 100%; height: calc(100% - var(--flamingo-chrome-height, 0px)); border: 0; display: block;
+  transition: width 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+@media (min-width: 820px) {
+  #${SITE_FRAME_ELEMENT_ID} {
+    width: calc(100% - var(--flamingo-comments-drawer-width, 0px));
+  }
 }
 </style>
 </head>

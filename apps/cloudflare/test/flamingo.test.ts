@@ -695,7 +695,7 @@ match /channels/{channelId}/threads/{threadId} {
     expect(shellRes.headers.get("Cache-Control")).toBe("no-store");
     expect(shellRes.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
     expect(shellRes.headers.get("Content-Security-Policy")).toBe(
-      "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' wss://flamingo.test; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' wss://flamingo.test; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
     );
     const shellHtml = await shellRes.text();
     // No way out of the frame: no same-origin, popups, top navigation or downloads.
@@ -4205,13 +4205,32 @@ match /approvals/{approvalId} {
     expect(enableRes.status).toBe(200);
     expect(await enableRes.text()).toContain('\\"comments\\": true');
 
+    // Set a custom org theme and verify the comments shell & frame inherit it.
+    await tenantStub.setOrgTheme(
+      {
+        appearance: "light",
+        colors: { primary: "#0f766e", background: "#fafaf9" },
+        fonts: { sans: '"Plus Jakarta Sans", sans-serif', googleFonts: ["Plus Jakarta Sans:wght@400;600"] },
+        radius: "10px",
+        customCss: ".only-in-sandbox { color: red; }",
+      },
+      ownerAuth.uid,
+    );
+
     const shellOnRes = await SELF.fetch(`https://flamingo.test/sites/${tenantId}/${dbId}/`, {
       headers: { Authorization: `Bearer ${ownerKey}` },
     });
     expect(shellOnRes.status).toBe(200);
+    expect(shellOnRes.headers.get("Content-Security-Policy")).toContain("font-src 'self' data:");
     const shellOnHtml = await shellOnRes.text();
     expect(shellOnHtml).toContain('"comments":true');
     expect(shellOnHtml).toContain('"handle":"claude-code"');
+    expect(shellOnHtml).toContain('<style id="flamingo-shell-theme">:root{color-scheme:light;');
+    expect(shellOnHtml).toContain("--primary:#0f766e;");
+    expect(shellOnHtml).toContain("--radius:10px;");
+    expect(shellOnHtml).toContain("/fonts/css2?family=Plus+Jakarta+Sans:wght@400;600&display=swap");
+    expect(shellOnHtml).not.toContain(".only-in-sandbox");
+    expect(shellOnHtml).toContain("--flamingo-comments-drawer-width");
 
     const sandboxMatch = /data-src="([^"]+)"/.exec(shellOnHtml);
     expect(sandboxMatch).toBeTruthy();

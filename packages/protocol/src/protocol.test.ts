@@ -9,6 +9,7 @@ import {
   parseApiKey,
   parseCollectionPath,
   parseDocumentPath,
+  renderShellThemeHeadMarkup,
   renderSiteThemeCss,
   renderSiteThemeHeadMarkup,
   resolveOrgTheme,
@@ -155,6 +156,16 @@ describe("@flamingo/protocol", () => {
     expect(headMarkup).toContain('<link rel="stylesheet" href="/fonts/css2?family=Plus+Jakarta+Sans:wght@400;700&display=swap">');
     expect(headMarkup).toContain("@media (prefers-color-scheme: light)");
     expect(headMarkup).toContain(".acme-badge { font-weight: 700; }");
+
+    // Outer shell gets the org's CSS variables + Google Fonts without executing untrusted page customCss.
+    const shellMarkup = renderShellThemeHeadMarkup(custom, "inherit");
+    expect(shellMarkup).toContain('<link rel="stylesheet" href="/fonts/css2?family=Plus+Jakarta+Sans:wght@400;700&display=swap">');
+    expect(shellMarkup).toContain('<style id="flamingo-shell-theme">:root{color-scheme:dark;');
+    expect(shellMarkup).toContain("--primary:#2563eb;");
+    expect(shellMarkup).toContain("--radius:8px;");
+    expect(shellMarkup).toContain("@media (prefers-color-scheme: light)");
+    expect(shellMarkup).not.toContain(".acme-badge");
+    expect(renderShellThemeHeadMarkup(custom, "flamingo")).not.toContain("#2563eb");
 
     // Pinning a page to Flamingo defaults ignores org overrides.
     const pinnedCss = renderSiteThemeCss(custom, "flamingo");
