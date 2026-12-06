@@ -121,6 +121,7 @@ export async function resolveAuthContext(
       databaseId: opts.databaseId ?? verified.databaseId,
       sessionId: opts.sessionId ?? verified.sessionId,
       claims: {},
+      expiresAt: verified.expiresAt ?? null,
       agentHint: opts.agentHint,
     });
   }
@@ -312,6 +313,7 @@ async function buildAuthFromVerified(
     databaseId?: string;
     sessionId?: string;
     claims: Record<string, unknown>;
+    expiresAt?: number | null;
     agentHint?: { id?: string; name: string; kind?: "coding" | "runtime"; explicit?: boolean } | null;
   },
 ): Promise<AuthContext> {
@@ -398,6 +400,12 @@ async function buildAuthFromVerified(
     };
   }
 
+  const claimExpMs =
+    typeof input.claims.exp === "number" && Number.isFinite(input.claims.exp)
+      ? Math.floor(input.claims.exp * 1000)
+      : null;
+  const expiresAt = input.expiresAt !== undefined ? input.expiresAt : claimExpMs;
+
   return {
     orgId: input.orgId,
     principalType: input.principalType,
@@ -419,6 +427,7 @@ async function buildAuthFromVerified(
     session,
     claims: input.claims,
     scopes: input.scopes,
+    ...(expiresAt !== null ? { expiresAt } : {}),
   };
 }
 

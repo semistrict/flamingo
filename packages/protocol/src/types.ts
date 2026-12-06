@@ -294,6 +294,8 @@ export interface AuthContext {
   session: Pick<AgentSessionRecord, "id" | "agentId" | "participants" | "status"> | null;
   claims: Record<string, unknown>;
   scopes: string[];
+  /** Verified credential expiration timestamp in Unix milliseconds (`null`/omitted if non-expiring). */
+  expiresAt?: number | null;
 }
 
 export const OidcProviderConfigSchema = z.object({

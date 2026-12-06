@@ -24,6 +24,7 @@ import {
 } from "./templates.ts";
 import { assertDatabaseGrant, assertOrgAdmin, auditActorFromAuth } from "./auth.ts";
 import { cloneDatabase } from "./copies.ts";
+import { rollbackDatabaseCheckpoint } from "./rollback.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { readBoundedText } from "./http.ts";
 import {
@@ -134,7 +135,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
     databaseCheckpoint: (auth, input) =>
       dbStub(auth, input.databaseId).createCheckpoint(auth, input.label),
     databaseRollback: (auth, input) =>
-      dbStub(auth, input.databaseId).rollbackToCheckpoint(auth, input.checkpointId),
+      rollbackDatabaseCheckpoint(env, auth, input.databaseId, input.checkpointId),
     rulesGet: (auth, input) => dbStub(auth, input.databaseId).rulesGet(auth),
     rulesPlan: (auth, input) => dbStub(auth, input.databaseId).rulesPlan(auth, input.bundle),
     rulesApply: (auth, input) =>

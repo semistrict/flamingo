@@ -61,6 +61,7 @@ import {
   summarizeDatabase,
 } from "./templates.ts";
 import { cloneDatabase } from "./copies.ts";
+import { rollbackDatabaseCheckpoint } from "./rollback.ts";
 import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
 import { auditActorFromAuth, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
@@ -145,7 +146,7 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
   }
 
   rollback(checkpointId: string) {
-    return rpcGuard(() => this.stub().rollbackToCheckpoint(this.auth, checkpointId));
+    return rpcGuard(() => rollbackDatabaseCheckpoint(this.env, this.auth, this.databaseId, checkpointId));
   }
 
   listExtensions() {

@@ -65,7 +65,7 @@ export async function readSitePreviewToken(
     return null;
   }
   return {
-    auth: payload.auth,
+    auth: { ...payload.auth, expiresAt: payload.exp },
     orgId: payload.orgId,
     databaseId: payload.databaseId,
     hideChrome: payload.hideChrome,

@@ -893,12 +893,24 @@ export class OrgDO extends DurableObject<Env> {
     const dbStub = this.env.DATABASE_DO.getByName(
       doNames.database(meta.org_id, input.databaseId),
     );
-    await dbStub.purgeAllData();
+    const purged = await dbStub.purgeAllData();
     if (existing.site_preview_key) {
       await this.env.ASSETS_BUCKET.delete(existing.site_preview_key).catch(() => {});
     }
 
     this.ctx.storage.transactionSync(() => {
+      const currentMeta = this.getMetaOrThrow();
+      const returnedOps = Math.max(0, Math.floor(purged.returnedOps ?? 0));
+      if (
+        returnedOps > 0 &&
+        (!purged.quotaResetsAt || purged.quotaResetsAt === currentMeta.period_end)
+      ) {
+        this.ctx.storage.sql.exec(
+          "UPDATE _org_meta SET ops_leased = MAX(ops_used, ops_leased - ?) WHERE org_id = ?",
+          returnedOps,
+          currentMeta.org_id,
+        );
+      }
       const prevFolder = existing.folder_id
         ? this.ctx.storage.sql
             .exec<{ name: string }>("SELECT name FROM _folders WHERE id = ?", existing.folder_id)

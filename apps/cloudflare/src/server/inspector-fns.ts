@@ -30,6 +30,7 @@ import {
   parseFeaturedExtensions,
 } from "@/extensions.ts";
 import { assertDatabaseDeveloper, setDatabaseTemplate } from "@/templates.ts";
+import { rollbackDatabaseCheckpoint } from "@/rollback.ts";
 import { toPublicSessionUser, type PublicSessionUser } from "./console-fns.ts";
 import { readServerFnSession } from "./session.server.ts";
 
@@ -559,14 +560,11 @@ export const rollbackInspectorCheckpoint = createServerFn({ method: "POST" })
   .validator((input: { databaseId: string; checkpointId: string }) => input)
   .handler(async ({ data }): Promise<{ ok: true; bookmark: string } | { ok: false; error: string }> => {
     try {
-      const { auth, dbStub } = await requireInspectorContext(data.databaseId);
+      const { env, auth, dbStub } = await requireInspectorContext(data.databaseId);
       if (!auth || !dbStub) {
         return { ok: false, error: "Sign in with Bouncer to restore a checkpoint." };
       }
-      const res = (await dbStub.rollbackToCheckpoint(auth, data.checkpointId)) as unknown as {
-        restored: boolean;
-        bookmark: string;
-      };
+      const res = await rollbackDatabaseCheckpoint(env, auth, data.databaseId, data.checkpointId);
       return { ok: true, bookmark: res.bookmark };
     } catch (err) {
       return { ok: false, error: formatErr(err) };

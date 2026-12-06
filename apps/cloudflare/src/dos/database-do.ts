@@ -47,6 +47,7 @@ import {
   type LiveQueryClientFrame,
   type LiveQueryEventType,
   type LiveQueryServerFrame,
+  type MemberContext,
   type OperationCounts,
   type OrderByClause,
   type PageApiStatus,
@@ -146,6 +147,7 @@ import {
   verifySealedIdentity,
 } from "@flamingo/core";
 import type { Env } from "../env.ts";
+import { assertDatabaseGrant, resolveAuthContext } from "../auth.ts";
 import { mintAssetDownloadUrl, mintAssetUploadUrl } from "../asset-urls.ts";
 import { jsonError } from "../http.ts";
 import { listOrgExtensions } from "../extensions.ts";
@@ -255,6 +257,8 @@ interface WsAttachment {
   connectedAt: number;
   origin?: string;
   presence?: WsPresence;
+  authExpiredNotified?: boolean;
+  grantRevokedNotified?: boolean;
 }
 
 /** A subscription whose initial snapshot is still being sent: its live events wait here. */
@@ -418,6 +422,7 @@ export class DatabaseDO extends DurableObject<Env> {
   /** Callers running a copy into this database, with the copy's token. */
   private readonly importers = new WeakMap<AuthContext, string>();
   private readonly logs: DatabaseLogStore;
+  private pendingRollbackRestart = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -857,7 +862,16 @@ export class DatabaseDO extends DurableObject<Env> {
     return { initialized: true, databaseId: input.databaseId };
   }
 
-  async purgeAllData(): Promise<{ purged: true }> {
+  async purgeAllData(): Promise<{
+    purged: true;
+    returnedOps: number;
+    quotaResetsAt: string | null;
+  }> {
+    const returnedOps = Math.max(
+      0,
+      Math.floor(Number(this.getMetaValue("quota_ops_remaining") ?? "0") || 0),
+    );
+    const quotaResetsAt = this.getMetaValue("quota_resets_at");
     const keys = this.ctx.storage.sql
       .exec<{ object_key: string }>("SELECT object_key FROM _assets")
       .toArray()
@@ -893,7 +907,7 @@ export class DatabaseDO extends DurableObject<Env> {
     this.subRateState.clear();
     this.socketAuthCache.clear();
     this.cachedRules = null;
-    return { purged: true };
+    return { purged: true, returnedOps, quotaResetsAt };
   }
 
   /* ----------------------------- Database Add-ons & Active Agents ----------------------------- */
@@ -1785,15 +1799,17 @@ export class DatabaseDO extends DurableObject<Env> {
     const reqHash = opts?.idempotencyKey ? await sha256Hex(serialized) : null;
     const now = new Date().toISOString();
 
+    const hydrated = this.hydrateAuth(auth);
     let result: { version: number };
     try {
       result = this.applyRulesBundleSync(
+        hydrated,
         prepared.bundle,
         serialized,
         now,
         opts?.idempotencyKey ?? null,
         reqHash,
-        this.actorFromAuth(this.hydrateAuth(auth)),
+        this.actorFromAuth(hydrated),
       );
     } catch (err) {
       // The transaction rolled back; the in-memory rules must not outlive it.
@@ -1813,6 +1829,7 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   private applyRulesBundleSync(
+    auth: AuthContext,
     next: PreparedRulesBundle,
     serialized: string,
     now: string,
@@ -1822,7 +1839,7 @@ export class DatabaseDO extends DurableObject<Env> {
   ): { version: number } {
     return this.ctx.storage.transactionSync(() => {
       if (idempotencyKey && reqHash) {
-        const hit = this.checkIdempotencySync<{ version: number }>(idempotencyKey, reqHash);
+        const hit = this.checkIdempotencySync<{ version: number }>(auth, idempotencyKey, reqHash);
         if (hit) return hit;
       }
       const cur = this.loadRulesSync();
@@ -1865,7 +1882,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
       const result = { version: nextVersion };
       if (idempotencyKey && reqHash) {
-        this.saveIdempotencySync(idempotencyKey, reqHash, result);
+        this.saveIdempotencySync(auth, idempotencyKey, reqHash, result);
       }
       return result;
     });
@@ -2161,14 +2178,127 @@ export class DatabaseDO extends DurableObject<Env> {
     return auth;
   }
 
+  /** Whether a caller's verified token has passed its expiration timestamp. */
+  private isAuthExpired(auth: AuthContext, nowMs = Date.now()): boolean {
+    const expMs =
+      typeof auth.expiresAt === "number" && Number.isFinite(auth.expiresAt)
+        ? auth.expiresAt
+        : typeof auth.claims?.exp === "number" && Number.isFinite(auth.claims.exp)
+          ? Math.floor(auth.claims.exp * 1000)
+          : null;
+    return expMs !== null && expMs <= nowMs;
+  }
+
+  /** Persist an updated AuthContext for a live socket in SQLite and memory. */
+  private updateSocketAuthSync(socketId: string, auth: AuthContext): void {
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO _live_sockets (socket_id, auth_json, created_at) VALUES (?, ?, ?)",
+      socketId,
+      JSON.stringify(auth),
+      Date.now(),
+    );
+    this.socketAuthCache.set(socketId, auth);
+  }
+
+  /** Reconcile a socket's stored caller against its latest MemberDO roles and database grants. */
+  private applyFreshMember(
+    raw: AuthContext,
+    freshMember: MemberContext | null,
+    databaseId: string,
+  ):
+    | { ok: true; auth: AuthContext; changed: boolean }
+    | { ok: false; error: FlamingoError } {
+    if (raw.principalType === "service" || !raw.uid) {
+      return { ok: true, auth: raw, changed: false };
+    }
+    if (!freshMember) {
+      return {
+        ok: false,
+        error: new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization."),
+      };
+    }
+    if (!freshMember.dbGrants.includes("*") && !freshMember.dbGrants.includes(databaseId)) {
+      return {
+        ok: false,
+        error: new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          `Principal '${raw.uid}' lacks access grant for database '${databaseId}'.`,
+          { details: { databaseId } },
+        ),
+      };
+    }
+    const prevRoles = raw.member?.roles ?? [];
+    const prevGrants = raw.member?.dbGrants ?? [];
+    const changed =
+      !raw.member ||
+      raw.member.id !== freshMember.id ||
+      prevRoles.length !== freshMember.roles.length ||
+      prevGrants.length !== freshMember.dbGrants.length ||
+      prevRoles.some((r, i) => r !== freshMember.roles[i]) ||
+      prevGrants.some((g, i) => g !== freshMember.dbGrants[i]);
+    if (!changed) {
+      return { ok: true, auth: raw, changed: false };
+    }
+    return {
+      ok: true,
+      auth: {
+        ...raw,
+        member: {
+          id: freshMember.id,
+          roles: [...freshMember.roles],
+          dbGrants: [...freshMember.dbGrants],
+        },
+      },
+      changed: true,
+    };
+  }
+
+  /** Re-verify a live socket's token expiry, org membership, roles, and database grant via MemberDO. */
+  private async refreshSocketMemberAuth(att: WsAttachment, databaseId: string): Promise<AuthContext> {
+    const raw = this.socketAuth(att);
+    if (!raw) {
+      throw new FlamingoError(
+        "UNAUTHENTICATED",
+        "Realtime connection requires a signed-in member of this organization.",
+      );
+    }
+    if (this.isAuthExpired(raw)) {
+      throw new FlamingoError(
+        "TOKEN_EXPIRED",
+        "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
+      );
+    }
+    if (raw.principalType !== "service" && raw.uid) {
+      const freshMember = await this.env.MEMBER_DO.getByName(
+        doNames.member(raw.orgId, raw.uid),
+      ).getMemberContext();
+      const checked = this.applyFreshMember(raw, freshMember, databaseId);
+      if (!checked.ok) throw checked.error;
+      if (checked.changed) {
+        this.updateSocketAuthSync(att.socketId, checked.auth);
+      }
+    }
+    return this.liveAuth(att);
+  }
+
   /**
-   * A socket's caller as of now: current database roles and AgentSession binding (a long-lived
-   * connection must not keep a role or session membership that was taken away).
+   * A socket's caller as of now: current database roles, token expiry, database grant, and
+   * AgentSession binding (a long-lived connection must not keep revoked roles or expired tokens).
    */
   private liveAuth(att: WsAttachment): AuthContext {
     const auth = this.socketAuth(att);
     if (!auth) {
       throw new FlamingoError("UNAUTHENTICATED", "Realtime connection requires a signed-in member of this organization.");
+    }
+    if (this.isAuthExpired(auth)) {
+      throw new FlamingoError(
+        "TOKEN_EXPIRED",
+        "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
+      );
+    }
+    const meta = this.getMetaSync();
+    if (meta) {
+      assertDatabaseGrant(auth, meta.databaseId);
     }
     return this.hydrateAuth(auth);
   }
@@ -3057,11 +3187,22 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /* ----------------------------- Record CRUD, Indexing, Refs & Idempotency ----------------------------- */
 
-  private checkIdempotencySync<T>(key: string, requestHash: string): T | null {
+  private scopedIdempotencyKey(auth: AuthContext, key: string): string {
+    return `${JSON.stringify([
+      auth.principalType,
+      auth.uid ?? "",
+      auth.session?.id ?? "",
+      auth.extensionId ?? "",
+      auth.actorAgent?.id ?? "",
+    ])}:${key}`;
+  }
+
+  private checkIdempotencySync<T>(auth: AuthContext, key: string, requestHash: string): T | null {
+    const storageKey = this.scopedIdempotencyKey(auth, key);
     const row = this.ctx.storage.sql
       .exec<{ request_hash: string; response_json: string; expires_at: number }>(
         "SELECT request_hash, response_json, expires_at FROM _idempotency WHERE key = ?",
-        key,
+        storageKey,
       )
       .toArray()[0];
     if (!row || row.expires_at < Date.now()) return null;
@@ -3074,16 +3215,52 @@ export class DatabaseDO extends DurableObject<Env> {
     return JSON.parse(row.response_json) as T;
   }
 
-  private saveIdempotencySync(key: string, requestHash: string, response: unknown): void {
+  private saveIdempotencySync(
+    auth: AuthContext,
+    key: string,
+    requestHash: string,
+    response: unknown,
+  ): void {
+    const storageKey = this.scopedIdempotencyKey(auth, key);
     const expiresAt = Date.now() + IDEMPOTENCY_TTL_MS;
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO _idempotency (key, request_hash, response_json, expires_at) VALUES (?, ?, ?, ?)",
-      key,
+      storageKey,
       requestHash,
       JSON.stringify(response),
       expiresAt,
     );
     this.scheduleTaskSync("idempotency_gc", expiresAt);
+  }
+
+  /**
+   * Ensure a caller replaying an idempotent write still holds readback (or current write)
+   * authorization for the cached record envelope so revoked access cannot read back prior results.
+   */
+  private assertIdempotentRecordReplayAllowedSync(
+    rules: DatabaseRules,
+    auth: AuthContext,
+    hit: RecordEnvelope,
+    method: "create" | "update",
+    current: RecordEnvelope | null,
+  ): void {
+    const liveResource = current ?? hit;
+    if (rules.authorize({ method: "get", path: hit.path, auth, resource: liveResource }).allowed) {
+      return;
+    }
+    const writeAllowed =
+      method === "create"
+        ? rules.authorize({ method: "create", path: hit.path, auth, resource: null, requestData: hit.data }).allowed
+        : rules.authorize({
+            method: "update",
+            path: hit.path,
+            auth,
+            resource: liveResource,
+            requestData: hit.data,
+          }).allowed;
+    if (!writeAllowed) {
+      rules.assertAllowed({ method: "get", path: hit.path, auth, resource: liveResource });
+    }
   }
 
   /**
@@ -3447,8 +3624,12 @@ export class DatabaseDO extends DurableObject<Env> {
     const rules = this.rulesForPath(parsedDoc.documentPath);
     const { record, seq, replayed } = this.ctx.storage.transactionSync(() => {
       if (opts?.idempotencyKey && reqHash) {
-        const hit = this.checkIdempotencySync<RecordEnvelope>(opts.idempotencyKey, reqHash);
-        if (hit) return { record: hit, seq: 0, replayed: true };
+        const hit = this.checkIdempotencySync<RecordEnvelope>(hydrated, opts.idempotencyKey, reqHash);
+        if (hit) {
+          const current = this.getRecordSync(hit.path);
+          this.assertIdempotentRecordReplayAllowedSync(rules, hydrated, hit, "create", current);
+          return { record: hit, seq: 0, replayed: true };
+        }
       }
 
       const existing = this.getRecordSync(parsedDoc.documentPath);
@@ -3513,7 +3694,7 @@ export class DatabaseDO extends DurableObject<Env> {
       const nextSeq = this.recordChangeLogSync(col.collectionPath, col.collectionName, null, created);
       this.recordReservedWriteAuditSync(hydrated, col.collectionPath, id, resolvedData, "create", nowIso);
       if (opts?.idempotencyKey && reqHash) {
-        this.saveIdempotencySync(opts.idempotencyKey, reqHash, created);
+        this.saveIdempotencySync(hydrated, opts.idempotencyKey, reqHash, created);
       }
       return { record: created, seq: nextSeq, replayed: false };
     });
@@ -3616,8 +3797,12 @@ export class DatabaseDO extends DurableObject<Env> {
     const rules = this.rulesForPath(parsedDoc.documentPath);
     const { before, after, seq, replayed } = this.ctx.storage.transactionSync(() => {
       if (opts?.idempotencyKey && reqHash) {
-        const hit = this.checkIdempotencySync<RecordEnvelope>(opts.idempotencyKey, reqHash);
-        if (hit) return { before: null, after: hit, seq: 0, replayed: true };
+        const hit = this.checkIdempotencySync<RecordEnvelope>(hydrated, opts.idempotencyKey, reqHash);
+        if (hit) {
+          const current = this.getRecordSync(parsedDoc.documentPath);
+          this.assertIdempotentRecordReplayAllowedSync(rules, hydrated, hit, "update", current);
+          return { before: null, after: hit, seq: 0, replayed: true };
+        }
       }
 
       const current = this.getRecordSync(parsedDoc.documentPath);
@@ -3711,7 +3896,7 @@ export class DatabaseDO extends DurableObject<Env> {
         nowIso,
       );
       if (opts?.idempotencyKey && reqHash) {
-        this.saveIdempotencySync(opts.idempotencyKey, reqHash, updated);
+        this.saveIdempotencySync(hydrated, opts.idempotencyKey, reqHash, updated);
       }
       return { before: current, after: updated, seq: nextSeq, replayed: false };
     });
@@ -3764,6 +3949,7 @@ export class DatabaseDO extends DurableObject<Env> {
     const result = this.ctx.storage.transactionSync(() => {
       if (opts?.idempotencyKey && reqHash) {
         const hit = this.checkIdempotencySync<{ deleted: true; path: string }>(
+          hydrated,
           opts.idempotencyKey,
           reqHash,
         );
@@ -3887,7 +4073,7 @@ export class DatabaseDO extends DurableObject<Env> {
       const commitSeq = dispatched.reduce((max, item) => Math.max(max, item.seq), this.getMetaOrThrow().seq);
       const out = { deleted: true as const, path: parsedDoc.documentPath, commitSeq };
       if (opts?.idempotencyKey && reqHash) {
-        this.saveIdempotencySync(opts.idempotencyKey, reqHash, out);
+        this.saveIdempotencySync(hydrated, opts.idempotencyKey, reqHash, out);
       }
       return out;
     });
@@ -4293,16 +4479,41 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     await this.ensureQuota(meta, operations.length);
 
+    const hydrated = this.hydrateAuth(auth);
     const reqHash = opts?.idempotencyKey
       ? await sha256Hex(JSON.stringify({ op: "batch", operations }))
       : null;
 
     if (opts?.idempotencyKey && reqHash) {
       const hit = this.checkIdempotencySync<{ results: unknown[]; commitSeq?: number }>(
+        hydrated,
         opts.idempotencyKey,
         reqHash,
       );
-      if (hit) return hit;
+      if (hit) {
+        for (let i = 0; i < operations.length; i++) {
+          const opItem = operations[i]!;
+          const resItem = hit.results[i];
+          if (
+            (opItem.op === "create" || opItem.op === "update") &&
+            resItem &&
+            typeof resItem === "object" &&
+            typeof (resItem as RecordEnvelope).path === "string"
+          ) {
+            const rec = resItem as RecordEnvelope;
+            await this.ensureExtensionLoaded(meta, rec.path);
+            const current = this.getRecordSync(rec.path);
+            this.assertIdempotentRecordReplayAllowedSync(
+              this.rulesForPath(rec.path),
+              hydrated,
+              rec,
+              opItem.op,
+              current,
+            );
+          }
+        }
+        return hit;
+      }
     }
 
     // Each operation commits on its own and queues its LiveQuery changes as it commits.
@@ -4356,7 +4567,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
     const out = commitSeq > 0 ? { results, commitSeq } : { results };
     if (opts?.idempotencyKey && reqHash) {
-      this.saveIdempotencySync(opts.idempotencyKey, reqHash, out);
+      this.saveIdempotencySync(hydrated, opts.idempotencyKey, reqHash, out);
     }
     return out;
   }
@@ -4899,7 +5110,13 @@ export class DatabaseDO extends DurableObject<Env> {
   async rollbackToCheckpoint(
     auth: AuthContext,
     checkpointId: string,
-  ): Promise<{ restored: true; checkpointId: string; bookmark: string }> {
+  ): Promise<{
+    restored: true;
+    checkpointId: string;
+    bookmark: string;
+    label?: string | null;
+    needsRestart?: boolean;
+  }> {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     if (!isDatabaseDeveloper(hydrated)) {
@@ -4919,19 +5136,34 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     try {
       await this.ctx.storage.onNextSessionRestoreBookmark(row.bookmark);
-      this.recordAuditSync({
-        action: "checkpoint.rollback",
-        resourceType: "checkpoint",
-        resourceId: checkpointId,
-        resourceName: row.label ?? checkpointId,
-        actor: this.actorFromAuth(hydrated),
-        details: { bookmark: row.bookmark, ...(row.label ? { label: row.label } : {}) },
-      });
+      this.pendingRollbackRestart = true;
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(1012, "Database rolling back to checkpoint");
+        } catch {
+          // ignore already-closed sockets
+        }
+      }
       // Clear cached site metadata so OrgDO lazily refreshes it after the restored session starts.
       await this.env.ORG_DO.getByName(doNames.org(meta.orgId))
         .resetDatabaseSiteInfo(meta.databaseId)
         .catch(() => {});
-      return { restored: true, checkpointId, bookmark: row.bookmark };
+      // Safety net: if a direct stub caller doesn't call `abortForRestore()`, still force the restart
+      // shortly after returning so the queued PITR restore never lingers pending until a later eviction.
+      this.ctx.waitUntil(
+        new Promise<void>((resolve) => setTimeout(resolve, 250)).then(() => {
+          if (this.pendingRollbackRestart) {
+            this.ctx.abort("checkpoint.rollback");
+          }
+        }),
+      );
+      return {
+        restored: true,
+        checkpointId,
+        bookmark: row.bookmark,
+        label: row.label,
+        needsRestart: true,
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes("point-in-time recovery") || !row.snapshot_json) {
@@ -5058,8 +5290,62 @@ export class DatabaseDO extends DurableObject<Env> {
         details: { bookmark: row.bookmark, ...(row.label ? { label: row.label } : {}) },
       });
       await this.syncSiteSummaryToOrg(meta);
-      return { restored: true, checkpointId, bookmark: row.bookmark };
+      return {
+        restored: true,
+        checkpointId,
+        bookmark: row.bookmark,
+        label: row.label,
+        needsRestart: false,
+      };
     }
+  }
+
+  /**
+   * Immediately terminate this Durable Object session so a queued `onNextSessionRestoreBookmark`
+   * takes effect right away instead of waiting for an unpredictable later eviction.
+   */
+  async abortForRestore(auth: AuthContext): Promise<void> {
+    this.assertOrg(auth);
+    const hydrated = this.hydrateAuth(auth);
+    if (!isDatabaseDeveloper(hydrated)) {
+      throw new FlamingoError(
+        "FORBIDDEN_SCOPE",
+        "Only a database owner/developer can rollback a database.",
+      );
+    }
+    if (!this.pendingRollbackRestart) return;
+    this.ctx.abort("checkpoint.rollback");
+  }
+
+  /**
+   * Called on the fresh Durable Object session right after `abortForRestore()` completes the
+   * SQLite PITR restore, ensuring the restored state is active and recording the rollback audit.
+   */
+  async finishRollback(
+    auth: AuthContext,
+    input: { checkpointId: string; bookmark: string; label: string | null },
+  ): Promise<{ restored: true }> {
+    const meta = this.assertOrg(auth);
+    const hydrated = this.hydrateAuth(auth);
+    if (!isDatabaseDeveloper(hydrated)) {
+      throw new FlamingoError(
+        "FORBIDDEN_SCOPE",
+        "Only a database owner/developer can rollback a database.",
+      );
+    }
+    this.recordAuditSync({
+      action: "checkpoint.rollback",
+      resourceType: "checkpoint",
+      resourceId: input.checkpointId,
+      resourceName: input.label ?? input.checkpointId,
+      actor: this.actorFromAuth(hydrated),
+      details: {
+        bookmark: input.bookmark,
+        ...(input.label ? { label: input.label } : {}),
+      },
+    });
+    await this.syncSiteSummaryToOrg(meta).catch(() => {});
+    return { restored: true };
   }
 
   /* ----------------------------- Display Name, Summary & Per-DB Audit Log ----------------------------- */
@@ -5785,13 +6071,66 @@ export class DatabaseDO extends DurableObject<Env> {
       return;
     }
 
+    if (frame.op === "auth") {
+      const meta = this.getMetaOrThrow();
+      try {
+        const freshAuth = await resolveAuthContext(this.env, {
+          orgId: meta.orgId,
+          databaseId: meta.databaseId,
+          token: frame.token,
+          origin: attachment.origin,
+          sessionId: frame.sessionId,
+        });
+        if (!isAuthenticatedOrgMember(freshAuth) || freshAuth.orgId !== meta.orgId) {
+          throw new FlamingoError(
+            "UNAUTHENTICATED",
+            "Realtime connection requires a signed-in member of this organization.",
+          );
+        }
+        assertDatabaseGrant(freshAuth, meta.databaseId);
+        const existingAuth = this.socketAuth(attachment);
+        if (existingAuth && existingAuth.uid !== freshAuth.uid) {
+          // Changing principal on a live socket must never inherit the prior caller's subscriptions.
+          this.ctx.storage.sql.exec(
+            "DELETE FROM _live_subscriptions WHERE socket_id = ?",
+            attachment.socketId,
+          );
+          const keyPrefix = `${attachment.socketId}:`;
+          for (const k of this.subRateState.keys()) {
+            if (k.startsWith(keyPrefix)) this.subRateState.delete(k);
+          }
+          for (const k of this.pendingSnapshots.keys()) {
+            if (k.startsWith(keyPrefix)) this.pendingSnapshots.delete(k);
+          }
+        }
+        this.updateSocketAuthSync(attachment.socketId, freshAuth);
+        attachment.authExpiredNotified = false;
+        attachment.grantRevokedNotified = false;
+        ws.serializeAttachment(attachment);
+        this.sendWsFrame(ws, {
+          op: "auth_ok",
+          principalId: freshAuth.uid,
+          expiresAt: freshAuth.expiresAt ?? null,
+        });
+      } catch (err) {
+        const flg = toFlamingoError(err);
+        this.sendWsFrame(ws, {
+          op: "error",
+          code: flg.code,
+          message: flg.message,
+          hint: flg.hint,
+        });
+      }
+      return;
+    }
+
     if (frame.op === "presence") {
       let auth: AuthContext;
       try {
-        auth = this.liveAuth(attachment);
+        auth = await this.refreshSocketMemberAuth(attachment, this.getMetaOrThrow().databaseId);
       } catch (err) {
         const flg = toFlamingoError(err);
-        this.sendWsFrame(ws, { op: "error", code: flg.code, message: flg.message });
+        this.sendWsFrame(ws, { op: "error", code: flg.code, message: flg.message, hint: flg.hint });
         return;
       }
       const claimName =
@@ -5884,9 +6223,11 @@ export class DatabaseDO extends DurableObject<Env> {
       };
       const wantsSnapshot = Boolean(frame.includeInitial) && frame.afterSeq === undefined;
       try {
-        await this.ensureExtensionLoaded(this.getMetaOrThrow(), normalizedCol);
+        const meta = this.getMetaOrThrow();
+        await this.refreshSocketMemberAuth(attachment, meta.databaseId);
+        await this.ensureExtensionLoaded(meta, normalizedCol);
         if (wantsSnapshot) {
-          await this.ensureQuota(this.getMetaOrThrow(), 1);
+          await this.ensureQuota(meta, 1);
         }
       } catch (err) {
         sendError(err);
@@ -5895,7 +6236,13 @@ export class DatabaseDO extends DurableObject<Env> {
 
       // From here to registration nothing awaits: the authorization, the snapshot and its `seq`
       // describe one state of the database, and every later change reaches the subscription.
-      const auth = this.liveAuth(attachment);
+      let auth: AuthContext;
+      try {
+        auth = this.liveAuth(attachment);
+      } catch (err) {
+        sendError(err);
+        return;
+      }
       const pageRequest: QueryRequest = { ...query, explain: false };
       let page: QueryPage | null = null;
       try {
@@ -6154,9 +6501,29 @@ export class DatabaseDO extends DurableObject<Env> {
     if (liveSockets.length === 0) return false;
 
     const socketById = new Map<string, { ws: WebSocket; att: WsAttachment }>();
+    const memberLookups = new Map<string, { orgId: string; uid: string }>();
     for (const ws of liveSockets) {
       const att = ws.deserializeAttachment() as WsAttachment | null;
-      if (att) socketById.set(att.socketId, { ws, att });
+      if (!att) continue;
+      socketById.set(att.socketId, { ws, att });
+      const raw = this.socketAuth(att);
+      if (raw && raw.principalType !== "service" && raw.uid && !memberLookups.has(raw.uid)) {
+        memberLookups.set(raw.uid, { orgId: raw.orgId, uid: raw.uid });
+      }
+    }
+
+    const dbMeta = this.getMetaSync();
+    const databaseId = dbMeta?.databaseId ?? "";
+    const memberByUid = new Map<string, MemberContext | null>();
+    if (memberLookups.size > 0) {
+      await Promise.all(
+        [...memberLookups.values()].map(async ({ orgId, uid }) => {
+          const member = await this.env.MEMBER_DO.getByName(
+            doNames.member(orgId, uid),
+          ).getMemberContext();
+          memberByUid.set(uid, member);
+        }),
+      );
     }
 
     const nowMs = Date.now();
@@ -6222,7 +6589,45 @@ export class DatabaseDO extends DurableObject<Env> {
 
         const rawSubAuth = this.socketAuth(target.att);
         if (!rawSubAuth) continue;
-        const subAuth = this.hydrateAuth(rawSubAuth);
+        if (this.isAuthExpired(rawSubAuth, nowMs)) {
+          if (!target.att.authExpiredNotified) {
+            target.att.authExpiredNotified = true;
+            target.ws.serializeAttachment(target.att);
+            this.sendWsFrame(target.ws, {
+              op: "error",
+              code: "TOKEN_EXPIRED",
+              message:
+                "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
+            });
+          }
+          continue;
+        }
+        const refreshed = this.applyFreshMember(
+          rawSubAuth,
+          rawSubAuth.uid ? (memberByUid.get(rawSubAuth.uid) ?? null) : null,
+          databaseId,
+        );
+        if (!refreshed.ok) {
+          if (!target.att.grantRevokedNotified) {
+            target.att.grantRevokedNotified = true;
+            target.ws.serializeAttachment(target.att);
+            this.sendWsFrame(target.ws, {
+              op: "error",
+              code: refreshed.error.code,
+              message: refreshed.error.message,
+              hint: refreshed.error.hint,
+            });
+          }
+          continue;
+        }
+        if (refreshed.changed) {
+          this.updateSocketAuthSync(target.att.socketId, refreshed.auth);
+        }
+        if (target.att.grantRevokedNotified) {
+          target.att.grantRevokedNotified = false;
+          target.ws.serializeAttachment(target.att);
+        }
+        const subAuth = this.hydrateAuth(refreshed.auth);
         // A document belongs to a listener only while it matches the filter AND satisfies `allow list`
         // for that subscriber (with its own `request.query`); losing either makes it `leave`
         // without revealing the new contents.
@@ -6339,6 +6744,27 @@ export class DatabaseDO extends DurableObject<Env> {
   private async notifyLongPollWaiters(changes: readonly LiveQueryChange[]): Promise<void> {
     if (this.longPollWaiters.size === 0) return;
     const waiters = [...this.longPollWaiters];
+    const dbMeta = this.getMetaSync();
+    const databaseId = dbMeta?.databaseId ?? "";
+    const memberLookups = new Map<string, { orgId: string; uid: string }>();
+    for (const waiter of waiters) {
+      if (waiter.resolved) continue;
+      if (waiter.auth.principalType !== "service" && waiter.auth.uid && !memberLookups.has(waiter.auth.uid)) {
+        memberLookups.set(waiter.auth.uid, { orgId: waiter.auth.orgId, uid: waiter.auth.uid });
+      }
+    }
+    const memberByUid = new Map<string, MemberContext | null>();
+    if (memberLookups.size > 0) {
+      await Promise.all(
+        [...memberLookups.values()].map(async ({ orgId, uid }) => {
+          const member = await this.env.MEMBER_DO.getByName(
+            doNames.member(orgId, uid),
+          ).getMemberContext();
+          memberByUid.set(uid, member);
+        }),
+      );
+    }
+    const nowMs = Date.now();
 
     for (const change of changes) {
       const { collectionPath, collectionName, seq, before, after } = change;
@@ -6347,6 +6773,22 @@ export class DatabaseDO extends DurableObject<Env> {
       for (const waiter of waiters) {
         if (waiter.resolved) continue;
         if (seq <= waiter.afterSeq) continue;
+
+        if (this.isAuthExpired(waiter.auth, nowMs)) {
+          waiter.resolve("timeout");
+          continue;
+        }
+        const refreshed = this.applyFreshMember(
+          waiter.auth,
+          waiter.auth.uid ? (memberByUid.get(waiter.auth.uid) ?? null) : null,
+          databaseId,
+        );
+        if (!refreshed.ok) {
+          waiter.resolve("timeout");
+          continue;
+        }
+        const liveWaiterAuth = this.hydrateAuth(refreshed.auth);
+        waiter.auth = liveWaiterAuth;
 
         const matchesScope = waiter.recursive
           ? matchesSubtreePrefix(waiter.collection, targetPath)
