@@ -561,6 +561,21 @@ export class DatabaseDO extends DurableObject<Env> {
         );
         CREATE INDEX IF NOT EXISTS idx_live_subs_col ON _live_subscriptions (collection_path);
 
+        CREATE TABLE IF NOT EXISTS _live_sub_deps (
+          socket_id TEXT NOT NULL,
+          sub_id TEXT NOT NULL,
+          dep_path TEXT NOT NULL,
+          PRIMARY KEY (socket_id, sub_id, dep_path)
+        );
+        CREATE INDEX IF NOT EXISTS idx_live_sub_deps_dep ON _live_sub_deps (dep_path);
+
+        CREATE TABLE IF NOT EXISTS _live_sub_members (
+          socket_id TEXT NOT NULL,
+          sub_id TEXT NOT NULL,
+          record_path TEXT NOT NULL,
+          PRIMARY KEY (socket_id, sub_id, record_path)
+        );
+
         CREATE TABLE IF NOT EXISTS _live_sockets (
           socket_id TEXT PRIMARY KEY,
           auth_json TEXT NOT NULL,
@@ -887,6 +902,8 @@ export class DatabaseDO extends DurableObject<Env> {
       DELETE FROM _assets;
       DELETE FROM _sessions;
       DELETE FROM _live_subscriptions;
+      DELETE FROM _live_sub_deps;
+      DELETE FROM _live_sub_members;
       DELETE FROM _live_sockets;
       DELETE FROM _change_log;
       DELETE FROM _idempotency;
@@ -4134,9 +4151,17 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /** Authorize a query and pick its page, synchronously (one consistent view of the database). */
-  private queryPageSync(hydrated: AuthContext, req: QueryRequest): QueryPage {
+  private queryPageSync(
+    hydrated: AuthContext,
+    req: QueryRequest,
+    onRead?: (docPath: string) => void,
+  ): QueryPage {
     const limit = clampQueryLimit(req.limit);
-    const { matched, scoreByPath, rowsScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(hydrated, req);
+    const { matched, scoreByPath, rowsScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(
+      hydrated,
+      req,
+      onRead,
+    );
     const scored = matched.map((rec) => {
       const score = scoreByPath.get(rec.path);
       return score !== undefined ? { ...rec, score } : rec;
@@ -4212,6 +4237,7 @@ export class DatabaseDO extends DurableObject<Env> {
       QueryRequest,
       "collection" | "collectionGroup" | "recursive" | "where" | "search" | "vector" | "orderBy" | "limit"
     >,
+    onRead?: (docPath: string) => void,
   ): { matched: RecordEnvelope[]; scoreByPath: Map<string, number>; rowsScanned: number; indexUsed: string } {
     if (req.recursive && req.collectionGroup) {
       throw new FlamingoError(
@@ -4463,6 +4489,7 @@ export class DatabaseDO extends DurableObject<Env> {
           : {}),
       documents: matched,
       query: { limit: clampQueryLimit(req.limit), orderBy: req.orderBy },
+      ...(onRead ? { onRead } : {}),
     });
     return { matched, scoreByPath, rowsScanned: candidateRows.length, indexUsed };
   }
@@ -4541,60 +4568,624 @@ export class DatabaseDO extends DurableObject<Env> {
       }
     }
 
-    // Each operation commits on its own and queues its LiveQuery changes as it commits.
-    const results: unknown[] = [];
+    const nowIso = new Date().toISOString();
+    const nowDate = new Date(nowIso);
     let touchedPages = false;
-    let commitSeq = 0;
+
+    type PreparedBatchOp =
+      | {
+          op: "create";
+          col: ReturnType<typeof parseCollectionPath>;
+          id: string;
+          path: string;
+          createdBy: RecordEnvelope["createdBy"];
+          updatedBy: RecordEnvelope["updatedBy"];
+          prepared: PreparedDocumentWrite;
+          dataJson: string;
+          assetIds: string[];
+          clientMutationId?: string;
+        }
+      | {
+          op: "update";
+          parsedDoc: ReturnType<typeof parseDocumentPath>;
+          path: string;
+          ifVersion?: number;
+          existingBefore: RecordEnvelope;
+          updatedBy: RecordEnvelope["updatedBy"];
+          prepared: PreparedDocumentWrite;
+          dataJson: string;
+          clientMutationId?: string;
+        }
+      | {
+          op: "delete";
+          parsedDoc: ReturnType<typeof parseDocumentPath>;
+          path: string;
+          ifVersion?: number;
+          clientMutationId?: string;
+        };
+
+    // Phase 1: Async preparation (extensions, identity minting, $dbRef, $secret encryption, R2/HTML checks).
+    // No SQLite mutations occur until Phase 2's single atomic transactionSync().
+    const preparedOps: PreparedBatchOp[] = [];
+    const previewState = new Map<string, RecordEnvelope | null>();
+    const readPreview = (path: string): RecordEnvelope | null =>
+      previewState.has(path) ? previewState.get(path)! : this.getRecordSync(path);
+
     for (let i = 0; i < operations.length; i++) {
       const opItem = operations[i]!;
-      const mutId = i === operations.length - 1 ? opts?.clientMutationId : undefined;
+      const clientMutationId = i === operations.length - 1 ? opts?.clientMutationId : undefined;
       if (opItem.op === "create") {
-        if (parseCollectionPath(opItem.collection).collectionPath === RESERVED_PAGES_COLLECTION) {
-          touchedPages = true;
+        const col = parseCollectionPath(opItem.collection);
+        if (col.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
+        const id = opItem.id ?? createId("record");
+        const parsedDoc = parseDocumentPath(`${col.collectionPath}/${id}`);
+        await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
+        if (readPreview(parsedDoc.documentPath)) {
+          throw new FlamingoError(
+            "VERSION_CONFLICT",
+            `Document '${parsedDoc.documentPath}' already exists.`,
+          );
         }
-        const res = await this.createRecord(auth, opItem.collection, opItem.data, {
-          id: opItem.id,
-          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
-          clientMutationId: mutId,
-          _deferSiteSync: true,
+
+        const withActors = this.resolveInlineActorMarkers(meta, hydrated, opItem.data);
+        const withTimestamps = resolveInlineServerTimestamps(withActors, nowIso);
+        const withDbRefs = await this.resolveDbRefsForWrite(meta, withTimestamps, nowIso);
+        const withSecretsData = await processIdentityFieldsForWrite(withDbRefs, {
+          mintForField: (fieldPath) =>
+            this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, fieldPath, true),
+          verifyExisting: (candidate, fieldPath) =>
+            this.verifyIdentityCandidate(meta, candidate, parsedDoc.documentPath, fieldPath),
         });
-        if (typeof res.commitSeq === "number") commitSeq = Math.max(commitSeq, res.commitSeq);
-        results.push(res);
+        const [createdBy, updatedBy] = await Promise.all([
+          this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, "_createdBy", false),
+          this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, "_updatedBy", false),
+        ]);
+        const prepared = await this.prepareDocumentWrite(
+          hydrated,
+          parsedDoc.documentPath,
+          col.collectionPath,
+          withSecretsData,
+          null,
+          nowIso,
+        );
+        const dataJson = JSON.stringify(prepared.data);
+        if (new TextEncoder().encode(dataJson).byteLength > MAX_DOCUMENT_BYTES) {
+          throw new FlamingoError("DOCUMENT_TOO_LARGE", "Document JSON exceeds 1 MiB limit.");
+        }
+        const assetIds = extractAssetIds(prepared.data);
+        await this.verifyStagingAssetsInR2(assetIds);
+        await this.validatePageHtmlIfNeeded(col.collectionPath, prepared.data, {
+          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+        });
+
+        previewState.set(parsedDoc.documentPath, {
+          id,
+          path: parsedDoc.documentPath,
+          collection: col.collectionPath,
+          version: 1,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          ownerId: hydrated.uid,
+          sessionId: hydrated.session?.id ?? null,
+          createdBy,
+          updatedBy,
+          data: prepared.data,
+        });
+        preparedOps.push({
+          op: "create",
+          col,
+          id,
+          path: parsedDoc.documentPath,
+          createdBy,
+          updatedBy,
+          prepared,
+          dataJson,
+          assetIds,
+          ...(clientMutationId ? { clientMutationId } : {}),
+        });
       } else if (opItem.op === "update") {
-        if (parseDocumentPath(opItem.path).collectionPath === RESERVED_PAGES_COLLECTION) {
-          touchedPages = true;
+        const parsedDoc = parseDocumentPath(opItem.path);
+        if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
+        await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
+        const existingBefore = readPreview(parsedDoc.documentPath);
+        if (!existingBefore) {
+          throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
         }
-        const res = await this.updateRecord(auth, opItem.path, opItem.data, {
-          ifVersion: opItem.ifVersion,
+
+        const previewPatched = this.resolveInlineActorMarkers(
+          meta,
+          hydrated,
+          applyAtomicPatch(existingBefore.data, opItem.data, nowIso),
+        );
+        const withDbRefs = await this.resolveDbRefsForWrite(
+          meta,
+          previewPatched,
+          nowIso,
+          existingBefore.data,
+        );
+        const identityResolved = await processIdentityFieldsForWrite(withDbRefs, {
+          mintForField: (fieldPath) =>
+            this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, fieldPath, true),
+          verifyExisting: (candidate, fieldPath) =>
+            this.verifyIdentityCandidate(meta, candidate, parsedDoc.documentPath, fieldPath),
+        });
+        const prepared = await this.prepareDocumentWrite(
+          hydrated,
+          parsedDoc.documentPath,
+          parsedDoc.collectionPath,
+          identityResolved,
+          existingBefore,
+          nowIso,
+        );
+        const updatedBy = await this.mintIdentityForCaller(
+          meta,
+          hydrated,
+          parsedDoc.documentPath,
+          "_updatedBy",
+          false,
+        );
+        const dataJson = JSON.stringify(prepared.data);
+        if (new TextEncoder().encode(dataJson).byteLength > MAX_DOCUMENT_BYTES) {
+          throw new FlamingoError("DOCUMENT_TOO_LARGE", "Updated document JSON exceeds 1 MiB limit.");
+        }
+        const previewAssets = extractAssetIds(prepared.data);
+        await this.verifyStagingAssetsInR2(previewAssets);
+        await this.validatePageHtmlIfNeeded(parsedDoc.collectionPath, prepared.data, {
           ignoreHtmlErrors: opts?.ignoreHtmlErrors,
-          clientMutationId: mutId,
-          _deferSiteSync: true,
         });
-        if (typeof res.commitSeq === "number") commitSeq = Math.max(commitSeq, res.commitSeq);
-        results.push(res);
-      } else {
-        if (parseDocumentPath(opItem.path).collectionPath === RESERVED_PAGES_COLLECTION) {
-          touchedPages = true;
-        }
-        const res = await this.deleteRecord(auth, opItem.path, {
+
+        previewState.set(parsedDoc.documentPath, {
+          ...existingBefore,
+          version: existingBefore.version + 1,
+          updatedAt: nowIso,
+          updatedBy,
+          data: prepared.data,
+        });
+        preparedOps.push({
+          op: "update",
+          parsedDoc,
+          path: parsedDoc.documentPath,
           ifVersion: opItem.ifVersion,
-          clientMutationId: mutId,
-          _deferSiteSync: true,
+          existingBefore,
+          updatedBy,
+          prepared,
+          dataJson,
+          ...(clientMutationId ? { clientMutationId } : {}),
         });
-        if (typeof res.commitSeq === "number") commitSeq = Math.max(commitSeq, res.commitSeq);
-        results.push(res);
+      } else {
+        const parsedDoc = parseDocumentPath(opItem.path);
+        if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
+        await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
+        const existingBefore = readPreview(parsedDoc.documentPath);
+        if (!existingBefore) {
+          throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
+        }
+        previewState.set(parsedDoc.documentPath, null);
+        preparedOps.push({
+          op: "delete",
+          parsedDoc,
+          path: parsedDoc.documentPath,
+          ifVersion: opItem.ifVersion,
+          ...(clientMutationId ? { clientMutationId } : {}),
+        });
       }
     }
 
+    // Phase 2: Atomic validation, cross-op Security Rules authorization (`getAfter` sees all ops
+    // in the batch regardless of input order), and SQLite commit inside one transactionSync().
+    const txOut = this.ctx.storage.transactionSync(() => {
+      if (opts?.idempotencyKey && reqHash) {
+        const hit = this.checkIdempotencySync<{ results: unknown[]; commitSeq?: number }>(
+          hydrated,
+          opts.idempotencyKey,
+          reqHash,
+        );
+        if (hit) {
+          for (let i = 0; i < operations.length; i++) {
+            const opItem = operations[i]!;
+            const resItem = hit.results[i];
+            if (
+              (opItem.op === "create" || opItem.op === "update") &&
+              resItem &&
+              typeof resItem === "object" &&
+              typeof (resItem as RecordEnvelope).path === "string"
+            ) {
+              const rec = resItem as RecordEnvelope;
+              const current = this.getRecordSync(rec.path);
+              this.assertIdempotentRecordReplayAllowedSync(
+                this.rulesForPath(rec.path),
+                hydrated,
+                rec,
+                opItem.op,
+                current,
+              );
+            }
+          }
+          return { replayed: true as const, out: hit, changes: [] as LiveQueryChange[] };
+        }
+      }
+
+      const batchBefore = new Map<string, RecordEnvelope | null>();
+      const batchAfter = new Map<string, RecordEnvelope | null>();
+      const getCurrent = (docPath: string): RecordEnvelope | null => {
+        if (batchAfter.has(docPath)) return batchAfter.get(docPath)!;
+        const stored = this.getRecordSync(docPath);
+        batchBefore.set(docPath, stored);
+        return stored;
+      };
+
+      const stagedOps: Array<{
+        op: PreparedBatchOp;
+        before: RecordEnvelope | null;
+        after: RecordEnvelope | null;
+      }> = [];
+
+      for (const item of preparedOps) {
+        const current = getCurrent(item.path);
+        if (item.op === "create") {
+          if (current) {
+            throw new FlamingoError("VERSION_CONFLICT", `Document '${item.path}' already exists.`);
+          }
+          const created: RecordEnvelope = {
+            id: item.id,
+            path: item.path,
+            collection: item.col.collectionPath,
+            version: 1,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            ownerId: hydrated.uid,
+            sessionId: hydrated.session?.id ?? null,
+            createdBy: item.createdBy,
+            updatedBy: item.updatedBy,
+            data: item.prepared.data,
+          };
+          batchAfter.set(item.path, created);
+          stagedOps.push({ op: item, before: null, after: created });
+        } else if (item.op === "update") {
+          if (!current) {
+            throw new FlamingoError("NOT_FOUND", `Document '${item.path}' not found.`);
+          }
+          if (item.ifVersion !== undefined && current.version !== item.ifVersion) {
+            throw new FlamingoError(
+              "VERSION_CONFLICT",
+              `Version mismatch on '${item.path}': expected ${item.ifVersion}, found ${current.version}.`,
+              { details: { expectedVersion: item.ifVersion, actualVersion: current.version } },
+            );
+          }
+          if (
+            (current.version !== item.existingBefore.version ||
+              current.createdAt !== item.existingBefore.createdAt) &&
+            (item.prepared.secretFieldPaths.length > 0 || collectSecretRefs(current.data).size > 0)
+          ) {
+            throw new FlamingoError(
+              "VERSION_CONFLICT",
+              `'${item.path}' changed while this update was being prepared; retry it.`,
+              { details: { expectedVersion: item.existingBefore.version, actualVersion: current.version } },
+            );
+          }
+          const updated: RecordEnvelope = {
+            ...current,
+            version: current.version + 1,
+            updatedAt: nowIso,
+            updatedBy: item.updatedBy,
+            data: item.prepared.data,
+          };
+          batchAfter.set(item.path, updated);
+          stagedOps.push({ op: item, before: current, after: updated });
+        } else {
+          if (!current) {
+            throw new FlamingoError("NOT_FOUND", `Document '${item.path}' not found.`);
+          }
+          if (item.ifVersion !== undefined && current.version !== item.ifVersion) {
+            throw new FlamingoError("VERSION_CONFLICT", `Version mismatch on '${item.path}'.`, {
+              details: { expectedVersion: item.ifVersion, actualVersion: current.version },
+            });
+          }
+          if (item.parsedDoc.collectionPath === RESERVED_APIS_COLLECTION) {
+            this.assertDeveloper(hydrated, `remove outside APIs (${RESERVED_APIS_COLLECTION})`);
+          }
+          batchAfter.set(item.path, null);
+          stagedOps.push({ op: item, before: current, after: null });
+        }
+      }
+
+      // Authorize every operation with full visibility of both pre-batch (`get`/`exists`) and
+      // final post-batch (`getAfter`/`existsAfter`) document states.
+      for (const staged of stagedOps) {
+        const rules = this.rulesForPath(staged.op.path);
+        if (staged.op.op === "create") {
+          rules.assertAllowed({
+            method: "create",
+            path: staged.op.path,
+            auth: hydrated,
+            resource: null,
+            requestData: staged.after!.data,
+            time: nowDate,
+            batchBefore,
+            batchAfter,
+          });
+        } else if (staged.op.op === "update") {
+          rules.assertAllowed({
+            method: "update",
+            path: staged.op.path,
+            auth: hydrated,
+            resource: staged.before,
+            requestData: staged.after!.data,
+            time: nowDate,
+            batchBefore,
+            batchAfter,
+          });
+        } else {
+          rules.assertAllowed({
+            method: "delete",
+            path: staged.op.path,
+            auth: hydrated,
+            resource: staged.before,
+            time: nowDate,
+            batchBefore,
+            batchAfter,
+          });
+        }
+      }
+
+      // Commit all operations atomically inside this transaction.
+      const rawResults: Array<RecordEnvelope | { deleted: true; path: string; commitSeq: number }> = [];
+      const changes: LiveQueryChange[] = [];
+      let commitSeq = 0;
+
+      const deleteOneInBatchSync = (
+        docPath: string,
+        alreadyAuthorized: boolean,
+        clientMutationId?: string,
+      ): number => {
+        const existing = this.getRecordSync(docPath);
+        if (!existing) {
+          throw new FlamingoError("NOT_FOUND", `Document '${docPath}' not found.`);
+        }
+        const parsedTarget = parseDocumentPath(docPath);
+        if (!alreadyAuthorized) {
+          this.rulesForPath(docPath).assertAllowed({
+            method: "delete",
+            path: docPath,
+            auth: hydrated,
+            resource: existing,
+            time: nowDate,
+            batchBefore,
+            batchAfter,
+          });
+          if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
+            this.assertDeveloper(hydrated, `remove outside APIs (${RESERVED_APIS_COLLECTION})`);
+          }
+        }
+
+        const incoming = this.ctx.storage.sql
+          .exec<{ from_path: string; on_delete: string }>(
+            "SELECT from_path, on_delete FROM _refs WHERE to_path = ?",
+            docPath,
+          )
+          .toArray();
+        const restricted = incoming.filter((r) => r.on_delete === "restrict");
+        if (restricted.length > 0) {
+          throw new FlamingoError(
+            "REF_RESTRICTED",
+            `Cannot delete '${docPath}' because ${restricted.length} record(s) reference it with $onDelete='restrict'.`,
+            { details: { referencingPaths: restricted.map((r) => r.from_path) } },
+          );
+        }
+
+        this.ctx.storage.sql.exec("DELETE FROM _records WHERE path = ?", docPath);
+        this.ctx.storage.sql.exec("DELETE FROM _index_entries WHERE record_path = ?", docPath);
+        if (this.ftsAvailable) {
+          this.ctx.storage.sql.exec("DELETE FROM _fts_entries WHERE record_path = ?", docPath);
+        }
+        this.ctx.storage.sql.exec("DELETE FROM _vector_entries WHERE record_path = ?", docPath);
+        this.ctx.storage.sql.exec("DELETE FROM _refs WHERE from_path = ? OR to_path = ?", docPath, docPath);
+        this.secretStore.deleteRecordSync(docPath);
+        if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
+          this.pageApis.deleteApiSync(parsedTarget.id);
+        }
+        this.adjustAssetRefCountsSync(hydrated, [], extractAssetIds(existing.data));
+        this.chargeUsageSync(hydrated, "op.delete", 1);
+
+        const delSeq = this.recordChangeLogSync(
+          parsedTarget.collectionPath,
+          parsedTarget.collectionName,
+          existing,
+          null,
+        );
+        this.recordReservedDeleteAuditSync(hydrated, parsedTarget.collectionPath, parsedTarget.id, existing.data);
+        changes.push({
+          collectionPath: parsedTarget.collectionPath,
+          collectionName: parsedTarget.collectionName,
+          seq: delSeq,
+          before: existing,
+          after: null,
+          ...(clientMutationId ? { clientMutationId } : {}),
+        });
+        let maxSeq = delSeq;
+
+        for (const inc of incoming) {
+          if (isReservedPath(inc.from_path)) continue;
+          if (inc.on_delete === "cascade" && this.getRecordSync(inc.from_path)) {
+            maxSeq = Math.max(maxSeq, deleteOneInBatchSync(inc.from_path, false));
+          } else if (inc.on_delete === "nullify") {
+            const refDoc = this.getRecordSync(inc.from_path);
+            if (refDoc) {
+              const cleaned = nullifyRefsToTarget(refDoc.data, docPath);
+              this.ctx.storage.sql.exec(
+                "UPDATE _records SET version = version + 1, data_json = ?, updated_at = ? WHERE path = ?",
+                JSON.stringify(cleaned),
+                nowIso,
+                inc.from_path,
+              );
+              const refParsed = parseDocumentPath(inc.from_path);
+              this.writeRecordIndexesAndRefsSync(
+                refParsed.collectionPath,
+                refParsed.collectionName,
+                refParsed.id,
+                inc.from_path,
+                cleaned,
+              );
+              const updatedRef: RecordEnvelope = {
+                ...refDoc,
+                version: refDoc.version + 1,
+                updatedAt: nowIso,
+                data: cleaned,
+              };
+              const refSeq = this.recordChangeLogSync(
+                refParsed.collectionPath,
+                refParsed.collectionName,
+                refDoc,
+                updatedRef,
+              );
+              changes.push({
+                collectionPath: refParsed.collectionPath,
+                collectionName: refParsed.collectionName,
+                seq: refSeq,
+                before: refDoc,
+                after: updatedRef,
+              });
+              maxSeq = Math.max(maxSeq, refSeq);
+            }
+          }
+        }
+        return maxSeq;
+      };
+
+      for (const staged of stagedOps) {
+        if (staged.op.op === "create") {
+          const item = staged.op;
+          const created = staged.after!;
+          this.ctx.storage.sql.exec(
+            `INSERT INTO _records
+             (collection_path, collection_name, id, path, version, data_json, owner_id, session_id, created_by_json, updated_by_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+            item.col.collectionPath,
+            item.col.collectionName,
+            item.id,
+            item.path,
+            item.dataJson,
+            hydrated.uid,
+            hydrated.session?.id ?? null,
+            JSON.stringify(item.createdBy),
+            JSON.stringify(item.updatedBy),
+            nowIso,
+            nowIso,
+          );
+          this.commitDocumentWriteSync(item.path, item.col.collectionPath, item.prepared, nowIso);
+          this.writeRecordIndexesAndRefsSync(
+            item.col.collectionPath,
+            item.col.collectionName,
+            item.id,
+            item.path,
+            created.data,
+          );
+          this.adjustAssetRefCountsSync(hydrated, item.assetIds, []);
+          this.chargeUsageSync(hydrated, "op.write", 1);
+          this.touchAgentFromAuthSync(hydrated, nowIso);
+          const nextSeq = this.recordChangeLogSync(item.col.collectionPath, item.col.collectionName, null, created);
+          this.recordReservedWriteAuditSync(hydrated, item.col.collectionPath, item.id, created.data, "create", nowIso);
+          commitSeq = Math.max(commitSeq, nextSeq);
+          changes.push({
+            collectionPath: item.col.collectionPath,
+            collectionName: item.col.collectionName,
+            seq: nextSeq,
+            before: null,
+            after: created,
+            ...(item.clientMutationId ? { clientMutationId: item.clientMutationId } : {}),
+          });
+          rawResults.push({ ...created, commitSeq: nextSeq });
+        } else if (staged.op.op === "update") {
+          const item = staged.op;
+          const current = staged.before!;
+          const updated = staged.after!;
+          this.ctx.storage.sql.exec(
+            `UPDATE _records SET version = ?, data_json = ?, updated_by_json = ?, updated_at = ?
+             WHERE path = ?`,
+            updated.version,
+            item.dataJson,
+            JSON.stringify(item.updatedBy),
+            nowIso,
+            item.path,
+          );
+          this.commitDocumentWriteSync(item.path, item.parsedDoc.collectionPath, item.prepared, nowIso);
+          this.writeRecordIndexesAndRefsSync(
+            item.parsedDoc.collectionPath,
+            item.parsedDoc.collectionName,
+            item.parsedDoc.id,
+            item.path,
+            updated.data,
+          );
+          const oldAssets = new Set(extractAssetIds(current.data));
+          const newAssets = new Set(extractAssetIds(updated.data));
+          const added = [...newAssets].filter((a) => !oldAssets.has(a));
+          const removed = [...oldAssets].filter((a) => !newAssets.has(a));
+          this.adjustAssetRefCountsSync(hydrated, added, removed);
+          this.chargeUsageSync(hydrated, "op.write", 1);
+          this.touchAgentFromAuthSync(hydrated, nowIso);
+          const nextSeq = this.recordChangeLogSync(
+            item.parsedDoc.collectionPath,
+            item.parsedDoc.collectionName,
+            current,
+            updated,
+          );
+          this.recordReservedWriteAuditSync(
+            hydrated,
+            item.parsedDoc.collectionPath,
+            item.parsedDoc.id,
+            updated.data,
+            "update",
+            nowIso,
+          );
+          commitSeq = Math.max(commitSeq, nextSeq);
+          changes.push({
+            collectionPath: item.parsedDoc.collectionPath,
+            collectionName: item.parsedDoc.collectionName,
+            seq: nextSeq,
+            before: current,
+            after: updated,
+            ...(item.clientMutationId ? { clientMutationId: item.clientMutationId } : {}),
+          });
+          rawResults.push({ ...updated, commitSeq: nextSeq });
+        } else {
+          const item = staged.op;
+          const delSeq = deleteOneInBatchSync(item.path, true, item.clientMutationId);
+          commitSeq = Math.max(commitSeq, delSeq);
+          rawResults.push({ deleted: true, path: item.path, commitSeq: delSeq });
+        }
+      }
+
+      const out = commitSeq > 0 ? { results: rawResults, commitSeq } : { results: rawResults };
+      if (opts?.idempotencyKey && reqHash) {
+        this.saveIdempotencySync(hydrated, opts.idempotencyKey, reqHash, out);
+      }
+      return { replayed: false as const, out, changes };
+    });
+
+    if (txOut.replayed) {
+      return txOut.out;
+    }
+
+    if (txOut.changes.length > 0) {
+      await this.dispatchLiveQueryChanges(txOut.changes);
+    }
     if (touchedPages) {
       await this.syncSiteSummaryToOrg(meta);
     }
 
-    const out = commitSeq > 0 ? { results, commitSeq } : { results };
-    if (opts?.idempotencyKey && reqHash) {
-      this.saveIdempotencySync(hydrated, opts.idempotencyKey, reqHash, out);
-    }
-    return out;
+    const expandedResults = await Promise.all(
+      txOut.out.results.map(async (item) => {
+        if (item && typeof item === "object" && "data" in item && "path" in item) {
+          const rec = item as RecordEnvelope;
+          const expanded = await this.expandRecordAssets(rec, hydrated);
+          return rec.commitSeq ? { ...expanded, commitSeq: rec.commitSeq } : expanded;
+        }
+        return item;
+      }),
+    );
+    return txOut.out.commitSeq
+      ? { results: expandedResults, commitSeq: txOut.out.commitSeq }
+      : { results: expandedResults };
   }
 
   /* ----------------------------- Outside APIs (`flamingo:apis`) ----------------------------- */
@@ -6120,6 +6711,7 @@ export class DatabaseDO extends DurableObject<Env> {
             "DELETE FROM _live_subscriptions WHERE socket_id = ?",
             attachment.socketId,
           );
+          this.clearLiveSubTrackingSync(attachment.socketId);
           const keyPrefix = `${attachment.socketId}:`;
           for (const k of this.subRateState.keys()) {
             if (k.startsWith(keyPrefix)) this.subRateState.delete(k);
@@ -6200,6 +6792,7 @@ export class DatabaseDO extends DurableObject<Env> {
         attachment.socketId,
         frame.subId,
       );
+      this.clearLiveSubTrackingSync(attachment.socketId, frame.subId);
       this.subRateState.delete(`${attachment.socketId}:${frame.subId}`);
       this.pendingSnapshots.delete(`${attachment.socketId}:${frame.subId}`);
       this.sendWsFrame(ws, { op: "unsubscribed", subId: frame.subId });
@@ -6270,11 +6863,18 @@ export class DatabaseDO extends DurableObject<Env> {
       }
       const pageRequest: QueryRequest = { ...query, explain: false };
       let page: QueryPage | null = null;
+      let initialMatchedPaths: string[] = [];
+      const readDeps = new Set<string>();
+      const onRead = (depPath: string) => {
+        readDeps.add(depPath);
+      };
       try {
         if (wantsSnapshot) {
-          page = this.queryPageSync(auth, pageRequest);
+          page = this.queryPageSync(auth, pageRequest, onRead);
+          initialMatchedPaths = page.pageSlice.map((r) => r.path);
         } else {
-          this.findAuthorizedQueryMatchesSync(auth, query);
+          const found = this.findAuthorizedQueryMatchesSync(auth, query, onRead);
+          initialMatchedPaths = found.matched.map((r) => r.path);
         }
       } catch (err) {
         sendError(err);
@@ -6301,6 +6901,13 @@ export class DatabaseDO extends DurableObject<Env> {
         Date.now(),
         snapshotSeq,
       );
+      this.clearLiveSubTrackingSync(attachment.socketId, frame.subId);
+      this.recordLiveSubDepsSync(attachment.socketId, frame.subId, readDeps);
+      if (wantsSnapshot) {
+        for (const recPath of initialMatchedPaths) {
+          this.setLiveSubMemberSync(attachment.socketId, frame.subId, recPath, true);
+        }
+      }
       this.subRateState.delete(subKey);
       // A new registration under this subId supersedes any snapshot still being prepared for an older one.
       const pending: PendingSnapshot | null = page ? { seq: snapshotSeq, frames: [] } : null;
@@ -6372,7 +6979,11 @@ export class DatabaseDO extends DurableObject<Env> {
           }
           if (overflowed) return;
         }
-        // Replay finished cleanly (or 0 missed changes): confirm cache is caught up to snapshotSeq.
+        // Replay finished cleanly (or 0 missed changes): confirm cache is caught up to snapshotSeq
+        // and seed delivered-member tracking so future related-record changes emit leave/enter.
+        for (const recPath of initialMatchedPaths) {
+          this.setLiveSubMemberSync(attachment.socketId, frame.subId, recPath, true);
+        }
         this.sendWsFrame(ws, { op: "synced", subId: frame.subId, seq: snapshotSeq });
         return;
       }
@@ -6399,6 +7010,7 @@ export class DatabaseDO extends DurableObject<Env> {
             attachment.socketId,
             frame.subId,
           );
+          this.clearLiveSubTrackingSync(attachment.socketId, frame.subId);
           sendError(err);
         }
       }
@@ -6420,6 +7032,7 @@ export class DatabaseDO extends DurableObject<Env> {
       "DELETE FROM _live_subscriptions WHERE socket_id = ?",
       attachment.socketId,
     );
+    this.clearLiveSubTrackingSync(attachment.socketId);
     const keyPrefix = `${attachment.socketId}:`;
     for (const k of this.subRateState.keys()) {
       if (k.startsWith(keyPrefix)) this.subRateState.delete(k);
@@ -6511,6 +7124,96 @@ export class DatabaseDO extends DurableObject<Env> {
     return run;
   }
 
+  private clearLiveSubTrackingSync(socketId: string, subId?: string): void {
+    if (subId !== undefined) {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM _live_sub_deps WHERE socket_id = ? AND sub_id = ?",
+        socketId,
+        subId,
+      );
+      this.ctx.storage.sql.exec(
+        "DELETE FROM _live_sub_members WHERE socket_id = ? AND sub_id = ?",
+        socketId,
+        subId,
+      );
+    } else {
+      this.ctx.storage.sql.exec("DELETE FROM _live_sub_deps WHERE socket_id = ?", socketId);
+      this.ctx.storage.sql.exec("DELETE FROM _live_sub_members WHERE socket_id = ?", socketId);
+    }
+  }
+
+  private recordLiveSubDepsSync(socketId: string, subId: string, deps: Iterable<string>): void {
+    for (const depPath of deps) {
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO _live_sub_deps (socket_id, sub_id, dep_path) VALUES (?, ?, ?)",
+        socketId,
+        subId,
+        depPath,
+      );
+    }
+  }
+
+  private setLiveSubMemberSync(socketId: string, subId: string, recordPath: string, present: boolean): void {
+    if (present) {
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO _live_sub_members (socket_id, sub_id, record_path) VALUES (?, ?, ?)",
+        socketId,
+        subId,
+        recordPath,
+      );
+    } else {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM _live_sub_members WHERE socket_id = ? AND sub_id = ? AND record_path = ?",
+        socketId,
+        subId,
+        recordPath,
+      );
+    }
+  }
+
+  private isLiveSubMemberSync(socketId: string, subId: string, recordPath: string): boolean {
+    const row = this.ctx.storage.sql
+      .exec<{ c: number }>(
+        "SELECT 1 AS c FROM _live_sub_members WHERE socket_id = ? AND sub_id = ? AND record_path = ? LIMIT 1",
+        socketId,
+        subId,
+        recordPath,
+      )
+      .toArray()[0];
+    return Boolean(row);
+  }
+
+  private listCandidateRecordsForSubSync(sub: {
+    collection_path: string;
+    collection_group: number;
+    recursive: number;
+  }): RecordEnvelope[] {
+    type SubRecordRow = Parameters<DatabaseDO["rowToRecord"]>[0];
+    let rows: SubRecordRow[];
+    if (sub.recursive === 1) {
+      if (sub.collection_path === "*" || !sub.collection_path) {
+        rows = this.ctx.storage.sql.exec<SubRecordRow>("SELECT * FROM _records").toArray();
+      } else {
+        rows = this.ctx.storage.sql
+          .exec<SubRecordRow>(
+            "SELECT * FROM _records WHERE path = ? OR (path >= ? AND path < ?)",
+            sub.collection_path,
+            ...subtreeRange(sub.collection_path),
+          )
+          .toArray();
+      }
+    } else if (sub.collection_group === 1) {
+      rows = this.ctx.storage.sql
+        .exec<SubRecordRow>("SELECT * FROM _records WHERE collection_name = ?", sub.collection_path)
+        .toArray();
+    } else {
+      rows = this.ctx.storage.sql
+        .exec<SubRecordRow>("SELECT * FROM _records WHERE collection_path = ?", sub.collection_path)
+        .toArray();
+    }
+    return rows.map((row) => this.rowToRecord(row));
+  }
+
   private async dispatchLiveQueryChangesNow(
     changes: readonly LiveQueryChange[],
     filter?: { onlySocketId?: string; onlySubId?: string; replay?: boolean },
@@ -6558,6 +7261,136 @@ export class DatabaseDO extends DurableObject<Env> {
       { ws: WebSocket; subId: string; maxPerSec: number; skippedInBatch: number; lastSeq: number }
     >();
 
+    const resolveLiveSubAuth = (target: { ws: WebSocket; att: WsAttachment }): AuthContext | null => {
+      const rawSubAuth = this.socketAuth(target.att);
+      if (!rawSubAuth) return null;
+      if (this.isAuthExpired(rawSubAuth, nowMs)) {
+        if (!target.att.authExpiredNotified) {
+          target.att.authExpiredNotified = true;
+          target.ws.serializeAttachment(target.att);
+          this.sendWsFrame(target.ws, {
+            op: "error",
+            code: "TOKEN_EXPIRED",
+            message:
+              "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
+          });
+        }
+        return null;
+      }
+      const refreshed = this.applyFreshMember(
+        rawSubAuth,
+        rawSubAuth.uid ? (memberByUid.get(rawSubAuth.uid) ?? null) : null,
+        databaseId,
+      );
+      if (!refreshed.ok) {
+        if (!target.att.grantRevokedNotified) {
+          target.att.grantRevokedNotified = true;
+          target.ws.serializeAttachment(target.att);
+          this.sendWsFrame(target.ws, {
+            op: "error",
+            code: refreshed.error.code,
+            message: refreshed.error.message,
+            hint: refreshed.error.hint,
+          });
+        }
+        return null;
+      }
+      if (refreshed.changed) {
+        this.updateSocketAuthSync(target.att.socketId, refreshed.auth);
+      }
+      if (target.att.grantRevokedNotified) {
+        target.att.grantRevokedNotified = false;
+        target.ws.serializeAttachment(target.att);
+      }
+      return this.hydrateAuth(refreshed.auth);
+    };
+
+    const deliverLiveEvent = async (opts: {
+      target: { ws: WebSocket; att: WsAttachment };
+      socketId: string;
+      subId: string;
+      maxEventsPerSec: number;
+      subAuth: AuthContext;
+      seq: number;
+      event: LiveQueryEventType;
+      payloadRecord: RecordEnvelope;
+      previousRecord?: RecordEnvelope;
+      clientMutationId?: string;
+    }): Promise<boolean> => {
+      const rateKey = `${opts.socketId}:${opts.subId}`;
+      const maxPerSec = Math.max(1, opts.maxEventsPerSec || DEFAULT_SUB_MAX_EVENTS_PER_SEC);
+      let rate = this.subRateState.get(rateKey);
+      if (!rate) {
+        rate = {
+          windowStartMs: nowMs,
+          sentInWindow: 0,
+          skippedInWindow: 0,
+          reportedSkipped: 0,
+          lastSkippedSeq: 0,
+        };
+        this.subRateState.set(rateKey, rate);
+      } else if (nowMs - rate.windowStartMs >= SUB_RATE_WINDOW_MS) {
+        const unreported = rate.skippedInWindow - rate.reportedSkipped;
+        if (unreported > 0) {
+          this.sendWsFrame(opts.target.ws, {
+            op: "overflow",
+            subId: opts.subId,
+            seq: rate.lastSkippedSeq,
+            skipped: unreported,
+            reason: "rate_limit",
+            code: "SUBSCRIPTION_OVERFLOW",
+            message: `Skipped ${unreported} update(s) because subscription exceeded ${maxPerSec} events/s. Resync required.`,
+            resyncRequired: true,
+          });
+        }
+        rate.windowStartMs = nowMs;
+        rate.sentInWindow = 0;
+        rate.skippedInWindow = 0;
+        rate.reportedSkipped = 0;
+        rate.lastSkippedSeq = 0;
+      }
+
+      if (rate.sentInWindow >= maxPerSec) {
+        rate.skippedInWindow += 1;
+        rate.lastSkippedSeq = opts.seq;
+        const existingOv = batchOverflow.get(rateKey);
+        if (existingOv) {
+          existingOv.skippedInBatch += 1;
+          existingOv.lastSeq = opts.seq;
+        } else {
+          batchOverflow.set(rateKey, {
+            ws: opts.target.ws,
+            subId: opts.subId,
+            maxPerSec,
+            skippedInBatch: 1,
+            lastSeq: opts.seq,
+          });
+        }
+        return false;
+      }
+
+      const record = await this.expandRecordAssets(opts.payloadRecord, opts.subAuth, opts.target.att.origin);
+      rate.sentInWindow += 1;
+      const eventFrame: LiveQueryServerFrame = {
+        op: "event",
+        subId: opts.subId,
+        seq: opts.seq,
+        event: opts.event,
+        record,
+        ...(opts.event === "update" && opts.previousRecord ? { previous: opts.previousRecord } : {}),
+        ...(opts.clientMutationId ? { clientMutationId: opts.clientMutationId } : {}),
+      };
+      const pending = this.pendingSnapshots.get(rateKey);
+      if (!pending) {
+        this.sendWsFrame(opts.target.ws, eventFrame);
+      } else if (opts.seq > pending.seq) {
+        // Sent after the snapshot, in order; changes already in the snapshot are dropped.
+        pending.frames.push(eventFrame);
+      }
+      this.chargeUsageSync(opts.subAuth, "rt.event", 1);
+      return true;
+    };
+
     for (const change of changes) {
       const { collectionPath, collectionName, seq, before, after } = change;
       const targetPath = after?.path ?? before?.path ?? "";
@@ -6584,8 +7417,6 @@ export class DatabaseDO extends DurableObject<Env> {
         )
         .toArray();
 
-      if (subs.length === 0) continue;
-
       // Deduplicate `where` matching once per unique queryHash (it covers collection + where only).
       const filterByQueryHash = new Map<string, { matchedBefore: boolean; matchedAfter: boolean }>();
 
@@ -6610,136 +7441,186 @@ export class DatabaseDO extends DurableObject<Env> {
           };
           filterByQueryHash.set(sub.query_hash, subFilter);
         }
-        if (!subFilter.matchedBefore && !subFilter.matchedAfter) continue;
+        const wasMember = !filter?.replay && this.isLiveSubMemberSync(sub.socket_id, sub.sub_id, targetPath);
+        if (!wasMember && !subFilter.matchedBefore && !subFilter.matchedAfter) continue;
 
-        const rawSubAuth = this.socketAuth(target.att);
-        if (!rawSubAuth) continue;
-        if (this.isAuthExpired(rawSubAuth, nowMs)) {
-          if (!target.att.authExpiredNotified) {
-            target.att.authExpiredNotified = true;
-            target.ws.serializeAttachment(target.att);
-            this.sendWsFrame(target.ws, {
-              op: "error",
-              code: "TOKEN_EXPIRED",
-              message:
-                "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
-            });
-          }
-          continue;
-        }
-        const refreshed = this.applyFreshMember(
-          rawSubAuth,
-          rawSubAuth.uid ? (memberByUid.get(rawSubAuth.uid) ?? null) : null,
-          databaseId,
-        );
-        if (!refreshed.ok) {
-          if (!target.att.grantRevokedNotified) {
-            target.att.grantRevokedNotified = true;
-            target.ws.serializeAttachment(target.att);
-            this.sendWsFrame(target.ws, {
-              op: "error",
-              code: refreshed.error.code,
-              message: refreshed.error.message,
-              hint: refreshed.error.hint,
-            });
-          }
-          continue;
-        }
-        if (refreshed.changed) {
-          this.updateSocketAuthSync(target.att.socketId, refreshed.auth);
-        }
-        if (target.att.grantRevokedNotified) {
-          target.att.grantRevokedNotified = false;
-          target.ws.serializeAttachment(target.att);
-        }
-        const subAuth = this.hydrateAuth(refreshed.auth);
+        const subAuth = resolveLiveSubAuth(target);
+        if (!subAuth) continue;
+
         // A document belongs to a listener only while it matches the filter AND satisfies `allow list`
         // for that subscriber (with its own `request.query`); losing either makes it `leave`
         // without revealing the new contents.
         const query = { limit: clampQueryLimit(parsed.limit ?? 50), orderBy: parsed.orderBy };
+        const depPaths = new Set<string>();
+        const onRead = (depPath: string) => {
+          depPaths.add(depPath);
+        };
         const readable = (rec: RecordEnvelope) =>
           // The active rules as of this event (a rules change can land while earlier events expand).
-          this.rulesForPath(rec.path).authorize({ method: "list", path: rec.path, auth: subAuth, resource: rec, query })
-            .allowed;
-        const inBefore = subFilter.matchedBefore && readable(before!);
-        const inAfter = subFilter.matchedAfter && readable(after!);
+          this.rulesForPath(rec.path).authorize({
+            method: "list",
+            path: rec.path,
+            auth: subAuth,
+            resource: rec,
+            query,
+            onRead,
+          }).allowed;
+        const inBefore = before !== null && (wasMember || (subFilter.matchedBefore && readable(before)));
+        const inAfter = after !== null && subFilter.matchedAfter && readable(after);
+        if (depPaths.size > 0) {
+          this.recordLiveSubDepsSync(sub.socket_id, sub.sub_id, depPaths);
+        }
         const event = classifyMembershipChange(before, after, inBefore, inAfter);
         if (!event) continue;
 
-        // Per-subscription rolling 1-second rate limiter & overflow detector
-        const rateKey = `${sub.socket_id}:${sub.sub_id}`;
-        const maxPerSec = Math.max(1, sub.max_events_per_sec || DEFAULT_SUB_MAX_EVENTS_PER_SEC);
-        let rate = this.subRateState.get(rateKey);
-        if (!rate) {
-          rate = {
-            windowStartMs: nowMs,
-            sentInWindow: 0,
-            skippedInWindow: 0,
-            reportedSkipped: 0,
-            lastSkippedSeq: 0,
-          };
-          this.subRateState.set(rateKey, rate);
-        } else if (nowMs - rate.windowStartMs >= SUB_RATE_WINDOW_MS) {
-          // Flush any unreported skipped count from the prior window before rolling over
-          const unreported = rate.skippedInWindow - rate.reportedSkipped;
-          if (unreported > 0) {
-            this.sendWsFrame(target.ws, {
-              op: "overflow",
-              subId: sub.sub_id,
-              seq: rate.lastSkippedSeq,
-              skipped: unreported,
-              reason: "rate_limit",
-              code: "SUBSCRIPTION_OVERFLOW",
-              message: `Skipped ${unreported} update(s) because subscription exceeded ${maxPerSec} events/s. Resync required.`,
-              resyncRequired: true,
-            });
-          }
-          rate.windowStartMs = nowMs;
-          rate.sentInWindow = 0;
-          rate.skippedInWindow = 0;
-          rate.reportedSkipped = 0;
-          rate.lastSkippedSeq = 0;
-        }
-
-        if (rate.sentInWindow >= maxPerSec) {
-          rate.skippedInWindow += 1;
-          rate.lastSkippedSeq = seq;
-          const existingOv = batchOverflow.get(rateKey);
-          if (existingOv) {
-            existingOv.skippedInBatch += 1;
-            existingOv.lastSeq = seq;
-          } else {
-            batchOverflow.set(rateKey, {
-              ws: target.ws,
-              subId: sub.sub_id,
-              maxPerSec,
-              skippedInBatch: 1,
-              lastSeq: seq,
-            });
-          }
-          continue;
-        }
-
-        const record = await this.expandRecordAssets(inAfter ? after! : before!, subAuth, target.att.origin);
-
-        rate.sentInWindow += 1;
-        const eventFrame: LiveQueryServerFrame = {
-          op: "event",
+        const delivered = await deliverLiveEvent({
+          target,
+          socketId: sub.socket_id,
           subId: sub.sub_id,
+          maxEventsPerSec: sub.max_events_per_sec,
+          subAuth,
           seq,
           event,
-          record,
-          ...(event === "update" ? { previous: before! } : {}),
-          ...(change.clientMutationId ? { clientMutationId: change.clientMutationId } : {}),
-        };
-        const pending = this.pendingSnapshots.get(rateKey);
-        if (!pending) {
-          this.sendWsFrame(target.ws, eventFrame);
-        } else if (seq > pending.seq) {
-          // Sent after the snapshot, in order; changes already in the snapshot are dropped.
-          pending.frames.push(eventFrame);
+          payloadRecord: inAfter ? after! : before!,
+          previousRecord: event === "update" ? before! : undefined,
+          clientMutationId: change.clientMutationId,
+        });
+        if (delivered && !filter?.replay) {
+          if (event === "create" || event === "enter") {
+            this.setLiveSubMemberSync(sub.socket_id, sub.sub_id, targetPath, true);
+          } else if (event === "delete" || event === "leave") {
+            this.setLiveSubMemberSync(sub.socket_id, sub.sub_id, targetPath, false);
+          }
         }
-        this.chargeUsageSync(subAuth, "rt.event", 1);
+      }
+
+      // #16267: Re-evaluate any subscription whose Security Rules called get()/exists() on `targetPath`
+      // so related-record changes (e.g. removing or adding a room membership doc) emit `leave`/`enter`.
+      if (!filter?.replay && targetPath) {
+        const depSubs = this.ctx.storage.sql
+          .exec<{
+            socket_id: string;
+            sub_id: string;
+            collection_path: string;
+            collection_group: number;
+            recursive: number;
+            max_events_per_sec: number;
+            filter_json: string;
+            after_seq: number;
+          }>(
+            `SELECT s.socket_id, s.sub_id, s.collection_path, s.collection_group, s.recursive,
+                    s.max_events_per_sec, s.filter_json, s.after_seq
+             FROM _live_sub_deps d
+             INNER JOIN _live_subscriptions s
+               ON s.socket_id = d.socket_id AND s.sub_id = d.sub_id
+             WHERE d.dep_path = ?`,
+            targetPath,
+          )
+          .toArray();
+
+        for (const depSub of depSubs) {
+          if (filter?.onlySocketId && depSub.socket_id !== filter.onlySocketId) continue;
+          if (filter?.onlySubId && depSub.sub_id !== filter.onlySubId) continue;
+          if (seq <= depSub.after_seq) continue;
+
+          const target = socketById.get(depSub.socket_id);
+          if (!target) continue;
+          const subAuth = resolveLiveSubAuth(target);
+          if (!subAuth) continue;
+
+          const parsed = JSON.parse(depSub.filter_json) as {
+            where?: QueryWhere;
+            orderBy?: OrderByClause[];
+            limit?: number;
+          };
+          const query = { limit: clampQueryLimit(parsed.limit ?? 50), orderBy: parsed.orderBy };
+          const newDeps = new Set<string>();
+          const onRead = (depPath: string) => {
+            newDeps.add(depPath);
+          };
+
+          const memberRows = this.ctx.storage.sql
+            .exec<{ record_path: string }>(
+              "SELECT record_path FROM _live_sub_members WHERE socket_id = ? AND sub_id = ?",
+              depSub.socket_id,
+              depSub.sub_id,
+            )
+            .toArray();
+          const memberPaths = new Set(memberRows.map((r) => r.record_path));
+
+          // 1) Check already-delivered records: emit `leave` for any that are no longer readable.
+          for (const recPath of memberPaths) {
+            if (recPath === targetPath) continue;
+            const rec = this.getRecordSync(recPath);
+            if (!rec) {
+              this.setLiveSubMemberSync(depSub.socket_id, depSub.sub_id, recPath, false);
+              continue;
+            }
+            const allowed = this.rulesForPath(rec.path).authorize({
+              method: "list",
+              path: rec.path,
+              auth: subAuth,
+              resource: rec,
+              query,
+              onRead,
+            }).allowed;
+            if (!allowed) {
+              const delivered = await deliverLiveEvent({
+                target,
+                socketId: depSub.socket_id,
+                subId: depSub.sub_id,
+                maxEventsPerSec: depSub.max_events_per_sec,
+                subAuth,
+                seq,
+                event: "leave",
+                payloadRecord: rec,
+                clientMutationId: change.clientMutationId,
+              });
+              if (delivered) {
+                this.setLiveSubMemberSync(depSub.socket_id, depSub.sub_id, recPath, false);
+                memberPaths.delete(recPath);
+              }
+            }
+          }
+
+          // 2) Check scope records not yet delivered: emit `enter` for any that just became readable.
+          const candidates = this.listCandidateRecordsForSubSync(depSub);
+          let enteredCount = 0;
+          for (const rec of candidates) {
+            if (rec.path === targetPath || memberPaths.has(rec.path)) continue;
+            if (!matchesWhere(rec, parsed.where)) continue;
+            const allowed = this.rulesForPath(rec.path).authorize({
+              method: "list",
+              path: rec.path,
+              auth: subAuth,
+              resource: rec,
+              query,
+              onRead,
+            }).allowed;
+            if (!allowed) continue;
+            if (memberPaths.size + enteredCount >= query.limit) break;
+            const delivered = await deliverLiveEvent({
+              target,
+              socketId: depSub.socket_id,
+              subId: depSub.sub_id,
+              maxEventsPerSec: depSub.max_events_per_sec,
+              subAuth,
+              seq,
+              event: "enter",
+              payloadRecord: rec,
+              clientMutationId: change.clientMutationId,
+            });
+            if (delivered) {
+              this.setLiveSubMemberSync(depSub.socket_id, depSub.sub_id, rec.path, true);
+              memberPaths.add(rec.path);
+              enteredCount += 1;
+            }
+          }
+
+          if (newDeps.size > 0) {
+            this.recordLiveSubDepsSync(depSub.socket_id, depSub.sub_id, newDeps);
+          }
+        }
       }
     }
 

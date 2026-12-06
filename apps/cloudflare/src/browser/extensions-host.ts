@@ -201,7 +201,7 @@ export function mountExtensionsHost(opts: {
     :host {
       all: initial; display: inline-flex; align-items: center; gap: 6px;
       font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
-      font-size: 12px; color: #f4f4f8;
+      font-size: 12px; color: var(--foreground, #f4f4f8);
     }
     :host([data-floating="1"]) {
       position: fixed; top: 12px; right: 12px; z-index: 2147483001;
@@ -215,16 +215,19 @@ export function mountExtensionsHost(opts: {
     }
     .btn {
       all: unset; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
-      border-radius: 999px; background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.12); color: #e4e6f2; font-family: inherit;
+      border-radius: 999px; background: color-mix(in oklch, var(--foreground, #ffffff) 6%, transparent);
+      border: 1px solid var(--border, rgba(255, 255, 255, 0.12)); color: var(--foreground, #e4e6f2); font-family: inherit;
       font-size: 12px; font-weight: 500; cursor: pointer; user-select: none;
       transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
     }
-    .btn:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.24); }
+    .btn:hover {
+      background: color-mix(in oklch, var(--foreground, #ffffff) 12%, transparent);
+      border-color: color-mix(in oklch, var(--foreground, #ffffff) 24%, transparent);
+    }
     .btn.active {
-      background: color-mix(in oklch, var(--primary, #f472b6) 24%, transparent);
-      border-color: color-mix(in oklch, var(--primary, #f472b6) 65%, transparent);
-      color: #ffffff;
+      background: color-mix(in oklch, var(--primary, #f472b6) 20%, transparent);
+      border-color: color-mix(in oklch, var(--primary, #f472b6) 60%, transparent);
+      color: var(--foreground, #ffffff);
     }
     :host([data-floating="1"]) .btn {
       padding: 6px 11px; border-radius: min(var(--radius, 0.625rem), 999px);
@@ -246,7 +249,8 @@ export function mountExtensionsHost(opts: {
       font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
     }
     .badge.zero {
-      background: rgba(255, 255, 255, 0.12); color: rgba(255, 255, 255, 0.62);
+      background: var(--muted, rgba(255, 255, 255, 0.12));
+      color: var(--muted-foreground, rgba(255, 255, 255, 0.62));
     }
     :host([data-floating="1"]) .badge.zero {
       background: var(--muted, oklch(0.22 0.018 264));

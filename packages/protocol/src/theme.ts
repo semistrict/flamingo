@@ -3,9 +3,10 @@ import { z } from "zod";
 export type ThemeAppearance = "dark" | "light" | "system";
 export type PageThemeMode = "inherit" | "flamingo" | "none";
 
-export const MAX_ORG_THEME_CUSTOM_CSS_BYTES = 32 * 1024;
+export const MAX_ORG_THEME_CUSTOM_CSS_BYTES = 64 * 1024;
 export const MAX_ORG_THEME_GUIDELINES_CHARS = 4_000;
 export const MAX_ORG_THEME_GOOGLE_FONTS = 6;
+export const MAX_ORG_THEME_STYLESHEETS = 6;
 
 /** CSS variable names injected onto `:root` for every hosted site (`flamingo:pages`). */
 export const THEME_COLOR_TOKENS = {
@@ -140,6 +141,18 @@ export const SITE_THEME_GUIDE = [
 const UNSAFE_CSS_VALUE_RE = /[;{}<>\\\r\n]|\/\*|\*\/|url\s*\(|expression\s*\(/i;
 const SAFE_RADIUS_RE = /^(?:0|(?:0?\.[0-9]+|[0-9]+(?:\.[0-9]+)?)(?:px|rem|em|%))$/;
 const GOOGLE_FONT_SPEC_RE = /^[A-Za-z0-9 +:@;,._-]{1,120}$/;
+const NPM_STYLESHEET_PATH_RE =
+  /^\/npm\/(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*@[\w.^~+-]+\/[\w@.+~-][\w@./+~-]*\.css$/i;
+
+const NpmStylesheetPathSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(256)
+  .refine(
+    (v) => NPM_STYLESHEET_PATH_RE.test(v) && !v.includes("..") && !v.includes("//"),
+    "Stylesheet must be a version-pinned /npm/<pkg>@<ver>/<file>.css path (e.g. '/npm/@scope/tokens@1.0.0/tokens.css').",
+  );
 
 const CssColorSchema = z
   .string()
@@ -207,6 +220,7 @@ export const OrgThemeInputSchema = z
       .max(32)
       .refine((v) => SAFE_RADIUS_RE.test(v), "radius must be a CSS length such as '0.625rem', '8px', or '0'.")
       .optional(),
+    stylesheets: z.array(NpmStylesheetPathSchema).max(MAX_ORG_THEME_STYLESHEETS).optional(),
     customCss: CustomCssSchema.optional(),
     guidelines: z.string().trim().max(MAX_ORG_THEME_GUIDELINES_CHARS).optional(),
   })
@@ -235,6 +249,7 @@ export interface ResolvedOrgTheme {
     light: Record<string, string>;
   };
   fontsUrl: string | null;
+  stylesheets: string[];
   guidelines: string | null;
   guide: string;
 }
@@ -285,6 +300,7 @@ export function resolveOrgTheme(record: OrgThemeRecord | null): ResolvedOrgTheme
       light: buildVariables(FLAMINGO_DEFAULT_LIGHT_COLORS, config?.colors, config?.lightColors, config),
     },
     fontsUrl: googleFontsUrlForTheme(config),
+    stylesheets: config?.stylesheets ? [...config.stylesheets] : [],
     guidelines: config?.guidelines?.trim() ? config.guidelines.trim() : null,
     guide: SITE_THEME_GUIDE,
   };
@@ -299,14 +315,105 @@ export const SITE_THEME_BASE_CSS =
   ":where(:focus-visible){outline:2px solid var(--ring);outline-offset:2px}";
 
 function formatRootRule(
-  colorScheme: "dark" | "light",
+  colorScheme: "dark" | "light" | null,
   variables: Record<string, string>,
   selector = ":root",
 ): string {
   const decls = Object.entries(variables)
     .map(([k, v]) => `${k}:${v};`)
     .join("");
-  return `${selector}{color-scheme:${colorScheme};${decls}}`;
+  const scheme = colorScheme ? `color-scheme:${colorScheme};` : "";
+  return `${selector}{${scheme}${decls}}`;
+}
+
+function buildExplicitColorOverrides(overrides: ThemeColorOverrides | undefined): Record<string, string> {
+  if (!overrides) return {};
+  const vars: Record<string, string> = {};
+  for (const [key, cssName] of Object.entries(THEME_COLOR_TOKENS) as Array<[ThemeColorKey, string]>) {
+    const val = overrides[key];
+    if (val !== undefined) vars[cssName] = val;
+  }
+  if (overrides.primary) {
+    if (!overrides.ring) vars["--ring"] = overrides.primary;
+    if (!overrides.chart1) vars["--chart-1"] = overrides.primary;
+  }
+  return vars;
+}
+
+function renderThemeVariablesCss(resolved: ResolvedOrgTheme, theme: OrgThemeInput | null): string {
+  const defaultDark = buildVariables(FLAMINGO_DEFAULT_DARK_COLORS, undefined, undefined, null);
+  const defaultLight = buildVariables(FLAMINGO_DEFAULT_LIGHT_COLORS, undefined, undefined, null);
+  // Base Flamingo defaults use zero-specificity `:where(...)` selectors so org token stylesheets
+  // (`/npm/.../*.css`) and `customCss` (`:root { --primary: ... }`) always win — even when the
+  // shell sets `data-flamingo-appearance="dark"|"light"` on `<html>`.
+  let css: string;
+  if (resolved.appearance === "light") {
+    css = formatRootRule("light", defaultLight, ":where(:root)");
+  } else if (resolved.appearance === "dark") {
+    css = formatRootRule("dark", defaultDark, ":where(:root)");
+  } else {
+    css =
+      formatRootRule("dark", defaultDark, ":where(:root)") +
+      `@media (prefers-color-scheme: light){${formatRootRule("light", defaultLight, ':where(:root:not([data-flamingo-appearance="dark"]))')}}` +
+      formatRootRule("light", defaultLight, ':where(:root[data-flamingo-appearance="light"])') +
+      formatRootRule("dark", defaultDark, ':where(:root[data-flamingo-appearance="dark"])');
+  }
+
+  if (!theme) return css;
+
+  const shared: Record<string, string> = buildExplicitColorOverrides(theme.colors);
+  if (theme.radius) shared["--radius"] = theme.radius;
+  if (theme.fonts?.sans) shared["--font-sans"] = theme.fonts.sans;
+  if (theme.fonts?.mono) shared["--font-mono"] = theme.fonts.mono;
+  const darkOnly = buildExplicitColorOverrides(theme.darkColors);
+  const lightOnly = buildExplicitColorOverrides(theme.lightColors);
+
+  if (resolved.appearance === "light") {
+    const merged = { ...shared, ...lightOnly };
+    if (Object.keys(merged).length > 0) css += formatRootRule(null, merged, ":root");
+  } else if (resolved.appearance === "dark") {
+    const merged = { ...shared, ...darkOnly };
+    if (Object.keys(merged).length > 0) css += formatRootRule(null, merged, ":root");
+  } else {
+    if (Object.keys(shared).length > 0) css += formatRootRule(null, shared, ":root");
+    if (Object.keys(darkOnly).length > 0) {
+      css += formatRootRule(null, darkOnly, ":root");
+      css += formatRootRule(null, darkOnly, ':root[data-flamingo-appearance="dark"]');
+    }
+    if (Object.keys(lightOnly).length > 0) {
+      css += `@media (prefers-color-scheme: light){${formatRootRule(null, lightOnly, ':root:not([data-flamingo-appearance="dark"])')}}`;
+      css += formatRootRule(null, lightOnly, ':root[data-flamingo-appearance="light"]');
+    }
+  }
+  return css;
+}
+
+const SAFE_CUSTOM_PROP_RE = /^--[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * Extract only safe `--*` custom property declarations from top-level `:root` blocks in `customCss`
+ * so the authenticated outer shell chrome inherits token-only `customCss` themes without ever
+ * running arbitrary page CSS rules in the shell.
+ */
+function extractSafeRootCustomPropsFromCss(customCss: string | undefined): Record<string, string> {
+  if (!customCss) return {};
+  const stripped = customCss.replace(/\/\*[\s\S]*?\*\//g, "");
+  const vars: Record<string, string> = {};
+  const blockRe = /(?:^|[}\s]):root\s*\{([^{}]*)\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = blockRe.exec(stripped)) !== null) {
+    const body = match[1] ?? "";
+    for (const part of body.split(";")) {
+      const colon = part.indexOf(":");
+      if (colon <= 0) continue;
+      const name = part.slice(0, colon).trim();
+      const val = part.slice(colon + 1).trim();
+      if (!SAFE_CUSTOM_PROP_RE.test(name)) continue;
+      if (!val || val.length > 200 || UNSAFE_CSS_VALUE_RE.test(val)) continue;
+      vars[name] = val;
+    }
+  }
+  return vars;
 }
 
 /** Neutralize any accidental `</style` sequence before embedding CSS inside a `<style>` element. */
@@ -314,24 +421,24 @@ function safeInlineStyleCss(css: string): string {
   return css.replace(/<\/style/gi, "<\\/style");
 }
 
+function renderThemeStylesheetLinks(theme: OrgThemeInput | null): string[] {
+  const parts: string[] = [];
+  const fontsUrl = googleFontsUrlForTheme(theme);
+  if (fontsUrl) {
+    parts.push(`<link rel="stylesheet" href="${fontsUrl}">`);
+  }
+  for (const sheet of theme?.stylesheets ?? []) {
+    parts.push(`<link rel="stylesheet" href="${sheet}">`);
+  }
+  return parts;
+}
+
 /** Render the `<style>` CSS body for a hosted site page. */
 export function renderSiteThemeCss(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): string {
   if (mode === "none") return "";
   const effectiveRecord = mode === "flamingo" ? null : record;
   const resolved = resolveOrgTheme(effectiveRecord);
-  let css: string;
-  if (resolved.appearance === "light") {
-    css = `${formatRootRule("light", resolved.variables.light)}${SITE_THEME_BASE_CSS}`;
-  } else if (resolved.appearance === "dark") {
-    css = `${formatRootRule("dark", resolved.variables.dark)}${SITE_THEME_BASE_CSS}`;
-  } else {
-    css =
-      formatRootRule("dark", resolved.variables.dark) +
-      `@media (prefers-color-scheme: light){${formatRootRule("light", resolved.variables.light, ':root:not([data-flamingo-appearance="dark"])')}}` +
-      formatRootRule("light", resolved.variables.light, ':root[data-flamingo-appearance="light"]') +
-      formatRootRule("dark", resolved.variables.dark, ':root[data-flamingo-appearance="dark"]') +
-      SITE_THEME_BASE_CSS;
-  }
+  let css = `${renderThemeVariablesCss(resolved, effectiveRecord?.theme ?? null)}${SITE_THEME_BASE_CSS}`;
   const customCss = effectiveRecord?.theme.customCss?.trim();
   if (customCss) {
     css += `\n${safeInlineStyleCss(customCss)}`;
@@ -339,46 +446,31 @@ export function renderSiteThemeCss(record: OrgThemeRecord | null, mode: PageThem
   return css;
 }
 
-/** Render `<link>` (optional Google Fonts) + `<style id="flamingo-theme">` for injection into `<head>`. */
+/** Render `<link>` (Google Fonts + org `/npm/` token sheets) + `<style id="flamingo-theme">` for `<head>`. */
 export function renderSiteThemeHeadMarkup(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): string {
   if (mode === "none") return "";
   const effectiveRecord = mode === "flamingo" ? null : record;
   const css = renderSiteThemeCss(effectiveRecord, mode);
   if (!css) return "";
-  const fontsUrl = googleFontsUrlForTheme(effectiveRecord?.theme ?? null);
-  const parts: string[] = [];
-  if (fontsUrl) {
-    parts.push(`<link rel="stylesheet" href="${fontsUrl}">`);
-  }
+  const parts = renderThemeStylesheetLinks(effectiveRecord?.theme ?? null);
   parts.push(`<style id="flamingo-theme">${css}</style>`);
   return parts.join("");
 }
 
 /**
- * Render `:root` CSS variables and optional Google Fonts `<link>` for the outer Flamingo shell
- * (`/sites/...`) so built-in overlays such as Comments inherit the org's custom theme tokens
- * without executing untrusted page `customCss` in the authenticated shell.
+ * Render `:root` CSS variables, Google Fonts, and org `/npm/` token stylesheets for the outer
+ * Flamingo shell (`/sites/...`) so the top bar and built-in overlays inherit the org's theme
+ * without executing arbitrary page `customCss` rules in the authenticated shell.
  */
 export function renderShellThemeHeadMarkup(record: OrgThemeRecord | null, mode: PageThemeMode = "inherit"): string {
   const effectiveRecord = mode === "flamingo" ? null : record;
   const resolved = resolveOrgTheme(effectiveRecord);
-  let css: string;
-  if (resolved.appearance === "light") {
-    css = formatRootRule("light", resolved.variables.light);
-  } else if (resolved.appearance === "dark") {
-    css = formatRootRule("dark", resolved.variables.dark);
-  } else {
-    css =
-      formatRootRule("dark", resolved.variables.dark) +
-      `@media (prefers-color-scheme: light){${formatRootRule("light", resolved.variables.light, ':root:not([data-flamingo-appearance="dark"])')}}` +
-      formatRootRule("light", resolved.variables.light, ':root[data-flamingo-appearance="light"]') +
-      formatRootRule("dark", resolved.variables.dark, ':root[data-flamingo-appearance="dark"]');
+  let css = renderThemeVariablesCss(resolved, effectiveRecord?.theme ?? null);
+  const safeCustomRootVars = extractSafeRootCustomPropsFromCss(effectiveRecord?.theme.customCss);
+  if (Object.keys(safeCustomRootVars).length > 0) {
+    css += formatRootRule(null, safeCustomRootVars, ":root");
   }
-  const fontsUrl = googleFontsUrlForTheme(effectiveRecord?.theme ?? null);
-  const parts: string[] = [];
-  if (fontsUrl) {
-    parts.push(`<link rel="stylesheet" href="${fontsUrl}">`);
-  }
+  const parts = renderThemeStylesheetLinks(effectiveRecord?.theme ?? null);
   parts.push(`<style id="flamingo-shell-theme">${css}</style>`);
   return parts.join("");
 }

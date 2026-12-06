@@ -332,7 +332,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     ]);
     // Standalone HTML served with sandbox CSP and Flamingo's dark/light theme variables.
     const docRes = st.responded.get("https://flamingo.test/__flamingo/preview");
-    expect(docRes?.body).toContain('<style id="flamingo-theme">:root{color-scheme:dark;');
+    expect(docRes?.body).toContain('<style id="flamingo-theme">:where(:root){color-scheme:dark;');
     expect(docRes?.body).toContain("<h1>Hello</h1>");
     expect(docRes?.headers["Content-Security-Policy"]).toContain("sandbox allow-scripts allow-forms allow-modals");
     expect(docRes?.headers["Content-Security-Policy"]).toContain("connect-src 'none'");
@@ -504,7 +504,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     const st = lightFake.state();
     expect(st.mediaFeatures).toEqual([[{ name: "prefers-color-scheme", value: "light" }]]);
     expect(st.responded.get("https://flamingo.test/__flamingo/preview")?.body).toContain(
-      '<style id="flamingo-theme">:root{color-scheme:light;',
+      '<style id="flamingo-theme">:where(:root){color-scheme:light;',
     );
     expect(st.responded.get("https://flamingo.test/favicon.ico")?.status).toBe(204);
     expect(lightResult.colorScheme).toBe("light");

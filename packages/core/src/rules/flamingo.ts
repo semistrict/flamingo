@@ -169,6 +169,12 @@ export interface AuthorizeInput {
   time?: Date;
   /** When true (used by `rules_test`), attach failing sub-condition/function checks to evaluations. */
   trace?: boolean;
+  /** Pre-batch snapshots for paths mutated in the same atomic batch (read by `get()`/`exists()`). */
+  batchBefore?: ReadonlyMap<string, RulesDocument | null>;
+  /** Post-batch images for every path mutated in the same atomic batch (read by `getAfter()`/`existsAfter()`). */
+  batchAfter?: ReadonlyMap<string, RulesDocument | null>;
+  /** Optional observer invoked for every document path read via `get()`/`exists()`. */
+  onRead?: (docPath: string) => void;
 }
 
 export interface AuthorizeResult {
@@ -221,6 +227,7 @@ export class DatabaseRules {
     span?: QuerySpan;
     documents: readonly RulesDocument[];
     query: AuthorizeInput["query"];
+    onRead?: (docPath: string) => void;
   }): void {
     if (!isAuthenticatedOrgMember(input.auth)) {
       throw ruleDenied({ method: "list", path: input.scope, auth: input.auth }, []);
@@ -237,7 +244,7 @@ export class DatabaseRules {
     const access = new DocumentAccess();
     for (const doc of input.documents) {
       const decision = this.evaluate(
-        { method: "list", path: doc.path, auth: input.auth, resource: doc, query: input.query },
+        { method: "list", path: doc.path, auth: input.auth, resource: doc, query: input.query, onRead: input.onRead },
         access,
       );
       if (!decision.allowed) {
@@ -256,6 +263,7 @@ export class DatabaseRules {
           auth: input.auth,
           resource: null,
           query: input.query,
+          onRead: input.onRead,
         },
         access,
       );
@@ -268,7 +276,7 @@ export class DatabaseRules {
         this.compiled,
         input.span ?? { kind: "subtree", prefix: "*" },
         { auth: authToRulesValue(input.auth), time: RulesTimestamp.fromMillis(Date.now()), query: rulesQuery(input.query) },
-        this.reader(null, null, null),
+        this.reader(null, null, null, { onRead: input.onRead }),
         access,
       );
       if (!couldAdmitSomeDocument(decision)) throw denied(input.scope, decision.evaluations);
@@ -292,7 +300,11 @@ export class DatabaseRules {
             })
         : null;
     const query = input.method === "list" ? rulesQuery(input.query) : undefined;
-    const reader = this.reader(input.path, input.method, requestResource);
+    const reader = this.reader(input.path, input.method, requestResource, {
+      batchBefore: input.batchBefore,
+      batchAfter: input.batchAfter,
+      onRead: input.onRead,
+    });
 
     return evaluateRules(
       this.compiled,
@@ -311,14 +323,37 @@ export class DatabaseRules {
     );
   }
 
-  /** Reads documents for `get()`/`exists()`; `getAfter()` of the request's own path sees the write. */
-  private reader(path: string | null, method: RuleMethod | null, requestResource: RulesValue): DocumentReader {
+  /**
+   * Reads documents for `get()`/`exists()` and `getAfter()`/`existsAfter()`:
+   * - `after === true` sees the full post-batch state (`batchAfter`) or this request's own write.
+   * - `after === false` sees the pre-batch state (`batchBefore`) or current storage.
+   */
+  private reader(
+    path: string | null,
+    method: RuleMethod | null,
+    requestResource: RulesValue,
+    opts?: {
+      batchBefore?: ReadonlyMap<string, RulesDocument | null>;
+      batchAfter?: ReadonlyMap<string, RulesDocument | null>;
+      onRead?: (docPath: string) => void;
+    },
+  ): DocumentReader {
     return {
       read: (target: RulesPath, after: boolean, pos: RulesSourcePos | undefined) => {
         const docPath = this.toDocumentPath(target, pos);
-        if (after && docPath === path) {
-          if (method === "delete") return null;
-          if (requestResource) return requestResource;
+        opts?.onRead?.(docPath);
+        if (after) {
+          if (opts?.batchAfter?.has(docPath)) {
+            const staged = opts.batchAfter.get(docPath);
+            return staged ? documentToRulesValue(staged) : null;
+          }
+          if (docPath === path) {
+            if (method === "delete") return null;
+            if (requestResource) return requestResource;
+          }
+        } else if (opts?.batchBefore?.has(docPath)) {
+          const orig = opts.batchBefore.get(docPath);
+          return orig ? documentToRulesValue(orig) : null;
         }
         const doc = this.documents.get(docPath);
         return doc ? documentToRulesValue(doc) : null;

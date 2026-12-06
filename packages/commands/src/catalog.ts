@@ -86,7 +86,7 @@ export const FLAMINGO_COMMANDS = [
     name: "org_theme_set",
     title: "Set Organization Page Theme",
     description:
-      "Customize styling for all hosted pages (`flamingo:pages`) in this organization (appearance, `:root` color overrides, fonts/googleFonts, radius, optional customCss, and agent guidelines), or pass `theme: null` to reset to native Flamingo styling. Requires the organization `admin` role.",
+      "Customize styling for all hosted pages (`flamingo:pages`) in this organization (appearance, `:root` color overrides, fonts/googleFonts, radius, `/npm/<pkg>@<ver>/<file>.css` token stylesheets, optional customCss, and agent guidelines), or pass `theme: null` to reset to native Flamingo styling. Requires the organization `admin` role.",
     requiredScopes: ["org:manage"],
     input: z.object({
       theme: OrgThemeInputSchema.nullable(),

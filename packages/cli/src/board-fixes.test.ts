@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
@@ -78,6 +78,42 @@ function makeFakeBackend(calls: Array<{ tool: string; input: unknown }>): Flamin
         if (prop === "rolesSet") {
           const inp = input as { principalId: string; roles: string[] };
           return { principalId: inp.principalId, roles: inp.roles };
+        }
+        if (prop === "orgThemeSet") {
+          const inp = input as { theme: Record<string, unknown> | null };
+          return {
+            customized: inp.theme !== null,
+            version: 2,
+            updatedAt: "2026-12-06T00:00:00.000Z",
+            updatedBy: "usr_cli",
+            appearance: (inp.theme?.appearance as string) ?? "system",
+            config: inp.theme,
+            variables: { dark: {}, light: {} },
+            fontsUrl: null,
+            stylesheets: (inp.theme?.stylesheets as string[]) ?? [],
+            guidelines: (inp.theme?.guidelines as string) ?? null,
+            guide: "guide",
+          };
+        }
+        if (prop === "orgThemeGet") {
+          return {
+            customized: true,
+            version: 2,
+            updatedAt: "2026-12-06T00:00:00.000Z",
+            updatedBy: "usr_cli",
+            appearance: "system",
+            config: {
+              appearance: "system",
+              stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
+              customCss: ":root { --primary: #2563eb; }\n",
+              guidelines: "Use Macaw semantic tokens.",
+            },
+            variables: { dark: {}, light: {} },
+            fontsUrl: null,
+            stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
+            guidelines: "Use Macaw semantic tokens.",
+            guide: "guide",
+          };
         }
         if (prop === "recordsQuery") return { records: [], nextCursor: null };
         if (prop === "orgOverview") return { orgId: "tnt_cli", databases: [], folders: [] };
@@ -260,5 +296,68 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     expect(JSON.parse(c2.out.join("\n"))).toEqual({
       roles: [{ principalId: "usr_a", roles: ["approver"] }],
     });
+  });
+
+  it("#16596: flamingo theme push <dir> and theme pull <dir> manage file-based org themes with /npm/ token sheets", async () => {
+    const themeDir = join(tmp, "macaw-theme");
+    await mkdir(themeDir, { recursive: true });
+    await writeFile(
+      join(themeDir, "theme.jsonc"),
+      `// LangChain Macaw theme
+      {
+        "appearance": "system",
+        "stylesheets": ["/npm/@langchain/macaw@1.0.0/tokens.css"],
+        "colors": { "primary": "#2563eb" },
+      }`,
+    );
+    await writeFile(join(themeDir, "theme.css"), ":root { --radius: 6px; }\n");
+    await writeFile(join(themeDir, "guidelines.md"), "Use Macaw semantic tokens.\n");
+
+    const calls: Array<{ tool: string; input: unknown }> = [];
+    const transport = makeMemoryTransport(makeFakeBackend(calls));
+
+    // Offline --dry-run validates without calling server
+    const dry = captureIo(tmp);
+    expect(await runCli(["theme", "push", "macaw-theme", "--dry-run"], { io: dry.io, transport })).toBe(0);
+    expect(dry.err).toEqual([]);
+    expect(calls).toEqual([]);
+    const dryJson = JSON.parse(dry.out.join("\n")) as { dryRun: boolean; theme: Record<string, unknown> };
+    expect(dryJson.dryRun).toBe(true);
+    expect(dryJson.theme).toMatchObject({
+      appearance: "system",
+      stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
+      colors: { primary: "#2563eb" },
+      customCss: ":root { --radius: 6px; }\n",
+      guidelines: "Use Macaw semantic tokens.",
+    });
+
+    // Push applies theme via org_theme_set
+    const pushed = captureIo(tmp);
+    expect(await runCli(["theme", "push", "macaw-theme"], { io: pushed.io, transport })).toBe(0);
+    expect(pushed.err).toEqual([]);
+    expect(calls[0]).toEqual({
+      tool: "orgThemeSet",
+      input: {
+        theme: {
+          appearance: "system",
+          stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
+          colors: { primary: "#2563eb" },
+          customCss: ":root { --radius: 6px; }\n",
+          guidelines: "Use Macaw semantic tokens.",
+        },
+      },
+    });
+
+    // Pull splits theme back into theme.json, theme.css, and guidelines.md
+    const pullDir = join(tmp, "pulled-theme");
+    const pulled = captureIo(tmp);
+    expect(await runCli(["theme", "pull", pullDir], { io: pulled.io, transport })).toBe(0);
+    expect(pulled.err).toEqual([]);
+    expect(JSON.parse(await readFile(join(pullDir, "theme.json"), "utf8"))).toEqual({
+      appearance: "system",
+      stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
+    });
+    expect(await readFile(join(pullDir, "theme.css"), "utf8")).toBe(":root { --primary: #2563eb; }\n");
+    expect(await readFile(join(pullDir, "guidelines.md"), "utf8")).toBe("Use Macaw semantic tokens.\n");
   });
 });

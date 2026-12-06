@@ -576,4 +576,198 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       /RULE_DENIED/,
     );
   });
+
+  it("#16595 & #16596: shell chrome and sandbox pages honor org theme /npm/ stylesheets and customCss :root tokens", async () => {
+    const ctx = await bootstrapOrg("org-theme-chrome");
+    await ctx.orgStub.setOrgTheme(
+      {
+        appearance: "system",
+        stylesheets: ["/npm/@langchain/macaw@1.0.0/tokens.css"],
+        customCss: ":root { --primary: #0ea5e9; }\n.page-only-rule { border: 1px solid red; }",
+      },
+      ctx.ownerId,
+    );
+    await ctx.dbStub.createRecord(
+      ctx.ownerAuth,
+      "flamingo:pages",
+      {
+        route: "/",
+        contentType: "text/html; charset=utf-8",
+        body: "<!doctype html><html><head><title>Macaw Board</title></head><body><h1>Hello</h1></body></html>",
+      },
+      { id: "index" },
+    );
+
+    const shellRes = await SELF.fetch(`https://flamingo.test/sites/${ctx.orgId}/${ctx.databaseId}/`, {
+      headers: { Authorization: `Bearer ${ctx.memberKey}` },
+    });
+    expect(shellRes.status).toBe(200);
+    const shellHtml = await shellRes.text();
+    expect(shellHtml).toContain('<link rel="stylesheet" href="/npm/@langchain/macaw@1.0.0/tokens.css">');
+    expect(shellHtml).toContain("--primary:#0ea5e9;");
+    expect(shellHtml).not.toContain(".page-only-rule");
+    expect(shellHtml).toContain(':where(:root[data-flamingo-appearance="dark"])');
+
+    // Shell bundle uses org theme CSS variables rather than hardcoded Flamingo pink chrome styles
+    const shellScriptMatch = shellHtml.match(/<script src="(\/__flamingo\/shell[^"]+)"/);
+    expect(shellScriptMatch).not.toBeNull();
+    const shellJs = await (await SELF.fetch(`https://flamingo.test${shellScriptMatch![1]}`)).text();
+    expect(shellJs).toContain("var(--primary");
+    expect(shellJs).toContain("var(--background");
+
+    // Sandbox HTML also carries the /npm/ token stylesheet and zero-specificity defaults
+    const sandboxSrcMatch = shellHtml.match(/data-src="([^"]+)"/);
+    expect(sandboxSrcMatch).not.toBeNull();
+    const sandboxRes = await SELF.fetch(`https://flamingo.test${sandboxSrcMatch![1]}`);
+    expect(sandboxRes.status).toBe(200);
+    const sandboxHtml = await sandboxRes.text();
+    expect(sandboxHtml).toContain('<link rel="stylesheet" href="/npm/@langchain/macaw@1.0.0/tokens.css">');
+    expect(sandboxHtml).toContain(':where(:root[data-flamingo-appearance="dark"])');
+    expect(sandboxHtml).toContain(".page-only-rule");
+  });
+
+  it("#16086: atomic batch getAfter()/existsAfter() sees later writes in the same batch and rolls back on failure", async () => {
+    const ctx = await bootstrapOrg("batch-get-after");
+    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      rules: `
+        match /orders/{orderId} {
+          allow read: if request.auth != null;
+          allow create: if request.auth != null
+            && getAfter(/inventory/item_1).data.stock >= 0
+            && getAfter(/inventory/item_1).data.stock == get(/inventory/item_1).data.stock - 1;
+        }
+        match /inventory/{itemId} {
+          allow read: if request.auth != null;
+          allow update: if request.auth != null
+            && existsAfter(/orders/$(request.resource.data.lastOrderId))
+            && request.resource.data.stock >= 0;
+        }
+      `,
+    });
+    await ctx.dbStub.createRecord(
+      ctx.ownerAuth,
+      "inventory",
+      { stock: 5, lastOrderId: null },
+      { id: "item_1" },
+    );
+
+    // Companion update (`inventory/item_1`) FOLLOWS the guarded create (`orders/ord_1`)!
+    const batchRes = (await ctx.dbStub.batch(ctx.memberAuth, [
+      { op: "create", collection: "orders", id: "ord_1", data: { itemId: "item_1" } },
+      { op: "update", path: "inventory/item_1", data: { stock: 4, lastOrderId: "ord_1" } },
+    ])) as unknown as { results: unknown[] };
+    expect(batchRes.results).toHaveLength(2);
+    const inv = (await ctx.dbStub.getRecord(ctx.ownerAuth, "inventory/item_1")) as unknown as RecordEnvelope | null;
+    expect(inv?.data).toEqual({ stock: 4, lastOrderId: "ord_1" });
+    const ord = (await ctx.dbStub.getRecord(ctx.ownerAuth, "orders/ord_1")) as unknown as RecordEnvelope | null;
+    expect(ord?.data).toEqual({ itemId: "item_1" });
+
+    // A failing batch (op 2 fails its rule) rolls back op 1 atomically — zero partial writes!
+    await expectThrows(
+      () =>
+        ctx.dbStub.batch(ctx.memberAuth, [
+          { op: "create", collection: "orders", id: "ord_fail", data: { itemId: "item_1" } },
+          { op: "update", path: "inventory/item_1", data: { stock: -1, lastOrderId: "ord_fail" } },
+        ]),
+      /RULE_DENIED/,
+    );
+    expect(await ctx.dbStub.getRecord(ctx.ownerAuth, "orders/ord_fail")).toBeNull();
+    const invAfter = (await ctx.dbStub.getRecord(ctx.ownerAuth, "inventory/item_1")) as unknown as RecordEnvelope | null;
+    expect(invAfter?.data.stock).toBe(4);
+  });
+
+  it("#16267: related-record changes emit live leave/enter events when rules use exists()/get()", async () => {
+    const ctx = await bootstrapOrg("live-related-membership");
+    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      rules: `
+        match /rooms/{roomId}/members/{uid} {
+          allow read: if request.auth != null && request.auth.uid == uid;
+        }
+        match /rooms/{roomId}/messages/{msgId} {
+          allow read: if request.auth != null
+            && exists(/rooms/$(roomId)/members/$(request.auth.uid));
+        }
+      `,
+    });
+    await ctx.dbStub.createRecord(
+      ctx.ownerAuth,
+      "rooms/r1/members",
+      { joined: true },
+      { id: ctx.memberId },
+    );
+    await ctx.dbStub.createRecord(
+      ctx.ownerAuth,
+      "rooms/r1/messages",
+      { text: "secret room message" },
+      { id: "m1" },
+    );
+
+    const wsRes = await SELF.fetch(
+      `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`,
+      {
+        headers: {
+          Upgrade: "websocket",
+          Authorization: `Bearer ${ctx.memberKey}`,
+        },
+      },
+    );
+    expect(wsRes.status).toBe(101);
+    const ws = wsRes.webSocket!;
+    ws.accept();
+    const reader = createWsReader(ws);
+
+    try {
+      ws.send(
+        JSON.stringify({
+          op: "subscribe",
+          subId: "room_msgs",
+          collection: "rooms/r1/messages",
+          includeInitial: true,
+        }),
+      );
+      const subFrame = await reader.next();
+      expect(subFrame.op).toBe("subscribed");
+      const snap = await reader.next();
+      expect(snap.op).toBe("snapshot");
+      if (snap.op === "snapshot") {
+        expect(snap.records.map((r) => r.path)).toEqual(["rooms/r1/messages/m1"]);
+      }
+
+      // Removing Bob's membership doc immediately sends `leave` for the already-delivered message!
+      await ctx.dbStub.deleteRecord(ctx.ownerAuth, `rooms/r1/members/${ctx.memberId}`);
+      const leaveFrame = await reader.next();
+      expect(leaveFrame).toMatchObject({
+        op: "event",
+        subId: "room_msgs",
+        event: "leave",
+        record: { path: "rooms/r1/messages/m1" },
+      });
+
+      // Subsequent edits to the message must NOT be delivered while Bob is no longer a member.
+      await ctx.dbStub.updateRecord(ctx.ownerAuth, "rooms/r1/messages/m1", {
+        text: "post-removal secret",
+      });
+      await reader.expectNoFrame();
+
+      // Re-adding Bob's membership doc immediately sends `enter` with the updated message!
+      await ctx.dbStub.createRecord(
+        ctx.ownerAuth,
+        "rooms/r1/members",
+        { joined: true },
+        { id: ctx.memberId },
+      );
+      const enterFrame = await reader.next();
+      expect(enterFrame).toMatchObject({
+        op: "event",
+        subId: "room_msgs",
+        event: "enter",
+        record: {
+          path: "rooms/r1/messages/m1",
+          data: { text: "post-removal secret" },
+        },
+      });
+    } finally {
+      ws.close();
+    }
+  });
 });

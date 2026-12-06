@@ -4827,7 +4827,7 @@ match /approvals/{approvalId} {
       // 1. Default across orgs: native Flamingo dark styling injected into both shell & page.
       const initial = await fetchPage("/");
       expect(initial.shellHtml).toContain("background: oklch(0.145 0.014 264);");
-      expect(initial.html).toContain('<style id="flamingo-theme">:root{color-scheme:dark;');
+      expect(initial.html).toContain('<style id="flamingo-theme">:where(:root){color-scheme:dark;');
       expect(initial.html).toContain("--primary:oklch(0.69 0.21 355);");
 
       // 2. Mint OAuth tokens for an org admin (owner) and a regular non-admin member.
@@ -4893,7 +4893,7 @@ match /approvals/{approvalId} {
       expect(customized.etag).not.toBe(initial.etag);
       expect(customized.shellHtml).toContain("background: #f8fafc;");
       expect(customized.html).toContain('<link rel="stylesheet" href="/fonts/css2?family=Plus+Jakarta+Sans:wght@400;700&display=swap">');
-      expect(customized.html).toContain(":root{color-scheme:light;");
+      expect(customized.html).toContain(":where(:root){color-scheme:light;");
       expect(customized.html).toContain("--primary:#2563eb;");
       expect(customized.html).toContain("--ring:#2563eb;");
       expect(customized.html).toContain(".acme-banner { letter-spacing: 0.02em; }");
@@ -5157,7 +5157,7 @@ match /approvals/{approvalId} {
     const shellOnHtml = await shellOnRes.text();
     expect(shellOnHtml).toContain('"extensions":[{');
     expect(shellOnHtml).toContain('"namespace":"ext:comments"');
-    expect(shellOnHtml).toContain('<style id="flamingo-shell-theme">:root{color-scheme:light;');
+    expect(shellOnHtml).toContain('<style id="flamingo-shell-theme">:where(:root){color-scheme:light;');
     expect(shellOnHtml).toContain("--primary:#0f766e;");
     expect(shellOnHtml).toContain("--radius:10px;");
     expect(shellOnHtml).toContain("/fonts/css2?family=Plus+Jakarta+Sans:wght@400;600&display=swap");
@@ -5179,7 +5179,7 @@ match /approvals/{approvalId} {
     expect(extHtmlRes.headers.get("Content-Security-Policy")).toContain("sandbox allow-scripts");
     expect(extHtmlRes.headers.get("Content-Security-Policy")).toContain("connect-src 'none'");
     const extHtml = await extHtmlRes.text();
-    expect(extHtml).toContain('<style id="flamingo-shell-theme">:root{color-scheme:light;');
+    expect(extHtml).toContain('<style id="flamingo-shell-theme">:where(:root){color-scheme:light;');
     expect(extHtml).toContain("--primary:#0f766e;");
     expect(extHtml).toContain("Sidebar");
 

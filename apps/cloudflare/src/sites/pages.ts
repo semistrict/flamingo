@@ -287,7 +287,7 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
     inject &&
     effectiveExtensions.some((ext) => ext.manifest.permissions.some((p) => p.startsWith("page:")));
   const etag = inject
-    ? page.etag.replace(/"$/, `-sandbox3-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
+    ? page.etag.replace(/"$/, `-sandbox4-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
     : page.etag;
   headers.set("ETag", etag);
   headers.set("Cache-Control", page.cacheControl);

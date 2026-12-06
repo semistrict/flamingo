@@ -55,6 +55,7 @@ import {
   writeExportFile,
 } from "../records.ts";
 import { pullRules, pushRules, readRulesFile } from "../rules.ts";
+import { loadOrgThemeDir, writeOrgThemeDir } from "../theme.ts";
 import { parseDurationMs, parseEventFilter, watchRecords } from "../watch.ts";
 
 /**
@@ -1153,6 +1154,60 @@ const rulesFmtCommand: CliCommand = {
   },
 };
 
+/* ----------------------------- Organization Themes ----------------------------- */
+
+const themePushCommand: CliCommand = {
+  path: ["theme", "push"],
+  category: "Orgs, Databases & Sessions",
+  summary: "Validate and push an organization theme directory (theme.jsonc, theme.css, guidelines.md)",
+  description: [
+    "Reads an organization theme from <dir> (default '.') containing theme.jsonc or theme.json,",
+    "optional theme.css (mapped to customCss), and optional guidelines.md (mapped to guidelines),",
+    "and applies it with org_theme_set.",
+    "Theme configs may reference design-system token stylesheets via stylesheets: [\"/npm/<pkg>@<ver>/<file>.css\"].",
+    "Pass --dry-run to validate offline without writing, or --reset to restore Flamingo's default theme.",
+  ].join("\n\n"),
+  positionals: [{ name: "dir", optional: true }],
+  options: {
+    "dry-run": { type: "boolean", description: "Validate the theme directory offline without applying it" },
+    reset: { type: "boolean", description: "Reset the organization theme back to Flamingo defaults" },
+  },
+  async run(ctx, { positionals: [dir], options }) {
+    if (options.reset === true) {
+      if (options["dry-run"] === true) {
+        printJson(ctx.io, { dryRun: true, theme: null });
+        return;
+      }
+      const res = await (await ctx.connect()).call("org_theme_set", { theme: null });
+      printJson(ctx.io, res);
+      return;
+    }
+    const cwd = ctx.io.cwd ?? process.cwd();
+    const target = dir ? resolve(cwd, dir) : cwd;
+    const loaded = await loadOrgThemeDir(target);
+    if (options["dry-run"] === true) {
+      printJson(ctx.io, { dryRun: true, files: loaded.files, theme: loaded.theme });
+      return;
+    }
+    const res = await (await ctx.connect()).call("org_theme_set", { theme: loaded.theme });
+    printJson(ctx.io, res);
+  },
+};
+
+const themePullCommand: CliCommand = {
+  path: ["theme", "pull"],
+  category: "Orgs, Databases & Sessions",
+  summary: "Write the organization's active theme to a local directory (theme.json, theme.css, guidelines.md)",
+  positionals: [{ name: "dir", optional: true }],
+  async run(ctx, { positionals: [dir] }) {
+    const cwd = ctx.io.cwd ?? process.cwd();
+    const target = dir ? resolve(cwd, dir) : cwd;
+    const resolved = await (await ctx.connect()).call("org_theme_get", {});
+    const written = await writeOrgThemeDir(target, resolved);
+    printJson(ctx.io, written);
+  },
+};
+
 /* ----------------------------- Extensions (Local Pack & Push) ----------------------------- */
 
 async function collectExtensionDirEntries(dir: string): Promise<{
@@ -1678,4 +1733,6 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   rulesPushCommand,
   rulesAstCommand,
   rulesFmtCommand,
+  themePushCommand,
+  themePullCommand,
 ];
