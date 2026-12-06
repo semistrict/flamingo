@@ -138,9 +138,10 @@ export class DatabaseKeyring {
    * sealed under any of them.
    */
   prepareAll(): Promise<void> | null {
-    const rows = this.#sql.exec<{ key_id: string }>("SELECT key_id FROM _keys").toArray();
+    const rows = this.#sql.exec<{ key_id: string; state: string }>("SELECT key_id, state FROM _keys").toArray();
     const now = this.clock.now();
-    const ready = rows.length > 0 && rows.every((r) => (this.#loaded.get(r.key_id)?.validUntil ?? 0) > now);
+    const ready =
+      rows.some((r) => r.state === "current") && rows.every((r) => (this.#loaded.get(r.key_id)?.validUntil ?? 0) > now);
     if (ready) return null;
     return this.ensureReady({ keyIds: rows.map((r) => r.key_id) }).then(() => undefined);
   }

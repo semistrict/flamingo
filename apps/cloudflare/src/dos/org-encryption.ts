@@ -181,7 +181,7 @@ export class OrgKeyService {
 
   /** Record how a database's re-encryption stands; a database that is done leaves the list. */
   recordDataEncryptionSync(report: DataEncryptionReport): void {
-    if (!report.encrypting || (report.remainingRows === 0 && report.lastError === null)) {
+    if (!report.encrypting || report.remainingRows === 0) {
       this.#deps.sql.exec("DELETE FROM _data_encryption WHERE database_id = ?", report.databaseId);
       return;
     }

@@ -111,6 +111,7 @@ import {
   extractAssetIds,
   extractFullTextValue,
   extractIndexEntries,
+  HASHED_INDEX_VALUE_TYPE,
   INDEX_FORMAT_VERSION,
   type IndexKeyHasher,
   type IndexLookup,
@@ -6336,7 +6337,8 @@ function candidateRecordsCondition(
   if (lookup?.kind === "field" && scope.kind !== "subtree") {
     const within = scopeCondition(scope, "record_path");
     const { valType, valNum, valText } = lookup.key;
-    const [valueColumn, value] = valType === 2 ? ["val_text", valText] : ["val_num", valNum];
+    // Strings and keyed hashes are text; numbers and booleans are numeric.
+    const [valueColumn, value] = valType === 2 || valType === HASHED_INDEX_VALUE_TYPE ? ["val_text", valText] : ["val_num", valNum];
     return {
       sql: `path IN (SELECT record_path FROM _index_entries
                      WHERE ${within.sql} AND field = ? AND val_type = ? AND ${valueColumn} = ?)`,
