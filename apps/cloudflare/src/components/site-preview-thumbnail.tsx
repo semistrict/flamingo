@@ -59,12 +59,18 @@ export function SitePreviewThumbnail({
   const [refreshNonce, setRefreshNonce] = useState(0);
   const needsRenderSlot = !previewCached || refreshNonce > 0;
   const [slotReady, setSlotReady] = useState(!needsRenderSlot);
-  const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const releaseRef = useRef<(() => void) | null>(null);
+
+  function releaseSlot() {
+    releaseRef.current?.();
+    releaseRef.current = null;
+  }
 
   useEffect(() => {
     let cancelled = false;
-    setStatus("loading");
 
     if (!needsRenderSlot) {
       setSlotReady(true);
@@ -83,25 +89,39 @@ export function SitePreviewThumbnail({
 
     return () => {
       cancelled = true;
-      releaseRef.current?.();
-      releaseRef.current = null;
+      releaseSlot();
     };
   }, [databaseId, previewVersion, needsRenderSlot, refreshNonce]);
 
   const imgSrc = slotReady ? buildPreviewUrl(databaseId, previewVersion, refreshNonce) : null;
 
-  function releaseSlot() {
-    releaseRef.current?.();
-    releaseRef.current = null;
-  }
+  // Catch images that already finished loading (or failed) from browser cache before React attached onLoad/onError.
+  useEffect(() => {
+    const img = imgRef.current;
+    if (!img || !imgSrc) return;
+    if (img.complete) {
+      if (img.naturalWidth > 0) {
+        setLoadedSrc(imgSrc);
+      } else {
+        setFailedSrc(imgSrc);
+      }
+      releaseSlot();
+    }
+  }, [imgSrc]);
+
+  const isError = Boolean(imgSrc && failedSrc === imgSrc);
+  const isLoaded = Boolean(imgSrc && loadedSrc === imgSrc);
+  // Cached R2 screenshots paint immediately on SSR/reload without flashing a "Rendering preview…" overlay.
+  const showRenderingOverlay = !isError && !isLoaded && needsRenderSlot;
+  const imgVisible = isLoaded || (!needsRenderSlot && !isError);
 
   function handleLoad() {
-    setStatus("loaded");
+    if (imgSrc) setLoadedSrc(imgSrc);
     releaseSlot();
   }
 
   function handleError() {
-    setStatus("error");
+    if (imgSrc) setFailedSrc(imgSrc);
     releaseSlot();
   }
 
@@ -120,7 +140,7 @@ export function SitePreviewThumbnail({
         aria-label={`Open live site for ${databaseName}`}
         className="block size-full outline-none focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset"
       >
-        {status === "error" ? (
+        {isError ? (
           <div className="flex size-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-muted/50 via-card/70 to-background/80 px-4 text-center">
             <div className="flex size-9 items-center justify-center rounded-lg border border-border/80 bg-card/80 text-muted-foreground transition-colors group-hover/preview:border-primary/40 group-hover/preview:text-primary">
               <Globe className="size-4" />
@@ -134,7 +154,7 @@ export function SitePreviewThumbnail({
           </div>
         ) : (
           <>
-            {status === "loading" && (
+            {showRenderingOverlay && (
               <div className="absolute inset-0 flex flex-col justify-between bg-gradient-to-br from-muted/55 via-card/80 to-muted/35 p-3">
                 <div className="flex items-center gap-1.5 opacity-60">
                   <span className="size-2 rounded-full bg-border" />
@@ -151,14 +171,15 @@ export function SitePreviewThumbnail({
 
             {imgSrc && (
               <img
+                ref={imgRef}
                 src={imgSrc}
                 alt={`${databaseName} live site preview`}
-                loading="lazy"
+                loading={needsRenderSlot ? "eager" : "lazy"}
                 decoding="async"
                 onLoad={handleLoad}
                 onError={handleError}
                 className={`size-full object-cover object-top transition-all duration-300 group-hover/preview:scale-[1.02] ${
-                  status === "loaded" ? "opacity-100" : "opacity-0"
+                  imgVisible ? "opacity-100" : "opacity-0"
                 }`}
               />
             )}
@@ -175,7 +196,7 @@ export function SitePreviewThumbnail({
       </a>
 
       {/* Quiet manual refresh button (hover / focus) */}
-      {status !== "loading" && (
+      {!showRenderingOverlay && (
         <button
           type="button"
           onClick={handleRefresh}
