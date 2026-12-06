@@ -19,6 +19,7 @@
 - Always validate permission changes with `rules_plan`, apply with `rules_apply`, and verify with `security_audit` / `rules_test`.
 - Use `assets_read_text` + `assets_edit` for surgical patches to existing HTML/JS/CSS assets instead of re-uploading full files.
 - Hosted pages (`flamingo:pages`) automatically receive Flamingo's (or the org's) `:root` CSS variables (`--background`, `--foreground`, `--card`, `--muted`, `--border`, `--primary`, `--destructive`, `--warning`, `--success`, `--info`, `--chart-1..6`, `--radius`, `--font-sans`, `--font-mono`). Use these variables instead of hardcoded colors, and call `org_theme_get` before building a UI to follow any org customization and guidelines.
+- After creating or editing `flamingo:pages` (or before saving draft HTML), call `pages_preview` (desktop and `device: "mobile"`, `colorScheme: "dark"` default or `"light"`) to visually inspect the rendered PNG screenshot, `contentHeight`, console logs, and runtime/network errors before sharing the site URL.
 - Never ask for or relay secrets you do not already hold: install outside APIs with the secret set to `null` and call `secrets_request` so a person types it.
 
 ## Documentation (`/docs` & `/docs/<slug>.md`)
@@ -29,7 +30,7 @@
 - [MCP Server & OAuth 2.1](/docs/mcp.md): Connecting interactive & headless agents, progressive scope disclosure, full tool catalog, and skill snippet.
 - [Flamingo CLI (`flamingo`)](/docs/cli.md): Standalone binary with local directory site push/pull, realtime `watch` & long-polling, asset upload/download, record import/export, and offline embedded docs & skills.
 - [Permissions, Security Rules & Sessions](/docs/auth-and-permissions.md): Security Rules, org-wide default read rule, global rules, `request.auth.token.flamingo` identity, `resource.flamingo` metadata, rules-are-not-filters queries, common patterns, and `rules_test`.
-- [Agent-Built Live Apps (`flamingo:pages`)](/docs/hosted-sites.md): Shipping and patching live org-only (or public) apps that run sandboxed as their viewer, with `createSiteClient()`, `/npm/` packages, `/fonts/` Google Fonts, and `assets_edit`.
+- [Agent-Built Live Apps (`flamingo:pages`)](/docs/hosted-sites.md): Shipping, visually previewing (`pages_preview`), and patching live org-only (or public) apps that run sandboxed as their viewer, with `createSiteClient()`, `/npm/` packages, `/fonts/` Google Fonts, and `assets_edit`.
 - [Outside APIs for Pages (`flamingo:apis`)](/docs/page-apis.md): Let pages call GitHub, Slack, Google or any API with `site.fetch()`; write-only `$secret` keys, Flamingo-run OAuth per viewer, `allow invoke` rules, and `secrets_request`.
 - [Data, Nested Collections & Queries](/docs/data-model.md): Schemaless nested paths, collection-group & recursive subtree queries, opt-in full-text (`fullTextFields`) & vector similarity (`vectorFields`) search, filter operators, atomic ops, `$ref`, `$dbRef`, `$asset`, and `idempotencyKey`.
 - [Files & Atomic Partial Edits](/docs/assets.md): Uploading `$asset` files, automatic signed download URLs, and atomic find/replace text editing.

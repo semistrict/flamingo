@@ -456,7 +456,11 @@ const pagesPushCommand: CliCommand = {
     }
 
     const result = await pushPagesDirectory(connection, databaseId, dir!, pushOpts);
-    printJson(ctx.io, { ...result, ...(url ? { siteUrl: url } : {}) });
+    const next =
+      !pushOpts.dryRun && result.uploaded > 0
+        ? "Run 'flamingo pages preview --route / --out preview.png' (and '--device mobile') to visually inspect the rendered site and check for console/network errors."
+        : undefined;
+    printJson(ctx.io, { ...result, ...(url ? { siteUrl: url } : {}), ...(next ? { next } : {}) });
   },
 };
 

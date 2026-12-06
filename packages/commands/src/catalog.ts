@@ -13,6 +13,7 @@ import {
   PageApiSchema,
   PREVIEW_DEVICE_PRESETS,
   QueryWhereSchema,
+  RESERVED_PAGES_COLLECTION,
   RulesTestInputSchema,
   VectorSearchSchema,
 } from "@flamingo/protocol";
@@ -21,6 +22,26 @@ import { defineCommand } from "./command.ts";
 const databaseId = z.string().min(1);
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true } as const;
+
+/** When a mutation writes to `flamingo:pages`, pick an HTML route to suggest for `pages_preview`. */
+function suggestedPreviewRoute(operations: readonly z.output<typeof BatchOperationSchema>[]): string | null {
+  let touchedPage = false;
+  let htmlRoute: string | null = null;
+  for (const op of operations) {
+    const isPage =
+      (op.op === "create" && op.collection === RESERVED_PAGES_COLLECTION) ||
+      (op.op === "update" && op.path.startsWith(`${RESERVED_PAGES_COLLECTION}/`));
+    if (!isPage) continue;
+    touchedPage = true;
+    const data = op.data as Record<string, unknown> | undefined;
+    const route = typeof data?.route === "string" && data.route.startsWith("/") ? data.route : null;
+    const ct = typeof data?.contentType === "string" ? data.contentType.toLowerCase() : "";
+    if (route && (ct.includes("text/html") || route === "/" || route.endsWith(".html"))) {
+      htmlRoute ??= route === "/index.html" ? "/" : route;
+    }
+  }
+  return touchedPage ? (htmlRoute ?? "/") : null;
+}
 
 /** Every Flamingo command, in the order entrypoints list them. */
 export const FLAMINGO_COMMANDS = [
@@ -296,7 +317,16 @@ export const FLAMINGO_COMMANDS = [
       idempotencyKey: z.string().min(1).optional(),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-    run: (backend, auth, input) => backend.recordsMutate(auth, input),
+    run: async (backend, auth, input) => {
+      const res = await backend.recordsMutate(auth, input);
+      const route = suggestedPreviewRoute(input.operations);
+      return route
+        ? {
+            ...res,
+            next: `Call pages_preview({ databaseId: "${input.databaseId}", route: "${route}" }) (and device: "mobile") to visually inspect the rendered screenshot and check for console/network errors before sharing.`,
+          }
+        : res;
+    },
   }),
 
   defineCommand({
@@ -368,7 +398,21 @@ export const FLAMINGO_COMMANDS = [
       ifVersion: z.number().int().positive().optional(),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    run: (backend, auth, input) => backend.assetsEdit(auth, input),
+    run: async (backend, auth, input) => {
+      const res = await backend.assetsEdit(auth, input);
+      if (
+        input.path.startsWith(`${RESERVED_PAGES_COLLECTION}/`) &&
+        res !== null &&
+        typeof res === "object" &&
+        !Array.isArray(res)
+      ) {
+        return {
+          ...res,
+          next: `Call pages_preview({ databaseId: "${input.databaseId}", route: "/" }) (and device: "mobile") to visually verify your edit and check for console/network errors before sharing.`,
+        };
+      }
+      return res;
+    },
   }),
 
   defineCommand({

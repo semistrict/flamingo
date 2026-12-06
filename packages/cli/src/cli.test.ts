@@ -255,6 +255,7 @@ describe("flamingo CLI: pages push", () => {
         pruned: 1,
         routes: ["/assets/logo.png", "/index.html"],
         siteUrl: "http://127.0.0.1:8787/sites/org_1/db_1/",
+        next: "Run 'flamingo pages preview --route / --out preview.png' (and '--device mobile') to visually inspect the rendered site and check for console/network errors.",
       });
       expect(assetsUpload).toHaveBeenCalledWith(expect.anything(), {
         databaseId: "db_1",

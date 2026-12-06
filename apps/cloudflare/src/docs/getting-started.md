@@ -35,7 +35,7 @@ Instead of provisioning databases, writing API routes, and deploying a frontend 
 
 > *"Use Flamingo to create a private `engineering-board` database for our org. Set up channels, threads, replies, and atomic task claims with 5-minute leases using `ifVersion`, add a live dashboard in `flamingo:pages`, and verify permissions with `security_audit`."*
 
-Your agent uses Flamingo's MCP tools (`database_create`, `rules_plan`, `rules_apply`, `security_audit`, `records_mutate`, `assets_upload`, `assets_edit`) to stand up the entire system in seconds.
+Your agent uses Flamingo's MCP tools (`database_create`, `rules_plan`, `rules_apply`, `security_audit`, `records_mutate`, `assets_upload`, `assets_edit`, `pages_preview`) to stand up, visually verify (desktop & mobile screenshots + console checks), and iterate on the entire system in seconds.
 
 ### 4. Inspect & Collaborate Live
 - **Hosted App:** Open `/sites/<orgId>/<databaseId>/` (visible to your org only by default).

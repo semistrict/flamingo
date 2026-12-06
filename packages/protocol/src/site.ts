@@ -119,6 +119,12 @@ export interface PagePreviewFailedRequest {
   status?: number;
 }
 
+/** Concise visual-verification guide surfaced via MCP server instructions. */
+export const SITE_PREVIEW_GUIDE = [
+  "After creating or editing hosted pages (`flamingo:pages`) — or before saving draft HTML — call `pages_preview` to visually inspect the rendered PNG screenshot, `contentHeight`, console logs, uncaught `pageErrors`, and failed/blocked requests before sharing the site URL.",
+  "Supports `device` presets (`desktop`, `mobile`, `mobile-landscape`, `tablet`, `tablet-landscape`), custom viewport/DPR/touch/UA overrides, and `colorScheme` (`dark` default, or `light`).",
+].join(" ");
+
 /** Supported simulated device presets for `pages_preview`. */
 export const PREVIEW_DEVICE_PRESETS = [
   "desktop",

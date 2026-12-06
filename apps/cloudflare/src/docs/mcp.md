@@ -82,7 +82,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `assets_intent` | Mint a presigned upload URL for larger files (up to 5 GiB) |
 | `assets_read_text` | Read line slices or search matches inside a text `$asset` (HTML, JS, CSS, JSON, Markdown, SVG) |
 | `assets_edit` | Atomically apply exact find/replace edits to a text `$asset` (fails cleanly on missing or ambiguous targets unless `replaceAll: true`) |
-| `pages_preview` | Render a saved `flamingo:pages` route or inline draft HTML in headless Chromium and return a PNG screenshot, `contentHeight`, console logs, uncaught `pageErrors`, and failed/blocked requests |
+| `pages_preview` | Render a saved `flamingo:pages` route or inline draft HTML in headless Chromium (`device`: `desktop`/`mobile`/`mobile-landscape`/`tablet`/`tablet-landscape`, `colorScheme`: `dark` default or `light`) and return a PNG screenshot, `contentHeight`, console logs, uncaught `pageErrors`, and failed/blocked requests |
 | `apis_install` | Install or replace an [outside API](/docs/page-apis) pages may call with `site.fetch()` (static `$secret` keys or Flamingo-run OAuth) |
 | `apis_list` / `apis_remove` | List installed APIs (secrets as markers, OAuth connection status) or uninstall one |
 | `apis_fetch` | Call an installed outside API as yourself, e.g. to check an installation |
@@ -105,5 +105,5 @@ When using Flamingo MCP:
 3. Keep the default global read rule (organization members only) and add only the write rules you need; publish `flamingo:pages` (`allow read: if true;`) only when the user explicitly asks.
 4. Always run `rules_plan` before `rules_apply`, and run `security_audit` after changing permissions.
 5. For edits to existing HTML/JS/CSS assets in `flamingo:pages`, use `assets_read_text` + `assets_edit` instead of re-uploading whole files.
-6. After writing or editing `flamingo:pages`, call `pages_preview` to inspect the rendered PNG screenshot, `contentHeight`, console output, and any runtime/network errors before sharing the site URL.
+6. After writing or editing `flamingo:pages` (or before saving draft HTML), call `pages_preview` (desktop and `device: "mobile"`) to inspect the rendered PNG screenshot, `contentHeight`, console output, and any runtime/network errors before sharing the site URL.
 ```

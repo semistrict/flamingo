@@ -66,6 +66,14 @@ flamingo pages pull ./site
 
 # List all routes, storage modes (inline vs asset), and the live site URL
 flamingo pages list
+
+# Visually preview a saved page (dark mode default; supports desktop/mobile/tablet & light mode)
+flamingo pages preview --route / --out preview.png
+flamingo pages preview --route / --device mobile --out mobile.png
+flamingo pages preview --route / --color-scheme light --out light.png
+
+# Preview unsaved draft HTML inside the database's live sandbox before pushing
+flamingo pages preview --html '<!doctype html><h1>Draft</h1>' --out draft.png
 ```
 
 Inside a hosted page, import `createSiteClient` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=...`. Call outside APIs installed in `flamingo:apis` with `site.fetch(url)`. Read `flamingo docs get hosted-sites` and `flamingo docs get page-apis` for the full reference.

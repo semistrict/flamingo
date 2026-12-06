@@ -220,6 +220,10 @@ Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
   - \`flamingo pages push ./dist --spa --hide-chrome --watch\` (white-label mode + live republish on save)
   - \`flamingo pages pull ./site\` (download existing site locally to inspect/edit/build)
   - \`flamingo pages list\` (list routes, storage types, and live \`siteUrl\`)
+- Visually verify before sharing (\`pages_preview\` / \`flamingo pages preview\`):
+  - \`flamingo pages preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
+  - \`flamingo pages preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
+  - Preview unsaved draft HTML before writing: \`flamingo pages preview --html '<!doctype html>...' --out draft.png\` (with \`--db\` to run inside that database's sandbox, or standalone without \`--db\`)
 - Inside a hosted page:
   - Sandboxed opaque origin: NO direct \`fetch()\`, NO cookies, NO \`localStorage\`/\`IndexedDB\`.
   - Connect to the database as the current viewer with zero config:
@@ -291,6 +295,12 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
   \`flamingo pages pull ./site\`
 - List routes & site URL:
   \`flamingo pages list\`
+- Visually preview before sharing (desktop & mobile, dark default or light mode):
+  \`flamingo pages preview --route / --out preview.png\`
+  \`flamingo pages preview --route / --device mobile --out mobile.png\`
+  \`flamingo pages preview --route / --color-scheme light --out light.png\`
+  \`flamingo pages preview --html '<!doctype html>...' --out draft.png\` (preview draft HTML before saving)
+  Inspect the rendered PNG screenshot plus \`contentHeight\`, \`console\`, \`pageErrors\`, and \`failedRequests\` before handing the site URL to the user.
 - Surgical in-place edits on \`$asset\` pages without pulling:
   \`flamingo assets read-text --path flamingo:pages/<id> --query "..."\`
   \`flamingo assets edit --path flamingo:pages/<id> --edits '[{"target":"...","replacement":"..."}]'\`
