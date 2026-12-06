@@ -135,6 +135,7 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
       issuer,
       originKey: { seed },
       name: "Flamingo",
+      privacyPolicyUri: `${resolvedOrigin}/privacy`,
       orgs,
       defaultRole: "member",
       roles: FLAMINGO_BOUNCER_ROLES,

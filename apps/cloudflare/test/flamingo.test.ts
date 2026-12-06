@@ -4030,6 +4030,7 @@ match /approvals/{approvalId} {
       expect(await fakeBouncer.readPolicy()).toEqual({
         v: 1,
         name: "Flamingo",
+        privacy_policy_uri: `${APP_ORIGIN}/privacy`,
         orgs: true,
         auto_domain_orgs: true,
         roles: {
