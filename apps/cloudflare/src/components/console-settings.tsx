@@ -9,6 +9,7 @@ import {
   FileText,
   KeyRound,
   Loader2,
+  LockKeyhole,
   LogOut,
   Mail,
   Palette,
@@ -38,6 +39,7 @@ import { CopyButton } from "@/components/copy-button";
 import { CopyableId } from "@/components/copyable-id";
 import { OrgThemeCard } from "@/components/org-theme-card";
 import { OrgExtensionsCard } from "@/components/org-extensions-card";
+import { OrgEncryptionCard } from "@/components/org-encryption-card";
 import { AuditLogPanel } from "@/components/audit-log-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -68,6 +70,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { toastManager } from "@/components/ui/toast";
+import { formatApiError } from "@/lib/api-error.ts";
 
 export type SettingsTab =
   | "connect"
@@ -76,6 +79,7 @@ export type SettingsTab =
   | "extensions"
   | "agents"
   | "keys"
+  | "encryption"
   | "audit"
   | "account";
 
@@ -90,6 +94,7 @@ export const SETTINGS_TABS: ReadonlyArray<{
   { id: "extensions", label: "Extensions", icon: Puzzle },
   { id: "agents", label: "Agents", icon: Bot },
   { id: "keys", label: "API Keys", icon: KeyRound },
+  { id: "encryption", label: "Encryption", icon: LockKeyhole },
   { id: "audit", label: "Audit Log", icon: ScrollText },
   { id: "account", label: "Account & Usage", icon: Shield },
 ];
@@ -114,16 +119,6 @@ interface StatusBanner {
   detail?: string;
   copyValue?: string;
   copyLabel?: string;
-}
-
-function formatApiError(data: unknown, status: number): string {
-  if (data && typeof data === "object" && "error" in data) {
-    const err = (data as { error?: { message?: string; hint?: string } }).error;
-    if (err?.message) {
-      return err.hint ? `${err.message} (${err.hint})` : err.message;
-    }
-  }
-  return `Request failed (HTTP ${status})`;
 }
 
 function switchOrganization(organizationId: string): Promise<Response> {
@@ -180,6 +175,10 @@ export function ConsoleSettings({
   const [activeRequests, setActiveRequests] = useState(0);
   const sessionSecretsRef = useRef(new Map<string, string>());
 
+  const databaseNames = useMemo(
+    () => new Map(initialOverview.databases.map((db) => [db.id, db.name])),
+    [initialOverview.databases],
+  );
   const isBusy = activeRequests > 0 || signingOut || switchingOrgId !== null;
   const quotaPct = useMemo(() => {
     if (!initialOverview.quota.opsLimit) return 0;
@@ -1201,6 +1200,15 @@ flamingo skill`}
             )}
 
             {/* AUDIT LOG */}
+            {/* ENCRYPTION (CUSTOMER-MANAGED KEYS) */}
+            {activeTab === "encryption" && (
+              <OrgEncryptionCard
+                orgName={session.orgName ?? initialOverview.name}
+                isOrgAdmin={session.roles.includes("admin")}
+                databaseNames={databaseNames}
+              />
+            )}
+
             {activeTab === "audit" && <AuditLogPanel scope="org" />}
 
             {/* ACCOUNT & USAGE */}

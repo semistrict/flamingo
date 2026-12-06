@@ -146,7 +146,7 @@ class FakeBouncer {
       const request = new Request(input, init);
       if (request.url.startsWith(`${BOUNCER_ISSUER}/`)) return this.handle(request);
       if (request.url.startsWith(`${APP_ORIGIN}/`)) return SELF.fetch(request);
-      return original(input, init);
+      return original(request);
     }) as typeof fetch;
     return () => {
       globalThis.fetch = original;

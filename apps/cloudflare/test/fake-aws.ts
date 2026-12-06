@@ -82,7 +82,7 @@ export class FakeAws {
       const host = new URL(request.url).hostname;
       if (/^sts\.[a-z0-9-]+\.amazonaws\.com$/.test(host)) return this.sts(request);
       if (/^kms\.[a-z0-9-]+\.amazonaws\.com$/.test(host)) return this.kms(request);
-      return original(input, init);
+      return original(request);
     }) as typeof fetch;
     return () => {
       globalThis.fetch = original;

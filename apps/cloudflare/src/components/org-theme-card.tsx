@@ -20,6 +20,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
+import { formatApiError } from "@/lib/api-error.ts";
 
 interface OrgThemeCardProps {
   orgName: string;
@@ -55,14 +56,6 @@ function initialDarkColors(theme: ResolvedOrgTheme): ThemeColorOverrides {
 
 function initialLightColors(theme: ResolvedOrgTheme): ThemeColorOverrides {
   return { ...(theme.config?.colors ?? {}), ...(theme.config?.lightColors ?? {}) };
-}
-
-function formatError(data: unknown, status: number): string {
-  if (data && typeof data === "object" && "error" in data) {
-    const err = (data as { error?: { message?: string; hint?: string } }).error;
-    if (err?.message) return err.hint ? `${err.message} (${err.hint})` : err.message;
-  }
-  return `Request failed (HTTP ${status})`;
 }
 
 export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCardProps) {
@@ -149,7 +142,7 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const msg = formatError(data, res.status);
+        const msg = formatApiError(data, res.status);
         setError(msg);
         toastManager.add({ title: "Failed to save theme", description: msg, type: "error" });
         return;
@@ -176,7 +169,7 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
       const res = await fetch("/api/console/org/theme", { method: "DELETE" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const msg = formatError(data, res.status);
+        const msg = formatApiError(data, res.status);
         setError(msg);
         toastManager.add({ title: "Failed to reset theme", description: msg, type: "error" });
         return;

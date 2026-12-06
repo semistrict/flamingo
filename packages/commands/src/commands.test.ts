@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { FLAMINGO_COMMANDS, findCommand, isCommandPermitted } from "./index.ts";
+import { FlamingoError } from "@flamingo/protocol";
+import { commandNamed, FLAMINGO_COMMANDS, findCommand, isCommandPermitted, runCommand } from "./index.ts";
+import { stubBackend, testAuth } from "./testing.ts";
 
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
@@ -15,6 +17,33 @@ describe("@flamingo/commands", () => {
   it("finds commands by name", () => {
     expect(findCommand("records_query")?.title).toBe("Query Records");
     expect(findCommand("records_frobnicate")).toBeUndefined();
+    expect(commandNamed("org_encryption_set").name).toBe("org_encryption_set");
+  });
+
+  it("runs a command from untrusted input: scopes first, then the input schema, then the backend", async () => {
+    const calls: unknown[] = [];
+    const backend = stubBackend({
+      orgEncryptionSet: async (_auth, input) => {
+        calls.push(input);
+        return { provider: "aws-kms" } as never;
+      },
+    });
+    const set = commandNamed("org_encryption_set");
+    const input = {
+      provider: "aws-kms",
+      keyArn: "arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      roleArn: "arn:aws:iam::111122223333:role/flamingo",
+    };
+
+    const refusal = (promise: Promise<unknown>) => promise.then(() => null, (err: FlamingoError) => err);
+    expect(await refusal(runCommand(set, backend, testAuth(["org:read"]), input))).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    const invalid = await refusal(runCommand(set, backend, testAuth(), { ...input, keyArn: "alias/mine" }));
+    expect(invalid).toMatchObject({ code: "INVALID_QUERY", details: { issues: [{ path: ["keyArn"] }] } });
+    expect((invalid as FlamingoError).message).toContain("keyArn: Expected a KMS key ARN");
+    expect(calls).toEqual([]);
+
+    expect(await runCommand(set, backend, testAuth(["org:manage"]), input)).toEqual({ provider: "aws-kms" });
+    expect(calls).toEqual([input]);
   });
 
   it("requires every scope requirement, any one scope of each alternative, and nothing for docs", () => {
