@@ -419,6 +419,9 @@ const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "
  * organization's key provider refuses or cannot be reached. `initialize` creates the first key
  * itself, and a retry of it answers without any key.
  */
+/** The kinds of scheduled task (what each does: `DatabaseDO.TASK_KINDS`). */
+type TaskKind = "usage_flush" | "idempotency_gc" | "asset_gc" | "reindex" | "encrypt_data" | "reseal_secrets";
+
 const KEYLESS_ENTRIES = [
   "initialize",
   "purgeAllData",
@@ -6486,15 +6489,38 @@ export class DatabaseDO extends DurableObject<Env> {
     db.cleanupSocket(args[0] as WebSocket, false);
   }
 
-  /** The alarm could not make the data keys usable: report it, then fail (the runtime retries it). */
-  static async alarmWithoutKeys(db: DatabaseDO, err: unknown): Promise<never> {
+  /**
+   * The alarm could not make the data keys usable: run the due tasks that need no key, push back
+   * the others with the scheduler's backoff (which keeps the alarm armed for the next attempt), and
+   * report the failure to the organization. It does not throw: the runtime gives up retrying a
+   * failing alarm after a few attempts, and nothing would arm it again.
+   */
+  static async alarmWithoutKeys(db: DatabaseDO, err: unknown): Promise<void> {
+    await db.tasks.runDue({ blocks: (kind) => DatabaseDO.taskKind(kind)?.needsKeys ?? false, error: err });
     await db.reportDataEncryption(errorForOrg(err));
-    throw err;
   }
 
   /* ----------------------------- Scheduled tasks (the alarm) ----------------------------- */
 
-  private scheduleTaskSync(kind: string, runAt: number): void {
+  /**
+   * Every kind of scheduled task the database runs from its alarm: what it does, and whether it
+   * needs the data keys (of a database that encrypts its data). When those cannot be loaded, the
+   * alarm still runs the tasks that need none ({@link alarmWithoutKeys}).
+   */
+  private static readonly TASK_KINDS: Record<TaskKind, { needsKeys: boolean; run(db: DatabaseDO, now: number): unknown }> = {
+    usage_flush: { needsKeys: false, run: (db, now) => db.continueUsageFlush(now) },
+    idempotency_gc: { needsKeys: false, run: (db, now) => db.collectIdempotencySync(now) },
+    asset_gc: { needsKeys: false, run: (db, now) => db.runAssetGc(now) },
+    reindex: { needsKeys: true, run: (db) => db.rebuildStaleIndexesSync() },
+    encrypt_data: { needsKeys: true, run: (db) => db.continueDataEncryption() },
+    reseal_secrets: { needsKeys: true, run: (db) => db.continueLegacyReseal() },
+  };
+
+  private static taskKind(kind: string) {
+    return Object.hasOwn(DatabaseDO.TASK_KINDS, kind) ? DatabaseDO.TASK_KINDS[kind as TaskKind] : null;
+  }
+
+  private scheduleTaskSync(kind: TaskKind, runAt: number): void {
     this.tasks.scheduleSync(kind, runAt);
   }
 
@@ -6504,28 +6530,17 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /** Run one scheduled task (see `ScheduledTasks`: throwing leaves it scheduled for a retry). */
   private async runTask(kind: string, now: number): Promise<void> {
-    switch (kind) {
-      case "usage_flush":
-        if ((await this.flushUsageOutbox()).flushed === USAGE_FLUSH_BATCH) this.scheduleTaskSync("usage_flush", now);
-        return;
-      case "idempotency_gc":
-        this.collectIdempotencySync(now);
-        return;
-      case "asset_gc":
-        await this.runAssetGc(now);
-        return;
-      case "reindex":
-        this.rebuildStaleIndexesSync();
-        return;
-      case "encrypt_data":
-        await this.continueDataEncryption();
-        return;
-      case "reseal_secrets":
-        await this.continueLegacyReseal();
-        return;
-      default:
-        console.error(`Unknown scheduled task '${kind}' dropped.`);
+    const task = DatabaseDO.taskKind(kind);
+    if (!task) {
+      console.error(`Unknown scheduled task '${kind}' dropped.`);
+      return;
     }
+    await task.run(this, now);
+  }
+
+  /** Send the next batch of usage to the organization (alarm task). */
+  private async continueUsageFlush(now: number): Promise<void> {
+    if ((await this.flushUsageOutbox()).flushed === USAGE_FLUSH_BATCH) this.scheduleTaskSync("usage_flush", now);
   }
 
   /** A scheduled task failed (it is retried with backoff): report what the organization shows. */
