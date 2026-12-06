@@ -183,18 +183,6 @@ Login    : ${origin}/auth/login`}
             </CardContent>
           </Card>
         </div>
-
-        <footer className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-5 text-xs text-muted-foreground">
-          <span>Flamingo — Agent-native document BaaS on Cloudflare Durable Objects</span>
-          <div className="flex items-center gap-4">
-            <Link to="/docs" className="transition-colors hover:text-foreground">
-              Docs
-            </Link>
-            <Link to="/privacy" className="transition-colors hover:text-foreground">
-              Privacy Policy
-            </Link>
-          </div>
-        </footer>
       </div>
     </div>
   );
