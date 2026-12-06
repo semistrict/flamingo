@@ -341,10 +341,11 @@ function Coverage() {
         </li>
       </ul>
       <p className="text-muted-foreground">
-        Still readable: ids, collection names, sizes and timestamps, and in file storage each
-        file&apos;s name (with the organization, database and file ids), size, content type and
-        SHA-256 hash. With your own key, files are limited to 100 MB.{" "}
-        <GuideLink hash="what-the-data-key-protects">Details</GuideLink>
+        Still readable: ids, collection names, sizes and timestamps, which indexed values are equal
+        (not the values), and in file storage each file&apos;s name (with the organization, database
+        and file ids), size, content type and SHA-256 hash. Data from before encryption stays in
+        point-in-time history for 30 days. With your own key, files are limited to 100 MB.{" "}
+        <GuideLink hash="what-someone-who-can-read-the-storage-still-learns">Details</GuideLink>
       </p>
     </section>
   );
@@ -664,8 +665,8 @@ function Revocation() {
           </li>
           <li>
             Databases encrypted with your key stop serving their documents and files in the same window:
-            reads, writes, queries, file downloads and uploads, and hosted pages fail, and nothing falls
-            back to plaintext.
+            reads, writes, queries, file downloads and uploads, and hosted pages fail. They never go back
+            to storing plaintext (a rollback to before they encrypted is refused).
           </li>
           <li>Restoring access restores service within the same window. Nothing is lost.</li>
           <li>

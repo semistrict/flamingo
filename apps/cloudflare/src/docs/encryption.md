@@ -52,6 +52,18 @@ What stays visible in object storage: each object's name (which contains the org
 
 What stays readable, so the database can route, order and account for your data without decrypting it: **document ids and paths, collection names, field names declared in `indexedFields`, `vectorFields` or `fullTextFields`, versions, timestamps, owner and session ids, `$ref` edges between documents, sizes and counters**, database roles, the rules bundle (Security Rules source and field settings), installed extensions, member and agent ids and names, file types, sizes and content hashes, and the database's name. Choose ids and collection names accordingly: never put personal or secret data in them.
 
+### What someone who can read the storage still learns
+
+Encryption hides values, not the shape of the data. Someone able to read a database's storage (but not use your key) can still learn:
+
+- **Equality and frequency of indexed values.** An equality index stores a keyed hash of each value: equal values in the same field have equal hashes, so which documents share a value, and how common each value is, shows (the value itself does not). Fields not declared in `indexedFields` leak nothing of this kind.
+- **Field paths** where they are part of the structure: `$ref` edges record the referencing field (`_refs`), and `$secret` values and secret requests record the document path and field they belong to.
+- **Sizes and timing**: each sealed value is a little longer than its plaintext, so approximate document and value sizes show, as do when documents, logs and changes were written.
+- **Plaintext from before encryption, for a while.** Turning encryption on re-encrypts what the database held, but the hosting platform keeps point-in-time history of every database for **30 days**: changes from before encryption stay in that history until it expires (Flamingo refuses to [roll back](#turning-it-on-for-existing-databases) to them, but the platform keeps them). Storage pages freed by the re-encryption may also keep old plaintext bytes until they are reused. Objects in object storage are copied and their plaintext originals deleted.
+- What the organization's records hold about the database ([above](#copies-templates-and-your-organizations-records)).
+
+Digests of content are not stored, with one exception: the SHA-256 of each file's contents, kept to de-duplicate uploads ([Files](#files)). Idempotency request hashes are sealed like other content.
+
 A database whose data key the platform key wraps stores its record data and files encrypted at rest by the hosting platform only.
 
 ### Queries work the same
@@ -197,7 +209,7 @@ Any of these cuts Flamingo off from your key:
 - remove the statement from the key policy;
 - change the role's trust policy, or delete the role.
 
-Each database keeps an unwrapped data key in memory for at most **5 minutes** before unwrapping it again through your key. So within 5 minutes of disabling the key, or of changing the key policy (allow for KMS's own propagation delay), every database stops being able to read `$secret` values and OAuth tokens and to mint or verify `$identity` values, and every database that encrypts its data stops serving it: reads, queries, writes, LiveQuery subscriptions (an `error` frame), `records_watch`, file downloads and uploads, hosted pages and its background work all fail with `ENCRYPTION_KEY_ACCESS_DENIED` (or `ENCRYPTION_KEY_UNAVAILABLE` while AWS cannot be reached) and return no data. Nothing falls back to plaintext, and nothing is written while the key is unusable (failed calls are not logged either, since the log is encrypted too). Deleting a database and moving keys between providers keep working. A trust policy change only stops *new* sessions: temporary credentials Flamingo already holds stay valid for up to 15 minutes, so allow up to 20 minutes for that route.
+Each database keeps an unwrapped data key in memory for at most **5 minutes** before unwrapping it again through your key. So within 5 minutes of disabling the key, or of changing the key policy (allow for KMS's own propagation delay), every database stops being able to read `$secret` values and OAuth tokens and to mint or verify `$identity` values, and every database that encrypts its data stops serving it: reads, queries, writes, LiveQuery subscriptions (an `error` frame), `records_watch`, file downloads and uploads, hosted pages and its background work all fail with `ENCRYPTION_KEY_ACCESS_DENIED` (or `ENCRYPTION_KEY_UNAVAILABLE` while AWS cannot be reached) and return no data. A database that encrypts its data never goes back to storing plaintext: not while the key is revoked, not when your organization moves back to the platform key, not by a rollback (refused to checkpoints from before it encrypted) and not by a copy within your organization. Nothing is written while the key is unusable (failed calls are not logged either, since the log is encrypted too). Deleting a database and moving keys between providers keep working. A trust policy change only stops *new* sessions: temporary credentials Flamingo already holds stay valid for up to 15 minutes, so allow up to 20 minutes for that route.
 
 Restoring access (re-enabling the key, restoring the policy) restores service within the same window; nothing is lost. **Deleting** the key after its waiting period makes everything sealed under it permanently unreadable, Flamingo included.
 

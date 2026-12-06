@@ -284,6 +284,10 @@ describe("record data encryption", () => {
     );
     expect(index.length).toBeGreaterThan(0);
     expect(index.every((e) => e.val_type === 0 && e.val_num === null && /^[A-Za-z0-9_-]{43}$/.test(e.val_text))).toBe(true);
+    // Vectors are sealed too (a plain vector is exactly `dimensions * 4` bytes).
+    const vectors = await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _vector_entries").one().n);
+    expect(vectors).toBeGreaterThan(0);
+    expect(await plainIndexEntries(dbStub)).toEqual({ values: 0, vectors: 0 });
   });
 
   it("answers the same query suite identically with and without encryption", async () => {
