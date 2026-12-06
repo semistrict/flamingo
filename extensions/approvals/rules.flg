@@ -1,0 +1,43 @@
+// Security Rules for the Flamingo Approvals extension (`ext:approvals`).
+// Every org member can read sign-offs, and only create/update/revoke their own sign-off
+// from the sandboxed `approvals` extension or a named MCP/CLI agent (`actor_agent.named == true`).
+
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+function isNamedAgent() {
+  return request.auth != null
+    && request.auth.token.flamingo.actor_agent != null
+    && request.auth.token.flamingo.actor_agent.named == true;
+}
+
+function isAuthorizedWriter() {
+  return isOrgMember() && (
+    request.auth.token.flamingo.extension == "approvals"
+    || isNamedAgent()
+  );
+}
+
+function validSigner() {
+  return request.resource.data.signer is map
+    && request.resource.data.signer.id == request.auth.uid
+    && request.resource.data.signer.isOwner == request.auth.token.flamingo.is_developer
+    && (request.auth.token.flamingo.actor_agent == null
+        || request.resource.data.signer.agentName == request.auth.token.flamingo.actor_agent.name);
+}
+
+function validStatus() {
+  return request.resource.data.status in ['approved', 'changes_requested'];
+}
+
+match /ext:approvals/{approvalId} {
+  allow read: if isOrgMember();
+  allow create: if isAuthorizedWriter() && validSigner() && validStatus();
+  allow update: if isAuthorizedWriter()
+    && resource.flamingo.owner_id == request.auth.uid
+    && validSigner()
+    && validStatus();
+  allow delete: if isAuthorizedWriter()
+    && resource.flamingo.owner_id == request.auth.uid;
+}

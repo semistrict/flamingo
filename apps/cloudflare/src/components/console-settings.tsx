@@ -13,6 +13,7 @@ import {
   Mail,
   Palette,
   Plus,
+  Puzzle,
   ScrollText,
   Shield,
   Sparkles,
@@ -36,6 +37,7 @@ import { ConsoleHeader } from "@/components/console-header";
 import { CopyButton } from "@/components/copy-button";
 import { CopyableId } from "@/components/copyable-id";
 import { OrgThemeCard } from "@/components/org-theme-card";
+import { OrgExtensionsCard } from "@/components/org-extensions-card";
 import { AuditLogPanel } from "@/components/audit-log-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -71,6 +73,7 @@ export type SettingsTab =
   | "connect"
   | "organization"
   | "appearance"
+  | "extensions"
   | "agents"
   | "keys"
   | "audit"
@@ -84,6 +87,7 @@ export const SETTINGS_TABS: ReadonlyArray<{
   { id: "connect", label: "Connect & MCP", icon: Terminal },
   { id: "organization", label: "Organization", icon: Building2 },
   { id: "appearance", label: "Appearance", icon: Palette },
+  { id: "extensions", label: "Extensions", icon: Puzzle },
   { id: "agents", label: "Agents", icon: Bot },
   { id: "keys", label: "API Keys", icon: KeyRound },
   { id: "audit", label: "Audit Log", icon: ScrollText },
@@ -1002,6 +1006,15 @@ flamingo skill`}
                 orgName={session.orgName ?? initialOverview.name}
                 isOrgAdmin={session.roles.includes("admin")}
                 initialTheme={initialOrgTheme}
+              />
+            )}
+
+            {/* EXTENSIONS (ORG-WIDE SITE EXTENSIONS) */}
+            {activeTab === "extensions" && (
+              <OrgExtensionsCard
+                tenantId={session.orgWorkspaceId}
+                orgName={session.orgName ?? initialOverview.name}
+                isOrgAdmin={session.roles.includes("admin")}
               />
             )}
 

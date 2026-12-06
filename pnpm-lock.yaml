@@ -124,6 +124,22 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
 
+  extensions/approvals:
+    dependencies:
+      '@flamingo/extension-sdk':
+        specifier: workspace:*
+        version: link:../../packages/extension-sdk
+      '@flamingo/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+    devDependencies:
+      '@flamingo/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      vite:
+        specifier: ^8.4.1
+        version: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
+
   extensions/comments:
     dependencies:
       '@flamingo/extension-sdk':

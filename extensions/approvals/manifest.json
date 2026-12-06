@@ -1,0 +1,26 @@
+{
+  "id": "approvals",
+  "name": "Approvals",
+  "version": "1.0.0",
+  "description": "Live per-page sign-offs and change requests with cryptographically stamped signer identities.",
+  "surfaces": {
+    "topbar": {
+      "label": "Approvals",
+      "icon": "check",
+      "badge": true
+    },
+    "sidebar": {
+      "entry": "sidebar.html",
+      "width": 340,
+      "pushOnDesktop": true,
+      "eager": true
+    }
+  },
+  "permissions": [
+    "db:namespace",
+    "viewer:identity",
+    "page:scroll"
+  ],
+  "rulesFile": "rules.flg",
+  "agentGuideFile": "agent-guide.md"
+}

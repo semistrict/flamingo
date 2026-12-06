@@ -78,6 +78,13 @@ const DOC_MANIFEST: readonly Omit<EmbeddedDocEntry, "markdown">[] = [
       "Let agents publish org-only apps that run sandboxed as their signed-in viewer, use npm packages, and iterate in place with assets_edit.",
   },
   {
+    slug: "extensions",
+    title: "Site Extensions (ext:<id>)",
+    section: "Core Building Blocks",
+    description:
+      "Build, pack, and mount sandboxed Cap'n Web site extensions (comments, approvals, custom workflows) with isolated ext:<id> Security Rules.",
+  },
+  {
     slug: "page-apis",
     title: "Outside APIs for Pages (flamingo:apis)",
     section: "Core Building Blocks",

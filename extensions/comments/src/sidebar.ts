@@ -189,7 +189,7 @@ async function main() {
   pageCommentBtn.type = "button";
   pageCommentBtn.className = "ghost-btn";
   pageCommentBtn.title = "Add a general comment on this page";
-  pageCommentBtn.append(svgIcon(ICONS.plus, 13), document.createTextNode("Page"));
+  pageCommentBtn.append(svgIcon(ICONS.plus, 13), document.createTextNode("Comment"));
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "ghost-btn icon-only";
@@ -1044,6 +1044,40 @@ async function main() {
     void openComposerPopover({ type: "page" }, 40, 24);
   });
 
+  // Hydrate immediately from the shell's scoped IndexedDB cache for 0ms paint on reload
+  const cache = ext.cache();
+  const CACHE_KEY = "snapshot:v1";
+  let lastSeq: number | undefined;
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const scheduleCachePersist = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      const records: RecordEnvelope[] = [
+        ...threadsById.values(),
+        ...[...repliesByThread.values()].flatMap((m) => [...m.values()]),
+      ];
+      void cache
+        .set(CACHE_KEY, JSON.stringify({ seq: lastSeq ?? 0, records }))
+        .catch(() => {});
+    }, 120);
+  };
+
+  try {
+    const raw = await cache.get(CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { seq?: number; records?: RecordEnvelope[] };
+      if (Array.isArray(parsed.records)) {
+        for (const rec of parsed.records) ingestRecord(rec);
+        if (typeof parsed.seq === "number" && parsed.seq > 0) lastSeq = parsed.seq;
+        renderAll();
+      }
+    }
+  } catch {
+    // Cache miss or corrupt JSON — fall back cleanly to live snapshot
+  }
+
   await Promise.all([
     page.setSelectionActions([{ id: "comment", label: "Comment", icon: "comment" }], (ev) => {
       void openComposerPopover(ev.anchor, ev.x, ev.y);
@@ -1096,14 +1130,18 @@ async function main() {
           repliesByThread.clear();
           reactionsByTarget.clear();
           for (const rec of frameMsg.records) ingestRecord(rec);
+          if (typeof frameMsg.seq === "number") lastSeq = frameMsg.seq;
           renderAll();
+          scheduleCachePersist();
         } else if (frameMsg.op === "event") {
           if (frameMsg.event === "delete" || frameMsg.event === "leave") {
             removeRecord(frameMsg.record);
           } else {
             ingestRecord(frameMsg.record);
           }
+          if (typeof frameMsg.seq === "number") lastSeq = frameMsg.seq;
           renderAll();
+          scheduleCachePersist();
         }
       },
     ),

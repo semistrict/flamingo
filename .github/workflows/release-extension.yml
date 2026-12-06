@@ -1,0 +1,88 @@
+name: Release Site Extension
+
+on:
+  push:
+    tags:
+      - "ext-*-v*"
+  workflow_dispatch:
+    inputs:
+      extension:
+        description: "Extension folder name under extensions/ (e.g. comments, approvals)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  pack-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve extension & pack tarball
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.extension }}" ]; then
+            EXT="${{ inputs.extension }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            EXT="$(echo "$TAG" | sed -E 's/^ext-([a-z0-9_-]+)-v.+$/\1/')"
+          fi
+          EXT_DIR="extensions/${EXT}"
+          if [ ! -f "${EXT_DIR}/manifest.json" ]; then
+            echo "Extension not found at ${EXT_DIR}/manifest.json" >&2
+            exit 1
+          fi
+          pnpm --filter "@flamingo/ext-${EXT}" run pack > pack-output.json
+          cat pack-output.json
+          ARTIFACT="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("pack-output.json","utf8")).artifact)')"
+          SHA256="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("pack-output.json","utf8")).sha256)')"
+          VERSION="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version)' "${EXT_DIR}/manifest.json")"
+          TAG_NAME="${GITHUB_REF_NAME:-ext-${EXT}-v${VERSION}}"
+          if [[ "$TAG_NAME" != ext-* ]]; then
+            TAG_NAME="ext-${EXT}-v${VERSION}"
+          fi
+          echo "ext=${EXT}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "artifact=${ARTIFACT}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.pack.outputs.tag }}"
+          EXT="${{ steps.pack.outputs.ext }}"
+          VERSION="${{ steps.pack.outputs.version }}"
+          ARTIFACT="${{ steps.pack.outputs.artifact }}"
+          SHA256="${{ steps.pack.outputs.sha256 }}"
+          BASENAME="$(basename "$ARTIFACT")"
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${BASENAME}"
+          NOTES=$(cat <<EOF
+          Flamingo Site Extension **\`${EXT}\`** \`v${VERSION}\`
+
+          - **Artifact:** \`${BASENAME}\`
+          - **SHA-256:** \`${SHA256}\`
+          - **Install via URL:** \`${URL}\`
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ARTIFACT" --clobber
+          else
+            gh release create "$TAG" "$ARTIFACT" --title "Extension: ${EXT} v${VERSION}" --notes "$NOTES"
+          fi

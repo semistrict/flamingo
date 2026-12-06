@@ -6,6 +6,7 @@ import backingEndUserAgentsMd from "./docs/backing-end-user-agents.md?raw";
 import mcpMd from "./docs/mcp.md?raw";
 import authAndPermissionsMd from "./docs/auth-and-permissions.md?raw";
 import hostedSitesMd from "./docs/hosted-sites.md?raw";
+import extensionsMd from "./docs/extensions.md?raw";
 import dataModelMd from "./docs/data-model.md?raw";
 import assetsMd from "./docs/assets.md?raw";
 import realtimeMd from "./docs/realtime.md?raw";
@@ -93,8 +94,16 @@ export const DOC_PAGES: readonly DocPage[] = [
     title: "Live Apps (flamingo:pages)",
     section: "Core Building Blocks",
     description:
-      "Let agents publish org-only or public apps that run sandboxed as their viewer, use npm packages, and iterate in place with assets_edit.",
+      "Let agents publish org-only apps that run sandboxed as their viewer, use npm packages, and iterate in place with assets_edit.",
     markdown: hostedSitesMd,
+  },
+  {
+    slug: "extensions",
+    title: "Site Extensions (ext:<id>)",
+    section: "Core Building Blocks",
+    description:
+      "Build, pack, and mount sandboxed Cap'n Web site extensions (comments, approvals, custom workflows) with isolated ext:<id> Security Rules.",
+    markdown: extensionsMd,
   },
   {
     slug: "page-apis",

@@ -22,6 +22,7 @@ import {
   extensionIdFromPath,
   FlamingoError,
   toFlamingoError,
+  type ExtensionCacheApi,
   type ExtensionDatabaseRpcApi,
   type ExtensionHostApi,
   type ExtensionIconName,
@@ -48,6 +49,7 @@ import {
   type SiteSubscription,
   type ThemeAppearance,
 } from "@flamingo/protocol";
+import { createScopedShellCache, type ScopedShellCache } from "./cache.ts";
 import { SITE_SANDBOX_FLAGS, type ShellConfig, type ShellExtensionMount } from "../sites/shell-config.ts";
 import type { ShellBridgeCallbackApi } from "./page-bridge.ts";
 
@@ -634,15 +636,42 @@ export function mountExtensionsHost(opts: {
     }
   }
 
+  class ExtensionCacheFacet extends RpcTarget implements ExtensionCacheApi {
+    readonly #store: ScopedShellCache;
+    constructor(extensionId: string) {
+      super();
+      this.#store = createScopedShellCache(
+        config.tenantId,
+        config.databaseId,
+        config.viewer.uid,
+        `ext:${extensionId}`,
+      );
+    }
+    get(key: string): Promise<string | null> {
+      return this.#store.get(key);
+    }
+    set(key: string, value: string): Promise<void> {
+      return this.#store.set(key, value);
+    }
+    delete(key: string): Promise<void> {
+      return this.#store.delete(key);
+    }
+    clear(): Promise<void> {
+      return this.#store.clear();
+    }
+  }
+
   class ExtensionHostTarget extends RpcTarget implements ExtensionHostApi {
     readonly #subscriptions = new Set<() => void>();
     readonly #ui: ExtensionUiFacet;
     readonly #page: ExtensionPageFacet;
+    readonly #cache: ExtensionCacheFacet;
 
     constructor(private readonly state: MountedExtensionState) {
       super();
       this.#ui = new ExtensionUiFacet(state);
       this.#page = new ExtensionPageFacet(state);
+      this.#cache = new ExtensionCacheFacet(state.mount.id);
     }
 
     async info(): Promise<ExtensionInfo> {
@@ -731,6 +760,10 @@ export function mountExtensionsHost(opts: {
 
     page(): ExtensionPageApi {
       return this.#page;
+    }
+
+    cache(): ExtensionCacheApi {
+      return this.#cache;
     }
   }
 

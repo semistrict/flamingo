@@ -314,6 +314,14 @@ export interface ExtensionInfo {
   viewer: ExtensionViewerInfo | null;
 }
 
+/** Scoped persistent IndexedDB cache partitioned strictly by (tenantId, databaseId, viewer.uid, ext:<id>). */
+export interface ExtensionCacheApi {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+  clear(): Promise<void>;
+}
+
 /** Root Cap'n Web capability handed by the Shell to a sandboxed extension iframe. */
 export interface ExtensionHostApi {
   info(): Promise<ExtensionInfo>;
@@ -326,6 +334,7 @@ export interface ExtensionHostApi {
   onPresenceChange(cb: (viewers: PresenceViewer[]) => void): Promise<SiteSubscription>;
   ui(): ExtensionUiApi;
   page(): ExtensionPageApi;
+  cache(): ExtensionCacheApi;
 }
 
 /** Root Cap'n Web capability handed by the Shell to a sandboxed extension popover iframe. */

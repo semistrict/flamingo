@@ -666,4 +666,25 @@ describe("flamingo CLI: records CRUD, export & import", () => {
       ],
     ]);
   });
+
+  it("scaffolds and packs a standalone site extension via extensions init and extensions pack", async () => {
+    const extDir = join(workDir, "my-notes-ext");
+    const initRes = await flamingo(["extensions", "init", extDir, "--id", "notes", "--name", "Quick Notes"]);
+    expect(initRes.code).toBe(0);
+    const initOut = JSON.parse(initRes.stdout) as { id: string; name: string; files: string[] };
+    expect(initOut.id).toBe("notes");
+    expect(initOut.name).toBe("Quick Notes");
+    expect(initOut.files).toContain("manifest.json");
+    expect(initOut.files).toContain("rules.flg");
+    expect(initOut.files).toContain("dist/sidebar.html");
+
+    const outTar = join(workDir, "notes.tar.gz");
+    const packRes = await flamingo(["extensions", "pack", extDir, "--out", outTar]);
+    expect(packRes.code).toBe(0);
+    const packOut = JSON.parse(packRes.stdout) as { id: string; version: string; bytes: number; sha256: string };
+    expect(packOut.id).toBe("notes");
+    expect(packOut.version).toBe("0.1.0");
+    expect(packOut.bytes).toBeGreaterThan(200);
+    expect(packOut.sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
 });

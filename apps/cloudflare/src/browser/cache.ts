@@ -73,8 +73,11 @@ export function createScopedShellCache(
   tenantId: string,
   databaseId: string,
   viewerUid: string | null,
+  namespace?: string,
 ): ScopedShellCache {
-  const scope = `${tenantId}\0${databaseId}\0${viewerUid ?? "anonymous"}`;
+  const scope = namespace
+    ? `${tenantId}\0${databaseId}\0${viewerUid ?? "anonymous"}\0${namespace}`
+    : `${tenantId}\0${databaseId}\0${viewerUid ?? "anonymous"}`;
   const fullKeyOf = (key: string) => `${scope}\0${key}`;
 
   // Fallback in-memory store if IndexedDB is blocked (e.g. private browsing).
