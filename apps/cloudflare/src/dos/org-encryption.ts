@@ -50,6 +50,10 @@ export const ORG_ENCRYPTION_TABLES_SQL = `
     last_error TEXT,
     next_attempt_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS _key_provider_generation (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    generation INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS _data_encryption (
     database_id TEXT PRIMARY KEY,
     remaining_rows INTEGER NOT NULL,
@@ -85,9 +89,16 @@ export interface DataEncryptionReport {
   lastError: string | null;
 }
 
+/** A database's data keys as their providers wrapped them. */
+export interface WrappedDataKeys {
+  keys: Array<WrappedDataKey & { keyId: string }>;
+  /** Its first key is wrapped but not stored yet (by whichever provider was current then). */
+  firstKeyPending: boolean;
+}
+
 /** What `OrgKeyService` needs from a database to move its data keys to another provider. */
 export interface DatabaseKeyHolder {
-  listWrappedKeys(): Promise<Array<WrappedDataKey & { keyId: string }>>;
+  listWrappedKeys(): Promise<WrappedDataKeys>;
   replaceWrappedKey(input: { keyId: string; expected: string; next: WrappedDataKey }): Promise<boolean>;
   dataEncryptionStatus(): Promise<{ encrypting: boolean; remainingRows: number }>;
 }
@@ -96,6 +107,8 @@ export interface DatabaseKeyHolder {
 const REWRAP_BATCH = 10;
 const REWRAP_RETRY_BASE_MS = 30_000;
 const REWRAP_RETRY_MAX_MS = 60 * 60_000;
+/** How soon a database whose first key was still being stored is looked at again. */
+const FIRST_KEY_RETRY_MS = 5_000;
 
 type ProviderRow = {
   key_ref: string;
@@ -218,6 +231,7 @@ export class OrgKeyService {
     await this.#verifyRoundTrip(this.#provider(row));
     this.#deps.transactionSync(() => {
       const previous = this.#currentRowSync();
+      this.#bumpGenerationSync();
       this.#deps.sql.exec("UPDATE _key_providers SET current = 0");
       this.#deps.sql.exec(
         `INSERT INTO _key_providers (key_ref, provider, role_arn, region, audience, issuer, current, enabled_at, last_verified_at, last_error)
@@ -258,6 +272,7 @@ export class OrgKeyService {
     const removed = this.#deps.transactionSync(() => {
       const previous = this.#currentRowSync();
       if (!previous) return false;
+      this.#bumpGenerationSync();
       this.#deps.sql.exec("UPDATE _key_providers SET current = 0");
       this.#enqueueAllDatabasesSync();
       this.#deps.recordAuditSync({
@@ -352,6 +367,44 @@ export class OrgKeyService {
 
   /* ----------------------------- Moving databases between providers ----------------------------- */
 
+  /**
+   * Which configuration of the provider is current: changes with every `set` and `remove`. A
+   * database being created reads it before its first key is wrapped, and checks it again with
+   * {@link enqueueIfChangedSinceSync} when it joins the catalog.
+   */
+  providerGenerationSync(): number {
+    return (
+      this.#deps.sql.exec<{ generation: number }>("SELECT generation FROM _key_provider_generation WHERE id = 1").toArray()[0]
+        ?.generation ?? 0
+    );
+  }
+
+  #bumpGenerationSync(): void {
+    this.#deps.sql.exec(
+      `INSERT INTO _key_provider_generation (id, generation) VALUES (1, 1)
+       ON CONFLICT(id) DO UPDATE SET generation = generation + 1`,
+    );
+  }
+
+  /**
+   * A database joins the catalog (call in that transaction). If the provider changed since
+   * `generation` (read before its first key was wrapped), the change enqueued every database but
+   * this one, whose key the old provider may have wrapped: enqueue it too. Returns whether it did
+   * (then schedule the rewraps).
+   */
+  enqueueIfChangedSinceSync(databaseId: string, generation: number): boolean {
+    if (this.providerGenerationSync() === generation) return false;
+    this.#deps.sql.exec(
+      `INSERT INTO _key_rewraps (database_id, generation, attempts, last_error, next_attempt_at) VALUES (?, ?, 0, NULL, ?)
+       ON CONFLICT(database_id) DO UPDATE SET generation = excluded.generation, attempts = 0, last_error = NULL,
+         next_attempt_at = excluded.next_attempt_at`,
+      databaseId,
+      crypto.randomUUID(),
+      Date.now(),
+    );
+    return true;
+  }
+
   #enqueueAllDatabasesSync(): void {
     this.#deps.sql.exec(
       `INSERT INTO _key_rewraps (database_id, generation, attempts, last_error, next_attempt_at)
@@ -368,10 +421,11 @@ export class OrgKeyService {
    * The rewrap primitive: every data key of the database that another provider wrapped is unwrapped
    * and wrapped again by the current one (compare-and-swap, so a concurrent rewrap is harmless).
    */
-  async rewrapDatabase(databaseId: string): Promise<{ rewrapped: number }> {
+  async rewrapDatabase(databaseId: string): Promise<{ rewrapped: number; firstKeyPending: boolean }> {
     const holder = this.#deps.database(databaseId);
+    const { keys, firstKeyPending } = await holder.listWrappedKeys();
     let rewrapped = 0;
-    for (const key of await holder.listWrappedKeys()) {
+    for (const key of keys) {
       if (sameProvider(key, this.#currentRef())) continue;
       const dataKey = await this.#unwrap(databaseId, key.keyId, key);
       const next = await this.#wrapWithCurrent(databaseId, key.keyId, dataKey);
@@ -381,7 +435,7 @@ export class OrgKeyService {
       // A move to a customer-managed key starts re-encrypting the database's existing data.
       this.recordDataEncryptionSync({ databaseId, ...(await holder.dataEncryptionStatus()), lastError: null });
     }
-    return { rewrapped };
+    return { rewrapped, firstKeyPending };
   }
 
   /** Run a batch of due rewraps (from the alarm). Returns when to run again, or `null` when done. */
@@ -396,7 +450,17 @@ export class OrgKeyService {
     for (const { database_id: databaseId, generation, attempts } of due) {
       const exists = this.#deps.sql.exec("SELECT 1 FROM _databases WHERE id = ?", databaseId).toArray().length > 0;
       try {
-        if (exists) await this.rewrapDatabase(databaseId);
+        const { firstKeyPending } = exists ? await this.rewrapDatabase(databaseId) : { firstKeyPending: false };
+        if (firstKeyPending) {
+          // Its first key may be wrapped by the previous provider and is not stored yet: look again soon.
+          this.#deps.sql.exec(
+            "UPDATE _key_rewraps SET next_attempt_at = ? WHERE database_id = ? AND generation = ?",
+            Date.now() + FIRST_KEY_RETRY_MS,
+            databaseId,
+            generation,
+          );
+          continue;
+        }
         this.#deps.sql.exec("DELETE FROM _key_rewraps WHERE database_id = ? AND generation = ?", databaseId, generation);
       } catch (err) {
         const delay = Math.min(REWRAP_RETRY_BASE_MS * 2 ** attempts, REWRAP_RETRY_MAX_MS);

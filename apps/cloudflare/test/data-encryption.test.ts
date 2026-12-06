@@ -438,7 +438,7 @@ describe("record data encryption", () => {
 
     // Nothing fell back to plaintext, and keys can still move between providers.
     expect(await leaks(dbStub)).toEqual([]);
-    expect(await dbStub.listWrappedKeys()).toHaveLength(1);
+    expect((await dbStub.listWrappedKeys()).keys).toHaveLength(1);
 
     fakeAws.setKeyState(org.keyArn, "enabled");
     expect(((await dbStub.getRecord(org.owner, "notes/n1")) as RecordEnvelope | null)?.data).toEqual({ text: CANARY });

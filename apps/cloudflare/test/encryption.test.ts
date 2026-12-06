@@ -1,6 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
+  createId,
   doNames,
   type AgentSessionRecord,
   type AuditLogQueryResponse,
@@ -20,6 +21,7 @@ import {
   customerKey,
   drainAlarms,
   installSecretApi,
+  interceptDataKeys,
   ISSUER,
   keyRows,
   ORIGIN,
@@ -30,6 +32,7 @@ import {
   runScheduledTasksNow,
   SECRET,
   setupOrg,
+  SYSTEM_ACTOR,
   useFakeAws,
 } from "./encryption-helpers.ts";
 
@@ -489,6 +492,44 @@ describe("encryption keys", () => {
     fakeAws.calls.length = 0;
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
     expect(fakeAws.calls).toEqual([]);
+  });
+
+  it("moves a database created while the organization changes its key, before it is in the organization's catalog", async () => {
+    const org = await setupOrg("create-during-change");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    const databaseId = createId("database");
+    const dbStub = env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId));
+    // The key provider changes right after the organization wrapped the new database's first key.
+    await interceptDataKeys(dbStub, async (orgStub) => {
+      await orgStub.setEncryption({ config: { provider: "aws-kms", keyArn, roleArn }, issuer: ISSUER, actor: SYSTEM_ACTOR });
+    });
+    await org.orgStub.createDatabase({ name: "racing", ownerId: org.ownerId, id: databaseId });
+    expect(await keyRows(dbStub)).toEqual([expect.objectContaining({ provider: "platform" })]);
+
+    expect((await org.mcp("org_encryption_get")).body.rewrap.pending.map((p) => p.databaseId)).toEqual([databaseId]);
+    await runRewraps(org.orgStub);
+    expect(await keyRows(dbStub)).toEqual([expect.objectContaining({ provider: "aws-kms", key_ref: keyArn })]);
+  });
+
+  it("keeps a database queued while its first key is being created, so a provider change cannot miss it", async () => {
+    const org = await setupOrg("first-key-during-change");
+    const { databaseId, dbStub } = await org.createDatabase("first-key");
+    // A database from before data keys: in the catalog, with no key until first use.
+    await runInDurableObject(dbStub, (instance) => (instance as unknown as { keyring: DatabaseKeyring }).keyring.purgeSync());
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    // The provider changes, and the fan-out runs, after the first key was wrapped and before it is stored.
+    await interceptDataKeys(dbStub, async (orgStub) => {
+      await orgStub.setEncryption({ config: { provider: "aws-kms", keyArn, roleArn }, issuer: ISSUER, actor: SYSTEM_ACTOR });
+      await runRewraps(orgStub);
+    });
+    await runInDurableObject(dbStub, (instance) => (instance as unknown as { keyring: DatabaseKeyring }).keyring.ensureReady());
+    expect(await keyRows(dbStub)).toEqual([expect.objectContaining({ provider: "platform" })]);
+
+    expect((await org.mcp("org_encryption_get")).body.rewrap.pending.map((p) => p.databaseId)).toEqual([databaseId]);
+    await runInDurableObject(org.orgStub, (_i, state) => state.storage.sql.exec("UPDATE _key_rewraps SET next_attempt_at = 0"));
+    await runRewraps(org.orgStub);
+    expect(await keyRows(dbStub)).toEqual([expect.objectContaining({ provider: "aws-kms", key_ref: keyArn })]);
+    expect((await org.mcp("org_encryption_get")).body.rewrap.pending).toEqual([]);
   });
 
   it("moves a database in use to the new provider when it next unwraps its key", async () => {

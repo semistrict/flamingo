@@ -328,6 +328,14 @@ export class DatabaseKeyring {
 
   /* ----------------------------- Wrapped keys (for moving between providers) ----------------------------- */
 
+  /**
+   * Whether the database's first data key is being created: wrapped by the organization, not yet
+   * stored. Whatever provider wrapped it, it is stored by the time this turns `false`.
+   */
+  creatingFirstKeySync(): boolean {
+    return this.#creating !== null;
+  }
+
   listWrappedSync(): Array<WrappedDataKey & { keyId: string }> {
     return this.#sql
       .exec<KeyRow>("SELECT key_id, provider, key_ref, wrapped, state FROM _keys ORDER BY created_at")

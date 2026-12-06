@@ -1,6 +1,6 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { afterEach, beforeEach } from "vitest";
-import { createId, doNames, type AuthContext, type OrgEncryptionConfig } from "@flamingo/protocol";
+import { createId, doNames, type AuditActor, type AuthContext, type OrgEncryptionConfig } from "@flamingo/protocol";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import { fakeAws } from "./fake-aws.ts";
 
@@ -9,6 +9,42 @@ import { fakeAws } from "./fake-aws.ts";
 export const ORIGIN = "https://flamingo.test";
 export const ISSUER = ORIGIN;
 export const SECRET = "Bearer ghp_customer_secret_1234";
+
+export const SYSTEM_ACTOR: AuditActor = { id: null, type: "system", source: "system" };
+
+/**
+ * Run `between` once in a database, after its organization has wrapped a new data key for it and
+ * before the database stores it (by standing in for the database's organization binding).
+ * `between` gets the organization's stub as the database reaches it (stubs are per context).
+ */
+export function interceptDataKeys(dbStub: DurableObjectStub, between: (org: OrgStub) => Promise<void>) {
+  return runInDurableObject(dbStub, (instance: object) => {
+    const target = instance as { env: typeof env };
+    const real = target.env;
+    let pending = true;
+    target.env = {
+      ...real,
+      ORG_DO: {
+        getByName: (name: string) => {
+          const org = real.ORG_DO.getByName(name);
+          return new Proxy(org, {
+            get: (stub, prop) =>
+              prop === "generateDataKey"
+                ? async (input: { databaseId: string; keyId: string }) => {
+                    const generated = await stub.generateDataKey(input);
+                    if (pending) {
+                      pending = false;
+                      await between(org);
+                    }
+                    return generated;
+                  }
+                : Reflect.get(stub, prop),
+          });
+        },
+      } as unknown as typeof real.ORG_DO,
+    };
+  });
+}
 
 /** Route AWS calls of the test file to the fake account (a fresh state per test). */
 export function useFakeAws() {
@@ -94,6 +130,7 @@ export async function setupOrg(label: string) {
   return { orgId, ownerId, owner, orgStub, mcp, createDatabase };
 }
 
+export type OrgStub = DurableObjectStub<import("../src/dos/org-do.ts").OrgDO>;
 export type DbStub = DurableObjectStub<import("../src/dos/database-do.ts").DatabaseDO>;
 
 /** Install an outside API whose Authorization header is a `$secret`. */

@@ -160,7 +160,7 @@ import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL, SecretStore, type SealedFi
 import { DatabaseKeyring, KEY_TABLES_SQL, LEGACY_KEY_ID } from "./database-keyring.ts";
 import { LegacySecrets } from "./legacy-secrets.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
-import type { WrappedDataKey } from "./org-encryption.ts";
+import type { WrappedDataKey, WrappedDataKeys } from "./org-encryption.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
@@ -488,7 +488,7 @@ export class DatabaseDO extends DurableObject<Env> {
     this.keyring = new DatabaseKeyring({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
-      org: (scope) => env.ORG_DO.getByName(doNames.org(scope.orgId)),
+      org: (scope) => this.env.ORG_DO.getByName(doNames.org(scope.orgId)),
       scope: () => this.getMetaOrThrow(),
       masterSecret: env.SECRETS_KEY,
       onKeyStoredSync: (provider) => this.dataEncryption.noteKeySync(provider),
@@ -6137,9 +6137,13 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /* ----------------------------- Data Keys (for OrgDO rewraps) ----------------------------- */
 
-  /** This database's data keys as their providers wrapped them (no key material in the clear). */
-  async listWrappedKeys(): Promise<Array<WrappedDataKey & { keyId: string }>> {
-    return this.keyring.listWrappedSync();
+  /**
+   * This database's data keys as their providers wrapped them (no key material in the clear), and
+   * whether its first key is being created (it is then stored soon, wrapped by whichever provider
+   * the organization had when it wrapped it).
+   */
+  async listWrappedKeys(): Promise<WrappedDataKeys> {
+    return { keys: this.keyring.listWrappedSync(), firstKeyPending: this.keyring.creatingFirstKeySync() };
   }
 
   /**
