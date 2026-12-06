@@ -44,12 +44,13 @@ import {
   timingSafeEqualStrings,
 } from "@flamingo/core";
 import type { Env } from "../env.ts";
-import { preserveFlamingoErrors } from "./rpc-errors.ts";
+import { preserveFlamingoErrors } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
 import {
   databaseKeyHolder,
   ORG_ENCRYPTION_TABLES_SQL,
   OrgKeyService,
+  type DataEncryptionReport,
   type GeneratedDataKey,
   type UnwrappedDataKey,
   type WrappedDataKey,
@@ -2444,6 +2445,11 @@ export class OrgDO extends DurableObject<Env> {
 
   async unwrapDataKey(input: { databaseId: string; keyId: string; wrapped: WrappedDataKey }): Promise<UnwrappedDataKey> {
     return this.keys.unwrapDataKey(input.databaseId, input.keyId, input.wrapped);
+  }
+
+  /** A database reports how re-encrypting its existing data stands (shown by `org_encryption_get`). */
+  async reportDataEncryption(report: DataEncryptionReport): Promise<void> {
+    this.keys.recordDataEncryptionSync(report);
   }
 
   /** Move a database's data keys to the current provider now (the fan-out does it for every database). */

@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { MemberContext, PrincipalType } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { preserveFlamingoErrors } from "./rpc-errors.ts";
+import { preserveFlamingoErrors } from "./entry-points.ts";
 import { renameColumn } from "./sql-schema.ts";
 
 export interface MemberRecord {

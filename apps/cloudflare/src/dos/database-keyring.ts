@@ -88,6 +88,7 @@ export class DatabaseKeyring {
   readonly #org: (scope: KeyScope) => OrgKeyAccess;
   readonly #scope: () => KeyScope;
   readonly #masterSecret: string | undefined;
+  readonly #onKeyStoredSync: (provider: KeyProviderId) => void;
   readonly #loaded = new Map<string, LoadedKey>();
   readonly #loading = new Map<string, Promise<DataKey>>();
   #creating: Promise<DataKey> | null = null;
@@ -101,12 +102,18 @@ export class DatabaseKeyring {
     scope(): KeyScope;
     /** `SECRETS_KEY`, for values sealed with the {@link LEGACY_KEY_ID} key. */
     masterSecret: string | undefined;
+    /**
+     * Called inside the transaction that stores a data key wrapped by `provider`: when the key is
+     * created, and each time it is rewrapped by another provider.
+     */
+    onKeyStoredSync?(provider: KeyProviderId): void;
   }) {
     this.#sql = deps.sql;
     this.#transactionSync = deps.transactionSync;
     this.#org = deps.org;
     this.#scope = deps.scope;
     this.#masterSecret = deps.masterSecret;
+    this.#onKeyStoredSync = deps.onKeyStoredSync ?? (() => undefined);
   }
 
   /* ----------------------------- Async: getting keys ready ----------------------------- */
@@ -123,6 +130,19 @@ export class DatabaseKeyring {
       ...[...(options.keyIds ?? [])].filter((id) => id !== LEGACY_KEY_ID).map((id) => this.#key(id, scope)),
     ]);
     return current;
+  }
+
+  /**
+   * Make every data key of the database usable (the current one created on first use), or `null`
+   * when they all already are: what an entry does before synchronous work that may read values
+   * sealed under any of them.
+   */
+  prepareAll(): Promise<void> | null {
+    const rows = this.#sql.exec<{ key_id: string }>("SELECT key_id FROM _keys").toArray();
+    const now = this.clock.now();
+    const ready = rows.length > 0 && rows.every((r) => (this.#loaded.get(r.key_id)?.validUntil ?? 0) > now);
+    if (ready) return null;
+    return this.ensureReady({ keyIds: rows.map((r) => r.key_id) }).then(() => undefined);
   }
 
   /** One data key by id (unwrapped or revalidated as needed). */
@@ -153,6 +173,7 @@ export class DatabaseKeyring {
         generated.wrapped,
         new Date().toISOString(),
       );
+      this.#onKeyStoredSync(generated.provider);
       return keyId;
     });
     if (stored !== keyId) return this.#key(stored, scope);
@@ -260,20 +281,34 @@ export class DatabaseKeyring {
 
   /** Store a key wrapped by another provider, if it is still wrapped as `expected`. */
   replaceWrappedSync(input: { keyId: string; expected: string; next: WrappedDataKey }): boolean {
-    const changed = this.#sql.exec(
-      "UPDATE _keys SET provider = ?, key_ref = ?, wrapped = ?, rewrapped_at = ? WHERE key_id = ? AND wrapped = ?",
-      input.next.provider,
-      input.next.keyRef,
-      input.next.wrapped,
-      new Date().toISOString(),
-      input.keyId,
-      input.expected,
-    ).rowsWritten;
+    const changed = this.#transactionSync(() => {
+      const written = this.#sql.exec(
+        "UPDATE _keys SET provider = ?, key_ref = ?, wrapped = ?, rewrapped_at = ? WHERE key_id = ? AND wrapped = ?",
+        input.next.provider,
+        input.next.keyRef,
+        input.next.wrapped,
+        new Date().toISOString(),
+        input.keyId,
+        input.expected,
+      ).rowsWritten;
+      if (written > 0) this.#onKeyStoredSync(input.next.provider);
+      return written;
+    });
     if (changed > 0) {
       // Confirm access through the new provider on next use.
       this.#loaded.delete(input.keyId);
     }
     return changed > 0;
+  }
+
+  /** The provider that wraps the current data key (`null` before the first key exists). */
+  currentProviderSync(): KeyProviderId | null {
+    return this.#currentRowSync()?.provider ?? null;
+  }
+
+  /** The current data key's id (`null` before the first key exists). */
+  currentKeyIdSync(): string | null {
+    return this.#currentRowSync()?.key_id ?? null;
   }
 
   /** Forget every key (the database's data was purged). */

@@ -163,17 +163,12 @@ export class PageApiStore {
     private readonly sql: SqlStorage,
     private readonly secrets: SecretStore,
     private readonly keyring: DatabaseKeyring,
-    private readonly rowToRecord: (row: Record<string, SqlStorageValue>) => RecordEnvelope,
+    /** The documents of `flamingo:apis`, in path order. */
+    private readonly apiRecords: () => RecordEnvelope[],
   ) {}
 
   listSync(): InstalledApi[] {
-    return this.sql
-      .exec("SELECT * FROM _records WHERE collection_path = ? ORDER BY path ASC", RESERVED_APIS_COLLECTION)
-      .toArray()
-      .map((row) => {
-        const record = this.rowToRecord(row);
-        return { id: record.id, path: record.path, record, api: parsePageApi(record.data) };
-      });
+    return this.apiRecords().map((record) => ({ id: record.id, path: record.path, record, api: parsePageApi(record.data) }));
   }
 
   getSync(apiId: string): InstalledApi {

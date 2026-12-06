@@ -9,6 +9,7 @@ import {
   type KeyProviderId,
   type OrgEncryptionConfig,
   type OrgEncryptionSetInput,
+  type PendingDataEncryption,
 } from "@flamingo/protocol";
 import {
   AwsKmsKeyProvider,
@@ -25,7 +26,8 @@ import { mintWorkloadToken } from "../workload-identity.ts";
 /**
  * An organization's key providers (`OrgDO`): which provider wraps its databases' data keys, the
  * wrap / unwrap calls those databases make over Workers RPC, and moving every database to a new
- * provider (a rewrap of each small data key; the data it protects is never touched).
+ * provider (a rewrap of each small data key). A database whose key moves to a customer-managed
+ * provider then re-encrypts the data it held before, on its own; it reports its progress here.
  */
 
 export const ORG_ENCRYPTION_TABLES_SQL = `
@@ -48,6 +50,12 @@ export const ORG_ENCRYPTION_TABLES_SQL = `
     last_error TEXT,
     next_attempt_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS _data_encryption (
+    database_id TEXT PRIMARY KEY,
+    remaining_rows INTEGER NOT NULL,
+    last_error TEXT,
+    updated_at TEXT NOT NULL
+  );
 `;
 
 /** A data key as a provider wrapped it (`wrapped` is base64url). */
@@ -68,10 +76,20 @@ export interface UnwrappedDataKey {
   rewrapped: WrappedDataKey | null;
 }
 
+/** How a database's own data encryption stands (what it reports to its organization). */
+export interface DataEncryptionReport {
+  databaseId: string;
+  encrypting: boolean;
+  /** Existing rows still to re-encrypt. */
+  remainingRows: number;
+  lastError: string | null;
+}
+
 /** What `OrgKeyService` needs from a database to move its data keys to another provider. */
 export interface DatabaseKeyHolder {
   listWrappedKeys(): Promise<Array<WrappedDataKey & { keyId: string }>>;
   replaceWrappedKey(input: { keyId: string; expected: string; next: WrappedDataKey }): Promise<boolean>;
+  dataEncryptionStatus(): Promise<{ encrypting: boolean; remainingRows: number }>;
 }
 
 /** Databases moved to a new provider per alarm run (each is a few RPC and provider calls). */
@@ -127,13 +145,27 @@ export class OrgKeyService {
       )
       .toArray()
       .map((r) => ({ databaseId: r.database_id, attempts: r.attempts, lastError: r.last_error }));
+    const encrypting = this.#deps.sql
+      .exec<{ database_id: string; remaining_rows: number; last_error: string | null; updated_at: string }>(
+        `SELECT database_id, remaining_rows, last_error, updated_at FROM _data_encryption
+         WHERE database_id IN (SELECT id FROM _databases) ORDER BY database_id`,
+      )
+      .toArray()
+      .map(
+        (r): PendingDataEncryption => ({
+          databaseId: r.database_id,
+          remainingRows: r.remaining_rows,
+          lastError: r.last_error,
+          updatedAt: r.updated_at,
+        }),
+      );
     return {
       provider: row ? "aws-kms" : "platform",
       keyRef: row?.key_ref ?? null,
       roleArn: row?.role_arn ?? null,
       region: row?.region ?? null,
       audience: row?.audience ?? null,
-      status: pending.length > 0 ? "rewrapping" : "active",
+      status: pending.length > 0 ? "rewrapping" : encrypting.length > 0 ? "encrypting" : "active",
       enabledAt: row?.enabled_at ?? null,
       lastVerifiedAt: row?.last_verified_at ?? null,
       lastError: row?.last_error ?? null,
@@ -143,7 +175,25 @@ export class OrgKeyService {
         audience: row?.audience ?? DEFAULT_WORKLOAD_AUDIENCE,
       },
       rewrap: { pending },
+      dataEncryption: { pending: encrypting },
     };
+  }
+
+  /** Record how a database's re-encryption stands; a database that is done leaves the list. */
+  recordDataEncryptionSync(report: DataEncryptionReport): void {
+    if (!report.encrypting || (report.remainingRows === 0 && report.lastError === null)) {
+      this.#deps.sql.exec("DELETE FROM _data_encryption WHERE database_id = ?", report.databaseId);
+      return;
+    }
+    this.#deps.sql.exec(
+      `INSERT INTO _data_encryption (database_id, remaining_rows, last_error, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(database_id) DO UPDATE SET remaining_rows = excluded.remaining_rows, last_error = excluded.last_error,
+         updated_at = excluded.updated_at`,
+      report.databaseId,
+      report.remainingRows,
+      report.lastError,
+      new Date().toISOString(),
+    );
   }
 
   /**
@@ -326,6 +376,10 @@ export class OrgKeyService {
       const dataKey = await this.#unwrap(databaseId, key.keyId, key);
       const next = await this.#wrapWithCurrent(databaseId, key.keyId, dataKey);
       if (await holder.replaceWrappedKey({ keyId: key.keyId, expected: key.wrapped, next })) rewrapped++;
+    }
+    if (rewrapped > 0) {
+      // A move to a customer-managed key starts re-encrypting the database's existing data.
+      this.recordDataEncryptionSync({ databaseId, ...(await holder.dataEncryptionStatus()), lastError: null });
     }
     return { rewrapped };
   }

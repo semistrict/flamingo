@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env.ts";
-import { preserveFlamingoErrors } from "./rpc-errors.ts";
+import { preserveFlamingoErrors } from "./entry-points.ts";
 import { renameTable } from "./sql-schema.ts";
 
 export interface UserProfile {

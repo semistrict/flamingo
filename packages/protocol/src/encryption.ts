@@ -69,6 +69,19 @@ export interface PendingRewrap {
   lastError: string | null;
 }
 
+/**
+ * A database re-encrypting the data it held before its data key moved to a customer-managed key.
+ * Its data stays readable and queryable meanwhile (equality queries scan until its index is rebuilt).
+ */
+export interface PendingDataEncryption {
+  databaseId: string;
+  /** Rows not yet re-encrypted. */
+  remainingRows: number;
+  /** Why the last attempt failed (e.g. the key refused), or `null`. */
+  lastError: string | null;
+  updatedAt: string;
+}
+
 /** An organization's encryption configuration (never key material). */
 export interface OrgEncryptionConfig {
   provider: KeyProviderId;
@@ -77,12 +90,16 @@ export interface OrgEncryptionConfig {
   roleArn: string | null;
   region: string | null;
   audience: string | null;
-  /** `rewrapping` while databases still have data keys wrapped by a previous provider. */
-  status: "active" | "rewrapping";
+  /**
+   * `rewrapping` while databases still have data keys wrapped by a previous provider, then
+   * `encrypting` while databases re-encrypt the data they held before, then `active`.
+   */
+  status: "active" | "rewrapping" | "encrypting";
   enabledAt: string | null;
   lastVerifiedAt: string | null;
   lastError: string | null;
   /** Values for the role trust policy (also returned before any customer key is set). */
   trust: WorkloadTrust;
   rewrap: { pending: PendingRewrap[] };
+  dataEncryption: { pending: PendingDataEncryption[] };
 }

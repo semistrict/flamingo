@@ -1,0 +1,159 @@
+import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { afterEach, beforeEach } from "vitest";
+import { createId, doNames, type AuthContext, type OrgEncryptionConfig } from "@flamingo/protocol";
+import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
+import { fakeAws } from "./fake-aws.ts";
+
+/** Organizations, customer keys and databases for the encryption tests. */
+
+export const ORIGIN = "https://flamingo.test";
+export const ISSUER = ORIGIN;
+export const SECRET = "Bearer ghp_customer_secret_1234";
+
+/** Route AWS calls of the test file to the fake account (a fresh state per test). */
+export function useFakeAws() {
+  let restoreFetch: () => void = () => undefined;
+  beforeEach(() => {
+    restoreFetch = fakeAws.install();
+    fakeAws.outage = false;
+    fakeAws.calls.length = 0;
+  });
+  afterEach(() => restoreFetch());
+}
+
+/** A fresh KMS key and a role trusting `orgId`'s tokens, in the fake AWS account. */
+export async function customerKey(orgId: string, region = "eu-west-1") {
+  const keyArn = `arn:aws:kms:${region}:111122223333:key/${crypto.randomUUID()}`;
+  const roleArn = `arn:aws:iam::111122223333:role/flamingo-${orgId}`;
+  await fakeAws.addKey(keyArn);
+  fakeAws.roles.set(roleArn, { issuer: ISSUER, subject: `org:${orgId}`, audience: "sts.amazonaws.com" });
+  return { keyArn, roleArn };
+}
+
+export async function setupOrg(label: string) {
+  const orgId = createId("org");
+  const ownerId = createId("user");
+  const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+  await orgStub.initOrg({ orgId, name: `Encrypted ${label}` });
+  await env.MEMBER_DO.getByName(doNames.member(orgId, ownerId)).upsertMember({
+    orgId,
+    principalId: ownerId,
+    principalType: "user",
+    roles: ["member"],
+    dbGrants: ["*"],
+  });
+  const owner: AuthContext = {
+    orgId,
+    principalType: "user",
+    uid: ownerId,
+    issuer: null,
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["member"], dbGrants: ["*"] },
+    dbRoles: [],
+    agent: null,
+    session: null,
+    claims: {},
+    scopes: ["*"],
+  };
+
+  // An organization admin agent calling the commands over /mcp.
+  const admin = await orgStub.registerAgent({
+    name: "security-bot",
+    kind: "runtime",
+    roles: ["admin"],
+    scopes: ["org:read", "org:manage", "db:manage", "data:read", "data:write"],
+  });
+  const tokenRes = await SELF.fetch(`${ORIGIN}/oauth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ grant_type: "client_credentials", org_id: orgId, client_id: admin.clientId, client_secret: admin.clientSecret }),
+  });
+  const { access_token } = (await tokenRes.json()) as { access_token: string };
+  let rpcId = 0;
+  const mcp = async <T = OrgEncryptionConfig>(name: string, args: Record<string, unknown> = {}) => {
+    const res = await SELF.fetch(`${ORIGIN}/mcp`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${access_token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const text = await res.text();
+    const json = text.startsWith("{") ? text : text.split("\n").find((l) => l.startsWith("data: "))!.slice(6);
+    const result = (JSON.parse(json) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
+    const content = result.content[0]!.text;
+    // Input the tool schema rejects comes back as text from the MCP SDK, before any command runs.
+    return { isError: result.isError === true, body: (content.startsWith("{") ? JSON.parse(content) : content) as T };
+  };
+
+  const createDatabase = async (name: string) => {
+    const meta = await orgStub.createDatabase({ name, ownerId });
+    return { databaseId: meta.id, dbStub: env.DATABASE_DO.getByName(doNames.database(orgId, meta.id)) };
+  };
+  return { orgId, ownerId, owner, orgStub, mcp, createDatabase };
+}
+
+export type DbStub = DurableObjectStub<import("../src/dos/database-do.ts").DatabaseDO>;
+
+/** Install an outside API whose Authorization header is a `$secret`. */
+export async function installSecretApi(dbStub: DbStub, owner: AuthContext, secret = SECRET) {
+  await dbStub.createRecord(
+    owner,
+    "flamingo:apis",
+    { hosts: ["api.example.com"], auth: { type: "headers", headers: { Authorization: { $secret: secret } }, query: {} } },
+    { id: "example" },
+  );
+}
+
+/** The secret, as the database decrypts it to call the API. */
+export async function readSecret(dbStub: DbStub, owner: AuthContext): Promise<string | undefined> {
+  const plan = await dbStub.planApiCall(owner, { host: "api.example.com", path: "/v1", method: "GET" });
+  return plan.headers.Authorization;
+}
+
+export async function rejection(promise: Promise<unknown>) {
+  try {
+    await promise;
+  } catch (err) {
+    const text = (err as Error).message;
+    return JSON.parse(text.slice(text.indexOf("{"))).error as { code: string; retryable: boolean; details: Record<string, unknown> };
+  }
+  throw new Error("expected a rejection");
+}
+
+export function keyRows(dbStub: DbStub) {
+  return runInDurableObject(dbStub, (_instance, state) =>
+    state.storage.sql.exec<{ key_id: string; provider: string; key_ref: string | null; state: string }>(
+      "SELECT key_id, provider, key_ref, state FROM _keys",
+    ).toArray(),
+  );
+}
+
+/** Move the database's clock past the revalidation window (time-travel, no sleeping). */
+export function advanceKeyringClock(dbStub: DbStub, byMs: number) {
+  return runInDurableObject(dbStub, (instance) => {
+    const keyring = (instance as unknown as { keyring: DatabaseKeyring }).keyring;
+    const now = keyring.clock.now();
+    keyring.clock = { now: () => now + byMs };
+  });
+}
+
+/** Run a database's alarm until none of its scheduled tasks is due (e.g. re-encryption has finished). */
+export async function drainAlarms(stub: DurableObjectStub) {
+  const due = () =>
+    runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec("SELECT 1 FROM _scheduled_tasks WHERE run_at <= ?", Date.now()).toArray().length > 0,
+    );
+  while (await due()) await runDurableObjectAlarm(stub);
+}
+
+/** Construct the DO class again over its storage (as a deploy does), after rewriting it. */
+export function restartFromStorage(stub: DurableObjectStub, rewrite: (sql: SqlStorage, instance: object) => void | Promise<void>) {
+  return runInDurableObject(stub, async (instance: object, state) => {
+    await rewrite(state.storage.sql, instance);
+    const DurableObjectClass = instance.constructor as new (state: DurableObjectState, env: unknown) => object;
+    new DurableObjectClass(state, env);
+  });
+}
+

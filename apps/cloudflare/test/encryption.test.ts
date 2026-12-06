@@ -1,20 +1,26 @@
-import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  createId,
-  doNames,
-  type AgentSessionRecord,
-  type AuditLogQueryResponse,
-  type AuthContext,
-  type IdentityValue,
-  type OrgEncryptionConfig,
-  type RecordEnvelope,
-} from "@flamingo/protocol";
+import { runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import type { AgentSessionRecord, AuditLogQueryResponse, AuthContext, IdentityValue, RecordEnvelope } from "@flamingo/protocol";
 import { deriveSecretsKey, encryptSecret, secretFieldAad } from "@flamingo/core";
 import { KEY_REVALIDATE_MS, type DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { DatabaseKeyMaterial } from "../src/dos/database-key-material.ts";
 import { apiBinding, parsePageApi } from "../src/dos/page-apis.ts";
 import { fakeAws } from "./fake-aws.ts";
+import {
+  advanceKeyringClock,
+  customerKey,
+  drainAlarms,
+  installSecretApi,
+  ISSUER,
+  keyRows,
+  ORIGIN,
+  readSecret,
+  rejection,
+  restartFromStorage,
+  SECRET,
+  setupOrg,
+  useFakeAws,
+} from "./encryption-helpers.ts";
 
 /**
  * Customer-managed encryption keys: every database's data key is wrapped by its organization's
@@ -22,144 +28,7 @@ import { fakeAws } from "./fake-aws.ts";
  * OIDC federation), and seals `$secret` values, OAuth tokens, and identity and session keys.
  */
 
-const ORIGIN = "https://flamingo.test";
-const ISSUER = ORIGIN;
-const SECRET = "Bearer ghp_customer_secret_1234";
-
-let restoreFetch: () => void = () => undefined;
-beforeEach(() => {
-  restoreFetch = fakeAws.install();
-  fakeAws.outage = false;
-  fakeAws.calls.length = 0;
-});
-afterEach(() => restoreFetch());
-
-/** A fresh KMS key and a role trusting `orgId`'s tokens, in the fake AWS account. */
-async function customerKey(orgId: string, region = "eu-west-1") {
-  const keyArn = `arn:aws:kms:${region}:111122223333:key/${crypto.randomUUID()}`;
-  const roleArn = `arn:aws:iam::111122223333:role/flamingo-${orgId}`;
-  await fakeAws.addKey(keyArn);
-  fakeAws.roles.set(roleArn, { issuer: ISSUER, subject: `org:${orgId}`, audience: "sts.amazonaws.com" });
-  return { keyArn, roleArn };
-}
-
-async function setupOrg(label: string) {
-  const orgId = createId("org");
-  const ownerId = createId("user");
-  const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
-  await orgStub.initOrg({ orgId, name: `Encrypted ${label}` });
-  await env.MEMBER_DO.getByName(doNames.member(orgId, ownerId)).upsertMember({
-    orgId,
-    principalId: ownerId,
-    principalType: "user",
-    roles: ["member"],
-    dbGrants: ["*"],
-  });
-  const owner: AuthContext = {
-    orgId,
-    principalType: "user",
-    uid: ownerId,
-    issuer: null,
-    member: { id: `mem_${orgId}:${ownerId}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: [],
-    agent: null,
-    session: null,
-    claims: {},
-    scopes: ["*"],
-  };
-
-  // An organization admin agent calling the commands over /mcp.
-  const admin = await orgStub.registerAgent({
-    name: "security-bot",
-    kind: "runtime",
-    roles: ["admin"],
-    scopes: ["org:read", "org:manage", "db:manage", "data:read", "data:write"],
-  });
-  const tokenRes = await SELF.fetch(`${ORIGIN}/oauth/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ grant_type: "client_credentials", org_id: orgId, client_id: admin.clientId, client_secret: admin.clientSecret }),
-  });
-  const { access_token } = (await tokenRes.json()) as { access_token: string };
-  let rpcId = 0;
-  const mcp = async <T = OrgEncryptionConfig>(name: string, args: Record<string, unknown> = {}) => {
-    const res = await SELF.fetch(`${ORIGIN}/mcp`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${access_token}`,
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, arguments: args } }),
-    });
-    const text = await res.text();
-    const json = text.startsWith("{") ? text : text.split("\n").find((l) => l.startsWith("data: "))!.slice(6);
-    const result = (JSON.parse(json) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
-    const content = result.content[0]!.text;
-    // Input the tool schema rejects comes back as text from the MCP SDK, before any command runs.
-    return { isError: result.isError === true, body: (content.startsWith("{") ? JSON.parse(content) : content) as T };
-  };
-
-  const createDatabase = async (name: string) => {
-    const meta = await orgStub.createDatabase({ name, ownerId });
-    return { databaseId: meta.id, dbStub: env.DATABASE_DO.getByName(doNames.database(orgId, meta.id)) };
-  };
-  return { orgId, ownerId, owner, orgStub, mcp, createDatabase };
-}
-
-type DbStub = DurableObjectStub<import("../src/dos/database-do.ts").DatabaseDO>;
-
-/** Install an outside API whose Authorization header is a `$secret`. */
-async function installSecretApi(dbStub: DbStub, owner: AuthContext, secret = SECRET) {
-  await dbStub.createRecord(
-    owner,
-    "flamingo:apis",
-    { hosts: ["api.example.com"], auth: { type: "headers", headers: { Authorization: { $secret: secret } }, query: {} } },
-    { id: "example" },
-  );
-}
-
-/** The secret, as the database decrypts it to call the API. */
-async function readSecret(dbStub: DbStub, owner: AuthContext): Promise<string | undefined> {
-  const plan = await dbStub.planApiCall(owner, { host: "api.example.com", path: "/v1", method: "GET" });
-  return plan.headers.Authorization;
-}
-
-async function rejection(promise: Promise<unknown>) {
-  try {
-    await promise;
-  } catch (err) {
-    const text = (err as Error).message;
-    return JSON.parse(text.slice(text.indexOf("{"))).error as { code: string; retryable: boolean; details: Record<string, unknown> };
-  }
-  throw new Error("expected a rejection");
-}
-
-function keyRows(dbStub: DbStub) {
-  return runInDurableObject(dbStub, (_instance, state) =>
-    state.storage.sql.exec<{ key_id: string; provider: string; key_ref: string | null; state: string }>(
-      "SELECT key_id, provider, key_ref, state FROM _keys",
-    ).toArray(),
-  );
-}
-
-/** Move the database's clock past the revalidation window (time-travel, no sleeping). */
-function advanceKeyringClock(dbStub: DbStub, byMs: number) {
-  return runInDurableObject(dbStub, (instance) => {
-    const keyring = (instance as unknown as { keyring: DatabaseKeyring }).keyring;
-    const now = keyring.clock.now();
-    keyring.clock = { now: () => now + byMs };
-  });
-}
-
-/** Construct the DO class again over its storage (as a deploy does), after rewriting it. */
-function restartFromStorage(stub: DurableObjectStub, rewrite: (sql: SqlStorage, instance: object) => void | Promise<void>) {
-  return runInDurableObject(stub, async (instance: object, state) => {
-    await rewrite(state.storage.sql, instance);
-    const DurableObjectClass = instance.constructor as new (state: DurableObjectState, env: unknown) => object;
-    new DurableObjectClass(state, env);
-  });
-}
+useFakeAws();
 
 describe("encryption keys", () => {
   it("publishes an OpenID discovery document and JWKS for workload identity", async () => {
@@ -256,6 +125,7 @@ describe("encryption keys", () => {
         lastError: null,
         trust: { issuer: ISSUER, subject: `org:${org.orgId}`, audience: "sts.amazonaws.com" },
         rewrap: { pending: [] },
+        dataEncryption: { pending: [] },
       },
     });
 
@@ -415,9 +285,16 @@ describe("encryption keys", () => {
     // The fan-out runs from the organization's alarm.
     expect(await runDurableObjectAlarm(org.orgStub)).toBe(true);
     expect(await keyRows(dbStub)).toEqual([{ ...platformKey, provider: "aws-kms", key_ref: keyArn }]);
-    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", rewrap: { pending: [] } });
+    // Now under a customer-managed key, the database re-encrypts the data it already held.
+    expect((await org.mcp("org_encryption_get")).body).toMatchObject({
+      status: "encrypting",
+      rewrap: { pending: [] },
+      dataEncryption: { pending: [{ databaseId, remainingRows: expect.any(Number), lastError: null }] },
+    });
     // The same data key, now unwrapped through the customer's key.
     fakeAws.calls.length = 0;
+    await drainAlarms(dbStub);
+    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", rewrap: { pending: [] }, dataEncryption: { pending: [] } });
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
     expect(fakeAws.calls.map((c) => c.operation)).toContain("kms:Decrypt");
 
@@ -446,8 +323,9 @@ describe("encryption keys", () => {
     await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
     expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "aws-kms", key_ref: keyArn });
-    // The fan-out then has nothing left to do for it.
+    // The fan-out then has nothing left to do for it; the database re-encrypts its data on its own.
     await runDurableObjectAlarm(org.orgStub);
+    await drainAlarms(dbStub);
     expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
   });
 
