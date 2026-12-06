@@ -25,6 +25,7 @@ import {
   type DbStub,
   ORIGIN,
   rejection,
+  runRewraps,
   setupOrg,
   useFakeAws,
 } from "./encryption-helpers.ts";
@@ -94,7 +95,7 @@ async function encryptingOrg(label: string) {
 async function turnOnCustomerKey(org: Awaited<ReturnType<typeof setupOrg>>) {
   const { keyArn, roleArn } = await customerKey(org.orgId);
   expect((await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn })).isError).toBe(false);
-  await runDurableObjectAlarm(org.orgStub);
+  await runRewraps(org.orgStub);
   return { keyArn, roleArn };
 }
 
@@ -401,7 +402,7 @@ describe("record data encryption", () => {
 
     // It stays encrypted when the organization goes back to the platform key.
     await org.mcp("org_encryption_remove");
-    await runDurableObjectAlarm(org.orgStub);
+    await runRewraps(org.orgStub);
     await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n2" });
     expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 603 }]);
     expect(await leaks(dbStub)).toEqual([]);

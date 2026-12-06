@@ -26,6 +26,7 @@ import {
   readSecret,
   rejection,
   restartFromStorage,
+  runRewraps,
   SECRET,
   setupOrg,
   useFakeAws,
@@ -87,7 +88,55 @@ describe("encryption keys", () => {
       await keyring.ensureReady();
       return { records: records.length, distinct: records.join() !== index.join(), stale, again: keyring.subkeySync("records").join() === records.join() };
     });
-    expect(result).toEqual({ records: 32, distinct: true, stale: expect.stringContaining("ensureReady"), again: true });
+    expect(result).toEqual({ records: 32, distinct: true, stale: expect.stringContaining("could not be confirmed again"), again: true });
+  });
+
+  it("revalidates a key ahead of its window's end, so every entry starts with headroom", async () => {
+    const org = await setupOrg("headroom");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn });
+    const { dbStub } = await org.createDatabase("headroom-db");
+    await dbStub.createRecord(org.owner, "notes", { text: "hi" }, { id: "n1" });
+
+    // Moments before the window ends: the entry confirms access first, instead of starting on a key about to lapse.
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS - 1_000);
+    fakeAws.calls.length = 0;
+    expect(await dbStub.getRecord(org.owner, "notes/n1")).toMatchObject({ data: { text: "hi" } });
+    expect(fakeAws.calls.map((c) => c.operation)).toContain("kms:Decrypt");
+
+    // A provider that cannot be reached right then does not cut the remaining window short.
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS - 1_000);
+    fakeAws.outage = true;
+    expect(await dbStub.getRecord(org.owner, "notes/n1")).toMatchObject({ data: { text: "hi" } });
+    fakeAws.outage = false;
+  });
+
+  it("fails a call whose key access was refused or lapsed partway with the key error, not an internal one", async () => {
+    const org = await setupOrg("lapsed");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn });
+    const { dbStub } = await org.createDatabase("lapsed-db");
+    const codes = await runInDurableObject(dbStub, async (instance) => {
+      const keyring = (instance as unknown as { keyring: DatabaseKeyring }).keyring;
+      const code = () => {
+        try {
+          keyring.subkeySync("records");
+          return "ok";
+        } catch (err) {
+          return (err as { code?: string }).code ?? "unknown";
+        }
+      };
+      await keyring.ensureReady();
+      const start = keyring.clock.now();
+      // The window ends during a long call: retryable.
+      keyring.clock = { now: () => start + KEY_REVALIDATE_MS + 1 };
+      const lapsed = code();
+      // Meanwhile another entry learns that access was revoked: this call sees that refusal.
+      fakeAws.setKeyState(keyArn, "access-revoked");
+      await keyring.ensureReady().catch(() => undefined);
+      return { lapsed, revoked: code() };
+    });
+    expect(codes).toEqual({ lapsed: "ENCRYPTION_KEY_UNAVAILABLE", revoked: "ENCRYPTION_KEY_ACCESS_DENIED" });
   });
 
   it("keeps secrets sealed before data keys existed readable", async () => {
@@ -311,7 +360,7 @@ describe("encryption keys", () => {
     expect(set.body.rewrap.pending.map((p) => p.databaseId)).toEqual([databaseId]);
 
     // The fan-out runs from the organization's alarm.
-    expect(await runDurableObjectAlarm(org.orgStub)).toBe(true);
+    await runRewraps(org.orgStub);
     expect(await keyRows(dbStub)).toEqual([{ ...platformKey, provider: "aws-kms", key_ref: keyArn }]);
     // Now under a customer-managed key, the database re-encrypts the data it already held.
     expect((await org.mcp("org_encryption_get")).body).toMatchObject({
@@ -329,12 +378,12 @@ describe("encryption keys", () => {
     // A second customer key, then back to the platform key.
     const second = await customerKey(org.orgId);
     await org.mcp("org_encryption_set", { provider: "aws-kms", ...second });
-    await runDurableObjectAlarm(org.orgStub);
+    await runRewraps(org.orgStub);
     expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "aws-kms", key_ref: second.keyArn });
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
 
     await org.mcp("org_encryption_remove");
-    await runDurableObjectAlarm(org.orgStub);
+    await runRewraps(org.orgStub);
     expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "platform", key_ref: null });
     fakeAws.calls.length = 0;
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
@@ -352,7 +401,7 @@ describe("encryption keys", () => {
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
     expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "aws-kms", key_ref: keyArn });
     // The fan-out then has nothing left to do for it; the database re-encrypts its data on its own.
-    await runDurableObjectAlarm(org.orgStub);
+    await runRewraps(org.orgStub);
     await drainAlarms(dbStub);
     expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
   });

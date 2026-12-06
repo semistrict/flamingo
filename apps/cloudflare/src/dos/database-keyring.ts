@@ -1,4 +1,4 @@
-import { createId, FlamingoError, type KeyProviderId } from "@flamingo/protocol";
+import { createId, FlamingoError, toFlamingoError, type KeyProviderId } from "@flamingo/protocol";
 import {
   DataKey,
   decryptSecret,
@@ -17,7 +17,9 @@ import type { GeneratedDataKey, UnwrappedDataKey, WrappedDataKey } from "./org-e
  * within it too (the organization returns the key rewrapped).
  *
  * Usage: `await keyring.ensureReady()` (async: may call the provider), then use the keys it
- * returns, or the synchronous accessors from inside a storage transaction.
+ * returns, or the synchronous accessors from inside a storage transaction. Getting a key ready
+ * revalidates it once less than {@link KEY_REVALIDATE_MARGIN_MS} of its window is left, so work
+ * that starts after it has at least that long before the synchronous accessors refuse the key.
  */
 
 export const KEY_TABLES_SQL = `
@@ -34,6 +36,12 @@ export const KEY_TABLES_SQL = `
 
 /** How long an unwrapped key is used before it is unwrapped (access confirmed) again. */
 export const KEY_REVALIDATE_MS = 5 * 60_000;
+
+/**
+ * Getting a key ready revalidates it once less than this much of its window is left: an entry
+ * that starts on a ready key always has this long before the key lapses.
+ */
+export const KEY_REVALIDATE_MARGIN_MS = 60_000;
 
 /**
  * The key id of values sealed before data keys existed: they were encrypted with a key derived
@@ -78,6 +86,9 @@ interface LoadedKey {
   key: DataKey;
   /** Until when the key may be used without confirming access again. */
   validUntil: number;
+  /** The provider that wrapped it (what a key error names). */
+  provider: KeyProviderId;
+  keyRef: string | null;
 }
 
 export class DatabaseKeyring {
@@ -91,6 +102,8 @@ export class DatabaseKeyring {
   readonly #onKeyStoredSync: (provider: KeyProviderId) => void;
   readonly #loaded = new Map<string, LoadedKey>();
   readonly #loading = new Map<string, Promise<DataKey>>();
+  /** Why the last attempt to confirm access to a key failed (cleared when one succeeds). */
+  readonly #failures = new Map<string, FlamingoError>();
   #creating: Promise<DataKey> | null = null;
   #legacy: Promise<CryptoKey> | null = null;
 
@@ -139,9 +152,7 @@ export class DatabaseKeyring {
    */
   prepareAll(): Promise<void> | null {
     const rows = this.#sql.exec<{ key_id: string; state: string }>("SELECT key_id, state FROM _keys").toArray();
-    const now = this.clock.now();
-    const ready =
-      rows.some((r) => r.state === "current") && rows.every((r) => (this.#loaded.get(r.key_id)?.validUntil ?? 0) > now);
+    const ready = rows.some((r) => r.state === "current") && rows.every((r) => this.#freshSync(r.key_id));
     if (ready) return null;
     return this.ensureReady({ keyIds: rows.map((r) => r.key_id) }).then(() => undefined);
   }
@@ -178,19 +189,37 @@ export class DatabaseKeyring {
       return keyId;
     });
     if (stored !== keyId) return this.#key(stored, scope);
-    this.#loaded.set(keyId, { key, validUntil: this.clock.now() + KEY_REVALIDATE_MS });
+    this.#remember(keyId, key, generated);
     return key;
   }
 
-  #key(keyId: string, scope: KeyScope): Promise<DataKey> {
+  /** Whether a key is ready with at least {@link KEY_REVALIDATE_MARGIN_MS} of its window left. */
+  #freshSync(keyId: string): boolean {
     const loaded = this.#loaded.get(keyId);
-    if (loaded && loaded.validUntil > this.clock.now()) return Promise.resolve(loaded.key);
+    return loaded !== undefined && loaded.validUntil - this.clock.now() > KEY_REVALIDATE_MARGIN_MS;
+  }
+
+  #remember(keyId: string, key: DataKey, wrappedBy: { provider: KeyProviderId; keyRef: string | null }): void {
+    this.#loaded.set(keyId, { key, validUntil: this.clock.now() + KEY_REVALIDATE_MS, ...wrappedBy });
+    this.#failures.delete(keyId);
+  }
+
+  #key(keyId: string, scope: KeyScope): Promise<DataKey> {
+    if (this.#freshSync(keyId)) return Promise.resolve(this.#loaded.get(keyId)!.key);
     let loading = this.#loading.get(keyId);
     if (!loading) {
       loading = this.#unwrap(keyId, scope).finally(() => this.#loading.delete(keyId));
       this.#loading.set(keyId, loading);
     }
-    return loading;
+    // While the window lasts, a provider that cannot be reached right now does not cut it short
+    // (a refusal does: #unwrap forgets the key).
+    return loading.catch((err: unknown) => {
+      const loaded = this.#loaded.get(keyId);
+      if (loaded && loaded.validUntil > this.clock.now() && toFlamingoError(err).code === "ENCRYPTION_KEY_UNAVAILABLE") {
+        return loaded.key;
+      }
+      throw err;
+    });
   }
 
   async #unwrap(keyId: string, scope: KeyScope): Promise<DataKey> {
@@ -203,13 +232,16 @@ export class DatabaseKeyring {
     try {
       result = await this.#org(scope).unwrapDataKey({ databaseId: scope.databaseId, keyId, wrapped });
     } catch (err) {
-      // Access is gone (or cannot be confirmed): stop using the key until the provider confirms it again.
-      this.#loaded.delete(keyId);
+      const failure = toFlamingoError(err);
+      this.#failures.set(keyId, failure);
+      // Access is refused: stop using the key until the provider confirms it again. (A provider that
+      // cannot be reached leaves the rest of the window to the key.)
+      if (failure.code !== "ENCRYPTION_KEY_UNAVAILABLE") this.#loaded.delete(keyId);
       throw err;
     }
     const key = await DataKey.derive(result.dataKey, { ...scope, keyId });
     if (result.rewrapped) this.replaceWrappedSync({ keyId, expected: row.wrapped, next: result.rewrapped });
-    this.#loaded.set(keyId, { key, validUntil: this.clock.now() + KEY_REVALIDATE_MS });
+    this.#remember(keyId, key, result.rewrapped ?? wrapped);
     return key;
   }
 
@@ -222,11 +254,24 @@ export class DatabaseKeyring {
     return this.keySync(row.key_id);
   }
 
-  /** A data key `ensureReady({ keyIds })` made ready (throws if it was not, or is due for revalidation). */
+  /**
+   * A data key `ensureReady({ keyIds })` made ready. Throws once its window has ended: the error
+   * of the last failed attempt to confirm access (e.g. `ENCRYPTION_KEY_ACCESS_DENIED`), else a
+   * retryable `ENCRYPTION_KEY_UNAVAILABLE` (a call outlasted the window).
+   */
   keySync(keyId: string): DataKey {
     const loaded = this.#loaded.get(keyId);
-    if (!loaded || loaded.validUntil <= this.clock.now()) throw this.#notReady(keyId);
-    return loaded.key;
+    if (loaded && loaded.validUntil > this.clock.now()) return loaded.key;
+    const failure = this.#failures.get(keyId);
+    if (failure) throw failure;
+    if (loaded) {
+      throw new FlamingoError("ENCRYPTION_KEY_UNAVAILABLE", `Access to data key '${keyId}' could not be confirmed again in time for this call.`, {
+        retryable: true,
+        details: { provider: loaded.provider, keyRef: loaded.keyRef },
+        hint: "Retry the call: it confirms access to the key again first.",
+      });
+    }
+    throw this.#notReady(keyId);
   }
 
   /** The raw bytes of a purpose's subkey (for synchronous `node:crypto` inside transactions). */
@@ -295,9 +340,15 @@ export class DatabaseKeyring {
       if (written > 0) this.#onKeyStoredSync(input.next.provider);
       return written;
     });
-    if (changed > 0) {
-      // Confirm access through the new provider on next use.
-      this.#loaded.delete(input.keyId);
+    const loaded = this.#loaded.get(input.keyId);
+    if (changed > 0 && loaded) {
+      // The next entry confirms access through the new provider; calls already running keep the key.
+      this.#loaded.set(input.keyId, {
+        ...loaded,
+        validUntil: Math.min(loaded.validUntil, this.clock.now() + KEY_REVALIDATE_MARGIN_MS),
+        provider: input.next.provider,
+        keyRef: input.next.keyRef,
+      });
     }
     return changed > 0;
   }
@@ -316,6 +367,7 @@ export class DatabaseKeyring {
   purgeSync(): void {
     this.#sql.exec("DELETE FROM _keys");
     this.#loaded.clear();
+    this.#failures.clear();
     this.#legacy = null;
   }
 

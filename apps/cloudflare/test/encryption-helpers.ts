@@ -148,6 +148,19 @@ export async function drainAlarms(stub: DurableObjectStub) {
   while (await due()) await runDurableObjectAlarm(stub);
 }
 
+/**
+ * Run the organization's due rewraps to completion. Its alarm is set for "now" and the runtime may
+ * already be running it, so this waits on the queue rather than on one alarm run.
+ */
+export async function runRewraps(orgStub: DurableObjectStub) {
+  const due = () =>
+    runInDurableObject(orgStub, (_i, state) =>
+      state.storage.sql.exec("SELECT 1 FROM _key_rewraps WHERE next_attempt_at <= ?", Date.now()).toArray().length > 0,
+    );
+  if (await runDurableObjectAlarm(orgStub)) return;
+  while (await due()) await runDurableObjectAlarm(orgStub);
+}
+
 /** Construct the DO class again over its storage (as a deploy does), after rewriting it. */
 export function restartFromStorage(stub: DurableObjectStub, rewrite: (sql: SqlStorage, instance: object) => void | Promise<void>) {
   return runInDurableObject(stub, async (instance: object, state) => {
