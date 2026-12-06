@@ -51,6 +51,75 @@ export interface VerifiedCredential {
   expiresAt?: number;
 }
 
+export interface DatabaseSitePreviewState {
+  id: string;
+  tenantId: string;
+  name: string;
+  hasSite: boolean;
+  siteRoute: string | null;
+  siteUpdatedAt: string | null;
+  siteRevision: string | null;
+  sitePreviewKey: string | null;
+  sitePreviewVersion: string | null;
+  sitePreviewUpdatedAt: string | null;
+  expectedPreviewVersion: string | null;
+  orgThemeVersion: number;
+  orgThemeRecord: OrgThemeRecord | null;
+}
+
+type DatabaseCatalogRow = {
+  id: string;
+  name: string;
+  owner_id: string | null;
+  folder_id: string | null;
+  created_at: string;
+  has_site: number | null;
+  site_route: string | null;
+  site_updated_at: string | null;
+  site_revision: string | null;
+  site_preview_key: string | null;
+  site_preview_version: string | null;
+  site_preview_updated_at: string | null;
+};
+
+const DATABASE_CATALOG_SELECT =
+  "id, name, owner_id, folder_id, created_at, has_site, site_route, site_updated_at, site_revision, site_preview_key, site_preview_version, site_preview_updated_at";
+
+function computeExpectedPreviewVersion(siteRevision: string | null, orgThemeVersion: number): string | null {
+  if (!siteRevision) return null;
+  return `${siteRevision}-t${orgThemeVersion}`;
+}
+
+function rowToDatabaseMeta(
+  tenantId: string,
+  row: DatabaseCatalogRow,
+  orgThemeVersion: number,
+): DatabaseMeta {
+  const hasSite = row.has_site === 1;
+  const expectedPreviewVersion = hasSite
+    ? computeExpectedPreviewVersion(row.site_revision, orgThemeVersion)
+    : null;
+  const sitePreviewCached = Boolean(
+    hasSite &&
+      row.site_preview_key &&
+      expectedPreviewVersion &&
+      row.site_preview_version === expectedPreviewVersion,
+  );
+  return {
+    id: row.id,
+    tenantId,
+    name: row.name,
+    ownerId: row.owner_id,
+    folderId: row.folder_id,
+    createdAt: row.created_at,
+    hasSite,
+    siteRoute: hasSite ? row.site_route : null,
+    siteUpdatedAt: hasSite ? row.site_updated_at : null,
+    sitePreviewVersion: expectedPreviewVersion,
+    sitePreviewCached,
+  };
+}
+
 const DEFAULT_OPS_LIMIT = 1_000_000;
 /** How long a template copy may run before a retry treats it as stalled and starts over. */
 const TEMPLATE_IMPORT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -87,7 +156,14 @@ export class OrgDO extends DurableObject<Env> {
           name TEXT NOT NULL,
           owner_id TEXT,
           folder_id TEXT,
-          created_at TEXT NOT NULL
+          created_at TEXT NOT NULL,
+          has_site INTEGER,
+          site_route TEXT,
+          site_updated_at TEXT,
+          site_revision TEXT,
+          site_preview_key TEXT,
+          site_preview_version TEXT,
+          site_preview_updated_at TEXT
         );
 
         CREATE TABLE IF NOT EXISTS _folders (
@@ -231,6 +307,27 @@ export class OrgDO extends DurableObject<Env> {
       if (!dbColumns.some((c) => c.name === "folder_id")) {
         this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN folder_id TEXT");
       }
+      if (!dbColumns.some((c) => c.name === "has_site")) {
+        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN has_site INTEGER");
+      }
+      if (!dbColumns.some((c) => c.name === "site_route")) {
+        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_route TEXT");
+      }
+      if (!dbColumns.some((c) => c.name === "site_updated_at")) {
+        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_updated_at TEXT");
+      }
+      if (!dbColumns.some((c) => c.name === "site_revision")) {
+        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_revision TEXT");
+      }
+      if (!dbColumns.some((c) => c.name === "site_preview_key")) {
+        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_preview_key TEXT");
+      }
+      if (!dbColumns.some((c) => c.name === "site_preview_version")) {
+        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_preview_version TEXT");
+      }
+      if (!dbColumns.some((c) => c.name === "site_preview_updated_at")) {
+        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_preview_updated_at TEXT");
+      }
     });
   }
 
@@ -291,21 +388,58 @@ export class OrgDO extends DurableObject<Env> {
     return { tenantId: meta.tenant_id, name: meta.name, plan: meta.plan };
   }
 
+  private getOrgThemeVersionSync(): number {
+    const row = this.ctx.storage.sql
+      .exec<{ version: number }>("SELECT version FROM _org_theme WHERE id = 1")
+      .toArray()[0];
+    return row?.version ?? 0;
+  }
+
+  private async backfillMissingSiteInfo(tenantId: string, missingDbIds: string[]): Promise<void> {
+    if (missingDbIds.length === 0) return;
+    await Promise.all(
+      missingDbIds.map(async (dbId) => {
+        try {
+          const summary = await this.env.DATABASE_DO.getByName(
+            doNames.database(tenantId, dbId),
+          ).getSiteSummary();
+          this.ctx.storage.sql.exec(
+            `UPDATE _databases
+             SET has_site = ?, site_route = ?, site_updated_at = ?, site_revision = ?
+             WHERE id = ? AND has_site IS NULL`,
+            summary.hasSite ? 1 : 0,
+            summary.siteRoute,
+            summary.siteUpdatedAt,
+            summary.siteRevision,
+            dbId,
+          );
+        } catch {
+          // Leave has_site NULL if an individual DatabaseDO cannot be reached right now.
+        }
+      }),
+    );
+  }
+
   async getOverview(): Promise<TenantOverview> {
     const meta = this.getMetaOrThrow();
-    const databases = this.ctx.storage.sql
-      .exec<{ id: string; name: string; owner_id: string | null; folder_id: string | null; created_at: string }>(
-        "SELECT id, name, owner_id, folder_id, created_at FROM _databases ORDER BY created_at ASC",
+    let dbRows = this.ctx.storage.sql
+      .exec<DatabaseCatalogRow>(
+        `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases ORDER BY created_at ASC`,
       )
-      .toArray()
-      .map((d) => ({
-        id: d.id,
-        tenantId: meta.tenant_id,
-        name: d.name,
-        ownerId: d.owner_id,
-        folderId: d.folder_id,
-        createdAt: d.created_at,
-      }));
+      .toArray();
+
+    const missingSiteIds = dbRows.filter((d) => d.has_site === null).map((d) => d.id);
+    if (missingSiteIds.length > 0) {
+      await this.backfillMissingSiteInfo(meta.tenant_id, missingSiteIds);
+      dbRows = this.ctx.storage.sql
+        .exec<DatabaseCatalogRow>(
+          `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases ORDER BY created_at ASC`,
+        )
+        .toArray();
+    }
+
+    const themeVersion = this.getOrgThemeVersionSync();
+    const databases = dbRows.map((d) => rowToDatabaseMeta(meta.tenant_id, d, themeVersion));
 
     const folders = this.ctx.storage.sql
       .exec<{ id: string; name: string; created_at: string }>(
@@ -407,15 +541,15 @@ export class OrgDO extends DurableObject<Env> {
     const now = new Date().toISOString();
 
     let existing = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        name: string;
-        owner_id: string | null;
-        folder_id: string | null;
-        created_at: string;
-        import_token: string | null;
-        import_started_at: number | null;
-      }>("SELECT id, name, owner_id, folder_id, created_at, import_token, import_started_at FROM _databases WHERE id = ?", dbId)
+      .exec<
+        DatabaseCatalogRow & {
+          import_token: string | null;
+          import_started_at: number | null;
+        }
+      >(
+        `SELECT ${DATABASE_CATALOG_SELECT}, import_token, import_started_at FROM _databases WHERE id = ?`,
+        dbId,
+      )
       .toArray()[0];
 
     if (existing?.import_token) {
@@ -451,15 +585,23 @@ export class OrgDO extends DurableObject<Env> {
       }
     }
     if (existing) {
+      if (existing.has_site === null) {
+        await this.backfillMissingSiteInfo(meta.tenant_id, [existing.id]);
+        existing =
+          this.ctx.storage.sql
+            .exec<
+              DatabaseCatalogRow & {
+                import_token: string | null;
+                import_started_at: number | null;
+              }
+            >(
+              `SELECT ${DATABASE_CATALOG_SELECT}, import_token, import_started_at FROM _databases WHERE id = ?`,
+              dbId,
+            )
+            .toArray()[0] ?? existing;
+      }
       return {
-        database: {
-          id: existing.id,
-          tenantId: meta.tenant_id,
-          name: existing.name,
-          ownerId: existing.owner_id,
-          folderId: existing.folder_id,
-          createdAt: existing.created_at,
-        },
+        database: rowToDatabaseMeta(meta.tenant_id, existing, this.getOrgThemeVersionSync()),
         created: false,
       };
     }
@@ -493,7 +635,7 @@ export class OrgDO extends DurableObject<Env> {
 
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
-        "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, import_token, import_started_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, import_token, import_started_at, has_site) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         dbId,
         input.name,
         input.ownerId,
@@ -501,6 +643,7 @@ export class OrgDO extends DurableObject<Env> {
         now,
         input.importToken ?? null,
         input.importToken ? Date.now() : null,
+        input.importToken ? null : 0,
       );
       this.recordAuditSync({
         action: "database.create",
@@ -525,6 +668,11 @@ export class OrgDO extends DurableObject<Env> {
         folderId: finalFolderId,
         createdAt: now,
         addons: initRes.addons,
+        hasSite: false,
+        siteRoute: null,
+        siteUpdatedAt: null,
+        sitePreviewVersion: null,
+        sitePreviewCached: false,
       },
       created: true,
     };
@@ -532,21 +680,148 @@ export class OrgDO extends DurableObject<Env> {
 
   async getDatabaseMeta(databaseId: string): Promise<DatabaseMeta | null> {
     const meta = this.getMetaOrThrow();
-    const row = this.ctx.storage.sql
-      .exec<{ id: string; name: string; owner_id: string | null; folder_id: string | null; created_at: string }>(
-        "SELECT id, name, owner_id, folder_id, created_at FROM _databases WHERE id = ?",
+    let row = this.ctx.storage.sql
+      .exec<DatabaseCatalogRow>(
+        `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
         databaseId,
       )
       .toArray()[0];
     if (!row) return null;
+    if (row.has_site === null) {
+      await this.backfillMissingSiteInfo(meta.tenant_id, [row.id]);
+      row = this.ctx.storage.sql
+        .exec<DatabaseCatalogRow>(
+          `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
+          databaseId,
+        )
+        .toArray()[0];
+      if (!row) return null;
+    }
+    return rowToDatabaseMeta(meta.tenant_id, row, this.getOrgThemeVersionSync());
+  }
+
+  /** Update a database's cached hosted-site status when its `flamingo:pages` collection changes. */
+  async setDatabaseSiteInfo(input: {
+    databaseId: string;
+    hasSite: boolean;
+    siteRoute: string | null;
+    siteUpdatedAt: string | null;
+    siteRevision: string | null;
+  }): Promise<void> {
+    this.getMetaOrThrow();
+    const existing = this.ctx.storage.sql
+      .exec<{ id: string; site_preview_key: string | null }>(
+        "SELECT id, site_preview_key FROM _databases WHERE id = ?",
+        input.databaseId,
+      )
+      .toArray()[0];
+    if (!existing) return;
+
+    if (!input.hasSite) {
+      this.ctx.storage.sql.exec(
+        `UPDATE _databases
+         SET has_site = 0,
+             site_route = NULL,
+             site_updated_at = NULL,
+             site_revision = NULL,
+             site_preview_key = NULL,
+             site_preview_version = NULL,
+             site_preview_updated_at = NULL
+         WHERE id = ?`,
+        input.databaseId,
+      );
+      if (existing.site_preview_key) {
+        await this.env.ASSETS_BUCKET.delete(existing.site_preview_key).catch(() => {});
+      }
+      return;
+    }
+
+    this.ctx.storage.sql.exec(
+      `UPDATE _databases
+       SET has_site = 1,
+           site_route = ?,
+           site_updated_at = ?,
+           site_revision = ?
+       WHERE id = ?`,
+      input.siteRoute,
+      input.siteUpdatedAt,
+      input.siteRevision,
+      input.databaseId,
+    );
+  }
+
+  /** Clear cached site metadata so the next read lazily re-syncs from DatabaseDO (e.g. after PITR restore). */
+  async resetDatabaseSiteInfo(databaseId: string): Promise<void> {
+    this.getMetaOrThrow();
+    this.ctx.storage.sql.exec(
+      `UPDATE _databases
+       SET has_site = NULL,
+           site_preview_version = NULL
+       WHERE id = ?`,
+      databaseId,
+    );
+  }
+
+  async getDatabaseSitePreviewState(databaseId: string): Promise<DatabaseSitePreviewState | null> {
+    const meta = this.getMetaOrThrow();
+    let row = this.ctx.storage.sql
+      .exec<DatabaseCatalogRow>(
+        `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
+        databaseId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    if (row.has_site === null) {
+      await this.backfillMissingSiteInfo(meta.tenant_id, [row.id]);
+      row = this.ctx.storage.sql
+        .exec<DatabaseCatalogRow>(
+          `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
+          databaseId,
+        )
+        .toArray()[0];
+      if (!row) return null;
+    }
+    const themeState = await this.getOrgThemeState();
+    const hasSite = row.has_site === 1;
+    const expectedPreviewVersion = hasSite
+      ? computeExpectedPreviewVersion(row.site_revision, themeState.version)
+      : null;
     return {
       id: row.id,
       tenantId: meta.tenant_id,
       name: row.name,
-      ownerId: row.owner_id,
-      folderId: row.folder_id,
-      createdAt: row.created_at,
+      hasSite,
+      siteRoute: hasSite ? row.site_route : null,
+      siteUpdatedAt: hasSite ? row.site_updated_at : null,
+      siteRevision: hasSite ? row.site_revision : null,
+      sitePreviewKey: hasSite ? row.site_preview_key : null,
+      sitePreviewVersion: hasSite ? row.site_preview_version : null,
+      sitePreviewUpdatedAt: hasSite ? row.site_preview_updated_at : null,
+      expectedPreviewVersion,
+      orgThemeVersion: themeState.version,
+      orgThemeRecord: themeState.record,
     };
+  }
+
+  async setDatabaseSitePreview(input: {
+    databaseId: string;
+    objectKey: string;
+    previewVersion: string;
+    updatedAt?: string;
+  }): Promise<void> {
+    this.getMetaOrThrow();
+    const updatedAt = input.updatedAt ?? new Date().toISOString();
+    this.ctx.storage.sql.exec(
+      `UPDATE _databases
+       SET site_preview_key = ?,
+           site_preview_version = ?,
+           site_preview_updated_at = ?
+       WHERE id = ? AND has_site = 1`,
+      input.objectKey,
+      input.previewVersion,
+      updatedAt,
+      input.databaseId,
+    );
   }
 
   /** Mark a template copy complete (only the provisioning that started it can). */
@@ -589,8 +864,8 @@ export class OrgDO extends DurableObject<Env> {
       );
     }
     const existing = this.ctx.storage.sql
-      .exec<{ id: string; name: string; folder_id: string | null }>(
-        "SELECT id, name, folder_id FROM _databases WHERE id = ?",
+      .exec<{ id: string; name: string; folder_id: string | null; site_preview_key: string | null }>(
+        "SELECT id, name, folder_id, site_preview_key FROM _databases WHERE id = ?",
         input.databaseId,
       )
       .toArray()[0];
@@ -602,6 +877,9 @@ export class OrgDO extends DurableObject<Env> {
       doNames.database(meta.tenant_id, input.databaseId),
     );
     await dbStub.purgeAllData();
+    if (existing.site_preview_key) {
+      await this.env.ASSETS_BUCKET.delete(existing.site_preview_key).catch(() => {});
+    }
 
     this.ctx.storage.transactionSync(() => {
       const prevFolder = existing.folder_id
@@ -644,8 +922,8 @@ export class OrgDO extends DurableObject<Env> {
 
     const updated = this.ctx.storage.transactionSync(() => {
       const db = this.ctx.storage.sql
-        .exec<{ id: string; name: string; owner_id: string | null; folder_id: string | null; created_at: string }>(
-          "SELECT id, name, owner_id, folder_id, created_at FROM _databases WHERE id = ?",
+        .exec<DatabaseCatalogRow>(
+          `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
           input.databaseId,
         )
         .toArray()[0];
@@ -663,14 +941,11 @@ export class OrgDO extends DurableObject<Env> {
           details: { previousName: db.name, name: nextName },
         });
       }
-      return {
-        id: db.id,
-        tenantId: meta.tenant_id,
-        name: nextName,
-        ownerId: db.owner_id,
-        folderId: db.folder_id,
-        createdAt: db.created_at,
-      };
+      return rowToDatabaseMeta(
+        meta.tenant_id,
+        { ...db, name: nextName },
+        this.getOrgThemeVersionSync(),
+      );
     });
 
     // Keep DatabaseDO's internal display name and per-DB audit log in sync (outside transactionSync).
@@ -921,14 +1196,8 @@ export class OrgDO extends DurableObject<Env> {
 
       const dbs = uniqueIds.map((id) => {
         const db = this.ctx.storage.sql
-          .exec<{
-            id: string;
-            name: string;
-            owner_id: string | null;
-            folder_id: string | null;
-            created_at: string;
-          }>(
-            "SELECT id, name, owner_id, folder_id, created_at FROM _databases WHERE id = ?",
+          .exec<DatabaseCatalogRow>(
+            `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
             id,
           )
           .toArray()[0];
@@ -938,6 +1207,7 @@ export class OrgDO extends DurableObject<Env> {
         return db;
       });
 
+      const themeVersion = this.getOrgThemeVersionSync();
       const nowIso = new Date().toISOString();
       const movedList: DatabaseMeta[] = [];
       const mirrors: Array<{
@@ -971,14 +1241,9 @@ export class OrgDO extends DurableObject<Env> {
           });
           mirrors.push({ databaseId: db.id, databaseName: db.name, details });
         }
-        movedList.push({
-          id: db.id,
-          tenantId: meta.tenant_id,
-          name: db.name,
-          ownerId: db.owner_id,
-          folderId: nextFolderId,
-          createdAt: db.created_at,
-        });
+        movedList.push(
+          rowToDatabaseMeta(meta.tenant_id, { ...db, folder_id: nextFolderId }, themeVersion),
+        );
       }
 
       return { moved: movedList, mirrorEvents: { mirrors, nowIso } };

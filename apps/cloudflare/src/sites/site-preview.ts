@@ -1,0 +1,182 @@
+import {
+  doNames,
+  FlamingoError,
+  resolveOrgTheme,
+  toFlamingoError,
+  type AuthContext,
+} from "@flamingo/protocol";
+import type { Env } from "../env.ts";
+import type { DatabaseSitePreviewState } from "../dos/org-do.ts";
+import { previewPage, type PreviewBrowserLauncher } from "./preview.ts";
+
+const SITE_PREVIEW_WIDTH = 1280;
+const SITE_PREVIEW_HEIGHT = 800;
+const SITE_PREVIEW_WAIT_MS = 500;
+const CACHE_CONTROL_HIT = "private, max-age=300, stale-while-revalidate=3600";
+
+/** Deduplicate concurrent Chromium renders for the same database + version within one isolate. */
+const inflightRenders = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
+
+export function sitePreviewObjectKey(tenantId: string, databaseId: string): string {
+  return `site-previews/${tenantId}/${databaseId}.png`;
+}
+
+function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(b64);
+  const out = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function pngResponse(
+  body: BodyInit,
+  opts: { etag?: string; cacheControl: string; cacheStatus: "HIT" | "MISS" | "STALE" },
+): Response {
+  const headers = new Headers({
+    "Content-Type": "image/png",
+    "Cache-Control": opts.cacheControl,
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "X-Content-Type-Options": "nosniff",
+    "X-Site-Preview-Cache": opts.cacheStatus,
+  });
+  if (opts.etag) headers.set("ETag", opts.etag);
+  return new Response(body, { status: 200, headers });
+}
+
+/**
+ * Serve an R2-cached PNG thumbnail of a database's hosted site for the console home page,
+ * rendering on-demand via Cloudflare Browser Rendering (`previewPage`) whenever no fresh
+ * screenshot exists for the current site revision + org theme version.
+ */
+export async function renderOrServeSitePreview(input: {
+  env: Env;
+  origin: string;
+  auth: AuthContext;
+  databaseId: string;
+  ifNoneMatch?: string | null;
+  forceRefresh?: boolean;
+  launcher?: PreviewBrowserLauncher;
+}): Promise<Response> {
+  const { env, origin, auth, databaseId, ifNoneMatch, forceRefresh = false, launcher } = input;
+  const orgStub = env.ORG_DO.getByName(doNames.org(auth.tenantId));
+  const state = (await orgStub.getDatabaseSitePreviewState(databaseId)) as DatabaseSitePreviewState | null;
+
+  if (!state || !state.hasSite || !state.siteRoute) {
+    throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' does not have a hosted site.`);
+  }
+
+  // Always verify the requesting console user is allowed to read the site's entry route.
+  const routePath = state.siteRoute.replace(/^\/+/, "");
+  const dbStub = env.DATABASE_DO.getByName(doNames.database(auth.tenantId, databaseId));
+  let resolved;
+  try {
+    resolved = await dbStub.resolveSitePage(auth, routePath);
+  } catch (err) {
+    throw toFlamingoError(err);
+  }
+  if (!resolved) {
+    throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' does not have a matching site page.`);
+  }
+
+  const expectedVersion = state.expectedPreviewVersion ?? `v0-t${state.orgThemeVersion}`;
+  const etag = `"${expectedVersion}"`;
+
+  if (!forceRefresh && state.sitePreviewVersion === expectedVersion && ifNoneMatch === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: etag,
+        "Cache-Control": CACHE_CONTROL_HIT,
+        "Cross-Origin-Resource-Policy": "same-origin",
+      },
+    });
+  }
+
+  // Fast path: fresh cached PNG already in R2.
+  if (!forceRefresh && state.sitePreviewKey && state.sitePreviewVersion === expectedVersion) {
+    const cached = await env.ASSETS_BUCKET.get(state.sitePreviewKey);
+    if (cached) {
+      return pngResponse(cached.body, {
+        etag,
+        cacheControl: CACHE_CONTROL_HIT,
+        cacheStatus: "HIT",
+      });
+    }
+  }
+
+  const objectKey = sitePreviewObjectKey(auth.tenantId, databaseId);
+  const resolvedTheme = resolveOrgTheme(state.orgThemeRecord);
+  const colorScheme = resolvedTheme.appearance === "light" ? "light" : "dark";
+  const inflightKey = `${auth.tenantId}:${databaseId}:${expectedVersion}:${forceRefresh ? "refresh" : "std"}`;
+
+  try {
+    let renderPromise = !forceRefresh ? inflightRenders.get(inflightKey) : undefined;
+    if (!renderPromise) {
+      renderPromise = (async () => {
+        try {
+          const result = await previewPage(
+            env,
+            origin,
+            auth,
+            {
+              databaseId,
+              route: state.siteRoute ?? "/",
+              device: "desktop",
+              width: SITE_PREVIEW_WIDTH,
+              height: SITE_PREVIEW_HEIGHT,
+              deviceScaleFactor: 1,
+              fullPage: false,
+              colorScheme,
+              waitMs: SITE_PREVIEW_WAIT_MS,
+              hideChrome: true,
+              as: "caller",
+            },
+            launcher,
+          );
+          const pngBytes = base64ToBytes(result.screenshotBase64);
+          await env.ASSETS_BUCKET.put(objectKey, pngBytes, {
+            httpMetadata: { contentType: "image/png" },
+            customMetadata: {
+              tenantId: auth.tenantId,
+              databaseId,
+              previewVersion: expectedVersion,
+            },
+          });
+          await orgStub.setDatabaseSitePreview({
+            databaseId,
+            objectKey,
+            previewVersion: expectedVersion,
+          });
+          return pngBytes;
+        } finally {
+          if (inflightRenders.get(inflightKey) === renderPromise) {
+            inflightRenders.delete(inflightKey);
+          }
+        }
+      })();
+
+      inflightRenders.set(inflightKey, renderPromise);
+    }
+
+    const pngBytes = await renderPromise;
+    return pngResponse(pngBytes, {
+      etag,
+      cacheControl: CACHE_CONTROL_HIT,
+      cacheStatus: "MISS",
+    });
+  } catch (err) {
+    // If Chromium is unavailable or transiently rate-limited, fall back to a stale R2 screenshot when present.
+    if (!forceRefresh && state.sitePreviewKey) {
+      const stale = await env.ASSETS_BUCKET.get(state.sitePreviewKey).catch(() => null);
+      if (stale) {
+        return pngResponse(stale.body, {
+          cacheControl: "no-store",
+          cacheStatus: "STALE",
+        });
+      }
+    }
+    throw toFlamingoError(err);
+  }
+}

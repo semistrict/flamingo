@@ -34,6 +34,7 @@ import type {
 } from "@/server/console-fns.ts";
 import { ConsoleHeader } from "@/components/console-header";
 import { CopyButton } from "@/components/copy-button";
+import { CopyableId } from "@/components/copyable-id";
 import { OrgThemeCard } from "@/components/org-theme-card";
 import { AuditLogPanel } from "@/components/audit-log-panel";
 import { Alert } from "@/components/ui/alert";
@@ -1098,11 +1099,8 @@ flamingo skill`}
                                   <div className="font-semibold text-foreground">
                                     {client.agent_name ?? client.client_name}
                                   </div>
-                                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                    <code className="font-mono text-xs text-muted-foreground">
-                                      {client.client_id}
-                                    </code>
-                                    <CopyButton value={client.client_id} label="Copy ID" />
+                                  <div className="mt-1 flex items-center">
+                                    <CopyableId value={client.client_id} label="client ID" />
                                   </div>
                                 </TableCell>
                                 <TableCell>
@@ -1239,32 +1237,39 @@ flamingo skill`}
                         {session.name ?? session.username ?? session.bouncerSub}
                       </strong>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="min-w-0 break-all">
-                        Org ID:{" "}
-                        <code className="font-mono text-xs text-foreground">
-                          {initialOverview.orgId}
-                        </code>
-                      </span>
-                      <CopyButton value={initialOverview.orgId} label="Copy" />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>Org ID:</span>
+                      <CopyableId
+                        value={initialOverview.orgId}
+                        label="org ID"
+                        className="text-foreground"
+                      />
                     </div>
                     {session.bouncerOrgId && (
-                      <div className="break-all">
-                        Bouncer Org ID:{" "}
-                        <code className="font-mono text-xs text-foreground">
-                          {session.bouncerOrgId}
-                        </code>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>Bouncer Org ID:</span>
+                        <CopyableId
+                          value={session.bouncerOrgId}
+                          label="Bouncer org ID"
+                          className="text-foreground"
+                        />
                       </div>
                     )}
-                    <div className="break-all">
-                      User ID:{" "}
-                      <code className="font-mono text-xs text-foreground">{session.userId}</code>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>User ID:</span>
+                      <CopyableId
+                        value={session.userId}
+                        label="user ID"
+                        className="text-foreground"
+                      />
                     </div>
-                    <div className="break-all">
-                      Bouncer Sub:{" "}
-                      <code className="font-mono text-xs text-foreground">
-                        {session.bouncerSub}
-                      </code>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>Bouncer Sub:</span>
+                      <CopyableId
+                        value={session.bouncerSub}
+                        label="Bouncer sub"
+                        className="text-foreground"
+                      />
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <span>Roles:</span>

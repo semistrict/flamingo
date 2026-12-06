@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
-import { CopyButton } from "@/components/copy-button";
+import { CopyableId } from "@/components/copyable-id";
 
 interface TemplateSettingsProps {
   databaseId: string;
@@ -145,9 +145,8 @@ export function TemplateSettings({ databaseId, databaseName, totalRecords, initi
               Create a copy from the console, or with{" "}
               <code className="font-mono">database_create(&#123; template: "{templateRef}" &#125;)</code> over MCP.
             </div>
-            <div className="flex items-center gap-2">
-              <code className="truncate font-mono text-foreground">{templateRef}</code>
-              <CopyButton value={templateRef} label="Copy template ID" />
+            <div className="flex items-center">
+              <CopyableId value={templateRef} label="template ID" className="text-foreground" />
             </div>
           </div>
         )}

@@ -79,7 +79,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
-import { CopyButton } from "@/components/copy-button";
+import { CopyableId } from "@/components/copyable-id";
 import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
 import { AuditLogPanel } from "@/components/audit-log-panel";
 
@@ -661,10 +661,12 @@ export function DatabaseInspector({
                 🦩
               </span>
               <h1 className="truncate text-base font-bold tracking-tight">{db.name}</h1>
-              <Badge variant="outline" className="hidden font-mono text-[11px] sm:inline-flex">
-                {db.id}
-              </Badge>
-              <CopyButton value={db.id} label="Copy ID" />
+              <CopyableId
+                value={db.id}
+                label="database ID"
+                variant="pill"
+                className="max-w-[190px] sm:max-w-none"
+              />
             </div>
           </div>
 
@@ -734,14 +736,22 @@ export function DatabaseInspector({
               <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
               <span>Refresh</span>
             </Button>
-            <Button
-              size="sm"
-              render={<a href={`${siteBaseUrl}/`} target="_blank" rel="noreferrer" />}
-            >
-              <Globe className="size-3.5" />
-              <span>Open Site</span>
-              <ExternalLink className="size-3" />
-            </Button>
+            {db.hasSite && (
+              <Button
+                size="sm"
+                render={
+                  <a
+                    href={`${siteBaseUrl}${!db.siteRoute || db.siteRoute === "/" ? "/" : db.siteRoute.startsWith("/") ? db.siteRoute : `/${db.siteRoute}`}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  />
+                }
+              >
+                <Globe className="size-3.5" />
+                <span>Open Site</span>
+                <ExternalLink className="size-3" />
+              </Button>
+            )}
           </div>
         </div>
       </header>
@@ -975,13 +985,14 @@ export function DatabaseInspector({
                     {/* Document Header Bar */}
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-4 py-2.5">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <code className="truncate font-mono text-xs font-semibold text-foreground">
-                          {selectedRecord.path}
-                        </code>
+                        <CopyableId
+                          value={selectedRecord.path}
+                          label="record path"
+                          className="font-semibold text-foreground"
+                        />
                         <Badge variant="secondary" className="font-mono text-[10px]">
                           v{selectedRecord.version}
                         </Badge>
-                        <CopyButton value={selectedRecord.path} label="Copy Path" />
                         {selectedRecord.collection === RESERVED_PAGES_COLLECTION && selectedRecord.route && (
                           <Button
                             size="xs"

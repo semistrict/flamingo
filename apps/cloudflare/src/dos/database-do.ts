@@ -263,6 +263,13 @@ export interface ResolvedSitePage {
   r2ObjectKey?: string;
 }
 
+export interface DatabaseSiteSummary {
+  hasSite: boolean;
+  siteRoute: string | null;
+  siteUpdatedAt: string | null;
+  siteRevision: string | null;
+}
+
 export interface DatabaseInspectorOverview {
   database: {
     id: string;
@@ -271,6 +278,8 @@ export interface DatabaseInspectorOverview {
     seq: number;
     rulesVersion: number;
     quotaOpsRemaining: number;
+    hasSite: boolean;
+    siteRoute: string | null;
   };
   isDeveloper: boolean;
   addons: DatabaseAddonsConfig;
@@ -1639,8 +1648,12 @@ export class DatabaseDO extends DurableObject<Env> {
     const toThisCopy = (ref: DbRefMarker): DbRefMarker =>
       ref.$dbRef === snapshot.sourceDatabaseId ? { $dbRef: meta.databaseId, ...(ref.path ? { path: ref.path } : {}) } : ref;
     for (const record of snapshot.records) {
-      await this.createRecord(auth, record.collection, mapDbRefs(record.data, toThisCopy), { id: record.id });
+      await this.createRecord(auth, record.collection, mapDbRefs(record.data, toThisCopy), {
+        id: record.id,
+        _deferSiteSync: true,
+      });
     }
+    await this.syncSiteSummaryToOrg(meta);
     return { records: snapshot.records.length, assets: snapshot.assets.length };
   }
 
@@ -1915,6 +1928,7 @@ export class DatabaseDO extends DurableObject<Env> {
       (a, b) => a.joinedAt - b.joinedAt || a.name.localeCompare(b.name),
     );
 
+    const siteSummary = this.computeSiteSummarySync();
     const base: DatabaseInspectorOverview = {
       database: {
         id: meta.databaseId,
@@ -1923,6 +1937,8 @@ export class DatabaseDO extends DurableObject<Env> {
         seq: meta.seq,
         rulesVersion: meta.rulesVersion,
         quotaOpsRemaining: meta.quotaOpsRemaining,
+        hasSite: siteSummary.hasSite,
+        siteRoute: siteSummary.siteRoute,
       },
       isDeveloper: isDev,
       addons: this.getAddonsSync(),
@@ -3294,7 +3310,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     rawCollection: string,
     rawData: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
+    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean; _deferSiteSync?: boolean },
   ): Promise<RecordEnvelope> {
     const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
@@ -3428,6 +3444,9 @@ export class DatabaseDO extends DurableObject<Env> {
       };
       // Queued for delivery at the commit, so listeners see changes in `seq` order.
       await this.dispatchLiveQueryChanges([change]);
+      if (col.collectionPath === RESERVED_PAGES_COLLECTION && !opts?._deferSiteSync) {
+        await this.syncSiteSummaryToOrg(meta);
+      }
     }
     return this.expandRecordAssets(record, hydrated);
   }
@@ -3440,6 +3459,7 @@ export class DatabaseDO extends DurableObject<Env> {
       ifVersion?: number;
       idempotencyKey?: string;
       ignoreHtmlErrors?: boolean;
+      _deferSiteSync?: boolean;
       /** Runs inside the write transaction (after version checks); throwing aborts the update. */
       _inTransaction?: (current: RecordEnvelope) => void;
     },
@@ -3609,6 +3629,9 @@ export class DatabaseDO extends DurableObject<Env> {
       };
       // Queued for delivery at the commit, so listeners see changes in `seq` order.
       await this.dispatchLiveQueryChanges([change]);
+      if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION && !opts?._deferSiteSync) {
+        await this.syncSiteSummaryToOrg(meta);
+      }
     }
     return this.expandRecordAssets(after, hydrated);
   }
@@ -3616,7 +3639,7 @@ export class DatabaseDO extends DurableObject<Env> {
   async deleteRecord(
     auth: AuthContext,
     rawPath: string,
-    opts?: { ifVersion?: number; idempotencyKey?: string },
+    opts?: { ifVersion?: number; idempotencyKey?: string; _deferSiteSync?: boolean },
   ): Promise<{ deleted: true; path: string }> {
     const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
@@ -3775,6 +3798,12 @@ export class DatabaseDO extends DurableObject<Env> {
     }));
     if (liveChanges.length > 0) {
       await this.dispatchLiveQueryChanges(liveChanges);
+      if (
+        !opts?._deferSiteSync &&
+        liveChanges.some((item) => item.collectionPath === RESERVED_PAGES_COLLECTION)
+      ) {
+        await this.syncSiteSummaryToOrg(meta);
+      }
     }
     return result;
   }
@@ -4168,28 +4197,45 @@ export class DatabaseDO extends DurableObject<Env> {
 
     // Each operation commits on its own and queues its LiveQuery changes as it commits.
     const results: unknown[] = [];
+    let touchedPages = false;
     for (const opItem of operations) {
       if (opItem.op === "create") {
+        if (parseCollectionPath(opItem.collection).collectionPath === RESERVED_PAGES_COLLECTION) {
+          touchedPages = true;
+        }
         results.push(
           await this.createRecord(auth, opItem.collection, opItem.data, {
             id: opItem.id,
             ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+            _deferSiteSync: true,
           }),
         );
       } else if (opItem.op === "update") {
+        if (parseDocumentPath(opItem.path).collectionPath === RESERVED_PAGES_COLLECTION) {
+          touchedPages = true;
+        }
         results.push(
           await this.updateRecord(auth, opItem.path, opItem.data, {
             ifVersion: opItem.ifVersion,
             ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+            _deferSiteSync: true,
           }),
         );
       } else {
+        if (parseDocumentPath(opItem.path).collectionPath === RESERVED_PAGES_COLLECTION) {
+          touchedPages = true;
+        }
         results.push(
           await this.deleteRecord(auth, opItem.path, {
             ifVersion: opItem.ifVersion,
+            _deferSiteSync: true,
           }),
         );
       }
+    }
+
+    if (touchedPages) {
+      await this.syncSiteSummaryToOrg(meta);
     }
 
     const out = { results };
@@ -4487,6 +4533,99 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /* ----------------------------- `flamingo:pages` Static Site Resolution ----------------------------- */
 
+  private computeSiteSummarySync(): DatabaseSiteSummary {
+    const rows = this.ctx.storage.sql
+      .exec<{ id: string; version: number; data_json: string; updated_at: string }>(
+        "SELECT id, version, data_json, updated_at FROM _records WHERE collection_path = ? ORDER BY id ASC",
+        RESERVED_PAGES_COLLECTION,
+      )
+      .toArray();
+
+    if (rows.length === 0) {
+      return { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
+    }
+
+    let hasRootHtml = false;
+    const otherHtmlRoutes: string[] = [];
+    let maxUpdatedAt: string | null = null;
+    const fingerprintParts: string[] = [];
+
+    for (const row of rows) {
+      if (!maxUpdatedAt || row.updated_at > maxUpdatedAt) {
+        maxUpdatedAt = row.updated_at;
+      }
+      fingerprintParts.push(`${row.id}@${row.version}:${row.updated_at}`);
+
+      let data: Record<string, unknown>;
+      try {
+        data = JSON.parse(row.data_json) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+
+      const assetObj = data.asset as { $asset?: string } | undefined;
+      let assetMimeType: string | null = null;
+      if (assetObj && typeof assetObj.$asset === "string") {
+        const assetRow = this.ctx.storage.sql
+          .exec<{ mime_type: string }>("SELECT mime_type FROM _assets WHERE id = ?", assetObj.$asset)
+          .toArray()[0];
+        if (!assetRow) continue;
+        assetMimeType = assetRow.mime_type;
+      }
+
+      const contentType =
+        typeof data.contentType === "string"
+          ? data.contentType
+          : (assetMimeType ?? "text/html; charset=utf-8");
+      if (!contentType.toLowerCase().includes("text/html")) continue;
+
+      const rawRoute = typeof data.route === "string" ? data.route.trim() : "";
+      if (rawRoute === "/" || rawRoute === "/index.html" || data.spaFallback === true) {
+        hasRootHtml = true;
+      } else if (rawRoute.startsWith("/")) {
+        otherHtmlRoutes.push(rawRoute);
+      }
+    }
+
+    if (!hasRootHtml && otherHtmlRoutes.length === 0) {
+      return { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
+    }
+
+    otherHtmlRoutes.sort();
+    const siteRoute = hasRootHtml ? "/" : otherHtmlRoutes[0]!;
+    const siteRevision = fnv1aHex(fingerprintParts.join("|"));
+    return {
+      hasSite: true,
+      siteRoute,
+      siteUpdatedAt: maxUpdatedAt,
+      siteRevision,
+    };
+  }
+
+  async getSiteSummary(): Promise<DatabaseSiteSummary> {
+    if (!this.getMetaValue("database_id")) {
+      return { hasSite: false, siteRoute: null, siteUpdatedAt: null, siteRevision: null };
+    }
+    return this.computeSiteSummarySync();
+  }
+
+  private async syncSiteSummaryToOrg(meta: DbMeta): Promise<void> {
+    const summary = this.computeSiteSummarySync();
+    try {
+      await this.env.ORG_DO.getByName(doNames.org(meta.tenantId)).setDatabaseSiteInfo({
+        databaseId: meta.databaseId,
+        hasSite: summary.hasSite,
+        siteRoute: summary.siteRoute,
+        siteUpdatedAt: summary.siteUpdatedAt,
+        siteRevision: summary.siteRevision,
+      });
+    } catch (err) {
+      if (toFlamingoError(err).code !== "NOT_FOUND") {
+        throw err;
+      }
+    }
+  }
+
   async resolveSitePage(
     auth: AuthContext,
     rawRoute: string,
@@ -4662,7 +4801,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     checkpointId: string,
   ): Promise<{ restored: true; checkpointId: string; bookmark: string }> {
-    this.assertTenant(auth);
+    const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
     if (!isDatabaseDeveloper(hydrated)) {
       throw new FlamingoError(
@@ -4689,6 +4828,10 @@ export class DatabaseDO extends DurableObject<Env> {
         actor: this.actorFromAuth(hydrated),
         details: { bookmark: row.bookmark, ...(row.label ? { label: row.label } : {}) },
       });
+      // Clear cached site metadata so OrgDO lazily refreshes it after the restored session starts.
+      await this.env.ORG_DO.getByName(doNames.org(meta.tenantId))
+        .resetDatabaseSiteInfo(meta.databaseId)
+        .catch(() => {});
       return { restored: true, checkpointId, bookmark: row.bookmark };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -4815,6 +4958,7 @@ export class DatabaseDO extends DurableObject<Env> {
         actor: this.actorFromAuth(hydrated),
         details: { bookmark: row.bookmark, ...(row.label ? { label: row.label } : {}) },
       });
+      await this.syncSiteSummaryToOrg(meta);
       return { restored: true, checkpointId, bookmark: row.bookmark };
     }
   }
@@ -6352,4 +6496,16 @@ function mergeReactionsSafely(
     if (list.length > 0) merged[emoji] = list;
   }
   return merged;
+}
+
+/** Deterministic 64-bit FNV-1a hex fingerprint for synchronous site-revision tracking. */
+function fnv1aHex(input: string): string {
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= BigInt(input.charCodeAt(i));
+    hash = (hash * prime) & mask;
+  }
+  return hash.toString(16).padStart(16, "0");
 }

@@ -52,6 +52,8 @@ export interface InspectorOverviewDto {
     seq: number;
     rulesVersion: number;
     quotaOpsRemaining: number;
+    hasSite: boolean;
+    siteRoute: string | null;
   };
   isDeveloper: boolean;
   addons: DatabaseAddonsConfig;

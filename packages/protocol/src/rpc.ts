@@ -47,6 +47,16 @@ export interface DatabaseMeta {
   folderId?: string | null;
   createdAt: string;
   addons?: DatabaseAddonsConfig;
+  /** Whether this database currently publishes at least one HTML page in `flamingo:pages`. */
+  hasSite?: boolean;
+  /** Primary entry route for the hosted site (typically `"/"`), or `null` when `hasSite` is false. */
+  siteRoute?: string | null;
+  /** ISO timestamp of the latest `flamingo:pages` modification, or `null` when `hasSite` is false. */
+  siteUpdatedAt?: string | null;
+  /** Version token combining the site's current page revision and org theme version for preview caching. */
+  sitePreviewVersion?: string | null;
+  /** Whether an up-to-date rendered site preview image is already cached for `sitePreviewVersion`. */
+  sitePreviewCached?: boolean;
 }
 
 export interface OrgOverview {

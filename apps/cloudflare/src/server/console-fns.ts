@@ -60,6 +60,11 @@ export interface ConsoleDatabaseItem {
   ownerId: string | null;
   folderId: string | null;
   createdAt: string;
+  hasSite: boolean;
+  siteRoute: string | null;
+  siteUpdatedAt: string | null;
+  sitePreviewVersion: string | null;
+  sitePreviewCached: boolean;
 }
 
 export interface ConsoleOverview {
@@ -134,6 +139,11 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
             ownerId: db.ownerId,
             folderId: db.folderId ?? null,
             createdAt: db.createdAt,
+            hasSite: Boolean(db.hasSite),
+            siteRoute: db.siteRoute ?? null,
+            siteUpdatedAt: db.siteUpdatedAt ?? null,
+            sitePreviewVersion: db.sitePreviewVersion ?? null,
+            sitePreviewCached: Boolean(db.sitePreviewCached),
           })),
           folders: rawOverview.folders ?? [],
           templates,
@@ -220,6 +230,11 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
             ownerId: db.ownerId,
             folderId: db.folderId ?? null,
             createdAt: db.createdAt,
+            hasSite: Boolean(db.hasSite),
+            siteRoute: db.siteRoute ?? null,
+            siteUpdatedAt: db.siteUpdatedAt ?? null,
+            sitePreviewVersion: db.sitePreviewVersion ?? null,
+            sitePreviewCached: Boolean(db.sitePreviewCached),
           })),
           folders: rawOverview.folders ?? [],
           templates,

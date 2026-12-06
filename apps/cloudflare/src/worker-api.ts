@@ -49,6 +49,7 @@ import { handleBundleRequest } from "./sites/bundles.ts";
 import { handleFontsRequest } from "./sites/fonts.ts";
 import { handleNpmRequest } from "./sites/npm.ts";
 import { handleSitePageRequest } from "./sites/pages.ts";
+import { renderOrServeSitePreview } from "./sites/site-preview.ts";
 import { SANDBOX_RESOURCE_HEADERS } from "./sites/security.ts";
 import { handleSecretRequestPage } from "./sites/secret-requests.ts";
 import {
@@ -78,6 +79,7 @@ const CONSOLE_FOLDER_RE = /^\/api\/console\/folders\/([^/]+)$/;
 const CONSOLE_DATABASE_RE = /^\/api\/console\/databases\/([^/]+)$/;
 const CONSOLE_DATABASE_FOLDER_RE = /^\/api\/console\/databases\/([^/]+)\/folder$/;
 const CONSOLE_DATABASE_AUDIT_RE = /^\/api\/console\/databases\/([^/]+)\/audit-log$/;
+const CONSOLE_DATABASE_SITE_PREVIEW_RE = /^\/api\/console\/databases\/([^/]+)\/site-preview$/;
 
 
 /**
@@ -236,6 +238,27 @@ export async function handleWorkerApiRequest(
         "console",
       );
       return Response.json(dbMeta, { status: 201, headers: { "Cache-Control": "no-store" } });
+    }
+
+    const dbSitePreviewMatch = CONSOLE_DATABASE_SITE_PREVIEW_RE.exec(url.pathname);
+    if (dbSitePreviewMatch && request.method === "GET") {
+      if (request.headers.get("Sec-Fetch-Site") === "cross-site" || !isSameOriginRequest(request, url)) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "Site previews are only served to Flamingo's own pages.");
+      }
+      const session = await requireApiSession(request, env, "view a database site preview");
+      const databaseId = decodeURIComponent(dbSitePreviewMatch[1]!);
+      const auth = await resolveAuthFromBouncerSession(env, session, {
+        tenantId: session.tenantId,
+        databaseId,
+      });
+      return renderOrServeSitePreview({
+        env,
+        origin: url.origin,
+        auth,
+        databaseId,
+        ifNoneMatch: request.headers.get("If-None-Match"),
+        forceRefresh: url.searchParams.get("refresh") === "1",
+      });
     }
 
     const dbRenameMatch = CONSOLE_DATABASE_RE.exec(url.pathname);

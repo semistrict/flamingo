@@ -1,13 +1,22 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import type { BrowserWorker, Frame, HTTPRequest, Page } from "@cloudflare/puppeteer";
-import { createId, doNames, type AuthContext, type PagePreviewInput } from "@flamingo/protocol";
+import {
+  createId,
+  doNames,
+  type AuthContext,
+  type PagePreviewInput,
+  type RecordEnvelope,
+  type TenantOverview,
+} from "@flamingo/protocol";
 import {
   normalizePreviewRoute,
   previewPage,
   sanitizeDiagnosticUrl,
   type PreviewBrowserLauncher,
 } from "../src/sites/preview.ts";
+import { renderOrServeSitePreview, sitePreviewObjectKey } from "../src/sites/site-preview.ts";
+import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
 import { SITE_PREVIEW_COOKIE, readSitePreviewToken } from "../src/sites/preview-token.ts";
 
 const FAKE_BROWSER = {} as BrowserWorker;
@@ -216,7 +225,7 @@ async function seedTenantDb() {
   const tenantId = createId("tenant");
   const ownerId = createId("user");
   const orgStub = env.ORG_DO.getByName(doNames.org(tenantId));
-  await orgStub.initTenant({ tenantId, name: "Preview Org", opsLimit: 1000 });
+  await orgStub.initTenant({ tenantId, name: "Preview Org", opsLimit: 100_000 });
   const memberStub = env.MEMBER_DO.getByName(doNames.member(tenantId, ownerId));
   await memberStub.upsertMember({
     tenantId,
@@ -239,7 +248,7 @@ async function seedTenantDb() {
     claims: {},
     scopes: ["*"],
   };
-  return { tenantId, ownerId, databaseId: dbMeta.id, dbStub, auth };
+  return { tenantId, ownerId, databaseId: dbMeta.id, orgStub, dbStub, auth };
 }
 
 describe("pages_preview (Cloudflare Browser Rendering)", () => {
@@ -555,5 +564,248 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
       isMobile: true,
       hasTouch: true,
     });
+  });
+});
+
+describe("database catalog site tracking & R2-cached home previews", () => {
+  it("tracks hasSite/siteRoute/sitePreviewVersion across page creates, updates, deletes, org theme changes, lazy backfill, and templates", async () => {
+    const { tenantId, databaseId, auth, orgStub, dbStub } = await seedTenantDb();
+
+    // 1. Fresh empty database reports hasSite: false
+    const initial = await orgStub.getDatabaseMeta(databaseId);
+    expect(initial).toMatchObject({
+      id: databaseId,
+      hasSite: false,
+      siteRoute: null,
+      siteUpdatedAt: null,
+      sitePreviewVersion: null,
+      sitePreviewCached: false,
+    });
+
+    // 2. Non-HTML assets alone in flamingo:pages do not count as a hosted site
+    const cssRec = (await dbStub.createRecord(auth, "flamingo:pages", {
+      route: "/styles.css",
+      contentType: "text/css",
+      body: "body { color: pink; }",
+    })) as unknown as RecordEnvelope;
+    expect(await orgStub.getDatabaseMeta(databaseId)).toMatchObject({
+      hasSite: false,
+      siteRoute: null,
+    });
+
+    // 3. Adding a non-root HTML page sets hasSite: true with that route
+    const dashRec = (await dbStub.createRecord(auth, "flamingo:pages", {
+      route: "/dashboard",
+      contentType: "text/html",
+      body: "<!doctype html><title>Dashboard</title><h1>Dash</h1>",
+    })) as unknown as RecordEnvelope;
+    const withDash = await orgStub.getDatabaseMeta(databaseId);
+    expect(withDash).toMatchObject({
+      hasSite: true,
+      siteRoute: "/dashboard",
+      sitePreviewCached: false,
+    });
+    expect(withDash?.sitePreviewVersion).toBeTruthy();
+
+    // 4. Adding a root '/' page makes '/' the primary siteRoute and changes sitePreviewVersion
+    const homeRec = (await dbStub.createRecord(auth, "flamingo:pages", {
+      route: "/",
+      contentType: "text/html",
+      body: "<!doctype html><title>Home</title><h1>Welcome</h1>",
+    })) as unknown as RecordEnvelope;
+    const withHome = await orgStub.getDatabaseMeta(databaseId);
+    expect(withHome).toMatchObject({
+      hasSite: true,
+      siteRoute: "/",
+      sitePreviewCached: false,
+    });
+    expect(withHome?.sitePreviewVersion).not.toBe(withDash?.sitePreviewVersion);
+
+    // 5. Updating a sibling CSS file in flamingo:pages bumps sitePreviewVersion
+    await dbStub.updateRecord(auth, cssRec.path, { body: "body { color: hotpink; }" });
+    const afterCssUpdate = await orgStub.getDatabaseMeta(databaseId);
+    expect(afterCssUpdate?.sitePreviewVersion).not.toBe(withHome?.sitePreviewVersion);
+
+    // 6. Changing the org theme bumps the theme component of sitePreviewVersion
+    await orgStub.setOrgTheme({ appearance: "light" }, auth.uid);
+    const afterThemeChange = await orgStub.getDatabaseMeta(databaseId);
+    expect(afterThemeChange?.sitePreviewVersion).toMatch(/-t1$/);
+    expect(afterThemeChange?.sitePreviewVersion).not.toBe(afterCssUpdate?.sitePreviewVersion);
+
+    // 7. Lazy backfill: resetting site metadata to NULL re-syncs from DatabaseDO on getOverview()
+    await orgStub.resetDatabaseSiteInfo(databaseId);
+    const overviewAfterReset = (await orgStub.getOverview()) as unknown as TenantOverview;
+    expect(overviewAfterReset.databases.find((d) => d.id === databaseId)).toMatchObject({
+      hasSite: true,
+      siteRoute: "/",
+      sitePreviewVersion: afterThemeChange?.sitePreviewVersion,
+    });
+
+    // 8. Instantiating a template database with pages immediately sets hasSite: true
+    await setDatabaseTemplate(env, tenantId, databaseId, {
+      title: "Site Template",
+      description: "Includes a live site",
+    });
+    const copyMeta = await createDatabase(env, auth, {
+      name: "Copied From Template",
+      template: `${tenantId}/${databaseId}`,
+    });
+    expect(copyMeta).toMatchObject({
+      hasSite: true,
+      siteRoute: "/",
+      sitePreviewCached: false,
+    });
+
+    // 9. Deleting all HTML pages flips hasSite back to false
+    await dbStub.deleteRecord(auth, homeRec.path);
+    expect(await orgStub.getDatabaseMeta(databaseId)).toMatchObject({
+      hasSite: true,
+      siteRoute: "/dashboard",
+    });
+    await dbStub.deleteRecord(auth, dashRec.path);
+    expect(await orgStub.getDatabaseMeta(databaseId)).toMatchObject({
+      hasSite: false,
+      siteRoute: null,
+      siteUpdatedAt: null,
+      sitePreviewVersion: null,
+      sitePreviewCached: false,
+    });
+  });
+
+  it("renders site previews on demand, caches in R2, honors ETag/invalidation, falls back to stale on browser error, and cleans up on delete", async () => {
+    const { tenantId, databaseId, auth, orgStub, dbStub } = await seedTenantDb();
+
+    // No site yet -> NOT_FOUND
+    await expect(
+      renderOrServeSitePreview({
+        env: { ...env, BROWSER: FAKE_BROWSER },
+        origin: "https://flamingo.test",
+        auth,
+        databaseId,
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    // Create a root HTML page
+    const pageRec = (await dbStub.createRecord(auth, "flamingo:pages", {
+      route: "/",
+      contentType: "text/html",
+      body: "<!doctype html><title>App</title><main>Hello</main>",
+    })) as unknown as RecordEnvelope;
+
+    const firstFake = createFakeLauncher({ title: "App", contentHeight: 800 });
+    const launchSpy = vi.fn(firstFake.launcher);
+
+    // First request: MISS -> launches Chromium (1280x800, hideChrome=true), writes R2, marks cached in OrgDO
+    const res1 = await renderOrServeSitePreview({
+      env: { ...env, BROWSER: FAKE_BROWSER },
+      origin: "https://flamingo.test",
+      auth,
+      databaseId,
+      launcher: launchSpy,
+    });
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get("Content-Type")).toBe("image/png");
+    expect(res1.headers.get("X-Site-Preview-Cache")).toBe("MISS");
+    expect(res1.headers.get("Cross-Origin-Resource-Policy")).toBe("same-origin");
+    const etag1 = res1.headers.get("ETag");
+    expect(etag1).toBeTruthy();
+    expect(launchSpy).toHaveBeenCalledTimes(1);
+    expect(firstFake.state().viewports).toEqual([
+      { width: 1280, height: 800, deviceScaleFactor: 1, isMobile: false, hasTouch: false, isLandscape: true },
+    ]);
+    const cookieVal = firstFake.state().cookies.find((c) => c.name === SITE_PREVIEW_COOKIE)?.value as string;
+    const previewPayload = await readSitePreviewToken(env, cookieVal, { tenantId, databaseId });
+    expect(previewPayload?.hideChrome).toBe(true);
+
+    // OrgDO now reports sitePreviewCached: true and R2 holds the PNG
+    const metaCached = await orgStub.getDatabaseMeta(databaseId);
+    expect(metaCached?.sitePreviewCached).toBe(true);
+    const r2Key = sitePreviewObjectKey(tenantId, databaseId);
+    expect(await env.ASSETS_BUCKET.get(r2Key)).not.toBeNull();
+
+    // Second request: HIT from R2 without launching Chromium
+    const res2 = await renderOrServeSitePreview({
+      env: { ...env, BROWSER: FAKE_BROWSER },
+      origin: "https://flamingo.test",
+      auth,
+      databaseId,
+      launcher: launchSpy,
+    });
+    expect(res2.status).toBe(200);
+    expect(res2.headers.get("X-Site-Preview-Cache")).toBe("HIT");
+    expect(launchSpy).toHaveBeenCalledTimes(1);
+
+    // Conditional request with matching ETag -> 304 Not Modified
+    const res304 = await renderOrServeSitePreview({
+      env: { ...env, BROWSER: FAKE_BROWSER },
+      origin: "https://flamingo.test",
+      auth,
+      databaseId,
+      ifNoneMatch: etag1,
+      launcher: launchSpy,
+    });
+    expect(res304.status).toBe(304);
+    expect(launchSpy).toHaveBeenCalledTimes(1);
+
+    // An unauthorized caller is denied by Security Rules even when an R2 cache exists
+    const outsiderAuth: AuthContext = {
+      tenantId,
+      principalType: "anonymous",
+      uid: null,
+      issuer: null,
+      member: null,
+      dbRoles: [],
+      agent: null,
+      session: null,
+      claims: {},
+      scopes: [],
+    };
+    await expect(
+      renderOrServeSitePreview({
+        env: { ...env, BROWSER: FAKE_BROWSER },
+        origin: "https://flamingo.test",
+        auth: outsiderAuth,
+        databaseId,
+        launcher: launchSpy,
+      }),
+    ).rejects.toMatchObject({ code: "RULE_DENIED" });
+
+    // Editing the page invalidates the cached preview version
+    await dbStub.updateRecord(auth, pageRec.path, {
+      body: "<!doctype html><title>App v2</title><main>Updated</main>",
+    });
+    expect((await orgStub.getDatabaseMeta(databaseId))?.sitePreviewCached).toBe(false);
+
+    // If Browser Rendering fails transiently, stale R2 screenshot is served cleanly
+    const failingLauncher: PreviewBrowserLauncher = async () => {
+      throw new Error("429 Browser Rendering rate limit");
+    };
+    const staleRes = await renderOrServeSitePreview({
+      env: { ...env, BROWSER: FAKE_BROWSER },
+      origin: "https://flamingo.test",
+      auth,
+      databaseId,
+      launcher: failingLauncher,
+    });
+    expect(staleRes.status).toBe(200);
+    expect(staleRes.headers.get("X-Site-Preview-Cache")).toBe("STALE");
+
+    // Once Browser Rendering recovers, a fresh MISS updates the cache
+    const secondFake = createFakeLauncher({ title: "App v2", contentHeight: 800 });
+    const resFresh = await renderOrServeSitePreview({
+      env: { ...env, BROWSER: FAKE_BROWSER },
+      origin: "https://flamingo.test",
+      auth,
+      databaseId,
+      launcher: secondFake.launcher,
+    });
+    expect(resFresh.status).toBe(200);
+    expect(resFresh.headers.get("X-Site-Preview-Cache")).toBe("MISS");
+    expect(resFresh.headers.get("ETag")).not.toBe(etag1);
+    expect((await orgStub.getDatabaseMeta(databaseId))?.sitePreviewCached).toBe(true);
+
+    // Deleting the database cleans up the R2 preview object
+    await orgStub.deleteDatabase({ databaseId, confirmDatabaseId: databaseId });
+    expect(await env.ASSETS_BUCKET.get(r2Key)).toBeNull();
   });
 });

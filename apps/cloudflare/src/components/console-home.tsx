@@ -21,7 +21,8 @@ import {
 import type { DatabaseFolder, DatabaseTemplateInfo } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem, ConsoleOverview } from "@/server/console-fns.ts";
 import { ConsoleHeader } from "@/components/console-header";
-import { CopyButton } from "@/components/copy-button";
+import { CopyableId } from "@/components/copyable-id";
+import { SitePreviewThumbnail } from "@/components/site-preview-thumbnail";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -63,6 +64,17 @@ function isCreatedWithin24h(createdAt: string, referenceNowMs: number): boolean 
   const ts = Date.parse(createdAt);
   if (Number.isNaN(ts)) return false;
   return referenceNowMs - ts <= RECENT_WINDOW_MS;
+}
+
+function databaseSitePath(orgId: string, databaseId: string, siteRoute?: string | null): string {
+  const base = `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}`;
+  const normalized =
+    !siteRoute || siteRoute === "/"
+      ? "/"
+      : siteRoute.startsWith("/")
+        ? siteRoute
+        : `/${siteRoute}`;
+  return `${base}${normalized}`;
 }
 
 function formatApiError(data: unknown, status: number): string {
@@ -369,6 +381,11 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
         ownerId?: string | null;
         folderId?: string | null;
         createdAt?: string;
+        hasSite?: boolean;
+        siteRoute?: string | null;
+        siteUpdatedAt?: string | null;
+        sitePreviewVersion?: string | null;
+        sitePreviewCached?: boolean;
       };
       const nowIso = created.createdAt ?? new Date().toISOString();
       setReferenceNowMs(Date.now());
@@ -379,6 +396,11 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
           ownerId: created.ownerId !== undefined ? created.ownerId : currentUserId,
           folderId: created.folderId ?? (dbFolderId || null),
           createdAt: nowIso,
+          hasSite: Boolean(created.hasSite),
+          siteRoute: created.siteRoute ?? null,
+          siteUpdatedAt: created.siteUpdatedAt ?? null,
+          sitePreviewVersion: created.sitePreviewVersion ?? null,
+          sitePreviewCached: Boolean(created.sitePreviewCached),
         },
         ...prev,
       ]);
@@ -931,18 +953,21 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                   )}
               </div>
             ) : (
-              <div className="grid gap-3 lg:grid-cols-2">
+              <div className="grid items-start gap-4 lg:grid-cols-2">
                 {filteredDatabases.map((db) => {
                   const isNew = newDbIds.has(db.id);
                   const isMoving = movingDbIds.has(db.id);
                   const dbFolder = db.folderId ? (folderById.get(db.folderId) ?? null) : null;
+                  const siteHref = db.hasSite
+                    ? databaseSitePath(initialOverview.orgId, db.id, db.siteRoute)
+                    : null;
                   return (
                     <div
                       key={db.id}
                       draggable={folders.length > 0}
                       onDragStart={(e) => handleCardDragStart(e, db.id)}
                       onDragEnd={handleCardDragEnd}
-                      className={`group flex min-w-0 flex-col justify-between gap-4 rounded-xl border p-4 transition-colors sm:p-5 ${
+                      className={`group flex min-w-0 flex-col overflow-hidden rounded-xl border transition-colors ${
                         draggedDbId === db.id
                           ? "border-primary/60 opacity-60"
                           : isNew
@@ -950,8 +975,19 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                             : "border-border/85 bg-card/80 hover:border-primary/40 hover:bg-card"
                       }`}
                     >
-                      <div className="min-w-0 space-y-2">
-                        <div className="flex items-start justify-between gap-2">
+                      {siteHref && (
+                        <SitePreviewThumbnail
+                          databaseId={db.id}
+                          databaseName={db.name}
+                          siteHref={siteHref}
+                          siteRoute={db.siteRoute}
+                          previewVersion={db.sitePreviewVersion}
+                          previewCached={db.sitePreviewCached}
+                        />
+                      )}
+
+                      <div className="flex min-w-0 flex-1 flex-col justify-between gap-4 p-4 sm:p-5">
+                        <div className="min-w-0 space-y-1.5">
                           <div className="flex min-w-0 flex-wrap items-center gap-2">
                             <Link
                               to="/databases/$databaseId"
@@ -988,62 +1024,58 @@ export function ConsoleHome({ initialOverview, currentUserId }: ConsoleHomeProps
                               </button>
                             )}
                           </div>
-                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                            {db.createdAt.slice(0, 10)}
-                          </span>
+
+                          <div className="flex min-w-0 items-center">
+                            <CopyableId value={db.id} label="database ID" />
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
-                          <code className="truncate font-mono text-xs text-muted-foreground">
-                            {db.id}
-                          </code>
-                          <CopyButton value={db.id} label="Copy" />
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-                        <div className="flex items-center gap-2">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            render={
-                              <Link
-                                to="/databases/$databaseId"
-                                params={{ databaseId: db.id }}
-                              />
-                            }
-                          >
-                            <span>Open</span>
-                            <ArrowRight className="size-3.5" />
-                          </Button>
-                          {folders.length > 0 && (
-                            <select
-                              aria-label={`Folder for ${db.name}`}
-                              value={dbFolder?.id ?? ""}
-                              disabled={isMoving}
-                              onChange={(e) =>
-                                void handleMoveDatabase(db, e.target.value || null)
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                          <div className="flex items-center gap-2">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              render={
+                                <Link
+                                  to="/databases/$databaseId"
+                                  params={{ databaseId: db.id }}
+                                />
                               }
-                              className="h-7 max-w-[140px] rounded-md border border-border/75 bg-background/70 px-2 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
                             >
-                              <option value="">Unfiled</option>
-                              {folders.map((f) => (
-                                <option key={f.id} value={f.id}>
-                                  {f.name}
-                                </option>
-                              ))}
-                            </select>
+                              <span>Open</span>
+                              <ArrowRight className="size-3.5" />
+                            </Button>
+                            {folders.length > 0 && (
+                              <select
+                                aria-label={`Folder for ${db.name}`}
+                                value={dbFolder?.id ?? ""}
+                                disabled={isMoving}
+                                onChange={(e) =>
+                                  void handleMoveDatabase(db, e.target.value || null)
+                                }
+                                className="h-7 max-w-[140px] rounded-md border border-border/75 bg-background/70 px-2 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
+                              >
+                                <option value="">Unfiled</option>
+                                {folders.map((f) => (
+                                  <option key={f.id} value={f.id}>
+                                    {f.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+                          {siteHref && (
+                            <a
+                              href={siteHref}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-primary"
+                            >
+                              <span>Live site</span>
+                              <ExternalLink className="size-3" />
+                            </a>
                           )}
                         </div>
-                        <a
-                          href={`/sites/${initialOverview.orgId}/${db.id}/`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-primary"
-                        >
-                          <span>Live site</span>
-                          <ExternalLink className="size-3" />
-                        </a>
                       </div>
                     </div>
                   );

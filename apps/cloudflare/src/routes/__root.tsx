@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-router";
 import appCss from "@/styles.css?url";
 import { ToastProvider } from "@/components/ui/toast";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -28,9 +29,11 @@ export const Route = createRootRoute({
 function RootComponent() {
   return (
     <RootDocument>
-      <ToastProvider>
-        <Outlet />
-      </ToastProvider>
+      <TooltipProvider>
+        <ToastProvider>
+          <Outlet />
+        </ToastProvider>
+      </TooltipProvider>
     </RootDocument>
   );
 }

@@ -162,7 +162,7 @@ async function createDatabaseFromTemplate(
     throw err;
   }
   await org.finishImport(database.id, importToken);
-  return database;
+  return (await org.getDatabaseMeta(database.id)) ?? database;
 }
 
 /** Summarize a database's catalog metadata + collections, pages, APIs, and assets in one call. */
