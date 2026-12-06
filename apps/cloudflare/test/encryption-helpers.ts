@@ -204,6 +204,15 @@ export async function runRewraps(orgStub: DurableObjectStub) {
   while (await due()) await runDurableObjectAlarm(orgStub);
 }
 
+/** Move an organization to a new customer key and let `dbStub` finish moving to it. */
+export async function turnOnCustomerKeyAndSettle(org: Awaited<ReturnType<typeof setupOrg>>, dbStub: DurableObjectStub) {
+  const key = await customerKey(org.orgId);
+  await org.mcp("org_encryption_set", { provider: "aws-kms", ...key });
+  await runRewraps(org.orgStub);
+  await drainAlarms(dbStub);
+  return key;
+}
+
 /** Construct the DO class again over its storage (as a deploy does), after rewriting it. */
 export function restartFromStorage(stub: DurableObjectStub, rewrite: (sql: SqlStorage, instance: object) => void | Promise<void>) {
   return runInDurableObject(stub, async (instance: object, state) => {

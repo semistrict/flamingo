@@ -33,6 +33,7 @@ import {
   SECRET,
   setupOrg,
   SYSTEM_ACTOR,
+  turnOnCustomerKeyAndSettle,
   useFakeAws,
 } from "./encryption-helpers.ts";
 
@@ -530,6 +531,44 @@ describe("encryption keys", () => {
     await runRewraps(org.orgStub);
     expect(await keyRows(dbStub)).toEqual([expect.objectContaining({ provider: "aws-kms", key_ref: keyArn })]);
     expect((await org.mcp("org_encryption_get")).body.rewrap.pending).toEqual([]);
+  });
+
+  it("queues a rolled-back database for a rewrap, since the rollback may restore a key wrapped by a provider the organization left", async () => {
+    const org = await setupOrg("rollback-rewrap");
+    const { databaseId, dbStub } = await org.createDatabase("rolled-back");
+    await installSecretApi(dbStub, org.owner);
+    const checkpoint = await dbStub.createCheckpoint(org.owner, "before the customer key");
+    const [platformRow] = await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec<{ key_id: string; provider: string; key_ref: string | null; wrapped: string }>("SELECT key_id, provider, key_ref, wrapped FROM _keys").toArray(),
+    );
+    await turnOnCustomerKeyAndSettle(org, dbStub);
+    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+
+    await dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId);
+    // A point-in-time restore brings back the whole database, its `_keys` too: here, as the checkpoint had them.
+    await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec(
+        "UPDATE _keys SET provider = ?, key_ref = ?, wrapped = ? WHERE key_id = ?",
+        platformRow!.provider,
+        platformRow!.key_ref,
+        platformRow!.wrapped,
+        platformRow!.key_id,
+      ),
+    );
+    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "rewrapping", rewrap: { pending: [{ databaseId }] } });
+    await runRewraps(org.orgStub);
+    expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "aws-kms" });
+    await drainAlarms(dbStub);
+    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+  });
+
+  it("refuses to list its keys while a restore is pending, so a rewrap waits for the restored ones", async () => {
+    const org = await setupOrg("restore-pending");
+    const { dbStub } = await org.createDatabase("restoring");
+    await runInDurableObject(dbStub, (instance) => {
+      (instance as unknown as { restorePending: boolean }).restorePending = true;
+    });
+    expect(await rejection(dbStub.listWrappedKeys())).toMatchObject({ code: "VERSION_CONFLICT", retryable: true });
   });
 
   it("moves a database in use to the new provider when it next unwraps its key", async () => {

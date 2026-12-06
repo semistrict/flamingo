@@ -482,6 +482,11 @@ export class DatabaseDO extends DurableObject<Env> {
   /** Callers running a copy into this database, with the copy's token. */
   private readonly importers = new WeakMap<AuthContext, string>();
   private readonly logs: DatabaseLogStore;
+  /**
+   * A point-in-time restore is set for this object's next session: the `_keys` this session holds
+   * are about to be replaced, so it does not hand them out for a rewrap.
+   */
+  private restorePending = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -4734,8 +4739,12 @@ export class DatabaseDO extends DurableObject<Env> {
       label: this.columns.checkpointLabel.decodeText(checkpointId, stored.label),
       snapshot: this.columns.checkpointSnapshot.decodeJson<CheckpointSnapshot>(checkpointId, stored.snapshot_json),
     };
+    // The restore brings back `_keys` as they were, possibly wrapped by a provider the organization
+    // has left since: queue the database for a rewrap (first, so a rollback never skips it).
+    await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).enqueueKeyRewrap(meta.databaseId);
     try {
       await this.ctx.storage.onNextSessionRestoreBookmark(row.bookmark);
+      this.restorePending = true;
       this.recordAuditSync({
         action: "checkpoint.rollback",
         resourceType: "checkpoint",
@@ -6143,6 +6152,11 @@ export class DatabaseDO extends DurableObject<Env> {
    * the organization had when it wrapped it).
    */
   async listWrappedKeys(): Promise<WrappedDataKeys> {
+    if (this.restorePending) {
+      throw new FlamingoError("VERSION_CONFLICT", "This database is being restored to a checkpoint; its keys change when it restarts.", {
+        hint: "Retry after the restore: the rewrap retries on its own.",
+      });
+    }
     return { keys: this.keyring.listWrappedSync(), firstKeyPending: this.keyring.creatingFirstKeySync() };
   }
 

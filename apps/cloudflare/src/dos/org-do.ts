@@ -2458,6 +2458,11 @@ export class OrgDO extends DurableObject<Env> {
     this.keys.recordDataEncryptionSync(report);
   }
 
+  /** Queue a database for the rewrap fan-out (before it is rolled back: see `OrgKeyService.enqueueDatabase`). */
+  async enqueueKeyRewrap(databaseId: string): Promise<void> {
+    await this.keys.enqueueDatabase(databaseId);
+  }
+
   /** Move a database's data keys to the current provider now (the fan-out does it for every database). */
   async rewrapDatabaseKeys(databaseId: string): Promise<{ rewrapped: number }> {
     return this.keys.rewrapDatabase(databaseId);

@@ -394,6 +394,11 @@ export class OrgKeyService {
    */
   enqueueIfChangedSinceSync(databaseId: string, generation: number): boolean {
     if (this.providerGenerationSync() === generation) return false;
+    this.#enqueueDatabaseSync(databaseId);
+    return true;
+  }
+
+  #enqueueDatabaseSync(databaseId: string): void {
     this.#deps.sql.exec(
       `INSERT INTO _key_rewraps (database_id, generation, attempts, last_error, next_attempt_at) VALUES (?, ?, 0, NULL, ?)
        ON CONFLICT(database_id) DO UPDATE SET generation = excluded.generation, attempts = 0, last_error = NULL,
@@ -402,7 +407,16 @@ export class OrgKeyService {
       crypto.randomUUID(),
       Date.now(),
     );
-    return true;
+  }
+
+  /**
+   * Queue one database for a rewrap, e.g. before it is rolled back: a point-in-time restore
+   * brings back its `_keys` as they were, possibly wrapped by a provider the organization has
+   * left since (which must stay usable until the rewrap is done).
+   */
+  async enqueueDatabase(databaseId: string): Promise<void> {
+    this.#enqueueDatabaseSync(databaseId);
+    await this.#deps.scheduleRewraps(Date.now());
   }
 
   #enqueueAllDatabasesSync(): void {

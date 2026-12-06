@@ -181,8 +181,9 @@ Restoring access (re-enabling the key, restoring the policy) restores service wi
 ## Rotation
 
 - **Your KMS key**: turn on automatic rotation in KMS whenever you like. KMS keeps the earlier key material for decryption and the key ARN stays the same, so Flamingo needs no change.
-- **Another KMS key**: call `org_encryption_set` with the new key ARN. Databases are rewrapped as above. Keep the old key enabled, with its policy in place, until `org_encryption_get` shows `status: "active"`.
-- **Back to the platform key**: `org_encryption_remove`. The same rewrap runs in reverse, and the old key must stay usable until it completes. Databases that encrypt their data keep doing so, under the platform-wrapped data key.
+- **Another KMS key**: call `org_encryption_set` with the new key ARN. Databases are rewrapped as above. Keep the old key enabled, with its policy in place, until `org_encryption_get` shows `status: "active"`, and do not delete it while checkpoints from before the change exist (see below).
+- **Back to the platform key**: `org_encryption_remove`. The same rewrap runs in reverse, and the old key must stay usable until it completes, and while checkpoints from before the change exist.
+- **Checkpoints and old keys**: rolling a database back to a checkpoint restores its data key as it was then, wrapped by whichever key wrapped it at the time. The database is then rewrapped under your current key (`org_encryption_get` shows `status: "rewrapping"` until it is), which needs the earlier key once more. So keep a key you moved away from usable for as long as checkpoints from before the move exist: point-in-time restores reach back 30 days. If that key is deleted, rolling back to such a checkpoint leaves the database's sealed values unreadable. Databases that encrypt their data keep doing so, under the platform-wrapped data key.
 - **Data keys**: each value records the id of the data key that sealed it, so data keys can be rotated without rewriting existing values (a database reads values sealed under any of its keys). This release does not offer a data key rotation command yet.
 
 ## Errors
