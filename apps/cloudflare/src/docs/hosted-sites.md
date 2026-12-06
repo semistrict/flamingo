@@ -174,6 +174,13 @@ Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fe
 const res = await site.fetch("https://api.github.com/user/repos");
 ```
 
+### 8. Automatic HTML Linting & Validation
+
+Every HTML page written to `flamingo:pages` — whether created/updated via `records_mutate` or `@flamingo/client`, partially patched with `assets_edit`, or synced via `flamingo sync` / `flamingo pages push` — is automatically validated for structural HTML errors (unclosed/mismatched tags, unclosed `<script>`/`<style>` blocks, unclosed comments/quotes, duplicate attributes) and Flamingo sandbox mistakes (external `<script src="https://...">` or `<link rel="stylesheet" href="https://...">` blocked by CSP, or root-relative `/app.js` paths that 404 inside `/sandbox/<token>/`).
+
+- **Default:** Rejects invalid HTML with `INVALID_QUERY` and exact `line:column` diagnostics before committing.
+- **Override:** Pass `ignoreHtmlErrors: true` (on `records_mutate`, `assets_edit`, or SDK `create`/`update`/`batch`) or `--no-lint` in the CLI (or `"pages": { "lint": false }` in `flamingo.jsonc`) to push anyway.
+
 ## Page Fields Reference
 
 | Field | Type | Description |

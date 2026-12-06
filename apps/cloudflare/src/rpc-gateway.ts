@@ -152,7 +152,7 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
   create(
     collection: string,
     data: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string },
+    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
   ): Promise<RecordEnvelope> {
     // Only public options cross the RPC boundary (internal ones carry callbacks).
     return rpcGuard(async () =>
@@ -160,6 +160,7 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
         await this.stub().createRecord(this.auth, collection, data, {
           id: opts?.id,
           idempotencyKey: opts?.idempotencyKey,
+          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
         }),
         this.origin,
       ),
@@ -169,13 +170,14 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
   update(
     path: string,
     patch: Record<string, unknown>,
-    opts?: { ifVersion?: number; idempotencyKey?: string },
+    opts?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
   ): Promise<RecordEnvelope> {
     return rpcGuard(async () =>
       absolutizeAssetUrls(
         await this.stub().updateRecord(this.auth, path, patch, {
           ifVersion: opts?.ifVersion,
           idempotencyKey: opts?.idempotencyKey,
+          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
         }),
         this.origin,
       ),
@@ -197,11 +199,14 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
 
   batch(
     operations: BatchOperation[],
-    opts?: { idempotencyKey?: string },
+    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean },
   ): Promise<{ results: unknown[] }> {
     return rpcGuard(async () =>
       absolutizeAssetUrls(
-        await this.stub().batch(this.auth, operations, { idempotencyKey: opts?.idempotencyKey }),
+        await this.stub().batch(this.auth, operations, {
+          idempotencyKey: opts?.idempotencyKey,
+          ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+        }),
         this.origin,
       ),
     );

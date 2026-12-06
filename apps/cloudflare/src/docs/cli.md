@@ -2,6 +2,7 @@
 
 The `flamingo` CLI is a standalone native binary that gives both humans and AI agents everything the `/mcp` endpoint does **plus** native capabilities MCP cannot perform on its own:
 
+- **Declarative database projects (`flamingo.jsonc`):** define rules, indexes, add-ons, outside APIs, and hosted pages in a Git-friendly JSONC directory and sync bidirectionally (`flamingo init`, `flamingo sync`, `flamingo diff`, `flamingo pull`) with automatic safety checkpoints and HTML validation.
 - **Local files & directories:** push or pull an entire hosted site (`pages push` / `pages pull`), upload or download arbitrary binary assets (`assets put` / `assets download`), and import or export database records (`records import` / `records export`).
 - **Realtime LiveQuery & long-polling:** subscribe to collections, collection-groups, or recursive subtrees (`flamingo watch`), with bounded `--timeout`, return-on-first-data `--once` long-polling, and gapless `--after-seq` resume.
 - **Offline embedded docs & skills:** every Flamingo guide and agent skill is compiled directly into the CLI binary (`flamingo docs`, `flamingo docs search`, `flamingo skill`) — zero network calls or source downloads required.
@@ -46,6 +47,75 @@ flamingo docs get hosted-sites           # Read a guide as Markdown (offline)
 flamingo docs search "site.fetch"        # Search across every embedded guide
 flamingo docs all                        # Dump every guide concatenated
 ```
+
+## Database Project Format (`flamingo.jsonc`)
+
+You can version all developer- and agent-configured parts of a database as a portable, Git-friendly directory and sync it to any live database in one command:
+
+```text
+my-app/
+├── flamingo.jsonc      # Portable JSONC manifest (comments + trailing commas allowed)
+├── flamingo.rules      # Plain-text Flamingo Security Rules
+├── pages/              # Hosted site files -> flamingo:pages (or custom pages.dir)
+│   ├── index.html
+│   └── app.js
+├── apis/               # Optional: one <id>.jsonc file per outside API -> flamingo:apis/<id>
+│   └── github.jsonc
+├── seed.jsonc          # Optional: initial records (ONLY applied when --seed is passed)
+└── .flamingo.json      # Local target binding ({ server, org, db }) — separate & gitignorable
+```
+
+Example `flamingo.jsonc`:
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "name": "agent-board",
+  "rules": "flamingo.rules",
+  "indexes": [],
+  "unindexedFields": [
+    { "match": "flamingo:pages/{pageId}", "fields": ["body"] },
+  ],
+  "addons": { "comments": true },
+  "pages": {
+    "dir": "pages",
+    "spa": true,
+    "theme": "inherit", // "inherit" | "flamingo" | "none"
+    "routes": {
+      "/embed.html": { "hideChrome": true, "theme": "none" },
+    },
+  },
+  // Either a directory ("apis") of <id>.jsonc files or an inline { "<id>": { ... } } map
+  "apis": "apis",
+  "seed": "seed.jsonc",
+}
+```
+
+Workflow commands:
+
+```sh
+# Scaffold a new project directory
+flamingo init my-app
+
+# Preview exact changes without mutating (pass --exit-code for CI drift checks)
+flamingo diff my-app
+
+# Validate rules & HTML, capture an automatic PITR checkpoint, and sync changed sections
+flamingo sync my-app
+
+# Create a brand-new database from flamingo.jsonc, bind .flamingo.json, and apply seed data
+flamingo sync my-app --create --seed
+
+# Sync with pruning of removed pages/APIs, watch mode, or section filtering
+flamingo sync my-app --prune --watch
+flamingo sync my-app --only rules,pages --no-checkpoint
+
+# Pull a live database's rules, indexes, addons, APIs (secrets redacted), and pages onto disk
+flamingo pull ./downloaded-app --db db_your_database
+```
+
+- **Secrets stay out of Git:** In `apis/*.jsonc`, set secret fields to `null` (preserves whatever encrypted secret is already stored on the live DB) or `{ "$secretEnv": "MY_ENV_VAR" }` (reads from the local environment at sync time).
+- **Automatic HTML linting:** Every HTML page in `pages/` (and every server-side write or partial `assets_edit` on `flamingo:pages`) is linted for broken tags, unclosed `<script>`/`<style>`, duplicate attributes, and blocked sandbox external `<script>`/`<link>` URLs. Pass `--no-lint` (or set `"pages": { "lint": false }` in `flamingo.jsonc`) to override and push anyway.
 
 ## Hosted Sites (`flamingo:pages`)
 

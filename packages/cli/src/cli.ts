@@ -54,6 +54,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [...WORKFLOW_COMMANDS, ...SER
 
 const CATEGORY_ORDER: readonly CliCommandCategory[] = [
   "Setup & Context",
+  "Project Sync (flamingo.jsonc)",
   "Docs & Agent Skills (Offline)",
   "Hosted Sites (flamingo:pages)",
   "Realtime Watch",

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createId,
+  DatabaseProjectManifestSchema,
   FlamingoError,
   formatApiKey,
   googleFontsUrlForTheme,
@@ -9,6 +10,7 @@ import {
   parseApiKey,
   parseCollectionPath,
   parseDocumentPath,
+  parseJsonc,
   renderShellThemeHeadMarkup,
   renderSiteThemeCss,
   renderSiteThemeHeadMarkup,
@@ -181,5 +183,49 @@ describe("@flamingo/protocol", () => {
     expect(OrgThemeInputSchema.safeParse({ customCss: "</style><script>alert(1)</script>" }).success).toBe(false);
     expect(OrgThemeInputSchema.safeParse({ customCss: '@import url("https://evil.test/x.css");' }).success).toBe(false);
     expect(OrgThemeInputSchema.safeParse({ customCss: "body { background: url(https://evil.test/a.png); }" }).success).toBe(false);
+  });
+
+  it("parses JSONC (comments, trailing commas, strings with // and /*) and validates flamingo.jsonc manifests", () => {
+    const raw = `
+      // Top-level comment
+      {
+        "schemaVersion": 1,
+        "name": "agent-board", /* inline block comment */
+        "description": "URLs like https://example.com//a/*b*/ stay intact",
+        "rules": "flamingo.rules",
+        "addons": {
+          "comments": true,
+        },
+        "pages": {
+          "dir": "pages",
+          "spa": true,
+          "theme": "inherit",
+          "routes": {
+            "/embed.html": { "hideChrome": true, "theme": "none", },
+          },
+        },
+        "apis": {
+          "github": {
+            "name": "GitHub",
+            "hosts": ["api.github.com"],
+            "auth": {
+              "type": "oauth2",
+              "preset": "github",
+              "clientId": "Iv1.123",
+              "clientSecret": { "$secretEnv": "GITHUB_CLIENT_SECRET" },
+            },
+          },
+        },
+      }
+    `;
+    const parsed = parseJsonc(raw, "flamingo.jsonc");
+    const manifest = DatabaseProjectManifestSchema.parse(parsed);
+    expect(manifest.name).toBe("agent-board");
+    expect(manifest.description).toBe("URLs like https://example.com//a/*b*/ stay intact");
+    expect(manifest.addons?.comments).toBe(true);
+    expect(manifest.pages?.routes?.["/embed.html"]?.theme).toBe("none");
+    expect(typeof manifest.apis).toBe("object");
+
+    expect(() => parseJsonc("{ /* unterminated", "bad.jsonc")).toThrow(/bad\.jsonc.*Unterminated/);
   });
 });

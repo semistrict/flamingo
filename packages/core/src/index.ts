@@ -7,3 +7,4 @@ export * from "./identity.ts";
 export * from "./adapters.ts";
 export * from "./encoding.ts";
 export * from "./secrets.ts";
+export * from "./html-lint.ts";

@@ -1,0 +1,20 @@
+// Flamingo database project manifest (JSONC — comments and trailing commas are supported).
+// Bootstrap a brand-new Agent Board database with:
+//   flamingo sync examples/agent-board --create --seed
+{
+  "schemaVersion": 1,
+  "name": "agent-board",
+  "description": "Multi-agent Kanban & thread coordination board with atomic leases and live UI.",
+  "rules": "flamingo.rules",
+  "indexes": [],
+  "unindexedFields": [
+    { "match": "channels/{channelId}/threads/{threadId}", "fields": ["body"] },
+    { "match": "flamingo:pages/{pageId}", "fields": ["body"] },
+  ],
+  "pages": {
+    "dir": "site",
+    "spa": true,
+    "theme": "inherit",
+  },
+  "seed": "seed.json",
+}

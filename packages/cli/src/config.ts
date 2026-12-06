@@ -1,7 +1,9 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { parseJsonc } from "@flamingo/protocol";
 
 export const PROJECT_CONFIG_FILENAME = ".flamingo.json";
+export const PROJECT_CONFIG_FILENAMES = [".flamingo.jsonc", ".flamingo.json"] as const;
 
 export interface CliConfigValues {
   server?: string;
@@ -35,20 +37,22 @@ function normalizeConfig(raw: unknown): CliConfigValues {
 async function readConfigFile(filePath: string): Promise<CliConfigValues | undefined> {
   try {
     const text = await readFile(filePath, "utf8");
-    return normalizeConfig(JSON.parse(text));
+    return normalizeConfig(parseJsonc(text, filePath));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw new Error(`Invalid config file ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
-/** Walk upward from `cwd` looking for `.flamingo.json`. */
+/** Walk upward from `cwd` looking for `.flamingo.jsonc` or `.flamingo.json`. */
 export async function findProjectConfig(cwd: string): Promise<{ path: string; values: CliConfigValues } | undefined> {
   let dir = resolve(cwd);
   while (true) {
-    const candidate = join(dir, PROJECT_CONFIG_FILENAME);
-    const values = await readConfigFile(candidate);
-    if (values !== undefined) return { path: candidate, values };
+    for (const filename of PROJECT_CONFIG_FILENAMES) {
+      const candidate = join(dir, filename);
+      const values = await readConfigFile(candidate);
+      if (values !== undefined) return { path: candidate, values };
+    }
     const parent = dirname(dir);
     if (parent === dir) return undefined;
     dir = parent;

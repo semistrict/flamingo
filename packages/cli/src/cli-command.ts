@@ -33,6 +33,7 @@ export interface CliArgs {
 
 export type CliCommandCategory =
   | "Setup & Context"
+  | "Project Sync (flamingo.jsonc)"
   | "Docs & Agent Skills (Offline)"
   | "Hosted Sites (flamingo:pages)"
   | "Realtime Watch"

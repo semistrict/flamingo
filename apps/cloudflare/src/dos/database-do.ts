@@ -97,11 +97,14 @@ import {
   MAX_INDEXED_STRING_LENGTH,
   extractRefs,
   extractVectorValue,
+  formatHtmlLintSummary,
   generateAes256SealKey,
   generateEd25519Keypair,
   getAssetIdAtField,
   isDatabaseDeveloper,
   isEditableTextMime,
+  isHtmlPage,
+  lintPageHtml,
   matchesSubtreePrefix,
   matchesWhere,
   MAX_EDITABLE_ASSET_BYTES,
@@ -2602,6 +2605,13 @@ export class DatabaseDO extends DurableObject<Env> {
     const sourceText = await obj.text();
     const { content, replacements } = applyAssetTextEdits(sourceText, input.edits);
 
+    // Lint/validate resulting HTML when partially editing a `flamingo:pages` HTML asset
+    await this.validatePageHtmlIfNeeded(existingRec.collection, existingRec.data, {
+      ignoreHtmlErrors: input.ignoreHtmlErrors,
+      assetText: content,
+      mimeType: assetRow.mime_type,
+    });
+
     const newBytes = new TextEncoder().encode(content);
     if (newBytes.byteLength > MAX_EDITABLE_ASSET_BYTES) {
       throw new FlamingoError(
@@ -2646,6 +2656,8 @@ export class DatabaseDO extends DurableObject<Env> {
     const patch = buildAssetFieldUpdatePatch(existingRec.data, input.field, newAssetId);
     const updatedRecord = await this.updateRecord(auth, existingRec.path, patch, {
       ifVersion: input.ifVersion ?? existingRec.version,
+      // Already validated above against `content` (or explicitly overridden by caller)
+      ignoreHtmlErrors: true,
     });
 
     return {
@@ -2658,6 +2670,60 @@ export class DatabaseDO extends DurableObject<Env> {
       replacements,
       deduplicated,
     };
+  }
+
+  /**
+   * Lint and validate HTML pages written to `flamingo:pages` (inline `body` or `$asset`-backed HTML).
+   * Rejects with structured diagnostics unless `ignoreHtmlErrors` is explicitly set.
+   */
+  private async validatePageHtmlIfNeeded(
+    collectionPath: string,
+    data: Record<string, unknown>,
+    opts?: { ignoreHtmlErrors?: boolean; assetText?: string; mimeType?: string },
+  ): Promise<void> {
+    if (opts?.ignoreHtmlErrors || collectionPath !== RESERVED_PAGES_COLLECTION) return;
+
+    const route = typeof data.route === "string" ? data.route : undefined;
+    const contentType = typeof data.contentType === "string" ? data.contentType : undefined;
+    if (!isHtmlPage({ contentType, route, mimeType: opts?.mimeType })) return;
+
+    let html: string | null = null;
+    if (opts?.assetText !== undefined) {
+      html = opts.assetText;
+    } else if (typeof data.body === "string") {
+      html = data.body;
+    } else if (data.asset && typeof data.asset === "object" && !Array.isArray(data.asset)) {
+      const assetId = (data.asset as Record<string, unknown>).$asset;
+      if (typeof assetId === "string") {
+        const assetRow = this.ctx.storage.sql
+          .exec<{ object_key: string; size_bytes: number }>(
+            "SELECT object_key, size_bytes FROM _assets WHERE id = ?",
+            assetId,
+          )
+          .toArray()[0];
+        if (assetRow && assetRow.size_bytes <= MAX_EDITABLE_ASSET_BYTES) {
+          const obj = await this.env.ASSETS_BUCKET.get(assetRow.object_key);
+          if (obj) html = await obj.text();
+        }
+      }
+    }
+
+    if (html === null) return;
+    const lint = lintPageHtml(html);
+    if (!lint.valid) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `HTML validation failed for page '${route ?? "(unknown)"}':\n${formatHtmlLintSummary(lint.errors, route)}`,
+        {
+          details: {
+            route: route ?? null,
+            errors: lint.errors,
+            warnings: lint.warnings,
+          },
+          hint: "Fix the HTML lint errors above, or pass ignoreHtmlErrors: true (CLI: --no-lint) to override and publish anyway.",
+        },
+      );
+    }
   }
 
   /** Verify staging assets exist in R2 via native R2 `head()` before committing a record write. */
@@ -3111,7 +3177,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     rawCollection: string,
     rawData: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string },
+    opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
   ): Promise<RecordEnvelope> {
     const meta = this.assertTenant(auth);
     const hydrated = this.hydrateAuth(auth);
@@ -3153,6 +3219,9 @@ export class DatabaseDO extends DurableObject<Env> {
 
     const assetIds = extractAssetIds(resolvedData);
     await this.verifyStagingAssetsInR2(assetIds);
+    await this.validatePageHtmlIfNeeded(col.collectionPath, resolvedData, {
+      ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+    });
 
     const reqHash = opts?.idempotencyKey
       ? await sha256Hex(JSON.stringify({ op: "create", col: col.collectionPath, id, rawData }))
@@ -3252,6 +3321,7 @@ export class DatabaseDO extends DurableObject<Env> {
     opts?: {
       ifVersion?: number;
       idempotencyKey?: string;
+      ignoreHtmlErrors?: boolean;
       /** Runs inside the write transaction (after version checks); throwing aborts the update. */
       _inTransaction?: (current: RecordEnvelope) => void;
     },
@@ -3298,6 +3368,9 @@ export class DatabaseDO extends DurableObject<Env> {
     );
     const previewAssets = extractAssetIds(resolvedNextData);
     await this.verifyStagingAssetsInR2(previewAssets);
+    await this.validatePageHtmlIfNeeded(parsedDoc.collectionPath, resolvedNextData, {
+      ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+    });
 
     const reqHash = opts?.idempotencyKey
       ? await sha256Hex(JSON.stringify({ op: "update", path: parsedDoc.documentPath, patch, opts }))
@@ -3949,7 +4022,7 @@ export class DatabaseDO extends DurableObject<Env> {
   async batch(
     auth: AuthContext,
     operations: BatchOperation[],
-    opts?: { idempotencyKey?: string },
+    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean },
   ): Promise<{ results: unknown[] }> {
     const meta = this.assertTenant(auth);
     if (operations.length === 0 || operations.length > MAX_BATCH_OPS) {
@@ -3973,12 +4046,14 @@ export class DatabaseDO extends DurableObject<Env> {
         results.push(
           await this.createRecord(auth, opItem.collection, opItem.data, {
             id: opItem.id,
+            ignoreHtmlErrors: opts?.ignoreHtmlErrors,
           }),
         );
       } else if (opItem.op === "update") {
         results.push(
           await this.updateRecord(auth, opItem.path, opItem.data, {
             ifVersion: opItem.ifVersion,
+            ignoreHtmlErrors: opts?.ignoreHtmlErrors,
           }),
         );
       } else {

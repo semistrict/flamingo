@@ -81,7 +81,7 @@ export interface FlamingoBackend {
   recordsWatch(auth: AuthContext, input: { databaseId: string; watch: RecordsWatchRequest }): Promise<RecordsWatchResponse>;
   recordsMutate(
     auth: AuthContext,
-    input: { databaseId: string; operations: BatchOperation[]; idempotencyKey?: string },
+    input: { databaseId: string; operations: BatchOperation[]; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
   ): Promise<{ results: unknown[] }>;
   sessionsManage(
     auth: AuthContext,
@@ -126,6 +126,7 @@ export interface FlamingoBackend {
       field: string;
       edits: AssetTextEdit[];
       ifVersion?: number;
+      ignoreHtmlErrors?: boolean;
     },
   ): Promise<unknown>;
   usageReport(auth: AuthContext, input: { databaseId?: string }): Promise<UsageReport>;

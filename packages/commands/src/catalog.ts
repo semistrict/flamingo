@@ -315,6 +315,10 @@ export const FLAMINGO_COMMANDS = [
       databaseId,
       operations: z.array(BatchOperationSchema).min(1).max(100),
       idempotencyKey: z.string().min(1).optional(),
+      ignoreHtmlErrors: z
+        .boolean()
+        .optional()
+        .describe("Override HTML lint/validation errors when writing HTML pages to flamingo:pages."),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     run: async (backend, auth, input) => {
@@ -396,6 +400,10 @@ export const FLAMINGO_COMMANDS = [
       field: z.string().min(1).default("asset"),
       edits: z.array(AssetTextEditSchema).min(1).max(100),
       ifVersion: z.number().int().positive().optional(),
+      ignoreHtmlErrors: z
+        .boolean()
+        .optional()
+        .describe("Override HTML lint/validation errors when partially editing an HTML page asset."),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     run: async (backend, auth, input) => {

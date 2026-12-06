@@ -5,6 +5,7 @@ export * from "./config.ts";
 export * from "./connection.ts";
 export * from "./docs.ts";
 export * from "./pages.ts";
+export * from "./project.ts";
 export * from "./records.ts";
 export * from "./rules.ts";
 export * from "./watch.ts";

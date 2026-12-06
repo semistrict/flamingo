@@ -1,13 +1,15 @@
 import { watch as fsWatch } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
-import { sha256Hex } from "@flamingo/core";
+import { formatHtmlLintSummary, isHtmlPage, lintPageHtml, sha256Hex, type HtmlLintDiagnostic } from "@flamingo/core";
 import {
   FlamingoError,
   MAX_BATCH_OPS,
   MAX_QUERY_LIMIT,
   RESERVED_PAGES_COLLECTION,
   type BatchOperation,
+  type PageThemeMode,
+  type ProjectPageRouteOverride,
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
@@ -80,8 +82,11 @@ export interface PushPagesOptions {
   alwaysAsset?: boolean;
   cacheControl?: string;
   hideChrome?: boolean;
+  theme?: PageThemeMode;
+  routes?: Record<string, ProjectPageRouteOverride>;
   dryRun?: boolean;
   force?: boolean;
+  ignoreHtmlErrors?: boolean;
   ignore?: readonly string[];
   fetch?: typeof globalThis.fetch;
 }
@@ -91,6 +96,7 @@ export interface PushPagesResult {
   unchanged?: number;
   pruned: number;
   routes: string[];
+  prunedRoutes?: string[];
   dryRun?: boolean;
 }
 
@@ -127,6 +133,7 @@ function isPageUnchanged(
     cacheControl: string;
     spaFallback: boolean;
     hideChrome: boolean;
+    theme: PageThemeMode;
     inline: boolean;
     body?: string;
     sha256: string;
@@ -139,6 +146,9 @@ function isPageUnchanged(
   if (data.cacheControl !== desired.cacheControl) return false;
   if (Boolean(data.spaFallback) !== desired.spaFallback) return false;
   if (Boolean(data.hideChrome) !== desired.hideChrome) return false;
+  const existingTheme: PageThemeMode =
+    data.theme === "flamingo" || data.theme === "none" ? data.theme : "inherit";
+  if (existingTheme !== desired.theme) return false;
   if (desired.inline) {
     return typeof data.body === "string" && data.body === desired.body && data.asset === undefined;
   }
@@ -172,19 +182,45 @@ export async function pushPagesDirectory(
   options: PushPagesOptions = {},
 ): Promise<PushPagesResult> {
   const files = await collectSiteFiles(dir, options.ignore);
+
+  // Pre-flight HTML linting & validation on all HTML pages (runs even in dry-run/diff unless overridden)
+  if (!options.ignoreHtmlErrors) {
+    const allErrors: Array<{ route: string; errors: HtmlLintDiagnostic[] }> = [];
+    for (const file of files) {
+      const override = options.routes?.[file.route];
+      const contentType = override?.contentType ?? file.contentType;
+      if (!isHtmlPage({ contentType, route: file.route })) continue;
+      const html = new TextDecoder().decode(file.bytes);
+      const lint = lintPageHtml(html);
+      if (!lint.valid) {
+        allErrors.push({ route: file.route, errors: lint.errors });
+      }
+    }
+    if (allErrors.length > 0) {
+      const summary = allErrors.map((e) => formatHtmlLintSummary(e.errors, e.route)).join("\n");
+      throw new FlamingoError("INVALID_QUERY", `HTML validation failed:\n${summary}`, {
+        details: { pages: allErrors },
+        hint: "Fix the HTML lint errors above, or pass --no-lint (or set pages.lint: false in flamingo.jsonc) to override and push anyway.",
+      });
+    }
+  }
+
   const existingRecords = await listPageRecords(connection, databaseId);
   const existingById = new Map<string, RecordEnvelope>(existingRecords.map((r) => [r.id, r]));
   const pushed = new Set<string>();
-  const cacheControl = options.cacheControl ?? "public, max-age=60";
+  const defaultCacheControl = options.cacheControl ?? "public, max-age=60";
 
   interface PlannedFile {
     file: CollectedSiteFile;
     id: string;
+    contentType: string;
+    cacheControl: string;
     inline: boolean;
     body?: string;
     sha256: string;
     spaFallback: boolean;
     hideChrome: boolean;
+    theme: PageThemeMode;
     unchanged: boolean;
   }
 
@@ -192,29 +228,51 @@ export async function pushPagesDirectory(
   for (const file of files) {
     const id = await pageIdForRoute(file.route);
     pushed.add(id);
+    const override = options.routes?.[file.route];
+    const contentType = override?.contentType ?? file.contentType;
+    const cacheControl = override?.cacheControl ?? defaultCacheControl;
+    const html = isHtmlType(contentType);
     const inline = !options.alwaysAsset && file.isText && file.bytes.byteLength <= INLINE_TEXT_MAX_BYTES;
     const body = inline ? new TextDecoder().decode(file.bytes) : undefined;
     const sha256 = await sha256Hex(file.bytes);
-    const spaFallback = Boolean(options.spa && file.route === "/index.html");
-    const hideChrome = Boolean(options.hideChrome && isHtmlType(file.contentType));
+    const spaFallback = override?.spaFallback ?? Boolean(options.spa && file.route === "/index.html");
+    const hideChrome = override?.hideChrome ?? Boolean(options.hideChrome && html);
+    const theme: PageThemeMode = override?.theme ?? (html ? (options.theme ?? "inherit") : "inherit");
     const unchanged =
       !options.force &&
       isPageUnchanged(existingById.get(id), {
         route: file.route,
-        contentType: file.contentType,
+        contentType,
         cacheControl,
         spaFallback,
         hideChrome,
+        theme,
         inline,
         body,
         sha256,
       });
-    planned.push({ file, id, inline, body, sha256, spaFallback, hideChrome, unchanged });
+    planned.push({
+      file,
+      id,
+      contentType,
+      cacheControl,
+      inline,
+      body,
+      sha256,
+      spaFallback,
+      hideChrome,
+      theme,
+      unchanged,
+    });
   }
 
   const toUpload = planned.filter((p) => !p.unchanged);
   const unchangedCount = planned.length - toUpload.length;
   const stale = options.prune ? [...existingById.keys()].filter((id) => !pushed.has(id)) : [];
+  const prunedRoutes = stale.map((id) => {
+    const rec = existingById.get(id);
+    return typeof rec?.data?.route === "string" ? rec.data.route : `/${id}`;
+  });
 
   if (options.dryRun) {
     return {
@@ -222,6 +280,7 @@ export async function pushPagesDirectory(
       ...(unchangedCount > 0 ? { unchanged: unchangedCount } : {}),
       pruned: stale.length,
       routes: toUpload.map((p) => p.file.route),
+      ...(prunedRoutes.length > 0 ? { prunedRoutes } : {}),
       dryRun: true,
     };
   }
@@ -232,7 +291,7 @@ export async function pushPagesDirectory(
     const uploaded = await uploadAssetBytes(connection, databaseId, {
       bytes: item.file.bytes,
       filename: item.file.route.replace(/^\//, ""),
-      mimeType: item.file.contentType,
+      mimeType: item.contentType,
       fetch: options.fetch,
     });
     return uploaded.assetId;
@@ -245,10 +304,11 @@ export async function pushPagesDirectory(
     const content = item.inline ? { body: item.body! } : { asset: { $asset: assetId! } };
     const data: Record<string, unknown> = {
       route: item.file.route,
-      contentType: item.file.contentType,
-      cacheControl,
+      contentType: item.contentType,
+      cacheControl: item.cacheControl,
       ...(item.spaFallback ? { spaFallback: true } : {}),
       ...(item.hideChrome ? { hideChrome: true } : {}),
+      ...(item.theme !== "inherit" ? { theme: item.theme } : {}),
       ...content,
     };
     if (existingById.has(item.id)) {
@@ -260,6 +320,9 @@ export async function pushPagesDirectory(
       if (!("hideChrome" in data) && existingData && "hideChrome" in existingData) {
         data.hideChrome = { $unset: true };
       }
+      if (!("theme" in data) && existingData && "theme" in existingData) {
+        data.theme = { $unset: true };
+      }
       operations.push({ op: "update", path: `${RESERVED_PAGES_COLLECTION}/${item.id}`, data });
     } else {
       operations.push({ op: "create", collection: RESERVED_PAGES_COLLECTION, id: item.id, data });
@@ -269,7 +332,11 @@ export async function pushPagesDirectory(
   for (const id of stale) operations.push({ op: "delete", path: `${RESERVED_PAGES_COLLECTION}/${id}` });
 
   for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
-    await connection.call("records_mutate", { databaseId, operations: operations.slice(i, i + MAX_BATCH_OPS) });
+    await connection.call("records_mutate", {
+      databaseId,
+      operations: operations.slice(i, i + MAX_BATCH_OPS),
+      ...(options.ignoreHtmlErrors ? { ignoreHtmlErrors: true } : {}),
+    });
   }
 
   return {
@@ -277,6 +344,7 @@ export async function pushPagesDirectory(
     ...(unchangedCount > 0 ? { unchanged: unchangedCount } : {}),
     pruned: stale.length,
     routes: toUpload.map((p) => p.file.route),
+    ...(prunedRoutes.length > 0 ? { prunedRoutes } : {}),
   };
 }
 
@@ -291,6 +359,8 @@ export interface PageSummary {
   assetId?: string;
   spaFallback: boolean;
   hideChrome: boolean;
+  theme: PageThemeMode;
+  cacheControl?: string;
   updatedAt: string;
 }
 
@@ -302,6 +372,8 @@ export async function listPages(connection: FlamingoConnection, databaseId: stri
     const contentType = typeof data.contentType === "string" ? data.contentType : "application/octet-stream";
     const asset = asExpandedAsset(data.asset);
     const body = typeof data.body === "string" ? data.body : undefined;
+    const theme: PageThemeMode =
+      data.theme === "flamingo" || data.theme === "none" ? data.theme : "inherit";
     return {
       id: rec.id,
       route,
@@ -311,6 +383,8 @@ export async function listPages(connection: FlamingoConnection, databaseId: stri
       ...(asset ? { assetId: asset.$asset } : {}),
       spaFallback: data.spaFallback === true,
       hideChrome: data.hideChrome === true,
+      theme,
+      ...(typeof data.cacheControl === "string" ? { cacheControl: data.cacheControl } : {}),
       updatedAt: rec.updatedAt,
     };
   });

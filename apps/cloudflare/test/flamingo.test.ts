@@ -4531,4 +4531,80 @@ match /approvals/{approvalId} {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("lints HTML pages on create, update, batch, and partial assets_edit with ignoreHtmlErrors override", async () => {
+    const ctx = await bootstrapTenantAndDb("html-lint");
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+
+    try {
+      const openDb = () =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
+          .authenticate({ tenantId: ctx.tenantId, token: ctx.ownerKey })
+          .database(ctx.databaseId);
+
+      // 1. Inline broken HTML page is rejected on create
+      await expect(
+        openDb().create("flamingo:pages", {
+          route: "/broken.html",
+          contentType: "text/html; charset=utf-8",
+          body: "<!doctype html><div><span></div>",
+        }),
+      ).rejects.toThrow(/html\.mismatched-closing-tag/);
+
+      // 2. Explicit ignoreHtmlErrors: true overrides and publishes anyway
+      const forced = await openDb().create(
+        "flamingo:pages",
+        {
+          route: "/broken.html",
+          contentType: "text/html; charset=utf-8",
+          body: "<!doctype html><div><span></div>",
+        },
+        { ignoreHtmlErrors: true },
+      );
+      expect(forced.data.route).toBe("/broken.html");
+
+      // 3. Asset-backed valid HTML page succeeds, then partial `editAsset` breaking the HTML is rejected!
+      const uploadRes = await SELF.fetch(
+        `https://flamingo.test/v1/orgs/${ctx.tenantId}/dbs/${ctx.databaseId}/assets/upload?filename=index.html`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${ctx.ownerKey}`,
+            "Content-Type": "text/html; charset=utf-8",
+          },
+          body: "<!doctype html><html><head><title>OK</title></head><body><main><h1>Hello</h1></main></body></html>",
+        },
+      );
+      expect(uploadRes.status).toBe(201);
+      const uploaded = (await uploadRes.json()) as { assetId: string };
+
+      const pageRec = await openDb().create("flamingo:pages", {
+        route: "/index.html",
+        contentType: "text/html; charset=utf-8",
+        asset: { $asset: uploaded.assetId },
+      });
+
+      // Partial edit that introduces an unclosed <script> or external CDN script is rejected!
+      await expect(
+        openDb().editAsset({
+          path: pageRec.path,
+          field: "asset",
+          edits: [{ target: "<h1>Hello</h1>", replacement: '<h1>Hello</h1><script src="https://evil.cdn/x.js"></script>' }],
+        }),
+      ).rejects.toThrow(/html\.external-script-blocked/);
+
+      // Partial edit with ignoreHtmlErrors: true overrides and commits cleanly!
+      const overridden = await openDb().editAsset({
+        path: pageRec.path,
+        field: "asset",
+        edits: [{ target: "<h1>Hello</h1>", replacement: '<h1>Hello</h1><script src="https://evil.cdn/x.js"></script>' }],
+        ignoreHtmlErrors: true,
+      });
+      expect(overridden.replacements).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

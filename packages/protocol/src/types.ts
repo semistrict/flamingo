@@ -565,6 +565,7 @@ export const EditRecordAssetInputSchema = z.object({
   field: z.string().min(1).default("asset"),
   edits: z.array(AssetTextEditSchema).min(1).max(100),
   ifVersion: z.number().int().positive().optional(),
+  ignoreHtmlErrors: z.boolean().optional(),
 });
 export type EditRecordAssetInput = z.infer<typeof EditRecordAssetInputSchema>;
 

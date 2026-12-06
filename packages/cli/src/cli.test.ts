@@ -287,6 +287,7 @@ describe("flamingo CLI: pages push", () => {
         uploaded: 2,
         pruned: 1,
         routes: ["/assets/logo.png", "/index.html"],
+        prunedRoutes: ["/pg_stale"],
         siteUrl: "http://127.0.0.1:8787/sites/org_1/db_1/",
         next: "Run 'flamingo pages preview --route / --out preview.png' (and '--device mobile') to visually inspect the rendered site and check for console/network errors.",
       });

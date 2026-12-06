@@ -211,11 +211,19 @@ You have the \`flamingo\` CLI binary installed. It works against any Flamingo se
   - \`flamingo rules test --input @test.json\` (simulate any caller/auth/resource)
   - \`flamingo security audit\` (exits \`1\` if audit fails)
 
-## 4. Hosted Live Web Apps (\`flamingo:pages\`)
+## 4. Declarative Database Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps (\`flamingo:pages\`)
+
+You can define all developer-/agent-configured parts of a database in a portable JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`pages/\`, \`apis/*.jsonc\`, optional \`seed.jsonc\`) and sync bidirectionally:
+
+- \`flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`pages/\`
+- \`flamingo pull ./my-app --db <dbId>\` — materialize a live DB's rules, indexes, addons, APIs (secrets redacted to \`null\`), and pages onto disk
+- \`flamingo diff [dir]\` — validate rules & HTML and preview exact planned changes without mutating (\`--exit-code\` exits \`2\` on drift)
+- \`flamingo sync [dir]\` — validate, capture an automatic PITR safety checkpoint (unless \`--no-checkpoint\`), and apply only changed sections (\`--create\`, \`--seed\`, \`--prune\`, \`--watch\`, \`--only rules,pages\`, \`--no-lint\`)
+- In \`apis/*.jsonc\`, set secret fields to \`null\` (preserves the encrypted secret on the live DB) or \`{ "$secretEnv": "ENV_VAR" }\` (reads from local env at sync time).
 
 Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
 
-- Local directory workflows:
+- Direct site directory workflows:
   - \`flamingo pages push ./dist --spa --prune\` (diffs against remote pages; uploads only changed files; binaries & >64 KiB text files become \`$asset\`s automatically)
   - \`flamingo pages push ./dist --spa --hide-chrome --watch\` (white-label mode + live republish on save)
   - \`flamingo pages pull ./site\` (download existing site locally to inspect/edit/build)
@@ -224,6 +232,7 @@ Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
   - \`flamingo pages preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
   - \`flamingo pages preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
   - Preview unsaved draft HTML before writing: \`flamingo pages preview --html '<!doctype html>...' --out draft.png\` (with \`--db\` to run inside that database's sandbox, or standalone without \`--db\`)
+- **Automatic HTML linting & validation:** Every HTML page write (\`sync\`, \`pages push\`, \`records_mutate\`, and partial \`assets_edit\`) is automatically linted for broken/unclosed tags, unclosed \`<script>\`/\`<style>\`, duplicate attributes, external CDN \`<script>\`/\`<link>\` blocked by CSP, and broken root-relative asset paths (\`/app.js\` instead of \`./app.js\`). Override only when intentional via \`--no-lint\` (CLI), \`"pages": { "lint": false }\` (\`flamingo.jsonc\`), or \`ignoreHtmlErrors: true\` (\`records_mutate\` / \`assets_edit\` / SDK).
 - Inside a hosted page:
   - Sandboxed opaque origin: NO direct \`fetch()\`, NO cookies, NO \`localStorage\`/\`IndexedDB\`.
   - Connect to the database as the current viewer with zero config:

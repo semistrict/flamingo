@@ -246,7 +246,7 @@ export class FlamingoClient {
 
       create: async (
         data: Record<string, unknown>,
-        options?: { id?: string; idempotencyKey?: string },
+        options?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
       ): Promise<RecordEnvelope<TData>> => {
         const resolved = (await this.resolveAssets(data)) as Record<string, unknown>;
         const rec = await this.transport.withDatabase((db) => db.create(cleanPath, resolved, options));
@@ -256,7 +256,7 @@ export class FlamingoClient {
       update: async (
         id: string,
         patch: Record<string, unknown>,
-        options?: { ifVersion?: number; idempotencyKey?: string },
+        options?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
       ): Promise<RecordEnvelope<TData>> => {
         const resolved = (await this.resolveAssets(patch)) as Record<string, unknown>;
         const rec = await this.transport.withDatabase((db) =>
@@ -406,7 +406,7 @@ export class FlamingoClient {
 
   async batch(
     operations: BatchOperation[],
-    options?: { idempotencyKey?: string },
+    options?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean },
   ): Promise<{ results: unknown[] }> {
     return this.transport.withDatabase((db) => db.batch(operations, options));
   }

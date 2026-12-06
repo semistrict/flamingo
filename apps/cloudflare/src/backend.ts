@@ -105,6 +105,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
       absolutizeAssetUrls(
         await dbStub(auth, input.databaseId).batch(auth, input.operations, {
           idempotencyKey: input.idempotencyKey,
+          ignoreHtmlErrors: input.ignoreHtmlErrors,
         }),
         origin,
       ),
@@ -202,6 +203,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
         field: input.field ?? "asset",
         edits: input.edits,
         ifVersion: input.ifVersion,
+        ignoreHtmlErrors: input.ignoreHtmlErrors,
       }),
     usageReport: (auth, input) => tenantStub(auth).getUsageReport({ databaseId: input.databaseId }),
     apisList: async (auth, input) => {

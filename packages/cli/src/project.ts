@@ -1,0 +1,1329 @@
+import { watch as fsWatch } from "node:fs";
+import { access, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { parseRules, printRules } from "@flamingo/core";
+import {
+  DatabaseProjectManifestSchema,
+  DEFAULT_APIS_DIR,
+  DEFAULT_PAGES_DIR,
+  DEFAULT_RULES_FILENAME,
+  DEFAULT_SEED_FILENAMES,
+  FlamingoError,
+  isSecretEnvRef,
+  isSecretRef,
+  isSecretWrite,
+  MAX_BATCH_OPS,
+  PageApiSchema,
+  parseJsonc,
+  PROJECT_MANIFEST_FILENAME,
+  PROJECT_MANIFEST_FILENAMES,
+  ProjectApiSpecSchema,
+  ProjectSeedFileSchema,
+  type ActiveRulesBundle,
+  type BatchOperation,
+  type CompositeIndexSpec,
+  type DatabaseAddonsConfig,
+  type DatabaseProjectManifest,
+  type DatabaseTemplateInfo,
+  type DatabaseTemplateInput,
+  type FullTextFieldsSpec,
+  type PageApi,
+  type PageThemeMode,
+  type ProjectApiSpec,
+  type ProjectPageRouteOverride,
+  type ProjectPagesConfig,
+  type ProjectSeedDocument,
+  type SecretRef,
+  type UnindexedFieldsSpec,
+  type VectorFieldsSpec,
+} from "@flamingo/protocol";
+import type { FlamingoConnection } from "./connection.ts";
+import { listPages, pullPagesDirectory, pushPagesDirectory, type PageSummary, type PushPagesResult } from "./pages.ts";
+
+export type SyncSection = "rules" | "addons" | "apis" | "pages" | "template" | "seed";
+export const ALL_SYNC_SECTIONS: readonly SyncSection[] = ["rules", "addons", "apis", "pages", "template", "seed"];
+
+export interface LoadedProject {
+  dir: string;
+  manifestPath: string;
+  manifest: DatabaseProjectManifest;
+  rulesPath?: string;
+  rulesSource?: string;
+  pagesDir?: string;
+  apis: Record<string, ProjectApiSpec>;
+  apisDir?: string;
+  seedPath?: string;
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function resolveProjectPath(projectDir: string, rel: string, label: string): string {
+  const root = resolve(projectDir);
+  const abs = resolve(root, rel);
+  if (abs !== root && !abs.startsWith(`${root}${sep}`)) {
+    throw new FlamingoError("INVALID_QUERY", `${label} path '${rel}' escapes project directory '${projectDir}'.`);
+  }
+  return abs;
+}
+
+/** Locate `flamingo.jsonc` (or `flamingo.json`) in `dir`. */
+export async function findManifestPath(dir: string): Promise<string | undefined> {
+  const root = resolve(dir);
+  for (const name of PROJECT_MANIFEST_FILENAMES) {
+    const candidate = join(root, name);
+    if (await fileExists(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** Load and validate an on-disk Flamingo database project directory. */
+export async function loadProject(dir: string): Promise<LoadedProject> {
+  const root = resolve(dir);
+  const manifestPath = await findManifestPath(root);
+  if (!manifestPath) {
+    throw new FlamingoError(
+      "NOT_FOUND",
+      `No ${PROJECT_MANIFEST_FILENAME} (or flamingo.json) found in '${root}'.`,
+      { hint: "Run 'flamingo init' to scaffold a project or 'flamingo pull' to download a live database." },
+    );
+  }
+
+  let rawManifest: unknown;
+  try {
+    rawManifest = parseJsonc(await readFile(manifestPath, "utf8"), basename(manifestPath));
+  } catch (err) {
+    throw new FlamingoError("INVALID_QUERY", err instanceof Error ? err.message : String(err));
+  }
+
+  const parsed = DatabaseProjectManifestSchema.safeParse(rawManifest);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
+    throw new FlamingoError("INVALID_QUERY", `Invalid ${basename(manifestPath)}: ${issues}`);
+  }
+  const manifest = parsed.data;
+
+  // 1. Rules file (explicit or auto-detected `flamingo.rules`)
+  let rulesPath: string | undefined;
+  let rulesSource: string | undefined;
+  if (manifest.rules !== undefined) {
+    rulesPath = resolveProjectPath(root, manifest.rules, "rules");
+    if (!(await fileExists(rulesPath))) {
+      throw new FlamingoError("NOT_FOUND", `Rules file '${manifest.rules}' not found at '${rulesPath}'.`);
+    }
+    rulesSource = await readFile(rulesPath, "utf8");
+  } else {
+    const candidate = join(root, DEFAULT_RULES_FILENAME);
+    if (await fileExists(candidate)) {
+      rulesPath = candidate;
+      rulesSource = await readFile(candidate, "utf8");
+    }
+  }
+
+  // 2. Pages directory (explicit `pages.dir` or auto-detected `pages/`)
+  let pagesDir: string | undefined;
+  if (manifest.pages?.dir !== undefined) {
+    pagesDir = resolveProjectPath(root, manifest.pages.dir, "pages.dir");
+    if (!(await isDirectory(pagesDir))) {
+      throw new FlamingoError("NOT_FOUND", `Pages directory '${manifest.pages.dir}' not found at '${pagesDir}'.`);
+    }
+  } else {
+    const candidate = join(root, DEFAULT_PAGES_DIR);
+    if (await isDirectory(candidate)) {
+      pagesDir = candidate;
+    } else if (manifest.pages) {
+      throw new FlamingoError(
+        "NOT_FOUND",
+        `Manifest configures 'pages' but directory '${DEFAULT_PAGES_DIR}/' does not exist. Set pages.dir or create '${DEFAULT_PAGES_DIR}/'.`,
+      );
+    }
+  }
+
+  // 3. APIs (inline map OR directory path OR auto-detected `apis/`)
+  const apis: Record<string, ProjectApiSpec> = {};
+  let apisDir: string | undefined;
+  if (typeof manifest.apis === "object" && manifest.apis !== null) {
+    for (const [id, spec] of Object.entries(manifest.apis)) {
+      apis[id] = spec;
+    }
+  } else {
+    const dirRel = typeof manifest.apis === "string" ? manifest.apis : DEFAULT_APIS_DIR;
+    const candidate = resolveProjectPath(root, dirRel, "apis");
+    if (await isDirectory(candidate)) {
+      apisDir = candidate;
+      const entries = await readdir(candidate, { withFileTypes: true });
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (!entry.isFile() || entry.name.startsWith(".")) continue;
+        const ext = extname(entry.name).toLowerCase();
+        if (ext !== ".jsonc" && ext !== ".json") continue;
+        const id = entry.name.slice(0, -ext.length);
+        if (!id) continue;
+        const abs = join(candidate, entry.name);
+        let rawApi: unknown;
+        try {
+          rawApi = parseJsonc(await readFile(abs, "utf8"), relative(root, abs));
+        } catch (err) {
+          throw new FlamingoError("INVALID_QUERY", err instanceof Error ? err.message : String(err));
+        }
+        const checked = ProjectApiSpecSchema.safeParse(rawApi);
+        if (!checked.success) {
+          const issues = checked.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
+          throw new FlamingoError("INVALID_QUERY", `Invalid API spec '${relative(root, abs)}': ${issues}`);
+        }
+        if (id in apis) {
+          throw new FlamingoError("INVALID_QUERY", `Duplicate API id '${id}' in '${dirRel}/' (both .jsonc and .json exist).`);
+        }
+        apis[id] = checked.data;
+      }
+    } else if (typeof manifest.apis === "string") {
+      throw new FlamingoError("NOT_FOUND", `APIs directory '${manifest.apis}' not found at '${candidate}'.`);
+    }
+  }
+
+  // 4. Optional seed file path
+  let seedPath: string | undefined;
+  if (manifest.seed !== undefined) {
+    seedPath = resolveProjectPath(root, manifest.seed, "seed");
+    if (!(await fileExists(seedPath))) {
+      throw new FlamingoError("NOT_FOUND", `Seed file '${manifest.seed}' not found at '${seedPath}'.`);
+    }
+  } else {
+    for (const candidateName of DEFAULT_SEED_FILENAMES) {
+      const candidate = join(root, candidateName);
+      if (await fileExists(candidate)) {
+        seedPath = candidate;
+        break;
+      }
+    }
+  }
+
+  return {
+    dir: root,
+    manifestPath,
+    manifest,
+    rulesPath,
+    rulesSource,
+    pagesDir,
+    apis,
+    apisDir,
+    seedPath,
+  };
+}
+
+async function loadSeedDocuments(seedPath: string): Promise<ProjectSeedDocument[]> {
+  let raw: unknown;
+  try {
+    raw = parseJsonc(await readFile(seedPath, "utf8"), basename(seedPath));
+  } catch (err) {
+    throw new FlamingoError("INVALID_QUERY", err instanceof Error ? err.message : String(err));
+  }
+  const parsed = ProjectSeedFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
+    throw new FlamingoError("INVALID_QUERY", `Invalid seed file '${basename(seedPath)}': ${issues}`);
+  }
+  return Array.isArray(parsed.data) ? parsed.data : parsed.data.documents;
+}
+
+/* ----------------------------- Canonical Comparisons ----------------------------- */
+
+function canonicalizeRules(source: string): string {
+  try {
+    return printRules(parseRules(source)).trim();
+  } catch {
+    return source.trim();
+  }
+}
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
+}
+
+function normalizeIndexes(indexes: readonly CompositeIndexSpec[]): CompositeIndexSpec[] {
+  return [...indexes]
+    .map((idx) => ({
+      name: idx.name,
+      collection: idx.collection,
+      collectionGroup: Boolean(idx.collectionGroup),
+      fields: idx.fields.map((f) => ({ field: f.field, dir: f.dir ?? "asc" })),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function normalizeMatchFields<T extends { match: string; fields: string[] }>(specs: readonly T[]): T[] {
+  return [...specs]
+    .map((s) => ({ ...s, fields: [...s.fields].sort() }))
+    .sort((a, b) => a.match.localeCompare(b.match));
+}
+
+function normalizeVectorFields(specs: readonly VectorFieldsSpec[]): VectorFieldsSpec[] {
+  return [...specs]
+    .map((s) => ({
+      match: s.match,
+      fields: Object.fromEntries(
+        Object.entries(s.fields)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => [k, { dimensions: v.dimensions, metric: v.metric ?? "cosine" }]),
+      ),
+    }))
+    .sort((a, b) => a.match.localeCompare(b.match));
+}
+
+interface LiveApiRecord {
+  id: string;
+  name?: string;
+  description?: string;
+  hosts: string[];
+  paths?: string[];
+  methods?: string[];
+  auth: Record<string, unknown>;
+}
+
+/** Resolve a single API credential field against env vars and any existing stored secret on the live DB. */
+function resolveApiCredentialField(
+  localValue: unknown,
+  existingValue: unknown,
+  fieldPath: string,
+  env: Record<string, string | undefined>,
+  notes: { hasSecretWrite: boolean; preserved: string[]; unset: string[] },
+): unknown {
+  if (localValue === null || localValue === undefined) {
+    if (isSecretRef(existingValue)) {
+      notes.preserved.push(fieldPath);
+      return existingValue;
+    }
+    notes.unset.push(fieldPath);
+    return null;
+  }
+  if (isSecretEnvRef(localValue)) {
+    const envVal = env[localValue.$secretEnv];
+    if (envVal !== undefined && envVal.length > 0) {
+      notes.hasSecretWrite = true;
+      return { $secret: envVal };
+    }
+    if (isSecretRef(existingValue)) {
+      notes.preserved.push(`${fieldPath} ($secretEnv:${localValue.$secretEnv} unset locally; kept server secret)`);
+      return existingValue;
+    }
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Environment variable '${localValue.$secretEnv}' required by '${fieldPath}' is not set.`,
+      { hint: `Export ${localValue.$secretEnv} before syncing, or use null to configure it later with secrets_request.` },
+    );
+  }
+  if (isSecretWrite(localValue)) {
+    notes.hasSecretWrite = true;
+    return localValue;
+  }
+  if (isSecretRef(localValue)) {
+    if (isSecretRef(existingValue)) {
+      notes.preserved.push(fieldPath);
+      return existingValue;
+    }
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Field '${fieldPath}' references an existing secret, but no secret is currently stored on the database.`,
+    );
+  }
+  return localValue;
+}
+
+function resolveApiForInstall(
+  id: string,
+  spec: ProjectApiSpec,
+  existing: LiveApiRecord | undefined,
+  env: Record<string, string | undefined>,
+): { api: PageApi; hasSecretWrite: boolean; preservedSecrets: string[]; unsetSecrets: string[] } {
+  const notes = { hasSecretWrite: false, preserved: [] as string[], unset: [] as string[] };
+  const existingAuth = (existing?.auth ?? {}) as Record<string, unknown>;
+
+  let resolvedAuth: unknown;
+  if (spec.auth.type === "none") {
+    resolvedAuth = { type: "none" };
+  } else if (spec.auth.type === "headers") {
+    const existingHeaders = (existingAuth.type === "headers" && typeof existingAuth.headers === "object" && existingAuth.headers
+      ? existingAuth.headers
+      : {}) as Record<string, unknown>;
+    const existingQuery = (existingAuth.type === "headers" && typeof existingAuth.query === "object" && existingAuth.query
+      ? existingAuth.query
+      : {}) as Record<string, unknown>;
+
+    const headers: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(spec.auth.headers)) {
+      headers[k] = resolveApiCredentialField(v, existingHeaders[k], `${id}.auth.headers.${k}`, env, notes);
+    }
+    const query: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(spec.auth.query)) {
+      query[k] = resolveApiCredentialField(v, existingQuery[k], `${id}.auth.query.${k}`, env, notes);
+    }
+    resolvedAuth = { type: "headers", headers, query };
+  } else {
+    const existingSecret = existingAuth.type === "oauth2" ? existingAuth.clientSecret : undefined;
+    const clientSecret = resolveApiCredentialField(
+      spec.auth.clientSecret,
+      existingSecret,
+      `${id}.auth.clientSecret`,
+      env,
+      notes,
+    );
+    resolvedAuth = {
+      ...spec.auth,
+      clientSecret,
+    };
+  }
+
+  const candidate = {
+    ...(spec.name !== undefined ? { name: spec.name } : {}),
+    ...(spec.description !== undefined ? { description: spec.description } : {}),
+    hosts: spec.hosts,
+    paths: spec.paths,
+    methods: spec.methods,
+    auth: resolvedAuth,
+  };
+  const api = PageApiSchema.parse(candidate);
+  return {
+    api,
+    hasSecretWrite: notes.hasSecretWrite,
+    preservedSecrets: notes.preserved,
+    unsetSecrets: notes.unset,
+  };
+}
+
+function normalizeApiForComparison(api: {
+  name?: string;
+  description?: string;
+  hosts: string[];
+  paths?: string[];
+  methods?: string[];
+  auth: Record<string, unknown>;
+}): unknown {
+  const stripSecretMeta = (v: unknown): unknown => {
+    if (isSecretRef(v)) return { $secret: true };
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, val]) => [k, stripSecretMeta(val)]));
+    }
+    return v;
+  };
+  return {
+    name: api.name ?? null,
+    description: api.description ?? null,
+    hosts: [...api.hosts],
+    paths: api.paths ?? ["/"],
+    methods: api.methods ?? ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+    auth: stripSecretMeta(api.auth),
+  };
+}
+
+/* ----------------------------- Sync & Diff ----------------------------- */
+
+export interface SyncProjectOptions {
+  dryRun?: boolean;
+  prune?: boolean;
+  force?: boolean;
+  seed?: boolean;
+  noCheckpoint?: boolean;
+  ignoreHtmlErrors?: boolean;
+  isNewDatabase?: boolean;
+  only?: readonly SyncSection[];
+  env?: Record<string, string | undefined>;
+  fetch?: typeof globalThis.fetch;
+}
+
+export interface SyncProjectResult {
+  projectDir: string;
+  manifestPath: string;
+  databaseId: string;
+  dryRun: boolean;
+  hasChanges: boolean;
+  checkpointId?: string;
+  rules?: {
+    changed: boolean;
+    applied: boolean;
+    version?: number;
+    indexesCount: number;
+  };
+  addons?: {
+    changed: boolean;
+    applied: boolean;
+    current: DatabaseAddonsConfig;
+    desired: DatabaseAddonsConfig;
+  };
+  apis?: {
+    installed: string[];
+    unchanged: string[];
+    removed: string[];
+    preservedSecrets: string[];
+    unsetSecrets: string[];
+  };
+  pages?: PushPagesResult;
+  template?: {
+    changed: boolean;
+    applied: boolean;
+    template: DatabaseTemplateInfo | null;
+  };
+  seed?: {
+    created: number;
+    skipped: number;
+    total: number;
+  };
+}
+
+function sectionEnabled(only: readonly SyncSection[] | undefined, section: SyncSection): boolean {
+  if (!only || only.length === 0) return true;
+  return only.includes(section);
+}
+
+/** Diff or sync an on-disk Flamingo project directory against a live database. */
+export async function syncProject(
+  connection: FlamingoConnection,
+  databaseId: string,
+  dir: string,
+  options: SyncProjectOptions = {},
+): Promise<SyncProjectResult> {
+  const project = await loadProject(dir);
+  const { manifest } = project;
+  const dryRun = Boolean(options.dryRun);
+  const prune = Boolean(options.prune);
+  const force = Boolean(options.force);
+  const env = options.env ?? process.env;
+
+  const wantRules =
+    sectionEnabled(options.only, "rules") &&
+    (project.rulesSource !== undefined ||
+      manifest.indexes !== undefined ||
+      manifest.unindexedFields !== undefined ||
+      manifest.fullTextFields !== undefined ||
+      manifest.vectorFields !== undefined);
+  const wantAddons = sectionEnabled(options.only, "addons") && manifest.addons !== undefined;
+  const wantApis =
+    sectionEnabled(options.only, "apis") &&
+    (Object.keys(project.apis).length > 0 || manifest.apis !== undefined || project.apisDir !== undefined);
+  const wantPages = sectionEnabled(options.only, "pages") && project.pagesDir !== undefined;
+  const wantTemplate = sectionEnabled(options.only, "template") && manifest.template !== undefined;
+  const wantSeed = Boolean(options.seed) && sectionEnabled(options.only, "seed");
+
+  // 1. Inspect live state in parallel for all enabled sections
+  const [liveRules, liveAddonsRes, liveApisRes, liveTemplates] = await Promise.all([
+    wantRules ? (connection.call("rules_get", { databaseId }) as Promise<ActiveRulesBundle>) : Promise.resolve(null),
+    wantAddons
+      ? (connection.call("database_addons", { databaseId }) as Promise<{ addons: DatabaseAddonsConfig }>)
+      : Promise.resolve(null),
+    wantApis
+      ? (connection.call("apis_list", { databaseId }) as Promise<{ apis: LiveApiRecord[] }>)
+      : Promise.resolve(null),
+    wantTemplate
+      ? (connection.call("templates_list", {}) as Promise<DatabaseTemplateInfo[]>)
+      : Promise.resolve(null),
+  ]);
+
+  // 2. Plan every section BEFORE mutating anything
+  let hasChanges = false;
+
+  // 2a. Rules & Indexes plan
+  let rulesChanged = false;
+  let desiredRulesBundle:
+    | {
+        rules: string;
+        indexes: CompositeIndexSpec[];
+        unindexedFields: UnindexedFieldsSpec[];
+        fullTextFields: FullTextFieldsSpec[];
+        vectorFields: VectorFieldsSpec[];
+      }
+    | undefined;
+
+  if (wantRules && liveRules) {
+    const nextRules = project.rulesSource ?? liveRules.rules;
+    const nextIndexes = manifest.indexes ?? liveRules.indexes ?? [];
+    const nextUnindexed = manifest.unindexedFields ?? liveRules.unindexedFields ?? [];
+    const nextFullText = manifest.fullTextFields ?? liveRules.fullTextFields ?? [];
+    const nextVector = manifest.vectorFields ?? liveRules.vectorFields ?? [];
+
+    desiredRulesBundle = {
+      rules: nextRules,
+      indexes: nextIndexes,
+      unindexedFields: nextUnindexed,
+      fullTextFields: nextFullText,
+      vectorFields: nextVector,
+    };
+
+    const sameRules = canonicalizeRules(nextRules) === canonicalizeRules(liveRules.rules);
+    const sameIndexes =
+      stableJson(normalizeIndexes(nextIndexes)) === stableJson(normalizeIndexes(liveRules.indexes ?? []));
+    const sameUnindexed =
+      stableJson(normalizeMatchFields(nextUnindexed)) ===
+      stableJson(normalizeMatchFields(liveRules.unindexedFields ?? []));
+    const sameFullText =
+      stableJson(normalizeMatchFields(nextFullText)) ===
+      stableJson(normalizeMatchFields(liveRules.fullTextFields ?? []));
+    const sameVector =
+      stableJson(normalizeVectorFields(nextVector)) ===
+      stableJson(normalizeVectorFields(liveRules.vectorFields ?? []));
+
+    rulesChanged = force || !(sameRules && sameIndexes && sameUnindexed && sameFullText && sameVector);
+    if (rulesChanged) {
+      // Validate server-side with rules_plan before taking a checkpoint or mutating anything
+      await connection.call("rules_plan", { databaseId, bundle: desiredRulesBundle });
+      hasChanges = true;
+    }
+  }
+
+  // 2b. Add-ons plan
+  let addonsChanged = false;
+  let desiredAddons: DatabaseAddonsConfig | undefined;
+  if (wantAddons && liveAddonsRes) {
+    desiredAddons = {
+      comments: manifest.addons?.comments ?? liveAddonsRes.addons.comments,
+    };
+    addonsChanged = force || desiredAddons.comments !== liveAddonsRes.addons.comments;
+    if (addonsChanged) hasChanges = true;
+  }
+
+  // 2c. APIs plan
+  const apisToInstall: Array<{ id: string; api: PageApi }> = [];
+  const apisUnchanged: string[] = [];
+  const apisToRemove: string[] = [];
+  const preservedSecrets: string[] = [];
+  const unsetSecrets: string[] = [];
+
+  if (wantApis && liveApisRes) {
+    const liveById = new Map<string, LiveApiRecord>(liveApisRes.apis.map((a) => [a.id, a]));
+    for (const [id, spec] of Object.entries(project.apis).sort(([a], [b]) => a.localeCompare(b))) {
+      const existing = liveById.get(id);
+      const resolved = resolveApiForInstall(id, spec, existing, env);
+      preservedSecrets.push(...resolved.preservedSecrets);
+      unsetSecrets.push(...resolved.unsetSecrets);
+      const unchanged =
+        !force &&
+        !resolved.hasSecretWrite &&
+        existing !== undefined &&
+        stableJson(normalizeApiForComparison(resolved.api as unknown as LiveApiRecord)) ===
+          stableJson(normalizeApiForComparison(existing));
+      if (unchanged) {
+        apisUnchanged.push(id);
+      } else {
+        apisToInstall.push({ id, api: resolved.api });
+      }
+    }
+    if (prune) {
+      for (const liveId of [...liveById.keys()].sort()) {
+        if (!(liveId in project.apis)) apisToRemove.push(liveId);
+      }
+    }
+    if (apisToInstall.length > 0 || apisToRemove.length > 0) hasChanges = true;
+  }
+
+  // 2d. Pages plan (dry-run check first so we know whether to checkpoint!)
+  let pagesPreview: PushPagesResult | undefined;
+  const pagesOptions = project.pagesDir
+    ? {
+        spa: manifest.pages?.spa,
+        hideChrome: manifest.pages?.hideChrome,
+        theme: manifest.pages?.theme,
+        cacheControl: manifest.pages?.cacheControl,
+        alwaysAsset: manifest.pages?.alwaysAsset,
+        ignore: manifest.pages?.ignore,
+        routes: manifest.pages?.routes,
+        ignoreHtmlErrors: options.ignoreHtmlErrors === true || manifest.pages?.lint === false,
+        prune,
+        force,
+        fetch: options.fetch,
+      }
+    : undefined;
+
+  if (wantPages && project.pagesDir && pagesOptions) {
+    pagesPreview = await pushPagesDirectory(connection, databaseId, project.pagesDir, {
+      ...pagesOptions,
+      dryRun: true,
+    });
+    if (pagesPreview.uploaded > 0 || pagesPreview.pruned > 0) hasChanges = true;
+  }
+
+  // 2e. Template plan
+  let templateChanged = false;
+  let currentTemplate: DatabaseTemplateInfo | null = null;
+  if (wantTemplate && liveTemplates) {
+    currentTemplate = liveTemplates.find((t) => t.databaseId === databaseId) ?? null;
+    const desired = manifest.template ?? null;
+    if (desired === null) {
+      templateChanged = force || currentTemplate !== null;
+    } else {
+      templateChanged =
+        force ||
+        currentTemplate === null ||
+        currentTemplate.title !== desired.title ||
+        (currentTemplate.description ?? "") !== (desired.description ?? "");
+    }
+    if (templateChanged) hasChanges = true;
+  }
+
+  // 2f. Seed plan (only when --seed is explicitly passed)
+  let seedDocsToCreate: ProjectSeedDocument[] = [];
+  let seedSkipped = 0;
+  let seedTotal = 0;
+  if (wantSeed) {
+    if (!project.seedPath) {
+      throw new FlamingoError(
+        "NOT_FOUND",
+        `--seed was passed but no seed file (seed.jsonc / seed.json) was found in '${project.dir}'.`,
+      );
+    }
+    const docs = await loadSeedDocuments(project.seedPath);
+    seedTotal = docs.length;
+    // Check existing records per collection so --seed is idempotent for docs with explicit IDs
+    const existingByPath = new Set<string>();
+    const collectionsWithIds = [...new Set(docs.filter((d) => d.id).map((d) => d.collection))];
+    for (const col of collectionsWithIds) {
+      let cursor: string | null = null;
+      do {
+        const res = (await connection.call("records_query", {
+          databaseId,
+          collection: col,
+          limit: 100,
+          cursor,
+        })) as { records: Array<{ path: string }>; nextCursor: string | null };
+        for (const r of res.records) existingByPath.add(r.path);
+        cursor = res.nextCursor;
+      } while (cursor);
+    }
+    for (const doc of docs) {
+      if (doc.id && existingByPath.has(`${doc.collection}/${doc.id}`)) {
+        seedSkipped += 1;
+      } else {
+        seedDocsToCreate.push(doc);
+      }
+    }
+    if (seedDocsToCreate.length > 0) hasChanges = true;
+  }
+
+  // 3. Dry-run exits before any writes or checkpoints
+  if (dryRun) {
+    return {
+      projectDir: project.dir,
+      manifestPath: project.manifestPath,
+      databaseId,
+      dryRun: true,
+      hasChanges,
+      ...(wantRules && desiredRulesBundle
+        ? {
+            rules: {
+              changed: rulesChanged,
+              applied: false,
+              indexesCount: desiredRulesBundle.indexes.length,
+            },
+          }
+        : {}),
+      ...(wantAddons && liveAddonsRes && desiredAddons
+        ? {
+            addons: {
+              changed: addonsChanged,
+              applied: false,
+              current: liveAddonsRes.addons,
+              desired: desiredAddons,
+            },
+          }
+        : {}),
+      ...(wantApis
+        ? {
+            apis: {
+              installed: apisToInstall.map((a) => a.id),
+              unchanged: apisUnchanged,
+              removed: apisToRemove,
+              preservedSecrets,
+              unsetSecrets,
+            },
+          }
+        : {}),
+      ...(pagesPreview ? { pages: pagesPreview } : {}),
+      ...(wantTemplate
+        ? {
+            template: {
+              changed: templateChanged,
+              applied: false,
+              template: currentTemplate,
+            },
+          }
+        : {}),
+      ...(wantSeed
+        ? {
+            seed: {
+              created: seedDocsToCreate.length,
+              skipped: seedSkipped,
+              total: seedTotal,
+            },
+          }
+        : {}),
+    };
+  }
+
+  // 4. Take an automatic safety checkpoint before applying mutations (unless --no-checkpoint or freshly created DB)
+  let checkpointId: string | undefined;
+  if (hasChanges && !options.noCheckpoint && !options.isNewDatabase) {
+    const label = `sync ${manifest.name ?? basename(project.dir)}`;
+    const cp = await connection.call("database_checkpoint", {
+      databaseId,
+      label,
+    });
+    checkpointId = cp.checkpointId;
+  }
+
+  // 5. Apply in safe dependency order
+  let appliedRulesVersion: number | undefined;
+  if (wantRules && desiredRulesBundle && rulesChanged) {
+    const res = (await connection.call("rules_apply", {
+      databaseId,
+      bundle: desiredRulesBundle,
+    })) as { version: number };
+    appliedRulesVersion = res.version;
+  }
+
+  if (wantAddons && desiredAddons && addonsChanged) {
+    await connection.call("database_addons", {
+      databaseId,
+      addons: desiredAddons,
+    });
+  }
+
+  if (wantApis) {
+    for (const item of apisToInstall) {
+      await connection.call("apis_install", {
+        databaseId,
+        id: item.id,
+        api: item.api,
+      });
+    }
+    for (const id of apisToRemove) {
+      await connection.call("apis_remove", { databaseId, id });
+    }
+  }
+
+  let pagesResult = pagesPreview;
+  if (wantPages && project.pagesDir && pagesOptions && pagesPreview && (pagesPreview.uploaded > 0 || pagesPreview.pruned > 0)) {
+    pagesResult = await pushPagesDirectory(connection, databaseId, project.pagesDir, {
+      ...pagesOptions,
+      dryRun: false,
+    });
+  } else if (pagesResult) {
+    pagesResult = { ...pagesResult, dryRun: false };
+    delete pagesResult.dryRun;
+  }
+
+  let appliedTemplate: DatabaseTemplateInfo | null = currentTemplate;
+  if (wantTemplate && templateChanged) {
+    appliedTemplate = (await connection.call("database_template_set", {
+      databaseId,
+      template: manifest.template ?? null,
+    })) as DatabaseTemplateInfo | null;
+  }
+
+  if (wantSeed && seedDocsToCreate.length > 0) {
+    const ops: BatchOperation[] = seedDocsToCreate.map((doc) => ({
+      op: "create",
+      collection: doc.collection,
+      ...(doc.id ? { id: doc.id } : {}),
+      data: doc.data,
+    }));
+    for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
+      await connection.call("records_mutate", { databaseId, operations: ops.slice(i, i + MAX_BATCH_OPS) });
+    }
+  }
+
+  return {
+    projectDir: project.dir,
+    manifestPath: project.manifestPath,
+    databaseId,
+    dryRun: false,
+    hasChanges,
+    ...(checkpointId ? { checkpointId } : {}),
+    ...(wantRules && desiredRulesBundle
+      ? {
+          rules: {
+            changed: rulesChanged,
+            applied: rulesChanged,
+            ...(appliedRulesVersion !== undefined ? { version: appliedRulesVersion } : {}),
+            indexesCount: desiredRulesBundle.indexes.length,
+          },
+        }
+      : {}),
+    ...(wantAddons && liveAddonsRes && desiredAddons
+      ? {
+          addons: {
+            changed: addonsChanged,
+            applied: addonsChanged,
+            current: liveAddonsRes.addons,
+            desired: desiredAddons,
+          },
+        }
+      : {}),
+    ...(wantApis
+      ? {
+          apis: {
+            installed: apisToInstall.map((a) => a.id),
+            unchanged: apisUnchanged,
+            removed: apisToRemove,
+            preservedSecrets,
+            unsetSecrets,
+          },
+        }
+      : {}),
+    ...(pagesResult ? { pages: pagesResult } : {}),
+    ...(wantTemplate
+      ? {
+          template: {
+            changed: templateChanged,
+            applied: templateChanged,
+            template: appliedTemplate,
+          },
+        }
+      : {}),
+    ...(wantSeed
+      ? {
+          seed: {
+            created: seedDocsToCreate.length,
+            skipped: seedSkipped,
+            total: seedTotal,
+          },
+        }
+      : {}),
+  };
+}
+
+/* ----------------------------- Pull Live DB -> Disk ----------------------------- */
+
+export interface PullProjectOptions {
+  clean?: boolean;
+  dryRun?: boolean;
+  pagesDir?: string;
+  fetch?: typeof globalThis.fetch;
+}
+
+export interface PullProjectResult {
+  projectDir: string;
+  manifestPath: string;
+  rulesPath: string;
+  pagesDir?: string;
+  pagesPulled: number;
+  pagesRemoved: number;
+  apisDir?: string;
+  apisPulled: string[];
+  dryRun?: boolean;
+}
+
+function inferPagesManifestConfig(pages: readonly PageSummary[], pagesDirRel: string): ProjectPagesConfig {
+  const htmlPages = pages.filter((p) => p.contentType.toLowerCase().includes("text/html"));
+  const indexPage = pages.find((p) => p.route === "/index.html");
+  const spa = indexPage?.spaFallback === true;
+
+  // Majority / uniform defaults across HTML pages
+  const hideChrome = htmlPages.length > 0 && htmlPages.every((p) => p.hideChrome);
+  const themes = new Set<PageThemeMode>(htmlPages.map((p) => p.theme));
+  const defaultTheme: PageThemeMode = themes.size === 1 ? [...themes][0]! : "inherit";
+  const caches = new Set(pages.map((p) => p.cacheControl ?? "public, max-age=60"));
+  const defaultCache = caches.size === 1 ? [...caches][0]! : "public, max-age=60";
+
+  const routes: Record<string, ProjectPageRouteOverride> = {};
+  for (const p of pages) {
+    const html = p.contentType.toLowerCase().includes("text/html");
+    const override: ProjectPageRouteOverride = {};
+    const expectedSpa = spa && p.route === "/index.html";
+    if (p.spaFallback !== expectedSpa) override.spaFallback = p.spaFallback;
+    if (html && p.hideChrome !== hideChrome) override.hideChrome = p.hideChrome;
+    if (html && p.theme !== defaultTheme) override.theme = p.theme;
+    const pCache = p.cacheControl ?? "public, max-age=60";
+    if (pCache !== defaultCache) override.cacheControl = pCache;
+    if (Object.keys(override).length > 0) routes[p.route] = override;
+  }
+
+  return {
+    dir: pagesDirRel,
+    ...(spa ? { spa: true } : {}),
+    ...(hideChrome ? { hideChrome: true } : {}),
+    ...(defaultTheme !== "inherit" ? { theme: defaultTheme } : {}),
+    ...(defaultCache !== "public, max-age=60" ? { cacheControl: defaultCache } : {}),
+    ...(Object.keys(routes).length > 0 ? { routes } : {}),
+  };
+}
+
+function redactApiSecretsForDisk(api: LiveApiRecord): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (api.name !== undefined) out.name = api.name;
+  if (api.description !== undefined) out.description = api.description;
+  out.hosts = api.hosts;
+  if (api.paths && !(api.paths.length === 1 && api.paths[0] === "/")) out.paths = api.paths;
+  if (api.methods && api.methods.length < 6) out.methods = api.methods;
+
+  const auth = api.auth;
+  if (auth.type === "none") {
+    out.auth = { type: "none" };
+  } else if (auth.type === "headers") {
+    const redactMap = (m: unknown): Record<string, unknown> => {
+      if (!m || typeof m !== "object") return {};
+      return Object.fromEntries(
+        Object.entries(m as Record<string, unknown>).map(([k, v]) => [k, isSecretRef(v) ? null : v]),
+      );
+    };
+    const headers = redactMap(auth.headers);
+    const query = redactMap(auth.query);
+    out.auth = {
+      type: "headers",
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      ...(Object.keys(query).length > 0 ? { query } : {}),
+    };
+  } else if (auth.type === "oauth2") {
+    const copy: Record<string, unknown> = { ...auth };
+    if (isSecretRef(copy.clientSecret)) copy.clientSecret = null;
+    out.auth = copy;
+  } else {
+    out.auth = auth;
+  }
+  return out;
+}
+
+function formatManifestJsonc(manifest: Record<string, unknown>): string {
+  const header = [
+    "// Flamingo database project manifest (JSONC — comments and trailing commas are supported).",
+    "// Sync to a live database with: flamingo sync",
+    "// Preview changes without writing: flamingo diff",
+  ].join("\n");
+  return `${header}\n${JSON.stringify(manifest, null, 2)}\n`;
+}
+
+function formatApiJsonc(id: string, data: Record<string, unknown>): string {
+  const header = [
+    `// Installed outside API: flamingo:apis/${id}`,
+    "// Secret fields set to null preserve the encrypted secret already stored on the database.",
+    '// To populate a secret from your environment during `flamingo sync`, use: { "$secretEnv": "MY_SECRET_VAR" }',
+  ].join("\n");
+  return `${header}\n${JSON.stringify(data, null, 2)}\n`;
+}
+
+/** Pull a live database's developer-configured state into a Flamingo project directory. */
+export async function pullProject(
+  connection: FlamingoConnection,
+  databaseId: string,
+  dir: string,
+  options: PullProjectOptions = {},
+): Promise<PullProjectResult> {
+  const root = resolve(dir);
+  const pagesDirRel = options.pagesDir ?? DEFAULT_PAGES_DIR;
+
+  const [overview, rulesBundle, addonsRes, apisRes, pagesList, templatesList] = await Promise.all([
+    connection.call("org_overview", {}) as Promise<{ databases: Array<{ id: string; name: string }> }>,
+    connection.call("rules_get", { databaseId }) as Promise<ActiveRulesBundle>,
+    connection.call("database_addons", { databaseId }) as Promise<{ addons: DatabaseAddonsConfig }>,
+    connection.call("apis_list", { databaseId }) as Promise<{ apis: LiveApiRecord[] }>,
+    listPages(connection, databaseId),
+    connection.call("templates_list", {}) as Promise<DatabaseTemplateInfo[]>,
+  ]);
+
+  const dbMeta = overview.databases.find((d) => d.id === databaseId);
+  const templateMeta = templatesList.find((t) => t.databaseId === databaseId);
+
+  const manifestObj: Record<string, unknown> = {
+    schemaVersion: 1,
+    ...(dbMeta?.name ? { name: dbMeta.name } : {}),
+    rules: DEFAULT_RULES_FILENAME,
+  };
+
+  if (rulesBundle.indexes?.length) manifestObj.indexes = rulesBundle.indexes;
+  if (rulesBundle.unindexedFields?.length) manifestObj.unindexedFields = rulesBundle.unindexedFields;
+  if (rulesBundle.fullTextFields?.length) manifestObj.fullTextFields = rulesBundle.fullTextFields;
+  if (rulesBundle.vectorFields?.length) manifestObj.vectorFields = rulesBundle.vectorFields;
+  if (addonsRes.addons.comments) manifestObj.addons = { comments: true };
+  if (pagesList.length > 0) manifestObj.pages = inferPagesManifestConfig(pagesList, pagesDirRel);
+  if (apisRes.apis.length > 0) manifestObj.apis = DEFAULT_APIS_DIR;
+  if (templateMeta) {
+    manifestObj.template = {
+      title: templateMeta.title,
+      ...(templateMeta.description ? { description: templateMeta.description } : {}),
+    } satisfies DatabaseTemplateInput;
+  }
+
+  const manifestPath = join(root, PROJECT_MANIFEST_FILENAME);
+  const rulesPath = join(root, DEFAULT_RULES_FILENAME);
+  const pagesAbs = pagesList.length > 0 ? join(root, pagesDirRel) : undefined;
+  const apisAbs = apisRes.apis.length > 0 ? join(root, DEFAULT_APIS_DIR) : undefined;
+  const apisPulled = apisRes.apis.map((a) => a.id).sort();
+
+  let pagesPulled = 0;
+  let pagesRemoved = 0;
+
+  if (!options.dryRun) {
+    await mkdir(root, { recursive: true });
+    await writeFile(manifestPath, formatManifestJsonc(manifestObj), "utf8");
+    const formattedRules = `${canonicalizeRules(rulesBundle.rules)}\n`;
+    await writeFile(rulesPath, formattedRules, "utf8");
+
+    if (apisAbs) {
+      await mkdir(apisAbs, { recursive: true });
+      for (const api of apisRes.apis) {
+        const redacted = redactApiSecretsForDisk(api);
+        await writeFile(join(apisAbs, `${api.id}.jsonc`), formatApiJsonc(api.id, redacted), "utf8");
+      }
+    }
+  }
+
+  if (pagesAbs) {
+    const pullRes = await pullPagesDirectory(connection, databaseId, pagesAbs, {
+      clean: options.clean,
+      dryRun: options.dryRun,
+      fetch: options.fetch,
+    });
+    pagesPulled = pullRes.pulled;
+    pagesRemoved = pullRes.removed;
+  }
+
+  return {
+    projectDir: root,
+    manifestPath,
+    rulesPath,
+    ...(pagesAbs ? { pagesDir: pagesAbs } : {}),
+    pagesPulled,
+    pagesRemoved,
+    ...(apisAbs ? { apisDir: apisAbs } : {}),
+    apisPulled,
+    ...(options.dryRun ? { dryRun: true } : {}),
+  };
+}
+
+/* ----------------------------- Scaffold New Project ----------------------------- */
+
+export interface InitProjectOptions {
+  name?: string;
+  force?: boolean;
+  withPages?: boolean;
+  comments?: boolean;
+}
+
+export interface InitProjectResult {
+  projectDir: string;
+  files: string[];
+}
+
+const STARTER_RULES = `// Flamingo Security Rules
+// Every org member reads every document (including hosted pages); owners/developers write.
+match /{document=**} {
+  allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+// Example: allow signed-in org members to create/update items.
+match /items/{itemId} {
+  allow create, update: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+`;
+
+const STARTER_INDEX_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Flamingo App</title>
+</head>
+<body>
+  <main style="max-width: 44rem; margin: 2rem auto; padding: 0 1rem;">
+    <h1>Flamingo App</h1>
+    <p id="status">Connecting…</p>
+    <ul id="items"></ul>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
+`;
+
+const STARTER_APP_JS = `import { createSiteClient } from "/__flamingo/client.js";
+
+const { db, site } = await createSiteClient();
+const statusEl = document.getElementById("status");
+const itemsEl = document.getElementById("items");
+
+statusEl.textContent = \`Signed in as \${site.viewer.name ?? site.viewer.principalType}\`;
+
+const byId = new Map();
+function render() {
+  itemsEl.replaceChildren(
+    ...[...byId.values()].map((rec) => {
+      const li = document.createElement("li");
+      li.textContent = rec.data.title ?? rec.id;
+      return li;
+    }),
+  );
+}
+
+db.collection("items").subscribe(
+  { includeInitial: true },
+  {
+    onSnapshot: (records) => {
+      byId.clear();
+      for (const r of records) byId.set(r.id, r);
+      render();
+    },
+    onCreate: (r) => {
+      byId.set(r.id, r);
+      render();
+    },
+    onUpdate: (r) => {
+      byId.set(r.id, r);
+      render();
+    },
+    onDelete: (r) => {
+      byId.delete(r.id);
+      render();
+    },
+  },
+);
+`;
+
+/** Scaffold a new Flamingo database project directory on disk. */
+export async function initProject(dir: string, options: InitProjectOptions = {}): Promise<InitProjectResult> {
+  const root = resolve(dir);
+  const manifestPath = join(root, PROJECT_MANIFEST_FILENAME);
+  if (!options.force && (await findManifestPath(root))) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `A Flamingo manifest already exists in '${root}'. Pass --force to overwrite.`,
+    );
+  }
+
+  const name = options.name ?? (basename(root) || "my-flamingo-app");
+  const withPages = options.withPages !== false;
+
+  const manifestLines = [
+    "// Flamingo database project manifest (JSONC — comments and trailing commas are supported).",
+    "// Sync to a live database: flamingo sync  (or `flamingo sync --create` for a brand-new DB)",
+    "{",
+    '  "schemaVersion": 1,',
+    `  "name": ${JSON.stringify(name)},`,
+    '  "rules": "flamingo.rules",',
+    "  // Composite, full-text, vector, or unindexed field specs:",
+    '  // "indexes": [],',
+    '  // "unindexedFields": [{ "match": "flamingo:pages/{pageId}", "fields": ["body"] }],',
+    ...(options.comments
+      ? ['  "addons": {', '    "comments": true,', "  },"]
+      : ['  // "addons": { "comments": true },']),
+    ...(withPages
+      ? [
+          '  "pages": {',
+          '    "dir": "pages",',
+          '    "spa": true,',
+          '    "theme": "inherit", // "inherit" | "flamingo" | "none"',
+          "  },",
+        ]
+      : []),
+    '  // Outside APIs: drop <id>.jsonc files in apis/ or declare inline under "apis": { ... }',
+    '  // "apis": "apis",',
+    "}",
+    "",
+  ];
+
+  const written: string[] = [];
+  await mkdir(root, { recursive: true });
+  await writeFile(manifestPath, manifestLines.join("\n"), "utf8");
+  written.push(PROJECT_MANIFEST_FILENAME);
+
+  const rulesPath = join(root, DEFAULT_RULES_FILENAME);
+  if (options.force || !(await fileExists(rulesPath))) {
+    await writeFile(rulesPath, STARTER_RULES, "utf8");
+    written.push(DEFAULT_RULES_FILENAME);
+  }
+
+  if (withPages) {
+    const pagesDir = join(root, DEFAULT_PAGES_DIR);
+    await mkdir(pagesDir, { recursive: true });
+    const htmlPath = join(pagesDir, "index.html");
+    const jsPath = join(pagesDir, "app.js");
+    if (options.force || !(await fileExists(htmlPath))) {
+      await writeFile(htmlPath, STARTER_INDEX_HTML, "utf8");
+      written.push(`${DEFAULT_PAGES_DIR}/index.html`);
+    }
+    if (options.force || !(await fileExists(jsPath))) {
+      await writeFile(jsPath, STARTER_APP_JS, "utf8");
+      written.push(`${DEFAULT_PAGES_DIR}/app.js`);
+    }
+  }
+
+  return { projectDir: root, files: written };
+}
+
+/* ----------------------------- Watch Mode ----------------------------- */
+
+const WATCH_IGNORES = new Set(["node_modules", ".git", "Thumbs.db", ".DS_Store"]);
+
+/** Watch a project directory and run `onSync` whenever manifest, rules, pages, or APIs change. */
+export async function watchProjectDirectory(
+  dir: string,
+  onSync: (initial: boolean) => Promise<void>,
+  options: { debounceMs?: number; signal?: AbortSignal } = {},
+): Promise<void> {
+  const debounceMs = options.debounceMs ?? 250;
+  await onSync(true);
+
+  return new Promise<void>((resolvePromise, rejectPromise) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    let rerun = false;
+
+    const trigger = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(async () => {
+        if (running) {
+          rerun = true;
+          return;
+        }
+        running = true;
+        try {
+          await onSync(false);
+        } catch (err) {
+          watcher.close();
+          rejectPromise(err);
+          return;
+        } finally {
+          running = false;
+          if (rerun) {
+            rerun = false;
+            trigger();
+          }
+        }
+      }, debounceMs);
+    };
+
+    const watcher = fsWatch(dir, { recursive: true }, (_eventType, filename) => {
+      if (filename) {
+        const parts = filename.split(sep);
+        if (parts.some((p) => WATCH_IGNORES.has(p))) return;
+        // Ignore hidden files (e.g. .flamingo.json, editor swap files)
+        if (parts.some((p) => p.startsWith("."))) return;
+      }
+      trigger();
+    });
+
+    const stop = () => {
+      if (timer) clearTimeout(timer);
+      watcher.close();
+      resolvePromise();
+    };
+
+    if (options.signal) {
+      if (options.signal.aborted) stop();
+      else options.signal.addEventListener("abort", stop, { once: true });
+    }
+  });
+}
