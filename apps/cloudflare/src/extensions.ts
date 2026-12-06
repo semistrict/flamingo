@@ -44,6 +44,7 @@ export function parseFeaturedExtensions(env: Env): FeaturedExtensionEntry[] {
           description: typeof obj.description === "string" ? obj.description : "",
           url: obj.url.trim(),
           ...(typeof obj.sha256 === "string" && obj.sha256.trim() ? { sha256: obj.sha256.trim() } : {}),
+          ...(obj.default === true ? { default: true } : {}),
         });
       }
     }
@@ -351,6 +352,99 @@ export async function installExtensionFromSource(
   });
 }
 
+async function loadCachedExtensionRecordFromR2(
+  env: Env,
+  entry: FeaturedExtensionEntry,
+): Promise<InstalledExtensionRecord | null> {
+  if (!entry.sha256) return null;
+  const prefix = extensionR2Prefix(entry.sha256);
+  const manifestObj = await env.ASSETS_BUCKET.get(`${prefix}/manifest.json`);
+  if (!manifestObj) return null;
+  const manifestRaw = JSON.parse(await manifestObj.text()) as unknown;
+  const manifestParsed = ExtensionManifestSchema.safeParse(manifestRaw);
+  if (!manifestParsed.success) return null;
+  const [rulesObj, guideObj] = await Promise.all([
+    env.ASSETS_BUCKET.get(`${prefix}/rules.flg`),
+    env.ASSETS_BUCKET.get(`${prefix}/agent-guide.md`),
+  ]);
+  const rules = rulesObj ? await rulesObj.text() : null;
+  const agentGuide = guideObj ? await guideObj.text() : null;
+  return {
+    id: manifestParsed.data.id,
+    name: manifestParsed.data.name,
+    version: manifestParsed.data.version,
+    description: manifestParsed.data.description ?? null,
+    sha256: entry.sha256,
+    namespace: extensionCollectionFor(manifestParsed.data.id),
+    scope: "org",
+    sourceUrl: entry.url,
+    manifest: manifestParsed.data,
+    rules,
+    agentGuide,
+    installedAt: new Date().toISOString(),
+    installedBy: null,
+  };
+}
+
+/**
+ * List org-wide extensions for `tenantId`, automatically seeding any `default: true` featured
+ * extensions once per organization (admins can still remove them permanently).
+ */
+export async function listOrgExtensions(env: Env, tenantId: string): Promise<InstalledExtensionRecord[]> {
+  const orgStub = env.ORG_DO.getByName(doNames.org(tenantId));
+  const defaults = parseFeaturedExtensions(env).filter((e) => e.default);
+  if (defaults.length === 0) {
+    return (await orgStub.listExtensions()) as InstalledExtensionRecord[];
+  }
+  const { extensions, seededDefaults } = (await orgStub.listExtensionsWithSeededDefaults()) as {
+    extensions: InstalledExtensionRecord[];
+    seededDefaults: string[];
+  };
+  const seededSet = new Set(seededDefaults);
+  const missing = defaults.filter((entry) => !seededSet.has(entry.id));
+  if (missing.length === 0) return extensions;
+
+  let seededAny = false;
+  for (const entry of missing) {
+    try {
+      let record = await loadCachedExtensionRecordFromR2(env, entry);
+      if (!record) {
+        const res = await fetch(entry.url, {
+          headers: {
+            Accept: "application/octet-stream, application/gzip, */*",
+            "User-Agent": "Flamingo-Extensions/1.0",
+          },
+          redirect: "follow",
+        });
+        if (!res.ok) continue;
+        const tarball = new Uint8Array(await res.arrayBuffer());
+        const bundle = await validateExtensionTarball(tarball, entry.sha256);
+        await storeExtensionBundleInR2(env, bundle);
+        record = {
+          id: bundle.manifest.id,
+          name: bundle.manifest.name,
+          version: bundle.manifest.version,
+          description: bundle.manifest.description ?? null,
+          sha256: bundle.sha256,
+          namespace: extensionCollectionFor(bundle.manifest.id),
+          scope: "org",
+          sourceUrl: entry.url,
+          manifest: bundle.manifest,
+          rules: bundle.rules,
+          agentGuide: bundle.agentGuide,
+          installedAt: new Date().toISOString(),
+          installedBy: null,
+        };
+      }
+      const seededRes = (await orgStub.seedDefaultExtension(record)) as { seeded: boolean };
+      if (seededRes.seeded) seededAny = true;
+    } catch {
+      // Never block org/site reads if a remote default extension release is temporarily unreachable.
+    }
+  }
+  return seededAny ? ((await orgStub.listExtensions()) as InstalledExtensionRecord[]) : extensions;
+}
+
 /** Merge org-wide and database-scoped installed extensions (org-wide takes precedence on ID collision). */
 export async function listEffectiveExtensions(
   env: Env,
@@ -358,7 +452,7 @@ export async function listEffectiveExtensions(
   databaseId: string,
 ): Promise<InstalledExtensionRecord[]> {
   const [orgExts, dbExts] = await Promise.all([
-    env.ORG_DO.getByName(doNames.org(tenantId)).listExtensions() as Promise<InstalledExtensionRecord[]>,
+    listOrgExtensions(env, tenantId),
     env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId)).listInstalledExtensionsInternal() as Promise<
       InstalledExtensionRecord[]
     >,

@@ -138,6 +138,7 @@ import {
 import type { Env } from "../env.ts";
 import { mintAssetDownloadUrl, mintAssetUploadUrl } from "../asset-urls.ts";
 import { jsonError } from "../http.ts";
+import { listOrgExtensions } from "../extensions.ts";
 import { preserveFlamingoErrors } from "./rpc-errors.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
@@ -1049,9 +1050,7 @@ export class DatabaseDO extends DurableObject<Env> {
     if (local.length > 0) return;
     const now = Date.now();
     if (!this.orgExtensionsCache || now - this.orgExtensionsCache.loadedAt > 5_000) {
-      const records = (await this.env.ORG_DO.getByName(
-        doNames.org(meta.tenantId),
-      ).listExtensions()) as InstalledExtensionRecord[];
+      const records = await listOrgExtensions(this.env, meta.tenantId);
       this.orgExtensionsCache = { loadedAt: now, records };
     }
   }

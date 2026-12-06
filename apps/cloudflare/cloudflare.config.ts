@@ -28,6 +28,7 @@ export default defineConfig((ctx) => ({
               "Live text highlights, diagram pins, one-level replies, any-emoji reactions, and @mentions.",
             url: "https://github.com/semistrict/flamingo/releases/download/ext-comments-v1.0.0/flamingo-ext-comments-v1.0.0.tar.gz",
             sha256: "8cec5c2d00f4b37160e620cbba09b6708dc0fb2186bc71f53cb0a07c2f6da277",
+            default: true,
           },
           {
             slug: "approvals",

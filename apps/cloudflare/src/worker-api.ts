@@ -52,6 +52,7 @@ import {
   installExtensionFromSource,
   installExtensionFromTarball,
   listEffectiveExtensions,
+  listOrgExtensions,
   parseFeaturedExtensions,
 } from "./extensions.ts";
 import { SANDBOX_RESOURCE_HEADERS } from "./sites/security.ts";
@@ -865,7 +866,7 @@ export async function handleWorkerApiRequest(
       if (request.method === "GET") {
         const extensions = databaseId
           ? await listEffectiveExtensions(env, tenantId, databaseId)
-          : await env.ORG_DO.getByName(doNames.org(tenantId)).listExtensions();
+          : await listOrgExtensions(env, tenantId);
         return Response.json({
           extensions,
           featured: parseFeaturedExtensions(env),

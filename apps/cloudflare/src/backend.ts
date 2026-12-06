@@ -27,6 +27,7 @@ import { getEmbeddedDoc } from "./docs-bundle.ts";
 import {
   installExtensionFromSource,
   listEffectiveExtensions,
+  listOrgExtensions,
   parseFeaturedExtensions,
 } from "./extensions.ts";
 import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "./sites/apis.ts";
@@ -111,7 +112,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
     extensionsList: async (auth, input) => {
       const extensions = input.databaseId
         ? await listEffectiveExtensions(env, auth.tenantId, input.databaseId)
-        : await tenantStub(auth).listExtensions();
+        : await listOrgExtensions(env, auth.tenantId);
       const agents = input.databaseId
         ? await dbStub(auth, input.databaseId).listActors(auth).catch(() => [])
         : undefined;

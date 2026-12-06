@@ -122,6 +122,8 @@ export interface FeaturedExtensionEntry {
   description: string;
   url: string;
   sha256?: string;
+  /** When true, automatically installed org-wide once per organization (admins can still remove it). */
+  default?: boolean;
 }
 
 export const MAX_EXTENSION_TARBALL_BYTES = 10 * 1024 * 1024; // 10 MiB

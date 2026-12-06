@@ -14,6 +14,7 @@ import COMMENTS_EXT_MANIFEST from "../../../extensions/comments/manifest.json?ra
 import COMMENTS_EXT_RULES from "../../../extensions/comments/rules.flg?raw";
 import COMMENTS_EXT_GUIDE from "../../../extensions/comments/agent-guide.md?raw";
 import { getBouncerClient } from "../src/bouncer.ts";
+import { listOrgExtensions } from "../src/extensions.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, SESSION_COOKIE, sessionCookieFrom } from "./fake-bouncer.ts";
 import { createMlDsa65TestKey, signMlDsa65TestJwt, toB64Url } from "./ml-dsa-jwt.ts";
@@ -4681,6 +4682,31 @@ match /approvals/{approvalId} {
       expect(actorNames).toContain("Claude Code");
       expect(actorNames).toContain("Codex");
       expect(actorNames).not.toContain("flamingo-cli");
+
+      // 9. `default: true` featured extensions auto-install org-wide once per org (from R2 cache)
+      //    and stay removed when an org admin explicitly uninstalls them.
+      const freshOrg = await bootstrapTenantAndDb("default-ext-org");
+      const envWithDefault = {
+        ...env,
+        FEATURED_EXTENSIONS: JSON.stringify([
+          {
+            slug: "comments",
+            id: "comments",
+            name: "Comments",
+            description: "Default org comments",
+            url: "https://example.invalid/comments.tar.gz",
+            sha256: installedExt.sha256,
+            default: true,
+          },
+        ]),
+      };
+      const seeded = await listOrgExtensions(envWithDefault, freshOrg.tenantId);
+      expect(seeded.map((e) => ({ id: e.id, scope: e.scope }))).toEqual([
+        { id: "comments", scope: "org" },
+      ]);
+      await env.ORG_DO.getByName(doNames.org(freshOrg.tenantId)).removeExtension("comments");
+      const afterRemove = await listOrgExtensions(envWithDefault, freshOrg.tenantId);
+      expect(afterRemove).toEqual([]);
     } finally {
       globalThis.fetch = origFetch;
     }
