@@ -805,6 +805,8 @@ export const DatabaseTemplateInputSchema = z.object({
 });
 export type DatabaseTemplateInput = z.input<typeof DatabaseTemplateInputSchema>;
 
+export const DatabaseFolderNameSchema = z.string().trim().min(1).max(64);
+
 /**
  * Create a database. `name` is required unless `template` (a featured template slug or
  * `<orgId>/<databaseId>`) is given, in which case it defaults to the template's title. An `id` that
@@ -814,6 +816,7 @@ export interface CreateDatabaseInput {
   name?: string;
   id?: string;
   template?: string;
+  folderId?: string | null;
   addons?: DatabaseAddonsPatch;
 }
 

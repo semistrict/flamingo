@@ -4607,4 +4607,221 @@ match /approvals/{approvalId} {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("organizes databases with shared 1-level folders across RPC, MCP, and Console HTTP APIs", async () => {
+    const ctx = await bootstrapTenantAndDb("folders");
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+
+    try {
+      const openTenant = () =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc").authenticate({
+          tenantId: ctx.tenantId,
+          token: ctx.ownerKey,
+        });
+
+      // 1. Create folders via Cap'n Web RPC; reject case-insensitive duplicate names
+      const prod = await openTenant().createFolder({ name: "Production" });
+      expect(prod.id).toMatch(/^fld_/);
+      expect(prod.name).toBe("Production");
+
+      const staging = await openTenant().createFolder({ name: "Staging" });
+      expect(staging.id).toMatch(/^fld_/);
+
+      await expect(openTenant().createFolder({ name: "production" })).rejects.toThrow("VERSION_CONFLICT");
+
+      // 2. Create a database directly inside a folder & reject nonexistent folderId
+      const dbInProd = await openTenant().createDatabase({
+        name: "billing-prod",
+        folderId: prod.id,
+      });
+      expect(dbInProd.folderId).toBe(prod.id);
+
+      await expect(
+        openTenant().createDatabase({ name: "orphan", folderId: "fld_does_not_exist" }),
+      ).rejects.toThrow("NOT_FOUND");
+
+      // 3. Move an existing unfiled database into a folder, then between folders, then back to unfiled
+      const movedToStaging = await openTenant().moveDatabase({
+        databaseId: ctx.databaseId,
+        folderId: staging.id,
+      });
+      expect(movedToStaging.folderId).toBe(staging.id);
+
+      const movedToProd = await openTenant().moveDatabase({
+        databaseId: ctx.databaseId,
+        folderId: prod.id,
+      });
+      expect(movedToProd.folderId).toBe(prod.id);
+
+      const unfiled = await openTenant().moveDatabase({
+        databaseId: ctx.databaseId,
+        folderId: null,
+      });
+      expect(unfiled.folderId).toBeNull();
+
+      // 4. Rename folder & verify org overview lists folders sorted alphabetically with database folderIds
+      const renamed = await openTenant().renameFolder({ folderId: prod.id, name: "Core Prod" });
+      expect(renamed.name).toBe("Core Prod");
+
+      const overview = await openTenant().overview();
+      expect(overview.folders.map((f) => f.name)).toEqual(["Core Prod", "Staging"]);
+      expect(overview.databases.find((d) => d.id === dbInProd.id)?.folderId).toBe(prod.id);
+      expect(overview.databases.find((d) => d.id === ctx.databaseId)?.folderId).toBeNull();
+
+      // 5. Deleting a folder unfiles its databases without deleting the databases themselves
+      const deletedFolder = await openTenant().deleteFolder({ folderId: prod.id });
+      expect(deletedFolder).toEqual({ deleted: true, folderId: prod.id });
+
+      const overviewAfterDelete = await openTenant().overview();
+      expect(overviewAfterDelete.folders.map((f) => f.id)).toEqual([staging.id]);
+      const surviving = overviewAfterDelete.databases.find((d) => d.id === dbInProd.id);
+      expect(surviving).toBeDefined();
+      expect(surviving?.folderId).toBeNull();
+
+      // 6. MCP tools (folders_create, folders_rename, database_move, folders_delete) work end-to-end
+      const tenantStub = env.ORG_DO.getByName(doNames.org(ctx.tenantId));
+      const mcpAgent = await tenantStub.registerAgent({
+        name: "organizer-bot",
+        kind: "coding",
+        scopes: ["org:read", "db:manage"],
+      });
+      const tokRes = await SELF.fetch("https://flamingo.test/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          grant_type: "client_credentials",
+          tenant_id: ctx.tenantId,
+          client_id: mcpAgent.clientId,
+          client_secret: mcpAgent.clientSecret,
+        }),
+      });
+      const { access_token } = (await tokRes.json()) as { access_token: string };
+      const mcpHeaders = {
+        Authorization: `Bearer ${access_token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      };
+      const callMcp = async (id: number, name: string, args: Record<string, unknown>) => {
+        const res = await SELF.fetch("https://flamingo.test/mcp", {
+          method: "POST",
+          headers: mcpHeaders,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            method: "tools/call",
+            params: { name, arguments: args },
+          }),
+        });
+        expect(res.status).toBe(200);
+        const body = await res.text();
+        const dataLine = body.split("\n").find((line) => line.startsWith("data: "));
+        const payload = JSON.parse(dataLine ? dataLine.slice(6) : body) as {
+          result: { isError?: boolean; content: Array<{ text: string }> };
+        };
+        expect(payload.result.isError).toBeFalsy();
+        return JSON.parse(payload.result.content[0]!.text);
+      };
+
+      const mcpFolder = (await callMcp(1, "folders_create", { name: "Experiments" })) as {
+        id: string;
+        name: string;
+      };
+      expect(mcpFolder.id).toMatch(/^fld_/);
+      expect(mcpFolder.name).toBe("Experiments");
+
+      const mcpMoved = (await callMcp(2, "database_move", {
+        databaseId: dbInProd.id,
+        folderId: mcpFolder.id,
+      })) as { folderId: string | null };
+      expect(mcpMoved.folderId).toBe(mcpFolder.id);
+
+      const mcpRenamed = (await callMcp(3, "folders_rename", {
+        folderId: mcpFolder.id,
+        name: "Labs",
+      })) as { name: string };
+      expect(mcpRenamed.name).toBe("Labs");
+
+      const mcpUnfiled = (await callMcp(4, "database_move", {
+        databaseId: dbInProd.id,
+        folderId: null,
+      })) as { folderId: string | null };
+      expect(mcpUnfiled.folderId).toBeNull();
+
+      const mcpDeleted = (await callMcp(5, "folders_delete", {
+        folderId: mcpFolder.id,
+      })) as { deleted: boolean; folderId: string };
+      expect(mcpDeleted).toEqual({ deleted: true, folderId: mcpFolder.id });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("supports Console HTTP folder endpoints for signed-in users", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+
+    try {
+      const idToken = fakeBouncer.signIdToken({
+        sub: "usr_folder_tester",
+        name: "Folder Tester",
+        preferred_username: "foldertester",
+        org_id: "org_folders_console",
+        org_name: "Folders Org",
+        roles: ["member"],
+        permissions: ["db:manage"],
+      });
+      const sessionCookie = await fakeBouncer.signIn({ id_token: idToken });
+
+      const headers = {
+        Cookie: sessionCookie,
+        Origin: APP_ORIGIN,
+        "Content-Type": "application/json",
+      };
+
+      const createFolderRes = await SELF.fetch(`${APP_ORIGIN}/api/console/folders`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ name: "Client Apps" }),
+      });
+      expect(createFolderRes.status).toBe(201);
+      const folder = (await createFolderRes.json()) as { id: string; name: string };
+      expect(folder.id).toMatch(/^fld_/);
+
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ name: "portal", folderId: folder.id }),
+      });
+      expect(createDbRes.status).toBe(201);
+      const db = (await createDbRes.json()) as { id: string; folderId: string | null };
+      expect(db.folderId).toBe(folder.id);
+
+      const renameRes = await SELF.fetch(`${APP_ORIGIN}/api/console/folders/${folder.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ name: "External Apps" }),
+      });
+      expect(renameRes.status).toBe(200);
+      expect(((await renameRes.json()) as { name: string }).name).toBe("External Apps");
+
+      const moveRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases/${db.id}/folder`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ folderId: null }),
+      });
+      expect(moveRes.status).toBe(200);
+      expect(((await moveRes.json()) as { folderId: string | null }).folderId).toBeNull();
+
+      const deleteRes = await SELF.fetch(`${APP_ORIGIN}/api/console/folders/${folder.id}`, {
+        method: "DELETE",
+        headers: { Cookie: sessionCookie, Origin: APP_ORIGIN },
+      });
+      expect(deleteRes.status).toBe(200);
+      expect(await deleteRes.json()).toEqual({ deleted: true, folderId: folder.id });
+    } finally {
+      restore();
+    }
+  });
 });

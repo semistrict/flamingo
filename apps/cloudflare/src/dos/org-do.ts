@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   createId,
+  DatabaseFolderNameSchema,
   doNames,
   FlamingoError,
   formatApiKey,
@@ -9,6 +10,7 @@ import {
   USAGE_METRICS,
   type ActorAgentContext,
   type DatabaseAddonsPatch,
+  type DatabaseFolder,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
   type OidcProviderConfig,
@@ -76,6 +78,13 @@ export class OrgDO extends DurableObject<Env> {
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
           owner_id TEXT,
+          folder_id TEXT,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS _folders (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
           created_at TEXT NOT NULL
         );
 
@@ -187,6 +196,9 @@ export class OrgDO extends DurableObject<Env> {
       if (!dbColumns.some((c) => c.name === "import_started_at")) {
         this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN import_started_at INTEGER");
       }
+      if (!dbColumns.some((c) => c.name === "folder_id")) {
+        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN folder_id TEXT");
+      }
     });
   }
 
@@ -250,8 +262,8 @@ export class OrgDO extends DurableObject<Env> {
   async getOverview(): Promise<TenantOverview> {
     const meta = this.getMetaOrThrow();
     const databases = this.ctx.storage.sql
-      .exec<{ id: string; name: string; owner_id: string | null; created_at: string }>(
-        "SELECT id, name, owner_id, created_at FROM _databases ORDER BY created_at ASC",
+      .exec<{ id: string; name: string; owner_id: string | null; folder_id: string | null; created_at: string }>(
+        "SELECT id, name, owner_id, folder_id, created_at FROM _databases ORDER BY created_at ASC",
       )
       .toArray()
       .map((d) => ({
@@ -259,7 +271,20 @@ export class OrgDO extends DurableObject<Env> {
         tenantId: meta.tenant_id,
         name: d.name,
         ownerId: d.owner_id,
+        folderId: d.folder_id,
         createdAt: d.created_at,
+      }));
+
+    const folders = this.ctx.storage.sql
+      .exec<{ id: string; name: string; created_at: string }>(
+        "SELECT id, name, created_at FROM _folders ORDER BY name COLLATE NOCASE ASC, created_at ASC",
+      )
+      .toArray()
+      .map((f) => ({
+        id: f.id,
+        tenantId: meta.tenant_id,
+        name: f.name,
+        createdAt: f.created_at,
       }));
 
     const agents = this.ctx.storage.sql
@@ -294,6 +319,7 @@ export class OrgDO extends DurableObject<Env> {
       name: meta.name,
       plan: meta.plan,
       databases,
+      folders,
       agents,
       oidcProviders,
       quota: {
@@ -317,6 +343,7 @@ export class OrgDO extends DurableObject<Env> {
     name: string;
     ownerId: string | null;
     id?: string;
+    folderId?: string | null;
     addons?: DatabaseAddonsPatch;
     actorAgent?: ActorAgentContext | null;
   }): Promise<DatabaseMeta> {
@@ -333,12 +360,14 @@ export class OrgDO extends DurableObject<Env> {
     name: string;
     ownerId: string | null;
     id?: string;
+    folderId?: string | null;
     importToken?: string;
     addons?: DatabaseAddonsPatch;
     actorAgent?: ActorAgentContext | null;
   }): Promise<{ database: DatabaseMeta; created: boolean }> {
     const meta = this.getMetaOrThrow();
     const dbId = input.id ?? createId("database");
+    const folderId = input.folderId?.trim() || null;
     const now = new Date().toISOString();
 
     let existing = this.ctx.storage.sql
@@ -346,10 +375,11 @@ export class OrgDO extends DurableObject<Env> {
         id: string;
         name: string;
         owner_id: string | null;
+        folder_id: string | null;
         created_at: string;
         import_token: string | null;
         import_started_at: number | null;
-      }>("SELECT id, name, owner_id, created_at, import_token, import_started_at FROM _databases WHERE id = ?", dbId)
+      }>("SELECT id, name, owner_id, folder_id, created_at, import_token, import_started_at FROM _databases WHERE id = ?", dbId)
       .toArray()[0];
 
     if (existing?.import_token) {
@@ -391,10 +421,15 @@ export class OrgDO extends DurableObject<Env> {
           tenantId: meta.tenant_id,
           name: existing.name,
           ownerId: existing.owner_id,
+          folderId: existing.folder_id,
           createdAt: existing.created_at,
         },
         created: false,
       };
+    }
+
+    if (folderId) {
+      this.assertFolderExistsSync(folderId);
     }
 
     // Initialize DatabaseDO via Workers RPC first (external I/O outside transactionSync)
@@ -409,11 +444,19 @@ export class OrgDO extends DurableObject<Env> {
       ...(input.actorAgent ? { actorAgent: input.actorAgent } : {}),
     });
 
+    // Re-check folder existence after async DatabaseDO init (in case folder was deleted concurrently)
+    const finalFolderId =
+      folderId &&
+      this.ctx.storage.sql.exec<{ id: string }>("SELECT id FROM _folders WHERE id = ?", folderId).toArray()[0]
+        ? folderId
+        : null;
+
     this.ctx.storage.sql.exec(
-      "INSERT INTO _databases (id, name, owner_id, created_at, import_token, import_started_at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, import_token, import_started_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       dbId,
       input.name,
       input.ownerId,
+      finalFolderId,
       now,
       input.importToken ?? null,
       input.importToken ? Date.now() : null,
@@ -425,6 +468,7 @@ export class OrgDO extends DurableObject<Env> {
         tenantId: meta.tenant_id,
         name: input.name,
         ownerId: input.ownerId,
+        folderId: finalFolderId,
         createdAt: now,
         addons: initRes.addons,
       },
@@ -435,8 +479,8 @@ export class OrgDO extends DurableObject<Env> {
   async getDatabaseMeta(databaseId: string): Promise<DatabaseMeta | null> {
     const meta = this.getMetaOrThrow();
     const row = this.ctx.storage.sql
-      .exec<{ id: string; name: string; owner_id: string | null; created_at: string }>(
-        "SELECT id, name, owner_id, created_at FROM _databases WHERE id = ?",
+      .exec<{ id: string; name: string; owner_id: string | null; folder_id: string | null; created_at: string }>(
+        "SELECT id, name, owner_id, folder_id, created_at FROM _databases WHERE id = ?",
         databaseId,
       )
       .toArray()[0];
@@ -446,6 +490,7 @@ export class OrgDO extends DurableObject<Env> {
       tenantId: meta.tenant_id,
       name: row.name,
       ownerId: row.owner_id,
+      folderId: row.folder_id,
       createdAt: row.created_at,
     };
   }
@@ -505,6 +550,174 @@ export class OrgDO extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);
     });
     return { deleted: true, databaseId: input.databaseId };
+  }
+
+  /* ----------------------------- Folders ----------------------------- */
+
+  private parseFolderName(raw: string): string {
+    const parsed = DatabaseFolderNameSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        "Folder 'name' must be between 1 and 64 non-whitespace characters.",
+      );
+    }
+    return parsed.data;
+  }
+
+  private assertFolderExistsSync(folderId: string): { id: string; name: string; created_at: string } {
+    const row = this.ctx.storage.sql
+      .exec<{ id: string; name: string; created_at: string }>(
+        "SELECT id, name, created_at FROM _folders WHERE id = ?",
+        folderId,
+      )
+      .toArray()[0];
+    if (!row) {
+      throw new FlamingoError("NOT_FOUND", `Folder '${folderId}' not found.`, {
+        hint: "List existing folders with org_overview or create one with folders_create.",
+      });
+    }
+    return row;
+  }
+
+  async getFolder(folderId: string): Promise<DatabaseFolder | null> {
+    const meta = this.getMetaOrThrow();
+    const row = this.ctx.storage.sql
+      .exec<{ id: string; name: string; created_at: string }>(
+        "SELECT id, name, created_at FROM _folders WHERE id = ?",
+        folderId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      tenantId: meta.tenant_id,
+      name: row.name,
+      createdAt: row.created_at,
+    };
+  }
+
+  async listFolders(): Promise<DatabaseFolder[]> {
+    const meta = this.getMetaOrThrow();
+    return this.ctx.storage.sql
+      .exec<{ id: string; name: string; created_at: string }>(
+        "SELECT id, name, created_at FROM _folders ORDER BY name COLLATE NOCASE ASC, created_at ASC",
+      )
+      .toArray()
+      .map((f) => ({
+        id: f.id,
+        tenantId: meta.tenant_id,
+        name: f.name,
+        createdAt: f.created_at,
+      }));
+  }
+
+  async createFolder(input: { name: string }): Promise<DatabaseFolder> {
+    const meta = this.getMetaOrThrow();
+    const name = this.parseFolderName(input.name);
+    const now = new Date().toISOString();
+
+    return this.ctx.storage.transactionSync(() => {
+      const duplicate = this.ctx.storage.sql
+        .exec<{ id: string; name: string }>(
+          "SELECT id, name FROM _folders WHERE LOWER(name) = LOWER(?) LIMIT 1",
+          name,
+        )
+        .toArray()[0];
+      if (duplicate) {
+        throw new FlamingoError("VERSION_CONFLICT", `A folder named '${duplicate.name}' already exists.`, {
+          hint: "Choose a different folder name or use the existing folder.",
+          details: { existingFolderId: duplicate.id },
+        });
+      }
+
+      const id = createId("folder");
+      this.ctx.storage.sql.exec(
+        "INSERT INTO _folders (id, name, created_at) VALUES (?, ?, ?)",
+        id,
+        name,
+        now,
+      );
+      return {
+        id,
+        tenantId: meta.tenant_id,
+        name,
+        createdAt: now,
+      };
+    });
+  }
+
+  async renameFolder(input: { folderId: string; name: string }): Promise<DatabaseFolder> {
+    const meta = this.getMetaOrThrow();
+    const name = this.parseFolderName(input.name);
+
+    return this.ctx.storage.transactionSync(() => {
+      const existing = this.assertFolderExistsSync(input.folderId);
+      const duplicate = this.ctx.storage.sql
+        .exec<{ id: string; name: string }>(
+          "SELECT id, name FROM _folders WHERE LOWER(name) = LOWER(?) AND id != ? LIMIT 1",
+          name,
+          existing.id,
+        )
+        .toArray()[0];
+      if (duplicate) {
+        throw new FlamingoError("VERSION_CONFLICT", `A folder named '${duplicate.name}' already exists.`, {
+          hint: "Choose a different folder name.",
+          details: { existingFolderId: duplicate.id },
+        });
+      }
+
+      this.ctx.storage.sql.exec("UPDATE _folders SET name = ? WHERE id = ?", name, existing.id);
+      return {
+        id: existing.id,
+        tenantId: meta.tenant_id,
+        name,
+        createdAt: existing.created_at,
+      };
+    });
+  }
+
+  async deleteFolder(input: { folderId: string }): Promise<{ deleted: true; folderId: string }> {
+    this.getMetaOrThrow();
+    return this.ctx.storage.transactionSync(() => {
+      const existing = this.assertFolderExistsSync(input.folderId);
+      this.ctx.storage.sql.exec("UPDATE _databases SET folder_id = NULL WHERE folder_id = ?", existing.id);
+      this.ctx.storage.sql.exec("DELETE FROM _folders WHERE id = ?", existing.id);
+      return { deleted: true, folderId: existing.id };
+    });
+  }
+
+  async moveDatabase(input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta> {
+    const meta = this.getMetaOrThrow();
+    const nextFolderId = input.folderId?.trim() || null;
+
+    return this.ctx.storage.transactionSync(() => {
+      const db = this.ctx.storage.sql
+        .exec<{ id: string; name: string; owner_id: string | null; created_at: string }>(
+          "SELECT id, name, owner_id, created_at FROM _databases WHERE id = ?",
+          input.databaseId,
+        )
+        .toArray()[0];
+      if (!db) {
+        throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
+      }
+      if (nextFolderId) {
+        this.assertFolderExistsSync(nextFolderId);
+      }
+      this.ctx.storage.sql.exec(
+        "UPDATE _databases SET folder_id = ? WHERE id = ?",
+        nextFolderId,
+        db.id,
+      );
+      return {
+        id: db.id,
+        tenantId: meta.tenant_id,
+        name: db.name,
+        ownerId: db.owner_id,
+        folderId: nextFolderId,
+        createdAt: db.created_at,
+      };
+    });
   }
 
   /* ----------------------------- Templates ----------------------------- */

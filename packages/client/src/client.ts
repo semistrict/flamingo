@@ -9,6 +9,7 @@ import {
   type BatchOperation,
   type CheckpointRecord,
   type CreateDatabaseInput,
+  type DatabaseFolder,
   type DatabaseMeta,
   type DatabaseRpcApi,
   type DatabaseRulesBundle,
@@ -428,6 +429,14 @@ export class FlamingoClient {
       confirmDatabaseId: string;
     }): Promise<{ deleted: true; databaseId: string }> =>
       this.transport.withTenant((tenant) => tenant.deleteDatabase(input)),
+    createFolder: (input: { name: string }): Promise<DatabaseFolder> =>
+      this.transport.withTenant((tenant) => tenant.createFolder(input)),
+    renameFolder: (input: { folderId: string; name: string }): Promise<DatabaseFolder> =>
+      this.transport.withTenant((tenant) => tenant.renameFolder(input)),
+    deleteFolder: (input: { folderId: string }): Promise<{ deleted: true; folderId: string }> =>
+      this.transport.withTenant((tenant) => tenant.deleteFolder(input)),
+    moveDatabase: (input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta> =>
+      this.transport.withTenant((tenant) => tenant.moveDatabase(input)),
     usageReport: (databaseId?: string): Promise<UsageReport> =>
       this.transport.withTenant((tenant) => tenant.usageReport(databaseId ? { databaseId } : undefined)),
   };

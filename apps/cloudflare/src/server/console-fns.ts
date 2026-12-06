@@ -4,6 +4,7 @@ import { env as workerEnv } from "cloudflare:workers";
 import {
   doNames,
   resolveOrgTheme,
+  type DatabaseFolder,
   type DatabaseTemplateInfo,
   type OrgOverview,
   type OrgThemeRecord,
@@ -56,6 +57,8 @@ export function toPublicSessionUser(session: FlamingoSession): PublicSessionUser
 export interface ConsoleDatabaseItem {
   id: string;
   name: string;
+  ownerId: string | null;
+  folderId: string | null;
   createdAt: string;
 }
 
@@ -67,8 +70,11 @@ export interface ConsoleOverview {
     opsLimit: number;
   };
   databases: ConsoleDatabaseItem[];
+  folders: DatabaseFolder[];
   /** Templates new databases can start from: the org's own plus featured public ones. */
   templates: DatabaseTemplateInfo[];
+  /** Server timestamp (ms) when the overview was loaded, keeping relative views hydration-safe. */
+  loadedAt: number;
 }
 
 export interface ConsoleBouncerClient {
@@ -125,9 +131,13 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
           databases: rawOverview.databases.map((db) => ({
             id: db.id,
             name: db.name,
+            ownerId: db.ownerId,
+            folderId: db.folderId ?? null,
             createdAt: db.createdAt,
           })),
+          folders: rawOverview.folders ?? [],
           templates,
+          loadedAt: Date.now(),
         }
       : null;
 
@@ -207,9 +217,13 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
           databases: rawOverview.databases.map((db) => ({
             id: db.id,
             name: db.name,
+            ownerId: db.ownerId,
+            folderId: db.folderId ?? null,
             createdAt: db.createdAt,
           })),
+          folders: rawOverview.folders ?? [],
           templates,
+          loadedAt: Date.now(),
         }
       : null;
 

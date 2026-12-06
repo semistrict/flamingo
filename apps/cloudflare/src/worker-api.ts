@@ -68,6 +68,8 @@ const DOCS_PATTERN = new URLPattern({ pathname: "/docs/:slug" });
 const CONSOLE_AGENT_TOKEN_RE = /^\/api\/console\/agents\/([^/]+)\/token$/;
 const CONSOLE_AGENT_DELETE_RE = /^\/api\/console\/agents\/([^/]+)$/;
 const CONSOLE_INVITE_DELETE_RE = /^\/api\/console\/orgs\/invitations\/([^/]+)$/;
+const CONSOLE_FOLDER_RE = /^\/api\/console\/folders\/([^/]+)$/;
+const CONSOLE_DATABASE_FOLDER_RE = /^\/api\/console\/databases\/([^/]+)\/folder$/;
 
 
 /**
@@ -208,13 +210,71 @@ export async function handleWorkerApiRequest(
     }
     if (url.pathname === "/api/console/databases" && request.method === "POST") {
       const session = await requireApiSession(request, env, "create a database");
-      const body = (await request.json()) as { name?: string; id?: string; template?: string };
+      const body = (await request.json()) as {
+        name?: string;
+        id?: string;
+        template?: string;
+        folderId?: string | null;
+      };
       const dbMeta = await createDatabase(env, await resolveAuthFromBouncerSession(env, session), {
         name: body.name,
         id: body.id,
         template: body.template,
+        folderId: body.folderId,
       });
       return Response.json(dbMeta, { status: 201, headers: { "Cache-Control": "no-store" } });
+    }
+
+    const dbFolderMatch = CONSOLE_DATABASE_FOLDER_RE.exec(url.pathname);
+    if (dbFolderMatch && request.method === "PATCH") {
+      const session = await requireApiSession(request, env, "move a database");
+      const databaseId = decodeURIComponent(dbFolderMatch[1]!);
+      const body = (await request.json().catch(() => null)) as { folderId?: string | null } | null;
+      if (body === null || !("folderId" in body)) {
+        throw new FlamingoError("INVALID_QUERY", "Request body must be JSON with a 'folderId' string or null.");
+      }
+      if (body.folderId !== null && typeof body.folderId !== "string") {
+        throw new FlamingoError("INVALID_QUERY", "'folderId' must be a string or null.");
+      }
+      const updated = await env.ORG_DO.getByName(doNames.org(session.tenantId)).moveDatabase({
+        databaseId,
+        folderId: body.folderId,
+      });
+      return Response.json(updated, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (url.pathname === "/api/console/folders" && request.method === "POST") {
+      const session = await requireApiSession(request, env, "create a folder");
+      const body = (await request.json().catch(() => null)) as { name?: unknown } | null;
+      if (!body || typeof body.name !== "string") {
+        throw new FlamingoError("INVALID_QUERY", "Folder 'name' is required.");
+      }
+      const folder = await env.ORG_DO.getByName(doNames.org(session.tenantId)).createFolder({
+        name: body.name,
+      });
+      return Response.json(folder, { status: 201, headers: { "Cache-Control": "no-store" } });
+    }
+
+    const folderMatch = CONSOLE_FOLDER_RE.exec(url.pathname);
+    if (folderMatch && request.method === "PATCH") {
+      const session = await requireApiSession(request, env, "rename a folder");
+      const folderId = decodeURIComponent(folderMatch[1]!);
+      const body = (await request.json().catch(() => null)) as { name?: unknown } | null;
+      if (!body || typeof body.name !== "string") {
+        throw new FlamingoError("INVALID_QUERY", "Folder 'name' is required.");
+      }
+      const folder = await env.ORG_DO.getByName(doNames.org(session.tenantId)).renameFolder({
+        folderId,
+        name: body.name,
+      });
+      return Response.json(folder, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (folderMatch && request.method === "DELETE") {
+      const session = await requireApiSession(request, env, "delete a folder");
+      const folderId = decodeURIComponent(folderMatch[1]!);
+      const deleted = await env.ORG_DO.getByName(doNames.org(session.tenantId)).deleteFolder({ folderId });
+      return Response.json(deleted, { headers: { "Cache-Control": "no-store" } });
     }
 
     if (url.pathname === "/api/console/api-keys" && request.method === "POST") {

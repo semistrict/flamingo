@@ -23,6 +23,16 @@ describe("@flamingo/mcp", () => {
     expect(all).toContain("assets_edit");
     expect(all).toContain("org_theme_get");
     expect(all).toContain("org_theme_set");
+    expect(all).toContain("folders_create");
+    expect(all).toContain("folders_rename");
+    expect(all).toContain("folders_delete");
+    expect(all).toContain("database_move");
+
+    const dbManager = await toolNames(testAuth(["db:manage"]));
+    expect(dbManager).toContain("folders_create");
+    expect(dbManager).toContain("folders_rename");
+    expect(dbManager).toContain("folders_delete");
+    expect(dbManager).toContain("database_move");
 
     const memberOrg = await toolNames(testAuth(["org:read", "data:read"]));
     expect(memberOrg).toContain("org_theme_get");

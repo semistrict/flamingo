@@ -109,6 +109,7 @@ function makeMockBackend() {
       plan: "free",
       oidcProviders: [],
       agents: [],
+      folders: [],
       quota: {
         opsLimit: 10000,
         opsUsed: 0,

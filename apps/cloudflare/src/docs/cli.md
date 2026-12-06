@@ -241,3 +241,17 @@ flamingo rules push flamingo.rules --dry-run         # Validate with rules_plan
 flamingo rules push flamingo.rules --checkpoint      # Checkpoint + apply
 flamingo security audit                              # Exits 1 if audit state is "fail"
 ```
+
+## Organizing Databases into Folders (`flamingo folders`)
+
+Group databases across your organization using shared one-level folders:
+
+```sh
+flamingo org overview                                                  # List databases and folders
+flamingo folders create --name "Production"                            # Create a shared folder
+flamingo database create --name "billing" --folder-id fld_...          # Create a DB inside a folder
+flamingo database move --database-id db_... --folder-id fld_...        # Move a DB into a folder
+flamingo database move --database-id db_...                            # Unfile a DB (omit --folder-id)
+flamingo folders rename --folder-id fld_... --name "Core Prod"         # Rename a folder
+flamingo folders delete --folder-id fld_...                            # Delete folder (unfiles its DBs)
+```

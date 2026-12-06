@@ -30,6 +30,12 @@ describe("@flamingo/commands", () => {
     expect(can("org_theme_set", ["org:manage"])).toBe(true);
     expect(can("org_theme_set", ["*"])).toBe(true);
 
+    expect(can("folders_create", ["org:read"])).toBe(false);
+    expect(can("folders_create", ["db:manage"])).toBe(true);
+    expect(can("folders_rename", ["db:manage"])).toBe(true);
+    expect(can("folders_delete", ["db:manage"])).toBe(true);
+    expect(can("database_move", ["db:manage"])).toBe(true);
+
     expect(can("assets_edit", ["assets:write"])).toBe(false);
     expect(can("assets_edit", ["assets:write", "data:write"])).toBe(true);
     expect(can("assets_edit", ["*"])).toBe(true);

@@ -24,5 +24,5 @@ function HomePage() {
     return <LandingView origin={data.origin} bouncerIssuer={data.bouncerIssuer} />;
   }
 
-  return <ConsoleHome initialOverview={data.overview} />;
+  return <ConsoleHome initialOverview={data.overview} currentUserId={data.session.userId} />;
 }

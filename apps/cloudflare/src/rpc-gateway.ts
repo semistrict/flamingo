@@ -13,6 +13,7 @@ import {
   type CreateSessionInput,
   type DatabaseAddonsPatch,
   type DatabaseAdminRpcApi,
+  type DatabaseFolder,
   type DatabaseMeta,
   type DatabaseRpcApi,
   type DatabaseRulesBundle,
@@ -419,6 +420,22 @@ export class TenantCapability extends RpcTarget implements TenantRpcApi {
     confirmDatabaseId: string;
   }): Promise<{ deleted: true; databaseId: string }> {
     return rpcGuard(() => this.stub().deleteDatabase(input));
+  }
+
+  createFolder(input: { name: string }): Promise<DatabaseFolder> {
+    return rpcGuard(() => this.stub().createFolder(input));
+  }
+
+  renameFolder(input: { folderId: string; name: string }): Promise<DatabaseFolder> {
+    return rpcGuard(() => this.stub().renameFolder(input));
+  }
+
+  deleteFolder(input: { folderId: string }): Promise<{ deleted: true; folderId: string }> {
+    return rpcGuard(() => this.stub().deleteFolder(input));
+  }
+
+  moveDatabase(input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta> {
+    return rpcGuard(() => this.stub().moveDatabase(input));
   }
 
   usageReport(input?: { databaseId?: string }): Promise<UsageReport> {

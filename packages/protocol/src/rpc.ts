@@ -29,11 +29,19 @@ import type {
 } from "./types.ts";
 import type { SiteDatabaseRpcApi } from "./site.ts";
 
+export interface DatabaseFolder {
+  id: string;
+  tenantId: string;
+  name: string;
+  createdAt: string;
+}
+
 export interface DatabaseMeta {
   id: string;
   tenantId: string;
   name: string;
   ownerId: string | null;
+  folderId?: string | null;
   createdAt: string;
   addons?: DatabaseAddonsConfig;
 }
@@ -44,6 +52,7 @@ export interface OrgOverview {
   name: string;
   plan: string;
   databases: DatabaseMeta[];
+  folders: DatabaseFolder[];
   agents: Array<{
     id: string;
     name: string;
@@ -148,6 +157,10 @@ export interface OrgRpcApi {
     databaseId: string;
     confirmDatabaseId: string;
   }): Promise<{ deleted: true; databaseId: string }>;
+  createFolder(input: { name: string }): Promise<DatabaseFolder>;
+  renameFolder(input: { folderId: string; name: string }): Promise<DatabaseFolder>;
+  deleteFolder(input: { folderId: string }): Promise<{ deleted: true; folderId: string }>;
+  moveDatabase(input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta>;
   usageReport(input?: { databaseId?: string }): Promise<UsageReport>;
   database(databaseId: string, opts?: { sessionId?: string }): Promise<DatabaseRpcApi>;
 }

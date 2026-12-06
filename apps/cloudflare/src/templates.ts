@@ -77,7 +77,12 @@ export async function listVisibleTemplates(env: Env, orgId: string): Promise<Dat
 /** Create a database in the caller's organization, from a template when `input.template` is set. */
 export async function createDatabase(env: Env, caller: AuthContext, input: CreateDatabaseInput): Promise<DatabaseMeta> {
   if (input.template) {
-    return createDatabaseFromTemplate(env, caller, { template: input.template, name: input.name, id: input.id });
+    return createDatabaseFromTemplate(env, caller, {
+      template: input.template,
+      name: input.name,
+      id: input.id,
+      folderId: input.folderId,
+    });
   }
   const name = input.name?.trim();
   if (!name) {
@@ -87,6 +92,7 @@ export async function createDatabase(env: Env, caller: AuthContext, input: Creat
     name,
     id: input.id,
     ownerId: caller.uid,
+    folderId: input.folderId ?? null,
     addons: input.addons,
     actorAgent: caller.actorAgent ?? null,
   });
@@ -100,13 +106,19 @@ export async function createDatabase(env: Env, caller: AuthContext, input: Creat
 async function createDatabaseFromTemplate(
   env: Env,
   caller: AuthContext,
-  input: { template: string; name?: string; id?: string },
+  input: { template: string; name?: string; id?: string; folderId?: string | null },
 ): Promise<DatabaseMeta> {
   if (caller.principalType === "anonymous" || !caller.uid) {
     throw new FlamingoError("UNAUTHENTICATED", "Sign in to create a database from a template.");
   }
   const template = await getVisibleTemplate(env, caller, input.template);
   const org = env.ORG_DO.getByName(doNames.org(caller.tenantId));
+  const folderId = input.folderId?.trim() || null;
+  if (folderId && !(await org.getFolder(folderId))) {
+    throw new FlamingoError("NOT_FOUND", `Folder '${folderId}' not found.`, {
+      hint: "List existing folders with org_overview or create one with folders_create.",
+    });
+  }
   // Validate the template (size, self-containment) before creating anything.
   const snapshot = await env.DATABASE_DO.getByName(
     doNames.database(template.orgId, template.databaseId),
@@ -116,6 +128,7 @@ async function createDatabaseFromTemplate(
     name: input.name?.trim() || template.title,
     id: input.id,
     ownerId: caller.uid,
+    folderId,
     importToken,
   });
   if (!created) return database;

@@ -9,6 +9,7 @@ import type {
   DatabaseAddonsConfig,
   DatabaseAddonsPatch,
   DatabaseAgentInfo,
+  DatabaseFolder,
   DatabaseMeta,
   DatabaseRulesBundle,
   DatabaseTemplateInfo,
@@ -47,6 +48,10 @@ export interface FlamingoBackend {
   orgThemeGet(auth: AuthContext): Promise<ResolvedOrgTheme>;
   orgThemeSet(auth: AuthContext, input: { theme: OrgThemeInput | null }): Promise<ResolvedOrgTheme>;
   databaseCreate(auth: AuthContext, input: CreateDatabaseInput): Promise<DatabaseMeta>;
+  databaseMove(auth: AuthContext, input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta>;
+  folderCreate(auth: AuthContext, input: { name: string }): Promise<DatabaseFolder>;
+  folderRename(auth: AuthContext, input: { folderId: string; name: string }): Promise<DatabaseFolder>;
+  folderDelete(auth: AuthContext, input: { folderId: string }): Promise<{ deleted: true; folderId: string }>;
   databaseAddonsGet(
     auth: AuthContext,
     input: { databaseId: string },

@@ -77,6 +77,10 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
       return resolveOrgTheme(record);
     },
     databaseCreate: (auth, input) => createDatabase(env, auth, input),
+    databaseMove: (auth, input) => tenantStub(auth).moveDatabase(input),
+    folderCreate: (auth, input) => tenantStub(auth).createFolder(input),
+    folderRename: (auth, input) => tenantStub(auth).renameFolder(input),
+    folderDelete: (auth, input) => tenantStub(auth).deleteFolder(input),
     databaseAddonsGet: (auth, input) => dbStub(auth, input.databaseId).getAddons(auth),
     databaseAddonsSet: (auth, input) => dbStub(auth, input.databaseId).setAddons(auth, input.addons),
     templatesList: (auth) => listVisibleTemplates(env, auth.tenantId),

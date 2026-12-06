@@ -4,6 +4,7 @@ export const ID_PREFIXES = {
   org: "org",
   tenant: "tnt",
   database: "db",
+  folder: "fld",
   user: "usr",
   member: "mem",
   agent: "agt",

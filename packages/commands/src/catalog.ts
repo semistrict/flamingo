@@ -3,6 +3,7 @@ import {
   AssetTextEditSchema,
   BatchOperationSchema,
   DatabaseAddonsPatchSchema,
+  DatabaseFolderNameSchema,
   DatabaseRulesBundleSchema,
   FlamingoError,
   FullTextSearchSchema,
@@ -49,7 +50,7 @@ export const FLAMINGO_COMMANDS = [
     name: "org_overview",
     title: "Org Overview",
     description:
-      "Return compact summary of accessible databases, active quotas, registered agents, and IdPs for the active organization. Call this first to discover database IDs.",
+      "Return compact summary of accessible databases, shared folders, active quotas, registered agents, and IdPs for the active organization. Call this first to discover database and folder IDs.",
     requiredScopes: [["org:read", "tenant:read"]],
     input: z.object({}),
     annotations: READ_ONLY,
@@ -105,16 +106,73 @@ export const FLAMINGO_COMMANDS = [
     name: "database_create",
     title: "Create Database",
     description:
-      "Provision a new isolated database in the organization. Pass `template` (a template slug such as `agent-board`, or `<orgId>/<databaseId>` from templates_list) to copy that template's rules, settings, documents and assets into it; `name` then defaults to the template's title. Pass `addons: { comments: true }` to enable live Notion-style page comments & diagram pins. Pass your own `id` to make retries safe: an existing `id` returns that database unchanged.",
+      "Provision a new isolated database in the organization. Pass `template` (a template slug such as `agent-board`, or `<orgId>/<databaseId>` from templates_list) to copy that template's rules, settings, documents and assets into it; `name` then defaults to the template's title. Pass `folderId` to place the database directly in a shared folder from org_overview. Pass `addons: { comments: true }` to enable live Notion-style page comments & diagram pins. Pass your own `id` to make retries safe: an existing `id` returns that database unchanged.",
     requiredScopes: ["db:manage"],
     input: z.object({
       name: z.string().min(1).max(64).optional(),
       id: z.string().min(1).max(64).optional(),
       template: z.string().min(1).optional(),
+      folderId: z.string().min(1).optional(),
       addons: DatabaseAddonsPatchSchema.optional(),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     run: (backend, auth, input) => backend.databaseCreate(auth, input),
+  }),
+
+  defineCommand({
+    name: "database_move",
+    title: "Move Database to Folder",
+    description:
+      "Assign a database to a shared organization folder (`folderId`), or pass `folderId: null` (or omit it) to move the database back to Unfiled.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      databaseId,
+      folderId: z.string().nullable().optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => {
+      const normalized = typeof input.folderId === "string" ? input.folderId.trim() || null : null;
+      return backend.databaseMove(auth, { databaseId: input.databaseId, folderId: normalized });
+    },
+  }),
+
+  defineCommand({
+    name: "folders_create",
+    title: "Create Database Folder",
+    description:
+      "Create a shared organization folder for grouping databases (one-level hierarchy; names are unique case-insensitively within the org).",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      name: DatabaseFolderNameSchema,
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: (backend, auth, input) => backend.folderCreate(auth, { name: input.name }),
+  }),
+
+  defineCommand({
+    name: "folders_rename",
+    title: "Rename Database Folder",
+    description: "Rename a shared organization folder.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      folderId: z.string().min(1),
+      name: DatabaseFolderNameSchema,
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.folderRename(auth, { folderId: input.folderId, name: input.name }),
+  }),
+
+  defineCommand({
+    name: "folders_delete",
+    title: "Delete Database Folder",
+    description:
+      "Delete a shared organization folder. Databases inside the folder are NOT deleted—they are moved back to Unfiled.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      folderId: z.string().min(1),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: (backend, auth, input) => backend.folderDelete(auth, { folderId: input.folderId }),
   }),
 
   defineCommand({
