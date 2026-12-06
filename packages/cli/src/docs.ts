@@ -238,7 +238,8 @@ Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
   - Connect to the database as the current viewer with zero config:
     \`import { createSiteClient } from "/__flamingo/client.js";\`
     \`const { db, site } = await createSiteClient();\`
-  - Use npm packages from Flamingo's own origin: \`import { h, render } from "/npm/preact@10.24.3/+esm";\`
+  - Prefer \`db.collection("...").live(opts)\` / \`db.collectionGroup("...").live(opts)\` / \`db.liveTree(prefix, opts)\` for reactive UIs: all queries multiplex over 1 WebSocket, hydrate instantly from the shell's scoped IndexedDB cache on reload (\`afterSeq\` delta resume), auto-resync on overflow, and apply 0ms optimistic mutations with automatic rollback.
+  - For simple docs/dashboards use vanilla JS + \`collection.live()\` (+ \`/npm/mermaid@11.4.1/+esm\` for diagrams). For rich interactive apps with zero build step, use Preact + \`htm\` (\`/npm/htm@3.1.1/preact/standalone/+esm\`) over a small \`useLiveQuery\` hook.
   - Use Google Fonts from Flamingo's own origin: \`<link rel="stylesheet" href="/fonts/css2?family=Inter:wght@400;700&display=swap" />\`
   - Link internal files with relative URLs (\`./app.js\`, \`./styles.css\`). Save files via \`site.download(data, filename)\`.
   - Every database, API, and hosted site requires a signed-in member of the organization (non-members are always denied before Security Rules run).
@@ -316,13 +317,15 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
 
 ## Sandbox Rules Inside Pages
 - Pages run in an opaque-origin, network-less sandbox (no \`fetch()\`, no cookies, no \`localStorage\`/\`IndexedDB\`).
-- Connect to the database as the viewer:
+- Connect to the database as the viewer and subscribe reactively with \`.live()\` / \`liveTree()\` (multiplexed WebSocket, shell IndexedDB cache hydration, auto-reconnect, and 0ms optimistic writes):
   \`\`\`js
   import { createSiteClient } from "/__flamingo/client.js";
   const { db, site } = await createSiteClient();
   // site.viewer = { uid, name, principalType }
+  const tasks = db.collection("tasks").live({ orderBy: [{ field: "createdAt", dir: "desc" }] });
+  tasks.subscribe(({ records, status, hasPending }) => render(records));
   \`\`\`
-- Load npm packages from Flamingo's own origin: \`/npm/<pkg>@<version>/+esm\` (or \`/npm/<pkg>@<version>/path/to/file.css\`).
+- Load npm packages from Flamingo's own origin: \`/npm/<pkg>@<version>/+esm\` (e.g. \`/npm/htm@3.1.1/preact/standalone/+esm\` for zero-build interactive apps, \`/npm/mermaid@11.4.1/+esm\` for diagrams).
 - Load Google Fonts from \`/fonts/css2?family=Inter:wght@400;700&display=swap\`.
 - Always use relative links (\`./app.js\`, \`./styles.css\`). Trigger file downloads with \`site.download(data, filename)\`.
 - Access is strictly org-members only: unauthenticated callers and users from other organizations are always denied before rules run.

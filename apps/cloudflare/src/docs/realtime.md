@@ -6,9 +6,31 @@ Flamingo streams live query changes and viewer presence over a WebSocket endpoin
 wss://flamingo.semistrict.com/v1/orgs/<orgId>/dbs/<databaseId>/realtime
 ```
 
-## Subscribing from `@flamingo/client`
+## Reactive LiveQuery Store (`live` & `liveTree`)
 
-Subscribe to any collection or collection-group query with full filter support:
+Prefer `.live()` on a `collection` or `collectionGroup`, or `db.liveTree(prefix)`, over manual event callbacks. `@flamingo/client` multiplexes all live queries over a single WebSocket, maintains `orderBy` sorting across live transitions, auto-reconnects with gapless `afterSeq` catch-up, auto-resyncs on `SUBSCRIPTION_OVERFLOW`, hydrates cached snapshots from the shell's scoped IndexedDB in hosted pages, and applies optimistic local mutations across every matching query with automatic rollback on error:
+
+```ts
+const openTasks = db.collection("tasks").live({
+  where: { status: { $eq: "open" } },
+  orderBy: [{ field: "priority", dir: "asc" }],
+  limit: 50,
+});
+
+// Works directly in vanilla JS or via a ~20-line React/Preact/Solid hook
+const unsub = openTasks.subscribe((state) => {
+  // state = { status, records, byId, byPath, seq, truncated, fromCache, hasPending, error }
+  renderTasks(state.records);
+});
+
+// Later
+unsub();
+openTasks.close();
+```
+
+### Low-Level Event Stream (`subscribe`)
+
+If you want raw 5-event callbacks without a materialized store:
 
 ```ts
 const unsubscribe = db.collection("tasks").subscribe(
@@ -19,13 +41,13 @@ const unsubscribe = db.collection("tasks").subscribe(
     includeInitial: true,
   },
   {
-    onSnapshot: (records, seq) => {
-      renderTasks(records);
-    },
-    onEvent: ({ event, record, previous, seq }) => {
-      // event is one of: "create" | "update" | "delete" | "enter" | "leave"
-      console.log(`[seq ${seq}] ${event}:`, record.path);
-    },
+    onSnapshot: (records, seq) => renderTasks(records),
+    onCreate: (record, seq) => upsert(record),
+    onUpdate: (record, previous, seq) => upsert(record),
+    onEnter: (record, seq) => upsert(record),
+    onLeave: (record, previous, seq) => remove(record.path),
+    onDelete: (record, seq) => remove(record.path),
+    onOverflow: ({ skipped, reason, seq }) => resync(),
     onError: (err) => console.error(err),
   },
 );
@@ -122,8 +144,9 @@ If you connect directly over WebSockets instead of `@flamingo/client`:
 ### Server → Client
 - `{ "op": "auth_ok", "principalId": "usr_...", "expiresAt": null }`
 - `{ "op": "subscribed", "subId": "s1", "queryHash": "..." }`
+- `{ "op": "synced", "subId": "s1", "seq": 14 }` (emitted once an `afterSeq` replay completes without overflow)
 - `{ "op": "snapshot", "subId": "s1", "seq": 13, "records": [...], "truncated": false }`
-- `{ "op": "event", "subId": "s1", "seq": 14, "event": "update", "record": {...}, "previous": {...} }`
+- `{ "op": "event", "subId": "s1", "seq": 14, "event": "update", "record": {...}, "previous": {...}, "clientMutationId": "evt_..." }`
 - `{ "op": "overflow", "subId": "s1", "seq": 64, "skipped": 50, "reason": "rate_limit", "code": "SUBSCRIPTION_OVERFLOW", "message": "...", "resyncRequired": true }`
 - `{ "op": "presence", "viewers": [...], "selfId": "..." }`
 - `{ "op": "pong" }`

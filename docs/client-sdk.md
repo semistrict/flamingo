@@ -118,7 +118,36 @@ await db.batch(
 );
 ```
 
-## Reactive LiveQuery Subscriptions
+## Reactive LiveQuery Store (`live` & `liveTree`)
+
+Use `.live()` on a `collection` or `collectionGroup`, or `db.liveTree(prefix)`, for managed reactive views. All live queries on a client multiplex onto a single WebSocket with automatic reconnect (`afterSeq` catch-up), automatic `SUBSCRIPTION_OVERFLOW` resync, client-side `orderBy` maintenance, ref-counted deduplication, and 0ms optimistic updates (reconciled via `commitSeq` / `clientMutationId` with automatic rollback on error):
+
+```ts
+const openTasks = tasks.live({
+  where: { status: { $eq: 'open' } },
+  orderBy: [{ field: 'priority', dir: 'desc' }],
+  limit: 50,
+});
+
+// Standard external-store contract (works in vanilla JS, React/Preact useSyncExternalStore, or Solid)
+const unsub = openTasks.subscribe((state) => {
+  // state = { status, records, byId, byPath, seq, truncated, fromCache, hasPending, error }
+  render(state.records);
+});
+
+// Writes reflect immediately across all matching live queries and roll back if rejected
+await tasks.update(id, { status: 'done', attempts: op.inc(1) });
+
+// Later
+unsub();
+openTasks.close();
+```
+
+In hosted pages (`createSiteClient()`), `live()` also hydrates cached snapshots automatically from the shell's scoped IndexedDB over the Cap'n Web `MessagePort` and catches up with `afterSeq` deltas. For direct browser apps (`createClient()`), pass `cacheScope: viewerUid` to opt into viewer-isolated IndexedDB caching.
+
+### Low-Level Event Stream (`subscribe`)
+
+If you want raw 5-event transitions without a managed store:
 
 ```ts
 const unsub = tasks.subscribe(
@@ -131,8 +160,9 @@ const unsub = tasks.subscribe(
     onCreate: (rec) => console.log('created', rec.id),
     onEnter: (rec) => console.log('entered query', rec.id),
     onLeave: (rec) => console.log('left query', rec.id),
-    onUpdate: (rec, prev) => console.log('updated', rec.id, prev.version, '->', rec.version),
+    onUpdate: (rec, prev) => console.log('updated', rec.id, prev?.version, '->', rec.version),
     onDelete: (rec) => console.log('deleted', rec.id),
+    onOverflow: (info) => console.warn('overflow', info.skipped, info.reason),
     onError: (err) => console.error(err.code, err.hint),
   }
 );

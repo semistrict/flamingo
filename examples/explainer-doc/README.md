@@ -9,7 +9,7 @@ Mermaid diagrams (flowchart, sequence diagram, state diagram) and minimal live i
 
 Aligned with the declarative Flamingo project format (`flamingo sync`):
 
-- `flamingo.jsonc` — manifest enabling the `comments` extension (text highlights + diagram pins) and syncing `pages/`.
+- `flamingo.jsonc` — manifest configuring rules, unindexed fields, seed data, and `pages/`. (Optionally install `extensions/comments` for text highlights and diagram pins.)
 - `flamingo.rules` — Security Rules allowing org members to read the doc, toggle checklist items, record their own sign-off, and post questions.
 - `seed.jsonc` — initial RFC metadata, checklist items, sign-offs, and sample questions.
 - `pages/index.html` & `pages/styles.css` — standard HTML + `/npm/mermaid@11.4.1/+esm` + vanilla JS using `collection.live()`.

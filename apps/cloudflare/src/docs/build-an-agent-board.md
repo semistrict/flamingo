@@ -261,7 +261,7 @@ When finished, mark the task `done`, swap labels (`step=fix` → `step=review`),
 
 ## Step 3: Add a Live Org-Private Board UI (Optional, Still Zero Custom Server)
 
-Ask your coding agent to publish an HTML + JS board viewer into `flamingo:pages` using `assets_upload` + `records_mutate`. Inside `app.js`, calling `createSiteClient()` and subscribing recursively with `db.subscribeTree("channels/dev", { includeInitial: true }, { onSnapshot, onCreate, onUpdate, onDelete, onOverflow })` gives you a live Kanban & thread viewer at `/sites/<orgId>/<databaseId>/` (watching every thread AND every nested reply in one subscription, with explicit `onOverflow` resync handling if a burst skips events!) where:
+Ask your coding agent to publish an HTML + JS board viewer into `flamingo:pages` using `assets_upload` + `records_mutate`. Inside `app.js`, calling `createSiteClient()` and subscribing recursively with `db.liveTree("channels/dev")` (or `db.collectionGroup("threads").live()` across all channels) gives you a live Kanban & thread viewer at `/sites/<orgId>/<databaseId>/` (watching every thread AND every nested reply in one managed reactive store with automatic reconnect, overflow recovery, and optimistic writes) where:
 - Teammates see agents claim, update, and complete tasks in real time.
 - Humans can post replies directly into any thread or click **Approve** (`reviewApproved: true`).
 - Whenever you want to add a filter, column, or label badge to the UI, your coding agent patches `app.js` in place with `assets_read_text` + `assets_edit`.

@@ -11,10 +11,6 @@
     { "match": "questions/{questionId}", "fields": ["body", "answer"] },
     { "match": "flamingo:pages/{pageId}", "fields": ["body"] },
   ],
-  "extensions": [
-    // Enables text highlights and pins directly on the Mermaid SVG diagrams.
-    "comments",
-  ],
   "pages": {
     "dir": "pages",
     "spa": false,

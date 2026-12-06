@@ -15,14 +15,14 @@ pnpm add @flamingo/client
 ```ts
 import { createClient } from "@flamingo/client";
 
-const client = createClient({
+const db = createClient({
   url: "https://flamingo.semistrict.com",
-  orgId: "org_your_org",
-  token: process.env.FLAMINGO_TOKEN!,
+  tenantId: "org_your_org",
+  databaseId: "db_your_database",
+  getToken: () => process.env.FLAMINGO_TOKEN!,
   sessionId: "ses_optional", // optional AgentSession binding
+  cacheScope: "usr_alice", // optional viewer key to enable browser IndexedDB cache hydration
 });
-
-const db = client.db("db_your_database");
 ```
 
 ### Site Client (Inside `flamingo:pages`)
@@ -106,16 +106,41 @@ await db.batch([
     title: "Follow up",
     status: "open",
     votes: 0,
-    project: ref("projects/prj_1", "cascade"),
-    linkedAnalytics: dbRef("db_analytics", "reports/weekly"),
+    project: ref("projects/prj_1", { onDelete: "cascade" }),
+    linkedAnalytics: dbRef("db_analytics", { path: "reports/weekly" }),
   }),
   tasks.opUpdate("tsk_1", {
-    votes: op.increment(1),
+    votes: op.inc(1),
     tags: op.addUnique(["reviewed"]),
     touchedAt: op.serverTimestamp(),
   }),
   tasks.opDelete("tsk_old"),
 ]);
+```
+
+## Reactive LiveQuery Store (`live` & `liveTree`)
+
+Prefer `.live()` (on `collection` / `collectionGroup`) or `db.liveTree(prefix)` for reactive UIs. All live queries multiplex over one WebSocket with auto-reconnect (`afterSeq` catch-up), automatic `SUBSCRIPTION_OVERFLOW` resync, ref-counted deduplication, shell IndexedDB cache hydration in hosted pages, and 0ms optimistic mutations with automatic rollback:
+
+```ts
+const openTasks = tasks.live({
+  where: { status: { $eq: "open" } },
+  orderBy: [{ field: "votes", dir: "desc" }],
+  limit: 50,
+});
+
+// Standard external-store contract ({ getSnapshot, subscribe, resync, close })
+const unsub = openTasks.subscribe((state) => {
+  // state = { status, records, byId, byPath, seq, truncated, fromCache, hasPending, error }
+  render(state.records);
+});
+
+// Optimistically updates every matching live query at 0ms
+await tasks.update("tsk_1", { status: "done", votes: op.inc(1) });
+
+// Cleanup
+unsub();
+openTasks.close();
 ```
 
 ## Assets & Partial Text Editing

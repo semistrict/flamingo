@@ -71,7 +71,7 @@
           </p>
           <figure class="diagram-card">
             <pre class="mermaid">
-flowchart LR
+flowchart TD
   subgraph Sandbox["Sandboxed Page (Origin: null)"]
     L1["collection('checklist').live()"]
     L2["collection('signoffs').live()"]
@@ -84,7 +84,7 @@ flowchart LR
 
   subgraph Shell["Trusted Flamingo Shell"]
     SB["SiteBridge (Cap'n Web RPC)"]
-    MUX["SharedRealtimeSocket"]
+    MUX["SharedRealtimeSocket + Scoped IndexedDB Cache"]
     SB --> MUX
   end
 

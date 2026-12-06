@@ -68,8 +68,8 @@
       (async () => {
         const statusEl = document.getElementById("status");
         const channelsEl = document.getElementById("channels");
-        const threads = new Map();
-        const channels = new Map();
+        let threadRecords = [];
+        let channelById = new Map();
         let activeChannel = null;
 
         const el = (tag, attrs, ...children) => {
@@ -87,10 +87,10 @@
 
         function renderChannels() {
           channelsEl.replaceChildren(
-            ...[null, ...channels.keys()].map((id) => {
+            ...[null, ...channelById.keys()].map((id) => {
               const button = el("button", {
                 type: "button",
-                textContent: id === null ? "All channels" : channels.get(id)?.data.title ?? id,
+                textContent: id === null ? "All channels" : channelById.get(id)?.data.title ?? id,
               });
               button.setAttribute("aria-pressed", String(activeChannel === id));
               button.onclick = () => {
@@ -124,7 +124,7 @@
         function render() {
           renderChannels();
           for (const column of document.querySelectorAll("[data-column]")) {
-            const items = [...threads.values()]
+            const items = threadRecords
               .filter((t) => columnOf(t) === column.dataset.column)
               .filter((t) => activeChannel === null || channelOf(t) === activeChannel)
               .sort((a, b) => a.path.localeCompare(b.path));
@@ -136,43 +136,27 @@
         const { createSiteClient } = await import("/__flamingo/client.js");
         const { db } = await createSiteClient();
 
-        function live(query, store, key) {
-          const set = (record) => {
-            store.set(key(record), record);
-            render();
-          };
-          const drop = (record) => {
-            store.delete(key(record));
-            render();
-          };
-          query.subscribe(
-            { includeInitial: true, limit: 100 },
-            {
-              onSnapshot: (records) => {
-                store.clear();
-                for (const record of records) store.set(key(record), record);
-                statusEl.textContent = "live";
-                statusEl.className = "live";
-                render();
-              },
-              onCreate: set,
-              onUpdate: set,
-              onEnter: set,
-              onDelete: drop,
-              onLeave: drop,
-              onOverflow: () => location.reload(),
-              onError: (err) => {
-                statusEl.textContent = err.code === "RULE_DENIED" ? "sign in to view this board" : err.message;
-                statusEl.className = "";
-              },
-            },
-          );
-        }
-
         render();
-        // Threads are keyed by path (unique across channels), channels by their id.
-        live(db.collectionGroup("threads"), threads, (r) => r.path);
-        live(db.collection("channels"), channels, (r) => r.id);
+        db.collectionGroup("threads")
+          .live({ limit: 100 })
+          .subscribe(({ status, records, error }) => {
+            if (status === "error") {
+              statusEl.textContent = error?.code === "RULE_DENIED" ? "sign in to view this board" : (error?.message ?? "error");
+              statusEl.className = "";
+              return;
+            }
+            threadRecords = records;
+            statusEl.textContent = status === "live" ? "live" : status;
+            statusEl.className = status === "live" ? "live" : "";
+            render();
+          });
+
+        db.collection("channels")
+          .live({ limit: 100 })
+          .subscribe(({ byId }) => {
+            channelById = byId;
+            render();
+          });
       })();
     </script>
   </body>
