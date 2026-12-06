@@ -375,7 +375,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
 
   it("previews unsaved draft HTML inside a database's live Flamingo shell + sandbox with a scoped preview cookie", async () => {
     const { orgId, databaseId, auth } = await seedOrgDb();
-    const fake = createFakeLauncher({ title: "Draft Board", contentHeight: 6500 });
+    const fake = createFakeLauncher({ title: "Draft Board", contentHeight: 15_000 });
 
     const result = await previewPage(
       { ...env, BROWSER: FAKE_BROWSER },
@@ -417,11 +417,11 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     expect(sandboxEntry![1].body).toContain("flamingo:location");
     expect(sandboxEntry![1].body).toContain("<div id='app'></div>");
 
-    // Full-page height clamped at 4000px and flagged as truncated.
+    // Full-page height clamped at 12000px and flagged as truncated.
     expect(result).toMatchObject({
       width: 1024,
-      height: 4000,
-      contentHeight: 6500,
+      height: 12_000,
+      contentHeight: 15_000,
       route: "/board?tab=open",
       truncated: { screenshotHeight: true },
     });

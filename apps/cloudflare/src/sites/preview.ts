@@ -24,7 +24,7 @@ import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp } from "./security.ts";
 import { SITE_FRAME_ELEMENT_ID, type ShellConfig } from "./shell-config.ts";
 import { resolveViewerName } from "./viewer.ts";
 
-const MAX_CAPTURE_HEIGHT = 4000;
+const MAX_CAPTURE_HEIGHT = 12_000;
 const NAVIGATION_TIMEOUT_MS = 20_000;
 const FRAME_WAIT_TIMEOUT_MS = 10_000;
 const FONTS_WAIT_TIMEOUT_MS = 2_000;

@@ -361,8 +361,10 @@ export function injectSandboxBootstrap(
       return String(value);
     }
   };
+  const stripSandbox = (value) =>
+    String(value).replace(/(?:https?:\/\/[^/\s)'"]+)?\/sandbox(?:-ext)?\/[^/\s):'"]+(\/?)/g, (_m, slash) => slash || "/");
   const log = (level, message, stack) =>
-    send({ type: ${JSON.stringify(SITE_LOG_MESSAGE)}, entry: { level, message: String(message).slice(0, ${MAX_LOG_MESSAGE_LENGTH}), route: route(), ...(stack ? { stack: String(stack).slice(0, ${MAX_LOG_MESSAGE_LENGTH}) } : {}) } });
+    send({ type: ${JSON.stringify(SITE_LOG_MESSAGE)}, entry: { level, message: stripSandbox(message).slice(0, ${MAX_LOG_MESSAGE_LENGTH}), route: route(), ...(stack ? { stack: stripSandbox(stack).slice(0, ${MAX_LOG_MESSAGE_LENGTH}) } : {}) } });
   for (const [method, level] of [["debug", "debug"], ["log", "info"], ["info", "info"], ["warn", "warn"], ["error", "error"]]) {
     const original = console[method];
     console[method] = function (...args) {

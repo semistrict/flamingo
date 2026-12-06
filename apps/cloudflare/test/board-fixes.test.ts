@@ -770,4 +770,54 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       ws.close();
     }
   });
+
+  it("#16601: nameless simulated agents have actor_agent.name == null & named == false, and page logs strip sandbox tokens", async () => {
+    const ctx = await bootstrapOrg("papercuts-16601");
+    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      rules: `
+        match /runs/{runId} {
+          allow create: if request.auth.token.flamingo.actor_agent != null
+            && request.auth.token.flamingo.actor_agent.named == true
+            && request.auth.token.flamingo.actor_agent.name != null;
+        }
+      `,
+    });
+
+    // A simulated nameless runtime agent must NOT get actor_agent.name == uid or named == true.
+    const nameless = await ctx.dbStub.rulesTest(ctx.ownerAuth, {
+      method: "create",
+      path: "runs/r1",
+      auth: { uid: "agt_01ABC", principalType: "agent", roles: ["member"] },
+      requestData: { score: 99 },
+    });
+    expect(nameless.allowed).toBe(false);
+
+    // Passing actorAgent name sets actor_agent.name and actor_agent.named == true.
+    const named = await ctx.dbStub.rulesTest(ctx.ownerAuth, {
+      method: "create",
+      path: "runs/r1",
+      auth: { uid: "agt_01ABC", principalType: "agent", roles: ["member"], actorAgent: "BenchBot" },
+      requestData: { score: 99 },
+    });
+    expect(named.allowed).toBe(true);
+
+    // Page log ingestion strips full /sandbox/<token> URLs down to clean routes in both stack and message.
+    const hugeToken = "a".repeat(800);
+    await ctx.dbStub.recordPageLogs(ctx.memberAuth, [
+      {
+        level: "error",
+        route: "/bench",
+        message: `Boom in https://flamingo.semistrict.com/sandbox/${hugeToken}/app.js`,
+        stack: `TypeError: boom\n    at render (https://flamingo.semistrict.com/sandbox/${hugeToken}/app.js:42:10)\n    at main (https://flamingo.semistrict.com/sandbox/${hugeToken}/:10:2)`,
+      },
+    ]);
+    const logs = (await ctx.dbStub.queryLogs(ctx.ownerAuth, { limit: 10 })) as unknown as {
+      entries: Array<{ message: string; details: Record<string, unknown> }>;
+    };
+    expect(logs.entries).toHaveLength(1);
+    const entry = logs.entries[0]!;
+    expect(entry.message).toBe("Boom in /app.js");
+    expect(entry.details.stack).toBe("TypeError: boom\n    at render (/app.js:42:10)\n    at main (/:10:2)");
+    expect(String(entry.details.stack)).not.toContain(hugeToken);
+  });
 });

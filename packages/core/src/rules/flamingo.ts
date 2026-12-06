@@ -75,14 +75,21 @@ export function authToRulesValue(auth: AuthContext): RulesValue {
     (typeof auth.claims.email === "string" && auth.claims.email.trim()) ||
     null;
   const agentName = auth.agent?.name ?? null;
-  const actorAgent = auth.actorAgent ?? (auth.agent
+  const actorAgent = auth.actorAgent
     ? {
-        id: auth.agent.id,
-        name: auth.agent.name ?? auth.agent.id,
-        handle: auth.agent.handle ?? auth.agent.id,
-        kind: auth.agent.kind,
+        id: auth.actorAgent.id,
+        name: auth.actorAgent.name ?? null,
+        handle: auth.actorAgent.handle ?? null,
+        kind: auth.actorAgent.kind,
       }
-    : null);
+    : auth.agent
+      ? {
+          id: auth.agent.id,
+          name: agentName,
+          handle: auth.agent.handle ?? null,
+          kind: auth.agent.kind,
+        }
+      : null;
   const flamingo = RulesMap.of({
     principal_type: auth.principalType,
     org_id: auth.orgId,
