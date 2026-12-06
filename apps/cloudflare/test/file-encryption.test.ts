@@ -228,6 +228,40 @@ describe("file encryption", () => {
       const notModified = await download(url, { "If-None-Match": etag });
       const failed = await download(url, { "If-Match": '"not-the-etag"' });
       const head = await SELF.fetch(url, { method: "HEAD" });
+      const lastModified = full.headers.get("Last-Modified")!;
+      const earlier = new Date(Date.parse(lastModified) - 60_000).toUTCString();
+      const later = new Date(Date.parse(lastModified) + 60_000).toUTCString();
+      const status = async (headers: Record<string, string>) => (await download(url, headers)).status;
+      // Every combination of conditional headers, as HTTP evaluates them: If-Match / If-Unmodified-Since
+      // first (412), then If-None-Match / If-Modified-Since (304), then the range.
+      const conditional = {
+        ifMatchFailsAndIfNoneMatchMatches: await status({ "If-Match": '"other"', "If-None-Match": etag }),
+        ifMatchFailsAndNotModifiedSince: await status({ "If-Match": '"other"', "If-Modified-Since": later }),
+        ifMatchPassesAndIfNoneMatchMatches: await status({ "If-Match": etag, "If-None-Match": etag }),
+        ifMatchAny: await status({ "If-Match": "*" }),
+        ifMatchInList: await status({ "If-Match": `"other", ${etag}` }),
+        ifMatchWeak: await status({ "If-Match": `W/${etag}` }),
+        ifNoneMatchWeak: await status({ "If-None-Match": `W/${etag}` }),
+        ifNoneMatchOther: await status({ "If-None-Match": '"other"' }),
+        modifiedSinceEarlier: await status({ "If-Modified-Since": earlier }),
+        notModifiedSince: await status({ "If-Modified-Since": later }),
+        ifNoneMatchOverridesModifiedSince: await status({ "If-None-Match": '"other"', "If-Modified-Since": later }),
+        unmodifiedSinceEarlier: await status({ "If-Unmodified-Since": earlier }),
+        unmodifiedSinceLater: await status({ "If-Unmodified-Since": later }),
+        ifMatchOverridesUnmodifiedSince: await status({ "If-Match": etag, "If-Unmodified-Since": earlier }),
+        unmodifiedSinceFailsAndIfNoneMatchMatches: await status({ "If-Unmodified-Since": earlier, "If-None-Match": etag }),
+        invalidDateIgnored: await status({ "If-Modified-Since": "not a date" }),
+        preconditionBeforeRange: await status({ "If-Match": '"other"', Range: "bytes=99-" }),
+        headIfMatchFails: (await SELF.fetch(url, { method: "HEAD", headers: { "If-Match": '"other"' } })).status,
+        headIfNoneMatch: (await SELF.fetch(url, { method: "HEAD", headers: { "If-None-Match": etag } })).status,
+      };
+      const beyond = await download(url, { Range: "bytes=16-" });
+      // An empty file: no range can be satisfied, and HTTP answers 416 rather than a server error.
+      const emptyId = await intentUpload(dbStub, org.owner, "empty.txt", new Uint8Array(new ArrayBuffer(0)));
+      await dbStub.createRecord(org.owner, "files", { file: { $asset: emptyId } }, { id: "empty" });
+      const emptyUrl = await downloadUrl(dbStub, org.owner, "files/empty", "file");
+      const empty = await download(emptyUrl, { Range: "bytes=0-" });
+      const emptyWhole = await download(emptyUrl);
       return {
         full: [
           full.status,
@@ -243,6 +277,10 @@ describe("file encryption", () => {
         notModified: [notModified.status, notModified.text],
         failed: [failed.status, failed.text],
         head: [head.status, head.headers.get("Content-Length"), await head.text()],
+        conditional,
+        beyond: [beyond.status, beyond.text, beyond.headers.get("Content-Range")],
+        empty: [empty.status, empty.text, empty.headers.get("Content-Range")],
+        emptyWhole: [emptyWhole.status, emptyWhole.text, emptyWhole.headers.get("Content-Length")],
       };
     };
     const encrypted = await summarize(await encryptingOrg("downloads-enc"), "enc");
@@ -255,7 +293,70 @@ describe("file encryption", () => {
       notModified: [304, ""],
       failed: [412, ""],
       head: [200, "16", ""],
+      conditional: {
+        ifMatchFailsAndIfNoneMatchMatches: 412,
+        ifMatchFailsAndNotModifiedSince: 412,
+        ifMatchPassesAndIfNoneMatchMatches: 304,
+        ifMatchAny: 200,
+        ifMatchInList: 200,
+        ifMatchWeak: 412,
+        ifNoneMatchWeak: 304,
+        ifNoneMatchOther: 200,
+        modifiedSinceEarlier: 200,
+        notModifiedSince: 304,
+        ifNoneMatchOverridesModifiedSince: 200,
+        unmodifiedSinceEarlier: 412,
+        unmodifiedSinceLater: 200,
+        ifMatchOverridesUnmodifiedSince: 200,
+        unmodifiedSinceFailsAndIfNoneMatchMatches: 412,
+        invalidDateIgnored: 200,
+        preconditionBeforeRange: 412,
+        headIfMatchFails: 412,
+        headIfNoneMatch: 304,
+      },
+      beyond: [416, "", "bytes */16"],
+      empty: [416, "", "bytes */0"],
+      emptyWhole: [200, "", "0"],
     });
+  });
+
+  it("answers every missing object of an encrypting database with the canonical error envelope", async () => {
+    const org = await encryptingOrg("missing-objects");
+    const { databaseId, dbStub } = await org.createDatabase("missing");
+    await populate(org, databaseId, dbStub);
+    const rows = await assetRows(dbStub);
+    const expectEnvelope = async (res: Response, status: number, code: string) => {
+      const text = await res.text();
+      expect([res.status, JSON.parse(text).error]).toEqual([status, expect.objectContaining({ code, message: expect.any(String) })]);
+      expect(text).not.toContain(CANARY);
+    };
+
+    // Committing a record whose file has not been uploaded yet.
+    const intent = (await dbStub.createAssetIntent(org.owner, { filename: "later.txt", mimeType: "text/plain", sizeBytes: 5 })) as AssetIntentResponse;
+    expect(await rejection(dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "early" }))).toMatchObject({
+      code: "ASSET_NOT_UPLOADED",
+      details: { assetId: intent.assetId },
+    });
+
+    // A file whose object is gone: its download, a text read and a copy of the database.
+    const url = await downloadUrl(dbStub, org.owner, "files/f1", "notes");
+    // `populate` uploads the page's file first, then the notes.
+    await env.ASSETS_BUCKET.delete(rows[1]!.object_key);
+    await expectEnvelope(await SELF.fetch(url), 404, "NOT_FOUND");
+    expect(await rejection(dbStub.readRecordAssetText(org.owner, { path: "files/f1", field: "notes" }))).toMatchObject({ code: "NOT_FOUND" });
+    expect(await rejection(cloneDatabase(env, org.owner, { databaseId }))).toMatchObject({ code: "NOT_FOUND" });
+
+    // A page whose file is gone.
+    await env.ASSETS_BUCKET.delete(rows[0]!.object_key);
+    const token = await mintSandboxToken(env, org.owner, databaseId);
+    await expectEnvelope(await SELF.fetch(`${ORIGIN}/sandbox/${token}/`), 404, "NOT_FOUND");
+
+    // A site preview whose object is gone is rendered again (and stored under the database's key).
+    const preview = (await previewState(org, databaseId))!;
+    await env.ASSETS_BUCKET.delete(preview.sitePreviewKey!);
+    const rendered = await renderPreview(org, databaseId);
+    expect([rendered.status, rendered.headers.get("X-Site-Preview-Cache")]).toEqual([200, "MISS"]);
+    await expectUnreadableWithoutItsKey((await previewState(org, databaseId))!.sitePreviewKey!);
   });
 
   it("never hands out a direct storage URL for an encrypting database, even with presigning credentials", async () => {

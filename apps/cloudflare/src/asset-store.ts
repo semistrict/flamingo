@@ -34,15 +34,19 @@ export class R2AssetStore implements AssetStore {
     return info(obj);
   }
 
-  async get(ref: StoredObjectRef, options: { range?: Headers; onlyIf?: Headers } = {}): Promise<StoredObjectRead | null> {
-    const obj = await this.#bucket.get(ref.objectKey, {
-      ...(options.range?.has("Range") ? { range: options.range } : {}),
-      ...(options.onlyIf ? { onlyIf: options.onlyIf } : {}),
-      ...(ref.encryption ? { ssecKey: keyBuffer(ref) } : {}),
-    });
+  async get(ref: StoredObjectRef, options: { range?: Headers } = {}): Promise<StoredObjectRead | null> {
+    const key = ref.encryption ? { ssecKey: keyBuffer(ref) } : {};
+    let obj: R2ObjectBody | null;
+    try {
+      obj = await this.#bucket.get(ref.objectKey, { ...(options.range?.has("Range") ? { range: options.range } : {}), ...key });
+    } catch (err) {
+      if (!isUnsatisfiableRange(err)) throw err;
+      // The range starts at or beyond the object's end: its metadata, and nothing to send.
+      const object = await this.head(ref);
+      return object ? { ...object, body: null, range: null } : null;
+    }
     if (!obj) return null;
-    const body = "body" in obj ? (obj as R2ObjectBody).body : null;
-    return { ...info(obj), body, range: body ? byteRange(obj) : null };
+    return { ...info(obj), body: obj.body, range: byteRange(obj) };
   }
 
   async put(
@@ -97,6 +101,11 @@ export function assetStore(env: Env): R2AssetStore {
 
 function info(obj: R2Object): StoredObjectInfo {
   return { sizeBytes: obj.size, httpEtag: obj.httpEtag, uploaded: obj.uploaded };
+}
+
+/** R2's error for a range it cannot satisfy: its message ends with `(10039)`. */
+function isUnsatisfiableRange(err: unknown): boolean {
+  return err instanceof Error && /\(10039\)\s*$/.test(err.message);
 }
 
 /** The customer key as R2 takes it (an `ArrayBuffer` of exactly its 32 bytes). */
