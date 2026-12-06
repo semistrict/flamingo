@@ -100,7 +100,7 @@ export const FLAMINGO_COMMANDS = [
     name: "org_encryption_get",
     title: "Get Organization Encryption Key",
     description:
-      "Show which key protects this organization's databases: `provider` 'platform' (Flamingo-managed, the default) or 'aws-kms' (your own AWS KMS key: `keyRef`, `roleArn`, `region`, `audience`), its `status` ('rewrapping' while databases move to it, with `rewrap.pending`), `lastVerifiedAt` and `lastError`. `trust` holds the values for your IAM role's trust policy (`issuer` = Flamingo's OIDC issuer, `subject` = `org:<orgId>`, `audience`), available before you set a key. Never returns key material.",
+      "Show which key protects this organization's databases: `provider` 'platform' (Flamingo-managed, the default) or 'aws-kms' (your own AWS KMS key: `keyRef`, `roleArn`, `region`, `audience`), its `status` ('rewrapping' while databases move to it, with `rewrap.pending`; then 'encrypting' while databases re-encrypt the data they held before, with `dataEncryption.pending` and each database's `remainingRows`), `lastVerifiedAt` and `lastError`. `trust` holds the values for your IAM role's trust policy (`issuer` = Flamingo's OIDC issuer, `subject` = `org:<orgId>`, `audience`), available before you set a key. Never returns key material.",
     requiredScopes: ["org:read"],
     input: z.object({}),
     annotations: READ_ONLY,
@@ -111,7 +111,7 @@ export const FLAMINGO_COMMANDS = [
     name: "org_encryption_set",
     title: "Set Organization Encryption Key",
     description:
-      "Protect this organization's databases with your own AWS KMS key (customer-managed key): pass `keyArn` (a key ARN, not an alias), `roleArn` (an IAM role trusting Flamingo's OIDC issuer for subject `org:<orgId>`; see org_encryption_get `trust`), optional `audience` (default 'sts.amazonaws.com'). Flamingo first proves the setup works with an encrypt + decrypt round trip through the key and saves nothing if it fails (ENCRYPTION_KEY_ACCESS_DENIED / ENCRYPTION_KEY_UNAVAILABLE explain why). Then every database's data key is rewrapped by the new key in the background; data is never re-encrypted. Requires the organization `admin` role. Setup steps: docs `encryption`.",
+      "Protect this organization's databases with your own AWS KMS key (customer-managed key): pass `keyArn` (a key ARN, not an alias), `roleArn` (an IAM role trusting Flamingo's OIDC issuer for subject `org:<orgId>`; see org_encryption_get `trust`), optional `audience` (default 'sts.amazonaws.com'). Flamingo first proves the setup works with an encrypt + decrypt round trip through the key and saves nothing if it fails (ENCRYPTION_KEY_ACCESS_DENIED / ENCRYPTION_KEY_UNAVAILABLE explain why). Then every database's data key is rewrapped by the new key in the background, and each database encrypts its record data with its data key from then on, re-encrypting what it already held in the background (full-text search is not available in such databases). Requires the organization `admin` role. Setup steps: docs `encryption`.",
     requiredScopes: ["org:manage"],
     input: OrgEncryptionSetInputSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
