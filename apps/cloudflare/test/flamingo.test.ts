@@ -2476,7 +2476,7 @@ match /approvals/{approvalId} {
       expect(rotated.clientSecret).toBe("bcs_secret_rotated_2");
       expect(rotated.accessToken).toBe(agentAtJwt);
 
-      // 7d. Landing page renders Console HTML with Bouncer OAuth clients & Mint Token button
+      // 7d. Home page renders the Databases console, and /settings?tab=agents renders Bouncer OAuth clients & Mint Token
       const homeRes = await SELF.fetch(`${appOrigin}/`, {
         headers: { Cookie: sessionCookie },
       });
@@ -2484,8 +2484,15 @@ match /approvals/{approvalId} {
       const homeHtml = await homeRes.text();
       expect(homeHtml).toContain("Flamingo Console");
       expect(homeHtml).toContain("bouncer-db");
-      expect(homeHtml).toContain("cli_pi_console_1");
-      expect(homeHtml).toContain("Mint Token");
+      expect(homeHtml).toContain("/settings");
+
+      const settingsRes = await SELF.fetch(`${appOrigin}/settings?tab=agents`, {
+        headers: { Cookie: sessionCookie },
+      });
+      expect(settingsRes.status).toBe(200);
+      const settingsHtml = await settingsRes.text();
+      expect(settingsHtml).toContain("cli_pi_console_1");
+      expect(settingsHtml).toContain("Mint Token");
 
       // 7d-2. Database Inspector SSR route renders database metadata & developer tabs for signed-in owner
       const inspectorRes = await SELF.fetch(`${appOrigin}/databases/${createdDb.id}`, {

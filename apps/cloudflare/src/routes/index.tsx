@@ -1,10 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { getConsoleState } from "@/server/console-fns.ts";
+import { getHomeState } from "@/server/console-fns.ts";
 import { LandingView } from "@/components/landing-view";
-import { ConsoleDashboard } from "@/components/console-dashboard";
+import { ConsoleHome } from "@/components/console-home";
 
 export const Route = createFileRoute("/")({
-  loader: () => getConsoleState(),
+  loader: () => getHomeState(),
   head: ({ loaderData }) => ({
     meta: [
       {
@@ -24,18 +24,5 @@ function HomePage() {
     return <LandingView origin={data.origin} bouncerIssuer={data.bouncerIssuer} />;
   }
 
-  return (
-    <ConsoleDashboard
-      origin={data.origin}
-      bouncerIssuer={data.bouncerIssuer}
-      session={data.session}
-      initialOverview={data.overview}
-      initialBouncerClients={data.bouncerClients}
-      bouncerClientsError={data.bouncerClientsError}
-      initialBouncerOrgs={data.bouncerOrgs}
-      initialOrgMembers={data.orgMembers}
-      initialOrgInvitations={data.orgInvitations}
-      initialOrgTheme={data.orgTheme}
-    />
-  );
+  return <ConsoleHome initialOverview={data.overview} />;
 }

@@ -82,6 +82,64 @@ export interface ConsoleBouncerClient {
   agent_kind?: string | null;
 }
 
+export interface HomePageState {
+  origin: string;
+  bouncerIssuer: string;
+  session: PublicSessionUser | null;
+  overview: ConsoleOverview | null;
+}
+
+/** Lean home loader: local Workers RPC only (no Bouncer management calls on `/`). */
+export const getHomeState = createServerFn({ method: "GET" }).handler(
+  async (): Promise<HomePageState> => {
+    const env = workerEnv as unknown as Env;
+    const request = getRequest();
+    const url = new URL(request.url);
+
+    setResponseHeader("Cache-Control", "no-store");
+
+    const session = await readServerFnSession(request, env);
+    if (!session) {
+      return {
+        origin: url.origin,
+        bouncerIssuer: getBouncerIssuerUrl(env),
+        session: null,
+        overview: null,
+      };
+    }
+
+    const [rawOverviewResult, templates] = await Promise.all([
+      env.ORG_DO.getByName(doNames.org(session.tenantId)).getOverview(),
+      listVisibleTemplates(env, session.tenantId),
+    ]);
+    const rawOverview = rawOverviewResult as unknown as OrgOverview;
+
+    const overview: ConsoleOverview | null = rawOverview
+      ? {
+          orgId: rawOverview.tenantId,
+          name: rawOverview.name,
+          quota: {
+            opsUsed: rawOverview.quota.opsUsed,
+            opsLimit: rawOverview.quota.opsLimit,
+          },
+          databases: rawOverview.databases.map((db) => ({
+            id: db.id,
+            name: db.name,
+            createdAt: db.createdAt,
+          })),
+          templates,
+        }
+      : null;
+
+    return {
+      origin: url.origin,
+      bouncerIssuer: getBouncerIssuerUrl(env),
+      session: toPublicSessionUser(session),
+      overview,
+    };
+  },
+);
+
 export interface ConsolePageState {
   origin: string;
   bouncerIssuer: string;
