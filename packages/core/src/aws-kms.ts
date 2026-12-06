@@ -56,7 +56,9 @@ const UNAVAILABLE_CODES = new Set([
   "ServiceUnavailable",
   "RequestTimeoutException",
   "IDPCommunicationError",
-  "ExpiredToken",
+  // STS rejecting the web identity token as expired (clock skew: a new token is minted per call),
+  // or KMS rejecting credentials that expired again right after they were renewed.
+  "ExpiredTokenException",
 ]);
 
 /** Codes that mean the temporary credentials are no longer good: get new ones and try once more. */
