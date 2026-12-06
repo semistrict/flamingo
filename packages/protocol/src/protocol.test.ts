@@ -118,9 +118,13 @@ describe("@flamingo/protocol", () => {
   it("resolves default Flamingo theme, merges org overrides, and validates unsafe CSS", () => {
     const def = resolveOrgTheme(null);
     expect(def.customized).toBe(false);
-    expect(def.appearance).toBe("dark");
+    expect(def.appearance).toBe("system");
     expect(def.variables.dark["--primary"]).toBe("oklch(0.69 0.21 355)");
-    expect(renderSiteThemeHeadMarkup(null)).toContain('<style id="flamingo-theme">:root{color-scheme:dark;');
+    const defaultHead = renderSiteThemeHeadMarkup(null);
+    expect(defaultHead).toContain('<style id="flamingo-theme">:root{color-scheme:dark;');
+    expect(defaultHead).toContain("@media (prefers-color-scheme: light)");
+    expect(defaultHead).toContain(':root[data-flamingo-appearance="light"]');
+    expect(defaultHead).toContain(':root[data-flamingo-appearance="dark"]');
     expect(renderSiteThemeHeadMarkup(null, "none")).toBe("");
     expect(resolveShellBackgroundCss(null, "none")).toEqual({ background: "#fff" });
 

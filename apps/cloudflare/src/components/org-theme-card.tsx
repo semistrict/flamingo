@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { Loader2, Palette, RotateCcw, Save } from "lucide-react";
+import { Loader2, Moon, Palette, RotateCcw, Save, Sun } from "lucide-react";
 import type {
   OrgThemeInput,
   ResolvedOrgTheme,
   ThemeAppearance,
   ThemeColorKey,
+  ThemeColorOverrides,
 } from "@flamingo/protocol";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -40,6 +41,22 @@ const EDITABLE_COLOR_FIELDS: ReadonlyArray<{
   { key: "border", cssVar: "--border", label: "Border", placeholder: "e.g. #2b2f40" },
 ];
 
+function cleanColorMap(map: ThemeColorOverrides): ThemeColorOverrides {
+  const out: ThemeColorOverrides = {};
+  for (const [k, v] of Object.entries(map) as Array<[ThemeColorKey, string | undefined]>) {
+    if (v && v.trim()) out[k] = v.trim();
+  }
+  return out;
+}
+
+function initialDarkColors(theme: ResolvedOrgTheme): ThemeColorOverrides {
+  return { ...(theme.config?.colors ?? {}), ...(theme.config?.darkColors ?? {}) };
+}
+
+function initialLightColors(theme: ResolvedOrgTheme): ThemeColorOverrides {
+  return { ...(theme.config?.colors ?? {}), ...(theme.config?.lightColors ?? {}) };
+}
+
 function formatError(data: unknown, status: number): string {
   if (data && typeof data === "object" && "error" in data) {
     const err = (data as { error?: { message?: string; hint?: string } }).error;
@@ -51,9 +68,11 @@ function formatError(data: unknown, status: number): string {
 export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCardProps) {
   const [resolved, setResolved] = useState<ResolvedOrgTheme>(initialTheme);
   const [appearance, setAppearance] = useState<ThemeAppearance>(initialTheme.appearance);
-  const [colors, setColors] = useState<Partial<Record<ThemeColorKey, string>>>(
-    () => ({ ...(initialTheme.config?.colors ?? {}) }),
+  const [previewMode, setPreviewMode] = useState<"dark" | "light">(
+    initialTheme.appearance === "light" ? "light" : "dark",
   );
+  const [darkColors, setDarkColors] = useState<ThemeColorOverrides>(() => initialDarkColors(initialTheme));
+  const [lightColors, setLightColors] = useState<ThemeColorOverrides>(() => initialLightColors(initialTheme));
   const [fontSans, setFontSans] = useState(initialTheme.config?.fonts?.sans ?? "");
   const [fontMono, setFontMono] = useState(initialTheme.config?.fonts?.mono ?? "");
   const [googleFonts, setGoogleFonts] = useState(
@@ -66,14 +85,21 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
   const [resetting, setResetting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const previewPalette = appearance === "light" ? resolved.variables.light : resolved.variables.dark;
+  const activeMode: "dark" | "light" =
+    appearance === "system" ? previewMode : appearance;
+  const activeColors = activeMode === "light" ? lightColors : darkColors;
+  const setActiveColors = activeMode === "light" ? setLightColors : setDarkColors;
+
+  const previewPalette = activeMode === "light" ? resolved.variables.light : resolved.variables.dark;
   const previewVar = (key: ThemeColorKey, cssVar: string) =>
-    colors[key]?.trim() || previewPalette[cssVar];
+    activeColors[key]?.trim() || previewPalette[cssVar];
 
   function applyResolved(next: ResolvedOrgTheme) {
     setResolved(next);
     setAppearance(next.appearance);
-    setColors({ ...(next.config?.colors ?? {}) });
+    if (next.appearance !== "system") setPreviewMode(next.appearance);
+    setDarkColors(initialDarkColors(next));
+    setLightColors(initialLightColors(next));
     setFontSans(next.config?.fonts?.sans ?? "");
     setFontMono(next.config?.fonts?.mono ?? "");
     setGoogleFonts((next.config?.fonts?.googleFonts ?? []).join("\n"));
@@ -83,10 +109,8 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
   }
 
   function buildPayload(): OrgThemeInput {
-    const cleanColors: Partial<Record<ThemeColorKey, string>> = {};
-    for (const [k, v] of Object.entries(colors) as Array<[ThemeColorKey, string | undefined]>) {
-      if (v && v.trim()) cleanColors[k] = v.trim();
-    }
+    const cleanDark = cleanColorMap(darkColors);
+    const cleanLight = cleanColorMap(lightColors);
     const gFonts = googleFonts
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -97,7 +121,14 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
     if (gFonts.length > 0) fonts.googleFonts = gFonts;
 
     const payload: OrgThemeInput = { appearance };
-    if (Object.keys(cleanColors).length > 0) payload.colors = cleanColors;
+    if (appearance === "system") {
+      if (Object.keys(cleanDark).length > 0) payload.darkColors = cleanDark;
+      if (Object.keys(cleanLight).length > 0) payload.lightColors = cleanLight;
+    } else if (appearance === "light") {
+      if (Object.keys(cleanLight).length > 0) payload.lightColors = cleanLight;
+    } else {
+      if (Object.keys(cleanDark).length > 0) payload.darkColors = cleanDark;
+    }
     if (Object.keys(fonts).length > 0) payload.fonts = fonts;
     if (radius.trim()) payload.radius = radius.trim();
     if (guidelines.trim()) payload.guidelines = guidelines.trim();
@@ -157,7 +188,8 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
         type: "success",
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Network error");
+      const msg = err instanceof Error ? err.message : "Network error";
+      setError(msg);
     } finally {
       setResetting(false);
     }
@@ -178,8 +210,9 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
         <CardDescription>
           Every <code className="font-mono text-xs">flamingo:pages</code> site in{" "}
           <strong className="text-foreground">{orgName}</strong> automatically inherits these{" "}
-          <code className="font-mono text-xs">:root</code> CSS variables and base styles. Leave
-          fields blank to keep native Flamingo defaults.
+          <code className="font-mono text-xs">:root</code> CSS variables and base styles. Choose{" "}
+          <strong className="text-foreground">System</strong> to define separate Dark &amp; Light
+          palettes that follow each viewer&apos;s OS preference.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -205,7 +238,9 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="text-sm font-semibold">Live Preview — {orgName}</div>
+              <div className="text-sm font-semibold">
+                Live Preview ({activeMode === "light" ? "Light" : "Dark"}) — {orgName}
+              </div>
               <div className="text-xs opacity-75">
                 Pages using <code>var(--background)</code>, <code>var(--card)</code>, and{" "}
                 <code>var(--primary)</code> match automatically.
@@ -242,13 +277,17 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
               <span className="font-medium text-muted-foreground">Appearance</span>
               <select
                 value={appearance}
-                onChange={(e) => setAppearance(e.target.value as ThemeAppearance)}
+                onChange={(e) => {
+                  const next = e.target.value as ThemeAppearance;
+                  setAppearance(next);
+                  if (next !== "system") setPreviewMode(next);
+                }}
                 disabled={!isOrgAdmin || saving || resetting}
                 className="h-9 w-full rounded-lg border border-input bg-background/80 px-2.5 text-sm text-foreground"
               >
-                <option value="dark">Dark (Flamingo default)</option>
-                <option value="light">Light</option>
-                <option value="system">System (auto dark / light)</option>
+                <option value="system">System (default — follows viewer preference + toggle)</option>
+                <option value="dark">Dark only</option>
+                <option value="light">Light only</option>
               </select>
             </label>
             <label className="space-y-1.5 text-xs">
@@ -262,11 +301,39 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
             </label>
           </div>
 
+          {appearance === "system" && (
+            <div className="flex items-center justify-between rounded-lg border border-border/80 bg-muted/30 px-3 py-2">
+              <span className="text-xs text-muted-foreground">
+                Editing <strong className="text-foreground">{activeMode === "light" ? "Light" : "Dark"}</strong> palette
+              </span>
+              <div className="inline-flex items-center gap-1 rounded-md border border-border bg-background p-0.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={activeMode === "dark" ? "default" : "ghost"}
+                  onClick={() => setPreviewMode("dark")}
+                >
+                  <Moon className="size-3" />
+                  <span>Dark</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={activeMode === "light" ? "default" : "ghost"}
+                  onClick={() => setPreviewMode("light")}
+                >
+                  <Sun className="size-3" />
+                  <span>Light</span>
+                </Button>
+              </div>
+            </div>
+          )}
+
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {EDITABLE_COLOR_FIELDS.map((field) => {
-              const value = colors[field.key] ?? "";
+              const value = activeColors[field.key] ?? "";
               return (
-                <label key={field.key} className="space-y-1.5 text-xs">
+                <label key={`${activeMode}-${field.key}`} className="space-y-1.5 text-xs">
                   <span className="flex items-center justify-between font-medium text-muted-foreground">
                     <span>{field.label}</span>
                     <code className="font-mono text-[10px] opacity-80">{field.cssVar}</code>
@@ -279,7 +346,7 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
                     <Input
                       value={value}
                       onChange={(e) =>
-                        setColors((prev) => ({ ...prev, [field.key]: e.target.value }))
+                        setActiveColors((prev) => ({ ...prev, [field.key]: e.target.value }))
                       }
                       placeholder={field.placeholder}
                       disabled={!isOrgAdmin || saving || resetting}

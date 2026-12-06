@@ -3989,7 +3989,7 @@ match /approvals/{approvalId} {
       // Regular member can read org theme...
       const memberRead = await callMcp(memberTok.access_token, "org_theme_get", {});
       expect(memberRead.isError).toBe(false);
-      expect(memberRead.payload).toMatchObject({ customized: false, appearance: "dark" });
+      expect(memberRead.payload).toMatchObject({ customized: false, appearance: "system" });
 
       // ...but is rejected when trying to update org styling (even if token carried org:manage).
       const memberWrite = await callMcp(memberTok.access_token, "org_theme_set", {
@@ -4037,7 +4037,7 @@ match /approvals/{approvalId} {
       // 5. Org admin resets back to native Flamingo default; ETag advances monotonically.
       const reset = await callMcp(adminTok.access_token, "org_theme_set", { theme: null });
       expect(reset.isError).toBe(false);
-      expect(reset.payload).toMatchObject({ customized: false, appearance: "dark" });
+      expect(reset.payload).toMatchObject({ customized: false, appearance: "system" });
       const afterReset = await fetchPage("/");
       expect(afterReset.etag).not.toBe(initial.etag);
       expect(afterReset.etag).not.toBe(customized.etag);
@@ -4081,7 +4081,7 @@ match /approvals/{approvalId} {
         headers: { Cookie: memberCookie },
       });
       expect(memberGet.status).toBe(200);
-      expect(await memberGet.json()).toMatchObject({ customized: false, appearance: "dark" });
+      expect(await memberGet.json()).toMatchObject({ customized: false, appearance: "system" });
 
       const memberPut = await SELF.fetch(`${APP_ORIGIN}/api/console/org/theme`, {
         method: "PUT",
@@ -4104,7 +4104,7 @@ match /approvals/{approvalId} {
         headers: { Cookie: adminCookie, Origin: APP_ORIGIN },
       });
       expect(adminDel.status).toBe(200);
-      expect(await adminDel.json()).toMatchObject({ customized: false, appearance: "dark" });
+      expect(await adminDel.json()).toMatchObject({ customized: false, appearance: "system" });
     } finally {
       restoreBouncer();
     }

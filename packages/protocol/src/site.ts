@@ -17,6 +17,10 @@ export const SITE_LOCATION_MESSAGE = "flamingo:location";
 export const SITE_UNLOAD_MESSAGE = "flamingo:unload";
 /** Sent by a sandboxed page asking to open a link outside the site (the shell asks the viewer first). */
 export const SITE_OPEN_LINK_MESSAGE = "flamingo:open-link";
+/** Sent by a sandboxed page's head bootstrap so the shell can immediately push viewer preferences. */
+export const SITE_READY_MESSAGE = "flamingo:ready";
+/** Sent by the shell to override (or reset to system) a page's light/dark appearance live. */
+export const SITE_APPEARANCE_MESSAGE = "flamingo:appearance";
 /** Bidirectional `postMessage` types between the sandboxed comments overlay and the trusted shell. */
 export const SITE_COMMENTS_READY_MESSAGE = "flamingo:comments-ready";
 export const SITE_COMMENTS_NEW_MESSAGE = "flamingo:comments-new";

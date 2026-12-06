@@ -1,4 +1,4 @@
-import type { PresenceViewer } from "@flamingo/protocol";
+import type { PresenceViewer, ThemeAppearance } from "@flamingo/protocol";
 
 /**
  * The Flamingo top bar of a hosted site's shell: a link back to the console, the database, and
@@ -110,9 +110,25 @@ const STYLE = `
     cursor: pointer;
     transition: background 120ms ease, border-color 120ms ease;
   }
-  .presence-btn:hover {
+  .presence-btn:hover,
+  .theme-btn:hover {
     background: rgba(255, 255, 255, 0.1);
     border-color: rgba(255, 255, 255, 0.2);
+  }
+  .theme-btn {
+    all: unset;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #d4d6e4;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 120ms ease, border-color 120ms ease;
   }
   .avatars {
     display: inline-flex;
@@ -241,6 +257,8 @@ type PresenceStatus = "connecting" | "live" | "offline";
 export interface ChromeHandle {
   /** The page path changed: re-announce presence. */
   pageChanged(): void;
+  /** Reflect an updated appearance preference on the toggle button. */
+  setAppearance?(appearance: ThemeAppearance): void;
 }
 
 function colorForId(id: string | null): string {
@@ -266,7 +284,13 @@ function avatar(viewer: PresenceViewer): HTMLSpanElement {
   return av;
 }
 
-export function mountChrome(opts: { databaseName: string; databaseId: string; realtimeUrl: string }): ChromeHandle {
+export function mountChrome(opts: {
+  databaseName: string;
+  databaseId: string;
+  realtimeUrl: string;
+  appearancePreference?: ThemeAppearance;
+  onToggleAppearance?: () => void;
+}): ChromeHandle {
   document.documentElement.style.setProperty("--flamingo-chrome-height", `${CHROME_HEIGHT_PX}px`);
 
   const host = document.createElement("flamingo-chrome");
@@ -290,6 +314,24 @@ export function mountChrome(opts: { databaseName: string; databaseId: string; re
   const right = el("div", "right");
   const actionsSlot = document.createElement("slot");
   actionsSlot.name = "actions";
+  let themeBtn: HTMLButtonElement | null = null;
+  const renderThemeBtn = (mode: ThemeAppearance) => {
+    if (!themeBtn) return;
+    const icon = mode === "light" ? "☀" : mode === "dark" ? "☾" : "◐";
+    const text = mode === "light" ? "Light" : mode === "dark" ? "Dark" : "Auto";
+    themeBtn.textContent = `${icon} ${text}`;
+    themeBtn.title = `Theme: ${text} (click to switch)`;
+    themeBtn.setAttribute("aria-label", `Switch theme (current: ${text})`);
+  };
+  if (opts.onToggleAppearance) {
+    themeBtn = el("button", "theme-btn");
+    themeBtn.type = "button";
+    renderThemeBtn(opts.appearancePreference ?? "system");
+    themeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      opts.onToggleAppearance!();
+    });
+  }
   const presenceBtn = el("button", "presence-btn");
   presenceBtn.type = "button";
   presenceBtn.setAttribute("aria-haspopup", "true");
@@ -299,7 +341,7 @@ export function mountChrome(opts: { databaseName: string; databaseId: string; re
   const labelEl = el("span", "label", "Presence…");
   presenceBtn.append(dot, avatarsEl, labelEl);
   const popover = el("div", "popover");
-  right.append(actionsSlot, presenceBtn, popover);
+  right.append(actionsSlot, ...(themeBtn ? [themeBtn] : []), presenceBtn, popover);
   bar.append(left, right);
   shadow.append(style, bar);
   document.body.prepend(host);
@@ -423,5 +465,5 @@ export function mountChrome(opts: { databaseName: string; databaseId: string; re
   });
   connect();
 
-  return { pageChanged: sendPresence };
+  return { pageChanged: sendPresence, setAppearance: renderThemeBtn };
 }

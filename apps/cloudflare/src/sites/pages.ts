@@ -2,9 +2,12 @@ import {
   doNames,
   renderShellThemeHeadMarkup,
   renderSiteThemeHeadMarkup,
+  resolveOrgTheme,
   resolveShellBackgroundCss,
+  SITE_APPEARANCE_MESSAGE,
   SITE_LOCATION_MESSAGE,
   SITE_OPEN_LINK_MESSAGE,
+  SITE_READY_MESSAGE,
   SITE_UNLOAD_MESSAGE,
   toFlamingoError,
   type AuthContext,
@@ -110,6 +113,9 @@ async function serveShell(
         .getSiteContext(auth)
         .catch(() => ({ addons: { comments: true }, agents: [], currentUser: null }))
     : null;
+  const themeMode: PageThemeMode = page.themeMode ?? "inherit";
+  const resolvedTheme =
+    themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
   const config: ShellConfig = {
     tenantId: site.tenantId,
     databaseId: site.databaseId,
@@ -117,6 +123,7 @@ async function serveShell(
     viewer: viewerOf(auth, session?.name ?? null),
     viewerIsOwner: Boolean(siteCtx?.currentUser?.isOwner),
     chrome: !page.hideChrome && !previewHideChrome,
+    ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
     comments: Boolean(page.commentsEnabled) && !previewHideChrome,
     agents: siteCtx?.agents ?? [],
     siteBase,
@@ -127,7 +134,6 @@ async function serveShell(
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Content-Security-Policy", shellCsp(url, env));
   headers.set("X-Content-Type-Options", "nosniff");
-  const themeMode: PageThemeMode = page.themeMode ?? "inherit";
   const shellBg = resolveShellBackgroundCss(themeState.record, themeMode);
   const shellThemeMarkup = renderShellThemeHeadMarkup(themeState.record, themeMode);
   return new Response(
@@ -152,7 +158,9 @@ export function renderShell(
 ): string {
   const title = escapeHtml(config.databaseName);
   const lightRule = shellBg.lightBackground
-    ? `@media (prefers-color-scheme: light) { html, body { background: ${shellBg.lightBackground}; } }\n`
+    ? `@media (prefers-color-scheme: light) { html:not([data-flamingo-appearance="dark"]), html:not([data-flamingo-appearance="dark"]) body { background: ${shellBg.lightBackground}; } }\n` +
+      `html[data-flamingo-appearance="light"], html[data-flamingo-appearance="light"] body { background: ${shellBg.lightBackground}; }\n` +
+      `html[data-flamingo-appearance="dark"], html[data-flamingo-appearance="dark"] body { background: ${shellBg.background}; }\n`
     : "";
   return `<!doctype html>
 <html lang="en">
@@ -268,6 +276,17 @@ export function injectSandboxBootstrap(
   }
   const shellOrigin = new URL(location.href).origin;
   const send = (message) => parent.postMessage({ ...message, sandboxBase: SANDBOX_BASE }, shellOrigin);
+  addEventListener("message", (event) => {
+    if (event.source !== parent || event.origin !== shellOrigin) return;
+    const msg = event.data;
+    if (!msg || msg.sandboxBase !== SANDBOX_BASE || msg.type !== ${JSON.stringify(SITE_APPEARANCE_MESSAGE)}) return;
+    if (msg.appearance === "dark" || msg.appearance === "light") {
+      document.documentElement.dataset.flamingoAppearance = msg.appearance;
+    } else {
+      delete document.documentElement.dataset.flamingoAppearance;
+    }
+  });
+  send({ type: ${JSON.stringify(SITE_READY_MESSAGE)} });
   const report = () =>
     send({ type: ${JSON.stringify(SITE_LOCATION_MESSAGE)}, path: route(), search: location.search, hash: location.hash, title: document.title });
   for (const method of ["pushState", "replaceState"]) {

@@ -2,10 +2,12 @@ import { newMessagePortRpcSession, newWebSocketRpcSession, RpcTarget, type RpcSt
 import { HttpTransport, throwHttpError } from "@flamingo/client";
 import {
   FlamingoError,
+  SITE_APPEARANCE_MESSAGE,
   SITE_CONNECT_MESSAGE,
   API_CONNECTED_MESSAGE,
   SITE_LOCATION_MESSAGE,
   SITE_OPEN_LINK_MESSAGE,
+  SITE_READY_MESSAGE,
   SITE_UNLOAD_MESSAGE,
   toFlamingoError,
   type FlamingoRpcRootApi,
@@ -16,6 +18,7 @@ import {
   type SiteDatabaseRpcApi,
   type SiteInfo,
   type SiteSubscription,
+  type ThemeAppearance,
 } from "@flamingo/protocol";
 import {
   SANDBOX_EXPIRED_MESSAGE,
@@ -220,8 +223,75 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
   }
 }
 
+const APPEARANCE_STORAGE_KEY = "flamingo:appearance";
+
+function readAppearancePreference(): ThemeAppearance {
+  try {
+    const raw = localStorage.getItem(APPEARANCE_STORAGE_KEY);
+    if (raw === "dark" || raw === "light" || raw === "system") return raw;
+  } catch {
+    // Ignore storage failures.
+  }
+  return "system";
+}
+
+function saveAppearancePreference(next: ThemeAppearance): void {
+  try {
+    if (next === "system") localStorage.removeItem(APPEARANCE_STORAGE_KEY);
+    else localStorage.setItem(APPEARANCE_STORAGE_KEY, next);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+function nextAppearance(current: ThemeAppearance): ThemeAppearance {
+  const prefersLight = typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: light)").matches;
+  if (current === "system") return prefersLight ? "dark" : "light";
+  if (current === (prefersLight ? "dark" : "light")) return prefersLight ? "light" : "dark";
+  return "system";
+}
+
+const canToggleAppearance = config.appearance === "system";
+let appearancePref: ThemeAppearance = canToggleAppearance ? readAppearancePreference() : "system";
+
+function applyShellAppearance(pref: ThemeAppearance): void {
+  if (!canToggleAppearance) return;
+  if (pref === "dark" || pref === "light") {
+    document.documentElement.dataset.flamingoAppearance = pref;
+  } else {
+    delete document.documentElement.dataset.flamingoAppearance;
+  }
+}
+
+function pushFrameAppearance(pref: ThemeAppearance): void {
+  if (!canToggleAppearance || !frame.contentWindow) return;
+  frame.contentWindow.postMessage(
+    { type: SITE_APPEARANCE_MESSAGE, sandboxBase: config.sandboxBase, appearance: pref },
+    "*",
+  );
+}
+
+applyShellAppearance(appearancePref);
+frame.addEventListener("load", () => pushFrameAppearance(appearancePref));
+
 const chrome: ChromeHandle | null = config.chrome
-  ? mountChrome({ databaseName: config.databaseName, databaseId: config.databaseId, realtimeUrl: config.realtimeUrl })
+  ? mountChrome({
+      databaseName: config.databaseName,
+      databaseId: config.databaseId,
+      realtimeUrl: config.realtimeUrl,
+      ...(canToggleAppearance
+        ? {
+            appearancePreference: appearancePref,
+            onToggleAppearance: () => {
+              appearancePref = nextAppearance(appearancePref);
+              saveAppearancePreference(appearancePref);
+              applyShellAppearance(appearancePref);
+              pushFrameAppearance(appearancePref);
+              chrome?.setAppearance?.(appearancePref);
+            },
+          }
+        : {}),
+    })
   : null;
 
 const comments: CommentsShellHandle | null = config.comments
@@ -266,6 +336,9 @@ window.addEventListener("message", (event) => {
   // that replaced it in the frame (another site, another token) gets no bridge.
   if (message?.sandboxBase !== config.sandboxBase) return;
   switch (message.type) {
+    case SITE_READY_MESSAGE:
+      pushFrameAppearance(appearancePref);
+      break;
     case SITE_CONNECT_MESSAGE:
       if (event.ports[0]) connectPage(event.ports[0]);
       break;

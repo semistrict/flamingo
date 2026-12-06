@@ -272,7 +272,7 @@ export function googleFontsUrlForTheme(theme: OrgThemeInput | null): string | nu
 /** Resolve an optional `OrgThemeRecord` against Flamingo's built-in defaults. */
 export function resolveOrgTheme(record: OrgThemeRecord | null): ResolvedOrgTheme {
   const config = record?.theme ?? null;
-  const appearance: ThemeAppearance = config?.appearance ?? "dark";
+  const appearance: ThemeAppearance = config?.appearance ?? "system";
   return {
     customized: record !== null,
     version: record?.version ?? 0,
@@ -298,11 +298,15 @@ export const SITE_THEME_BASE_CSS =
   "code,kbd,pre,samp{font-family:var(--font-mono)}" +
   ":where(:focus-visible){outline:2px solid var(--ring);outline-offset:2px}";
 
-function formatRootRule(colorScheme: "dark" | "light", variables: Record<string, string>): string {
+function formatRootRule(
+  colorScheme: "dark" | "light",
+  variables: Record<string, string>,
+  selector = ":root",
+): string {
   const decls = Object.entries(variables)
     .map(([k, v]) => `${k}:${v};`)
     .join("");
-  return `:root{color-scheme:${colorScheme};${decls}}`;
+  return `${selector}{color-scheme:${colorScheme};${decls}}`;
 }
 
 /** Neutralize any accidental `</style` sequence before embedding CSS inside a `<style>` element. */
@@ -318,10 +322,15 @@ export function renderSiteThemeCss(record: OrgThemeRecord | null, mode: PageThem
   let css: string;
   if (resolved.appearance === "light") {
     css = `${formatRootRule("light", resolved.variables.light)}${SITE_THEME_BASE_CSS}`;
-  } else if (resolved.appearance === "system") {
-    css = `${formatRootRule("dark", resolved.variables.dark)}@media (prefers-color-scheme: light){${formatRootRule("light", resolved.variables.light)}}${SITE_THEME_BASE_CSS}`;
-  } else {
+  } else if (resolved.appearance === "dark") {
     css = `${formatRootRule("dark", resolved.variables.dark)}${SITE_THEME_BASE_CSS}`;
+  } else {
+    css =
+      formatRootRule("dark", resolved.variables.dark) +
+      `@media (prefers-color-scheme: light){${formatRootRule("light", resolved.variables.light, ':root:not([data-flamingo-appearance="dark"])')}}` +
+      formatRootRule("light", resolved.variables.light, ':root[data-flamingo-appearance="light"]') +
+      formatRootRule("dark", resolved.variables.dark, ':root[data-flamingo-appearance="dark"]') +
+      SITE_THEME_BASE_CSS;
   }
   const customCss = effectiveRecord?.theme.customCss?.trim();
   if (customCss) {
@@ -356,10 +365,14 @@ export function renderShellThemeHeadMarkup(record: OrgThemeRecord | null, mode: 
   let css: string;
   if (resolved.appearance === "light") {
     css = formatRootRule("light", resolved.variables.light);
-  } else if (resolved.appearance === "system") {
-    css = `${formatRootRule("dark", resolved.variables.dark)}@media (prefers-color-scheme: light){${formatRootRule("light", resolved.variables.light)}}`;
-  } else {
+  } else if (resolved.appearance === "dark") {
     css = formatRootRule("dark", resolved.variables.dark);
+  } else {
+    css =
+      formatRootRule("dark", resolved.variables.dark) +
+      `@media (prefers-color-scheme: light){${formatRootRule("light", resolved.variables.light, ':root:not([data-flamingo-appearance="dark"])')}}` +
+      formatRootRule("light", resolved.variables.light, ':root[data-flamingo-appearance="light"]') +
+      formatRootRule("dark", resolved.variables.dark, ':root[data-flamingo-appearance="dark"]');
   }
   const fontsUrl = googleFontsUrlForTheme(effectiveRecord?.theme ?? null);
   const parts: string[] = [];
