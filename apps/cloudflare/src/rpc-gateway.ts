@@ -500,7 +500,7 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
   create(
     collection: string,
     data: Record<string, unknown>,
-    opts?: { id?: string; idempotencyKey?: string },
+    opts?: { id?: string; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     return rpcGuard(async () => {
       this.#assertWritable(collection);
@@ -511,7 +511,7 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
   update(
     path: string,
     patch: Record<string, unknown>,
-    opts?: { ifVersion?: number; idempotencyKey?: string },
+    opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     return rpcGuard(async () => {
       this.#assertWritable(path);
@@ -521,8 +521,8 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
 
   delete(
     path: string,
-    opts?: { ifVersion?: number; idempotencyKey?: string },
-  ): Promise<{ deleted: true; path: string }> {
+    opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
+  ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
     return rpcGuard(async () => {
       this.#assertWritable(path);
       return this.#db.delete(path, opts);
@@ -542,7 +542,10 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
     });
   }
 
-  batch(operations: BatchOperation[], opts?: { idempotencyKey?: string }): Promise<{ results: unknown[] }> {
+  batch(
+    operations: BatchOperation[],
+    opts?: { idempotencyKey?: string; clientMutationId?: string },
+  ): Promise<{ results: unknown[]; commitSeq?: number }> {
     return rpcGuard(async () => {
       for (const op of operations) {
         this.#assertWritable(op.op === "create" ? op.collection : op.path);
