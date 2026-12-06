@@ -10,6 +10,9 @@
     "test:e2e": "pnpm --filter @flamingo/e2e run test",
     "test:all": "pnpm run test && pnpm run test:e2e",
     "dev:cf": "pnpm --filter @flamingo/cloudflare dev",
+    "cluster:up": "docker compose -f deploy/workerd/compose.yaml up -d --build",
+    "cluster:down": "docker compose -f deploy/workerd/compose.yaml down",
+    "cluster:test": "node deploy/workerd/smoke-test.mjs",
     "build:cli": "pnpm --filter @flamingo/cli build:bin"
   },
   "devDependencies": {

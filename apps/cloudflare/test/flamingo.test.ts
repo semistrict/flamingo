@@ -2951,6 +2951,121 @@ match /approvals/{approvalId} {
     }
   });
 
+  it("links static agents created in a personal workspace to the creator's personal workspace", async () => {
+    const appOrigin = APP_ORIGIN;
+    const userSub = "usr_personal_agent_owner";
+    fakeBouncer.reset();
+    const restoreFetch = fakeBouncer.install();
+
+    try {
+      const idToken = fakeBouncer.signIdToken({
+        sub: userSub,
+        name: "Personal Owner",
+        preferred_username: "powner",
+      });
+      const sessionCookie = await fakeBouncer.signIn({
+        id_token: idToken,
+        refresh_token: "bnc_personal_refresh",
+      });
+
+      const meRes = await SELF.fetch(`${appOrigin}/auth/me`, {
+        headers: { Cookie: sessionCookie },
+      });
+      expect(meRes.status).toBe(200);
+      const meBody = (await meRes.json()) as {
+        user: { id: string };
+        org: { orgId: string };
+      };
+      const personalOrgId = meBody.org.orgId;
+
+      const createDbRes = await SELF.fetch(`${appOrigin}/api/console/databases`, {
+        method: "POST",
+        headers: { Cookie: sessionCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "personal-db" }),
+      });
+      expect(createDbRes.status).toBe(201);
+      const createdDb = (await createDbRes.json()) as { id: string; name: string };
+
+      const clientId = "cli_personal_agent_1";
+      fakeBouncer.onApi("POST", "/api/v1/clients", (call) => {
+        const body = call.body as Record<string, unknown>;
+        expect(body.org_id).toBeUndefined();
+        expect(body.metadata).toEqual({
+          flamingo_org_id: personalOrgId,
+          flamingo_owner_id: meBody.user.id,
+        });
+        return Response.json(
+          {
+            object: "oauth_client",
+            client_id: clientId,
+            registration_type: "static",
+            app_id: appOrigin,
+            org_id: null,
+            client_name: "personal-bot",
+            client_type: "confidential",
+            token_endpoint_auth_method: "client_secret_post",
+            client_secret_prefix: "bcs_pers",
+            client_secret: "bcs_personal_secret",
+            redirect_uris: [],
+            grant_types: ["client_credentials"],
+            response_types: [],
+            scopes: body.scopes,
+            scope: (body.scopes as string[]).join(" "),
+            allowed_resources: body.allowed_resources ?? [],
+            role: "member",
+            roles: ["member"],
+            permissions: body.permissions,
+            agent_name: "personal-bot",
+            agent_kind: "coding",
+            metadata: body.metadata ?? {},
+            created_at: Date.now(),
+            updated_at: Date.now(),
+          },
+          { status: 201 },
+        );
+      });
+
+      const agentToken = fakeBouncer.issueOpaqueAccessToken({
+        sub: `agt_${clientId}`,
+        client_id: clientId,
+        actor_type: "agent",
+        agent_name: "personal-bot",
+        agent_kind: "coding",
+        role: "member",
+        roles: ["member"],
+        scope: "org:read data:read",
+        permissions: ["org:read", "data:read"],
+      });
+      fakeBouncer.agentTokens = {
+        access_token: agentToken,
+        token_type: "Bearer",
+        expires_in: 3600,
+        scope: "org:read data:read",
+      };
+
+      const regRes = await SELF.fetch(`${appOrigin}/api/console/agents`, {
+        method: "POST",
+        headers: { Cookie: sessionCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "personal-bot", kind: "coding", scopes: ["*"] }),
+      });
+      expect(regRes.status).toBe(201);
+
+      const agentMeRes = await SELF.fetch(`${appOrigin}/auth/me`, {
+        headers: { Authorization: `Bearer ${agentToken}` },
+      });
+      expect(agentMeRes.status).toBe(200);
+      const agentMeBody = (await agentMeRes.json()) as {
+        user: { id: string; principalType: string };
+        org: { orgId: string; databases: Array<{ id: string; name: string }> };
+      };
+      expect(agentMeBody.user.principalType).toBe("agent");
+      expect(agentMeBody.org.orgId).toBe(personalOrgId);
+      expect(agentMeBody.org.databases.map((d) => d.id)).toContain(createdDb.id);
+    } finally {
+      restoreFetch();
+    }
+  });
+
   it("refreshes Bouncer browser sessions only where the response carries the new cookie, and switches organizations", async () => {
     const appOrigin = APP_ORIGIN;
     const sub = "usr_session_a";

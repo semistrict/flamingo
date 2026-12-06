@@ -82,12 +82,36 @@ export function isBouncerAppAdmin(claims: BouncerClaims): boolean {
   return claims.app_role === "admin";
 }
 
+function parseOptionalBool(raw: string | undefined): boolean | undefined {
+  const v = raw?.trim().toLowerCase();
+  if (v === "true") return true;
+  if (v === "false") return false;
+  return undefined;
+}
+
+function resolveAppOrigin(env: Env, requestOrOrigin: Request | string): string {
+  const configured = env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "");
+  if (configured) return configured;
+  return typeof requestOrOrigin === "string"
+    ? requestOrOrigin.trim().replace(/\/+$/, "")
+    : new URL(requestOrOrigin.url).origin;
+}
+
+function isPrivateAppOrigin(origin: string, explicit: boolean | undefined): boolean {
+  if (explicit !== undefined) return explicit;
+  const parsed = new URL(origin);
+  return !(parsed.protocol === "https:" && parsed.port === "");
+}
+
 const clientCache = new Map<string, BouncerClient>();
 
 /**
  * Memoized `@bouncer/client` web-app client for Flamingo served at `origin`. Flamingo's policy
  * (admins, orgs, roles, ...) is sealed into `/.well-known/bouncer.json`; the ML-DSA-65 origin key
  * from `BOUNCER_ORIGIN_SEED` signs every token request and seals the browser session cookie.
+ *
+ * Non-default-HTTPS origins (e.g. `http://localhost:8787`) or deployments with
+ * `BOUNCER_PRIVATE_APP=true` register themselves directly with Bouncer as private apps.
  */
 export function getBouncerClient(env: Env, origin: string): BouncerClient {
   const seed = env.BOUNCER_ORIGIN_SEED?.trim();
@@ -96,14 +120,18 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
       hint: "Generate a seed with generateOriginKeyPair() from @bouncer/client and set it as the BOUNCER_ORIGIN_SEED secret.",
     });
   }
+  const resolvedOrigin = resolveAppOrigin(env, origin);
   const issuer = getBouncerIssuerUrl(env);
   const admins = getBouncerAdmins(env);
   const orgs = env.BOUNCER_ORGS !== "false";
-  const cacheKey = JSON.stringify([issuer, origin, admins, orgs, seed]);
+  const privateApp = parseOptionalBool(env.BOUNCER_PRIVATE_APP);
+  const insecureHttp = env.BOUNCER_INSECURE_HTTP?.trim().toLowerCase() === "true";
+  const effectivePrivate = isPrivateAppOrigin(resolvedOrigin, privateApp);
+  const cacheKey = JSON.stringify([issuer, resolvedOrigin, admins, orgs, seed, privateApp, insecureHttp]);
   let client = clientCache.get(cacheKey);
   if (!client) {
     client = new BouncerClient({
-      origin,
+      origin: resolvedOrigin,
       issuer,
       originKey: { seed },
       name: "Flamingo",
@@ -116,12 +144,19 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
       // CLIs sign in with device login under Flamingo's origin (docs/auth-and-sessions.md).
       nativeClients: true,
       offlineAccess: true,
-      web: {
-        protectedResource: {
-          resource: `${origin}/mcp`,
-          scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES],
-        },
-      },
+      ...(privateApp !== undefined ? { privateApp } : {}),
+      ...(insecureHttp ? { insecureHttp: true } : {}),
+      // Private apps cannot serve RFC 9728 protected-resource metadata.
+      ...(!effectivePrivate
+        ? {
+            web: {
+              protectedResource: {
+                resource: `${resolvedOrigin}/mcp`,
+                scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES],
+              },
+            },
+          }
+        : {}),
     });
     clientCache.set(cacheKey, client);
   }
@@ -220,7 +255,7 @@ async function inFlamingoEnvelope(response: Response): Promise<Response> {
 export async function handleBouncerRequest(request: Request, env: Env): Promise<Response | null> {
   const response = await bouncerAuth(
     "Bouncer sign-in",
-    getBouncerClient(env, new URL(request.url).origin).handleRequest(request),
+    getBouncerClient(env, resolveAppOrigin(env, request)).handleRequest(request),
   );
   if (!response || response.status < 400) return response;
   return inFlamingoEnvelope(response);
@@ -239,7 +274,7 @@ export async function readBouncerSession(
 ): Promise<BrowserSession> {
   const { user, setCookie } = await bouncerAuth(
     "Bouncer session",
-    getBouncerClient(env, new URL(request.url).origin).getSession(request, options),
+    getBouncerClient(env, resolveAppOrigin(env, request)).getSession(request, options),
   );
   if (!user) return { session: null, setCookie };
   const session = await bouncerIdentity(getBouncerIssuerUrl(env), user);
@@ -272,13 +307,18 @@ export async function verifyBouncerAccessToken(
   accessToken: string,
   expectedResource: string,
 ): Promise<BouncerAccessTokenClaims> {
-  if (!expectedResource) {
+  const origin = expectedResource
+    ? new URL(expectedResource).origin
+    : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") ?? "";
+  if (!origin) {
     throw new FlamingoError("UNAUTHENTICATED", "Expected resource URI is required to verify access token.");
   }
-  const client = getBouncerClient(env, new URL(expectedResource).origin);
+  const client = getBouncerClient(env, origin);
   return bouncerAuth(
     "Bouncer access token",
-    client.verifyAccessToken(accessToken, { resource: expectedResource }),
+    client.privateApp
+      ? client.verifyAccessToken(accessToken)
+      : client.verifyAccessToken(accessToken, { resource: expectedResource }),
   );
 }
 
@@ -425,14 +465,25 @@ export async function syncBouncerAccessTokenToDos(
     : `agt_${(await sha256Hex(`${issuer}|${claims.sub}`)).slice(0, 20)}`;
 
   const { orgId: bouncerOrgId, orgName, roles: bouncerRoles } = claimsToUser(claims);
-  const orgId = await deriveOrgId(issuer, bouncerOrgId ? `org|${bouncerOrgId}` : `agent|${claims.sub}`);
+  // Personal-workspace static agents have no Bouncer `org_id`; link them to their creator's
+  // personal workspace via the agent's `UserDO` org links when registered through Flamingo.
+  let linkedPersonalOrgId: string | null = null;
+  if (!bouncerOrgId) {
+    const links = await env.USER_DO.getByName(doNames.user(principalId)).listOrgs();
+    linkedPersonalOrgId = links[0]?.orgId ?? null;
+  }
+  const orgId =
+    linkedPersonalOrgId ??
+    (await deriveOrgId(issuer, bouncerOrgId ? `org|${bouncerOrgId}` : `agent|${claims.sub}`));
   const roles = [...new Set(["agent", ...bouncerRoles])];
 
-  await env.ORG_DO.getByName(doNames.org(orgId)).initOrg({
-    orgId,
-    name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
-    opsLimit: 250_000,
-  });
+  if (!linkedPersonalOrgId) {
+    await env.ORG_DO.getByName(doNames.org(orgId)).initOrg({
+      orgId,
+      name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
+      opsLimit: 250_000,
+    });
+  }
   await env.MEMBER_DO.getByName(doNames.member(orgId, principalId)).upsertMember({
     orgId,
     principalId,
@@ -491,7 +542,15 @@ export async function listBouncerClients(
 ): Promise<{ clients: BouncerOAuthClient[]; error?: string }> {
   try {
     const client = getBouncerClient(env, origin);
-    return { clients: await client.listClients(session.bouncerOrgId ?? undefined, actingFor(session)) };
+    const all = await client.listClients(session.bouncerOrgId ?? undefined, actingFor(session));
+    if (session.bouncerOrgId) return { clients: all };
+    return {
+      clients: all.filter((c) => {
+        if (c.org_id) return false;
+        const ownerOrg = c.metadata?.flamingo_org_id ?? c.metadata?.flamingo_tenant_id;
+        return !ownerOrg || ownerOrg === session.orgId;
+      }),
+    };
   } catch (err) {
     return { clients: [], error: errorMessage(err, "Unable to load Bouncer clients.") };
   }
@@ -513,16 +572,23 @@ export async function createBouncerAgentClient(
       ? [...FLAMINGO_MCP_SCOPES]
       : input.scopes;
   const client = getBouncerClient(env, origin);
-  return bouncerApi(
+  const created = await bouncerApi(
     client.createClient(
       {
         client_name: input.name,
         client_type: "confidential",
         token_endpoint_auth_method: "client_secret_post",
-        ...(session.bouncerOrgId ? { org_id: session.bouncerOrgId } : {}),
+        ...(session.bouncerOrgId
+          ? { org_id: session.bouncerOrgId }
+          : {
+              metadata: {
+                flamingo_org_id: session.orgId,
+                flamingo_owner_id: session.userId,
+              },
+            }),
         grant_types: ["client_credentials"],
         scopes,
-        allowed_resources: [`${origin}/mcp`, origin],
+        ...(!client.privateApp ? { allowed_resources: [`${client.origin}/mcp`, client.origin] } : {}),
         role: "member",
         roles: ["member"],
         permissions: scopes,
@@ -532,6 +598,22 @@ export async function createBouncerAgentClient(
       actingFor(session),
     ),
   );
+  // Link personal-workspace static agents to the creator's personal workspace so `/mcp` and
+  // `/rpc` calls resolve into the same workspace instead of an isolated empty org.
+  if (!session.bouncerOrgId) {
+    const agentPrincipalId = `agt_${created.client_id}`;
+    await Promise.all([
+      env.USER_DO.getByName(doNames.user(agentPrincipalId)).linkOrg(session.orgId),
+      env.MEMBER_DO.getByName(doNames.member(session.orgId, agentPrincipalId)).upsertMember({
+        orgId: session.orgId,
+        principalId: agentPrincipalId,
+        principalType: "agent",
+        roles: ["agent", "member"],
+        dbGrants: ["*"],
+      }),
+    ]);
+  }
+  return created;
 }
 
 /** Permanently delete a static agent client in Bouncer. */
@@ -541,7 +623,13 @@ export async function deleteBouncerAgentClient(
   session: FlamingoSession,
   clientId: string,
 ): Promise<{ deleted: true; client_id: string }> {
-  return bouncerApi(getBouncerClient(env, origin).deleteClient(clientId, actingFor(session)));
+  const result = await bouncerApi(getBouncerClient(env, origin).deleteClient(clientId, actingFor(session)));
+  if (!session.bouncerOrgId) {
+    await env.USER_DO.getByName(doNames.user(`agt_${clientId}`))
+      .unlinkOrg(session.orgId)
+      .catch(() => {});
+  }
+  return result;
 }
 
 /** Exchange Bouncer `client_credentials` for a verified ML-DSA-65 `at+jwt` bearer token bound to `${origin}/mcp`. */
@@ -555,13 +643,13 @@ export async function mintBouncerAgentToken(
   },
 ): Promise<AgentTokenGrant> {
   const client = getBouncerClient(env, origin);
-  const resource = `${origin}/mcp`;
+  const resource = client.privateApp ? await client.getClientId() : `${client.origin}/mcp`;
   const grant = await bouncerAuth(
     "Bouncer client_credentials token exchange failed",
     client.getClientCredentialsToken({
       clientId: input.clientId,
       clientSecret: input.clientSecret,
-      resource,
+      ...(!client.privateApp ? { resource } : {}),
       ...(input.scope ? { scope: input.scope } : {}),
       // Agent clients are registered with `token_endpoint_auth_method: "client_secret_post"`.
       authMethod: "client_secret_post",

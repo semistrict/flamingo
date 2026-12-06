@@ -21,8 +21,8 @@ importers:
         specifier: ^1.9.0
         version: 1.9.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@bouncer/client':
-        specifier: ^0.6.0
-        version: 0.6.0
+        specifier: ^0.7.0
+        version: 0.7.0
       '@cloudflare/puppeteer':
         specifier: ^2.0.1
         version: 2.0.1
@@ -577,8 +577,8 @@ packages:
       '@types/react':
         optional: true
 
-  '@bouncer/client@0.6.0':
-    resolution: {integrity: sha512-tpUwgMbz3sIWR5JljJprujNalqTEaYwixEuZa0YRlIFW4FCfBXKDmf2FUplhNdIWPFzcXuRfh9G/Dli735cqJw==}
+  '@bouncer/client@0.7.0':
+    resolution: {integrity: sha512-J52nc4OPuDwe/40j/W1yqM5x4Evpd1eL2sTIANVA6bA/cQjdMh2OTkFzjhtwIJwNBamPUPGmSKaKvKSRKiGKaA==}
 
   '@cfworker/json-schema@4.1.8':
     resolution: {integrity: sha512-VwbbNDbsYFimYnp9xSdm37HwWj8EAomlWWdPB37wzxUF6CREMB5jXvJB2+/EwLiOVmbyotefzWekLWCwVhMM8Q==}
@@ -3350,7 +3350,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.3
 
-  '@bouncer/client@0.6.0':
+  '@bouncer/client@0.7.0':
     dependencies:
       '@noble/post-quantum': 0.7.1
 
