@@ -109,7 +109,7 @@ describe("@flamingo/mcp", () => {
     });
   });
 
-  it("checks the caller's role before its arguments, and reports invalid arguments as the canonical error envelope", async () => {
+  it("checks the caller's role before its arguments, reports invalid arguments as the canonical error envelope, and meters every call", async () => {
     const orgEncryptionSet = vi.fn<FlamingoBackend["orgEncryptionSet"]>();
     const recordToolCall = vi.fn(async () => {});
     const call = async (admin: boolean, keyArn: string) => {
@@ -136,7 +136,11 @@ describe("@flamingo/mcp", () => {
       body: { error: { code: "INVALID_QUERY", message: expect.stringContaining("Expected a KMS key ARN"), hint: expect.any(String) } },
     });
     expect(orgEncryptionSet).not.toHaveBeenCalled();
-    expect(recordToolCall).not.toHaveBeenCalled();
+    // Every /mcp invocation counts, refused ones too (attributed to no database: none was validated).
+    expect(recordToolCall.mock.calls).toEqual([
+      [testAuth(), "org_encryption_set", undefined],
+      [testAuth(), "org_encryption_set", undefined],
+    ]);
   });
 
   it("returns pages_preview as a JSON metadata text block plus an MCP image content block", async () => {

@@ -11,7 +11,11 @@ import {
 export interface CreateFlamingoMcpOptions {
   backend: FlamingoBackend;
   auth: AuthContext;
-  /** Meters each tool call (before it runs). */
+  /**
+   * Meters each tool call, exactly once, whatever its outcome (every `/mcp` invocation counts):
+   * with its `databaseId` once its arguments are valid (before the command runs), without one when
+   * it is refused earlier (the caller's role, or invalid arguments, which name no database to trust).
+   */
   recordToolCall?: (auth: AuthContext, toolName: string, databaseId?: string) => Promise<void>;
 }
 
@@ -59,15 +63,18 @@ export function createFlamingoMcpServer({ backend, auth, recordToolCall }: Creat
         annotations: command.annotations,
       },
       async (rawInput: unknown) => {
+        let metered = false;
+        const meter = async (databaseId?: string) => {
+          metered = true;
+          await recordToolCall?.(auth, command.name, databaseId);
+        };
         try {
           const output = await runCommand(command, backend, auth, rawInput, {
-            onValidated: async (input) => {
-              const databaseId = typeof input.databaseId === "string" ? input.databaseId : undefined;
-              await recordToolCall?.(auth, command.name, databaseId);
-            },
+            onValidated: (input) => meter(typeof input.databaseId === "string" ? input.databaseId : undefined),
           });
           return command.formatResult ? { content: command.formatResult(output) } : textResult(output);
         } catch (err) {
+          if (!metered) await meter().catch(() => {});
           return textResult(toFlamingoError(err).toEnvelope(), true);
         }
       },
