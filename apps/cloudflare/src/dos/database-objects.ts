@@ -48,16 +48,25 @@ export const OBJECT_TABLES_SQL = `
 export const OBJECT_COLUMN_MIGRATIONS = [["_assets", "object_key_id", "TEXT"]] as const;
 
 /**
- * Set while objects written before the database encrypted its data are still to re-encrypt: the
- * current pass's {@link MigrationCursor} as JSON (`"1"`, written by earlier versions: a new pass).
+ * Set while objects written before the database encrypted its data are still to re-encrypt, or
+ * found missing: the current pass's {@link MigrationCursor} as JSON (`"1"`, written by earlier
+ * versions: a new pass).
  */
 const FILES_PENDING_META = "file_encryption";
 
-/** Where a pass over the plaintext files stands: the last rowid handled, and the files found without their object. */
+/**
+ * Where a pass over the plaintext files stands: the last rowid handled, and the files found
+ * without their object. `onlyMissing`: the last pass found nothing else left (every remaining
+ * plaintext file has no object), so nothing plaintext remains, and passes go on only to report the
+ * missing files and to re-encrypt any whose object comes back.
+ */
 interface MigrationCursor {
   after: number;
   missing: string[];
+  onlyMissing?: boolean;
 }
+
+const NEW_PASS: MigrationCursor = { after: 0, missing: [] };
 
 /** At most this many ids of files whose object is missing are named in the error. */
 const MISSING_IDS_REPORTED = 10;
@@ -280,7 +289,7 @@ export class DatabaseObjects {
   /** The database just started encrypting its data: its existing objects (if any) are to be re-encrypted. */
   startMigrationSync(): void {
     const hasFiles = this.#sql.exec("SELECT 1 FROM _assets LIMIT 1").toArray().length > 0;
-    if (hasFiles || this.#hasSite()) this.#meta.set(FILES_PENDING_META, JSON.stringify({ after: 0, missing: [] } satisfies MigrationCursor));
+    if (hasFiles || this.#hasSite()) this.#meta.set(FILES_PENDING_META, JSON.stringify(NEW_PASS));
   }
 
   /**
@@ -290,17 +299,22 @@ export class DatabaseObjects {
    */
   notePlaintextObjectSync(): void {
     if (!this.#encrypts()) return;
-    if (!this.migratingSync()) this.#meta.set(FILES_PENDING_META, JSON.stringify({ after: 0, missing: [] } satisfies MigrationCursor));
+    if (!this.migratingSync()) this.#meta.set(FILES_PENDING_META, JSON.stringify(NEW_PASS));
     this.#scheduleMigrationSync();
   }
 
+  /**
+   * Whether plaintext objects may remain: not once only files whose object is missing are left (a
+   * missing object holds no plaintext, so the database's checkpoints count as encrypted).
+   */
   migratingSync(): boolean {
-    return this.#meta.get(FILES_PENDING_META) !== null;
+    const cursor = this.#cursorSync();
+    return cursor !== null && !cursor.onlyMissing;
   }
 
-  /** Objects still to re-encrypt (the site preview counts as one until it is dealt with). */
+  /** Objects still to re-encrypt, missing ones included (the site preview counts as one until it is dealt with). */
   remainingSync(): number {
-    if (!this.migratingSync()) return 0;
+    if (this.#cursorSync() === null) return 0;
     return Math.max(1, this.#sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _assets WHERE object_key_id IS NULL").one().n);
   }
 
@@ -308,7 +322,7 @@ export class DatabaseObjects {
     const raw = this.#meta.get(FILES_PENDING_META);
     if (raw === null) return null;
     const parsed = raw.startsWith("{") ? (JSON.parse(raw) as Partial<MigrationCursor>) : {};
-    return { after: parsed.after ?? 0, missing: parsed.missing ?? [] };
+    return { after: parsed.after ?? 0, missing: parsed.missing ?? [], ...(parsed.onlyMissing ? { onlyMissing: true } : {}) };
   }
 
   /**
@@ -319,7 +333,10 @@ export class DatabaseObjects {
    * that does not exist, and report the file done): at the end of the pass the error names it, the
    * task is retried with backoff and the organization shows the error as the database's
    * `lastError`, until the object is back or the file is gone (e.g. its record deleted and the file
-   * collected).
+   * collected). Once only such files are left, nothing plaintext remains: the plaintext site
+   * preview is dropped and {@link migratingSync} turns false, so checkpoints taken from then on can
+   * be rolled back to (their rows name the missing objects as they were; one that comes back is
+   * re-encrypted by the next pass like any other).
    */
   async migrateBatch(): Promise<boolean> {
     const cursor = this.#cursorSync();
@@ -347,17 +364,37 @@ export class DatabaseObjects {
       this.#meta.set(FILES_PENDING_META, JSON.stringify(cursor));
       return false;
     }
-    // The pass is over: the next one starts from the first file again.
-    this.#meta.set(FILES_PENDING_META, JSON.stringify({ after: 0, missing: [] } satisfies MigrationCursor));
-    if (cursor.missing.length > 0) throw missingObjectsError(cursor.missing);
-    // Every file is done: the site preview goes too (it is rendered again, encrypted, when next shown).
+    // The pass is over: the next one starts from the first file again. Files left in plaintext
+    // that this pass did not find missing (registered meanwhile) take another pass.
+    const missing = new Set(cursor.missing);
+    const othersLeftSync = () =>
+      this.#sql
+        .exec<{ id: string }>("SELECT id FROM _assets WHERE object_key_id IS NULL")
+        .toArray()
+        .some((r) => !missing.has(r.id));
+    if (othersLeftSync()) {
+      this.#meta.set(FILES_PENDING_META, JSON.stringify(NEW_PASS));
+      return false;
+    }
+    // Every file is done, or missing: the site preview goes too (it is rendered again, encrypted, when next shown).
     const { orgId, databaseId } = this.#scope();
     await this.#org(orgId).dropPlaintextSitePreview(databaseId);
-    return this.#transactionSync(() => {
-      if (this.#sql.exec("SELECT 1 FROM _assets WHERE object_key_id IS NULL LIMIT 1").toArray().length > 0) return false;
-      this.#meta.delete(FILES_PENDING_META);
-      return true;
+    const stillMissing = this.#transactionSync(() => {
+      if (othersLeftSync()) {
+        this.#meta.set(FILES_PENDING_META, JSON.stringify(NEW_PASS));
+        return null;
+      }
+      const left = this.#sql
+        .exec<{ id: string }>("SELECT id FROM _assets WHERE object_key_id IS NULL ORDER BY rowid")
+        .toArray()
+        .map((r) => r.id);
+      if (left.length === 0) this.#meta.delete(FILES_PENDING_META);
+      else this.#meta.set(FILES_PENDING_META, JSON.stringify({ ...NEW_PASS, onlyMissing: true } satisfies MigrationCursor));
+      return left;
     });
+    if (stillMissing === null) return false;
+    if (stillMissing.length > 0) throw missingObjectsError(stillMissing);
+    return true;
   }
 
   /**

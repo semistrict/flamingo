@@ -31,6 +31,7 @@ import {
   ORIGIN,
   rejection,
   restartFromStorage,
+  runRewraps,
   setupOrg,
   turnOnCustomerKey,
   useFakeAws,
@@ -785,6 +786,22 @@ describe("file encryption", () => {
     const config = (await org.mcp("org_encryption_get")).body as OrgEncryptionConfig;
     expect(config.status).toBe("encrypting");
     expect(config.dataEncryption.pending).toEqual([
+      expect.objectContaining({ databaseId, remainingRows: 1, lastError: expect.stringContaining(lost) }),
+    ]);
+
+    // A missing object is not plaintext: with only missing files left, the database counts as
+    // encrypted, so its checkpoints can be rolled back to (the file stays reported meanwhile).
+    const checkpoint = await dbStub.createCheckpoint(org.owner, "only missing files left");
+    const state = await runInDurableObject(dbStub, (_i, s) =>
+      s.storage.sql.exec<{ e: string }>("SELECT encryption_state AS e FROM _checkpoints WHERE checkpoint_id = ?", checkpoint.checkpointId).one().e,
+    );
+    expect(state).toBe("encrypted");
+    await dbStub.createRecord(org.owner, "files", { text: "after" }, { id: "after" });
+    await dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId);
+    expect(await dbStub.getRecord(org.owner, "files/after")).toBeNull();
+    await runRewraps(org.orgStub);
+    await runScheduledTasksNow(dbStub);
+    expect(((await org.mcp("org_encryption_get")).body as OrgEncryptionConfig).dataEncryption.pending).toEqual([
       expect.objectContaining({ databaseId, remainingRows: 1, lastError: expect.stringContaining(lost) }),
     ]);
 
