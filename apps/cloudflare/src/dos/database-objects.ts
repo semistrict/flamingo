@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { buildAssetObjectKey, type AssetStore } from "@flamingo/core";
 import { FlamingoError, MAX_ENCRYPTED_ASSET_BYTES, type ObjectEncryption, type StoredObjectRef } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { assetDownloadUrl, assetUploadUrl, type AssetUrlContext } from "../asset-urls.ts";
+import { ASSET_URL_TTL_SECONDS, assetDownloadUrl, assetUploadUrl, type AssetUrlContext } from "../asset-urls.ts";
 import type { DatabaseKeyring, KeyScope } from "./database-keyring.ts";
 import type { MetaAccess } from "./database-key-material.ts";
 
@@ -43,8 +43,12 @@ const FILES_PENDING_META = "file_encryption";
 const MIGRATION_BATCH_OBJECTS = 25;
 /** …stopping early once this much has been copied. */
 const MIGRATION_BATCH_BYTES = 256 * 1024 * 1024;
-/** How long a re-encrypted file's old object stays (requests already reading it can finish). */
-const REPLACED_OBJECT_GRACE_MS = 60_000;
+/**
+ * How long a re-encrypted file's old object stays: until every direct storage URL issued for it
+ * has expired (Worker-signed URLs name the file and follow it to its new object at once), and
+ * requests already reading it can finish.
+ */
+const REPLACED_OBJECT_GRACE_MS = ASSET_URL_TTL_SECONDS * 1000;
 /**
  * How long the old name of a file still awaiting its upload stays reserved: an upload URL minted
  * before the switch may still write there (that upload then fails to commit, and is deleted).
@@ -193,15 +197,16 @@ export class DatabaseObjects {
     return { env: this.#env, store: this.store, orgId, databaseId, origin };
   }
 
-  async downloadUrl(row: AssetObjectRow, origin: string | undefined): Promise<{ url: string; expiresAt: string }> {
-    return assetDownloadUrl(this.urlContext(origin), await this.ref(row));
+  async downloadUrl(row: AssetObjectRow & { id: string }, origin: string | undefined): Promise<{ url: string; expiresAt: string }> {
+    return assetDownloadUrl(this.urlContext(origin), { assetId: row.id, ref: await this.ref(row) });
   }
 
   async uploadUrl(
+    assetId: string,
     ref: StoredObjectRef,
     input: { mimeType: string; sizeBytes: number; origin: string | undefined },
   ): Promise<{ url: string; headers: Record<string, string>; expiresAt: string }> {
-    return assetUploadUrl(this.urlContext(input.origin), ref, input);
+    return assetUploadUrl(this.urlContext(input.origin), { assetId, ref }, input);
   }
 
   /** The text of a file's object, or `null` when the object is missing. */

@@ -13,6 +13,7 @@ import { KEY_REVALIDATE_MS } from "../src/dos/database-keyring.ts";
 import type { DatabaseSitePreviewState } from "../src/dos/org-do.ts";
 import { R2AssetStore } from "../src/asset-store.ts";
 import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
+import { sealJson } from "../src/sealed.ts";
 import { renderOrServeSitePreview } from "../src/sites/site-preview.ts";
 import { cloneDatabase } from "../src/copies.ts";
 import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
@@ -581,6 +582,100 @@ describe("file encryption", () => {
     expect(await assetRows(dbStub)).toEqual(after);
     await everythingReads();
     expect((await previewState(org, databaseId))?.sitePreviewKey).toBe(encryptedPreview.sitePreviewKey);
+  });
+
+  it("keeps download and upload URLs issued before re-encryption working", async () => {
+    const org = await setupOrg("urls-across-switch");
+    const { dbStub } = await org.createDatabase("urls");
+    const assetId = await intentUpload(dbStub, org.owner, "kept.txt", enc.encode(`kept ${CANARY}`));
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: assetId } }, { id: "k" });
+    const url = await downloadUrl(dbStub, org.owner, "files/k", "file");
+    const later = enc.encode(`later ${CANARY}`);
+    const intent = (await dbStub.createAssetIntent(org.owner, { filename: "later.txt", mimeType: "text/plain", sizeBytes: later.byteLength })) as AssetIntentResponse;
+    const [, pendingBefore] = await assetRows(dbStub);
+
+    await turnOnCustomerKey(org);
+    await drainAlarms(dbStub);
+    const [keptAfter, pendingAfter] = await assetRows(dbStub);
+    expect(keptAfter!.object_key_id).not.toBeNull();
+    expect(pendingAfter!.object_key).not.toBe(pendingBefore!.object_key);
+
+    // The URL names the file, not its object: it follows the file to its encrypted object.
+    expect(await download(url)).toMatchObject({ status: 200, text: `kept ${CANARY}` });
+    const put = await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body: later });
+    expect(put.status).toBe(200);
+    await expectUnreadableWithoutItsKey(pendingAfter!.object_key);
+    expect(await rawRead(pendingBefore!.object_key)).toBeNull();
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "l" });
+    expect((await download(await downloadUrl(dbStub, org.owner, "files/l", "file"))).text).toBe(`later ${CANARY}`);
+  });
+
+  it("still serves download URLs minted before URLs named files (they name the object)", async () => {
+    const org = await encryptingOrg("legacy-token");
+    const { databaseId, dbStub } = await org.createDatabase("legacy");
+    const assetId = await intentUpload(dbStub, org.owner, "legacy.txt", enc.encode(`legacy ${CANARY}`));
+    const [row] = await assetRows(dbStub);
+    const token = await sealJson(env, "asset-download", { v: 2, org: org.orgId, db: databaseId, key: row!.object_key, exp: Date.now() + 60_000 });
+    expect(assetId).toBe(row!.id);
+    expect(await download(`${ORIGIN}/v1/assets/get/${token}`)).toMatchObject({ status: 200, text: `legacy ${CANARY}` });
+  });
+
+  it("discards an upload whose file moved to an encrypted object while it streamed, and says to upload again", async () => {
+    const org = await setupOrg("upload-in-flight");
+    const { databaseId, dbStub } = await org.createDatabase("in-flight");
+    const body = enc.encode(`in flight ${CANARY}`);
+    const intent = (await dbStub.createAssetIntent(org.owner, { filename: "f.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
+    const [before] = await assetRows(dbStub);
+    await turnOnCustomerKey(org);
+
+    // The migration runs (and moves the file awaiting its upload) while the body streams in. The
+    // write runs in the upload request's context, so it reaches the database through a stub made there.
+    const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
+    const put = proto.put;
+    proto.put = async function (this: R2Bucket, key: string, ...rest: unknown[]) {
+      if (key === before!.object_key) await drainAlarms(env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId)));
+      return (put as (...a: unknown[]) => Promise<R2Object>).call(this, key, ...rest);
+    } as R2Bucket["put"];
+    let res: { status: number; text: string };
+    try {
+      const r = await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body });
+      res = { status: r.status, text: await r.text() };
+    } finally {
+      proto.put = put;
+    }
+    expect([res.status, (JSON.parse(res.text) as { error: unknown }).error]).toEqual([
+      409,
+      expect.objectContaining({ code: "VERSION_CONFLICT", details: { assetId: intent.assetId, reason: "upload_target_moved" }, hint: expect.stringContaining("new upload intent") }),
+    ]);
+    // Nothing stays in plaintext; the file still awaits its upload, now under its key.
+    expect(await rawRead(before!.object_key)).toBeNull();
+    const [after] = await assetRows(dbStub);
+    expect(after).toMatchObject({ status: "staging", object_key_id: expect.any(String) });
+    expect(await rawRead(after!.object_key)).toBeNull();
+  });
+
+  it("keeps a file an earlier upload stored when a repeated upload of it fails", async () => {
+    const org = await encryptingOrg("repeat-upload");
+    const { dbStub } = await org.createDatabase("repeat");
+    const body = enc.encode(`first ${CANARY}`);
+    const intent = (await dbStub.createAssetIntent(org.owner, { filename: "f.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
+    expect((await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body })).status).toBe(200);
+    // The same URL again, with a body shorter than announced (no Content-Length: it streams).
+    const short = new ReadableStream({
+      start(controller) {
+        controller.enqueue(enc.encode("short"));
+        controller.close();
+      },
+    });
+    const repeated = await SELF.fetch(absolute(intent.uploadUrl!), {
+      method: "PUT",
+      headers: { "Content-Type": "text/plain" },
+      body: short,
+      duplex: "half",
+    } as RequestInit);
+    expect(repeated.status).toBe(400);
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "r" });
+    expect((await download(await downloadUrl(dbStub, org.owner, "files/r", "file"))).text).toBe(`first ${CANARY}`);
   });
 
   it("copies files between encrypting and plain databases in both directions", async () => {

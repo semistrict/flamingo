@@ -175,6 +175,7 @@ import {
   type NewObject,
 } from "./database-objects.ts";
 import { contentCacheControl, PLAIN_DOWNLOAD_CACHE_CONTROL } from "../content-cache.ts";
+import type { AssetTarget } from "../asset-urls.ts";
 import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow, type StoredRecord } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
@@ -2692,13 +2693,17 @@ export class DatabaseDO extends DurableObject<Env> {
     if (row.expiresAt !== null) this.scheduleTaskSync("asset_gc", row.expiresAt);
   }
 
-  /** A file's row as far as its object is concerned (`null` when no file has that object). */
-  private assetByObjectKeySync(objectKey: string) {
+  /**
+   * A file's row as far as its object is concerned (`null` when there is no such file): by asset id,
+   * or by the name of its current object (legacy URL tokens).
+   */
+  private assetRowSync(target: AssetTarget) {
+    const [column, value] = "assetId" in target ? ["id", target.assetId] : ["object_key", target.objectKey];
     return (
       this.ctx.storage.sql
         .exec<AssetObjectRow & { id: string; status: string; mime_type: string; size_bytes: number }>(
-          "SELECT id, object_key, object_key_id, status, mime_type, size_bytes FROM _assets WHERE object_key = ?",
-          objectKey,
+          `SELECT id, object_key, object_key_id, status, mime_type, size_bytes FROM _assets WHERE ${column} = ?`,
+          value,
         )
         .toArray()[0] ?? null
     );
@@ -2706,15 +2711,16 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * For the Worker serving a Worker-signed URL (`/v1/assets/get|put/...`): how to read (`"read"`)
-   * or upload (`"upload"`, only while the file awaits its upload) one of this database's objects,
-   * with its key. Fails like every entry once the database's key is revoked, so nothing is served.
+   * or upload (`"upload"`, only while the file awaits its upload) a file's current object, with its
+   * key. The URL names the file, not the object, so it keeps working when the object is renamed
+   * (re-encryption). Fails like every entry once the database's key is revoked, so nothing is served.
    */
   async assetObject(
-    objectKey: string,
+    target: AssetTarget,
     purpose: "read" | "upload",
   ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number; cacheControl: string }> {
     this.getMetaOrThrow();
-    const row = this.assetByObjectKeySync(objectKey);
+    const row = this.assetRowSync(target);
     if (!row || (purpose === "upload" && row.status !== "staging")) {
       throw new FlamingoError(
         "NOT_FOUND",
@@ -2728,6 +2734,27 @@ export class DatabaseDO extends DurableObject<Env> {
       sizeBytes: Number(row.size_bytes),
       cacheControl: contentCacheControl(this.dataEncryption.encryptsSync(), PLAIN_DOWNLOAD_CACHE_CONTROL),
     };
+  }
+
+  /**
+   * For the Worker, once it has stored an upload where {@link assetObject} told it: confirm the file
+   * still has its object there. Re-encryption may have moved the file to a new, encrypted object
+   * while the upload ran (or the file expired): then nothing may stay under the old name, which no
+   * file names (in an encrypting database it would be plaintext no migration ever reaches), and the
+   * client is told to upload again.
+   */
+  async assetUploadStored(target: AssetTarget, objectKey: string): Promise<void> {
+    this.getMetaOrThrow();
+    if (this.assetRowSync(target)?.object_key === objectKey) return;
+    if (!this.assetRowSync({ objectKey })) await this.objects.store.delete([objectKey]);
+    throw new FlamingoError(
+      "VERSION_CONFLICT",
+      "The file moved to new storage while it was being uploaded (its database started encrypting its data), so this upload was discarded.",
+      {
+        details: { ...("assetId" in target ? { assetId: target.assetId } : {}), reason: "upload_target_moved" },
+        hint: "Create a new upload intent (assets_upload with sizeBytes) and upload the file to its new uploadUrl.",
+      },
+    );
   }
 
   /** For the Worker rendering this database's site preview: where to write it, and under which key. */
@@ -2769,7 +2796,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
     const assetId = createId("asset");
     const object = await this.objects.newAsset(assetId);
-    const signed = await this.objects.uploadUrl(object.ref, {
+    const signed = await this.objects.uploadUrl(assetId, object.ref, {
       mimeType: req.mimeType,
       sizeBytes: req.sizeBytes,
       origin: this.env.PUBLIC_ORIGIN,
