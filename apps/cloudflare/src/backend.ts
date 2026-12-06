@@ -1,4 +1,4 @@
-import type { FlamingoBackend } from "@flamingo/commands";
+import { assertCanManageEncryption, type FlamingoBackend } from "@flamingo/commands";
 import {
   createId,
   doNames,
@@ -52,7 +52,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     return env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
   };
 
-  return {
+  const backend: FlamingoBackend = {
     assertOrgAdmin: (auth, action) => assertOrgAdmin(env, auth, action),
     orgOverview: (auth) => orgStub(auth).getOverview(),
     orgAuditLog: (auth, input) => orgStub(auth).queryAuditLog(input),
@@ -73,8 +73,8 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       return resolveOrgTheme(record);
     },
     orgEncryptionGet: (auth) => orgStub(auth).getEncryption(workloadIssuer(env, origin)),
-    // org_encryption_set / _remove require the admin role: the commands check it (authorize) first.
     orgEncryptionSet: async (auth, input) => {
+      await assertCanManageEncryption(backend, auth);
       if (!env.WORKLOAD_IDENTITY_KEY) {
         throw new FlamingoError("INTERNAL_ERROR", "This deployment cannot reach customer-managed keys.", {
           retryable: false,
@@ -87,8 +87,10 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         actor: auditActorFromAuth(auth, source),
       });
     },
-    orgEncryptionRemove: (auth) =>
-      orgStub(auth).removeEncryption({ issuer: workloadIssuer(env, origin), actor: auditActorFromAuth(auth, source) }),
+    orgEncryptionRemove: async (auth) => {
+      await assertCanManageEncryption(backend, auth);
+      return orgStub(auth).removeEncryption({ issuer: workloadIssuer(env, origin), actor: auditActorFromAuth(auth, source) });
+    },
     databaseCreate: (auth, input) => createDatabase(env, auth, input, source),
     databaseClone: (auth, input) => cloneDatabase(env, auth, input, source),
     databaseRename: (auth, input) =>
@@ -352,5 +354,6 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     pagesPreview: (auth, input) => previewPage(env, origin, auth, input),
     docsGet: async (slug) => ({ slug, markdown: getEmbeddedDoc(slug) }),
   };
+  return backend;
 }
 

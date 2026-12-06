@@ -50,6 +50,16 @@ export interface StagedAsset {
 }
 
 /**
+ * The rule for changing an organization's encryption key (`org_encryption_set` / `_remove`): the
+ * organization `admin` role. The commands check it before reading their input (`authorize`), and
+ * every backend checks it again where it makes the change, so no other entry into the backend can
+ * skip it.
+ */
+export function assertCanManageEncryption(backend: Pick<FlamingoBackend, "assertOrgAdmin">, auth: AuthContext): Promise<void> {
+  return backend.assertOrgAdmin(auth, "configure the organization's encryption key");
+}
+
+/**
  * What the runtime provides to run Flamingo commands: one method per operation, each acting as
  * the caller `auth`. The Cloudflare Worker implements it over its Durable Objects; a future
  * Node runtime implements the same interface.

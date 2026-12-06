@@ -14,6 +14,7 @@ import { deriveSecretsKey, encryptSecret, secretFieldAad } from "@flamingo/core"
 import { KEY_REVALIDATE_MS, type DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { DatabaseKeyMaterial } from "../src/dos/database-key-material.ts";
 import { apiBinding, parsePageApi } from "../src/dos/page-apis.ts";
+import { buildFlamingoBackend } from "../src/backend.ts";
 import { fakeAws } from "./fake-aws.ts";
 import { APP_ORIGIN, fakeBouncer, sessionCookieFrom } from "./fake-bouncer.ts";
 import {
@@ -597,6 +598,16 @@ describe("encryption keys", () => {
     await runInDurableObject(org.orgStub, (_i, state) => state.storage.sql.exec("UPDATE _key_rewraps SET next_attempt_at = 0"));
     await runRewraps(org.orgStub);
     expect(await queued()).toBe(0);
+  });
+
+  it("refuses a change of the organization's key to a non-admin at the backend itself, not only in the commands", async () => {
+    const org = await setupOrg("backend-admin");
+    const { keyArn, roleArn } = await customerKey(org.orgId);
+    // The owner is a plain member of the organization.
+    const backend = buildFlamingoBackend(env, ORIGIN);
+    await expect(backend.orgEncryptionSet(org.owner, { provider: "aws-kms", keyArn, roleArn })).rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    await expect(backend.orgEncryptionRemove(org.owner)).rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    expect((await org.mcp("org_encryption_get")).body.provider).toBe("platform");
   });
 
   it("refuses to list its keys while a restore is pending, so a rewrap waits for the restored ones", async () => {
