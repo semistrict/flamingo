@@ -2,13 +2,14 @@ import { newWorkersRpcResponse } from "capnweb";
 import {
   createId,
   doNames,
+  FLAMINGO_MCP_SCOPES,
   FlamingoError,
   MAX_PROXY_ASSET_BYTES,
   OrgThemeInputSchema,
   resolveOrgTheme,
   type OrgThemeInput,
   type OrgThemeRecord,
-  type TenantOverview,
+  type OrgOverview,
 } from "@flamingo/protocol";
 import { buildAssetObjectKey, sha256Hex, timingSafeEqualStrings } from "@flamingo/core";
 import type { Env } from "./env.ts";
@@ -40,6 +41,7 @@ import { FlamingoRpcRoot } from "./rpc-gateway.ts";
 import { createDatabase, setDatabaseTemplate } from "./templates.ts";
 import { handleTemplateUsePage } from "./template-use-page.ts";
 import { handleMcpRequest } from "./mcp-handler.ts";
+import { cloneDatabase } from "./copies.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { handleApiRequest, hasScope } from "./sites/apis.ts";
 import { handleBundleRequest } from "./sites/bundles.ts";
@@ -68,16 +70,16 @@ import { SITE_REQUEST_HEADER } from "./sites/shell-config.ts";
 import { resolveSitePreviewCookie, resolveSiteViewer, siteViewerAuth } from "./sites/viewer.ts";
 
 const REALTIME_PATTERN = new URLPattern({
-  pathname: "/v1/(orgs|tenants)/:tenantId/dbs/:databaseId/realtime",
+  pathname: "/v1/orgs/:orgId/dbs/:databaseId/realtime",
 });
 const DB_EXTENSIONS_PATTERN = new URLPattern({
-  pathname: "/v1/(orgs|tenants)/:tenantId/dbs/:databaseId/extensions",
+  pathname: "/v1/orgs/:orgId/dbs/:databaseId/extensions",
 });
 const ORG_EXTENSIONS_PATTERN = new URLPattern({
-  pathname: "/v1/(orgs|tenants)/:tenantId/extensions",
+  pathname: "/v1/orgs/:orgId/extensions",
 });
 const ASSET_UPLOAD_PATTERN = new URLPattern({
-  pathname: "/v1/(orgs|tenants)/:tenantId/dbs/:databaseId/assets/upload",
+  pathname: "/v1/orgs/:orgId/dbs/:databaseId/assets/upload",
 });
 const DOCS_PATTERN = new URLPattern({ pathname: "/docs/:slug" });
 const CONSOLE_AGENT_TOKEN_RE = /^\/api\/console\/agents\/([^/]+)\/token$/;
@@ -86,6 +88,7 @@ const CONSOLE_INVITE_DELETE_RE = /^\/api\/console\/orgs\/invitations\/([^/]+)$/;
 const CONSOLE_FOLDER_RE = /^\/api\/console\/folders\/([^/]+)$/;
 const CONSOLE_DATABASE_RE = /^\/api\/console\/databases\/([^/]+)$/;
 const CONSOLE_DATABASE_FOLDER_RE = /^\/api\/console\/databases\/([^/]+)\/folder$/;
+const CONSOLE_DATABASE_CLONE_RE = /^\/api\/console\/databases\/([^/]+)\/clone$/;
 const CONSOLE_DATABASE_AUDIT_RE = /^\/api\/console\/databases\/([^/]+)\/audit-log$/;
 const CONSOLE_DATABASE_SITE_PREVIEW_RE = /^\/api\/console\/databases\/([^/]+)\/site-preview$/;
 
@@ -114,12 +117,12 @@ export async function handleWorkerApiRequest(
       const bearer = bearerTokenFrom(request);
       if (bearer) {
         const auth = await resolveAuthContext(env, {
-          tenantId: url.searchParams.get("tenant_id") ?? undefined,
+          orgId: url.searchParams.get("org_id") ?? undefined,
           token: bearer,
           origin: url.origin,
         });
-        const tenantStub = env.ORG_DO.getByName(doNames.org(auth.tenantId));
-        const overview = await tenantStub.getOverview();
+        const orgStub = env.ORG_DO.getByName(doNames.org(auth.orgId));
+        const overview = await orgStub.getOverview();
         return Response.json(
           {
             authenticated: true,
@@ -131,7 +134,7 @@ export async function handleWorkerApiRequest(
               roles: auth.member?.roles ?? [],
               claims: auth.claims,
             },
-            tenant: overview,
+            org: overview,
           },
           { headers: { "Cache-Control": "no-store" } },
         );
@@ -142,7 +145,7 @@ export async function handleWorkerApiRequest(
       if (!session) {
         return Response.json({ authenticated: false, loginUrl: `${url.origin}/auth/login` }, { headers });
       }
-      const overview = await env.ORG_DO.getByName(doNames.org(session.tenantId)).getOverview();
+      const overview = await env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview();
       return Response.json(
         {
           authenticated: true,
@@ -155,11 +158,11 @@ export async function handleWorkerApiRequest(
             username: session.username,
             roles: session.roles,
             permissions: session.permissions,
-            orgId: session.orgId,
+            bouncerOrgId: session.bouncerOrgId,
             orgName: session.orgName,
             superadmin: session.appAdmin,
           },
-          tenant: overview,
+          org: overview,
         },
         { headers },
       );
@@ -201,7 +204,7 @@ export async function handleWorkerApiRequest(
     if (superadminDbsMatch && request.method === "GET") {
       await requireSuperadmin(request, env, url.origin);
       const orgId = decodeURIComponent(superadminDbsMatch[1]!);
-      const { databases } = (await env.ORG_DO.getByName(doNames.org(orgId)).getOverview()) as TenantOverview;
+      const { databases } = (await env.ORG_DO.getByName(doNames.org(orgId)).getOverview()) as OrgOverview;
       return Response.json({ orgId, databases }, { headers: { "Cache-Control": "no-store" } });
     }
     if (superadminSqlMatch && request.method === "POST") {
@@ -256,7 +259,7 @@ export async function handleWorkerApiRequest(
       const session = await requireApiSession(request, env, "view a database site preview");
       const databaseId = decodeURIComponent(dbSitePreviewMatch[1]!);
       const auth = await resolveAuthFromBouncerSession(env, session, {
-        tenantId: session.tenantId,
+        orgId: session.orgId,
         databaseId,
       });
       return renderOrServeSitePreview({
@@ -277,12 +280,26 @@ export async function handleWorkerApiRequest(
       if (!body || typeof body.name !== "string") {
         throw new FlamingoError("INVALID_QUERY", "Database 'name' is required.");
       }
-      const updated = await env.ORG_DO.getByName(doNames.org(session.tenantId)).renameDatabase({
+      const updated = await env.ORG_DO.getByName(doNames.org(session.orgId)).renameDatabase({
         databaseId,
         name: body.name,
         actor: auditActorFromSession(session),
       });
       return Response.json(updated, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    const dbCloneMatch = CONSOLE_DATABASE_CLONE_RE.exec(url.pathname);
+    if (dbCloneMatch && request.method === "POST") {
+      const session = await requireApiSession(request, env, "clone a database");
+      const databaseId = decodeURIComponent(dbCloneMatch[1]!);
+      const body = ((await request.json().catch(() => null)) ?? {}) as { name?: string; id?: string; folderId?: string | null };
+      const cloned = await cloneDatabase(
+        env,
+        await resolveAuthFromBouncerSession(env, session, { databaseId }),
+        { databaseId, name: body.name, id: body.id, folderId: body.folderId },
+        "console",
+      );
+      return Response.json(cloned, { status: 201, headers: { "Cache-Control": "no-store" } });
     }
 
     const dbFolderMatch = CONSOLE_DATABASE_FOLDER_RE.exec(url.pathname);
@@ -296,7 +313,7 @@ export async function handleWorkerApiRequest(
       if (body.folderId !== null && typeof body.folderId !== "string") {
         throw new FlamingoError("INVALID_QUERY", "'folderId' must be a string or null.");
       }
-      const updated = await env.ORG_DO.getByName(doNames.org(session.tenantId)).moveDatabase({
+      const updated = await env.ORG_DO.getByName(doNames.org(session.orgId)).moveDatabase({
         databaseId,
         folderId: body.folderId,
         actor: auditActorFromSession(session),
@@ -311,7 +328,7 @@ export async function handleWorkerApiRequest(
       const auth = await resolveAuthFromBouncerSession(env, session, { databaseId });
       const limitParam = url.searchParams.get("limit");
       const result = await env.DATABASE_DO.getByName(
-        doNames.database(session.tenantId, databaseId),
+        doNames.database(session.orgId, databaseId),
       ).queryAuditLog(auth, {
         ...(url.searchParams.get("action") ? { action: url.searchParams.get("action") as never } : {}),
         ...(url.searchParams.get("resourceType")
@@ -328,7 +345,7 @@ export async function handleWorkerApiRequest(
     if (url.pathname === "/api/console/audit-log" && request.method === "GET") {
       const session = await requireApiSession(request, env, "view organization audit log");
       const limitParam = url.searchParams.get("limit");
-      const result = await env.ORG_DO.getByName(doNames.org(session.tenantId)).queryAuditLog({
+      const result = await env.ORG_DO.getByName(doNames.org(session.orgId)).queryAuditLog({
         ...(url.searchParams.get("action") ? { action: url.searchParams.get("action") as never } : {}),
         ...(url.searchParams.get("resourceType")
           ? { resourceType: url.searchParams.get("resourceType") as never }
@@ -347,7 +364,7 @@ export async function handleWorkerApiRequest(
       if (!body || typeof body.name !== "string") {
         throw new FlamingoError("INVALID_QUERY", "Folder 'name' is required.");
       }
-      const folder = await env.ORG_DO.getByName(doNames.org(session.tenantId)).createFolder({
+      const folder = await env.ORG_DO.getByName(doNames.org(session.orgId)).createFolder({
         name: body.name,
         actor: auditActorFromSession(session),
       });
@@ -362,7 +379,7 @@ export async function handleWorkerApiRequest(
       if (!body || typeof body.name !== "string") {
         throw new FlamingoError("INVALID_QUERY", "Folder 'name' is required.");
       }
-      const folder = await env.ORG_DO.getByName(doNames.org(session.tenantId)).renameFolder({
+      const folder = await env.ORG_DO.getByName(doNames.org(session.orgId)).renameFolder({
         folderId,
         name: body.name,
         actor: auditActorFromSession(session),
@@ -373,7 +390,7 @@ export async function handleWorkerApiRequest(
     if (folderMatch && request.method === "DELETE") {
       const session = await requireApiSession(request, env, "delete a folder");
       const folderId = decodeURIComponent(folderMatch[1]!);
-      const deleted = await env.ORG_DO.getByName(doNames.org(session.tenantId)).deleteFolder({
+      const deleted = await env.ORG_DO.getByName(doNames.org(session.orgId)).deleteFolder({
         folderId,
         actor: auditActorFromSession(session),
       });
@@ -382,8 +399,8 @@ export async function handleWorkerApiRequest(
 
     if (url.pathname === "/api/console/api-keys" && request.method === "POST") {
       const session = await requireApiSession(request, env, "issue an API key");
-      const tenantStub = env.ORG_DO.getByName(doNames.org(session.tenantId));
-      const key = await tenantStub.issueApiKey({
+      const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
+      const key = await orgStub.issueApiKey({
         principalId: session.userId,
         principalType: "user",
         scopes: ["*"],
@@ -532,7 +549,7 @@ export async function handleWorkerApiRequest(
 
     if (url.pathname === "/api/console/org/theme" && request.method === "GET") {
       const session = await requireApiSession(request, env, "read organization styling");
-      const record = (await env.ORG_DO.getByName(doNames.org(session.tenantId)).getOrgTheme()) as OrgThemeRecord | null;
+      const record = (await env.ORG_DO.getByName(doNames.org(session.orgId)).getOrgTheme()) as OrgThemeRecord | null;
       return Response.json(resolveOrgTheme(record), { headers: { "Cache-Control": "no-store" } });
     }
 
@@ -557,7 +574,7 @@ export async function handleWorkerApiRequest(
           theme = parsed.data;
         }
       }
-      const { record } = (await env.ORG_DO.getByName(doNames.org(session.tenantId)).setOrgTheme(
+      const { record } = (await env.ORG_DO.getByName(doNames.org(session.orgId)).setOrgTheme(
         theme,
         session.userId,
         auditActorFromSession(session),
@@ -575,37 +592,37 @@ export async function handleWorkerApiRequest(
         throw new FlamingoError("UNAUTHENTICATED", "Invalid platform admin secret.");
       }
       const body = (await request.json()) as {
-        tenantName?: string;
+        orgName?: string;
         ownerName?: string;
         agentName?: string;
         agentScopes?: string[];
         opsLimit?: number;
       };
-      const tenantId = createId("tenant");
+      const orgId = createId("org");
       const ownerUserId = createId("user");
-      const tenantStub = env.ORG_DO.getByName(doNames.org(tenantId));
-      await tenantStub.initTenant({
-        tenantId,
-        name: body.tenantName ?? "Flamingo Tenant",
+      const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+      await orgStub.initOrg({
+        orgId,
+        name: body.orgName ?? "Flamingo Organization",
         opsLimit: body.opsLimit ?? 100_000,
       });
       const userStub = env.USER_DO.getByName(doNames.user(ownerUserId));
       await userStub.upsertUser({ userId: ownerUserId, displayName: body.ownerName ?? "Owner" });
-      await userStub.linkTenant(tenantId);
-      const memberStub = env.MEMBER_DO.getByName(doNames.member(tenantId, ownerUserId));
+      await userStub.linkOrg(orgId);
+      const memberStub = env.MEMBER_DO.getByName(doNames.member(orgId, ownerUserId));
       await memberStub.upsertMember({
-        tenantId,
+        orgId,
         principalId: ownerUserId,
         principalType: "user",
         roles: ["admin", "member"],
         dbGrants: ["*"],
       });
-      const ownerKey = await tenantStub.issueApiKey({
+      const ownerKey = await orgStub.issueApiKey({
         principalId: ownerUserId,
         principalType: "user",
         scopes: ["*"],
       });
-      const agent = await tenantStub.registerAgent({
+      const agent = await orgStub.registerAgent({
         name: body.agentName ?? "pi-agent",
         kind: "coding",
         scopes: body.agentScopes ?? ["*"],
@@ -613,7 +630,7 @@ export async function handleWorkerApiRequest(
       });
       return Response.json(
         {
-          tenantId,
+          orgId,
           ownerUserId,
           ownerApiKey: ownerKey.apiKey,
           agent,
@@ -642,38 +659,28 @@ export async function handleWorkerApiRequest(
         grant_types_supported: ["authorization_code", "client_credentials"],
         code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
-        scopes_supported: [
-          "tenant:read",
-          "db:manage",
-          "rules:read",
-          "rules:write",
-          "data:read",
-          "data:write",
-          "assets:write",
-          "sessions:write",
-          "billing:read",
-        ],
+        scopes_supported: [...FLAMINGO_MCP_SCOPES],
       });
     }
 
     if (url.pathname === "/oauth/register" && request.method === "POST") {
       const body = (await request.json()) as {
-        tenant_id?: string;
+        org_id?: string;
         client_name?: string;
         redirect_uris?: string[];
         token_endpoint_auth_method?: string;
         grant_types?: string[];
         scope?: string;
       };
-      const tenantId = body.tenant_id ?? url.searchParams.get("tenant_id");
-      if (!tenantId) {
-        // Clients live in one organization's OrgDO: there is no tenant-less client registry.
-        throw new FlamingoError("INVALID_QUERY", "tenant_id is required for OAuth client registration.", {
-          hint: "MCP clients should register with Bouncer, the authorization server named in /.well-known/oauth-protected-resource/mcp. Flamingo's own /oauth/register is for clients of one organization (pass its tenant_id).",
+      const orgId = body.org_id ?? url.searchParams.get("org_id");
+      if (!orgId) {
+        // Clients live in one organization's OrgDO: there is no org-less client registry.
+        throw new FlamingoError("INVALID_QUERY", "org_id is required for OAuth client registration.", {
+          hint: "MCP clients should register with Bouncer, the authorization server named in /.well-known/oauth-protected-resource/mcp. Flamingo's own /oauth/register is for clients of one organization (pass its org_id).",
         });
       }
-      const tenantStub = env.ORG_DO.getByName(doNames.org(tenantId));
-      const client = await tenantStub.registerOAuthClient({
+      const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+      const client = await orgStub.registerOAuthClient({
         client_name: body.client_name,
         redirect_uris: body.redirect_uris ?? [],
         token_endpoint_auth_method: body.token_endpoint_auth_method,
@@ -686,29 +693,29 @@ export async function handleWorkerApiRequest(
     if (url.pathname === "/oauth/authorize" && request.method === "POST") {
       const params = await readOAuthParams(request);
       const session = await apiSession(request, env);
-      const tenantId = params.tenant_id || session?.tenantId;
+      const orgId = params.org_id || session?.orgId;
       const clientId = params.client_id;
       const redirectUri = params.redirect_uri;
       const codeChallenge = params.code_challenge;
       const codeChallengeMethod = params.code_challenge_method ?? "S256";
       const userToken = bearerTokenFrom(request) ?? params.user_token ?? null;
 
-      if (!tenantId || !clientId || !redirectUri || !codeChallenge) {
+      if (!orgId || !clientId || !redirectUri || !codeChallenge) {
         throw new FlamingoError(
           "INVALID_QUERY",
-          "Missing required OAuth 2.1 authorize params (tenant_id, client_id, redirect_uri, code_challenge).",
+          "Missing required OAuth 2.1 authorize params (org_id, client_id, redirect_uri, code_challenge).",
         );
       }
 
       const auth =
         !userToken && session
           ? await resolveAuthFromBouncerSession(env, session, {
-              tenantId,
+              orgId,
               databaseId: params.database_id,
               sessionId: params.session_id,
             })
           : await resolveAuthContext(env, {
-              tenantId,
+              orgId,
               token: userToken,
               origin: url.origin,
               databaseId: params.database_id,
@@ -718,11 +725,11 @@ export async function handleWorkerApiRequest(
         throw new FlamingoError("UNAUTHENTICATED", "User authentication required to approve OAuth consent.");
       }
 
-      const requestedScopes = (params.scope ?? "tenant:read data:read data:write")
+      const requestedScopes = (params.scope ?? "org:read data:read data:write")
         .split(/\s+/)
         .filter(Boolean);
-      const tenantStub = env.ORG_DO.getByName(doNames.org(tenantId));
-      const { code, expiresIn } = await tenantStub.createAuthorizationCode({
+      const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+      const { code, expiresIn } = await orgStub.createAuthorizationCode({
         clientId,
         redirectUri,
         userId: auth.uid,
@@ -749,10 +756,10 @@ export async function handleWorkerApiRequest(
 
     if (url.pathname === "/oauth/token" && request.method === "POST") {
       const body = await readOAuthParams(request);
-      if (!body.tenant_id) {
-        throw new FlamingoError("INVALID_QUERY", "tenant_id is required on /oauth/token.");
+      if (!body.org_id) {
+        throw new FlamingoError("INVALID_QUERY", "org_id is required on /oauth/token.");
       }
-      const tenantStub = env.ORG_DO.getByName(doNames.org(body.tenant_id));
+      const orgStub = env.ORG_DO.getByName(doNames.org(body.org_id));
 
       if (body.grant_type === "client_credentials") {
         if (!body.client_id || !body.client_secret) {
@@ -761,7 +768,7 @@ export async function handleWorkerApiRequest(
             "Expected client_id and client_secret for grant_type='client_credentials'.",
           );
         }
-        const tokenRes = await tenantStub.exchangeAgentClientCredentials({
+        const tokenRes = await orgStub.exchangeAgentClientCredentials({
           clientId: body.client_id,
           clientSecret: body.client_secret,
           scope: body.scope,
@@ -778,7 +785,7 @@ export async function handleWorkerApiRequest(
             "Expected code, client_id, redirect_uri, and code_verifier for grant_type='authorization_code'.",
           );
         }
-        const tokenRes = await tenantStub.exchangeAuthorizationCode({
+        const tokenRes = await orgStub.exchangeAuthorizationCode({
           code: body.code,
           clientId: body.client_id,
           redirectUri: body.redirect_uri,
@@ -836,7 +843,7 @@ export async function handleWorkerApiRequest(
     const dbExtMatch = DB_EXTENSIONS_PATTERN.exec(url);
     const orgExtMatch = dbExtMatch ? null : ORG_EXTENSIONS_PATTERN.exec(url);
     if (dbExtMatch || orgExtMatch) {
-      const tenantId = decodeURIComponent((dbExtMatch ?? orgExtMatch)!.pathname.groups.tenantId!);
+      const orgId = decodeURIComponent((dbExtMatch ?? orgExtMatch)!.pathname.groups.orgId!);
       const databaseId = dbExtMatch ? decodeURIComponent(dbExtMatch.pathname.groups.databaseId!) : undefined;
       const scope: "database" | "org" = databaseId ? "database" : "org";
       const bearer = bearerTokenFrom(request);
@@ -852,21 +859,21 @@ export async function handleWorkerApiRequest(
       const session = bearer ? null : (await readBouncerSession(request, env, { refresh: true })).session;
       const auth = bearer
         ? await resolveAuthContext(env, {
-            tenantId,
+            orgId,
             token: bearer,
             origin: url.origin,
             databaseId,
           })
         : session
-          ? await resolveAuthFromBouncerSession(env, session, { tenantId, databaseId })
+          ? await resolveAuthFromBouncerSession(env, session, { orgId, databaseId })
           : (() => {
               throw new FlamingoError("UNAUTHENTICATED", "Sign in or provide a Bearer token to manage extensions.");
             })();
 
       if (request.method === "GET") {
         const extensions = databaseId
-          ? await listEffectiveExtensions(env, tenantId, databaseId)
-          : await listOrgExtensions(env, tenantId);
+          ? await listEffectiveExtensions(env, orgId, databaseId)
+          : await listOrgExtensions(env, orgId);
         return Response.json({
           extensions,
           featured: parseFeaturedExtensions(env),
@@ -912,7 +919,7 @@ export async function handleWorkerApiRequest(
           throw new FlamingoError("INVALID_QUERY", "Provide extensionId to remove.");
         }
         const res = databaseId
-          ? await env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId)).removeExtension(
+          ? await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).removeExtension(
               auth,
               extensionId.trim(),
             )
@@ -920,7 +927,7 @@ export async function handleWorkerApiRequest(
               if (auth.principalType !== "service" && !auth.member?.roles.includes("admin")) {
                 throw new FlamingoError("FORBIDDEN_SCOPE", "Org-wide extensions require the 'admin' role.");
               }
-              return env.ORG_DO.getByName(doNames.org(tenantId)).removeExtension(extensionId.trim());
+              return env.ORG_DO.getByName(doNames.org(orgId)).removeExtension(extensionId.trim());
             })();
         return Response.json(res);
       }
@@ -1039,10 +1046,10 @@ export async function handleWorkerApiRequest(
     // 7. Single-Step Binary Proxy Upload (< 1 MiB) straight to R2 + DatabaseDO
     const uploadMatch = ASSET_UPLOAD_PATTERN.exec(url);
     if (uploadMatch && request.method === "POST") {
-      const tenantId = uploadMatch.pathname.groups.tenantId!;
+      const orgId = uploadMatch.pathname.groups.orgId!;
       const databaseId = uploadMatch.pathname.groups.databaseId!;
       const { auth } = await resolveSiteViewer(env, request, {
-        tenantId,
+        orgId,
         databaseId,
         sessionId: request.headers.get("X-Flamingo-Session") ?? undefined,
       });
@@ -1072,14 +1079,14 @@ export async function handleWorkerApiRequest(
       const filename = url.searchParams.get("filename") || "upload.bin";
       const mimeType = request.headers.get("Content-Type") || "application/octet-stream";
       const assetId = createId("asset");
-      const objectKey = buildAssetObjectKey(tenantId, databaseId, assetId);
+      const objectKey = buildAssetObjectKey(orgId, databaseId, assetId);
       const sha256 = await sha256Hex(bytes);
 
       await env.ASSETS_BUCKET.put(objectKey, bytes, {
         httpMetadata: { contentType: mimeType },
       });
 
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId));
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
       try {
         const staged = await dbStub.registerVerifiedProxyAsset(auth, {
           assetId,
@@ -1100,7 +1107,7 @@ export async function handleWorkerApiRequest(
     // 8. Hibernating WebSocket LiveQuery Upgrade -> DatabaseDO
     const rtMatch = REALTIME_PATTERN.exec(url);
     if (rtMatch) {
-      const tenantId = rtMatch.pathname.groups.tenantId!;
+      const orgId = rtMatch.pathname.groups.orgId!;
       const databaseId = rtMatch.pathname.groups.databaseId!;
       const rtToken = bearerTokenFrom(request) ?? url.searchParams.get("token");
       const rtSessionId =
@@ -1111,11 +1118,11 @@ export async function handleWorkerApiRequest(
       const sameOrigin = isSameOriginRequest(request, url);
       const preview =
         !rtToken && sameOrigin
-          ? await resolveSitePreviewCookie(env, sitePreviewCookieFrom(request), { tenantId, databaseId })
+          ? await resolveSitePreviewCookie(env, sitePreviewCookieFrom(request), { orgId, databaseId })
           : null;
       const auth = rtToken
         ? await resolveAuthContext(env, {
-            tenantId,
+            orgId,
             databaseId,
             token: rtToken,
             origin: url.origin,
@@ -1126,10 +1133,10 @@ export async function handleWorkerApiRequest(
           : await siteViewerAuth(
               env,
               sameOrigin ? await apiSession(request, env) : null,
-              { tenantId, databaseId, sessionId: rtSessionId },
+              { orgId, databaseId, sessionId: rtSessionId },
             );
 
-      const dbStub = env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId));
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
       const headers = new Headers(request.headers);
       headers.set("X-Flamingo-PreAuth", JSON.stringify(auth));
       return await dbStub.fetch(new Request(request.url, { method: request.method, headers }));

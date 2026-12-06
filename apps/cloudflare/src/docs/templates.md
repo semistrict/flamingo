@@ -1,4 +1,4 @@
-# Templates
+# Templates & Clones
 
 A **template** is a database you can copy. Starting from one gives you a new database in your organization with everything the template has:
 
@@ -21,7 +21,7 @@ The new database is yours: you are its owner, its documents are owned by you, an
 
 `template` is either a featured template's short name (like `agent-board`) or the `orgId/databaseId` shown by `templates_list`; `name` is optional and defaults to the template's title. To retry safely, pass your own `id`: if that database already exists you get it back unchanged.
 
-- **From the SDK:** `await client.tenant.createDatabase({ name: "agent-board", template: "agent-board" })`.
+- **From the SDK:** `await client.org.createDatabase({ name: "agent-board", template: "agent-board" })`.
 
 ## Share Your Own Database as a Template
 
@@ -35,4 +35,22 @@ From an agent:
 
 Pass `"template": null` (or **Stop sharing**) to stop sharing it. Organization templates are visible only to your organization; Flamingo also features a few public templates that anyone can use. Editing a public template's title or description keeps it public.
 
-A few things are never copied: who has which database role, agent sessions, history, and `$secret` values. Templates can hold up to 2,000 documents (8 MiB of JSON; files are copied separately and don't count), cannot contain `$identity` values (they are sealed to the database that created them), and are self-contained: a `$dbRef` to the template itself points at each copy, and one to any other database blocks copying.
+A few things are never copied: who has which database role, agent sessions, history, and `$secret` values. Templates can hold up to 2,000 documents (8 MiB of JSON; files are copied separately and don't count), cannot contain `$identity` values (they are sealed to the database that created them), and are self-contained: a `$dbRef` to the template itself points at each copy, and one to any other database blocks copying. For a larger copy within your organization, [clone the database](#clone-a-database-in-your-organization) instead.
+
+## Clone a Database in Your Organization
+
+To duplicate one of your own databases (a staging copy, an experiment, a fresh start for another team) without sharing it as a template, clone it. A clone is a new database in the same organization with the source's Security Rules and index settings, every document, its files, its live app, and its installed extensions. You own the clone; the source is untouched.
+
+- **From the console:** under **Databases**, use **Clone** on the database and name the copy.
+- **From an agent:**
+
+```json
+{ "tool": "database_clone", "arguments": { "databaseId": "db_...", "name": "billing (staging)" } }
+```
+
+`name` defaults to `<source name> (copy)` and `folderId` to the source's folder (`null` puts it in Unfiled). To retry safely, pass your own `id`: if that database already exists you get it back unchanged.
+
+- **From the SDK:** `const { database, copied } = await client.org.cloneDatabase({ databaseId: "db_..." })`.
+- **From the CLI:** `flamingo database clone --database-id db_... --name "billing (staging)"`.
+
+Cloning copies everything, so only the source's owners and developers can clone it, and the source's audit log records each clone (`database.clone`). Clones have no size cap and keep `$dbRef`s to your organization's other databases; a `$dbRef` to the source itself points at the clone. Like templates, clones never copy database roles, agent sessions, checkpoints, history, or `$secret` values (re-enter them with `secrets_request`), and `$identity` values are left out (set to `null`, counted in `copied.clearedIdentities`) because they are sealed to the database that created them.

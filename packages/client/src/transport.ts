@@ -7,7 +7,7 @@ import {
   type FlamingoRpcRootApi,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
-  type TenantRpcApi,
+  type OrgRpcApi,
 } from "@flamingo/protocol";
 import { IndexedDBCacheStorage, type FlamingoCacheStorage } from "./cache.ts";
 
@@ -16,13 +16,13 @@ import { IndexedDBCacheStorage, type FlamingoCacheStorage } from "./cache.ts";
  * (servers, agents, CLIs); a hosted page's transport goes through its shell (see `site.ts`).
  */
 /** A (promise-pipelined) database capability. */
-export type DatabaseHandle = ReturnType<RpcStub<TenantRpcApi>["database"]>;
+export type DatabaseHandle = ReturnType<RpcStub<OrgRpcApi>["database"]>;
 /** A (promise-pipelined) organization capability. */
-export type TenantHandle = ReturnType<RpcStub<FlamingoRpcRootApi>["authenticate"]>;
+export type OrgHandle = ReturnType<RpcStub<FlamingoRpcRootApi>["authenticate"]>;
 
 export interface RpcHandles {
   root: RpcStub<FlamingoRpcRootApi>;
-  tenant: TenantHandle;
+  org: OrgHandle;
   db: DatabaseHandle;
 }
 
@@ -30,7 +30,7 @@ export interface FlamingoTransport {
   /** Run (pipelined) calls on the database capability. */
   withDatabase<T>(fn: (db: DatabaseHandle) => Promise<T>): Promise<T>;
   /** Run calls on the organization capability. */
-  withTenant<T>(fn: (tenant: TenantHandle) => Promise<T>): Promise<T>;
+  withOrg<T>(fn: (org: OrgHandle) => Promise<T>): Promise<T>;
   uploadAsset(bytes: Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }>;
   /** Open a live query; returns a function that closes it. */
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void;
@@ -40,7 +40,7 @@ export interface FlamingoTransport {
 
 export interface FlamingoClientConfig {
   url: string;
-  tenantId: string;
+  orgId: string;
   databaseId: string;
   getToken?: () => string | null | Promise<string | null>;
   sessionId?: string;
@@ -274,12 +274,12 @@ export class HttpTransport implements FlamingoTransport {
     } else if (config.cache) {
       this.cache = config.cache;
     } else if (config.mode !== "site" && config.cacheScope && typeof indexedDB !== "undefined") {
-      this.cache = new IndexedDBCacheStorage(this.baseUrl, config.tenantId, config.databaseId, config.cacheScope);
+      this.cache = new IndexedDBCacheStorage(this.baseUrl, config.orgId, config.databaseId, config.cacheScope);
     }
   }
 
   private dbUrl(suffix: string): string {
-    return `${this.baseUrl}/v1/tenants/${encodeURIComponent(this.config.tenantId)}/dbs/${encodeURIComponent(this.config.databaseId)}${suffix}`;
+    return `${this.baseUrl}/v1/orgs/${encodeURIComponent(this.config.orgId)}/dbs/${encodeURIComponent(this.config.databaseId)}${suffix}`;
   }
 
   /** One HTTP batch: the calls `fn` makes on `root` (and pipelines on its results) go in one round trip. */
@@ -295,29 +295,29 @@ export class HttpTransport implements FlamingoTransport {
     }
   }
 
-  private authenticate(root: RpcStub<FlamingoRpcRootApi>, token: string): TenantHandle {
-    return root.authenticate({ tenantId: this.config.tenantId, token, sessionId: this.config.sessionId });
+  private authenticate(root: RpcStub<FlamingoRpcRootApi>, token: string): OrgHandle {
+    return root.authenticate({ orgId: this.config.orgId, token, sessionId: this.config.sessionId });
   }
 
   withDatabase<T>(fn: (db: DatabaseHandle) => Promise<T>): Promise<T> {
     return this.withRoot((root, token) => {
       if (this.config.mode === "site") {
-        const site = root.site({ tenantId: this.config.tenantId, databaseId: this.config.databaseId });
+        const site = root.site({ orgId: this.config.orgId, databaseId: this.config.databaseId });
         return fn(site as unknown as DatabaseHandle);
       }
       return fn(this.authenticate(root, token).database(this.config.databaseId, { sessionId: this.config.sessionId }));
     });
   }
 
-  withTenant<T>(fn: (tenant: TenantHandle) => Promise<T>): Promise<T> {
+  withOrg<T>(fn: (org: OrgHandle) => Promise<T>): Promise<T> {
     return this.withRoot((root, token) => fn(this.authenticate(root, token)));
   }
 
   /** Pipeline any calls on the root, organization and database capabilities in one HTTP batch. */
   withRpc<T>(fn: (handles: RpcHandles) => Promise<T>): Promise<T> {
     return this.withRoot((root, token) => {
-      const tenant = this.authenticate(root, token);
-      return fn({ root, tenant, db: tenant.database(this.config.databaseId, { sessionId: this.config.sessionId }) });
+      const org = this.authenticate(root, token);
+      return fn({ root, org, db: org.database(this.config.databaseId, { sessionId: this.config.sessionId }) });
     });
   }
 

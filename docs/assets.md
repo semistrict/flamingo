@@ -5,17 +5,17 @@ Flamingo models binary files as **first-class document fields** (`{ "$asset": "a
 ## Object Key Layout
 
 ```
-tenants/{tenantId}/dbs/{databaseId}/assets/{assetId}
+orgs/{orgId}/dbs/{databaseId}/assets/{assetId}
 ```
 
-Per-database SHA-256 deduplication is optional and strictly scoped to a single `DatabaseDO` (never cross-tenant or cross-database).
+Per-database SHA-256 deduplication is optional and strictly scoped to a single `DatabaseDO` (never cross-organization or cross-database).
 
 ## Upload Modes
 
 ### Mode A: Two-Phase Direct-to-R2 Upload (Default — Any Size)
 Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. Binary bytes never pass through Worker or DO memory.
 
-1. **Create Upload Intent:** `POST /v1/tenants/:tnt/dbs/:db/assets/intents`
+1. **Create Upload Intent:** `POST /v1/orgs/:org/dbs/:db/assets/intents`
    ```json
    {
      "filename": "report.pdf",
@@ -24,7 +24,7 @@ Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. Binar
      "sha256": "e3b0c442..."
    }
    ```
-   - `DatabaseDO` checks tenant/database storage quota lease, inserts a `staging` row in `_assets` (`expires_at = now + 15m`), arms the GC alarm, and mints a SigV4 presigned `PUT` URL via **`aws4fetch`** bound to exact `Content-Length`, `Content-Type`, and optional `x-amz-checksum-sha256`.
+   - `DatabaseDO` checks org/database storage quota lease, inserts a `staging` row in `_assets` (`expires_at = now + 15m`), arms the GC alarm, and mints a SigV4 presigned `PUT` URL via **`aws4fetch`** bound to exact `Content-Length`, `Content-Type`, and optional `x-amz-checksum-sha256`.
    - Response:
      ```json
      {
@@ -46,7 +46,7 @@ Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. Binar
 ### Mode B: Single-Step Proxy Upload (Small Artifacts `< 1 MiB`)
 Designed for runtime agents and MCP tool workflows uploading small artifacts (JSON outputs, screenshots, patches) in one round-trip:
 
-- `POST /v1/tenants/:tnt/dbs/:db/assets/upload` (raw bytes or `multipart/form-data`, max **1,048,576 bytes**; larger payloads fail with `ASSET_TOO_LARGE` and hint Mode A).
+- `POST /v1/orgs/:org/dbs/:db/assets/upload` (raw bytes or `multipart/form-data`, max **1,048,576 bytes**; larger payloads fail with `ASSET_TOO_LARGE` and hint Mode A).
 - Worker streams directly to `env.ASSETS_BUCKET.put(objectKey, body, { httpMetadata: { contentType } })`, records the verified staging row in `DatabaseDO`, and returns `{ assetId, status: "staged_verified", sizeBytes, sha256 }` ready to bind to any record (or bind inline via `?attachPath=...&attachField=...`).
 
 ## Automatic Presigned GET Expansion on Read
@@ -64,7 +64,7 @@ On every `get`, `list`, `records_query`, and LiveQuery event push, Flamingo walk
 }
 ```
 
-- Presigned GET URLs are minted via `aws4fetch` with default TTL **15 minutes** (configurable per tenant, max 60m).
+- Presigned GET URLs are minted via `aws4fetch` with default TTL **15 minutes** (configurable per org, max 60m).
 - Asset read authorization is strictly derived from record read authorization; unreferenced or unauthorized assets never receive a signed GET URL.
 
 ## Reference Counting & Orphan Garbage Collection
@@ -78,4 +78,4 @@ On every `get`, `list`, `records_query`, and LiveQuery event push, Flamingo walk
 - `DatabaseDO.alarm()` sweeps:
   1. `status = 'staging' AND expires_at < now()`
   2. `status = 'orphan' AND orphan_since < now() - graceTTL`
-  Deletes keys via `env.ASSETS_BUCKET.delete(keys)` first, then deletes the `_assets` rows inside `transactionSync()` and credits back the tenant's storage usage.
+  Deletes keys via `env.ASSETS_BUCKET.delete(keys)` first, then deletes the `_assets` rows inside `transactionSync()` and credits back the org's storage usage.

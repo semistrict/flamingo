@@ -285,8 +285,8 @@ describe("flamingo CLI: watch (LiveQuery & long-polling)", () => {
       ["watch", "tasks", "--where", '{"state":{"$eq":"open"}}', "--once", "--collect", "--db", "db_1", "--token", "tok_1", "--session", "ses_9"],
       {
         backend: {
-          tenantOverview: async () =>
-            ({ tenantId: "org_42", databases: [] }) as unknown as Awaited<ReturnType<FlamingoBackend["tenantOverview"]>>,
+          orgOverview: async () =>
+            ({ orgId: "org_42", databases: [] }) as unknown as Awaited<ReturnType<FlamingoBackend["orgOverview"]>>,
         },
         webSocketFactory,
       },

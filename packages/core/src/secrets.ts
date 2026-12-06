@@ -133,7 +133,7 @@ export function stripSecrets(data: Record<string, unknown>): Record<string, unkn
 /** The per-database key for `$secret` values, derived from the deployment's master secret. */
 export async function deriveSecretsKey(
   masterSecret: string,
-  tenantId: string,
+  orgId: string,
   databaseId: string,
 ): Promise<CryptoKey> {
   const ikm = await crypto.subtle.importKey("raw", utf8Bytes(masterSecret), "HKDF", false, ["deriveKey"]);
@@ -142,7 +142,7 @@ export async function deriveSecretsKey(
       name: "HKDF",
       hash: "SHA-256",
       salt: utf8Bytes("flamingo-secrets-v1"),
-      info: utf8Bytes(`${tenantId}/${databaseId}`),
+      info: utf8Bytes(`${orgId}/${databaseId}`),
     },
     ikm,
     { name: "AES-GCM", length: 256 },

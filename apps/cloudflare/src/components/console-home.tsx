@@ -3,6 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowRight,
   Clock,
+  Copy,
   CopyPlus,
   Database,
   ExternalLink,
@@ -21,7 +22,7 @@ import {
   Trash2,
   User,
 } from "lucide-react";
-import type { DatabaseFolder, DatabaseTemplateInfo } from "@flamingo/protocol";
+import { defaultCloneName, type ClonedDatabase, type DatabaseFolder, type DatabaseMeta, type DatabaseTemplateInfo } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem, ConsoleOverview } from "@/server/console-fns.ts";
 import { ConsoleHeader } from "@/components/console-header";
 import { CopyableId } from "@/components/copyable-id";
@@ -99,6 +100,22 @@ function formatApiError(data: unknown, status: number): string {
   return `Request failed (HTTP ${status})`;
 }
 
+/** A database the API just created (`DatabaseMeta`) as a console list item. */
+function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
+  return {
+    id: meta.id,
+    name: meta.name,
+    ownerId: meta.ownerId,
+    folderId: meta.folderId ?? null,
+    createdAt: meta.createdAt,
+    hasSite: Boolean(meta.hasSite),
+    siteRoute: meta.siteRoute ?? null,
+    siteUpdatedAt: meta.siteUpdatedAt ?? null,
+    sitePreviewVersion: meta.sitePreviewVersion ?? null,
+    sitePreviewCached: Boolean(meta.sitePreviewCached),
+  };
+}
+
 export function ConsoleHome({
   initialOverview,
   currentUserId,
@@ -144,6 +161,12 @@ export function ConsoleHome({
   const [renameDbInput, setRenameDbInput] = useState("");
   const [savingDbRename, setSavingDbRename] = useState(false);
   const [renameDbError, setRenameDbError] = useState<string | null>(null);
+
+  // Clone Database modal state
+  const [cloningDb, setCloningDb] = useState<ConsoleDatabaseItem | null>(null);
+  const [cloneDbInput, setCloneDbInput] = useState("");
+  const [savingDbClone, setSavingDbClone] = useState(false);
+  const [cloneDbError, setCloneDbError] = useState<string | null>(null);
 
   const templates = initialOverview.templates;
   const ownTemplatesByDbId = useMemo(
@@ -439,6 +462,56 @@ export function ConsoleHome({
     }
   }
 
+  function openCloneDbModal(db: ConsoleDatabaseItem) {
+    setCloningDb(db);
+    setCloneDbInput(defaultCloneName(db.name));
+    setCloneDbError(null);
+  }
+
+  async function handleCloneDatabase(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = cloneDbInput.trim();
+    if (!cloningDb || !trimmed || savingDbClone) return;
+
+    setSavingDbClone(true);
+    setCloneDbError(null);
+    try {
+      const res = await fetch(`/api/console/databases/${encodeURIComponent(cloningDb.id)}/clone`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmed }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setCloneDbError(formatApiError(data, res.status));
+        return;
+      }
+      const { database, copied } = data as ClonedDatabase;
+      setReferenceNowMs(Date.now());
+      setDatabases((prev) => [toConsoleItem(database), ...prev]);
+      setNewDbIds((prev) => new Set(prev).add(database.id));
+      setCloningDb(null);
+      toastManager.add({
+        title: `Cloned "${cloningDb.name}" into "${database.name}"`,
+        description: copied
+          ? [
+              `${copied.records} ${copied.records === 1 ? "document" : "documents"}, ${copied.assets} ${copied.assets === 1 ? "file" : "files"}`,
+              copied.clearedIdentities > 0
+                ? `${copied.clearedIdentities} signed $identity ${copied.clearedIdentities === 1 ? "value" : "values"} left out`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : database.id,
+        type: "success",
+      });
+    } catch (err) {
+      setCloneDbError(err instanceof Error ? err.message : "Network error");
+    } finally {
+      setSavingDbClone(false);
+    }
+  }
+
   async function handleCreateDatabase(e: FormEvent) {
     e.preventDefault();
     const template = templates.find((t) => templateId(t) === dbTemplate) ?? null;
@@ -464,35 +537,9 @@ export function ConsoleHome({
         toastManager.add({ title: "Database creation failed", description: msg, type: "error" });
         return;
       }
-      const created = data as {
-        id: string;
-        name: string;
-        ownerId?: string | null;
-        folderId?: string | null;
-        createdAt?: string;
-        hasSite?: boolean;
-        siteRoute?: string | null;
-        siteUpdatedAt?: string | null;
-        sitePreviewVersion?: string | null;
-        sitePreviewCached?: boolean;
-      };
-      const nowIso = created.createdAt ?? new Date().toISOString();
+      const created = data as DatabaseMeta;
       setReferenceNowMs(Date.now());
-      setDatabases((prev) => [
-        {
-          id: created.id,
-          name: created.name,
-          ownerId: created.ownerId !== undefined ? created.ownerId : currentUserId,
-          folderId: created.folderId ?? (dbFolderId || null),
-          createdAt: nowIso,
-          hasSite: Boolean(created.hasSite),
-          siteRoute: created.siteRoute ?? null,
-          siteUpdatedAt: created.siteUpdatedAt ?? null,
-          sitePreviewVersion: created.sitePreviewVersion ?? null,
-          sitePreviewCached: Boolean(created.sitePreviewCached),
-        },
-        ...prev,
-      ]);
+      setDatabases((prev) => [toConsoleItem(created), ...prev]);
       setNewDbIds((prev) => new Set(prev).add(created.id));
       if (selection.kind === "magic") {
         if (selection.view === "templates") {
@@ -1162,6 +1209,16 @@ export function ConsoleHome({
                                   <span>Open</span>
                                   <ArrowRight className="size-3.5" />
                                 </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => openCloneDbModal(db)}
+                                  title={`Clone ${db.name}`}
+                                  aria-label={`Clone database ${db.name}`}
+                                >
+                                  <Copy className="size-3.5" />
+                                  <span>Clone</span>
+                                </Button>
                                 {folders.length > 0 && (
                                   <select
                                     aria-label={`Folder for ${db.name}`}
@@ -1474,6 +1531,57 @@ export function ConsoleHome({
                   </>
                 ) : (
                   <span>Rename database</span>
+                )}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Clone Database Dialog */}
+      <Dialog
+        open={cloningDb !== null}
+        onOpenChange={(open) => {
+          if (!open && !savingDbClone) setCloningDb(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Clone database</DialogTitle>
+            <DialogDescription>
+              Copy <strong className="text-foreground">{cloningDb?.name}</strong>&rsquo;s rules, documents, files and
+              extensions into a new database you own. Secrets and signed <code className="font-mono text-xs">$identity</code>{" "}
+              values stay with the original.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleCloneDatabase} className="space-y-4">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-muted-foreground">New database name</span>
+              <Input
+                value={cloneDbInput}
+                onChange={(e) => setCloneDbInput(e.target.value)}
+                maxLength={64}
+                required
+                disabled={savingDbClone}
+                autoFocus
+              />
+            </label>
+
+            {cloneDbError && <Alert variant="destructive">{cloneDbError}</Alert>}
+
+            <DialogFooter>
+              <DialogClose render={<Button variant="outline" disabled={savingDbClone} />}>
+                Cancel
+              </DialogClose>
+              <Button type="submit" disabled={savingDbClone || !cloneDbInput.trim()}>
+                {savingDbClone ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    <span>Cloning…</span>
+                  </>
+                ) : (
+                  <span>Clone database</span>
                 )}
               </Button>
             </DialogFooter>

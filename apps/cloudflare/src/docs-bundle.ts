@@ -43,10 +43,10 @@ export const DOC_PAGES: readonly DocPage[] = [
   },
   {
     slug: "templates",
-    title: "Templates",
+    title: "Templates & Clones",
     section: "Start Here",
     description:
-      "Start a new database from a template — rules, documents, files and live app included — with one click or one MCP call, and share your own databases as templates.",
+      "Start a new database from a template — rules, documents, files and live app included — with one click or one MCP call, share your own databases as templates, and clone databases within your organization.",
     markdown: templatesMd,
   },
   {

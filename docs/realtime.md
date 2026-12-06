@@ -4,7 +4,7 @@ Each `DatabaseDO` hosts its own reactive LiveQuery engine over **Cloudflare WebS
 
 ## Connection & Auth
 
-- Endpoint: `wss://<host>/v1/tenants/:tenantId/dbs/:databaseId/realtime`
+- Endpoint: `wss://<host>/v1/orgs/:orgId/dbs/:databaseId/realtime`
 - Authenticate on upgrade via `Authorization: Bearer <token>` (OIDC JWT, OAuth 2.1 token, or agent key) or immediately on open via an `{ "op": "auth", "token": "..." }` frame (required for browser WebSockets that cannot set custom headers).
 - Optional session binding: `{ "op": "auth", "token": "...", "sessionId": "ses_..." }`.
 - **Token refresh:** Before a short-lived OIDC/OAuth JWT expires, send `{ "op": "auth", "token": "<fresh-jwt>" }` on the live socket; expired tokens pause event delivery and emit `{ "op": "error", "code": "TOKEN_EXPIRED" }`.

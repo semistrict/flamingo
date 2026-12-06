@@ -7,20 +7,21 @@ Flamingo exposes a remote **Model Context Protocol (MCP)** server over **Streama
 All `/mcp` clients — both interactive coding agents (Claude Code, Cursor, Codex) and headless runtime agents — authenticate exclusively with **OAuth 2.1** bearer tokens, with **Bouncer (`https://bouncer.semistrict.com`)** acting as the primary OAuth 2.1 Authorization Server (RFC 8414, RFC 9728, RFC 8707, RFC 7591 DCR, CIMD, and static pre-registered clients):
 
 - **Discovery (RFC 9728):** `/.well-known/oauth-protected-resource/mcp` (and `/.well-known/oauth-protected-resource`) points `authorization_servers: ["https://bouncer.semistrict.com"]` and declares authoritative `bouncer: { orgs: true, ... }` metadata verified over HTTPS by Bouncer.
-- **Interactive coding agents:** MCP clients dynamically register (RFC 7591 DCR) or use Client ID Metadata Documents (CIMD) against Bouncer, open Bouncer's `/oauth/authorize` with `resource=https://flamingo.semistrict.com/mcp` (showing Bouncer's Organization Picker), and receive a Post-Quantum ML-DSA-65 (`kty: "AKP"`) `at+jwt` access token mapped to the exact same `UserDO` + `TenantDO` as web login.
-- **Headless runtime agents:** Register a static confidential client in Bouncer (supporting `client_credentials` with HTTP Basic or form body) or a tenant-local Agent in Flamingo (`flgo_...`) to obtain an OAuth 2.1 access token scoped to the target org/tenant.
-- **Scopes:** `tenant:read`, `db:manage`, `rules:read`, `rules:write`, `data:read`, `data:write`, `assets:write`, `sessions:write`, `billing:read`.
+- **Interactive coding agents:** MCP clients dynamically register (RFC 7591 DCR) or use Client ID Metadata Documents (CIMD) against Bouncer, open Bouncer's `/oauth/authorize` with `resource=https://flamingo.semistrict.com/mcp` (showing Bouncer's Organization Picker), and receive a Post-Quantum ML-DSA-65 (`kty: "AKP"`) `at+jwt` access token mapped to the exact same `UserDO` + `OrgDO` as web login.
+- **Headless runtime agents:** Register a static confidential client in Bouncer (supporting `client_credentials` with HTTP Basic or form body) or an org-local Agent in Flamingo (`flgo_...`) to obtain an OAuth 2.1 access token scoped to the target org.
+- **Scopes:** `org:read`, `db:manage`, `rules:read`, `rules:write`, `data:read`, `data:write`, `assets:write`, `sessions:write`, `billing:read`.
 - Tool visibility is filtered dynamically per request via `getMcpAuthContext()` so agents only see tools their OAuth scopes permit.
 
 ## Progressive-Disclosure Tool Catalog
 
-Flamingo avoids 1:1 REST wrapping. It exposes **cohesive, task-oriented tools** with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Start with `tenant_overview` before calling deeper database or rule tools.
+Flamingo avoids 1:1 REST wrapping. It exposes **cohesive, task-oriented tools** with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Start with `org_overview` before calling deeper database or rule tools.
 
-### 1. Tenant & Database Control Plane
+### 1. Org & Database Control Plane
 | Tool | Annotations | Purpose |
 | :--- | :--- | :--- |
-| `tenant_overview` | `readOnly` | Compact summary of accessible databases, active quotas, registered agents, and configured IdPs. Call first. |
-| `database_create` | `destructive: false` | Provision a new isolated `DatabaseDO` (`db_...`) inside the tenant. Pass your own `id` for safe retries: an existing `id` returns that database unchanged. With `template` (featured slug or `orgId/databaseId`; `name` then defaults to its title) it copies that template's rules bundle, documents and R2 assets into the new database. |
+| `org_overview` | `readOnly` | Compact summary of accessible databases, active quotas, registered agents, and configured IdPs. Call first. |
+| `database_create` | `destructive: false` | Provision a new isolated `DatabaseDO` (`db_...`) inside the org. Pass your own `id` for safe retries: an existing `id` returns that database unchanged. With `template` (featured slug or `orgId/databaseId`; `name` then defaults to its title) it copies that template's rules bundle, documents and R2 assets into the new database. |
+| `database_clone` | `destructive: false` | Copy a database the caller owns/develops into a new `DatabaseDO` in the same org, owned by the caller: rules bundle, documents, R2 assets and installed extensions (copied page by page, no size cap). `$dbRef`s to the source point at the clone; ones to other databases are kept. Secrets, `$identity` values (cleared and counted), roles, sessions, checkpoints and the audit log are not copied; the source records `database.clone`. Pass your own `id` for safe retries. |
 | `templates_list` | `readOnly` | Templates the caller can instantiate: its org's templates (`OrgDO._templates`) plus the deployment's `FEATURED_TEMPLATES` that are public. |
 | `database_template_set` | `idempotent` | Owner/developer marks a database as an org template (`template: null` unshares); editing a public template keeps it public. Public visibility is superadmin-only (`PUT /v1/superadmin/orgs/:orgId/databases/:databaseId/template`). |
 | `database_delete` | `destructive: true` | Permanently delete a `DatabaseDO` and schedule its R2 asset purge (requires explicit `confirmDatabaseId`). |
@@ -67,7 +68,7 @@ CLI authentication is OAuth 2.1 like every other `/mcp` client: `flamingo login`
 
 ## Agent Workflow Pattern (Recommended Loop)
 
-1. Call `tenant_overview` → discover target `databaseId` and remaining quota.
+1. Call `org_overview` → discover target `databaseId` and remaining quota.
 2. Before modifying rules or bulk-writing production data, call `database_checkpoint` to obtain `chk_...`.
 3. `rules_get` → draft Security Rules ([auth-and-sessions.md](auth-and-sessions.md)) → validate with `rules_plan` + `rules_test` → apply with `rules_apply` → verify with `security_audit`.
 4. Read data with `records_query` using `select` and small `limit` values; write with `records_mutate` using deterministic `idempotencyKey` values so retries never duplicate records.

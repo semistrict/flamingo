@@ -742,7 +742,7 @@ export function mountExtensionsHost(opts: {
     constructor(extensionId: string) {
       super();
       this.#store = createScopedShellCache(
-        config.tenantId,
+        config.orgId,
         config.databaseId,
         config.viewer.uid,
         `ext:${extensionId}`,
@@ -779,7 +779,7 @@ export function mountExtensionsHost(opts: {
       return {
         extensionId: this.state.mount.id,
         namespace: this.state.mount.namespace,
-        tenantId: config.tenantId,
+        orgId: config.orgId,
         databaseId: config.databaseId,
         databaseName: config.databaseName,
         siteBase: config.siteBase,
@@ -797,7 +797,7 @@ export function mountExtensionsHost(opts: {
     database(): ExtensionDatabaseRpcApi {
       // Forwarded to the server's attenuated `extension()` capability (enforces ext:<id> isolation & stamps token.flamingo.extension).
       return serverRoot().extension({
-        tenantId: config.tenantId,
+        orgId: config.orgId,
         databaseId: config.databaseId,
         extensionId: this.state.mount.id,
       }) as unknown as ExtensionDatabaseRpcApi;

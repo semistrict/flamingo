@@ -252,6 +252,7 @@ flamingo database summary --database-id db_...                              # In
 flamingo database rename --database-id db_... --name "billing-prod"         # Rename a database
 flamingo folders create --name "Production"                                 # Create a shared folder
 flamingo database create --name "billing" --folder-id fld_...               # Create a DB inside a folder
+flamingo database clone --database-id db_... --name "billing-staging"     # Clone a DB (rules, documents, files, extensions)
 flamingo database move --database-id db_... --folder-id fld_...             # Move one DB into a folder
 flamingo database move --database-ids '["db_1","db_2"]' --folder-id fld_... # Batch-move multiple DBs
 flamingo database move --database-id db_...                                 # Unfile a DB (omit --folder-id)

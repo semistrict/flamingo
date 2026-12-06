@@ -32,7 +32,7 @@ export class SecretStore {
   constructor(
     private readonly sql: SqlStorage,
     private readonly masterSecret: string | undefined,
-    private readonly scope: () => { tenantId: string; databaseId: string },
+    private readonly scope: () => { orgId: string; databaseId: string },
   ) {}
 
   /** The database's encryption key; also usable for other per-database secrets (OAuth tokens). */
@@ -45,8 +45,8 @@ export class SecretStore {
       );
     }
     if (!this.#key) {
-      const { tenantId, databaseId } = this.scope();
-      this.#key = deriveSecretsKey(this.masterSecret, tenantId, databaseId);
+      const { orgId, databaseId } = this.scope();
+      this.#key = deriveSecretsKey(this.masterSecret, orgId, databaseId);
     }
     return this.#key;
   }

@@ -12,7 +12,7 @@ import {
   type PagePreviewFailedRequest,
   type PagePreviewInput,
   type PagePreviewResult,
-  type TenantOverview,
+  type OrgOverview,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { assertDatabaseGrant } from "../auth.ts";
@@ -244,10 +244,10 @@ async function preparePreview(
 
   const previewAuth: AuthContext = auth;
 
-  const siteBase = `/sites/${encodeURIComponent(auth.tenantId)}/${encodeURIComponent(databaseId)}`;
+  const siteBase = `/sites/${encodeURIComponent(auth.orgId)}/${encodeURIComponent(databaseId)}`;
   const siteUrl = `${origin}${siteBase}${route.display}`;
   const previewCookieToken = await mintSitePreviewToken(env, {
-    tenantId: auth.tenantId,
+    orgId: auth.orgId,
     databaseId,
     auth: previewAuth,
     hideChrome: input.hideChrome,
@@ -255,11 +255,11 @@ async function preparePreview(
 
   // Mode 2: Draft inline HTML rendered inside this database's live Flamingo sandbox.
   if (input.html !== undefined) {
-    const orgStub = env.ORG_DO.getByName(doNames.org(auth.tenantId));
+    const orgStub = env.ORG_DO.getByName(doNames.org(auth.orgId));
     const [overview, themeRecord] = (await Promise.all([
       orgStub.getOverview(),
       orgStub.getOrgTheme(),
-    ])) as [TenantOverview, OrgThemeRecord | null];
+    ])) as [OrgOverview, OrgThemeRecord | null];
     const dbMeta = overview.databases.find((d) => d.id === databaseId);
     if (!dbMeta) {
       throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`, {
@@ -269,9 +269,9 @@ async function preparePreview(
     const sandboxBase = `/sandbox/${await mintSandboxToken(env, previewAuth, databaseId)}`;
     const sandboxPathname = `${sandboxBase}${route.pathname}`;
     const sandboxUrl = `${sandboxPathname}${route.search}`;
-    const apiBase = `/v1/tenants/${encodeURIComponent(auth.tenantId)}/dbs/${encodeURIComponent(databaseId)}`;
+    const apiBase = `/v1/orgs/${encodeURIComponent(auth.orgId)}/dbs/${encodeURIComponent(databaseId)}`;
     const config: ShellConfig = {
-      tenantId: auth.tenantId,
+      orgId: auth.orgId,
       databaseId,
       databaseName: dbMeta.name,
       viewer: { uid: previewAuth.uid!, name: null, principalType: previewAuth.principalType },
@@ -313,7 +313,7 @@ async function preparePreview(
   }
 
   // Mode 1: Saved `flamingo:pages` route — pre-check page & permissions before launching Chromium.
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(auth.tenantId, databaseId));
+  const dbStub = env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
   let resolved;
   try {
     resolved = await dbStub.resolveSitePage(previewAuth, route.routePath);

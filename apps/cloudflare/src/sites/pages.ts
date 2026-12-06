@@ -34,7 +34,7 @@ import { currentSiteAuth, resolveSiteViewer, SiteViewerAuthError } from "./viewe
 
 /**
  * Hosted sites (`flamingo:pages`):
- * - `/sites/<tenantId>/<databaseId>/<route>`: the shell, Flamingo's page holding the viewer's
+ * - `/sites/<orgId>/<databaseId>/<route>`: the shell, Flamingo's page holding the viewer's
  *   session, which frames the site in a sandbox and bridges it to the database.
  * - `/sandbox/<token>/<route>`: the site's own files, served with an opaque-origin sandbox CSP.
  */
@@ -47,7 +47,7 @@ export async function handleSitePageRequest(request: Request, env: Env, url: URL
   const site = SITE_RE.exec(url.pathname);
   if (site) {
     return serveShell(request, env, url, {
-      tenantId: decodeURIComponent(site[1]!),
+      orgId: decodeURIComponent(site[1]!),
       databaseId: decodeURIComponent(site[2]!),
       route: site[3] ?? "",
     });
@@ -59,12 +59,12 @@ export async function handleSitePageRequest(request: Request, env: Env, url: URL
   return null;
 }
 
-function databaseStub(env: Env, tenantId: string, databaseId: string) {
-  return env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId));
+function databaseStub(env: Env, orgId: string, databaseId: string) {
+  return env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
 }
 
-function orgStub(env: Env, tenantId: string) {
-  return env.ORG_DO.getByName(doNames.org(tenantId));
+function orgStub(env: Env, orgId: string) {
+  return env.ORG_DO.getByName(doNames.org(orgId));
 }
 
 function isHtml(contentType: string): boolean {
@@ -75,7 +75,7 @@ async function serveShell(
   request: Request,
   env: Env,
   url: URL,
-  site: { tenantId: string; databaseId: string; route: string },
+  site: { orgId: string; databaseId: string; route: string },
 ): Promise<Response> {
   let viewer: Awaited<ReturnType<typeof resolveSiteViewer>>;
   try {
@@ -91,7 +91,7 @@ async function serveShell(
       for (const cookie of setCookie) redirectHeaders.append("Set-Cookie", cookie);
       return new Response(null, { status: 302, headers: redirectHeaders });
     }
-    if (flg.code === "TENANT_MISMATCH" && acceptsHtml) {
+    if (flg.code === "ORG_MISMATCH" && acceptsHtml) {
       const res = htmlPage({
         title: "Organization access required",
         status: flg.status,
@@ -111,8 +111,8 @@ async function serveShell(
   let themeState: { record: OrgThemeRecord | null; version: number };
   try {
     [page, themeState] = await Promise.all([
-      databaseStub(env, site.tenantId, site.databaseId).resolveSitePage(auth, site.route),
-      orgStub(env, site.tenantId).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
+      databaseStub(env, site.orgId, site.databaseId).resolveSitePage(auth, site.route),
+      orgStub(env, site.orgId).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
     ]);
   } catch (err) {
     if (setCookie.length > 0) {
@@ -137,15 +137,15 @@ async function serveShell(
     return new Response(null, { status: 302, headers });
   }
 
-  const siteBase = `/sites/${encodeURIComponent(site.tenantId)}/${encodeURIComponent(site.databaseId)}`;
-  const apiBase = `/v1/tenants/${encodeURIComponent(site.tenantId)}/dbs/${encodeURIComponent(site.databaseId)}`;
+  const siteBase = `/sites/${encodeURIComponent(site.orgId)}/${encodeURIComponent(site.databaseId)}`;
+  const apiBase = `/v1/orgs/${encodeURIComponent(site.orgId)}/dbs/${encodeURIComponent(site.databaseId)}`;
   const themeMode: PageThemeMode = page.themeMode ?? "inherit";
   const effectiveExtensions = previewHideChrome
     ? []
-    : await listEffectiveExtensions(env, site.tenantId, site.databaseId).catch(() => []);
+    : await listEffectiveExtensions(env, site.orgId, site.databaseId).catch(() => []);
   const [siteCtx, mountedExtensions] = await Promise.all([
     effectiveExtensions.length > 0
-      ? databaseStub(env, site.tenantId, site.databaseId)
+      ? databaseStub(env, site.orgId, site.databaseId)
           .getSiteContext(auth)
           .catch(() => ({ agents: [], currentUser: null }))
       : Promise.resolve(null),
@@ -154,7 +154,7 @@ async function serveShell(
         const extToken = await mintExtSandboxToken(env, {
           sha256: ext.sha256,
           extensionId: ext.id,
-          tenantId: site.tenantId,
+          orgId: site.orgId,
           databaseId: site.databaseId,
           themeMode,
           auth,
@@ -172,7 +172,7 @@ async function serveShell(
   const resolvedTheme =
     themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
   const config: ShellConfig = {
-    tenantId: site.tenantId,
+    orgId: site.orgId,
     databaseId: site.databaseId,
     databaseName: page.databaseName,
     viewer: viewerOf(auth, session?.name ?? null),
@@ -259,8 +259,8 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   try {
     const auth = await currentSiteAuth(env, sandbox.auth, sandbox.databaseId);
     [page, themeState] = await Promise.all([
-      databaseStub(env, sandbox.tenantId, sandbox.databaseId).resolveSitePage(auth, route),
-      orgStub(env, sandbox.tenantId).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
+      databaseStub(env, sandbox.orgId, sandbox.databaseId).resolveSitePage(auth, route),
+      orgStub(env, sandbox.orgId).getOrgThemeState() as Promise<{ record: OrgThemeRecord | null; version: number }>,
     ]);
   } catch (err) {
     headers.set("Cache-Control", "no-store");
@@ -275,7 +275,7 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   const themeMode: PageThemeMode = page.themeMode ?? "inherit";
   const themeTag = themeMode === "none" ? "n" : themeMode === "flamingo" ? "f" : `t${themeState.version}`;
   const effectiveExtensions = inject
-    ? await listEffectiveExtensions(env, sandbox.tenantId, sandbox.databaseId).catch(() => [])
+    ? await listEffectiveExtensions(env, sandbox.orgId, sandbox.databaseId).catch(() => [])
     : [];
   const injectPageBridge =
     inject &&
@@ -304,7 +304,7 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
   if (request.method === "HEAD") return new Response(null, { headers });
   if (inject && typeof body === "string") {
     const sandboxBase = `/sandbox/${token}`;
-    const siteBase = `/sites/${encodeURIComponent(sandbox.tenantId)}/${encodeURIComponent(sandbox.databaseId)}`;
+    const siteBase = `/sites/${encodeURIComponent(sandbox.orgId)}/${encodeURIComponent(sandbox.databaseId)}`;
     const themeMarkup = renderSiteThemeHeadMarkup(themeState.record, themeMode);
     body = injectSandboxBootstrap(body, { siteBase, sandboxBase, pageBridge: injectPageBridge }, themeMarkup);
   }

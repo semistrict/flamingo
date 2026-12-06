@@ -278,9 +278,9 @@ export async function installExtensionFromTarball(
   };
 
   if (opts.scope === "org") {
-    await env.ORG_DO.getByName(doNames.org(auth.tenantId)).installExtension(record);
+    await env.ORG_DO.getByName(doNames.org(auth.orgId)).installExtension(record);
   } else {
-    await env.DATABASE_DO.getByName(doNames.database(auth.tenantId, opts.databaseId!)).installExtension(
+    await env.DATABASE_DO.getByName(doNames.database(auth.orgId, opts.databaseId!)).installExtension(
       auth,
       record,
     );
@@ -387,11 +387,11 @@ async function loadCachedExtensionRecordFromR2(
 }
 
 /**
- * List org-wide extensions for `tenantId`, automatically seeding any `default: true` featured
+ * List org-wide extensions for `orgId`, automatically seeding any `default: true` featured
  * extensions once per organization (admins can still remove them permanently).
  */
-export async function listOrgExtensions(env: Env, tenantId: string): Promise<InstalledExtensionRecord[]> {
-  const orgStub = env.ORG_DO.getByName(doNames.org(tenantId));
+export async function listOrgExtensions(env: Env, orgId: string): Promise<InstalledExtensionRecord[]> {
+  const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
   const defaults = parseFeaturedExtensions(env).filter((e) => e.default);
   if (defaults.length === 0) {
     return (await orgStub.listExtensions()) as InstalledExtensionRecord[];
@@ -448,12 +448,12 @@ export async function listOrgExtensions(env: Env, tenantId: string): Promise<Ins
 /** Merge org-wide and database-scoped installed extensions (org-wide takes precedence on ID collision). */
 export async function listEffectiveExtensions(
   env: Env,
-  tenantId: string,
+  orgId: string,
   databaseId: string,
 ): Promise<InstalledExtensionRecord[]> {
   const [orgExts, dbExts] = await Promise.all([
-    listOrgExtensions(env, tenantId),
-    env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId)).listInstalledExtensionsInternal() as Promise<
+    listOrgExtensions(env, orgId),
+    env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).listInstalledExtensionsInternal() as Promise<
       InstalledExtensionRecord[]
     >,
   ]);

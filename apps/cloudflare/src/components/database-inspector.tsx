@@ -202,7 +202,7 @@ export function DatabaseInspector({
     search.tab && (overview.isDeveloper || !DEVELOPER_ONLY_TABS.has(search.tab))
       ? search.tab
       : "records";
-  const siteBaseUrl = `/sites/${encodeURIComponent(db.tenantId)}/${encodeURIComponent(db.id)}`;
+  const siteBaseUrl = `/sites/${encodeURIComponent(db.orgId)}/${encodeURIComponent(db.id)}`;
   const [extensionsDialogOpen, setExtensionsDialogOpen] = useState(false);
   const [installedExtensions, setInstalledExtensions] = useState(overview.extensions ?? []);
   const [extensionSourceUrl, setExtensionSourceUrl] = useState("");
@@ -323,7 +323,7 @@ export function DatabaseInspector({
     let backoffMs = 1000;
 
     const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${wsProto}//${window.location.host}/v1/orgs/${encodeURIComponent(db.tenantId)}/dbs/${encodeURIComponent(db.id)}/realtime`;
+    const wsUrl = `${wsProto}//${window.location.host}/v1/orgs/${encodeURIComponent(db.orgId)}/dbs/${encodeURIComponent(db.id)}/realtime`;
 
     const flashPath = (path: string, kind: "create" | "update") => {
       setFlashedPaths((prev) => {
@@ -452,7 +452,7 @@ export function DatabaseInspector({
       }
       wsRef.current = null;
     };
-  }, [db.tenantId, db.id]);
+  }, [db.orgId, db.id]);
 
   // Re-subscribe live WebSocket whenever the user switches collections
   useEffect(() => {

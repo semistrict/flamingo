@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   createId,
+  DatabaseNameSchema,
+  defaultCloneName,
   DatabaseProjectManifestSchema,
   FlamingoError,
   formatApiKey,
@@ -20,22 +22,29 @@ import {
 
 describe("@flamingo/protocol", () => {
   it("generates prefixed time-sortable IDs", () => {
-    const a = createId("tenant", 1_700_000_000_000);
-    const b = createId("tenant", 1_700_000_001_000);
-    expect(a.startsWith("tnt_")).toBe(true);
-    expect(b.startsWith("tnt_")).toBe(true);
+    const a = createId("org", 1_700_000_000_000);
+    const b = createId("org", 1_700_000_001_000);
+    expect(a.startsWith("org_")).toBe(true);
+    expect(b.startsWith("org_")).toBe(true);
     expect(a < b).toBe(true);
   });
 
+  it("names clones after their source, within the database name limit", () => {
+    expect(defaultCloneName("billing")).toBe("billing (copy)");
+    const long = defaultCloneName("x".repeat(64));
+    expect([long.length, long.endsWith(" (copy)"), DatabaseNameSchema.safeParse(long).success]).toEqual([64, true, true]);
+  });
+
   it("formats and parses prefix-routed API keys", () => {
-    const tenantId = createId("tenant");
+    const orgId = createId("org");
     const keyId = createId("key");
     const secret = "0123456789abcdef0123456789abcdef";
-    const key = formatApiKey(tenantId, keyId, secret);
-    expect(parseApiKey(key)).toEqual({ orgId: tenantId, tenantId, keyId, secret, raw: key });
-    const orgId = createId("org");
-    const orgKey = formatApiKey(orgId, keyId, secret);
-    expect(parseApiKey(orgKey)).toEqual({ orgId, tenantId: orgId, keyId, secret, raw: orgKey });
+    const key = formatApiKey(orgId, keyId, secret);
+    expect(parseApiKey(key)).toEqual({ orgId, keyId, secret, raw: key });
+    // Org ids derived from Bouncer identities keep their original `tnt_` prefix.
+    const derivedOrgId = "tnt_0123456789abcdef0123";
+    const derivedKey = formatApiKey(derivedOrgId, keyId, secret);
+    expect(parseApiKey(derivedKey)).toEqual({ orgId: derivedOrgId, keyId, secret, raw: derivedKey });
     expect(parseApiKey("invalid")).toBeNull();
   });
 

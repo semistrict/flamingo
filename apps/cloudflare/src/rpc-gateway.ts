@@ -23,6 +23,8 @@ import {
   type DatabaseRpcApi,
   type DatabaseRulesBundle,
   type DatabaseSummary,
+  type CloneDatabaseInput,
+  type ClonedDatabase,
   type CreateDatabaseInput,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
@@ -41,8 +43,8 @@ import {
   type RecordEnvelope,
   type RulesTestInput,
   type SecurityAuditReport,
-  type TenantOverview,
-  type TenantRpcApi,
+  type OrgOverview,
+  type OrgRpcApi,
   type UsageReport,
 } from "@flamingo/protocol";
 import { isDatabaseDeveloper } from "@flamingo/core";
@@ -53,6 +55,7 @@ import {
   setDatabaseTemplate,
   summarizeDatabase,
 } from "./templates.ts";
+import { cloneDatabase } from "./copies.ts";
 import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
 import { auditActorFromAuth, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
@@ -80,7 +83,7 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
   }
 
   private stub() {
-    return this.env.DATABASE_DO.getByName(doNames.database(this.auth.tenantId, this.databaseId));
+    return this.env.DATABASE_DO.getByName(doNames.database(this.auth.orgId, this.databaseId));
   }
 
   rulesGet(): Promise<ActiveRulesBundle> {
@@ -105,7 +108,7 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
 
   templateGet(): Promise<DatabaseTemplateInfo | null> {
     return rpcGuard(() =>
-      this.env.ORG_DO.getByName(doNames.org(this.auth.tenantId)).getDatabaseTemplate(this.databaseId),
+      this.env.ORG_DO.getByName(doNames.org(this.auth.orgId)).getDatabaseTemplate(this.databaseId),
     );
   }
 
@@ -115,7 +118,7 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
       await assertDatabaseDeveloper(this.env, this.auth, this.databaseId);
       return setDatabaseTemplate(
         this.env,
-        this.auth.tenantId,
+        this.auth.orgId,
         this.databaseId,
         template,
         undefined,
@@ -164,7 +167,7 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
   }
 
   private stub() {
-    return this.env.DATABASE_DO.getByName(doNames.database(this.auth.tenantId, this.databaseId));
+    return this.env.DATABASE_DO.getByName(doNames.database(this.auth.orgId, this.databaseId));
   }
 
   get(path: string): Promise<RecordEnvelope | null> {
@@ -563,13 +566,13 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
         );
       }
       return this.#env.DATABASE_DO.getByName(
-        doNames.database(this.#auth.tenantId, this.#databaseId),
+        doNames.database(this.#auth.orgId, this.#databaseId),
       ).listActors(this.#auth);
     });
   }
 }
 
-export class TenantCapability extends RpcTarget implements TenantRpcApi {
+export class OrgCapability extends RpcTarget implements OrgRpcApi {
   constructor(
     private readonly env: Env,
     private readonly auth: AuthContext,
@@ -581,10 +584,10 @@ export class TenantCapability extends RpcTarget implements TenantRpcApi {
   }
 
   private stub() {
-    return this.env.ORG_DO.getByName(doNames.org(this.auth.tenantId));
+    return this.env.ORG_DO.getByName(doNames.org(this.auth.orgId));
   }
 
-  overview(): Promise<TenantOverview> {
+  overview(): Promise<OrgOverview> {
     return rpcGuard(() => this.stub().getOverview());
   }
 
@@ -592,8 +595,12 @@ export class TenantCapability extends RpcTarget implements TenantRpcApi {
     return rpcGuard(() => createDatabase(this.env, this.auth, input, "rpc"));
   }
 
+  cloneDatabase(input: CloneDatabaseInput): Promise<ClonedDatabase> {
+    return rpcGuard(() => cloneDatabase(this.env, this.auth, input, "rpc"));
+  }
+
   listTemplates(): Promise<DatabaseTemplateInfo[]> {
-    return rpcGuard(() => listVisibleTemplates(this.env, this.auth.tenantId));
+    return rpcGuard(() => listVisibleTemplates(this.env, this.auth.orgId));
   }
 
   deleteDatabase(input: {
@@ -661,12 +668,12 @@ export class TenantCapability extends RpcTarget implements TenantRpcApi {
       const dbAuth =
         !this.rawToken && this.cookieSession
           ? await resolveAuthFromBouncerSession(this.env, this.cookieSession, {
-              tenantId: this.auth.tenantId,
+              orgId: this.auth.orgId,
               databaseId,
               sessionId: opts?.sessionId ?? this.auth.session?.id,
             })
           : await resolveAuthContext(this.env, {
-              tenantId: this.auth.tenantId,
+              orgId: this.auth.orgId,
               token: this.rawToken,
               origin: this.origin,
               databaseId,
@@ -693,28 +700,28 @@ export class FlamingoRpcRoot extends RpcTarget implements FlamingoRpcRootApi {
   }
 
   authenticate(input: {
-    tenantId: string;
+    orgId: string;
     token: string;
     sessionId?: string;
-  }): Promise<TenantRpcApi> {
+  }): Promise<OrgRpcApi> {
     return rpcGuard(async () => {
       const useCookie = !input.token && this.cookieSession;
       const auth = useCookie
         ? await resolveAuthFromBouncerSession(this.env, this.cookieSession!, {
-            tenantId: input.tenantId || this.cookieSession!.tenantId,
+            orgId: input.orgId || this.cookieSession!.orgId,
             sessionId: input.sessionId,
           })
         : await resolveAuthContext(this.env, {
-            tenantId: input.tenantId,
+            orgId: input.orgId,
             token: input.token,
             origin: this.origin,
             sessionId: input.sessionId,
           });
-      return new TenantCapability(this.env, auth, input.token, this.origin, this.cookieSession);
+      return new OrgCapability(this.env, auth, input.token, this.origin, this.cookieSession);
     });
   }
 
-  site(input: { tenantId: string; databaseId: string }): Promise<SiteDatabaseRpcApi> {
+  site(input: { orgId: string; databaseId: string }): Promise<SiteDatabaseRpcApi> {
     return rpcGuard(async () => {
       const preview = await resolveSitePreviewCookie(this.env, this.previewCookie, input);
       const auth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, input));
@@ -723,14 +730,14 @@ export class FlamingoRpcRoot extends RpcTarget implements FlamingoRpcRootApi {
   }
 
   extension(input: {
-    tenantId: string;
+    orgId: string;
     databaseId: string;
     extensionId: string;
   }): Promise<ExtensionDatabaseRpcApi> {
     return rpcGuard(async () => {
       const preview = await resolveSitePreviewCookie(this.env, this.previewCookie, input);
       const auth = preview?.auth ?? (await siteViewerAuth(this.env, this.cookieSession ?? null, input));
-      const installed = await listEffectiveExtensions(this.env, input.tenantId, input.databaseId);
+      const installed = await listEffectiveExtensions(this.env, input.orgId, input.databaseId);
       const ext = installed.find((e) => e.id === input.extensionId);
       if (!ext) {
         throw new FlamingoError(

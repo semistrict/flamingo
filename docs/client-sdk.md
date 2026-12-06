@@ -10,7 +10,7 @@ import { createClient, Asset, op, ref } from '@flamingo/client';
 
 const db = createClient({
   url: 'https://api.flamingo.dev',
-  tenantId: 'tnt_01J9X...',
+  orgId: 'tnt_01J9X...',
   databaseId: 'db_01J9X...',
   // Provide an async token getter (OIDC JWT, OAuth 2.1 access token, or agent key)
   getToken: async () => authProvider.getAccessToken(),

@@ -122,7 +122,7 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
 
   it("refuses organization operations: pages only reach their own database", async () => {
     const db = connect(new FakeShellBridge());
-    await expect(db.tenant.overview()).rejects.toThrow(
+    await expect(db.org.overview()).rejects.toThrow(
       "Hosted pages can only use their own database; organization operations are not available.",
     );
   });

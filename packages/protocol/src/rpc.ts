@@ -10,9 +10,11 @@ import type {
   AssetIntentResponse,
   AuthContext,
   BatchOperation,
+  CloneDatabaseInput,
   CreateDatabaseInput,
   CreateSessionInput,
   DatabaseAgentInfo,
+  DatabaseCopyResult,
   DatabaseRulesBundle,
   EditRecordAssetInput,
   EditRecordAssetResult,
@@ -33,14 +35,14 @@ import type { ExtensionDatabaseRpcApi, InstalledExtensionRecord } from "./extens
 
 export interface DatabaseFolder {
   id: string;
-  tenantId: string;
+  orgId: string;
   name: string;
   createdAt: string;
 }
 
 export interface DatabaseMeta {
   id: string;
-  tenantId: string;
+  orgId: string;
   name: string;
   ownerId: string | null;
   folderId?: string | null;
@@ -57,9 +59,14 @@ export interface DatabaseMeta {
   sitePreviewCached?: boolean;
 }
 
+/** A clone and what was copied into it (`null` when its `id` already existed: a retry copies nothing). */
+export interface ClonedDatabase {
+  database: DatabaseMeta;
+  copied: DatabaseCopyResult | null;
+}
+
 export interface OrgOverview {
-  tenantId: string;
-  orgId?: string;
+  orgId: string;
   name: string;
   plan: string;
   databases: DatabaseMeta[];
@@ -74,7 +81,6 @@ export interface OrgOverview {
   oidcProviders: Array<{ id: string; issuer: string }>;
   quota: UsageReport["quota"];
 }
-export type TenantOverview = OrgOverview;
 
 export interface CheckpointRecord {
   checkpointId: string;
@@ -143,7 +149,7 @@ export interface DatabaseRpcApi {
     valid: boolean;
     reason?: string;
     payload?: {
-      tenantId: string;
+      orgId: string;
       databaseId: string;
       recordPath: string;
       fieldPath: string;
@@ -163,6 +169,8 @@ export interface OrgRpcApi {
   overview(): Promise<OrgOverview>;
   /** Create a database, optionally copying a template's rules, settings, documents and assets into it. */
   createDatabase(input: CreateDatabaseInput): Promise<DatabaseMeta>;
+  /** Copy a database you develop into a new one in this organization (see `CloneDatabaseInput`). */
+  cloneDatabase(input: CloneDatabaseInput): Promise<ClonedDatabase>;
   /** Templates this caller can instantiate: its organization's templates plus featured public ones. */
   listTemplates(): Promise<DatabaseTemplateInfo[]>;
   deleteDatabase(input: {
@@ -183,27 +191,26 @@ export interface OrgRpcApi {
   usageReport(input?: { databaseId?: string }): Promise<UsageReport>;
   database(databaseId: string, opts?: { sessionId?: string }): Promise<DatabaseRpcApi>;
 }
-export type TenantRpcApi = OrgRpcApi;
 
 /** Unauthenticated Cap'n Web root entrypoint exposed at `/rpc` (HTTP batch & WebSocket). */
 export interface FlamingoRpcRootApi {
   authenticate(input: {
-    tenantId: string;
+    orgId: string;
     token: string;
     sessionId?: string;
-  }): Promise<TenantRpcApi>;
+  }): Promise<OrgRpcApi>;
   /**
    * A hosted site's database as its viewer sees it: requires a signed-in member of the site's
    * organization (via same-origin browser session or preview cookie). Data-plane only (see `SiteDatabaseRpcApi`).
    */
-  site(input: { tenantId: string; databaseId: string }): Promise<SiteDatabaseRpcApi>;
+  site(input: { orgId: string; databaseId: string }): Promise<SiteDatabaseRpcApi>;
   /**
    * An attenuated database capability minted for a mounted site extension.
    * Scoped to `ext:<extensionId>/*` (plus read-only app data if `db:read` is granted)
    * and stamped with `request.auth.token.flamingo.extension = extensionId`.
    */
   extension(input: {
-    tenantId: string;
+    orgId: string;
     databaseId: string;
     extensionId: string;
   }): Promise<ExtensionDatabaseRpcApi>;

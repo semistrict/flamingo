@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   AuditLogQuerySchema,
   createId,
+  databaseCopyAuditDetails,
   DEFAULT_QUERY_LIMIT,
   doNames,
   extensionIdFromPath,
@@ -63,9 +64,12 @@ import {
   type RecordsWatchResponse,
   type RecordsWatchStopReason,
   type RulesPlanResult,
-  type TemplateSnapshot,
-  MAX_TEMPLATE_DATA_BYTES,
-  MAX_TEMPLATE_RECORDS,
+  type DatabaseCopyAsset,
+  type DatabaseCopyKind,
+  type DatabaseCopyManifest,
+  type DatabaseCopyOrigin,
+  type DatabaseCopyPage,
+  type DatabaseCopyResult,
   type RulesTestInput,
   RulesTestInputSchema,
   type RulesTestResult,
@@ -82,7 +86,6 @@ import {
   planSecretWrites,
   setAtFieldPath,
   mapDbRefs,
-  stripSecrets,
   buildAssetFieldUpdatePatch,
   buildAssetObjectKey,
   buildSafeFts5Query,
@@ -142,6 +145,8 @@ import { listOrgExtensions } from "../extensions.ts";
 import { preserveFlamingoErrors } from "./rpc-errors.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
+import { addMissingColumns } from "./sql-schema.ts";
+import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import {
   apiBinding,
   INSTALLER_PRINCIPAL,
@@ -195,7 +200,7 @@ interface PreparedDocumentWrite {
 }
 
 interface DbMeta {
-  tenantId: string;
+  orgId: string;
   databaseId: string;
   name: string;
   ownerId: string | null;
@@ -217,7 +222,7 @@ interface WsPresence {
 }
 
 /** Hibernation-safe socket state (attachments are capped at 2 KiB; the caller lives in `_live_sockets`). */
-/** The `import_token` value of a database whose template copy was cancelled (closed for good). */
+/** The `import_token` value of a database whose copy was cancelled (closed for good). */
 function cancelledImport(token: string): string {
   return `cancelled:${token}`;
 }
@@ -238,7 +243,7 @@ interface QueryPage {
 
 interface WsAttachment {
   socketId: string;
-  tenantId: string;
+  orgId: string;
   connectedAt: number;
   origin?: string;
   presence?: WsPresence;
@@ -273,7 +278,7 @@ export interface DatabaseSiteSummary {
 export interface DatabaseInspectorOverview {
   database: {
     id: string;
-    tenantId: string;
+    orgId: string;
     name: string;
     seq: number;
     rulesVersion: number;
@@ -371,7 +376,7 @@ interface LongPollWaiter {
 }
 
 /**
- * 1 Database = 1 SQLite-backed Cloudflare Durable Object (`db:<tenantId>:<databaseId>`).
+ * 1 Database = 1 SQLite-backed Cloudflare Durable Object (`db:<orgId>:<databaseId>`).
  * Hosts schemaless nested documents, auto-indexing, Security Rules, opt-in FTS5 full-text &
  * Float32 vector indexing, database-scoped roles, first-class AgentSessions (0..N humans),
  * R2 Assets, `flamingo:pages` static site hosting, hibernating LiveQuery WebSockets,
@@ -390,7 +395,7 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly pendingSnapshots = new Map<string, PendingSnapshot>();
   private readonly longPollWaiters = new Set<LongPollWaiter>();
   private dispatchChain: Promise<void> = Promise.resolve();
-  /** Callers running a template copy into this database, with the copy's token. */
+  /** Callers running a copy into this database, with the copy's token. */
   private readonly importers = new WeakMap<AuthContext, string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -402,7 +407,7 @@ export class DatabaseDO extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
       this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
-      this.addMissingColumnsSync(PAGE_API_COLUMN_MIGRATIONS);
+      addMissingColumns(this.ctx.storage.sql, PAGE_API_COLUMN_MIGRATIONS);
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _meta (
           k TEXT PRIMARY KEY,
@@ -603,7 +608,9 @@ export class DatabaseDO extends DurableObject<Env> {
           run_at INTEGER NOT NULL
         );
       `);
-      this.addMissingColumnsSync(COLUMN_MIGRATIONS);
+      addMissingColumns(this.ctx.storage.sql, COLUMN_MIGRATIONS);
+      // The org this database belongs to was first stored as `tenant_id`.
+      this.ctx.storage.sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
 
       // Opt-in FTS5 full-text index table
       try {
@@ -626,16 +633,6 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /* ----------------------------- Metadata & Initialization ----------------------------- */
 
-  /** Add columns that tables created by earlier versions lack (`[table, column, type]`). */
-  private addMissingColumnsSync(migrations: ReadonlyArray<readonly [string, string, string]>): void {
-    for (const [table, column, type] of migrations) {
-      const columns = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
-      if (!columns.some((c) => c.name === column)) {
-        this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-      }
-    }
-  }
-
   private getMetaValue(key: string): string | null {
     const row = this.ctx.storage.sql
       .exec<{ v: string }>("SELECT v FROM _meta WHERE k = ?", key)
@@ -648,18 +645,18 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   private getMetaSync(): DbMeta | null {
-    if (!this.getMetaValue("tenant_id") || !this.getMetaValue("database_id")) return null;
+    if (!this.getMetaValue("org_id") || !this.getMetaValue("database_id")) return null;
     return this.getMetaOrThrow();
   }
 
   private getMetaOrThrow(): DbMeta {
-    const tenantId = this.getMetaValue("tenant_id");
+    const orgId = this.getMetaValue("org_id");
     const databaseId = this.getMetaValue("database_id");
-    if (!tenantId || !databaseId) {
+    if (!orgId || !databaseId) {
       throw new FlamingoError("NOT_FOUND", "Database has not been initialized.");
     }
     return {
-      tenantId,
+      orgId,
       databaseId,
       name: this.getMetaValue("name") ?? databaseId,
       ownerId: this.getMetaValue("owner_id") || null,
@@ -672,12 +669,12 @@ export class DatabaseDO extends DurableObject<Env> {
     };
   }
 
-  private assertTenant(auth: AuthContext): DbMeta {
+  private assertOrg(auth: AuthContext): DbMeta {
     const meta = this.getMetaOrThrow();
-    if (auth.tenantId !== meta.tenantId) {
+    if (auth.orgId !== meta.orgId) {
       throw new FlamingoError(
-        "TENANT_MISMATCH",
-        `Caller tenant '${auth.tenantId}' does not match database owner '${meta.tenantId}'.`,
+        "ORG_MISMATCH",
+        `Caller org '${auth.orgId}' does not match database owner '${meta.orgId}'.`,
       );
     }
     if (!isAuthenticatedOrgMember(auth)) {
@@ -691,20 +688,20 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /**
-   * While a template is being copied in, only that copy may touch the database: anything else
+   * While a copy is filling the database, only that copy may touch it: anything else
    * written now could be lost if the copy fails and the database is removed again.
    */
   private assertNotImportingSync(auth: AuthContext | null): void {
     const token = this.getMetaValue("import_token");
     if (token && (auth === null || this.importers.get(auth) !== token)) {
-      throw new FlamingoError("VERSION_CONFLICT", "This database is still being copied from a template.", {
+      throw new FlamingoError("VERSION_CONFLICT", "This database is still being filled with a copy.", {
         hint: "Wait a moment and retry: it opens as soon as the copy is complete.",
       });
     }
   }
 
   /**
-   * Where the template copy holding `token` stands: still `pending`, `completed` (this database
+   * Where the copy holding `token` stands: still `pending`, `completed` (this database
    * recorded it), `cancelled`, or `unknown` (no record of it here).
    */
   async importState(token: string): Promise<"pending" | "completed" | "cancelled" | "unknown"> {
@@ -716,7 +713,7 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /**
-   * Cancel the pending template copy holding `token`, atomically: once this returns `true` the
+   * Cancel the pending copy holding `token`, atomically: once this returns `true` the
    * database stays closed for good (the copy's own later writes are refused too), so it can be
    * removed without losing anything anyone was told was saved. `false`: it already completed or
    * belongs to another copy.
@@ -753,14 +750,14 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   async initialize(input: {
-    tenantId: string;
+    orgId: string;
     databaseId: string;
     name: string;
     ownerId: string | null;
     folderId?: string | null;
     folderName?: string | null;
-    templateRef?: string | null;
-    /** Opens the database only once the template copy holding this token completes. */
+    copiedFrom?: DatabaseCopyOrigin | null;
+    /** Opens the database only once the copy holding this token completes. */
     importToken?: string;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
@@ -771,8 +768,8 @@ export class DatabaseDO extends DurableObject<Env> {
       generateEd25519Keypair(),
     ]);
     this.ctx.storage.transactionSync(() => {
-      if (this.getMetaValue("tenant_id")) return;
-      this.setMetaValue("tenant_id", input.tenantId);
+      if (this.getMetaValue("org_id")) return;
+      this.setMetaValue("org_id", input.orgId);
       this.setMetaValue("database_id", input.databaseId);
       this.setMetaValue("name", input.name);
       this.setMetaValue("owner_id", input.ownerId ?? "");
@@ -826,14 +823,14 @@ export class DatabaseDO extends DurableObject<Env> {
         },
         details: {
           ...(input.folderId ? { folderId: input.folderId, folderName: input.folderName ?? null } : {}),
-          ...(input.templateRef ? { template: input.templateRef } : {}),
+          ...databaseCopyAuditDetails(input.copiedFrom),
         },
         nowIso: now,
       });
     });
 
-    // Request initial quota lease from TenantDO via Workers RPC
-    await this.refreshQuotaLease(input.tenantId, input.databaseId, DEFAULT_LEASE_OPS);
+    // Request initial quota lease from OrgDO via Workers RPC
+    await this.refreshQuotaLease(input.orgId, input.databaseId, DEFAULT_LEASE_OPS);
     return { initialized: true, databaseId: input.databaseId };
   }
 
@@ -941,7 +938,7 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   async touchAgent(auth: AuthContext): Promise<{ recorded: boolean }> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     if (!auth.actorAgent && !auth.agent) return { recorded: false };
     this.touchAgentFromAuthSync(auth);
     return { recorded: true };
@@ -953,7 +950,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     record: InstalledExtensionRecord,
   ): Promise<InstalledExtensionRecord> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     this.assertDeveloper(auth, "install database extensions");
     const normalized: InstalledExtensionRecord = { ...record, scope: "database" };
     if (normalized.rules) {
@@ -988,7 +985,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     extensionId: string,
   ): Promise<{ removed: boolean; extensionId: string }> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     this.assertDeveloper(auth, "remove database extensions");
     const existing = this.ctx.storage.sql
       .exec<{ extension_id: string }>(
@@ -1026,7 +1023,7 @@ export class DatabaseDO extends DurableObject<Env> {
   async listExtensions(
     auth: AuthContext,
   ): Promise<{ extensions: InstalledExtensionRecord[]; agents: DatabaseAgentInfo[] }> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     return {
       extensions: this.listInstalledExtensionsInternal(),
       agents: this.listAgentsSync(),
@@ -1034,7 +1031,7 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   async listActors(auth: AuthContext): Promise<DatabaseAgentInfo[]> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     return this.listAgentsSync();
   }
 
@@ -1050,7 +1047,7 @@ export class DatabaseDO extends DurableObject<Env> {
     if (local.length > 0) return;
     const now = Date.now();
     if (!this.orgExtensionsCache || now - this.orgExtensionsCache.loadedAt > 5_000) {
-      const records = await listOrgExtensions(this.env, meta.tenantId);
+      const records = await listOrgExtensions(this.env, meta.orgId);
       this.orgExtensionsCache = { loadedAt: now, records };
     }
   }
@@ -1102,7 +1099,7 @@ export class DatabaseDO extends DurableObject<Env> {
       isOwner: boolean;
     };
   }> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const agents = this.listAgentsSync();
     const hydrated = this.hydrateAuth(auth);
     const displayName = resolveCallerDisplayName(hydrated);
@@ -1180,12 +1177,12 @@ export class DatabaseDO extends DurableObject<Env> {
     nowIso: string,
     existingData?: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const tenantStub = this.env.ORG_DO.getByName(doNames.org(meta.tenantId));
-    const cache = new Map<string, { tenantId: string; databaseId: string; name: string }>();
+    const orgStub = this.env.ORG_DO.getByName(doNames.org(meta.orgId));
+    const cache = new Map<string, { orgId: string; databaseId: string; name: string }>();
 
     // Map existing $dbRef entries by (fieldPath, targetDatabaseId) so an unchanged dangling ref
     // does not block unrelated updates on a record after the target DB is deleted.
-    const existingByField = new Map<string, { databaseId: string; tenantId: string; name: string }>();
+    const existingByField = new Map<string, { databaseId: string; orgId: string; name: string }>();
     if (existingData) {
       const collectExisting = (node: unknown, prefix: string): void => {
         if (Array.isArray(node)) {
@@ -1199,7 +1196,7 @@ export class DatabaseDO extends DurableObject<Env> {
         if (typeof obj.$dbRef === "string" && obj.$dbRef.length > 0) {
           existingByField.set(`${prefix}|${obj.$dbRef}`, {
             databaseId: obj.$dbRef,
-            tenantId: typeof obj.tenantId === "string" ? obj.tenantId : meta.tenantId,
+            orgId: typeof obj.orgId === "string" ? obj.orgId : meta.orgId,
             name: typeof obj.name === "string" ? obj.name : obj.$dbRef,
           });
           return;
@@ -1214,24 +1211,24 @@ export class DatabaseDO extends DurableObject<Env> {
     return processDbRefsForWrite(
       data,
       async (ref) => {
-        if (ref.targetTenantId && ref.targetTenantId !== meta.tenantId) {
+        if (ref.targetOrgId && ref.targetOrgId !== meta.orgId) {
           throw new FlamingoError(
-            "TENANT_MISMATCH",
-            `Cross-tenant $dbRef to tenant '${ref.targetTenantId}' is not permitted.`,
+            "ORG_MISMATCH",
+            `Cross-org $dbRef to org '${ref.targetOrgId}' is not permitted.`,
           );
         }
         const hit = cache.get(ref.targetDatabaseId);
         if (hit) return hit;
-        const dbMeta = await tenantStub.getDatabaseMeta(ref.targetDatabaseId);
+        const dbMeta = await orgStub.getDatabaseMeta(ref.targetDatabaseId);
         if (!dbMeta) {
           const prev = existingByField.get(`${ref.fieldPath}|${ref.targetDatabaseId}`);
           if (prev) return prev;
           throw new FlamingoError(
             "NOT_FOUND",
-            `Referenced database '${ref.targetDatabaseId}' not found in tenant '${meta.tenantId}'.`,
+            `Referenced database '${ref.targetDatabaseId}' not found in org '${meta.orgId}'.`,
           );
         }
-        const resolved = { tenantId: dbMeta.tenantId, databaseId: dbMeta.id, name: dbMeta.name };
+        const resolved = { orgId: dbMeta.orgId, databaseId: dbMeta.id, name: dbMeta.name };
         cache.set(ref.targetDatabaseId, resolved);
         return resolved;
       },
@@ -1260,7 +1257,7 @@ export class DatabaseDO extends DurableObject<Env> {
     principalId: string,
     roles: string[],
   ): Promise<{ principalId: string; roles: string[] }> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     if (!isDatabaseDeveloper(hydrated)) {
       throw new FlamingoError(
@@ -1294,7 +1291,7 @@ export class DatabaseDO extends DurableObject<Env> {
   async listPrincipalRoles(
     auth: AuthContext,
   ): Promise<Array<{ principalId: string; roles: string[] }>> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     if (!isDatabaseDeveloper(hydrated)) {
       throw new FlamingoError(
@@ -1313,12 +1310,12 @@ export class DatabaseDO extends DurableObject<Env> {
   /* ----------------------------- Quota Leasing & Metering ----------------------------- */
 
   private async refreshQuotaLease(
-    tenantId: string,
+    orgId: string,
     databaseId: string,
     requestedOps = DEFAULT_LEASE_OPS,
   ): Promise<void> {
-    const tenantStub = this.env.ORG_DO.getByName(doNames.org(tenantId));
-    const lease = await tenantStub.requestQuotaLease({ databaseId, requestedOps });
+    const orgStub = this.env.ORG_DO.getByName(doNames.org(orgId));
+    const lease = await orgStub.requestQuotaLease({ databaseId, requestedOps });
     this.ctx.storage.transactionSync(() => {
       const cur = Number(this.getMetaValue("quota_ops_remaining") ?? "0");
       this.setMetaValue("quota_ops_remaining", String(cur + lease.grantedOps));
@@ -1331,18 +1328,18 @@ export class DatabaseDO extends DurableObject<Env> {
   private async ensureQuota(meta: DbMeta, neededOps: number): Promise<void> {
     if (meta.quotaOpsRemaining >= neededOps) return;
     await this.refreshQuotaLease(
-      meta.tenantId,
+      meta.orgId,
       meta.databaseId,
       Math.max(DEFAULT_LEASE_OPS, neededOps * 2),
     );
     const updated = this.getMetaOrThrow();
     if (updated.quotaHardLimit && updated.quotaOpsRemaining < neededOps) {
-      throw new FlamingoError("QUOTA_EXCEEDED", "Tenant operation quota exhausted.", {
+      throw new FlamingoError("QUOTA_EXCEEDED", "Organization operation quota exhausted.", {
         details: {
           metric: "ops",
           remaining: updated.quotaOpsRemaining,
           needed: neededOps,
-          scope: "tenant",
+          scope: "org",
           resetsAt: updated.quotaResetsAt,
         },
       });
@@ -1391,7 +1388,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
     const events: UsageEvent[] = rows.map((r) => ({
       eventId: r.event_id,
-      tenantId: meta.tenantId,
+      orgId: meta.orgId,
       databaseId: meta.databaseId,
       principalId: r.principal_id,
       sessionId: r.session_id,
@@ -1400,8 +1397,8 @@ export class DatabaseDO extends DurableObject<Env> {
       ts: r.ts,
     }));
 
-    const tenantStub = this.env.ORG_DO.getByName(doNames.org(meta.tenantId));
-    await tenantStub.ingestUsageBatch(events);
+    const orgStub = this.env.ORG_DO.getByName(doNames.org(meta.orgId));
+    await orgStub.ingestUsageBatch(events);
 
     this.ctx.storage.transactionSync(() => {
       for (const r of rows) {
@@ -1460,101 +1457,79 @@ export class DatabaseDO extends DurableObject<Env> {
     return hydrated;
   }
 
-  /* ----------------------------- Templates ----------------------------- */
+  /* ----------------------------- Copies (templates & clones) ----------------------------- */
 
-  /**
-   * Snapshot this database for template instantiation (the Worker checks template visibility):
-   * the rules bundle, every document, and every referenced committed asset.
-   */
-  async exportTemplateSnapshot(): Promise<TemplateSnapshot> {
+  /** Manifest for copying this database as a template (the Worker checks template visibility). */
+  async exportTemplateManifest(): Promise<DatabaseCopyManifest> {
     const meta = this.getMetaOrThrow();
-    // Check the size before loading any document bodies.
-    const size = this.ctx.storage.sql
-      .exec<{ n: number; bytes: number | null }>("SELECT COUNT(*) AS n, SUM(LENGTH(CAST(data_json AS BLOB))) AS bytes FROM _records")
-      .toArray()[0]!;
-    if (size.n > MAX_TEMPLATE_RECORDS) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Templates hold at most ${MAX_TEMPLATE_RECORDS} documents; this database has ${size.n}.`,
-      );
-    }
-    if ((size.bytes ?? 0) > MAX_TEMPLATE_DATA_BYTES) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Template documents may total at most ${MAX_TEMPLATE_DATA_BYTES / (1024 * 1024)} MiB of JSON; this database has ${((size.bytes ?? 0) / (1024 * 1024)).toFixed(1)} MiB.`,
-        { hint: "Move large values into files ($asset): they are copied object by object, outside the snapshot." },
-      );
-    }
-    const rows = this.ctx.storage.sql
-      .exec<{ collection_path: string; id: string; data_json: string }>(
-        "SELECT collection_path, id, data_json FROM _records ORDER BY path ASC",
-      )
-      .toArray();
-    const withIdentity = rows.find((r) => r.data_json.includes('"$identity"'));
-    if (withIdentity) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Templates cannot contain $identity values (found in '${withIdentity.collection_path}/${withIdentity.id}'): they are sealed to the database that minted them.`,
-      );
-    }
-    const assets = this.ctx.storage.sql
-      .exec<{ id: string; object_key: string; filename: string; mime_type: string; size_bytes: number; sha256: string | null }>(
-        `SELECT id, object_key, filename, mime_type, size_bytes, sha256 FROM _assets
-         WHERE status IN ('committed', 'staged_verified') AND ref_count > 0`,
-      )
-      .toArray();
-    const { bundle } = this.loadRulesSync();
-    return {
-      sourceDatabaseId: meta.databaseId,
-      bundle: JSON.parse(serializeRulesBundle(bundle)) as DatabaseRulesBundle,
-      records: rows.map((r) => ({
-        collection: r.collection_path,
-        id: r.id,
-        // Secrets are bound to this database and never leave it; a copy can only reference itself.
-        data: mapDbRefs(stripSecrets(JSON.parse(r.data_json) as Record<string, unknown>), (ref) => {
-          if (ref.$dbRef !== meta.databaseId) {
-            throw new FlamingoError(
-              "INVALID_QUERY",
-              `Templates cannot reference other databases ('${r.collection_path}/${r.id}' references '${ref.$dbRef}').`,
-              { hint: "Copies live in other organizations, where those databases don't exist. Remove the $dbRef or point it at this database." },
-            );
-          }
-          return ref;
-        }),
-      })),
-      assets: assets.map((a) => ({
-        id: a.id,
-        objectKey: a.object_key,
-        filename: a.filename,
-        mimeType: a.mime_type,
-        sizeBytes: Number(a.size_bytes),
-        sha256: a.sha256,
-      })),
-    };
+    this.assertNotImportingSync(null);
+    assertTemplateCopyable(this.ctx.storage.sql, meta.databaseId);
+    return this.copyManifestSync(meta, "template");
   }
 
   /**
-   * Fill this (new, empty) database from a template snapshot: apply the template's rules bundle
-   * (so documents are indexed under its field settings), copy assets in R2, then write every
-   * document through the normal write path (indexes, refs, search, provenance, quotas). The caller
-   * must be this database's owner/developer.
+   * Manifest for cloning this database into `clone` in the same organization. Cloning copies
+   * everything, so the caller must be this database's owner/developer; it is audited here.
    */
-  async instantiateFromTemplate(
+  async exportCloneManifest(
     auth: AuthContext,
-    snapshot: TemplateSnapshot,
+    clone: { databaseId: string; name: string },
+  ): Promise<DatabaseCopyManifest> {
+    const meta = this.assertOrg(auth);
+    const hydrated = this.assertDeveloper(auth, "clone this database");
+    this.recordAuditSync({
+      action: "database.clone",
+      resourceType: "database",
+      resourceId: meta.databaseId,
+      resourceName: meta.name,
+      actor: this.actorFromAuth(hydrated),
+      details: { cloneId: clone.databaseId, cloneName: clone.name },
+    });
+    return this.copyManifestSync(meta, "clone");
+  }
+
+  private copyManifestSync(meta: DbMeta, kind: DatabaseCopyKind): DatabaseCopyManifest {
+    const records = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _records").toArray()[0]!.n;
+    const { bundle } = this.loadRulesSync();
+    return {
+      kind,
+      sourceOrgId: meta.orgId,
+      sourceDatabaseId: meta.databaseId,
+      bundle: JSON.parse(serializeRulesBundle(bundle)) as DatabaseRulesBundle,
+      extensions: kind === "clone" ? this.listInstalledExtensionsInternal() : [],
+      records,
+    };
+  }
+
+  /** The page after `cursor` of this database's documents, read by a copy being filled from it. */
+  async exportCopyPage(cursor: string | null): Promise<DatabaseCopyPage> {
+    this.getMetaOrThrow();
+    return readCopyPage(this.ctx.storage.sql, cursor);
+  }
+
+  /**
+   * Fill this (new, empty) database with a copy of the manifest's source: apply its rules bundle
+   * (so documents are indexed under its field settings) and extensions, then read the source page
+   * by page, copying each page's files in R2 and writing its documents through the normal write
+   * path (indexes, refs, search, provenance, quotas). The caller must be this database's
+   * owner/developer, and the database opens only once the copy holding `importToken` completes.
+   */
+  async importCopy(
+    auth: AuthContext,
+    manifest: DatabaseCopyManifest,
     importToken: string,
-  ): Promise<{ records: number; assets: number }> {
+  ): Promise<DatabaseCopyResult> {
     if (this.getMetaValue("import_token") !== importToken) {
-      throw new FlamingoError("VERSION_CONFLICT", "This database is not waiting for this template copy.");
+      throw new FlamingoError("VERSION_CONFLICT", "This database is not waiting for this copy.");
     }
     // This caller (this exact object) is the copy the database is waiting for.
     this.importers.set(auth, importToken);
     try {
-      const result = await this.copyTemplate(auth, snapshot);
+      const result = await this.copyFrom(auth, manifest);
       // Open the database, recording the completion, unless the copy was cancelled meanwhile.
       this.ctx.storage.transactionSync(() => {
         if (this.getMetaValue("import_token") !== importToken) {
-          throw new FlamingoError("VERSION_CONFLICT", "This template copy was cancelled.");
+          throw new FlamingoError("VERSION_CONFLICT", "This copy was cancelled.");
         }
         this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'import_token'");
         this.setMetaValue("import_completed", importToken);
@@ -1565,54 +1540,72 @@ export class DatabaseDO extends DurableObject<Env> {
     }
   }
 
-  private async copyTemplate(
-    auth: AuthContext,
-    snapshot: TemplateSnapshot,
-  ): Promise<{ records: number; assets: number }> {
-    const meta = this.assertTenant(auth);
-    this.assertDeveloper(auth, "instantiate a template into this database");
+  private async copyFrom(auth: AuthContext, manifest: DatabaseCopyManifest): Promise<DatabaseCopyResult> {
+    const meta = this.assertOrg(auth);
+    this.assertDeveloper(auth, "fill this database with a copy");
     const existing = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _records").toArray()[0];
     if (existing && existing.n > 0) {
-      throw new FlamingoError("INVALID_QUERY", "Templates can only be instantiated into an empty database.");
+      throw new FlamingoError("INVALID_QUERY", "Only an empty database can be filled with a copy.");
     }
-    await this.rulesApply(auth, snapshot.bundle);
-
-    for (const asset of snapshot.assets) {
-      const source = await this.env.ASSETS_BUCKET.get(asset.objectKey);
-      if (!source) {
-        throw new FlamingoError("NOT_FOUND", `Template asset '${asset.id}' (${asset.filename}) is missing from storage.`);
-      }
-      const objectKey = buildAssetObjectKey(meta.tenantId, meta.databaseId, asset.id);
-      // Stream the object (files may be far larger than the Worker's memory).
-      const body = new FixedLengthStream(source.size);
-      await Promise.all([
-        source.body.pipeTo(body.writable),
-        this.env.ASSETS_BUCKET.put(objectKey, body.readable, { httpMetadata: { contentType: asset.mimeType } }),
-      ]);
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _assets (id, object_key, status, filename, mime_type, size_bytes, sha256, ref_count, expires_at, orphan_since, created_at)
-         VALUES (?, ?, 'committed', ?, ?, ?, ?, 0, NULL, NULL, ?)`,
-        asset.id,
-        objectKey,
-        asset.filename,
-        asset.mimeType,
-        asset.sizeBytes,
-        asset.sha256,
-        Date.now(),
-      );
+    await this.rulesApply(auth, manifest.bundle);
+    for (const extension of manifest.extensions) {
+      await this.installExtension(auth, extension);
     }
 
-    // References to the template itself now mean this copy (re-enriched on write).
+    const source = this.env.DATABASE_DO.getByName(doNames.database(manifest.sourceOrgId, manifest.sourceDatabaseId));
+    // References to the source itself now mean this copy (re-enriched on write).
     const toThisCopy = (ref: DbRefMarker): DbRefMarker =>
-      ref.$dbRef === snapshot.sourceDatabaseId ? { $dbRef: meta.databaseId, ...(ref.path ? { path: ref.path } : {}) } : ref;
-    for (const record of snapshot.records) {
-      await this.createRecord(auth, record.collection, mapDbRefs(record.data, toThisCopy), {
-        id: record.id,
-        _deferSiteSync: true,
-      });
-    }
+      ref.$dbRef === manifest.sourceDatabaseId ? { $dbRef: meta.databaseId, ...(ref.path ? { path: ref.path } : {}) } : ref;
+    const copiedAssets = new Set<string>();
+    const result: DatabaseCopyResult = { records: 0, assets: 0, extensions: manifest.extensions.length, clearedIdentities: 0 };
+    let cursor: string | null = null;
+    do {
+      const page: DatabaseCopyPage = await source.exportCopyPage(cursor);
+      for (const asset of page.assets) {
+        if (copiedAssets.has(asset.id)) continue;
+        await this.copyAsset(meta, asset);
+        copiedAssets.add(asset.id);
+      }
+      for (const record of page.records) {
+        await this.createRecord(auth, record.collection, mapDbRefs(record.data, toThisCopy), {
+          id: record.id,
+          _copy: true,
+          _deferSiteSync: true,
+        });
+      }
+      result.records += page.records.length;
+      result.clearedIdentities += page.clearedIdentities;
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+    result.assets = copiedAssets.size;
     await this.syncSiteSummaryToOrg(meta);
-    return { records: snapshot.records.length, assets: snapshot.assets.length };
+    return result;
+  }
+
+  /** Copy a source file into this database's R2 space and register it, unreferenced until written. */
+  private async copyAsset(meta: DbMeta, asset: DatabaseCopyAsset): Promise<void> {
+    const source = await this.env.ASSETS_BUCKET.get(asset.objectKey);
+    if (!source) {
+      throw new FlamingoError("NOT_FOUND", `File '${asset.id}' (${asset.filename}) is missing from storage.`);
+    }
+    const objectKey = buildAssetObjectKey(meta.orgId, meta.databaseId, asset.id);
+    // Stream the object (files may be far larger than the Worker's memory).
+    const body = new FixedLengthStream(source.size);
+    await Promise.all([
+      source.body.pipeTo(body.writable),
+      this.env.ASSETS_BUCKET.put(objectKey, body.readable, { httpMetadata: { contentType: asset.mimeType } }),
+    ]);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO _assets (id, object_key, status, filename, mime_type, size_bytes, sha256, ref_count, expires_at, orphan_since, created_at)
+       VALUES (?, ?, 'committed', ?, ?, ?, ?, 0, NULL, NULL, ?)`,
+      asset.id,
+      objectKey,
+      asset.filename,
+      asset.mimeType,
+      asset.sizeBytes,
+      asset.sha256,
+      Date.now(),
+    );
   }
 
   /**
@@ -1633,12 +1626,12 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   async rulesGet(auth: AuthContext): Promise<ActiveRulesBundle> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     return this.activeRulesBundle();
   }
 
   async rulesPlan(auth: AuthContext, bundle: unknown): Promise<RulesPlanResult> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const prepared = prepareRulesBundle(bundle);
     if (!prepared.ok) {
       return { valid: false, diagnostics: prepared.diagnostics, indexCount: 0, unindexedFieldCount: 0 };
@@ -1656,7 +1649,7 @@ export class DatabaseDO extends DurableObject<Env> {
     bundle: unknown,
     opts?: { idempotencyKey?: string },
   ): Promise<{ version: number }> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     this.assertDeveloper(auth, "modify database rules");
 
     const prepared = prepareRulesBundle(bundle);
@@ -1762,7 +1755,7 @@ export class DatabaseDO extends DurableObject<Env> {
    * synthetic caller and document, returning the decision and the evaluated `allow` trace.
    */
   async rulesTest(auth: AuthContext, rawInput: RulesTestInput): Promise<RulesTestResult> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     // Simulations read real documents through get()/exists() for any caller identity, with any
     // draft rules: only those who can already read everything may run them.
     this.assertDeveloper(auth, "simulate Security Rules");
@@ -1788,11 +1781,11 @@ export class DatabaseDO extends DurableObject<Env> {
       input.auth === undefined
         ? this.hydrateAuth(auth)
         : {
-            tenantId: meta.tenantId,
+            orgId: meta.orgId,
             principalType: input.auth.principalType,
             uid: input.auth.uid,
             issuer: null,
-            member: { id: `mem_${meta.tenantId}:${input.auth.uid}`, roles: input.auth.roles, dbGrants: ["*"] },
+            member: { id: `mem_${meta.orgId}:${input.auth.uid}`, roles: input.auth.roles, dbGrants: ["*"] },
             dbRoles: [],
             agent:
               input.auth.principalType === "agent"
@@ -1827,12 +1820,12 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   async securityAudit(auth: AuthContext): Promise<SecurityAuditReport> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     return runSecurityAudit(this.loadRulesSync().bundle.source);
   }
 
   async inspectOverview(auth: AuthContext): Promise<DatabaseInspectorOverview> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const isDev = isDatabaseDeveloper(hydrated);
 
@@ -1883,7 +1876,7 @@ export class DatabaseDO extends DurableObject<Env> {
     const base: DatabaseInspectorOverview = {
       database: {
         id: meta.databaseId,
-        tenantId: meta.tenantId,
+        orgId: meta.orgId,
         name: meta.name,
         seq: meta.seq,
         rulesVersion: meta.rulesVersion,
@@ -2001,7 +1994,7 @@ export class DatabaseDO extends DurableObject<Env> {
   /* ----------------------------- First-Class Agent Sessions (0..N Humans) ----------------------------- */
 
   async createSession(auth: AuthContext, input: CreateSessionInput): Promise<AgentSessionRecord> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const id = input.id ?? createId("session");
     const now = new Date().toISOString();
     const participants = [...new Set(input.participants ?? [])];
@@ -2042,7 +2035,7 @@ export class DatabaseDO extends DurableObject<Env> {
       .toArray()[0];
     if (!row) return null;
     const auth = JSON.parse(row.auth_json) as AuthContext;
-    if (!isAuthenticatedOrgMember(auth) || auth.tenantId !== att.tenantId) return null;
+    if (!isAuthenticatedOrgMember(auth) || auth.orgId !== att.orgId) return null;
     this.socketAuthCache.set(att.socketId, auth);
     return auth;
   }
@@ -2159,7 +2152,7 @@ export class DatabaseDO extends DurableObject<Env> {
         );
       }
       return mintSealedIdentity({
-        tenantId: meta.tenantId,
+        orgId: meta.orgId,
         databaseId: meta.databaseId,
         recordPath,
         fieldPath,
@@ -2186,7 +2179,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
     // Non-session provenance fallback for automatic `createdBy`/`updatedBy`
     return mintSealedIdentity({
-      tenantId: meta.tenantId,
+      orgId: meta.orgId,
       databaseId: meta.databaseId,
       recordPath,
       fieldPath,
@@ -2210,7 +2203,7 @@ export class DatabaseDO extends DurableObject<Env> {
     const { sealKeyJwk } = this.getDbCryptoKeysSync();
     const res = await verifySealedIdentity({
       identity,
-      tenantId: meta.tenantId,
+      orgId: meta.orgId,
       databaseId: meta.databaseId,
       recordPath,
       fieldPath,
@@ -2226,7 +2219,7 @@ export class DatabaseDO extends DurableObject<Env> {
     identity: IdentityValue,
     expected?: { path?: string; field?: string },
   ): Promise<{ valid: boolean; reason?: string; payload?: SealedIdentityPayload }> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const recordPath = expected?.path ?? "";
     const fieldPath = expected?.field ?? "";
     if (!recordPath || !fieldPath) {
@@ -2264,7 +2257,7 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   async getSession(auth: AuthContext, sessionId: string): Promise<AgentSessionRecord> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const ses = this.getSessionSync(sessionId);
     if (!ses) throw new FlamingoError("NOT_FOUND", `AgentSession '${sessionId}' not found.`);
     return ses;
@@ -2302,7 +2295,7 @@ export class DatabaseDO extends DurableObject<Env> {
     sessionId: string,
     participantId: string,
   ): Promise<AgentSessionRecord> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const now = new Date().toISOString();
     return this.ctx.storage.transactionSync(() => {
       const ses = this.getSessionSync(sessionId);
@@ -2323,7 +2316,7 @@ export class DatabaseDO extends DurableObject<Env> {
     sessionId: string,
     participantId: string,
   ): Promise<AgentSessionRecord> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const now = new Date().toISOString();
     return this.ctx.storage.transactionSync(() => {
       const ses = this.getSessionSync(sessionId);
@@ -2340,7 +2333,7 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   async closeSession(auth: AuthContext, sessionId: string): Promise<AgentSessionRecord> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const now = new Date().toISOString();
     return this.ctx.storage.transactionSync(() => {
       const ses = this.getSessionSync(sessionId);
@@ -2376,7 +2369,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     req: AssetIntentRequest,
   ): Promise<AssetIntentResponse> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     assertCanStageAssets(auth);
     await this.ensureQuota(meta, 1);
 
@@ -2394,7 +2387,7 @@ export class DatabaseDO extends DurableObject<Env> {
     }
 
     const assetId = createId("asset");
-    const objectKey = buildAssetObjectKey(meta.tenantId, meta.databaseId, assetId);
+    const objectKey = buildAssetObjectKey(meta.orgId, meta.databaseId, assetId);
     const now = Date.now();
     const expiresAt = now + ASSET_STAGING_TTL_MS;
 
@@ -2460,7 +2453,7 @@ export class DatabaseDO extends DurableObject<Env> {
       sha256: string;
     },
   ): Promise<{ assetId: string; status: "staged_verified"; sizeBytes: number; sha256: string }> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     assertCanStageAssets(auth);
     await this.ensureQuota(meta, 1);
     const now = Date.now();
@@ -2498,7 +2491,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     rawInput: ReadRecordAssetInput,
   ): Promise<ReadRecordAssetResult> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     await this.ensureQuota(meta, 1);
 
@@ -2600,7 +2593,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     rawInput: EditRecordAssetInput,
   ): Promise<EditRecordAssetResult> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     await this.ensureQuota(meta, 2);
 
@@ -2728,7 +2721,7 @@ export class DatabaseDO extends DurableObject<Env> {
       deduplicated = true;
     } else {
       newAssetId = createId("asset");
-      const objectKey = buildAssetObjectKey(meta.tenantId, meta.databaseId, newAssetId);
+      const objectKey = buildAssetObjectKey(meta.orgId, meta.databaseId, newAssetId);
       await this.env.ASSETS_BUCKET.put(objectKey, newBytes, {
         httpMetadata: { contentType: assetRow.mime_type },
       });
@@ -3249,7 +3242,7 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   async getRecord(auth: AuthContext, rawPath: string): Promise<RecordEnvelope | null> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const parsed = parseDocumentPath(rawPath);
     await this.ensureExtensionLoaded(meta, parsed.documentPath);
@@ -3278,9 +3271,12 @@ export class DatabaseDO extends DurableObject<Env> {
       ignoreHtmlErrors?: boolean;
       clientMutationId?: string;
       _deferSiteSync?: boolean;
+      /** The document is a copy (`importCopy`): it was accepted once, so HTML lint is skipped and
+       *  the `$dbRef`s it carries are kept even where their target database is gone. */
+      _copy?: boolean;
     },
   ): Promise<RecordEnvelope> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const col = parseCollectionPath(rawCollection);
     const id = opts?.id ?? createId("record");
@@ -3291,7 +3287,7 @@ export class DatabaseDO extends DurableObject<Env> {
     const nowIso = new Date().toISOString();
     const withActors = this.resolveInlineActorMarkers(meta, hydrated, rawData);
     const withTimestamps = resolveInlineServerTimestamps(withActors, nowIso);
-    const withDbRefs = await this.resolveDbRefsForWrite(meta, withTimestamps, nowIso);
+    const withDbRefs = await this.resolveDbRefsForWrite(meta, withTimestamps, nowIso, opts?._copy ? rawData : undefined);
     const withSecretsData = await processIdentityFieldsForWrite(withDbRefs, {
       mintForField: (fieldPath) =>
         this.mintIdentityForCaller(meta, hydrated, parsedDoc.documentPath, fieldPath, true),
@@ -3320,7 +3316,7 @@ export class DatabaseDO extends DurableObject<Env> {
     const assetIds = extractAssetIds(resolvedData);
     await this.verifyStagingAssetsInR2(assetIds);
     await this.validatePageHtmlIfNeeded(col.collectionPath, resolvedData, {
-      ignoreHtmlErrors: opts?.ignoreHtmlErrors,
+      ignoreHtmlErrors: opts?.ignoreHtmlErrors || opts?._copy,
     });
 
     const reqHash = opts?.idempotencyKey
@@ -3434,7 +3430,7 @@ export class DatabaseDO extends DurableObject<Env> {
       _inTransaction?: (current: RecordEnvelope) => void;
     },
   ): Promise<RecordEnvelope> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const parsedDoc = parseDocumentPath(rawPath);
     await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
@@ -3623,7 +3619,7 @@ export class DatabaseDO extends DurableObject<Env> {
     rawPath: string,
     opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string; _deferSiteSync?: boolean },
   ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const parsedDoc = parseDocumentPath(rawPath);
     await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
@@ -3798,7 +3794,7 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   async queryRecords(auth: AuthContext, req: QueryRequest): Promise<QueryResponse> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     await this.ensureExtensionLoaded(meta, req.collection);
     await this.ensureQuota(meta, 1);
@@ -4170,7 +4166,7 @@ export class DatabaseDO extends DurableObject<Env> {
     operations: BatchOperation[],
     opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     if (operations.length === 0 || operations.length > MAX_BATCH_OPS) {
       throw new FlamingoError("INVALID_QUERY", `Batch must contain 1..${MAX_BATCH_OPS} operations.`);
     }
@@ -4267,7 +4263,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /** APIs this caller may invoke, with whether each OAuth API is connected for them. */
   async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const rules = this.rules();
     return this.pageApis
@@ -4281,7 +4277,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     input: { host: string; path: string; method: string },
   ): Promise<ApiCallPlan> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     await this.ensureQuota(meta, 1);
     for (let attempt = 0; ; attempt++) {
@@ -4357,7 +4353,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /** Start connecting an OAuth API: where to send the viewer, and whose connection it becomes. */
   async apiOAuthStart(auth: AuthContext, apiId: string): Promise<ApiOAuthStart> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const installed = this.pageApis.getSync(apiId);
     this.assertInvokeAllowedSync(hydrated, installed);
@@ -4366,7 +4362,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /** The OAuth client (with its secret) for exchanging a code for `principal`'s connection. */
   async apiOAuthClient(auth: AuthContext, apiId: string, principal: string): Promise<ApiOAuthClient> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const installed = this.pageApis.getSync(apiId);
     this.assertInvokeAllowedSync(hydrated, installed);
@@ -4388,7 +4384,7 @@ export class DatabaseDO extends DurableObject<Env> {
     tokens: ApiTokens,
     binding: string,
   ): Promise<void> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const sealed = await this.pageApis.sealConnection(apiId, principal, tokens);
     const hydrated = this.hydrateAuth(auth);
     const installed = this.pageApis.getSync(apiId);
@@ -4404,7 +4400,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
 
   async disconnectApi(auth: AuthContext, apiId: string): Promise<{ disconnected: true; apiId: string }> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const installed = this.pageApis.getSync(apiId);
     this.pageApis.deleteConnectionSync(apiId, this.connectionPrincipalSync(hydrated, installed, true));
@@ -4421,7 +4417,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     input: { path: string; field: string; label?: string },
   ): Promise<SecretRequestInfo> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const hydrated = this.assertDeveloper(auth, "request secrets");
     const docPath = parseDocumentPath(input.path).documentPath;
     const record = this.getRecordSync(docPath);
@@ -4451,13 +4447,13 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   async getSecretRequest(auth: AuthContext, id: string): Promise<SecretRequestInfo> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     this.assertDeveloper(auth, "view secret requests");
     return this.secretRequestSync(id);
   }
 
   async fulfillSecretRequest(auth: AuthContext, id: string, value: string): Promise<SecretRequestInfo> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     this.assertDeveloper(auth, "set secrets");
     const request = this.secretRequestSync(id);
     if (request.fulfilledAt !== null) {
@@ -4611,7 +4607,7 @@ export class DatabaseDO extends DurableObject<Env> {
   private async syncSiteSummaryToOrg(meta: DbMeta): Promise<void> {
     const summary = this.computeSiteSummarySync();
     try {
-      await this.env.ORG_DO.getByName(doNames.org(meta.tenantId)).setDatabaseSiteInfo({
+      await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).setDatabaseSiteInfo({
         databaseId: meta.databaseId,
         hasSite: summary.hasSite,
         siteRoute: summary.siteRoute,
@@ -4629,7 +4625,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     rawRoute: string,
   ): Promise<ResolvedSitePage | null> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     await this.ensureQuota(meta, 1);
 
@@ -4732,7 +4728,7 @@ export class DatabaseDO extends DurableObject<Env> {
   /* ----------------------------- PITR Checkpoints & Rollback ----------------------------- */
 
   async createCheckpoint(auth: AuthContext, label?: string): Promise<CheckpointRecord> {
-    this.assertTenant(auth);
+    this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     if (!isDatabaseDeveloper(hydrated)) {
       throw new FlamingoError(
@@ -4783,7 +4779,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     checkpointId: string,
   ): Promise<{ restored: true; checkpointId: string; bookmark: string }> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     if (!isDatabaseDeveloper(hydrated)) {
       throw new FlamingoError(
@@ -4811,7 +4807,7 @@ export class DatabaseDO extends DurableObject<Env> {
         details: { bookmark: row.bookmark, ...(row.label ? { label: row.label } : {}) },
       });
       // Clear cached site metadata so OrgDO lazily refreshes it after the restored session starts.
-      await this.env.ORG_DO.getByName(doNames.org(meta.tenantId))
+      await this.env.ORG_DO.getByName(doNames.org(meta.orgId))
         .resetDatabaseSiteInfo(meta.databaseId)
         .catch(() => {});
       return { restored: true, checkpointId, bookmark: row.bookmark };
@@ -4988,7 +4984,7 @@ export class DatabaseDO extends DurableObject<Env> {
       isTemplate: boolean;
     },
   ): Promise<DatabaseSummary> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
 
     const totalRow = this.ctx.storage.sql
@@ -5044,7 +5040,7 @@ export class DatabaseDO extends DurableObject<Env> {
     return {
       database: {
         id: meta.databaseId,
-        tenantId: meta.tenantId,
+        orgId: meta.orgId,
         name: meta.name,
         ownerId: catalog.ownerId,
         folderId: catalog.folderId,
@@ -5103,7 +5099,7 @@ export class DatabaseDO extends DurableObject<Env> {
     op: "create" | "update",
     nowIso: string,
   ): void {
-    // Skip noisy per-record audit logs while instantiating a template snapshot.
+    // Skip noisy per-record audit logs while a copy fills this database.
     if (this.getMetaValue("import_token")) return;
     if (collectionPath === RESERVED_PAGES_COLLECTION) {
       const route = typeof data.route === "string" ? data.route : id;
@@ -5229,7 +5225,7 @@ export class DatabaseDO extends DurableObject<Env> {
     auth: AuthContext,
     input?: AuditLogQueryInput,
   ): Promise<AuditLogQueryResponse> {
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const parsed = AuditLogQuerySchema.safeParse(input ?? {});
     if (!parsed.success) {
@@ -5315,7 +5311,7 @@ export class DatabaseDO extends DurableObject<Env> {
     return {
       entries: slice.map((r) => ({
         id: r.id,
-        tenantId: meta.tenantId,
+        orgId: meta.orgId,
         databaseId: meta.databaseId,
         action: r.action as AuditAction,
         resourceType: r.resource_type as AuditResourceType,
@@ -5358,7 +5354,7 @@ export class DatabaseDO extends DurableObject<Env> {
     const eventsFilter = req.events && req.events.length > 0 ? new Set<LiveQueryEventType>(req.events) : null;
     const wantsSnapshot = req.afterSeq === undefined ? (req.includeInitial ?? true) : false;
 
-    const meta = this.assertTenant(auth);
+    const meta = this.assertOrg(auth);
     this.assertNotImportingSync(auth);
     const hydrated = this.hydrateAuth(auth);
     await this.ensureExtensionLoaded(meta, normalizedCol);
@@ -5618,7 +5614,7 @@ export class DatabaseDO extends DurableObject<Env> {
     }
     const preAuthHeader = request.headers.get("X-Flamingo-PreAuth");
     const preAuth = preAuthHeader ? (JSON.parse(preAuthHeader) as AuthContext) : null;
-    if (!preAuth || preAuth.tenantId !== meta.tenantId || !isAuthenticatedOrgMember(preAuth)) {
+    if (!preAuth || preAuth.orgId !== meta.orgId || !isAuthenticatedOrgMember(preAuth)) {
       return jsonError(
         new FlamingoError(
           "UNAUTHENTICATED",
@@ -5635,7 +5631,7 @@ export class DatabaseDO extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, [socketId]);
     const attachment: WsAttachment = {
       socketId,
-      tenantId: meta.tenantId,
+      orgId: meta.orgId,
       connectedAt: Date.now(),
       origin: new URL(request.url).origin,
     };

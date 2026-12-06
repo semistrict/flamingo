@@ -22,7 +22,7 @@ async function sealSitePreviewCookie(secret: string, payload: unknown): Promise<
  * 3. Runs a real `@earendil-works/pi-durable` durable agent that creates a Database,
  *    applies Security Rules, uploads an R2 JS app bundle via `assets_upload`, writes a live
  *    HTML + JS site into `flamingo:pages`, and seeds a task via MCP.
- * 4. Opens the hosted `/sites/:tenantId/:databaseId/` URL in Playwright Chromium: the shell frames
+ * 4. Opens the hosted `/sites/:orgId/:databaseId/` URL in Playwright Chromium: the shell frames
  *    the site in a network-less sandbox, and the site renders the seeded task via `createSiteClient()`.
  * 5. Has the Pi Durable agent insert a second task via MCP while Chromium stays open,
  *    and verifies the live browser DOM updates in real time over WebSocket LiveQuery!
@@ -33,7 +33,7 @@ test("Pi Durable agent builds a hosted flamingo:pages app and streams live updat
 }) => {
   const url = baseURL!;
 
-  // 1. Bootstrap Tenant + Owner + Pi Agent via live Worker
+  // 1. Bootstrap Org + Owner + Pi Agent via live Worker
   const bootRes = await fetch(`${url}/_admin/bootstrap`, {
     method: "POST",
     headers: {
@@ -41,7 +41,7 @@ test("Pi Durable agent builds a hosted flamingo:pages app and streams live updat
       "X-Flamingo-Platform-Secret": "e2e-secret",
     },
     body: JSON.stringify({
-      tenantName: "Pi E2E Org",
+      orgName: "Pi E2E Org",
       ownerName: "Ramon",
       agentName: "pi-durable-builder",
       agentScopes: ["*"],
@@ -49,7 +49,7 @@ test("Pi Durable agent builds a hosted flamingo:pages app and streams live updat
   });
   expect(bootRes.status).toBe(201);
   const boot = (await bootRes.json()) as {
-    tenantId: string;
+    orgId: string;
     ownerUserId: string;
     agent: { agentId: string; clientId: string; clientSecret: string };
   };
@@ -60,7 +60,7 @@ test("Pi Durable agent builds a hosted flamingo:pages app and streams live updat
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       grant_type: "client_credentials",
-      tenant_id: boot.tenantId,
+      org_id: boot.orgId,
       client_id: boot.agent.clientId,
       client_secret: boot.agent.clientSecret,
     }),
@@ -333,7 +333,7 @@ match /flamingo:apis/{api} {
     expect(assetId.startsWith("ast_")).toBe(true);
 
     // 5a. Unauthenticated requests to the hosted site are always rejected (even with permissive rules).
-    const unauthRes = await fetch(`${url}/sites/${boot.tenantId}/${databaseId}/`);
+    const unauthRes = await fetch(`${url}/sites/${boot.orgId}/${databaseId}/`);
     expect(unauthRes.status).toBe(401);
 
     // 5b. Mint a single-DB org-member site cookie so Playwright opens the hosted `flamingo:pages` site
@@ -341,16 +341,16 @@ match /flamingo:apis/{api} {
     const viewerUid = boot.ownerUserId;
     const sitePreviewToken = await sealSitePreviewCookie("e2e-session-secret", {
       v: 1,
-      tenantId: boot.tenantId,
+      orgId: boot.orgId,
       databaseId,
       hideChrome: false,
       exp: Date.now() + 60_000,
       auth: {
-        tenantId: boot.tenantId,
+        orgId: boot.orgId,
         principalType: "user",
         uid: viewerUid,
         issuer: null,
-        member: { id: `mem_${boot.tenantId}:${viewerUid}`, roles: ["member"], dbGrants: ["*"] },
+        member: { id: `mem_${boot.orgId}:${viewerUid}`, roles: ["member"], dbGrants: ["*"] },
         dbRoles: [],
         agent: null,
         session: null,
@@ -370,7 +370,7 @@ match /flamingo:apis/{api} {
 
     // 5c. Playwright opens the hosted `flamingo:pages` site in real headless Chromium: Flamingo's
     //     shell frames the site in a sandbox, and the page reaches its database through the shell.
-    await page.goto(`${url}/sites/${boot.tenantId}/${databaseId}/`);
+    await page.goto(`${url}/sites/${boot.orgId}/${databaseId}/`);
     const site = page.frameLocator("#flamingo-site");
     await expect(site.locator("h1")).toHaveText("Flamingo Live Tasks");
     await expect(site.locator("#status")).toHaveText("connected");
@@ -380,11 +380,11 @@ match /flamingo:apis/{api} {
     await expect(site.locator("#write")).toHaveText("FORBIDDEN_SCOPE");
     await expect(site.locator("#api")).toHaveText("200 page e2e-key-4242");
     await expect(site.locator("#api-denied")).toHaveText("NOT_FOUND");
-    await expect(page).toHaveURL(`${url}/sites/${boot.tenantId}/${databaseId}/board?view=open`);
+    await expect(page).toHaveURL(`${url}/sites/${boot.orgId}/${databaseId}/board?view=open`);
     await expect(page).toHaveTitle("Flamingo Live Tasks");
 
     // Deep links keep their fragment (client-side routes): the shell passes it to the page.
-    await page.goto(`${url}/sites/${boot.tenantId}/${databaseId}/board#done`);
+    await page.goto(`${url}/sites/${boot.orgId}/${databaseId}/board#done`);
     await expect(site.locator("#hash")).toHaveText("#done");
 
     // Links out of the site go through the shell, which asks the viewer first.
@@ -461,7 +461,7 @@ match /flamingo:apis/{api} {
     ]);
 
     // 9. Verify operation accounting recorded MCP tool calls in OrgDO
-    const turn3 = await agent.submitTurn("Check tenant usage report.", [
+    const turn3 = await agent.submitTurn("Check org usage report.", [
       fauxAssistantMessage(
         [
           fauxToolCall("flamingo_mcp", {

@@ -73,10 +73,10 @@ async function peekMcpInitializeClientName(request: Request): Promise<string | n
 /** Meters one `/mcp` tool call (`mcp.tool_call`) and records the calling agent on the target DB. */
 async function recordToolCall(env: Env, auth: AuthContext, databaseId?: string): Promise<void> {
   const tasks: Promise<unknown>[] = [
-    env.ORG_DO.getByName(doNames.org(auth.tenantId)).ingestUsageBatch([
+    env.ORG_DO.getByName(doNames.org(auth.orgId)).ingestUsageBatch([
       {
         eventId: createId("event"),
-        tenantId: auth.tenantId,
+        orgId: auth.orgId,
         databaseId: databaseId ?? null,
         principalId: auth.uid,
         sessionId: auth.session?.id ?? null,
@@ -89,7 +89,7 @@ async function recordToolCall(env: Env, auth: AuthContext, databaseId?: string):
   const effectiveAgentName = auth.actorAgent?.name ?? auth.agent?.name ?? null;
   if (databaseId && (auth.actorAgent || auth.agent) && !isGenericAgentDisplayName(effectiveAgentName)) {
     tasks.push(
-      env.DATABASE_DO.getByName(doNames.database(auth.tenantId, databaseId))
+      env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId))
         .touchAgent(auth)
         .catch(() => {}),
     );

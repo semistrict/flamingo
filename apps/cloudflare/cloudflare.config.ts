@@ -57,6 +57,7 @@ export default defineConfig((ctx) => ({
       DATABASE_DO: bindings.durableObject({ worker: "flamingo", exportName: "DatabaseDO" }),
     },
     exports: {
+      // Deployment history: the org Durable Object class was first named `TenantDO`.
       TenantDO: exports.durableObject({ state: "renamed", renamedTo: "OrgDO" }),
       OrgDO: exports.durableObject({ storage: "sqlite" }),
       UserDO: exports.durableObject({ storage: "sqlite" }),

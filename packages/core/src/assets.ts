@@ -269,8 +269,8 @@ export interface S3PresignConfig {
   region?: string;
 }
 
-export function buildAssetObjectKey(tenantId: string, databaseId: string, assetId: string): string {
-  return `tenants/${tenantId}/dbs/${databaseId}/assets/${assetId}`;
+export function buildAssetObjectKey(orgId: string, databaseId: string, assetId: string): string {
+  return `orgs/${orgId}/dbs/${databaseId}/assets/${assetId}`;
 }
 
 /** Web Crypto SHA-256 hex digest (Workers + Node compatible). */

@@ -63,7 +63,7 @@ describe("flamingo CLI: server commands", () => {
   it("takes the whole input as --input JSON, with options overriding its fields", async () => {
     const databaseCreate = vi.fn<FlamingoBackend["databaseCreate"]>(async (_auth, input) => ({
       id: input.id!,
-      tenantId: "tnt_1",
+      orgId: "tnt_1",
       name: input.name!,
       ownerId: null,
       createdAt: "2026-12-05T00:00:00.000Z",
@@ -279,7 +279,7 @@ describe("flamingo CLI: pages push", () => {
           mutations.push(operations);
           return { results: [] };
         },
-        tenantOverview: async () => ({ tenantId: "org_1" }) as Awaited<ReturnType<FlamingoBackend["tenantOverview"]>>,
+        orgOverview: async () => ({ orgId: "org_1" }) as Awaited<ReturnType<FlamingoBackend["orgOverview"]>>,
       });
 
       expect(res.stderr).toBe("");

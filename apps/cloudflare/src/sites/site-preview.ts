@@ -17,8 +17,8 @@ const CACHE_CONTROL_HIT = "private, max-age=300, stale-while-revalidate=3600";
 /** Deduplicate concurrent Chromium renders for the same database + version within one isolate. */
 const inflightRenders = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
 
-export function sitePreviewObjectKey(tenantId: string, databaseId: string): string {
-  return `site-previews/${tenantId}/${databaseId}.png`;
+export function sitePreviewObjectKey(orgId: string, databaseId: string): string {
+  return `site-previews/${orgId}/${databaseId}.png`;
 }
 
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
@@ -60,7 +60,7 @@ export async function renderOrServeSitePreview(input: {
   launcher?: PreviewBrowserLauncher;
 }): Promise<Response> {
   const { env, origin, auth, databaseId, ifNoneMatch, forceRefresh = false, launcher } = input;
-  const orgStub = env.ORG_DO.getByName(doNames.org(auth.tenantId));
+  const orgStub = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const state = (await orgStub.getDatabaseSitePreviewState(databaseId)) as DatabaseSitePreviewState | null;
 
   if (!state || !state.hasSite || !state.siteRoute) {
@@ -69,7 +69,7 @@ export async function renderOrServeSitePreview(input: {
 
   // Always verify the requesting console user is allowed to read the site's entry route.
   const routePath = state.siteRoute.replace(/^\/+/, "");
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(auth.tenantId, databaseId));
+  const dbStub = env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
   let resolved;
   try {
     resolved = await dbStub.resolveSitePage(auth, routePath);
@@ -106,10 +106,10 @@ export async function renderOrServeSitePreview(input: {
     }
   }
 
-  const objectKey = sitePreviewObjectKey(auth.tenantId, databaseId);
+  const objectKey = sitePreviewObjectKey(auth.orgId, databaseId);
   const resolvedTheme = resolveOrgTheme(state.orgThemeRecord);
   const colorScheme = resolvedTheme.appearance === "light" ? "light" : "dark";
-  const inflightKey = `${auth.tenantId}:${databaseId}:${expectedVersion}:${forceRefresh ? "refresh" : "std"}`;
+  const inflightKey = `${auth.orgId}:${databaseId}:${expectedVersion}:${forceRefresh ? "refresh" : "std"}`;
 
   try {
     let renderPromise = !forceRefresh ? inflightRenders.get(inflightKey) : undefined;
@@ -138,7 +138,7 @@ export async function renderOrServeSitePreview(input: {
           await env.ASSETS_BUCKET.put(objectKey, pngBytes, {
             httpMetadata: { contentType: "image/png" },
             customMetadata: {
-              tenantId: auth.tenantId,
+              orgId: auth.orgId,
               databaseId,
               previewVersion: expectedVersion,
             },

@@ -37,13 +37,13 @@ function getRemoteJwks(uri: string) {
   return jwks;
 }
 
-export function extractTenantFromOAuthToken(token: string): string | null {
+export function extractOrgFromOAuthToken(token: string): string | null {
   const match = /^flgo_((?:org|tnt)_[A-Za-z0-9]+)_[a-fA-F0-9]{16,128}$/.exec(token);
   return match ? match[1]! : null;
 }
 
 export interface ResolveAuthOptions {
-  tenantId?: string;
+  orgId?: string;
   token: string | null;
   /** Expected audience origin for first-party Bouncer ID tokens (e.g. https://flamingo.semistrict.com). */
   origin?: string;
@@ -59,7 +59,7 @@ export interface ResolveAuthOptions {
 
 /**
  * Resolve an incoming credential into a verified `AuthContext` using exclusively
- * Workers RPC (`TenantDO`, `UserDO`, `MemberDO`, `DatabaseDO`), Post-Quantum `ML-DSA-65`
+ * Workers RPC (`OrgDO`, `UserDO`, `MemberDO`, `DatabaseDO`), Post-Quantum `ML-DSA-65`
  * (`kty: "AKP"`) verification for Bouncer tokens, and `jose` JWKS verification for external OIDC IdPs.
  */
 export async function resolveAuthContext(
@@ -79,14 +79,14 @@ export async function resolveAuthContext(
     const expectedResource = opts.resource || (opts.origin ? `${opts.origin}/mcp` : "");
     const claims = await verifyBouncerAccessToken(env, token, expectedResource);
     const synced = await syncBouncerAccessTokenToDos(env, claims);
-    if (opts.tenantId && opts.tenantId !== synced.tenantId) {
+    if (opts.orgId && opts.orgId !== synced.orgId) {
       throw new FlamingoError(
-        "TENANT_MISMATCH",
+        "ORG_MISMATCH",
         "Your Bouncer access token belongs to a different organization/workspace.",
       );
     }
     return buildAuthFromVerified(env, {
-      tenantId: synced.tenantId,
+      orgId: synced.orgId,
       principalId: synced.principalId,
       principalType: synced.principalType,
       issuer: bouncerIssuer,
@@ -100,19 +100,19 @@ export async function resolveAuthContext(
     });
   }
 
-  // 1b. Flamingo-native OAuth 2.1 access token (`flgo_<tenantId>_<secret>`)
-  const oauthTenant = extractTenantFromOAuthToken(token);
-  if (oauthTenant) {
-    if (opts.tenantId && opts.tenantId !== oauthTenant) {
-      throw new FlamingoError("TENANT_MISMATCH", "OAuth token belongs to a different tenant.");
+  // 1b. Flamingo-native OAuth 2.1 access token (`flgo_<orgId>_<secret>`)
+  const oauthOrg = extractOrgFromOAuthToken(token);
+  if (oauthOrg) {
+    if (opts.orgId && opts.orgId !== oauthOrg) {
+      throw new FlamingoError("ORG_MISMATCH", "OAuth token belongs to a different org.");
     }
-    const tenantStub = env.ORG_DO.getByName(doNames.org(oauthTenant));
-    const verified = await tenantStub.verifyOAuthToken(token);
+    const orgStub = env.ORG_DO.getByName(doNames.org(oauthOrg));
+    const verified = await orgStub.verifyOAuthToken(token);
     if (!verified) {
       throw new FlamingoError("UNAUTHENTICATED", "Invalid OAuth 2.1 access token.");
     }
     return buildAuthFromVerified(env, {
-      tenantId: verified.tenantId,
+      orgId: verified.orgId,
       principalId: verified.principalId,
       principalType: verified.principalType,
       issuer: null,
@@ -135,19 +135,19 @@ export async function resolveAuthContext(
     );
   }
 
-  // 2. Prefix-routed API key (`flg_<tenantId>_<keyId>_<secret>`)
+  // 2. Prefix-routed API key (`flg_<orgId>_<keyId>_<secret>`)
   const parsedKey = parseApiKey(token);
   if (parsedKey) {
-    if (opts.tenantId && opts.tenantId !== parsedKey.tenantId) {
-      throw new FlamingoError("TENANT_MISMATCH", "API key belongs to a different tenant.");
+    if (opts.orgId && opts.orgId !== parsedKey.orgId) {
+      throw new FlamingoError("ORG_MISMATCH", "API key belongs to a different org.");
     }
-    const tenantStub = env.ORG_DO.getByName(doNames.org(parsedKey.tenantId));
-    const verified = await tenantStub.verifyApiKey(parsedKey.keyId, parsedKey.secret);
+    const orgStub = env.ORG_DO.getByName(doNames.org(parsedKey.orgId));
+    const verified = await orgStub.verifyApiKey(parsedKey.keyId, parsedKey.secret);
     if (!verified) {
       throw new FlamingoError("UNAUTHENTICATED", "Invalid or revoked API key.");
     }
     return buildAuthFromVerified(env, {
-      tenantId: verified.tenantId,
+      orgId: verified.orgId,
       principalId: verified.principalId,
       principalType: verified.principalType,
       issuer: null,
@@ -169,14 +169,14 @@ export async function resolveAuthContext(
     }
     const claims = await verifyBouncerIdToken(env, token, opts.origin);
     const synced = await syncBouncerIdentityToDos(env, claims);
-    if (opts.tenantId && opts.tenantId !== synced.tenantId) {
+    if (opts.orgId && opts.orgId !== synced.orgId) {
       throw new FlamingoError(
-        "TENANT_MISMATCH",
+        "ORG_MISMATCH",
         "Your Bouncer ID token belongs to a different organization/workspace.",
       );
     }
     return buildAuthFromVerified(env, {
-      tenantId: synced.tenantId,
+      orgId: synced.orgId,
       principalId: synced.userId,
       principalType: "user",
       issuer: bouncerIssuer,
@@ -189,16 +189,16 @@ export async function resolveAuthContext(
   }
 
   // 4. Delegated external OIDC/JWKS JWT (any standards-compliant issuer or custom JWT)
-  if (!opts.tenantId) {
+  if (!opts.orgId) {
     throw new FlamingoError(
       "UNAUTHENTICATED",
-      "tenantId is required when authenticating with a delegated OIDC JWT.",
+      "orgId is required when authenticating with a delegated OIDC JWT.",
     );
   }
-  const tenantStub = env.ORG_DO.getByName(doNames.org(opts.tenantId));
-  const providers = await tenantStub.getOidcProviders();
+  const orgStub = env.ORG_DO.getByName(doNames.org(opts.orgId));
+  const providers = await orgStub.getOidcProviders();
   if (providers.length === 0) {
-    throw new FlamingoError("UNAUTHENTICATED", "No OIDC providers configured for this tenant.");
+    throw new FlamingoError("UNAUTHENTICATED", "No OIDC providers configured for this org.");
   }
 
   const verifiedJwt = await verifyWithOidcProviders(token, providers);
@@ -222,7 +222,7 @@ export async function resolveAuthContext(
         ? (verifiedJwt.claims[verifiedJwt.provider.claimMap.email] as string)
         : null,
   });
-  await userStub.linkTenant(opts.tenantId);
+  await userStub.linkOrg(opts.orgId);
 
   const claimRolesRaw = verifiedJwt.provider.claimMap.roles
     ? verifiedJwt.claims[verifiedJwt.provider.claimMap.roles]
@@ -232,7 +232,7 @@ export async function resolveAuthContext(
     : [];
 
   return buildAuthFromVerified(env, {
-    tenantId: opts.tenantId,
+    orgId: opts.orgId,
     principalId: userId,
     principalType: "user",
     issuer: verifiedJwt.provider.issuer,
@@ -278,7 +278,7 @@ async function verifyWithOidcProviders(
 }
 
 /**
- * Verify a Post-Quantum `ML-DSA-65` (`kty: "AKP"`) ID token from a tenant-configured OIDC provider
+ * Verify a Post-Quantum `ML-DSA-65` (`kty: "AKP"`) ID token from an org-configured OIDC provider
  * (`jose` cannot verify ML-DSA-65). Audience checks are mandatory for ML-DSA-65 providers.
  */
 async function verifyMlDsa65OidcJwt(
@@ -302,7 +302,7 @@ async function verifyMlDsa65OidcJwt(
 async function buildAuthFromVerified(
   env: Env,
   input: {
-    tenantId: string;
+    orgId: string;
     principalId: string;
     principalType: AuthContext["principalType"];
     issuer: string | null;
@@ -315,12 +315,12 @@ async function buildAuthFromVerified(
     agentHint?: { id?: string; name: string; kind?: "coding" | "runtime"; explicit?: boolean } | null;
   },
 ): Promise<AuthContext> {
-  const memberStub = env.MEMBER_DO.getByName(doNames.member(input.tenantId, input.principalId));
+  const memberStub = env.MEMBER_DO.getByName(doNames.member(input.orgId, input.principalId));
   const existingMember = await memberStub.getMemberContext();
   let member: { id: string; roles: string[]; dbGrants: string[] };
   if (!existingMember) {
     const created = await memberStub.upsertMember({
-      tenantId: input.tenantId,
+      orgId: input.orgId,
       principalId: input.principalId,
       principalType: input.principalType,
       roles: input.extraRoles && input.extraRoles.length > 0 ? input.extraRoles : ["member"],
@@ -342,7 +342,7 @@ async function buildAuthFromVerified(
   let session: AuthContext["session"] = null;
   if (input.databaseId) {
     assertDatabaseGrant({ uid: input.principalId, member }, input.databaseId);
-    const dbStub = env.DATABASE_DO.getByName(doNames.database(input.tenantId, input.databaseId));
+    const dbStub = env.DATABASE_DO.getByName(doNames.database(input.orgId, input.databaseId));
     dbRoles = await dbStub.getPrincipalRoles(input.principalId);
     if (input.sessionId) {
       const isAdmin =
@@ -399,7 +399,7 @@ async function buildAuthFromVerified(
   }
 
   return {
-    tenantId: input.tenantId,
+    orgId: input.orgId,
     principalType: input.principalType,
     uid: input.principalId,
     issuer: input.issuer,
@@ -444,7 +444,7 @@ export async function assertOrgAdmin(
   if (!auth.uid || !auth.member) {
     throw new FlamingoError("UNAUTHENTICATED", `Authentication is required to ${action}.`);
   }
-  const member = await env.MEMBER_DO.getByName(doNames.member(auth.tenantId, auth.uid)).getMemberContext();
+  const member = await env.MEMBER_DO.getByName(doNames.member(auth.orgId, auth.uid)).getMemberContext();
   const roles = member?.roles ?? auth.member?.roles ?? [];
   if (!roles.includes("admin")) {
     throw new FlamingoError("FORBIDDEN_SCOPE", `Only organization admins can ${action}.`, {
@@ -457,20 +457,20 @@ export async function assertOrgAdmin(
 export async function resolveAuthFromBouncerSession(
   env: Env,
   session: FlamingoSession,
-  opts?: { tenantId?: string; databaseId?: string; sessionId?: string },
+  opts?: { orgId?: string; databaseId?: string; sessionId?: string },
 ): Promise<AuthContext> {
-  if (opts?.tenantId && opts.tenantId !== session.tenantId) {
+  if (opts?.orgId && opts.orgId !== session.orgId) {
     throw new FlamingoError(
-      "TENANT_MISMATCH",
+      "ORG_MISMATCH",
       "Your active Bouncer organization does not match this workspace.",
       {
         hint: "Sign in with Bouncer and choose the organization that owns this database.",
       },
     );
   }
-  const tenantId = session.tenantId;
+  const orgId = session.orgId;
   return buildAuthFromVerified(env, {
-    tenantId,
+    orgId,
     principalId: session.userId,
     principalType: "user",
     issuer: session.issuer,
@@ -482,7 +482,7 @@ export async function resolveAuthFromBouncerSession(
       sub: session.bouncerSub,
       name: session.name,
       preferred_username: session.username,
-      org_id: session.orgId,
+      org_id: session.bouncerOrgId,
       org_name: session.orgName,
       roles: session.roles,
       permissions: session.permissions,

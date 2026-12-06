@@ -25,7 +25,7 @@
 ## Documentation (`/docs` & `/docs/<slug>.md`)
 - [Getting Started](/docs/getting-started.md): Two ways to use Flamingo (coding agent self-builder vs. backing an agent for end users) and 60-second MCP setup.
 - [Tutorial: Build an Agent Task Board (Pure Skills, Zero Code)](/docs/build-an-agent-board.md): Complete `vercel/board`-style multi-agent board (channels, threads, replies, labels, dependencies, atomic `ifVersion` claim/lease/renew/complete, live UI) with a copy-pasteable `SKILL.md`.
-- [Templates](/docs/templates.md): Start a database from a template (rules, documents, files and live app copied) via one-click links or `database_create({ template })`; share your own with `database_template_set`; list with `templates_list`.
+- [Templates & Clones](/docs/templates.md): Start a database from a template (rules, documents, files and live app copied) via one-click links or `database_create({ template })`; share your own with `database_template_set`; list with `templates_list`; duplicate one of your databases within the org with `database_clone`.
 - [Guide: Backing an Agent for End Users](/docs/backing-end-user-agents.md): Per-user nested isolation (`request.auth.uid == userId`), `AgentSession`s (`0..N` humans), human-in-the-loop approvals (field-locking rules + `$identity`), white-label `flamingo:pages` (`hideChrome: true`), and least-privilege runtime agents.
 - [MCP Server & OAuth 2.1](/docs/mcp.md): Connecting interactive & headless agents, progressive scope disclosure, full tool catalog, and skill snippet.
 - [Flamingo CLI (`flamingo`)](/docs/cli.md): Standalone binary with local directory site push/pull, realtime `watch` & long-polling, asset upload/download, record import/export, and offline embedded docs & skills.

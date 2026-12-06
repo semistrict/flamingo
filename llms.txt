@@ -1,6 +1,6 @@
 # Flamingo
 
-> Agent-native, reactive document BaaS built on Cloudflare SQLite Durable Objects and R2. Multi-tenant from day one (`Tenant → Database → Collection → Record`) with first-class Agents & Agent Sessions, schemaless documents, Security Rules, presigned object-storage Assets, real-time LiveQuery, operation accounting, OAuth 2.1 MCP access, and a TypeScript SDK.
+> Agent-native, reactive document BaaS built on Cloudflare SQLite Durable Objects and R2. Multi-organization from day one (`Org → Database → Collection → Record`) with first-class Agents & Agent Sessions, schemaless documents, Security Rules, presigned object-storage Assets, real-time LiveQuery, operation accounting, OAuth 2.1 MCP access, and a TypeScript SDK.
 
 ## Start Here (Consumer Agents)
 
@@ -17,5 +17,5 @@
 
 ## Platform & Metering
 
-- [Architecture & Durable Object Topology](docs/architecture.md): Understand `TenantDO`, `UserDO`, `MemberDO`, and `DatabaseDO` boundaries, PITR checkpoints/rollbacks, and limits.
+- [Architecture & Durable Object Topology](docs/architecture.md): Understand `OrgDO`, `UserDO`, `MemberDO`, and `DatabaseDO` boundaries, PITR checkpoints/rollbacks, and limits.
 - [Operation Accounting & Quotas](docs/accounting.md): Track `op.read`/`op.write`/`op.delete`/`rt.event`/`asset.*`/`mcp.tool_call`/`api.call` costs, read `X-Flamingo-Ops` headers, and handle quota limits.

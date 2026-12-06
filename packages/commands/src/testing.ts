@@ -16,7 +16,7 @@ export function stubBackend(methods: Partial<FlamingoBackend>): FlamingoBackend 
 /** An agent credential with the given scopes, owner of every database. */
 export function testAuth(scopes: string[] = ["*"]): AuthContext {
   return {
-    tenantId: "tnt_1",
+    orgId: "tnt_1",
     principalType: "agent",
     uid: "agt_1",
     issuer: null,

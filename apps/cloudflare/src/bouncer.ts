@@ -9,25 +9,17 @@ import {
   type BouncerUser,
   type ManagementRequestOptions,
 } from "@bouncer/client";
-import { doNames, FlamingoError, type ErrorCode } from "@flamingo/protocol";
+import {
+  doNames,
+  FLAMINGO_ADMIN_SCOPES,
+  FLAMINGO_MCP_SCOPES,
+  FlamingoError,
+  normalizeScopes,
+  type ErrorCode,
+} from "@flamingo/protocol";
 import { sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { jsonError } from "./http.ts";
-
-export const FLAMINGO_MCP_SCOPES = [
-  "org:read",
-  "tenant:read",
-  "db:manage",
-  "rules:read",
-  "rules:write",
-  "data:read",
-  "data:write",
-  "assets:write",
-  "sessions:write",
-  "billing:read",
-] as const;
-
-export const FLAMINGO_ADMIN_SCOPES = ["org:manage"] as const;
 
 /** Bouncer role -> permission policy, sealed into `/.well-known/bouncer.json`. */
 const FLAMINGO_BOUNCER_ROLES: Record<string, string[]> = {
@@ -45,7 +37,7 @@ export type BouncerClaims = BouncerIdTokenClaims | BouncerAccessTokenClaims;
  */
 export interface FlamingoSession {
   userId: string;
-  tenantId: string;
+  orgId: string;
   issuer: string;
   /** The user's pairwise Bouncer `sub`: who management API calls act for (`actSub`). */
   bouncerSub: string;
@@ -53,7 +45,8 @@ export interface FlamingoSession {
   username: string | null;
   roles: string[];
   permissions: string[];
-  orgId: string | null;
+  /** The Bouncer organization (null in a personal workspace); `orgId` is Flamingo's own. */
+  bouncerOrgId: string | null;
   orgName: string | null;
   /** Whether Bouncer made this user an admin of Flamingo itself (`app_role`). */
   appAdmin: boolean;
@@ -300,7 +293,8 @@ function resolveMcpScopesFromBouncerClaims(
   const user = claimsToUser(claims);
   const scopeTokens =
     typeof claims.scope === "string" ? claims.scope.split(/\s+/).filter(Boolean) : [];
-  const combined = [...new Set([...scopeTokens, ...user.permissions])];
+  // Clients registered with Bouncer before a scope rename still request its earlier name.
+  const combined = normalizeScopes([...scopeTokens, ...user.permissions]);
   if (combined.includes("*")) return ["*"];
 
   const flamingoScopes = combined.filter((s) => KNOWN_SCOPE_SET.has(s));
@@ -313,36 +307,44 @@ function resolveMcpScopesFromBouncerClaims(
     const isOrgAdmin = !user.orgId || user.roles.includes("admin");
     return isOrgAdmin ? [...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES] : [...FLAMINGO_MCP_SCOPES];
   }
-  return ["tenant:read", "data:read"];
+  return ["org:read", "data:read"];
 }
 
 /**
- * Flamingo's view of a Bouncer user: `userId` and `tenantId` derived deterministically from
+ * The Flamingo org for a Bouncer workspace (`org|<id>`, `personal|<sub>` or `agent|<sub>`).
+ * The `tnt_` prefix dates from when organizations were called tenants; it stays because the
+ * id names the org's stored data, so a new prefix would start every organization over empty.
+ */
+async function deriveOrgId(issuer: string, workspace: string): Promise<string> {
+  return `tnt_${(await sha256Hex(`${issuer}|${workspace}`)).slice(0, 20)}`;
+}
+
+/**
+ * Flamingo's view of a Bouncer user: `userId` and `orgId` derived deterministically from
  * `(issuer, sub, org)`, so no lookup is needed. Without an organization the user works in their
  * personal workspace, which they administer.
  */
 async function bouncerIdentity(issuer: string, user: BouncerUser): Promise<FlamingoSession> {
   const userId = `usr_${(await sha256Hex(`${issuer}|${user.sub}`)).slice(0, 24)}`;
-  const orgId = user.orgId ?? null;
-  const tenantSeed = orgId ? `${issuer}|org|${orgId}` : `${issuer}|personal|${user.sub}`;
-  const tenantId = `tnt_${(await sha256Hex(tenantSeed)).slice(0, 20)}`;
+  const bouncerOrgId = user.orgId ?? null;
+  const orgId = await deriveOrgId(issuer, bouncerOrgId ? `org|${bouncerOrgId}` : `personal|${user.sub}`);
   const username = user.username ?? null;
   return {
     userId,
-    tenantId,
+    orgId,
     issuer,
     bouncerSub: user.sub,
     name: user.name ?? username,
     username,
-    roles: orgId ? [...new Set(["member", ...user.roles])] : [...new Set(["admin", "member", ...user.roles])],
+    roles: bouncerOrgId ? [...new Set(["member", ...user.roles])] : [...new Set(["admin", "member", ...user.roles])],
     permissions: user.permissions,
-    orgId,
+    bouncerOrgId,
     orgName: user.orgName ?? null,
     appAdmin: user.isAdmin,
   };
 }
 
-/** What was last provisioned per `(userId, tenantId)` in this isolate, so unchanged users skip the DO writes. */
+/** What was last provisioned per `(userId, orgId)` in this isolate, so unchanged users skip the DO writes. */
 const provisioned = new Map<string, string>();
 const MAX_PROVISIONED_ENTRIES = 10_000;
 
@@ -351,12 +353,12 @@ const MAX_PROVISIONED_ENTRIES = 10_000;
  * this isolate already provisioned the same identity, so per-request session reads stay cheap.
  */
 async function provisionBouncerIdentity(env: Env, identity: FlamingoSession): Promise<void> {
-  const key = `${identity.userId}|${identity.tenantId}`;
+  const key = `${identity.userId}|${identity.orgId}`;
   const fingerprint = JSON.stringify([identity.roles, identity.name, identity.orgName]);
   if (provisioned.get(key) === fingerprint) return;
 
-  await env.ORG_DO.getByName(doNames.org(identity.tenantId)).initTenant({
-    tenantId: identity.tenantId,
+  await env.ORG_DO.getByName(doNames.org(identity.orgId)).initOrg({
+    orgId: identity.orgId,
     name: identity.orgName ?? (identity.name ? `${identity.name}'s Workspace` : "Personal Workspace"),
     opsLimit: 250_000,
   });
@@ -367,9 +369,9 @@ async function provisionBouncerIdentity(env: Env, identity: FlamingoSession): Pr
     externalSub: identity.bouncerSub,
     displayName: identity.name,
   });
-  await userStub.linkTenant(identity.tenantId);
-  await env.MEMBER_DO.getByName(doNames.member(identity.tenantId, identity.userId)).upsertMember({
-    tenantId: identity.tenantId,
+  await userStub.linkOrg(identity.orgId);
+  await env.MEMBER_DO.getByName(doNames.member(identity.orgId, identity.userId)).upsertMember({
+    orgId: identity.orgId,
     principalId: identity.userId,
     principalType: "user",
     roles: identity.roles,
@@ -398,7 +400,7 @@ export async function syncBouncerAccessTokenToDos(
   principalId: string;
   principalType: "user" | "agent";
   agentKind?: "coding" | "runtime";
-  tenantId: string;
+  orgId: string;
   roles: string[];
   scopes: string[];
 }> {
@@ -410,7 +412,7 @@ export async function syncBouncerAccessTokenToDos(
     return {
       principalId: synced.userId,
       principalType: "user",
-      tenantId: synced.tenantId,
+      orgId: synced.orgId,
       roles: synced.roles,
       scopes,
     };
@@ -422,18 +424,17 @@ export async function syncBouncerAccessTokenToDos(
     ? claims.sub
     : `agt_${(await sha256Hex(`${issuer}|${claims.sub}`)).slice(0, 20)}`;
 
-  const { orgId, orgName, roles: bouncerRoles } = claimsToUser(claims);
-  const tenantSeed = orgId ? `${issuer}|org|${orgId}` : `${issuer}|agent|${claims.sub}`;
-  const tenantId = `tnt_${(await sha256Hex(tenantSeed)).slice(0, 20)}`;
+  const { orgId: bouncerOrgId, orgName, roles: bouncerRoles } = claimsToUser(claims);
+  const orgId = await deriveOrgId(issuer, bouncerOrgId ? `org|${bouncerOrgId}` : `agent|${claims.sub}`);
   const roles = [...new Set(["agent", ...bouncerRoles])];
 
-  await env.ORG_DO.getByName(doNames.org(tenantId)).initTenant({
-    tenantId,
+  await env.ORG_DO.getByName(doNames.org(orgId)).initOrg({
+    orgId,
     name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
     opsLimit: 250_000,
   });
-  await env.MEMBER_DO.getByName(doNames.member(tenantId, principalId)).upsertMember({
-    tenantId,
+  await env.MEMBER_DO.getByName(doNames.member(orgId, principalId)).upsertMember({
+    orgId,
     principalId,
     principalType: "agent",
     roles,
@@ -444,7 +445,7 @@ export async function syncBouncerAccessTokenToDos(
     principalId,
     principalType: "agent",
     agentKind: claims.agent_kind === "coding" ? "coding" : "runtime",
-    tenantId,
+    orgId,
     roles,
     scopes,
   };
@@ -463,14 +464,14 @@ function actingFor(session: FlamingoSession): ManagementRequestOptions {
 
 /** The Bouncer organization the session is in, required for org-scoped management calls. */
 function requireSessionOrg(session: FlamingoSession): string {
-  if (!session.orgId) {
+  if (!session.bouncerOrgId) {
     throw new FlamingoError(
       "INVALID_QUERY",
       "Your current session is a personal workspace without a shared Bouncer organization.",
       { hint: "Create a shared organization in the Organization tab first, then invite coworkers." },
     );
   }
-  return session.orgId;
+  return session.bouncerOrgId;
 }
 
 export interface AgentTokenGrant {
@@ -490,7 +491,7 @@ export async function listBouncerClients(
 ): Promise<{ clients: BouncerOAuthClient[]; error?: string }> {
   try {
     const client = getBouncerClient(env, origin);
-    return { clients: await client.listClients(session.orgId ?? undefined, actingFor(session)) };
+    return { clients: await client.listClients(session.bouncerOrgId ?? undefined, actingFor(session)) };
   } catch (err) {
     return { clients: [], error: errorMessage(err, "Unable to load Bouncer clients.") };
   }
@@ -518,7 +519,7 @@ export async function createBouncerAgentClient(
         client_name: input.name,
         client_type: "confidential",
         token_endpoint_auth_method: "client_secret_post",
-        ...(session.orgId ? { org_id: session.orgId } : {}),
+        ...(session.bouncerOrgId ? { org_id: session.bouncerOrgId } : {}),
         grant_types: ["client_credentials"],
         scopes,
         allowed_resources: [`${origin}/mcp`, origin],
@@ -718,10 +719,10 @@ export async function listBouncerOrgMembers(
   origin: string,
   session: FlamingoSession,
 ): Promise<{ members: BouncerOrgMemberItem[]; error?: string }> {
-  if (!session.orgId) return { members: [] };
+  if (!session.bouncerOrgId) return { members: [] };
   try {
     const client = getBouncerClient(env, origin);
-    const members = await client.listOrgMembers(session.orgId, actingFor(session));
+    const members = await client.listOrgMembers(session.bouncerOrgId, actingFor(session));
     return {
       members: members.map((m) => {
         const roles = roleSlugs(m);
@@ -745,10 +746,10 @@ export async function listBouncerOrgInvitations(
   origin: string,
   session: FlamingoSession,
 ): Promise<{ invitations: BouncerOrgInvitationItem[]; error?: string }> {
-  if (!session.orgId) return { invitations: [] };
+  if (!session.bouncerOrgId) return { invitations: [] };
   try {
     const client = getBouncerClient(env, origin);
-    return { invitations: await client.listOrgInvitations(session.orgId, actingFor(session)) };
+    return { invitations: await client.listOrgInvitations(session.bouncerOrgId, actingFor(session)) };
   } catch (err) {
     return {
       invitations: [],

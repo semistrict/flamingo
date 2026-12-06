@@ -1012,7 +1012,7 @@ flamingo skill`}
             {/* EXTENSIONS (ORG-WIDE SITE EXTENSIONS) */}
             {activeTab === "extensions" && (
               <OrgExtensionsCard
-                tenantId={session.orgWorkspaceId}
+                orgId={session.orgId}
                 orgName={session.orgName ?? initialOverview.name}
                 isOrgAdmin={session.roles.includes("admin")}
               />

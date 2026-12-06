@@ -94,7 +94,7 @@ function OAuthAuthorizePage() {
               onSubmit={() => setSubmitting(true)}
               className="space-y-3"
             >
-              <input type="hidden" name="tenant_id" value={data.orgId} />
+              <input type="hidden" name="org_id" value={data.orgId} />
               <input type="hidden" name="client_id" value={data.clientId} />
               <input type="hidden" name="redirect_uri" value={data.redirectUri} />
               <input type="hidden" name="state" value={data.state} />

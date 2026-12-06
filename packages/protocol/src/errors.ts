@@ -2,7 +2,7 @@ export const ERROR_CODES = [
   "UNAUTHENTICATED",
   "TOKEN_EXPIRED",
   "FORBIDDEN_SCOPE",
-  "TENANT_MISMATCH",
+  "ORG_MISMATCH",
   "SESSION_FORBIDDEN",
   "IDENTITY_FORGERY",
   "RULE_DENIED",
@@ -43,10 +43,10 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     retryable: false,
     defaultHint: "Inspect details.requiredScope and request a token or grant with that scope.",
   },
-  TENANT_MISMATCH: {
+  ORG_MISMATCH: {
     status: 403,
     retryable: false,
-    defaultHint: "Verify tenantId and databaseId via tenant_overview.",
+    defaultHint: "Verify orgId and databaseId via org_overview.",
   },
   SESSION_FORBIDDEN: {
     status: 403,
@@ -66,7 +66,7 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
   NOT_FOUND: {
     status: 404,
     retryable: false,
-    defaultHint: "Verify the path or ID via records_query or tenant_overview.",
+    defaultHint: "Verify the path or ID via records_query or org_overview.",
   },
   VERSION_CONFLICT: {
     status: 409,

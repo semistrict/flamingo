@@ -31,10 +31,10 @@ const DOC_MANIFEST: readonly Omit<EmbeddedDocEntry, "markdown">[] = [
   },
   {
     slug: "templates",
-    title: "Templates",
+    title: "Templates & Clones",
     section: "Start Here",
     description:
-      "Start a new database from a template — rules, documents, files and live app included — with one click or one command, and share your own databases as templates.",
+      "Start a new database from a template — rules, documents, files and live app included — with one click or one command, share your own databases as templates, and clone databases within your organization.",
   },
   {
     slug: "backing-end-user-agents",

@@ -24,7 +24,7 @@ interface ExtSandboxTokenPayload {
   v: 1;
   sha256: string;
   extensionId: string;
-  tenantId: string;
+  orgId: string;
   databaseId: string;
   themeMode: PageThemeMode;
   auth: AuthContext;
@@ -38,7 +38,7 @@ export function mintExtSandboxToken(
   input: {
     sha256: string;
     extensionId: string;
-    tenantId: string;
+    orgId: string;
     databaseId: string;
     themeMode: PageThemeMode;
     auth: AuthContext;
@@ -107,7 +107,7 @@ export async function handleExtensionSandboxRequest(
     return new Response(request.method === "HEAD" ? null : obj.body, { headers });
   }
 
-  const themeState = (await env.ORG_DO.getByName(doNames.org(payload.tenantId)).getOrgThemeState()) as {
+  const themeState = (await env.ORG_DO.getByName(doNames.org(payload.orgId)).getOrgThemeState()) as {
     record: OrgThemeRecord | null;
     version: number;
   };

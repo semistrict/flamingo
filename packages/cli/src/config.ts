@@ -30,7 +30,6 @@ function normalizeConfig(raw: unknown): CliConfigValues {
   else if (typeof obj.databaseId === "string" && obj.databaseId.trim()) out.db = obj.databaseId.trim();
   if (typeof obj.org === "string" && obj.org.trim()) out.org = obj.org.trim();
   else if (typeof obj.orgId === "string" && obj.orgId.trim()) out.org = obj.orgId.trim();
-  else if (typeof obj.tenantId === "string" && obj.tenantId.trim()) out.org = obj.tenantId.trim();
   return out;
 }
 
@@ -119,7 +118,7 @@ export async function resolveCliConfig(options: {
   const dbPicked = pick(options.flags.db, options.env.FLAMINGO_DATABASE_ID, project?.values.db, user.db);
   const orgPicked = pick(
     options.flags.org,
-    options.env.FLAMINGO_ORG_ID ?? options.env.FLAMINGO_TENANT_ID,
+    options.env.FLAMINGO_ORG_ID,
     project?.values.org,
     user.org,
   );

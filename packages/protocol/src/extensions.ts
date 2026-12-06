@@ -308,7 +308,7 @@ export interface ExtensionUiApi {
 export interface ExtensionInfo {
   extensionId: string;
   namespace: string;
-  tenantId: string;
+  orgId: string;
   databaseId: string;
   databaseName: string;
   siteBase: string;
@@ -316,7 +316,7 @@ export interface ExtensionInfo {
   viewer: ExtensionViewerInfo | null;
 }
 
-/** Scoped persistent IndexedDB cache partitioned strictly by (tenantId, databaseId, viewer.uid, ext:<id>). */
+/** Scoped persistent IndexedDB cache partitioned strictly by (orgId, databaseId, viewer.uid, ext:<id>). */
 export interface ExtensionCacheApi {
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;

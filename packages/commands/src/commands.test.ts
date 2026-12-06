@@ -20,15 +20,19 @@ describe("@flamingo/commands", () => {
   it("requires every scope requirement, any one scope of each alternative, and nothing for docs", () => {
     const can = (name: string, scopes: string[]) => isCommandPermitted({ scopes }, findCommand(name)!);
 
-    expect(can("org_overview", ["tenant:read"])).toBe(true);
     expect(can("org_overview", ["org:read"])).toBe(true);
     expect(can("org_overview", ["data:read"])).toBe(false);
 
     expect(can("org_theme_get", ["org:read"])).toBe(true);
-    expect(can("org_theme_get", ["tenant:read"])).toBe(true);
+    expect(can("extensions_list", ["org:read"])).toBe(true);
+    expect(can("extensions_list", ["data:read"])).toBe(true);
+    expect(can("extensions_list", ["db:manage"])).toBe(false);
     expect(can("org_theme_set", ["org:read"])).toBe(false);
     expect(can("org_theme_set", ["org:manage"])).toBe(true);
     expect(can("org_theme_set", ["*"])).toBe(true);
+
+    expect(can("database_clone", ["db:manage"])).toBe(true);
+    expect(can("database_clone", ["org:read", "data:read"])).toBe(false);
 
     expect(can("folders_create", ["org:read"])).toBe(false);
     expect(can("folders_create", ["db:manage"])).toBe(true);

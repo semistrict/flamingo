@@ -19,7 +19,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/client";
 import type { FlamingoBackend } from "@flamingo/commands";
 
 const AUTH = {
-  tenantId: "tnt_proj",
+  orgId: "tnt_proj",
   principalType: "user" as const,
   uid: "usr_owner",
   issuer: null,
@@ -133,8 +133,8 @@ function makeMockBackend() {
   };
 
   const backend: Partial<FlamingoBackend> = {
-    tenantOverview: async () => ({
-      tenantId: "tnt_proj",
+    orgOverview: async () => ({
+      orgId: "tnt_proj",
       name: "Project Org",
       plan: "free",
       oidcProviders: [],
@@ -150,7 +150,7 @@ function makeMockBackend() {
       },
       databases: [...dbs.values()].map((d) => ({
         id: d.id,
-        tenantId: "tnt_proj",
+        orgId: "tnt_proj",
         name: d.name,
         ownerId: "usr_owner",
         createdAt: "2026-01-01T00:00:00.000Z",
@@ -163,7 +163,7 @@ function makeMockBackend() {
       db.calls.push("database_create");
       return {
         id,
-        tenantId: "tnt_proj",
+        orgId: "tnt_proj",
         name: db.name,
         ownerId: "usr_owner",
         createdAt: "2026-01-01T00:00:00.000Z",

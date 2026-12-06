@@ -34,7 +34,7 @@ import { createScopedShellCache } from "./cache.ts";
 import { promptOpenLink } from "./link-prompt.ts";
 
 /**
- * The shell of a hosted site (`/sites/<tenantId>/<databaseId>/...`). It holds the viewer's
+ * The shell of a hosted site (`/sites/<orgId>/<databaseId>/...`). It holds the viewer's
  * session and frames the site in a sandbox with no network access; this script is the site's
  * only way out: a Cap'n Web `SiteBridge` over a `MessagePort`, acting as the viewer, within
  * this one database.
@@ -47,11 +47,11 @@ const frame = document.getElementById(SITE_FRAME_ELEMENT_ID) as HTMLIFrameElemen
 frame.src = `${frame.dataset.src ?? ""}${location.hash}`;
 const http = new HttpTransport({
   url: location.origin,
-  tenantId: config.tenantId,
+  orgId: config.orgId,
   databaseId: config.databaseId,
   mode: "site",
 });
-const shellCache = createScopedShellCache(config.tenantId, config.databaseId, config.viewer.uid);
+const shellCache = createScopedShellCache(config.orgId, config.databaseId, config.viewer.uid);
 
 /** Cap'n Web errors carry only a message: send the canonical envelope as JSON, as the server does. */
 async function guard<T>(fn: () => Promise<T>): Promise<T> {
@@ -98,7 +98,7 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
 
   async info(): Promise<SiteInfo> {
     return {
-      tenantId: config.tenantId,
+      orgId: config.orgId,
       databaseId: config.databaseId,
       databaseName: config.databaseName,
       viewer: config.viewer,
@@ -107,7 +107,7 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
 
   database(): SiteDatabaseRpcApi {
     // Forwarded to the server's `site()` capability, which enforces what pages may do.
-    return server.root().site({ tenantId: config.tenantId, databaseId: config.databaseId }) as unknown as SiteDatabaseRpcApi;
+    return server.root().site({ orgId: config.orgId, databaseId: config.databaseId }) as unknown as SiteDatabaseRpcApi;
   }
 
   uploadAsset(bytes: Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }> {

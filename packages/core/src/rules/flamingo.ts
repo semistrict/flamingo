@@ -79,7 +79,7 @@ export function authToRulesValue(auth: AuthContext): RulesValue {
     : null);
   const flamingo = RulesMap.of({
     principal_type: auth.principalType,
-    org_id: auth.tenantId,
+    org_id: auth.orgId,
     org_member: auth.member !== null,
     roles: getEffectiveRoles(auth),
     is_developer: isDatabaseDeveloper(auth),

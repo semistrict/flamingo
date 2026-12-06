@@ -52,10 +52,10 @@ export const FLAMINGO_COMMANDS = [
     title: "Org Overview",
     description:
       "Return compact summary of accessible databases, shared folders, active quotas, registered agents, and IdPs for the active organization. Call this first to discover database and folder IDs.",
-    requiredScopes: [["org:read", "tenant:read"]],
+    requiredScopes: ["org:read"],
     input: z.object({}),
     annotations: READ_ONLY,
-    run: (backend, auth) => backend.tenantOverview(auth),
+    run: (backend, auth) => backend.orgOverview(auth),
   }),
 
   defineCommand({
@@ -63,7 +63,7 @@ export const FLAMINGO_COMMANDS = [
     title: "Organization Audit Log",
     description:
       "Query the immutable organization audit log (newest first): database create/rename/move/delete, folder create/rename/delete, template sharing, theme updates, API keys, and agent registrations, with actor/agent attribution and cursor pagination.",
-    requiredScopes: [["org:read", "tenant:read"]],
+    requiredScopes: ["org:read"],
     input: AuditLogQuerySchema,
     annotations: READ_ONLY,
     run: (backend, auth, input) => backend.orgAuditLog(auth, input),
@@ -74,7 +74,7 @@ export const FLAMINGO_COMMANDS = [
     title: "Get Organization Page Theme",
     description:
       "Return the effective styling for hosted pages (`flamingo:pages`) in this organization: resolved `:root` CSS variables (Flamingo defaults merged with any org overrides), appearance, fonts URL, and org design guidelines. Call this before authoring hosted pages.",
-    requiredScopes: [["org:read", "tenant:read"]],
+    requiredScopes: ["org:read"],
     input: z.object({}),
     annotations: READ_ONLY,
     run: (backend, auth) => backend.orgThemeGet(auth),
@@ -98,20 +98,10 @@ export const FLAMINGO_COMMANDS = [
     title: "List Templates",
     description:
       "Templates you can instantiate with database_create({ template }): your organization's templates plus featured public ones. Each has `orgId`, `databaseId`, `title`, `description`, `visibility`.",
-    requiredScopes: [["org:read", "tenant:read"]],
+    requiredScopes: ["org:read"],
     input: z.object({}),
     annotations: READ_ONLY,
     run: (backend, auth) => backend.templatesList(auth),
-  }),
-
-  defineCommand({
-    name: "tenant_overview",
-    title: "Tenant Overview (Alias for org_overview)",
-    description: "Legacy alias for org_overview. Returns databases, active quotas, registered agents, and IdPs.",
-    requiredScopes: [["org:read", "tenant:read"]],
-    input: z.object({}),
-    annotations: READ_ONLY,
-    run: (backend, auth) => backend.tenantOverview(auth),
   }),
 
   defineCommand({
@@ -132,6 +122,22 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
+    name: "database_clone",
+    title: "Clone Database",
+    description:
+      "Copy a database you own/develop into a new database in the same organization that you own: its Security Rules and index settings, documents, files ($asset), and installed extensions. Secrets (re-enter them with secrets_request) and $identity values are bound to the source and are not copied, nor are its roles, sessions, checkpoints or audit log. `name` defaults to '<source name> (copy)' and `folderId` to the source's folder (null = Unfiled). Pass your own `id` to make retries safe: an existing `id` returns that database unchanged.",
+    requiredScopes: ["db:manage"],
+    input: z.object({
+      databaseId,
+      name: DatabaseNameSchema.optional(),
+      id: z.string().min(1).max(64).optional(),
+      folderId: z.string().min(1).nullable().optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: (backend, auth, input) => backend.databaseClone(auth, input),
+  }),
+
+  defineCommand({
     name: "database_rename",
     title: "Rename Database",
     description: "Rename a database in the organization (1–64 characters).",
@@ -149,7 +155,7 @@ export const FLAMINGO_COMMANDS = [
     title: "Summarize Database Contents",
     description:
       "Inspect a database's metadata and contents at a glance: name, folder, collections with document counts and last-updated timestamps, hosted page routes, installed API IDs, asset count/bytes, rules version, extensions, and template status. Useful when organizing or auditing databases.",
-    requiredScopes: [["org:read", "tenant:read"]],
+    requiredScopes: ["org:read"],
     input: z.object({
       databaseId,
     }),
@@ -162,7 +168,7 @@ export const FLAMINGO_COMMANDS = [
     title: "Database Audit Log",
     description:
       "Query a database's sharded control-plane audit log (newest first): database create/rename/move, template changes, Security Rules applies, extensions, role changes, PITR checkpoints/rollbacks, hosted page publishes/deletes (`flamingo:pages`), and installed API changes (`flamingo:apis`). Excludes ordinary data-plane record CRUD.",
-    requiredScopes: [["org:read", "tenant:read"]],
+    requiredScopes: ["org:read"],
     input: AuditLogQuerySchema.extend({
       databaseId,
     }),
@@ -244,7 +250,7 @@ export const FLAMINGO_COMMANDS = [
     title: "List Site Extensions",
     description:
       "List installed site extensions (database-scoped and org-wide) along with their namespaces (`ext:<id>`), permissions, and `agentGuide` markdown, plus any featured release catalog entries. Pass `databaseId` for a database's effective extensions, or omit for org-wide extensions.",
-    requiredScopes: [["org:read", "tenant:read", "data:read"]],
+    requiredScopes: [["org:read", "data:read"]],
     input: z.object({
       databaseId: databaseId.optional(),
     }),
@@ -767,7 +773,7 @@ export const FLAMINGO_COMMANDS = [
   defineCommand({
     name: "usage_report",
     title: "Usage & Quota Report",
-    description: "Inspect op.read/op.write/op.delete/rt.event/asset/mcp usage and remaining tenant quotas.",
+    description: "Inspect op.read/op.write/op.delete/rt.event/asset/mcp usage and remaining org quotas.",
     requiredScopes: ["billing:read"],
     input: z.object({
       databaseId: z.string().min(1).optional(),

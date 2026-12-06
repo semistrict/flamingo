@@ -2,7 +2,6 @@ const CROCKFORD_BASE32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 export const ID_PREFIXES = {
   org: "org",
-  tenant: "tnt",
   database: "db",
   folder: "fld",
   user: "usr",
@@ -60,7 +59,6 @@ export function generateSecret(byteLength = 24): string {
 
 export interface ParsedApiKey {
   orgId: string;
-  tenantId: string;
   keyId: string;
   secret: string;
   raw: string;
@@ -68,7 +66,7 @@ export interface ParsedApiKey {
 
 /**
  * Format prefix-routed API keys: `flg_<orgId>_<keyId>_<secret>`.
- * Because `orgId` (`org_...` or legacy `tnt_...`) and `keyId` (`key_...`) themselves contain an underscore,
+ * Because `orgId` (`org_...`, or `tnt_...` when derived from a Bouncer identity) and `keyId` (`key_...`) themselves contain an underscore,
  * we parse them deterministically by prefix markers.
  */
 export function formatApiKey(orgId: string, keyId: string, secret: string): string {
@@ -81,7 +79,6 @@ export function parseApiKey(raw: string): ParsedApiKey | null {
   if (!match) return null;
   return {
     orgId: match[1]!,
-    tenantId: match[1]!,
     keyId: match[2]!,
     secret: match[3]!,
     raw,
@@ -90,12 +87,11 @@ export function parseApiKey(raw: string): ParsedApiKey | null {
 
 /**
  * Deterministic Durable Object name helpers matching docs/architecture.md.
- * Note: `org()` preserves the `tnt:` storage key prefix so existing live Cloudflare SQLite DO
- * instances survive the `TenantDO -> OrgDO` class migration with zero data loss.
+ * `org()` keeps the `tnt:` prefix the org Durable Object was first named under (as `TenantDO`):
+ * the name selects the stored instance, so changing it would orphan every organization's data.
  */
 export const doNames = {
   org: (orgId: string) => `tnt:${orgId}`,
-  tenant: (tenantId: string) => `tnt:${tenantId}`,
   user: (userId: string) => `usr:${userId}`,
   member: (orgId: string, principalId: string) => `mem:${orgId}:${principalId}`,
   database: (orgId: string, databaseId: string) => `db:${orgId}:${databaseId}`,

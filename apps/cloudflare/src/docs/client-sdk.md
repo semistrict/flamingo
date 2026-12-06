@@ -17,7 +17,7 @@ import { createClient } from "@flamingo/client";
 
 const db = createClient({
   url: "https://flamingo.semistrict.com",
-  tenantId: "org_your_org",
+  orgId: "org_your_org",
   databaseId: "db_your_database",
   getToken: () => process.env.FLAMINGO_TOKEN!,
   sessionId: "ses_optional", // optional AgentSession binding
@@ -34,7 +34,7 @@ import { createSiteClient } from "/__flamingo/client.js";
 
 const { db, site } = await createSiteClient();
 
-site.info; // { tenantId, databaseId, databaseName, viewer }
+site.info; // { orgId, databaseId, databaseName, viewer }
 site.viewer; // { uid, name, principalType } — signed-in member of this organization
 
 await db.collection("tasks").create({ title: "Review PR", status: "open" });
@@ -49,7 +49,7 @@ await site.apis.disconnect("github");
 await site.download(csvText, "tasks.csv", "text/csv");
 ```
 
-`db` supports everything on this page except `db.tenant.*` and `db.admin.*`, and it cannot write the `flamingo:` collections.
+`db` supports everything on this page except `db.org.*` and `db.admin.*`, and it cannot write the `flamingo:` collections.
 
 ## Collections & Typed Schemas
 

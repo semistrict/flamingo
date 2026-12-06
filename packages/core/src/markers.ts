@@ -14,7 +14,7 @@ export interface ExtractedRef {
 export interface ExtractedDbRef {
   fieldPath: string;
   targetDatabaseId: string;
-  targetTenantId?: string;
+  targetOrgId?: string;
   targetPath: string | null;
 }
 
@@ -110,7 +110,7 @@ export function extractDbRefs(data: unknown): ExtractedDbRef[] {
       refs.push({
         fieldPath: prefix,
         targetDatabaseId: node.$dbRef,
-        targetTenantId: typeof node.tenantId === "string" ? node.tenantId : undefined,
+        targetOrgId: typeof node.orgId === "string" ? node.orgId : undefined,
         targetPath: typeof node.path === "string" && node.path.length > 0 ? node.path : null,
       });
       return;
@@ -136,13 +136,13 @@ export function mapDbRefs(data: Record<string, unknown>, map: (ref: DbRefMarker)
 
 /**
  * Validate and auto-enrich `$dbRef` markers on write with server-verified metadata
- * (`tenantId`, `name`, `linkedAt`).
+ * (`orgId`, `name`, `linkedAt`).
  */
 export async function processDbRefsForWrite(
   data: Record<string, unknown>,
   resolveTargetDb: (
     ref: ExtractedDbRef,
-  ) => Promise<{ tenantId: string; databaseId: string; name: string }>,
+  ) => Promise<{ orgId: string; databaseId: string; name: string }>,
   nowIso: string,
 ): Promise<Record<string, unknown>> {
   const walk = async (node: unknown, prefix: string): Promise<unknown> => {
@@ -157,7 +157,7 @@ export async function processDbRefsForWrite(
       const extracted: ExtractedDbRef = {
         fieldPath: prefix,
         targetDatabaseId: node.$dbRef,
-        targetTenantId: typeof node.tenantId === "string" ? node.tenantId : undefined,
+        targetOrgId: typeof node.orgId === "string" ? node.orgId : undefined,
         targetPath,
       };
       const meta = await resolveTargetDb(extracted);
@@ -165,7 +165,7 @@ export async function processDbRefsForWrite(
         typeof node.linkedAt === "string" && node.linkedAt.length > 0 ? node.linkedAt : nowIso;
       const enriched: DbRefMarker = {
         $dbRef: meta.databaseId,
-        tenantId: meta.tenantId,
+        orgId: meta.orgId,
         name: meta.name,
         ...(targetPath ? { path: targetPath } : {}),
         linkedAt,

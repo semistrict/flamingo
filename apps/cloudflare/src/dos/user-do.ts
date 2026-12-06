@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env.ts";
 import { preserveFlamingoErrors } from "./rpc-errors.ts";
+import { renameTable } from "./sql-schema.ts";
 
 export interface UserProfile {
   userId: string;
@@ -15,13 +16,15 @@ export interface UserProfile {
 /**
  * Global per-user SQLite Durable Object (`usr:<userId>`).
  * Maps delegated external OIDC identity `(issuer, sub)` to a global Flamingo user
- * and tracks which Tenants the user belongs to without any global registry DO.
+ * and tracks which Orgs the user belongs to without any global registry DO.
  * Also holds the user's browser sessions (Bouncer tokens are too large for a cookie).
  */
 export class UserDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
+      // The orgs a user belongs to were first stored as `_tenant_links(tenant_id)`.
+      renameTable(this.ctx.storage.sql, "_tenant_links", "_org_links", [["tenant_id", "org_id"]]);
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _user_meta (
           user_id TEXT PRIMARY KEY,
@@ -32,8 +35,8 @@ export class UserDO extends DurableObject<Env> {
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS _tenant_links (
-          tenant_id TEXT PRIMARY KEY,
+        CREATE TABLE IF NOT EXISTS _org_links (
+          org_id TEXT PRIMARY KEY,
           joined_at TEXT NOT NULL
         );
         -- Browser sessions now live in Bouncer's sealed session cookie.
@@ -138,28 +141,28 @@ export class UserDO extends DurableObject<Env> {
     };
   }
 
-  async linkTenant(tenantId: string): Promise<{ linked: true; tenantId: string }> {
+  async linkOrg(orgId: string): Promise<{ linked: true; orgId: string }> {
     const now = new Date().toISOString();
     this.ctx.storage.sql.exec(
-      "INSERT OR IGNORE INTO _tenant_links (tenant_id, joined_at) VALUES (?, ?)",
-      tenantId,
+      "INSERT OR IGNORE INTO _org_links (org_id, joined_at) VALUES (?, ?)",
+      orgId,
       now,
     );
-    return { linked: true, tenantId };
+    return { linked: true, orgId };
   }
 
-  async unlinkTenant(tenantId: string): Promise<{ unlinked: true; tenantId: string }> {
-    this.ctx.storage.sql.exec("DELETE FROM _tenant_links WHERE tenant_id = ?", tenantId);
-    return { unlinked: true, tenantId };
+  async unlinkOrg(orgId: string): Promise<{ unlinked: true; orgId: string }> {
+    this.ctx.storage.sql.exec("DELETE FROM _org_links WHERE org_id = ?", orgId);
+    return { unlinked: true, orgId };
   }
 
-  async listTenants(): Promise<Array<{ tenantId: string; joinedAt: string }>> {
+  async listOrgs(): Promise<Array<{ orgId: string; joinedAt: string }>> {
     return this.ctx.storage.sql
-      .exec<{ tenant_id: string; joined_at: string }>(
-        "SELECT tenant_id, joined_at FROM _tenant_links ORDER BY joined_at ASC",
+      .exec<{ org_id: string; joined_at: string }>(
+        "SELECT org_id, joined_at FROM _org_links ORDER BY joined_at ASC",
       )
       .toArray()
-      .map((r) => ({ tenantId: r.tenant_id, joinedAt: r.joined_at }));
+      .map((r) => ({ orgId: r.org_id, joinedAt: r.joined_at }));
   }
 }
 

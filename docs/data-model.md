@@ -60,10 +60,10 @@ Because documents are schemaless, Flamingo recognizes special semantics via `$`-
 | :--- | :--- | :--- |
 | **Asset** | `{ "$asset": "ast_01J..." }` | Verified against R2 on commit, ref-counted in `_assets`, auto-expanded with signed GET URL on read. See [assets.md](assets.md). |
 | **Reference** | `{ "$ref": "users/usr_1/posts/p1", "$onDelete"?: "none" \| "cascade" \| "restrict" \| "nullify" }` | Indexed in `_refs`. Enforces referential actions when the target document is deleted (default `"none"`). |
-| **Database Reference (`$dbRef`)** | `{ "$dbRef": "db_01J...", "path"?: "tasks/rec_1" }` | Cross-database reference within the same tenant. Validated against `TenantDO` on write, auto-enriched with `{ tenantId, name, linkedAt }`, and auto-indexed by target DB ID. Target DB deletion is unrestricted (existing refs remain cleanly dangling). |
+| **Database Reference (`$dbRef`)** | `{ "$dbRef": "db_01J...", "path"?: "tasks/rec_1" }` | Cross-database reference within the same org. Validated against `OrgDO` on write, auto-enriched with `{ orgId, name, linkedAt }`, and auto-indexed by target DB ID. Target DB deletion is unrestricted (existing refs remain cleanly dangling). |
 | **Timestamp** | `{ "$ts": "2026-12-04T20:00:00.000Z" }` | Stored and indexed as numeric epoch milliseconds for accurate range queries and sorting. |
 | **Secret (`$secret`)** | `{ "$secret": "<plaintext>" }` (write form) | Write-only. The plaintext is encrypted (AES-256-GCM, per-database HKDF key from `SECRETS_KEY`, AAD `recordPath#fieldPath`) into `_secrets`; the document stores only `{ "$secret": true, "hint", "setAt" }`, so every read path is redacted. Writing the marker back keeps the stored value (only at the same field); other `$secret` shapes are rejected. Stripped (`null`) from template snapshots. |
-| **Identity (`$identity`)** | `{ "$identity": true }` (write sentinel) | Mints an AES-256-GCM sealed + Ed25519 signed `IdentityValue` bound via AAD to `(tenantId, databaseId, recordPath, fieldPath)`, identifying `sessionId`, `agentId`, `actorId`, and the session's `0..N` human `participants`. Forged or transplanted values fail with `IDENTITY_FORGERY`. |
+| **Identity (`$identity`)** | `{ "$identity": true }` (write sentinel) | Mints an AES-256-GCM sealed + Ed25519 signed `IdentityValue` bound via AAD to `(orgId, databaseId, recordPath, fieldPath)`, identifying `sessionId`, `agentId`, `actorId`, and the session's `0..N` human `participants`. Forged or transplanted values fail with `IDENTITY_FORGERY`. |
 
 ## Atomic Write Operators
 
@@ -82,7 +82,7 @@ Use `$op` values inside `update` / `patch` mutations to avoid read-modify-write 
 ### Optimistic Concurrency & Idempotency
 - **Compare-and-swap:** Pass `ifVersion: 3` on `update` or `delete`; mismatches fail with `VERSION_CONFLICT` (`409`).
 - **Idempotency:** Pass `Idempotency-Key: <unique-key>` on any `POST`/`PUT`/`PATCH`/`DELETE` or `batch` call. `DatabaseDO` persists `(key, request_hash, status_code, response_json)` inside the same `transactionSync()` for 24 hours. Identical retries replay the exact stored response; same key with a different payload fails with `IDEMPOTENCY_CONFLICT` (`409`).
-- **Atomic Batches / Transactions:** `POST /v1/tenants/:tnt/dbs/:db/batch` executes up to **100** `create`/`update`/`delete` operations atomically in one `transactionSync()`. Each sub-operation is individually authorized and metered.
+- **Atomic Batches / Transactions:** `POST /v1/orgs/:org/dbs/:db/batch` executes up to **100** `create`/`update`/`delete` operations atomically in one `transactionSync()`. Each sub-operation is individually authorized and metered.
 
 ## Querying
 

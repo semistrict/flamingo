@@ -18,7 +18,7 @@ import {
 /* ----------------------------- Fixtures ----------------------------- */
 
 const member = (uid: string, roles: string[] = []): AuthContext => ({
-  tenantId: "org_1",
+  orgId: "org_1",
   principalType: "user",
   uid,
   issuer: "https://idp.example.com",
@@ -31,7 +31,7 @@ const member = (uid: string, roles: string[] = []): AuthContext => ({
 });
 
 const nonMember: AuthContext = {
-  tenantId: "org_1",
+  orgId: "org_1",
   principalType: "user",
   uid: "usr_outsider",
   issuer: null,
@@ -44,7 +44,7 @@ const nonMember: AuthContext = {
 };
 
 const unauthenticated: AuthContext = {
-  tenantId: "org_1",
+  orgId: "org_1",
   principalType: "user",
   uid: null,
   issuer: null,
@@ -388,11 +388,11 @@ describe("rules evaluation", () => {
     match /{prefix=**} {
       allow get: if prefix.size() == 2 && prefix[0] == 'open';
       match /posts/{postId} {
-        allow get: if prefix.size() == 0 || prefix[0] == 'tenants';
+        allow get: if prefix.size() == 0 || prefix[0] == 'orgs';
       }
     }`);
     expect(allowed(nested, { method: "get", path: "posts/p1", auth, resource: null })).toBe(true);
-    expect(allowed(nested, { method: "get", path: "tenants/t1/posts/p1", auth, resource: null })).toBe(true);
+    expect(allowed(nested, { method: "get", path: "orgs/t1/posts/p1", auth, resource: null })).toBe(true);
     expect(allowed(nested, { method: "get", path: "open/o1", auth, resource: null })).toBe(true);
     expect(allowed(nested, { method: "get", path: "closed/c1/posts/p1", auth, resource: null })).toBe(false);
     expect(compileRules(`match /{a=**}/x/{b=**} { allow read; }`).diagnostics).toEqual([

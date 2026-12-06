@@ -20,7 +20,7 @@ class FakeDbTarget extends RpcTarget {
   }
 }
 
-class FakeTenantTarget extends RpcTarget {
+class FakeOrgTarget extends RpcTarget {
   async database() {
     return new FakeDbTarget();
   }
@@ -28,7 +28,7 @@ class FakeTenantTarget extends RpcTarget {
 
 class FakeRootTarget extends RpcTarget {
   async authenticate() {
-    return new FakeTenantTarget();
+    return new FakeOrgTarget();
   }
 }
 
@@ -52,7 +52,7 @@ describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
     try {
       const db = createClient({
         url: "https://api.flamingo.dev",
-        tenantId: "tnt_1",
+        orgId: "tnt_1",
         databaseId: "db_1",
         getToken: () => "token_abc",
         fetch: mockFetch,
@@ -110,7 +110,7 @@ describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
 
     const db = createClient({
       url: "https://api.flamingo.dev",
-      tenantId: "org_1",
+      orgId: "org_1",
       databaseId: "db_1",
       getToken: () => "tok_123",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,

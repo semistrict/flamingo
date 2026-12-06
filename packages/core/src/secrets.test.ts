@@ -93,7 +93,7 @@ describe("$secret encryption", () => {
 
 describe("invoke rules", () => {
   const auth = (uid: string | null): AuthContext => ({
-    tenantId: "tnt_1",
+    orgId: "tnt_1",
     principalType: "user",
     uid,
     issuer: null,

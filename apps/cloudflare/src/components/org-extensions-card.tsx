@@ -15,12 +15,12 @@ import { Input } from "@/components/ui/input";
 import { toastManager } from "@/components/ui/toast";
 
 interface OrgExtensionsCardProps {
-  tenantId: string;
+  orgId: string;
   orgName: string;
   isOrgAdmin: boolean;
 }
 
-export function OrgExtensionsCard({ tenantId, orgName, isOrgAdmin }: OrgExtensionsCardProps) {
+export function OrgExtensionsCard({ orgId, orgName, isOrgAdmin }: OrgExtensionsCardProps) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,7 +28,7 @@ export function OrgExtensionsCard({ tenantId, orgName, isOrgAdmin }: OrgExtensio
   const [featured, setFeatured] = useState<FeaturedExtensionEntry[]>([]);
   const [sourceUrl, setSourceUrl] = useState("");
 
-  const endpoint = `/v1/orgs/${encodeURIComponent(tenantId)}/extensions`;
+  const endpoint = `/v1/orgs/${encodeURIComponent(orgId)}/extensions`;
 
   const loadExtensions = useCallback(async () => {
     setLoading(true);

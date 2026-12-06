@@ -2,12 +2,15 @@ import { DurableObject } from "cloudflare:workers";
 import {
   AuditLogQuerySchema,
   createId,
+  databaseCopyAuditDetails,
   DatabaseFolderNameSchema,
   DatabaseNameSchema,
   doNames,
+  FLAMINGO_MCP_SCOPES,
   FlamingoError,
   formatApiKey,
   generateSecret,
+  normalizeScopes,
   OrgThemeInputSchema,
   USAGE_METRICS,
   type ActorAgentContext,
@@ -18,6 +21,7 @@ import {
   type AuditLogQueryResponse,
   type AuditResourceType,
   type DatabaseFolder,
+  type DatabaseCopyOrigin,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
   type InstalledExtensionRecord,
@@ -27,7 +31,7 @@ import {
   type PrincipalType,
   type QuotaLease,
   type TemplateVisibility,
-  type TenantOverview,
+  type OrgOverview,
   type UsageEvent,
   type UsageMetric,
   type UsageReport,
@@ -39,9 +43,10 @@ import {
 } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { preserveFlamingoErrors } from "./rpc-errors.ts";
+import { addMissingColumns, renameTable } from "./sql-schema.ts";
 
 export interface VerifiedCredential {
-  tenantId: string;
+  orgId: string;
   principalId: string;
   principalType: PrincipalType;
   scopes: string[];
@@ -53,7 +58,7 @@ export interface VerifiedCredential {
 
 export interface DatabaseSitePreviewState {
   id: string;
-  tenantId: string;
+  orgId: string;
   name: string;
   hasSite: boolean;
   siteRoute: string | null;
@@ -91,7 +96,7 @@ function computeExpectedPreviewVersion(siteRevision: string | null, orgThemeVers
 }
 
 function rowToDatabaseMeta(
-  tenantId: string,
+  orgId: string,
   row: DatabaseCatalogRow,
   orgThemeVersion: number,
 ): DatabaseMeta {
@@ -107,7 +112,7 @@ function rowToDatabaseMeta(
   );
   return {
     id: row.id,
-    tenantId,
+    orgId,
     name: row.name,
     ownerId: row.owner_id,
     folderId: row.folder_id,
@@ -121,230 +126,237 @@ function rowToDatabaseMeta(
 }
 
 const DEFAULT_OPS_LIMIT = 1_000_000;
-/** How long a template copy may run before a retry treats it as stalled and starts over. */
-const TEMPLATE_IMPORT_TIMEOUT_MS = 10 * 60 * 1000;
+/** How long a copy (template or clone) may run before a retry treats it as stalled and starts over. */
+const COPY_IMPORT_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_STORAGE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
 
 /**
- * Per-Tenant SQLite Durable Object (`tnt:<tenantId>`).
+ * Per-Org SQLite Durable Object (`tnt:<orgId>`).
  * Owns database catalog, registered Agents, prefix-routed API keys, OAuth 2.1 tokens,
- * OIDC IdP configs, tenant-wide quota leasing to DatabaseDOs, and immutable usage ledger.
+ * OIDC IdP configs, org-wide quota leasing to DatabaseDOs, and immutable usage ledger.
  */
 export class OrgDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
-      this.ctx.storage.sql.exec(`
-        CREATE TABLE IF NOT EXISTS _tenant_meta (
-          tenant_id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          plan TEXT NOT NULL DEFAULT 'pro',
-          ops_limit INTEGER NOT NULL DEFAULT ${DEFAULT_OPS_LIMIT},
-          ops_leased INTEGER NOT NULL DEFAULT 0,
-          ops_used INTEGER NOT NULL DEFAULT 0,
-          storage_limit_bytes INTEGER NOT NULL DEFAULT ${DEFAULT_STORAGE_LIMIT_BYTES},
-          storage_used_bytes INTEGER NOT NULL DEFAULT 0,
-          hard_limit INTEGER NOT NULL DEFAULT 1,
-          period_start TEXT NOT NULL,
-          period_end TEXT NOT NULL,
-          billing_webhook_url TEXT,
-          created_at TEXT NOT NULL
-        );
+      // One transaction, so the one-time renames and their data rewrite land together.
+      this.ctx.storage.transactionSync(() => {
+        // Organizations were first called tenants; storage written then is renamed once.
+        const renamedFromTenant = renameTable(this.ctx.storage.sql, "_tenant_meta", "_org_meta", [["tenant_id", "org_id"]]);
+        this.ctx.storage.sql.exec(`
+          CREATE TABLE IF NOT EXISTS _org_meta (
+            org_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            plan TEXT NOT NULL DEFAULT 'pro',
+            ops_limit INTEGER NOT NULL DEFAULT ${DEFAULT_OPS_LIMIT},
+            ops_leased INTEGER NOT NULL DEFAULT 0,
+            ops_used INTEGER NOT NULL DEFAULT 0,
+            storage_limit_bytes INTEGER NOT NULL DEFAULT ${DEFAULT_STORAGE_LIMIT_BYTES},
+            storage_used_bytes INTEGER NOT NULL DEFAULT 0,
+            hard_limit INTEGER NOT NULL DEFAULT 1,
+            period_start TEXT NOT NULL,
+            period_end TEXT NOT NULL,
+            billing_webhook_url TEXT,
+            created_at TEXT NOT NULL
+          );
 
-        CREATE TABLE IF NOT EXISTS _databases (
-          id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          owner_id TEXT,
-          folder_id TEXT,
-          created_at TEXT NOT NULL,
-          has_site INTEGER,
-          site_route TEXT,
-          site_updated_at TEXT,
-          site_revision TEXT,
-          site_preview_key TEXT,
-          site_preview_version TEXT,
-          site_preview_updated_at TEXT
-        );
+          CREATE TABLE IF NOT EXISTS _databases (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            owner_id TEXT,
+            folder_id TEXT,
+            created_at TEXT NOT NULL,
+            has_site INTEGER,
+            site_route TEXT,
+            site_updated_at TEXT,
+            site_revision TEXT,
+            site_preview_key TEXT,
+            site_preview_version TEXT,
+            site_preview_updated_at TEXT
+          );
 
-        CREATE TABLE IF NOT EXISTS _folders (
-          id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        );
+          CREATE TABLE IF NOT EXISTS _folders (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
 
-        CREATE TABLE IF NOT EXISTS _templates (
-          database_id TEXT PRIMARY KEY,
-          title TEXT NOT NULL,
-          description TEXT NOT NULL,
-          visibility TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
+          CREATE TABLE IF NOT EXISTS _templates (
+            database_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            visibility TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
 
-        CREATE TABLE IF NOT EXISTS _agents (
-          id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          kind TEXT NOT NULL,
-          scopes_json TEXT NOT NULL,
-          client_secret_hash TEXT NOT NULL,
-          public_key_jwk TEXT,
-          private_key_jwk TEXT,
-          created_at TEXT NOT NULL
-        );
+          CREATE TABLE IF NOT EXISTS _agents (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            scopes_json TEXT NOT NULL,
+            client_secret_hash TEXT NOT NULL,
+            public_key_jwk TEXT,
+            private_key_jwk TEXT,
+            created_at TEXT NOT NULL
+          );
 
-        CREATE TABLE IF NOT EXISTS _api_keys (
-          key_id TEXT PRIMARY KEY,
-          secret_hash TEXT NOT NULL,
-          principal_id TEXT NOT NULL,
-          principal_type TEXT NOT NULL,
-          scopes_json TEXT NOT NULL,
-          database_id TEXT,
-          created_at TEXT NOT NULL,
-          revoked_at TEXT
-        );
+          CREATE TABLE IF NOT EXISTS _api_keys (
+            key_id TEXT PRIMARY KEY,
+            secret_hash TEXT NOT NULL,
+            principal_id TEXT NOT NULL,
+            principal_type TEXT NOT NULL,
+            scopes_json TEXT NOT NULL,
+            database_id TEXT,
+            created_at TEXT NOT NULL,
+            revoked_at TEXT
+          );
 
-        CREATE TABLE IF NOT EXISTS _oauth_tokens (
-          token_hash TEXT PRIMARY KEY,
-          principal_id TEXT NOT NULL,
-          principal_type TEXT NOT NULL,
-          agent_kind TEXT,
-          scopes_json TEXT NOT NULL,
-          database_id TEXT,
-          session_id TEXT,
-          expires_at INTEGER NOT NULL,
-          created_at TEXT NOT NULL
-        );
+          CREATE TABLE IF NOT EXISTS _oauth_tokens (
+            token_hash TEXT PRIMARY KEY,
+            principal_id TEXT NOT NULL,
+            principal_type TEXT NOT NULL,
+            agent_kind TEXT,
+            scopes_json TEXT NOT NULL,
+            database_id TEXT,
+            session_id TEXT,
+            expires_at INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+          );
 
-        CREATE TABLE IF NOT EXISTS _oauth_clients (
-          client_id TEXT PRIMARY KEY,
-          client_name TEXT NOT NULL,
-          redirect_uris_json TEXT NOT NULL,
-          token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none',
-          grant_types_json TEXT NOT NULL,
-          scope TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        );
+          CREATE TABLE IF NOT EXISTS _oauth_clients (
+            client_id TEXT PRIMARY KEY,
+            client_name TEXT NOT NULL,
+            redirect_uris_json TEXT NOT NULL,
+            token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none',
+            grant_types_json TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
 
-        CREATE TABLE IF NOT EXISTS _oauth_auth_codes (
-          code_hash TEXT PRIMARY KEY,
-          client_id TEXT NOT NULL,
-          redirect_uri TEXT NOT NULL,
-          user_id TEXT NOT NULL,
-          code_challenge TEXT NOT NULL,
-          code_challenge_method TEXT NOT NULL,
-          scopes_json TEXT NOT NULL,
-          resource TEXT,
-          database_id TEXT,
-          session_id TEXT,
-          expires_at INTEGER NOT NULL,
-          used_at INTEGER
-        );
+          CREATE TABLE IF NOT EXISTS _oauth_auth_codes (
+            code_hash TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL,
+            redirect_uri TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            code_challenge TEXT NOT NULL,
+            code_challenge_method TEXT NOT NULL,
+            scopes_json TEXT NOT NULL,
+            resource TEXT,
+            database_id TEXT,
+            session_id TEXT,
+            expires_at INTEGER NOT NULL,
+            used_at INTEGER
+          );
 
-        CREATE TABLE IF NOT EXISTS _oidc_providers (
-          id TEXT PRIMARY KEY,
-          config_json TEXT NOT NULL
-        );
+          CREATE TABLE IF NOT EXISTS _oidc_providers (
+            id TEXT PRIMARY KEY,
+            config_json TEXT NOT NULL
+          );
 
-        CREATE TABLE IF NOT EXISTS _usage_events (
-          event_id TEXT PRIMARY KEY,
-          database_id TEXT,
-          principal_id TEXT,
-          session_id TEXT,
-          metric TEXT NOT NULL,
-          units INTEGER NOT NULL,
-          ts INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON _usage_events (ts);
-        CREATE INDEX IF NOT EXISTS idx_usage_events_db ON _usage_events (database_id, metric);
+          CREATE TABLE IF NOT EXISTS _usage_events (
+            event_id TEXT PRIMARY KEY,
+            database_id TEXT,
+            principal_id TEXT,
+            session_id TEXT,
+            metric TEXT NOT NULL,
+            units INTEGER NOT NULL,
+            ts INTEGER NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON _usage_events (ts);
+          CREATE INDEX IF NOT EXISTS idx_usage_events_db ON _usage_events (database_id, metric);
 
-        CREATE TABLE IF NOT EXISTS _usage_rollups (
-          bucket_hour TEXT NOT NULL,
-          database_id TEXT NOT NULL,
-          metric TEXT NOT NULL,
-          units INTEGER NOT NULL DEFAULT 0,
-          PRIMARY KEY (bucket_hour, database_id, metric)
-        );
+          CREATE TABLE IF NOT EXISTS _usage_rollups (
+            bucket_hour TEXT NOT NULL,
+            database_id TEXT NOT NULL,
+            metric TEXT NOT NULL,
+            units INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (bucket_hour, database_id, metric)
+          );
 
-        CREATE TABLE IF NOT EXISTS _org_theme (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          theme_json TEXT,
-          version INTEGER NOT NULL DEFAULT 0,
-          updated_at TEXT NOT NULL,
-          updated_by TEXT
-        );
+          CREATE TABLE IF NOT EXISTS _org_theme (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            theme_json TEXT,
+            version INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            updated_by TEXT
+          );
 
-        CREATE TABLE IF NOT EXISTS _audit_log (
-          id TEXT PRIMARY KEY,
-          action TEXT NOT NULL,
-          resource_type TEXT NOT NULL,
-          resource_id TEXT NOT NULL,
-          resource_name TEXT,
-          actor_id TEXT,
-          actor_type TEXT NOT NULL,
-          actor_name TEXT,
-          agent_id TEXT,
-          agent_name TEXT,
-          agent_kind TEXT,
-          session_id TEXT,
-          source TEXT,
-          actor_json TEXT NOT NULL,
-          details_json TEXT NOT NULL,
-          created_at TEXT NOT NULL,
-          ts INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON _audit_log (ts DESC, id DESC);
-        CREATE INDEX IF NOT EXISTS idx_audit_log_action ON _audit_log (action, ts DESC, id DESC);
-        CREATE INDEX IF NOT EXISTS idx_audit_log_resource ON _audit_log (resource_id, ts DESC, id DESC);
-        CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON _audit_log (actor_id, ts DESC, id DESC);
+          CREATE TABLE IF NOT EXISTS _audit_log (
+            id TEXT PRIMARY KEY,
+            action TEXT NOT NULL,
+            resource_type TEXT NOT NULL,
+            resource_id TEXT NOT NULL,
+            resource_name TEXT,
+            actor_id TEXT,
+            actor_type TEXT NOT NULL,
+            actor_name TEXT,
+            agent_id TEXT,
+            agent_name TEXT,
+            agent_kind TEXT,
+            session_id TEXT,
+            source TEXT,
+            actor_json TEXT NOT NULL,
+            details_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            ts INTEGER NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON _audit_log (ts DESC, id DESC);
+          CREATE INDEX IF NOT EXISTS idx_audit_log_action ON _audit_log (action, ts DESC, id DESC);
+          CREATE INDEX IF NOT EXISTS idx_audit_log_resource ON _audit_log (resource_id, ts DESC, id DESC);
+          CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON _audit_log (actor_id, ts DESC, id DESC);
 
-        CREATE TABLE IF NOT EXISTS _org_extensions (
-          extension_id TEXT PRIMARY KEY,
-          record_json TEXT NOT NULL,
-          installed_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS _org_default_extensions (
-          extension_id TEXT PRIMARY KEY,
-          seeded_at TEXT NOT NULL
-        );
-      `);
-      // `import_token`: set while a template is being copied in; NULL once the database is ready.
-      const dbColumns = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(_databases)").toArray();
-      if (!dbColumns.some((c) => c.name === "import_token")) {
-        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN import_token TEXT");
-      }
-      if (!dbColumns.some((c) => c.name === "import_started_at")) {
-        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN import_started_at INTEGER");
-      }
-      if (!dbColumns.some((c) => c.name === "folder_id")) {
-        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN folder_id TEXT");
-      }
-      if (!dbColumns.some((c) => c.name === "has_site")) {
-        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN has_site INTEGER");
-      }
-      if (!dbColumns.some((c) => c.name === "site_route")) {
-        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_route TEXT");
-      }
-      if (!dbColumns.some((c) => c.name === "site_updated_at")) {
-        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_updated_at TEXT");
-      }
-      if (!dbColumns.some((c) => c.name === "site_revision")) {
-        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_revision TEXT");
-      }
-      if (!dbColumns.some((c) => c.name === "site_preview_key")) {
-        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_preview_key TEXT");
-      }
-      if (!dbColumns.some((c) => c.name === "site_preview_version")) {
-        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_preview_version TEXT");
-      }
-      if (!dbColumns.some((c) => c.name === "site_preview_updated_at")) {
-        this.ctx.storage.sql.exec("ALTER TABLE _databases ADD COLUMN site_preview_updated_at TEXT");
-      }
+          CREATE TABLE IF NOT EXISTS _org_extensions (
+            extension_id TEXT PRIMARY KEY,
+            record_json TEXT NOT NULL,
+            installed_at TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS _org_default_extensions (
+            extension_id TEXT PRIMARY KEY,
+            seeded_at TEXT NOT NULL
+          );
+        `);
+        // `import_token`: set while a copy fills the database; NULL once it is ready.
+        addMissingColumns(this.ctx.storage.sql, [
+          ["_databases", "import_token", "TEXT"],
+          ["_databases", "import_started_at", "INTEGER"],
+          ["_databases", "folder_id", "TEXT"],
+          ["_databases", "has_site", "INTEGER"],
+          ["_databases", "site_route", "TEXT"],
+          ["_databases", "site_updated_at", "TEXT"],
+          ["_databases", "site_revision", "TEXT"],
+          ["_databases", "site_preview_key", "TEXT"],
+          ["_databases", "site_preview_version", "TEXT"],
+          ["_databases", "site_preview_updated_at", "TEXT"],
+        ]);
+        if (renamedFromTenant) this.migrateTenantNamedDataSync();
+      });
     });
+  }
+
+  /**
+   * Rewrite values stored under tenant-era names: the `tenant:read` scope held by credentials and
+   * the `__tenant__` usage bucket. Runs once, together with the `_tenant_meta` rename.
+   */
+  private migrateTenantNamedDataSync(): void {
+    const sql = this.ctx.storage.sql;
+    for (const table of ["_agents", "_api_keys", "_oauth_tokens", "_oauth_auth_codes"]) {
+      const rows = sql.exec<{ rowid: number; scopes_json: string }>(`SELECT rowid, scopes_json FROM ${table}`).toArray();
+      for (const row of rows) {
+        const scopes = JSON.stringify(normalizeScopes(JSON.parse(row.scopes_json) as string[]));
+        if (scopes !== row.scopes_json) sql.exec(`UPDATE ${table} SET scopes_json = ? WHERE rowid = ?`, scopes, row.rowid);
+      }
+    }
+    for (const client of sql.exec<{ client_id: string; scope: string }>("SELECT client_id, scope FROM _oauth_clients").toArray()) {
+      const scope = normalizeScopes(client.scope.split(" ").filter(Boolean)).join(" ");
+      if (scope !== client.scope) sql.exec("UPDATE _oauth_clients SET scope = ? WHERE client_id = ?", scope, client.client_id);
+    }
+    sql.exec("UPDATE _usage_rollups SET database_id = '__org__' WHERE database_id = '__tenant__'");
   }
 
   private getMetaOrThrow() {
     const row = this.ctx.storage.sql
       .exec<{
-        tenant_id: string;
+        org_id: string;
         name: string;
         plan: string;
         ops_limit: number;
@@ -357,32 +369,32 @@ export class OrgDO extends DurableObject<Env> {
         period_end: string;
         billing_webhook_url: string | null;
         created_at: string;
-      }>("SELECT * FROM _tenant_meta LIMIT 1")
+      }>("SELECT * FROM _org_meta LIMIT 1")
       .toArray()[0];
     if (!row) {
-      throw new FlamingoError("NOT_FOUND", "Tenant has not been initialized.");
+      throw new FlamingoError("NOT_FOUND", "Organization has not been initialized.");
     }
     return row;
   }
 
-  async initTenant(input: {
-    tenantId: string;
+  async initOrg(input: {
+    orgId: string;
     name: string;
     plan?: string;
     opsLimit?: number;
     storageLimitBytes?: number;
     hardLimit?: boolean;
     billingWebhookUrl?: string;
-  }): Promise<{ tenantId: string; name: string; plan: string }> {
+  }): Promise<{ orgId: string; name: string; plan: string }> {
     const now = new Date();
     const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
     const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
 
     this.ctx.storage.sql.exec(
-      `INSERT OR IGNORE INTO _tenant_meta
-       (tenant_id, name, plan, ops_limit, ops_leased, ops_used, storage_limit_bytes, storage_used_bytes, hard_limit, period_start, period_end, billing_webhook_url, created_at)
+      `INSERT OR IGNORE INTO _org_meta
+       (org_id, name, plan, ops_limit, ops_leased, ops_used, storage_limit_bytes, storage_used_bytes, hard_limit, period_start, period_end, billing_webhook_url, created_at)
        VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?)`,
-      input.tenantId,
+      input.orgId,
       input.name,
       input.plan ?? "pro",
       input.opsLimit ?? DEFAULT_OPS_LIMIT,
@@ -395,7 +407,7 @@ export class OrgDO extends DurableObject<Env> {
     );
 
     const meta = this.getMetaOrThrow();
-    return { tenantId: meta.tenant_id, name: meta.name, plan: meta.plan };
+    return { orgId: meta.org_id, name: meta.name, plan: meta.plan };
   }
 
   private getOrgThemeVersionSync(): number {
@@ -405,13 +417,13 @@ export class OrgDO extends DurableObject<Env> {
     return row?.version ?? 0;
   }
 
-  private async backfillMissingSiteInfo(tenantId: string, missingDbIds: string[]): Promise<void> {
+  private async backfillMissingSiteInfo(orgId: string, missingDbIds: string[]): Promise<void> {
     if (missingDbIds.length === 0) return;
     await Promise.all(
       missingDbIds.map(async (dbId) => {
         try {
           const summary = await this.env.DATABASE_DO.getByName(
-            doNames.database(tenantId, dbId),
+            doNames.database(orgId, dbId),
           ).getSiteSummary();
           this.ctx.storage.sql.exec(
             `UPDATE _databases
@@ -430,7 +442,7 @@ export class OrgDO extends DurableObject<Env> {
     );
   }
 
-  async getOverview(): Promise<TenantOverview> {
+  async getOverview(): Promise<OrgOverview> {
     const meta = this.getMetaOrThrow();
     let dbRows = this.ctx.storage.sql
       .exec<DatabaseCatalogRow>(
@@ -440,7 +452,7 @@ export class OrgDO extends DurableObject<Env> {
 
     const missingSiteIds = dbRows.filter((d) => d.has_site === null).map((d) => d.id);
     if (missingSiteIds.length > 0) {
-      await this.backfillMissingSiteInfo(meta.tenant_id, missingSiteIds);
+      await this.backfillMissingSiteInfo(meta.org_id, missingSiteIds);
       dbRows = this.ctx.storage.sql
         .exec<DatabaseCatalogRow>(
           `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases ORDER BY created_at ASC`,
@@ -449,7 +461,7 @@ export class OrgDO extends DurableObject<Env> {
     }
 
     const themeVersion = this.getOrgThemeVersionSync();
-    const databases = dbRows.map((d) => rowToDatabaseMeta(meta.tenant_id, d, themeVersion));
+    const databases = dbRows.map((d) => rowToDatabaseMeta(meta.org_id, d, themeVersion));
 
     const folders = this.ctx.storage.sql
       .exec<{ id: string; name: string; created_at: string }>(
@@ -458,7 +470,7 @@ export class OrgDO extends DurableObject<Env> {
       .toArray()
       .map((f) => ({
         id: f.id,
-        tenantId: meta.tenant_id,
+        orgId: meta.org_id,
         name: f.name,
         createdAt: f.created_at,
       }));
@@ -491,7 +503,7 @@ export class OrgDO extends DurableObject<Env> {
       });
 
     return {
-      tenantId: meta.tenant_id,
+      orgId: meta.org_id,
       name: meta.name,
       plan: meta.plan,
       databases,
@@ -510,7 +522,7 @@ export class OrgDO extends DurableObject<Env> {
   }
 
   /**
-   * Create a new Database within this Tenant.
+   * Create a new Database within this Org.
    * Initializes the corresponding DatabaseDO via Workers RPC and automatically grants
    * the creating user/principal the database-scoped `owner` role.
    */
@@ -522,15 +534,14 @@ export class OrgDO extends DurableObject<Env> {
     folderId?: string | null;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
-    templateRef?: string | null;
   }): Promise<DatabaseMeta> {
     return (await this.provisionDatabase(input)).database;
   }
 
   /**
    * Like `createDatabase`, but says whether this call created the database (`created: false` =
-   * `id` existed). With `importToken` the new database stays closed while a template is copied in
-   * (`finishImport`); meanwhile the same `id` is refused rather than reported as ready. A copy
+   * `id` existed). With `importToken` the new database stays closed while a copy (template or clone)
+   * fills it (`finishImport`); meanwhile the same `id` is refused rather than reported as ready. A copy
    * that stopped without finishing is reconciled: completed ones open, stalled ones are replaced.
    */
   async provisionDatabase(input: {
@@ -541,7 +552,7 @@ export class OrgDO extends DurableObject<Env> {
     importToken?: string;
     actorAgent?: ActorAgentContext | null;
     actor?: AuditActor | null;
-    templateRef?: string | null;
+    copiedFrom?: DatabaseCopyOrigin | null;
   }): Promise<{ database: DatabaseMeta; created: boolean }> {
     const meta = this.getMetaOrThrow();
     const dbId = input.id ?? createId("database");
@@ -562,9 +573,9 @@ export class OrgDO extends DurableObject<Env> {
 
     if (existing?.import_token) {
       const token = existing.import_token;
-      const destination = this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, dbId));
+      const destination = this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, dbId));
       const state = await destination.importState(token);
-      const stalled = Date.now() - (existing.import_started_at ?? 0) >= TEMPLATE_IMPORT_TIMEOUT_MS;
+      const stalled = Date.now() - (existing.import_started_at ?? 0) >= COPY_IMPORT_TIMEOUT_MS;
       if (state === "completed") {
         // The copy completed (its database recorded it) but was never marked finished here.
         this.ctx.storage.sql.exec(
@@ -581,12 +592,12 @@ export class OrgDO extends DurableObject<Env> {
         throw new FlamingoError(
           "VERSION_CONFLICT",
           state === "unknown"
-            ? `Database '${dbId}' has an unfinished template copy whose state is unknown.`
-            : `Database '${dbId}' is still being copied from a template.`,
+            ? `Database '${dbId}' has an unfinished copy whose state is unknown.`
+            : `Database '${dbId}' is still being filled with a copy.`,
           {
             hint:
               state === "unknown"
-                ? "Delete the database and copy the template again under a new id."
+                ? "Delete the database and copy it again under a new id."
                 : "Wait a moment and retry with the same id: you'll get the database once the copy is complete.",
           },
         );
@@ -594,7 +605,7 @@ export class OrgDO extends DurableObject<Env> {
     }
     if (existing) {
       if (existing.has_site === null) {
-        await this.backfillMissingSiteInfo(meta.tenant_id, [existing.id]);
+        await this.backfillMissingSiteInfo(meta.org_id, [existing.id]);
         existing =
           this.ctx.storage.sql
             .exec<
@@ -609,7 +620,7 @@ export class OrgDO extends DurableObject<Env> {
             .toArray()[0] ?? existing;
       }
       return {
-        database: rowToDatabaseMeta(meta.tenant_id, existing, this.getOrgThemeVersionSync()),
+        database: rowToDatabaseMeta(meta.org_id, existing, this.getOrgThemeVersionSync()),
         created: false,
       };
     }
@@ -618,15 +629,15 @@ export class OrgDO extends DurableObject<Env> {
     const resolvedActor = input.actor ?? this.fallbackActor(input.ownerId, input.actorAgent);
 
     // Initialize DatabaseDO via Workers RPC first (external I/O outside transactionSync)
-    const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, dbId));
+    const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, dbId));
     await dbStub.initialize({
-      tenantId: meta.tenant_id,
+      orgId: meta.org_id,
       databaseId: dbId,
       name: input.name,
       ownerId: input.ownerId,
       folderId: folderRow?.id ?? null,
       folderName: folderRow?.name ?? null,
-      templateRef: input.templateRef ?? null,
+      copiedFrom: input.copiedFrom ?? null,
       ...(input.importToken ? { importToken: input.importToken } : {}),
       ...(input.actorAgent ? { actorAgent: input.actorAgent } : {}),
       actor: resolvedActor,
@@ -660,7 +671,7 @@ export class OrgDO extends DurableObject<Env> {
         actor: input.actor ?? this.fallbackActor(input.ownerId, input.actorAgent),
         details: {
           ...(finalFolderId ? { folderId: finalFolderId, folderName: finalFolderRow?.name ?? null } : {}),
-          ...(input.templateRef ? { template: input.templateRef } : {}),
+          ...databaseCopyAuditDetails(input.copiedFrom),
         },
         nowIso: now,
       });
@@ -669,7 +680,7 @@ export class OrgDO extends DurableObject<Env> {
     return {
       database: {
         id: dbId,
-        tenantId: meta.tenant_id,
+        orgId: meta.org_id,
         name: input.name,
         ownerId: input.ownerId,
         folderId: finalFolderId,
@@ -694,7 +705,7 @@ export class OrgDO extends DurableObject<Env> {
       .toArray()[0];
     if (!row) return null;
     if (row.has_site === null) {
-      await this.backfillMissingSiteInfo(meta.tenant_id, [row.id]);
+      await this.backfillMissingSiteInfo(meta.org_id, [row.id]);
       row = this.ctx.storage.sql
         .exec<DatabaseCatalogRow>(
           `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
@@ -703,7 +714,7 @@ export class OrgDO extends DurableObject<Env> {
         .toArray()[0];
       if (!row) return null;
     }
-    return rowToDatabaseMeta(meta.tenant_id, row, this.getOrgThemeVersionSync());
+    return rowToDatabaseMeta(meta.org_id, row, this.getOrgThemeVersionSync());
   }
 
   /** Update a database's cached hosted-site status when its `flamingo:pages` collection changes. */
@@ -778,7 +789,7 @@ export class OrgDO extends DurableObject<Env> {
       .toArray()[0];
     if (!row) return null;
     if (row.has_site === null) {
-      await this.backfillMissingSiteInfo(meta.tenant_id, [row.id]);
+      await this.backfillMissingSiteInfo(meta.org_id, [row.id]);
       row = this.ctx.storage.sql
         .exec<DatabaseCatalogRow>(
           `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
@@ -794,7 +805,7 @@ export class OrgDO extends DurableObject<Env> {
       : null;
     return {
       id: row.id,
-      tenantId: meta.tenant_id,
+      orgId: meta.org_id,
       name: row.name,
       hasSite,
       siteRoute: hasSite ? row.site_route : null,
@@ -830,7 +841,7 @@ export class OrgDO extends DurableObject<Env> {
     );
   }
 
-  /** Mark a template copy complete (only the provisioning that started it can). */
+  /** Mark a copy complete (only the provisioning that started it can). */
   async finishImport(databaseId: string, importToken: string): Promise<void> {
     this.ctx.storage.sql.exec(
       "UPDATE _databases SET import_token = NULL, import_started_at = NULL WHERE id = ? AND import_token = ?",
@@ -840,7 +851,7 @@ export class OrgDO extends DurableObject<Env> {
   }
 
   /**
-   * Remove a database whose template copy failed: only if it is still that copy here and the
+   * Remove a database whose copy failed: only if it is still that copy here and the
    * database itself agrees to cancel it (if it completed and opened, it is kept).
    */
   async abortImport(databaseId: string, importToken: string): Promise<void> {
@@ -849,7 +860,7 @@ export class OrgDO extends DurableObject<Env> {
       .exec<{ import_token: string | null }>("SELECT import_token FROM _databases WHERE id = ?", databaseId)
       .toArray()[0];
     if (row?.import_token !== importToken) return;
-    const destination = this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, databaseId));
+    const destination = this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, databaseId));
     if (await destination.cancelImport(importToken)) {
       await this.deleteDatabase({ databaseId, confirmDatabaseId: databaseId });
     } else if ((await destination.importState(importToken)) === "completed") {
@@ -880,7 +891,7 @@ export class OrgDO extends DurableObject<Env> {
     }
 
     const dbStub = this.env.DATABASE_DO.getByName(
-      doNames.database(meta.tenant_id, input.databaseId),
+      doNames.database(meta.org_id, input.databaseId),
     );
     await dbStub.purgeAllData();
     if (existing.site_preview_key) {
@@ -948,14 +959,14 @@ export class OrgDO extends DurableObject<Env> {
         });
       }
       return rowToDatabaseMeta(
-        meta.tenant_id,
+        meta.org_id,
         { ...db, name: nextName },
         this.getOrgThemeVersionSync(),
       );
     });
 
     // Keep DatabaseDO's internal display name and per-DB audit log in sync (outside transactionSync).
-    const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, updated.id));
+    const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, updated.id));
     await dbStub.setName(nextName, input.actor ?? this.fallbackActor(null));
     return updated;
   }
@@ -999,7 +1010,7 @@ export class OrgDO extends DurableObject<Env> {
     if (!row) return null;
     return {
       id: row.id,
-      tenantId: meta.tenant_id,
+      orgId: meta.org_id,
       name: row.name,
       createdAt: row.created_at,
     };
@@ -1014,7 +1025,7 @@ export class OrgDO extends DurableObject<Env> {
       .toArray()
       .map((f) => ({
         id: f.id,
-        tenantId: meta.tenant_id,
+        orgId: meta.org_id,
         name: f.name,
         createdAt: f.created_at,
       }));
@@ -1057,7 +1068,7 @@ export class OrgDO extends DurableObject<Env> {
       });
       return {
         id,
-        tenantId: meta.tenant_id,
+        orgId: meta.org_id,
         name,
         createdAt: now,
       };
@@ -1101,7 +1112,7 @@ export class OrgDO extends DurableObject<Env> {
       }
       return {
         id: existing.id,
-        tenantId: meta.tenant_id,
+        orgId: meta.org_id,
         name,
         createdAt: existing.created_at,
       };
@@ -1141,7 +1152,7 @@ export class OrgDO extends DurableObject<Env> {
     if (affected.length > 0) {
       await Promise.all(
         affected.map((db) =>
-          this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, db.id))
+          this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, db.id))
             .recordExternalAudit({
               action: "database.move",
               resourceType: "database",
@@ -1248,7 +1259,7 @@ export class OrgDO extends DurableObject<Env> {
           mirrors.push({ databaseId: db.id, databaseName: db.name, details });
         }
         movedList.push(
-          rowToDatabaseMeta(meta.tenant_id, { ...db, folder_id: nextFolderId }, themeVersion),
+          rowToDatabaseMeta(meta.org_id, { ...db, folder_id: nextFolderId }, themeVersion),
         );
       }
 
@@ -1258,7 +1269,7 @@ export class OrgDO extends DurableObject<Env> {
     if (mirrorEvents.mirrors.length > 0) {
       await Promise.all(
         mirrorEvents.mirrors.map((m) =>
-          this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, m.databaseId))
+          this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, m.databaseId))
             .recordExternalAudit({
               action: "database.move",
               resourceType: "database",
@@ -1422,7 +1433,7 @@ export class OrgDO extends DurableObject<Env> {
     return {
       entries: slice.map((r) => ({
         id: r.id,
-        tenantId: meta.tenant_id,
+        orgId: meta.org_id,
         action: r.action as AuditAction,
         resourceType: r.resource_type as AuditResourceType,
         resourceId: r.resource_id,
@@ -1467,7 +1478,7 @@ export class OrgDO extends DurableObject<Env> {
           nowIso: now,
         });
       });
-      await this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, exists.id))
+      await this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, exists.id))
         .recordExternalAudit({
           action: "database.template.unset",
           resourceType: "database",
@@ -1501,7 +1512,7 @@ export class OrgDO extends DurableObject<Env> {
         nowIso: now,
       });
     });
-    await this.env.DATABASE_DO.getByName(doNames.database(meta.tenant_id, exists.id))
+    await this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, exists.id))
       .recordExternalAudit({
         action: "database.template.set",
         resourceType: "database",
@@ -1526,7 +1537,7 @@ export class OrgDO extends DurableObject<Env> {
   private templatesSync(databaseId: string | null): DatabaseTemplateInfo[] {
     // An organization that was never initialized simply has no templates (e.g. a stale featured entry).
     const meta = this.ctx.storage.sql
-      .exec<{ tenant_id: string }>("SELECT tenant_id FROM _tenant_meta LIMIT 1")
+      .exec<{ org_id: string }>("SELECT org_id FROM _org_meta LIMIT 1")
       .toArray()[0];
     if (!meta) return [];
     const rows = this.ctx.storage.sql
@@ -1538,7 +1549,7 @@ export class OrgDO extends DurableObject<Env> {
       )
       .toArray();
     return rows.map((r) => ({
-      orgId: meta.tenant_id,
+      orgId: meta.org_id,
       databaseId: r.database_id,
       title: r.title,
       description: r.description,
@@ -1596,9 +1607,9 @@ export class OrgDO extends DurableObject<Env> {
     });
 
     // Register first-class MemberDO for this Agent via Workers RPC
-    const memberStub = this.env.MEMBER_DO.getByName(doNames.member(meta.tenant_id, agentId));
+    const memberStub = this.env.MEMBER_DO.getByName(doNames.member(meta.org_id, agentId));
     await memberStub.upsertMember({
-      tenantId: meta.tenant_id,
+      orgId: meta.org_id,
       principalId: agentId,
       principalType: "agent",
       roles: input.roles ?? ["agent"],
@@ -1664,7 +1675,7 @@ export class OrgDO extends DurableObject<Env> {
 
     return {
       keyId,
-      apiKey: formatApiKey(meta.tenant_id, keyId, secret),
+      apiKey: formatApiKey(meta.org_id, keyId, secret),
     };
   }
 
@@ -1695,7 +1706,7 @@ export class OrgDO extends DurableObject<Env> {
     }
 
     return {
-      tenantId: meta.tenant_id,
+      orgId: meta.org_id,
       principalId: row.principal_id,
       principalType: row.principal_type as PrincipalType,
       scopes: JSON.parse(row.scopes_json) as string[],
@@ -1706,8 +1717,8 @@ export class OrgDO extends DurableObject<Env> {
 
   /**
    * OAuth 2.1 Client Credentials token exchange for registered Agents (and M2M MCP clients).
-   * Returns a tenant-prefixed opaque OAuth 2.1 bearer token (`flgo_<tenantId>_<secret>`)
-   * so the Edge Worker routes verification directly to this TenantDO with zero global lookup DO.
+   * Returns an org-prefixed opaque OAuth 2.1 bearer token (`flgo_<orgId>_<secret>`)
+   * so the Edge Worker routes verification directly to this OrgDO with zero global lookup DO.
    */
   async exchangeAgentClientCredentials(input: {
     clientId: string;
@@ -1744,7 +1755,7 @@ export class OrgDO extends DurableObject<Env> {
     const ttl = Math.min(Math.max(input.ttlSeconds ?? 3600, 60), 86400);
     const expiresAt = Date.now() + ttl * 1000;
     const rawSecret = generateSecret(24);
-    const token = `flgo_${meta.tenant_id}_${rawSecret}`;
+    const token = `flgo_${meta.org_id}_${rawSecret}`;
     const tokenHash = await sha256Hex(token);
 
     this.ctx.storage.sql.exec(
@@ -1780,7 +1791,7 @@ export class OrgDO extends DurableObject<Env> {
     const meta = this.getMetaOrThrow();
     const ttl = Math.min(Math.max(input.ttlSeconds ?? 3600, 60), 86400);
     const expiresAt = Date.now() + ttl * 1000;
-    const token = `flgo_${meta.tenant_id}_${generateSecret(24)}`;
+    const token = `flgo_${meta.org_id}_${generateSecret(24)}`;
     const tokenHash = await sha256Hex(token);
 
     this.ctx.storage.sql.exec(
@@ -1836,8 +1847,7 @@ export class OrgDO extends DurableObject<Env> {
     const authMethod = input.token_endpoint_auth_method ?? "none";
     const grantTypes = input.grant_types ?? ["authorization_code"];
     const scope =
-      input.scope ??
-      "tenant:read db:manage rules:read rules:write data:read data:write assets:write sessions:write billing:read";
+      input.scope ?? FLAMINGO_MCP_SCOPES.join(" ");
     const now = new Date().toISOString();
 
     this.ctx.storage.sql.exec(
@@ -1967,7 +1977,7 @@ export class OrgDO extends DurableObject<Env> {
 
     const ttl = Math.min(Math.max(input.ttlSeconds ?? 3600, 60), 86400);
     const expiresAt = Date.now() + ttl * 1000;
-    const token = `flgo_${meta.tenant_id}_${generateSecret(24)}`;
+    const token = `flgo_${meta.org_id}_${generateSecret(24)}`;
     const tokenHash = await sha256Hex(token);
     const scopes = JSON.parse(row.scopes_json) as string[];
     const now = Date.now();
@@ -2029,7 +2039,7 @@ export class OrgDO extends DurableObject<Env> {
       throw new FlamingoError("TOKEN_EXPIRED", "OAuth 2.1 access token has expired.");
     }
     return {
-      tenantId: meta.tenant_id,
+      orgId: meta.org_id,
       principalId: row.principal_id,
       principalType: row.principal_type as PrincipalType,
       agentKind: (row.agent_kind as "coding" | "runtime" | null) ?? undefined,
@@ -2082,9 +2092,9 @@ export class OrgDO extends DurableObject<Env> {
 
       if (grantedOps > 0) {
         this.ctx.storage.sql.exec(
-          "UPDATE _tenant_meta SET ops_leased = ops_leased + ? WHERE tenant_id = ?",
+          "UPDATE _org_meta SET ops_leased = ops_leased + ? WHERE org_id = ?",
           grantedOps,
-          meta.tenant_id,
+          meta.org_id,
         );
       }
 
@@ -2129,7 +2139,7 @@ export class OrgDO extends DurableObject<Env> {
              VALUES (?, ?, ?, ?)
              ON CONFLICT(bucket_hour, database_id, metric) DO UPDATE SET units = units + excluded.units`,
             hour,
-            ev.databaseId ?? "__tenant__",
+            ev.databaseId ?? "__org__",
             ev.metric,
             ev.units,
           );
@@ -2149,13 +2159,13 @@ export class OrgDO extends DurableObject<Env> {
 
       if (opDelta !== 0 || storageDelta !== 0) {
         this.ctx.storage.sql.exec(
-          `UPDATE _tenant_meta
+          `UPDATE _org_meta
            SET ops_used = ops_used + ?,
                storage_used_bytes = MAX(0, storage_used_bytes + ?)
-           WHERE tenant_id = ?`,
+           WHERE org_id = ?`,
           opDelta,
           storageDelta,
-          meta.tenant_id,
+          meta.org_id,
         );
       }
       return count;
@@ -2191,7 +2201,7 @@ export class OrgDO extends DurableObject<Env> {
     }
 
     return {
-      tenantId: meta.tenant_id,
+      orgId: meta.org_id,
       databaseId: input?.databaseId,
       periodStart: meta.period_start,
       periodEnd: meta.period_end,
@@ -2271,7 +2281,7 @@ export class OrgDO extends DurableObject<Env> {
       this.recordAuditSync({
         action: parsed ? "org.theme.set" : "org.theme.reset",
         resourceType: "org",
-        resourceId: meta.tenant_id,
+        resourceId: meta.org_id,
         resourceName: meta.name,
         actor: actor ?? this.fallbackActor(updatedBy),
         details: { version: nextVersion },

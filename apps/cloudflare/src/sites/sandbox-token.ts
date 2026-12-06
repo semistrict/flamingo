@@ -29,8 +29,8 @@ export function mintSandboxToken(env: Env, auth: AuthContext, databaseId: string
 export async function readSandboxToken(
   env: Env,
   token: string,
-): Promise<{ auth: AuthContext; tenantId: string; databaseId: string } | null> {
+): Promise<{ auth: AuthContext; orgId: string; databaseId: string } | null> {
   const payload = await unsealJson<SandboxTokenPayload>(env, "sandbox-token", token);
   if (!payload || payload.v !== 1 || payload.exp <= Date.now()) return null;
-  return { auth: payload.auth, tenantId: payload.auth.tenantId, databaseId: payload.databaseId };
+  return { auth: payload.auth, orgId: payload.auth.orgId, databaseId: payload.databaseId };
 }

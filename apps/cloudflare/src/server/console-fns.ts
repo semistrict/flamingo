@@ -27,7 +27,7 @@ import { readServerFnSession } from "./session.server.ts";
 
 export interface PublicSessionUser {
   userId: string;
-  orgWorkspaceId: string;
+  orgId: string;
   bouncerSub: string;
   issuer: string;
   name: string | null;
@@ -42,14 +42,14 @@ export interface PublicSessionUser {
 export function toPublicSessionUser(session: FlamingoSession): PublicSessionUser {
   return {
     userId: session.userId,
-    orgWorkspaceId: session.tenantId,
+    orgId: session.orgId,
     bouncerSub: session.bouncerSub,
     issuer: session.issuer,
     name: session.name,
     username: session.username,
     roles: session.roles,
     permissions: session.permissions,
-    bouncerOrgId: session.orgId,
+    bouncerOrgId: session.bouncerOrgId,
     orgName: session.orgName,
   };
 }
@@ -120,14 +120,14 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
     }
 
     const [rawOverviewResult, templates] = await Promise.all([
-      env.ORG_DO.getByName(doNames.org(session.tenantId)).getOverview(),
-      listVisibleTemplates(env, session.tenantId),
+      env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(),
+      listVisibleTemplates(env, session.orgId),
     ]);
     const rawOverview = rawOverviewResult as unknown as OrgOverview;
 
     const overview: ConsoleOverview | null = rawOverview
       ? {
-          orgId: rawOverview.tenantId,
+          orgId: rawOverview.orgId,
           name: rawOverview.name,
           quota: {
             opsUsed: rawOverview.quota.opsUsed,
@@ -196,7 +196,7 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
       };
     }
 
-    const orgStub = env.ORG_DO.getByName(doNames.org(session.tenantId));
+    const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
     const [
       rawOverviewResult,
       rawOrgTheme,
@@ -208,7 +208,7 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
     ] = await Promise.all([
       orgStub.getOverview(),
       orgStub.getOrgTheme() as Promise<OrgThemeRecord | null>,
-      listVisibleTemplates(env, session.tenantId),
+      listVisibleTemplates(env, session.orgId),
       listBouncerClients(env, url.origin, session),
       listBouncerOrgs(env, url.origin, session),
       listBouncerOrgMembers(env, url.origin, session),
@@ -218,7 +218,7 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
 
     const overview: ConsoleOverview | null = rawOverview
       ? {
-          orgId: rawOverview.tenantId,
+          orgId: rawOverview.orgId,
           name: rawOverview.name,
           quota: {
             opsUsed: rawOverview.quota.opsUsed,
@@ -290,7 +290,7 @@ export const getOAuthAuthorizeState = createServerFn({ method: "GET" }).handler(
     const session = await readServerFnSession(request, env);
 
     return {
-      orgId: params.get("org_id") ?? params.get("tenant_id") ?? session?.tenantId ?? "",
+      orgId: params.get("org_id") ?? session?.orgId ?? "",
       clientId: params.get("client_id") ?? "",
       redirectUri: params.get("redirect_uri") ?? "",
       state: params.get("state") ?? "",

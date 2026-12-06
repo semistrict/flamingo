@@ -7,7 +7,7 @@ import {
   type AuthContext,
   type PagePreviewInput,
   type RecordEnvelope,
-  type TenantOverview,
+  type OrgOverview,
 } from "@flamingo/protocol";
 import {
   normalizePreviewRoute,
@@ -220,34 +220,34 @@ function defaultInput(overrides: Partial<PagePreviewInput> = {}): PagePreviewInp
   };
 }
 
-async function seedTenantDb() {
-  const tenantId = createId("tenant");
+async function seedOrgDb() {
+  const orgId = createId("org");
   const ownerId = createId("user");
-  const orgStub = env.ORG_DO.getByName(doNames.org(tenantId));
-  await orgStub.initTenant({ tenantId, name: "Preview Org", opsLimit: 100_000 });
-  const memberStub = env.MEMBER_DO.getByName(doNames.member(tenantId, ownerId));
+  const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+  await orgStub.initOrg({ orgId, name: "Preview Org", opsLimit: 100_000 });
+  const memberStub = env.MEMBER_DO.getByName(doNames.member(orgId, ownerId));
   await memberStub.upsertMember({
-    tenantId,
+    orgId,
     principalId: ownerId,
     principalType: "user",
     roles: ["admin", "member"],
     dbGrants: ["*"],
   });
   const dbMeta = await orgStub.createDatabase({ name: "preview-db", ownerId });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(tenantId, dbMeta.id));
+  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, dbMeta.id));
   const auth: AuthContext = {
-    tenantId,
+    orgId,
     principalType: "user",
     uid: ownerId,
     issuer: null,
-    member: { id: `mem_${tenantId}:${ownerId}`, roles: ["admin", "member"], dbGrants: ["*"] },
+    member: { id: `mem_${orgId}:${ownerId}`, roles: ["admin", "member"], dbGrants: ["*"] },
     dbRoles: ["owner"],
     agent: null,
     session: null,
     claims: {},
     scopes: ["*"],
   };
-  return { tenantId, ownerId, databaseId: dbMeta.id, orgStub, dbStub, auth };
+  return { orgId, ownerId, databaseId: dbMeta.id, orgStub, dbStub, auth };
 }
 
 describe("pages_preview (Cloudflare Browser Rendering)", () => {
@@ -274,7 +274,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
   });
 
   it("renders standalone inline HTML in the Flamingo sandbox, blocks external origins, and captures diagnostics", async () => {
-    const { auth } = await seedTenantDb();
+    const { auth } = await seedOrgDb();
     const fake = createFakeLauncher({
       title: "Standalone Chart",
       contentHeight: 520,
@@ -359,7 +359,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
   });
 
   it("previews unsaved draft HTML inside a database's live Flamingo shell + sandbox with a scoped preview cookie", async () => {
-    const { tenantId, databaseId, auth } = await seedTenantDb();
+    const { orgId, databaseId, auth } = await seedOrgDb();
     const fake = createFakeLauncher({ title: "Draft Board", contentHeight: 6500 });
 
     const result = await previewPage(
@@ -378,7 +378,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
 
     const st = fake.state();
     expect(st.closed).toBe(true);
-    expect(st.visitedUrl).toBe(`https://flamingo.test/sites/${tenantId}/${databaseId}/board?tab=open`);
+    expect(st.visitedUrl).toBe(`https://flamingo.test/sites/${orgId}/${databaseId}/board?tab=open`);
 
     // Preview cookie is HttpOnly, SameSite=Strict, and sealed strictly to this database.
     expect(st.cookies).toHaveLength(1);
@@ -390,12 +390,12 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
       sameSite: "Strict",
       secure: true,
     });
-    const decoded = await readSitePreviewToken(env, String(st.cookies[0]!.value), { tenantId, databaseId });
-    expect(decoded).toMatchObject({ tenantId, databaseId, hideChrome: true });
-    expect(await readSitePreviewToken(env, String(st.cookies[0]!.value), { tenantId, databaseId: "db_other" })).toBeNull();
+    const decoded = await readSitePreviewToken(env, String(st.cookies[0]!.value), { orgId, databaseId });
+    expect(decoded).toMatchObject({ orgId, databaseId, hideChrome: true });
+    expect(await readSitePreviewToken(env, String(st.cookies[0]!.value), { orgId, databaseId: "db_other" })).toBeNull();
 
     // Shell and sandbox HTML were both synthesized with CSP and bootstrap injection.
-    const shell = st.responded.get(`https://flamingo.test/sites/${tenantId}/${databaseId}/board?tab=open`);
+    const shell = st.responded.get(`https://flamingo.test/sites/${orgId}/${databaseId}/board?tab=open`);
     expect(shell?.body).toContain('sandbox="allow-scripts allow-forms allow-modals"');
     const sandboxEntry = [...st.responded.entries()].find(([u]) => u.includes("/sandbox/"));
     expect(sandboxEntry).toBeDefined();
@@ -413,7 +413,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
   });
 
   it("pre-checks saved routes before launching Chromium and closes the browser on errors", async () => {
-    const { tenantId, databaseId, dbStub, auth } = await seedTenantDb();
+    const { orgId, databaseId, dbStub, auth } = await seedOrgDb();
     await dbStub.createRecord(auth, "flamingo:pages", {
       route: "/",
       contentType: "text/html; charset=utf-8",
@@ -438,7 +438,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     ).rejects.toThrow("not HTML");
     expect(neverLaunch).not.toHaveBeenCalled();
 
-    // Saved route launches Chromium against /sites/:tenant/:db/
+    // Saved route launches Chromium against /sites/:org/:db/
     const savedFake = createFakeLauncher({
       title: "Saved Site",
       contentHeight: 800,
@@ -451,7 +451,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
       defaultInput({ databaseId, route: "/" }),
       savedFake.launcher,
     );
-    expect(res.siteUrl).toBe(`https://flamingo.test/sites/${tenantId}/${databaseId}/`);
+    expect(res.siteUrl).toBe(`https://flamingo.test/sites/${orgId}/${databaseId}/`);
     expect(savedFake.state().closed).toBe(true);
 
     // Rate-limit errors map to RATE_LIMITED and still close the browser
@@ -471,7 +471,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
   });
 
   it("supports both dark (default) and light modes for standalone HTML and silences /favicon.ico 404 noise", async () => {
-    const { auth } = await seedTenantDb();
+    const { auth } = await seedOrgDb();
     const lightFake = createFakeLauncher({
       title: "Light Card",
       contentHeight: 300,
@@ -497,7 +497,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
   });
 
   it("emulates simulated device presets (mobile/tablet) and allows explicit viewport/UA overrides", async () => {
-    const { auth } = await seedTenantDb();
+    const { auth } = await seedOrgDb();
 
     // Mobile preset defaults to 390x844 @ 2x with mobile touch emulation + iPhone UA
     const mobileFake = createFakeLauncher({ title: "Mobile View", contentHeight: 1100 });
@@ -556,7 +556,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
 
 describe("database catalog site tracking & R2-cached home previews", () => {
   it("tracks hasSite/siteRoute/sitePreviewVersion across page creates, updates, deletes, org theme changes, lazy backfill, and templates", async () => {
-    const { tenantId, databaseId, auth, orgStub, dbStub } = await seedTenantDb();
+    const { orgId, databaseId, auth, orgStub, dbStub } = await seedOrgDb();
 
     // 1. Fresh empty database reports hasSite: false
     const initial = await orgStub.getDatabaseMeta(databaseId);
@@ -621,7 +621,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
 
     // 7. Lazy backfill: resetting site metadata to NULL re-syncs from DatabaseDO on getOverview()
     await orgStub.resetDatabaseSiteInfo(databaseId);
-    const overviewAfterReset = (await orgStub.getOverview()) as unknown as TenantOverview;
+    const overviewAfterReset = (await orgStub.getOverview()) as unknown as OrgOverview;
     expect(overviewAfterReset.databases.find((d) => d.id === databaseId)).toMatchObject({
       hasSite: true,
       siteRoute: "/",
@@ -629,13 +629,13 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     });
 
     // 8. Instantiating a template database with pages immediately sets hasSite: true
-    await setDatabaseTemplate(env, tenantId, databaseId, {
+    await setDatabaseTemplate(env, orgId, databaseId, {
       title: "Site Template",
       description: "Includes a live site",
     });
     const copyMeta = await createDatabase(env, auth, {
       name: "Copied From Template",
-      template: `${tenantId}/${databaseId}`,
+      template: `${orgId}/${databaseId}`,
     });
     expect(copyMeta).toMatchObject({
       hasSite: true,
@@ -660,7 +660,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
   });
 
   it("renders site previews on demand, caches in R2, honors ETag/invalidation, falls back to stale on browser error, and cleans up on delete", async () => {
-    const { tenantId, databaseId, auth, orgStub, dbStub } = await seedTenantDb();
+    const { orgId, databaseId, auth, orgStub, dbStub } = await seedOrgDb();
 
     // No site yet -> NOT_FOUND
     await expect(
@@ -701,13 +701,13 @@ describe("database catalog site tracking & R2-cached home previews", () => {
       { width: 1280, height: 800, deviceScaleFactor: 1, isMobile: false, hasTouch: false, isLandscape: true },
     ]);
     const cookieVal = firstFake.state().cookies.find((c) => c.name === SITE_PREVIEW_COOKIE)?.value as string;
-    const previewPayload = await readSitePreviewToken(env, cookieVal, { tenantId, databaseId });
+    const previewPayload = await readSitePreviewToken(env, cookieVal, { orgId, databaseId });
     expect(previewPayload?.hideChrome).toBe(true);
 
     // OrgDO now reports sitePreviewCached: true and R2 holds the PNG
     const metaCached = await orgStub.getDatabaseMeta(databaseId);
     expect(metaCached?.sitePreviewCached).toBe(true);
-    const r2Key = sitePreviewObjectKey(tenantId, databaseId);
+    const r2Key = sitePreviewObjectKey(orgId, databaseId);
     expect(await env.ASSETS_BUCKET.get(r2Key)).not.toBeNull();
 
     // Second request: HIT from R2 without launching Chromium
@@ -736,7 +736,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
 
     // An unauthorized non-member caller is denied even when an R2 cache exists
     const outsiderAuth: AuthContext = {
-      tenantId,
+      orgId,
       principalType: "user",
       uid: "usr_outsider",
       issuer: null,

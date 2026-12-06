@@ -52,7 +52,7 @@ export interface InspectorRecordItem {
 export interface InspectorOverviewDto {
   database: {
     id: string;
-    tenantId: string;
+    orgId: string;
     name: string;
     seq: number;
     rulesVersion: number;
@@ -203,12 +203,12 @@ async function requireInspectorContext(databaseId: string) {
     return { env, url, session: null, auth: null, dbStub: null };
   }
 
-  const tenantId = session.tenantId;
+  const orgId = session.orgId;
   const auth = await resolveAuthFromBouncerSession(env, session, {
-    tenantId,
+    orgId,
     databaseId,
   });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(tenantId, databaseId));
+  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
   return { env, url, session, auth, dbStub };
 }
 
@@ -233,7 +233,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
         auth,
       )) as unknown as DatabaseInspectorOverview;
       const template = rawOverview.isDeveloper
-        ? ((await env.ORG_DO.getByName(doNames.org(auth.tenantId)).getDatabaseTemplate(
+        ? ((await env.ORG_DO.getByName(doNames.org(auth.orgId)).getDatabaseTemplate(
             data.databaseId,
           )) as DatabaseTemplateInfo | null)
         : undefined;
@@ -266,7 +266,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
         }
       }
 
-      const extensions = await listEffectiveExtensions(env, session.tenantId, data.databaseId).catch(() => []);
+      const extensions = await listEffectiveExtensions(env, session.orgId, data.databaseId).catch(() => []);
       const featuredExtensions = parseFeaturedExtensions(env);
 
       return {
@@ -470,7 +470,7 @@ export const saveInspectorTemplate = createServerFn({ method: "POST" })
         await assertDatabaseDeveloper(env, auth, data.databaseId);
         const template = await setDatabaseTemplate(
           env,
-          auth.tenantId,
+          auth.orgId,
           data.databaseId,
           data.template,
           undefined,

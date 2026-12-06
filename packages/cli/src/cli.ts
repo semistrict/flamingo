@@ -321,7 +321,7 @@ export async function runCli(
       resolveOrgId: async () => {
         if (cachedOrgId) return cachedOrgId;
         const overview = await (await connect()).call("org_overview", {});
-        cachedOrgId = overview.tenantId;
+        cachedOrgId = overview.orgId;
         return cachedOrgId;
       },
       webSocketFactory,

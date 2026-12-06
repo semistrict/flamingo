@@ -236,7 +236,7 @@ export class PageApiStore {
     if (secret === null) {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
-        `Outside API '${installed.id}' has no value for '${fieldPath}' (secrets are not copied with templates).`,
+        `Outside API '${installed.id}' has no value for '${fieldPath}' (secrets are not copied with templates or clones).`,
         { hint: `A database owner must set it: write { "$secret": "<value>" } to ${installed.path} field '${fieldPath}'.` },
       );
     }

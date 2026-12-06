@@ -87,7 +87,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
   it("materializes snapshot + 5-event transitions in orderBy order and exposes getSnapshot/subscribe", async () => {
     const db = createClient({
       url: "https://api.flamingo.dev",
-      tenantId: "org_1",
+      orgId: "org_1",
       databaseId: "db_1",
       getToken: () => "tok_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
@@ -186,7 +186,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
 
     const db = createClient({
       url: "https://api.flamingo.dev",
-      tenantId: "org_1",
+      orgId: "org_1",
       databaseId: "db_1",
       getToken: () => "tok_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
@@ -246,7 +246,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
   it("auto-resyncs on SUBSCRIPTION_OVERFLOW without clearing existing records until fresh snapshot arrives", async () => {
     const db = createClient({
       url: "https://api.flamingo.dev",
-      tenantId: "org_1",
+      orgId: "org_1",
       databaseId: "db_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
     });
@@ -307,7 +307,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
   it("keys collectionGroup records by path so duplicate IDs across subcollections do not collide", async () => {
     const db = createClient({
       url: "https://api.flamingo.dev",
-      tenantId: "org_1",
+      orgId: "org_1",
       databaseId: "db_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
     });
@@ -357,14 +357,14 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
         return { results: operations.map(() => ({ ok: true })), commitSeq: 15 };
       }
     }
-    class FakeTenant extends RpcTarget {
+    class FakeOrg extends RpcTarget {
       database() {
         return new FakeDb();
       }
     }
     class FakeRoot extends RpcTarget {
       authenticate() {
-        return new FakeTenant();
+        return new FakeOrg();
       }
     }
 
@@ -378,7 +378,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     try {
       const db = createClient({
         url: "https://api.flamingo.dev",
-        tenantId: "org_1",
+        orgId: "org_1",
         databaseId: "db_1",
         getToken: () => "tok_1",
         fetch: mockFetch,
@@ -471,7 +471,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     // First session: loads snapshot and persists to cache
     const db1 = createClient({
       url: "https://api.flamingo.dev",
-      tenantId: "org_1",
+      orgId: "org_1",
       databaseId: "db_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
       cache,
@@ -495,7 +495,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     // Second session (page reload): hydrates from cache immediately and subscribes with afterSeq: 42
     const db2 = createClient({
       url: "https://api.flamingo.dev",
-      tenantId: "org_1",
+      orgId: "org_1",
       databaseId: "db_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
       cache,
@@ -534,7 +534,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     // Confirm cache was actually evicted
     const db3 = createClient({
       url: "https://api.flamingo.dev",
-      tenantId: "org_1",
+      orgId: "org_1",
       databaseId: "db_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
       cache,
@@ -549,7 +549,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
   it("deduplicates identical live() queries with ref-counting and restores last snapshot on re-mount", async () => {
     const db = createClient({
       url: "https://api.flamingo.dev",
-      tenantId: "org_1",
+      orgId: "org_1",
       databaseId: "db_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
       cache: false,
@@ -610,7 +610,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     // 1. Late frame for closed sub A must NEVER overwrite remaining sub B (#4556)
     const dbMux = createClient({
       url: "https://api.flamingo.dev",
-      tenantId: "org_1",
+      orgId: "org_1",
       databaseId: "db_1",
       WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
       cache: false,
@@ -635,7 +635,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     let tokenAttempts = 0;
     const dbAuth = createClient({
       url: "https://api.flamingo.dev",
-      tenantId: "org_1",
+      orgId: "org_1",
       databaseId: "db_1",
       getToken: async () => {
         tokenAttempts += 1;
@@ -682,14 +682,14 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
         return { results: operations.map(() => ({ ok: true })), commitSeq: 25 };
       }
     }
-    class FakeTenant2 extends RpcTarget {
+    class FakeOrg2 extends RpcTarget {
       database() {
         return new FakeDb2();
       }
     }
     class FakeRoot2 extends RpcTarget {
       authenticate() {
-        return new FakeTenant2();
+        return new FakeOrg2();
       }
     }
 
@@ -703,7 +703,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     try {
       const dbOps = createClient({
         url: "https://api.flamingo.dev",
-        tenantId: "org_1",
+        orgId: "org_1",
         databaseId: "db_1",
         fetch: mockFetch,
         WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,

@@ -198,7 +198,7 @@ const statusCommand: CliCommand = {
         const overview = await (await ctx.connect()).call("org_overview", {});
         summary.connected = true;
         summary.organization = {
-          orgId: overview.tenantId,
+          orgId: overview.orgId,
           databases: overview.databases.map((d) => ({ id: d.id, name: d.name })),
         };
       } catch (err) {
@@ -619,8 +619,8 @@ async function siteUrl(ctx: CliContext, databaseId: string): Promise<string | un
     return new URL(`/sites/${ctx.defaultOrgId}/${databaseId}/`, ctx.serverUrl).toString();
   }
   try {
-    const { tenantId } = await (await ctx.connect()).call("org_overview", {});
-    return new URL(`/sites/${tenantId}/${databaseId}/`, ctx.serverUrl).toString();
+    const { orgId } = await (await ctx.connect()).call("org_overview", {});
+    return new URL(`/sites/${orgId}/${databaseId}/`, ctx.serverUrl).toString();
   } catch (err) {
     if (err instanceof FlamingoError && err.code === "FORBIDDEN_SCOPE") return undefined;
     throw err;

@@ -111,7 +111,7 @@ openTasks.subscribe(({ records, status, hasPending }) => render(records, status,
 await db.collection("tasks").create({ title: "Review PR", status: "open" });
 ```
 
-`db` is a regular `FlamingoClient` (queries, writes, batches, `live()` / `liveTree()`, assets) scoped to this database. Organization-level calls (`db.tenant.*`) and `db.admin.*` are not available to pages.
+`db` is a regular `FlamingoClient` (queries, writes, batches, `live()` / `liveTree()`, assets) scoped to this database. Organization-level calls (`db.org.*`) and `db.admin.*` are not available to pages.
 
 - **Simple docs & dashboards:** Vanilla JS + `collection.live()` + `/npm/mermaid@11.4.1/+esm` needs zero frontend framework (see `examples/explainer-doc`).
 - **Rich interactive apps (zero build step):** Pair `collection.live()` with Preact + `htm` (`/npm/htm@3.1.1/preact/standalone/+esm`) via a ~20-line `useLiveQuery` hook (see `examples/issue-tracker`).

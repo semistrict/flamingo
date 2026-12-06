@@ -17,6 +17,7 @@ import { isDatabaseDeveloper } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { assertDatabaseGrant, auditActorFromAuth } from "./auth.ts";
 import { installExtensionFromSource } from "./extensions.ts";
+import { assertCanOwnCopy, createDatabaseCopy, resolveCopyFolder } from "./copies.ts";
 
 /**
  * Template databases: any database can be marked as a template; instantiating one copies its
@@ -59,7 +60,7 @@ async function templateInfo(env: Env, ref: TemplateRef): Promise<DatabaseTemplat
 /** The template behind `ref`, if the caller may instantiate it. */
 export async function getVisibleTemplate(env: Env, caller: AuthContext, ref: string): Promise<DatabaseTemplateInfo> {
   const info = await templateInfo(env, resolveTemplateRef(env, ref));
-  if (!info || (info.visibility !== "public" && info.orgId !== caller.tenantId)) {
+  if (!info || (info.visibility !== "public" && info.orgId !== caller.orgId)) {
     throw new FlamingoError("NOT_FOUND", `Template '${ref}' not found.`, {
       hint: "List the templates you can use with templates_list (or org listTemplates()).",
     });
@@ -102,7 +103,7 @@ export async function createDatabase(
         if (!name) {
           throw new FlamingoError("INVALID_QUERY", "Database 'name' is required (or pass a 'template' to copy).");
         }
-        return env.ORG_DO.getByName(doNames.org(caller.tenantId)).createDatabase({
+        return env.ORG_DO.getByName(doNames.org(caller.orgId)).createDatabase({
           name,
           id: input.id,
           ownerId: caller.uid,
@@ -134,46 +135,26 @@ async function createDatabaseFromTemplate(
   input: { template: string; name?: string; id?: string; folderId?: string | null },
   source: AuditSource,
 ): Promise<DatabaseMeta> {
-  if (!caller.uid || (!caller.member && caller.principalType !== "service")) {
-    throw new FlamingoError("UNAUTHENTICATED", "Sign in to create a database from a template.");
-  }
+  assertCanOwnCopy(caller, "create a database from a template");
   const template = await getVisibleTemplate(env, caller, input.template);
-  const org = env.ORG_DO.getByName(doNames.org(caller.tenantId));
-  const folderId = input.folderId?.trim() || null;
-  if (folderId && !(await org.getFolder(folderId))) {
-    throw new FlamingoError("NOT_FOUND", `Folder '${folderId}' not found.`, {
-      hint: "List existing folders with org_overview or create one with folders_create.",
-    });
-  }
+  const folderId = await resolveCopyFolder(env, caller, input.folderId);
   // Validate the template (size, self-containment) before creating anything.
-  const snapshot = await env.DATABASE_DO.getByName(
+  const manifest = await env.DATABASE_DO.getByName(
     doNames.database(template.orgId, template.databaseId),
-  ).exportTemplateSnapshot();
-  const importToken = createId("key");
-  const { database, created } = await org.provisionDatabase({
-    name: input.name?.trim() || template.title,
-    id: input.id,
-    ownerId: caller.uid,
-    folderId,
-    importToken,
-    actorAgent: caller.actorAgent ?? null,
-    actor: auditActorFromAuth(caller, source),
-    templateRef: `${template.orgId}/${template.databaseId}`,
-  });
-  if (!created) return database;
-  try {
-    await env.DATABASE_DO.getByName(doNames.database(caller.tenantId, database.id)).instantiateFromTemplate(
-      caller,
-      snapshot,
-      importToken,
-    );
-  } catch (err) {
-    // Only this unfinished copy is removed, never a database that replaced it.
-    await org.abortImport(database.id, importToken);
-    throw err;
-  }
-  await org.finishImport(database.id, importToken);
-  return (await org.getDatabaseMeta(database.id)) ?? database;
+  ).exportTemplateManifest();
+  const { database } = await createDatabaseCopy(
+    env,
+    caller,
+    {
+      name: input.name?.trim() || template.title,
+      id: input.id ?? createId("database"),
+      folderId,
+      manifest,
+      copiedFrom: { kind: "template", template: `${template.orgId}/${template.databaseId}` },
+    },
+    source,
+  );
+  return database;
 }
 
 /** Summarize a database's catalog metadata + collections, pages, APIs, and assets in one call. */
@@ -183,7 +164,7 @@ export async function summarizeDatabase(
   databaseId: string,
 ): Promise<DatabaseSummary> {
   assertDatabaseGrant(caller, databaseId);
-  const org = env.ORG_DO.getByName(doNames.org(caller.tenantId));
+  const org = env.ORG_DO.getByName(doNames.org(caller.orgId));
   const [meta, template] = await Promise.all([
     org.getDatabaseMeta(databaseId),
     org.getDatabaseTemplate(databaseId),
@@ -192,7 +173,7 @@ export async function summarizeDatabase(
     throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);
   }
   const folder = meta.folderId ? await org.getFolder(meta.folderId) : null;
-  return env.DATABASE_DO.getByName(doNames.database(caller.tenantId, databaseId)).summarize(caller, {
+  return env.DATABASE_DO.getByName(doNames.database(caller.orgId, databaseId)).summarize(caller, {
     ownerId: meta.ownerId,
     folderId: folder?.id ?? null,
     folderName: folder?.name ?? null,
@@ -235,7 +216,7 @@ export async function setDatabaseTemplate(
 export async function assertDatabaseDeveloper(env: Env, caller: AuthContext, databaseId: string): Promise<void> {
   assertDatabaseGrant(caller, databaseId);
   const dbRoles = caller.uid
-    ? await env.DATABASE_DO.getByName(doNames.database(caller.tenantId, databaseId)).getPrincipalRoles(caller.uid)
+    ? await env.DATABASE_DO.getByName(doNames.database(caller.orgId, databaseId)).getPrincipalRoles(caller.uid)
     : [];
   if (!isDatabaseDeveloper({ ...caller, dbRoles })) {
     throw new FlamingoError(

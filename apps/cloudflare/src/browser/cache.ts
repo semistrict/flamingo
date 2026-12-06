@@ -4,7 +4,7 @@
  * Sandboxed pages have opaque origins (`Origin: null`) and cannot access IndexedDB directly.
  * Exposing this cache over the shell's Cap'n Web `MessagePort` lets pages hydrate live queries
  * in <5ms and resume with `afterSeq` deltas while strictly isolating each
- * `(tenantId, databaseId, viewer)` partition under a per-scope LRU byte budget.
+ * `(orgId, databaseId, viewer)` partition under a per-scope LRU byte budget.
  */
 
 const DB_NAME = "flamingo-site-cache";
@@ -14,7 +14,7 @@ const SCOPE_INDEX = "byScope";
 
 const MAX_KEY_CHARS = 512;
 const MAX_ENTRY_BYTES = 1024 * 1024; // 1 MiB
-const MAX_SCOPE_BYTES = 5 * 1024 * 1024; // 5 MiB per (tenant, db, viewer)
+const MAX_SCOPE_BYTES = 5 * 1024 * 1024; // 5 MiB per (org, db, viewer)
 
 interface CacheEntry {
   fullKey: string;
@@ -70,14 +70,14 @@ function txDone(tx: IDBTransaction): Promise<void> {
 }
 
 export function createScopedShellCache(
-  tenantId: string,
+  orgId: string,
   databaseId: string,
   viewerUid: string | null,
   namespace?: string,
 ): ScopedShellCache {
   const scope = namespace
-    ? `${tenantId}\0${databaseId}\0${viewerUid ?? "anonymous"}\0${namespace}`
-    : `${tenantId}\0${databaseId}\0${viewerUid ?? "anonymous"}`;
+    ? `${orgId}\0${databaseId}\0${viewerUid ?? "anonymous"}\0${namespace}`
+    : `${orgId}\0${databaseId}\0${viewerUid ?? "anonymous"}`;
   const fullKeyOf = (key: string) => `${scope}\0${key}`;
 
   // Fallback in-memory store if IndexedDB is blocked (e.g. private browsing).

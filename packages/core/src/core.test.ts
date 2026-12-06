@@ -33,6 +33,7 @@ import {
   timingSafeEqualStrings,
   verifySealedIdentity,
 } from "./index.ts";
+import { fromBase64Url, toBase64Url, utf8Bytes } from "./encoding.ts";
 
 const makeRecord = (overrides: Partial<RecordEnvelope> = {}): RecordEnvelope => ({
   id: "rec_1",
@@ -126,7 +127,7 @@ describe("@flamingo/core", () => {
 
   it("signs R2 presigned URLs via aws4fetch and computes Web Crypto hashes", async () => {
     const key = buildAssetObjectKey("tnt_1", "db_1", "ast_1");
-    expect(key).toBe("tenants/tnt_1/dbs/db_1/assets/ast_1");
+    expect(key).toBe("orgs/tnt_1/dbs/db_1/assets/ast_1");
 
     const presigner = new AssetPresigner({
       endpoint: "https://acct.r2.cloudflarestorage.com",
@@ -157,7 +158,7 @@ describe("@flamingo/core", () => {
     const sessionKeys = await generateEd25519Keypair();
 
     const identity = await mintSealedIdentity({
-      tenantId: "tnt_1",
+      orgId: "tnt_1",
       databaseId: "db_1",
       recordPath: "tasks/rec_1",
       fieldPath: "approvedBy",
@@ -174,7 +175,7 @@ describe("@flamingo/core", () => {
     // Valid verification on exact recordPath + fieldPath
     const ok = await verifySealedIdentity({
       identity,
-      tenantId: "tnt_1",
+      orgId: "tnt_1",
       databaseId: "db_1",
       recordPath: "tasks/rec_1",
       fieldPath: "approvedBy",
@@ -187,7 +188,7 @@ describe("@flamingo/core", () => {
     const tampered = { ...identity, agentId: "agt_evil" };
     const tamperedCheck = await verifySealedIdentity({
       identity: tampered,
-      tenantId: "tnt_1",
+      orgId: "tnt_1",
       databaseId: "db_1",
       recordPath: "tasks/rec_1",
       fieldPath: "approvedBy",
@@ -199,7 +200,7 @@ describe("@flamingo/core", () => {
     // Transplanted to another recordPath -> rejected (AAD + Ed25519 binding)
     const transplanted = await verifySealedIdentity({
       identity,
-      tenantId: "tnt_1",
+      orgId: "tnt_1",
       databaseId: "db_1",
       recordPath: "tasks/rec_OTHER",
       fieldPath: "approvedBy",
@@ -220,6 +221,55 @@ describe("@flamingo/core", () => {
     ).rejects.toThrow("Invalid or forged $identity");
   });
 
+  it("verifies $identity fields sealed before organizations were renamed from tenants", async () => {
+    const sealKey = await generateAes256SealKey();
+    const sessionKeys = await generateEd25519Keypair();
+    const scope = { orgId: "tnt_1", databaseId: "db_1", recordPath: "tasks/rec_1", fieldPath: "approvedBy" };
+    const current = await mintSealedIdentity({
+      ...scope,
+      sessionId: "ses_1",
+      agentId: "agt_1",
+      actorId: "agt_1",
+      actorType: "agent",
+      participants: [],
+      keyId: "ses_1",
+      signingPrivateKeyJwk: sessionKeys.privateKeyJwk,
+      sealKeyJwk: sealKey,
+    });
+
+    // Re-seal the same payload as earlier versions wrote it: the org under `tenantId`.
+    const aadStr = `${scope.orgId}|${scope.databaseId}|${scope.recordPath}|${scope.fieldPath}`;
+    const aesKey = await crypto.subtle.importKey("jwk", sealKey, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    const [, ivText, ctText] = current.sealed.split(".");
+    const iv = fromBase64Url(ivText!);
+    const plaintext = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv, additionalData: utf8Bytes(aadStr) },
+      aesKey,
+      fromBase64Url(ctText!),
+    );
+    const { orgId, ...rest } = JSON.parse(new TextDecoder().decode(plaintext)) as Record<string, unknown>;
+    const legacyCiphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: utf8Bytes(aadStr) },
+      aesKey,
+      utf8Bytes(JSON.stringify({ ...rest, tenantId: orgId })),
+    );
+    const sealed = `v1.${ivText}.${toBase64Url(new Uint8Array(legacyCiphertext))}`;
+    const signingKey = await crypto.subtle.importKey("jwk", sessionKeys.privateKeyJwk, { name: "Ed25519" }, false, ["sign"]);
+    const sig = await crypto.subtle.sign({ name: "Ed25519" }, signingKey, utf8Bytes(`${current.$identity}|${sealed}|${aadStr}`));
+    const legacy = { ...current, sealed, sig: toBase64Url(new Uint8Array(sig)) };
+
+    const verified = await verifySealedIdentity({
+      identity: legacy,
+      ...scope,
+      sealKeyJwk: sealKey,
+      resolvePublicKey: () => sessionKeys.publicKeyJwk,
+    });
+    expect(verified).toMatchObject({ valid: true, payload: { orgId: "tnt_1" } });
+    expect(
+      (await verifySealedIdentity({ identity: legacy, ...scope, orgId: "tnt_2", sealKeyJwk: sealKey, resolvePublicKey: () => sessionKeys.publicKeyJwk })).valid,
+    ).toBe(false);
+  });
+
   it("enriches, indexes, and queries $dbRef cross-database references", async () => {
     const raw = {
       title: "Project Directory",
@@ -238,7 +288,7 @@ describe("@flamingo/core", () => {
     const enriched = await processDbRefsForWrite(
       raw,
       async (ref) => ({
-        tenantId: "tnt_1",
+        orgId: "tnt_1",
         databaseId: ref.targetDatabaseId,
         name: ref.targetDatabaseId === "db_proj1" ? "Project Alpha" : "Project Beta",
       }),
@@ -246,13 +296,13 @@ describe("@flamingo/core", () => {
     );
     expect(enriched.projectDb).toEqual({
       $dbRef: "db_proj1",
-      tenantId: "tnt_1",
+      orgId: "tnt_1",
       name: "Project Alpha",
       linkedAt: "2026-12-05T03:00:00.000Z",
     });
     expect(enriched.linkedRecord).toEqual({
       $dbRef: "db_proj1",
-      tenantId: "tnt_1",
+      orgId: "tnt_1",
       name: "Project Alpha",
       path: "tasks/rec_1",
       linkedAt: "2026-12-05T03:00:00.000Z",

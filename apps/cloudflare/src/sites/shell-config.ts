@@ -10,7 +10,7 @@ export interface ShellExtensionMount {
 
 /** Configuration the Worker embeds in a site's shell page for the shell script (`/__flamingo/shell.js`). */
 export interface ShellConfig {
-  tenantId: string;
+  orgId: string;
   databaseId: string;
   databaseName: string;
   viewer: SiteViewer;
@@ -23,11 +23,11 @@ export interface ShellConfig {
   appearance?: ThemeAppearance;
   /** Mounted site extensions (org-wide + database-scoped), with zero built-in vs. user-built distinction. */
   extensions?: ShellExtensionMount[];
-  /** `/sites/<tenantId>/<databaseId>`: the address-bar base of the site. */
+  /** `/sites/<orgId>/<databaseId>`: the address-bar base of the site. */
   siteBase: string;
   /** `/sandbox/<token>`: where the sandboxed page's files are served. */
   sandboxBase: string;
-  /** `/v1/tenants/<tenantId>/dbs/<databaseId>`: the database's HTTP API. */
+  /** `/v1/orgs/<orgId>/dbs/<databaseId>`: the database's HTTP API. */
   apiBase: string;
   realtimeUrl: string;
 }

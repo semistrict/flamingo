@@ -10,7 +10,7 @@ import type {
 } from "@flamingo/protocol";
 
 export interface MutationEventEnvelope {
-  tenantId: string;
+  orgId: string;
   databaseId: string;
   seq: number;
   collectionPath: string;
@@ -71,7 +71,7 @@ export interface AssetStore {
   }): Promise<{ url: string; expiresAt: string }>;
 }
 
-/** Adapter seam for DatabaseDO -> TenantDO RPC (v1) and future Stripe/OpenMeter/Postgres sinks. */
+/** Adapter seam for DatabaseDO -> OrgDO RPC (v1) and future Stripe/OpenMeter/Postgres sinks. */
 export interface MeterSink {
   ingest(events: UsageEvent[]): Promise<void>;
 }

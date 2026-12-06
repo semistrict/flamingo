@@ -62,7 +62,7 @@ export interface SiteViewer {
 }
 
 export interface SiteInfo {
-  tenantId: string;
+  orgId: string;
   databaseId: string;
   databaseName: string;
   viewer: SiteViewer;
@@ -96,7 +96,7 @@ export interface SiteBridgeApi {
   download(bytes: Uint8Array, filename: string, mimeType: string): Promise<void>;
   /**
    * Scoped persistent cache backed by IndexedDB in the shell, partitioned strictly by
-   * `(tenantId, databaseId, viewer.uid)` with a per-database LRU byte cap.
+   * `(orgId, databaseId, viewer.uid)` with a per-database LRU byte cap.
    */
   cacheGet(key: string): Promise<string | null>;
   cacheSet(key: string, value: string): Promise<void>;

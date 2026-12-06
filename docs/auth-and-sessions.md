@@ -8,12 +8,12 @@ Every request resolves to a normalized `AuthContext`:
 
 ```ts
 interface AuthContext {
-  tenantId: string;            // org workspace ID (`org_...` or `tnt_...`)
+  orgId: string;            // org workspace ID (`org_...` or `tnt_...`)
   principalType: 'user' | 'agent' | 'service';
   uid: string | null;          // usr_... (human) | agt_... (agent) | key_... (service)
   issuer: string | null;       // external OIDC issuer for human users
   member: {
-    id: string;                // mem_<tenantId>:<uid>
+    id: string;                // mem_<orgId>:<uid>
     roles: string[];           // from MemberDO merged with mapped OIDC role claims
     dbGrants: string[];        // ["*"] or specific db_... IDs
   } | null;
@@ -57,7 +57,7 @@ An `AgentSession` represents a stateful execution or collaboration context owned
 - Requests may bind a session via `X-Flamingo-Session: ses_...`, Cap'n Web `database(dbId, { sessionId })`, or OAuth token `ses` claim.
 - `DatabaseDO` verifies the caller is either the session's `agentId` or listed in `session.participants` before populating `auth.session`.
 - Adding/removing human participants mutates `_sessions/<ses_id>` atomically and triggers LiveQuery re-evaluation for subscribed clients.
-- **Unforgeable `$identity` Tokens & Provenance (`createdBy` / `updatedBy`):** Every record automatically receives server-minted, unforgeable `createdBy` (immutable) and `updatedBy` identity stamps. Within an active `AgentSession`, writers may also stamp arbitrary `$identity` fields via `{ "$identity": true }` (`op.identity()`). Each stamp is AES-256-GCM sealed (per-DB key, AAD bound to `tenantId|databaseId|recordPath|fieldPath`) + Ed25519 signed (per-session keypair), refreshes live session `participants` on read, and rejects forged, modified, or transplanted tokens with `IDENTITY_FORGERY` (`403`).
+- **Unforgeable `$identity` Tokens & Provenance (`createdBy` / `updatedBy`):** Every record automatically receives server-minted, unforgeable `createdBy` (immutable) and `updatedBy` identity stamps. Within an active `AgentSession`, writers may also stamp arbitrary `$identity` fields via `{ "$identity": true }` (`op.identity()`). Each stamp is AES-256-GCM sealed (per-DB key, AAD bound to `orgId|databaseId|recordPath|fieldPath`) + Ed25519 signed (per-session keypair), refreshes live session `participants` on read, and rejects forged, modified, or transplanted tokens with `IDENTITY_FORGERY` (`403`).
 
 ---
 

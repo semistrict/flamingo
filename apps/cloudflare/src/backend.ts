@@ -23,6 +23,7 @@ import {
   summarizeDatabase,
 } from "./templates.ts";
 import { assertDatabaseGrant, assertOrgAdmin, auditActorFromAuth } from "./auth.ts";
+import { cloneDatabase } from "./copies.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import {
   installExtensionFromSource,
@@ -66,24 +67,24 @@ async function readBoundedText(res: Response, limit: number): Promise<{ text: st
 
 /** Flamingo's commands (`@flamingo/commands`) run against this Worker's Durable Objects. */
 export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend {
-  const tenantStub = (auth: AuthContext) =>
-    env.ORG_DO.getByName(doNames.org(auth.tenantId));
+  const orgStub = (auth: AuthContext) =>
+    env.ORG_DO.getByName(doNames.org(auth.orgId));
   const dbStub = (auth: AuthContext, databaseId: string) => {
     // MCP authenticates once per request, without a database: check the grant per call.
     assertDatabaseGrant(auth, databaseId);
-    return env.DATABASE_DO.getByName(doNames.database(auth.tenantId, databaseId));
+    return env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
   };
 
   return {
-    tenantOverview: (auth) => tenantStub(auth).getOverview(),
-    orgAuditLog: (auth, input) => tenantStub(auth).queryAuditLog(input),
+    orgOverview: (auth) => orgStub(auth).getOverview(),
+    orgAuditLog: (auth, input) => orgStub(auth).queryAuditLog(input),
     orgThemeGet: async (auth) => {
-      const record = (await tenantStub(auth).getOrgTheme()) as OrgThemeRecord | null;
+      const record = (await orgStub(auth).getOrgTheme()) as OrgThemeRecord | null;
       return resolveOrgTheme(record);
     },
     orgThemeSet: async (auth, input) => {
       await assertOrgAdmin(env, auth, "customize organization styling");
-      const { record } = (await tenantStub(auth).setOrgTheme(
+      const { record } = (await orgStub(auth).setOrgTheme(
         input.theme,
         auth.uid,
         auditActorFromAuth(auth, "mcp"),
@@ -94,25 +95,26 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
       return resolveOrgTheme(record);
     },
     databaseCreate: (auth, input) => createDatabase(env, auth, input, "mcp"),
+    databaseClone: (auth, input) => cloneDatabase(env, auth, input, "mcp"),
     databaseRename: (auth, input) =>
-      tenantStub(auth).renameDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).renameDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
     databaseSummary: (auth, input) => summarizeDatabase(env, auth, input.databaseId),
     databaseAuditLog: (auth, { databaseId, ...query }) =>
       dbStub(auth, databaseId).queryAuditLog(auth, query),
     databaseMove: (auth, input) =>
-      tenantStub(auth).moveDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).moveDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
     databaseMoveMany: (auth, input) =>
-      tenantStub(auth).moveDatabases({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).moveDatabases({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
     folderCreate: (auth, input) =>
-      tenantStub(auth).createFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).createFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
     folderRename: (auth, input) =>
-      tenantStub(auth).renameFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).renameFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
     folderDelete: (auth, input) =>
-      tenantStub(auth).deleteFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).deleteFolder({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
     extensionsList: async (auth, input) => {
       const extensions = input.databaseId
-        ? await listEffectiveExtensions(env, auth.tenantId, input.databaseId)
-        : await listOrgExtensions(env, auth.tenantId);
+        ? await listEffectiveExtensions(env, auth.orgId, input.databaseId)
+        : await listOrgExtensions(env, auth.orgId);
       const agents = input.databaseId
         ? await dbStub(auth, input.databaseId).listActors(auth).catch(() => [])
         : undefined;
@@ -133,19 +135,19 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
       const scope = input.scope ?? (input.databaseId ? "database" : "org");
       if (scope === "org") {
         await assertOrgAdmin(env, auth, "remove organization-wide extensions");
-        return tenantStub(auth).removeExtension(input.extensionId);
+        return orgStub(auth).removeExtension(input.extensionId);
       }
       if (!input.databaseId) {
         throw new FlamingoError("INVALID_QUERY", "databaseId is required when removing a database extension.");
       }
       return dbStub(auth, input.databaseId).removeExtension(auth, input.extensionId);
     },
-    templatesList: (auth) => listVisibleTemplates(env, auth.tenantId),
+    templatesList: (auth) => listVisibleTemplates(env, auth.orgId),
     databaseTemplateSet: async (auth, input) => {
       await assertDatabaseDeveloper(env, auth, input.databaseId);
       return setDatabaseTemplate(
         env,
-        auth.tenantId,
+        auth.orgId,
         input.databaseId,
         input.template,
         undefined,
@@ -153,7 +155,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
       );
     },
     databaseDelete: (auth, input) =>
-      tenantStub(auth).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
+      orgStub(auth).deleteDatabase({ ...input, actor: auditActorFromAuth(auth, "mcp") }),
     databaseCheckpoint: (auth, input) =>
       dbStub(auth, input.databaseId).createCheckpoint(auth, input.label),
     databaseRollback: (auth, input) =>
@@ -227,7 +229,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
           );
         }
         const assetId = createId("asset");
-        const objectKey = buildAssetObjectKey(auth.tenantId, input.databaseId, assetId);
+        const objectKey = buildAssetObjectKey(auth.orgId, input.databaseId, assetId);
         const sha256 = await sha256Hex(binary);
         await env.ASSETS_BUCKET.put(objectKey, binary, {
           httpMetadata: { contentType: input.mimeType },
@@ -274,7 +276,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
         ifVersion: input.ifVersion,
         ignoreHtmlErrors: input.ignoreHtmlErrors,
       }),
-    usageReport: (auth, input) => tenantStub(auth).getUsageReport({ databaseId: input.databaseId }),
+    usageReport: (auth, input) => orgStub(auth).getUsageReport({ databaseId: input.databaseId }),
     apisList: async (auth, input) => {
       const db = dbStub(auth, input.databaseId);
       // Workers RPC stub types cannot express `Record<string, unknown>` document data.
@@ -341,7 +343,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
       const res = await callInstalledApi(
         env,
         auth,
-        { tenantId: auth.tenantId, databaseId: input.databaseId },
+        { orgId: auth.orgId, databaseId: input.databaseId },
         new Request(input.url, {
           method: input.method,
           headers: input.headers,
@@ -359,7 +361,7 @@ export function buildFlamingoBackend(env: Env, origin: string): FlamingoBackend 
       });
       return {
         ...request,
-        url: secretRequestUrl(origin, auth.tenantId, input.databaseId, request.id),
+        url: secretRequestUrl(origin, auth.orgId, input.databaseId, request.id),
         expiresAt: new Date(request.expiresAt).toISOString(),
       };
     },

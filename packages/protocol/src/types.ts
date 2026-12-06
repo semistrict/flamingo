@@ -2,6 +2,7 @@ import { z } from "zod";
 import { RuleMethodSchema, RulesetAstSchema, type AllowMethod } from "./rules-ast.ts";
 
 import { DEFAULT_QUERY_LIMIT, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_OR_BRANCHES, MAX_QUERY_LIMIT } from "./limits.ts";
+import type { InstalledExtensionRecord } from "./extensions.ts";
 
 /* ----------------------------- Records ----------------------------- */
 
@@ -27,15 +28,15 @@ export interface RefMarker {
 /**
  * Cross-database reference marker.
  * Write `{ $dbRef: "db_...", path?: "col/rec" }`.
- * DatabaseDO validates the target database in the same tenant, auto-stamps `{ tenantId, name, linkedAt }`,
+ * DatabaseDO validates the target database in the same org, auto-stamps `{ orgId, name, linkedAt }`,
  * and indexes `$dbRef` for querying. Deleting the target database is unrestricted (refs simply become dangling).
  */
 export interface DbRefMarker {
   $dbRef: string;
   /** Optional document path inside the referenced database (omit to reference the database itself). */
   path?: string;
-  /** Server-populated tenant ID of the referenced database. */
-  tenantId?: string;
+  /** Server-populated org ID of the referenced database. */
+  orgId?: string;
   /** Server-populated display name of the referenced database. */
   name?: string;
   /** Server-populated ISO timestamp when the reference was created. */
@@ -53,7 +54,7 @@ export interface IdentityWriteOp {
 
 /**
  * Cryptographically attested, AES-256-GCM sealed + Ed25519 signed identity value.
- * Bound via AAD to (tenantId, databaseId, recordPath, fieldPath) so it cannot be forged
+ * Bound via AAD to (orgId, databaseId, recordPath, fieldPath) so it cannot be forged
  * or transplanted across records or fields.
  */
 export interface IdentityValue {
@@ -278,7 +279,7 @@ export interface AgentSessionRecord {
 }
 
 export interface AuthContext {
-  tenantId: string;
+  orgId: string;
   principalType: PrincipalType;
   uid: string | null;
   issuer: string | null;
@@ -735,7 +736,7 @@ export type UsageMetric = (typeof USAGE_METRICS)[number];
 
 export interface UsageEvent {
   eventId: string;
-  tenantId: string;
+  orgId: string;
   databaseId: string | null;
   principalId: string | null;
   sessionId: string | null;
@@ -754,7 +755,7 @@ export interface QuotaLease {
 }
 
 export interface UsageReport {
-  tenantId: string;
+  orgId: string;
   databaseId?: string;
   periodStart: string;
   periodEnd: string;
@@ -795,6 +796,7 @@ export const AUDIT_ACTIONS = [
   "database.rename",
   "database.move",
   "database.delete",
+  "database.clone",
   "database.template.set",
   "database.template.unset",
   "folder.create",
@@ -854,7 +856,7 @@ export interface AuditActor {
 
 export interface AuditLogEntry {
   id: string;
-  tenantId: string;
+  orgId: string;
   /** Set on entries from a sharded per-database audit log (or when scoped to one database). */
   databaseId?: string | null;
   action: AuditAction;
@@ -887,7 +889,7 @@ export interface AuditLogQueryResponse {
 export interface DatabaseSummary {
   database: {
     id: string;
-    tenantId: string;
+    orgId: string;
     name: string;
     ownerId: string | null;
     folderId: string | null;
@@ -928,6 +930,27 @@ export interface CreateDatabaseInput {
   extensions?: string[];
 }
 
+/**
+ * Clone a database within its organization: a new database owned by the caller, holding a copy
+ * of the source's rules, documents, files and extensions. `name` defaults to `<source> (copy)`;
+ * `folderId` defaults to the source's folder (`null` = Unfiled). An `id` that already exists
+ * returns that database unchanged, so retries with the same `id` are idempotent.
+ */
+export interface CloneDatabaseInput {
+  databaseId: string;
+  name?: string;
+  id?: string;
+  folderId?: string | null;
+}
+
+const CLONE_NAME_SUFFIX = " (copy)";
+
+/** A clone's name unless one is given: `<source name> (copy)`, within the database name limit. */
+export function defaultCloneName(sourceName: string): string {
+  const maxLength = DatabaseNameSchema.maxLength ?? 64;
+  return `${sourceName.slice(0, maxLength - CLONE_NAME_SUFFIX.length)}${CLONE_NAME_SUFFIX}`;
+}
+
 export interface DatabaseTemplateInfo {
   orgId: string;
   databaseId: string;
@@ -937,25 +960,68 @@ export interface DatabaseTemplateInfo {
   updatedAt: string;
 }
 
-/** Everything copied out of a template database (assets are copied object-by-object in R2). */
-export interface TemplateSnapshot {
-  /** The template database's id: `$dbRef`s to it are re-pointed at the new copy (templates reference no other database). */
+/**
+ * How a new database's contents are copied from another: from a `template` (possibly in another
+ * organization: self-contained, size-capped, no `$identity` values) or as a `clone` within the
+ * same organization (any size; `$dbRef`s to the org's other databases are kept).
+ */
+export type DatabaseCopyKind = "template" | "clone";
+
+/** Where a database's initial contents came from, as recorded in its audit logs. */
+export type DatabaseCopyOrigin =
+  | { kind: "template"; template: string }
+  | { kind: "clone"; databaseId: string };
+
+/** Audit `details` naming a database's copy origin. */
+export function databaseCopyAuditDetails(origin: DatabaseCopyOrigin | null | undefined): Record<string, string> {
+  if (!origin) return {};
+  return origin.kind === "template" ? { template: origin.template } : { clonedFrom: origin.databaseId };
+}
+
+/** What a copy needs before its documents: read from the source before the copy is created. */
+export interface DatabaseCopyManifest {
+  kind: DatabaseCopyKind;
+  sourceOrgId: string;
+  /** `$dbRef`s to the source itself are re-pointed at the copy. */
   sourceDatabaseId: string;
   /** Serialized rules bundle (`{ rules, indexes, unindexedFields, fullTextFields, vectorFields }`). */
   bundle: DatabaseRulesBundle;
+  /** Installed database extensions (clones only; their files are shared by content hash). */
+  extensions: InstalledExtensionRecord[];
+  /** Documents in the source when the manifest was read. */
+  records: number;
+}
+
+/** A file a copied document references (copied object by object in R2). */
+export interface DatabaseCopyAsset {
+  id: string;
+  objectKey: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string | null;
+}
+
+/** One page of a copy's documents, in path order, with the files they reference. */
+export interface DatabaseCopyPage {
   records: Array<{ collection: string; id: string; data: Record<string, unknown> }>;
-  assets: Array<{
-    id: string;
-    objectKey: string;
-    filename: string;
-    mimeType: string;
-    sizeBytes: number;
-    sha256: string | null;
-  }>;
+  assets: DatabaseCopyAsset[];
+  /** `$identity` values left out of these documents (sealed to the source, so not copyable). */
+  clearedIdentities: number;
+  /** Pass to the next page request; `null` after the last page. */
+  nextCursor: string | null;
+}
+
+/** What a finished copy holds. */
+export interface DatabaseCopyResult {
+  records: number;
+  assets: number;
+  extensions: number;
+  clearedIdentities: number;
 }
 
 /** Maximum documents a template may hold. */
 export const MAX_TEMPLATE_RECORDS = 2_000;
-/** Maximum total JSON size of a template's documents (the snapshot travels in one RPC). */
+/** Maximum total JSON size of a template's documents. */
 export const MAX_TEMPLATE_DATA_BYTES = 8 * 1024 * 1024;
 

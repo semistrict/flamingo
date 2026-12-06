@@ -21,7 +21,7 @@ export interface Env {
   /** Optional canonical public origin (e.g. https://flamingo.semistrict.com) for Worker-signed asset URLs. */
   PUBLIC_ORIGIN?: string;
 
-  // Optional platform bootstrap secret for creating tenants
+  // Optional platform bootstrap secret for creating orgs
   PLATFORM_ADMIN_SECRET?: string;
 
   // Bouncer OIDC Identity Provider (https://bouncer.semistrict.com)

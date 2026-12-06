@@ -13,7 +13,7 @@ export interface Ed25519KeypairJwk {
 
 export interface SealedIdentityPayload {
   id: string;
-  tenantId: string;
+  orgId: string;
   databaseId: string;
   recordPath: string;
   fieldPath: string;
@@ -26,13 +26,19 @@ export interface SealedIdentityPayload {
   nonce: string;
 }
 
+/** Parse a sealed payload; ones sealed before the org rename name their org `tenantId`. */
+function readSealedPayload(json: string): SealedIdentityPayload {
+  const { tenantId, ...payload } = JSON.parse(json) as SealedIdentityPayload & { tenantId?: string };
+  return { ...payload, orgId: payload.orgId ?? tenantId };
+}
+
 function buildAadString(
-  tenantId: string,
+  orgId: string,
   databaseId: string,
   recordPath: string,
   fieldPath: string,
 ): string {
-  return `${tenantId}|${databaseId}|${recordPath}|${fieldPath}`;
+  return `${orgId}|${databaseId}|${recordPath}|${fieldPath}`;
 }
 
 /** Generate an Ed25519 signing keypair exported as JWK (Web Crypto — Workers & Node compatible). */
@@ -61,7 +67,7 @@ export async function generateAes256SealKey(): Promise<JsonWebKey> {
  * Cryptographically seal (AES-256-GCM with path+field AAD) and sign (Ed25519) an identity attestation.
  */
 export async function mintSealedIdentity(input: {
-  tenantId: string;
+  orgId: string;
   databaseId: string;
   recordPath: string;
   fieldPath: string;
@@ -82,7 +88,7 @@ export async function mintSealedIdentity(input: {
 
   const payload: SealedIdentityPayload = {
     id,
-    tenantId: input.tenantId,
+    orgId: input.orgId,
     databaseId: input.databaseId,
     recordPath: input.recordPath,
     fieldPath: input.fieldPath,
@@ -95,7 +101,7 @@ export async function mintSealedIdentity(input: {
     nonce: toBase64Url(nonceBytes),
   };
 
-  const aadStr = buildAadString(input.tenantId, input.databaseId, input.recordPath, input.fieldPath);
+  const aadStr = buildAadString(input.orgId, input.databaseId, input.recordPath, input.fieldPath);
   const aad = utf8Bytes(aadStr);
   const ivBuf = new ArrayBuffer(12);
   const iv = new Uint8Array(ivBuf);
@@ -140,11 +146,11 @@ export async function mintSealedIdentity(input: {
 
 /**
  * Cryptographically verify BOTH the Ed25519 signature AND the AES-256-GCM authenticated ciphertext
- * bound to `(tenantId, databaseId, recordPath, fieldPath)`.
+ * bound to `(orgId, databaseId, recordPath, fieldPath)`.
  */
 export async function verifySealedIdentity(input: {
   identity: IdentityValue;
-  tenantId: string;
+  orgId: string;
   databaseId: string;
   recordPath: string;
   fieldPath: string;
@@ -172,7 +178,7 @@ export async function verifySealedIdentity(input: {
     return { valid: false, reason: `Unknown signing keyId '${identity.keyId}'.` };
   }
 
-  const aadStr = buildAadString(input.tenantId, input.databaseId, input.recordPath, input.fieldPath);
+  const aadStr = buildAadString(input.orgId, input.databaseId, input.recordPath, input.fieldPath);
   const aad = utf8Bytes(aadStr);
 
   try {
@@ -198,12 +204,12 @@ export async function verifySealedIdentity(input: {
       sealKey,
       ct,
     );
-    const payload = JSON.parse(new TextDecoder().decode(plaintext)) as SealedIdentityPayload;
+    const payload = readSealedPayload(new TextDecoder().decode(plaintext));
 
     // Ensure outer readable metadata matches the cryptographically sealed plaintext exactly
     if (
       payload.id !== identity.$identity ||
-      payload.tenantId !== input.tenantId ||
+      payload.orgId !== input.orgId ||
       payload.databaseId !== input.databaseId ||
       payload.recordPath !== input.recordPath ||
       payload.fieldPath !== input.fieldPath ||
@@ -312,4 +318,22 @@ export function refreshIdentityParticipants(
     return out;
   };
   return walk(data) as Record<string, unknown>;
+}
+
+/**
+ * Replace every `$identity` value in a document with `null`, counting them. A sealed identity is
+ * bound to the database that minted it, so a copy of the document elsewhere cannot carry it.
+ */
+export function clearIdentityValues(data: Record<string, unknown>): { data: Record<string, unknown>; cleared: number } {
+  let cleared = 0;
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!isPlainObj(node)) return node;
+    if (isIdentityMarkerObject(node)) {
+      cleared += 1;
+      return null;
+    }
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
+  };
+  return { data: walk(data) as Record<string, unknown>, cleared };
 }

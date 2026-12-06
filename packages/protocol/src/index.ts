@@ -11,3 +11,4 @@ export * from "./site.ts";
 export * from "./theme.ts";
 export * from "./project.ts";
 export * from "./extensions.ts";
+export * from "./scopes.ts";

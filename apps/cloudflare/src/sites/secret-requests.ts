@@ -7,24 +7,24 @@ import { htmlPage } from "../html-page.ts";
 import { resolveSiteViewer } from "./viewer.ts";
 
 /**
- * `/secrets/<tenantId>/<databaseId>/<requestId>`: a one-time page where a database owner types a
+ * `/secrets/<orgId>/<databaseId>/<requestId>`: a one-time page where a database owner types a
  * `$secret` value (an API key, an OAuth client secret) that an agent asked for with
  * `secrets_request`, so the value never passes through the agent.
  */
 const SECRET_PAGE_RE = /^\/secrets\/([^/]+)\/([^/]+)\/([^/]+)$/;
 
-export function secretRequestUrl(origin: string, tenantId: string, databaseId: string, requestId: string): string {
-  return `${origin}/secrets/${encodeURIComponent(tenantId)}/${encodeURIComponent(databaseId)}/${encodeURIComponent(requestId)}`;
+export function secretRequestUrl(origin: string, orgId: string, databaseId: string, requestId: string): string {
+  return `${origin}/secrets/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}/${encodeURIComponent(requestId)}`;
 }
 
 export async function handleSecretRequestPage(request: Request, env: Env, url: URL): Promise<Response | null> {
   const match = SECRET_PAGE_RE.exec(url.pathname);
   if (!match || (request.method !== "GET" && request.method !== "POST")) return null;
-  const scope = { tenantId: decodeURIComponent(match[1]!), databaseId: decodeURIComponent(match[2]!) };
+  const scope = { orgId: decodeURIComponent(match[1]!), databaseId: decodeURIComponent(match[2]!) };
   const requestId = decodeURIComponent(match[3]!);
   try {
     const { auth } = await resolveSiteViewer(env, request, scope);
-    const db = env.DATABASE_DO.getByName(doNames.database(scope.tenantId, scope.databaseId));
+    const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
     if (request.method === "GET") {
       return page(200, secretForm(await db.getSecretRequest(auth, requestId)));
     }

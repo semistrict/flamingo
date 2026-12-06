@@ -18,17 +18,17 @@ import { resolveSiteViewer } from "./viewer.ts";
 
 /**
  * HTTP API for outside APIs installed in `flamingo:apis`:
- * - `GET  /v1/tenants/:t/dbs/:d/apis`: APIs the caller may invoke, with OAuth connection status.
- * - `ANY  /v1/tenants/:t/dbs/:d/apis/proxy/<host>/<path>`: forward a request, adding the credential.
- * - `GET  /v1/tenants/:t/dbs/:d/apis/:apiId/connect`: start the OAuth sign-in (a popup navigation).
- * - `DELETE /v1/tenants/:t/dbs/:d/apis/:apiId/connection`: forget the caller's connection.
+ * - `GET  /v1/orgs/:t/dbs/:d/apis`: APIs the caller may invoke, with OAuth connection status.
+ * - `ANY  /v1/orgs/:t/dbs/:d/apis/proxy/<host>/<path>`: forward a request, adding the credential.
+ * - `GET  /v1/orgs/:t/dbs/:d/apis/:apiId/connect`: start the OAuth sign-in (a popup navigation).
+ * - `DELETE /v1/orgs/:t/dbs/:d/apis/:apiId/connection`: forget the caller's connection.
  * - `GET  /oauth/apis/callback`: the OAuth redirect URI (fixed, to register with providers).
  *
  * Callers authenticate with a bearer token, or (hosted sites' shells) the session cookie plus the
  * `X-Flamingo-Site` header, which cross-site requests cannot send.
  */
 
-const APIS_RE = /^\/v1\/(?:orgs|tenants)\/([^/]+)\/dbs\/([^/]+)\/apis(?:\/(.*))?$/;
+const APIS_RE = /^\/v1\/orgs\/([^/]+)\/dbs\/([^/]+)\/apis(?:\/(.*))?$/;
 const HOST_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 export const API_OAUTH_CALLBACK_PATH = "/oauth/apis/callback";
 const OAUTH_STATE_COOKIE = "flg_api_oauth";
@@ -84,7 +84,7 @@ function forwardedResponseHeader(name: string): boolean {
 }
 
 interface OAuthState {
-  tenantId: string;
+  orgId: string;
   databaseId: string;
   apiId: string;
   principal: string;
@@ -101,7 +101,7 @@ export async function handleApiRequest(request: Request, env: Env, url: URL): Pr
   }
   const match = APIS_RE.exec(url.pathname);
   if (!match) return null;
-  const scope = { tenantId: decodeURIComponent(match[1]!), databaseId: decodeURIComponent(match[2]!) };
+  const scope = { orgId: decodeURIComponent(match[1]!), databaseId: decodeURIComponent(match[2]!) };
   const rest = match[3] ?? "";
   try {
     if (rest.startsWith("proxy/")) {
@@ -122,15 +122,15 @@ export async function handleApiRequest(request: Request, env: Env, url: URL): Pr
   }
 }
 
-function databaseStub(env: Env, scope: { tenantId: string; databaseId: string }) {
-  return env.DATABASE_DO.getByName(doNames.database(scope.tenantId, scope.databaseId));
+function databaseStub(env: Env, scope: { orgId: string; databaseId: string }) {
+  return env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
 }
 
 /** The caller of a fetch-style API request (not a navigation), holding `requiredScope`. */
 async function apiCaller(
   request: Request,
   env: Env,
-  scope: { tenantId: string; databaseId: string },
+  scope: { orgId: string; databaseId: string },
   requiredScope: "data:read" | "data:write",
 ): Promise<AuthContext> {
   if (!bearerTokenFrom(request) && !request.headers.has(SITE_REQUEST_HEADER)) {
@@ -169,11 +169,11 @@ async function listApis(
   request: Request,
   env: Env,
   url: URL,
-  scope: { tenantId: string; databaseId: string },
+  scope: { orgId: string; databaseId: string },
 ): Promise<Response> {
   const auth = await apiCaller(request, env, scope, "data:read");
   const statuses = await databaseStub(env, scope).listPageApis(auth);
-  const base = `${url.origin}/v1/tenants/${encodeURIComponent(scope.tenantId)}/dbs/${encodeURIComponent(scope.databaseId)}/apis`;
+  const base = `${url.origin}/v1/orgs/${encodeURIComponent(scope.orgId)}/dbs/${encodeURIComponent(scope.databaseId)}/apis`;
   const apis: PageApiStatus[] = statuses.map((s) => ({
     ...s,
     connectUrl: s.auth === "oauth2" ? `${base}/${encodeURIComponent(s.id)}/connect` : null,
@@ -187,7 +187,7 @@ async function proxy(
   request: Request,
   env: Env,
   url: URL,
-  scope: { tenantId: string; databaseId: string },
+  scope: { orgId: string; databaseId: string },
   hostAndPath: string,
 ): Promise<Response> {
   const slash = hostAndPath.indexOf("/");
@@ -208,7 +208,7 @@ async function proxy(
 export async function callInstalledApi(
   env: Env,
   auth: AuthContext,
-  scope: { tenantId: string; databaseId: string },
+  scope: { orgId: string; databaseId: string },
   request: Request,
 ): Promise<Response> {
   const target = new URL(request.url);
@@ -255,7 +255,7 @@ async function startConnect(
   request: Request,
   env: Env,
   url: URL,
-  scope: { tenantId: string; databaseId: string },
+  scope: { orgId: string; databaseId: string },
   apiId: string,
 ): Promise<Response> {
   const { auth } = await resolveSiteViewer(env, request, scope);
@@ -327,7 +327,7 @@ async function finishConnect(request: Request, env: Env, url: URL): Promise<Resp
     const code = url.searchParams.get("code");
     if (!code) throw new FlamingoError("INVALID_QUERY", "The provider returned no authorization code.");
 
-    const scope = { tenantId: saved.tenantId, databaseId: saved.databaseId };
+    const scope = { orgId: saved.orgId, databaseId: saved.databaseId };
     const { auth } = await resolveSiteViewer(env, request, scope);
     assertConnectScope(auth);
     const db = databaseStub(env, scope);

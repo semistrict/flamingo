@@ -12,7 +12,7 @@ import {
 } from "@flamingo/protocol";
 import { FlamingoClient } from "./client.ts";
 import type { FlamingoCacheStorage } from "./cache.ts";
-import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type TenantHandle } from "./transport.ts";
+import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type OrgHandle } from "./transport.ts";
 
 /**
  * Cache adapter forwarding to the shell's scoped IndexedDB over the Cap'n Web `MessagePort`.
@@ -77,7 +77,7 @@ export class BridgeTransport implements FlamingoTransport {
     }
   }
 
-  withTenant<T>(_fn: (tenant: TenantHandle) => Promise<T>): Promise<T> {
+  withOrg<T>(_fn: (org: OrgHandle) => Promise<T>): Promise<T> {
     return Promise.reject(
       new FlamingoError(
         "FORBIDDEN_SCOPE",
@@ -169,7 +169,7 @@ function connectToShell(): MessagePort {
   const win = globalThis as unknown as Window;
   if (typeof win.parent === "undefined" || win.parent === win) {
     throw new FlamingoError("INVALID_QUERY", "createSiteClient() only works inside a hosted Flamingo page (flamingo:pages).", {
-      hint: "Outside hosted pages, use createClient({ url, tenantId, databaseId, getToken }).",
+      hint: "Outside hosted pages, use createClient({ url, orgId, databaseId, getToken }).",
     });
   }
   const channel = new MessageChannel();

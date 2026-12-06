@@ -7,6 +7,8 @@ import type {
   AuthContext,
   BatchOperation,
   CheckpointRecord,
+  CloneDatabaseInput,
+  ClonedDatabase,
   CreateDatabaseInput,
   DatabaseAgentInfo,
   DatabaseFolder,
@@ -47,11 +49,12 @@ export interface StagedAsset {
  * Node runtime implements the same interface.
  */
 export interface FlamingoBackend {
-  tenantOverview(auth: AuthContext): Promise<OrgOverview>;
+  orgOverview(auth: AuthContext): Promise<OrgOverview>;
   orgAuditLog(auth: AuthContext, input: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
   orgThemeGet(auth: AuthContext): Promise<ResolvedOrgTheme>;
   orgThemeSet(auth: AuthContext, input: { theme: OrgThemeInput | null }): Promise<ResolvedOrgTheme>;
   databaseCreate(auth: AuthContext, input: CreateDatabaseInput): Promise<DatabaseMeta>;
+  databaseClone(auth: AuthContext, input: CloneDatabaseInput): Promise<ClonedDatabase>;
   databaseRename(auth: AuthContext, input: { databaseId: string; name: string }): Promise<DatabaseMeta>;
   databaseSummary(auth: AuthContext, input: { databaseId: string }): Promise<DatabaseSummary>;
   databaseAuditLog(

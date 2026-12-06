@@ -13,16 +13,16 @@ import { readSitePreviewToken, sitePreviewCookieFrom } from "./preview-token.ts"
 export async function siteViewerAuth(
   env: Env,
   session: FlamingoSession | null,
-  scope: { tenantId: string; databaseId: string; sessionId?: string },
+  scope: { orgId: string; databaseId: string; sessionId?: string },
 ): Promise<AuthContext> {
   if (!session) {
     throw new FlamingoError("UNAUTHENTICATED", "Sign in as a member of this organization to access this site.", {
       hint: "Sign in at /auth/login or pass an Authorization: Bearer token for this organization.",
     });
   }
-  if (session.tenantId !== scope.tenantId) {
+  if (session.orgId !== scope.orgId) {
     throw new FlamingoError(
-      "TENANT_MISMATCH",
+      "ORG_MISMATCH",
       "Your active organization does not match this site's organization.",
       {
         hint: "Switch to the organization that owns this database in Flamingo Console, or sign in with an account in that organization.",
@@ -35,7 +35,7 @@ export async function siteViewerAuth(
 export async function resolveSitePreviewCookie(
   env: Env,
   rawToken: string | null | undefined,
-  scope: { tenantId: string; databaseId: string },
+  scope: { orgId: string; databaseId: string },
 ): Promise<{ auth: AuthContext; hideChrome: boolean } | null> {
   const preview = await readSitePreviewToken(env, rawToken, scope);
   if (!preview) return null;
@@ -51,7 +51,7 @@ export async function resolveSitePreviewCookie(
 export async function resolveSiteViewer(
   env: Env,
   request: Request,
-  scope: { tenantId: string; databaseId: string; sessionId?: string },
+  scope: { orgId: string; databaseId: string; sessionId?: string },
   options: { refresh: boolean } = { refresh: false },
 ): Promise<{ auth: AuthContext; session: FlamingoSession | null; setCookie: string[]; previewHideChrome?: boolean }> {
   const bearer = bearerTokenFrom(request);
@@ -106,7 +106,7 @@ export async function currentSiteAuth(env: Env, snapshot: AuthContext, databaseI
   if (snapshot.principalType === "service") {
     return { ...snapshot, dbRoles: [], session: null };
   }
-  const member = await env.MEMBER_DO.getByName(doNames.member(snapshot.tenantId, snapshot.uid)).getMemberContext();
+  const member = await env.MEMBER_DO.getByName(doNames.member(snapshot.orgId, snapshot.uid)).getMemberContext();
   if (!member) {
     throw new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization.");
   }
@@ -130,7 +130,7 @@ async function currentSession(
   memberRoles: string[],
   databaseId: string,
 ): Promise<AuthContext["session"]> {
-  const db = env.DATABASE_DO.getByName(doNames.database(snapshot.tenantId, databaseId));
+  const db = env.DATABASE_DO.getByName(doNames.database(snapshot.orgId, databaseId));
   const dbRoles = await db.getPrincipalRoles(snapshot.uid!);
   const isAdmin =
     snapshot.principalType === "service" ||

@@ -14,6 +14,8 @@ import {
   type AuditLogQueryResponse,
   type BatchOperation,
   type CheckpointRecord,
+  type CloneDatabaseInput,
+  type ClonedDatabase,
   type CreateDatabaseInput,
   type DatabaseFolder,
   type DatabaseMeta,
@@ -37,8 +39,8 @@ import {
   type RefOnDelete,
   type RulesTestInput,
   type SecurityAuditReport,
-  type TenantOverview,
-  type TenantRpcApi,
+  type OrgOverview,
+  type OrgRpcApi,
   type UsageReport,
   type VectorSearch,
 } from "@flamingo/protocol";
@@ -564,37 +566,40 @@ export class FlamingoClient {
     return this.transport.withDatabase((db) => db.verifyIdentity(identity, expected));
   }
 
-  readonly tenant = {
-    overview: (): Promise<TenantOverview> => this.transport.withTenant((tenant) => tenant.overview()),
+  readonly org = {
+    overview: (): Promise<OrgOverview> => this.transport.withOrg((org) => org.overview()),
     /** Create a database; `template` (featured slug or `orgId/databaseId`) copies a template into it. */
-    createDatabase: (input: CreateDatabaseInput): Promise<DatabaseMeta> => this.transport.withTenant((tenant) => tenant.createDatabase(input)),
-    listTemplates: (): Promise<DatabaseTemplateInfo[]> => this.transport.withTenant((tenant) => tenant.listTemplates()),
+    createDatabase: (input: CreateDatabaseInput): Promise<DatabaseMeta> => this.transport.withOrg((org) => org.createDatabase(input)),
+    /** Copy a database you develop into a new one in this organization (rules, documents, files, extensions). */
+    cloneDatabase: (input: CloneDatabaseInput): Promise<ClonedDatabase> =>
+      this.transport.withOrg((org) => org.cloneDatabase(input)),
+    listTemplates: (): Promise<DatabaseTemplateInfo[]> => this.transport.withOrg((org) => org.listTemplates()),
     deleteDatabase: (input: {
       databaseId: string;
       confirmDatabaseId: string;
     }): Promise<{ deleted: true; databaseId: string }> =>
-      this.transport.withTenant((tenant) => tenant.deleteDatabase(input)),
+      this.transport.withOrg((org) => org.deleteDatabase(input)),
     renameDatabase: (input: { databaseId: string; name: string }): Promise<DatabaseMeta> =>
-      this.transport.withTenant((tenant) => tenant.renameDatabase(input)),
+      this.transport.withOrg((org) => org.renameDatabase(input)),
     databaseSummary: (databaseId: string): Promise<DatabaseSummary> =>
-      this.transport.withTenant((tenant) => tenant.databaseSummary({ databaseId })),
+      this.transport.withOrg((org) => org.databaseSummary({ databaseId })),
     createFolder: (input: { name: string }): Promise<DatabaseFolder> =>
-      this.transport.withTenant((tenant) => tenant.createFolder(input)),
+      this.transport.withOrg((org) => org.createFolder(input)),
     renameFolder: (input: { folderId: string; name: string }): Promise<DatabaseFolder> =>
-      this.transport.withTenant((tenant) => tenant.renameFolder(input)),
+      this.transport.withOrg((org) => org.renameFolder(input)),
     deleteFolder: (input: { folderId: string }): Promise<{ deleted: true; folderId: string }> =>
-      this.transport.withTenant((tenant) => tenant.deleteFolder(input)),
+      this.transport.withOrg((org) => org.deleteFolder(input)),
     moveDatabase: (input: { databaseId: string; folderId: string | null }): Promise<DatabaseMeta> =>
-      this.transport.withTenant((tenant) => tenant.moveDatabase(input)),
+      this.transport.withOrg((org) => org.moveDatabase(input)),
     moveDatabases: (input: {
       databaseIds: string[];
       folderId: string | null;
     }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> =>
-      this.transport.withTenant((tenant) => tenant.moveDatabases(input)),
+      this.transport.withOrg((org) => org.moveDatabases(input)),
     auditLog: (input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> =>
-      this.transport.withTenant((tenant) => tenant.auditLog(input)),
+      this.transport.withOrg((org) => org.auditLog(input)),
     usageReport: (databaseId?: string): Promise<UsageReport> =>
-      this.transport.withTenant((tenant) => tenant.usageReport(databaseId ? { databaseId } : undefined)),
+      this.transport.withOrg((org) => org.usageReport(databaseId ? { databaseId } : undefined)),
   };
 
   readonly admin = {

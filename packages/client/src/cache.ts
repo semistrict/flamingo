@@ -63,14 +63,14 @@ function idbTx(tx: IDBTransaction): Promise<void> {
   });
 }
 
-/** Direct browser IndexedDB cache partitioned by `(apiOrigin, tenantId, databaseId, viewerScope)`. */
+/** Direct browser IndexedDB cache partitioned by `(apiOrigin, orgId, databaseId, viewerScope)`. */
 export class IndexedDBCacheStorage implements FlamingoCacheStorage {
   private readonly scope: string;
   private dbPromise: Promise<IDBDatabase | null> | null = null;
   private broken = false;
 
-  constructor(apiOrigin: string, tenantId: string, databaseId: string, viewerScope: string) {
-    this.scope = `${apiOrigin}\0${tenantId}\0${databaseId}\0${viewerScope}`;
+  constructor(apiOrigin: string, orgId: string, databaseId: string, viewerScope: string) {
+    this.scope = `${apiOrigin}\0${orgId}\0${databaseId}\0${viewerScope}`;
   }
 
   private fullKey(key: string): string {

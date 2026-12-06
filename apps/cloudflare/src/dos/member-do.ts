@@ -2,10 +2,11 @@ import { DurableObject } from "cloudflare:workers";
 import type { MemberContext, PrincipalType } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { preserveFlamingoErrors } from "./rpc-errors.ts";
+import { renameColumn } from "./sql-schema.ts";
 
 export interface MemberRecord {
   memberId: string;
-  tenantId: string;
+  orgId: string;
   principalId: string;
   principalType: PrincipalType;
   roles: string[];
@@ -17,18 +18,20 @@ export interface MemberRecord {
 }
 
 /**
- * Per-(Tenant, Principal) SQLite Durable Object (`mem:<tenantId>:<principalId>`).
- * Models tenant membership for both human Users and first-class Agents, holding
- * tenant-level roles, database grants, and per-principal op attribution/caps.
+ * Per-(Org, Principal) SQLite Durable Object (`mem:<orgId>:<principalId>`).
+ * Models org membership for both human Users and first-class Agents, holding
+ * org-level roles, database grants, and per-principal op attribution/caps.
  */
 export class MemberDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
+      // The member's org was first stored as `tenant_id`.
+      renameColumn(this.ctx.storage.sql, "_member_meta", "tenant_id", "org_id");
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS _member_meta (
           member_id TEXT PRIMARY KEY,
-          tenant_id TEXT NOT NULL,
+          org_id TEXT NOT NULL,
           principal_id TEXT NOT NULL,
           principal_type TEXT NOT NULL,
           roles_json TEXT NOT NULL,
@@ -43,21 +46,21 @@ export class MemberDO extends DurableObject<Env> {
   }
 
   async upsertMember(input: {
-    tenantId: string;
+    orgId: string;
     principalId: string;
     principalType: PrincipalType;
     roles?: string[];
     dbGrants?: string[];
     opsQuotaLimit?: number | null;
   }): Promise<MemberRecord> {
-    const memberId = `mem_${input.tenantId}:${input.principalId}`;
+    const memberId = `mem_${input.orgId}:${input.principalId}`;
     const now = new Date().toISOString();
 
     return this.ctx.storage.transactionSync(() => {
       const existing = this.ctx.storage.sql
         .exec<{
           member_id: string;
-          tenant_id: string;
+          org_id: string;
           principal_id: string;
           principal_type: string;
           roles_json: string;
@@ -73,10 +76,10 @@ export class MemberDO extends DurableObject<Env> {
         const dbGrants = input.dbGrants ?? ["*"];
         this.ctx.storage.sql.exec(
           `INSERT INTO _member_meta
-           (member_id, tenant_id, principal_id, principal_type, roles_json, db_grants_json, ops_quota_limit, ops_used, created_at, updated_at)
+           (member_id, org_id, principal_id, principal_type, roles_json, db_grants_json, ops_quota_limit, ops_used, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
           memberId,
-          input.tenantId,
+          input.orgId,
           input.principalId,
           input.principalType,
           JSON.stringify(roles),
@@ -87,7 +90,7 @@ export class MemberDO extends DurableObject<Env> {
         );
         return {
           memberId,
-          tenantId: input.tenantId,
+          orgId: input.orgId,
           principalId: input.principalId,
           principalType: input.principalType,
           roles,
@@ -115,7 +118,7 @@ export class MemberDO extends DurableObject<Env> {
       );
       return {
         memberId: existing.member_id,
-        tenantId: existing.tenant_id,
+        orgId: existing.org_id,
         principalId: existing.principal_id,
         principalType: existing.principal_type as PrincipalType,
         roles,
@@ -132,7 +135,7 @@ export class MemberDO extends DurableObject<Env> {
     const row = this.ctx.storage.sql
       .exec<{
         member_id: string;
-        tenant_id: string;
+        org_id: string;
         principal_id: string;
         principal_type: string;
         roles_json: string;
@@ -146,7 +149,7 @@ export class MemberDO extends DurableObject<Env> {
     if (!row) return null;
     return {
       memberId: row.member_id,
-      tenantId: row.tenant_id,
+      orgId: row.org_id,
       principalId: row.principal_id,
       principalType: row.principal_type as PrincipalType,
       roles: JSON.parse(row.roles_json) as string[],
