@@ -642,18 +642,18 @@ export function DatabaseInspector({
 
       {/* Full-width Studio Top Header */}
       <header className="sticky top-0 z-30 border-b border-border bg-background/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-5 py-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:gap-3 sm:px-5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-2.5">
             <Button variant="outline" size="sm" render={<Link to="/" />}>
               <ArrowLeft className="size-3.5" />
               <span>Console</span>
             </Button>
             <span className="text-muted-foreground/40">/</span>
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <span className="text-lg" aria-hidden="true">
                 🦩
               </span>
-              <h1 className="text-base font-bold tracking-tight">{db.name}</h1>
+              <h1 className="truncate text-base font-bold tracking-tight">{db.name}</h1>
               <Badge variant="outline" className="hidden font-mono text-[11px] sm:inline-flex">
                 {db.id}
               </Badge>
@@ -713,7 +713,7 @@ export function DatabaseInspector({
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-5 py-4">
+      <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col px-4 py-4 sm:px-5">
         <Tabs defaultValue="records" className="flex flex-1 flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <TabsList className="flex-wrap">
@@ -753,7 +753,7 @@ export function DatabaseInspector({
           <TabsContent value="records" className="flex flex-1 flex-col">
             <div className="grid flex-1 overflow-hidden rounded-xl border border-border bg-card/90 shadow-sm lg:min-h-[calc(100vh-170px)] lg:grid-cols-[220px_320px_1fr]">
               {/* Pane 1: Collections */}
-              <aside className="flex flex-col border-b border-border bg-background/40 lg:border-r lg:border-b-0">
+              <aside className="flex max-h-56 flex-col border-b border-border bg-background/40 lg:max-h-none lg:border-r lg:border-b-0">
                 <div className="flex items-center justify-between border-b border-border/80 px-3.5 py-2.5">
                   <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                     Collections
@@ -848,7 +848,7 @@ export function DatabaseInspector({
               </aside>
 
               {/* Pane 2: Documents List */}
-              <section className="flex flex-col border-b border-border bg-background/20 lg:border-r lg:border-b-0">
+              <section className="flex max-h-72 flex-col border-b border-border bg-background/20 lg:max-h-none lg:border-r lg:border-b-0">
                 <div className="space-y-2 border-b border-border/80 px-3 py-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate font-mono text-xs font-semibold text-foreground">
@@ -864,7 +864,7 @@ export function DatabaseInspector({
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Filter documents…"
-                      className="h-7.5 pl-8 text-xs"
+                      className="h-9 pl-8 sm:h-7.5 sm:text-xs"
                     />
                   </div>
                 </div>
@@ -1004,20 +1004,20 @@ export function DatabaseInspector({
 
                     {/* Document Body */}
                     {detailMode === "fields" ? (
-                      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+                      <div className="flex-1 space-y-4 overflow-y-auto p-3.5 sm:p-4">
                         {selectedParsedData ? (
-                          <div className="overflow-hidden rounded-lg border border-border/80 bg-background/50">
+                          <div className="overflow-x-auto rounded-lg border border-border/80 bg-background/50">
                             <table className="w-full text-xs">
                               <thead>
                                 <tr className="border-b border-border/80 bg-background/80 text-left text-[11px] text-muted-foreground uppercase">
-                                  <th className="w-44 px-3 py-2 font-medium">Field</th>
+                                  <th className="w-28 px-3 py-2 font-medium sm:w-44">Field</th>
                                   <th className="px-3 py-2 font-medium">Value</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-border/60">
                                 {Object.entries(selectedParsedData).map(([field, value]) => (
                                   <tr key={field} className="align-top hover:bg-muted/25">
-                                    <td className="px-3 py-2.5 font-mono font-medium text-pink-200">
+                                    <td className="px-3 py-2.5 font-mono font-medium break-words text-pink-200">
                                       {field}
                                     </td>
                                     <td className="min-w-0 px-3 py-2.5">

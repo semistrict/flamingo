@@ -27,7 +27,7 @@ const STYLE = `
   .bar {
     height: 40px;
     width: 100%;
-    padding: 0 14px;
+    padding: 0 max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -166,7 +166,7 @@ const STYLE = `
     top: 34px;
     right: 0;
     min-width: 220px;
-    max-width: 290px;
+    max-width: min(290px, calc(100vw - 24px));
     background: #141624;
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 10px;
@@ -213,6 +213,26 @@ const STYLE = `
     font-size: 11px;
     color: #8b90ad;
     white-space: nowrap;
+  }
+  @media (max-width: 520px) {
+    .bar {
+      padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+      gap: 8px;
+    }
+    .brand {
+      padding: 4px 6px;
+    }
+    .brand-text {
+      display: none;
+    }
+    .db-pill {
+      max-width: 150px;
+      padding: 4px 8px;
+    }
+    .presence-btn {
+      gap: 6px;
+      padding: 4px 8px;
+    }
   }
 `;
 
@@ -261,7 +281,7 @@ export function mountChrome(opts: { databaseName: string; databaseId: string; re
   const brand = el("a", "brand");
   brand.href = "/";
   brand.title = "Back to Flamingo Console";
-  brand.append(el("span", "brand-icon", "🦩"), el("span", undefined, "Flamingo"));
+  brand.append(el("span", "brand-icon", "🦩"), el("span", "brand-text", "Flamingo"));
   const dbPill = el("a", "db-pill", opts.databaseName);
   dbPill.href = `/databases/${encodeURIComponent(opts.databaseId)}`;
   dbPill.title = `Inspect database: ${opts.databaseName} (${opts.databaseId})`;

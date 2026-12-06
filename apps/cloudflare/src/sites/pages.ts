@@ -121,10 +121,10 @@ function renderShell(config: ShellConfig, sandboxUrl: string): string {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${title}</title>
 <style>
-html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; }
+html, body { margin: 0; height: 100%; height: 100dvh; overflow: hidden; background: ${config.chrome ? "#0f101a" : "#fff"}; }
 #${SITE_FRAME_ELEMENT_ID} {
   position: fixed; left: 0; right: 0; bottom: 0; top: var(--flamingo-chrome-height, 0px);
   width: 100%; height: calc(100% - var(--flamingo-chrome-height, 0px)); border: 0; display: block;

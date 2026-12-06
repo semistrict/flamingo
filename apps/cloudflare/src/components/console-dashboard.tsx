@@ -658,10 +658,10 @@ export function ConsoleDashboard({
         <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
       )}
 
-      <div className="mx-auto max-w-5xl px-5 pt-7 pb-20">
+      <div className="mx-auto max-w-5xl px-4 pt-6 pb-20 sm:px-5 sm:pt-7">
         {/* Header */}
-        <header className="mb-7 flex flex-wrap items-center justify-between gap-4 border-b border-border pb-5">
-          <div className="flex flex-wrap items-center gap-2.5">
+        <header className="mb-7 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-5 sm:gap-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <span className="text-xl" aria-hidden="true">
               🦩
             </span>
@@ -670,14 +670,14 @@ export function ConsoleDashboard({
               type="button"
               onClick={() => setActiveTab("org")}
               title="Manage Organization & Members"
-              className="inline-flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/15 px-2.5 py-0.5 text-xs font-medium text-pink-200 transition-colors hover:bg-primary/25"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-primary/35 bg-primary/15 px-2.5 py-0.5 text-xs font-medium text-pink-200 transition-colors hover:bg-primary/25"
             >
-              <Building2 className="size-3" />
-              <span>{initialOverview.name}</span>
+              <Building2 className="size-3 shrink-0" />
+              <span className="truncate">{initialOverview.name}</span>
             </button>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-sm text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+            <span className="max-w-[200px] truncate text-sm text-muted-foreground">
               {session.name ?? session.username ?? session.bouncerSub}
             </span>
             <Button variant="outline" size="sm" render={<Link to="/docs" />}>
@@ -721,7 +721,7 @@ export function ConsoleDashboard({
             </CardHeader>
             <CardContent className="space-y-1.5 text-sm text-muted-foreground">
               <div className="flex flex-wrap items-center gap-2">
-                <span>
+                <span className="min-w-0 break-all">
                   Org ID:{" "}
                   <code className="font-mono text-xs text-foreground">
                     {initialOverview.orgId}
@@ -730,20 +730,20 @@ export function ConsoleDashboard({
                 <CopyButton value={initialOverview.orgId} label="Copy" />
               </div>
               {session.orgName && (
-                <div>
+                <div className="break-words">
                   Bouncer Org: <strong className="text-foreground">{session.orgName}</strong>{" "}
                   {session.bouncerOrgId && (
-                    <code className="font-mono text-xs text-muted-foreground">
+                    <code className="font-mono text-xs break-all text-muted-foreground">
                       ({session.bouncerOrgId})
                     </code>
                   )}
                 </div>
               )}
-              <div>
+              <div className="break-all">
                 User ID:{" "}
                 <code className="font-mono text-xs text-foreground">{session.userId}</code>
               </div>
-              <div>
+              <div className="break-all">
                 Bouncer Sub:{" "}
                 <code className="font-mono text-xs text-foreground">{session.bouncerSub}</code>
               </div>
@@ -798,12 +798,12 @@ export function ConsoleDashboard({
                   />
                 </div>
               </div>
-              <div className="text-xs">
+              <div className="text-xs break-words">
                 MCP Auth: <strong className="text-foreground">Bouncer OAuth 2.1</strong> (DCR,
                 CIMD &amp; static clients via{" "}
-                <code className="font-mono text-foreground">{bouncerIssuer}</code>)
+                <code className="font-mono break-all text-foreground">{bouncerIssuer}</code>)
               </div>
-              <div className="text-xs">
+              <div className="text-xs break-all">
                 RPC URL: <code className="font-mono text-foreground">{origin}/rpc</code>
               </div>
               <div className="pt-0.5 text-xs">
@@ -871,7 +871,7 @@ export function ConsoleDashboard({
                       placeholder="New org name (e.g. Acme Engineering)"
                       required
                       disabled={creatingOrg}
-                      className="max-w-xs"
+                      className="w-full sm:max-w-xs"
                     />
                     <Button type="submit" disabled={creatingOrg}>
                       {creatingOrg ? (
@@ -997,7 +997,7 @@ export function ConsoleDashboard({
                               placeholder="coworker@company.com"
                               required
                               disabled={sendingInvite}
-                              className="min-w-48 flex-1"
+                              className="min-w-0 flex-1 basis-44"
                             />
                             <select
                               value={inviteRole}
@@ -1005,7 +1005,7 @@ export function ConsoleDashboard({
                                 setInviteRole(e.target.value === "admin" ? "admin" : "member")
                               }
                               disabled={sendingInvite}
-                              className="h-9 rounded-lg border border-input bg-background/80 px-2.5 text-sm text-foreground"
+                              className="h-9 rounded-lg border border-input bg-background/80 px-2.5 text-base text-foreground sm:text-sm"
                             >
                               <option value="member">member</option>
                               <option value="admin">admin</option>
@@ -1178,7 +1178,7 @@ export function ConsoleDashboard({
                     aria-label="Database name"
                     required={!selectedTemplate}
                     disabled={creatingDb}
-                    className="max-w-xs"
+                    className="w-full sm:max-w-xs"
                   />
                   {templates.length > 0 && (
                     <select
@@ -1186,7 +1186,7 @@ export function ConsoleDashboard({
                       value={dbTemplate}
                       onChange={(e) => setDbTemplate(e.target.value)}
                       disabled={creatingDb}
-                      className="h-9 max-w-xs rounded-lg border border-input bg-background/80 px-2.5 text-sm text-foreground"
+                      className="h-9 w-full max-w-full rounded-lg border border-input bg-background/80 px-2.5 text-base text-foreground sm:w-auto sm:max-w-xs sm:text-sm"
                     >
                       <option value="">Empty database</option>
                       {templates.map((t) => (
@@ -1367,7 +1367,7 @@ export function ConsoleDashboard({
                         placeholder="pi-agent"
                         required
                         disabled={creatingAgent}
-                        className="min-w-44 flex-1"
+                        className="min-w-0 flex-1 basis-44"
                       />
                       <Button type="submit" disabled={creatingAgent}>
                         {creatingAgent ? (

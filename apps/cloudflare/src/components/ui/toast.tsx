@@ -18,7 +18,7 @@ function ToastViewport() {
   const { toasts } = ToastPrimitive.useToastManager();
   return (
     <ToastPrimitive.Portal>
-      <ToastPrimitive.Viewport className="fixed right-5 bottom-5 z-50 flex w-[min(92vw,380px)] flex-col gap-2 outline-none">
+      <ToastPrimitive.Viewport className="fixed right-4 bottom-4 z-50 flex w-[min(92vw,380px)] flex-col gap-2 pb-[env(safe-area-inset-bottom)] outline-none sm:right-5 sm:bottom-5">
         {toasts.map((toast) => {
           const isError = toast.type === "error";
           return (

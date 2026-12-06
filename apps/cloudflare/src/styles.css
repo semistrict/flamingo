@@ -60,17 +60,24 @@
     @apply border-border outline-ring/50;
   }
 
+  html {
+    -webkit-text-size-adjust: 100%;
+    overflow-x: clip;
+  }
+
   html,
   body {
     @apply bg-background text-foreground antialiased;
     font-family: var(--font-sans);
     min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: clip;
     background-image: radial-gradient(
       1100px 540px at 50% -12%,
       color-mix(in oklch, var(--primary) 16%, transparent),
       transparent
     );
-    background-attachment: fixed;
+    background-repeat: no-repeat;
   }
 
   button:not(:disabled),

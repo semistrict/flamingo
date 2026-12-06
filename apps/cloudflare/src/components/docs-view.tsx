@@ -5,10 +5,13 @@ import {
   ArrowRight,
   BookOpen,
   Bot,
+  ChevronDown,
   FileText,
+  Menu,
   Search,
   Sparkles,
   Users,
+  X,
 } from "lucide-react";
 import { DOC_PAGES, type DocPage } from "@/docs-bundle.ts";
 import { extractTocHeadings, MarkdownRenderer } from "@/components/markdown-renderer.tsx";
@@ -40,6 +43,7 @@ interface DocsShellProps {
 
 function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) {
   const [filter, setFilter] = useState("");
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const filteredPages = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -53,12 +57,15 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
   }, [filter]);
 
   const sections = useMemo(() => groupPages(filteredPages), [filteredPages]);
+  const activePageTitle = activeSlug
+    ? (DOC_PAGES.find((p) => p.slug === activeSlug)?.title ?? "Guides")
+    : "Documentation Home";
 
   return (
     <div className="flex min-h-screen flex-col">
       {/* Top Docs Header */}
       <header className="sticky top-0 z-30 border-b border-border bg-background/90 backdrop-blur">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-5 py-3">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:gap-3 sm:px-5">
           <div className="flex items-center gap-2.5">
             <Link
               to="/"
@@ -78,7 +85,7 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
             </Link>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             {rawUrl && (
               <Button variant="outline" size="sm" render={<a href={rawUrl} />}>
                 <FileText className="size-3.5" />
@@ -98,16 +105,47 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
       </header>
 
       {/* 3-Column Docs Body */}
-      <div className="mx-auto grid w-full max-w-[1440px] flex-1 grid-cols-1 gap-8 px-5 py-7 lg:grid-cols-[250px_minmax(0,1fr)] xl:grid-cols-[250px_minmax(0,1fr)_220px]">
-        {/* Left Navigation Sidebar */}
-        <aside className="lg:sticky lg:top-[68px] lg:h-[calc(100vh-88px)] lg:overflow-y-auto lg:pr-2">
+      <div className="mx-auto grid w-full max-w-[1440px] flex-1 grid-cols-1 gap-5 px-4 py-5 sm:px-5 sm:py-7 lg:grid-cols-[250px_minmax(0,1fr)] lg:gap-8 xl:grid-cols-[250px_minmax(0,1fr)_220px]">
+        {/* Mobile Collapsible Docs Nav Toggle */}
+        <div className="lg:hidden">
+          <button
+            type="button"
+            aria-expanded={mobileNavOpen}
+            onClick={() => setMobileNavOpen((open) => !open)}
+            className="flex w-full items-center justify-between gap-2 rounded-xl border border-border bg-card/85 px-3.5 py-2.5 text-left text-xs font-medium text-foreground transition-colors hover:border-primary/40"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {mobileNavOpen ? (
+                <X className="size-4 shrink-0 text-primary" />
+              ) : (
+                <Menu className="size-4 shrink-0 text-primary" />
+              )}
+              <span className="truncate">{activePageTitle}</span>
+            </span>
+            <span className="flex shrink-0 items-center gap-1 text-muted-foreground">
+              <span>{mobileNavOpen ? "Close" : `Guides (${DOC_PAGES.length})`}</span>
+              <ChevronDown
+                className={`size-3.5 transition-transform ${mobileNavOpen ? "rotate-180" : ""}`}
+              />
+            </span>
+          </button>
+        </div>
+
+        {/* Left Navigation Sidebar (collapsible on mobile, sticky on lg+) */}
+        <aside
+          className={`${
+            mobileNavOpen
+              ? "block rounded-xl border border-border bg-card/80 p-3.5"
+              : "hidden"
+          } lg:sticky lg:top-[68px] lg:block lg:h-[calc(100vh-88px)] lg:overflow-y-auto lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:pr-2`}
+        >
           <div className="relative mb-4">
             <Search className="pointer-events-none absolute top-2.5 left-2.5 size-3.5 text-muted-foreground" />
             <Input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="Filter docs…"
-              className="h-8 pl-8 text-xs"
+              className="h-9 pl-8 sm:h-8 sm:text-xs"
             />
           </div>
 
@@ -115,6 +153,7 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
             <div>
               <Link
                 to="/docs"
+                onClick={() => setMobileNavOpen(false)}
                 className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   activeSlug === null
                     ? "bg-primary/15 text-pink-100 ring-1 ring-primary/35"
@@ -139,6 +178,7 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
                         key={p.slug}
                         to="/docs/$slug"
                         params={{ slug: p.slug }}
+                        onClick={() => setMobileNavOpen(false)}
                         className={`rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
                           active
                             ? "bg-primary/15 font-medium text-pink-100 ring-1 ring-primary/35"
@@ -204,8 +244,10 @@ export function DocsIndexView() {
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card/70 px-3 py-2 text-xs">
             <Sparkles className="size-3.5 shrink-0 text-primary" />
             <span className="text-muted-foreground">MCP Endpoint:</span>
-            <code className="font-mono text-foreground">https://flamingo.semistrict.com/mcp</code>
-            <div className="ml-auto">
+            <code className="min-w-0 font-mono break-all text-foreground">
+              https://flamingo.semistrict.com/mcp
+            </code>
+            <div className="ml-auto shrink-0">
               <CopyButton value="https://flamingo.semistrict.com/mcp" label="Copy URL" />
             </div>
           </div>

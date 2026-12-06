@@ -354,7 +354,7 @@ function CodeEditor({ value, onChange, errorLines, reveal, className }: CodeEdit
   return (
     <div
       className={cn(
-        "flex h-[30rem] overflow-hidden rounded-lg border border-input bg-background/85 font-mono text-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40",
+        "flex h-[20rem] overflow-hidden rounded-lg border border-input bg-background/85 font-mono text-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40 sm:h-[30rem]",
         className,
       )}
       style={{ lineHeight: `${LINE_HEIGHT_PX}px` }}
@@ -576,7 +576,7 @@ function buildTestInput(form: PlaygroundForm, source: string): Parsed<RulesTestI
 }
 
 const SELECT_CLASS =
-  "h-8 rounded-lg border border-input bg-background/80 px-2 text-xs text-foreground focus-visible:border-ring focus-visible:outline-none";
+  "h-9 rounded-lg border border-input bg-background/80 px-2 text-base text-foreground focus-visible:border-ring focus-visible:outline-none sm:h-8 sm:text-xs";
 
 function RulesPlayground({
   databaseId,

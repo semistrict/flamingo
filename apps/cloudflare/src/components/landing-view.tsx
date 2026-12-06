@@ -25,8 +25,8 @@ export function LandingView({ origin, bouncerIssuer }: LandingViewProps) {
         <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
       )}
 
-      <div className="mx-auto max-w-5xl px-5 pt-7 pb-16">
-        <header className="mb-8 flex flex-wrap items-center justify-between gap-4 border-b border-border pb-5">
+      <div className="mx-auto max-w-5xl px-4 pt-6 pb-16 sm:px-5 sm:pt-7">
+        <header className="mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-5 sm:gap-4">
           <div className="flex items-center gap-2.5 text-lg font-bold tracking-tight">
             <span className="text-xl" aria-hidden="true">
               🦩
@@ -34,7 +34,7 @@ export function LandingView({ origin, bouncerIssuer }: LandingViewProps) {
             <span>Flamingo</span>
             <Badge>Cloudflare 4-DO</Badge>
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
             <Button variant="outline" render={<Link to="/docs" />}>
               <BookOpen className="size-4" />
               <span>Docs</span>
@@ -67,9 +67,12 @@ export function LandingView({ origin, bouncerIssuer }: LandingViewProps) {
           </div>
         </header>
 
-        <Card className="mb-5 border-border/90 bg-card/90 p-7">
+        <Card className="mb-5 border-border/90 bg-card/90 p-5 sm:p-7">
           <div className="space-y-4">
-            <Badge variant="outline" className="w-fit border-primary/35 text-pink-200">
+            <Badge
+              variant="outline"
+              className="max-w-full w-fit border-primary/35 whitespace-normal leading-snug text-pink-200"
+            >
               TanStack Start · SQLite Durable Objects · Cap&apos;n Web · MCP OAuth 2.1
             </Badge>
             <h1 className="max-w-2xl text-3xl font-bold tracking-tight text-foreground sm:text-4xl">

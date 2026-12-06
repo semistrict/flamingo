@@ -78,7 +78,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key}
-          className="rounded border border-border/70 bg-muted/80 px-1.5 py-0.5 font-mono text-[0.84em] text-pink-200"
+          className="rounded border border-border/70 bg-muted/80 px-1.5 py-0.5 font-mono text-[0.84em] break-words text-pink-200"
         >
           {match[1]}
         </code>,
@@ -241,7 +241,7 @@ export function MarkdownRenderer({ markdown }: { markdown: string }) {
           <h1
             key={key}
             id={id}
-            className="mb-4 scroll-mt-20 text-3xl font-bold tracking-tight text-foreground sm:text-4xl"
+            className="mb-4 scroll-mt-28 text-2xl font-bold tracking-tight break-words text-foreground sm:text-4xl lg:scroll-mt-20"
           >
             {renderInline(rawText, key)}
           </h1>,
@@ -251,7 +251,7 @@ export function MarkdownRenderer({ markdown }: { markdown: string }) {
           <h2
             key={key}
             id={id}
-            className="group mt-10 mb-3 scroll-mt-20 border-b border-border/70 pb-2 text-xl font-semibold tracking-tight text-foreground"
+            className="group mt-10 mb-3 scroll-mt-28 border-b border-border/70 pb-2 text-lg font-semibold tracking-tight break-words text-foreground sm:text-xl lg:scroll-mt-20"
           >
             <a href={`#${id}`} className="hover:text-primary">
               {renderInline(rawText, key)}
@@ -266,7 +266,7 @@ export function MarkdownRenderer({ markdown }: { markdown: string }) {
           <h3
             key={key}
             id={id}
-            className="group mt-7 mb-2.5 scroll-mt-20 text-base font-semibold tracking-tight text-foreground"
+            className="group mt-7 mb-2.5 scroll-mt-28 text-base font-semibold tracking-tight break-words text-foreground lg:scroll-mt-20"
           >
             <a href={`#${id}`} className="hover:text-primary">
               {renderInline(rawText, key)}
@@ -281,7 +281,7 @@ export function MarkdownRenderer({ markdown }: { markdown: string }) {
           <h4
             key={key}
             id={id}
-            className="mt-5 mb-2 scroll-mt-20 text-sm font-semibold text-foreground"
+            className="mt-5 mb-2 scroll-mt-28 text-sm font-semibold break-words text-foreground lg:scroll-mt-20"
           >
             {renderInline(rawText, key)}
           </h4>,

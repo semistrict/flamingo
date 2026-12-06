@@ -37,17 +37,17 @@ function OAuthAuthorizePage() {
               <span aria-hidden="true">🦩</span>
               <span>Authorize Flamingo MCP</span>
             </CardTitle>
-            <CardDescription className="leading-relaxed">
+            <CardDescription className="leading-relaxed break-words">
               Client{" "}
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-foreground">
                 {data.clientId}
               </code>{" "}
               requests access to organization{" "}
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-foreground">
                 {data.orgId || "(your org)"}
               </code>{" "}
               with scopes{" "}
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-foreground">
                 {data.scope}
               </code>
               .
