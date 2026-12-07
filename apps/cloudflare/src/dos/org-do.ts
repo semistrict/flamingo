@@ -45,7 +45,7 @@ import {
 } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
-import { preserveFlamingoErrors } from "./entry-points.ts";
+import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
 import {
   databaseKeyHolder,
@@ -167,7 +167,7 @@ export class OrgDO extends DurableObject<Env> {
       scheduleRewraps: (at) => this.scheduleAlarm(at),
       database: (databaseId) => databaseKeyHolder(env, this.getMetaOrThrow().org_id, databaseId),
     });
-    ctx.blockConcurrencyWhile(async () => {
+    setUpDurableObject(ctx, async () => {
       // One transaction, so the one-time renames and their data rewrite land together.
       this.ctx.storage.transactionSync(() => {
         // Organizations were first called tenants; storage written then is renamed once.

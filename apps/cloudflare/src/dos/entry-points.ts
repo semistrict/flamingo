@@ -6,8 +6,9 @@ import { FlamingoError } from "@flamingo/protocol";
  * calls (`fetch`, `alarm`, `webSocket*`). Wrapping a class here gives every entry the same
  * treatment, so a method added later cannot forget it:
  *
- * - `prepare` runs before each entry (never before the methods an entry calls in turn), e.g. to
- *   make keys usable before the entry's synchronous storage transactions;
+ * - `prepare` runs before each entry (never before the methods an entry calls in turn, nor in the
+ *   constructor's setup: {@link setUpDurableObject}), e.g. to make keys usable before the entry's
+ *   synchronous storage transactions;
  * - a thrown `FlamingoError` crosses Workers RPC as its canonical envelope (RPC methods only).
  */
 
@@ -36,6 +37,17 @@ export interface EntryPointOptions<T> {
   unprepared?: Iterable<string>;
   /** What a runtime handler does instead when `prepare` fails (by default it throws). */
   onPrepareFailed?: Partial<Record<RuntimeHandler, (object: T, args: readonly unknown[], err: unknown) => unknown>>;
+}
+
+/**
+ * Run a Durable Object's one-time setup from its constructor, under `blockConcurrencyWhile` (the
+ * only place it may be used). Every method of a class given to {@link defineEntryPoints} counts as
+ * an entry when called from outside one, and the constructor is outside every entry: its setup
+ * runs here as if inside one, so the methods it calls run as they are, synchronously, before any
+ * entry (an entry's `prepare` would otherwise defer them past the setup, e.g. until keys load).
+ */
+export function setUpDurableObject(ctx: DurableObjectState, setup: () => Promise<void>): void {
+  void ctx.blockConcurrencyWhile(() => insideCall.run(true, setup));
 }
 
 /** Wrap every entry of a Durable Object class (see the module comment). */

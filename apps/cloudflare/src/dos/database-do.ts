@@ -168,7 +168,7 @@ import type { Env } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import { jsonError } from "../http.ts";
 import { listOrgExtensions } from "../extensions.ts";
-import { defineEntryPoints } from "./entry-points.ts";
+import { defineEntryPoints, setUpDurableObject } from "./entry-points.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
 import { DatabaseKeyring, KEY_TABLES_SQL, LEGACY_KEY_ID } from "./database-keyring.ts";
@@ -658,7 +658,7 @@ export class DatabaseDO extends DurableObject<Env> {
         .whereSync("collection_path = ?", [RESERVED_APIS_COLLECTION], { orderBy: "path" })
         .map((record) => this.hydrateLiveParticipants(record)),
     );
-    ctx.blockConcurrencyWhile(async () => {
+    setUpDurableObject(ctx, async () => {
       this.ctx.storage.sql.exec(KEY_TABLES_SQL);
       this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
       this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
