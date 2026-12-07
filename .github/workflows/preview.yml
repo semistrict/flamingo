@@ -5,6 +5,8 @@ name: Preview
 # Preview is deleted when the pull request closes. A Preview has Durable Object namespaces of its
 # own (kept across the pull request's pushes), the flamingo-assets-preview R2 bucket and its own
 # secrets (the PREVIEW_* repository secrets): never production's. See docs/architecture.md.
+# Cloudflare is reached with a token of its own (PREVIEW_CLOUDFLARE_API_TOKEN: Workers Scripts
+# Write, Workers R2 Storage Read); production's token stays in the production environment.
 # Pull requests from forks get no Preview: they cannot use this repository's secrets.
 on:
   pull_request:
@@ -54,7 +56,7 @@ jobs:
         id: deploy
         working-directory: apps/cloudflare
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PREVIEW_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           SESSION_SECRET: ${{ secrets.PREVIEW_SESSION_SECRET }}
           SECRETS_KEY: ${{ secrets.PREVIEW_SECRETS_KEY }}
@@ -120,7 +122,7 @@ jobs:
       - name: Delete Preview
         working-directory: apps/cloudflare
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PREVIEW_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if output="$(pnpm exec cf previews delete "$PREVIEW_NAME" --worker flamingo --force 2>&1)"; then
