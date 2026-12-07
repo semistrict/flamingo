@@ -43,16 +43,25 @@ import type { MetaAccess } from "./database-key-material.ts";
  * is still the one in use (the copy is simply rewritten next time), after it the queue still
  * holds the old object's deletion.
  *
- * **Invariant: an object that the rows of a restorable checkpoint can name is never deleted.** A
- * point-in-time rollback restores the database's rows but not object storage, so deleting such an
- * object would leave a restored row naming nothing. Re-encryption keeps it by its checkpoints: a
- * checkpoint taken before re-encryption completed is not restorable
- * (`DataEncryption.assertRestorableSync`), and the objects it deletes (the plaintext originals,
- * and an upload that landed under a name its file has left) are named only by such checkpoints.
- * A site preview lives in the organization's records, which a database rollback does not restore,
- * so replacing it never matters here. Known exception, older than encryption: asset GC deletes an
- * orphaned file's object after its grace period, although a checkpoint from when a record still
- * referenced it can restore that row.
+ * **Invariant: an object that a record of a restorable checkpoint can reference is never deleted.**
+ * A point-in-time rollback (back `RESTORE_WINDOW_MS` at most, `restore-window.ts`) restores the database's rows
+ * but not object storage, so deleting such an object would leave a restored record referencing
+ * a file with nothing behind it. Every way an object goes keeps to it:
+ *
+ * - **Orphaned files** (no record references them any longer) keep their row and object for the
+ *   whole restore window after their last reference went (asset GC): every checkpoint from when a
+ *   record referenced the file is older than that by then, and no longer restorable.
+ * - **Files never committed to a record** (an expired upload intent, a small upload never
+ *   referenced, a multipart upload its client aborted, an upload whose file moved or expired while
+ *   it was stored) are not restorable content: a checkpoint can hold their row, but no record of
+ *   it references them, so they go once they expire or are given up.
+ * - **Objects re-encryption replaces** (the plaintext originals, after a grace period for URLs
+ *   issued earlier) are named only by checkpoints taken before re-encryption completed, which are
+ *   not restorable (`DataEncryption.assertRestorableSync`).
+ * - **The site preview** lives in the organization's records, which a database rollback does not
+ *   restore, so replacing or dropping it never matters here.
+ * - **Purging a database** (it is being deleted) deletes its checkpoints with it: nothing can roll
+ *   it back afterwards.
  */
 
 export const OBJECT_TABLES_SQL = `
@@ -462,16 +471,23 @@ export class DatabaseObjects {
 
   /**
    * An upload through the Worker stored the file's bytes at `objectKey` and is about to be
-   * acknowledged: record it, if the file still has its object there. Returns whether it does.
+   * acknowledged: record it, with the SHA-256 the Worker computed of those bytes, if the file still
+   * has its object there. Returns whether it does.
    *
    * Re-encryption reads a file's object and switches the file over later, in another transaction.
    * A file awaiting its upload has no object to copy, so it is switched to an empty encrypted
    * name. This mark is what tells that switch that bytes arrived in between, so it never leaves
    * an acknowledged upload behind under the old name (see `#reencrypt`).
    */
-  noteUploadedSync(assetId: string, objectKey: string): boolean {
+  noteUploadedSync(assetId: string, objectKey: string, sha256: string): boolean {
     return (
-      this.#sql.exec("UPDATE _assets SET uploaded_at = ? WHERE id = ? AND object_key = ?", Date.now(), assetId, objectKey).rowsWritten > 0
+      this.#sql.exec(
+        "UPDATE _assets SET uploaded_at = ?, sha256 = ? WHERE id = ? AND object_key = ?",
+        Date.now(),
+        sha256,
+        assetId,
+        objectKey,
+      ).rowsWritten > 0
     );
   }
 
@@ -498,7 +514,7 @@ export class DatabaseObjects {
         )
         .toArray()[0];
       if (current?.object_key !== row.object_key || current.object_key_id !== null) {
-        // The file was deleted or changed meanwhile: the copy is not needed.
+        // The file was deleted or changed meanwhile: the copy is not needed (no row ever named it).
         this.queueDeleteSync(target.ref.objectKey, Date.now());
         return true;
       }
@@ -507,6 +523,8 @@ export class DatabaseObjects {
       // its only bytes are under the old name: switching now would lose them.
       if (!source?.body && (current.status !== "staging" || current.uploaded_at !== null)) return false;
       this.#sql.exec("UPDATE _assets SET object_key = ?, object_key_id = ? WHERE id = ?", target.ref.objectKey, target.keyId, row.id);
+      // Safe to delete after the grace period although checkpoints name it: only checkpoints taken
+      // before re-encryption completed do, and those are not restorable (see the invariant above).
       this.queueDeleteSync(row.object_key, Date.now() + grace);
       // A multipart upload in flight wrote to the old (plaintext) name: it is aborted, its client told to upload again.
       this.uploads.moveSync(row.id);

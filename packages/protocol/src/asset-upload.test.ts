@@ -55,6 +55,24 @@ describe("uploadIntentBody", () => {
     expect(server.aborted.size).toBe(0);
   });
 
+  it("retries a part whose storage failed (the server's retryable error), and never one the server refused for its size", async () => {
+    const envelope = (status: number, code: string, reason: string) =>
+      Response.json({ error: { code, message: reason, retryable: status >= 500, details: { reason }, hint: "" } }, { status });
+    const server = createFakeUploadServer({ partBytes: PART });
+    const bytes = file(3 * PART);
+    const intent = server.multipartIntent(bytes.byteLength);
+    server.failNext(isPart(2), () => envelope(500, "INTERNAL_ERROR", "storage_failed"), 2);
+    await uploadIntentBody(intent, bytes, { fetch: server.fetch, ...noDelay });
+    expect(server.files.get(intent.assetId)).toEqual(bytes);
+    expect(server.aborted.size).toBe(0);
+
+    const refused = createFakeUploadServer({ partBytes: PART });
+    const other = refused.multipartIntent(bytes.byteLength);
+    refused.failNext(isPart(2), () => envelope(400, "INVALID_QUERY", "part_size_mismatch"));
+    await expect(uploadIntentBody(other, bytes, { fetch: refused.fetch, ...noDelay })).rejects.toMatchObject({ code: "INVALID_QUERY" });
+    expect(refused.requests.filter((r) => r.endsWith("/2"))).toHaveLength(1);
+  });
+
   it("aborts the upload when a part keeps failing, and throws why", async () => {
     const server = createFakeUploadServer({ partBytes: PART });
     const intent = server.multipartIntent(5 * PART);
@@ -108,8 +126,10 @@ describe("uploadIntentBody", () => {
     const single = server.singleIntent(100);
     await uploadIntentBody(single, file(100), { fetch: server.fetch });
     expect(server.files.get(single.assetId)).toEqual(file(100));
-    // A deduplicated file has nothing to upload.
-    await uploadIntentBody({ assetId: "ast_dup", status: "deduplicated" }, file(100), { fetch: server.fetch });
-    expect(server.requests.filter((r) => r.includes("ast_dup"))).toEqual([]);
+    // Every intent describes an upload: one that does not is an error, never a silent success.
+    await expect(uploadIntentBody({ assetId: "ast_none", status: "staging" }, file(100), { fetch: server.fetch })).rejects.toMatchObject({
+      code: "ASSET_NOT_UPLOADED",
+    });
+    expect(server.requests.filter((r) => r.includes("ast_none"))).toEqual([]);
   });
 });

@@ -19,6 +19,7 @@ import {
   PREVIEW_DEVICE_PRESETS,
   QueryWhereSchema,
   RESERVED_PAGES_COLLECTION,
+  RESTORE_WINDOW_DAYS,
   RulesTestInputSchema,
   VectorSearchSchema,
 } from "@flamingo/protocol";
@@ -396,7 +397,7 @@ export const FLAMINGO_COMMANDS = [
     name: "database_rollback",
     title: "Rollback to Checkpoint",
     description:
-      "Restore a DatabaseDO to a previously captured PITR checkpoint bookmark: its documents, rules, roles and other SQLite state, but not the files in object storage. A file whose last reference was removed after the checkpoint has its object deleted an hour later, so a rollback past that restores the reference without the file (downloads answer NOT_FOUND). A database that encrypts its data with its organization's own key refuses checkpoints taken before it started encrypting, or before it finished re-encrypting what it held (they would restore its data unencrypted, or name files deleted since).",
+      `Restore a DatabaseDO to a previously captured PITR checkpoint bookmark, taken at most ${RESTORE_WINDOW_DAYS} days ago: its documents, rules, roles and other SQLite state. Files are not rolled back, and need not be: a file no record references any longer is kept for those ${RESTORE_WINDOW_DAYS} days, so the files restored records reference are still there. A database that encrypts its data with its organization's own key refuses checkpoints taken before it started encrypting, or before it finished re-encrypting what it held (they would restore its data unencrypted, or name files deleted since).`,
     requiredScopes: ["db:manage"],
     input: z.object({
       databaseId,
@@ -597,7 +598,6 @@ export const FLAMINGO_COMMANDS = [
       filename: z.string().min(1),
       mimeType: z.string().min(1),
       sizeBytes: z.number().int().positive().optional(),
-      sha256: z.string().optional(),
       contentBase64: z.string().optional(),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -608,7 +608,7 @@ export const FLAMINGO_COMMANDS = [
     name: "assets_edit",
     title: "Partial Edit Text Asset (Find/Replace)",
     description:
-      "Atomically apply one or more exact find/replace edits to a text-based $asset field on a record (uploads/deduplicates the new R2 object and updates the record's $asset pointer in one step).",
+      "Atomically apply one or more exact find/replace edits to a text-based $asset field on a record (stores the edited text as a new file and updates the record's $asset pointer in one step).",
     requiredScopes: ["assets:write", "data:write"],
     input: z.object({
       databaseId,

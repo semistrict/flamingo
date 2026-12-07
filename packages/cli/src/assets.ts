@@ -66,8 +66,8 @@ export interface UploadBytesResult {
   filename: string;
   mimeType: string;
   sizeBytes: number;
+  /** The SHA-256 (hex) of the local file, computed here as it was read. */
   sha256: string;
-  deduplicated?: boolean;
 }
 
 /**
@@ -106,17 +106,9 @@ export async function uploadAsset(
     filename: input.filename,
     mimeType,
     sizeBytes,
-    sha256,
   })) as AssetIntentResponse;
   await uploadIntentBody(intent, input.body, { filename: input.filename, ...(input.fetch ? { fetch: input.fetch } : {}) });
-  return {
-    assetId: intent.assetId,
-    filename: input.filename,
-    mimeType,
-    sizeBytes,
-    sha256,
-    ...(intent.status === "deduplicated" ? { deduplicated: true } : {}),
-  };
+  return { assetId: intent.assetId, filename: input.filename, mimeType, sizeBytes, sha256 };
 }
 
 /** The SHA-256 (hex) of the file's bytes, read as a stream. */
@@ -198,7 +190,8 @@ export interface ExpandedAssetField {
   filename?: string;
   mimeType?: string;
   sizeBytes?: number;
-  sha256?: string;
+  /** Computed by Flamingo from the stored bytes; `null` when it never had them in one piece (see `ExpandedAsset`). */
+  sha256?: string | null;
 }
 
 export function asExpandedAsset(value: unknown): ExpandedAssetField | undefined {

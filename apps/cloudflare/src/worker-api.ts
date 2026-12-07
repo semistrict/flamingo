@@ -13,8 +13,9 @@ import {
   type OrgThemeRecord,
   type OrgOverview,
 } from "@flamingo/protocol";
-import { timingSafeEqualStrings, type StoredObjectInfo } from "@flamingo/core";
+import { ObjectBodySizeError, sha256Hex, timingSafeEqualStrings, type StoredObjectInfo } from "@flamingo/core";
 import { assetStore } from "./asset-store.ts";
+import { sha256WhilePassing } from "./stream-digest.ts";
 import { serveStoredObject } from "./object-response.ts";
 import type { Env } from "./env.ts";
 import { bearerTokenFrom, isSameOriginRequest, jsonError } from "./http.ts";
@@ -74,7 +75,9 @@ import {
   readAssetPartToken,
   readAssetMultipartToken,
   notAwaitingUploadError,
-  partBodySizeError,
+  partSizeError,
+  bodySizeError,
+  storageFailedError,
   readAssetDownloadToken,
   readAssetUploadToken,
 } from "./asset-urls.ts";
@@ -1031,35 +1034,33 @@ export async function handleWorkerApiRequest(
       if (!payload) {
         throw new FlamingoError("UNAUTHENTICATED", "Asset upload link is invalid or expired.");
       }
+      const assetId = "assetId" in payload.target ? payload.target.assetId : undefined;
       const declared = declaredLength(request);
-      if (declared !== null && declared !== payload.size) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          `Expected ${payload.size} bytes for upload, received Content-Length ${request.headers.get("Content-Length")}.`,
-        );
-      }
+      if (declared !== null && declared !== payload.size) throw bodySizeError(assetId, payload.size, declared);
+      if (payload.size > 0 && !request.body) throw bodySizeError(assetId, payload.size, 0);
       // The owning database hands out where (and under which key) the file goes, while it awaits its upload.
-      if (payload.size > 0 && !request.body) {
-        throw new FlamingoError("INVALID_QUERY", `Expected ${payload.size} bytes for upload, received an empty body.`);
-      }
       const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
       const object = await database.assetObject(payload.target, "upload");
+      // The bytes pass through here in one piece, so their hash is computed (and recorded) as they do.
+      const body = payload.size === 0 || !request.body ? null : sha256WhilePassing(request.body);
       let stored: StoredObjectInfo | null;
       try {
         // A stream is stored only if it is exactly `size` bytes long, and only if the file has no
         // object yet: once uploaded, its bytes never change (the record may have committed, and
         // verified them, while this body streamed in).
-        stored = await assetStore(env).create(object.ref, payload.size === 0 || !request.body ? new Uint8Array(0) : request.body, {
+        stored = await assetStore(env).create(object.ref, body?.body ?? new Uint8Array(0), {
           contentType: object.contentType,
           sizeBytes: payload.size,
         });
-      } catch {
-        // A failed write stores nothing.
-        throw new FlamingoError("INVALID_QUERY", `Uploaded body did not match expected size (${payload.size} bytes).`);
+      } catch (err) {
+        // A failed write stores nothing: the body's length was wrong (the sender's mistake), or
+        // storage failed (the same request may be sent again).
+        if (err instanceof ObjectBodySizeError) throw bodySizeError(assetId, payload.size, err.receivedBytes);
+        throw storageFailedError(assetId, null, err);
       }
       if (!stored) throw notAwaitingUploadError();
       // The file may have moved to a new object while the body streamed in (re-encryption).
-      await database.assetUploadStored(payload.target, object.ref.objectKey);
+      await database.assetUploadStored(payload.target, object.ref.objectKey, body ? await body.sha256 : await sha256Hex(new Uint8Array(0)));
       return new Response(null, { status: 200, headers: { ...corsHeaders, ETag: stored.httpEtag } });
     }
 
@@ -1075,7 +1076,7 @@ export async function handleWorkerApiRequest(
       const part = { partNumber: payload.partNumber, sizeBytes: payload.size };
       const declared = declaredLength(request);
       if ((declared !== null && declared !== payload.size) || !request.body) {
-        throw partBodySizeError(payload.assetId, payload.partNumber, payload.size, declared ?? 0);
+        throw partSizeError(payload.assetId, payload.partNumber, payload.size, declared ?? 0);
       }
       const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
       // The owning database hands out where (and under which key) the part goes, while the file awaits this upload.
@@ -1084,9 +1085,11 @@ export async function handleWorkerApiRequest(
       try {
         // Stored only if exactly the part's size (sending a part again replaces it).
         stored = await assetStore(env).uploadPart(where.ref, where.storageUploadId, payload.partNumber, request.body, payload.size);
-      } catch {
-        // A failed write stores nothing.
-        throw partBodySizeError(payload.assetId, payload.partNumber, payload.size, null);
+      } catch (err) {
+        // A failed write stores nothing: the part's length was wrong (the sender's mistake), or
+        // storage failed, and the client sends that part again (every accepted part is kept).
+        if (err instanceof ObjectBodySizeError) throw partSizeError(payload.assetId, payload.partNumber, payload.size, err.receivedBytes);
+        throw storageFailedError(payload.assetId, payload.partNumber, err);
       }
       // Recorded only while the upload is still open (it may have completed or moved meanwhile).
       await database.assetUploadPartStored(target, { ...part, etag: stored?.etag ?? null });

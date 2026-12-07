@@ -38,11 +38,16 @@ const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_ATTEMPTS = 3;
 const defaultRetryDelay = (retry: number) => 250 * 2 ** (retry - 1);
 
-/** Upload `body` as `intent` says; nothing to do for a deduplicated file. */
+/** Upload `body` as `intent` says. */
 export async function uploadIntentBody(intent: AssetIntentResponse, body: UploadBody, options: IntentUploadOptions = {}): Promise<void> {
   const totalBytes = sizeOf(body);
   if (intent.multipart) return uploadParts(intent.multipart, body, totalBytes, options);
-  if (!intent.uploadUrl) return;
+  if (!intent.uploadUrl) {
+    throw new FlamingoError("ASSET_NOT_UPLOADED", `The upload intent for ${label(options)} has neither an uploadUrl nor a multipart upload.`, {
+      details: { assetId: intent.assetId },
+      hint: "Create a new upload intent (assets_upload with sizeBytes).",
+    });
+  }
   const fetchFn = options.fetch ?? globalThis.fetch;
   const url = intent.uploadUrl;
   await send(options, `Uploading ${label(options)}`, (signal) =>

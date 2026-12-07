@@ -637,7 +637,6 @@ export const editInspectorAsset = createServerFn({ method: "POST" })
           mimeType: string;
           sizeBytes: number;
           replacements: number;
-          deduplicated: boolean;
         }
       | { ok: false; error: string }
     > => {
@@ -661,7 +660,6 @@ export const editInspectorAsset = createServerFn({ method: "POST" })
           mimeType: res.mimeType,
           sizeBytes: res.sizeBytes,
           replacements: res.replacements,
-          deduplicated: res.deduplicated,
         };
       } catch (err) {
         return { ok: false, error: formatErr(err) };

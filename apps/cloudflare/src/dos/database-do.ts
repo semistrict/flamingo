@@ -62,6 +62,8 @@ import {
   PageLogBatchSchema,
   MAX_LOG_MESSAGE_LENGTH,
   MAX_PROXY_ASSET_BYTES,
+  RESTORE_WINDOW_DAYS,
+  RESTORE_WINDOW_MS,
   type StoredObjectRef,
   type PresenceViewer,
   type PageThemeMode,
@@ -398,8 +400,17 @@ export interface DatabaseInspectorOverview {
 
 const DEFAULT_LEASE_OPS = 5_000;
 const ASSET_STAGING_TTL_MS = 15 * 60 * 1000;
-const ASSET_ORPHAN_GRACE_MS = 60 * 60 * 1000;
+/**
+ * How long an orphaned file (no record references it any longer) keeps its row and object before
+ * asset GC removes them: the whole restore window, so rolling back to any checkpoint that can still
+ * be restored, from when a record referenced the file, brings back a file that is still there.
+ */
+const ASSET_ORPHAN_RETENTION_MS = RESTORE_WINDOW_MS;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+/** Files asset GC claims per run at most (a full batch runs it again at once). */
+const ASSET_GC_BATCH = 500;
+/** Set once `_assets.sha256` holds only hashes Flamingo computed (`forgetDeclaredHashesSync`). */
+const ASSET_HASHES_COMPUTED_META = "asset_sha256_computed_only";
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
 /** Usage events sent to the organization per flush (a full flush continues at once). */
 const USAGE_FLUSH_BATCH = 500;
@@ -729,7 +740,6 @@ export class DatabaseDO extends DurableObject<Env> {
           orphan_since INTEGER,
           created_at INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_assets_sha ON _assets (sha256, status);
         CREATE INDEX IF NOT EXISTS idx_assets_gc ON _assets (status, expires_at, orphan_since);
 
         CREATE TABLE IF NOT EXISTS _idempotency (
@@ -835,6 +845,7 @@ export class DatabaseDO extends DurableObject<Env> {
       addMissingColumns(this.ctx.storage.sql, COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, KEY_MATERIAL_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, OBJECT_COLUMN_MIGRATIONS);
+      this.forgetDeclaredHashesSync();
       this.ctx.storage.sql.exec(OBJECT_TABLES_SQL);
       this.ctx.storage.sql.exec(UPLOAD_TABLES_SQL);
       // The org this database belongs to was first stored as `tenant_id`.
@@ -865,6 +876,20 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /* ----------------------------- Metadata & Initialization ----------------------------- */
+
+  /**
+   * `_assets.sha256` holds only hashes Flamingo computed from the bytes (see `ExpandedAsset.sha256`).
+   * Earlier versions also stored the hash an upload intent declared, unchecked, and de-duplicated
+   * intents on it (through `idx_assets_sha`); no row tells such a value apart from a computed one,
+   * so every stored hash is forgotten once (a computed one is computed again with the file's next
+   * version). Schema setup: runs in the constructor.
+   */
+  private forgetDeclaredHashesSync(): void {
+    if (this.getMetaValue(ASSET_HASHES_COMPUTED_META) !== null) return;
+    this.ctx.storage.sql.exec("DROP INDEX IF EXISTS idx_assets_sha");
+    this.ctx.storage.sql.exec("UPDATE _assets SET sha256 = NULL WHERE sha256 IS NOT NULL");
+    this.setMetaValue(ASSET_HASHES_COMPUTED_META, "1");
+  }
 
   private getMetaValue(key: string): string | null {
     const row = this.ctx.storage.sql
@@ -1069,6 +1094,10 @@ export class DatabaseDO extends DurableObject<Env> {
     return { initialized: true, databaseId: input.databaseId };
   }
 
+  /**
+   * Delete everything the database holds (it is being deleted), its objects included. Its
+   * checkpoints go with it, so no rollback can bring back a record naming an object deleted here.
+   */
   async purgeAllData(): Promise<{ purged: true }> {
     const keys = [
       ...this.ctx.storage.sql
@@ -1076,6 +1105,8 @@ export class DatabaseDO extends DurableObject<Env> {
         .toArray()
         .map((r) => r.object_key),
       ...this.objects.queuedDeletesSync(),
+      // Aborted uploads still to clean up (their files' rows are gone).
+      ...this.objects.uploads.objectKeysSync(),
     ];
     await this.objects.uploads.abortAll();
     for (let i = 0; i < keys.length; i += 1000) await this.objects.store.delete(keys.slice(i, i + 1000));
@@ -2800,17 +2831,19 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /**
-   * For the Worker, once it has stored an upload where {@link assetObject} told it: confirm the file
-   * still has its object there. Re-encryption may have moved the file to a new, encrypted object
+   * For the Worker, once it has stored an upload where {@link assetObject} told it (`sha256`: of the
+   * bytes it stored, computed as they passed through): confirm the file still has its object there. Re-encryption may have moved the file to a new, encrypted object
    * while the upload ran (or the file expired): then nothing may stay under the old name, which no
    * file names (in an encrypting database it would be plaintext no migration ever reaches), and the
    * client is told to upload again.
    */
-  async assetUploadStored(target: AssetTarget, objectKey: string): Promise<void> {
+  async assetUploadStored(target: AssetTarget, objectKey: string, sha256: string): Promise<void> {
     this.getMetaOrThrow();
     const row = this.assetRowSync(target);
     // Recorded with the check: from here on re-encryption may not treat the file as having no bytes yet.
-    if (row && this.objects.noteUploadedSync(row.id, objectKey)) return;
+    if (row && this.objects.noteUploadedSync(row.id, objectKey, sha256)) return;
+    // No record references this object (its file still awaited its upload), so no checkpoint's
+    // record can either: it is not restorable content.
     if (!this.assetRowSync({ objectKey })) await this.objects.store.delete([objectKey]);
     throw uploadTargetMovedError("assetId" in target ? target.assetId : undefined);
   }
@@ -2869,19 +2902,7 @@ export class DatabaseDO extends DurableObject<Env> {
     this.objects.assertAcceptsSize(req.sizeBytes);
     await this.ensureQuota(meta, 1);
 
-    // Optional per-database SHA-256 deduplication (strictly scoped to this DatabaseDO)
-    if (req.sha256) {
-      const dup = this.ctx.storage.sql
-        .exec<{ id: string }>(
-          "SELECT id FROM _assets WHERE sha256 = ? AND status = 'committed' LIMIT 1",
-          req.sha256,
-        )
-        .toArray()[0];
-      if (dup) {
-        return { assetId: dup.id, status: "deduplicated" };
-      }
-    }
-
+    // Every intent is a new file with its own object: nothing is shared between files.
     const assetId = createId("asset");
     const object = await this.objects.newAsset(assetId);
     const intent = await this.objects.uploadIntent(assetId, object.ref, {
@@ -2899,7 +2920,8 @@ export class DatabaseDO extends DurableObject<Env> {
           filename: req.filename,
           mimeType: req.mimeType,
           sizeBytes: req.sizeBytes,
-          sha256: req.sha256 ?? null,
+          // Computed if the bytes pass through the Worker in one request (`assetUploadStored`).
+          sha256: null,
           // A multipart upload's URLs live longer: the file awaits its upload until they expire.
           expiresAt: Math.max(Date.now() + ASSET_STAGING_TTL_MS, intent.expiresAt),
         });
@@ -3039,7 +3061,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * Atomically apply partial find/replace edits to a text-based `$asset` field on a record,
-   * upload (or SHA-256 deduplicate) the new immutable R2 object, and swap `{ $asset }` on the
+   * store the edited text as a new file (its own immutable object), and swap `{ $asset }` on the
    * record with Security Rules authorization, version checking, ref-counting, and LiveQuery dispatch.
    */
   async editRecordAsset(
@@ -3126,33 +3148,14 @@ export class DatabaseDO extends DurableObject<Env> {
         `Edited asset (${newBytes.byteLength} bytes) exceeds the 10 MiB partial-edit limit.`,
       );
     }
-    const sha256 = await sha256Hex(newBytes);
-
-    // Deduplicate against an existing committed/verified asset with identical sha256 + mime_type
-    const dupRow = this.ctx.storage.sql
-      .exec<{ id: string }>(
-        `SELECT id FROM _assets
-         WHERE sha256 = ? AND mime_type = ? AND status IN ('committed', 'staged_verified')
-         LIMIT 1`,
-        sha256,
-        assetRow.mime_type,
-      )
-      .toArray()[0];
-
-    let newAssetId: string;
-    let deduplicated = false;
-    if (dupRow) {
-      newAssetId = dupRow.id;
-      deduplicated = true;
-    } else {
-      newAssetId = createId("asset");
-      await this.storeVerifiedAsset(hydrated, {
-        assetId: newAssetId,
-        filename: assetRow.filename,
-        mimeType: assetRow.mime_type,
-        bytes: newBytes,
-      });
-    }
+    // The edited text is a new file with its own object.
+    const newAssetId = createId("asset");
+    await this.storeVerifiedAsset(hydrated, {
+      assetId: newAssetId,
+      filename: assetRow.filename,
+      mimeType: assetRow.mime_type,
+      bytes: newBytes,
+    });
 
     const patch = buildAssetFieldUpdatePatch(existingRec.data, input.field, newAssetId);
     const updatedRecord = await this.updateRecord(auth, existingRec.path, patch, {
@@ -3169,7 +3172,6 @@ export class DatabaseDO extends DurableObject<Env> {
       mimeType: assetRow.mime_type,
       sizeBytes: newBytes.byteLength,
       replacements,
-      deduplicated,
     };
   }
 
@@ -3293,9 +3295,19 @@ export class DatabaseDO extends DurableObject<Env> {
           id,
         )
         .toArray()[0];
-      if (!row) continue;
+      // Verified before the transaction, and removed since: asset GC claimed it (its upload expired,
+      // or its retention as an orphan ended) while the write awaited storage.
+      if (!row) {
+        throw new FlamingoError("ASSET_NOT_UPLOADED", `Referenced asset '${id}' no longer exists (it expired, or was collected).`, {
+          details: { assetId: id },
+          hint: "Upload the file again and reference the new asset.",
+        });
+      }
       if (row.status === "staging") {
         this.chargeUsageSync(auth, "asset.ingress_bytes", row.size_bytes, false);
+        // Verified there (an interrupted completion may have left its upload looking open): no
+        // request may abort or change it any longer.
+        this.objects.uploads.removeSync([id]);
       }
       this.ctx.storage.sql.exec(
         "UPDATE _assets SET status = 'committed', ref_count = ref_count + 1, expires_at = NULL, orphan_since = NULL WHERE id = ?",
@@ -3315,7 +3327,7 @@ export class DatabaseDO extends DurableObject<Env> {
           now,
           id,
         );
-        this.scheduleTaskSync("asset_gc", now + ASSET_ORPHAN_GRACE_MS);
+        this.scheduleTaskSync("asset_gc", now + ASSET_ORPHAN_RETENTION_MS);
       } else {
         this.ctx.storage.sql.exec("UPDATE _assets SET ref_count = ? WHERE id = ?", nextCount, id);
       }
@@ -5068,14 +5080,21 @@ export class DatabaseDO extends DurableObject<Env> {
       );
     }
     const stored = this.ctx.storage.sql
-      .exec<{ bookmark: string; label: SqlStorageValue; snapshot_json: SqlStorageValue; encryption_state: CheckpointEncryption | null }>(
-        "SELECT bookmark, label, snapshot_json, encryption_state FROM _checkpoints WHERE checkpoint_id = ?",
+      .exec<{
+        bookmark: string;
+        label: SqlStorageValue;
+        snapshot_json: SqlStorageValue;
+        created_at: string;
+        encryption_state: CheckpointEncryption | null;
+      }>(
+        "SELECT bookmark, label, snapshot_json, created_at, encryption_state FROM _checkpoints WHERE checkpoint_id = ?",
         checkpointId,
       )
       .toArray()[0];
     if (!stored) {
       throw new FlamingoError("NOT_FOUND", `Checkpoint '${checkpointId}' not found.`);
     }
+    assertWithinRestoreWindow(checkpointId, stored.created_at, Date.now());
     // Both ways of restoring (the bookmark, the local snapshot) follow the same rule.
     this.dataEncryption.assertRestorableSync(checkpointId, stored.encryption_state);
     const row = {
@@ -6689,30 +6708,25 @@ export class DatabaseDO extends DurableObject<Env> {
     if (next !== null) this.scheduleTaskSync("idempotency_gc", next);
   }
 
+  /**
+   * Asset GC (alarm task): remove files whose upload intent expired without a record committing
+   * them (never referenced, so not restorable content), and orphaned files once the restore window
+   * has passed since their last reference went (no restorable checkpoint references them then).
+   *
+   * Each file is claimed before anything of it is deleted: one transaction decides, at that moment,
+   * which files are still collectable, removes their rows and queues their objects for deletion
+   * (`claimCollectableAssetsSync`). Storage is only touched afterwards, from the durable queue. A
+   * file a record references while GC waits on storage is no longer collectable when it is claimed,
+   * and keeps its bytes; a record referencing a file once it is claimed is refused (its row is gone).
+   */
   async runAssetGc(now = Date.now()): Promise<{ deletedAssets: number }> {
-    const expired = this.ctx.storage.sql
-      .exec<{ id: string; object_key: string }>(
-        `SELECT id, object_key FROM _assets
-         WHERE (status IN ('staging', 'staged_verified') AND expires_at IS NOT NULL AND expires_at <= ?)
-            OR (status = 'orphan' AND orphan_since IS NOT NULL AND orphan_since <= ?)`,
-        now,
-        now - ASSET_ORPHAN_GRACE_MS,
-      )
-      .toArray();
-
+    // What earlier runs, re-encryption and aborted uploads left to storage.
     await this.objects.drainDeletes(now);
-    if (expired.length > 0) {
-      // An upload left unfinished is aborted (its parts discarded); deleting and aborting need no key.
-      await this.objects.uploads.abortFor(expired.map((a) => a.id));
-      await this.objects.store.delete(expired.map((a) => a.object_key));
-      this.ctx.storage.transactionSync(() => {
-        for (const a of expired) {
-          this.ctx.storage.sql.exec("DELETE FROM _assets WHERE id = ?", a.id);
-        }
-        this.objects.uploads.removeSync(expired.map((a) => a.id));
-      });
-    }
-    // Come back when the next upload expires or the next orphan's grace period ends.
+    const claimed = this.ctx.storage.transactionSync(() => this.claimCollectableAssetsSync(now));
+    if (claimed > 0) await this.objects.drainDeletes(now);
+    // A full batch: more may be collectable now.
+    if (claimed === ASSET_GC_BATCH) this.scheduleTaskSync("asset_gc", now);
+    // Come back when the next upload expires or the next orphan's retention ends.
     const next = this.ctx.storage.sql
       .exec<{ at: number | null }>(
         `SELECT MIN(at) AS at FROM (
@@ -6720,11 +6734,38 @@ export class DatabaseDO extends DurableObject<Env> {
            UNION ALL
            SELECT orphan_since + ? AS at FROM _assets WHERE status = 'orphan' AND orphan_since IS NOT NULL
          )`,
-        ASSET_ORPHAN_GRACE_MS,
+        ASSET_ORPHAN_RETENTION_MS,
       )
       .one().at;
     if (next !== null) this.scheduleTaskSync("asset_gc", next);
-    return { deletedAssets: expired.length };
+    return { deletedAssets: claimed };
+  }
+
+  /**
+   * Claim the files collectable at `now` (at most {@link ASSET_GC_BATCH}; call in a transaction):
+   * remove their rows, and queue their objects for deletion (an unfinished upload's object through
+   * its abort, which aborts the storage upload first). Returns how many were claimed.
+   */
+  private claimCollectableAssetsSync(now: number): number {
+    const claimed = this.ctx.storage.sql
+      .exec<{ id: string; object_key: string }>(
+        `SELECT id, object_key FROM _assets
+         WHERE (status IN ('staging', 'staged_verified') AND expires_at IS NOT NULL AND expires_at <= ?)
+            OR (status = 'orphan' AND orphan_since IS NOT NULL AND orphan_since <= ?)
+         LIMIT ?`,
+        now,
+        now - ASSET_ORPHAN_RETENTION_MS,
+        ASSET_GC_BATCH,
+      )
+      .toArray();
+    if (claimed.length === 0) return 0;
+    const ids = claimed.map((a) => a.id);
+    const deletedByUploads = this.objects.uploads.abortSync(ids);
+    this.ctx.storage.sql.exec("DELETE FROM _assets WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
+    for (const a of claimed) {
+      if (!deletedByUploads.has(a.object_key)) this.objects.queueDeleteSync(a.object_key, now);
+    }
+    return claimed.length;
   }
 }
 
@@ -6740,6 +6781,23 @@ defineEntryPoints(DatabaseDO, {
     alarm: (db, _args, err) => DatabaseDO.alarmWithoutKeys(db, err),
   },
 });
+
+/**
+ * Refuse a checkpoint older than the restore window: the platform no longer holds its bookmark, and
+ * what must outlive a restorable checkpoint (an orphaned file's object, for one) is kept only that
+ * long, so restoring it (as the local snapshot fallback could) would name objects deleted since.
+ */
+function assertWithinRestoreWindow(checkpointId: string, createdAt: string, now: number): void {
+  if (now - Date.parse(createdAt) <= RESTORE_WINDOW_MS) return;
+  throw new FlamingoError(
+    "INVALID_QUERY",
+    `Checkpoint '${checkpointId}' was taken on ${createdAt}, more than ${RESTORE_WINDOW_DAYS} days ago; databases can be rolled back ${RESTORE_WINDOW_DAYS} days at most.`,
+    {
+      details: { checkpointId, createdAt, restoreWindowDays: RESTORE_WINDOW_DAYS, reason: "checkpoint_expired" },
+      hint: `Roll back to a checkpoint taken within the last ${RESTORE_WINDOW_DAYS} days, or write the documents you need back by hand.`,
+    },
+  );
+}
 
 function inferContentType(route: string): string {
   const lower = route.toLowerCase();
