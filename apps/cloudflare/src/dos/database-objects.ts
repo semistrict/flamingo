@@ -468,10 +468,26 @@ export class DatabaseObjects {
   }
 
   /**
+   * Before an upload in one request writes a file's object: a file still under its plaintext name
+   * is re-encrypted first, ahead of its turn in {@link migrateBatch}, so the upload is stored under
+   * the file's key like any other (upload URLs issued before the database encrypted its data stay
+   * valid, and nothing is ever written in plaintext through them).
+   */
+  async encryptBeforeUpload(assetId: string): Promise<void> {
+    const row = this.#sql
+      .exec<PlaintextFile>("SELECT id, object_key, status, mime_type FROM _assets WHERE id = ? AND object_key_id IS NULL", assetId)
+      .toArray()[0];
+    if (row) await this.#reencrypt(row);
+  }
+
+  /**
    * Copy one plaintext object to an encrypted one and switch its row over. Returns the bytes
    * copied; `"missing"` when the object is missing although the file is not awaiting its upload
    * (the row is then left as it is); or `"later"` when the file got its bytes while this ran
    * (the row is left as it is too, for the next pass to copy them).
+   *
+   * Two runs for one file may overlap (the migration's, and an upload's: {@link encryptBeforeUpload}).
+   * Both name the same encrypted object, so the one that finds the file switched leaves that object alone.
    */
   async #reencrypt(row: PlaintextFile): Promise<number | "missing" | "later"> {
     const source = await this.store.get({ objectKey: row.object_key, encryption: null });
@@ -490,8 +506,10 @@ export class DatabaseObjects {
         )
         .toArray()[0];
       if (current?.object_key !== row.object_key || current.object_key_id !== null) {
-        // The file was deleted or changed meanwhile: the copy is not needed (no row ever named it).
-        this.queueDeleteSync(target.ref.objectKey, Date.now());
+        // The file was deleted meanwhile (no row names the copy: it goes), or an overlapping run
+        // switched it to this very object, which is the file's own now (an upload may have stored
+        // its bytes there since) and stays.
+        if (current?.object_key !== target.ref.objectKey) this.queueDeleteSync(target.ref.objectKey, Date.now());
         return true;
       }
       // Nothing was copied because the file had no object when this read it. If an upload was

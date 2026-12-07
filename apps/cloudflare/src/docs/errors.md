@@ -36,7 +36,7 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | `INVALID_RULES` | 400 | No | Rules failed to compile on apply, or a `fullTextFields` entry lacks `unencrypted: true` (the diagnostic says what to add); `details.diagnostics` lists each problem (with its line and column for rules) |
 | `IDENTITY_FORGERY` | 403 | No | Tampered, forged, or transplanted `$identity` token |
 | `NOT_FOUND` | 404 | No | Document, database, asset, checkpoint, or doc slug does not exist |
-| `VERSION_CONFLICT` | 409 | Yes | `ifVersion` mismatch or duplicate document ID on `create`; or a file upload discarded because the file moved to encrypted storage while it was uploaded (`details.reason: "upload_target_moved"`: create a new upload intent) |
+| `VERSION_CONFLICT` | 409 | Yes | `ifVersion` mismatch or duplicate document ID on `create`; or a multipart upload discarded because the file moved to encrypted storage while it was uploaded (`details.reason: "upload_target_moved"`: create a new upload intent) |
 | `IDEMPOTENCY_CONFLICT` | 409 | No | Same `idempotencyKey` reused with a different request payload |
 | `REF_RESTRICTED` | 409 | No | Cannot delete a document referenced by another record with `$onDelete: "restrict"` |
 | `INVALID_QUERY` | 400 | No | Malformed path, query operator, or edit target; or a full-text `search` naming fields no `fullTextFields` entry declares (the hint says what to add); or a rollback to a checkpoint taken before the database's data was fully encrypted (`details.reason`) |

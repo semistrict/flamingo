@@ -638,16 +638,19 @@ describe("file encryption", () => {
     const [pending] = await assetRows(dbStub);
     await wakeUnderNewCode(dbStub);
 
-    // Re-encryption reads the file's object (none yet); the upload then lands under that name and is
-    // acknowledged, before re-encryption gets to switch the file to its encrypted object.
+    // The migration reads the file's object (none yet). The upload arrives then: it switches the
+    // file to its encrypted object itself and stores its bytes there, before the migration gets to
+    // its own switch, which must leave that object alone.
     type Internals = { objects: { store: R2AssetStore } };
     const uploads: number[] = [];
+    let raced = false;
     await runInDurableObject(dbStub, (instance) => {
       const store = (instance as unknown as Internals).objects.store;
       const get = store.get.bind(store);
       store.get = (async (ref, options) => {
         const read = await get(ref, options);
-        if (ref.objectKey === pending!.object_key && uploads.length === 0) {
+        if (ref.objectKey === pending!.object_key && !raced) {
+          raced = true;
           const put = await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body });
           uploads.push(put.status);
         }
@@ -656,6 +659,7 @@ describe("file encryption", () => {
     });
     await drainAlarms(dbStub);
     expect(uploads).toEqual([200]);
+    expect(await rawRead(pending!.object_key)).toBeNull();
 
     // The file kept its bytes: it was re-encrypted with them, and it commits and downloads.
     const [row] = await assetRows(dbStub);
@@ -676,21 +680,51 @@ describe("file encryption", () => {
     expect(await download(`${ORIGIN}/v1/assets/get/${token}`)).toMatchObject({ status: 200, text: `legacy ${CANARY}` });
   });
 
-  it("discards an upload whose file moved to an encrypted object while it streamed, and says to upload again", async () => {
+  it("stores an upload to a file not re-encrypted yet under the file's key, never in plaintext", async () => {
+    const org = await setupOrg("upload-before-switch");
+    const { dbStub } = await org.createDatabase("early");
+    const body = enc.encode(`early ${CANARY}`);
+    const intent = (await dbStub.createAssetIntent(org.owner, { filename: "f.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
+    await storeAsLegacy(dbStub);
+    await wakeUnderNewCode(dbStub);
+    // The upgrade has not reached the files (its alarm is the test's to run).
+    const [before] = await assetRows(dbStub);
+    expect(before).toMatchObject({ status: "staging", object_key_id: null });
+
+    const put = await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body });
+    expect(put.status).toBe(200);
+    const [after] = await assetRows(dbStub);
+    expect(after).toMatchObject({ status: "staging", object_key_id: await currentKeyId(dbStub) });
+    await expectUnreadableWithoutItsKey(after!.object_key);
+    expect(await rawRead(before!.object_key)).toBeNull();
+
+    // The rest of the upgrade leaves the file where the upload put it.
+    await drainAlarms(dbStub);
+    expect(await assetRows(dbStub)).toEqual([after]);
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "e" });
+    expect(await download(await downloadUrl(dbStub, org.owner, "files/e", "file"))).toMatchObject({ status: 200, text: `early ${CANARY}` });
+    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+  });
+
+  it("discards an upload whose file expired while it streamed, and says to create a new intent", async () => {
     const org = await setupOrg("upload-in-flight");
     const { databaseId, dbStub } = await org.createDatabase("in-flight");
     const body = enc.encode(`in flight ${CANARY}`);
     const intent = (await dbStub.createAssetIntent(org.owner, { filename: "f.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
-    await storeAsLegacy(dbStub);
     const [before] = await assetRows(dbStub);
-    await wakeUnderNewCode(dbStub);
 
-    // The migration runs (and moves the file awaiting its upload) while the body streams in. The
-    // write runs in the upload request's context, so it reaches the database through a stub made there.
+    // Asset GC collects the file (its upload window over) while the body streams in. The write runs
+    // in the upload request's context, so it reaches the database through a stub made there.
     const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
     const put = proto.put;
     proto.put = async function (this: R2Bucket, key: string, ...rest: unknown[]) {
-      if (key === before!.object_key) await drainAlarms(env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId)));
+      if (key === before!.object_key) {
+        const stub = env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId));
+        const expiry = await runInDurableObject(stub, (_i, state) =>
+          state.storage.sql.exec<{ expires_at: number }>("SELECT expires_at FROM _assets WHERE id = ?", intent.assetId).one().expires_at,
+        );
+        expect(await runAssetGc(stub, expiry)).toEqual({ deletedAssets: 1 });
+      }
       return (put as (...a: unknown[]) => Promise<R2Object>).call(this, key, ...rest);
     } as R2Bucket["put"];
     let res: { status: number; text: string };
@@ -701,14 +735,12 @@ describe("file encryption", () => {
       proto.put = put;
     }
     expect([res.status, (JSON.parse(res.text) as { error: unknown }).error]).toEqual([
-      409,
-      expect.objectContaining({ code: "VERSION_CONFLICT", details: { assetId: intent.assetId, reason: "upload_target_moved" }, hint: expect.stringContaining("new upload intent") }),
+      404,
+      expect.objectContaining({ code: "NOT_FOUND", hint: expect.stringContaining("new upload intent") }),
     ]);
-    // Nothing stays in plaintext; the file still awaits its upload, now under its key.
+    // Nothing of the upload stays in storage, and no file names it.
     expect(await rawRead(before!.object_key)).toBeNull();
-    const [after] = await assetRows(dbStub);
-    expect(after).toMatchObject({ status: "staging", object_key_id: expect.any(String) });
-    expect(await rawRead(after!.object_key)).toBeNull();
+    expect(await assetRows(dbStub)).toEqual([]);
   });
 
   it("keeps a file an earlier upload stored when a repeated upload of it fails", async () => {
@@ -751,12 +783,12 @@ describe("file encryption", () => {
       }
 
       // The same URL again, with other bytes of the same size: it passes the "awaiting its upload"
-      // check, and the record commits while its body streams in.
-      const [row] = await assetRows(dbStub);
+      // check, and the record commits during the request's first write of the file's object (the
+      // upload's body, or for the legacy file its re-encryption ahead of the upload).
       const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
       const put = proto.put;
       proto.put = async function (this: R2Bucket, key: string, ...rest: unknown[]) {
-        if (key === row!.object_key) {
+        if (key.includes(intent.assetId)) {
           proto.put = put;
           const stub = env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId));
           await stub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "r" });

@@ -2800,7 +2800,7 @@ export class DatabaseDO extends DurableObject<Env> {
     purpose: "read" | "upload",
   ): Promise<{ ref: StoredObjectRef; contentType: string; sizeBytes: number; cacheControl: string }> {
     this.getMetaOrThrow();
-    const row = this.assetRowSync(target);
+    let row = this.assetRowSync(target);
     if (purpose === "upload" && row?.status !== "staging") throw notAwaitingUploadError();
     if (!row) throw new FlamingoError("NOT_FOUND", "File not found.");
     if (purpose === "upload" && this.objects.uploads.hasUploadSync(row.id)) {
@@ -2808,6 +2808,13 @@ export class DatabaseDO extends DurableObject<Env> {
         details: { assetId: row.id },
         hint: "Upload each part to its URL in the intent's multipart description, then complete the upload.",
       });
+    }
+    if (purpose === "upload" && row.object_key_id === null) {
+      // A file from before the database encrypted its data, not re-encrypted yet: it is now, so
+      // the upload never stores plaintext.
+      await this.objects.encryptBeforeUpload(row.id);
+      row = this.assetRowSync({ assetId: row.id });
+      if (row?.status !== "staging") throw notAwaitingUploadError();
     }
     return {
       ref: await this.objects.ref(row),
@@ -2819,10 +2826,9 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * For the Worker, once it has stored an upload where {@link assetObject} told it (`sha256`: of the
-   * bytes it stored, computed as they passed through): confirm the file still has its object there. Re-encryption may have moved the file to a new, encrypted object
-   * while the upload ran (or the file expired): then nothing may stay under the old name, which no
-   * file names (it would be plaintext no migration ever reaches), and the
-   * client is told to upload again.
+   * bytes it stored, computed as they passed through): confirm the file still has its object there.
+   * The file may have expired while the upload ran, or moved to another object: then nothing may
+   * stay under the name the upload wrote, which no file names, and the client is told to upload again.
    */
   async assetUploadStored(target: AssetTarget, objectKey: string, sha256: string): Promise<void> {
     this.getMetaOrThrow();
@@ -2832,7 +2838,7 @@ export class DatabaseDO extends DurableObject<Env> {
     // No record references this object (its file still awaited its upload), so no checkpoint's
     // record can either: it is not restorable content.
     if (!this.assetRowSync({ objectKey })) await this.objects.store.delete([objectKey]);
-    throw uploadTargetMovedError("assetId" in target ? target.assetId : undefined);
+    throw row ? uploadTargetMovedError(row.id) : notAwaitingUploadError();
   }
 
   /**
@@ -3317,6 +3323,31 @@ export class DatabaseDO extends DurableObject<Env> {
         this.scheduleTaskSync("asset_gc", now + ASSET_ORPHAN_RETENTION_MS);
       } else {
         this.ctx.storage.sql.exec("UPDATE _assets SET ref_count = ? WHERE id = ?", nextCount, id);
+      }
+    }
+  }
+
+  /**
+   * Set every file's reference count from these documents, which replaced the database's without
+   * going through the writes that keep the counts (a snapshot restore). A file they reference is
+   * committed again, however long it was an orphan; one they no longer reference is an orphan from now.
+   */
+  private recountAssetReferencesSync(records: readonly PlainRecordRow[]): void {
+    const sql = this.ctx.storage.sql;
+    const counts = new Map<string, number>();
+    for (const record of records) {
+      for (const id of extractAssetIds(JSON.parse(record.data_json))) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const now = Date.now();
+    // Files awaiting their upload or commit have no references to count.
+    const files = sql.exec<{ id: string; status: string }>("SELECT id, status FROM _assets WHERE status IN ('committed', 'orphan')").toArray();
+    for (const file of files) {
+      const count = counts.get(file.id) ?? 0;
+      if (count > 0) {
+        sql.exec("UPDATE _assets SET status = 'committed', ref_count = ?, expires_at = NULL, orphan_since = NULL WHERE id = ?", count, file.id);
+      } else if (file.status === "committed") {
+        sql.exec("UPDATE _assets SET ref_count = 0, status = 'orphan', orphan_since = ? WHERE id = ?", now, file.id);
+        this.scheduleTaskSync("asset_gc", now + ASSET_ORPHAN_RETENTION_MS);
       }
     }
   }
@@ -5110,6 +5141,8 @@ export class DatabaseDO extends DurableObject<Env> {
         this.ctx.storage.sql.exec("DELETE FROM _db_roles");
 
         this.records.restoreSync(snap.records);
+        // Files are not in the snapshot (a bookmark restore brings their rows back with the documents).
+        this.recountAssetReferencesSync(snap.records);
         for (const ref of snap.refs) {
           this.ctx.storage.sql.exec(
             `INSERT INTO _refs (from_path, field_path, to_path, on_delete) VALUES (?, ?, ?, ?)`,

@@ -110,6 +110,35 @@ describe("files and the restore window", () => {
     expect(await env.ASSETS_BUCKET.head(orphaned.object_key)).toBeNull();
   });
 
+  it("counts each file's references again when a rollback restores documents from a snapshot", async () => {
+    const org = await setupOrg("recount");
+    const { databaseId, dbStub } = await org.createDatabase("recount");
+    const earlier = await proxyUpload(org, databaseId, "earlier.txt", "text/plain", "referenced at the checkpoint");
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: earlier } }, { id: "a" });
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: earlier } }, { id: "b" });
+    const checkpoint = await dbStub.createCheckpoint(org.owner, "both reference it");
+    await dbStub.deleteRecord(org.owner, "files/a");
+    await dbStub.deleteRecord(org.owner, "files/b");
+    const later = await proxyUpload(org, databaseId, "later.txt", "text/plain", "referenced only afterwards");
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: later } }, { id: "c" });
+    expect((await assetRow(dbStub, earlier))?.status).toBe("orphan");
+
+    const before = Date.now();
+    await expect(dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId)).resolves.toMatchObject({ restored: true });
+
+    // The record referencing the later file is gone: its restore window starts now.
+    const orphaned = (await assetRow(dbStub, later))!;
+    expect(orphaned.status).toBe("orphan");
+    expect(orphaned.orphan_since).toBeGreaterThanOrEqual(before);
+    // The restored records reference the earlier file again: it is never collected (only the
+    // later one is), and one record going leaves the other's reference.
+    expect(await assetRow(dbStub, earlier)).toMatchObject({ status: "committed", orphan_since: null });
+    expect(await runAssetGc(dbStub, Date.now() + 2 * RESTORE_WINDOW_MS)).toEqual({ deletedAssets: 1 });
+    await dbStub.deleteRecord(org.owner, "files/a");
+    expect((await assetRow(dbStub, earlier))?.status).toBe("committed");
+    expect(await (await SELF.fetch(await downloadUrl(dbStub, org.owner, "files/b"))).text()).toBe("referenced at the checkpoint");
+  });
+
   it(`refuses to roll back to a checkpoint older than ${RESTORE_WINDOW_DAYS} days`, async () => {
     const org = await setupOrg("expired-checkpoint");
     const { dbStub } = await org.createDatabase("expired");
