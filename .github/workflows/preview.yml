@@ -84,7 +84,11 @@ jobs:
           # cf prints the deployed Preview as one pretty-printed JSON object on stdout:
           # { "type": "preview", "preview_urls": [...], "deployment_urls": [...], ... }.
           result="$(awk '/^\{$/ { block = "" } { block = block $0 "\n" } /^\}$/ { last = block } END { printf "%s", last }' "$output_file")"
-          url="$(jq -er 'select(.type == "preview") | .preview_urls[0]' <<<"$result")"
+          url="$(jq -r 'select(.type == "preview") | .preview_urls[0] // empty' <<<"$result")"
+          if [[ -z "$url" ]]; then
+            echo "::error::The Preview deployed without a URL: the Worker's Preview URLs are off. A production deploy applies previewUrls from cloudflare.config.ts (or run \`cf workers triggers deploy\` from a production build)."
+            exit 1
+          fi
           deployment_url="$(jq -r '.deployment_urls[0] // empty' <<<"$result")"
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "deployment_url=$deployment_url" >> "$GITHUB_OUTPUT"
