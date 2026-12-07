@@ -18,6 +18,8 @@ import {
   renderSiteThemeHeadMarkup,
   resolveOrgTheme,
   resolveShellBackgroundCss,
+  SANDBOX_URL_IN_TEXT,
+  stripSandboxUrls,
 } from "./index.ts";
 
 describe("@flamingo/protocol", () => {
@@ -261,5 +263,15 @@ describe("@flamingo/protocol", () => {
     expect(typeof manifest.apis).toBe("object");
 
     expect(() => parseJsonc("{ /* unterminated", "bad.jsonc")).toThrow(/bad\.jsonc.*Unterminated/);
+  });
+
+  it("reduces sandbox URLs in log text to the route they name, also through the pattern's source", () => {
+    const stack = "TypeError: boom\n    at render (https://flamingo.test/sandbox/tok_1/app.js:42:10)\n    at main (/sandbox-ext/tok_2/:10:2)";
+    const stripped = "TypeError: boom\n    at render (/app.js:42:10)\n    at main (/:10:2)";
+    expect(stripSandboxUrls(stack)).toBe(stripped);
+    expect(stripSandboxUrls("no sandbox here: /sandboxes/x")).toBe("no sandbox here: /sandboxes/x");
+    // A page's injected script rebuilds the pattern from its source (see `injectSandboxBootstrap`).
+    const rebuilt = new RegExp(JSON.parse(JSON.stringify(SANDBOX_URL_IN_TEXT.source)) as string, "g");
+    expect(stack.replace(rebuilt, (_match, slash: string) => slash || "/")).toBe(stripped);
   });
 });

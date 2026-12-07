@@ -5,6 +5,7 @@ import {
   renderSiteThemeHeadMarkup,
   resolveOrgTheme,
   resolveShellBackgroundCss,
+  SANDBOX_URL_IN_TEXT,
   SITE_APPEARANCE_MESSAGE,
   SITE_LOCATION_MESSAGE,
   SITE_OPEN_LINK_MESSAGE,
@@ -371,8 +372,9 @@ export function injectSandboxBootstrap(
       return String(value);
     }
   };
-  const stripSandbox = (value) =>
-    String(value).replace(/(?:https?:\/\/[^/\s)'"]+)?\/sandbox(?:-ext)?\/[^/\s):'"]+(\/?)/g, (_m, slash) => slash || "/");
+  // Built from the pattern's source: a regex literal written here would lose its backslashes to this template.
+  const SANDBOX_URL = new RegExp(${JSON.stringify(SANDBOX_URL_IN_TEXT.source)}, "g");
+  const stripSandbox = (value) => String(value).replace(SANDBOX_URL, (_m, slash) => slash || "/");
   const log = (level, message, stack) =>
     send({ type: ${JSON.stringify(SITE_LOG_MESSAGE)}, entry: { level, message: stripSandbox(message).slice(0, ${MAX_LOG_MESSAGE_LENGTH}), route: route(), ...(stack ? { stack: stripSandbox(stack).slice(0, ${MAX_LOG_MESSAGE_LENGTH}) } : {}) } });
   for (const [method, level] of [["debug", "debug"], ["log", "info"], ["info", "info"], ["warn", "warn"], ["error", "error"]]) {

@@ -92,6 +92,7 @@ import {
   RulesTestInputSchema,
   type RulesTestResult,
   type SecurityAuditReport,
+  stripSandboxUrls,
   type UsageEvent,
   type UsageMetric,
 } from "@flamingo/protocol";
@@ -1805,14 +1806,12 @@ export class DatabaseDO extends DurableObject<Env> {
     if (!parsed.success) {
       throw new FlamingoError("INVALID_QUERY", `Invalid page log entries: ${parsed.error.issues[0]?.message ?? "malformed"}.`);
     }
-    const stripSandboxUrl = (text: string) =>
-      text.replace(/(?:https?:\/\/[^/\s)'"]+)?\/sandbox(?:-ext)?\/[^/\s):'"]+(\/?)/g, (_m, slash: string) => slash || "/");
     const actor = this.actorFromAuth(this.hydrateAuth(auth));
     return this.logs.appendPageEntries(
       auth.uid ?? actor.id ?? "anonymous",
       parsed.data.map((entry) => {
-        const cleanMsg = stripSandboxUrl(entry.message);
-        const cleanStack = entry.stack ? stripSandboxUrl(entry.stack).slice(0, MAX_LOG_MESSAGE_LENGTH) : undefined;
+        const cleanMsg = stripSandboxUrls(entry.message);
+        const cleanStack = entry.stack ? stripSandboxUrls(entry.stack).slice(0, MAX_LOG_MESSAGE_LENGTH) : undefined;
         return {
           level: entry.level,
           source: "page" as const,

@@ -39,6 +39,19 @@ export interface SitePageMessage {
 export function sandboxBaseOf(pathname: string): string | null {
   return /^\/sandbox\/[^/]+/.exec(pathname)?.[0] ?? null;
 }
+
+/**
+ * A sandbox URL in log text (`https://host/sandbox/<token>/app.js:42:10`, or an extension frame's
+ * `/sandbox-ext/<token>/`), up to and including the token: logs keep only the route after it
+ * (the token is a capability, and noise). The page's injected script builds its own from
+ * `.source`, so this is the only place the pattern is written.
+ */
+export const SANDBOX_URL_IN_TEXT = /(?:https?:\/\/[^/\s)'"]+)?\/sandbox(?:-ext)?\/[^/\s):'"]+(\/?)/g;
+
+/** `text` with every sandbox URL reduced to the route it names (`/app.js:42:10`, `/`). */
+export function stripSandboxUrls(text: string): string {
+  return text.replace(SANDBOX_URL_IN_TEXT, (_match, slash: string) => slash || "/");
+}
 /** Sent by the OAuth callback page to the window that opened it. */
 export const API_CONNECTED_MESSAGE = "flamingo:api-connected";
 
