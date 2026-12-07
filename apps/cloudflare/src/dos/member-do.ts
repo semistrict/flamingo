@@ -577,13 +577,19 @@ export class MemberDO extends DurableObject<Env> {
 
   async deletePreviewSession(
     sessionId: string,
-    opts?: { leaseId?: string; expectedVersion?: number },
+    opts?: { leaseId?: string; expectedVersion?: number; queueDisposal?: boolean },
   ): Promise<boolean> {
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
       const existing = this.ctx.storage.sql
-        .exec<{ session_id: string; lease_id: string | null; lease_expires_at: number | null; version: number }>(
-          "SELECT session_id, lease_id, lease_expires_at, version FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
+        .exec<{
+          session_id: string;
+          state_json: string;
+          lease_id: string | null;
+          lease_expires_at: number | null;
+          version: number;
+        }>(
+          "SELECT session_id, state_json, lease_id, lease_expires_at, version FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
           sessionId,
         )
         .toArray()[0];
@@ -602,6 +608,9 @@ export class MemberDO extends DurableObject<Env> {
             { retryable: true, hint: "Retry closing the preview session against its latest state." },
           );
         }
+      }
+      if (opts?.queueDisposal) {
+        this.enqueuePendingDisposalsSync([this.toDisposableHandle(this.assemblePreviewSessionSync(existing))], now);
       }
       this.deletePreviewSessionSync(sessionId);
       return true;

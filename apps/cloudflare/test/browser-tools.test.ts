@@ -1283,5 +1283,18 @@ describe("Playwright-MCP preview browser tools", () => {
         }
       })(),
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    // 8. Disappearing active tab in a multi-tab session atomically queues surviving context handles for disposal (#5241)
+    const nav2 = await service.navigate(ownerAuth, { databaseId, route: "/" });
+    await service.tabs(ownerAuth, { action: "new", sessionId: nav2.sessionId, databaseId, route: "/settings" });
+    const latestTab = fake.state().tabs[fake.state().tabs.length - 1]!;
+    latestTab.closed = true; // Active tab disappears externally while tab 0's BrowserContext is still live
+    await expect(service.snapshot(ownerAuth, { sessionId: nav2.sessionId })).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    const queuedAfterDisappear = await member.listPendingPreviewDisposals();
+    const queuedHandle = queuedAfterDisappear.find((h) => h.sessionId === nav2.sessionId);
+    expect(queuedHandle).toBeDefined();
+    expect(queuedHandle!.browserContextIds.length).toBeGreaterThanOrEqual(2);
   });
 });

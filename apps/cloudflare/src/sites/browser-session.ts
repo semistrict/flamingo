@@ -1269,7 +1269,11 @@ export class PreviewBrowserService {
       } catch (err) {
         if (isPermanentSessionGoneError(err)) {
           await member
-            .deletePreviewSession(state.sessionId, { leaseId, expectedVersion: state.version })
+            .deletePreviewSession(state.sessionId, {
+              leaseId,
+              expectedVersion: state.version,
+              queueDisposal: true,
+            })
             .catch(() => {});
           leaseHeld = false;
           throw new FlamingoError(
@@ -1287,7 +1291,11 @@ export class PreviewBrowserService {
       } catch (err) {
         if (isPermanentSessionGoneError(err)) {
           await member
-            .deletePreviewSession(state.sessionId, { leaseId, expectedVersion: state.version })
+            .deletePreviewSession(state.sessionId, {
+              leaseId,
+              expectedVersion: state.version,
+              queueDisposal: true,
+            })
             .catch(() => {});
           leaseHeld = false;
         }
@@ -1295,7 +1303,11 @@ export class PreviewBrowserService {
       }
       if (!page) {
         await member
-          .deletePreviewSession(state.sessionId, { leaseId, expectedVersion: state.version })
+          .deletePreviewSession(state.sessionId, {
+            leaseId,
+            expectedVersion: state.version,
+            queueDisposal: true,
+          })
           .catch(() => {});
         leaseHeld = false;
         throw new FlamingoError("NOT_FOUND", "Active preview browser tab was closed.", {
@@ -1418,11 +1430,15 @@ export class PreviewBrowserService {
           if (!isPermanentSessionGoneError(err)) {
             throw err;
           }
-          // Permanently gone remote session — cleanly spin up a fresh one.
+          // Permanently gone remote session — cleanly spin up a fresh one while queuing surviving handles for disposal.
           await disconnectBrowser(browser);
           browser = undefined;
           await member
-            .deletePreviewSession(state.sessionId, { leaseId, expectedVersion: state.version })
+            .deletePreviewSession(state.sessionId, {
+              leaseId,
+              expectedVersion: state.version,
+              queueDisposal: true,
+            })
             .catch(() => {});
           leaseHeld = false;
           state = null;
