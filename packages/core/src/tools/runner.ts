@@ -135,9 +135,18 @@ export class ToolRunner {
     parent.request.countCall();
     const plan = await this.env.prepareCall(parent.auth, name);
     assertNestable(parent, name, plan.definition.kind);
-    const shared = parent.kind === "mutation" ? parent.session : null;
-    const { result } = await this.invoke(parent.request, parent.auth, name, plan, input, parent.depth + 1, shared);
-    return result;
+    // Tools called inside a mutation (by it, or by the queries it calls) take part in its session:
+    // their reads are checked and their writes applied when it commits. A failed call stages
+    // nothing, even if its caller catches the error and goes on.
+    const shared = parent.session;
+    const mark = shared?.mark();
+    try {
+      const { result } = await this.invoke(parent.request, parent.auth, name, plan, input, parent.depth + 1, shared);
+      return result;
+    } catch (err) {
+      if (shared && mark) shared.rollback(mark);
+      throw err;
+    }
   }
 
   /** Called by a running action's `ctx.fetch()`. */
@@ -180,8 +189,12 @@ export class ToolRunner {
         } finally {
           call.close();
         }
+        let result: unknown;
         try {
           if (!outcome.ok) throw toolFailure(label, outcome.thrown);
+          // Check the result before committing: a mutation whose result is refused writes nothing.
+          result =
+            name !== null && definition.output ? checkToolValue(name, "output", definition.output, outcome.value) : outcome.value;
           if (owned) await owned.commit();
         } catch (err) {
           const error = toFlamingoError(err);
@@ -193,10 +206,6 @@ export class ToolRunner {
           }
           throw error;
         }
-        const result =
-          name !== null && definition.output
-            ? checkToolValue(name, "output", definition.output, outcome.value)
-            : outcome.value;
         await this.record(toolAuth, { tool: name, kind: definition.kind, ok: true, started, attempts, outcome });
         return { result, logs: outcome.logs };
       }

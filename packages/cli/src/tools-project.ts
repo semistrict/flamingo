@@ -94,7 +94,8 @@ export function planToolSync(
     if (!options.force && current && stableJson(current) === stableJson(tool)) plan.unchanged.push(name);
     else plan.install.push({ name, tool });
   }
-  if (options.prune) plan.remove = [...live.keys()].filter((name) => !(name in project)).sort();
+  // `Object.hasOwn`, not `in`: tool names like `constructor` are valid, and `in` sees inherited members.
+  if (options.prune) plan.remove = [...live.keys()].filter((name) => !Object.hasOwn(project, name)).sort();
   return plan;
 }
 

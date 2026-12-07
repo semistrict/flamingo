@@ -706,7 +706,7 @@ export const FLAMINGO_COMMANDS = [
     name: "records_mutate",
     title: "Mutate Records",
     description:
-      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref and idempotencyKey. Add up to 100 preconditions checked first against the database as it was before the batch (any failing one fails the batch with VERSION_CONFLICT): `{ op: 'assert', path, version }` (`version: null` = must not exist) and `{ op: 'assertQuery', query, records: [{ path, version }] }` (the query must still return exactly that page).",
+      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref and idempotencyKey. Add up to 100 preconditions checked first against the database as it was before the batch (any failing one fails the batch with VERSION_CONFLICT): `{ op: 'assert', path, version }` (`version: null` = must not exist) and `{ op: 'assertQuery', query, records: [{ path, version }], nextCursor? }` (the query must still return exactly that page, and with `nextCursor` the same `nextCursor`).",
     requiredScopes: ["data:write"],
     input: z.object({
       databaseId,

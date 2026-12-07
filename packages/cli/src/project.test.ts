@@ -727,10 +727,12 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(JSON.parse(again.stdout).tools).toEqual({ installed: [], unchanged: ["count"], removed: [] });
 
     await writeFile(join(projectDir, "tools", "count.js"), source.replace("tasks", "todos"));
-    db.records.set("flamingo:tools/stale", { ...db.records.get("flamingo:tools/count")!, id: "stale", path: "flamingo:tools/stale" });
+    for (const name of ["stale", "constructor"]) {
+      db.records.set(`flamingo:tools/${name}`, { ...db.records.get("flamingo:tools/count")!, id: name, path: `flamingo:tools/${name}` });
+    }
     const pruned = await run(["sync", "--prune"], { cwd: projectDir, transport: mock.transport, fetch: mock.mockFetch });
-    expect(JSON.parse(pruned.stdout).tools).toEqual({ installed: ["count"], unchanged: [], removed: ["stale"] });
-    expect(db.records.has("flamingo:tools/stale")).toBe(false);
+    expect(JSON.parse(pruned.stdout).tools).toEqual({ installed: ["count"], unchanged: [], removed: ["constructor", "stale"] });
+    expect(db.records.has("flamingo:tools/stale") || db.records.has("flamingo:tools/constructor")).toBe(false);
 
     const pulledDir = join(tmpDir, "tools-pulled");
     const pulled = await run(["pull", pulledDir, "--db", databaseId, "--no-link"], { transport: mock.transport, fetch: mock.mockFetch });

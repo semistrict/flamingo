@@ -210,7 +210,7 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
           const issues = checked.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
           throw new FlamingoError("INVALID_QUERY", `Invalid API spec '${relative(root, abs)}': ${issues}`);
         }
-        if (id in apis) {
+        if (Object.hasOwn(apis, id)) {
           throw new FlamingoError("INVALID_QUERY", `Duplicate API id '${id}' in '${dirRel}/' (both .jsonc and .json exist).`);
         }
         apis[id] = checked.data;
@@ -883,7 +883,7 @@ export async function syncProject(
     }
     if (prune) {
       for (const liveId of [...liveById.keys()].sort()) {
-        if (!(liveId in project.apis)) apisToRemove.push(liveId);
+        if (!Object.hasOwn(project.apis, liveId)) apisToRemove.push(liveId);
       }
     }
     if (apisToInstall.length > 0 || apisToRemove.length > 0) hasChanges = true;

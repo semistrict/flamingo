@@ -4836,7 +4836,12 @@ export class DatabaseDO extends DurableObject<Env> {
     actor: AuthContext,
     pre:
       | { op: "assert"; path: string; version: number | null }
-      | { op: "assertQuery"; query: QueryRequest; records: Array<{ path: string; version: number }> },
+      | {
+          op: "assertQuery";
+          query: QueryRequest;
+          records: Array<{ path: string; version: number }>;
+          nextCursor?: string | null;
+        },
   ): void {
     if (pre.op === "assert") {
       const current = this.getRecordSync(pre.path);
@@ -4853,11 +4858,12 @@ export class DatabaseDO extends DurableObject<Env> {
       }
       return;
     }
-    const { pageSlice } = this.queryPageSync(actor, pre.query);
+    const { pageSlice, nextCursor } = this.queryPageSync(actor, pre.query);
     this.chargeUsageSync(hydrated, "op.read", Math.max(1, pageSlice.length));
     const unchanged =
       pageSlice.length === pre.records.length &&
-      pageSlice.every((r, i) => r.path === pre.records[i]!.path && r.version === pre.records[i]!.version);
+      pageSlice.every((r, i) => r.path === pre.records[i]!.path && r.version === pre.records[i]!.version) &&
+      (pre.nextCursor === undefined || pre.nextCursor === nextCursor);
     if (!unchanged) {
       throw new FlamingoError("VERSION_CONFLICT", `The results of a query on '${pre.query.collection}' changed.`, {
         details: { collection: pre.query.collection },
@@ -4975,7 +4981,13 @@ export class DatabaseDO extends DurableObject<Env> {
         };
     type PreparedAssert =
       | { op: "assert"; index: number; path: string; version: number | null }
-      | { op: "assertQuery"; index: number; query: QueryRequest; records: Array<{ path: string; version: number }> };
+      | {
+          op: "assertQuery";
+          index: number;
+          query: QueryRequest;
+          records: Array<{ path: string; version: number }>;
+          nextCursor?: string | null;
+        };
 
     // Phase 1: Async preparation (extensions, identity minting, $dbRef, $secret encryption, R2/HTML checks).
     // No SQLite mutations occur until Phase 2's single atomic transactionSync().
@@ -5161,7 +5173,13 @@ export class DatabaseDO extends DurableObject<Env> {
           preparedAsserts.push({ op: "assert", index: i, path, version: pre.version });
         } else {
           await this.ensureExtensionLoaded(meta, pre.query.collection);
-          preparedAsserts.push({ op: "assertQuery", index: i, query: pre.query, records: pre.records });
+          preparedAsserts.push({
+            op: "assertQuery",
+            index: i,
+            query: pre.query,
+            records: pre.records,
+            ...(pre.nextCursor !== undefined ? { nextCursor: pre.nextCursor } : {}),
+          });
         }
       }
     }

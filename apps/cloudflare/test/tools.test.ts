@@ -293,6 +293,18 @@ match /private/{doc} {
     expect(changed).toMatchObject({ code: "VERSION_CONFLICT", details: { collection: "seats" } });
     expect(await readDoc(t, "orders/o2")).toBeNull();
 
+    // With `nextCursor`, whether more matches follow the page is checked too.
+    await t.dbStub.createRecord(t.member, "seats", { taken: false }, { id: "s2" });
+    const firstPage = { ...query, where: { taken: false }, limit: 1 };
+    const s2 = (await readDoc(t, "seats/s2"))!;
+    await batch(t, t.member, [{ op: "assertQuery", query: firstPage, records: [{ path: "seats/s2", version: s2.version }], nextCursor: null }]);
+    await t.dbStub.createRecord(t.member, "seats", { taken: false }, { id: "s3" });
+    expect(
+      await failure(
+        batch(t, t.member, [{ op: "assertQuery", query: firstPage, records: [{ path: "seats/s2", version: s2.version }], nextCursor: null }]),
+      ),
+    ).toMatchObject({ code: "VERSION_CONFLICT", details: { collection: "seats" } });
+
     // A precondition reads: the caller must be allowed to read what it checks.
     await t.dbStub.createRecord(t.member, "private", { x: 1 }, { id: "d1" });
     expect(await failure(batch(t, t.member, [{ op: "assert", path: "private/d1", version: 1 }]))).toMatchObject({

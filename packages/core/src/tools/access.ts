@@ -118,12 +118,19 @@ interface Tagged<T> {
   tool: string;
 }
 
+/** Where a {@link MutationSession} stood, to discard what a failed nested call staged after it. */
+export interface SessionMark {
+  writes: number;
+  asserts: number;
+}
+
 /**
  * One top-level `mutation` call (with the query and mutation tools it calls): reads go to the
- * database and are remembered (each document's version, each query's page); writes are staged.
- * When the mutation returns, {@link commit} applies every staged write in one batch, preceded by
- * `assert` / `assertQuery` preconditions for everything read, so the writes apply only if none of
- * it changed meanwhile (otherwise `VERSION_CONFLICT`, and the runner runs the mutation again).
+ * database and are remembered (each document's version, each query's page and whether more
+ * follow); writes and explicit preconditions are staged. When the mutation returns,
+ * {@link commit} applies them in one batch, preceded by `assert` / `assertQuery` preconditions for
+ * everything read, so the writes apply only if none of it changed meanwhile (otherwise
+ * `VERSION_CONFLICT`, and the runner runs the mutation again).
  *
  * A mutation reads the database as it was before its own writes, so reading a document after
  * writing it (or querying where it wrote) is refused rather than answered with stale data.
@@ -134,9 +141,8 @@ export class MutationSession {
   readonly #reads = new Map<string, { version: number | null; tool: string }>();
   readonly #queries: Array<Tagged<Extract<BatchAssertOperation, { op: "assertQuery" }>>> = [];
   readonly #asserts: Array<Tagged<BatchAssertOperation>> = [];
-  readonly #writes: Array<Tagged<BatchWriteOperation>> = [];
-  /** Documents the staged writes touch. */
-  readonly #written = new Set<string>();
+  /** Staged writes, with the document each touches. */
+  readonly #writes: Array<Tagged<BatchWriteOperation> & { path: string }> = [];
 
   /** `db` commits the batch (any of the session's tools' databases: each operation names its tool). */
   constructor(db: ToolDatabase) {
@@ -148,13 +154,27 @@ export class MutationSession {
     return {
       get: (path) => this.#get(reader, tool, path),
       query: (request) => this.#query(reader, tool, request),
-      batch: async (operations) => operations.map((op) => this.#stage(tool, op)),
+      batch: async (operations) => this.#stage(tool, operations),
     };
   }
 
-  /** Whether any write is staged. */
-  get hasWrites(): boolean {
-    return this.#writes.length > 0;
+  /** Whether anything is staged to commit (writes, or preconditions the tools asked for). */
+  get hasStaged(): boolean {
+    return this.#writes.length > 0 || this.#asserts.length > 0;
+  }
+
+  /** Where the session stands now (see {@link rollback}). */
+  mark(): SessionMark {
+    return { writes: this.#writes.length, asserts: this.#asserts.length };
+  }
+
+  /**
+   * Discard what was staged since `mark` (a nested call that failed: its caller may catch the
+   * error and go on, but nothing the failed call wrote may commit). What it read stays checked.
+   */
+  rollback(mark: SessionMark): void {
+    this.#writes.length = mark.writes;
+    this.#asserts.length = mark.asserts;
   }
 
   /** The batch {@link commit} sends: the preconditions, then the writes in the order they were made. */
@@ -167,9 +187,12 @@ export class MutationSession {
     return { operations: all.map((t) => t.op), actingTools: all.map((t) => t.tool) };
   }
 
-  /** Apply the staged writes if nothing read has changed (`VERSION_CONFLICT` otherwise). */
+  /**
+   * Apply what is staged if nothing read has changed and every explicit precondition holds
+   * (`VERSION_CONFLICT` otherwise). A mutation that staged nothing has nothing to commit.
+   */
   async commit(): Promise<void> {
-    if (!this.hasWrites) return;
+    if (!this.hasStaged) return;
     const { operations, actingTools } = this.operations();
     const preconditions = operations.length - this.#writes.length;
     if (preconditions > MAX_BATCH_ASSERTS) {
@@ -182,9 +205,13 @@ export class MutationSession {
     await this.#db.batch(operations, { actingTools });
   }
 
+  #written(): string[] {
+    return this.#writes.map((w) => w.path);
+  }
+
   async #get(reader: ToolDatabase, tool: string, path: string): Promise<RecordEnvelope | null> {
     const docPath = parseDocumentPath(path).documentPath;
-    if (this.#written.has(docPath)) throw readAfterWrite(`read '${docPath}' after writing it`);
+    if (this.#written().includes(docPath)) throw readAfterWrite(`read '${docPath}' after writing it`);
     const record = await reader.get(docPath);
     const version = record?.version ?? null;
     const seen = this.#reads.get(docPath);
@@ -199,7 +226,7 @@ export class MutationSession {
 
   async #query(reader: ToolDatabase, tool: string, request: QueryRequest): Promise<QueryResponse> {
     const scope = queryScopeOf(request);
-    const overlapping = [...this.#written].find((docPath) => queryScopeCoversDocument(scope, docPath));
+    const overlapping = this.#written().find((docPath) => queryScopeCoversDocument(scope, docPath));
     if (overlapping) throw readAfterWrite(`query '${request.collection}' after writing '${overlapping}' there`);
     const response = await reader.query(request);
     this.#queries.push({
@@ -207,31 +234,41 @@ export class MutationSession {
         op: "assertQuery",
         query: request,
         records: response.records.map((r) => ({ path: r.path, version: r.version })),
+        // Whether more matches follow the page is part of what the tool saw.
+        nextCursor: response.nextCursor,
       },
       tool,
     });
     return response;
   }
 
-  #stage(tool: string, op: BatchOperation): unknown {
-    if (isBatchAssertOperation(op)) {
-      this.#asserts.push({ op, tool });
-      return assertedBatchResult(op);
+  /** Stage `operations` all or nothing: one that cannot be staged leaves the session as it was. */
+  #stage(tool: string, operations: BatchOperation[]): unknown[] {
+    const staged = operations.map((op) => stagedOperation(op));
+    for (const entry of staged) {
+      if (entry.kind === "assert") this.#asserts.push({ op: entry.op, tool });
+      else this.#writes.push({ op: entry.op, path: entry.path, tool });
     }
-    assertToolWritable(op);
-    if (op.op === "create") {
-      const collection = parseCollectionPath(op.collection).collectionPath;
-      const id = op.id ?? createId("record");
-      const path = parseDocumentPath(`${collection}/${id}`).documentPath;
-      this.#writes.push({ op: { ...op, collection, id }, tool });
-      this.#written.add(path);
-      return { pending: true, op: "create", id, path };
-    }
-    const path = parseDocumentPath(op.path).documentPath;
-    this.#writes.push({ op: { ...op, path }, tool });
-    this.#written.add(path);
-    return { pending: true, op: op.op, path };
+    return staged.map((entry) => entry.result);
   }
+}
+
+/** How one operation is staged (normalized paths, the id a create gets), computed without staging it. */
+function stagedOperation(
+  op: BatchOperation,
+):
+  | { kind: "assert"; op: BatchAssertOperation; result: unknown }
+  | { kind: "write"; op: BatchWriteOperation; path: string; result: unknown } {
+  if (isBatchAssertOperation(op)) return { kind: "assert", op, result: assertedBatchResult(op) };
+  assertToolWritable(op);
+  if (op.op === "create") {
+    const collection = parseCollectionPath(op.collection).collectionPath;
+    const id = op.id ?? createId("record");
+    const path = parseDocumentPath(`${collection}/${id}`).documentPath;
+    return { kind: "write", op: { ...op, collection, id }, path, result: { pending: true, op: "create", id, path } };
+  }
+  const path = parseDocumentPath(op.path).documentPath;
+  return { kind: "write", op: { ...op, path }, path, result: { pending: true, op: op.op, path } };
 }
 
 function readAfterWrite(what: string): FlamingoError {

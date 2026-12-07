@@ -255,7 +255,8 @@ export const BatchOperationSchema = z.discriminatedUnion("op", [
   /**
    * Precondition: the batch commits only if `query` (run as the caller before the batch) still
    * returns exactly `records`, in order, at those versions: no document of the page changed,
-   * left, or newly matched. Writes nothing.
+   * left, or newly matched. With `nextCursor`, the page's `nextCursor` must be unchanged too
+   * (`null`: no more matches follow it). Writes nothing.
    */
   z.object({
     op: z.literal("assertQuery"),
@@ -263,6 +264,7 @@ export const BatchOperationSchema = z.discriminatedUnion("op", [
     records: z
       .array(z.object({ path: z.string().min(1), version: z.number().int().positive() }))
       .max(MAX_QUERY_LIMIT),
+    nextCursor: z.string().nullable().optional(),
   }),
 ]);
 export type BatchOperation = z.infer<typeof BatchOperationSchema>;

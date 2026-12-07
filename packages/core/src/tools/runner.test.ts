@@ -106,11 +106,12 @@ class FakeDatabase {
   }
 
   query(request: QueryRequest): QueryResponse {
-    const records = [...this.docs.values()]
+    const matches = [...this.docs.values()]
       .filter((r) => r.collection === request.collection && matchesWhere(r, request.where))
-      .sort((a, b) => a.path.localeCompare(b.path))
-      .slice(0, request.limit);
-    return { records, nextCursor: null, ops: { read: records.length, write: 0, delete: 0, quotaRemaining: 100 } };
+      .sort((a, b) => a.path.localeCompare(b.path));
+    const records = matches.slice(0, request.limit);
+    const nextCursor = matches.length > records.length ? records.at(-1)!.path : null;
+    return { records, nextCursor, ops: { read: records.length, write: 0, delete: 0, quotaRemaining: 100 } };
   }
 
   apply(operations: BatchOperation[]): { results: unknown[] } {
@@ -119,8 +120,11 @@ class FakeDatabase {
         const version = this.docs.get(op.path)?.version ?? null;
         if (version !== op.version) throw new FlamingoError("VERSION_CONFLICT", `'${op.path}' changed.`);
       } else if (op.op === "assertQuery") {
-        const now = this.query(op.query).records.map((r) => ({ path: r.path, version: r.version }));
-        if (JSON.stringify(now) !== JSON.stringify(op.records)) throw new FlamingoError("VERSION_CONFLICT", "query changed.");
+        const page = this.query(op.query);
+        const now = page.records.map((r) => ({ path: r.path, version: r.version }));
+        if (JSON.stringify(now) !== JSON.stringify(op.records) || (op.nextCursor !== undefined && op.nextCursor !== page.nextCursor)) {
+          throw new FlamingoError("VERSION_CONFLICT", "query changed.");
+        }
       }
     }
     const results: unknown[] = [];
@@ -473,5 +477,105 @@ describe("ToolRunner", () => {
     expect(second!.key).toBe(first!.key);
     expect(third!.key).not.toBe(first!.key);
     expect(third!.limits.cpuMs).toBeGreaterThan(first!.limits.cpuMs);
+  });
+
+  it("commits nothing when a mutation's result fails its output schema", async () => {
+    const { runner, runtime, db } = setup({ bump: tool("mutation", "bump", { output: { type: "object" } }) });
+    db.put("counters/c", { n: 1 });
+    runtime.handlers.set("bump", async (_i, ctx) => {
+      await ctx.db.update("counters/c", { n: { $inc: 1 } });
+      return 2;
+    });
+    expect(await failure(runner.call(CALLER, "bump", {}))).toMatchObject({ code: "INVALID_QUERY" });
+    expect(db.batches).toHaveLength(0);
+    expect(db.docs.get("counters/c")!.data.n).toBe(1);
+  });
+
+  it("stages a mutation's batch all or nothing", async () => {
+    const { runner, runtime, db } = setup({ m: tool("mutation", "m") });
+    runtime.handlers.set("m", async (_i, ctx) => {
+      try {
+        await ctx.db.batch([
+          { op: "create", collection: "notes", id: "n1", data: {} },
+          { op: "create", collection: "flamingo:tools", id: "evil", data: {} },
+        ]);
+      } catch {
+        // The whole batch was refused.
+      }
+      await ctx.db.create("notes", {}, { id: "n2" });
+    });
+    await runner.call(CALLER, "m", {});
+    expect(db.batches.map((b) => b.operations.map((op) => op.op === "create" && op.id))).toEqual([["n2"]]);
+  });
+
+  it("checks the preconditions a mutation asks for, even when it writes nothing", async () => {
+    const { runner, runtime, db } = setup({ check: tool("mutation", "check") });
+    db.put("docs/d", {});
+    db.put("docs/d", {});
+    runtime.handlers.set("check", async (input, ctx) => {
+      await ctx.db.batch([{ op: "assert", path: "docs/d", version: input.version }]);
+      return "ok";
+    });
+    await expect(runner.call(CALLER, "check", { version: 2 })).resolves.toMatchObject({ result: "ok" });
+    expect(db.batches[0]!.operations).toEqual([{ op: "assert", path: "docs/d", version: 2 }]);
+    expect((await failure(runner.call(CALLER, "check", { version: 1 }))).code).toBe("VERSION_CONFLICT");
+  });
+
+  it("checks the reads of queries that queries called by a mutation call", async () => {
+    const { runner, runtime, db } = setup({
+      total: tool("mutation", "total"),
+      outer: tool("query", "outer"),
+      inner: tool("query", "inner"),
+    });
+    db.put("prices/p", { amount: 7 });
+    runtime.handlers.set("inner", async (_i, ctx) => (await ctx.db.get("prices/p")).data.amount);
+    runtime.handlers.set("outer", (_i, ctx) => ctx.tools.call("inner", {}));
+    runtime.handlers.set("total", async (_i, ctx) => {
+      const amount = await ctx.tools.call("outer", {});
+      await ctx.db.create("totals", { amount }, { id: "t1" });
+    });
+    await runner.call(CALLER, "total", {});
+    expect(db.batches[0]!.operations[0]).toEqual({ op: "assert", path: "prices/p", version: 1 });
+    expect(db.batches[0]!.actingTools).toEqual(["inner", "total"]);
+  });
+
+  it("discards what a failed nested mutation staged, even when its caller catches the error", async () => {
+    const { runner, runtime, db } = setup({ parent: tool("mutation", "parent"), child: tool("mutation", "child") });
+    db.put("accounts/a", { balance: 5 });
+    runtime.handlers.set("child", async (_i, ctx) => {
+      await ctx.db.update("accounts/a", { balance: 0 });
+      throw new Error("child failed");
+    });
+    runtime.handlers.set("parent", async (_i, ctx) => {
+      await ctx.tools.call("child", {}).catch(() => null);
+      await ctx.db.create("log", { note: "child skipped" }, { id: "l1" });
+    });
+    await runner.call(CALLER, "parent", {});
+    expect(db.batches[0]!.operations.map((op) => op.op)).toEqual(["create"]);
+    expect(db.docs.get("accounts/a")!.data.balance).toBe(5);
+  });
+
+  it("checks whether more matches follow a mutation's query page", async () => {
+    const { runner, runtime, db } = setup({ finish: tool("mutation", "finish") });
+    db.put("items/a", {});
+    db.put("items/b", {});
+    let runs = 0;
+    runtime.handlers.set("finish", async (_i, ctx) => {
+      runs += 1;
+      const page = await ctx.db.query({ collection: "items", limit: 2 });
+      if (page.nextCursor === null) await ctx.db.create("flags", { done: true }, { id: "f1" });
+    });
+    let once = false;
+    db.beforeBatch = () => {
+      if (!once) {
+        once = true;
+        db.put("items/c", {});
+      }
+    };
+    await runner.call(CALLER, "finish", {});
+    expect(db.batches[0]!.operations[0]).toMatchObject({ op: "assertQuery", nextCursor: null });
+    // The append after the page made more follow: the stale flag never committed, and the rerun saw it.
+    expect(runs).toBe(2);
+    expect(db.docs.has("flags/f1")).toBe(false);
   });
 });
