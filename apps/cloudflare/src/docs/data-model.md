@@ -15,7 +15,7 @@ Paths alternate between collection names and document IDs:
   - `users/usr_alice/notes/note_9`
   - `projects/prj_1/milestones/m_2/tasks/tsk_42`
 
-Collection segments must start with a letter and match `^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`. Leading `_` is reserved. Document IDs match `^[a-zA-Z0-9_-]{1,128}$` (no `:`).
+Collection segments must start with a letter and match `^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`. Leading `_` is reserved. Document IDs match `^[a-zA-Z0-9._-]{1,128}$` (no `:`, `.`, or `..`; natural keys like `v0.13.142` are supported).
 
 ### Collection Namespaces
 
@@ -55,7 +55,7 @@ Every stored document is returned wrapped in a standard envelope:
 
 - `version` increments on every write. Pass `ifVersion` on `update` or `delete` for optimistic concurrency control (`VERSION_CONFLICT` on mismatch).
 - `ownerId` (the creator) and `sessionId` are set by Flamingo and cannot be forged; your Security Rules see them as `resource.flamingo.owner_id` and `resource.flamingo.session_id`.
-- User fields always live inside `data` (max 1 MiB per document).
+- User fields always live inside `data` (max 1 MiB per document). Top-level envelope keys (`id`, `path`, `collection`, `version`, `createdAt`, `updatedAt`, `ownerId`, `sessionId`, `createdBy`, `updatedBy`, `data`) are reserved for Flamingo metadata — read user fields from `record.data` rather than flattening `{ ...record, ...record.data }` so user fields never collide with envelope keys like `updatedBy`.
 
 ## Special Field Values
 
@@ -65,6 +65,7 @@ Every stored document is returned wrapped in a standard envelope:
 | `{ "$ref": "projects/prj_1", "$onDelete": "cascade" \| "restrict" \| "nullify" \| "none" }` | Typed reference to another document in the same database with referential delete behavior. |
 | `{ "$dbRef": "db_...", "path": "reports/q4" }` | Reference to another database (or a document inside it) within the same organization. Automatically enriched with `name` and `linkedAt`. |
 | `{ "$ts": "2026-12-05T01:00:00.000Z" }` | ISO-8601 timestamp value (produced by `op.serverTimestamp()`). |
+| `{ "$actor": "caller" }` | Unforgeable server-stamped caller summary, resolved before Security Rules run into `{ id, name, handle, type, isOwner, agentName?, agentHandle? }`. |
 | `{ "$identity": "idn_..." }` | Server-minted, cryptographically verified actor provenance stamp (produced by `op.identity()`). |
 | `{ "$secret": "<value>" }` | Write-only secret (API key, client secret): stored encrypted, and every read shows only `{ "$secret": true, "hint": "…f3a9", "setAt": "…" }`. Writing the marker back keeps the value. Used by [outside APIs](page-apis.md); not copied with templates or clones. |
 

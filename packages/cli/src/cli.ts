@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client";
 import { FlamingoError } from "@flamingo/protocol";
@@ -115,7 +116,9 @@ function optionFlag(name: string, spec: CliOptionSpec): string {
 }
 
 function optionRows(options: Readonly<Record<string, CliOptionSpec>>): string[] {
-  const rows = Object.entries(options).map(([name, spec]) => [optionFlag(name, spec), spec.description]);
+  const visible = Object.entries(options).filter(([, spec]) => !spec.hidden);
+  if (visible.length === 0) return [];
+  const rows = visible.map(([name, spec]) => [optionFlag(name, spec), spec.description]);
   const width = Math.max(...rows.map(([flag]) => flag!.length));
   return rows.map(([flag, description]) => `  ${flag!.padEnd(width)}  ${description}`.trimEnd());
 }
@@ -202,6 +205,101 @@ const toParseArgs = (options: Readonly<Record<string, CliOptionSpec>>): ParseArg
     Object.entries(options).map(([name, { type, short }]) => [name, { type, ...(short ? { short } : {}) }]),
   );
 
+/** Convert camelCase flag names (e.g. `folderId`) to kebab-case (`folder-id`). */
+function toKebabCase(name: string): string {
+  return name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+}
+
+/**
+ * Normalize CLI flags before `parseArgs`:
+ * - map `--camelCase` to `--kebab-case` when the kebab-case option exists
+ * - support `--bool-flag=true|false`, `--bool-flag true|false`, and `--no-bool-flag`
+ */
+function normalizeCliArgv(
+  argv: readonly string[],
+  options: Readonly<Record<string, CliOptionSpec>>,
+): { args: string[]; boolOverrides: Record<string, boolean> } {
+  const out: string[] = [];
+  const boolOverrides: Record<string, boolean> = {};
+  const resolveName = (raw: string): string => {
+    if (raw in options) return raw;
+    const kebab = toKebabCase(raw);
+    if (kebab in options) return kebab;
+    return raw;
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (token === "--") {
+      out.push(...argv.slice(i));
+      break;
+    }
+    if (!token.startsWith("--") || token.length <= 2) {
+      out.push(token);
+      continue;
+    }
+
+    const eqIdx = token.indexOf("=");
+    const rawName = eqIdx >= 0 ? token.slice(2, eqIdx) : token.slice(2);
+    const inlineVal = eqIdx >= 0 ? token.slice(eqIdx + 1) : undefined;
+
+    // Handle `--no-<boolFlag>` when `<boolFlag>` is a registered boolean option (and `no-...` isn't its own option).
+    if (rawName.startsWith("no-") && !(rawName in options)) {
+      const positive = resolveName(rawName.slice(3));
+      if (options[positive]?.type === "boolean" && inlineVal === undefined) {
+        boolOverrides[positive] = false;
+        continue;
+      }
+    }
+
+    const canonical = resolveName(rawName);
+    const spec = options[canonical];
+    if (spec?.type === "boolean") {
+      if (inlineVal !== undefined) {
+        const lower = inlineVal.toLowerCase();
+        if (lower === "true" || lower === "false") {
+          boolOverrides[canonical] = lower === "true";
+          continue;
+        }
+        throw new Error(`--${canonical} is a boolean flag; expected 'true' or 'false', got '${inlineVal}'.`);
+      }
+      const next = argv[i + 1];
+      if (next !== undefined && (next.toLowerCase() === "true" || next.toLowerCase() === "false")) {
+        boolOverrides[canonical] = next.toLowerCase() === "true";
+        i++;
+        continue;
+      }
+      out.push(`--${canonical}`);
+      continue;
+    }
+
+    if (spec) {
+      out.push(inlineVal !== undefined ? `--${canonical}=${inlineVal}` : `--${canonical}`);
+    } else {
+      out.push(token);
+    }
+  }
+  return { args: out, boolOverrides };
+}
+
+function suggestOption(unknown: string, options: Readonly<Record<string, CliOptionSpec>>): string | undefined {
+  const clean = unknown.replace(/^--/, "");
+  const kebab = toKebabCase(clean);
+  const candidates = Object.entries(options)
+    .filter(([, spec]) => !spec.hidden)
+    .map(([name]) => name);
+  if (candidates.includes(kebab)) return kebab;
+  const lower = kebab.toLowerCase().replaceAll("-", "");
+  for (const c of candidates) {
+    if (c.toLowerCase().replaceAll("-", "") === lower) return c;
+  }
+  // Simple prefix / substring match for close typos
+  for (const c of candidates) {
+    if (c.startsWith(kebab) || kebab.startsWith(c)) return c;
+  }
+  return undefined;
+}
+
 /** The command whose path is the longest prefix of `words`. */
 function findCliCommand(words: readonly string[]): CliCommand | undefined {
   let best: CliCommand | undefined;
@@ -263,14 +361,31 @@ export async function runCli(
       return 0;
     }
 
-    const parsed = parseArgs({
-      args: argv,
-      options: toParseArgs({ ...GLOBAL_OPTIONS, ...command.options }),
-      strict: true,
-      allowPositionals: true,
-    });
+    const allOptions: Record<string, CliOptionSpec> = { ...GLOBAL_OPTIONS, ...command.options };
+    const normalized = normalizeCliArgv(argv, allOptions);
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: normalized.args,
+        options: toParseArgs(allOptions),
+        strict: true,
+        allowPositionals: true,
+      });
+    } catch (err) {
+      if (err instanceof Error && (err as NodeJS.ErrnoException).code === "ERR_PARSE_ARGS_UNKNOWN_OPTION") {
+        const match = /Unknown option '([^']+)'/.exec(err.message);
+        const suggestion = match ? suggestOption(match[1]!, allOptions) : undefined;
+        if (suggestion) {
+          throw new Error(`${err.message}. Did you mean --${suggestion}?`);
+        }
+      }
+      throw err;
+    }
     // No option is `multiple`, so none parses to an array.
-    const values = parsed.values as CliArgs["options"];
+    const values: CliArgs["options"] = {
+      ...(parsed.values as CliArgs["options"]),
+      ...normalized.boolOverrides,
+    };
     const positionals = parsed.positionals;
     const args = positionals.slice(command.path.length);
     const expected = command.positionals ?? [];
@@ -280,6 +395,8 @@ export async function runCli(
     }
 
     const cwd = io.cwd ?? process.cwd();
+    const dirPosIndex = expected.findIndex((p) => p.name === "dir");
+    const projectDir = dirPosIndex >= 0 && args[dirPosIndex] ? resolve(cwd, args[dirPosIndex]!) : undefined;
     const userConfigDir = configDir(io.env);
     const resolvedConfig = await resolveCliConfig({
       flags: {
@@ -289,6 +406,7 @@ export async function runCli(
       },
       env: io.env,
       cwd,
+      projectDir,
       userConfigDir,
       defaultServerUrl: DEFAULT_SERVER_URL,
     });

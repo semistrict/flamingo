@@ -191,6 +191,12 @@ export class OrgKeyService {
     };
   }
 
+  /** A database was deleted: nothing of it is left to rewrap or re-encrypt. */
+  forgetDatabaseSync(databaseId: string): void {
+    this.#deps.sql.exec("DELETE FROM _key_rewraps WHERE database_id = ?", databaseId);
+    this.#deps.sql.exec("DELETE FROM _data_encryption WHERE database_id = ?", databaseId);
+  }
+
   /** Record how a database's re-encryption stands; a database that is done leaves the list. */
   recordDataEncryptionSync(report: DataEncryptionReport): void {
     if (report.remainingRows === 0) {

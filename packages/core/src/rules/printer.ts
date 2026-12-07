@@ -8,16 +8,31 @@ import {
 } from "@flamingo/protocol";
 
 /**
- * Print a JSON rules AST as canonical Security Rules source.
- * `parseRules(printRules(ast))` yields the same AST (modulo `pos`); comments are not part of the AST.
+ * Print a JSON rules AST as canonical Security Rules source, preserving AST comments.
+ * `parseRules(printRules(ast))` yields the same AST (modulo `pos`).
  */
 export function printRules(ast: RulesetAst): string {
   const out: string[] = [];
-  printBody(out, 0, ast.functions, [], ast.matches);
+  printBody(out, 0, ast.functions, [], ast.matches, ast.trailingComments);
   return `${out.join("\n")}\n`;
 }
 
 const INDENT = "  ";
+
+function pushComments(out: string[], pad: string, comments: readonly string[] | undefined): void {
+  if (!comments || comments.length === 0) return;
+  for (const comment of comments) {
+    const lines = comment.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      out.push(i === 0 ? `${pad}${line}` : `${pad}${line.trimStart()}`);
+    }
+  }
+}
+
+function withInline(line: string, inlineComment: string | undefined): string {
+  return inlineComment ? `${line} ${inlineComment}` : line;
+}
 
 function printBody(
   out: string[],
@@ -25,6 +40,7 @@ function printBody(
   functions: readonly RulesFunctionDecl[],
   allows: RulesMatchBlock["allows"],
   matches: readonly RulesMatchBlock[],
+  trailingComments?: readonly string[],
 ): void {
   const pad = INDENT.repeat(depth);
   // Top-level declarations are separated by a blank line.
@@ -33,22 +49,35 @@ function printBody(
   };
   for (const fn of functions) {
     separate();
+    pushComments(out, pad, fn.comments);
     out.push(`${pad}function ${fn.name}(${fn.params.join(", ")}) {`);
     for (const binding of fn.lets) {
-      out.push(`${pad}${INDENT}let ${binding.name} = ${printExpr(binding.value)};`);
+      pushComments(out, `${pad}${INDENT}`, binding.comments);
+      out.push(withInline(`${pad}${INDENT}let ${binding.name} = ${printExpr(binding.value)};`, binding.inlineComment));
     }
-    out.push(`${pad}${INDENT}return ${printExpr(fn.body)};`);
+    pushComments(out, `${pad}${INDENT}`, fn.returnComments);
+    out.push(withInline(`${pad}${INDENT}return ${printExpr(fn.body)};`, fn.returnInlineComment));
+    pushComments(out, `${pad}${INDENT}`, fn.trailingComments);
     out.push(`${pad}}`);
   }
   for (const allow of allows) {
+    pushComments(out, pad, allow.comments);
     const methods = allow.methods.join(", ");
-    out.push(allow.condition ? `${pad}allow ${methods}: if ${printExpr(allow.condition)};` : `${pad}allow ${methods};`);
+    const stmt = allow.condition
+      ? `${pad}allow ${methods}: if ${printExpr(allow.condition)};`
+      : `${pad}allow ${methods};`;
+    out.push(withInline(stmt, allow.inlineComment));
   }
   for (const block of matches) {
     separate();
+    pushComments(out, pad, block.comments);
     out.push(`${pad}match ${formatMatchPath(block.segments)} {`);
-    printBody(out, depth + 1, block.functions, block.allows, block.matches);
+    printBody(out, depth + 1, block.functions, block.allows, block.matches, block.trailingComments);
     out.push(`${pad}}`);
+  }
+  if (trailingComments && trailingComments.length > 0) {
+    separate();
+    pushComments(out, pad, trailingComments);
   }
 }
 

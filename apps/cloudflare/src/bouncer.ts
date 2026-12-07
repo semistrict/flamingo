@@ -21,6 +21,21 @@ import { sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { jsonError } from "./http.ts";
 
+/** Bouncer-native admin impersonation details derived from RFC 8693 `user.act` and `actor`. */
+export interface FlamingoImpersonation {
+  actorSub: string;
+  actorName: string | null;
+  /** True when the admin entered an organization as themselves (`act.sub === sub`). */
+  selfOrgView: boolean;
+  targetSub: string;
+  targetUserId: string;
+  targetName: string | null;
+  bouncerOrgId: string | null;
+  orgId: string;
+  orgName: string | null;
+  roles: string[];
+}
+
 /** Bouncer role -> permission policy, sealed into `/.well-known/bouncer.json`. */
 const FLAMINGO_BOUNCER_ROLES: Record<string, string[]> = {
   admin: [...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES],
@@ -48,14 +63,20 @@ export interface FlamingoSession {
   /** The Bouncer organization (null in a personal workspace); `orgId` is Flamingo's own. */
   bouncerOrgId: string | null;
   orgName: string | null;
-  /** Whether Bouncer made this user an admin of Flamingo itself (`app_role`). */
+  /** Whether Bouncer made this user an admin of Flamingo itself (`app_role`, always false while impersonating). */
   appAdmin: boolean;
+  /** Bouncer cookie session ID (pass in `X-Flamingo-Session-Id` on writes to guard cross-tab switches). */
+  sessionId: string | null;
+  /** Active Bouncer-native admin impersonation (`user.act`), or null for ordinary sessions. */
+  impersonating: FlamingoImpersonation | null;
 }
 
 /** A request's browser session (if any) and the `Set-Cookie` values its response must carry. */
 export interface BrowserSession {
   session: FlamingoSession | null;
   setCookie: string[];
+  sessionMismatch: boolean;
+  impersonationEnded: boolean;
 }
 
 /* ----------------------------- Bouncer SDK client ----------------------------- */
@@ -64,30 +85,47 @@ export function getBouncerIssuerUrl(env: Env): string {
   return (env.BOUNCER_ISSUER || DEFAULT_BOUNCER_ISSUER).replace(/\/+$/, "");
 }
 
-function getBouncerAdmins(env: Env): string[] {
-  return (env.BOUNCER_ADMINS || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
 /**
  * Whether verified Bouncer claims make the user an admin of Flamingo itself (a superadmin across
- * every organization): Bouncer's `app_role` is `admin` for the policy's `admins`
- * (`BOUNCER_ADMINS`), Bouncer's own superadmins, and the app's admin members, whatever
- * organization the token is for. Superadmin is for people: agent tokens never qualify.
+ * every organization): Flamingo publishes no admin email list (`admins: []`), so Bouncer sets
+ * `app_role: "admin"` exclusively for Bouncer's own superadmins, whatever organization the token
+ * is for. Superadmin is for people: agent tokens never qualify.
  */
 export function isBouncerAppAdmin(claims: BouncerClaims): boolean {
   if ("actor_type" in claims && claims.actor_type === "agent") return false;
   return claims.app_role === "admin";
 }
 
+function parseOptionalBool(raw: string | undefined): boolean | undefined {
+  const v = raw?.trim().toLowerCase();
+  if (v === "true") return true;
+  if (v === "false") return false;
+  return undefined;
+}
+
+function resolveAppOrigin(env: Env, requestOrOrigin: Request | string): string {
+  const configured = env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "");
+  if (configured) return configured;
+  return typeof requestOrOrigin === "string"
+    ? requestOrOrigin.trim().replace(/\/+$/, "")
+    : new URL(requestOrOrigin.url).origin;
+}
+
+function isPrivateAppOrigin(origin: string, explicit: boolean | undefined): boolean {
+  if (explicit !== undefined) return explicit;
+  const parsed = new URL(origin);
+  return !(parsed.protocol === "https:" && parsed.port === "");
+}
+
 const clientCache = new Map<string, BouncerClient>();
 
 /**
  * Memoized `@bouncer/client` web-app client for Flamingo served at `origin`. Flamingo's policy
- * (admins, orgs, roles, ...) is sealed into `/.well-known/bouncer.json`; the ML-DSA-65 origin key
- * from `BOUNCER_ORIGIN_SEED` signs every token request and seals the browser session cookie.
+ * (orgs, roles, ...) is sealed into `/.well-known/bouncer.json`; the ML-DSA-65 origin key from
+ * `BOUNCER_ORIGIN_SEED` signs every token request and seals the browser session cookie.
+ *
+ * Non-default-HTTPS origins (e.g. `http://localhost:8787`) or deployments with
+ * `BOUNCER_PRIVATE_APP=true` register themselves directly with Bouncer as private apps.
  */
 export function getBouncerClient(env: Env, origin: string): BouncerClient {
   const seed = env.BOUNCER_ORIGIN_SEED?.trim();
@@ -96,32 +134,43 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
       hint: "Generate a seed with generateOriginKeyPair() from @bouncer/client and set it as the BOUNCER_ORIGIN_SEED secret.",
     });
   }
+  const resolvedOrigin = resolveAppOrigin(env, origin);
   const issuer = getBouncerIssuerUrl(env);
-  const admins = getBouncerAdmins(env);
   const orgs = env.BOUNCER_ORGS !== "false";
-  const cacheKey = JSON.stringify([issuer, origin, admins, orgs, seed]);
+  const privateApp = parseOptionalBool(env.BOUNCER_PRIVATE_APP);
+  const insecureHttp = env.BOUNCER_INSECURE_HTTP?.trim().toLowerCase() === "true";
+  const effectivePrivate = isPrivateAppOrigin(resolvedOrigin, privateApp);
+  const cacheKey = JSON.stringify([issuer, resolvedOrigin, orgs, seed, privateApp, insecureHttp]);
   let client = clientCache.get(cacheKey);
   if (!client) {
     client = new BouncerClient({
-      origin,
+      origin: resolvedOrigin,
       issuer,
       originKey: { seed },
       name: "Flamingo",
-      admins,
+      privacyPolicyUri: `${resolvedOrigin}/privacy`,
       orgs,
       defaultRole: "member",
       roles: FLAMINGO_BOUNCER_ROLES,
       requestName: true,
       requestUsername: true,
+      impersonationSupported: true,
       // CLIs sign in with device login under Flamingo's origin (docs/auth-and-sessions.md).
       nativeClients: true,
       offlineAccess: true,
-      web: {
-        protectedResource: {
-          resource: `${origin}/mcp`,
-          scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES],
-        },
-      },
+      ...(privateApp !== undefined ? { privateApp } : {}),
+      ...(insecureHttp ? { insecureHttp: true } : {}),
+      // Private apps cannot serve RFC 9728 protected-resource metadata.
+      ...(!effectivePrivate
+        ? {
+            web: {
+              protectedResource: {
+                resource: `${resolvedOrigin}/mcp`,
+                scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES],
+              },
+            },
+          }
+        : {}),
     });
     clientCache.set(cacheKey, client);
   }
@@ -191,6 +240,7 @@ const ROUTE_ERROR_CODES: Record<number, ErrorCode> = {
   403: "FORBIDDEN_SCOPE",
   404: "NOT_FOUND",
   405: "INVALID_QUERY",
+  409: "VERSION_CONFLICT",
   503: "UPSTREAM_UNAVAILABLE",
 };
 
@@ -214,37 +264,40 @@ async function inFlamingoEnvelope(response: Response): Promise<Response> {
 
 /**
  * Serve every route Bouncer needs: `/.well-known/bouncer.json`, the RFC 9728 metadata for `/mcp`,
- * and `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/session`, `/auth/switch-org`.
+ * and `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/session`, `/auth/switch-org`,
+ * `/auth/impersonate`, `/auth/impersonate/stop`.
  * Returns `null` for any other request. Failures come back in Flamingo's error envelope.
  */
 export async function handleBouncerRequest(request: Request, env: Env): Promise<Response | null> {
   const response = await bouncerAuth(
     "Bouncer sign-in",
-    getBouncerClient(env, new URL(request.url).origin).handleRequest(request),
+    getBouncerClient(env, resolveAppOrigin(env, request)).handleRequest(request),
   );
   if (!response || response.status < 400) return response;
   return inFlamingoEnvelope(response);
 }
 
 /**
- * The request's browser session. With `refresh: true` an aging session is refreshed with Bouncer
- * and the response **must** carry `setCookie`: refresh tokens are single use, so dropping the new
- * cookie ends the session at the next refresh. Pass `refresh: false` wherever the response does
- * not forward it (WebSocket upgrades, APIs that never set cookies).
+ * The request's browser session (including any Bouncer-native admin impersonation).
+ * With `refresh: true` an aging session is refreshed with Bouncer and the response **must** carry
+ * `setCookie`: refresh tokens are single use, so dropping the new cookie ends the session at the
+ * next refresh. Pass `refresh: false` wherever the response does not forward it (WebSocket
+ * upgrades, APIs that never set cookies). Pass `expectSessionId` on writes to reject stale forms
+ * from before an impersonation started or ended in another tab.
  */
 export async function readBouncerSession(
   request: Request,
   env: Env,
-  options: { refresh: boolean },
+  options: { refresh: boolean; expectSessionId?: string },
 ): Promise<BrowserSession> {
-  const { user, setCookie } = await bouncerAuth(
+  const { user, actor, sessionId, setCookie, sessionMismatch, impersonationEnded } = await bouncerAuth(
     "Bouncer session",
-    getBouncerClient(env, new URL(request.url).origin).getSession(request, options),
+    getBouncerClient(env, resolveAppOrigin(env, request)).getSession(request, options),
   );
-  if (!user) return { session: null, setCookie };
-  const session = await bouncerIdentity(getBouncerIssuerUrl(env), user);
+  if (!user) return { session: null, setCookie, sessionMismatch, impersonationEnded };
+  const session = await bouncerIdentity(getBouncerIssuerUrl(env), user, { sessionId, actor });
   await provisionBouncerIdentity(env, session);
-  return { session, setCookie };
+  return { session, setCookie, sessionMismatch, impersonationEnded };
 }
 
 /* ----------------------------- Token verification ----------------------------- */
@@ -272,13 +325,18 @@ export async function verifyBouncerAccessToken(
   accessToken: string,
   expectedResource: string,
 ): Promise<BouncerAccessTokenClaims> {
-  if (!expectedResource) {
+  const origin = expectedResource
+    ? new URL(expectedResource).origin
+    : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") ?? "";
+  if (!origin) {
     throw new FlamingoError("UNAUTHENTICATED", "Expected resource URI is required to verify access token.");
   }
-  const client = getBouncerClient(env, new URL(expectedResource).origin);
+  const client = getBouncerClient(env, origin);
   return bouncerAuth(
     "Bouncer access token",
-    client.verifyAccessToken(accessToken, { resource: expectedResource }),
+    client.privateApp
+      ? client.verifyAccessToken(accessToken)
+      : client.verifyAccessToken(accessToken, { resource: expectedResource }),
   );
 }
 
@@ -315,6 +373,10 @@ function resolveMcpScopesFromBouncerClaims(
  * The `tnt_` prefix dates from when organizations were called tenants; it stays because the
  * id names the org's stored data, so a new prefix would start every organization over empty.
  */
+async function deriveUserId(issuer: string, bouncerSub: string): Promise<string> {
+  return `usr_${(await sha256Hex(`${issuer}|${bouncerSub}`)).slice(0, 24)}`;
+}
+
 async function deriveOrgId(issuer: string, workspace: string): Promise<string> {
   return `tnt_${(await sha256Hex(`${issuer}|${workspace}`)).slice(0, 20)}`;
 }
@@ -324,23 +386,47 @@ async function deriveOrgId(issuer: string, workspace: string): Promise<string> {
  * `(issuer, sub, org)`, so no lookup is needed. Without an organization the user works in their
  * personal workspace, which they administer.
  */
-async function bouncerIdentity(issuer: string, user: BouncerUser): Promise<FlamingoSession> {
-  const userId = `usr_${(await sha256Hex(`${issuer}|${user.sub}`)).slice(0, 24)}`;
+async function bouncerIdentity(
+  issuer: string,
+  user: BouncerUser,
+  extra?: { sessionId?: string | null; actor?: BouncerUser | null },
+): Promise<FlamingoSession> {
+  const userId = await deriveUserId(issuer, user.sub);
   const bouncerOrgId = user.orgId ?? null;
   const orgId = await deriveOrgId(issuer, bouncerOrgId ? `org|${bouncerOrgId}` : `personal|${user.sub}`);
   const username = user.username ?? null;
+  const name = user.name ?? username;
+  const roles = bouncerOrgId
+    ? [...new Set(["member", ...user.roles])]
+    : [...new Set(["admin", "member", ...user.roles])];
+  const impersonating: FlamingoImpersonation | null = user.act
+    ? {
+        actorSub: user.act.sub,
+        actorName: extra?.actor?.name ?? extra?.actor?.username ?? null,
+        selfOrgView: user.act.sub === user.sub,
+        targetSub: user.sub,
+        targetUserId: userId,
+        targetName: name,
+        bouncerOrgId,
+        orgId,
+        orgName: user.orgName ?? null,
+        roles,
+      }
+    : null;
   return {
     userId,
     orgId,
     issuer,
     bouncerSub: user.sub,
-    name: user.name ?? username,
+    name,
     username,
-    roles: bouncerOrgId ? [...new Set(["member", ...user.roles])] : [...new Set(["admin", "member", ...user.roles])],
+    roles,
     permissions: user.permissions,
     bouncerOrgId,
     orgName: user.orgName ?? null,
     appAdmin: user.isAdmin,
+    sessionId: extra?.sessionId ?? null,
+    impersonating,
   };
 }
 
@@ -367,7 +453,8 @@ async function provisionBouncerIdentity(env: Env, identity: FlamingoSession): Pr
     userId: identity.userId,
     issuer: identity.issuer,
     externalSub: identity.bouncerSub,
-    displayName: identity.name,
+    // During impersonation, preserve any displayName already stored on the target's UserDO.
+    ...(identity.impersonating && identity.name === null ? {} : { displayName: identity.name }),
   });
   await userStub.linkOrg(identity.orgId);
   await env.MEMBER_DO.getByName(doNames.member(identity.orgId, identity.userId)).upsertMember({
@@ -425,14 +512,25 @@ export async function syncBouncerAccessTokenToDos(
     : `agt_${(await sha256Hex(`${issuer}|${claims.sub}`)).slice(0, 20)}`;
 
   const { orgId: bouncerOrgId, orgName, roles: bouncerRoles } = claimsToUser(claims);
-  const orgId = await deriveOrgId(issuer, bouncerOrgId ? `org|${bouncerOrgId}` : `agent|${claims.sub}`);
+  // Personal-workspace static agents have no Bouncer `org_id`; link them to their creator's
+  // personal workspace via the agent's `UserDO` org links when registered through Flamingo.
+  let linkedPersonalOrgId: string | null = null;
+  if (!bouncerOrgId) {
+    const links = await env.USER_DO.getByName(doNames.user(principalId)).listOrgs();
+    linkedPersonalOrgId = links[0]?.orgId ?? null;
+  }
+  const orgId =
+    linkedPersonalOrgId ??
+    (await deriveOrgId(issuer, bouncerOrgId ? `org|${bouncerOrgId}` : `agent|${claims.sub}`));
   const roles = [...new Set(["agent", ...bouncerRoles])];
 
-  await env.ORG_DO.getByName(doNames.org(orgId)).initOrg({
-    orgId,
-    name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
-    opsLimit: 250_000,
-  });
+  if (!linkedPersonalOrgId) {
+    await env.ORG_DO.getByName(doNames.org(orgId)).initOrg({
+      orgId,
+      name: orgName ?? (claims.agent_name ? `${claims.agent_name} Workspace` : "Agent Workspace"),
+      opsLimit: 250_000,
+    });
+  }
   await env.MEMBER_DO.getByName(doNames.member(orgId, principalId)).upsertMember({
     orgId,
     principalId,
@@ -491,7 +589,15 @@ export async function listBouncerClients(
 ): Promise<{ clients: BouncerOAuthClient[]; error?: string }> {
   try {
     const client = getBouncerClient(env, origin);
-    return { clients: await client.listClients(session.bouncerOrgId ?? undefined, actingFor(session)) };
+    const all = await client.listClients(session.bouncerOrgId ?? undefined, actingFor(session));
+    if (session.bouncerOrgId) return { clients: all };
+    return {
+      clients: all.filter((c) => {
+        if (c.org_id) return false;
+        const ownerOrg = c.metadata?.flamingo_org_id ?? c.metadata?.flamingo_tenant_id;
+        return !ownerOrg || ownerOrg === session.orgId;
+      }),
+    };
   } catch (err) {
     return { clients: [], error: errorMessage(err, "Unable to load Bouncer clients.") };
   }
@@ -513,16 +619,23 @@ export async function createBouncerAgentClient(
       ? [...FLAMINGO_MCP_SCOPES]
       : input.scopes;
   const client = getBouncerClient(env, origin);
-  return bouncerApi(
+  const created = await bouncerApi(
     client.createClient(
       {
         client_name: input.name,
         client_type: "confidential",
         token_endpoint_auth_method: "client_secret_post",
-        ...(session.bouncerOrgId ? { org_id: session.bouncerOrgId } : {}),
+        ...(session.bouncerOrgId
+          ? { org_id: session.bouncerOrgId }
+          : {
+              metadata: {
+                flamingo_org_id: session.orgId,
+                flamingo_owner_id: session.userId,
+              },
+            }),
         grant_types: ["client_credentials"],
         scopes,
-        allowed_resources: [`${origin}/mcp`, origin],
+        ...(!client.privateApp ? { allowed_resources: [`${client.origin}/mcp`, client.origin] } : {}),
         role: "member",
         roles: ["member"],
         permissions: scopes,
@@ -532,6 +645,22 @@ export async function createBouncerAgentClient(
       actingFor(session),
     ),
   );
+  // Link personal-workspace static agents to the creator's personal workspace so `/mcp` and
+  // `/rpc` calls resolve into the same workspace instead of an isolated empty org.
+  if (!session.bouncerOrgId) {
+    const agentPrincipalId = `agt_${created.client_id}`;
+    await Promise.all([
+      env.USER_DO.getByName(doNames.user(agentPrincipalId)).linkOrg(session.orgId),
+      env.MEMBER_DO.getByName(doNames.member(session.orgId, agentPrincipalId)).upsertMember({
+        orgId: session.orgId,
+        principalId: agentPrincipalId,
+        principalType: "agent",
+        roles: ["agent", "member"],
+        dbGrants: ["*"],
+      }),
+    ]);
+  }
+  return created;
 }
 
 /** Permanently delete a static agent client in Bouncer. */
@@ -541,7 +670,13 @@ export async function deleteBouncerAgentClient(
   session: FlamingoSession,
   clientId: string,
 ): Promise<{ deleted: true; client_id: string }> {
-  return bouncerApi(getBouncerClient(env, origin).deleteClient(clientId, actingFor(session)));
+  const result = await bouncerApi(getBouncerClient(env, origin).deleteClient(clientId, actingFor(session)));
+  if (!session.bouncerOrgId) {
+    await env.USER_DO.getByName(doNames.user(`agt_${clientId}`))
+      .unlinkOrg(session.orgId)
+      .catch(() => {});
+  }
+  return result;
 }
 
 /** Exchange Bouncer `client_credentials` for a verified ML-DSA-65 `at+jwt` bearer token bound to `${origin}/mcp`. */
@@ -555,13 +690,13 @@ export async function mintBouncerAgentToken(
   },
 ): Promise<AgentTokenGrant> {
   const client = getBouncerClient(env, origin);
-  const resource = `${origin}/mcp`;
+  const resource = client.privateApp ? await client.getClientId() : `${client.origin}/mcp`;
   const grant = await bouncerAuth(
     "Bouncer client_credentials token exchange failed",
     client.getClientCredentialsToken({
       clientId: input.clientId,
       clientSecret: input.clientSecret,
-      resource,
+      ...(!client.privateApp ? { resource } : {}),
       ...(input.scope ? { scope: input.scope } : {}),
       // Agent clients are registered with `token_endpoint_auth_method: "client_secret_post"`.
       authMethod: "client_secret_post",
@@ -615,6 +750,7 @@ export interface BouncerOrgItem {
   slug: string;
   domains: string[];
   auto_join_domains: boolean;
+  auto_domain_org: boolean;
   roles: string[];
   status: string;
 }
@@ -648,14 +784,149 @@ function roleSlugs(
   );
 }
 
+export interface BouncerOrgCreateInput {
+  name: string;
+  slug?: string;
+  domains?: string[];
+  auto_join_domains?: boolean;
+}
+
+export interface BouncerOrgUpdateInput {
+  name?: string;
+  slug?: string;
+  domains?: string[];
+  auto_join_domains?: boolean;
+}
+
+export interface SuperadminBouncerOrgItem {
+  id: string;
+  flamingoOrgId: string;
+  name: string;
+  slug: string;
+  domains: string[];
+  auto_join_domains: boolean;
+  auto_domain_org: boolean;
+}
+
 /** Create a Bouncer organization; the signed-in user becomes its admin. */
 export async function createBouncerOrg(
   env: Env,
   origin: string,
   session: FlamingoSession,
-  name: string,
-): Promise<{ id: string }> {
-  return bouncerApi(getBouncerClient(env, origin).createOrg({ name }, actingFor(session)));
+  input: string | BouncerOrgCreateInput,
+): Promise<{
+  id: string;
+  name: string;
+  slug: string;
+  domains: string[];
+  auto_join_domains: boolean;
+  auto_domain_org: boolean;
+}> {
+  const params = typeof input === "string" ? { name: input } : input;
+  const created = await bouncerApi(getBouncerClient(env, origin).createOrg(params, actingFor(session)));
+  return {
+    id: created.id,
+    name: created.name,
+    slug: created.slug,
+    domains: created.domains ?? [],
+    auto_join_domains: Boolean(created.auto_join_domains),
+    auto_domain_org: Boolean(created.auto_domain_org),
+  };
+}
+
+/** Update a Bouncer organization acting for the signed-in user (domains/auto_join_domains require superadmin). */
+export async function updateBouncerOrg(
+  env: Env,
+  origin: string,
+  session: FlamingoSession,
+  orgId: string,
+  patch: BouncerOrgUpdateInput,
+): Promise<{
+  id: string;
+  name: string;
+  slug: string;
+  domains: string[];
+  auto_join_domains: boolean;
+  auto_domain_org: boolean;
+}> {
+  const updated = await bouncerApi(getBouncerClient(env, origin).updateOrg(orgId, patch, actingFor(session)));
+  return {
+    id: updated.id,
+    name: updated.name,
+    slug: updated.slug,
+    domains: updated.domains ?? [],
+    auto_join_domains: Boolean(updated.auto_join_domains),
+    auto_domain_org: Boolean(updated.auto_domain_org),
+  };
+}
+
+/** Superadmin only: list every Bouncer organization in Flamingo (as the app itself). */
+export async function listAllBouncerOrgs(
+  env: Env,
+  origin: string,
+): Promise<SuperadminBouncerOrgItem[]> {
+  const issuer = getBouncerIssuerUrl(env);
+  const entries = await bouncerApi(getBouncerClient(env, origin).listOrgs());
+  return Promise.all(
+    entries.map(async ({ organization }) => ({
+      id: organization.id,
+      flamingoOrgId: await deriveOrgId(issuer, `org|${organization.id}`),
+      name: organization.name,
+      slug: organization.slug,
+      domains: organization.domains ?? [],
+      auto_join_domains: Boolean(organization.auto_join_domains),
+      auto_domain_org: Boolean(organization.auto_domain_org),
+    })),
+  );
+}
+
+/** Superadmin only: create a Bouncer organization as the app itself (no user membership required). */
+export async function createBouncerOrgAsApp(
+  env: Env,
+  origin: string,
+  input: BouncerOrgCreateInput,
+): Promise<SuperadminBouncerOrgItem> {
+  const issuer = getBouncerIssuerUrl(env);
+  const created = await bouncerApi(getBouncerClient(env, origin).createOrg(input));
+  return {
+    id: created.id,
+    flamingoOrgId: await deriveOrgId(issuer, `org|${created.id}`),
+    name: created.name,
+    slug: created.slug,
+    domains: created.domains ?? [],
+    auto_join_domains: Boolean(created.auto_join_domains),
+    auto_domain_org: Boolean(created.auto_domain_org),
+  };
+}
+
+/** Superadmin only: update any Bouncer organization as the app itself (name, slug, domains, auto_join_domains). */
+export async function updateBouncerOrgAsApp(
+  env: Env,
+  origin: string,
+  orgId: string,
+  patch: BouncerOrgUpdateInput,
+): Promise<SuperadminBouncerOrgItem> {
+  const issuer = getBouncerIssuerUrl(env);
+  const updated = await bouncerApi(getBouncerClient(env, origin).updateOrg(orgId, patch));
+  return {
+    id: updated.id,
+    flamingoOrgId: await deriveOrgId(issuer, `org|${updated.id}`),
+    name: updated.name,
+    slug: updated.slug,
+    domains: updated.domains ?? [],
+    auto_join_domains: Boolean(updated.auto_join_domains),
+    auto_domain_org: Boolean(updated.auto_domain_org),
+  };
+}
+
+/** Superadmin only: delete a Bouncer organization as the app itself. */
+export async function deleteBouncerOrgAsApp(
+  env: Env,
+  origin: string,
+  orgId: string,
+): Promise<{ deleted: true; id: string }> {
+  await bouncerApi(getBouncerClient(env, origin).deleteOrg(orgId));
+  return { deleted: true, id: orgId };
 }
 
 /** Invite a coworker by email to the session's organization. */
@@ -705,6 +976,7 @@ export async function listBouncerOrgs(
         slug: organization.slug,
         domains: organization.domains ?? [],
         auto_join_domains: Boolean(organization.auto_join_domains),
+        auto_domain_org: Boolean(organization.auto_domain_org),
         roles: roleSlugs(membership),
         status: membership?.status ?? "active",
       })),
@@ -756,4 +1028,45 @@ export async function listBouncerOrgInvitations(
       error: errorMessage(err, "Unable to load organization invitations."),
     };
   }
+}
+
+export interface SuperadminOrgMemberItem extends BouncerOrgMemberItem {
+  flamingoUserId: string | null;
+  displayName: string | null;
+}
+
+/** Superadmin only: list every member of any Bouncer org (as app), enriched with Flamingo UserDO display names. */
+export async function listBouncerOrgMembersAsApp(
+  env: Env,
+  origin: string,
+  bouncerOrgId: string,
+): Promise<{ orgId: string; flamingoOrgId: string; members: SuperadminOrgMemberItem[] }> {
+  const issuer = getBouncerIssuerUrl(env);
+  const [flamingoOrgId, rawMembers] = await Promise.all([
+    deriveOrgId(issuer, `org|${bouncerOrgId}`),
+    bouncerApi(getBouncerClient(env, origin).listOrgMembers(bouncerOrgId)),
+  ]);
+  const members = await Promise.all(
+    rawMembers.map(async (m): Promise<SuperadminOrgMemberItem> => {
+      const roles = roleSlugs(m);
+      let flamingoUserId: string | null = null;
+      let displayName: string | null = null;
+      if (m.user_sub) {
+        flamingoUserId = await deriveUserId(issuer, m.user_sub);
+        const profile = await env.USER_DO.getByName(doNames.user(flamingoUserId)).getUser();
+        displayName = profile?.displayName ?? null;
+      }
+      return {
+        id: m.id,
+        user_sub: m.user_sub,
+        flamingoUserId,
+        displayName,
+        status: m.status,
+        role: m.role?.slug ?? roles[0]!,
+        roles,
+        created_at: m.created_at,
+      };
+    }),
+  );
+  return { orgId: bouncerOrgId, flamingoOrgId, members };
 }

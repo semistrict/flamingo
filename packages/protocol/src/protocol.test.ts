@@ -74,6 +74,11 @@ describe("@flamingo/protocol", () => {
     expect(parseDocumentPath("_sessions/ses_1", { allowSystem: true }).collectionName).toBe(
       "_sessions",
     );
+    // #16587: document IDs allow dots for natural keys (e.g. semver release tags), but never '.' or '..'
+    expect(parseDocumentPath("releases/v0.13.142").id).toBe("v0.13.142");
+    expect(() => parseDocumentPath("releases/.")).toThrow(FlamingoError);
+    expect(() => parseDocumentPath("releases/..")).toThrow(FlamingoError);
+    expect(() => parseDocumentPath("releases/bad:id")).toThrow(FlamingoError);
   });
 
   it("supports namespaced collections and reserves the flamingo: namespace for built-ins", () => {
@@ -129,10 +134,10 @@ describe("@flamingo/protocol", () => {
     expect(def.appearance).toBe("system");
     expect(def.variables.dark["--primary"]).toBe("oklch(0.69 0.21 355)");
     const defaultHead = renderSiteThemeHeadMarkup(null);
-    expect(defaultHead).toContain('<style id="flamingo-theme">:root{color-scheme:dark;');
+    expect(defaultHead).toContain('<style id="flamingo-theme">:where(:root){color-scheme:dark;');
     expect(defaultHead).toContain("@media (prefers-color-scheme: light)");
-    expect(defaultHead).toContain(':root[data-flamingo-appearance="light"]');
-    expect(defaultHead).toContain(':root[data-flamingo-appearance="dark"]');
+    expect(defaultHead).toContain(':where(:root[data-flamingo-appearance="light"])');
+    expect(defaultHead).toContain(':where(:root[data-flamingo-appearance="dark"])');
     expect(renderSiteThemeHeadMarkup(null, "none")).toBe("");
     expect(resolveShellBackgroundCss(null, "none")).toEqual({ background: "#fff" });
 
@@ -172,12 +177,37 @@ describe("@flamingo/protocol", () => {
     // Outer shell gets the org's CSS variables + Google Fonts without executing untrusted page customCss.
     const shellMarkup = renderShellThemeHeadMarkup(custom, "inherit");
     expect(shellMarkup).toContain('<link rel="stylesheet" href="/fonts/css2?family=Plus+Jakarta+Sans:wght@400;700&display=swap">');
-    expect(shellMarkup).toContain('<style id="flamingo-shell-theme">:root{color-scheme:dark;');
+    expect(shellMarkup).toContain('<style id="flamingo-shell-theme">:where(:root){color-scheme:dark;');
     expect(shellMarkup).toContain("--primary:#2563eb;");
     expect(shellMarkup).toContain("--radius:8px;");
     expect(shellMarkup).toContain("@media (prefers-color-scheme: light)");
     expect(shellMarkup).not.toContain(".acme-badge");
     expect(renderShellThemeHeadMarkup(custom, "flamingo")).not.toContain("#2563eb");
+
+    // #16595 & #16596: /npm/<pkg>@<ver>/<file>.css token stylesheets and customCss :root vars beat
+    // zero-specificity :where(...) defaults in both site and shell, while rejecting non-/npm/ paths.
+    const tokenSheetTheme = {
+      theme: OrgThemeInputSchema.parse({
+        appearance: "system",
+        stylesheets: ["/npm/@langchain/macaw@1.2.3/tokens.css"],
+        customCss: ":root { --primary: #0ea5e9; }\n.only-in-page { color: red; }",
+      }),
+      version: 4,
+      updatedAt: "2026-12-06T00:00:00.000Z",
+      updatedBy: "usr_admin",
+    };
+    const tokenSiteHead = renderSiteThemeHeadMarkup(tokenSheetTheme, "inherit");
+    expect(tokenSiteHead).toContain('<link rel="stylesheet" href="/npm/@langchain/macaw@1.2.3/tokens.css">');
+    expect(tokenSiteHead).not.toContain(':root[data-flamingo-appearance="dark"]{color-scheme:dark;');
+    expect(tokenSiteHead).toContain(':where(:root[data-flamingo-appearance="dark"]){color-scheme:dark;');
+    const tokenShellHead = renderShellThemeHeadMarkup(tokenSheetTheme, "inherit");
+    expect(tokenShellHead).toContain('<link rel="stylesheet" href="/npm/@langchain/macaw@1.2.3/tokens.css">');
+    expect(tokenShellHead).toContain("--primary:#0ea5e9;");
+    expect(tokenShellHead).not.toContain(".only-in-page");
+    expect(OrgThemeInputSchema.safeParse({ stylesheets: ["https://evil.test/tokens.css"] }).success).toBe(false);
+    expect(OrgThemeInputSchema.safeParse({ stylesheets: ["/npm/pkg/tokens.css"] }).success).toBe(false);
+    expect(OrgThemeInputSchema.safeParse({ stylesheets: ["/npm/pkg@1.0.0/../evil.css"] }).success).toBe(false);
+    expect(OrgThemeInputSchema.safeParse({ stylesheets: ["/npm/pkg@1.0.0/index.js"] }).success).toBe(false);
 
     // Pinning a page to Flamingo defaults ignores org overrides.
     const pinnedCss = renderSiteThemeCss(custom, "flamingo");

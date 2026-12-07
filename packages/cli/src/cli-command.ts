@@ -19,6 +19,8 @@ export interface CliOptionSpec {
   short?: string;
   /** Shown in help as `--name <valueName>`. */
   valueName?: string;
+  /** Omit from `--help` listings (used for camelCase compatibility aliases). */
+  hidden?: boolean;
 }
 
 export interface CliPositional {

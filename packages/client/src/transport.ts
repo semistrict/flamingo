@@ -261,7 +261,7 @@ export class HttpTransport implements FlamingoTransport {
   readonly cache?: FlamingoCacheStorage;
 
   constructor(
-    private readonly config: FlamingoClientConfig & { mode?: "token" | "site" },
+    private readonly config: FlamingoClientConfig & { mode?: "token" | "site"; enforceRules?: boolean },
   ) {
     this.baseUrl = config.url.replace(/\/+$/, "");
     this.fetchFn = config.fetch ?? globalThis.fetch.bind(globalThis);
@@ -299,7 +299,11 @@ export class HttpTransport implements FlamingoTransport {
   withDatabase<T>(fn: (db: DatabaseHandle) => Promise<T>): Promise<T> {
     return this.withRoot((root, token) => {
       if (this.config.mode === "site") {
-        const site = root.site({ orgId: this.config.orgId, databaseId: this.config.databaseId });
+        const site = root.site({
+          orgId: this.config.orgId,
+          databaseId: this.config.databaseId,
+          ...(this.config.enforceRules ? { enforceRules: true } : {}),
+        });
         return fn(site as unknown as DatabaseHandle);
       }
       return fn(this.authenticate(root, token).database(this.config.databaseId, { sessionId: this.config.sessionId }));
@@ -342,8 +346,12 @@ export class HttpTransport implements FlamingoTransport {
 
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
     if (!this.realtime) {
+      const rtUrl = this.dbUrl(this.config.enforceRules ? "/realtime?enforceRules=1" : "/realtime").replace(
+        /^http/,
+        "ws",
+      );
       this.realtime = new SharedRealtimeSocket(
-        this.dbUrl("/realtime").replace(/^http/, "ws"),
+        rtUrl,
         this.WsCtor,
         this.config.getToken,
         this.config.sessionId,

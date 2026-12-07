@@ -1,7 +1,14 @@
 import { watch as fsWatch } from "node:fs";
 import { access, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
-import { parseRules, printRules } from "@flamingo/core";
+import {
+  formatHtmlLintSummary,
+  isHtmlPage,
+  lintPageHtml,
+  parseRules,
+  prepareRulesBundle,
+  printRules,
+} from "@flamingo/core";
 import {
   DatabaseProjectManifestSchema,
   DEFAULT_APIS_DIR,
@@ -13,7 +20,10 @@ import {
   isSecretRef,
   isSecretWrite,
   MAX_BATCH_OPS,
+  MAX_DOCUMENT_BYTES,
   PageApiSchema,
+  parseCollectionPath,
+  parseDocumentPath,
   parseJsonc,
   PROJECT_MANIFEST_FILENAME,
   PROJECT_MANIFEST_FILENAMES,
@@ -39,7 +49,14 @@ import {
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
 import type { FlamingoConnection } from "./connection.ts";
-import { listPages, pullPagesDirectory, pushPagesDirectory, type PageSummary, type PushPagesResult } from "./pages.ts";
+import {
+  collectSiteFiles,
+  listPages,
+  pullPagesDirectory,
+  pushPagesDirectory,
+  type PageSummary,
+  type PushPagesResult,
+} from "./pages.ts";
 import { assertFullTextMarkers, assertPlanValid } from "./rules.ts";
 
 export type SyncSection = "rules" | "extensions" | "apis" | "pages" | "template" | "seed";
@@ -239,7 +256,180 @@ async function loadSeedDocuments(seedPath: string): Promise<ProjectSeedDocument[
     const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
     throw new FlamingoError("INVALID_QUERY", `Invalid seed file '${basename(seedPath)}': ${issues}`);
   }
-  return Array.isArray(parsed.data) ? parsed.data : parsed.data.documents;
+  const docs = Array.isArray(parsed.data) ? parsed.data : parsed.data.documents;
+  const encoder = new TextEncoder();
+  for (let i = 0; i < docs.length; i++) {
+    const doc = docs[i]!;
+    try {
+      parseCollectionPath(doc.collection);
+      if (doc.id !== undefined) {
+        parseDocumentPath(`${doc.collection}/${doc.id}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Invalid seed document #${i + 1} in '${basename(seedPath)}': ${msg}`,
+      );
+    }
+    const bytes = encoder.encode(JSON.stringify(doc.data)).byteLength;
+    if (bytes > MAX_DOCUMENT_BYTES) {
+      throw new FlamingoError(
+        "DOCUMENT_TOO_LARGE",
+        `Seed document #${i + 1} (${doc.collection}${doc.id ? `/${doc.id}` : ""}) exceeds 1 MiB limit.`,
+      );
+    }
+  }
+  return docs;
+}
+
+export interface OfflineProjectValidationResult {
+  projectDir: string;
+  manifestPath: string;
+  databaseId: null;
+  dryRun: true;
+  offline: true;
+  valid: true;
+  hasChanges: boolean;
+  wouldCreateDatabase?: boolean;
+  rules?: { valid: true; indexesCount: number };
+  extensions?: { count: number; items: string[] };
+  apis?: { count: number; ids: string[]; unsetSecrets: string[] };
+  pages?: { count: number; routes: string[] };
+  template?: { configured: boolean };
+  seed?: { total: number };
+}
+
+/**
+ * Validate a project directory completely offline (manifest, rules + indexes, APIs, HTML pages,
+ * and seed document paths/IDs) before creating a database or during `sync --dry-run` with no DB.
+ */
+export async function validateProjectOffline(
+  dir: string,
+  options: {
+    seed?: boolean;
+    ignoreHtmlErrors?: boolean;
+    only?: readonly SyncSection[];
+    env?: Record<string, string | undefined>;
+    wouldCreateDatabase?: boolean;
+  } = {},
+): Promise<OfflineProjectValidationResult> {
+  const project = await loadProject(dir);
+  const { manifest } = project;
+  const env = options.env ?? process.env;
+
+  const wantRules =
+    sectionEnabled(options.only, "rules") &&
+    (project.rulesSource !== undefined ||
+      manifest.indexes !== undefined ||
+      manifest.indexedFields !== undefined ||
+      manifest.fullTextFields !== undefined ||
+      manifest.vectorFields !== undefined);
+  const wantExtensions = sectionEnabled(options.only, "extensions") && manifest.extensions !== undefined;
+  const wantApis =
+    sectionEnabled(options.only, "apis") &&
+    (Object.keys(project.apis).length > 0 || manifest.apis !== undefined || project.apisDir !== undefined);
+  const wantPages = sectionEnabled(options.only, "pages") && project.pagesDir !== undefined;
+  const wantTemplate = sectionEnabled(options.only, "template") && manifest.template !== undefined;
+  const wantSeed =
+    sectionEnabled(options.only, "seed") && (options.seed === true || (options.seed === undefined && project.seedPath !== undefined));
+
+  let rulesOut: OfflineProjectValidationResult["rules"];
+  if (wantRules && manifest.fullTextFields) assertFullTextMarkers(manifest.fullTextFields, basename(project.manifestPath));
+  if (wantRules && project.rulesSource !== undefined) {
+    const prepared = prepareRulesBundle({
+      rules: project.rulesSource,
+      indexes: manifest.indexes ?? [],
+      indexedFields: manifest.indexedFields ?? [],
+      fullTextFields: manifest.fullTextFields ?? [],
+      vectorFields: manifest.vectorFields ?? [],
+    });
+    if (!prepared.ok) {
+      const msg = prepared.diagnostics
+        .map((d) => (d.line ? `line ${d.line}:${d.column ?? 1}: ${d.message}` : d.message))
+        .join("; ");
+      throw new FlamingoError("INVALID_RULES", `Rules failed to compile: ${msg}`, {
+        details: { diagnostics: prepared.diagnostics },
+      });
+    }
+    rulesOut = { valid: true, indexesCount: prepared.bundle.indexes.length };
+  }
+
+  let apisOut: OfflineProjectValidationResult["apis"];
+  if (wantApis) {
+    const ids = Object.keys(project.apis).sort();
+    const unsetSecrets: string[] = [];
+    for (const id of ids) {
+      const resolved = resolveApiForInstall(id, project.apis[id]!, undefined, env);
+      unsetSecrets.push(...resolved.unsetSecrets);
+    }
+    apisOut = { count: ids.length, ids, unsetSecrets };
+  }
+
+  let pagesOut: OfflineProjectValidationResult["pages"];
+  if (wantPages && project.pagesDir) {
+    const files = await collectSiteFiles(project.pagesDir, manifest.pages?.ignore ?? []);
+    const ignoreHtml = options.ignoreHtmlErrors === true || manifest.pages?.lint === false;
+    const decoder = new TextDecoder();
+    if (!ignoreHtml) {
+      for (const file of files) {
+        const override = manifest.pages?.routes?.[file.route];
+        const contentType = override?.contentType ?? file.contentType;
+        if (isHtmlPage({ contentType, route: file.route })) {
+          const lint = lintPageHtml(decoder.decode(file.bytes));
+          if (!lint.valid) {
+            throw new FlamingoError(
+              "INVALID_QUERY",
+              `HTML validation failed:\n${formatHtmlLintSummary(lint.errors, file.route)}`,
+              {
+                details: { route: file.route, errors: lint.errors, warnings: lint.warnings },
+                hint: "Fix the HTML lint errors above, or pass --no-lint to override.",
+              },
+            );
+          }
+        }
+      }
+    }
+    pagesOut = { count: files.length, routes: files.map((f) => f.route) };
+  }
+
+  let seedOut: OfflineProjectValidationResult["seed"];
+  if (wantSeed) {
+    if (!project.seedPath) {
+      throw new FlamingoError(
+        "NOT_FOUND",
+        `--seed was passed but no seed file (seed.jsonc / seed.json) was found in '${project.dir}'.`,
+      );
+    }
+    const docs = await loadSeedDocuments(project.seedPath);
+    seedOut = { total: docs.length };
+  }
+
+  const hasChanges = Boolean(
+    rulesOut ||
+      (wantExtensions && (manifest.extensions?.length ?? 0) > 0) ||
+      (apisOut && apisOut.count > 0) ||
+      (pagesOut && pagesOut.count > 0) ||
+      wantTemplate ||
+      (seedOut && seedOut.total > 0),
+  );
+
+  return {
+    projectDir: project.dir,
+    manifestPath: project.manifestPath,
+    databaseId: null,
+    dryRun: true,
+    offline: true,
+    valid: true,
+    hasChanges,
+    ...(options.wouldCreateDatabase ? { wouldCreateDatabase: true } : {}),
+    ...(rulesOut ? { rules: rulesOut } : {}),
+    ...(wantExtensions ? { extensions: { count: manifest.extensions?.length ?? 0, items: manifest.extensions ?? [] } } : {}),
+    ...(apisOut ? { apis: apisOut } : {}),
+    ...(pagesOut ? { pages: pagesOut } : {}),
+    ...(wantTemplate ? { template: { configured: manifest.template !== null } } : {}),
+    ...(seedOut ? { seed: seedOut } : {}),
+  };
 }
 
 /* ----------------------------- Canonical Comparisons ----------------------------- */

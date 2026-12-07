@@ -976,10 +976,23 @@ export class OrgDO extends DurableObject<Env> {
     const dbStub = this.env.DATABASE_DO.getByName(
       doNames.database(meta.org_id, input.databaseId),
     );
-    await dbStub.purgeAllData();
+    const purged = await dbStub.purgeAllData();
     if (existing.site_preview_key) await this.deleteSitePreviewObject(existing.site_preview_key);
 
     this.ctx.storage.transactionSync(() => {
+      // Operations still leased to the database come back to the organization (this period's only).
+      const currentMeta = this.getMetaOrThrow();
+      const returnedOps = Math.max(0, Math.floor(purged.returnedOps ?? 0));
+      if (
+        returnedOps > 0 &&
+        (!purged.quotaResetsAt || purged.quotaResetsAt === currentMeta.period_end)
+      ) {
+        this.ctx.storage.sql.exec(
+          "UPDATE _org_meta SET ops_leased = MAX(ops_used, ops_leased - ?) WHERE org_id = ?",
+          returnedOps,
+          currentMeta.org_id,
+        );
+      }
       const prevFolder = existing.folder_id
         ? this.ctx.storage.sql
             .exec<{ name: string }>("SELECT name FROM _folders WHERE id = ?", existing.folder_id)
@@ -987,6 +1000,7 @@ export class OrgDO extends DurableObject<Env> {
         : undefined;
       this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", input.databaseId);
       this.ctx.storage.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);
+      this.keys.forgetDatabaseSync(input.databaseId);
       this.recordAuditSync({
         action: "database.delete",
         resourceType: "database",

@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { defaultCloneName, type ClonedDatabase, type DatabaseFolder, type DatabaseMeta, type DatabaseTemplateInfo } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem, ConsoleOverview } from "@/server/console-fns.ts";
+import type { FlamingoImpersonation } from "@/bouncer.ts";
 import { ConsoleHeader } from "@/components/console-header";
 import { CopyableId } from "@/components/copyable-id";
 import { SitePreviewThumbnail } from "@/components/site-preview-thumbnail";
@@ -54,6 +55,8 @@ export interface HomeSearch {
 interface ConsoleHomeProps {
   initialOverview: ConsoleOverview;
   currentUserId: string;
+  sessionId?: string | null;
+  impersonating?: FlamingoImpersonation | null;
   search?: HomeSearch;
 }
 
@@ -119,8 +122,13 @@ function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
 export function ConsoleHome({
   initialOverview,
   currentUserId,
+  sessionId,
+  impersonating,
   search = {},
 }: ConsoleHomeProps) {
+  const sessionHeaders: Record<string, string> = sessionId
+    ? { "X-Flamingo-Session-Id": sessionId }
+    : {};
   const navigate = useNavigate();
   const [databases, setDatabases] = useState<ConsoleDatabaseItem[]>(initialOverview.databases);
   const [folders, setFolders] = useState<DatabaseFolder[]>(() => sortFolders(initialOverview.folders));
@@ -441,7 +449,7 @@ export function ConsoleHome({
     try {
       const res = await fetch(`/api/console/databases/${encodeURIComponent(renamingDb.id)}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...sessionHeaders },
         body: JSON.stringify({ name: trimmed }),
       });
       const data = await res.json().catch(() => ({}));
@@ -478,7 +486,7 @@ export function ConsoleHome({
     try {
       const res = await fetch(`/api/console/databases/${encodeURIComponent(cloningDb.id)}/clone`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...sessionHeaders },
         body: JSON.stringify({ name: trimmed }),
       });
       const data = await res.json().catch(() => ({}));
@@ -523,7 +531,7 @@ export function ConsoleHome({
     try {
       const res = await fetch("/api/console/databases", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...sessionHeaders },
         body: JSON.stringify({
           name: trimmed,
           ...(template ? { template: templateId(template) } : {}),
@@ -611,6 +619,7 @@ export function ConsoleHome({
     try {
       const res = await fetch(`/api/console/folders/${encodeURIComponent(target.id)}`, {
         method: "DELETE",
+        headers: sessionHeaders,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -658,7 +667,7 @@ export function ConsoleHome({
     try {
       const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/folder`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...sessionHeaders },
         body: JSON.stringify({ folderId: normalized }),
       });
       const data = await res.json().catch(() => ({}));
@@ -736,7 +745,11 @@ export function ConsoleHome({
         <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
       )}
 
-      <ConsoleHeader orgName={initialOverview.name} active="databases" />
+      <ConsoleHeader
+        orgName={initialOverview.name}
+        active="databases"
+        impersonating={impersonating}
+      />
 
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 pt-6 pb-16 sm:px-5 sm:pt-8">
         {/* Mobile views & folders bar */}

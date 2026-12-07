@@ -1,4 +1,5 @@
-import type { RulesExpr, RulesFunctionDecl, RulesSourcePos } from "@flamingo/protocol";
+import type { AllowConditionCheck, RulesExpr, RulesFunctionDecl, RulesSourcePos } from "@flamingo/protocol";
+import { printExpr } from "./printer.ts";
 import { callGlobal, callMethod, GLOBAL_FUNCTIONS, NAMESPACES } from "./stdlib.ts";
 import {
   RulesDuration,
@@ -216,6 +217,143 @@ export class Evaluator {
     } catch (err) {
       if (err instanceof RulesEvalError) return { result: false, error: err };
       throw err;
+    }
+  }
+
+  /**
+   * Evaluate a condition and, when it denies, trace which sub-condition or user-defined function
+   * returned `false` (or errored). Used by `rules_test`.
+   */
+  evaluateConditionWithTrace(
+    expr: RulesExpr,
+    scope: Scope,
+  ): { result: boolean; error?: RulesEvalError; checks?: AllowConditionCheck[] } {
+    const outcome = this.evaluateCondition(expr, scope);
+    if (outcome.result) return outcome;
+    const checks = this.explainCondition(expr, scope, 0);
+    return { ...outcome, ...(checks.length > 0 ? { checks } : {}) };
+  }
+
+  private explainCondition(expr: RulesExpr, scope: Scope, depth: number): AllowConditionCheck[] {
+    if (depth > 8) return [];
+    if (expr.kind === "binary" && expr.op === "&&") {
+      const leftCheck = this.explainTerm(expr.left, scope, depth);
+      if (!leftCheck.result) {
+        return expr.left.kind === "binary" && expr.left.op === "&&" && leftCheck.details
+          ? leftCheck.details
+          : [leftCheck];
+      }
+      const leftItems =
+        expr.left.kind === "binary" && expr.left.op === "&&" && leftCheck.details
+          ? leftCheck.details
+          : [leftCheck];
+      const rightItems = this.explainCondition(expr.right, scope, depth);
+      return [...leftItems, ...rightItems];
+    }
+    if (expr.kind === "binary" && expr.op === "||") {
+      const leftCheck = this.explainTerm(expr.left, scope, depth);
+      const rightCheck = this.explainTerm(expr.right, scope, depth);
+      return [leftCheck, rightCheck];
+    }
+    return [this.explainTerm(expr, scope, depth)];
+  }
+
+  private explainTerm(expr: RulesExpr, scope: Scope, depth: number): AllowConditionCheck {
+    const label = printExpr(expr);
+    if (expr.kind === "binary" && (expr.op === "&&" || expr.op === "||")) {
+      const outcome = this.evaluateCondition(expr, scope);
+      if (outcome.result) return { expr: label, result: true };
+      const details = this.explainCondition(expr, scope, depth + 1);
+      return {
+        expr: label,
+        result: false,
+        ...(outcome.error ? { error: outcome.error.message } : {}),
+        ...(details.length > 0 ? { details } : {}),
+      };
+    }
+
+    if (expr.kind === "unary" && expr.op === "!") {
+      const outcome = this.evaluateCondition(expr, scope);
+      if (outcome.result) return { expr: label, result: true };
+      const inner = this.explainTerm(expr.operand, scope, depth + 1);
+      return {
+        expr: label,
+        result: false,
+        ...(outcome.error ? { error: outcome.error.message } : {}),
+        ...(inner.fn ? { fn: inner.fn } : {}),
+        details: [inner],
+      };
+    }
+
+    if (expr.kind === "call" && expr.callee.kind === "ident") {
+      const userFn = scope.lookupFunction(expr.callee.name);
+      if (userFn) {
+        return this.explainUserCall(expr, userFn, scope, depth);
+      }
+    }
+
+    const outcome = this.evaluateCondition(expr, scope);
+    return {
+      expr: label,
+      result: outcome.result,
+      ...(outcome.error ? { error: outcome.error.message } : {}),
+    };
+  }
+
+  private explainUserCall(
+    expr: Extract<RulesExpr, { kind: "call" }>,
+    fn: DeclaredFunction,
+    callerScope: Scope,
+    depth: number,
+  ): AllowConditionCheck {
+    const label = printExpr(expr);
+    let evaluatedArgs: RulesValue[];
+    try {
+      evaluatedArgs = expr.args.map((a) => this.evaluate(a, callerScope));
+    } catch (err) {
+      if (err instanceof RulesEvalError) {
+        return { expr: label, result: false, fn: fn.decl.name, error: err.message };
+      }
+      throw err;
+    }
+
+    if (this.budget.callDepth >= MAX_CALL_DEPTH) {
+      return {
+        expr: label,
+        result: false,
+        fn: fn.decl.name,
+        error: `Exceeded maximum function call depth (${MAX_CALL_DEPTH})`,
+      };
+    }
+
+    this.budget.callDepth++;
+    try {
+      const local = new Scope(fn.scope);
+      for (let i = 0; i < fn.decl.params.length; i++) {
+        local.define(fn.decl.params[i]!, evaluatedArgs[i]!);
+      }
+      for (const binding of fn.decl.lets) {
+        local.define(binding.name, this.evaluate(binding.value, local));
+      }
+      const outcome = this.evaluateCondition(fn.decl.body, local);
+      if (outcome.result) {
+        return { expr: label, result: true, fn: fn.decl.name };
+      }
+      const details = depth < 6 ? this.explainCondition(fn.decl.body, local, depth + 1) : [];
+      return {
+        expr: label,
+        result: false,
+        fn: fn.decl.name,
+        ...(outcome.error ? { error: outcome.error.message } : {}),
+        ...(details.length > 0 ? { details } : {}),
+      };
+    } catch (err) {
+      if (err instanceof RulesEvalError) {
+        return { expr: label, result: false, fn: fn.decl.name, error: err.message };
+      }
+      throw err;
+    } finally {
+      this.budget.callDepth--;
     }
   }
 

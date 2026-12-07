@@ -169,6 +169,11 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         idempotencyKey: input.idempotencyKey,
       }),
     rulesTest: (auth, { databaseId, ...input }) => dbStub(auth, databaseId).rulesTest(auth, input),
+    rolesList: async (auth, input) => ({
+      roles: await dbStub(auth, input.databaseId).listPrincipalRoles(auth),
+    }),
+    rolesSet: (auth, input) =>
+      dbStub(auth, input.databaseId).setPrincipalRoles(auth, input.principalId, input.roles),
     securityAudit: (auth, input) => dbStub(auth, input.databaseId).securityAudit(auth),
     recordsQuery: async (auth, input) =>
       absolutizeAssetUrls(await dbStub(auth, input.databaseId).queryRecords(auth, input.query), origin),

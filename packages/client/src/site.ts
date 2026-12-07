@@ -131,6 +131,8 @@ export interface FlamingoSite {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
   /** Save data as a file in the viewer's browser (pages cannot start downloads themselves). */
   download(data: Blob | Uint8Array | string, filename: string, mimeType?: string): Promise<void>;
+  /** Ask the Flamingo shell to open an external http(s) URL in a new tab (confirms off-site links with the viewer). */
+  open(url: string | URL): Promise<void>;
 }
 
 /**
@@ -241,6 +243,14 @@ class SiteHandle implements FlamingoSite {
     const type = mimeType ?? (data instanceof Blob && data.type ? data.type : typeof data === "string" ? "text/plain;charset=utf-8" : "application/octet-stream");
     try {
       await this.bridge.download(bytes, filename, type);
+    } catch (err) {
+      throw normalizeRpcError(err);
+    }
+  }
+
+  async open(url: string | URL): Promise<void> {
+    try {
+      await this.bridge.open(typeof url === "string" ? url : url.toString());
     } catch (err) {
       throw normalizeRpcError(err);
     }

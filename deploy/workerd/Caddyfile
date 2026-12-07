@@ -1,0 +1,24 @@
+# Local reverse proxy for the 2-node Flamingo workerd cluster.
+# For production HTTPS, replace `:8787` with your domain (e.g. `flamingo.example.com`).
+:8787 {
+	reverse_proxy flamingo-1:8787 flamingo-2:8787 {
+		lb_policy round_robin
+
+		# Poll workerd's native cluster readiness endpoint (returns 200 OK while
+		# serving, flips to 503 immediately on SIGTERM while DOs hand off).
+		health_uri /ready
+		health_port 7000
+		health_interval 2s
+		health_timeout 1s
+		fail_duration 5s
+	}
+}
+
+# Internal-only CDP proxy for `pages_preview` (not published to the host).
+# Chrome's remote debugging port rejects non-IP/non-localhost Host headers (like `proxy:9222`),
+# so Caddy normalizes Host to `127.0.0.1:9222` for the browser sidecar sharing this network namespace.
+:9224 {
+	reverse_proxy 127.0.0.1:9222 {
+		header_up Host 127.0.0.1:9222
+	}
+}

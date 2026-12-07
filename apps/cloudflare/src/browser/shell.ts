@@ -49,13 +49,43 @@ const frame = document.getElementById(SITE_FRAME_ELEMENT_ID) as HTMLIFrameElemen
 // Load the page here rather than in the HTML: the URL fragment (`#...`, e.g. a client-side route)
 // never reaches the server, so only the shell can pass it on.
 frame.src = `${frame.dataset.src ?? ""}${location.hash}`;
+const VIEW_AS_MEMBER_KEY = `flamingo:view-as-member:${config.databaseId}`;
+
+function readViewAsMember(): boolean {
+  if (!config.viewerIsDeveloper) return false;
+  try {
+    const param = new URLSearchParams(location.search).get("viewAs");
+    if (param === "member") return true;
+    if (param === "developer" || param === "owner") return false;
+    return localStorage.getItem(VIEW_AS_MEMBER_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveViewAsMember(enabled: boolean): void {
+  try {
+    if (enabled) localStorage.setItem(VIEW_AS_MEMBER_KEY, "1");
+    else localStorage.removeItem(VIEW_AS_MEMBER_KEY);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+const viewAsMember = readViewAsMember();
+
 const http = new HttpTransport({
   url: location.origin,
   orgId: config.orgId,
   databaseId: config.databaseId,
   mode: "site",
+  ...(viewAsMember ? { enforceRules: true } : {}),
 });
-const shellCache = createScopedShellCache(config.orgId, config.databaseId, config.viewer.uid);
+const shellCache = createScopedShellCache(
+  config.orgId,
+  config.databaseId,
+  viewAsMember ? `${config.viewer.uid}:member` : config.viewer.uid,
+);
 
 /** Cap'n Web errors carry only a message: send the canonical envelope as JSON, as the server does. */
 async function guard<T>(fn: () => Promise<T>): Promise<T> {
@@ -161,7 +191,13 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
 
   database(): SiteDatabaseRpcApi {
     // Forwarded to the server's `site()` capability, which enforces what pages may do.
-    return server.root().site({ orgId: config.orgId, databaseId: config.databaseId }) as unknown as SiteDatabaseRpcApi;
+    return server
+      .root()
+      .site({
+        orgId: config.orgId,
+        databaseId: config.databaseId,
+        ...(viewAsMember ? { enforceRules: true } : {}),
+      }) as unknown as SiteDatabaseRpcApi;
   }
 
   uploadAsset(data: Blob | Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }> {
@@ -263,6 +299,24 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 
+  async open(rawUrl: string): Promise<void> {
+    return guard(async () => {
+      let target: URL;
+      try {
+        target = new URL(rawUrl, location.href);
+      } catch {
+        throw new FlamingoError("INVALID_QUERY", `Invalid URL passed to site.open(): '${rawUrl}'.`);
+      }
+      if (target.protocol !== "https:" && target.protocol !== "http:") {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `site.open() only allows http:// and https:// URLs (got '${target.protocol}').`,
+        );
+      }
+      promptOpenLink(target.href);
+    });
+  }
+
   cacheGet(key: string): Promise<string | null> {
     return shellCache.get(key);
   }
@@ -352,6 +406,19 @@ const chrome: ChromeHandle | null = config.chrome
       databaseName: config.databaseName,
       databaseId: config.databaseId,
       realtimeUrl: config.realtimeUrl,
+      ...(config.viewerIsDeveloper
+        ? {
+            viewAsMember,
+            onToggleViewAsMember: () => {
+              const next = !viewAsMember;
+              saveViewAsMember(next);
+              const url = new URL(location.href);
+              url.searchParams.delete("viewAs");
+              if (url.href !== location.href) history.replaceState(null, "", url);
+              location.reload();
+            },
+          }
+        : {}),
       ...(canToggleAppearance
         ? {
             appearancePreference: appearancePref,

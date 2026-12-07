@@ -21,6 +21,7 @@ import {
   type BouncerOrgInvitationItem,
   type BouncerOrgItem,
   type BouncerOrgMemberItem,
+  type FlamingoImpersonation,
   type FlamingoSession,
 } from "@/bouncer.ts";
 import { readServerFnSession } from "./session.server.ts";
@@ -36,6 +37,9 @@ export interface PublicSessionUser {
   permissions: string[];
   bouncerOrgId: string | null;
   orgName: string | null;
+  superadmin: boolean;
+  sessionId: string | null;
+  impersonating: FlamingoImpersonation | null;
 }
 
 /** The parts of a session the browser may see. */
@@ -51,6 +55,9 @@ export function toPublicSessionUser(session: FlamingoSession): PublicSessionUser
     permissions: session.permissions,
     bouncerOrgId: session.bouncerOrgId,
     orgName: session.orgName,
+    superadmin: session.appAdmin,
+    sessionId: session.sessionId,
+    impersonating: session.impersonating,
   };
 }
 

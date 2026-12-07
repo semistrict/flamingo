@@ -12,6 +12,10 @@ export interface Env {
   ASSETS_BUCKET: R2Bucket;
   /** Cloudflare Browser Rendering binding for `pages_preview` (headless Chromium). */
   BROWSER?: BrowserWorker;
+  /** Optional `workerd` external-service binding to a private-network CDP server (e.g. Chromium sidecar or host `agent-browser`). */
+  BROWSER_CDP?: Fetcher;
+  /** Optional external CDP endpoint (`http://...` or `ws://...`, e.g. `agent-browser get cdp-url` or Chromium sidecar) for `pages_preview` outside Cloudflare. */
+  BROWSER_CDP_URL?: string;
 
   /** Optional canonical public origin (e.g. https://flamingo.semistrict.com) for Worker-signed asset URLs. */
   PUBLIC_ORIGIN?: string;
@@ -21,8 +25,11 @@ export interface Env {
 
   // Bouncer OIDC Identity Provider (https://bouncer.semistrict.com)
   BOUNCER_ISSUER?: string;
-  BOUNCER_ADMINS?: string;
   BOUNCER_ORGS?: string;
+  /** Optional override for `@bouncer/client` `privateApp` ("true" for internal HTTPS on 443 like *.ts.net; omit to auto-detect). */
+  BOUNCER_PRIVATE_APP?: string;
+  /** Set to "true" to permit plain HTTP off loopback (e.g. LAN http://10.0.0.5:8787) with Bouncer private apps. */
+  BOUNCER_INSECURE_HTTP?: string;
   /** 32-byte FIPS 204 ML-DSA-65 origin key seed (`bqs_...`): Flamingo's identity to Bouncer, published in `/.well-known/bouncer.json`. */
   BOUNCER_ORIGIN_SEED?: string;
   /** Seals browser sessions and the Worker-signed URLs every file is uploaded and downloaded through. */

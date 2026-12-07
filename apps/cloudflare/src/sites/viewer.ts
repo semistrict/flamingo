@@ -5,6 +5,36 @@ import { readBouncerSession, type FlamingoSession } from "../bouncer.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
 import { readSitePreviewToken, sitePreviewCookieFrom } from "./preview-token.ts";
 
+export function viewerDisplayNameFromAuth(auth: AuthContext, explicitName?: string | null): string | null {
+  if (explicitName && explicitName.trim()) return explicitName.trim();
+  const claimName =
+    (typeof auth.claims?.name === "string" && auth.claims.name.trim()) ||
+    (typeof auth.claims?.preferred_username === "string" && auth.claims.preferred_username.trim()) ||
+    (typeof auth.claims?.email === "string" && auth.claims.email.trim()) ||
+    null;
+  if (claimName) return claimName;
+  if (auth.agent?.name && auth.agent.name.trim()) return auth.agent.name.trim();
+  return null;
+}
+
+/** Resolve a hosted site viewer's display name (claims, session, or UserDO fallback) so previews match `$actor`. */
+export async function resolveViewerName(
+  env: Env,
+  auth: AuthContext,
+  explicitName?: string | null,
+): Promise<string | null> {
+  const immediate = viewerDisplayNameFromAuth(auth, explicitName);
+  if (immediate) return immediate;
+  if (auth.uid && auth.principalType === "user") {
+    const user = await env.USER_DO.getByName(doNames.user(auth.uid))
+      .getUser()
+      .catch(() => null);
+    const fromUser = user?.displayName?.trim() || user?.email?.trim() || null;
+    if (fromUser) return fromUser;
+  }
+  return null;
+}
+
 /**
  * Who a hosted site's visitor is inside the site's database: must be a signed-in member of the
  * site's organization. Unauthenticated visitors and users signed in to another organization are

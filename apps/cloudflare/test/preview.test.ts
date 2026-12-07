@@ -9,8 +9,11 @@ import {
   type OrgOverview,
 } from "@flamingo/protocol";
 import {
+  createCdpBrowserWorker,
+  normalizeBoundCdpUrl,
   normalizePreviewRoute,
   previewPage,
+  resolveCdpWebSocketHttpUrl,
   sanitizeDiagnosticUrl,
   type PreviewBrowserLauncher,
 } from "../src/sites/preview.ts";
@@ -128,7 +131,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     ]);
     // Standalone HTML served with sandbox CSP and Flamingo's dark/light theme variables.
     const docRes = st.responded.get("https://flamingo.test/__flamingo/preview");
-    expect(docRes?.body).toContain('<style id="flamingo-theme">:root{color-scheme:dark;');
+    expect(docRes?.body).toContain('<style id="flamingo-theme">:where(:root){color-scheme:dark;');
     expect(docRes?.body).toContain("<h1>Hello</h1>");
     expect(docRes?.headers["Content-Security-Policy"]).toContain("sandbox allow-scripts allow-forms allow-modals");
     expect(docRes?.headers["Content-Security-Policy"]).toContain("connect-src 'none'");
@@ -171,7 +174,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
 
   it("previews unsaved draft HTML inside a database's live Flamingo shell + sandbox with a scoped preview cookie", async () => {
     const { orgId, databaseId, auth } = await seedOrgDb();
-    const fake = createFakeLauncher({ title: "Draft Board", contentHeight: 6500 });
+    const fake = createFakeLauncher({ title: "Draft Board", contentHeight: 15_000 });
 
     const result = await previewPage(
       { ...env, BROWSER: FAKE_BROWSER },
@@ -213,11 +216,11 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     expect(sandboxEntry![1].body).toContain("flamingo:location");
     expect(sandboxEntry![1].body).toContain("<div id='app'></div>");
 
-    // Full-page height clamped at 4000px and flagged as truncated.
+    // Full-page height clamped at 12000px and flagged as truncated.
     expect(result).toMatchObject({
       width: 1024,
-      height: 4000,
-      contentHeight: 6500,
+      height: 12_000,
+      contentHeight: 15_000,
       route: "/board?tab=open",
       truncated: { screenshotHeight: true },
     });
@@ -300,7 +303,7 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
     const st = lightFake.state();
     expect(st.mediaFeatures).toEqual([[{ name: "prefers-color-scheme", value: "light" }]]);
     expect(st.responded.get("https://flamingo.test/__flamingo/preview")?.body).toContain(
-      '<style id="flamingo-theme">:root{color-scheme:light;',
+      '<style id="flamingo-theme">:where(:root){color-scheme:light;',
     );
     expect(st.responded.get("https://flamingo.test/favicon.ico")?.status).toBe(204);
     expect(lightResult.colorScheme).toBe("light");
@@ -362,6 +365,111 @@ describe("pages_preview (Cloudflare Browser Rendering)", () => {
       isMobile: true,
       hasTouch: true,
     });
+  });
+
+  it("resolves CDP endpoints (ws:// and http:// /json/version) and isolates BROWSER_CDP_URL previews in a BrowserContext without closing the daemon", async () => {
+    // Direct ws:// URL (e.g. `agent-browser get cdp-url`)
+    expect(await resolveCdpWebSocketHttpUrl("ws://127.0.0.1:9222/devtools/browser/abc-123")).toBe(
+      "http://127.0.0.1:9222/devtools/browser/abc-123",
+    );
+    expect(await resolveCdpWebSocketHttpUrl("wss://cdp.example.com/devtools/browser/xyz")).toBe(
+      "https://cdp.example.com/devtools/browser/xyz",
+    );
+
+    // Private/container HTTP hostnames normalize to 127.0.0.1 for bound external CDP services
+    expect(normalizeBoundCdpUrl("http://host.docker.internal:52258/devtools/browser/abc")).toBe(
+      "http://127.0.0.1:52258/devtools/browser/abc",
+    );
+    expect(normalizeBoundCdpUrl("http://proxy:9222/json/version")).toBe("http://127.0.0.1:9222/json/version");
+    expect(normalizeBoundCdpUrl("https://chrome.browserless.io/devtools/browser/xyz")).toBe(
+      "https://chrome.browserless.io/devtools/browser/xyz",
+    );
+
+    // HTTP base URL discovers webSocketDebuggerUrl via /json/version and preserves configured host/port
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "http://proxy:9222/json/version") {
+        return Response.json({
+          webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/browser/remote-id",
+        });
+      }
+      return new Response(null, { status: 404 });
+    }) as unknown as typeof fetch;
+    expect(await resolveCdpWebSocketHttpUrl("http://proxy:9222", mockFetch)).toBe(
+      "http://proxy:9222/devtools/browser/remote-id",
+    );
+
+    // createCdpBrowserWorker translates POST /v1/devtools/browser (acquire) and WS upgrade /v1/devtools/browser/:id
+    const worker = createCdpBrowserWorker("http://proxy:9222", mockFetch);
+    const acquireRes = await worker.fetch("https://fake.host/v1/devtools/browser?", { method: "POST" });
+    expect(acquireRes.status).toBe(200);
+    expect(await acquireRes.json()).toEqual({ sessionId: "cdp" });
+
+    const wsCalls: Array<{ url: string; upgrade: string | null }> = [];
+    const wsMockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const h = new Headers(init?.headers);
+      wsCalls.push({ url, upgrade: h.get("upgrade") });
+      if (url === "http://proxy:9222/json/version") {
+        return Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/browser/remote-id" });
+      }
+      return new Response("upgraded", { status: 200 });
+    }) as unknown as typeof fetch;
+    const worker2 = createCdpBrowserWorker("http://proxy:9222", wsMockFetch);
+    const acquire2 = await worker2.fetch("https://fake.host/v1/devtools/browser?", { method: "POST" });
+    expect(acquire2.status).toBe(200);
+    await worker2.fetch("https://fake.host/v1/devtools/browser/cdp", {
+      headers: { Upgrade: "websocket", "cf-brapi-client": "@cloudflare/puppeteer@1.0" },
+    });
+    expect(wsCalls).toEqual([
+      { url: "http://proxy:9222/json/version", upgrade: null },
+      { url: "http://proxy:9222/devtools/browser/remote-id", upgrade: "websocket" },
+    ]);
+
+    // previewPage with BROWSER_CDP_URL uses createBrowserContext + context.close + browser.disconnect (never browser.close)
+    const { auth } = await seedOrgDb();
+    const innerFake = createFakeLauncher({ title: "CDP Preview", contentHeight: 600 });
+    let contextCreated = false;
+    let contextClosed = false;
+    let disconnected = false;
+    let browserClosed = false;
+
+    const cdpLauncher: PreviewBrowserLauncher = async (binding) => {
+      const inner = await innerFake.launcher(binding);
+      return {
+        newPage: () => {
+          throw new Error("should use createBrowserContext().newPage() for external CDP");
+        },
+        createBrowserContext: async () => {
+          contextCreated = true;
+          return {
+            newPage: () => inner.newPage(),
+            close: async () => {
+              contextClosed = true;
+            },
+          } as unknown as Awaited<ReturnType<import("@cloudflare/puppeteer").Browser["createBrowserContext"]>>;
+        },
+        disconnect: async () => {
+          disconnected = true;
+        },
+        close: async () => {
+          browserClosed = true;
+        },
+      };
+    };
+
+    const res = await previewPage(
+      { ...env, BROWSER: undefined, BROWSER_CDP_URL: "ws://127.0.0.1:9222/devtools/browser/test" },
+      "https://flamingo.test",
+      auth,
+      defaultInput({ html: "<!doctype html><h1>Hello CDP</h1>" }),
+      cdpLauncher,
+    );
+    expect(res.title).toBe("CDP Preview");
+    expect(contextCreated).toBe(true);
+    expect(contextClosed).toBe(true);
+    expect(disconnected).toBe(true);
+    expect(browserClosed).toBe(false);
   });
 });
 
@@ -608,5 +716,46 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     // Deleting the database cleans up the R2 preview object
     await orgStub.deleteDatabase({ databaseId, confirmDatabaseId: databaseId });
     expect(await env.ASSETS_BUCKET.head(r2Key)).toBeNull();
+  });
+
+  it("executes click, fill, and wait preview actions in order before capturing (#16585)", async () => {
+    const fake = createFakeLauncher({ title: "Interactive Preview" });
+    const result = await previewPage(
+      { ...env, BROWSER: FAKE_BROWSER },
+      "https://flamingo.test",
+      {
+        orgId: "org_preview_actions",
+        principalType: "user",
+        uid: "usr_preview_actions",
+        issuer: null,
+        member: { id: "mem_1", roles: ["admin"], dbGrants: ["*"] },
+        dbRoles: ["owner"],
+        agent: null,
+        session: null,
+        claims: {},
+        scopes: [],
+      },
+      {
+        html: "<!doctype html><input id='q'><button id='go'>Go</button>",
+        device: "desktop",
+        colorScheme: "dark",
+        fullPage: false,
+        hideChrome: false,
+        waitMs: 0,
+        actions: [
+          { op: "fill", selector: "#q", value: "hello" },
+          { op: "click", selector: "#go" },
+          { op: "wait", ms: 10 },
+        ],
+      },
+      fake.launcher,
+    );
+    expect(result.title).toBe("Interactive Preview");
+    expect(fake.state().actionsRun).toEqual([
+      "waitForSelector:#q",
+      "fill:#q=hello",
+      "waitForSelector:#go",
+      "click:#go",
+    ]);
   });
 });

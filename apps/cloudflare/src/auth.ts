@@ -121,6 +121,7 @@ export async function resolveAuthContext(
       databaseId: opts.databaseId ?? verified.databaseId,
       sessionId: opts.sessionId ?? verified.sessionId,
       claims: {},
+      expiresAt: verified.expiresAt ?? null,
       agentHint: opts.agentHint,
     });
   }
@@ -312,6 +313,7 @@ async function buildAuthFromVerified(
     databaseId?: string;
     sessionId?: string;
     claims: Record<string, unknown>;
+    expiresAt?: number | null;
     agentHint?: { id?: string; name: string; kind?: "coding" | "runtime"; explicit?: boolean } | null;
   },
 ): Promise<AuthContext> {
@@ -398,6 +400,12 @@ async function buildAuthFromVerified(
     };
   }
 
+  const claimExpMs =
+    typeof input.claims.exp === "number" && Number.isFinite(input.claims.exp)
+      ? Math.floor(input.claims.exp * 1000)
+      : null;
+  const expiresAt = input.expiresAt !== undefined ? input.expiresAt : claimExpMs;
+
   return {
     orgId: input.orgId,
     principalType: input.principalType,
@@ -419,6 +427,7 @@ async function buildAuthFromVerified(
     session,
     claims: input.claims,
     scopes: input.scopes,
+    ...(expiresAt !== null ? { expiresAt } : {}),
   };
 }
 
@@ -486,6 +495,7 @@ export async function resolveAuthFromBouncerSession(
       org_name: session.orgName,
       roles: session.roles,
       permissions: session.permissions,
+      ...(session.impersonating ? { act: { sub: session.impersonating.actorSub, app_role: "admin" } } : {}),
     },
   });
 }
@@ -534,11 +544,17 @@ export function auditActorFromAuth(auth: AuthContext, source: AuditSource): Audi
         : typeof auth.claims.email === "string"
           ? auth.claims.email
           : null;
+  const actClaim =
+    auth.claims.act && typeof auth.claims.act === "object" && !Array.isArray(auth.claims.act)
+      ? (auth.claims.act as { sub?: unknown })
+      : null;
+  const impersonatedBy = typeof actClaim?.sub === "string" && actClaim.sub.trim() ? actClaim.sub.trim() : null;
   const agent = auth.actorAgent ?? auth.agent;
   return {
     id: auth.uid,
     type: auth.principalType,
     ...(claimName ? { name: claimName } : {}),
+    ...(impersonatedBy ? { impersonatedBy } : {}),
     ...(agent?.id ? { agentId: agent.id } : {}),
     ...(agent?.name ? { agentName: agent.name } : {}),
     ...(agent?.kind ? { agentKind: agent.kind } : {}),
@@ -554,6 +570,7 @@ export function auditActorFromSession(session: FlamingoSession): AuditActor {
     id: session.userId,
     type: "user",
     ...(session.name || session.username ? { name: session.name ?? session.username } : {}),
+    ...(session.impersonating ? { impersonatedBy: session.impersonating.actorSub } : {}),
     source: "console",
   };
 }

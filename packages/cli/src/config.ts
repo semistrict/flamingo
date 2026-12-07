@@ -92,12 +92,21 @@ export async function resolveCliConfig(options: {
   flags: CliConfigValues;
   env: Record<string, string | undefined>;
   cwd: string;
+  /** Optional target directory (e.g. `sync examples/foo`) checked for `.flamingo.json` before `cwd`. */
+  projectDir?: string;
   userConfigDir: string;
   defaultServerUrl: string;
 }): Promise<ResolvedCliConfig> {
   const userConfigPath = join(options.userConfigDir, "config.json");
+  const findProject = async () => {
+    if (options.projectDir && resolve(options.projectDir) !== resolve(options.cwd)) {
+      const fromTarget = await findProjectConfig(options.projectDir);
+      if (fromTarget) return fromTarget;
+    }
+    return findProjectConfig(options.cwd);
+  };
   const [project, user] = await Promise.all([
-    findProjectConfig(options.cwd),
+    findProject(),
     readUserConfig(options.userConfigDir),
   ]);
 

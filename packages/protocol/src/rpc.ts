@@ -209,7 +209,7 @@ export interface FlamingoRpcRootApi {
    * A hosted site's database as its viewer sees it: requires a signed-in member of the site's
    * organization (via same-origin browser session or preview cookie). Data-plane only (see `SiteDatabaseRpcApi`).
    */
-  site(input: { orgId: string; databaseId: string }): Promise<SiteDatabaseRpcApi>;
+  site(input: { orgId: string; databaseId: string; enforceRules?: boolean }): Promise<SiteDatabaseRpcApi>;
   /**
    * An attenuated database capability minted for a mounted site extension.
    * Scoped to `ext:<extensionId>/*` (plus read-only app data if `db:read` is granted)

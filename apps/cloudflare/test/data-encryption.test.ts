@@ -74,6 +74,9 @@ const PLAINTEXT_COLUMNS = new Set([
   "_refs.to_path",
   "_secret_requests.record_path",
   "_secrets.record_path",
+  // LiveQuery bookkeeping: documents delivered to a subscription, and documents its rules read.
+  "_live_sub_members.record_path",
+  "_live_sub_deps.dep_path",
   // The full-text index and its content table (`c0` = record_path).
   "_fts_entries.record_path",
   "_fts_entries_content.c0",

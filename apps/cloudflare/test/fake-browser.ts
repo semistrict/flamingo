@@ -40,6 +40,7 @@ export function createFakeLauncher(opts: FakeBrowserDriverOptions = {}) {
   const responded = new Map<string, { status: number; headers: Record<string, string>; body: string }>();
   const continued: string[] = [];
   const aborted: Array<{ url: string; code?: string }> = [];
+  const actionsRun: Array<string> = [];
   let closed = false;
   let visitedUrl: string | null = null;
 
@@ -52,8 +53,19 @@ export function createFakeLauncher(opts: FakeBrowserDriverOptions = {}) {
     const makeFrame = (url: string): Frame =>
       ({
         url: () => url,
-        evaluate: async (fn: (...a: unknown[]) => unknown) => {
+        waitForSelector: async (selector: string) => {
+          actionsRun.push(`waitForSelector:${selector}`);
+          return {};
+        },
+        click: async (selector: string) => {
+          actionsRun.push(`click:${selector}`);
+        },
+        evaluate: async (fn: (...a: unknown[]) => unknown, ...args: unknown[]) => {
           const src = fn.toString();
+          if (src.includes("Element not found for fill")) {
+            actionsRun.push(`fill:${String(args[0])}=${String(args[1])}`);
+            return undefined;
+          }
           if (src.includes("readyState")) return true;
           if (src.includes("scrollHeight")) {
             return { title: opts.title ?? "Preview Title", contentHeight: opts.contentHeight ?? 900 };
@@ -189,6 +201,6 @@ export function createFakeLauncher(opts: FakeBrowserDriverOptions = {}) {
 
   return {
     launcher,
-    state: () => ({ viewports, userAgents, mediaFeatures, cookies, responded, continued, aborted, closed, visitedUrl }),
+    state: () => ({ viewports, userAgents, mediaFeatures, cookies, responded, continued, aborted, actionsRun, closed, visitedUrl }),
   };
 }

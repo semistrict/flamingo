@@ -62,7 +62,7 @@ pnpm dev:cf      # local Worker at http://127.0.0.1:8787
 
 [`apps/cloudflare/cloudflare.config.ts`](apps/cloudflare/cloudflare.config.ts) configures the
 hosted instance for the [`cf` CLI](https://developers.cloudflare.com/cf/). To run your own, change
-`domains`, the text bindings (`BOUNCER_ISSUER`, `BOUNCER_ADMINS`, `FEATURED_TEMPLATES`), and the R2
+`domains`, the text bindings (`BOUNCER_ISSUER`, `FEATURED_TEMPLATES`), and the R2
 bucket name. Secrets are declared there with `bindings.secret()`; declare any optional one you use:
 
 | Secret | Purpose |

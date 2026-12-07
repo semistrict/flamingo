@@ -18,10 +18,10 @@ const STYLE = `
     right: 0;
     height: 40px;
     z-index: 2147483000;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif);
     font-size: 13px;
     line-height: 1;
-    color: #f4f4f8;
+    color: var(--foreground, #f4f4f8);
   }
   * { box-sizing: border-box; }
   .bar {
@@ -32,11 +32,11 @@ const STYLE = `
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    background: rgba(15, 16, 26, 0.94);
+    background: color-mix(in oklch, var(--background, #0f101a) 94%, transparent);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-    box-shadow: 0 1px 10px rgba(0, 0, 0, 0.28);
+    border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    box-shadow: 0 1px 10px rgba(0, 0, 0, 0.18);
   }
   .left {
     display: flex;
@@ -48,25 +48,25 @@ const STYLE = `
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    color: #f4f4f8;
+    color: var(--foreground, #f4f4f8);
     text-decoration: none;
     font-weight: 600;
     letter-spacing: -0.01em;
     padding: 5px 8px;
-    border-radius: 7px;
+    border-radius: min(var(--radius, 7px), 8px);
     transition: background 120ms ease, color 120ms ease;
     white-space: nowrap;
   }
   .brand:hover {
-    background: rgba(255, 255, 255, 0.08);
-    color: #ffffff;
+    background: color-mix(in oklch, var(--foreground, #ffffff) 8%, transparent);
+    color: var(--foreground, #ffffff);
   }
   .brand-icon {
     font-size: 15px;
     line-height: 1;
   }
   .sep {
-    color: rgba(255, 255, 255, 0.28);
+    color: color-mix(in oklch, var(--foreground, #ffffff) 30%, transparent);
     user-select: none;
   }
   .db-pill {
@@ -76,9 +76,9 @@ const STYLE = `
     max-width: 260px;
     padding: 4px 9px;
     border-radius: 999px;
-    background: rgba(255, 107, 157, 0.14);
-    border: 1px solid rgba(255, 107, 157, 0.34);
-    color: #ffd1e2;
+    background: color-mix(in oklch, var(--primary, #ff6b9d) 14%, transparent);
+    border: 1px solid color-mix(in oklch, var(--primary, #ff6b9d) 36%, transparent);
+    color: color-mix(in oklch, var(--primary, #ff6b9d) 78%, var(--foreground, #ffffff));
     font-weight: 500;
     font-size: 12px;
     text-decoration: none;
@@ -88,8 +88,8 @@ const STYLE = `
     transition: background 120ms ease, border-color 120ms ease;
   }
   .db-pill:hover {
-    background: rgba(255, 107, 157, 0.24);
-    border-color: rgba(255, 107, 157, 0.55);
+    background: color-mix(in oklch, var(--primary, #ff6b9d) 24%, transparent);
+    border-color: color-mix(in oklch, var(--primary, #ff6b9d) 55%, transparent);
   }
   .right {
     position: relative;
@@ -105,30 +105,38 @@ const STYLE = `
     gap: 8px;
     padding: 4px 9px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: color-mix(in oklch, var(--foreground, #ffffff) 5%, transparent);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    color: var(--foreground, #d4d6e4);
     cursor: pointer;
     transition: background 120ms ease, border-color 120ms ease;
   }
   .presence-btn:hover,
-  .theme-btn:hover {
-    background: rgba(255, 255, 255, 0.1);
-    border-color: rgba(255, 255, 255, 0.2);
+  .theme-btn:hover,
+  .member-btn:hover {
+    background: color-mix(in oklch, var(--foreground, #ffffff) 10%, transparent);
+    border-color: color-mix(in oklch, var(--foreground, #ffffff) 22%, transparent);
   }
-  .theme-btn {
+  .theme-btn,
+  .member-btn {
     all: unset;
     display: inline-flex;
     align-items: center;
     gap: 5px;
     padding: 4px 9px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    color: #d4d6e4;
+    background: color-mix(in oklch, var(--foreground, #ffffff) 5%, transparent);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    color: var(--foreground, #d4d6e4);
     font-size: 12px;
     cursor: pointer;
     white-space: nowrap;
     transition: background 120ms ease, border-color 120ms ease;
+  }
+  .member-btn.active {
+    background: color-mix(in oklch, var(--warning, #fbbf24) 18%, transparent);
+    border-color: color-mix(in oklch, var(--warning, #fbbf24) 48%, transparent);
+    color: var(--warning, #fde68a);
   }
   .avatars {
     display: inline-flex;
@@ -145,7 +153,7 @@ const STYLE = `
     font-size: 10px;
     font-weight: 700;
     color: #0b0c14;
-    border: 2px solid #0f101a;
+    border: 2px solid var(--background, #0f101a);
     margin-left: -6px;
     user-select: none;
     letter-spacing: -0.02em;
@@ -154,27 +162,27 @@ const STYLE = `
     margin-left: 0;
   }
   .avatar.overflow {
-    background: #2b2d42;
-    color: #e4e6f0;
+    background: var(--secondary, #2b2d42);
+    color: var(--secondary-foreground, #e4e6f0);
     font-size: 9px;
   }
   .dot {
     width: 7px;
     height: 7px;
     border-radius: 999px;
-    background: #6b7280;
+    background: var(--muted-foreground, #6b7280);
     flex-shrink: 0;
   }
   .dot.live {
-    background: #34d399;
-    box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.22);
+    background: var(--success, #34d399);
+    box-shadow: 0 0 0 2px color-mix(in oklch, var(--success, #34d399) 24%, transparent);
   }
   .dot.connecting {
-    background: #fbbf24;
+    background: var(--warning, #fbbf24);
   }
   .label {
     font-size: 12px;
-    color: #d4d6e4;
+    color: var(--foreground, #d4d6e4);
     white-space: nowrap;
   }
   .popover {
@@ -183,10 +191,11 @@ const STYLE = `
     right: 0;
     min-width: 220px;
     max-width: min(290px, calc(100vw - 24px));
-    background: #141624;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 10px;
-    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+    background: var(--popover, #141624);
+    color: var(--popover-foreground, #f4f4f8);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+    border-radius: min(var(--radius, 10px), 12px);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
     padding: 8px;
     display: none;
     flex-direction: column;
@@ -200,9 +209,9 @@ const STYLE = `
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    color: #8b90ad;
+    color: var(--muted-foreground, #8b90ad);
     padding: 4px 6px 6px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
     margin-bottom: 2px;
   }
   .pop-row {
@@ -214,7 +223,7 @@ const STYLE = `
   }
   .pop-row .avatar {
     margin-left: 0;
-    border-color: #141624;
+    border-color: var(--popover, #141624);
   }
   .pop-name {
     flex: 1;
@@ -223,11 +232,11 @@ const STYLE = `
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 12px;
-    color: #f4f4f8;
+    color: var(--popover-foreground, #f4f4f8);
   }
   .pop-meta {
     font-size: 11px;
-    color: #8b90ad;
+    color: var(--muted-foreground, #8b90ad);
     white-space: nowrap;
   }
   @media (max-width: 520px) {
@@ -290,6 +299,8 @@ export function mountChrome(opts: {
   realtimeUrl: string;
   appearancePreference?: ThemeAppearance;
   onToggleAppearance?: () => void;
+  viewAsMember?: boolean;
+  onToggleViewAsMember?: () => void;
 }): ChromeHandle {
   document.documentElement.style.setProperty("--flamingo-chrome-height", `${CHROME_HEIGHT_PX}px`);
 
@@ -332,6 +343,20 @@ export function mountChrome(opts: {
       opts.onToggleAppearance!();
     });
   }
+  let memberBtn: HTMLButtonElement | null = null;
+  if (opts.onToggleViewAsMember) {
+    memberBtn = el("button", opts.viewAsMember ? "member-btn active" : "member-btn");
+    memberBtn.type = "button";
+    memberBtn.textContent = opts.viewAsMember ? "Viewing as member" : "View as member";
+    memberBtn.title = opts.viewAsMember
+      ? "Security Rules are enforced for you on this page (click to return to owner/developer bypass)"
+      : "Enforce Security Rules for you on this page instead of bypassing as owner/developer";
+    memberBtn.setAttribute("aria-pressed", opts.viewAsMember ? "true" : "false");
+    memberBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      opts.onToggleViewAsMember!();
+    });
+  }
   const presenceBtn = el("button", "presence-btn");
   presenceBtn.type = "button";
   presenceBtn.setAttribute("aria-haspopup", "true");
@@ -341,7 +366,13 @@ export function mountChrome(opts: {
   const labelEl = el("span", "label", "Presence…");
   presenceBtn.append(dot, avatarsEl, labelEl);
   const popover = el("div", "popover");
-  right.append(actionsSlot, ...(themeBtn ? [themeBtn] : []), presenceBtn, popover);
+  right.append(
+    actionsSlot,
+    ...(memberBtn ? [memberBtn] : []),
+    ...(themeBtn ? [themeBtn] : []),
+    presenceBtn,
+    popover,
+  );
   bar.append(left, right);
   shadow.append(style, bar);
   document.body.prepend(host);

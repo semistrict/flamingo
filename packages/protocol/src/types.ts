@@ -308,6 +308,10 @@ export interface AuthContext {
   session: Pick<AgentSessionRecord, "id" | "agentId" | "participants" | "status"> | null;
   claims: Record<string, unknown>;
   scopes: string[];
+  /** Verified credential expiration timestamp in Unix milliseconds (`null`/omitted if non-expiring). */
+  expiresAt?: number | null;
+  /** When true ("View as member"), opt out of owner/developer/admin rule bypass for this request. */
+  enforceRules?: boolean;
 }
 
 export const OidcProviderConfigSchema = z.object({
@@ -464,12 +468,30 @@ export interface RulesDiagnostic {
   column?: number;
 }
 
+/** Actor agent metadata simulated in `rules_test` (`request.auth.token.flamingo.actor_agent`). */
+export const SimulatedActorAgentSchema = z.union([
+  z.string().min(1),
+  z.object({
+    id: z.string().min(1).optional(),
+    name: z.string().min(1),
+    handle: z.string().min(1).optional(),
+    kind: z.enum(["coding", "runtime"]).default("coding"),
+  }),
+]);
+export type SimulatedActorAgent = z.input<typeof SimulatedActorAgentSchema>;
+
 /** Caller to simulate in `rules_test` (maps onto `request.auth`; always a signed-in org member). */
 export const SimulatedAuthSchema = z.object({
   principalType: z.enum(["user", "agent", "service"]).default("user"),
   uid: z.string().min(1),
   /** Effective org + database roles (`request.auth.token.flamingo.roles`). */
   roles: z.array(z.string().min(1)).default([]),
+  /** Optional database-scoped roles merged into `request.auth.token.flamingo.roles`. */
+  dbRoles: z.array(z.string().min(1)).optional(),
+  /** Optional display name (`request.auth.token.flamingo.display_name`). */
+  displayName: z.string().min(1).nullable().optional(),
+  /** Optional coding/runtime agent acting for this caller (`request.auth.token.flamingo.actor_agent`). Pass a name string (e.g. `"Robin"`) or object. */
+  actorAgent: SimulatedActorAgentSchema.nullable().optional(),
   /** Extra verified token claims (`request.auth.token.<claim>`). */
   claims: z.record(z.string(), z.unknown()).default({}),
   /** Active AgentSession bound to the request. */
@@ -531,6 +553,17 @@ export interface RulesApplyResult {
   fullTextEncryption?: FullTextEncryptionReport;
 }
 
+/** One sub-expression or function call checked while explaining a failing `allow` condition. */
+export interface AllowConditionCheck {
+  expr: string;
+  result: boolean;
+  error?: string;
+  /** Name of the user-defined function invoked, if this check called one. */
+  fn?: string;
+  /** Breakdown of the sub-conditions or function body that produced this result. */
+  details?: AllowConditionCheck[];
+}
+
 /** One evaluated `allow` statement in a rules decision trace. */
 export interface AllowEvaluation {
   /** Full match path, e.g. `/users/{userId}/notes/{noteId}`. */
@@ -541,6 +574,10 @@ export interface AllowEvaluation {
   result: boolean;
   /** Evaluation error that caused the condition to deny (e.g. missing field, null auth). */
   error?: string;
+  /** Canonical printed condition expression (included in `rules_test` traces). */
+  condition?: string;
+  /** Sub-condition / function breakdown showing which check made this `allow` line false. */
+  checks?: AllowConditionCheck[];
 }
 
 export interface SecurityCheckItem {
@@ -960,6 +997,8 @@ export interface AuditActor {
   id: string | null;
   type: PrincipalType | "system";
   name?: string | null;
+  /** Pairwise Bouncer `sub` of the admin acting via RFC 8693 `act` impersonation, when present. */
+  impersonatedBy?: string | null;
   agentId?: string | null;
   agentName?: string | null;
   agentKind?: "coding" | "runtime" | null;

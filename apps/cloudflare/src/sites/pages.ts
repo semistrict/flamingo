@@ -17,6 +17,7 @@ import {
   type OrgThemeRecord,
   type PageThemeMode,
 } from "@flamingo/protocol";
+import { isDatabaseDeveloper } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import type { ResolvedSitePage } from "../dos/database-do.ts";
@@ -34,7 +35,7 @@ import {
   type ShellConfig,
   type ShellExtensionMount,
 } from "./shell-config.ts";
-import { currentSiteAuth, resolveSiteViewer, SiteViewerAuthError } from "./viewer.ts";
+import { currentSiteAuth, resolveSiteViewer, resolveViewerName, SiteViewerAuthError } from "./viewer.ts";
 
 /**
  * Hosted sites (`flamingo:pages`):
@@ -147,7 +148,7 @@ async function serveShell(
   const effectiveExtensions = previewHideChrome
     ? []
     : await listEffectiveExtensions(env, site.orgId, site.databaseId).catch(() => []);
-  const [siteCtx, mountedExtensions] = await Promise.all([
+  const [siteCtx, mountedExtensions, viewerName] = await Promise.all([
     effectiveExtensions.length > 0
       ? databaseStub(env, site.orgId, site.databaseId)
           .getSiteContext(auth)
@@ -172,16 +173,19 @@ async function serveShell(
         };
       }),
     ),
+    resolveViewerName(env, auth, session?.name ?? null),
   ]);
   const resolvedTheme =
     themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
+  const viewerIsDeveloper = isDatabaseDeveloper(auth);
   const config: ShellConfig = {
     orgId: site.orgId,
     databaseId: site.databaseId,
     databaseName: page.databaseName,
-    viewer: viewerOf(auth, session?.name ?? null),
+    viewer: viewerOf(auth, viewerName),
     viewerHandle: siteCtx?.currentUser?.handle ?? null,
     viewerIsOwner: Boolean(siteCtx?.currentUser?.isOwner),
+    viewerIsDeveloper,
     chrome: !page.hideChrome && !previewHideChrome,
     ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
     ...(mountedExtensions.length > 0 ? { extensions: mountedExtensions } : {}),
@@ -285,7 +289,7 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
     inject &&
     effectiveExtensions.some((ext) => ext.manifest.permissions.some((p) => p.startsWith("page:")));
   const etag = inject
-    ? page.etag.replace(/"$/, `-sandbox3-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
+    ? page.etag.replace(/"$/, `-sandbox4-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
     : page.etag;
   headers.set("ETag", etag);
   headers.set("Cache-Control", page.cacheControl);
@@ -367,8 +371,10 @@ export function injectSandboxBootstrap(
       return String(value);
     }
   };
+  const stripSandbox = (value) =>
+    String(value).replace(/(?:https?:\/\/[^/\s)'"]+)?\/sandbox(?:-ext)?\/[^/\s):'"]+(\/?)/g, (_m, slash) => slash || "/");
   const log = (level, message, stack) =>
-    send({ type: ${JSON.stringify(SITE_LOG_MESSAGE)}, entry: { level, message: String(message).slice(0, ${MAX_LOG_MESSAGE_LENGTH}), route: route(), ...(stack ? { stack: String(stack).slice(0, ${MAX_LOG_MESSAGE_LENGTH}) } : {}) } });
+    send({ type: ${JSON.stringify(SITE_LOG_MESSAGE)}, entry: { level, message: stripSandbox(message).slice(0, ${MAX_LOG_MESSAGE_LENGTH}), route: route(), ...(stack ? { stack: stripSandbox(stack).slice(0, ${MAX_LOG_MESSAGE_LENGTH}) } : {}) } });
   for (const [method, level] of [["debug", "debug"], ["log", "info"], ["info", "info"], ["warn", "warn"], ["error", "error"]]) {
     const original = console[method];
     console[method] = function (...args) {

@@ -42,6 +42,7 @@ import {
   loadProject,
   pullProject,
   syncProject,
+  validateProjectOffline,
   watchProjectDirectory,
   type SyncSection,
 } from "../project.ts";
@@ -54,6 +55,7 @@ import {
   writeExportFile,
 } from "../records.ts";
 import { pullRules, pushRules, readRulesFile } from "../rules.ts";
+import { loadOrgThemeDir, writeOrgThemeDir } from "../theme.ts";
 import { parseDurationMs, parseEventFilter, watchRecords } from "../watch.ts";
 
 /**
@@ -122,7 +124,12 @@ const loginCommand: CliCommand = {
         openBrowser(url.toString());
       },
     });
-    ctx.io.stderr(`Signed in to ${ctx.serverUrl}.`);
+    if (ctx.resolvedConfig.server.source === "flag") {
+      await updateConfigFile(ctx.resolvedConfig.userConfigPath, { server: ctx.serverUrl });
+      ctx.io.stderr(`Signed in to ${ctx.serverUrl} (saved as default server).`);
+    } else {
+      ctx.io.stderr(`Signed in to ${ctx.serverUrl}.`);
+    }
   },
 };
 
@@ -299,15 +306,34 @@ const syncCommand: CliCommand = {
   async run(ctx, { positionals: [dir], options }) {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
     const only = parseOnlySections(options.only);
-    const connection = await ctx.connect();
+    const isDryRun = options["dry-run"] === true;
+
+    // Offline dry-run validation when no database is bound yet (or when combining --create --dry-run).
+    if (isDryRun && (options.create === true || !ctx.defaultDatabaseId)) {
+      const offlineResult = await validateProjectOffline(targetDir, {
+        seed: options.seed === true ? true : undefined,
+        ignoreHtmlErrors: options["no-lint"] === true,
+        only,
+        env: ctx.io.env,
+        wouldCreateDatabase: options.create === true,
+      });
+      printJson(ctx.io, offlineResult);
+      return;
+    }
 
     let databaseId: string;
     let isNewDatabase = false;
+    let connection: Awaited<ReturnType<CliContext["connect"]>>;
     if (options.create === true) {
-      if (options["dry-run"] === true) {
-        throw new FlamingoError("INVALID_QUERY", "--create cannot be combined with --dry-run.");
-      }
+      // Validate manifest, rules, APIs, pages, and seed IDs offline BEFORE creating a database.
+      await validateProjectOffline(targetDir, {
+        seed: options.seed === true,
+        ignoreHtmlErrors: options["no-lint"] === true,
+        only,
+        env: ctx.io.env,
+      });
       const loaded = await loadProject(targetDir);
+      connection = await ctx.connect();
       const dbName =
         (typeof options.name === "string" && options.name.trim()) ||
         loaded.manifest.name ||
@@ -327,6 +353,7 @@ const syncCommand: CliCommand = {
       });
     } else {
       databaseId = requireDatabaseId(ctx);
+      connection = await ctx.connect();
     }
 
     const baseOpts = {
@@ -1127,6 +1154,60 @@ const rulesFmtCommand: CliCommand = {
   },
 };
 
+/* ----------------------------- Organization Themes ----------------------------- */
+
+const themePushCommand: CliCommand = {
+  path: ["theme", "push"],
+  category: "Orgs, Databases & Sessions",
+  summary: "Validate and push an organization theme directory (theme.jsonc, theme.css, guidelines.md)",
+  description: [
+    "Reads an organization theme from <dir> (default '.') containing theme.jsonc or theme.json,",
+    "optional theme.css (mapped to customCss), and optional guidelines.md (mapped to guidelines),",
+    "and applies it with org_theme_set.",
+    "Theme configs may reference design-system token stylesheets via stylesheets: [\"/npm/<pkg>@<ver>/<file>.css\"].",
+    "Pass --dry-run to validate offline without writing, or --reset to restore Flamingo's default theme.",
+  ].join("\n\n"),
+  positionals: [{ name: "dir", optional: true }],
+  options: {
+    "dry-run": { type: "boolean", description: "Validate the theme directory offline without applying it" },
+    reset: { type: "boolean", description: "Reset the organization theme back to Flamingo defaults" },
+  },
+  async run(ctx, { positionals: [dir], options }) {
+    if (options.reset === true) {
+      if (options["dry-run"] === true) {
+        printJson(ctx.io, { dryRun: true, theme: null });
+        return;
+      }
+      const res = await (await ctx.connect()).call("org_theme_set", { theme: null });
+      printJson(ctx.io, res);
+      return;
+    }
+    const cwd = ctx.io.cwd ?? process.cwd();
+    const target = dir ? resolve(cwd, dir) : cwd;
+    const loaded = await loadOrgThemeDir(target);
+    if (options["dry-run"] === true) {
+      printJson(ctx.io, { dryRun: true, files: loaded.files, theme: loaded.theme });
+      return;
+    }
+    const res = await (await ctx.connect()).call("org_theme_set", { theme: loaded.theme });
+    printJson(ctx.io, res);
+  },
+};
+
+const themePullCommand: CliCommand = {
+  path: ["theme", "pull"],
+  category: "Orgs, Databases & Sessions",
+  summary: "Write the organization's active theme to a local directory (theme.json, theme.css, guidelines.md)",
+  positionals: [{ name: "dir", optional: true }],
+  async run(ctx, { positionals: [dir] }) {
+    const cwd = ctx.io.cwd ?? process.cwd();
+    const target = dir ? resolve(cwd, dir) : cwd;
+    const resolved = await (await ctx.connect()).call("org_theme_get", {});
+    const written = await writeOrgThemeDir(target, resolved);
+    printJson(ctx.io, written);
+  },
+};
+
 /* ----------------------------- Extensions (Local Pack & Push) ----------------------------- */
 
 async function collectExtensionDirEntries(dir: string): Promise<{
@@ -1652,4 +1733,6 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   rulesPushCommand,
   rulesAstCommand,
   rulesFmtCommand,
+  themePushCommand,
+  themePullCommand,
 ];

@@ -101,6 +101,8 @@ export interface SiteBridgeApi {
   disconnectApi(apiId: string): Promise<void>;
   /** Save bytes as a file (sandboxed pages cannot start downloads themselves). */
   download(bytes: Uint8Array, filename: string, mimeType: string): Promise<void>;
+  /** Ask the shell to open an external http(s) URL in a new tab (with viewer confirmation for off-site URLs). */
+  open(url: string): Promise<void>;
   /**
    * Scoped persistent cache backed by IndexedDB in the shell, partitioned strictly by
    * `(orgId, databaseId, viewer.uid)` with a per-database LRU byte cap.
@@ -213,6 +215,12 @@ export const PREVIEW_DEVICES: Readonly<Record<PreviewDevicePreset, PreviewDevice
   },
 };
 
+/** One interactive step executed inside the previewed page before capturing the screenshot. */
+export type PagePreviewAction =
+  | { op: "click"; selector: string }
+  | { op: "fill"; selector: string; value: string }
+  | { op: "wait"; ms?: number; selector?: string };
+
 /** Input to `pages_preview`: render a saved `flamingo:pages` route or inline HTML in headless Chromium. */
 export interface PagePreviewInput {
   databaseId?: string;
@@ -229,6 +237,8 @@ export interface PagePreviewInput {
   colorScheme: "light" | "dark";
   waitMs: number;
   hideChrome: boolean;
+  /** Optional interactive steps (`click`, `fill`, `wait`) run after initial load before screenshotting. */
+  actions?: PagePreviewAction[];
 }
 
 /** Merge a `device` preset with any explicit per-call overrides. */

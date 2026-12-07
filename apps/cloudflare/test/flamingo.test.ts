@@ -3221,6 +3221,121 @@ match /approvals/{approvalId} {
     }
   });
 
+  it("links static agents created in a personal workspace to the creator's personal workspace", async () => {
+    const appOrigin = APP_ORIGIN;
+    const userSub = "usr_personal_agent_owner";
+    fakeBouncer.reset();
+    const restoreFetch = fakeBouncer.install();
+
+    try {
+      const idToken = fakeBouncer.signIdToken({
+        sub: userSub,
+        name: "Personal Owner",
+        preferred_username: "powner",
+      });
+      const sessionCookie = await fakeBouncer.signIn({
+        id_token: idToken,
+        refresh_token: "bnc_personal_refresh",
+      });
+
+      const meRes = await SELF.fetch(`${appOrigin}/auth/me`, {
+        headers: { Cookie: sessionCookie },
+      });
+      expect(meRes.status).toBe(200);
+      const meBody = (await meRes.json()) as {
+        user: { id: string };
+        org: { orgId: string };
+      };
+      const personalOrgId = meBody.org.orgId;
+
+      const createDbRes = await SELF.fetch(`${appOrigin}/api/console/databases`, {
+        method: "POST",
+        headers: { Cookie: sessionCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "personal-db" }),
+      });
+      expect(createDbRes.status).toBe(201);
+      const createdDb = (await createDbRes.json()) as { id: string; name: string };
+
+      const clientId = "cli_personal_agent_1";
+      fakeBouncer.onApi("POST", "/api/v1/clients", (call) => {
+        const body = call.body as Record<string, unknown>;
+        expect(body.org_id).toBeUndefined();
+        expect(body.metadata).toEqual({
+          flamingo_org_id: personalOrgId,
+          flamingo_owner_id: meBody.user.id,
+        });
+        return Response.json(
+          {
+            object: "oauth_client",
+            client_id: clientId,
+            registration_type: "static",
+            app_id: appOrigin,
+            org_id: null,
+            client_name: "personal-bot",
+            client_type: "confidential",
+            token_endpoint_auth_method: "client_secret_post",
+            client_secret_prefix: "bcs_pers",
+            client_secret: "bcs_personal_secret",
+            redirect_uris: [],
+            grant_types: ["client_credentials"],
+            response_types: [],
+            scopes: body.scopes,
+            scope: (body.scopes as string[]).join(" "),
+            allowed_resources: body.allowed_resources ?? [],
+            role: "member",
+            roles: ["member"],
+            permissions: body.permissions,
+            agent_name: "personal-bot",
+            agent_kind: "coding",
+            metadata: body.metadata ?? {},
+            created_at: Date.now(),
+            updated_at: Date.now(),
+          },
+          { status: 201 },
+        );
+      });
+
+      const agentToken = fakeBouncer.issueOpaqueAccessToken({
+        sub: `agt_${clientId}`,
+        client_id: clientId,
+        actor_type: "agent",
+        agent_name: "personal-bot",
+        agent_kind: "coding",
+        role: "member",
+        roles: ["member"],
+        scope: "org:read data:read",
+        permissions: ["org:read", "data:read"],
+      });
+      fakeBouncer.agentTokens = {
+        access_token: agentToken,
+        token_type: "Bearer",
+        expires_in: 3600,
+        scope: "org:read data:read",
+      };
+
+      const regRes = await SELF.fetch(`${appOrigin}/api/console/agents`, {
+        method: "POST",
+        headers: { Cookie: sessionCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "personal-bot", kind: "coding", scopes: ["*"] }),
+      });
+      expect(regRes.status).toBe(201);
+
+      const agentMeRes = await SELF.fetch(`${appOrigin}/auth/me`, {
+        headers: { Authorization: `Bearer ${agentToken}` },
+      });
+      expect(agentMeRes.status).toBe(200);
+      const agentMeBody = (await agentMeRes.json()) as {
+        user: { id: string; principalType: string };
+        org: { orgId: string; databases: Array<{ id: string; name: string }> };
+      };
+      expect(agentMeBody.user.principalType).toBe("agent");
+      expect(agentMeBody.org.orgId).toBe(personalOrgId);
+      expect(agentMeBody.org.databases.map((d) => d.id)).toContain(createdDb.id);
+    } finally {
+      restoreFetch();
+    }
+  });
+
   it("refreshes Bouncer browser sessions only where the response carries the new cookie, and switches organizations", async () => {
     const appOrigin = APP_ORIGIN;
     const sub = "usr_session_a";
@@ -4186,14 +4301,14 @@ match /approvals/{approvalId} {
         { kid: "pq_06HlHs9JG3nK", alg: "ML-DSA-65", use: "sig" },
       ]);
       expect(wk.policy).toMatchObject({ alg: "ML-KEM-768+A256GCM", kid: "kem_test" });
-      // Admins are sealed: only Bouncer can read them.
-      expect(raw).not.toContain("admin@example.com");
-
+      // Flamingo publishes no admin email list: only Bouncer's own superadmins receive app_role "admin".
+      // With `orgs: true`, `@bouncer/client@0.9.0` enables `auto_domain_orgs: true` by default.
       expect(await fakeBouncer.readPolicy()).toEqual({
         v: 1,
         name: "Flamingo",
-        admins: ["admin@example.com"],
+        privacy_policy_uri: `${APP_ORIGIN}/privacy`,
         orgs: true,
+        auto_domain_orgs: true,
         roles: {
           admin: [
             "org:read",
@@ -4222,10 +4337,409 @@ match /approvals/{approvalId} {
         request_name: true,
         request_username: true,
         native_clients: true,
+        impersonation_supported: true,
       });
 
       const post = await SELF.fetch(`${APP_ORIGIN}/.well-known/bouncer.json`, { method: "POST" });
       expect(post.status).toBe(405);
+    } finally {
+      restore();
+    }
+  });
+
+  it("lets Flamingo superadmins manage Bouncer org auto-join domains and lets org admins rename orgs", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const superadminCookie = await fakeBouncer.signIn({
+        id_token: fakeBouncer.signIdToken({
+          sub: "usr_superadmin",
+          app_role: "admin",
+          org_id: "org_main",
+          org_name: "Main",
+          role: "member",
+          roles: ["member"],
+        }),
+      });
+      const orgAdminCookie = await fakeBouncer.signIn({
+        id_token: fakeBouncer.signIdToken({
+          sub: "usr_org_admin",
+          app_role: "member",
+          org_id: "org_lc",
+          org_name: "LangChain",
+          role: "admin",
+          roles: ["admin"],
+        }),
+      });
+
+      fakeBouncer.onApi("GET", "/api/v1/orgs", (call) => {
+        expect(call.actSub).toBeNull();
+        return Response.json({
+          object: "list",
+          data: [
+            {
+              organization: {
+                object: "organization",
+                id: "org_lc",
+                name: "LangChain",
+                slug: "langchain",
+                domains: ["langchain.dev"],
+                auto_join_domains: true,
+                auto_domain_org: false,
+                metadata: {},
+                created_at: 1,
+                updated_at: 1,
+              },
+              membership: null,
+            },
+          ],
+        });
+      });
+      fakeBouncer.onApi("POST", "/api/v1/orgs", (call) => {
+        const body = call.body as {
+          name: string;
+          domains?: string[];
+          auto_join_domains?: boolean;
+        };
+        return Response.json(
+          {
+            object: "organization",
+            id: "org_new",
+            name: body.name,
+            slug: body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+            domains: body.domains ?? [],
+            auto_join_domains: Boolean(body.auto_join_domains),
+            auto_domain_org: false,
+            metadata: {},
+            created_at: 2,
+            updated_at: 2,
+            membership: null,
+          },
+          { status: 201 },
+        );
+      });
+      fakeBouncer.onApi("PATCH", "/api/v1/orgs/org_lc", (call) => {
+        const body = call.body as {
+          name?: string;
+          domains?: string[];
+          auto_join_domains?: boolean;
+        };
+        return Response.json({
+          object: "organization",
+          id: "org_lc",
+          name: body.name ?? "LangChain",
+          slug: "langchain",
+          domains: body.domains ?? ["langchain.dev"],
+          auto_join_domains: body.auto_join_domains ?? true,
+          auto_domain_org: false,
+          metadata: {},
+          created_at: 1,
+          updated_at: 3,
+        });
+      });
+
+      // Org admins cannot call superadmin Bouncer org routes.
+      expect(
+        (await SELF.fetch(`${APP_ORIGIN}/v1/superadmin/bouncer/orgs`, { headers: { Cookie: orgAdminCookie } })).status,
+      ).toBe(403);
+      expect(
+        (
+          await SELF.fetch(`${APP_ORIGIN}/v1/superadmin/bouncer/orgs/org_lc`, {
+            method: "PATCH",
+            headers: { Cookie: orgAdminCookie, "Content-Type": "application/json" },
+            body: JSON.stringify({ domains: ["langchain.dev"], auto_join_domains: true }),
+          })
+        ).status,
+      ).toBe(403);
+
+      // Superadmin lists all Bouncer orgs (as the app, no Bouncer-Act-Sub) with derived Flamingo orgId.
+      const listRes = await SELF.fetch(`${APP_ORIGIN}/v1/superadmin/bouncer/orgs`, {
+        headers: { Cookie: superadminCookie },
+      });
+      expect(listRes.status).toBe(200);
+      const listData = (await listRes.json()) as {
+        orgs: Array<{ id: string; flamingoOrgId: string; name: string; domains: string[]; auto_join_domains: boolean }>;
+      };
+      expect(listData.orgs).toHaveLength(1);
+      expect(listData.orgs[0]).toMatchObject({
+        id: "org_lc",
+        name: "LangChain",
+        domains: ["langchain.dev"],
+        auto_join_domains: true,
+      });
+      expect(listData.orgs[0]!.flamingoOrgId).toMatch(/^tnt_[0-9a-f]{20}$/);
+
+      // Superadmin creates and updates org auto-join domains via superadmin API.
+      const createRes = await SELF.fetch(`${APP_ORIGIN}/v1/superadmin/bouncer/orgs`, {
+        method: "POST",
+        headers: { Cookie: superadminCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "LangChain", domains: ["@LangChain.dev"], auto_join_domains: true }),
+      });
+      expect(createRes.status).toBe(201);
+      expect(await createRes.json()).toMatchObject({
+        organization: { id: "org_new", name: "LangChain", domains: ["langchain.dev"], auto_join_domains: true },
+      });
+
+      const patchRes = await SELF.fetch(`${APP_ORIGIN}/v1/superadmin/bouncer/orgs/org_lc`, {
+        method: "PATCH",
+        headers: { Cookie: superadminCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ domains: ["langchain.dev", "langchain.com"], auto_join_domains: true }),
+      });
+      expect(patchRes.status).toBe(200);
+      expect(await patchRes.json()).toMatchObject({
+        organization: { id: "org_lc", domains: ["langchain.dev", "langchain.com"], auto_join_domains: true },
+      });
+
+      // Console PATCH /api/console/orgs/:orgId lets org admins rename, but blocks non-superadmin domain edits.
+      const blockedDomainRes = await SELF.fetch(`${APP_ORIGIN}/api/console/orgs/org_lc`, {
+        method: "PATCH",
+        headers: { Cookie: orgAdminCookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+        body: JSON.stringify({ domains: ["evil.dev"], auto_join_domains: true }),
+      });
+      expect(blockedDomainRes.status).toBe(403);
+
+      const renameRes = await SELF.fetch(`${APP_ORIGIN}/api/console/orgs/org_lc`, {
+        method: "PATCH",
+        headers: { Cookie: orgAdminCookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "LangChain Inc" }),
+      });
+      expect(renameRes.status).toBe(200);
+      expect(await renameRes.json()).toMatchObject({
+        organization: { id: "org_lc", name: "LangChain Inc" },
+      });
+      expect(fakeBouncer.apiCalls.at(-1)).toMatchObject({
+        method: "PATCH",
+        path: "/api/v1/orgs/org_lc",
+        actSub: "usr_org_admin",
+        body: { name: "LangChain Inc" },
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("supports Bouncer-native admin impersonation (/auth/impersonate, act claim, session binding, stop) and publishes /privacy", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const superadminCookie = await fakeBouncer.signIn({
+        id_token: fakeBouncer.signIdToken({
+          sub: "usr_superadmin",
+          name: "Ramon",
+          app_role: "admin",
+          org_id: "org_home",
+          org_name: "Home Org",
+          role: "admin",
+          roles: ["admin"],
+        }),
+      });
+      const aliceCookie = await fakeBouncer.signIn({
+        id_token: fakeBouncer.signIdToken({
+          sub: "usr_alice_sub",
+          name: "Alice",
+          app_role: "member",
+          org_id: "org_lc",
+          org_name: "LangChain",
+          role: "member",
+          roles: ["member"],
+        }),
+      });
+      const adminMeBefore = (await (
+        await SELF.fetch(`${APP_ORIGIN}/auth/me`, { headers: { Cookie: superadminCookie } })
+      ).json()) as { user: { id: string; sessionId: string; superadmin: boolean } };
+      expect(adminMeBefore.user.superadmin).toBe(true);
+      expect(adminMeBefore.user.sessionId).toBeTruthy();
+
+      const aliceMe = (await (
+        await SELF.fetch(`${APP_ORIGIN}/auth/me`, { headers: { Cookie: aliceCookie } })
+      ).json()) as { user: { id: string }; org: { orgId: string } };
+
+      fakeBouncer.onApi("GET", "/api/v1/orgs/org_lc/members", (call) => {
+        expect(call.actSub).toBeNull();
+        return Response.json({
+          object: "list",
+          data: [
+            {
+              object: "organization_membership",
+              id: "mem_alice",
+              organization_id: "org_lc",
+              user_sub: "usr_alice_sub",
+              status: "active",
+              role: { slug: "member" },
+              roles: [{ slug: "member" }],
+              permissions: [],
+              custom_attributes: {},
+              created_at: 1,
+              updated_at: 1,
+            },
+          ],
+        });
+      });
+
+      // Non-superadmins cannot list arbitrary org members.
+      expect(
+        (
+          await SELF.fetch(`${APP_ORIGIN}/v1/superadmin/bouncer/orgs/org_lc/members`, {
+            headers: { Cookie: aliceCookie },
+          })
+        ).status,
+      ).toBe(403);
+
+      // Superadmin lists members of org_lc and sees Alice's UserDO displayName.
+      const membersRes = await SELF.fetch(`${APP_ORIGIN}/v1/superadmin/bouncer/orgs/org_lc/members`, {
+        headers: { Cookie: superadminCookie },
+      });
+      expect(membersRes.status).toBe(200);
+      expect(await membersRes.json()).toMatchObject({
+        orgId: "org_lc",
+        flamingoOrgId: aliceMe.org.orgId,
+        members: [
+          {
+            user_sub: "usr_alice_sub",
+            flamingoUserId: aliceMe.user.id,
+            displayName: "Alice",
+            roles: ["member"],
+          },
+        ],
+      });
+
+      // 1. Start Bouncer-native impersonation via GET /auth/impersonate -> Bouncer -> /auth/callback.
+      const startRes = await SELF.fetch(
+        `${APP_ORIGIN}/auth/impersonate?sub=usr_alice_sub&organization_id=org_lc&return_to=%2F`,
+        { headers: { Cookie: superadminCookie }, redirect: "manual" },
+      );
+      expect(startRes.status).toBe(302);
+      const authUrl = new URL(startRes.headers.get("Location")!);
+      expect(authUrl.origin).toBe(BOUNCER_ISSUER);
+      expect(authUrl.searchParams.get("organization_id")).toBe("org_lc");
+      const state = authUrl.searchParams.get("state")!;
+      const nonce = authUrl.searchParams.get("nonce")!;
+      const stateCookie = startRes.headers.getSetCookie()[0]!.split(";")[0]!;
+
+      const impRefreshToken = `rt_imp_${crypto.randomUUID()}`;
+      fakeBouncer.userTokens = {
+        access_token: "bnc_imp_access",
+        refresh_token: impRefreshToken,
+        id_token: fakeBouncer.signIdToken({
+          sub: "usr_alice_sub",
+          name: "Alice",
+          nonce,
+          app_role: "member",
+          org_id: "org_lc",
+          org_name: "LangChain",
+          role: "member",
+          roles: ["member"],
+          act: { sub: "usr_superadmin", app_role: "admin" },
+        }),
+      };
+      const cbRes = await SELF.fetch(
+        `${APP_ORIGIN}/auth/callback?code=imp_code&state=${encodeURIComponent(state)}`,
+        {
+          headers: { Cookie: `${superadminCookie}; ${stateCookie}` },
+          redirect: "manual",
+        },
+      );
+      expect(cbRes.status).toBe(302);
+      const impCookie = cbRes.headers
+        .getSetCookie()
+        .find((c) => c.startsWith("__Host-bouncer_impersonation="))!
+        .split(";")[0]!;
+      const asAliceCookie = `${superadminCookie}; ${impCookie}`;
+
+      // 2. While impersonating Alice: /auth/me reflects Alice's identity & member role, appAdmin is false, and impersonating is set.
+      const asAliceMe = (await (
+        await SELF.fetch(`${APP_ORIGIN}/auth/me`, { headers: { Cookie: asAliceCookie } })
+      ).json()) as {
+        user: {
+          id: string;
+          name: string;
+          roles: string[];
+          superadmin: boolean;
+          sessionId: string;
+          impersonating: { actorSub: string; selfOrgView: boolean; targetSub: string; targetName: string };
+        };
+        org: { orgId: string };
+      };
+      expect(asAliceMe.org.orgId).toBe(aliceMe.org.orgId);
+      expect(asAliceMe.user).toMatchObject({
+        id: aliceMe.user.id,
+        name: "Alice",
+        roles: ["member"],
+        superadmin: false,
+        impersonating: {
+          actorSub: "usr_superadmin",
+          selfOrgView: false,
+          targetSub: "usr_alice_sub",
+          targetName: "Alice",
+        },
+      });
+      expect(asAliceMe.user.sessionId).not.toBe(adminMeBefore.user.sessionId);
+
+      // Superadmin screens and org-admin actions stay closed while impersonating member Alice.
+      expect(
+        (await SELF.fetch(`${APP_ORIGIN}/v1/superadmin/bouncer/orgs`, { headers: { Cookie: asAliceCookie } })).status,
+      ).toBe(403);
+      expect(
+        (
+          await SELF.fetch(`${APP_ORIGIN}/api/console/org/theme`, {
+            method: "PUT",
+            headers: { Cookie: asAliceCookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+            body: JSON.stringify({ theme: { name: "Test" } }),
+          })
+        ).status,
+      ).toBe(403);
+
+      // Stale write bound to the pre-impersonation sessionId is rejected (cross-tab protection).
+      const staleRes = await SELF.fetch(`${APP_ORIGIN}/api/console/databases`, {
+        method: "POST",
+        headers: {
+          Cookie: asAliceCookie,
+          Origin: APP_ORIGIN,
+          "Content-Type": "application/json",
+          "X-Flamingo-Session-Id": adminMeBefore.user.sessionId,
+        },
+        body: JSON.stringify({ name: "Should Fail" }),
+      });
+      expect(staleRes.status).toBe(401);
+
+      // Org creation and cross-org edits are blocked while impersonating.
+      expect(
+        (
+          await SELF.fetch(`${APP_ORIGIN}/api/console/orgs`, {
+            method: "POST",
+            headers: { Cookie: asAliceCookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+            body: JSON.stringify({ name: "Other Org" }),
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await SELF.fetch(`${APP_ORIGIN}/api/console/orgs/org_other`, {
+            method: "PATCH",
+            headers: { Cookie: asAliceCookie, Origin: APP_ORIGIN, "Content-Type": "application/json" },
+            body: JSON.stringify({ name: "Renamed Other" }),
+          })
+        ).status,
+      ).toBe(403);
+
+      // 3. Stop impersonating via POST /auth/impersonate/stop: revokes token at Bouncer and restores admin session.
+      const stopRes = await SELF.fetch(`${APP_ORIGIN}/auth/impersonate/stop`, {
+        method: "POST",
+        headers: { Cookie: asAliceCookie, Origin: APP_ORIGIN },
+      });
+      expect(stopRes.status).toBe(200);
+      expect(fakeBouncer.revokedTokens).toContain(impRefreshToken);
+      expect(stopRes.headers.getSetCookie().some((c) => c.startsWith("__Host-bouncer_impersonation=;"))).toBe(true);
+
+      // 4. Privacy policy is published at /docs/privacy.md and /privacy disclosing Bouncer impersonation.
+      const privacyMdRes = await SELF.fetch(`${APP_ORIGIN}/docs/privacy.md`);
+      expect(privacyMdRes.status).toBe(200);
+      const privacyMd = await privacyMdRes.text();
+      expect(privacyMd).toContain("impersonate any user in any organization");
+      expect(privacyMd).toContain("impersonation_supported: true");
+      const privacyHtmlRes = await SELF.fetch(`${APP_ORIGIN}/privacy`);
+      expect(privacyHtmlRes.status).toBe(200);
+      expect(await privacyHtmlRes.text()).toContain("Privacy Policy");
     } finally {
       restore();
     }
@@ -4590,7 +5104,7 @@ match /approvals/{approvalId} {
       // 1. Default across orgs: native Flamingo dark styling injected into both shell & page.
       const initial = await fetchPage("/");
       expect(initial.shellHtml).toContain("background: oklch(0.145 0.014 264);");
-      expect(initial.html).toContain('<style id="flamingo-theme">:root{color-scheme:dark;');
+      expect(initial.html).toContain('<style id="flamingo-theme">:where(:root){color-scheme:dark;');
       expect(initial.html).toContain("--primary:oklch(0.69 0.21 355);");
 
       // 2. Mint OAuth tokens for an org admin (owner) and a regular non-admin member.
@@ -4656,7 +5170,7 @@ match /approvals/{approvalId} {
       expect(customized.etag).not.toBe(initial.etag);
       expect(customized.shellHtml).toContain("background: #f8fafc;");
       expect(customized.html).toContain('<link rel="stylesheet" href="/fonts/css2?family=Plus+Jakarta+Sans:wght@400;700&display=swap">');
-      expect(customized.html).toContain(":root{color-scheme:light;");
+      expect(customized.html).toContain(":where(:root){color-scheme:light;");
       expect(customized.html).toContain("--primary:#2563eb;");
       expect(customized.html).toContain("--ring:#2563eb;");
       expect(customized.html).toContain(".acme-banner { letter-spacing: 0.02em; }");
@@ -4920,7 +5434,7 @@ match /approvals/{approvalId} {
     const shellOnHtml = await shellOnRes.text();
     expect(shellOnHtml).toContain('"extensions":[{');
     expect(shellOnHtml).toContain('"namespace":"ext:comments"');
-    expect(shellOnHtml).toContain('<style id="flamingo-shell-theme">:root{color-scheme:light;');
+    expect(shellOnHtml).toContain('<style id="flamingo-shell-theme">:where(:root){color-scheme:light;');
     expect(shellOnHtml).toContain("--primary:#0f766e;");
     expect(shellOnHtml).toContain("--radius:10px;");
     expect(shellOnHtml).toContain("/fonts/css2?family=Plus+Jakarta+Sans:wght@400;600&display=swap");
@@ -4942,7 +5456,7 @@ match /approvals/{approvalId} {
     expect(extHtmlRes.headers.get("Content-Security-Policy")).toContain("sandbox allow-scripts");
     expect(extHtmlRes.headers.get("Content-Security-Policy")).toContain("connect-src 'none'");
     const extHtml = await extHtmlRes.text();
-    expect(extHtml).toContain('<style id="flamingo-shell-theme">:root{color-scheme:light;');
+    expect(extHtml).toContain('<style id="flamingo-shell-theme">:where(:root){color-scheme:light;');
     expect(extHtml).toContain("--primary:#0f766e;");
     expect(extHtml).toContain("Sidebar");
 

@@ -88,7 +88,7 @@ A query (`records_query`, `query()`, collection-group and recursive subtree quer
 | :--- | :--- |
 | `request.auth` | `{ uid, token }` for the signed-in organization member |
 | `request.auth.token` | Verified IdP / OAuth 2.1 claims, plus `flamingo` (server-controlled; a caller-supplied `flamingo` claim is always overridden) |
-| `request.auth.token.flamingo` | `{ principal_type: 'user' \| 'agent' \| 'service', org_id, org_member: bool, roles: [effective org + database roles], agent: null \| { id, kind, scopes }, session: null \| { id, agent_id, participants, status } }` |
+| `request.auth.token.flamingo` | `{ principal_type: 'user' \| 'agent' \| 'service', org_id, org_member: bool, roles: [effective org + database roles], is_developer: bool, display_name: string \| null, extension: string \| null, agent: null \| { id, kind, scopes, name, handle, named }, actor_agent: null \| { id, name, handle, kind, named }, session: null \| { id, agent_id, participants, status } }` |
 | `resource` | Stored document: `{ data, id, __name__ (database-relative path, e.g. /users/usr_1), flamingo: { owner_id, session_id, version, create_time, update_time } }`. `flamingo.*` is server-stamped and unforgeable |
 | `request.resource` | Same shape, for the document **after** a create/update |
 | `request.method` / `request.path` / `request.time` | `get`/`list`/`create`/`update`/`delete`, the database-relative document path (e.g. `/users/usr_1`), server time |
@@ -240,7 +240,7 @@ match /audit/{entryId} {
 
 ## Superadmins
 
-Flamingo's Bouncer policy (admins, organizations, roles) is sealed to Bouncer inside `/.well-known/bouncer.json`, so only Bouncer can read it. Bouncer sets the `app_role: "admin"` claim for the emails in `BOUNCER_ADMINS` (Worker var, comma-separated), for Bouncer's own superadmins, and for Flamingo's admin members on Bouncer, whatever organization the token is for. Flamingo treats those users as **superadmins** (agent tokens never are). `/auth/me` reports `user.superadmin`.
+Flamingo's Bouncer policy (organizations, roles) is sealed to Bouncer inside `/.well-known/bouncer.json`, so only Bouncer can read it. Flamingo publishes no admin email list (`admins: []`), so Bouncer sets `app_role: "admin"` exclusively for Bouncer's own superadmins, whatever organization the token is for. Flamingo treats those users as **superadmins** (agent tokens never are). `/auth/me` reports `user.superadmin`.
 
 The superadmin API works across every organization. It accepts a Bouncer browser session, or `Authorization: Bearer <token>` with a Bouncer user **ID token** (audience `<origin>`) or access token (resource `<origin>/mcp`). CLIs and agents get such a token through device login under Flamingo's own client ID: `client_id = https://flamingo.semistrict.com` (Flamingo's policy allows native clients), for example with `@bouncer/client`:
 
@@ -254,6 +254,11 @@ const { idToken } = await cli.pollDeviceLogin({ deviceCode: device.device_code, 
 | Route | Purpose |
 | :--- | :--- |
 | `GET /v1/superadmin/me` | `{ superadmin: true, userId }` (403 otherwise) |
+| `GET /v1/superadmin/bouncer/orgs` | List every Bouncer organization in Flamingo (including `domains` and `auto_join_domains`) |
+| `POST /v1/superadmin/bouncer/orgs` | Create a Bouncer organization (`{ name, slug?, domains?, auto_join_domains? }`) |
+| `PATCH /v1/superadmin/bouncer/orgs/:orgId` | Update any Bouncer organization (`{ name?, slug?, domains?, auto_join_domains? }`) |
+| `GET /v1/superadmin/bouncer/orgs/:orgId/members` | List members of any Bouncer organization (pairwise `user_sub` + Flamingo `displayName`) |
+| `GET /auth/impersonate` / `POST /auth/impersonate/stop` | Bouncer-native admin impersonation (`impersonation_supported: true` in `bouncer.json`): re-authenticates & confirms at Bouncer, issues RFC 8693 `act` tokens, and stops/revokes via `/auth/impersonate/stop` |
 | `GET /v1/superadmin/orgs/:orgId/databases` | Databases of any organization |
 | `PUT` / `DELETE /v1/superadmin/orgs/:orgId/databases/:databaseId/template` | Publish a database as a template (`{ title, description, visibility: "org" \| "public" }`) or unpublish it. Public templates can be promoted under slugs with the `FEATURED_TEMPLATES` var (`{ "<slug>": "<orgId>/<databaseId>" }`), which powers one-click `GET /templates/<slug>/use` links. |
 | `POST /v1/superadmin/orgs/:orgId/databases/:databaseId/sql` | `{ statements: [{ sql, params? }] }` run in one transaction against that `DatabaseDO`'s SQLite; returns each statement's rows. For manual maintenance. |

@@ -83,7 +83,9 @@ class Scanner {
   private offset = 0;
   private line = 1;
   private column = 1;
+  private lastTokenLine = 1;
   private peeked: Token | null = null;
+  private pendingComments: Array<{ text: string; line: number; endLine: number }> = [];
   private readonly src: string;
 
   constructor(src: string) {
@@ -117,15 +119,22 @@ class Scanner {
       if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
         this.advance();
       } else if (ch === "/" && this.char(1) === "/") {
+        const startOffset = this.offset;
+        const startLine = this.line;
         while (this.char() !== "" && this.char() !== "\n") this.advance();
+        const text = this.src.slice(startOffset, this.offset).replace(/\r$/, "").trimEnd();
+        this.pendingComments.push({ text, line: startLine, endLine: startLine });
       } else if (ch === "/" && this.char(1) === "*") {
         const start = this.pos();
+        const startOffset = this.offset;
         this.advance(2);
         while (!(this.char() === "*" && this.char(1) === "/")) {
           if (this.char() === "") throw new RulesSyntaxError("Unterminated block comment", start);
           this.advance();
         }
         this.advance(2);
+        const text = this.src.slice(startOffset, this.offset);
+        this.pendingComments.push({ text, line: start.line, endLine: this.line });
       } else {
         return;
       }
@@ -140,7 +149,42 @@ class Scanner {
   next(): Token {
     const tok = this.peek();
     this.peeked = null;
+    this.lastTokenLine = tok.pos.line;
     return tok;
+  }
+
+  /** Line number of the most recently consumed token. */
+  lastLine(): number {
+    return this.lastTokenLine;
+  }
+
+  /** Drain comments accumulated before the upcoming token. */
+  takeLeadingComments(): string[] | undefined {
+    this.peek();
+    if (this.pendingComments.length === 0) return undefined;
+    const out = this.pendingComments.map((c) => c.text);
+    this.pendingComments = [];
+    return out;
+  }
+
+  /** Drain comments accumulated strictly before `line` (e.g. comments inside a multi-line expression). */
+  takeCommentsBeforeLine(line: number): string[] | undefined {
+    const out: string[] = [];
+    while (this.pendingComments.length > 0 && this.pendingComments[0]!.endLine < line) {
+      out.push(this.pendingComments.shift()!.text);
+    }
+    return out.length > 0 ? out : undefined;
+  }
+
+  /** If the next comment lies on `line`, remove and return it as an inline trailing comment. */
+  takeInlineComment(line: number): string | undefined {
+    this.peek();
+    const first = this.pendingComments[0];
+    if (first && first.line === line && first.endLine === line) {
+      this.pendingComments.shift();
+      return first.text;
+    }
+    return undefined;
   }
 
   /** True when raw scanning is safe (no token has been looked ahead). */
@@ -361,14 +405,23 @@ class Parser {
       else if (this.isKeyword("match")) matches.push(this.parseMatch());
       else this.fail(`Expected 'match' or 'function' but found ${this.describe(this.scanner.peek())}`);
     }
-    return { functions, matches };
+    const trailingComments = this.scanner.takeLeadingComments();
+    return { functions, matches, ...(trailingComments ? { trailingComments } : {}) };
   }
 
   private parseMatch(): RulesMatchBlock {
+    const comments = this.scanner.takeLeadingComments();
     const pos = this.expectKeyword("match").pos;
     const segments = this.parseMatchPath();
     this.expectPunct("{");
-    const block: RulesMatchBlock = { pos, segments, functions: [], allows: [], matches: [] };
+    const block: RulesMatchBlock = {
+      pos,
+      segments,
+      functions: [],
+      allows: [],
+      matches: [],
+      ...(comments ? { comments } : {}),
+    };
     while (!this.isPunct("}")) {
       if (this.isKeyword("allow")) block.allows.push(this.parseAllow());
       else if (this.isKeyword("match")) block.matches.push(this.parseMatch());
@@ -379,6 +432,8 @@ class Parser {
         );
       }
     }
+    const trailingComments = this.scanner.takeLeadingComments();
+    if (trailingComments) block.trailingComments = trailingComments;
     this.expectPunct("}");
     return block;
   }
@@ -414,6 +469,7 @@ class Parser {
   }
 
   private parseAllow(): RulesAllowStatement {
+    const leading = this.scanner.takeLeadingComments();
     const pos = this.expectKeyword("allow").pos;
     const methods: AllowMethod[] = [];
     do {
@@ -430,10 +486,23 @@ class Parser {
       condition = this.parseExpr();
     }
     this.acceptPunct(";");
-    return { pos, methods, condition };
+    const endLine = this.scanner.lastLine();
+    // Preserve any comments that appeared inside a multi-line expression alongside leading comments.
+    const inner = this.scanner.takeCommentsBeforeLine(endLine);
+    const inlineComment = this.scanner.takeInlineComment(endLine);
+    const allComments =
+      leading && inner ? [...leading, ...inner] : (leading ?? inner);
+    return {
+      pos,
+      methods,
+      condition,
+      ...(allComments ? { comments: allComments } : {}),
+      ...(inlineComment ? { inlineComment } : {}),
+    };
   }
 
   private parseFunction(): RulesFunctionDecl {
+    const comments = this.scanner.takeLeadingComments();
     const pos = this.expectKeyword("function").pos;
     const name = this.expectIdent("function name").text;
     this.expectPunct("(");
@@ -447,18 +516,39 @@ class Parser {
     this.expectPunct("{");
     const lets: RulesFunctionDecl["lets"] = [];
     while (this.isKeyword("let")) {
+      const letComments = this.scanner.takeLeadingComments();
       const letPos = this.scanner.next().pos;
       const letName = this.expectIdent("variable name").text;
       this.expectPunct("=");
       const value = this.parseExpr();
       this.expectPunct(";");
-      lets.push({ name: letName, value, pos: letPos });
+      const letInline = this.scanner.takeInlineComment(this.scanner.lastLine());
+      lets.push({
+        name: letName,
+        value,
+        pos: letPos,
+        ...(letComments ? { comments: letComments } : {}),
+        ...(letInline ? { inlineComment: letInline } : {}),
+      });
     }
+    const returnComments = this.scanner.takeLeadingComments();
     this.expectKeyword("return");
     const body = this.parseExpr();
     this.acceptPunct(";");
+    const returnInlineComment = this.scanner.takeInlineComment(this.scanner.lastLine());
+    const trailingComments = this.scanner.takeLeadingComments();
     this.expectPunct("}");
-    return { pos, name, params, lets, body };
+    return {
+      pos,
+      name,
+      params,
+      lets,
+      body,
+      ...(comments ? { comments } : {}),
+      ...(returnComments ? { returnComments } : {}),
+      ...(returnInlineComment ? { returnInlineComment } : {}),
+      ...(trailingComments ? { trailingComments } : {}),
+    };
   }
 
   /* ----------------------------- Expressions ----------------------------- */
