@@ -139,7 +139,7 @@ async function leaks(dbStub: DbStub) {
 }
 
 /**
- * The invariant of a database that encrypts its data: every full-text index row holds allowlisted
+ * The invariant of every database: every full-text index row holds allowlisted
  * text ({@link allowlistedSearchText}) under the rules in force. Returns the rows that do not, as
  * `path#field` (whatever their text: unlike {@link leaks}, it needs no canary).
  */

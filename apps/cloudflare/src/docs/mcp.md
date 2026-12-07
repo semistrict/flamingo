@@ -54,7 +54,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `org_overview` | List the organization's databases, shared folders, registered agents, and current quota |
 | `org_audit_log` | Query the immutable top-level organization audit log (DB/folder lifecycle, templates, theme, encryption key changes, API keys, agents) |
 | `org_encryption_get` | Show which key protects the organization's databases (`platform` or your own `aws-kms` key), its status, and the `trust` values (issuer, subject, audience) for your IAM role; see [Encryption Keys](/docs/encryption) |
-| `org_encryption_set` / `org_encryption_remove` | Admins: switch to your own AWS KMS key (verified by an encrypt/decrypt round trip before saving) or back to the platform key; databases' data keys are rewrapped in the background, and databases under your own key encrypt their record data |
+| `org_encryption_set` / `org_encryption_remove` | Admins: switch to your own AWS KMS key (verified by an encrypt/decrypt round trip before saving) or back to the platform key; databases' data keys are rewrapped in the background (their data, always encrypted, is not re-encrypted) |
 | `database_create` | Create a new database (readable by the org, writable by owners and developers, by default); pass `template` to start from a [template](/docs/templates) or `folderId` to place it in a folder |
 | `database_clone` | Copy a database you own/develop into a new one in the same organization (rules, documents, files, extensions; not secrets, `$identity` values or roles); see [Templates](/docs/templates#clone-a-database-in-your-organization) |
 | `database_rename` | Rename a database without changing its ID |
@@ -83,9 +83,9 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 ### 3. Configure & Verify Permissions
 | Tool | Purpose |
 | :--- | :--- |
-| `rules_get` | Read the active Security Rules (source text and JSON form) and field settings (`indexes`, `indexedFields`, `fullTextFields`, `vectorFields`); in a database that encrypts its data, `fullTextEncryption` lists the fields stored unencrypted for search and inactive entries |
+| `rules_get` | Read the active Security Rules (source text and JSON form) and field settings (`indexes`, `indexedFields`, `fullTextFields`, `vectorFields`); `fullTextEncryption` lists the fields stored unencrypted for search |
 | `rules_plan` | Validate proposed rules (source or JSON) and indexes without applying; returns errors with line and column |
-| `rules_apply` | Atomically apply a versioned `{ rules, indexes, indexedFields, fullTextFields, vectorFields }` bundle (invalid rules fail with `INVALID_RULES`); nothing is equality-indexed unless listed in `indexedFields`; in a database that encrypts its data, `fullTextFields` entries need `"unencrypted": true` ([encryption](/docs/encryption#full-text-search-only-allowlisted-fields)) |
+| `rules_apply` | Atomically apply a versioned `{ rules, indexes, indexedFields, fullTextFields, vectorFields }` bundle (invalid rules fail with `INVALID_RULES`); nothing is equality-indexed unless listed in `indexedFields`; every `fullTextFields` entry needs `"unencrypted": true` ([encryption](/docs/encryption#full-text-search-only-allowlisted-fields)) |
 | `rules_test` | (Owners/developers) Simulate a request against the active rules or a draft, as yourself or any organization member (`auth`), with a stored document and incoming data |
 | `security_audit` | Flag compile errors, writes open to anyone, public reads of data collections, and writes that only require being signed in |
 

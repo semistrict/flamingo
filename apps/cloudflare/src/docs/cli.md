@@ -77,8 +77,8 @@ Example `flamingo.jsonc`:
   "indexedFields": [
     { "match": "channels/{channelId}/threads/{threadId}", "fields": ["state"] },
   ],
-  // Full-text search. "unencrypted": true allowlists the fields to be stored unencrypted in the
-  // search index: required in a database that encrypts its data, ignored in any other.
+  // Full-text search. "unencrypted": true (required) allowlists the fields to be stored
+  // unencrypted in the search index; every other field stays encrypted.
   "fullTextFields": [
     { "match": "channels/{channelId}/threads/{threadId}", "fields": ["title"], "unencrypted": true },
   ],
@@ -260,7 +260,7 @@ flamingo rules push flamingo.rules --checkpoint      # Checkpoint + apply
 flamingo security audit                              # Exits 1 if audit state is "fail"
 ```
 
-`flamingo.indexes.json` holds `indexes`, `indexedFields`, `fullTextFields` and `vectorFields` exactly as `rules_apply` takes them, `"unencrypted": true` markers included. In a database that encrypts its data, `rules push` and `sync` print `fullTextEncryption`: which fields the rules store unencrypted for search ([encryption](/docs/encryption#full-text-search-only-allowlisted-fields)).
+`flamingo.indexes.json` holds `indexes`, `indexedFields`, `fullTextFields` and `vectorFields` exactly as `rules_apply` takes them, `"unencrypted": true` markers included. Every `fullTextFields` entry needs the marker: `rules push` and `sync` refuse a file with an entry lacking it before contacting the database, naming the file and the entry and saying what to add (they never rewrite your files). They print `fullTextEncryption`: which fields the rules store unencrypted for search ([encryption](/docs/encryption#full-text-search-only-allowlisted-fields)).
 
 ## Organizing Databases & Audit Logs (`flamingo folders`, `audit-log`)
 

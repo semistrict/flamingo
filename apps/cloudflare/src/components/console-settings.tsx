@@ -1200,7 +1200,7 @@ flamingo skill`}
             )}
 
             {/* AUDIT LOG */}
-            {/* ENCRYPTION (CUSTOMER-MANAGED KEYS) */}
+            {/* ENCRYPTION (KEY PROVIDER: PLATFORM OR CUSTOMER-MANAGED) */}
             {activeTab === "encryption" && (
               <OrgEncryptionCard
                 orgName={session.orgName ?? initialOverview.name}

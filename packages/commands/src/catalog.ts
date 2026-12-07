@@ -102,7 +102,7 @@ export const FLAMINGO_COMMANDS = [
     name: "org_encryption_get",
     title: "Get Organization Encryption Key",
     description:
-      "Show which key protects this organization's databases: `provider` 'platform' (Flamingo-managed, the default) or 'aws-kms' (your own AWS KMS key: `keyRef`, `roleArn`, `region`, `audience`), its `status` ('rewrapping' while databases move to it, with `rewrap.pending`; then 'encrypting' while databases re-encrypt the data they held before, with `dataEncryption.pending` and each database's `remainingRows`, counting each file still to re-encrypt as one), `lastVerifiedAt` and `lastError`. `trust` holds the values for your IAM role's trust policy (`issuer` = Flamingo's OIDC issuer, `subject` = `org:<orgId>`, `audience`), available before you set a key. Never returns key material.",
+      "Show which key wraps the data keys of this organization's databases (every database's data is encrypted under its own data key): `provider` 'platform' (Flamingo-managed, the default) or 'aws-kms' (your own AWS KMS key: `keyRef`, `roleArn`, `region`, `audience`), its `status` ('rewrapping' while databases move to it, with `rewrap.pending`; 'encrypting' while databases created before every database was encrypted re-encrypt the data they stored in plaintext, with `dataEncryption.pending` and each database's `remainingRows`, counting each file still to re-encrypt as one), `lastVerifiedAt` and `lastError`. `trust` holds the values for your IAM role's trust policy (`issuer` = Flamingo's OIDC issuer, `subject` = `org:<orgId>`, `audience`), available before you set a key. Never returns key material.",
     requiredScopes: ["org:read"],
     input: z.object({}),
     annotations: READ_ONLY,
@@ -113,7 +113,7 @@ export const FLAMINGO_COMMANDS = [
     name: "org_encryption_set",
     title: "Set Organization Encryption Key",
     description:
-      "Protect this organization's databases with your own AWS KMS key (customer-managed key): pass `keyArn` (a key ARN, not an alias), `roleArn` (an IAM role trusting Flamingo's OIDC issuer for subject `org:<orgId>`; see org_encryption_get `trust`), optional `audience` (default 'sts.amazonaws.com'). Flamingo first proves the setup works with an encrypt + decrypt round trip through the key and saves nothing if it fails (ENCRYPTION_KEY_ACCESS_DENIED / ENCRYPTION_KEY_UNAVAILABLE explain why). Then every database's data key is rewrapped by the new key in the background, and each database encrypts its record data with its data key from then on, re-encrypting what it already held in the background (full-text search there covers only `fullTextFields` entries marked `unencrypted: true`, whose fields are stored unencrypted for search; other entries become inactive). Requires the organization `admin` role. Setup steps: docs `encryption`.",
+      "Protect this organization's databases with your own AWS KMS key (customer-managed key): pass `keyArn` (a key ARN, not an alias), `roleArn` (an IAM role trusting Flamingo's OIDC issuer for subject `org:<orgId>`; see org_encryption_get `trust`), optional `audience` (default 'sts.amazonaws.com'). Flamingo first proves the setup works with an encrypt + decrypt round trip through the key and saves nothing if it fails (ENCRYPTION_KEY_ACCESS_DENIED / ENCRYPTION_KEY_UNAVAILABLE explain why). Then every database's data key is rewrapped by the new key in the background (the data, always encrypted under the data key, is not re-encrypted). Requires the organization `admin` role. Setup steps: docs `encryption`.",
     requiredScopes: ["org:manage"],
     authorize: assertCanManageEncryption,
     input: OrgEncryptionSetInputSchema,
@@ -125,7 +125,7 @@ export const FLAMINGO_COMMANDS = [
     name: "org_encryption_remove",
     title: "Remove Organization Encryption Key",
     description:
-      "Stop using your own KMS key: every database's data key is rewrapped by Flamingo's platform key in the background (the old key must stay usable until org_encryption_get shows `status: 'active'`). Requires the organization `admin` role.",
+      "Stop using your own KMS key: every database's data key is rewrapped by Flamingo's platform key in the background, and its data stays encrypted (the old key must stay usable until org_encryption_get shows `status: 'active'`). Requires the organization `admin` role.",
     requiredScopes: ["org:manage"],
     authorize: assertCanManageEncryption,
     input: z.object({}),
@@ -354,7 +354,7 @@ export const FLAMINGO_COMMANDS = [
     name: "database_template_set",
     title: "Share Database as Template",
     description:
-      "Mark a database you own/develop as a template for your organization (or pass `template: null` to stop sharing it). Members can then create copies with database_create({ template }). Sharing a database that encrypts its data with the organization's own key returns a `notice`: copies receive its contents decrypted (copies in the organization encrypt them again; a public template's copies in other organizations do not).",
+      "Mark a database you own/develop as a template for your organization (or pass `template: null` to stop sharing it). Members can then create copies with database_create({ template }). Sharing a database whose data key the organization's own KMS key wraps returns a `notice`: copies receive its contents decrypted and encrypt them under their own keys (a public template's copies in other organizations under keys outside your key's control).",
     requiredScopes: ["db:manage"],
     input: z.object({
       databaseId,
@@ -397,7 +397,7 @@ export const FLAMINGO_COMMANDS = [
     name: "database_rollback",
     title: "Rollback to Checkpoint",
     description:
-      `Restore a DatabaseDO to a previously captured PITR checkpoint bookmark, taken at most ${RESTORE_WINDOW_DAYS} days ago: its documents, rules, roles and other SQLite state. Files are not rolled back, and need not be: a file no record references any longer is kept for those ${RESTORE_WINDOW_DAYS} days, so the files restored records reference are still there. A database that encrypts its data with its organization's own key refuses checkpoints taken before it started encrypting, or before it finished re-encrypting what it held (they would restore its data unencrypted, or name files deleted since).`,
+      `Restore a DatabaseDO to a previously captured PITR checkpoint bookmark, taken at most ${RESTORE_WINDOW_DAYS} days ago: its documents, rules, roles and other SQLite state. Files are not rolled back, and need not be: a file no record references any longer is kept for those ${RESTORE_WINDOW_DAYS} days, so the files restored records reference are still there. A checkpoint taken before the database's data was fully encrypted (a database created before every database was encrypted, until it has re-encrypted what it stored in plaintext) cannot be restored: it would bring its data back unencrypted, or name files deleted since.`,
     requiredScopes: ["db:manage"],
     input: z.object({
       databaseId,
@@ -411,7 +411,7 @@ export const FLAMINGO_COMMANDS = [
     name: "rules_get",
     title: "Get Security Rules & Indexes",
     description:
-      "Read the active Security Rules (source text plus its JSON AST) and field settings: composite indexes, indexedFields (equality indexes), fullTextFields, and vectorFields. In a database that encrypts its data, `fullTextEncryption` lists the fullTextFields entries stored unencrypted for search (`unencrypted: true`) and the inactive ones.",
+      "Read the active Security Rules (source text plus its JSON AST) and field settings: composite indexes, indexedFields (equality indexes), fullTextFields, and vectorFields. `fullTextEncryption` lists the fullTextFields entries stored unencrypted for search (each marked `unencrypted: true`), and what Flamingo marked or removed itself when the database started encrypting.",
     requiredScopes: ["rules:read"],
     input: z.object({ databaseId }),
     annotations: READ_ONLY,
@@ -422,7 +422,7 @@ export const FLAMINGO_COMMANDS = [
     name: "rules_plan",
     title: "Validate Security Rules",
     description:
-      "Compile proposed Security Rules (source text or JSON AST) plus field settings without applying; returns diagnostics with line/column (invalid indexedFields paths included). In a database that encrypts its data, a fullTextFields entry without `unencrypted: true` is a diagnostic, and `fullTextEncryption` names the fields the bundle would store unencrypted for search.",
+      "Compile proposed Security Rules (source text or JSON AST) plus field settings without applying; returns diagnostics with line/column (invalid indexedFields paths included). A fullTextFields entry without `unencrypted: true` is a diagnostic (every database encrypts its data, and the full-text index stores its fields' text unencrypted), and `fullTextEncryption` names the fields the bundle would store unencrypted for search.",
     requiredScopes: ["rules:read"],
     input: z.object({
       databaseId,
@@ -458,7 +458,7 @@ export const FLAMINGO_COMMANDS = [
     name: "rules_apply",
     title: "Apply Security Rules & Indexes",
     description:
-      "Atomically apply versioned Security Rules (source text or JSON AST) and field settings. Nothing is equality-indexed unless declared in `indexedFields` ([{ match: 'tasks/{taskId}', fields: ['status', 'address.city'] }]); existing documents are re-indexed when field settings change. Full-text search uses `fullTextFields` ([{ match, fields }]); in a database that encrypts its data each entry needs `unencrypted: true` (its fields are stored unencrypted for search, reported in the result's `fullTextEncryption`).",
+      "Atomically apply versioned Security Rules (source text or JSON AST) and field settings. Nothing is equality-indexed unless declared in `indexedFields` ([{ match: 'tasks/{taskId}', fields: ['status', 'address.city'] }]); existing documents are re-indexed when field settings change. Full-text search uses `fullTextFields` ([{ match, fields, unencrypted: true }]): every entry needs `unencrypted: true` (its fields are stored unencrypted for search, reported in the result's `fullTextEncryption`).",
     requiredScopes: ["rules:write"],
     input: z.object({
       databaseId,
@@ -473,7 +473,7 @@ export const FLAMINGO_COMMANDS = [
     name: "records_query",
     title: "Query Records",
     description:
-      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents holding at most 16 MiB: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED (details.reason says which limit), whose details.suggestedIndexedFields is ready for rules_apply; over 16 MiB, moving large values into files also helps. In a database that encrypts its data, `search` covers only `fullTextFields` entries marked `unencrypted: true` and fails with a hint when it would need others.",
+      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents holding at most 16 MiB: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED (details.reason says which limit), whose details.suggestedIndexedFields is ready for rules_apply; over 16 MiB, moving large values into files also helps. `search` covers the `fullTextFields` entries' fields and fails with a hint when it names a field no entry covering the scope declares.",
     requiredScopes: ["data:read"],
     input: z.object({
       databaseId,

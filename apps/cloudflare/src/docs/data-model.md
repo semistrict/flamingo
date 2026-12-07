@@ -187,7 +187,7 @@ Equality indexes are declared with `indexedFields` (above). You can also opt spe
 {
   "rules": "match /channels/{channelId}/threads/{threadId} { allow read, write: if request.auth.token.flamingo.org_member == true; }",
   "fullTextFields": [
-    { "match": "channels/{channelId}/threads/{threadId}", "fields": ["title", "body"] }
+    { "match": "channels/{channelId}/threads/{threadId}", "fields": ["title", "body"], "unencrypted": true }
   ],
   "vectorFields": [
     {
@@ -200,7 +200,7 @@ Equality indexes are declared with `indexedFields` (above). You can also opt spe
 
 Search queries follow the same Security Rules as every other query: every document a search matches must satisfy `allow list`, so combine `search`/`vector` with a `where` filter that your rules require.
 
-> **Encrypted databases:** in a database whose organization protects it with its own key ([encryption](/docs/encryption)), document data is encrypted, equality indexes store keyed hashes instead of values, and queries behave exactly the same, with one exception: a full-text index stores the text of its fields in plaintext, so such a database indexes only `fullTextFields` entries you explicitly allowlist with `"unencrypted": true` (their fields' text is then readable to anyone who can read the database's storage). `rules_apply` refuses an entry without the marker (`INVALID_RULES`), and a `search` that would need fields that are not allowlisted fails with `INVALID_QUERY` and a hint, rather than return partial results; elsewhere the marker changes nothing. Vector search keeps working. Document ids, paths, collection names and declared field names stay readable, so keep personal data out of them. [Full details](/docs/encryption#full-text-search-only-allowlisted-fields).
+> **Encryption:** every database is encrypted ([encryption](/docs/encryption)): document data is encrypted, equality indexes store keyed hashes instead of values, and vector search works on encrypted vectors. The one exception is full-text search: a full-text index stores the text of its fields in plaintext, so every `fullTextFields` entry must explicitly allowlist its fields with `"unencrypted": true` (their text is then readable to anyone who can read the database's storage). `rules_apply` refuses an entry without the marker (`INVALID_RULES`, saying what to add), and a `search` naming a field no entry declares fails with `INVALID_QUERY` and a hint, rather than return partial results. Document ids, paths, collection names and declared field names stay readable, so keep personal data out of them. [Full details](/docs/encryption#full-text-search-only-allowlisted-fields).
 
 ### Full-Text Search (BM25 Ranking)
 

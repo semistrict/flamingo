@@ -15,8 +15,11 @@ Objects, and R2.
   opt-in equality indexes, a query scan cap (5000 documents, 16 MiB), and idempotent writes.
 - **Realtime.** Hibernating LiveQuery WebSockets with 5-event delivery (`create`, `update`,
   `delete`, `enter`, `leave`).
-- **Assets.** Presigned R2 uploads and downloads, small proxy uploads, atomic find/replace text
-  edits, and ref-counted garbage collection.
+- **Encryption.** Every database is encrypted with its own data key: documents, index, logs and
+  files (full-text search only for fields its rules allowlist). Flamingo's platform key wraps the
+  data keys by default; an organization can use its own AWS KMS key instead.
+- **Assets.** Uploads and downloads through Worker-signed URLs (in parts above 32 MiB), small
+  proxy uploads, atomic find/replace text edits, and ref-counted garbage collection.
 - **Hosted pages.** Every database has a `flamingo:pages` collection served as a live site.
   Pages run in an opaque-origin, network-less sandbox and reach data only as the viewer, through
   `createSiteClient()`. Outside APIs go through `flamingo:apis` with write-only `$secret`
@@ -64,10 +67,9 @@ bucket name. Secrets are declared there with `bindings.secret()`; declare any op
 
 | Secret | Purpose |
 | --- | --- |
-| `SESSION_SECRET` | Seals hosted-site sandbox tokens and outside-API OAuth state |
-| `SECRETS_KEY` | Required. Master secret of the `platform` key provider (databases cannot be created without it): it wraps each database's data key, which seals `$secret` values, stored OAuth tokens and identity/session keys |
+| `SESSION_SECRET` | Required. Seals hosted-site sandbox tokens, outside-API OAuth state, and the signed URLs every file is uploaded and downloaded through |
+| `SECRETS_KEY` | Required. Master secret of the `platform` key provider (databases cannot be created without it): it wraps each database's data key (unless the organization uses its own KMS key), which encrypts all of the database's data |
 | `WORKLOAD_IDENTITY_KEY` | RS256 private key (PKCS#8 PEM, e.g. `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048`) for customer-managed encryption keys: Flamingo signs short-lived OIDC tokens with it and publishes its public key at `/.well-known/jwks.json` (optional) |
-| `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Presigned asset URLs (optional) |
 | `BOUNCER_ORIGIN_SEED` | Required. ML-DSA-65 origin key seed (`bqs_...`, from `generateOriginKeyPair()` in `@bouncer/client`): Flamingo's identity to Bouncer. Its public key and Flamingo's sealed policy are served at `/.well-known/bouncer.json`; it signs every Bouncer token request and seals the sign-in session cookie |
 
 For local development put them in `apps/cloudflare/.dev.vars`. To deploy, sign in with
