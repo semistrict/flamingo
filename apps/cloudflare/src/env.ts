@@ -4,6 +4,10 @@ import type { UserDO } from "./dos/user-do.ts";
 import type { MemberDO } from "./dos/member-do.ts";
 import type { DatabaseDO } from "./dos/database-do.ts";
 
+/**
+ * What the Worker's handlers and Durable Objects run with: the configured bindings
+ * ({@link WorkerBindings}) plus the four Durable Object namespaces ({@link withDurableObjects}).
+ */
 export interface Env {
   ORG_DO: DurableObjectNamespace<OrgDO>;
   USER_DO: DurableObjectNamespace<UserDO>;
@@ -57,4 +61,38 @@ export interface Env {
   FEATURED_TEMPLATES?: string;
   /** Featured extensions catalog: JSON array of `{ slug, id, name, description, url, sha256? }` release tarballs. */
   FEATURED_EXTENSIONS?: string;
+}
+
+type DurableObjectNamespaceKey = "ORG_DO" | "USER_DO" | "MEMBER_DO" | "DATABASE_DO";
+
+/** The bindings `cloudflare.config.ts` configures: the runtime's `env`, without the Durable Object namespaces. */
+export type WorkerBindings = Omit<Env, DurableObjectNamespaceKey>;
+
+/**
+ * The Worker's {@link Env}: its bindings plus the Durable Object namespaces, taken from the Worker's
+ * own exports (`ctx.exports`) rather than bound by Worker name. A namespace bound by name always
+ * reaches that Worker's deployed objects; `ctx.exports` reaches the objects of the version that is
+ * running, so a Preview gets namespaces of its own while production keeps the same ones.
+ */
+export function withDurableObjects(bindings: WorkerBindings, exports: Cloudflare.Exports): Env {
+  return {
+    ...bindings,
+    ORG_DO: exports.OrgDO,
+    USER_DO: exports.UserDO,
+    MEMBER_DO: exports.MemberDO,
+    DATABASE_DO: exports.DatabaseDO,
+  };
+}
+
+declare global {
+  namespace Cloudflare {
+    interface GlobalProps {
+      /** Types `ctx.exports` (and `exports` from `cloudflare:workers`). */
+      mainModule: typeof import("./server.ts");
+      /** The exports `cloudflare.config.ts` declares as Durable Object classes. */
+      durableNamespaces: "OrgDO" | "UserDO" | "MemberDO" | "DatabaseDO";
+    }
+    /** The type of `env` from `cloudflare:workers` (and `cloudflare:test`). */
+    interface Env extends WorkerBindings {}
+  }
 }

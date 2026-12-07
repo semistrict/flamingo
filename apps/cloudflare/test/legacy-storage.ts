@@ -1,4 +1,5 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "./env.ts";
 import { extractIndexEntries, INDEX_FORMAT_VERSION, indexedFieldsFor, type PreparedRulesBundle } from "@flamingo/core";
 import { doNames, type DatabaseRulesBundle, type StoredObjectRef } from "@flamingo/protocol";
 import { ENCRYPTED_TABLES, ENCRYPTED_VECTORS, type DataCodec } from "../src/dos/data-codec.ts";

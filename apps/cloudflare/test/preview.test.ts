@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env } from "./env.ts";
 import { describe, expect, it, vi } from "vitest";
 import {
   createId,

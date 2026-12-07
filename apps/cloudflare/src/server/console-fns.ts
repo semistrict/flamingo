@@ -1,6 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
-import { env as workerEnv } from "cloudflare:workers";
 import {
   doNames,
   resolveOrgTheme,
@@ -10,7 +9,6 @@ import {
   type OrgThemeRecord,
   type ResolvedOrgTheme,
 } from "@flamingo/protocol";
-import type { Env } from "@/env.ts";
 import { listVisibleTemplates } from "@/templates.ts";
 import {
   getBouncerIssuerUrl,
@@ -24,6 +22,7 @@ import {
   type FlamingoImpersonation,
   type FlamingoSession,
 } from "@/bouncer.ts";
+import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession } from "./session.server.ts";
 
 export interface PublicSessionUser {
@@ -110,7 +109,7 @@ export interface HomePageState {
 /** Lean home loader: local Workers RPC only (no Bouncer management calls on `/`). */
 export const getHomeState = createServerFn({ method: "GET" }).handler(
   async (): Promise<HomePageState> => {
-    const env = workerEnv as unknown as Env;
+    const env = serverFnEnv();
     const request = getRequest();
     const url = new URL(request.url);
 
@@ -182,7 +181,7 @@ export interface ConsolePageState {
 
 export const getConsoleState = createServerFn({ method: "GET" }).handler(
   async (): Promise<ConsolePageState> => {
-    const env = workerEnv as unknown as Env;
+    const env = serverFnEnv();
     const request = getRequest();
     const url = new URL(request.url);
 
@@ -287,7 +286,7 @@ export interface OAuthAuthorizePageState {
 
 export const getOAuthAuthorizeState = createServerFn({ method: "GET" }).handler(
   async (): Promise<OAuthAuthorizePageState> => {
-    const env = workerEnv as unknown as Env;
+    const env = serverFnEnv();
     const request = getRequest();
     const url = new URL(request.url);
     const params = url.searchParams;

@@ -1,0 +1,147 @@
+name: Preview
+
+# Every pull request from a branch of this repository is deployed as a Workers Preview named
+# pr-<number> (https://pr-<number>-flamingo.<subdomain>.workers.dev) once its checks pass, and the
+# Preview is deleted when the pull request closes. A Preview has Durable Object namespaces of its
+# own (kept across the pull request's pushes), the flamingo-assets-preview R2 bucket and its own
+# secrets (the PREVIEW_* repository secrets): never production's. See docs/architecture.md.
+# Cloudflare is reached with a token of its own (PREVIEW_CLOUDFLARE_API_TOKEN: Workers Scripts
+# Write, Workers R2 Storage Read); production's token stays in the production environment.
+# Pull requests from forks get no Preview: they cannot use this repository's secrets.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+# One run per pull request: a new push (or closing it) cancels the run in progress.
+concurrency:
+  group: preview-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  CF_SEND_TELEMETRY: "false"
+  PREVIEW_NAME: pr-${{ github.event.pull_request.number }}
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+
+jobs:
+  ci:
+    if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    runs-on: ubuntu-latest
+    environment:
+      name: preview
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The secrets go up as a JSON file (WORKLOAD_IDENTITY_KEY is a multi-line PEM), written to the
+      # runner's temporary directory and removed however the step ends.
+      - name: Deploy Preview
+        id: deploy
+        working-directory: apps/cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PREVIEW_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          SESSION_SECRET: ${{ secrets.PREVIEW_SESSION_SECRET }}
+          SECRETS_KEY: ${{ secrets.PREVIEW_SECRETS_KEY }}
+          WORKLOAD_IDENTITY_KEY: ${{ secrets.PREVIEW_WORKLOAD_IDENTITY_KEY }}
+          BOUNCER_ORIGIN_SEED: ${{ secrets.PREVIEW_BOUNCER_ORIGIN_SEED }}
+          PLATFORM_ADMIN_SECRET: ${{ secrets.PREVIEW_PLATFORM_ADMIN_SECRET }}
+        run: |
+          set -o pipefail
+          secrets=(SESSION_SECRET SECRETS_KEY WORKLOAD_IDENTITY_KEY BOUNCER_ORIGIN_SEED PLATFORM_ADMIN_SECRET)
+          for name in "${secrets[@]}"; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::The repository secret PREVIEW_${name} is not set."
+              exit 1
+            fi
+          done
+
+          secrets_file="$RUNNER_TEMP/preview-secrets.json"
+          output_file="$RUNNER_TEMP/preview-deploy.out"
+          trap 'rm -f "$secrets_file"' EXIT
+          (umask 077 && jq -n '$ENV | {SESSION_SECRET, SECRETS_KEY, WORKLOAD_IDENTITY_KEY, BOUNCER_ORIGIN_SEED, PLATFORM_ADMIN_SECRET}' > "$secrets_file")
+
+          pnpm run build:browser
+          pnpm exec cf previews deploy --preview-name "$PREVIEW_NAME" --secrets-file "$secrets_file" | tee "$output_file"
+
+          # cf prints the deployed Preview as one pretty-printed JSON object on stdout:
+          # { "type": "preview", "preview_urls": [...], "deployment_urls": [...], ... }.
+          result="$(awk '/^\{$/ { block = "" } { block = block $0 "\n" } /^\}$/ { last = block } END { printf "%s", last }' "$output_file")"
+          url="$(jq -r 'select(.type == "preview") | .preview_urls[0] // empty' <<<"$result")"
+          if [[ -z "$url" ]]; then
+            echo "::error::The Preview deployed without a URL: the Worker's Preview URLs are off. A production deploy applies previewUrls from cloudflare.config.ts (or run \`cf workers triggers deploy\` from a production build)."
+            exit 1
+          fi
+          deployment_url="$(jq -r '.deployment_urls[0] // empty' <<<"$result")"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "deployment_url=$deployment_url" >> "$GITHUB_OUTPUT"
+
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URL: ${{ steps.deploy.outputs.url }}
+          DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          body="**Preview** \`$PREVIEW_NAME\`: $URL
+
+          Deployed from $HEAD_SHA${DEPLOYMENT_URL:+ (this deployment: $DEPLOYMENT_URL)}. The Preview has its own Durable Objects (kept across pushes) and its own R2 bucket, and is deleted when this pull request closes. It is public unless Cloudflare Access protects it."
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --edit-last --create-if-none --body "$body"
+
+  cleanup:
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Deleting the Preview deletes its Durable Object namespaces. A Preview that is already gone
+      # (deleted by hand, or never deployed because the checks failed) is not an error.
+      - name: Delete Preview
+        working-directory: apps/cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PREVIEW_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if output="$(pnpm exec cf previews delete "$PREVIEW_NAME" --worker flamingo --force 2>&1)"; then
+            printf '%s\n' "$output"
+          elif grep -qiE 'not found|does not exist|404' <<<"$output"; then
+            printf '%s\n' "$output"
+            echo "Preview $PREVIEW_NAME is already gone."
+          else
+            printf '%s\n' "$output"
+            exit 1
+          fi
+
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --edit-last --create-if-none \
+            --body "**Preview** \`$PREVIEW_NAME\` was deleted when this pull request closed."

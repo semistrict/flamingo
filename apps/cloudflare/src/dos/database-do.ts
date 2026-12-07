@@ -1,4 +1,3 @@
-import { DurableObject } from "cloudflare:workers";
 import {
   AuditLogQuerySchema,
   createId,
@@ -163,11 +162,12 @@ import {
   vectorFieldsFor,
   verifySealedIdentity,
 } from "@flamingo/core";
-import type { Env } from "../env.ts";
+import type { Env, WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import { assertDatabaseGrant, resolveAuthContext } from "../auth.ts";
 import { jsonError } from "../http.ts";
 import { listOrgExtensions } from "../extensions.ts";
+import { FlamingoDurableObject } from "./durable-object.ts";
 import { defineEntryPoints, setUpDurableObject } from "./entry-points.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
@@ -515,7 +515,7 @@ interface LongPollWaiter {
  * R2 Assets, `flamingo:pages` static site hosting, hibernating LiveQuery WebSockets,
  * PITR bookmarks, and synchronous operation accounting with OrgDO quota leasing.
  */
-export class DatabaseDO extends DurableObject<Env> {
+export class DatabaseDO extends FlamingoDurableObject {
   private cachedRules: { version: number; bundle: PreparedRulesBundle } | null = null;
   private cachedExtensionRules = new Map<string, { sha256: string; compiled: CompiledRules }>();
   private orgExtensionsCache: { loadedAt: number; records: InstalledExtensionRecord[] } | null = null;
@@ -577,8 +577,8 @@ export class DatabaseDO extends DurableObject<Env> {
    */
   private restoreArmed = false;
 
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
+  constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
+    super(ctx, bindings);
     this.tasks = new ScheduledTasks({
       sql: ctx.storage.sql,
       setAlarm: (at) => ctx.storage.setAlarm(at),
@@ -591,7 +591,7 @@ export class DatabaseDO extends DurableObject<Env> {
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
       org: (scope) => this.env.ORG_DO.getByName(doNames.org(scope.orgId)),
       scope: () => this.getMetaOrThrow(),
-      masterSecret: env.SECRETS_KEY,
+      masterSecret: this.env.SECRETS_KEY,
     });
     const meta = {
       get: (key: string) => this.getMetaValue(key),
@@ -619,8 +619,8 @@ export class DatabaseDO extends DurableObject<Env> {
       objects: () => this.objects,
     });
     this.objects = new DatabaseObjects({
-      env,
-      store: assetStore(env),
+      env: this.env,
+      store: assetStore(this.env),
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
       meta,

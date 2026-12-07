@@ -13,6 +13,15 @@ Flamingo maps every top-level state boundary to a dedicated **SQLite-backed Clou
 
 The `tnt:` routing prefix keeps the name the org Durable Object was created under (as `TenantDO`): the name selects the stored instance, so it never changes.
 
+### Reaching the Durable Objects
+
+Code reaches the four namespaces as `env.ORG_DO`, `env.USER_DO`, `env.MEMBER_DO` and `env.DATABASE_DO`, but `cloudflare.config.ts` binds none of them: they are the Worker's own exports, taken from `ctx.exports` by `withDurableObjects` (`apps/cloudflare/src/env.ts`). That happens once in the Worker's fetch handler (`src/server.ts`), once in every Durable Object's constructor (`FlamingoDurableObject`, `src/dos/durable-object.ts`), and in server functions through `serverFnEnv()` (`src/server/env.server.ts`). A namespace bound by Worker name always reaches that Worker's deployed objects, even from a Preview. `ctx.exports` reaches the objects of the running version: production keeps its namespaces (same Worker, same classes), and each Preview gets namespaces of its own.
+
+## Deployments & Previews
+
+- **Production:** every push to `main` deploys `apps/cloudflare` with `cf deploy` (`.github/workflows/deploy.yml`).
+- **Previews:** every same-repository pull request is deployed as a [Workers Preview](https://developers.cloudflare.com/workers/previews/) named `pr-<number>` (`.github/workflows/preview.yml`), at `https://pr-<number>-flamingo.<subdomain>.workers.dev`, and the Preview is deleted when the pull request closes. `cloudflare.config.ts` branches on `ctx.isPreview` (a Preview builds in Vite's `production` mode). A Preview gets its own Durable Object namespaces, which keep their state across the pull request's pushes. It also gets its own R2 bucket (`flamingo-assets-preview`, shared by all Previews, its keys prefixed by org and database like production's), its own secrets (the `PREVIEW_*` repository secrets, uploaded with `--secrets-file`), no `PUBLIC_ORIGIN` (links use the origin a request arrived at), and `PLATFORM_ADMIN_SECRET` for org bootstrap without Bouncer. Preview URLs are public unless Cloudflare Access protects them.
+
 ## Request & Routing Flow
 
 ```

@@ -1,4 +1,5 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "./env.ts";
 import { doNames } from "@flamingo/protocol";
 import { describe, expect, it } from "vitest";
 import { TASK_RETRY_BASE_MS, taskRetryDelay, type ScheduledTasks } from "../src/dos/scheduled-tasks.ts";

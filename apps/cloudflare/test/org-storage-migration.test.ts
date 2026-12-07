@@ -1,4 +1,5 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "./env.ts";
 import { describe, expect, it } from "vitest";
 import { createId, doNames } from "@flamingo/protocol";
 

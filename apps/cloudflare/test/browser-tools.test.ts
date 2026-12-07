@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env } from "./env.ts";
 import { describe, expect, it } from "vitest";
 import type { Browser, BrowserContext, Dialog, ElementHandle, Frame, HTTPRequest, Page } from "@cloudflare/puppeteer";
 import { createId, doNames, toFlamingoError, type AuthContext, type QueryRequest, type RecordEnvelope } from "@flamingo/protocol";

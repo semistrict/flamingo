@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env } from "./env.ts";
 import { afterEach, beforeEach } from "vitest";
 
 /**

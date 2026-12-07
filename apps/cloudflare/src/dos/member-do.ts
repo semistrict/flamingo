@@ -1,11 +1,11 @@
-import { DurableObject } from "cloudflare:workers";
 import { FlamingoError, type MemberContext, type PrincipalType } from "@flamingo/protocol";
-import type { Env } from "../env.ts";
+import type { WorkerBindings } from "../env.ts";
 import type {
   PreviewBrowserDisposableHandle,
   PreviewBrowserSessionState,
   PreviewBrowserTabState,
 } from "../sites/browser-session-types.ts";
+import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { renameColumn } from "./sql-schema.ts";
 
@@ -34,9 +34,9 @@ export interface MemberRecord {
  * Models org membership for both human Users and first-class Agents, holding
  * org-level roles, database grants, and per-principal op attribution/caps.
  */
-export class MemberDO extends DurableObject<Env> {
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
+export class MemberDO extends FlamingoDurableObject {
+  constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
+    super(ctx, bindings);
     setUpDurableObject(ctx, async () => {
       // The member's org was first stored as `tenant_id`.
       renameColumn(this.ctx.storage.sql, "_member_meta", "tenant_id", "org_id");

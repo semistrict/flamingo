@@ -1,4 +1,5 @@
-import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { runInDurableObject, SELF } from "cloudflare:test";
+import { env } from "./env.ts";
 import { describe, expect, it } from "vitest";
 import {
   AssetIntentRequestSchema,

@@ -1,4 +1,5 @@
-import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { runInDurableObject, SELF } from "cloudflare:test";
+import { env } from "./env.ts";
 import { describe, expect, it, vi } from "vitest";
 import { generateKeyPair, SignJWT } from "jose";
 import { newHttpBatchRpcSession } from "capnweb";
