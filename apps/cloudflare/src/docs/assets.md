@@ -55,7 +55,7 @@ for (const part of multipart.parts) {
 await fetch(multipart.complete.url, { method: multipart.complete.method });
 ```
 
-- Parts can be sent in any order and several at once; sending a part again replaces it, so a part whose request failed is simply retried. A part of the wrong size is refused (`INVALID_QUERY`, `details.reason: "part_size_mismatch"`).
+- Parts can be sent in any order and several at once; sending a part again replaces it, so a part whose request failed is simply retried. A part of the wrong size is refused (`INVALID_QUERY`, `details.reason: "part_size_mismatch"`); a part storage failed to store answers `500` (`INTERNAL_ERROR`, `details.reason: "storage_failed"`): send that part again, the others are kept.
 - Completing checks that every part arrived (otherwise `ASSET_NOT_UPLOADED` with `details.missingParts`). Then attach the file to a record as usual. Once completed, nothing can change the file: more parts or completions answer `NOT_FOUND`.
 - `DELETE` the abort URL to give up; an unfinished upload is also discarded when its URLs expire (15 minutes, plus a minute per part beyond the first).
 - If the database starts encrypting its data while you upload, the upload is discarded and its requests answer `VERSION_CONFLICT` (`details.reason: "upload_target_moved"`): create a new intent and upload again.

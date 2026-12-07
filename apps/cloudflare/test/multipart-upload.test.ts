@@ -460,6 +460,97 @@ describe("multipart upload through the Worker", () => {
     expect(await bucketKeys(org)).not.toContain(abandonedKey);
   });
 
+  it("answers a transient storage failure on a part as retryable, keeping the upload, and only a real size mismatch as one", async () => {
+    const org = await encryptingOrg("mp-transient");
+    const { dbStub } = await database(org, "transient");
+    const bytes = threePartFile();
+    const intent = await multipartIntent(dbStub, org.owner, bytes);
+    expect((await putPart(intent, bytes, 1)).status).toBe(200);
+
+    // Storage fails part 2 once, after reading its whole body (as an R2 internal error would).
+    const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
+    const resume = proto.resumeMultipartUpload;
+    let failures = 1;
+    proto.resumeMultipartUpload = function (this: R2Bucket, key: string, uploadId: string): R2MultipartUpload {
+      const upload = resume.call(this, key, uploadId);
+      return {
+        key: upload.key,
+        uploadId: upload.uploadId,
+        uploadPart: async (partNumber, value, options) => {
+          if (partNumber === 2 && failures-- > 0) {
+            if (value instanceof ReadableStream) await new Response(value).arrayBuffer();
+            throw new Error("uploadPart: We encountered an internal error. Please try again. (10001)");
+          }
+          return upload.uploadPart(partNumber, value, options);
+        },
+        complete: (parts) => upload.complete(parts),
+        abort: () => upload.abort(),
+      };
+    };
+    let transient: Awaited<ReturnType<typeof failure>>;
+    try {
+      transient = await failure(putPart(intent, bytes, 2));
+    } finally {
+      proto.resumeMultipartUpload = resume;
+    }
+    // Retryable (5xx): the shared client sends that part again instead of aborting the upload.
+    expect(transient).toMatchObject({
+      status: 500,
+      error: { code: "INTERNAL_ERROR", details: { assetId: intent.assetId, partNumber: 2, reason: "storage_failed" } },
+    });
+    expect((await uploadState(dbStub)).parts.map((p) => p.part_number)).toEqual([1]);
+    expect(storageUpload((await assetRow(dbStub, intent.assetId))!.object_key)![1].state).toBe("open");
+
+    // A body that really is shorter than the part (streamed without a length) is the size error.
+    const short = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, 100));
+        controller.close();
+      },
+    });
+    const part2 = intent.multipart.parts[1]!;
+    expect(await failure(SELF.fetch(absolute(part2.url), { method: "PUT", body: short, duplex: "half" } as RequestInit))).toMatchObject({
+      status: 400,
+      error: { code: "INVALID_QUERY", details: { partNumber: 2, expectedBytes: PART, receivedBytes: 100, reason: "part_size_mismatch" } },
+    });
+
+    // The same upload goes on: part 2 again, part 3, completion.
+    for (const n of [2, 3]) expect((await putPart(intent, bytes, n)).status).toBe(200);
+    expect((await complete(intent)).status).toBe(200);
+  });
+
+  it("answers a transient storage failure on a single-request upload as retryable, and a short body as the size error", async () => {
+    const org = await encryptingOrg("single-transient");
+    const { dbStub } = await database(org, "single-transient");
+    const body = new TextEncoder().encode("single request body") as Uint8Array<ArrayBuffer>;
+    const intent = (await dbStub.createAssetIntent(org.owner, { filename: "s.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
+    const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
+    const put = proto.put;
+    proto.put = async function (this: R2Bucket, ...args: Parameters<R2Bucket["put"]>) {
+      const value = args[1];
+      if (value instanceof ReadableStream) await new Response(value).arrayBuffer();
+      throw new Error("put: We encountered an internal error. Please try again. (10001)");
+    } as R2Bucket["put"];
+    let transient: Awaited<ReturnType<typeof failure>>;
+    try {
+      transient = await failure(SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body }));
+    } finally {
+      proto.put = put;
+    }
+    expect(transient).toMatchObject({ status: 500, error: { code: "INTERNAL_ERROR", details: { assetId: intent.assetId, reason: "storage_failed" } } });
+    const short = new ReadableStream({
+      start(controller) {
+        controller.enqueue(body.slice(0, 5));
+        controller.close();
+      },
+    });
+    expect(await failure(SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", body: short, duplex: "half" } as RequestInit))).toMatchObject({
+      status: 400,
+      error: { code: "INVALID_QUERY", details: { expectedBytes: body.byteLength, receivedBytes: 5, reason: "body_size_mismatch" } },
+    });
+    expect((await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body })).status).toBe(200);
+  });
+
   it("finishes an abort whose storage steps failed later, from asset GC, leaving nothing behind", async () => {
     const org = await encryptingOrg("mp-abort-retry");
     const { dbStub } = await database(org, "abort-retry");

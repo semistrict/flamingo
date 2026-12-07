@@ -1,4 +1,4 @@
-import { AssetPresigner, type AssetStore, type StoredObjectInfo, type StoredObjectRead } from "@flamingo/core";
+import { AssetPresigner, ObjectBodySizeError, type AssetStore, type StoredObjectInfo, type StoredObjectRead } from "@flamingo/core";
 import type { StoredObjectRef } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 
@@ -119,6 +119,7 @@ export class R2AssetStore implements AssetStore {
     const upload = this.#bucket.resumeMultipartUpload(ref.objectKey, uploadId);
     // R2 needs every part's key (the one the upload was created with).
     const send = (value: ReadableStream | Uint8Array) => upload.uploadPart(partNumber, value, ssec(ref));
+    if (body instanceof Uint8Array && body.byteLength !== sizeBytes) throw new ObjectBodySizeError(sizeBytes, body.byteLength);
     try {
       const part = body instanceof ReadableStream ? await withFixedLength(body, sizeBytes, send) : await send(body);
       return { etag: part.etag };
@@ -170,18 +171,34 @@ function info(obj: R2Object): StoredObjectInfo {
 }
 
 /**
- * Write a stream of exactly `sizeBytes` through `write` (R2 needs a stream's length up front; a
- * stream of another length fails the write). `write` resolving to `null` (a precondition failed,
- * nothing stored) drops the rest of the body.
+ * Write a stream of exactly `sizeBytes` through `write` (R2 needs a stream's length up front). A
+ * stream of another length fails the write with {@link ObjectBodySizeError}: its bytes are counted
+ * on the way, and the stream is failed as soon as it runs past the size or ends short of it, before
+ * storage sees a wrong length. Any other failure is storage's, thrown as it came. `write`
+ * resolving to `null` (a precondition failed, nothing stored) drops the rest of the body.
  */
 async function withFixedLength<T>(
   body: ReadableStream,
   sizeBytes: number,
   write: (fixed: ReadableStream) => Promise<T>,
 ): Promise<T> {
+  let mismatch: ObjectBodySizeError | null = null;
+  let received = 0;
+  const counted = body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        if (received > sizeBytes) controller.error((mismatch = new ObjectBodySizeError(sizeBytes, received)));
+        else controller.enqueue(chunk);
+      },
+      flush(controller) {
+        if (received < sizeBytes) controller.error((mismatch = new ObjectBodySizeError(sizeBytes, received)));
+      },
+    }),
+  );
   const fixed = new FixedLengthStream(sizeBytes);
   const stop = new AbortController();
-  const piped = body.pipeTo(fixed.writable, { signal: stop.signal });
+  const piped = counted.pipeTo(fixed.writable, { signal: stop.signal });
   // Handled here too, so a failing pipe is never unhandled while the write is awaited.
   piped.catch(() => undefined);
   let written: T;
@@ -189,14 +206,18 @@ async function withFixedLength<T>(
     written = await write(fixed.readable);
   } catch (err) {
     stop.abort();
-    throw err;
+    throw mismatch ?? err;
   }
   if (written === null) {
     // Refused before reading it all: drop the rest of the body.
     stop.abort();
     return written;
   }
-  await piped;
+  try {
+    await piped;
+  } catch (err) {
+    throw mismatch ?? err;
+  }
   return written;
 }
 

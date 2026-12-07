@@ -241,20 +241,34 @@ export function uploadTargetMovedError(assetId: string | undefined): FlamingoErr
 
 /** A part sent (or announced) with another size than its own. */
 export function partSizeError(assetId: string, partNumber: number, expectedBytes: number, receivedBytes: number): FlamingoError {
-  return new FlamingoError("INVALID_QUERY", `Part ${partNumber} of this upload has exactly ${expectedBytes} bytes; received ${receivedBytes}.`, {
+  return new FlamingoError("INVALID_QUERY", `Part ${partNumber} of this upload has exactly ${expectedBytes} bytes; received ${receivedBytes > expectedBytes ? "more" : receivedBytes}.`, {
     details: { assetId, partNumber, expectedBytes, receivedBytes, reason: "part_size_mismatch" },
     hint: "Send each part with exactly the sizeBytes the intent lists for it (every part but the last is partSizeBytes long).",
   });
 }
 
-/** A part whose body did not have its exact size (nothing was stored). */
-export function partBodySizeError(assetId: string, partNumber: number, expectedBytes: number, receivedBytes: number | null): FlamingoError {
-  return receivedBytes === null
-    ? new FlamingoError("INVALID_QUERY", `Part ${partNumber}'s body did not have its exact size (${expectedBytes} bytes).`, {
-        details: { assetId, partNumber, expectedBytes, reason: "part_size_mismatch" },
-        hint: "Send each part with exactly the sizeBytes the intent lists for it.",
-      })
-    : partSizeError(assetId, partNumber, expectedBytes, receivedBytes);
+/** A single-request upload whose body did not have the file's exact size (nothing was stored). */
+export function bodySizeError(assetId: string | undefined, expectedBytes: number, receivedBytes: number): FlamingoError {
+  return new FlamingoError("INVALID_QUERY", `This upload has exactly ${expectedBytes} bytes; received ${receivedBytes > expectedBytes ? "more" : receivedBytes}.`, {
+    details: { ...(assetId !== undefined ? { assetId } : {}), expectedBytes, receivedBytes, reason: "body_size_mismatch" },
+    hint: "Send the file with exactly the sizeBytes of its upload intent (and the uploadHeaders it returned).",
+  });
+}
+
+/**
+ * Object storage failed to store an upload's bytes (or a part's) for a reason of its own: nothing
+ * was stored, the upload goes on, and the same request may simply be sent again (retryable).
+ */
+export function storageFailedError(assetId: string | undefined, partNumber: number | null, cause: unknown): FlamingoError {
+  return new FlamingoError(
+    "INTERNAL_ERROR",
+    `Object storage could not store ${partNumber === null ? "this upload" : `part ${partNumber} of this upload`}; nothing was stored.`,
+    {
+      details: { ...(assetId !== undefined ? { assetId } : {}), ...(partNumber === null ? {} : { partNumber }), reason: "storage_failed" },
+      hint: "Send the same request again (the upload's other parts are kept).",
+      cause,
+    },
+  );
 }
 
 export async function readAssetDownloadToken(env: Env, token: string): Promise<AssetToken | null> {

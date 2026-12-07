@@ -75,6 +75,24 @@ export interface StoredObjectRead extends StoredObjectInfo {
 }
 
 /**
+ * A stream body that was not exactly the `sizeBytes` it was announced with: nothing was stored.
+ * {@link AssetStore} writes throw this (and nothing else) for that case, so callers can tell the
+ * sender's mistake from storage trouble. `receivedBytes` is the body's length when it ended short,
+ * or how far it had got when it ran past the size.
+ */
+export class ObjectBodySizeError extends Error {
+  readonly expectedBytes: number;
+  readonly receivedBytes: number;
+
+  constructor(expectedBytes: number, receivedBytes: number) {
+    super(`The body has ${receivedBytes > expectedBytes ? "more than " : ""}${receivedBytes} bytes; expected exactly ${expectedBytes}.`);
+    this.name = "ObjectBodySizeError";
+    this.expectedBytes = expectedBytes;
+    this.receivedBytes = receivedBytes;
+  }
+}
+
+/**
  * Adapter seam for the objects a database owns (files, hosted page files, site previews): Cloudflare
  * R2 + aws4fetch (v1) and future S3/MinIO. Every call names a {@link StoredObjectRef}, whose
  * `encryption` the caller must decide (`null` explicitly for an object stored without a customer
@@ -89,7 +107,10 @@ export interface AssetStore {
    * headers are the caller's to evaluate, from the metadata returned.
    */
   get(ref: StoredObjectRef, options?: { range?: Headers }): Promise<StoredObjectRead | null>;
-  /** Store the object (a stream must be exactly `sizeBytes` long, or the write fails and stores nothing). */
+  /**
+   * Store the object (a stream must be exactly `sizeBytes` long, or the write fails with
+   * {@link ObjectBodySizeError} and stores nothing; any other failure is storage's).
+   */
   put(
     ref: StoredObjectRef,
     body: ReadableStream | ArrayBuffer | Uint8Array | string,
@@ -127,7 +148,8 @@ export interface AssetStore {
    */
   createMultipartUpload(ref: StoredObjectRef, options: { contentType: string }): Promise<string>;
   /**
-   * Store one part (a stream must be exactly `sizeBytes` long, or nothing is stored). Sending a part
+   * Store one part (a stream must be exactly `sizeBytes` long, or nothing is stored and it fails
+   * with {@link ObjectBodySizeError}; any other failure is storage's). Sending a part
    * number again replaces that part. Returns the part's entity tag, or `null` when the upload no
    * longer exists (completed or aborted).
    */
