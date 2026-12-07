@@ -13,7 +13,7 @@ import {
 import { DEFAULT_RULES_SOURCE } from "@flamingo/core";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
-import { type DbStub, encryptingOrg, ORIGIN, rejection, setupOrg, useFakeAws } from "./encryption-helpers.ts";
+import { type DbStub, encryptingOrg, ORIGIN, rejection, setupOrg, statementsDuring, useFakeAws } from "./encryption-helpers.ts";
 
 /**
  * The scan byte budget: within the document limit, a query's candidates may hold at most
@@ -62,29 +62,6 @@ function seedLarge(dbStub: DbStub, ownerId: string, collection: string, count: n
       }
     });
   });
-}
-
-/** The SQL a database runs while `run` does (what a refused query never gets to read). */
-async function statementsDuring(stub: DbStub, run: () => Promise<unknown>): Promise<string[]> {
-  const statements: string[] = [];
-  let restore = () => {};
-  await runInDurableObject(stub, (_instance, state) => {
-    const storage = state.storage.sql;
-    const exec = storage.exec;
-    storage.exec = ((statement: string, ...bindings: unknown[]) => {
-      statements.push(statement);
-      return exec.call(storage, statement, ...bindings);
-    }) as typeof storage.exec;
-    restore = () => {
-      storage.exec = exec;
-    };
-  });
-  try {
-    await run();
-  } finally {
-    await runInDurableObject(stub, () => restore());
-  }
-  return statements;
 }
 
 /** Whether a statement loads document bodies or vectors (rather than measuring them). */
