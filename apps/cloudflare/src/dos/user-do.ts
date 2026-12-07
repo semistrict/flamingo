@@ -1,5 +1,5 @@
-import { DurableObject } from "cloudflare:workers";
-import type { Env } from "../env.ts";
+import type { WorkerBindings } from "../env.ts";
+import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { renameTable } from "./sql-schema.ts";
 
@@ -19,9 +19,9 @@ export interface UserProfile {
  * and tracks which Orgs the user belongs to without any global registry DO.
  * Also holds the user's browser sessions (Bouncer tokens are too large for a cookie).
  */
-export class UserDO extends DurableObject<Env> {
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
+export class UserDO extends FlamingoDurableObject {
+  constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
+    super(ctx, bindings);
     setUpDurableObject(ctx, async () => {
       // The orgs a user belongs to were first stored as `_tenant_links(tenant_id)`.
       renameTable(this.ctx.storage.sql, "_tenant_links", "_org_links", [["tenant_id", "org_id"]]);

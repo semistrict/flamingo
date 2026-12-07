@@ -1,4 +1,5 @@
-import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { runInDurableObject, SELF } from "cloudflare:test";
+import { env } from "./env.ts";
 import { describe, expect, it } from "vitest";
 import { doNames, MAX_ASSET_BYTES, type AssetIntentResponse, type AuthContext, type RecordEnvelope } from "@flamingo/protocol";
 import { KEY_REVALIDATE_MS } from "../src/dos/database-keyring.ts";

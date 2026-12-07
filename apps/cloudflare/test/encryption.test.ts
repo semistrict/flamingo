@@ -1,4 +1,5 @@
-import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { env } from "./env.ts";
 import { describe, expect, it } from "vitest";
 import {
   createId,

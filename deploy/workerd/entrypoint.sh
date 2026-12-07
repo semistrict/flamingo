@@ -129,11 +129,8 @@ ${MODULES}  ],
     (className = "DatabaseDO", uniqueKey = $(capnp_str "${WORKER_NAME}-DatabaseDO"), enableSql = true),
   ],
   durableObjectStorage = (localDisk = "do-storage"),
+  # No Durable Object bindings: Flamingo reaches its namespaces through \`ctx.exports\`.
   bindings = [
-    (name = "ORG_DO", durableObjectNamespace = "OrgDO"),
-    (name = "USER_DO", durableObjectNamespace = "UserDO"),
-    (name = "MEMBER_DO", durableObjectNamespace = "MemberDO"),
-    (name = "DATABASE_DO", durableObjectNamespace = "DatabaseDO"),
     (name = "ASSETS_BUCKET", r2Bucket = (name = "assets-r2", props = (json = $(capnp_str "{\"bucket\": \"${ASSETS_BUCKET_NAME}\"}")))),
 ${CDP_BINDING}
 ${ENV_BINDINGS}  ],

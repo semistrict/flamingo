@@ -1,4 +1,5 @@
-import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
+import { env } from "./env.ts";
 import { afterEach, beforeEach, expect } from "vitest";
 import { createId, doNames, type AuditActor, type AuthContext, type OrgEncryptionConfig } from "@flamingo/protocol";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";

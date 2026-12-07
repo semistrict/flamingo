@@ -1,4 +1,3 @@
-import { DurableObject } from "cloudflare:workers";
 import {
   AuditLogQuerySchema,
   createId,
@@ -44,8 +43,9 @@ import {
   sha256Hex,
   timingSafeEqualStrings,
 } from "@flamingo/core";
-import type { Env } from "../env.ts";
+import type { Env, WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
+import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
 import {
@@ -154,14 +154,14 @@ const DEFAULT_STORAGE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
  * Owns database catalog, registered Agents, prefix-routed API keys, OAuth 2.1 tokens,
  * OIDC IdP configs, org-wide quota leasing to DatabaseDOs, and immutable usage ledger.
  */
-export class OrgDO extends DurableObject<Env> {
+export class OrgDO extends FlamingoDurableObject {
   private readonly keys: OrgKeyService;
 
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
+  constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
+    super(ctx, bindings);
     this.keys = new OrgKeyService({
       sql: ctx.storage.sql,
-      env,
+      env: this.env,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
       orgId: () => this.getMetaOrThrow().org_id,
       recordAuditSync: ({ action, actor, details }) => {
@@ -169,7 +169,7 @@ export class OrgDO extends DurableObject<Env> {
         this.recordAuditSync({ action, resourceType: "org", resourceId: meta.org_id, resourceName: meta.name, actor, details });
       },
       scheduleRewraps: (at) => this.scheduleAlarm(at),
-      database: (databaseId) => databaseKeyHolder(env, this.getMetaOrThrow().org_id, databaseId),
+      database: (databaseId) => databaseKeyHolder(this.env, this.getMetaOrThrow().org_id, databaseId),
     });
     setUpDurableObject(ctx, async () => {
       // One transaction, so the one-time renames and their data rewrite land together.

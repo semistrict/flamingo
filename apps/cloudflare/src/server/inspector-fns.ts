@@ -1,7 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { rollbackDatabase } from "../rollback.ts";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
-import { env as workerEnv } from "cloudflare:workers";
 import {
   doNames,
   isReservedPath,
@@ -24,7 +23,6 @@ import {
   type RulesTestResult,
   type SecurityAuditReport,
 } from "@flamingo/protocol";
-import type { Env } from "@/env.ts";
 import { auditActorFromAuth, resolveAuthFromBouncerSession } from "@/auth.ts";
 import type { DatabaseDO, DatabaseInspectorOverview } from "@/dos/database-do.ts";
 import {
@@ -34,6 +32,7 @@ import {
 } from "@/extensions.ts";
 import { assertDatabaseDeveloper, setDatabaseTemplate } from "@/templates.ts";
 import { toPublicSessionUser, type PublicSessionUser } from "./console-fns.ts";
+import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession } from "./session.server.ts";
 import { buildCollectionIndex } from "@/lib/collection-tree.ts";
 import { toInspectorRecordItem, type InspectorRecordItem } from "@/lib/inspector-records.ts";
@@ -161,7 +160,7 @@ function formatErr(err: unknown): string {
 }
 
 async function requireInspectorContext(databaseId: string) {
-  const env = workerEnv as unknown as Env;
+  const env = serverFnEnv();
   const request = getRequest();
   const url = new URL(request.url);
   setResponseHeader("Cache-Control", "no-store");

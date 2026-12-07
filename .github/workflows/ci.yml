@@ -14,8 +14,10 @@ permissions:
 
 # A new push to a pull request cancels its running check. Any other run (the Deploy workflow's
 # call on main) gets a group of its own, so it is never cancelled and never waits on another run.
+# A called run's github context is its caller's: the workflow name keeps the Preview workflow's
+# call (on the same pull request) from cancelling this workflow's own run, or being cancelled by it.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
