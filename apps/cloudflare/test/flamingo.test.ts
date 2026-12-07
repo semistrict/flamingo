@@ -12,6 +12,7 @@ import {
   type LiveQueryServerFrame,
   type DatabaseCopyPage,
   type LogsWatchResponse,
+  RESTORE_WINDOW_MS,
 } from "@flamingo/protocol";
 import { DEFAULT_RULES_SOURCE, packTarGz } from "@flamingo/core";
 import COMMENTS_EXT_MANIFEST from "../../../extensions/comments/manifest.json?raw";
@@ -2317,7 +2318,8 @@ match /channels/{channelId}/threads/{threadId} {
     await runInDurableObject(dbStub, async (_instance, state) => {
       const past = Date.now() - 2 * 60 * 60 * 1000;
       state.storage.sql.exec("UPDATE _assets SET expires_at = ? WHERE id = ?", past, abandonedId);
-      state.storage.sql.exec("UPDATE _assets SET orphan_since = ? WHERE id = ?", past, boundId);
+      // An orphan is kept for the whole restore window after its last reference went.
+      state.storage.sql.exec("UPDATE _assets SET orphan_since = ? WHERE id = ?", past - RESTORE_WINDOW_MS, boundId);
       state.storage.sql.exec(
         "INSERT OR REPLACE INTO _scheduled_tasks (id, kind, run_at) VALUES ('asset_gc', 'asset_gc', ?)",
         past,

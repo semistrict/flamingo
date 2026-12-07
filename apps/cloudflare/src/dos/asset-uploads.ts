@@ -209,13 +209,17 @@ export class AssetUploads {
     });
     if (finished) return { assetId: target.assetId, status: "staging", sizeBytes: stored!.sizeBytes };
     // Assembled under a name no file names any longer (in an encrypting database it could be
-    // plaintext no migration reaches): nothing may stay there.
+    // plaintext no migration reaches): nothing may stay there. The file was never committed to a
+    // record, so no checkpoint's record references the object.
     if (stored !== null && !this.#objectNamedSync(upload.object_key)) await this.#store.delete([upload.object_key]);
     this.#awaitingSync(target);
     throw notAwaitingUploadError();
   }
 
-  /** Give up the upload: its parts are discarded and the file is removed. */
+  /**
+   * Give up the upload: its parts are discarded and the file is removed. The file still awaits its
+   * upload, so no record (nor any checkpoint's record) references it.
+   */
   async abort(target: UploadTarget): Promise<{ assetId: string; aborted: true }> {
     const upload = this.#rowSync(target.assetId);
     if (upload === null || upload.upload_id !== target.uploadId) throw notAwaitingUploadError();

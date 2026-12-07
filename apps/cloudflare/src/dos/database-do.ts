@@ -61,6 +61,8 @@ import {
   PageLogBatchSchema,
   MAX_LOG_MESSAGE_LENGTH,
   MAX_PROXY_ASSET_BYTES,
+  RESTORE_WINDOW_DAYS,
+  RESTORE_WINDOW_MS,
   type StoredObjectRef,
   type PresenceViewer,
   type PageThemeMode,
@@ -394,7 +396,12 @@ export interface DatabaseInspectorOverview {
 
 const DEFAULT_LEASE_OPS = 5_000;
 const ASSET_STAGING_TTL_MS = 15 * 60 * 1000;
-const ASSET_ORPHAN_GRACE_MS = 60 * 60 * 1000;
+/**
+ * How long an orphaned file (no record references it any longer) keeps its row and object before
+ * asset GC removes them: the whole restore window, so rolling back to any checkpoint that can still
+ * be restored, from when a record referenced the file, brings back a file that is still there.
+ */
+const ASSET_ORPHAN_RETENTION_MS = RESTORE_WINDOW_MS;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
 /** Usage events sent to the organization per flush (a full flush continues at once). */
@@ -1064,6 +1071,10 @@ export class DatabaseDO extends DurableObject<Env> {
     return { initialized: true, databaseId: input.databaseId };
   }
 
+  /**
+   * Delete everything the database holds (it is being deleted), its objects included. Its
+   * checkpoints go with it, so no rollback can bring back a record naming an object deleted here.
+   */
   async purgeAllData(): Promise<{ purged: true }> {
     const keys = [
       ...this.ctx.storage.sql
@@ -2805,6 +2816,8 @@ export class DatabaseDO extends DurableObject<Env> {
     const row = this.assetRowSync(target);
     // Recorded with the check: from here on re-encryption may not treat the file as having no bytes yet.
     if (row && this.objects.noteUploadedSync(row.id, objectKey)) return;
+    // No record references this object (its file still awaited its upload), so no checkpoint's
+    // record can either: it is not restorable content.
     if (!this.assetRowSync({ objectKey })) await this.objects.store.delete([objectKey]);
     throw uploadTargetMovedError("assetId" in target ? target.assetId : undefined);
   }
@@ -3309,7 +3322,7 @@ export class DatabaseDO extends DurableObject<Env> {
           now,
           id,
         );
-        this.scheduleTaskSync("asset_gc", now + ASSET_ORPHAN_GRACE_MS);
+        this.scheduleTaskSync("asset_gc", now + ASSET_ORPHAN_RETENTION_MS);
       } else {
         this.ctx.storage.sql.exec("UPDATE _assets SET ref_count = ? WHERE id = ?", nextCount, id);
       }
@@ -5049,14 +5062,21 @@ export class DatabaseDO extends DurableObject<Env> {
       );
     }
     const stored = this.ctx.storage.sql
-      .exec<{ bookmark: string; label: SqlStorageValue; snapshot_json: SqlStorageValue; encryption_state: CheckpointEncryption | null }>(
-        "SELECT bookmark, label, snapshot_json, encryption_state FROM _checkpoints WHERE checkpoint_id = ?",
+      .exec<{
+        bookmark: string;
+        label: SqlStorageValue;
+        snapshot_json: SqlStorageValue;
+        created_at: string;
+        encryption_state: CheckpointEncryption | null;
+      }>(
+        "SELECT bookmark, label, snapshot_json, created_at, encryption_state FROM _checkpoints WHERE checkpoint_id = ?",
         checkpointId,
       )
       .toArray()[0];
     if (!stored) {
       throw new FlamingoError("NOT_FOUND", `Checkpoint '${checkpointId}' not found.`);
     }
+    assertWithinRestoreWindow(checkpointId, stored.created_at, Date.now());
     // Both ways of restoring (the bookmark, the local snapshot) follow the same rule.
     this.dataEncryption.assertRestorableSync(checkpointId, stored.encryption_state);
     const row = {
@@ -6707,6 +6727,11 @@ export class DatabaseDO extends DurableObject<Env> {
     if (next !== null) this.scheduleTaskSync("idempotency_gc", next);
   }
 
+  /**
+   * Asset GC (alarm task): remove files whose upload intent expired without a record committing
+   * them (never referenced, so not restorable content), and orphaned files once the restore window
+   * has passed since their last reference went (no restorable checkpoint references them then).
+   */
   async runAssetGc(now = Date.now()): Promise<{ deletedAssets: number }> {
     const expired = this.ctx.storage.sql
       .exec<{ id: string; object_key: string }>(
@@ -6714,7 +6739,7 @@ export class DatabaseDO extends DurableObject<Env> {
          WHERE (status IN ('staging', 'staged_verified') AND expires_at IS NOT NULL AND expires_at <= ?)
             OR (status = 'orphan' AND orphan_since IS NOT NULL AND orphan_since <= ?)`,
         now,
-        now - ASSET_ORPHAN_GRACE_MS,
+        now - ASSET_ORPHAN_RETENTION_MS,
       )
       .toArray();
 
@@ -6738,7 +6763,7 @@ export class DatabaseDO extends DurableObject<Env> {
            UNION ALL
            SELECT orphan_since + ? AS at FROM _assets WHERE status = 'orphan' AND orphan_since IS NOT NULL
          )`,
-        ASSET_ORPHAN_GRACE_MS,
+        ASSET_ORPHAN_RETENTION_MS,
       )
       .one().at;
     if (next !== null) this.scheduleTaskSync("asset_gc", next);
@@ -6758,6 +6783,23 @@ defineEntryPoints(DatabaseDO, {
     alarm: (db, _args, err) => DatabaseDO.alarmWithoutKeys(db, err),
   },
 });
+
+/**
+ * Refuse a checkpoint older than the restore window: the platform no longer holds its bookmark, and
+ * what must outlive a restorable checkpoint (an orphaned file's object, for one) is kept only that
+ * long, so restoring it (as the local snapshot fallback could) would name objects deleted since.
+ */
+function assertWithinRestoreWindow(checkpointId: string, createdAt: string, now: number): void {
+  if (now - Date.parse(createdAt) <= RESTORE_WINDOW_MS) return;
+  throw new FlamingoError(
+    "INVALID_QUERY",
+    `Checkpoint '${checkpointId}' was taken on ${createdAt}, more than ${RESTORE_WINDOW_DAYS} days ago; databases can be rolled back ${RESTORE_WINDOW_DAYS} days at most.`,
+    {
+      details: { checkpointId, createdAt, restoreWindowDays: RESTORE_WINDOW_DAYS, reason: "checkpoint_expired" },
+      hint: `Roll back to a checkpoint taken within the last ${RESTORE_WINDOW_DAYS} days, or write the documents you need back by hand.`,
+    },
+  );
+}
 
 function inferContentType(route: string): string {
   const lower = route.toLowerCase();

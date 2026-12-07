@@ -6,6 +6,7 @@ import {
   type AuthContext,
   type OrgEncryptionConfig,
   type RecordEnvelope,
+  RESTORE_WINDOW_MS,
 } from "@flamingo/protocol";
 import { AssetPresigner } from "@flamingo/core";
 import { KEY_REVALIDATE_MS } from "../src/dos/database-keyring.ts";
@@ -891,7 +892,7 @@ describe("file encryption", () => {
 
     // Once the file is gone (its record deleted, the file collected), re-encryption completes.
     await dbStub.deleteRecord(org.owner, "files/lost");
-    await runAssetGc(dbStub, Date.now() + 2 * 60 * 60_000);
+    await runAssetGc(dbStub, Date.now() + RESTORE_WINDOW_MS + 60_000);
     await runScheduledTasksNow(dbStub);
     expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
     expect((await download(await downloadUrl(dbStub, org.owner, "files/kept", "file"))).text).toBe(`kept ${CANARY}`);
@@ -1017,7 +1018,9 @@ describe("file encryption", () => {
     await expectUnreadableWithoutItsKey(objectOf(orphan));
     await expectUnreadableWithoutItsKey(objectOf(expired));
 
-    expect(await runAssetGc(dbStub, Date.now() + 2 * 60 * 60_000)).toEqual({ deletedAssets: 2 });
+    // The orphan is kept for the whole restore window; the upload no record committed goes when it expires.
+    expect(await runAssetGc(dbStub, Date.now() + 2 * 60 * 60_000)).toEqual({ deletedAssets: 1 });
+    expect(await runAssetGc(dbStub, Date.now() + RESTORE_WINDOW_MS + 60_000)).toEqual({ deletedAssets: 1 });
     expect((await assetRows(dbStub)).map((r) => r.id)).toEqual([kept]);
     expect(await rawRead(objectOf(orphan))).toBeNull();
     expect(await rawRead(objectOf(expired))).toBeNull();

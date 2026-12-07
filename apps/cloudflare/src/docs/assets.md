@@ -22,7 +22,7 @@ await db.collection("posts").create({
 - Identical content (matching SHA-256 hash) is automatically deduplicated. For a 2-phase upload the hash is the one you declare in `createAssetIntent`; Flamingo does not check it against the bytes you upload.
 - An intent describes the upload one of two ways. With `uploadUrl`, `PUT` the whole file there. With `multipart` instead (a file larger than 32 MiB whose upload goes through Flamingo: always in a database encrypted with your organization's key), upload it in parts, as in the example below. Either way the intent is all you need.
 - An upload URL stores the file once: send the returned `uploadHeaders` exactly (a direct storage URL includes `If-None-Match: *`). Once the file is uploaded, the URL cannot replace it, even before the file is attached to a record; to change a file, upload a new one.
-- Unreferenced files are deleted one hour after the last record referencing them stops doing so. A rollback (`database_rollback`) restores records but not files: rolling back past that point brings back a reference to a file that is gone (downloads answer `NOT_FOUND`).
+- Unreferenced files are kept for **30 days** after the last record referencing them stops doing so, then deleted. That is as far back as a rollback (`database_rollback`) reaches, so rolling a database back never brings back a record whose file is gone. (A file you upload but never attach to a record is discarded when its upload URL expires.)
 
 ### Uploading in parts
 

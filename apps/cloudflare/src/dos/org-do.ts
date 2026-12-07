@@ -914,7 +914,10 @@ export class OrgDO extends DurableObject<Env> {
     );
   }
 
-  /** Delete a site preview object (best effort: a leftover preview is replaced or deleted later). */
+  /**
+   * Delete a site preview object (best effort: a leftover preview is replaced or deleted later).
+   * Only this organization's records name it, and a database rollback does not restore those.
+   */
   private async deleteSitePreviewObject(objectKey: string): Promise<void> {
     await assetStore(this.env)
       .delete([objectKey])

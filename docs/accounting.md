@@ -12,10 +12,12 @@ Flamingo meters every read, write, realtime delivery, asset byte, and MCP invoca
 | `rt.event` | LiveQuery fan-out | 1 per event frame delivered to a subscribed WebSocket client. |
 | `rt.conn_sec` | Active WS duration | Elapsed seconds from socket open to close (billed even while hibernating at reduced rate). |
 | `asset.ingress_bytes` | Upload bytes | Verified byte size on commit (`R2.head()`) or proxy upload. |
-| `asset.storage_byte_hours` | Object storage | Time-weighted integral of `staging + committed + orphan` asset bytes in `_assets`. |
+| `asset.storage_byte_hours` | Object storage | Time-weighted integral of `staging + committed + orphan` asset bytes in `_assets`. Orphaned files count for as long as they are kept: the whole 30-day restore window after their last reference went. |
 | `asset.egress_ops` | Presigned GET mints | 1 per expanded presigned GET URL minted on read. |
 | `mcp.tool_call` | MCP tool calls | 1 per `/mcp` invocation, whatever its outcome (calls refused for the caller's role or invalid arguments count too, attributed to no database), tagged by `principalId` (`agt_...` / `usr_...`) and `sessionId`. |
 | `api.call` | Outside API calls | 1 per request forwarded to an API installed in `flamingo:apis` (pages' `site.fetch()`, the HTTP proxy, MCP `apis_fetch`). |
+
+Storage as implemented today: the organization's `storageBytesUsed` grows by each `asset.ingress_bytes` event (a file's verified size, metered once when it is committed or uploaded in one request) and is not reduced when asset GC deletes a file, so an orphaned file counts as stored throughout its 30-day retention (and beyond). `asset.storage_byte_hours` is defined but not emitted yet.
 
 Every usage event carries attribution tags: `{ eventId, orgId, databaseId, principalId, sessionId, metric, units, ts }`.
 

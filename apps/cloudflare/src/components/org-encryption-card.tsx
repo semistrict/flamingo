@@ -4,6 +4,7 @@ import { BookOpen, KeyRound, Loader2, LockKeyhole, RefreshCw, ShieldCheck } from
 import {
   DEFAULT_WORKLOAD_AUDIENCE,
   OrgEncryptionSetInputSchema,
+  RESTORE_WINDOW_DAYS,
   type OrgEncryptionConfig,
   type OrgEncryptionSetInput,
 } from "@flamingo/protocol";
@@ -346,7 +347,7 @@ function Coverage() {
         <code className="font-mono text-xs text-foreground">unencrypted: true</code>; no other field is
         searchable there), and in file storage each file&apos;s name (with the organization, database
         and file ids), size, content type and SHA-256 hash. Data from before encryption stays in
-        point-in-time history for 30 days.{" "}
+        point-in-time history for {RESTORE_WINDOW_DAYS} days.{" "}
         <GuideLink hash="what-someone-who-can-read-the-storage-still-learns">Details</GuideLink>
       </p>
     </section>
