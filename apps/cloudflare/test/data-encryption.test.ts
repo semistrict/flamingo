@@ -41,6 +41,7 @@ import {
   runRewraps,
   runScheduledTasksNow,
   setupOrg,
+  statementsDuring,
   turnOnCustomerKey,
   useFakeAws,
 } from "./encryption-helpers.ts";
@@ -131,6 +132,21 @@ async function findInStorage(dbStub: DbStub, needle: string) {
 async function leaks(dbStub: DbStub) {
   const found = await occurrencesInStorage(dbStub, CANARY);
   return [...new Set(found.filter((o) => !PLAINTEXT_COLUMNS.has(o.column) && !o.allowlisted).map((o) => o.column))].sort();
+}
+
+/**
+ * The invariant of a database that encrypts its data: every full-text index row holds allowlisted
+ * text ({@link allowlistedSearchText}) under the rules in force. Returns the rows that do not, as
+ * `path#field` (whatever their text: unlike {@link leaks}, it needs no canary).
+ */
+function disallowedFullTextRows(dbStub: DbStub) {
+  return runInDurableObject(dbStub, (instance, state) =>
+    state.storage.sql
+      .exec<StoredRow>("SELECT record_path, field, content FROM _fts_entries ORDER BY record_path, field")
+      .toArray()
+      .filter((row) => !allowlistedSearchText(instance, "_fts_entries", "content", row))
+      .map((row) => `${row.record_path}#${row.field}`),
+  );
 }
 
 /** The database's full-text index entries, as `path#field`. */
@@ -327,6 +343,7 @@ describe("record data encryption", () => {
     }));
     expect(live).toEqual({ subscriptions: 1, sockets: 1 });
     expect(await leaks(dbStub)).toEqual([]);
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
     // The full-text index holds the allowlisted title, as it is now, and nothing else of any note.
     expect(await fullTextEntries(dbStub)).toEqual([`notes/${id}#title`]);
     expect(await findInStorage(dbStub, `updated ${CANARY}`)).toEqual(
@@ -706,7 +723,7 @@ describe("record data encryption", () => {
     expect(await ids(q({ collection: "orders", vector: { field: "embedding", values: [1, 0, 0] } }))).toEqual(["a"]);
   });
 
-  it("keeps allowlisted full-text entries working while encryption turns on, and makes the others inactive at once", async () => {
+  it("deletes every full-text entry as encryption turns on, rebuilds the allowlisted ones, and makes the others inactive at once", async () => {
     const org = await setupOrg("fts-turn-on");
     const { dbStub } = await org.createDatabase("fts");
     const rules = {
@@ -736,11 +753,11 @@ describe("record data encryption", () => {
     expect(await fullTextEntries(dbStub)).toEqual(["orders/a#body", "orders/a#note", "tickets/t#note"]);
 
     await turnOnCustomerKey(org);
-    // In the transaction that turned encryption on: only the allowlisted entries are left, and
-    // they serve searches at once, while existing rows are still being re-encrypted.
+    // In the transaction that turned encryption on, every entry went: allowlisted searches wait
+    // (retryably) for the rebuild, which follows the re-encryption of existing rows.
     expect((await dbStub.dataEncryptionStatus()).remainingRows).toBeGreaterThan(0);
-    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#note"]);
-    expect(await found(search("orders", ["note"]))).toEqual(["a"]);
+    expect(await fullTextEntries(dbStub)).toEqual([]);
+    expect(await found(search("orders", ["note"]))).toMatchObject({ error: { code: "INDEX_REBUILDING" } });
 
     // Searches that need an inactive entry fail, naming it, with the hint to re-apply with the marker.
     const inactiveError = (index: number) => ({
@@ -762,10 +779,13 @@ describe("record data encryption", () => {
       notice: expect.stringContaining("Inactive"),
     });
 
-    // During re-encryption, and after it (and the index rebuild), allowlisted search keeps working.
+    // A write during re-encryption indexes its allowlisted text at once; searches answer once the
+    // rebuild has completed.
     await runAlarm(dbStub);
     await dbStub.createRecord(org.owner, "orders", { note: "quick hare" }, { id: "b" });
-    expect(await found(search("orders", ["note"]))).toEqual(["a", "b"]);
+    expect(await fullTextEntries(dbStub)).toEqual(["orders/b#note"]);
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
+    expect(await found(search("orders", ["note"]))).toMatchObject({ error: { code: "INDEX_REBUILDING" } });
     await drainAlarms(dbStub);
     expect(await dbStub.dataEncryptionStatus()).toEqual({ encrypting: true, remainingRows: 0 });
     expect(await found(search("orders", ["note"]))).toEqual(["a", "b"]);
@@ -851,5 +871,223 @@ describe("record data encryption", () => {
       expect(await fullTextEntries(copy)).toEqual(["orders/a#note"]);
       expect(await leaks(copy)).toEqual([]);
     }
+  });
+});
+
+/** `count` records of `collection` written straight into storage, without index entries; `data(i)` is the i-th body. */
+function seedRecords(dbStub: DbStub, ownerId: string, collection: string, count: number, data: (i: number) => Record<string, unknown>) {
+  return runInDurableObject(dbStub, async (instance, state) => {
+    const internals = instance as unknown as { keyring: DatabaseKeyring; records: RecordStore };
+    await internals.keyring.prepareAll();
+    const now = new Date().toISOString();
+    state.storage.transactionSync(() => {
+      for (let i = 0; i < count; i++) {
+        const id = `r${String(i).padStart(5, "0")}`;
+        const body = data(i);
+        const record: RecordEnvelope = {
+          id,
+          path: `${collection}/${id}`,
+          collection,
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+          ownerId,
+          sessionId: null,
+          createdBy: null,
+          updatedBy: null,
+          data: body,
+        };
+        internals.records.insertSync(record, collection, JSON.stringify(body));
+      }
+    });
+  });
+}
+
+/** Index entries per field (`_index_entries`, `_vector_entries`, `_fts_entries`), as `table:field` → count. */
+function entryFields(dbStub: DbStub) {
+  return runInDurableObject(dbStub, (_i, state) =>
+    Object.fromEntries(
+      ["_index_entries", "_vector_entries", "_fts_entries"].flatMap((table) =>
+        state.storage.sql
+          .exec<{ field: string; n: number }>(`SELECT field, COUNT(*) AS n FROM ${table} GROUP BY field ORDER BY field`)
+          .toArray()
+          .map((r) => [`${table.slice(1, -8)}:${r.field}`, r.n]),
+      ),
+    ),
+  );
+}
+
+/** Statements touching the full-text index. */
+const touchesFullText = (statement: string) => statement.includes("_fts_entries");
+
+describe("the full-text index of a database that encrypts its data", () => {
+  // More records than one rebuild batch: a rules change leaves the rebuild unfinished.
+  const MANY = INDEX_REBUILD_BATCH_RECORDS + 50;
+  const marked = (match: string, fields: string[]) => ({ match, fields, unencrypted: true });
+  const quick = (collection: string, fields?: string[]) =>
+    q({ collection, search: { query: "quick", ...(fields ? { fields } : {}) } });
+
+  it("holds only text allowlisted under the rules in force after every transaction that changes them", async () => {
+    // A plain database whose entries are then changed, mid-rebuild, just before encryption turns on.
+    const org = await setupOrg("fts-invariant");
+    const { dbStub } = await org.createDatabase("fts");
+    await seedRecords(dbStub, org.ownerId, "orders", MANY, (i) => ({ note: `quick ${i}`, body: `quick body ${i}` }));
+    await seedRecords(dbStub, org.ownerId, "tickets", MANY, (i) => ({ note: `quick ticket ${i}` }));
+    await dbStub.rulesApply(org.owner, {
+      rules: DEFAULT_RULES_SOURCE,
+      fullTextFields: [marked("orders/{orderId}", ["note", "body"]), marked("tickets/{ticketId}", ["note"])],
+    });
+    await drainAlarms(dbStub);
+    expect(await entryFields(dbStub)).toEqual({ "fts:body": MANY, "fts:note": 2 * MANY });
+
+    // Tickets' entry moves to another path template; the rebuild has not reached the tickets.
+    await dbStub.rulesApply(org.owner, {
+      rules: DEFAULT_RULES_SOURCE,
+      fullTextFields: [marked("orders/{orderId}", ["note", "body"]), marked("archive/{ticketId}", ["note"])],
+    });
+    // Encryption turns on: nothing of the earlier settings survives the transaction, and that
+    // transaction's work on the index does not depend on how many rows it holds.
+    const turnOn = await statementsDuring(dbStub, () => turnOnCustomerKey(org));
+    expect(turnOn.filter(touchesFullText)).toEqual(["DELETE FROM _fts_entries"]);
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
+    await drainAlarms(dbStub);
+    expect(await entryFields(dbStub)).toEqual({ "fts:body": MANY, "fts:note": MANY });
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
+
+    // Narrowed while encrypting: at once, before the rebuild has gone past the first batch.
+    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("orders/{orderId}", ["note"])] });
+    expect(await outcome(dbStub, org.owner, quick("orders", ["note"]))).toMatchObject({ error: { code: "INDEX_REBUILDING" } });
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
+    await drainAlarms(dbStub);
+    expect(await entryFields(dbStub)).toEqual({ "fts:note": MANY });
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
+  });
+
+  it("drops the text of fields removed from an entry (narrowing it), and the entries of other indexes no longer declared", async () => {
+    const org = await encryptingOrg("fts-narrow");
+    const { dbStub } = await org.createDatabase("fts");
+    await seedRecords(dbStub, org.ownerId, "orders", MANY, (i) => ({
+      note: `quick ${i}`,
+      body: `quick body ${i}`,
+      status: "open",
+      address: { city: "Porto" },
+      embedding: [1, 0, 0],
+    }));
+    await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [marked("orders/{orderId}", ["note", "body"])] });
+    await drainAlarms(dbStub);
+    expect(await entryFields(dbStub)).toEqual({ "fts:body": MANY, "fts:note": MANY, "index:address.city": MANY, "index:status": MANY, "vector:embedding": MANY });
+
+    await dbStub.rulesApply(org.owner, {
+      rules: DEFAULT_RULES_SOURCE,
+      indexedFields: [{ match: "orders/{orderId}", fields: ["status"] }],
+      fullTextFields: [marked("orders/{orderId}", ["note"])],
+    });
+    // Only what the first rebuild batch wrote under the new settings is left.
+    expect(await entryFields(dbStub)).toEqual({ "fts:note": INDEX_REBUILD_BATCH_RECORDS, "index:status": INDEX_REBUILD_BATCH_RECORDS });
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
+    expect(await outcome(dbStub, org.owner, quick("orders", ["note"]))).toMatchObject({ error: { code: "INDEX_REBUILDING" } });
+    await drainAlarms(dbStub);
+    expect(await entryFields(dbStub)).toEqual({ "fts:note": MANY, "index:status": MANY });
+    expect(await outcome(dbStub, org.owner, { ...quick("orders", ["note"]), limit: 1 })).toMatchObject({ records: [expect.anything()] });
+  });
+
+  it("drops the text of a removed entry", async () => {
+    const org = await encryptingOrg("fts-remove");
+    const { dbStub } = await org.createDatabase("fts");
+    await seedRecords(dbStub, org.ownerId, "tickets", MANY, (i) => ({ note: `quick ticket ${i}` }));
+    await dbStub.rulesApply(org.owner, {
+      rules: DEFAULT_RULES_SOURCE,
+      fullTextFields: [marked("orders/{orderId}", ["note"]), marked("tickets/{ticketId}", ["note"])],
+    });
+    await dbStub.createRecord(org.owner, "orders", { note: "quick order" }, { id: "a" });
+    await drainAlarms(dbStub);
+    expect((await fullTextEntries(dbStub)).length).toBe(MANY + 1);
+
+    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("orders/{orderId}", ["note"])] });
+    // No ticket's text is left, though the rebuild has not gone past its first batch.
+    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#note"]);
+    expect(await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("SELECT v FROM _meta WHERE k = 'index_rebuild'").toArray())).toHaveLength(1);
+    await drainAlarms(dbStub);
+    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#note"]);
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
+  });
+
+  it("drops the text of documents a changed path template no longer covers", async () => {
+    const org = await encryptingOrg("fts-template");
+    const { dbStub } = await org.createDatabase("fts");
+    await seedRecords(dbStub, org.ownerId, "orders", MANY, (i) => ({ note: `quick ${i}` }));
+    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("orders/{orderId}", ["note"])] });
+    await drainAlarms(dbStub);
+    expect((await fullTextEntries(dbStub)).length).toBe(MANY);
+
+    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("archive/{orderId}", ["note"])] });
+    expect(await fullTextEntries(dbStub)).toEqual([]);
+    await dbStub.createRecord(org.owner, "archive", { note: "quick archived" }, { id: "x" });
+    await drainAlarms(dbStub);
+    expect(await fullTextEntries(dbStub)).toEqual(["archive/x#note"]);
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
+  });
+
+  it("drops every full-text entry when encryption turns on mid-rebuild, in one statement however many rows", async () => {
+    const org = await setupOrg("fts-mid-rebuild");
+    const { dbStub } = await org.createDatabase("fts");
+    await seedRecords(dbStub, org.ownerId, "tickets", MANY, (i) => ({ note: `quick ticket ${i}` }));
+    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("tickets/{ticketId}", ["note"])] });
+    await drainAlarms(dbStub);
+    // The tickets' entry loses its marker (still indexed while the database is plain), and the
+    // same field name is allowlisted for other documents; the rebuild stops after one batch.
+    await dbStub.rulesApply(org.owner, {
+      rules: DEFAULT_RULES_SOURCE,
+      fullTextFields: [marked("archive/{ticketId}", ["note"]), { match: "tickets/{ticketId}", fields: ["note"] }],
+    });
+    expect((await fullTextEntries(dbStub)).length).toBeGreaterThanOrEqual(INDEX_REBUILD_BATCH_RECORDS);
+
+    // Turning encryption on deletes them all with one statement, not row by row.
+    const turnOn = await statementsDuring(dbStub, () => turnOnCustomerKey(org));
+    expect(turnOn.filter(touchesFullText)).toEqual(["DELETE FROM _fts_entries"]);
+    expect(await fullTextEntries(dbStub)).toEqual([]);
+    await drainAlarms(dbStub);
+    expect(await fullTextEntries(dbStub)).toEqual([]);
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
+  });
+
+  it("leaves no text of a removed entry while the key is unavailable and the rebuild cannot run", async () => {
+    const org = await encryptingOrg("fts-key-gone");
+    const { dbStub } = await org.createDatabase("fts");
+    await seedRecords(dbStub, org.ownerId, "tickets", MANY, (i) => ({ note: `quick ticket ${CANARY} ${i}` }));
+    await dbStub.rulesApply(org.owner, {
+      rules: DEFAULT_RULES_SOURCE,
+      fullTextFields: [marked("orders/{orderId}", ["note"]), marked("tickets/{ticketId}", ["note"])],
+    });
+    await drainAlarms(dbStub);
+    expect((await fullTextEntries(dbStub)).length).toBe(MANY);
+
+    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("orders/{orderId}", ["note"])] });
+    fakeAws.setKeyState(org.keyArn, "access-revoked");
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
+    // The rebuild needs the key: it does not get past its first batch.
+    await runAlarm(dbStub);
+    expect(await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("SELECT v FROM _meta WHERE k = 'index_format'").toArray())).toEqual([]);
+    expect(await fullTextEntries(dbStub)).toEqual([]);
+    expect(await findInStorage(dbStub, CANARY)).toEqual([]);
+
+    fakeAws.setKeyState(org.keyArn, "enabled");
+    await runScheduledTasksNow(dbStub);
+    await drainAlarms(dbStub);
+    expect(await fullTextEntries(dbStub)).toEqual([]);
+  });
+
+  it("rebuilds only what the restored rules allowlist after a rollback", async () => {
+    const org = await encryptingOrg("fts-rollback");
+    const { dbStub } = await org.createDatabase("fts");
+    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("orders/{orderId}", ["note"])] });
+    await dbStub.createRecord(org.owner, "orders", { note: "quick", body: "quick body" }, { id: "a" });
+    const checkpoint = await dbStub.createCheckpoint(org.owner, "notes only");
+    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("orders/{orderId}", ["body"])] });
+    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#body"]);
+
+    await dbStub.rollbackToCheckpoint(org.owner, checkpoint.checkpointId);
+    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#note"]);
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
   });
 });

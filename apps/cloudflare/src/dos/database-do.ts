@@ -617,6 +617,7 @@ export class DatabaseDO extends DurableObject<Env> {
       expectedFormat: () => this.expectedIndexFormatSync(),
       expectedFullText: () => this.expectedFullTextSync(),
       reindexRecordSync: (stored) => this.reindexRecordSync(stored),
+      deleteEntriesSync: () => this.deleteIndexEntriesSync(),
     });
     this.changeLog = new ChangeLog(ctx.storage.sql, this.codec);
     const column = (table: string, name: string) => this.codec.column(table, name);
@@ -2099,13 +2100,14 @@ export class DatabaseDO extends DurableObject<Env> {
       this.setMetaValue("rules_version", String(nextVersion));
       this.cachedRules = { version: nextVersion, bundle: next };
 
-      // New field settings make the existing index entries stale (indexes are query candidate
-      // sets: a stale one could hide matching documents); queries scan until they are rebuilt.
+      // New field settings change what may be indexed: no entry made under the old ones may
+      // outlive this transaction (see IndexRebuild), and queries do not use the index until it is
+      // rebuilt under the new ones.
       const encrypting = this.dataEncryption.encryptsSync();
       const indexSignature = (b: PreparedRulesBundle) =>
         JSON.stringify([b.indexedFields, fullTextIndexSettings(b.fullTextFields, encrypting), b.vectorFields]);
       if (indexSignature(cur.bundle) !== indexSignature(next)) {
-        this.indexes.markStaleSync();
+        this.indexes.resetSync();
       }
 
       if (actor) {
@@ -3520,9 +3522,16 @@ export class DatabaseDO extends DurableObject<Env> {
    * What the full-text entries must have been built for to be used: this format version and the
    * active entries (in a database that encrypts its data, only those marked `unencrypted: true`).
    */
-  private expectedFullTextSync(encrypting = this.dataEncryption.encryptsSync()): string {
+  private expectedFullTextSync(): string {
     const { bundle } = this.loadRulesSync();
-    return `${INDEX_FORMAT_VERSION}:${JSON.stringify(fullTextIndexSettings(bundle.fullTextFields, encrypting))}`;
+    return `${INDEX_FORMAT_VERSION}:${JSON.stringify(fullTextIndexSettings(bundle.fullTextFields, this.dataEncryption.encryptsSync()))}`;
+  }
+
+  /** Delete every index entry: one statement per table (see `IndexRebuild.resetSync`). */
+  private deleteIndexEntriesSync(): void {
+    this.ctx.storage.sql.exec("DELETE FROM _index_entries");
+    this.ctx.storage.sql.exec("DELETE FROM _vector_entries");
+    if (this.ftsAvailable) this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
   }
 
   /** The full-text entries this database indexes and searches. */
@@ -5129,10 +5138,7 @@ export class DatabaseDO extends DurableObject<Env> {
         }
         // Indexes are rebuilt for the restored documents under the restored field settings.
         this.cachedRules = null;
-        this.ctx.storage.sql.exec("DELETE FROM _index_entries");
-        if (this.ftsAvailable) this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
-        this.ctx.storage.sql.exec("DELETE FROM _vector_entries");
-        this.indexes.markStaleSync();
+        this.indexes.resetSync();
         for (const rl of snap.dbRoles) {
           this.ctx.storage.sql.exec(
             `INSERT INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)`,
@@ -6535,50 +6541,16 @@ export class DatabaseDO extends DurableObject<Env> {
    * encrypted, and get existing rows re-encrypted (the index is rebuilt as keyed hashes after).
    */
   private onDataEncryptionTurnedOnSync(): void {
-    // Scalar entries hold plain values and vector entries plain vectors, and full-text entries the
-    // text of indexed fields: none of them may outlive this transaction, except the full-text
-    // entries of fields allowlisted to be stored unencrypted (`unencrypted: true`), which stay
-    // usable throughout. Queries scan until the index is rebuilt as keyed hashes and sealed
-    // vectors, and every entry written from now on (a write's, or the rebuild's) is in that form,
-    // so an interrupted rebuild leaves none.
-    this.deleteInactiveFullTextEntriesSync();
-    this.ctx.storage.sql.exec("DELETE FROM _index_entries");
-    this.ctx.storage.sql.exec("DELETE FROM _vector_entries");
-    this.indexes.markValuesStaleSync(this.expectedFullTextSync(false));
+    // Scalar entries hold plain values, vector entries plain vectors, and full-text entries text
+    // that may now be indexed only if allowlisted (`unencrypted: true`): every entry is deleted
+    // in this transaction, whatever the database's size (IndexRebuild.resetSync). Queries scan,
+    // and searches answer INDEX_REBUILDING, until the index is rebuilt as keyed hashes, sealed
+    // vectors and allowlisted text; every entry written from now on (a write's, or the rebuild's)
+    // is in that form, so an interrupted rebuild leaves none other.
+    this.indexes.resetSync();
     // Rows and objects written before are re-encrypted from the alarm (objects need async I/O).
     if (this.dataEncryption.pendingSync()) this.scheduleTaskSync("encrypt_data", Date.now());
     if (!this.dataEncryption.migratingSync() && this.getMetaValue("org_id")) this.scheduleTaskSync("reindex", Date.now());
-  }
-
-  /**
-   * Delete every full-text entry the active entries do not index (all of them, unless some are
-   * allowlisted), as the database starts encrypting its data: what remains is exactly what a
-   * rebuild under the active entries would write.
-   */
-  private deleteInactiveFullTextEntriesSync(): void {
-    if (!this.ftsAvailable) return;
-    const sql = this.ctx.storage.sql;
-    const { bundle } = this.loadRulesSync();
-    const active = this.activeFullTextFieldsSync(bundle);
-    const activeFields = [...new Set(active.flatMap((spec) => spec.fields))];
-    if (activeFields.length === 0) {
-      sql.exec("DELETE FROM _fts_entries");
-      return;
-    }
-    sql.exec(`DELETE FROM _fts_entries WHERE field NOT IN (${activeFields.map(() => "?").join(", ")})`, ...activeFields);
-    // A field both an active and an inactive entry name is kept only for documents an active one covers.
-    const inactiveFields = new Set(bundle.fullTextFields.filter((spec) => !active.includes(spec)).flatMap((spec) => spec.fields));
-    const shared = activeFields.filter((field) => inactiveFields.has(field));
-    if (shared.length === 0) return;
-    const rows = sql
-      .exec<{ rowid: number; record_path: string; field: string }>(
-        `SELECT rowid, record_path, field FROM _fts_entries WHERE field IN (${shared.map(() => "?").join(", ")})`,
-        ...shared,
-      )
-      .toArray();
-    for (const row of rows) {
-      if (!fullTextFieldsFor(active, row.record_path).includes(row.field)) sql.exec("DELETE FROM _fts_entries WHERE rowid = ?", row.rowid);
-    }
   }
 
   /**

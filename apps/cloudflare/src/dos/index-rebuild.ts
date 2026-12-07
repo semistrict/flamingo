@@ -8,14 +8,24 @@ import type { RecordStore, StoredRecord } from "./record-store.ts";
  * Entries are current when `_meta.index_format` equals the format the database expects (its
  * index format version, and for a database that encrypts its data, keyed hashes under its current
  * data key) and the full-text entries were built for the full-text settings in force
- * (`_meta.fulltext_index`). New field settings or a new format make them stale
- * ({@link markStaleSync}); no query uses stale entries. A database that starts encrypting its
- * data makes its scalar and vector entries stale but can keep its full-text entries usable
- * ({@link markValuesStaleSync}). A rebuild goes through the records in path order, a bounded batch
- * per transaction, behind a durable cursor (`_meta.index_rebuild`), so a large database never
- * needs one transaction over everything, and the entries are marked current only when a full pass
- * has completed. A write during the rebuild indexes its own record in the expected format, so it
- * is right whichever side of the cursor it lands on.
+ * (`_meta.fulltext_index`). No query uses stale entries. A rebuild goes through the records in
+ * path order, a bounded batch per transaction, behind a durable cursor (`_meta.index_rebuild`),
+ * so a large database never needs one transaction over everything, and the entries are marked
+ * current only when a full pass has completed. A write during the rebuild indexes its own record
+ * in the expected format under the settings in force, so it is right whichever side of the
+ * cursor it lands on.
+ *
+ * What the index may hold. A transaction that changes what may be indexed (new field settings, a
+ * database starting to encrypt its data, a restore) calls {@link resetSync} before it commits,
+ * which deletes every entry, one statement per table whatever the database's size, and marks the
+ * index stale. So at every moment after such a transaction commits, the index holds nothing but
+ * entries written under the settings now in force: by writes, and by the rebuild, which writes
+ * back what those settings index, batch by batch, without needing anything to be left over. In a
+ * database that encrypts its data this is what keeps the full-text index, which stores text
+ * unencrypted, to the text of fields allowlisted (`unencrypted: true`) for the document it came
+ * from under the rules now in force, even while the rebuild cannot run (e.g. the key is
+ * unavailable). The price is that searches answer `INDEX_REBUILDING`, and equality lookups scan,
+ * until the rebuild completes.
  */
 
 const META = {
@@ -42,6 +52,7 @@ export class IndexRebuild {
   readonly #expectedFormat: () => string;
   readonly #expectedFullText: () => string;
   readonly #reindexRecordSync: (stored: StoredRecord) => void;
+  readonly #deleteEntriesSync: () => void;
 
   constructor(deps: {
     meta: MetaAccess;
@@ -53,6 +64,8 @@ export class IndexRebuild {
     expectedFullText(): string;
     /** Rewrite one record's entries in the expected format. */
     reindexRecordSync(stored: StoredRecord): void;
+    /** Delete every index entry (scalar, full-text, vector), in a bounded number of statements. */
+    deleteEntriesSync(): void;
   }) {
     this.#meta = deps.meta;
     this.#transactionSync = deps.transactionSync;
@@ -60,6 +73,7 @@ export class IndexRebuild {
     this.#expectedFormat = deps.expectedFormat;
     this.#expectedFullText = deps.expectedFullText;
     this.#reindexRecordSync = deps.reindexRecordSync;
+    this.#deleteEntriesSync = deps.deleteEntriesSync;
   }
 
   /** Whether queries may use the index entries, all of them. */
@@ -89,23 +103,16 @@ export class IndexRebuild {
     this.#meta.delete(META.cursor);
   }
 
-  /** The entries no longer match (new field settings, a restore): rebuild from the start. */
-  markStaleSync(): void {
+  /**
+   * What may be indexed changes in the caller's transaction (new field settings, the database
+   * starting to encrypt its data, a restore): delete every entry and rebuild from the start, so
+   * that nothing indexed under what was in force before outlives the transaction.
+   */
+  resetSync(): void {
+    this.#deleteEntriesSync();
     this.#meta.delete(META.format);
     this.#meta.delete(META.fullText);
     this.#meta.delete(META.cursor);
-  }
-
-  /**
-   * The scalar and vector entries no longer match (the database started encrypting its data, and
-   * the caller deleted them), while the full-text entries, if they were complete for `was`, now
-   * hold exactly what the expected full-text settings need (the caller deleted what those
-   * settings no longer index): they stay usable meanwhile. Rebuild from the start.
-   */
-  markValuesStaleSync(was: string): void {
-    const keepFullText = this.#fullTextBuiltFor(was) === was;
-    this.markStaleSync();
-    if (keepFullText) this.#meta.set(META.fullText, this.#expectedFullText());
   }
 
   /**
