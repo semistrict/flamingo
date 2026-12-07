@@ -58,6 +58,7 @@ async function startLoopbackCallback(preferredPort: number | undefined): Promise
 
 /** Open `url` in the user's browser (best effort: the URL is also printed). */
 export function openBrowser(url: string): void {
+  if (process.env.VITEST) return;
   const [command, args] =
     process.platform === "darwin"
       ? ["open", [url]]

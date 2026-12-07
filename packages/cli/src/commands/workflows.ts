@@ -23,7 +23,7 @@ import {
 } from "@flamingo/protocol";
 import { z } from "zod";
 import { downloadRecordAsset, fetchSingleRecord, putLocalAsset } from "../assets.ts";
-import { login, openBrowser } from "../auth/login.ts";
+import { login } from "../auth/login.ts";
 import { printJson, requireDatabaseId, type CliArgs, type CliCommand, type CliContext } from "../cli-command.ts";
 import { PROJECT_CONFIG_FILENAME, updateConfigFile } from "../config.ts";
 import {
@@ -121,7 +121,7 @@ const loginCommand: CliCommand = {
       store: ctx.store,
       showAuthorizationUrl: (url) => {
         ctx.io.stderr(`Opening your browser to sign in. If it does not open, visit:\n\n  ${url}\n`);
-        openBrowser(url.toString());
+        ctx.io.openUrl?.(url.toString());
       },
     });
     if (ctx.resolvedConfig.server.source === "flag") {

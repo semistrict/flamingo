@@ -139,13 +139,14 @@ describe("flamingo login", () => {
       const serverOrigin = new URL(fake.mcpUrl).origin;
       const out: string[] = [];
       const err: string[] = [];
+      const openedUrls: string[] = [];
       const code = await runCli(["login", "--server", serverOrigin], {
         io: {
           stdout: (m) => out.push(m),
-          stderr: (m) => {
-            err.push(m);
-            const urlMatch = /(http:\/\/127\.0\.0\.1:\d+\/authorize\S+)/.exec(m);
-            if (urlMatch) void fetch(urlMatch[1]!);
+          stderr: (m) => err.push(m),
+          openUrl: (u) => {
+            openedUrls.push(u);
+            void fetch(u);
           },
           env: { FLAMINGO_CONFIG_DIR: dir },
           cwd: dir,
@@ -153,6 +154,8 @@ describe("flamingo login", () => {
       });
       expect(code).toBe(0);
       expect(warnSpy).not.toHaveBeenCalled();
+      expect(openedUrls).toHaveLength(1);
+      expect(openedUrls[0]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/authorize\?/);
 
       const savedConfig = JSON.parse(await readFile(join(dir, "config.json"), "utf8")) as { server?: string };
       expect(savedConfig.server).toBe(serverOrigin);

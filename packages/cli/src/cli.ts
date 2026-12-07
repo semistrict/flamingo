@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport, type Transport } from "@modelcontextprot
 import { FlamingoError } from "@flamingo/protocol";
 import { configDir, CredentialStore } from "./auth/credential-store.ts";
 import { resolveBearerToken, resolveCredential } from "./auth/credentials.ts";
+import { openBrowser } from "./auth/login.ts";
 import type {
   CliArgs,
   CliCommand,
@@ -99,6 +100,7 @@ const processIo = (): CliIo => ({
   stdout: (m) => process.stdout.write(`${m}\n`),
   stderr: (m) => process.stderr.write(`${m}\n`),
   stdoutBytes: (b) => process.stdout.write(b),
+  openUrl: openBrowser,
   env: process.env,
   cwd: process.cwd(),
 });

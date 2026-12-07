@@ -8,6 +8,8 @@ export interface CliIo {
   stderr: (msg: string) => void;
   /** Optional raw binary stdout writer (defaults to `process.stdout.write`). */
   stdoutBytes?: (bytes: Uint8Array) => void;
+  /** Optional browser URL opener for interactive flows like `flamingo login` (real CLI sets `openBrowser`; omitted in tests). */
+  openUrl?: (url: string) => void;
   env: Record<string, string | undefined>;
   cwd?: string;
 }
