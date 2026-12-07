@@ -8,6 +8,7 @@ import {
   formatApiKey,
   googleFontsUrlForTheme,
   matchPathTemplate,
+  monotonicIdFactory,
   OrgThemeInputSchema,
   parseApiKey,
   parseCollectionPath,
@@ -29,6 +30,17 @@ describe("@flamingo/protocol", () => {
     expect(a.startsWith("org_")).toBe(true);
     expect(b.startsWith("org_")).toBe(true);
     expect(a < b).toBe(true);
+  });
+
+  it("generates IDs that keep creation order within one millisecond", () => {
+    const nextId = monotonicIdFactory("audit");
+    const sameMs = Array.from({ length: 500 }, () => nextId(1_700_000_000_000));
+    expect(new Set(sameMs).size).toBe(500);
+    expect([...sameMs].sort()).toEqual(sameMs);
+    // A later millisecond still sorts after every ID of the earlier one.
+    const later = nextId(1_700_000_000_001);
+    expect(sameMs.every((id) => id < later)).toBe(true);
+    expect(later.startsWith("aud_")).toBe(true);
   });
 
   it("names clones after their source, within the database name limit", () => {

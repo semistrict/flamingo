@@ -49,6 +49,40 @@ export function createId(kind: IdKind, nowMs: number = Date.now()): string {
   return `${prefix}_${encodeTime(nowMs, 10)}${encodeRandom(16)}`;
 }
 
+/**
+ * Make a generator of `createId`-style IDs that also sort in creation order when several share a
+ * millisecond: within one, each ID's random part is the previous one's plus one (monotonic ULID).
+ * Use it where rows are ordered by time and then ID, such as audit logs.
+ */
+export function monotonicIdFactory(kind: IdKind): (nowMs?: number) => string {
+  const prefix = ID_PREFIXES[kind];
+  let lastMs = Number.NaN;
+  let random = "";
+  return (nowMs = Date.now()) => {
+    if (nowMs === lastMs) {
+      random = incrementBase32(random);
+    } else {
+      lastMs = nowMs;
+      random = encodeRandom(16);
+    }
+    return `${prefix}_${encodeTime(nowMs, 10)}${random}`;
+  };
+}
+
+/** The next Crockford base32 string of the same length (wraps to all zeros after the largest). */
+function incrementBase32(value: string): string {
+  const digits = value.split("");
+  for (let i = digits.length - 1; i >= 0; i--) {
+    const next = CROCKFORD_BASE32.indexOf(digits[i]!) + 1;
+    if (next < CROCKFORD_BASE32.length) {
+      digits[i] = CROCKFORD_BASE32[next]!;
+      return digits.join("");
+    }
+    digits[i] = CROCKFORD_BASE32[0]!;
+  }
+  return digits.join("");
+}
+
 export function generateSecret(byteLength = 24): string {
   const bytes = new Uint8Array(byteLength);
   crypto.getRandomValues(bytes);
