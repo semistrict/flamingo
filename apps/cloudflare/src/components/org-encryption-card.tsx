@@ -342,7 +342,9 @@ function Coverage() {
       </ul>
       <p className="text-muted-foreground">
         Still readable: ids, collection names, sizes and timestamps, which indexed values are equal
-        (not the values), and in file storage each file&apos;s name (with the organization, database
+        (not the values), the text of fields a database&apos;s rules allowlist for full-text search (
+        <code className="font-mono text-xs text-foreground">unencrypted: true</code>; no other field is
+        searchable there), and in file storage each file&apos;s name (with the organization, database
         and file ids), size, content type and SHA-256 hash. Data from before encryption stays in
         point-in-time history for 30 days. With your own key, files are limited to 100 MB.{" "}
         <GuideLink hash="what-someone-who-can-read-the-storage-still-learns">Details</GuideLink>

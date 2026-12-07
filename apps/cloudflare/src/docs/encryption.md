@@ -26,6 +26,7 @@ In a database whose data key your own key wraps, also its **record data** and it
 | Documents | the whole body (`data`), and the `createdBy` / `updatedBy` stamps |
 | Equality indexes (`indexedFields`) | values are replaced by keyed hashes (HMAC-SHA-256 of the field, the value's type and the value): no value is stored, and lookups hash the queried value the same way |
 | Vector indexes (`vectorFields`) | every stored vector |
+| Full-text index (`fullTextFields`) | not encrypted: it holds only fields your rules explicitly allowlist with `unencrypted: true`, as plaintext ([full-text search](#full-text-search-only-allowlisted-fields)) |
 | Change history (LiveQuery and `records_watch` replay) | each change's document before and after |
 | Idempotency | the hash of each request (a SHA-256 of the request, its document data included, so it is sealed rather than stored as is) and the stored response replayed for a retried request |
 | Checkpoints | the snapshot, and the checkpoint label |
@@ -50,13 +51,14 @@ What stays visible in object storage: each object's name (which contains the org
 
 ### What stays readable
 
-What stays readable, so the database can route, order and account for your data without decrypting it: **document ids and paths, collection names, field names declared in `indexedFields`, `vectorFields` or `fullTextFields`, versions, timestamps, owner and session ids, `$ref` edges between documents, sizes and counters**, database roles, the rules bundle (Security Rules source and field settings), installed extensions, member and agent ids and names, file types, sizes and content hashes, and the database's name. Choose ids and collection names accordingly: never put personal or secret data in them.
+What stays readable, so the database can route, order and account for your data without decrypting it: **document ids and paths, collection names, field names declared in `indexedFields`, `vectorFields` or `fullTextFields`, the text of fields your rules allowlist for full-text search ([below](#full-text-search-only-allowlisted-fields)), versions, timestamps, owner and session ids, `$ref` edges between documents, sizes and counters**, database roles, the rules bundle (Security Rules source and field settings), installed extensions, member and agent ids and names, file types, sizes and content hashes, and the database's name. Choose ids and collection names accordingly: never put personal or secret data in them.
 
 ### What someone who can read the storage still learns
 
 Encryption hides values, not the shape of the data. Someone able to read a database's storage (but not use your key) can still learn:
 
 - **Equality and frequency of indexed values.** An equality index stores a keyed hash of each value: equal values in the same field have equal hashes, so which documents share a value, and how common each value is, shows (the value itself does not). Fields not declared in `indexedFields` leak nothing of this kind.
+- **The full text of fields allowlisted for search** (`fullTextFields` entries marked `unencrypted: true`), with the path of each document holding it: [below](#full-text-search-only-allowlisted-fields).
 - **Field paths** where they are part of the structure: `$ref` edges record the referencing field (`_refs`), and `$secret` values and secret requests record the document path and field they belong to.
 - **Sizes and timing**: each sealed value is a little longer than its plaintext, so approximate document and value sizes show, as do when documents, logs and changes were written.
 - **Plaintext from before encryption, for a while.** Turning encryption on re-encrypts what the database held, but the hosting platform keeps point-in-time history of every database for **30 days**: changes from before encryption stay in that history until it expires (Flamingo refuses to [roll back](#turning-it-on-for-existing-databases) to them, but the platform keeps them). Storage pages freed by the re-encryption may also keep old plaintext bytes until they are reused. Objects in object storage are copied and their plaintext originals deleted.
@@ -70,18 +72,43 @@ A database whose data key the platform key wraps stores its record data and file
 
 Encryption happens inside each database: a query decodes each candidate document, filters, checks Security Rules and sorts exactly as in any database, with the same results, limits (the [5,000-document scan cap](/docs/data-model)), `explain` output and errors. Equality filters on `indexedFields` are served from the hashed index as before.
 
-The one exception: **full-text search is not available** in a database that encrypts its data, since a full-text index stores the words of every indexed field in plaintext.
+The one exception is full-text search, below. **Vector search keeps working**: vectors are decrypted and scored inside the database.
 
-- `rules_plan` reports a bundle with `fullTextFields` as invalid and `rules_apply` refuses it (`INVALID_RULES`, with a diagnostic per entry).
-- A query with `search` fails with `INVALID_QUERY` and a hint: filter with `where` instead, or use vector search.
-- When a database starts encrypting its data, its existing full-text entries are deleted. A bundle applied earlier keeps its `fullTextFields` but nothing is indexed for them. Copying a template or database into a database that encrypts its data leaves `fullTextFields` out.
-- **Vector search keeps working**: vectors are decrypted and scored inside the database.
+### Full-text search: only allowlisted fields
+
+A full-text index has to store the words of the fields it indexes in plaintext. So a database that encrypts its data indexes a field for search only when its rules explicitly allowlist it, as a deliberate exception to encryption: a `fullTextFields` entry marked **`unencrypted: true`**.
+
+```json
+{
+  "fullTextFields": [
+    { "match": "articles/{articleId}", "fields": ["title", "summary"], "unencrypted": true }
+  ]
+}
+```
+
+**What is stored unencrypted.** For each document the entry's `match` covers, the full-text index keeps each allowlisted field's text as written (a string, or the strings of an array joined by spaces), with the document's path, its collection and the field's name. Someone able to read the database's storage can read that text in full: matching needs every word and its position anyway (for phrase searches), which spell the text out, so keeping only the words would hide no more than case and punctuation. Nothing else reaches the index: not the document's other fields, not values that are neither strings nor arrays of strings, and nothing of documents the entry does not cover. The text is stored for as long as the document has it: an update replaces it and a delete removes it, though the index's internal segments may keep the words of replaced text until SQLite merges them, and freed storage pages may keep old bytes until they are reused. Every other field stays encrypted exactly as described above.
+
+**Seeing the exception.** `rules_plan`, `rules_apply` and `rules_get` return `fullTextEncryption` in a database that encrypts its data: `unencrypted` lists the allowlisted entries (index, `match`, fields), `inactive` the entries it ignores, and `notice` says the same in a sentence. The console's Security Rules view shows it above the rules.
+
+**Entries without the marker.**
+
+- `rules_plan` reports each entry without `unencrypted: true` as invalid, and `rules_apply` refuses the bundle (`INVALID_RULES`, a diagnostic per entry saying what to add). Add the marker to store the entry's fields unencrypted for search, or remove the entry. In a database that does not encrypt its data the marker is accepted and changes nothing, so one bundle works before and after encryption is turned on.
+- When a database starts encrypting its data, entries applied earlier without the marker become **inactive**: their index entries are deleted in the transaction that turns encryption on, and the rules bundle itself is left as it is (`rules_get` lists them in `fullTextEncryption.inactive`). Re-apply the rules with the marker to bring them back (the index is rebuilt for them). Marked entries keep their index entries and keep serving searches throughout: when encryption turns on, while existing data is re-encrypted, and after.
+- Copying a template or database into a database that encrypts its data keeps the source's `fullTextFields`: marked entries are indexed, entries without the marker are inactive, as when a database starts encrypting.
+
+**Searching.** `search` is served from the allowlisted fields. It fails with `INVALID_QUERY` and a hint, rather than return partial results, when it would need more:
+
+- it names in `search.fields` a field no allowlisted entry covering the queried collection (or collection group, or subtree) declares;
+- an inactive entry may cover the queried documents, and the search names one of its fields or names no fields (which searches every indexed field): `details.inactiveFullTextFields` lists the entries; re-apply them with the marker, or name only allowlisted fields (`details.allowlistedFields`);
+- no allowlisted entry covers the queried documents at all.
+
+The scan cap, Security Rules (rules are not filters), result shape and ranking are as in any database, and so is `INDEX_REBUILDING` while the index is being rebuilt after the allowlist changed.
 
 ### Turning it on for existing databases
 
 A database starts encrypting its data when its data key is first wrapped by your key: at creation if your organization already uses its own key, or when the [rewrap](#6-turn-it-on) moves it to your key. From that moment every new value is encrypted, and the database re-encrypts what it already held, in small batches in the background:
 
-- Everything keeps working meanwhile: encrypted and not-yet-encrypted rows and files are read side by side. The index's plain values and vectors are deleted the moment the database starts encrypting (with its full-text entries); equality queries scan their collection and vector queries score the documents themselves (within the scan cap) until the index has been rebuilt as keyed hashes and sealed vectors, which happens as soon as every row is encrypted. Every index entry written from then on is in that form, so an interrupted or failing rebuild never leaves plain entries behind.
+- Everything keeps working meanwhile: encrypted and not-yet-encrypted rows and files are read side by side. The index's plain values and vectors are deleted the moment the database starts encrypting, and so are full-text entries not allowlisted with `unencrypted: true` ([full-text search](#full-text-search-only-allowlisted-fields); allowlisted ones keep serving searches); equality queries scan their collection and vector queries score the documents themselves (within the scan cap) until the index has been rebuilt as keyed hashes and sealed vectors, which happens as soon as every row is encrypted. Every index entry written from then on is in that form, so an interrupted or failing rebuild never leaves plain entries behind.
 - Files are re-encrypted after the rows: each is copied to a new object under its own key, the database switches to it, and the old object is deleted 15 minutes later, once every direct storage link issued for it has expired. Download and upload links Flamingo signed name the file rather than its object, so links issued before the switch keep working and reach the encrypted object (an upload link only while the file still awaits its upload: a file's bytes are stored once, and no upload link can replace them); an upload that was streaming during the switch is discarded with `VERSION_CONFLICT` (`details.reason: "upload_target_moved"`): create a new upload intent and upload again. An interrupted batch is retried; nothing is lost. The site's screenshot is deleted and taken again, encrypted, the next time it is shown.
 - A file whose stored object is missing (although it is not awaiting its upload) is left as it is and named in `lastError`; re-encryption retries until the object is back or the file is gone (delete the records referencing it; unreferenced files are collected). A missing object holds no plaintext: once only such files are left, the database counts as re-encrypted for [rollbacks](#copies-templates-and-your-organizations-records) (checkpoints taken from then on can be rolled back to), while `org_encryption_get` keeps listing it with the missing files in `lastError`. A file registered while encryption was being turned on, with a name chosen just before, is re-encrypted too.
 - `org_encryption_get` shows `status: "encrypting"` and `dataEncryption.pending`: each database still re-encrypting, with `remainingRows` (rows still to re-encrypt, each file counting as one) and the `lastError` of its last attempt (for example when your key refused). When every database is done, `status` is `"active"`.
