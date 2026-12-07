@@ -139,11 +139,11 @@ const tree = await db.queryTree("channels/dev", {
 });
 ```
 
-## Indexes & the 5000-Document Scan Limit
+## Indexes & the Scan Limits (5000 Documents, 16 MiB)
 
-A query reads its candidate documents, filters them with `where`, checks `allow list` on every match, then sorts and paginates. **A query may read at most 5000 candidate documents** (`MAX_QUERY_SCAN_DOCUMENTS`; for vector search, 5000 vectors to score). One that needs more fails with `SCAN_LIMIT_EXCEEDED` instead of returning partial results. LiveQuery subscriptions and `records_watch` count as queries; reading one document by path never does.
+A query reads its candidate documents, filters them with `where`, checks `allow list` on every match, then sorts and paginates. **A query may read at most 5000 candidate documents** (`MAX_QUERY_SCAN_DOCUMENTS`; for vector search, 5000 vectors to score), **holding at most 16 MiB** as stored (`MAX_QUERY_SCAN_BYTES`: their bodies, plus the vectors a vector search scores). One that needs more fails with `SCAN_LIMIT_EXCEEDED` before reading any of them, instead of returning partial results. A single document of the largest size (1 MiB) always fits; many large documents may not, so keep large values in files (`$asset` fields) rather than in documents you query in bulk. LiveQuery subscriptions and `records_watch` count as queries; reading one document by path never does.
 
-Without an index, the candidates are every document in the queried collection (or collection group, or subtree). **Nothing is indexed unless you declare it** with `indexedFields` in the bundle you send to `rules_apply` (existing documents are backfilled in the background, in batches; a small database is done when `rules_apply` returns, a large one shortly after). Until it is done, queries scan instead; a query over 5,000 documents that the new index will serve, and full-text search, fail with the retryable `INDEX_REBUILDING` meanwhile, and vector search scores the documents directly:
+Without an index, the candidates are every document in the queried collection (or collection group, or subtree). **Nothing is indexed unless you declare it** with `indexedFields` in the bundle you send to `rules_apply` (existing documents are backfilled in the background, in batches; a small database is done when `rules_apply` returns, a large one shortly after). Until it is done, queries scan instead; a query over either limit that the new index will serve, and full-text search, fail with the retryable `INDEX_REBUILDING` meanwhile, and vector search scores the documents directly:
 
 ```json
 {
@@ -160,13 +160,15 @@ Without an index, the candidates are every document in the queried collection (o
 - Range filters (`$gt`, …), `$in`, `$contains`, `$or` branches and `orderBy` never use these indexes.
 - `rules_plan` rejects field paths with empty or `$`-prefixed segments, system fields such as `id` or `createdAt`, and fields that are also `vectorFields`.
 
-`explain: true` returns `{ indexUsed, rowsScanned, scanLimit, rulesChecked, opsCharged }`. When a query hits the limit, its error says how to fix it:
+`explain: true` returns `{ indexUsed, rowsScanned, scanLimit, bytesScanned, scanLimitBytes, rulesChecked, opsCharged }`. When a query hits a limit, its error says which (`reason`: `documents` or `bytes`) and how to fix it:
 
 ```json
 {
   "code": "SCAN_LIMIT_EXCEEDED",
   "details": {
+    "reason": "documents",
     "limit": 5000,
+    "limitBytes": 16777216,
     "scope": { "kind": "collection", "collectionPath": "tasks" },
     "indexUsed": "collection_scan",
     "indexableFields": [],
@@ -175,7 +177,7 @@ Without an index, the candidates are every document in the queried collection (o
 }
 ```
 
-Add `suggestedIndexedFields` to your bundle's `indexedFields` and re-apply it; without a suggestion, filter by equality on one of `indexableFields`, or query a narrower subcollection.
+Add `suggestedIndexedFields` to your bundle's `indexedFields` and re-apply it; without a suggestion, filter by equality on one of `indexableFields`, or query a narrower subcollection. Over the byte limit (`"reason": "bytes"`), the same fixes apply, or move large values out of the documents into files.
 
 ## Opt-In Full-Text & Vector Search
 

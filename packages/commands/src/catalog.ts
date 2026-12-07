@@ -472,7 +472,7 @@ export const FLAMINGO_COMMANDS = [
     name: "records_query",
     title: "Query Records",
     description:
-      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED, whose details.suggestedIndexedFields is ready for rules_apply. In a database that encrypts its data, `search` covers only `fullTextFields` entries marked `unencrypted: true` and fails with a hint when it would need others.",
+      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents holding at most 16 MiB: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED (details.reason says which limit), whose details.suggestedIndexedFields is ready for rules_apply; over 16 MiB, moving large values into files also helps. In a database that encrypts its data, `search` covers only `fullTextFields` entries marked `unencrypted: true` and fails with a hint when it would need others.",
     requiredScopes: ["data:read"],
     input: z.object({
       databaseId,

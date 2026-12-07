@@ -11,6 +11,7 @@ import {
   MAX_BATCH_OPS,
   MAX_DOCUMENT_BYTES,
   MAX_QUERY_LIMIT,
+  MAX_QUERY_SCAN_BYTES,
   MAX_QUERY_SCAN_DOCUMENTS,
   parseCollectionPath,
   parseDocumentPath,
@@ -120,7 +121,9 @@ import {
   type IndexLookup,
   planIndexLookup,
   type QueryScope,
+  exceededScanLimit,
   scanLimitExceeded,
+  type ScanSize,
   extractRefs,
   extractVectorValue,
   formatHtmlLintSummary,
@@ -281,6 +284,7 @@ interface QueryPage {
   nextCursor: string | null;
   rulesChecked: number;
   rowsScanned: number;
+  bytesScanned: number;
   indexUsed: string;
 }
 
@@ -4180,7 +4184,7 @@ export class DatabaseDO extends DurableObject<Env> {
   /** Authorize a query and pick its page, synchronously (one consistent view of the database). */
   private queryPageSync(hydrated: AuthContext, req: QueryRequest): QueryPage {
     const limit = clampQueryLimit(req.limit);
-    const { matched, scoreByPath, rowsScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(hydrated, req);
+    const { matched, scoreByPath, rowsScanned, bytesScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(hydrated, req);
     const scored = matched.map((rec) => {
       const score = scoreByPath.get(rec.path);
       return score !== undefined ? { ...rec, score } : rec;
@@ -4204,7 +4208,7 @@ export class DatabaseDO extends DurableObject<Env> {
       startIdx + limit < sorted.length && pageSlice.length > 0
         ? pageSlice[pageSlice.length - 1]!.path
         : null;
-    return { pageSlice, nextCursor, rulesChecked: matched.length, rowsScanned, indexUsed };
+    return { pageSlice, nextCursor, rulesChecked: matched.length, rowsScanned, bytesScanned, indexUsed };
   }
 
   /** Expand a page's assets for the caller and charge the read. */
@@ -4214,7 +4218,7 @@ export class DatabaseDO extends DurableObject<Env> {
     page: QueryPage,
     origin?: string,
   ): Promise<QueryResponse> {
-    const { pageSlice, nextCursor, rulesChecked, rowsScanned, indexUsed } = page;
+    const { pageSlice, nextCursor, rulesChecked, rowsScanned, bytesScanned, indexUsed } = page;
     const expanded = await Promise.all(
       pageSlice.map((rec) => this.expandRecordAssets(selectRecordFields(rec, req.select), hydrated, origin)),
     );
@@ -4238,6 +4242,8 @@ export class DatabaseDO extends DurableObject<Env> {
               indexUsed,
               rowsScanned,
               scanLimit: MAX_QUERY_SCAN_DOCUMENTS,
+              bytesScanned,
+              scanLimitBytes: MAX_QUERY_SCAN_BYTES,
               rulesChecked,
               opsCharged,
             },
@@ -4257,9 +4263,9 @@ export class DatabaseDO extends DurableObject<Env> {
       QueryRequest,
       "collection" | "collectionGroup" | "recursive" | "where" | "search" | "vector" | "orderBy" | "limit"
     >,
-  ): { matched: RecordEnvelope[]; scoreByPath: Map<string, number>; rowsScanned: number; indexUsed: string } {
+  ): { matched: RecordEnvelope[]; scoreByPath: Map<string, number>; rowsScanned: number; bytesScanned: number; indexUsed: string } {
     const scope = queryScopeOf(req);
-    const { candidates, scoreByPath, indexUsed } = this.queryCandidatesSync(scope, req);
+    const { candidates, scoreByPath, indexUsed, bytesScanned } = this.queryCandidatesSync(scope, req);
     const matched = candidates.map((rec) => this.hydrateLiveParticipants(rec)).filter((rec) => matchesWhere(rec, req.where));
     const collectionPath = scope.kind === "collection" ? scope.collectionPath : null;
     this.rulesForPath(req.collection).assertQueryAllowed({
@@ -4270,43 +4276,39 @@ export class DatabaseDO extends DurableObject<Env> {
       documents: matched,
       query: { limit: clampQueryLimit(req.limit), orderBy: req.orderBy },
     });
-    return { matched, scoreByPath, rowsScanned: candidates.length, indexUsed };
+    return { matched, scoreByPath, rowsScanned: candidates.length, bytesScanned, indexUsed };
   }
 
   /**
    * Every document a query could match, before `where` filtering: from the vector or full-text
-   * index, an equality index, or the whole scope. Never more than `MAX_QUERY_SCAN_DOCUMENTS`:
-   * the candidates are counted first (no further than one past the limit, reading no document),
-   * and a query needing more fails (`SCAN_LIMIT_EXCEEDED`) before loading any, rather than
-   * returning part of its matches, since ordering and the rules check need all.
+   * index, an equality index, or the whole scope. Never more than the scan limits allow
+   * (`MAX_QUERY_SCAN_DOCUMENTS` candidates, `MAX_QUERY_SCAN_BYTES` of them as stored): the
+   * candidates are measured first, by a query that loads none of them (counting no further than
+   * one past the document limit), and a query needing more fails (`SCAN_LIMIT_EXCEEDED`) before
+   * loading any, rather than returning part of its matches, since ordering and the rules check
+   * need all.
    *
    * Stale index entries (being rebuilt) are never used, since they could miss matches: equality
    * filters scan instead, vector queries score the documents themselves, and full-text queries
-   * fail with the retryable `INDEX_REBUILDING`, as does a scan over the cap that the index would
+   * fail with the retryable `INDEX_REBUILDING`, as does a scan over a limit that the index would
    * have narrowed.
    */
-  private queryCandidatesSync(
-    scope: QueryScope,
-    req: Pick<QueryRequest, "where" | "search" | "vector">,
-  ): { candidates: RecordEnvelope[]; scoreByPath: Map<string, number>; indexUsed: string } {
+  private queryCandidatesSync(scope: QueryScope, req: Pick<QueryRequest, "where" | "search" | "vector">): QueryCandidates {
     const { bundle } = this.loadRulesSync();
     const indexesCurrent = this.indexesCurrentSync();
     const plan = planIndexLookup(scope, req.where, bundle, indexesCurrent ? this.indexHasherSync() : null);
     const sql = this.ctx.storage.sql;
-    // Every read below is counted first, by a query that touches no document body, vector or
-    // rank: a query over the limit fails before the Durable Object loads what it would refuse.
+    // Every read below is measured first, by a query that loads no document body, vector or
+    // rank: a query over a limit fails before the Durable Object loads what it would refuse.
     /** `rebuilding`: the current index would have narrowed these rows (so it is a matter of waiting). */
-    const assertScannable = (count: number, indexUsed: string, rebuilding = false): void => {
-      if (count > MAX_QUERY_SCAN_DOCUMENTS) {
-        throw rebuilding ? indexRebuilding(scope, indexUsed) : scanLimitExceeded(scope, indexUsed, plan);
-      }
+    const assertScannable = (size: ScanSize, indexUsed: string, rebuilding = false): number => {
+      const reason = exceededScanLimit(size);
+      if (reason) throw rebuilding ? indexRebuilding(scope, indexUsed) : scanLimitExceeded(scope, indexUsed, plan, reason);
+      return size.bytes;
     };
-    /** How many rows `from` (a table and its `WHERE`) yields, counting no further than one past the limit. */
-    const countUpToLimit = (from: string, params: readonly SqlStorageValue[]): number =>
-      sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM (SELECT ${from} LIMIT ${SCAN_SQL_LIMIT})`, ...params).one().n;
     const scanRecords: ScanRecords = (condition, params, indexUsed, rebuilding = false) => {
-      assertScannable(this.records.countWhereSync(condition, params, SCAN_SQL_LIMIT), indexUsed, rebuilding);
-      return this.records.whereSync(condition, params, { limit: MAX_QUERY_SCAN_DOCUMENTS });
+      const bytesScanned = assertScannable(this.records.measureWhereSync(condition, params, SCAN_SQL_LIMIT), indexUsed, rebuilding);
+      return { records: this.records.whereSync(condition, params, { limit: MAX_QUERY_SCAN_DOCUMENTS }), bytesScanned };
     };
 
     if (req.vector && !indexesCurrent) {
@@ -4320,12 +4322,16 @@ export class DatabaseDO extends DurableObject<Env> {
       const indexUsed = `idx_vec(${field})`;
       const within = scopeCondition(scope, "record_path");
       const entries = `FROM _vector_entries WHERE field = ? AND ${within.sql}`;
-      assertScannable(countUpToLimit(`1 ${entries}`, [field, ...within.params]), indexUsed);
+      const entryParams = [field, ...within.params];
+      // Every entry is scored, and the document of every one may be loaded: both count.
+      const bytesScanned = assertScannable(
+        this.records.measureCandidatesSync(`SELECT record_path, octet_length(vec_blob) AS entry_bytes ${entries}`, entryParams, SCAN_SQL_LIMIT),
+        indexUsed,
+      );
       const vecRows = sql
         .exec<{ record_path: string; dimensions: number; metric: string; vec_blob: ArrayBuffer }>(
           `SELECT record_path, dimensions, metric, vec_blob ${entries} LIMIT ${MAX_QUERY_SCAN_DOCUMENTS}`,
-          field,
-          ...within.params,
+          ...entryParams,
         )
         .toArray();
       const scoreByPath = new Map<string, number>();
@@ -4343,7 +4349,7 @@ export class DatabaseDO extends DurableObject<Env> {
         if (minScore !== undefined && score < minScore) continue;
         scoreByPath.set(vr.record_path, score);
       }
-      return { candidates: this.records.atPathsSync(scoreByPath.keys()), scoreByPath, indexUsed };
+      return { candidates: this.records.atPathsSync(scoreByPath.keys()), scoreByPath, indexUsed, bytesScanned };
     }
 
     if (req.search) {
@@ -4356,15 +4362,18 @@ export class DatabaseDO extends DurableObject<Env> {
       if (!this.fullTextCurrentSync()) throw indexRebuilding(scope, "fts5_bm25");
       const indexUsed = "fts5_bm25";
       const ftsQuery = buildSafeFts5Query(req.search.query);
-      if (!ftsQuery) return { candidates: [], scoreByPath: new Map(), indexUsed };
+      if (!ftsQuery) return { candidates: [], scoreByPath: new Map(), indexUsed, bytesScanned: 0 };
       const within = scopeCondition(scope, "record_path");
       const fields = req.search.fields ?? [];
       const matches = `FROM _fts_entries WHERE _fts_entries MATCH ? AND ${within.sql}
                ${fields.length > 0 ? `AND field IN (${fields.map(() => "?").join(", ")})` : ""}`;
       const matchParams = [ftsQuery, ...within.params, ...fields];
-      // Count the matching documents before ranking any: ranking reads every match, which for a
+      // Measure the matching documents before ranking any: ranking reads every match, which for a
       // common word could be far more than a query may read.
-      assertScannable(countUpToLimit(`DISTINCT record_path ${matches}`, matchParams), indexUsed);
+      const bytesScanned = assertScannable(
+        this.records.measureCandidatesSync(`SELECT DISTINCT record_path, 0 AS entry_bytes ${matches}`, matchParams, SCAN_SQL_LIMIT),
+        indexUsed,
+      );
       // One row per document: its best BM25 rank (SQLite's bm25() is negative, more negative = better).
       // bm25() only works in the full-text query itself, so its rows are materialized before grouping.
       const ftsRows = sql
@@ -4375,13 +4384,14 @@ export class DatabaseDO extends DurableObject<Env> {
         )
         .toArray();
       const scoreByPath = new Map(ftsRows.map((fr) => [fr.record_path, -Number(fr.rank)]));
-      return { candidates: this.records.atPathsSync(scoreByPath.keys()), scoreByPath, indexUsed };
+      return { candidates: this.records.atPathsSync(scoreByPath.keys()), scoreByPath, indexUsed, bytesScanned };
     }
 
     const awaitingIndex = plan.lookup?.kind === "field" && !indexesCurrent;
     const lookup = awaitingIndex ? null : plan.lookup;
     const { sql: where, params, indexUsed } = candidateRecordsCondition(scope, lookup);
-    return { candidates: scanRecords(where, params, indexUsed, awaitingIndex), scoreByPath: new Map(), indexUsed };
+    const { records, bytesScanned } = scanRecords(where, params, indexUsed, awaitingIndex);
+    return { candidates: records, scoreByPath: new Map(), indexUsed, bytesScanned };
   }
 
   /**
@@ -4392,11 +4402,11 @@ export class DatabaseDO extends DurableObject<Env> {
     scope: QueryScope,
     vector: NonNullable<QueryRequest["vector"]>,
     scanRecords: ScanRecords,
-  ): { candidates: RecordEnvelope[]; scoreByPath: Map<string, number>; indexUsed: string } {
+  ): QueryCandidates {
     const { field, values: queryVec, minScore } = vector;
     const { bundle } = this.loadRulesSync();
     const { sql: where, params, indexUsed } = candidateRecordsCondition(scope, null);
-    const documents = scanRecords(where, params, indexUsed);
+    const { records: documents, bytesScanned } = scanRecords(where, params, indexUsed);
     const scoreByPath = new Map<string, number>();
     const candidates: RecordEnvelope[] = [];
     for (const record of documents) {
@@ -4421,7 +4431,7 @@ export class DatabaseDO extends DurableObject<Env> {
       scoreByPath.set(record.path, score);
       candidates.push(record);
     }
-    return { candidates, scoreByPath, indexUsed };
+    return { candidates, scoreByPath, indexUsed, bytesScanned };
   }
 
   async batch(
@@ -6783,8 +6793,26 @@ function indexRebuilding(scope: QueryScope, indexUsed: string): FlamingoError {
 /** Candidate SQL reads one row past the scan limit, to tell "exactly at the limit" from "over it". */
 const SCAN_SQL_LIMIT = MAX_QUERY_SCAN_DOCUMENTS + 1;
 
-/** Reads the documents under a `_records` condition, refusing first if they exceed the scan limit. */
-type ScanRecords = (condition: string, params: readonly SqlStorageValue[], indexUsed: string, rebuilding?: boolean) => RecordEnvelope[];
+/**
+ * Reads the documents under a `_records` condition, refusing first if they exceed a scan limit;
+ * with the stored bytes they count against `MAX_QUERY_SCAN_BYTES`.
+ */
+type ScanRecords = (
+  condition: string,
+  params: readonly SqlStorageValue[],
+  indexUsed: string,
+  rebuilding?: boolean,
+) => { records: RecordEnvelope[]; bytesScanned: number };
+
+/** A query's candidate documents, before `where` filtering, and how they were found. */
+interface QueryCandidates {
+  candidates: RecordEnvelope[];
+  /** Relevance of each candidate of a full-text or vector query. */
+  scoreByPath: Map<string, number>;
+  indexUsed: string;
+  /** The stored bytes the candidates counted against `MAX_QUERY_SCAN_BYTES`. */
+  bytesScanned: number;
+}
 
 /** Every document a query spans: one collection, a collection group, or a subtree (`*` = everything). */
 function queryScopeOf(req: Pick<QueryRequest, "collection" | "collectionGroup" | "recursive">): QueryScope {

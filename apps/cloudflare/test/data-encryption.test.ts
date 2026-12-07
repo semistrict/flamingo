@@ -206,10 +206,12 @@ function seedOrders(dbStub: DbStub, ownerId: string, count: number) {
 async function outcome(dbStub: DbStub, owner: AuthContext, req: QueryRequest) {
   try {
     const res = (await dbStub.queryRecords(owner, req)) as QueryResponse;
+    // Sealed bodies are a few dozen bytes larger as stored.
+    const { bytesScanned: _bytes, ...explain } = res.explain ?? {};
     return {
       records: res.records.map((r) => ({ id: r.id, data: r.data, version: r.version, score: r.score })),
       nextCursor: res.nextCursor,
-      explain: res.explain,
+      explain: res.explain ? explain : undefined,
     };
   } catch (err) {
     const text = (err as Error).message;

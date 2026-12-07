@@ -184,6 +184,10 @@ export interface QueryExplain {
   rowsScanned: number;
   /** Most candidates a query may read (`MAX_QUERY_SCAN_DOCUMENTS`); more fails with `SCAN_LIMIT_EXCEEDED`. */
   scanLimit: number;
+  /** Stored bytes of the candidates (document bodies, and the vector entries a vector query scores). */
+  bytesScanned: number;
+  /** Most stored bytes a query's candidates may hold (`MAX_QUERY_SCAN_BYTES`); more fails with `SCAN_LIMIT_EXCEEDED`. */
+  scanLimitBytes: number;
   /** Documents checked against `allow list` (rules are not filters: all must pass). */
   rulesChecked: number;
   opsCharged: number;

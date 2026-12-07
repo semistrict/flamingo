@@ -10,7 +10,7 @@
 
 ## Data, Auth & Realtime Contracts
 
-- [Data Model & Queries](docs/data-model.md): Construct nested collection/document paths, tagged `$asset`/`$ref`/`$ts` values, atomic write operators, filters, collection-group queries, opt-in `indexedFields` equality indexes, the 5000-document query scan limit (`SCAN_LIMIT_EXCEEDED`), and idempotent writes.
+- [Data Model & Queries](docs/data-model.md): Construct nested collection/document paths, tagged `$asset`/`$ref`/`$ts` values, atomic write operators, filters, collection-group queries, opt-in `indexedFields` equality indexes, the query scan limits of 5000 documents and 16 MiB (`SCAN_LIMIT_EXCEEDED`), and idempotent writes.
 - [Auth, Agents, Sessions & Rules](docs/auth-and-sessions.md): Authenticate via delegated OIDC/JWKS or agent OAuth 2.1, manage `AgentSession`s (`0..N` human participants), and write Security Rules (default: every org member reads everything; owners/developers write) using `request.auth.token.flamingo` identity and `resource.flamingo` metadata.
 - [Assets (Object Storage)](docs/assets.md): Upload binary files (up to 5 GiB) via a 2-phase upload intent (one PUT, or Worker-signed parts for a file over 32 MiB that cannot go straight to R2) or `<1MB` single-step upload, bind `$asset` tokens to records, and read auto-expanded download URLs (Worker-signed, never presigned, for databases encrypted with the organization's key, whose files are stored under per-file keys).
 - [Realtime LiveQuery](docs/realtime.md): Subscribe over WebSockets for `create`, `update`, `delete`, `enter`, and `leave` events with initial snapshots and token refresh.

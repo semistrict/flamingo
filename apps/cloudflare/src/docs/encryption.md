@@ -70,7 +70,7 @@ A database whose data key the platform key wraps stores its record data and file
 
 ### Queries work the same
 
-Encryption happens inside each database: a query decodes each candidate document, filters, checks Security Rules and sorts exactly as in any database, with the same results, limits (the [5,000-document scan cap](/docs/data-model)), `explain` output and errors. Equality filters on `indexedFields` are served from the hashed index as before.
+Encryption happens inside each database: a query decodes each candidate document, filters, checks Security Rules and sorts exactly as in any database, with the same results, limits (the [scan limits](/docs/data-model) of 5,000 documents and 16 MiB, measured on the documents as stored), `explain` output and errors. Equality filters on `indexedFields` are served from the hashed index as before.
 
 The one exception is full-text search, below. **Vector search keeps working**: vectors are decrypted and scored inside the database.
 
