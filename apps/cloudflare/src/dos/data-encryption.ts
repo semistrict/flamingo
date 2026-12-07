@@ -38,6 +38,11 @@ interface MigrationCursor {
 const MIGRATION_BATCH_ROWS = 250;
 /** …and stops early once it has rewritten this much text. */
 const MIGRATION_BATCH_BYTES = 4 * 1024 * 1024;
+/**
+ * Rows are read this many at a time, so the byte budget is checked before much more is in memory:
+ * one row can hold a document of the largest allowed size.
+ */
+const MIGRATION_READ_ROWS = 4;
 
 /**
  * What a checkpoint records about the database's encryption at its bookmark: `plain` (not
@@ -220,7 +225,7 @@ export class DataEncryption {
       let bytes = 0;
       while (cursor.table < ENCRYPTED_TABLES.length && rows < MIGRATION_BATCH_ROWS && bytes < MIGRATION_BATCH_BYTES) {
         const { table, rowKey, columns } = ENCRYPTED_TABLES[cursor.table]!;
-        const want = MIGRATION_BATCH_ROWS - rows;
+        const want = Math.min(MIGRATION_READ_ROWS, MIGRATION_BATCH_ROWS - rows);
         const batch = this.#sql
           .exec<Record<string, SqlStorageValue>>(
             `SELECT rowid AS _rowid, ${[...rowKey, ...columns].join(", ")} FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`,
