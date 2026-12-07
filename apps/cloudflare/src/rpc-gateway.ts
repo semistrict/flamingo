@@ -5,8 +5,8 @@ import {
   extensionCollectionFor,
   extensionIdFromPath,
   FlamingoError,
+  hasScope,
   isExtensionPath,
-  toFlamingoError,
   type ActiveRulesBundle,
   type AgentSessionRecord,
   type AssetIntentRequest,
@@ -67,18 +67,9 @@ import { absolutizeAssetUrls } from "./asset-urls.ts";
 import { auditActorFromAuth, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import type { FlamingoSession } from "./bouncer.ts";
 import { currentSiteAuth, resolveSitePreviewCookie, siteViewerAuth } from "./sites/viewer.ts";
-import { hasScope } from "./sites/apis.ts";
+import { rpcGuard } from "./rpc-errors.ts";
 import { listEffectiveExtensions } from "./extensions.ts";
 
-/** Serialize FlamingoError into Error.message so Cap'n Web preserves canonical error envelopes across the wire. */
-async function rpcGuard<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (err) {
-    const flg = toFlamingoError(err);
-    throw new Error(JSON.stringify(flg.toEnvelope()));
-  }
-}
 
 export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminRpcApi {
   constructor(

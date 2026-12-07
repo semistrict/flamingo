@@ -21,6 +21,9 @@ import {
   RESERVED_PAGES_COLLECTION,
   RESTORE_WINDOW_DAYS,
   RulesTestInputSchema,
+  BindingDefinitionSchema,
+  BindingNameSchema,
+  CodeSourceSchema,
   VectorSearchSchema,
 } from "@flamingo/protocol";
 import { assertScopes, defineCommand } from "./command.ts";
@@ -1459,6 +1462,81 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
+    name: "code_execute",
+    title: "Execute Code Against a Database",
+    description: [
+      "Run one JavaScript module against a database, as yourself, in a fresh isolate with no network: `code` is `export default async function (env) { ... }` and its return value (JSON) is the result; `console.*` output comes back as `logs`.",
+      "`env.DB` is the database (`get`, `query`, `create`, `update`, `delete`, `batch`; every call checked by Security Rules as you). Every other `env` entry is a stored binding (`flamingo:bindings`) you may use: call its methods, `await env.Billing.charge(...)`; it runs as you, in its own isolate, and rules may let it do more than you can.",
+      "Plain `fetch(url)` reaches only outside APIs installed in flamingo:apis. Use this to do a task in one step (many reads, writes and binding calls) instead of one call each.",
+      "IMPORTANT: `env` entries do NOT implement any API you know. Call code_describe first (and `code_describe({ name })` for an entry's TypeScript types); do not guess or enumerate them from code.",
+    ].join(" "),
+    requiredScopes: ["data:read"],
+    input: z.object({
+      databaseId,
+      code: CodeSourceSchema.describe("One ES module: export default async function (env) { ... }."),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: (backend, auth, input) => backend.codeExecute(auth, input),
+  }),
+
+  defineCommand({
+    name: "code_describe",
+    title: "Describe a Database's env",
+    description:
+      "List what `env` holds for you in code_execute (`DB`, and each stored binding `allow invoke` admits you to, with its description and methods), or pass `name` for one entry in full: its TypeScript declarations (always for `DB`; a binding's own `types`), and a binding's source when you may read it.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      databaseId,
+      name: z.string().min(1).optional().describe("One env entry (e.g. 'DB' or a binding's name)."),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.codeDescribe(auth, input),
+  }),
+
+  defineCommand({
+    name: "bindings_manage",
+    title: "Manage Stored Bindings",
+    description: [
+      "Manage a database's stored bindings (`flamingo:bindings`): each becomes `env.<name>` in code_execute code (and in other bindings), its methods running in their own isolate as the caller, with `request.auth.token.flamingo.binding` set so Security Rules can grant it what callers lack; who may use it is `allow invoke` on `/flamingo:bindings/{name}` (by default owners and developers). List them with code_describe.",
+      "`get` (`data:read`) — one binding's document, source included;",
+      "`install` (`db:manage`) — install or replace binding `name` (a letter, then letters, digits or '_'; not 'DB') with `binding`: `description`, `source` (one ES module whose default export is a class; its methods, except `_private` ones, are the API, and `this.env` is the same kind of env), optional `types` (TypeScript declarations shown by code_describe);",
+      "`remove` (`db:manage`) — uninstall binding `name`.",
+    ].join(" "),
+    requiredScopes: [["data:read", "db:manage"]],
+    authorize: async (_backend, auth, rawInput) => {
+      const action = peekStringField(rawInput, "action");
+      if (action === "get") {
+        assertScopes(auth, "bindings_manage", ["data:read"]);
+      } else if (action === "install" || action === "remove") {
+        assertScopes(auth, "bindings_manage", ["db:manage"]);
+      }
+    },
+    input: z
+      .object({
+        databaseId,
+        action: z.enum(["get", "install", "remove"]).describe("Binding operation."),
+        name: BindingNameSchema.describe("The binding's name: its document ID in flamingo:bindings and its name in env."),
+        binding: BindingDefinitionSchema.optional().describe("For install: the binding's definition."),
+      })
+      .superRefine((input, ctx) => {
+        if (input.action === "install" && !input.binding) {
+          ctx.addIssue({ code: "custom", path: ["binding"], message: "binding is required for action='install'." });
+        }
+      }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    run: (backend, auth, input): Promise<unknown> => {
+      switch (input.action) {
+        case "get":
+          return backend.bindingsGet(auth, { databaseId: input.databaseId, name: input.name });
+        case "install":
+          return backend.bindingsInstall(auth, { databaseId: input.databaseId, name: input.name, binding: input.binding! });
+        case "remove":
+          return backend.bindingsRemove(auth, { databaseId: input.databaseId, name: input.name });
+      }
+    },
+  }),
+
+  defineCommand({
     name: "extensions_manage",
     title: "Manage Site Extensions",
     description: [
@@ -1537,7 +1615,7 @@ export const FLAMINGO_COMMANDS = [
     name: "docs_get",
     title: "Read Flamingo Docs",
     description:
-      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, templates, backing-end-user-agents, mcp, cli, auth-and-permissions, hosted-sites, data-model, assets, realtime, logs, client-sdk, page-apis, errors).",
+      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, templates, backing-end-user-agents, mcp, cli, auth-and-permissions, hosted-sites, data-model, assets, realtime, logs, client-sdk, page-apis, code, errors).",
     requiredScopes: [],
     input: z.object({
       slug: z.enum([
@@ -1556,6 +1634,7 @@ export const FLAMINGO_COMMANDS = [
         "logs",
         "client-sdk",
         "page-apis",
+        "code",
         "errors",
       ]),
     }),

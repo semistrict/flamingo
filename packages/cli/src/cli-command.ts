@@ -47,6 +47,7 @@ export type CliCommandCategory =
   | "Records"
   | "Security Rules & Indexes"
   | "Outside APIs & Secrets"
+  | "Code & Bindings"
   | "Orgs, Databases & Sessions";
 
 /** What a running command can use. */

@@ -15,6 +15,7 @@ import clientSdkMd from "./docs/client-sdk.md?raw";
 import errorsMd from "./docs/errors.md?raw";
 import templatesMd from "./docs/templates.md?raw";
 import pageApisMd from "./docs/page-apis.md?raw";
+import codeMd from "./docs/code.md?raw";
 import cliMd from "./docs/cli.md?raw";
 import privacyMd from "./docs/privacy.md?raw";
 
@@ -114,6 +115,14 @@ export const DOC_PAGES: readonly DocPage[] = [
     description:
       "Let pages call GitHub, Slack, Google or any API with site.fetch(): install keys as write-only $secret values, or let Flamingo run OAuth for each viewer.",
     markdown: pageApisMd,
+  },
+  {
+    slug: "code",
+    title: "Code & Stored Bindings (code_execute)",
+    section: "Core Building Blocks",
+    description:
+      "Run JavaScript against a database with code_execute, as yourself, with env.DB, env.CALLER and the database's stored bindings (flamingo:bindings) as env.NAME objects whose methods Security Rules can grant more than their callers.",
+    markdown: codeMd,
   },
   {
     slug: "data-model",

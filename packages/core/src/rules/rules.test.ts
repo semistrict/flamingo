@@ -87,6 +87,15 @@ const stripPos = (value: unknown): unknown =>
 
 /* ----------------------------- Parser & JSON AST ----------------------------- */
 
+describe("request.auth.token.flamingo.binding", () => {
+  it("names the stored binding acting for the caller (null otherwise)", () => {
+    const viaBinding = { ...member("usr_alice"), bindingId: "Votes" };
+    expect(check(`request.auth.token.flamingo.binding == "Votes"`, { auth: viaBinding })).toBe(true);
+    expect(check(`request.auth.token.flamingo.binding == "Votes"`)).toBe(false);
+    expect(check(`request.auth.token.flamingo.binding == null`)).toBe(true);
+  });
+});
+
 describe("rules parser", () => {
   it("parses the rules language into a JSON AST with source positions", () => {
     const ast = parseRules(`match /users/{userId} {

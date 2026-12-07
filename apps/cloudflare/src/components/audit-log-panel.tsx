@@ -54,6 +54,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "pages.delete": "Deleted page",
   "apis.install": "Installed API",
   "apis.remove": "Removed API",
+  "bindings.install": "Installed binding",
+  "bindings.remove": "Removed binding",
 };
 
 const ORG_FILTER_ACTIONS: AuditAction[] = [
@@ -83,6 +85,8 @@ const DB_FILTER_ACTIONS: AuditAction[] = [
   "pages.delete",
   "apis.install",
   "apis.remove",
+  "bindings.install",
+  "bindings.remove",
   "rules.apply",
   "extension.install",
   "extension.remove",
@@ -99,6 +103,7 @@ function actionTone(action: AuditAction): string {
     action.endsWith(".create") ||
     action === "pages.publish" ||
     action === "apis.install" ||
+    action === "bindings.install" ||
     action === "extension.install" ||
     action === "agent.register"
   ) {

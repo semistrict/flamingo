@@ -2,6 +2,7 @@ import {
   API_CONNECTED_MESSAGE,
   doNames,
   FlamingoError,
+  hasScope,
   toFlamingoError,
   type AuthContext,
   type PageApiStatus,
@@ -155,14 +156,6 @@ function assertConnectScope(auth: AuthContext): void {
       details: { requiredScope: "data:write" },
     });
   }
-}
-
-/**
- * Whether a caller's credential carries a scope. Session viewers hold `*`; a restricted token
- * stays restricted whatever its principal's roles.
- */
-export function hasScope(auth: AuthContext, scope: string): boolean {
-  return auth.scopes.includes("*") || auth.scopes.includes(scope);
 }
 
 async function listApis(

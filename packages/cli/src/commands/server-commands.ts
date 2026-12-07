@@ -30,6 +30,8 @@ const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   rules: "Security Rules & Indexes",
   assets: "Assets",
   apis: "Outside APIs & Secrets",
+  code: "Code & Bindings",
+  bindings: "Code & Bindings",
   pages: "Hosted Sites (flamingo:pages)",
   extensions: "Hosted Sites (flamingo:pages)",
   docs: "Docs & Agent Skills (Offline)",

@@ -7,6 +7,8 @@ import {
   MAX_PROXY_ASSET_BYTES,
   MAX_QUERY_LIMIT,
   RESERVED_APIS_COLLECTION,
+  RESERVED_BINDINGS_COLLECTION,
+  parseBindingDefinition,
   resolveOrgTheme,
   type AuditSource,
   type AuthContext,
@@ -37,6 +39,7 @@ import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "./sites/apis.ts";
 import { PreviewBrowserService } from "./sites/browser-session.ts";
 import { previewPage } from "./sites/preview.ts";
 import { secretRequestUrl } from "./sites/secret-requests.ts";
+import { databaseCodeRunner } from "./code/service.ts";
 
 const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
 
@@ -327,6 +330,49 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       );
       const { text, truncated } = await readBoundedText(res, MAX_API_FETCH_BODY_BYTES);
       return { status: res.status, headers: Object.fromEntries(res.headers), body: text, truncated };
+    },
+    codeExecute: (auth, input) => {
+      assertDatabaseGrant(auth, input.databaseId);
+      return databaseCodeRunner(env, origin, { orgId: auth.orgId, databaseId: input.databaseId }).execute(auth, input.code);
+    },
+    codeDescribe: (auth, input) => {
+      assertDatabaseGrant(auth, input.databaseId);
+      return databaseCodeRunner(env, origin, { orgId: auth.orgId, databaseId: input.databaseId }).describe(auth, input.name);
+    },
+    bindingsGet: async (auth, input) => {
+      const record = (await dbStub(auth, input.databaseId).getRecord(
+        auth,
+        `${RESERVED_BINDINGS_COLLECTION}/${input.name}`,
+      )) as RecordEnvelope | null;
+      if (!record) {
+        throw new FlamingoError("NOT_FOUND", `This database has no binding '${input.name}'.`, {
+          hint: "List what env holds with code_describe({ databaseId }).",
+        });
+      }
+      return { name: record.id, path: record.path, version: record.version, updatedAt: record.updatedAt, binding: record.data };
+    },
+    bindingsInstall: async (auth, input) => {
+      const db = dbStub(auth, input.databaseId);
+      const path = `${RESERVED_BINDINGS_COLLECTION}/${input.name}`;
+      const data: Record<string, unknown> = parseBindingDefinition(input.name, input.binding);
+      const existing = (await db.getRecord(auth, path)) as RecordEnvelope | null;
+      const record = (existing
+        ? await db.updateRecord(auth, path, {
+            // Replace the definition: drop fields the new one omits (e.g. removed types).
+            ...Object.fromEntries(Object.keys(existing.data).map((k) => [k, { $unset: true }])),
+            ...data,
+          })
+        : await db.createRecord(auth, RESERVED_BINDINGS_COLLECTION, data, { id: input.name })) as RecordEnvelope;
+      return {
+        name: record.id,
+        path: record.path,
+        version: record.version,
+        next: `Use it as env.${record.id} in code_execute; let others use it with \`allow invoke\` on /flamingo:bindings/${record.id} in Security Rules.`,
+      };
+    },
+    bindingsRemove: async (auth, input) => {
+      const res = await dbStub(auth, input.databaseId).deleteRecord(auth, `${RESERVED_BINDINGS_COLLECTION}/${input.name}`);
+      return { deleted: res.deleted, path: res.path };
     },
     secretsRequest: async (auth, input) => {
       const request = await dbStub(auth, input.databaseId).createSecretRequest(auth, {

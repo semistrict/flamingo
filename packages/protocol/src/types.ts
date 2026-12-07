@@ -322,6 +322,11 @@ export interface AuthContext {
   actorAgent?: ActorAgentContext | null;
   /** Non-null when this request originates from an attenuated sandboxed extension capability. */
   extensionId?: string | null;
+  /**
+   * Non-null while a stored binding (`flamingo:bindings/<bindingId>`) runs on this caller's behalf:
+   * Security Rules see it as `request.auth.token.flamingo.binding`. Only the code runner sets it.
+   */
+  bindingId?: string | null;
   session: Pick<AgentSessionRecord, "id" | "agentId" | "participants" | "status"> | null;
   claims: Record<string, unknown>;
   scopes: string[];
@@ -864,6 +869,8 @@ export const USAGE_METRICS = [
   "asset.egress_ops",
   "mcp.tool_call",
   "api.call",
+  "code.execute",
+  "binding.call",
 ] as const;
 
 export type UsageMetric = (typeof USAGE_METRICS)[number];
@@ -951,6 +958,8 @@ export const AUDIT_ACTIONS = [
   "pages.delete",
   "apis.install",
   "apis.remove",
+  "bindings.install",
+  "bindings.remove",
 ] as const;
 
 export const AuditActionSchema = z.enum(AUDIT_ACTIONS);
@@ -968,6 +977,7 @@ export const AUDIT_RESOURCE_TYPES = [
   "checkpoint",
   "page",
   "api",
+  "binding",
 ] as const;
 export const AuditResourceTypeSchema = z.enum(AUDIT_RESOURCE_TYPES);
 export type AuditResourceType = z.infer<typeof AuditResourceTypeSchema>;

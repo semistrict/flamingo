@@ -5,6 +5,7 @@ import {
   FLAMINGO_MCP_SCOPES,
   FlamingoError,
   toFlamingoError,
+  hasScope,
   MAX_PROXY_ASSET_BYTES,
   OrgThemeInputSchema,
   resolveOrgTheme,
@@ -60,7 +61,7 @@ import { commandNamed, runCommand, type FlamingoCommand } from "@flamingo/comman
 import { cloneDatabase } from "./copies.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { renderInstallScript } from "./install-script.ts";
-import { handleApiRequest, hasScope } from "./sites/apis.ts";
+import { handleApiRequest } from "./sites/apis.ts";
 import { handleBundleRequest } from "./sites/bundles.ts";
 import { handleFontsRequest } from "./sites/fonts.ts";
 import { handleNpmRequest } from "./sites/npm.ts";

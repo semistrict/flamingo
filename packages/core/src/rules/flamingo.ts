@@ -65,6 +65,16 @@ export function isDatabaseDeveloper(auth: AuthContext): boolean {
   return roles.has("admin") || roles.has("owner") || roles.has("developer");
 }
 
+/** The caller's display name from its verified claims (`name`, `preferred_username` or `email`), or `null`. */
+export function authDisplayName(auth: Pick<AuthContext, "claims">): string | null {
+  return (
+    (typeof auth.claims.name === "string" && auth.claims.name.trim()) ||
+    (typeof auth.claims.preferred_username === "string" && auth.claims.preferred_username.trim()) ||
+    (typeof auth.claims.email === "string" && auth.claims.email.trim()) ||
+    null
+  );
+}
+
 /**
  * `request.auth`: `{ uid, token: { ...verifiedClaims, flamingo: { principal_type, org_id, org_member, roles, agent, session } } }`
  * for signed-in organization members (`null` otherwise, though non-members are denied before rules run).
@@ -72,11 +82,7 @@ export function isDatabaseDeveloper(auth: AuthContext): boolean {
  */
 export function authToRulesValue(auth: AuthContext): RulesValue {
   if (!isAuthenticatedOrgMember(auth)) return null;
-  const claimName =
-    (typeof auth.claims.name === "string" && auth.claims.name.trim()) ||
-    (typeof auth.claims.preferred_username === "string" && auth.claims.preferred_username.trim()) ||
-    (typeof auth.claims.email === "string" && auth.claims.email.trim()) ||
-    null;
+  const claimName = authDisplayName(auth);
   const agentName = auth.agent?.name ?? null;
   const actorAgent = auth.actorAgent
     ? {
@@ -100,6 +106,7 @@ export function authToRulesValue(auth: AuthContext): RulesValue {
     roles: getEffectiveRoles(auth),
     is_developer: isDatabaseDeveloper(auth),
     extension: auth.extensionId ?? null,
+    binding: auth.bindingId ?? null,
     display_name: claimName,
     agent: auth.agent
       ? RulesMap.of({

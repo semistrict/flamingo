@@ -92,6 +92,13 @@ const DOC_MANIFEST: readonly Omit<EmbeddedDocEntry, "markdown">[] = [
       "Let pages call GitHub, Slack, Google or any API with site.fetch(): install keys as write-only $secret values, or let Flamingo run OAuth for each viewer.",
   },
   {
+    slug: "code",
+    title: "Code & Stored Bindings (code_execute)",
+    section: "Core Building Blocks",
+    description:
+      "Run JavaScript against a database with code_execute, as yourself, with env.DB, env.CALLER and the database's stored bindings (flamingo:bindings) as env.NAME objects whose methods Security Rules can grant more than their callers.",
+  },
+  {
     slug: "data-model",
     title: "Data, Nested Collections & Queries",
     section: "Core Building Blocks",

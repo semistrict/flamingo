@@ -83,6 +83,7 @@ A query is checked as a whole — including collection-group queries, subtree (`
 | `request.auth.token.flamingo.actor_agent` | `null` for direct human actions, or `{ id, name, handle, kind, named }` when acting through a coding/MCP agent (`--agent` / `X-Flamingo-Agent-Name`) or headless agent |
 | `request.auth.token.flamingo.session` | `null`, or the bound session `{ id, agent_id, participants, status }` |
 | `request.auth.token.flamingo.extension` | `null`, or the extension ID when the request comes from a sandboxed site extension |
+| `request.auth.token.flamingo.binding` | `null`, or the name of the [stored binding](code.md) making the request on the caller's behalf |
 | `resource.data` | The stored document (`resource` is `null` if it does not exist) |
 | `resource.flamingo` | Server-stamped, unforgeable metadata: `owner_id` (creator), `session_id`, `version`, `create_time`, `update_time` |
 | `request.resource.data` | The document as it will be after a `create` / `update` |
@@ -145,6 +146,8 @@ match /mod:notes/{noteId} {
 | Hide sensitive fields | Rules allow or deny whole documents, so move secret fields into a separate collection and leave it out of the global rule. For values nobody should read back (API keys), use a write-only `$secret` field |
 | Keep one collection more private than the organization | Narrow the global rule (`isOrgMember() && document[0] != 'mod:notes'`) and grant access in that collection's own `match` |
 | Let members' pages call an outside API | `match /flamingo:apis/{api} { allow invoke: if request.auth.token.flamingo.org_member == true; }` |
+| Let members use a stored binding in their code | `match /flamingo:bindings/{binding} { allow invoke: if request.auth.token.flamingo.org_member == true && binding == 'Votes'; }` |
+| Allow a write only through a binding | `allow update: if request.auth.token.flamingo.binding == 'Votes';` |
 
 ---
 

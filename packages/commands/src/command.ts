@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { FlamingoError, type AuthContext } from "@flamingo/protocol";
+import { FlamingoError, hasScope, type AuthContext } from "@flamingo/protocol";
 import type { FlamingoBackend } from "./backend.ts";
 
 /** A scope a command needs: one scope, or any one of several. */
@@ -52,10 +52,7 @@ export function defineCommand<const TName extends string, TInput extends z.ZodOb
   return command;
 }
 
-/** Whether the credential carries a scope; a restricted token stays restricted whatever its principal's roles. */
-export function hasScope(auth: Pick<AuthContext, "scopes">, scope: string): boolean {
-  return auth.scopes.includes("*") || auth.scopes.includes(scope);
-}
+export { hasScope };
 
 /** Whether the caller's scopes let it run `command` (its roles are checked when it runs). */
 export function isCommandPermitted(

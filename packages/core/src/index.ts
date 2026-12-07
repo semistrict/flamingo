@@ -11,3 +11,4 @@ export * from "./secrets.ts";
 export * from "./keys.ts";
 export * from "./html-lint.ts";
 export * from "./tar.ts";
+export * from "./code/index.ts";

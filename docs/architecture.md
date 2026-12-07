@@ -94,9 +94,27 @@ Purpose subkeys: secrets · records (content columns) · index (keyed hashes) ·
 
 ## Runtime-Agnostic Adapter Seams (`@flamingo/core`)
 
-All business logic lives in `@flamingo/core` behind four narrow interfaces so a future self-hosted Node + Postgres (+ optional Redis) runtime (`apps/server-node`) reuses the exact same engine:
+All business logic lives in `@flamingo/core` behind five narrow interfaces so a future self-hosted Node + Postgres (+ optional Redis) runtime (`apps/server-node`) reuses the exact same engine:
 
 - `StorageAdapter`: Transactional document/index/ref/asset/idempotency store (DO SQLite in v1; Postgres RLS + JSONB later).
 - `RealtimeBus`: Mutation fan-out (`(before, after)` envelopes) to LiveQuery matchers (in-DO hibernating WS hub in v1; `EventEmitter` / Postgres `LISTEN/NOTIFY` / optional Redis Pub/Sub later).
 - `AssetStore`: `head()`, `get()` (range and conditional), `put()`, `create()`, `delete()` and multipart uploads (`createMultipartUpload()`, `uploadPart()` with the object's key on every part, `completeMultipartUpload()`, `abortMultipartUpload()`) of a `StoredObjectRef`, whose `encryption` (the object's customer-supplied key; explicitly `null` only to read a legacy plaintext object) every call must state. It hands out no URL to storage: objects are served through the runtime (R2 binding in v1; S3/MinIO with SSE-C later).
 - `MeterSink`: Durable batch ingestion of `UsageEvent[]` (`DatabaseDO → OrgDO` RPC in v1; Postgres/Stripe/OpenMeter/Lago later).
+- `CodeRuntime` (`packages/core/src/code/runtime.ts`): runs `code_execute` modules and stored bindings' methods in a sandbox, with `env` backed by a per-run `CodeHost` (Dynamic Worker Loader isolates in v1, `apps/cloudflare/src/code/`; another isolate sandbox later). See [Code & Stored Bindings](#code--stored-bindings).
+
+## Code & Stored Bindings
+
+Agents work with a database by writing code (`code_execute`), whose `env` holds `DB` (the database as the caller), `CALLER` (who that is) and the database's stored bindings (`flamingo:bindings`) as `env.<NAME>`.
+
+A stored binding is a document (description, source exporting a class, optional TypeScript `types`), so it is encrypted, versioned, checkpointed, copied with templates and audited like any document. Writes to the collection need an owner or developer, and `DatabaseDO.prepareDocumentWrite` re-validates the definition and loads the module once (`CodeRuntime.inspect`: a class with at least one method) before saving.
+
+Code never runs inside `DatabaseDO` or the Worker's own isolate. The Worker runs it (`databaseCodeRunner`, `apps/cloudflare/src/code/service.ts`) with `CodeRunner` (`@flamingo/core`):
+
+1. `DatabaseDO.prepareCodeExecution` authorizes a run (`data:read`, quota), counts one `code.execute`, and returns the hydrated caller and the bindings `allow invoke` admits it to: those are the run's `env`.
+2. The module runs in a fresh isolate (`LOADER.load`, `globalOutbound: null`, no bindings, `disallow_importable_env`, a CPU limit). The harness (`harness.js`) builds `env` from a per-run `RpcTarget` passed as an argument: `env.DB` methods and a proxy per binding (`env.NAME.method(...args)` → `callBinding`). The host stops working when the run returns or times out.
+3. `env.DB` calls are ordinary `DatabaseDO` RPCs as the caller, checked by Security Rules, after `CodeRunner` checks the credential's scopes (`data:read` / `data:write`). Results are copied into plain data before they cross into the isolate (`plainResult`): passing a Workers RPC result object along keeps its call open.
+4. `env.NAME.method()` asks `DatabaseDO.prepareBindingCall` (the binding exists, `allow invoke` admits whoever calls, quota; one `binding.call`), then calls the method on a fresh instance of the binding's class in its own isolate: `LOADER.get("flamingo-code:<org>/<db>:<sha256(source, limits)>")`, reused per binding version within one database and never across databases. Its `env.DB` acts as the same caller with `bindingId` set, which Security Rules see as `request.auth.token.flamingo.binding`, so rules can grant a binding writes its callers lack. Bindings call bindings at most 8 deep.
+5. `fetch()` in code and bindings reaches only `flamingo:apis` (`callInstalledApi`), as the caller.
+6. Console output and failures go to the database log (`source: 'code'`); the caller's own code's output also comes back in the result.
+
+Bindings are reached only from code, never registered as MCP tools of their own, so the `/mcp` tool list stays constant whatever the databases hold.
