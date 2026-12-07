@@ -555,19 +555,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       });
       // Range filters are never index-served.
       expect((await rejection(query({ n: { $gte: 0 } }))).code).toBe("SCAN_LIMIT_EXCEEDED");
-
-      // Entries from an older index format are never trusted: queries scan until an alarm rebuilds them.
-      await runInDurableObject(dbStub, (_instance, state) => {
-        state.storage.sql.exec("UPDATE _meta SET v = '2' WHERE k = 'index_format'");
-      });
-      // Over the scan cap meanwhile, a query the index will serve is told to retry, not to declare an index.
-      expect(await rejection(query({ status: "rare" }))).toMatchObject({
-        code: "INDEX_REBUILDING",
-        retryable: true,
-        details: { indexUsed: "collection_scan" },
-      });
-      await untilIndexServes();
-      expect((await query({ status: "rare" })).explain?.indexUsed).toBe("idx_entries_col_field(status)");
+      // (Entries from an older index format, and `INDEX_REBUILDING` over the cap: indexes.test.ts, scan-budget.test.ts.)
     } finally {
       globalThis.fetch = origFetch;
     }

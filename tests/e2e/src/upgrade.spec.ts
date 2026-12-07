@@ -33,7 +33,7 @@ import { WorkerProcess } from "./support/worker-process.ts";
  * done its rules show the full-text entry marked, search works, files and pages are served, new
  * work succeeds, and the plaintext checkpoint cannot be restored.
  *
- * The previous version: `FLAMINGO_E2E_OLD_REF` (default `origin/main`), see `support/old-version.ts`.
+ * The previous version: the last one that stored plaintext, see `support/old-version.ts`.
  */
 
 /** Enough rows that re-encryption takes many alarm runs (at most 250 rows each), so the test sees it in progress. */

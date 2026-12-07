@@ -4,17 +4,15 @@ import path from "node:path";
 import { buildWorker, REPO_DIR, run } from "./worker-process.ts";
 
 /**
- * The version of Flamingo before this checkout's, built in a `git worktree` of its own in a
- * temporary directory, for the upgrade test:
- * - `FLAMINGO_E2E_OLD_REF` names it (default `origin/main`, fetched first; if that cannot be
- *   resolved, the merge base this work started from, {@link FALLBACK_REF}).
+ * The last version of Flamingo that stored data in plaintext, built in a `git worktree` of its
+ * own in a temporary directory, for the upgrade test:
+ * - {@link LAST_PLAINTEXT_COMMIT} unless `FLAMINGO_E2E_OLD_REF` names another commit.
  * - The worktree is removed afterwards, unless `FLAMINGO_E2E_KEEP_OLD_BUILD=1` keeps it (and a
  *   later run with the same commit reuses its build).
  */
 
-const DEFAULT_REF = "origin/main";
-/** Where the encryption work branched from main. */
-export const FALLBACK_REF = "52c0dc1";
+/** `main` right before every database started encrypting its data (an ancestor of this checkout). */
+export const LAST_PLAINTEXT_COMMIT = "0b9528cca4bb900c3b129847cd4ccf5bb8be4c70";
 const BUILT_MARKER = ".flamingo-e2e-built";
 
 export interface OldVersion {
@@ -33,17 +31,9 @@ async function resolveCommit(ref: string, logFile: string): Promise<string | nul
 }
 
 export async function prepareOldVersion(logFile: string): Promise<OldVersion> {
-  const requested = process.env.FLAMINGO_E2E_OLD_REF;
-  let ref = requested ?? DEFAULT_REF;
-  if (!requested) {
-    await run("git", ["fetch", "origin", "main"], { cwd: REPO_DIR, logFile }).catch(() => undefined);
-  }
-  let sha = await resolveCommit(ref, logFile);
-  if (!sha && !requested) {
-    ref = FALLBACK_REF;
-    sha = await resolveCommit(ref, logFile);
-  }
-  if (!sha) throw new Error(`Cannot resolve the previous version's git ref '${ref}' (see ${logFile}).`);
+  const ref = process.env.FLAMINGO_E2E_OLD_REF ?? LAST_PLAINTEXT_COMMIT;
+  const sha = await resolveCommit(ref, logFile);
+  if (!sha) throw new Error(`Cannot resolve the old version's git ref '${ref}' (see ${logFile}).`);
 
   const keep = process.env.FLAMINGO_E2E_KEEP_OLD_BUILD === "1";
   const dir = path.join(os.tmpdir(), `flamingo-e2e-old-${sha.slice(0, 12)}`);

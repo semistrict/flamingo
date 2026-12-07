@@ -4,7 +4,7 @@ import { DEFAULT_QUERY_LIMIT, type QueryRequest, type QueryResponse, type Record
 import { DEFAULT_RULES_SOURCE } from "@flamingo/core";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
-import { type DbStub, rejection, runAlarm, setupOrg } from "./encryption-helpers.ts";
+import { type DbStub, drainAlarms, dueTasks, holdAlarms, rejection, runAlarm, setupOrg } from "./encryption-helpers.ts";
 
 /**
  * Index maintenance: a stale index (new field settings, a new index format, a database that
@@ -87,6 +87,29 @@ describe("index maintenance", () => {
       ids: ["fresh", "o00000", "o05999"],
       indexUsed: "idx_entries_col_field(status)",
     });
+  });
+
+  it("scans instead of trusting entries from an older index format, until an alarm rebuilds them", async () => {
+    const org = await setupOrg("old-format");
+    const { dbStub } = await org.createDatabase("orders");
+    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, indexedFields: [{ match: "orders/{orderId}", fields: ["status"] }] });
+    await dbStub.createRecord(org.owner, "orders", { status: "rare" }, { id: "a" });
+    await dbStub.createRecord(org.owner, "orders", { status: "common" }, { id: "b" });
+    const rare = async () => {
+      const res = (await dbStub.queryRecords(org.owner, q({ collection: "orders", where: { status: "rare" }, explain: true }))) as QueryResponse;
+      return { ids: res.records.map((r) => r.id), indexUsed: res.explain?.indexUsed };
+    };
+    expect(await rare()).toEqual({ ids: ["a"], indexUsed: "idx_entries_col_field(status)" });
+
+    // The test runs the alarm (the runtime would run a rebuild set for "now" on its own, at any moment).
+    await holdAlarms(dbStub);
+    await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("UPDATE _meta SET v = '2' WHERE k = 'index_format'"));
+    // The same answer, from the documents themselves; the query is what schedules the rebuild.
+    expect(await rare()).toEqual({ ids: ["a"], indexUsed: "collection_scan" });
+    expect(await dueTasks(dbStub)).toContain("reindex");
+    await drainAlarms(dbStub);
+    expect(await indexState(dbStub)).toEqual({ index_format: expect.not.stringMatching(/^2$/) });
+    expect(await rare()).toEqual({ ids: ["a"], indexUsed: "idx_entries_col_field(status)" });
   });
 
   it("never answers full-text or vector queries from a stale index", async () => {

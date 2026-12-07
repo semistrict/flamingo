@@ -34,16 +34,16 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 | `full-text-search.spec.ts` | Only `unencrypted: true` entries are accepted and searchable; uncovered searches fail with `INVALID_QUERY` |
 | `files.spec.ts` | Single-`PUT` and multipart uploads (a real > 32 MiB file), `Range` downloads, abort, `@flamingo/client` uploads |
 | `customer-managed-key.spec.ts` | A customer KMS key (fake STS/KMS over HTTP) wraps and rewraps databases; revocation and recovery; removal |
-| `upgrade.spec.ts` | A database the previous version populated re-encrypts itself (alarm-driven, across a Worker crash) and keeps working |
+| `upgrade.spec.ts` | A database populated by the last version that stored plaintext re-encrypts itself (alarm-driven, across a Worker crash) and keeps working |
 
 ## The upgrade test
 
-`upgrade.spec.ts` builds the previous version in a temporary `git worktree` (installs and builds
+`upgrade.spec.ts` builds the last version that stored plaintext in a temporary `git worktree` (installs and builds
 it there: a few minutes), populates a database through that Worker, then serves this checkout's
 build over the same state directory.
 
-- `FLAMINGO_E2E_OLD_REF`: the previous version (default `origin/main`, fetched first; if that cannot
-  be resolved, `52c0dc1`, where the encryption work started).
+- `FLAMINGO_E2E_OLD_REF`: the old version (default: the last commit that stored data in plaintext,
+  `LAST_PLAINTEXT_COMMIT` in `src/support/old-version.ts`).
 - `FLAMINGO_E2E_KEEP_OLD_BUILD=1`: keep the worktree and its build, and reuse it on the next run for
   the same commit.
 
