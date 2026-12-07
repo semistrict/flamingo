@@ -6807,6 +6807,13 @@ export class DatabaseDO extends DurableObject<Env> {
         ),
       );
     }
+    if (!preAuth.scopes.includes("*") && !preAuth.scopes.includes("data:read")) {
+      return jsonError(
+        new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'data:read' scope.", {
+          details: { requiredScope: "data:read" },
+        }),
+      );
+    }
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
@@ -6861,6 +6868,11 @@ export class DatabaseDO extends DurableObject<Env> {
           );
         }
         assertDatabaseGrant(freshAuth, meta.databaseId);
+        if (!freshAuth.scopes.includes("*") && !freshAuth.scopes.includes("data:read")) {
+          throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'data:read' scope.", {
+            details: { requiredScope: "data:read" },
+          });
+        }
         const existingAuth = this.socketAuth(attachment);
         if (existingAuth && existingAuth.uid !== freshAuth.uid) {
           // Changing principal on a live socket must never inherit the prior caller's subscriptions.

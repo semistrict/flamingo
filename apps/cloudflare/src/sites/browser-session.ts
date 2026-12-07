@@ -67,7 +67,11 @@ import type {
   PreviewRuntimeResult,
   PreviewRuntimeSnapshotOutput,
 } from "./browser-session-types.ts";
-import { MAX_PREVIEW_DRAFT_HTML_BYTES, MAX_TABS_PER_PREVIEW_SESSION } from "../dos/member-do.ts";
+import {
+  MAX_PREVIEW_DRAFT_HTML_BYTES,
+  MAX_PREVIEW_TAB_ROW_BYTES,
+  MAX_TABS_PER_PREVIEW_SESSION,
+} from "../dos/member-do.ts";
 import {
   isAllowedRequestUrl,
   isNavigationTimeout,
@@ -282,6 +286,25 @@ function recordTabHistory(tab: PreviewBrowserTabState, entry: PreviewBrowserHist
   }
   tab.history = truncated;
   tab.historyIndex = truncated.length - 1;
+
+  // Keep total encoded tab row safely below MemberDO's MAX_PREVIEW_TAB_ROW_BYTES ceiling
+  // by stripping draftHtml from oldest non-current history entries first, then trimming oldest history.
+  const tabRowBytes = () => utf8Encoder.encode(JSON.stringify(tab)).byteLength;
+  for (let i = 0; i < truncated.length - 1 && tabRowBytes() > MAX_PREVIEW_TAB_ROW_BYTES; i += 1) {
+    if (truncated[i]!.draftHtml !== undefined) {
+      const { draftHtml: _drop, ...rest } = truncated[i]!;
+      truncated[i] = rest;
+    }
+  }
+  while (truncated.length > 1 && tabRowBytes() > MAX_PREVIEW_TAB_ROW_BYTES) {
+    truncated.shift();
+    tab.historyIndex = truncated.length - 1;
+  }
+  // If current entry duplicates tab.draftHtml and still exceeds the row cap, avoid storing it twice.
+  if (truncated.length > 0 && truncated[truncated.length - 1]!.draftHtml !== undefined && tabRowBytes() > MAX_PREVIEW_TAB_ROW_BYTES) {
+    const { draftHtml: _drop, ...rest } = truncated[truncated.length - 1]!;
+    truncated[truncated.length - 1] = rest;
+  }
 }
 
 function parseNavigateTarget(
@@ -784,7 +807,13 @@ async function requireTargetFrame(page: Page, tab: PreviewBrowserTabState, origi
                 .evaluate((el) => (el instanceof Element ? el.getAttribute("sandbox") : null))
                 .catch(() => null)
             : null;
-        if (sandboxAttr !== null && /\ballow-same-origin\b/i.test(sandboxAttr)) {
+        if (sandboxAttr === null) {
+          throw new FlamingoError(
+            "FORBIDDEN_SCOPE",
+            "Refused to interact with preview iframe missing a verifiable 'sandbox' attribute.",
+          );
+        }
+        if (/\ballow-same-origin\b/i.test(sandboxAttr)) {
           throw new FlamingoError(
             "FORBIDDEN_SCOPE",
             "Refused to interact with preview iframe carrying 'allow-same-origin'.",
@@ -1054,15 +1083,20 @@ export class PreviewBrowserService {
     this.connector = connector;
   }
 
-  private async disposeRemoteHandles(handles: readonly PreviewBrowserDisposableHandle[]): Promise<void> {
+  private async disposeRemoteHandles(
+    auth: AuthContext,
+    handles: readonly PreviewBrowserDisposableHandle[],
+  ): Promise<void> {
     if (handles.length === 0) return;
     let binding: BrowserWorker;
     let isExternalCdp: boolean;
     try {
       ({ binding, isExternalCdp } = resolveBrowserBinding(this.env));
     } catch {
+      await memberStub(this.env, auth).requeuePreviewDisposals([...handles]).catch(() => {});
       return;
     }
+    const failed: PreviewBrowserDisposableHandle[] = [];
     for (const handle of handles) {
       let browser: Browser | undefined;
       try {
@@ -1074,15 +1108,33 @@ export class PreviewBrowserService {
           const contexts = typeof browser.browserContexts === "function" ? browser.browserContexts() : [];
           for (const ctxId of handle.browserContextIds) {
             const ctx = contexts.find((c) => c.id === ctxId);
-            if (ctx) await ctx.close().catch(() => {});
+            if (ctx) {
+              try {
+                await ctx.close();
+              } catch (err) {
+                if (!isPermanentSessionGoneError(err)) throw err;
+              }
+            }
           }
           await disconnectBrowser(browser);
+          browser = undefined;
         } else {
-          await browser.close().catch(() => {});
+          try {
+            await browser.close();
+          } catch (err) {
+            if (!isPermanentSessionGoneError(err)) throw err;
+          }
+          browser = undefined;
         }
-      } catch {
+      } catch (err) {
         await disconnectBrowser(browser);
+        if (!isPermanentSessionGoneError(err)) {
+          failed.push(handle);
+        }
       }
+    }
+    if (failed.length > 0) {
+      await memberStub(this.env, auth).requeuePreviewDisposals(failed).catch(() => {});
     }
   }
 
@@ -1095,7 +1147,7 @@ export class PreviewBrowserService {
     for (let attempt = 0; attempt < 6; attempt += 1) {
       const res = await member.acquirePreviewSessionLease(sessionId, leaseId);
       if (res.evicted.length > 0) {
-        await this.disposeRemoteHandles(res.evicted).catch(() => {});
+        await this.disposeRemoteHandles(auth, res.evicted).catch(() => {});
       }
       if (res.acquired) {
         return {
@@ -1120,14 +1172,14 @@ export class PreviewBrowserService {
   private async saveSession(
     auth: AuthContext,
     state: PreviewBrowserSessionState,
-    opts?: { leaseId?: string; releaseLease?: boolean },
+    opts?: { leaseId?: string; expectedVersion?: number; releaseLease?: boolean },
   ): Promise<void> {
     const now = Date.now();
     state.updatedAt = now;
     state.expiresAt = now + PREVIEW_SESSION_KEEP_ALIVE_MS;
     const { evicted } = await memberStub(this.env, auth).savePreviewSession(state, opts);
     if (evicted.length > 0) {
-      await this.disposeRemoteHandles(evicted).catch(() => {});
+      await this.disposeRemoteHandles(auth, evicted).catch(() => {});
     }
   }
 
@@ -1149,7 +1201,7 @@ export class PreviewBrowserService {
     return state;
   }
 
-  private async withActiveTab<T>(
+  private async withActiveTab<T, P = undefined>(
     auth: AuthContext,
     sessionId: string | undefined,
     fn: (ctx: {
@@ -1160,11 +1212,21 @@ export class PreviewBrowserService {
       frame: Frame;
       hooks: AttachedTurnHooks;
       roleInfo: BrowserRoleInfo;
+      preparedData: P;
     }) => Promise<T>,
     opts?: {
       skipRuntime?: boolean;
       skipCookieRefresh?: boolean;
       interceptedHtml?: Map<string, { body: string; headers: Record<string, string> }>;
+      prepareForTab?: (ctx: {
+        state: PreviewBrowserSessionState;
+        tab: PreviewBrowserTabState;
+      }) => Promise<{
+        interceptedHtml?: Map<string, { body: string; headers: Record<string, string> }>;
+        skipRuntime?: boolean;
+        skipCookieRefresh?: boolean;
+        data: P;
+      }>;
     },
   ): Promise<T> {
     const { leaseId, state } = await this.acquireSessionLease(auth, sessionId);
@@ -1182,6 +1244,22 @@ export class PreviewBrowserService {
     let leaseHeld = true;
     let browser: Browser | undefined;
     try {
+      const tabIndex = Math.min(Math.max(state.activeTabIndex, 0), state.tabs.length - 1);
+      state.activeTabIndex = tabIndex;
+      const tab = state.tabs[tabIndex]!;
+
+      let interceptedHtml = opts?.interceptedHtml;
+      let skipRuntime = Boolean(opts?.skipRuntime);
+      let skipCookieRefresh = Boolean(opts?.skipCookieRefresh);
+      let preparedData = undefined as P;
+      if (opts?.prepareForTab) {
+        const prep = await opts.prepareForTab({ state, tab });
+        if (prep.interceptedHtml !== undefined) interceptedHtml = prep.interceptedHtml;
+        if (prep.skipRuntime !== undefined) skipRuntime = prep.skipRuntime;
+        if (prep.skipCookieRefresh !== undefined) skipCookieRefresh = prep.skipCookieRefresh;
+        preparedData = prep.data;
+      }
+
       const { binding, isExternalCdp } = resolveBrowserBinding(this.env);
       try {
         browser = await this.connector.reconnect(binding, {
@@ -1201,9 +1279,6 @@ export class PreviewBrowserService {
         throw mapBrowserError(err);
       }
 
-      const tabIndex = Math.min(Math.max(state.activeTabIndex, 0), state.tabs.length - 1);
-      state.activeTabIndex = tabIndex;
-      const tab = state.tabs[tabIndex]!;
       let page: Page | null;
       try {
         ({ page } = await resolveTabContextAndPage(browser, state, tab));
@@ -1226,14 +1301,18 @@ export class PreviewBrowserService {
       // Restore exact device viewport/DPR/touch/colorScheme/UA via CDP without reloading.
       await restoreEmulationViaCdp(page, tab.device, tab.colorScheme);
 
-      const roleInfo = opts?.skipCookieRefresh
+      const roleInfo = skipCookieRefresh
         ? (tab.roleInfo ?? defaultRoleInfo(auth))
         : await refreshPreviewCookieIfNeeded(this.env, this.origin, auth, page, tab);
-      const hooks = await attachTurnHooks(page, new URL(this.origin), tab, opts?.interceptedHtml);
+      const hooks = await attachTurnHooks(page, new URL(this.origin), tab, interceptedHtml);
       try {
-        const frame = opts?.skipRuntime ? page.mainFrame() : await requireTargetFrame(page, tab, this.origin);
-        const result = await fn({ browser, state, tab, page, frame, hooks, roleInfo });
-        await this.saveSession(auth, state, { leaseId, releaseLease: true });
+        const frame = skipRuntime ? page.mainFrame() : await requireTargetFrame(page, tab, this.origin);
+        const result = await fn({ browser, state, tab, page, frame, hooks, roleInfo, preparedData });
+        await this.saveSession(auth, state, {
+          leaseId,
+          expectedVersion: state.version,
+          releaseLease: true,
+        });
         leaseHeld = false;
         return result;
       } finally {
@@ -1423,7 +1502,7 @@ export class PreviewBrowserService {
           turnDialogs: hooks.turnDialogs,
         });
         await this.saveSession(auth, state, {
-          ...(leaseHeld ? { leaseId, releaseLease: true } : {}),
+          ...(leaseHeld ? { leaseId, expectedVersion: state.version, releaseLease: true } : {}),
         });
         leaseHeld = false;
         newlyAcquiredBrowser = false;
@@ -1454,60 +1533,87 @@ export class PreviewBrowserService {
     input: BrowserSessionInput,
     delta: -1 | 1,
   ): Promise<BrowserSnapshotResult> {
-    const preState = await this.loadActiveSession(auth, input.sessionId);
-    const preTab = preState.tabs[preState.activeTabIndex]!;
-    const history = preTab.history ?? [];
-    const curIndex = typeof preTab.historyIndex === "number" ? preTab.historyIndex : history.length - 1;
-    const nextIndex = curIndex + delta;
-    const targetEntry = nextIndex >= 0 && nextIndex < history.length ? history[nextIndex] : undefined;
-
-    if (targetEntry) {
-      const prepared = await preparePreview(
-        this.env,
-        this.origin,
-        auth,
-        {
-          databaseId: targetEntry.databaseId,
-          route: targetEntry.route,
-          html: targetEntry.mode === "draft" || targetEntry.mode === "standalone" ? targetEntry.draftHtml : undefined,
-          colorScheme: preTab.colorScheme,
-          hideChrome: preTab.hideChrome,
-          asRoles: targetEntry.roleOverride?.asRoles,
-          asUser: targetEntry.roleOverride?.asUser,
-        },
-        { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
-      );
-
-      return this.withActiveTab(
-        auth,
-        input.sessionId,
-        async ({ page, state, tab, hooks }) => {
-          tab.roleOverride = targetEntry.roleOverride;
-          tab.draftHtml = targetEntry.draftHtml;
-          tab.historyIndex = nextIndex;
-          await navigatePageToPrepared(page, this.origin, prepared, tab, hooks);
+    return this.withActiveTab<
+      BrowserSnapshotResult,
+      | { kind: "recorded"; nextIndex: number; entry: PreviewBrowserHistoryEntry; prepared: PreparedPreview }
+      | { kind: "boundary"; note: string }
+      | { kind: "native" }
+    >(
+      auth,
+      input.sessionId,
+      async ({ page, frame, state, tab, hooks, preparedData }) => {
+        if (preparedData.kind === "boundary") {
+          return captureTabSnapshot(page, frame, state, tab, auth, {
+            turnDialogs: hooks.turnDialogs,
+            note: preparedData.note,
+          });
+        }
+        if (preparedData.kind === "recorded") {
+          tab.roleOverride = preparedData.entry.roleOverride;
+          tab.draftHtml = preparedData.entry.draftHtml;
+          tab.historyIndex = preparedData.nextIndex;
+          await navigatePageToPrepared(page, this.origin, preparedData.prepared, tab, hooks);
           const nextFrame = await requireTargetFrame(page, tab, this.origin);
           await settleFrame(nextFrame, ACTION_SETTLE_MS);
           return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
+        }
+        if (delta < 0) {
+          await page.goBack({ waitUntil: "networkidle2", timeout: NAVIGATION_TIMEOUT_MS }).catch((err) => {
+            if (!isNavigationTimeout(err)) throw err;
+          });
+        } else {
+          await page.goForward({ waitUntil: "networkidle2", timeout: NAVIGATION_TIMEOUT_MS }).catch((err) => {
+            if (!isNavigationTimeout(err)) throw err;
+          });
+        }
+        const nextFrame = await requireTargetFrame(page, tab, this.origin);
+        await settleFrame(nextFrame, ACTION_SETTLE_MS);
+        return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
+      },
+      {
+        prepareForTab: async ({ tab }) => {
+          const history = tab.history ?? [];
+          const curIndex = typeof tab.historyIndex === "number" ? tab.historyIndex : history.length - 1;
+          const nextIndex = curIndex + delta;
+          if (history.length > 0 && nextIndex >= 0 && nextIndex < history.length) {
+            const entry = history[nextIndex]!;
+            const prepared = await preparePreview(
+              this.env,
+              this.origin,
+              auth,
+              {
+                databaseId: entry.databaseId,
+                route: entry.route,
+                html: entry.mode === "draft" || entry.mode === "standalone" ? entry.draftHtml : undefined,
+                colorScheme: tab.colorScheme,
+                hideChrome: tab.hideChrome,
+                asRoles: entry.roleOverride?.asRoles,
+                asUser: entry.roleOverride?.asUser,
+              },
+              { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
+            );
+            return {
+              skipRuntime: true,
+              skipCookieRefresh: true,
+              interceptedHtml: prepared.interceptedHtml,
+              data: { kind: "recorded", nextIndex, entry, prepared },
+            };
+          }
+          if (history.length > 1) {
+            return {
+              data: {
+                kind: "boundary",
+                note:
+                  delta < 0
+                    ? "Already at the oldest recorded entry in this tab's navigation history."
+                    : "Already at the newest recorded entry in this tab's navigation history.",
+              },
+            };
+          }
+          return { data: { kind: "native" } };
         },
-        { skipRuntime: true, skipCookieRefresh: true, interceptedHtml: prepared.interceptedHtml },
-      );
-    }
-
-    return this.withActiveTab(auth, input.sessionId, async ({ page, state, tab, hooks }) => {
-      if (delta < 0) {
-        await page.goBack({ waitUntil: "networkidle2", timeout: NAVIGATION_TIMEOUT_MS }).catch((err) => {
-          if (!isNavigationTimeout(err)) throw err;
-        });
-      } else {
-        await page.goForward({ waitUntil: "networkidle2", timeout: NAVIGATION_TIMEOUT_MS }).catch((err) => {
-          if (!isNavigationTimeout(err)) throw err;
-        });
-      }
-      const nextFrame = await requireTargetFrame(page, tab, this.origin);
-      await settleFrame(nextFrame, ACTION_SETTLE_MS);
-      return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
-    });
+      },
+    );
   }
 
   async navigateBack(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult> {
@@ -1519,36 +1625,13 @@ export class PreviewBrowserService {
   }
 
   async reload(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult> {
-    const preState = await this.loadActiveSession(auth, input.sessionId);
-    const preTab = preState.tabs[preState.activeTabIndex]!;
-    let interceptedHtml: Map<string, { body: string; headers: Record<string, string> }> | undefined;
-    let prepared: PreparedPreview | undefined;
-    if ((preTab.mode === "draft" || preTab.mode === "standalone") && preTab.draftHtml !== undefined) {
-      prepared = await preparePreview(
-        this.env,
-        this.origin,
-        auth,
-        {
-          databaseId: preTab.databaseId,
-          route: preTab.route,
-          html: preTab.draftHtml,
-          colorScheme: preTab.colorScheme,
-          hideChrome: preTab.hideChrome,
-          asRoles: preTab.roleOverride?.asRoles,
-          asUser: preTab.roleOverride?.asUser,
-        },
-        { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
-      );
-      interceptedHtml = prepared.interceptedHtml;
-    }
-
-    return this.withActiveTab(
+    return this.withActiveTab<BrowserSnapshotResult, PreparedPreview | undefined>(
       auth,
       input.sessionId,
-      async ({ page, state, tab, hooks }) => {
+      async ({ page, state, tab, hooks, preparedData }) => {
         tab.lastConsoleSeq = 0;
-        if (prepared) {
-          await navigatePageToPrepared(page, this.origin, prepared, tab, hooks);
+        if (preparedData) {
+          await navigatePageToPrepared(page, this.origin, preparedData, tab, hooks);
         } else {
           await page.reload({ waitUntil: "networkidle2", timeout: NAVIGATION_TIMEOUT_MS }).catch((err) => {
             if (!isNavigationTimeout(err)) throw err;
@@ -1558,7 +1641,35 @@ export class PreviewBrowserService {
         await settleFrame(nextFrame, ACTION_SETTLE_MS);
         return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
       },
-      { skipRuntime: true, skipCookieRefresh: Boolean(prepared), interceptedHtml },
+      {
+        skipRuntime: true,
+        prepareForTab: async ({ tab }) => {
+          if ((tab.mode === "draft" || tab.mode === "standalone") && tab.draftHtml !== undefined) {
+            const prepared = await preparePreview(
+              this.env,
+              this.origin,
+              auth,
+              {
+                databaseId: tab.databaseId,
+                route: tab.route,
+                html: tab.draftHtml,
+                colorScheme: tab.colorScheme,
+                hideChrome: tab.hideChrome,
+                asRoles: tab.roleOverride?.asRoles,
+                asUser: tab.roleOverride?.asUser,
+              },
+              { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
+            );
+            return {
+              skipRuntime: true,
+              skipCookieRefresh: true,
+              interceptedHtml: prepared.interceptedHtml,
+              data: prepared,
+            };
+          }
+          return { skipRuntime: true, data: undefined };
+        },
+      },
     );
   }
 
@@ -2014,7 +2125,11 @@ export class PreviewBrowserService {
         accept: input.accept,
         ...(input.promptText !== undefined ? { promptText: input.promptText } : {}),
       };
-      await this.saveSession(auth, state, { leaseId, releaseLease: true });
+      await this.saveSession(auth, state, {
+        leaseId,
+        expectedVersion: state.version,
+        releaseLease: true,
+      });
       leaseHeld = false;
       return {
         sessionId: state.sessionId,
@@ -2048,30 +2163,7 @@ export class PreviewBrowserService {
   }
 
   async resize(auth: AuthContext, input: BrowserResizeInput): Promise<BrowserSnapshotResult> {
-    const preState = await this.loadActiveSession(auth, input.sessionId);
-    const preTab = preState.tabs[preState.activeTabIndex]!;
-    const nextColorScheme = input.colorScheme ?? preTab.colorScheme;
-    let interceptedHtml: Map<string, { body: string; headers: Record<string, string> }> | undefined;
-    if ((preTab.mode === "draft" || preTab.mode === "standalone") && preTab.draftHtml !== undefined) {
-      const prepared = await preparePreview(
-        this.env,
-        this.origin,
-        auth,
-        {
-          databaseId: preTab.databaseId,
-          route: preTab.route,
-          html: preTab.draftHtml,
-          colorScheme: nextColorScheme,
-          hideChrome: preTab.hideChrome,
-          asRoles: preTab.roleOverride?.asRoles,
-          asUser: preTab.roleOverride?.asUser,
-        },
-        { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
-      );
-      interceptedHtml = prepared.interceptedHtml;
-    }
-
-    return this.withActiveTab(
+    return this.withActiveTab<BrowserSnapshotResult, undefined>(
       auth,
       input.sessionId,
       async ({ page, state, tab, hooks }) => {
@@ -2095,21 +2187,33 @@ export class PreviewBrowserService {
         await settleFrame(nextFrame, ACTION_SETTLE_MS);
         return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
       },
-      { interceptedHtml },
+      {
+        prepareForTab: async ({ tab }) => {
+          if ((tab.mode === "draft" || tab.mode === "standalone") && tab.draftHtml !== undefined) {
+            const prepared = await preparePreview(
+              this.env,
+              this.origin,
+              auth,
+              {
+                databaseId: tab.databaseId,
+                route: tab.route,
+                html: tab.draftHtml,
+                colorScheme: input.colorScheme ?? tab.colorScheme,
+                hideChrome: tab.hideChrome,
+                asRoles: tab.roleOverride?.asRoles,
+                asUser: tab.roleOverride?.asUser,
+              },
+              { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
+            );
+            return { interceptedHtml: prepared.interceptedHtml, data: undefined };
+          }
+          return { data: undefined };
+        },
+      },
     );
   }
 
   async setRole(auth: AuthContext, input: BrowserSetRoleInput): Promise<BrowserSnapshotResult> {
-    const preState = await this.loadActiveSession(auth, input.sessionId);
-    const preTab = preState.tabs[preState.activeTabIndex]!;
-    if (!preTab.databaseId) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        "Active preview tab is not viewing a database-backed hosted site.",
-        { hint: "Navigate to a database page with browser_navigate({ databaseId, route }) before switching roles." },
-      );
-    }
-
     const nextOverride: PreviewBrowserRoleOverride | undefined =
       input.roles === null
         ? undefined
@@ -2118,27 +2222,10 @@ export class PreviewBrowserService {
             ...(input.user ? { asUser: input.user } : {}),
           };
 
-    // Validate caller has database owner/developer authority (when simulating) and prepare reload.
-    const prepared = await preparePreview(
-      this.env,
-      this.origin,
-      auth,
-      {
-        databaseId: preTab.databaseId,
-        route: preTab.route,
-        html: preTab.mode === "draft" ? preTab.draftHtml : undefined,
-        colorScheme: preTab.colorScheme,
-        hideChrome: preTab.hideChrome,
-        asRoles: nextOverride?.asRoles,
-        asUser: nextOverride?.asUser,
-      },
-      { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
-    );
-
-    return this.withActiveTab(
+    return this.withActiveTab<BrowserSnapshotResult, PreparedPreview>(
       auth,
       input.sessionId,
-      async ({ page, state, tab, hooks }) => {
+      async ({ page, state, tab, hooks, preparedData: prepared }) => {
         tab.roleOverride = nextOverride;
         tab.roleInfo = prepared.roleInfo;
         tab.consoleMessages = [];
@@ -2162,7 +2249,40 @@ export class PreviewBrowserService {
               : `Switched preview browser to simulated roles [${(prepared.roleInfo?.roles ?? []).join(", ")}].`,
         });
       },
-      { skipRuntime: true, skipCookieRefresh: true, interceptedHtml: prepared.interceptedHtml },
+      {
+        skipRuntime: true,
+        skipCookieRefresh: true,
+        prepareForTab: async ({ tab }) => {
+          if (!tab.databaseId) {
+            throw new FlamingoError(
+              "INVALID_QUERY",
+              "Active preview tab is not viewing a database-backed hosted site.",
+              { hint: "Navigate to a database page with browser_navigate({ databaseId, route }) before switching roles." },
+            );
+          }
+          const prepared = await preparePreview(
+            this.env,
+            this.origin,
+            auth,
+            {
+              databaseId: tab.databaseId,
+              route: tab.route,
+              html: tab.mode === "draft" ? tab.draftHtml : undefined,
+              colorScheme: tab.colorScheme,
+              hideChrome: tab.hideChrome,
+              asRoles: nextOverride?.asRoles,
+              asUser: nextOverride?.asUser,
+            },
+            { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
+          );
+          return {
+            skipRuntime: true,
+            skipCookieRefresh: true,
+            interceptedHtml: prepared.interceptedHtml,
+            data: prepared,
+          };
+        },
+      },
     );
   }
 
@@ -2199,7 +2319,11 @@ export class PreviewBrowserService {
           );
         }
         state.activeTabIndex = input.index;
-        await this.saveSession(auth, state, { leaseId, releaseLease: true });
+        await this.saveSession(auth, state, {
+        leaseId,
+        expectedVersion: state.version,
+        releaseLease: true,
+      });
         leaseHeld = false;
       } finally {
         if (leaseHeld) {
@@ -2335,7 +2459,11 @@ export class PreviewBrowserService {
             hooks.detach();
           }
         }
-        await this.saveSession(auth, state, { leaseId, releaseLease: true });
+        await this.saveSession(auth, state, {
+        leaseId,
+        expectedVersion: state.version,
+        releaseLease: true,
+      });
         leaseHeld = false;
         createdContext = null;
         createdPage = null;
@@ -2363,27 +2491,16 @@ export class PreviewBrowserService {
       }
     }
 
-    // action === "close"
-    const preCheck = await this.loadActiveSession(auth, input.sessionId);
-    const closeIdxCheck = input.index ?? preCheck.activeTabIndex;
-    if (!Number.isInteger(closeIdxCheck) || closeIdxCheck < 0 || closeIdxCheck >= preCheck.tabs.length) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Tab index '${closeIdxCheck}' is out of range (0..${preCheck.tabs.length - 1}).`,
-      );
-    }
-    if (preCheck.tabs.length === 1) {
-      await this.close(auth, { sessionId: preCheck.sessionId });
-      return {
-        sessionId: preCheck.sessionId,
-        activeTabIndex: -1,
-        tabs: [],
-      };
-    }
-
-    const { leaseId, state } = await this.acquireSessionLease(auth, preCheck.sessionId);
+    // action === "close": acquire lease FIRST so last-tab detection and disposal are atomic.
+    const { leaseId, state } = await this.acquireSessionLease(auth, input.sessionId);
     if (!state || state.tabs.length === 0) {
-      return { sessionId: preCheck.sessionId, activeTabIndex: -1, tabs: [] };
+      throw new FlamingoError(
+        "NOT_FOUND",
+        input.sessionId
+          ? `Preview browser session '${input.sessionId}' was not found or has expired.`
+          : "No active preview browser session.",
+        { hint: "Call browser_navigate({ databaseId, route }) (or { html }) first to open a page." },
+      );
     }
     let leaseHeld = true;
     const idx = input.index ?? state.activeTabIndex;
@@ -2395,9 +2512,8 @@ export class PreviewBrowserService {
       );
     }
     if (state.tabs.length === 1) {
-      await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
+      await this.closeLeasedSession(auth, state, leaseId);
       leaseHeld = false;
-      await this.close(auth, { sessionId: state.sessionId });
       return { sessionId: state.sessionId, activeTabIndex: -1, tabs: [] };
     }
 
@@ -2409,17 +2525,25 @@ export class PreviewBrowserService {
         isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
       });
       const targetTab = state.tabs[idx]!;
-      const resolved = await resolveTabContextAndPage(browser, state, targetTab).catch(() => ({
-        context: null,
-        page: null,
-      }));
+      const resolved = await resolveTabContextAndPage(browser, state, targetTab).catch((err) => {
+        if (isPermanentSessionGoneError(err)) return { context: null, page: null };
+        throw err;
+      });
       const remainingShareContext =
         targetTab.browserContextId !== undefined &&
         state.tabs.some((t, i) => i !== idx && t.browserContextId === targetTab.browserContextId);
       if (resolved.context && targetTab.browserContextId && !remainingShareContext) {
-        await resolved.context.close().catch(() => {});
+        try {
+          await resolved.context.close();
+        } catch (err) {
+          if (!isPermanentSessionGoneError(err)) throw err;
+        }
       } else if (resolved.page && typeof resolved.page.close === "function") {
-        await resolved.page.close().catch(() => {});
+        try {
+          await resolved.page.close();
+        } catch (err) {
+          if (!isPermanentSessionGoneError(err)) throw err;
+        }
       }
       state.tabs.splice(idx, 1);
       if (idx < state.activeTabIndex) {
@@ -2427,7 +2551,11 @@ export class PreviewBrowserService {
       } else if (state.activeTabIndex >= state.tabs.length) {
         state.activeTabIndex = state.tabs.length - 1;
       }
-      await this.saveSession(auth, state, { leaseId, releaseLease: true });
+      await this.saveSession(auth, state, {
+        leaseId,
+        expectedVersion: state.version,
+        releaseLease: true,
+      });
       leaseHeld = false;
       return {
         sessionId: state.sessionId,
@@ -2444,13 +2572,12 @@ export class PreviewBrowserService {
     }
   }
 
-  async close(auth: AuthContext, input: BrowserSessionInput = {}): Promise<BrowserCloseResult> {
+  private async closeLeasedSession(
+    auth: AuthContext,
+    state: PreviewBrowserSessionState,
+    leaseId: string,
+  ): Promise<void> {
     const member = memberStub(this.env, auth);
-    const { leaseId, state } = await this.acquireSessionLease(auth, input.sessionId);
-    if (!state) {
-      return { closed: false };
-    }
-
     let leaseHeld = true;
     let browser: Browser | undefined;
     try {
@@ -2469,12 +2596,22 @@ export class PreviewBrowserService {
           const contexts = typeof browser.browserContexts === "function" ? browser.browserContexts() : [];
           for (const ctxId of contextIds) {
             const ctx = contexts.find((c) => c.id === ctxId);
-            if (ctx) await ctx.close().catch(() => {});
+            if (ctx) {
+              try {
+                await ctx.close();
+              } catch (err) {
+                if (!isPermanentSessionGoneError(err)) throw err;
+              }
+            }
           }
           await disconnectBrowser(browser);
           browser = undefined;
         } else {
-          await browser.close().catch(() => {});
+          try {
+            await browser.close();
+          } catch (err) {
+            if (!isPermanentSessionGoneError(err)) throw err;
+          }
           browser = undefined;
         }
       } catch (err) {
@@ -2485,12 +2622,20 @@ export class PreviewBrowserService {
 
       await member.deletePreviewSession(state.sessionId);
       leaseHeld = false;
-      return { closed: true, sessionId: state.sessionId };
     } finally {
       if (leaseHeld) {
         await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
       }
       await disconnectBrowser(browser);
     }
+  }
+
+  async close(auth: AuthContext, input: BrowserSessionInput = {}): Promise<BrowserCloseResult> {
+    const { leaseId, state } = await this.acquireSessionLease(auth, input.sessionId);
+    if (!state) {
+      return { closed: false };
+    }
+    await this.closeLeasedSession(auth, state, leaseId);
+    return { closed: true, sessionId: state.sessionId };
   }
 }

@@ -12,7 +12,8 @@ import { renameColumn } from "./sql-schema.ts";
 const MAX_PREVIEW_SESSIONS_PER_MEMBER = 4;
 export const MAX_TABS_PER_PREVIEW_SESSION = 8;
 export const MAX_PREVIEW_DRAFT_HTML_BYTES = 512 * 1024;
-const DEFAULT_PREVIEW_LEASE_MS = 30_000;
+export const MAX_PREVIEW_TAB_ROW_BYTES = 1024 * 1024;
+const DEFAULT_PREVIEW_LEASE_MS = 60_000;
 const utf8Encoder = new TextEncoder();
 
 export interface MemberRecord {
@@ -67,6 +68,11 @@ export class MemberDO extends DurableObject<Env> {
           tab_index INTEGER NOT NULL,
           state_json TEXT NOT NULL,
           PRIMARY KEY (session_id, tab_id)
+        );
+        CREATE TABLE IF NOT EXISTS _preview_browser_pending_disposals (
+          session_id TEXT PRIMARY KEY,
+          handle_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL
         );
       `);
       const cols = new Set(
@@ -298,7 +304,31 @@ export class MemberDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM _preview_browser_sessions WHERE session_id = ?", sessionId);
   }
 
-  private pruneExpiredPreviewSessionsSync(now: number): PreviewBrowserDisposableHandle[] {
+  private enqueuePendingDisposalsSync(handles: readonly PreviewBrowserDisposableHandle[], now: number): void {
+    for (const handle of handles) {
+      this.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO _preview_browser_pending_disposals (session_id, handle_json, created_at)
+         VALUES (?, ?, ?)`,
+        handle.sessionId,
+        JSON.stringify(handle),
+        now,
+      );
+    }
+  }
+
+  private drainPendingDisposalsSync(): PreviewBrowserDisposableHandle[] {
+    const rows = this.ctx.storage.sql
+      .exec<{ handle_json: string }>(
+        "SELECT handle_json FROM _preview_browser_pending_disposals ORDER BY created_at ASC",
+      )
+      .toArray();
+    if (rows.length > 0) {
+      this.ctx.storage.sql.exec("DELETE FROM _preview_browser_pending_disposals");
+    }
+    return rows.map((r) => JSON.parse(r.handle_json) as PreviewBrowserDisposableHandle);
+  }
+
+  private pruneExpiredPreviewSessionsSync(now: number): void {
     const expired = this.ctx.storage.sql
       .exec<{ session_id: string; state_json: string; version: number }>(
         "SELECT session_id, state_json, version FROM _preview_browser_sessions WHERE expires_at <= ?",
@@ -310,10 +340,29 @@ export class MemberDO extends DurableObject<Env> {
       evicted.push(this.toDisposableHandle(this.assemblePreviewSessionSync(row)));
       this.deletePreviewSessionSync(row.session_id);
     }
-    return evicted;
+    this.enqueuePendingDisposalsSync(evicted, now);
   }
 
-  private validatePreviewSessionBounds(state: PreviewBrowserSessionState): void {
+  async requeuePreviewDisposals(handles: PreviewBrowserDisposableHandle[]): Promise<void> {
+    if (handles.length === 0) return;
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      this.enqueuePendingDisposalsSync(handles, now);
+    });
+  }
+
+  async listPendingPreviewDisposals(): Promise<PreviewBrowserDisposableHandle[]> {
+    return this.ctx.storage.transactionSync(() =>
+      this.ctx.storage.sql
+        .exec<{ handle_json: string }>(
+          "SELECT handle_json FROM _preview_browser_pending_disposals ORDER BY created_at ASC",
+        )
+        .toArray()
+        .map((r) => JSON.parse(r.handle_json) as PreviewBrowserDisposableHandle),
+    );
+  }
+
+  private validatePreviewSessionBounds(state: PreviewBrowserSessionState): string[] {
     if (state.tabs.length > MAX_TABS_PER_PREVIEW_SESSION) {
       throw new FlamingoError(
         "INVALID_QUERY",
@@ -321,6 +370,7 @@ export class MemberDO extends DurableObject<Env> {
         { hint: "Close an unused tab with browser_tabs({ action: 'close', index }) before opening another." },
       );
     }
+    const encodedTabs: string[] = [];
     for (const tab of state.tabs) {
       if (tab.draftHtml !== undefined) {
         const bytes = utf8Encoder.encode(tab.draftHtml).byteLength;
@@ -342,7 +392,18 @@ export class MemberDO extends DurableObject<Env> {
           }
         }
       }
+      const encoded = JSON.stringify(tab);
+      const rowBytes = utf8Encoder.encode(encoded).byteLength;
+      if (rowBytes > MAX_PREVIEW_TAB_ROW_BYTES) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Encoded preview tab state (${rowBytes} bytes) exceeds the ${MAX_PREVIEW_TAB_ROW_BYTES}-byte storage limit.`,
+          { hint: "Clear console/network logs or reduce inline draft HTML size." },
+        );
+      }
+      encodedTabs.push(encoded);
     }
+    return encodedTabs;
   }
 
   async getPreviewSession(sessionId?: string): Promise<PreviewBrowserSessionState | null> {
@@ -375,7 +436,8 @@ export class MemberDO extends DurableObject<Env> {
   > {
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
-      const evicted = this.pruneExpiredPreviewSessionsSync(now);
+      this.pruneExpiredPreviewSessionsSync(now);
+      const evicted = this.drainPendingDisposalsSync();
       const row = sessionId
         ? this.ctx.storage.sql
             .exec<{
@@ -437,12 +499,12 @@ export class MemberDO extends DurableObject<Env> {
 
   async savePreviewSession(
     state: PreviewBrowserSessionState,
-    opts?: { leaseId?: string; releaseLease?: boolean },
+    opts?: { leaseId?: string; expectedVersion?: number; releaseLease?: boolean },
   ): Promise<{ evicted: PreviewBrowserDisposableHandle[] }> {
-    this.validatePreviewSessionBounds(state);
+    const encodedTabs = this.validatePreviewSessionBounds(state);
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
-      const evicted = this.pruneExpiredPreviewSessionsSync(now);
+      this.pruneExpiredPreviewSessionsSync(now);
       const existing = this.ctx.storage.sql
         .exec<{ lease_id: string | null; lease_expires_at: number | null; version: number }>(
           "SELECT lease_id, lease_expires_at, version FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
@@ -450,18 +512,27 @@ export class MemberDO extends DurableObject<Env> {
         )
         .toArray()[0];
 
-      if (
-        opts?.leaseId &&
-        existing?.lease_id &&
-        existing.lease_id !== opts.leaseId &&
-        existing.lease_expires_at !== null &&
-        existing.lease_expires_at > now
-      ) {
-        throw new FlamingoError(
-          "VERSION_CONFLICT",
-          `Preview browser session '${state.sessionId}' is locked by another in-flight operation.`,
-          { retryable: true, hint: "Retry the browser action once the previous call finishes." },
-        );
+      if (opts?.leaseId) {
+        if (!existing) {
+          throw new FlamingoError(
+            "NOT_FOUND",
+            `Preview browser session '${state.sessionId}' was closed or expired before state could be saved.`,
+            { hint: "Call browser_navigate to start a fresh preview browser session." },
+          );
+        }
+        const leaseMatches =
+          existing.lease_id === opts.leaseId &&
+          existing.lease_expires_at !== null &&
+          existing.lease_expires_at > now;
+        const versionMatches =
+          opts.expectedVersion === undefined || existing.version === opts.expectedVersion;
+        if (!leaseMatches || !versionMatches) {
+          throw new FlamingoError(
+            "VERSION_CONFLICT",
+            `Preview browser session '${state.sessionId}' lease expired or was superseded by another operation.`,
+            { retryable: true, hint: "Retry the browser action against the latest session state." },
+          );
+        }
       }
 
       const nextVersion = (existing?.version ?? 0) + 1;
@@ -493,7 +564,7 @@ export class MemberDO extends DurableObject<Env> {
           state.sessionId,
           tab.tabId,
           i,
-          JSON.stringify(tab),
+          encodedTabs[i]!,
         );
       }
 
@@ -502,10 +573,13 @@ export class MemberDO extends DurableObject<Env> {
           "SELECT session_id, state_json, version FROM _preview_browser_sessions ORDER BY updated_at DESC",
         )
         .toArray();
+      const lruEvicted: PreviewBrowserDisposableHandle[] = [];
       for (const stale of rows.slice(MAX_PREVIEW_SESSIONS_PER_MEMBER)) {
-        evicted.push(this.toDisposableHandle(this.assemblePreviewSessionSync(stale)));
+        lruEvicted.push(this.toDisposableHandle(this.assemblePreviewSessionSync(stale)));
         this.deletePreviewSessionSync(stale.session_id);
       }
+      this.enqueuePendingDisposalsSync(lruEvicted, now);
+      const evicted = this.drainPendingDisposalsSync();
       return { evicted };
     });
   }

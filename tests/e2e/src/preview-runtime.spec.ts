@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
-import { test, expect } from "@playwright/test";
+import { chromium, test, expect } from "@playwright/test";
 
 const RUNTIME_BUNDLE_PATH = resolve(import.meta.dirname, "../../../apps/cloudflare/dist-browser/preview-runtime.js");
 
@@ -276,5 +278,132 @@ test.describe("preview-runtime in real headless Chromium", () => {
     }));
     await cdp.detach();
     expect(afterCdp).toEqual({ width: 390, height: 844, canary: "alive" });
+  });
+
+  test("isolates per-tab BrowserContext cookies/storage and preserves DOM + viewport across real CDP reconnects (#5133, #5140, #5210)", async () => {
+    const runtimeJs = await readFile(RUNTIME_BUNDLE_PATH, "utf8");
+
+    // Local HTTP server echoing the received Cookie header so we verify real Chromium cookie isolation per BrowserContext.
+    const server = createServer((req, res) => {
+      const cookie = req.headers.cookie ?? "";
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+        <html>
+          <head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Role Isolation</title></head>
+          <body>
+            <main>
+              <div id="cookie-out">${cookie}</div>
+              <button id="inc-btn">Count: 0</button>
+            </main>
+            <script>
+              let n = 0;
+              document.getElementById("inc-btn").addEventListener("click", () => {
+                n += 1;
+                document.getElementById("inc-btn").textContent = "Count: " + n;
+              });
+            </script>
+          </body>
+        </html>`);
+    });
+    await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+    const { port } = server.address() as AddressInfo;
+    const origin = `http://127.0.0.1:${port}`;
+
+    // Launch real headless Chromium with a live CDP endpoint so we can test actual CDP reconnects.
+    const cdpPortServer = createServer();
+    await new Promise<void>((r) => cdpPortServer.listen(0, "127.0.0.1", r));
+    const cdpPort = (cdpPortServer.address() as AddressInfo).port;
+    await new Promise<void>((r) => cdpPortServer.close(() => r()));
+
+    const browser = await chromium.launch({
+      headless: true,
+      args: [`--remote-debugging-port=${cdpPort}`],
+    });
+    try {
+      // 1. Two separate BrowserContexts on the same origin carry distinct preview cookies & localStorage (#5133)
+      const ctxOwner = await browser.newContext();
+      const ctxViewer = await browser.newContext();
+      await ctxOwner.addCookies([
+        { name: "flg_preview", value: "role_owner_token", url: origin, httpOnly: true, sameSite: "Strict" },
+      ]);
+      await ctxViewer.addCookies([
+        { name: "flg_preview", value: "role_viewer_token", url: origin, httpOnly: true, sameSite: "Strict" },
+      ]);
+
+      const pageOwner = await ctxOwner.newPage();
+      const pageViewer = await ctxViewer.newPage();
+      await pageOwner.goto(`${origin}/sites/org_1/db_1/`);
+      await pageViewer.goto(`${origin}/sites/org_1/db_1/`);
+
+      await pageOwner.evaluate(() => localStorage.setItem("persona", "owner"));
+      await pageViewer.evaluate(() => localStorage.setItem("persona", "viewer"));
+
+      expect(await pageOwner.locator("#cookie-out").textContent()).toContain("flg_preview=role_owner_token");
+      expect(await pageViewer.locator("#cookie-out").textContent()).toContain("flg_preview=role_viewer_token");
+      expect(await pageOwner.evaluate(() => localStorage.getItem("persona"))).toBe("owner");
+      expect(await pageViewer.evaluate(() => localStorage.getItem("persona"))).toBe("viewer");
+
+      // 2. Real CDP reconnect: inject runtime, mutate DOM, set mobile viewport via CDP, disconnect, then reconnect via CDP!
+      await pageOwner.evaluate(runtimeJs);
+      await pageOwner.locator("#inc-btn").click();
+      expect(await pageOwner.locator("#inc-btn").textContent()).toBe("Count: 1");
+
+      const cdp1 = await ctxOwner.newCDPSession(pageOwner);
+      await cdp1.send("Emulation.setDeviceMetricsOverride", {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2,
+        mobile: true,
+        screenOrientation: { type: "portraitPrimary", angle: 0 },
+      });
+      await cdp1.detach();
+
+      // Connect a fresh independent CDP client (simulating a new stateless Worker turn!)
+      const reconnected = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
+      try {
+        // Re-apply saved device metrics over CDP on the reconnected target without reloading
+        const pages = reconnected.contexts().flatMap((c) => c.pages());
+        let matchedPage = null;
+        for (const p of pages) {
+          const text = await p.locator("#cookie-out").textContent().catch(() => "");
+          if (text?.includes("role_owner_token")) {
+            matchedPage = p;
+            break;
+          }
+        }
+        expect(matchedPage).not.toBeNull();
+        const cdp2 = await matchedPage!.context().newCDPSession(matchedPage!);
+        await cdp2.send("Emulation.setDeviceMetricsOverride", {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 2,
+          mobile: true,
+          screenOrientation: { type: "portraitPrimary", angle: 0 },
+        });
+        const stateAfterReconnect = await matchedPage!.evaluate(() => {
+          const rt = (window as unknown as { __flamingoPreview?: { snapshot(): { yaml: string } } }).__flamingoPreview;
+          return {
+            width: window.innerWidth,
+            height: window.innerHeight,
+            btnText: document.getElementById("inc-btn")?.textContent,
+            yaml: rt?.snapshot().yaml ?? "",
+          };
+        });
+        await cdp2.detach();
+
+        expect(stateAfterReconnect.width).toBe(390);
+        expect(stateAfterReconnect.height).toBe(844);
+        expect(stateAfterReconnect.btnText).toBe("Count: 1"); // DOM survived reconnect without reload!
+        expect(stateAfterReconnect.yaml).toContain('button "Count: 1"');
+      } finally {
+        await reconnected.close();
+      }
+
+      await ctxViewer.close();
+      await ctxOwner.close();
+    } finally {
+      await browser.close();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 });

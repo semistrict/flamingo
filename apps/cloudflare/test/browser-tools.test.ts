@@ -16,7 +16,7 @@ interface FakeTabRecord {
   windowName: string;
   url: string;
   sandboxFrameUrl: string;
-  sandboxAttr: string;
+  sandboxAttr: string | null;
   missingIframe?: boolean;
   history: string[];
   historyIndex: number;
@@ -51,6 +51,7 @@ function createFakeStatefulConnector(opts?: {
   const externalContexts = new Map<string, { id: string; closed: boolean; tabs: FakeTabRecord[] }>();
   const acquiredAllowedDomains: Array<string[] | undefined> = [];
   let nextReconnectError: Error | null = opts?.nextReconnectError ?? null;
+  let nextCloseError: Error | null = null;
   let nextTargetId = 1;
   let nextContextId = 1;
   let acquireCount = 0;
@@ -469,6 +470,11 @@ function createFakeStatefulConnector(opts?: {
         disconnectCount += 1;
       },
       close: async () => {
+        if (nextCloseError) {
+          const err = nextCloseError;
+          nextCloseError = null;
+          throw err;
+        }
         browserCloseCount += 1;
       },
     }) as unknown as Browser;
@@ -497,6 +503,9 @@ function createFakeStatefulConnector(opts?: {
     connector,
     setNextReconnectError: (err: Error | null) => {
       nextReconnectError = err;
+    },
+    setNextCloseError: (err: Error | null) => {
+      nextCloseError = err;
     },
     state: () => ({
       actions,
@@ -1137,9 +1146,13 @@ describe("Playwright-MCP preview browser tools", () => {
     ).rejects.toMatchObject({ code: "INVALID_QUERY" });
     expect(fake.state().acquireCount).toBe(0);
 
-    // 3. Navigate & verify strict iframe enforcement (#5131): missing iframe or allow-same-origin refuses outer shell
+    // 3. Navigate & verify strict iframe enforcement (#5131, #5202): missing sandbox attr, allow-same-origin, or off-origin refuses outer shell
     const nav = await service.navigate(ownerAuth, { databaseId, route: "/" });
     const tab0 = fake.state().tabs[0]!;
+    tab0.sandboxAttr = null;
+    await expect(service.snapshot(ownerAuth, { sessionId: nav.sessionId })).rejects.toMatchObject({
+      code: "FORBIDDEN_SCOPE",
+    });
     tab0.sandboxAttr = "allow-scripts allow-same-origin";
     await expect(service.snapshot(ownerAuth, { sessionId: nav.sessionId })).rejects.toMatchObject({
       code: "FORBIDDEN_SCOPE",
@@ -1151,6 +1164,14 @@ describe("Playwright-MCP preview browser tools", () => {
     });
     tab0.sandboxFrameUrl = "https://flamingo.test/sandbox/fake_tok/";
     expect((await service.snapshot(ownerAuth, { sessionId: nav.sessionId })).sessionId).toBe(nav.sessionId);
+
+    // 3b. Recorded history boundaries (#5209): Back at index 0 stays on A instead of jumping via native goBack
+    await service.navigate(ownerAuth, { sessionId: nav.sessionId, databaseId, route: "/settings" });
+    const backToHome = await service.navigateBack(ownerAuth, { sessionId: nav.sessionId });
+    expect(backToHome.route).toBe("/");
+    const backAtBoundary = await service.navigateBack(ownerAuth, { sessionId: nav.sessionId });
+    expect(backAtBoundary.route).toBe("/");
+    expect(backAtBoundary.note).toContain("oldest recorded entry");
 
     // 4. Transient reconnect error (429 rate limit) preserves MemberDO session row (#5146)
     fake.setNextReconnectError(new Error("HTTP 429 rate limit exceeded"));
@@ -1170,16 +1191,60 @@ describe("Playwright-MCP preview browser tools", () => {
     expect(afterCloseLower.activeTabIndex).toBe(1);
     expect(fake.state().actions).toContain("closeContext:ctx_1");
 
-    // 6. Per-session lease prevents overlapping concurrent mutations (#5145)
+    // 6. Per-session lease fencing (#5145, #5203): stale/expired lease cannot overwrite newer state or resurrect closed session
     const member = env.MEMBER_DO.getByName(doNames.member(orgId, ownerAuth.uid!));
     const lease1 = await member.acquirePreviewSessionLease(nav.sessionId, "lease_a", 10_000);
     expect(lease1.acquired).toBe(true);
+    if (!lease1.acquired || !lease1.state) throw new Error("Expected lease1 to acquire session state");
+    const lease1State = lease1.state;
     const lease2 = await member.acquirePreviewSessionLease(nav.sessionId, "lease_b", 10_000);
     expect(lease2.acquired).toBe(false);
     await member.releasePreviewSessionLease(nav.sessionId, "lease_a");
+    // Stale lease_a write AFTER release must fail with VERSION_CONFLICT!
+    await expect(
+      (async () => {
+        try {
+          return await member.savePreviewSession(lease1State, { leaseId: "lease_a", expectedVersion: lease1State.version });
+        } catch (err) {
+          throw toFlamingoError(err);
+        }
+      })(),
+    ).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
     const lease3 = await member.acquirePreviewSessionLease(nav.sessionId, "lease_b", 10_000);
     expect(lease3.acquired).toBe(true);
     await member.releasePreviewSessionLease(nav.sessionId, "lease_b");
+
+    // 6b. Multi-draft history bounds total encoded tab row below 1 MiB (#5206)
+    const bigDraft = `<!doctype html><p>${"x".repeat(400 * 1024)}</p>`;
+    for (let i = 0; i < 4; i += 1) {
+      await service.navigate(ownerAuth, { sessionId: nav.sessionId, html: `${bigDraft}<!--${i}-->` });
+    }
+    const afterBigDrafts = await member.getPreviewSession(nav.sessionId);
+    expect(afterBigDrafts).not.toBeNull();
+    expect(new TextEncoder().encode(JSON.stringify(afterBigDrafts!.tabs[afterBigDrafts!.activeTabIndex]!)).byteLength).toBeLessThanOrEqual(
+      1024 * 1024,
+    );
+
+    // 6c. Read-side expiry pruning retains pending disposal handles (#5207) and next lease drains them
+    const expiredSession = {
+      ...structuredClone(afterBigDrafts!),
+      sessionId: "ses_expired_test",
+      expiresAt: Date.now() - 1_000,
+    };
+    await member.savePreviewSession(expiredSession);
+    expect(await member.getPreviewSession("ses_expired_test")).toBeNull();
+    const pendingDisposals = await member.listPendingPreviewDisposals();
+    expect(pendingDisposals.map((h) => h.sessionId)).toContain("ses_expired_test");
+    // Next active operation drains and disposes the queued handle
+    await service.snapshot(ownerAuth, { sessionId: nav.sessionId });
+    expect(await member.listPendingPreviewDisposals()).toEqual([]);
+
+    // 6d. Transient remote close() error fails loudly and keeps session row intact (#5208)
+    fake.setNextCloseError(new Error("HTTP 503 upstream temporarily unavailable"));
+    await expect(service.close(ownerAuth, { sessionId: nav.sessionId })).rejects.toMatchObject({
+      code: "UPSTREAM_UNAVAILABLE",
+    });
+    expect(await member.getPreviewSession(nav.sessionId)).not.toBeNull();
 
     // 7. sanitizeDiagnosticUrl redacts both /sandbox/ and /sandbox-ext/ (#5157)
     expect(sanitizeDiagnosticUrl("https://flamingo.test/sandbox/secret_tok/app.js")).toBe(
@@ -1190,5 +1255,15 @@ describe("Playwright-MCP preview browser tools", () => {
     );
 
     await service.close(ownerAuth, { sessionId: nav.sessionId });
+    // After close, stale lease write cannot resurrect deleted session (#5203)
+    await expect(
+      (async () => {
+        try {
+          return await member.savePreviewSession(lease1State, { leaseId: "lease_a" });
+        } catch (err) {
+          throw toFlamingoError(err);
+        }
+      })(),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 });
