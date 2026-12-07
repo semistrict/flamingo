@@ -191,6 +191,7 @@ import { notAwaitingUploadError, uploadTargetMovedError, type AssetTarget } from
 import { UPLOAD_TABLES_SQL, type UploadTarget } from "./asset-uploads.ts";
 import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow, type StoredRecord } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
+import { CHECKPOINT_PARTS_TABLE_SQL, CheckpointParts } from "./checkpoint-parts.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
 import {
   apiBinding,
@@ -532,6 +533,7 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly changeLog: ChangeLog;
   /** Background work (usage flushes, garbage collection, index rebuilds, re-encryption) run from the alarm. */
   private readonly tasks: ScheduledTasks;
+  private readonly checkpointParts: CheckpointParts;
   private readonly columns: {
     idempotencyRequest: ColumnCodec;
     idempotencyResponse: ColumnCodec;
@@ -656,6 +658,7 @@ export class DatabaseDO extends DurableObject<Env> {
         details_json: column("_audit_log", "details_json"),
       },
     };
+    this.checkpointParts = new CheckpointParts(ctx.storage.sql, column("_checkpoint_parts", "data"));
     this.secretStore = new SecretStore(ctx.storage.sql, this.keyring);
     this.logs = new DatabaseLogStore(ctx.storage.sql, this.codec);
     this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, () =>
@@ -670,6 +673,7 @@ export class DatabaseDO extends DurableObject<Env> {
       this.ctx.storage.sql.exec(LOG_TABLES_SQL);
       this.ctx.storage.sql.exec(RECORD_TABLES_SQL);
       this.ctx.storage.sql.exec(CHANGE_LOG_TABLES_SQL);
+      this.ctx.storage.sql.exec(CHECKPOINT_PARTS_TABLE_SQL);
       addMissingColumns(this.ctx.storage.sql, PAGE_API_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, SECRET_COLUMN_MIGRATIONS);
       this.ctx.storage.sql.exec(`
@@ -829,6 +833,7 @@ export class DatabaseDO extends DurableObject<Env> {
           checkpoint_id TEXT PRIMARY KEY,
           bookmark TEXT NOT NULL,
           label TEXT,
+          -- The snapshot, in checkpoints taken before snapshots were stored in parts (_checkpoint_parts).
           snapshot_json TEXT,
           created_at TEXT NOT NULL,
           -- The database's encryption at the checkpoint's bookmark (CheckpointEncryption; NULL: not recorded).
@@ -1163,6 +1168,7 @@ export class DatabaseDO extends DurableObject<Env> {
       DELETE FROM _api_connections;
       DELETE FROM _secret_requests;
       DELETE FROM _checkpoints;
+      DELETE FROM _checkpoint_parts;
       DELETE FROM _audit_log;
       DELETE FROM _meta;
     `);
@@ -5852,14 +5858,14 @@ export class DatabaseDO extends DurableObject<Env> {
     };
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
-        "INSERT INTO _checkpoints (checkpoint_id, bookmark, label, snapshot_json, created_at, encryption_state) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO _checkpoints (checkpoint_id, bookmark, label, created_at, encryption_state) VALUES (?, ?, ?, ?, ?)",
         checkpointId,
         bookmark,
         this.columns.checkpointLabel.encodeText(checkpointId, label ?? null),
-        this.columns.checkpointSnapshot.encodeJson(checkpointId, snapshot),
         createdAt,
         encryptionState,
       );
+      this.checkpointParts.writeSync(checkpointId, snapshot);
       this.recordAuditSync({
         action: "checkpoint.create",
         resourceType: "checkpoint",
@@ -5907,7 +5913,9 @@ export class DatabaseDO extends DurableObject<Env> {
     const row = {
       bookmark: stored.bookmark,
       label: this.columns.checkpointLabel.decodeText(checkpointId, stored.label),
-      snapshot: this.columns.checkpointSnapshot.decodeJson<CheckpointSnapshot>(checkpointId, stored.snapshot_json),
+      snapshot:
+        this.checkpointParts.readSync<CheckpointSnapshot>(checkpointId) ??
+        this.columns.checkpointSnapshot.decodeJson<CheckpointSnapshot>(checkpointId, stored.snapshot_json),
     };
     // The restore brings back `_keys` as they were, possibly wrapped by a provider the organization
     // has left since: queue the database for a rewrap (first, so a rollback never skips it). Keys

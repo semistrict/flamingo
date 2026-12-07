@@ -50,6 +50,9 @@ export default defineConfig((ctx) => ({
       ...(ctx.mode === "production"
         ? { PUBLIC_ORIGIN: bindings.text("https://flamingo.semistrict.com") }
         : { PLATFORM_ADMIN_SECRET: bindings.secret() }),
+      // End-to-end tests only: the origin of the fake AWS STS/KMS the `aws-kms` key provider calls
+      // instead of AWS (`src/aws-endpoint.ts`, which every other build mode compiles out).
+      ...(ctx.mode === "e2e" ? { AWS_ENDPOINT_OVERRIDE: bindings.secret() } : {}),
       ASSETS_BUCKET: bindings.r2({ name: "flamingo-assets" }),
       BROWSER: bindings.browser(),
       ORG_DO: bindings.durableObject({ worker: "flamingo", exportName: "OrgDO" }),

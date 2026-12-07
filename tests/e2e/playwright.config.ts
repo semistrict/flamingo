@@ -1,21 +1,20 @@
 import { defineConfig } from "@playwright/test";
 
-const PORT = 8799;
-
+/**
+ * Global setup builds the Worker (`e2e` build mode, which declares the test-only bindings: see
+ * `apps/cloudflare/cloudflare.config.ts`). Each Playwright worker then serves that build with
+ * fresh state (`src/support/fixtures.ts`); tests that restart a Worker, serve another version or
+ * need a fake AWS start their own. Tests whose real work takes longer than the default (large
+ * uploads, building the previous version) set their own timeout, saying why.
+ */
 export default defineConfig({
   testDir: "./src",
+  globalSetup: "./src/support/global-setup.ts",
   timeout: 60_000,
   retries: 0,
+  workers: process.env.FLAMINGO_E2E_WORKERS ? Number(process.env.FLAMINGO_E2E_WORKERS) : 2,
+  reporter: [["list"]],
   use: {
-    baseURL: `http://127.0.0.1:${PORT}`,
     headless: true,
-  },
-  webServer: {
-    // Serve the built Worker; the `e2e` mode declares PLATFORM_ADMIN_SECRET (see cloudflare.config.ts).
-    command: `pnpm --filter @flamingo/cloudflare run build:browser && pnpm --filter @flamingo/cloudflare exec vite build --mode e2e && pnpm --filter @flamingo/cloudflare exec vite preview --host 127.0.0.1 --port ${PORT} --strictPort`,
-    env: { PLATFORM_ADMIN_SECRET: "e2e-secret", SECRETS_KEY: "e2e-secrets-key", SESSION_SECRET: "e2e-session-secret" },
-    url: `http://127.0.0.1:${PORT}/llms.txt`,
-    reuseExistingServer: !process.env.CI,
-    timeout: 60_000,
   },
 });

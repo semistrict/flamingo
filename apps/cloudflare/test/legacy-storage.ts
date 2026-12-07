@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { extractIndexEntries, INDEX_FORMAT_VERSION, indexedFieldsFor, type PreparedRulesBundle } from "@flamingo/core";
 import { doNames, type DatabaseRulesBundle, type StoredObjectRef } from "@flamingo/protocol";
 import { ENCRYPTED_TABLES, ENCRYPTED_VECTORS, type DataCodec } from "../src/dos/data-codec.ts";
+import type { CheckpointParts } from "../src/dos/checkpoint-parts.ts";
 import type { AssetObjectRow, DatabaseObjects } from "../src/dos/database-objects.ts";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
@@ -17,7 +18,7 @@ import { constructAgain, type DbStub } from "./encryption-helpers.ts";
  * entries holding plain values, full-text entries without the `unencrypted: true` marker (each
  * indexed in plaintext all the same), every object in R2 under its plain name without a customer
  * key (an open multipart upload too), the site preview likewise, checkpoints recording nothing
- * about encryption, and no `data_encryption` flag.
+ * about encryption (each snapshot one plaintext value), and no `data_encryption` flag.
  */
 
 type Internals = {
@@ -25,6 +26,7 @@ type Internals = {
   keyring: DatabaseKeyring;
   records: RecordStore;
   objects: DatabaseObjects;
+  checkpointParts: CheckpointParts;
   cachedRules: unknown;
   loadRulesSync(): { bundle: PreparedRulesBundle };
 };
@@ -43,6 +45,12 @@ export async function storeAsLegacy(dbStub: DbStub): Promise<void> {
     const { bundle } = db.loadRulesSync();
 
     state.storage.transactionSync(() => {
+      // Checkpoint snapshots: one plaintext value in `_checkpoints.snapshot_json` (no parts).
+      for (const { checkpoint_id } of sql.exec<{ checkpoint_id: string }>("SELECT checkpoint_id FROM _checkpoints").toArray()) {
+        const snapshot = db.checkpointParts.readSync(checkpoint_id);
+        if (snapshot !== null) sql.exec("UPDATE _checkpoints SET snapshot_json = ? WHERE checkpoint_id = ?", JSON.stringify(snapshot), checkpoint_id);
+      }
+      sql.exec("DELETE FROM _checkpoint_parts");
       // Content columns: plaintext TEXT.
       for (const { table, rowKey, columns } of ENCRYPTED_TABLES) {
         for (const row of sql.exec<Record<string, SqlStorageValue>>(`SELECT rowid AS _rowid, * FROM ${table}`).toArray()) {

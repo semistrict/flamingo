@@ -27,6 +27,8 @@ export interface EncryptedTable {
  * edges, roles, rules and field settings, and values already sealed on their own (`_secrets`,
  * `_api_connections`, identity and session keys). Encrypted index values (`_index_entries`) are
  * keyed hashes, not sealed values; vectors are {@link ENCRYPTED_VECTORS}.
+ *
+ * Append only: re-encryption's stored cursor names a table by its position here.
  */
 export const ENCRYPTED_TABLES: readonly EncryptedTable[] = [
   { table: "_records", rowKey: ["path"], columns: ["data_json", "created_by_json", "updated_by_json"] },
@@ -46,6 +48,8 @@ export const ENCRYPTED_TABLES: readonly EncryptedTable[] = [
   },
   { table: "_logs", rowKey: ["seq"], columns: ["message", "route", "actor_json", "details_json"] },
   { table: "_secret_requests", rowKey: ["id"], columns: ["label"] },
+  // Always written sealed (never held plaintext): listed so its codec exists; re-encryption finds nothing to do.
+  { table: "_checkpoint_parts", rowKey: ["checkpoint_id", "part"], columns: ["data"] },
 ];
 
 /** Vector index entries: Float32 vectors, each sealed into an envelope BLOB. */
@@ -135,6 +139,16 @@ export class ColumnCodec {
     if (typeof stored === "string") return stored;
     if (typeof stored === "number") return String(stored);
     return fromUtf8.decode(this.codec.openSync(this.#location(row), bytesOf(stored)));
+  }
+
+  /** The stored form of `bytes` in `row` (always sealed: a column of bytes has no legacy plaintext form). */
+  encodeBytes(row: RowKey, bytes: Uint8Array): ArrayBuffer {
+    return this.codec.sealSync(this.#location(row), bytes);
+  }
+
+  /** The bytes sealed in `row` by {@link encodeBytes}. */
+  decodeBytes(row: RowKey, stored: ArrayBuffer | ArrayBufferView): Uint8Array {
+    return this.codec.openSync(this.#location(row), bytesOf(stored));
   }
 
   /** The stored form of a JSON value in `row` (`null` / `undefined` are `NULL`). */

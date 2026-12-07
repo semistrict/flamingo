@@ -45,6 +45,11 @@ export interface Env {
    * `/.well-known/jwks.json`: how it reaches an organization's own KMS key (customer-managed keys).
    */
   WORKLOAD_IDENTITY_KEY?: string;
+  /**
+   * End-to-end tests only (declared for the `e2e` build mode, ignored by every other build): the
+   * origin of the fake AWS STS and KMS the `aws-kms` key provider calls instead of AWS. See `aws-endpoint.ts`.
+   */
+  AWS_ENDPOINT_OVERRIDE?: string;
 
   /** Featured public templates: JSON `{ "<slug>": "<orgId>/<databaseId>" }` (docs buttons, template lists). */
   FEATURED_TEMPLATES?: string;

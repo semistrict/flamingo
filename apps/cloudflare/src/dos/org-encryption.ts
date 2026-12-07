@@ -20,6 +20,7 @@ import {
   type KeyBindingContext,
   type KeyProvider,
 } from "@flamingo/core";
+import { awsFetch } from "../aws-endpoint.ts";
 import type { Env } from "../env.ts";
 import { mintWorkloadToken } from "../workload-identity.ts";
 
@@ -528,6 +529,7 @@ export class OrgKeyService {
         {
           webIdentityToken: () => mintWorkloadToken(env, { issuer, orgId, audience }),
           sessionName: `flamingo-${orgId}`.slice(0, 64),
+          fetch: awsFetch(env),
         },
       );
     }

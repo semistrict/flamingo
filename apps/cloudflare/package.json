@@ -41,6 +41,7 @@
     "@cloudflare/vite-plugin": "2.0.0-rc.9",
     "@cloudflare/vitest-plugin": "^1.10.3",
     "@cloudflare/workers-types": "latest",
+    "@flamingo/fake-aws": "workspace:*",
     "@noble/post-quantum": "^0.7.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.3.3",
