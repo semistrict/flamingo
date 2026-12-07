@@ -295,3 +295,25 @@ export function restartFromStorage(stub: DurableObjectStub, rewrite: (sql: SqlSt
   });
 }
 
+/** The SQL a database runs while `run` does (e.g. what a refused query never gets to read). */
+export async function statementsDuring(stub: DurableObjectStub, run: () => Promise<unknown>): Promise<string[]> {
+  const statements: string[] = [];
+  let restore = () => {};
+  await runInDurableObject(stub, (_instance, state) => {
+    const storage = state.storage.sql;
+    const exec = storage.exec;
+    storage.exec = ((statement: string, ...bindings: unknown[]) => {
+      statements.push(statement);
+      return exec.call(storage, statement, ...bindings);
+    }) as typeof storage.exec;
+    restore = () => {
+      storage.exec = exec;
+    };
+  });
+  try {
+    await run();
+  } finally {
+    await runInDurableObject(stub, () => restore());
+  }
+  return statements;
+}

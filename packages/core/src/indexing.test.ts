@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { FlamingoError, MAX_QUERY_SCAN_DOCUMENTS } from "@flamingo/protocol";
+import { FlamingoError, MAX_DOCUMENT_BYTES, MAX_QUERY_SCAN_BYTES, MAX_QUERY_SCAN_DOCUMENTS } from "@flamingo/protocol";
 import {
   conjunctiveEqualities,
+  exceededScanLimit,
   extractIndexEntries,
   fieldsIndexedThroughout,
   HASHED_INDEX_VALUE_TYPE,
@@ -193,18 +194,47 @@ describe("index planning", () => {
 describe("scan limit errors", () => {
   it("are self-healing", () => {
     const plan = planIndexLookup(collection("tasks"), { owner: "u1" }, { indexedFields: [], vectorFields: [] });
-    const err = scanLimitExceeded(collection("tasks"), "collection_scan", plan);
+    const err = scanLimitExceeded(collection("tasks"), "collection_scan", plan, "documents");
     expect(err).toBeInstanceOf(FlamingoError);
     expect(err.code).toBe("SCAN_LIMIT_EXCEEDED");
     expect(err.status).toBe(400);
     expect(err.retryable).toBe(false);
     expect(err.details).toEqual({
+      reason: "documents",
       limit: MAX_QUERY_SCAN_DOCUMENTS,
+      limitBytes: MAX_QUERY_SCAN_BYTES,
       scope: { kind: "collection", collectionPath: "tasks" },
       indexUsed: "collection_scan",
       indexableFields: [],
       suggestedIndexedFields: { match: "tasks/{tasksId}", fields: ["owner"] },
     });
     expect(err.hint).toContain("indexedFields");
+    expect(err.hint).not.toContain("$asset");
+  });
+
+  it("say which limit was hit, with a fix for documents too large to read together", () => {
+    const indexed = { indexedFields: [{ match: "tasks/{taskId}", fields: ["status"] }], vectorFields: [] };
+    const cases = [
+      { scope: collection("tasks"), where: { status: { $gte: "a" } }, fix: "equality filter on an indexed field ('status')" },
+      { scope: collection("tasks"), where: { owner: "u1" }, fix: "indexedFields" },
+      { scope: { kind: "subtree", prefix: "tasks" } as const, where: undefined, fix: "never index-served" },
+    ];
+    for (const { scope, where, fix } of cases) {
+      const err = scanLimitExceeded(scope, "collection_scan", planIndexLookup(scope, where, indexed), "bytes");
+      expect(err.code).toBe("SCAN_LIMIT_EXCEEDED");
+      expect(err.message).toContain(`${MAX_QUERY_SCAN_BYTES / 1024 / 1024} MiB`);
+      expect(err.details).toMatchObject({ reason: "bytes", limit: MAX_QUERY_SCAN_DOCUMENTS, limitBytes: MAX_QUERY_SCAN_BYTES });
+      expect(err.hint).toContain(fix);
+      expect(err.hint).toContain("into files (`$asset` fields)");
+      if (scope.kind !== "subtree") expect(err.hint).toContain("narrower (sub)collection");
+    }
+  });
+
+  it("check the document limit first, then the byte limit", () => {
+    expect(exceededScanLimit({ documents: MAX_QUERY_SCAN_DOCUMENTS, bytes: MAX_QUERY_SCAN_BYTES })).toBeNull();
+    expect(exceededScanLimit({ documents: MAX_QUERY_SCAN_DOCUMENTS, bytes: MAX_QUERY_SCAN_BYTES + 1 })).toBe("bytes");
+    expect(exceededScanLimit({ documents: MAX_QUERY_SCAN_DOCUMENTS + 1, bytes: MAX_QUERY_SCAN_BYTES + 1 })).toBe("documents");
+    // One document of the largest allowed size is always readable, sealed or not.
+    expect(exceededScanLimit({ documents: 1, bytes: 2 * MAX_DOCUMENT_BYTES })).toBeNull();
   });
 });

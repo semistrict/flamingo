@@ -1,5 +1,6 @@
 import {
   FlamingoError,
+  MAX_QUERY_SCAN_BYTES,
   MAX_QUERY_SCAN_DOCUMENTS,
   matchPathTemplate,
   normalizePath,
@@ -335,28 +336,76 @@ export function describeScope(scope: QueryScope): string {
  * `MAX_QUERY_SCAN_DOCUMENTS` candidates: what was scanned, which fields could narrow it, and
  * (when it filters on undeclared fields) the `indexedFields` entry that would.
  */
-export function scanLimitExceeded(scope: QueryScope, indexUsed: string, plan: IndexPlan): FlamingoError {
+/** How much a query's candidates would read, measured before any of them is loaded. */
+export interface ScanSize {
+  /** Candidate documents (or vector entries), counted no further than one past the document limit. */
+  documents: number;
+  /** Stored bytes loading them would read (see `MAX_QUERY_SCAN_BYTES`). */
+  bytes: number;
+}
+
+/** Which scan limit a query's candidates exceed: `documents` first, then `bytes`; `null` if neither. */
+export type ScanLimitReason = "documents" | "bytes";
+
+export function exceededScanLimit(size: ScanSize): ScanLimitReason | null {
+  if (size.documents > MAX_QUERY_SCAN_DOCUMENTS) return "documents";
+  if (size.bytes > MAX_QUERY_SCAN_BYTES) return "bytes";
+  return null;
+}
+
+const MIB = 1024 * 1024;
+const MOVE_TO_FILES = "move large values out of the documents into files (`$asset` fields)";
+
+/**
+ * The self-healing `SCAN_LIMIT_EXCEEDED` error of a query whose candidates exceed `reason`'s
+ * limit: `details` names the limit hit and how the query could be narrowed (`indexableFields`,
+ * `suggestedIndexedFields`). Over the byte limit, documents too large to read together can also
+ * be made smaller, by moving large values into files.
+ */
+export function scanLimitExceeded(scope: QueryScope, indexUsed: string, plan: IndexPlan, reason: ScanLimitReason): FlamingoError {
   const suggestion = plan.suggestedIndexedFields;
   const indexable = plan.indexableFields.length > 0 ? plan.indexableFields.map((f) => `'${f}'`).join(", ") : null;
-  const hint = suggestion
-    ? `Add ${JSON.stringify(suggestion)} to the rules bundle's indexedFields (rules_plan, then rules_apply) so the equality filter is index-served, then retry.`
+  const bytes = reason === "bytes";
+  const remedies = suggestion
+    ? [
+        `add ${JSON.stringify(suggestion)} to the rules bundle's indexedFields (rules_plan, then rules_apply) so the equality filter is index-served`,
+        ...(bytes ? ["query a narrower (sub)collection", MOVE_TO_FILES] : []),
+      ]
     : scope.kind === "subtree"
-      ? "Subtree queries are never index-served: query one collection (or collection group) with an equality filter on an indexed field instead."
-      : indexable
-        ? `Add an equality filter on an indexed field (${indexable}) or query a narrower (sub)collection.`
-        : "Declare an indexed field for this collection in the rules bundle's indexedFields (rules_plan, then rules_apply) and filter on it by equality, or query a narrower (sub)collection.";
-  return new FlamingoError(
-    "SCAN_LIMIT_EXCEEDED",
-    `Query on ${describeScope(scope)} would read more than ${MAX_QUERY_SCAN_DOCUMENTS} documents (${indexUsed}).`,
-    {
-      details: {
-        limit: MAX_QUERY_SCAN_DOCUMENTS,
-        scope,
-        indexUsed,
-        indexableFields: plan.indexableFields,
-        ...(suggestion ? { suggestedIndexedFields: suggestion } : {}),
-      },
-      hint,
+      ? [
+          "subtree queries are never index-served: query one collection (or collection group) with an equality filter on an indexed field instead",
+          ...(bytes ? [MOVE_TO_FILES] : []),
+        ]
+      : [
+          indexable
+            ? `add an equality filter on an indexed field (${indexable})`
+            : "declare an indexed field for this collection in the rules bundle's indexedFields (rules_plan, then rules_apply) and filter on it by equality",
+          "query a narrower (sub)collection",
+          ...(bytes ? [MOVE_TO_FILES] : []),
+        ];
+  const hint = `${capitalize(joinAlternatives(remedies))}${suggestion ? ", then retry" : ""}.`;
+  const what = bytes ? `${MAX_QUERY_SCAN_BYTES / MIB} MiB of stored documents` : `${MAX_QUERY_SCAN_DOCUMENTS} documents`;
+  return new FlamingoError("SCAN_LIMIT_EXCEEDED", `Query on ${describeScope(scope)} would read more than ${what} (${indexUsed}).`, {
+    details: {
+      reason,
+      limit: MAX_QUERY_SCAN_DOCUMENTS,
+      limitBytes: MAX_QUERY_SCAN_BYTES,
+      scope,
+      indexUsed,
+      indexableFields: plan.indexableFields,
+      ...(suggestion ? { suggestedIndexedFields: suggestion } : {}),
     },
-  );
+    hint,
+  });
+}
+
+/** `a`, `a, or b`, `a, b, or c`. */
+function joinAlternatives(items: readonly string[]): string {
+  if (items.length <= 1) return items.join("");
+  if (items.length === 2) return `${items[0]}, or ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, or ${items.at(-1)}`;
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }

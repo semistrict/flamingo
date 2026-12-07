@@ -18,7 +18,7 @@ import COMMENTS_EXT_MANIFEST from "../../../extensions/comments/manifest.json?ra
 import COMMENTS_EXT_RULES from "../../../extensions/comments/rules.flg?raw";
 import COMMENTS_EXT_GUIDE from "../../../extensions/comments/agent-guide.md?raw";
 import { getBouncerClient } from "../src/bouncer.ts";
-import { dueTasks, holdAlarms, runAlarm } from "./encryption-helpers.ts";
+import { dueTasks, holdAlarms, runAlarm, statementsDuring } from "./encryption-helpers.ts";
 import { listOrgExtensions } from "../src/extensions.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, SESSION_COOKIE, sessionCookieFrom } from "./fake-bouncer.ts";
@@ -328,29 +328,6 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       globalThis.fetch = origFetch;
     }
   });
-
-  /** The SQL a database runs while `run` does (what a refused query never gets to read). */
-  async function statementsDuring(stub: DurableObjectStub, run: () => Promise<unknown>): Promise<string[]> {
-    const statements: string[] = [];
-    let restore = () => {};
-    await runInDurableObject(stub, (_instance, state) => {
-      const storage = state.storage.sql;
-      const exec = storage.exec;
-      storage.exec = ((statement: string, ...bindings: unknown[]) => {
-        statements.push(statement);
-        return exec.call(storage, statement, ...bindings);
-      }) as typeof storage.exec;
-      restore = () => {
-        storage.exec = exec;
-      };
-    });
-    try {
-      await run();
-    } finally {
-      await runInDurableObject(stub, () => restore());
-    }
-    return statements;
-  }
 
   it("refuses a full-text search over MAX_QUERY_SCAN_DOCUMENTS matches before ranking any", async () => {
     const ctx = await bootstrapOrgAndDb("search-cap");

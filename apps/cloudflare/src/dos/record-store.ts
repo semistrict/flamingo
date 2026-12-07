@@ -1,4 +1,5 @@
 import type { IdentityValue, RecordEnvelope } from "@flamingo/protocol";
+import type { ScanSize } from "@flamingo/core";
 import type { ColumnCodec, DataCodec } from "./data-codec.ts";
 
 /**
@@ -66,6 +67,16 @@ export interface PlainRecordRow {
   updated_at: string;
 }
 
+/**
+ * The stored size of a document's body, in bytes, as SQL over a `_records` row (read from the
+ * row's header, without loading the body). For a plaintext row that is its JSON text in UTF-8;
+ * for a sealed row (a database that encrypts its data), the envelope: the same JSON plus a fixed
+ * header and tag of a few dozen bytes. The difference is constant per row and small next to the
+ * documents a scan budget bounds, so one measure serves both, and rows of either kind can be
+ * mixed (while a database is being re-encrypted).
+ */
+const STORED_BODY_BYTES = "octet_length(data_json)";
+
 export class RecordStore {
   readonly #sql: SqlStorage;
   readonly #data: ColumnCodec;
@@ -95,13 +106,35 @@ export class RecordStore {
   }
 
   /**
-   * How many documents satisfy `condition`, counting no further than `limit`. It reads no document
-   * body, so a caller can refuse a scan that is too large before any body is loaded or decoded.
+   * How many documents satisfy `condition`, counting no further than `limit`, and the stored size
+   * of their bodies ({@link STORED_BODY_BYTES}). It loads no body, so a caller can refuse a scan
+   * that is too large before any body is loaded or decoded.
    */
-  countWhereSync(condition: string, params: readonly SqlStorageValue[], limit: number): number {
+  measureWhereSync(condition: string, params: readonly SqlStorageValue[], limit: number): ScanSize {
     return this.#sql
-      .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM _records WHERE ${condition} LIMIT ${Math.floor(limit)})`, ...params)
-      .one().n;
+      .exec<{ documents: number; bytes: number }>(
+        `SELECT COUNT(*) AS documents, COALESCE(SUM(b), 0) AS bytes
+         FROM (SELECT ${STORED_BODY_BYTES} AS b FROM _records WHERE ${condition} LIMIT ${Math.floor(limit)})`,
+        ...params,
+      )
+      .one();
+  }
+
+  /**
+   * The size of candidates an index yields: `candidates` is a `SELECT` of `record_path` and
+   * `entry_bytes` (the stored size of the index entry read with each, `0` if none). How many it
+   * yields, counting no further than `limit`, and their stored bytes: each one's entry plus its
+   * document's stored body. Like {@link measureWhereSync}, it loads no body.
+   */
+  measureCandidatesSync(candidates: string, params: readonly SqlStorageValue[], limit: number): ScanSize {
+    return this.#sql
+      .exec<{ documents: number; bytes: number }>(
+        `SELECT COUNT(*) AS documents,
+                COALESCE(SUM(c.entry_bytes + COALESCE((SELECT ${STORED_BODY_BYTES} FROM _records WHERE _records.path = c.record_path), 0)), 0) AS bytes
+         FROM (${candidates} LIMIT ${Math.floor(limit)}) AS c`,
+        ...params,
+      )
+      .one();
   }
 
   /** The documents at `paths` that exist, in that order. */
