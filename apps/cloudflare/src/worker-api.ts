@@ -13,8 +13,9 @@ import {
   type OrgThemeRecord,
   type OrgOverview,
 } from "@flamingo/protocol";
-import { timingSafeEqualStrings, type StoredObjectInfo } from "@flamingo/core";
+import { sha256Hex, timingSafeEqualStrings, type StoredObjectInfo } from "@flamingo/core";
 import { assetStore } from "./asset-store.ts";
+import { sha256WhilePassing } from "./stream-digest.ts";
 import { serveStoredObject } from "./object-response.ts";
 import type { Env } from "./env.ts";
 import { bearerTokenFrom, isSameOriginRequest, jsonError } from "./http.ts";
@@ -1044,12 +1045,14 @@ export async function handleWorkerApiRequest(
       }
       const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
       const object = await database.assetObject(payload.target, "upload");
+      // The bytes pass through here in one piece, so their hash is computed (and recorded) as they do.
+      const body = payload.size === 0 || !request.body ? null : sha256WhilePassing(request.body);
       let stored: StoredObjectInfo | null;
       try {
         // A stream is stored only if it is exactly `size` bytes long, and only if the file has no
         // object yet: once uploaded, its bytes never change (the record may have committed, and
         // verified them, while this body streamed in).
-        stored = await assetStore(env).create(object.ref, payload.size === 0 || !request.body ? new Uint8Array(0) : request.body, {
+        stored = await assetStore(env).create(object.ref, body?.body ?? new Uint8Array(0), {
           contentType: object.contentType,
           sizeBytes: payload.size,
         });
@@ -1059,7 +1062,7 @@ export async function handleWorkerApiRequest(
       }
       if (!stored) throw notAwaitingUploadError();
       // The file may have moved to a new object while the body streamed in (re-encryption).
-      await database.assetUploadStored(payload.target, object.ref.objectKey);
+      await database.assetUploadStored(payload.target, object.ref.objectKey, body ? await body.sha256 : await sha256Hex(new Uint8Array(0)));
       return new Response(null, { status: 200, headers: { ...corsHeaders, ETag: stored.httpEtag } });
     }
 

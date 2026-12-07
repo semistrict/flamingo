@@ -11,7 +11,7 @@ site-previews/{orgId}/{databaseId}.png                    the console's screensh
 site-previews/{orgId}/{databaseId}.{keyId}.png
 ```
 
-Per-database SHA-256 deduplication is optional and strictly scoped to a single `DatabaseDO` (never cross-organization or cross-database).
+Every file has its own object: nothing is shared between files, so no upload can stand in for another file's bytes.
 
 ## One Storage Seam
 
@@ -30,7 +30,7 @@ A database that encrypts its data ([encryption](../apps/cloudflare/src/docs/encr
 - **Size limit**: the same 5 GiB (`MAX_ASSET_BYTES`) as every database. Uploads pass through the Worker, where one request is bounded by the zone plan's request body limit (100 MB on Free and Pro), so a file larger than one part (32 MiB) is uploaded in parts ([Mode C](#mode-c-multipart-upload-through-the-worker-files-larger-than-one-part)), each part sent with the object's key.
 - **Copies** (clone, template): the source hands the copy a ref with its key; the copy streams the object into its own storage under its own key (or without one, if it does not encrypt).
 - **Turning it on** for a database that already has files: the `encrypt_data` alarm task, after the rows, copies each plaintext object to an encrypted one (`{assetId}.{keyId}`), switches the row in one transaction, and queues the old object in `_object_deletes` (deleted after a 15-minute grace period, so direct presigned URLs issued earlier stay valid until they expire, or 1 hour for a file still awaiting its upload, so a direct upload URL minted earlier cannot leave plaintext behind). Worker-signed URL tokens name the file (`asset` id), not the object, so the Worker resolves the file's current object at request time: download and upload URLs issued before the switch keep working against the encrypted object. An upload already streaming to the old name when the row switches is discarded (`assetUploadStored` deletes it) and answered `VERSION_CONFLICT` (`details.reason: "upload_target_moved"`). A multipart upload of a file awaiting its upload cannot follow it (its parts are under the old name): the switch marks it moved and aborts it in storage (discarding its parts; a failed abort is retried by asset GC), and every later part, completion or abort request for it is answered `VERSION_CONFLICT` (`upload_target_moved`), so the client creates a new intent. Interrupting at any point loses nothing: before the switch the old object is still in use (the copy is rewritten next time), after it the deletion is queued durably. The plaintext site preview is deleted last, and rendered again (encrypted) when next shown. `org_encryption_get` counts each file still to re-encrypt in `remainingRows`.
-- **What stays visible** in object storage: object names (org, database and asset ids, and the data key id), sizes, content types and upload times. `_assets.sha256` (used for de-duplication) stays readable in the database: computed by Flamingo for single-step uploads, edits and copies, but for an upload intent the client's declared value, never checked against the bytes.
+- **What stays visible** in object storage: object names (org, database and asset ids, and the data key id), sizes, content types and upload times. `_assets.sha256` stays readable in the database: only ever computed by Flamingo from the bytes (see [below](#automatic-presigned-get-expansion-on-read)).
 
 ## Upload Modes
 
@@ -51,8 +51,7 @@ Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. With 
    {
      "filename": "report.pdf",
      "mimeType": "application/pdf",
-     "sizeBytes": 4194304,
-     "sha256": "e3b0c442..."
+     "sizeBytes": 4194304
    }
    ```
    - `DatabaseDO` checks org/database storage quota lease, inserts a `staging` row in `_assets` (`expires_at = now + 15m`), arms the GC alarm, and mints an upload URL for the declared size and type that can only **create** the file's object, never replace it: a SigV4 presigned R2 `PUT` carrying a signed `If-None-Match: *` (a repeat gets `412 PreconditionFailed`; `Content-Type` and `Content-Length` are sent but not signed, and the commit checks the size) via **`aws4fetch`** when R2 S3 credentials are configured and the database does not encrypt its data, otherwise a Worker-signed `PUT /v1/assets/put/:token` (the Worker streams the body into R2 only while the file awaits its upload, create-only as well, under the object's key for an encrypting database; a repeat fails with `NOT_FOUND`).
@@ -68,7 +67,7 @@ Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. With 
        "expiresAt": "2026-12-04T21:15:00.000Z"
      }
      ```
-     *(If `sha256` matches an existing `committed` asset in the same `DatabaseDO`, Flamingo returns `{ assetId, status: "deduplicated" }` with no `uploadUrl`. The `sha256` of an intent is the client's claim and is not verified against the uploaded bytes.)*
+     *(Every intent is a new file with its own object. An intent takes no hash: an earlier `sha256` field is ignored.)*
 
 2. **Upload Bytes Directly to R2:** `PUT <uploadUrl>` with exact `uploadHeaders`.
 
@@ -128,6 +127,7 @@ On every `get`, `list`, `records_query`, and LiveQuery event push, Flamingo walk
 ```
 
 - Download URLs are valid for **15 minutes**: presigned R2 GETs via `aws4fetch` when credentials are configured and the object is stored without a customer key, otherwise Worker-signed `GET /v1/assets/get/:token` URLs. The Worker serves those with the object's `Content-Type`, `ETag`, `Last-Modified`, `Accept-Ranges`, single `Range` requests (`206`, or `416` with `Content-Range: bytes */<size>` for a range starting at or beyond the end) and conditional requests, evaluated in HTTP's order (`If-Match` / `If-Unmodified-Since` failing: `412`; then `If-None-Match` / `If-Modified-Since`: `304`; then `Range`, honoured with `If-Range` only while its validator still matches: a strong `ETag` or the exact `Last-Modified`, else the whole object with `200`), identically whether or not the object is encrypted. `Cache-Control` is `private, max-age=300` for a plain database and `private, no-cache` for one that encrypts its data, so browsers revalidate every use and revoking its key reaches cached copies too (see `content-cache.ts`; hosted pages and the site preview follow the same rule).
+- `sha256` is the SHA-256 Flamingo computed from the bytes it stored: for a single-request upload (proxy, or a Worker-signed `PUT`, digested as it streams through), an edit, or a copy. It is `null` when the whole file never passed through Flamingo in one piece (an upload in parts, or a direct presigned `PUT`, or a file stored before hashes were only ever computed). It is never a value a client declared.
 - Asset read authorization is strictly derived from record read authorization; unreferenced or unauthorized assets never receive a signed GET URL.
 
 ## Reference Counting & Orphan Garbage Collection

@@ -243,7 +243,6 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
           filename: input.filename,
           mimeType: input.mimeType,
           sizeBytes: input.sizeBytes,
-          sha256: input.sha256,
         }),
         origin,
       );

@@ -1,8 +1,18 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { RESTORE_WINDOW_DAYS, RESTORE_WINDOW_MS, type AuthContext, type RecordEnvelope } from "@flamingo/protocol";
+import {
+  AssetIntentRequestSchema,
+  RESTORE_WINDOW_DAYS,
+  RESTORE_WINDOW_MS,
+  type AssetIntentResponse,
+  type AuthContext,
+  type EditRecordAssetResult,
+  type ExpandedAsset,
+  type RecordEnvelope,
+} from "@flamingo/protocol";
+import { sha256Hex } from "@flamingo/core";
 import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
-import { ORIGIN, rejection, setupOrg, useFakeAws, type DbStub } from "./encryption-helpers.ts";
+import { ORIGIN, rejection, restartFromStorage, setupOrg, useFakeAws, type DbStub } from "./encryption-helpers.ts";
 
 /**
  * A file's life after its upload: kept while records reference it, and for the whole restore window
@@ -48,6 +58,23 @@ async function downloadUrl(dbStub: DbStub, owner: AuthContext, path: string, fie
   const rec = (await dbStub.getRecord(owner, path)) as unknown as RecordEnvelope;
   return absolute((rec.data[field] as { url: string }).url);
 }
+
+async function expanded(dbStub: DbStub, owner: AuthContext, path: string, field = "file") {
+  const rec = (await dbStub.getRecord(owner, path)) as unknown as RecordEnvelope;
+  return rec.data[field] as ExpandedAsset;
+}
+
+/** An upload intent (a client declaring a hash, as earlier clients did), then its single Worker-signed PUT. */
+async function intentUpload(dbStub: DbStub, owner: AuthContext, body: Uint8Array<ArrayBuffer>, declaredSha256?: string) {
+  const request = { filename: "f.bin", mimeType: "application/octet-stream", sizeBytes: body.byteLength, ...(declaredSha256 ? { sha256: declaredSha256 } : {}) };
+  const intent = (await dbStub.createAssetIntent(owner, request)) as AssetIntentResponse;
+  expect(intent).toMatchObject({ status: "staging", uploadUrl: expect.stringContaining("/v1/assets/put/") });
+  const put = await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body });
+  expect(put.status).toBe(200);
+  return intent.assetId;
+}
+
+const bytesOf = (text: string) => new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>;
 
 async function envelope(res: Response) {
   const text = await res.text();
@@ -122,5 +149,75 @@ describe("files and the restore window", () => {
       status: 404,
       error: expect.objectContaining({ code: "NOT_FOUND", hint: expect.stringContaining("Publish the page again") }),
     });
+  });
+});
+
+describe("every upload stores its own object", () => {
+  it("never points an upload at another file, whatever hash its intent declares, and returns only hashes it computed", async () => {
+    const org = await setupOrg("no-dedup");
+    const { dbStub } = await org.createDatabase("no-dedup");
+    const honest = bytesOf("the well-known file, honestly uploaded");
+    const first = await intentUpload(dbStub, org.owner, honest);
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: first } }, { id: "first" });
+
+    // Another intent declaring the committed file's hash gets a new file of its own, and its
+    // other bytes never stand in for the first file (nor the first file's for it).
+    const forged = bytesOf("other bytes, declared as the well-known file");
+    const second = await intentUpload(dbStub, org.owner, forged, await sha256Hex(honest));
+    expect(second).not.toBe(first);
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: second } }, { id: "second" });
+    expect(await (await SELF.fetch(await downloadUrl(dbStub, org.owner, "files/first"))).text()).toBe("the well-known file, honestly uploaded");
+    expect(await (await SELF.fetch(await downloadUrl(dbStub, org.owner, "files/second"))).text()).toBe("other bytes, declared as the well-known file");
+
+    // The hashes returned are the ones the Worker computed as the bytes passed through, never a declared one.
+    expect((await expanded(dbStub, org.owner, "files/first")).sha256).toBe(await sha256Hex(honest));
+    expect((await expanded(dbStub, org.owner, "files/second")).sha256).toBe(await sha256Hex(forged));
+    // The wire schema no longer takes a declared hash at all.
+    expect(AssetIntentRequestSchema.parse({ filename: "f", mimeType: "text/plain", sizeBytes: 1, sha256: "a".repeat(64) })).not.toHaveProperty("sha256");
+  });
+
+  it("stores an edit that yields an existing file's text as a new file", async () => {
+    const org = await setupOrg("edit-no-dedup");
+    const { databaseId, dbStub } = await org.createDatabase("edit-no-dedup");
+    const kept = await proxyUpload(org, databaseId, "a.txt", "text/plain", "hello world");
+    const edited = await proxyUpload(org, databaseId, "b.txt", "text/plain", "hello there");
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: kept } }, { id: "kept" });
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: edited } }, { id: "edited" });
+    const result = (await dbStub.editRecordAsset(org.owner, {
+      path: "files/edited",
+      field: "file",
+      edits: [{ target: "there", replacement: "world" }],
+    })) as unknown as EditRecordAssetResult;
+    expect(result.assetId).not.toBe(kept);
+    expect(result).not.toHaveProperty("deduplicated");
+    expect((await expanded(dbStub, org.owner, "files/edited")).sha256).toBe(await sha256Hex("hello world"));
+  });
+
+  it("forgets the hashes earlier versions stored (a declared one cannot be told apart), once", async () => {
+    const org = await setupOrg("forget-hashes");
+    const { databaseId, dbStub } = await org.createDatabase("forget-hashes");
+    const assetId = await proxyUpload(org, databaseId, "a.txt", "text/plain", "computed");
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: assetId } }, { id: "a" });
+    const state = () =>
+      runInDurableObject(dbStub, (_i, s) => ({
+        sha256: s.storage.sql.exec<{ sha256: string | null }>("SELECT sha256 FROM _assets WHERE id = ?", assetId).one().sha256,
+        index: s.storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'idx_assets_sha'").toArray().length,
+      }));
+    expect(await state()).toEqual({ sha256: await sha256Hex("computed"), index: 0 });
+
+    // A database as an earlier version left it: a declared hash, the index de-duplication used.
+    await restartFromStorage(dbStub, (sql) => {
+      sql.exec("UPDATE _assets SET sha256 = ? WHERE id = ?", "d".repeat(64), assetId);
+      sql.exec("CREATE INDEX idx_assets_sha ON _assets (sha256, status)");
+      sql.exec("DELETE FROM _meta WHERE k = 'asset_sha256_computed_only'");
+    });
+    expect(await state()).toEqual({ sha256: null, index: 0 });
+    expect((await expanded(dbStub, org.owner, "files/a")).sha256).toBeNull();
+
+    // Done once: hashes computed from then on stay.
+    await restartFromStorage(dbStub, (sql) => {
+      sql.exec("UPDATE _assets SET sha256 = ? WHERE id = ?", "c".repeat(64), assetId);
+    });
+    expect((await state()).sha256).toBe("c".repeat(64));
   });
 });

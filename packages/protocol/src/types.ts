@@ -15,6 +15,12 @@ export interface ExpandedAsset extends AssetMarker {
   expiresAt: string;
   sizeBytes: number;
   mimeType: string;
+  /**
+   * The SHA-256 (hex) of the file's bytes, computed by Flamingo from the bytes it stored (a
+   * single-request upload, a text edit, a copy); `null` when Flamingo never had the whole file pass
+   * through it in one piece (an upload in parts, or straight to object storage). Never a value a
+   * client declared.
+   */
   sha256: string | null;
 }
 
@@ -556,13 +562,13 @@ export const AssetIntentRequestSchema = z.object({
   filename: z.string().min(1).max(255),
   mimeType: z.string().min(1).max(128),
   sizeBytes: z.number().int().min(1).max(MAX_ASSET_BYTES),
-  sha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
 });
 export type AssetIntentRequest = z.infer<typeof AssetIntentRequestSchema>;
 
+/** A new file awaiting its upload: every intent stores its own object (nothing is shared between files). */
 export interface AssetIntentResponse {
   assetId: string;
-  status: "staging" | "deduplicated";
+  status: "staging";
   /** Upload in one request: `PUT` the whole file here, with exactly `uploadHeaders`. */
   uploadUrl?: string;
   uploadHeaders?: Record<string, string>;
@@ -619,6 +625,12 @@ export interface AssetRecord {
   filename: string;
   mimeType: string;
   sizeBytes: number;
+  /**
+   * The SHA-256 (hex) of the file's bytes, computed by Flamingo from the bytes it stored (a
+   * single-request upload, a text edit, a copy); `null` when Flamingo never had the whole file pass
+   * through it in one piece (an upload in parts, or straight to object storage). Never a value a
+   * client declared.
+   */
   sha256: string | null;
   refCount: number;
   expiresAt: number | null;
@@ -650,7 +662,6 @@ export interface EditRecordAssetResult {
   mimeType: string;
   sizeBytes: number;
   replacements: number;
-  deduplicated: boolean;
 }
 
 export const ReadRecordAssetInputSchema = z.object({
@@ -1115,6 +1126,7 @@ export interface DatabaseCopyAsset {
   filename: string;
   mimeType: string;
   sizeBytes: number;
+  /** As the source computed it (see {@link ExpandedAsset.sha256}). */
   sha256: string | null;
 }
 

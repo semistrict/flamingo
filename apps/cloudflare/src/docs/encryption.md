@@ -64,7 +64,7 @@ Encryption hides values, not the shape of the data. Someone able to read a datab
 - **Plaintext from before encryption, for a while.** Turning encryption on re-encrypts what the database held, but the hosting platform keeps point-in-time history of every database for **30 days**: changes from before encryption stay in that history until it expires (Flamingo refuses to [roll back](#turning-it-on-for-existing-databases) to them, but the platform keeps them). Storage pages freed by the re-encryption may also keep old plaintext bytes until they are reused. Objects in object storage are copied and their plaintext originals deleted.
 - What the organization's records hold about the database ([above](#copies-templates-and-your-organizations-records)).
 
-Digests of content are not stored, with one exception: each file's SHA-256 hash, kept to de-duplicate uploads. Flamingo computes it for the files it receives in one request (single-step uploads, edits, copies); for a file uploaded through an upload URL it is the value the client declared when it asked for the URL, which Flamingo does not check against the bytes. Idempotency request hashes are sealed like other content.
+Digests of content are not stored, with one exception: each file's SHA-256 hash, returned with the file. Flamingo computes it for the files whose bytes pass through it in one request (single-step uploads, single-request uploads through an upload URL, edits, copies); a file uploaded in parts has none. Idempotency request hashes are sealed like other content.
 
 A database whose data key the platform key wraps stores its record data and files encrypted at rest by the hosting platform only.
 

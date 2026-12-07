@@ -607,14 +607,15 @@ describe("flamingo CLI: assets put of a large file in parts", () => {
     const put = await flamingo(["assets", "put", filePath, "--db", "db_1"], {
       backend: {
         assetsUpload: async (_auth, input) => {
-          expect(input).toMatchObject({ filename: "big.bin", sizeBytes: bytes.byteLength, sha256: await sha256Hex(bytes) });
+          // No declared hash: nothing on the server would check it.
+          expect(input).toEqual({ databaseId: "db_1", filename: "big.bin", mimeType: "application/octet-stream", sizeBytes: bytes.byteLength });
           return uploads.multipartIntent(input.sizeBytes!, "ast_big");
         },
       },
       fetch: uploads.fetch,
     });
     expect(put.code).toBe(0);
-    expect(JSON.parse(put.stdout)).toMatchObject({ assetId: "ast_big", sizeBytes: bytes.byteLength });
+    expect(JSON.parse(put.stdout)).toMatchObject({ assetId: "ast_big", sizeBytes: bytes.byteLength, sha256: await sha256Hex(bytes) });
     expect(uploads.files.get("ast_big")).toEqual(bytes);
     expect(uploads.requests.filter((r) => r === "PUT /part/ast_big/1")).toHaveLength(2);
   });

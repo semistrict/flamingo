@@ -108,8 +108,10 @@ describe("uploadIntentBody", () => {
     const single = server.singleIntent(100);
     await uploadIntentBody(single, file(100), { fetch: server.fetch });
     expect(server.files.get(single.assetId)).toEqual(file(100));
-    // A deduplicated file has nothing to upload.
-    await uploadIntentBody({ assetId: "ast_dup", status: "deduplicated" }, file(100), { fetch: server.fetch });
-    expect(server.requests.filter((r) => r.includes("ast_dup"))).toEqual([]);
+    // Every intent describes an upload: one that does not is an error, never a silent success.
+    await expect(uploadIntentBody({ assetId: "ast_none", status: "staging" }, file(100), { fetch: server.fetch })).rejects.toMatchObject({
+      code: "ASSET_NOT_UPLOADED",
+    });
+    expect(server.requests.filter((r) => r.includes("ast_none"))).toEqual([]);
   });
 });

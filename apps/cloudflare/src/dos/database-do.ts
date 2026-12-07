@@ -403,6 +403,8 @@ const ASSET_STAGING_TTL_MS = 15 * 60 * 1000;
  */
 const ASSET_ORPHAN_RETENTION_MS = RESTORE_WINDOW_MS;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+/** Set once `_assets.sha256` holds only hashes Flamingo computed (`forgetDeclaredHashesSync`). */
+const ASSET_HASHES_COMPUTED_META = "asset_sha256_computed_only";
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
 /** Usage events sent to the organization per flush (a full flush continues at once). */
 const USAGE_FLUSH_BATCH = 500;
@@ -731,7 +733,6 @@ export class DatabaseDO extends DurableObject<Env> {
           orphan_since INTEGER,
           created_at INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_assets_sha ON _assets (sha256, status);
         CREATE INDEX IF NOT EXISTS idx_assets_gc ON _assets (status, expires_at, orphan_since);
 
         CREATE TABLE IF NOT EXISTS _idempotency (
@@ -837,6 +838,7 @@ export class DatabaseDO extends DurableObject<Env> {
       addMissingColumns(this.ctx.storage.sql, COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, KEY_MATERIAL_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, OBJECT_COLUMN_MIGRATIONS);
+      this.forgetDeclaredHashesSync();
       this.ctx.storage.sql.exec(OBJECT_TABLES_SQL);
       this.ctx.storage.sql.exec(UPLOAD_TABLES_SQL);
       // The org this database belongs to was first stored as `tenant_id`.
@@ -867,6 +869,20 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /* ----------------------------- Metadata & Initialization ----------------------------- */
+
+  /**
+   * `_assets.sha256` holds only hashes Flamingo computed from the bytes (see `ExpandedAsset.sha256`).
+   * Earlier versions also stored the hash an upload intent declared, unchecked, and de-duplicated
+   * intents on it (through `idx_assets_sha`); no row tells such a value apart from a computed one,
+   * so every stored hash is forgotten once (a computed one is computed again with the file's next
+   * version). Schema setup: runs in the constructor.
+   */
+  private forgetDeclaredHashesSync(): void {
+    if (this.getMetaValue(ASSET_HASHES_COMPUTED_META) !== null) return;
+    this.ctx.storage.sql.exec("DROP INDEX IF EXISTS idx_assets_sha");
+    this.ctx.storage.sql.exec("UPDATE _assets SET sha256 = NULL WHERE sha256 IS NOT NULL");
+    this.setMetaValue(ASSET_HASHES_COMPUTED_META, "1");
+  }
 
   private getMetaValue(key: string): string | null {
     const row = this.ctx.storage.sql
@@ -2805,17 +2821,17 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /**
-   * For the Worker, once it has stored an upload where {@link assetObject} told it: confirm the file
-   * still has its object there. Re-encryption may have moved the file to a new, encrypted object
+   * For the Worker, once it has stored an upload where {@link assetObject} told it (`sha256`: of the
+   * bytes it stored, computed as they passed through): confirm the file still has its object there. Re-encryption may have moved the file to a new, encrypted object
    * while the upload ran (or the file expired): then nothing may stay under the old name, which no
    * file names (in an encrypting database it would be plaintext no migration ever reaches), and the
    * client is told to upload again.
    */
-  async assetUploadStored(target: AssetTarget, objectKey: string): Promise<void> {
+  async assetUploadStored(target: AssetTarget, objectKey: string, sha256: string): Promise<void> {
     this.getMetaOrThrow();
     const row = this.assetRowSync(target);
     // Recorded with the check: from here on re-encryption may not treat the file as having no bytes yet.
-    if (row && this.objects.noteUploadedSync(row.id, objectKey)) return;
+    if (row && this.objects.noteUploadedSync(row.id, objectKey, sha256)) return;
     // No record references this object (its file still awaited its upload), so no checkpoint's
     // record can either: it is not restorable content.
     if (!this.assetRowSync({ objectKey })) await this.objects.store.delete([objectKey]);
@@ -2876,19 +2892,7 @@ export class DatabaseDO extends DurableObject<Env> {
     this.objects.assertAcceptsSize(req.sizeBytes);
     await this.ensureQuota(meta, 1);
 
-    // Optional per-database SHA-256 deduplication (strictly scoped to this DatabaseDO)
-    if (req.sha256) {
-      const dup = this.ctx.storage.sql
-        .exec<{ id: string }>(
-          "SELECT id FROM _assets WHERE sha256 = ? AND status = 'committed' LIMIT 1",
-          req.sha256,
-        )
-        .toArray()[0];
-      if (dup) {
-        return { assetId: dup.id, status: "deduplicated" };
-      }
-    }
-
+    // Every intent is a new file with its own object: nothing is shared between files.
     const assetId = createId("asset");
     const object = await this.objects.newAsset(assetId);
     const intent = await this.objects.uploadIntent(assetId, object.ref, {
@@ -2906,7 +2910,8 @@ export class DatabaseDO extends DurableObject<Env> {
           filename: req.filename,
           mimeType: req.mimeType,
           sizeBytes: req.sizeBytes,
-          sha256: req.sha256 ?? null,
+          // Computed if the bytes pass through the Worker in one request (`assetUploadStored`).
+          sha256: null,
           // A multipart upload's URLs live longer: the file awaits its upload until they expire.
           expiresAt: Math.max(Date.now() + ASSET_STAGING_TTL_MS, intent.expiresAt),
         });
@@ -3046,7 +3051,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * Atomically apply partial find/replace edits to a text-based `$asset` field on a record,
-   * upload (or SHA-256 deduplicate) the new immutable R2 object, and swap `{ $asset }` on the
+   * store the edited text as a new file (its own immutable object), and swap `{ $asset }` on the
    * record with Security Rules authorization, version checking, ref-counting, and LiveQuery dispatch.
    */
   async editRecordAsset(
@@ -3133,33 +3138,14 @@ export class DatabaseDO extends DurableObject<Env> {
         `Edited asset (${newBytes.byteLength} bytes) exceeds the 10 MiB partial-edit limit.`,
       );
     }
-    const sha256 = await sha256Hex(newBytes);
-
-    // Deduplicate against an existing committed/verified asset with identical sha256 + mime_type
-    const dupRow = this.ctx.storage.sql
-      .exec<{ id: string }>(
-        `SELECT id FROM _assets
-         WHERE sha256 = ? AND mime_type = ? AND status IN ('committed', 'staged_verified')
-         LIMIT 1`,
-        sha256,
-        assetRow.mime_type,
-      )
-      .toArray()[0];
-
-    let newAssetId: string;
-    let deduplicated = false;
-    if (dupRow) {
-      newAssetId = dupRow.id;
-      deduplicated = true;
-    } else {
-      newAssetId = createId("asset");
-      await this.storeVerifiedAsset(hydrated, {
-        assetId: newAssetId,
-        filename: assetRow.filename,
-        mimeType: assetRow.mime_type,
-        bytes: newBytes,
-      });
-    }
+    // The edited text is a new file with its own object.
+    const newAssetId = createId("asset");
+    await this.storeVerifiedAsset(hydrated, {
+      assetId: newAssetId,
+      filename: assetRow.filename,
+      mimeType: assetRow.mime_type,
+      bytes: newBytes,
+    });
 
     const patch = buildAssetFieldUpdatePatch(existingRec.data, input.field, newAssetId);
     const updatedRecord = await this.updateRecord(auth, existingRec.path, patch, {
@@ -3176,7 +3162,6 @@ export class DatabaseDO extends DurableObject<Env> {
       mimeType: assetRow.mime_type,
       sizeBytes: newBytes.byteLength,
       replacements,
-      deduplicated,
     };
   }
 

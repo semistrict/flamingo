@@ -152,7 +152,6 @@ export interface FlamingoBackend {
       filename: string;
       mimeType: string;
       sizeBytes?: number;
-      sha256?: string;
       contentBase64?: string;
     },
   ): Promise<StagedAsset | AssetIntentResponse>;

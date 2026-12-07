@@ -471,16 +471,23 @@ export class DatabaseObjects {
 
   /**
    * An upload through the Worker stored the file's bytes at `objectKey` and is about to be
-   * acknowledged: record it, if the file still has its object there. Returns whether it does.
+   * acknowledged: record it, with the SHA-256 the Worker computed of those bytes, if the file still
+   * has its object there. Returns whether it does.
    *
    * Re-encryption reads a file's object and switches the file over later, in another transaction.
    * A file awaiting its upload has no object to copy, so it is switched to an empty encrypted
    * name. This mark is what tells that switch that bytes arrived in between, so it never leaves
    * an acknowledged upload behind under the old name (see `#reencrypt`).
    */
-  noteUploadedSync(assetId: string, objectKey: string): boolean {
+  noteUploadedSync(assetId: string, objectKey: string, sha256: string): boolean {
     return (
-      this.#sql.exec("UPDATE _assets SET uploaded_at = ? WHERE id = ? AND object_key = ?", Date.now(), assetId, objectKey).rowsWritten > 0
+      this.#sql.exec(
+        "UPDATE _assets SET uploaded_at = ?, sha256 = ? WHERE id = ? AND object_key = ?",
+        Date.now(),
+        sha256,
+        assetId,
+        objectKey,
+      ).rowsWritten > 0
     );
   }
 
