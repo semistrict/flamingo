@@ -112,7 +112,7 @@ export const FLAMINGO_COMMANDS = [
     name: "org_encryption_set",
     title: "Set Organization Encryption Key",
     description:
-      "Protect this organization's databases with your own AWS KMS key (customer-managed key): pass `keyArn` (a key ARN, not an alias), `roleArn` (an IAM role trusting Flamingo's OIDC issuer for subject `org:<orgId>`; see org_encryption_get `trust`), optional `audience` (default 'sts.amazonaws.com'). Flamingo first proves the setup works with an encrypt + decrypt round trip through the key and saves nothing if it fails (ENCRYPTION_KEY_ACCESS_DENIED / ENCRYPTION_KEY_UNAVAILABLE explain why). Then every database's data key is rewrapped by the new key in the background, and each database encrypts its record data with its data key from then on, re-encrypting what it already held in the background (full-text search is not available in such databases). Requires the organization `admin` role. Setup steps: docs `encryption`.",
+      "Protect this organization's databases with your own AWS KMS key (customer-managed key): pass `keyArn` (a key ARN, not an alias), `roleArn` (an IAM role trusting Flamingo's OIDC issuer for subject `org:<orgId>`; see org_encryption_get `trust`), optional `audience` (default 'sts.amazonaws.com'). Flamingo first proves the setup works with an encrypt + decrypt round trip through the key and saves nothing if it fails (ENCRYPTION_KEY_ACCESS_DENIED / ENCRYPTION_KEY_UNAVAILABLE explain why). Then every database's data key is rewrapped by the new key in the background, and each database encrypts its record data with its data key from then on, re-encrypting what it already held in the background (full-text search there covers only `fullTextFields` entries marked `unencrypted: true`, whose fields are stored unencrypted for search; other entries become inactive). Requires the organization `admin` role. Setup steps: docs `encryption`.",
     requiredScopes: ["org:manage"],
     authorize: assertCanManageEncryption,
     input: OrgEncryptionSetInputSchema,
@@ -410,7 +410,7 @@ export const FLAMINGO_COMMANDS = [
     name: "rules_get",
     title: "Get Security Rules & Indexes",
     description:
-      "Read the active Security Rules (source text plus its JSON AST) and field settings: composite indexes, indexedFields (equality indexes), fullTextFields, and vectorFields.",
+      "Read the active Security Rules (source text plus its JSON AST) and field settings: composite indexes, indexedFields (equality indexes), fullTextFields, and vectorFields. In a database that encrypts its data, `fullTextEncryption` lists the fullTextFields entries stored unencrypted for search (`unencrypted: true`) and the inactive ones.",
     requiredScopes: ["rules:read"],
     input: z.object({ databaseId }),
     annotations: READ_ONLY,
@@ -421,7 +421,7 @@ export const FLAMINGO_COMMANDS = [
     name: "rules_plan",
     title: "Validate Security Rules",
     description:
-      "Compile proposed Security Rules (source text or JSON AST) plus field settings without applying; returns diagnostics with line/column (invalid indexedFields paths included).",
+      "Compile proposed Security Rules (source text or JSON AST) plus field settings without applying; returns diagnostics with line/column (invalid indexedFields paths included). In a database that encrypts its data, a fullTextFields entry without `unencrypted: true` is a diagnostic, and `fullTextEncryption` names the fields the bundle would store unencrypted for search.",
     requiredScopes: ["rules:read"],
     input: z.object({
       databaseId,
@@ -457,7 +457,7 @@ export const FLAMINGO_COMMANDS = [
     name: "rules_apply",
     title: "Apply Security Rules & Indexes",
     description:
-      "Atomically apply versioned Security Rules (source text or JSON AST) and field settings. Nothing is equality-indexed unless declared in `indexedFields` ([{ match: 'tasks/{taskId}', fields: ['status', 'address.city'] }]); existing documents are re-indexed when field settings change.",
+      "Atomically apply versioned Security Rules (source text or JSON AST) and field settings. Nothing is equality-indexed unless declared in `indexedFields` ([{ match: 'tasks/{taskId}', fields: ['status', 'address.city'] }]); existing documents are re-indexed when field settings change. Full-text search uses `fullTextFields` ([{ match, fields }]); in a database that encrypts its data each entry needs `unencrypted: true` (its fields are stored unencrypted for search, reported in the result's `fullTextEncryption`).",
     requiredScopes: ["rules:write"],
     input: z.object({
       databaseId,
@@ -472,7 +472,7 @@ export const FLAMINGO_COMMANDS = [
     name: "records_query",
     title: "Query Records",
     description:
-      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED, whose details.suggestedIndexedFields is ready for rules_apply.",
+      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED, whose details.suggestedIndexedFields is ready for rules_apply. In a database that encrypts its data, `search` covers only `fullTextFields` entries marked `unencrypted: true` and fails with a hint when it would need others.",
     requiredScopes: ["data:read"],
     input: z.object({
       databaseId,

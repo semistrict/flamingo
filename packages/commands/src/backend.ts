@@ -34,6 +34,7 @@ import type {
   RecordsWatchRequest,
   RecordsWatchResponse,
   ResolvedOrgTheme,
+  RulesApplyResult,
   RulesPlanResult,
   RulesTestInput,
   RulesTestResult,
@@ -123,7 +124,7 @@ export interface FlamingoBackend {
   rulesApply(
     auth: AuthContext,
     input: { databaseId: string; bundle: DatabaseRulesBundle; idempotencyKey?: string },
-  ): Promise<{ version: number }>;
+  ): Promise<RulesApplyResult>;
   rulesTest(auth: AuthContext, input: RulesTestInput & { databaseId: string }): Promise<RulesTestResult>;
   securityAudit(auth: AuthContext, input: { databaseId: string }): Promise<SecurityAuditReport>;
   recordsQuery(auth: AuthContext, input: { databaseId: string; query: QueryRequest }): Promise<QueryResponse>;

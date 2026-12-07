@@ -38,6 +38,8 @@ import {
   type DatabaseAgentInfo,
   type DatabaseRulesBundle,
   type DatabaseSummary,
+  type FullTextEncryptionReport,
+  type FullTextFieldsSpec,
   type DbRefMarker,
   type EditRecordAssetInput,
   type EditRecordAssetResult,
@@ -74,6 +76,7 @@ import {
   type RecordsWatchRequest,
   type RecordsWatchResponse,
   type RecordsWatchStopReason,
+  type RulesApplyResult,
   type RulesPlanResult,
   type DatabaseCopyAsset,
   type DatabaseCopyKind,
@@ -146,6 +149,12 @@ import {
   sha256Hex,
   sortRecords,
   fullTextFieldsFor,
+  activeFullTextFields,
+  assertEncryptedFullTextSearch,
+  FULL_TEXT_ENCRYPTION_RULES_HINT,
+  fullTextEncryptionDiagnostics,
+  fullTextEncryptionReport,
+  fullTextIndexSettings,
   indexedFieldsFor,
   vectorFieldsFor,
   verifySealedIdentity,
@@ -601,6 +610,7 @@ export class DatabaseDO extends DurableObject<Env> {
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
       records: this.records,
       expectedFormat: () => this.expectedIndexFormatSync(),
+      expectedFullText: () => this.expectedFullTextSync(),
       reindexRecordSync: (stored) => this.reindexRecordSync(stored),
     });
     this.changeLog = new ChangeLog(ctx.storage.sql, this.codec);
@@ -1666,7 +1676,14 @@ export class DatabaseDO extends DurableObject<Env> {
       indexedFields: bundle.indexedFields,
       fullTextFields: bundle.fullTextFields,
       vectorFields: bundle.vectorFields,
+      ...this.fullTextEncryptionOf(bundle),
     };
+  }
+
+  /** In a database that encrypts its data: what `bundle` stores unencrypted for search, and its inactive entries. */
+  private fullTextEncryptionOf(bundle: PreparedRulesBundle): { fullTextEncryption?: FullTextEncryptionReport } {
+    const report = fullTextEncryptionReport(bundle.fullTextFields, this.dataEncryption.encryptsSync());
+    return report ? { fullTextEncryption: report } : {};
   }
 
   private assertDeveloper(auth: AuthContext, action: string): AuthContext {
@@ -1876,9 +1893,9 @@ export class DatabaseDO extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => this.dataEncryption.turnOnSync());
       await this.dataEncryption.prepare();
     }
-    // A database that encrypts its data keeps no full-text index (it would store words in plaintext).
-    const bundle = this.dataEncryption.encryptsSync() ? { ...manifest.bundle, fullTextFields: [] } : manifest.bundle;
-    await this.rulesApply(auth, bundle);
+    // The source's rules as they are: in a database that encrypts its data, full-text entries
+    // without `unencrypted: true` are inactive, as when a database starts encrypting.
+    await this.installRules(auth, this.prepareRulesOrThrow(manifest.bundle));
     for (const extension of manifest.extensions) {
       await this.installExtension(auth, extension);
     }
@@ -1976,17 +1993,25 @@ export class DatabaseDO extends DurableObject<Env> {
       diagnostics: [],
       indexCount: prepared.bundle.indexes.length,
       indexedFieldCount: prepared.bundle.indexedFields.length,
+      ...this.fullTextEncryptionOf(prepared.bundle),
     };
   }
 
-  async rulesApply(
-    auth: AuthContext,
-    bundle: unknown,
-    opts?: { idempotencyKey?: string },
-  ): Promise<{ version: number }> {
+  async rulesApply(auth: AuthContext, bundle: unknown, opts?: { idempotencyKey?: string }): Promise<RulesApplyResult> {
     this.assertOrg(auth);
     this.assertDeveloper(auth, "modify database rules");
+    const prepared = this.prepareRulesOrThrow(bundle);
+    const refused = this.unsupportedFieldSettingsSync(prepared);
+    if (refused.length > 0) {
+      throw new FlamingoError("INVALID_RULES", refused.map(formatDiagnostic).join("; "), {
+        details: { diagnostics: refused },
+        hint: FULL_TEXT_ENCRYPTION_RULES_HINT,
+      });
+    }
+    return this.installRules(auth, prepared, opts);
+  }
 
+  private prepareRulesOrThrow(bundle: unknown): PreparedRulesBundle {
     const prepared = prepareRulesBundle(bundle);
     if (!prepared.ok) {
       throw new FlamingoError(
@@ -1995,21 +2020,26 @@ export class DatabaseDO extends DurableObject<Env> {
         { details: { diagnostics: prepared.diagnostics } },
       );
     }
-    const refused = this.unsupportedFieldSettingsSync(prepared.bundle);
-    if (refused.length > 0) {
-      throw new FlamingoError("INVALID_RULES", refused.map(formatDiagnostic).join("; "), {
-        details: { diagnostics: refused },
-        hint: "Remove fullTextFields from the bundle; indexedFields and vectorFields keep working in a database that encrypts its data.",
-      });
-    }
-    const serialized = serializeRulesBundle(prepared.bundle);
+    return prepared.bundle;
+  }
+
+  /**
+   * Make `prepared` the active rules, then start re-indexing for its field settings. The caller
+   * has checked that `auth` is a developer of this database.
+   */
+  private async installRules(
+    auth: AuthContext,
+    prepared: PreparedRulesBundle,
+    opts?: { idempotencyKey?: string },
+  ): Promise<RulesApplyResult> {
+    const serialized = serializeRulesBundle(prepared);
     const reqHash = opts?.idempotencyKey ? await sha256Hex(serialized) : null;
     const now = new Date().toISOString();
 
     let result: { version: number };
     try {
       result = this.applyRulesBundleSync(
-        prepared.bundle,
+        prepared,
         serialized,
         now,
         opts?.idempotencyKey ?? null,
@@ -2024,20 +2054,16 @@ export class DatabaseDO extends DurableObject<Env> {
     // The new rules are in force; rebuilding indexes for new field settings is separate work, so
     // it can never hold a rules change back. Until it completes, queries scan instead.
     this.startIndexRebuildSync();
-    return result;
+    return { ...result, ...this.fullTextEncryptionOf(prepared) };
   }
 
   /**
-   * Field settings this database cannot honour: one that encrypts its data keeps no full-text
-   * index, since FTS5 stores the words of every indexed field in plaintext.
+   * Field settings `rules_plan` / `rules_apply` refuse: in a database that encrypts its data, a
+   * full-text entry not explicitly allowlisted with `unencrypted: true` (a full-text index stores
+   * the text of its fields unencrypted).
    */
   private unsupportedFieldSettingsSync(bundle: PreparedRulesBundle): RulesDiagnostic[] {
-    if (!this.dataEncryption.encryptsSync()) return [];
-    return bundle.fullTextFields.map((spec, i) => ({
-      message:
-        `fullTextFields.${i} ('${spec.match}'): full-text search is not available in this database. It encrypts its data ` +
-        "with its organization's customer-managed key, and a full-text index would store the words of every indexed field in plaintext.",
-    }));
+    return this.dataEncryption.encryptsSync() ? fullTextEncryptionDiagnostics(bundle.fullTextFields) : [];
   }
 
   private applyRulesBundleSync(
@@ -2066,8 +2092,9 @@ export class DatabaseDO extends DurableObject<Env> {
 
       // New field settings make the existing index entries stale (indexes are query candidate
       // sets: a stale one could hide matching documents); queries scan until they are rebuilt.
+      const encrypting = this.dataEncryption.encryptsSync();
       const indexSignature = (b: PreparedRulesBundle) =>
-        JSON.stringify([b.indexedFields, b.fullTextFields, b.vectorFields]);
+        JSON.stringify([b.indexedFields, fullTextIndexSettings(b.fullTextFields, encrypting), b.vectorFields]);
       if (indexSignature(cur.bundle) !== indexSignature(next)) {
         this.indexes.markStaleSync();
       }
@@ -3387,11 +3414,12 @@ export class DatabaseDO extends DurableObject<Env> {
   ): void {
     const { bundle } = this.loadRulesSync();
 
-    // 1. Opt-in Full-Text Search (FTS5): never in a database that encrypts its data (it would
-    //    store the words in plaintext).
-    if (this.ftsAvailable && !this.dataEncryption.encryptsSync()) {
+    // 1. Opt-in Full-Text Search (FTS5), for the active entries only: in a database that encrypts
+    //    its data, those its owner allowlisted to be stored unencrypted (see full-text-encryption.ts
+    //    for exactly what an entry stores).
+    if (this.ftsAvailable) {
       this.ctx.storage.sql.exec("DELETE FROM _fts_entries WHERE record_path = ?", docPath);
-      for (const field of fullTextFieldsFor(bundle.fullTextFields, docPath)) {
+      for (const field of fullTextFieldsFor(this.activeFullTextFieldsSync(bundle), docPath)) {
         const text = extractFullTextValue(data, field);
         if (text) {
           this.ctx.storage.sql.exec(
@@ -3440,6 +3468,20 @@ export class DatabaseDO extends DurableObject<Env> {
     return `${INDEX_FORMAT_VERSION}:hmac:${this.keyring.currentKeyIdSync()}`;
   }
 
+  /**
+   * What the full-text entries must have been built for to be used: this format version and the
+   * active entries (in a database that encrypts its data, only those marked `unencrypted: true`).
+   */
+  private expectedFullTextSync(encrypting = this.dataEncryption.encryptsSync()): string {
+    const { bundle } = this.loadRulesSync();
+    return `${INDEX_FORMAT_VERSION}:${JSON.stringify(fullTextIndexSettings(bundle.fullTextFields, encrypting))}`;
+  }
+
+  /** The full-text entries this database indexes and searches. */
+  private activeFullTextFieldsSync(bundle: PreparedRulesBundle): FullTextFieldsSpec[] {
+    return activeFullTextFields(bundle.fullTextFields, this.dataEncryption.encryptsSync());
+  }
+
   /** How index values are written and looked up: keyed hashes when the database encrypts its data. */
   private indexHasherSync(): IndexKeyHasher | null {
     if (!this.dataEncryption.encryptsSync()) return null;
@@ -3453,9 +3495,17 @@ export class DatabaseDO extends DurableObject<Env> {
    * rows are re-encrypted, for a database that just started encrypting its data).
    */
   private indexesCurrentSync(): boolean {
-    if (this.indexes.currentSync()) return true;
-    if (!this.dataEncryption.migratingSync()) this.scheduleTaskSync("reindex", Date.now());
-    return false;
+    return this.scheduleReindexUnless(this.indexes.currentSync());
+  }
+
+  /** Whether full-text queries may use the full-text entries; like {@link indexesCurrentSync}. */
+  private fullTextCurrentSync(): boolean {
+    return this.scheduleReindexUnless(this.indexes.fullTextCurrentSync());
+  }
+
+  private scheduleReindexUnless(current: boolean): boolean {
+    if (!current && !this.dataEncryption.migratingSync()) this.scheduleTaskSync("reindex", Date.now());
+    return current;
   }
 
   /**
@@ -4244,20 +4294,13 @@ export class DatabaseDO extends DurableObject<Env> {
     }
 
     if (req.search) {
-      if (this.dataEncryption.encryptsSync()) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          "Full-text search is not available in this database: it encrypts its data with its organization's customer-managed key, and a full-text index would store words in plaintext.",
-          {
-            hint: "Filter with `where` instead (an equality on an indexedFields field is index-served), or use vector search, which works on encrypted data.",
-          },
-        );
-      }
+      // Its index holds only allowlisted entries: refuse what it cannot answer completely.
+      if (this.dataEncryption.encryptsSync()) assertEncryptedFullTextSearch(bundle.fullTextFields, scope, req.search.fields);
       if (!this.ftsAvailable) {
         throw new FlamingoError("INVALID_QUERY", "Full-text search (FTS5) is not available in this runtime.");
       }
       // BM25 ranking needs the full-text index itself: a stale one could miss matches.
-      if (!indexesCurrent) throw indexRebuilding(scope, "fts5_bm25");
+      if (!this.fullTextCurrentSync()) throw indexRebuilding(scope, "fts5_bm25");
       const indexUsed = "fts5_bm25";
       const ftsQuery = buildSafeFts5Query(req.search.query);
       if (!ftsQuery) return { candidates: [], scoreByPath: new Map(), indexUsed };
@@ -6433,17 +6476,50 @@ export class DatabaseDO extends DurableObject<Env> {
    * encrypted, and get existing rows re-encrypted (the index is rebuilt as keyed hashes after).
    */
   private onDataEncryptionTurnedOnSync(): void {
-    // Full-text entries hold the words of indexed fields in plaintext, scalar entries plain values
-    // and vector entries plain vectors: none of them may outlive this transaction. Queries scan
-    // until the index is rebuilt as keyed hashes and sealed vectors, and every entry written from
-    // now on (a write's, or the rebuild's) is in that form, so an interrupted rebuild leaves none.
-    if (this.ftsAvailable) this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
+    // Scalar entries hold plain values and vector entries plain vectors, and full-text entries the
+    // text of indexed fields: none of them may outlive this transaction, except the full-text
+    // entries of fields allowlisted to be stored unencrypted (`unencrypted: true`), which stay
+    // usable throughout. Queries scan until the index is rebuilt as keyed hashes and sealed
+    // vectors, and every entry written from now on (a write's, or the rebuild's) is in that form,
+    // so an interrupted rebuild leaves none.
+    this.deleteInactiveFullTextEntriesSync();
     this.ctx.storage.sql.exec("DELETE FROM _index_entries");
     this.ctx.storage.sql.exec("DELETE FROM _vector_entries");
-    this.indexes.markStaleSync();
+    this.indexes.markValuesStaleSync(this.expectedFullTextSync(false));
     // Rows and objects written before are re-encrypted from the alarm (objects need async I/O).
     if (this.dataEncryption.pendingSync()) this.scheduleTaskSync("encrypt_data", Date.now());
     if (!this.dataEncryption.migratingSync() && this.getMetaValue("org_id")) this.scheduleTaskSync("reindex", Date.now());
+  }
+
+  /**
+   * Delete every full-text entry the active entries do not index (all of them, unless some are
+   * allowlisted), as the database starts encrypting its data: what remains is exactly what a
+   * rebuild under the active entries would write.
+   */
+  private deleteInactiveFullTextEntriesSync(): void {
+    if (!this.ftsAvailable) return;
+    const sql = this.ctx.storage.sql;
+    const { bundle } = this.loadRulesSync();
+    const active = this.activeFullTextFieldsSync(bundle);
+    const activeFields = [...new Set(active.flatMap((spec) => spec.fields))];
+    if (activeFields.length === 0) {
+      sql.exec("DELETE FROM _fts_entries");
+      return;
+    }
+    sql.exec(`DELETE FROM _fts_entries WHERE field NOT IN (${activeFields.map(() => "?").join(", ")})`, ...activeFields);
+    // A field both an active and an inactive entry name is kept only for documents an active one covers.
+    const inactiveFields = new Set(bundle.fullTextFields.filter((spec) => !active.includes(spec)).flatMap((spec) => spec.fields));
+    const shared = activeFields.filter((field) => inactiveFields.has(field));
+    if (shared.length === 0) return;
+    const rows = sql
+      .exec<{ rowid: number; record_path: string; field: string }>(
+        `SELECT rowid, record_path, field FROM _fts_entries WHERE field IN (${shared.map(() => "?").join(", ")})`,
+        ...shared,
+      )
+      .toArray();
+    for (const row of rows) {
+      if (!fullTextFieldsFor(active, row.record_path).includes(row.field)) sql.exec("DELETE FROM _fts_entries WHERE rowid = ?", row.rowid);
+    }
   }
 
   /**

@@ -24,6 +24,8 @@ import {
 import {
   RULE_METHODS,
   type ActiveRulesBundle,
+  type FullTextEncryptionReport,
+  type FullTextFieldsEntry,
   type AllowEvaluation,
   type RuleMethod,
   type RulesDiagnostic,
@@ -209,6 +211,7 @@ export function RulesEditor({ databaseId, initialRules, onPublished }: RulesEdit
         </CardHeader>
 
         <CardContent className="space-y-3">
+          {published.fullTextEncryption && <FullTextEncryptionNotice report={published.fullTextEncryption} />}
           <CodeEditor
             className={cn(view !== "source" && "hidden")}
             value={source}
@@ -258,6 +261,45 @@ export function RulesEditor({ databaseId, initialRules, onPublished }: RulesEdit
         <SecurityAuditPanel key={published.version} databaseId={databaseId} onJump={jumpTo} />
       </div>
     </div>
+  );
+}
+
+/**
+ * In a database that encrypts its data: the fields its full-text index stores unencrypted (the
+ * deliberate exception the rules allowlist), and the full-text entries it ignores.
+ */
+function FullTextEncryptionNotice({ report }: { report: FullTextEncryptionReport }) {
+  const entries = (list: FullTextFieldsEntry[]) => (
+    <ul className="mt-1 space-y-0.5">
+      {list.map((e) => (
+        <li key={e.index} className="font-mono text-xs break-all">
+          {e.match}: {e.fields.join(", ")}
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <Alert>
+      <div className="flex min-w-0 items-start gap-2">
+        <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-300" />
+        <div className="min-w-0 space-y-2 text-muted-foreground">
+          {report.unencrypted.length > 0 && (
+            <div>
+              This database encrypts its data, except these fields&apos; text, which its full-text index stores
+              unencrypted for search (<code className="font-mono text-xs text-foreground">unencrypted: true</code>):
+              {entries(report.unencrypted)}
+            </div>
+          )}
+          {report.inactive.length > 0 && (
+            <div>
+              Inactive full-text entries: not indexed, and searches that need them fail. Re-apply the rules with{" "}
+              <code className="font-mono text-xs text-foreground">unencrypted: true</code> on them, or remove them:
+              {entries(report.inactive)}
+            </div>
+          )}
+        </div>
+      </div>
+    </Alert>
   );
 }
 

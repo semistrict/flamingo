@@ -83,9 +83,9 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 ### 3. Configure & Verify Permissions
 | Tool | Purpose |
 | :--- | :--- |
-| `rules_get` | Read the active Security Rules (source text and JSON form) and field settings (`indexes`, `indexedFields`, `fullTextFields`, `vectorFields`) |
+| `rules_get` | Read the active Security Rules (source text and JSON form) and field settings (`indexes`, `indexedFields`, `fullTextFields`, `vectorFields`); in a database that encrypts its data, `fullTextEncryption` lists the fields stored unencrypted for search and inactive entries |
 | `rules_plan` | Validate proposed rules (source or JSON) and indexes without applying; returns errors with line and column |
-| `rules_apply` | Atomically apply a versioned `{ rules, indexes, indexedFields, fullTextFields, vectorFields }` bundle (invalid rules fail with `INVALID_RULES`); nothing is equality-indexed unless listed in `indexedFields` |
+| `rules_apply` | Atomically apply a versioned `{ rules, indexes, indexedFields, fullTextFields, vectorFields }` bundle (invalid rules fail with `INVALID_RULES`); nothing is equality-indexed unless listed in `indexedFields`; in a database that encrypts its data, `fullTextFields` entries need `"unencrypted": true` ([encryption](/docs/encryption#full-text-search-only-allowlisted-fields)) |
 | `rules_test` | (Owners/developers) Simulate a request against the active rules or a draft, as yourself or any organization member (`auth`), with a stored document and incoming data |
 | `security_audit` | Flag compile errors, writes open to anyone, public reads of data collections, and writes that only require being signed in |
 

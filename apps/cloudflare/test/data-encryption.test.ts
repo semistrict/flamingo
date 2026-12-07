@@ -14,8 +14,16 @@ import {
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { DEFAULT_RULES_SOURCE, HASHED_INDEX_VALUE_TYPE, sha256Hex } from "@flamingo/core";
+import {
+  DEFAULT_RULES_SOURCE,
+  extractFullTextValue,
+  fullTextFieldsFor,
+  HASHED_INDEX_VALUE_TYPE,
+  type PreparedRulesBundle,
+  sha256Hex,
+} from "@flamingo/core";
 import { KEY_REVALIDATE_MS, type DatabaseKeyring } from "../src/dos/database-keyring.ts";
+import { INDEX_REBUILD_BATCH_RECORDS } from "../src/dos/index-rebuild.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
 import { cloneDatabase } from "../src/copies.ts";
 import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
@@ -61,33 +69,78 @@ const PLAINTEXT_COLUMNS = new Set([
   "_refs.to_path",
   "_secret_requests.record_path",
   "_secrets.record_path",
+  // The full-text index and its content table (`c0` = record_path).
+  "_fts_entries.record_path",
+  "_fts_entries_content.c0",
 ]);
 
-/** Every `table.column` of the database's SQLite storage holding `needle`, in TEXT or in a BLOB. */
-function findInStorage(dbStub: DbStub, needle: string) {
-  return runInDurableObject(dbStub, (_instance, state) => {
+type StoredRow = Record<string, SqlStorageValue>;
+
+/** Every `table.column` of the database's SQLite storage holding `needle`, in TEXT or in a BLOB, with its row. */
+function occurrencesInStorage(dbStub: DbStub, needle: string) {
+  return runInDurableObject(dbStub, (instance, state) => {
     const sql = state.storage.sql;
     const tables = sql
       .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'")
       .toArray()
       .map((t) => t.name);
-    const found = new Set<string>();
+    const found: Array<{ column: string; allowlisted: boolean }> = [];
     for (const table of tables) {
-      for (const row of sql.exec<Record<string, SqlStorageValue>>(`SELECT * FROM "${table}"`).toArray()) {
+      for (const row of sql.exec<StoredRow>(`SELECT * FROM "${table}"`).toArray()) {
         for (const [column, value] of Object.entries(row)) {
           const text =
             typeof value === "string" ? value : value instanceof ArrayBuffer ? new TextDecoder("latin1").decode(value) : String(value);
-          if (text.includes(needle)) found.add(`${table}.${column}`);
+          if (text.includes(needle)) found.push({ column: `${table}.${column}`, allowlisted: allowlistedSearchText(instance, table, column, row) });
         }
       }
     }
-    return [...found].sort();
+    return found;
   });
 }
 
-/** How the canary-free columns ended up: columns that are not allowed to hold it, but do. */
+/**
+ * Whether `column` of a full-text index row holds what the rules allowlist to be stored
+ * unencrypted for search: the text of a field of an entry marked `unencrypted: true`, for a
+ * document that entry covers, exactly as the document holds it now. Anything else there (another
+ * field's text, another document's, a stale value) is a leak.
+ */
+function allowlistedSearchText(instance: unknown, table: string, column: string, row: StoredRow): boolean {
+  const entry =
+    table === "_fts_entries" && column === "content"
+      ? { path: row.record_path, field: row.field, content: row.content }
+      : table === "_fts_entries_content" && column === "c4"
+        ? { path: row.c0, field: row.c3, content: row.c4 }
+        : null;
+  if (!entry) return false;
+  const internals = instance as {
+    loadRulesSync(): { bundle: PreparedRulesBundle };
+    records: RecordStore;
+  };
+  const allowlisted = internals.loadRulesSync().bundle.fullTextFields.filter((spec) => spec.unencrypted === true);
+  if (!fullTextFieldsFor(allowlisted, String(entry.path)).includes(String(entry.field))) return false;
+  const record = internals.records.getSync(String(entry.path));
+  return record !== null && extractFullTextValue(record.data, String(entry.field)) === entry.content;
+}
+
+/** Every `table.column` of the database's SQLite storage holding `needle`, in TEXT or in a BLOB. */
+async function findInStorage(dbStub: DbStub, needle: string) {
+  return [...new Set((await occurrencesInStorage(dbStub, needle)).map((o) => o.column))].sort();
+}
+
+/** Columns holding the canary that may not: neither plaintext by design nor allowlisted search text. */
 async function leaks(dbStub: DbStub) {
-  return (await findInStorage(dbStub, CANARY)).filter((c) => !PLAINTEXT_COLUMNS.has(c));
+  const found = await occurrencesInStorage(dbStub, CANARY);
+  return [...new Set(found.filter((o) => !PLAINTEXT_COLUMNS.has(o.column) && !o.allowlisted).map((o) => o.column))].sort();
+}
+
+/** The database's full-text index entries, as `path#field`. */
+function fullTextEntries(dbStub: DbStub) {
+  return runInDurableObject(dbStub, (_i, state) =>
+    state.storage.sql
+      .exec<{ record_path: string; field: string }>("SELECT record_path, field FROM _fts_entries ORDER BY record_path, field")
+      .toArray()
+      .map((r) => `${r.record_path}#${r.field}`),
+  );
 }
 
 /** The request hash an idempotent create stores (SHA-256 of the request, document data included). */
@@ -194,6 +247,8 @@ describe("record data encryption", () => {
       rules: DEFAULT_RULES_SOURCE,
       indexedFields: [{ match: "notes/{id}", fields: ["tag", "title", "nested.deep"] }],
       vectorFields: [{ match: "notes/{id}", fields: { embedding: { dimensions: 3, metric: "cosine" } } }],
+      // The one exception: titles are allowlisted to be stored unencrypted for search.
+      fullTextFields: [{ match: "notes/{id}", fields: ["title"], unencrypted: true }],
     });
 
     // LiveQuery: a subscription filtering on the canary, open while documents change.
@@ -248,6 +303,8 @@ describe("record data encryption", () => {
     expect([byTag.records.map((r) => r.id), byTag.explain?.indexUsed]).toEqual([[id], "idx_entries_col_field(tag)"]);
     const near = (await dbStub.queryRecords(owner, q({ collection: "notes", vector: { field: "embedding", values: [0.1, 0.2, 0.3] } }))) as QueryResponse;
     expect(near.records.map((r) => r.id)).toEqual([id]);
+    const searched = (await dbStub.queryRecords(owner, q({ collection: "notes", search: { query: "updated" }, explain: true }))) as QueryResponse;
+    expect([searched.records.map((r) => r.id), searched.explain?.indexUsed]).toEqual([[id], "fts5_bm25"]);
     expect(((await dbStub.getSession(owner, session.id)) as AgentSessionRecord).metadata).toEqual({ purpose: CANARY });
     const logs = (await dbStub.queryLogs(owner, { search: CANARY.toUpperCase() })) as LogsQueryResponse;
     expect(logs.entries.map((e) => e.message)).toContain(`boom ${CANARY}`);
@@ -267,6 +324,29 @@ describe("record data encryption", () => {
       sockets: state.storage.sql.exec("SELECT 1 FROM _live_sockets").toArray().length,
     }));
     expect(live).toEqual({ subscriptions: 1, sockets: 1 });
+    expect(await leaks(dbStub)).toEqual([]);
+    // The full-text index holds the allowlisted title, as it is now, and nothing else of any note.
+    expect(await fullTextEntries(dbStub)).toEqual([`notes/${id}#title`]);
+    expect(await findInStorage(dbStub, `updated ${CANARY}`)).toEqual(
+      expect.arrayContaining(["_fts_entries.content", "_fts_entries_content.c4"]),
+    );
+    // The allow-list admits exactly that text: another field's text, or a stale title, is a leak.
+    const planted = async (field: string, content: string) => {
+      const rowid = await runInDurableObject(dbStub, (_i, state) => {
+        state.storage.sql.exec(
+          "INSERT INTO _fts_entries (record_path, collection_path, collection_name, field, content) VALUES (?, 'notes', 'notes', ?, ?)",
+          `notes/${id}`,
+          field,
+          content,
+        );
+        return state.storage.sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id;
+      });
+      const found = await leaks(dbStub);
+      await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("DELETE FROM _fts_entries WHERE rowid = ?", rowid));
+      return found;
+    };
+    expect(await planted("tag", CANARY)).toEqual(["_fts_entries.content", "_fts_entries_content.c4"]);
+    expect(await planted("title", `title ${CANARY}`)).toEqual(["_fts_entries.content", "_fts_entries_content.c4"]);
     expect(await leaks(dbStub)).toEqual([]);
     // No digest of content either: the idempotency entry's request hash cannot be checked against a guess.
     expect(await findInStorage(dbStub, await createRequestHash("notes", id, body))).toEqual([]);
@@ -580,33 +660,194 @@ describe("record data encryption", () => {
     expect((await setDatabaseTemplate(env, plainOrg.orgId, plain.databaseId, { title: "Plain" }))?.notice).toBeUndefined();
   });
 
-  it("has no full-text search once it encrypts its data; vector search keeps working", async () => {
-    const org = await setupOrg("fts");
+  it("searches only fields allowlisted with unencrypted: true, and refuses entries without it", async () => {
+    const org = await encryptingOrg("fts-allowlist");
     const { dbStub } = await org.createDatabase("fts");
-    const withSearch = { ...ORDER_RULES, fullTextFields: [{ match: "orders/{orderId}", fields: ["note"] }] };
-    await dbStub.rulesApply(org.owner, withSearch);
-    await dbStub.createRecord(org.owner, "orders", { note: `quick ${CANARY}`, embedding: [1, 0, 0] }, { id: "a" });
-    const search = q({ collection: "orders", search: { query: "quick" } });
-    expect(((await dbStub.queryRecords(org.owner, search)) as QueryResponse).records.map((r) => r.id)).toEqual(["a"]);
+    const marked = { match: "orders/{orderId}", fields: ["note"], unencrypted: true };
+    await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [marked] });
+    await dbStub.createRecord(org.owner, "orders", { note: "quick fox", secret: `quick ${CANARY}`, embedding: [1, 0, 0] }, { id: "a" });
+    await dbStub.createRecord(org.owner, "orders", { note: ["lazy", "quick dog"], status: "open" }, { id: "b" });
+
+    const ids = async (req: QueryRequest) => ((await dbStub.queryRecords(org.owner, req)) as QueryResponse).records.map((r) => r.id).sort();
+    expect(await ids(q({ collection: "orders", search: { query: "quick" } }))).toEqual(["a", "b"]);
+    expect(await ids(q({ collection: "orders", search: { query: '"quick dog"', fields: ["note"] } }))).toEqual(["b"]);
+    // Only the allowlisted field's text is in the index; the other field's canary never is.
+    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#note", "orders/b#note"]);
+    expect(await leaks(dbStub)).toEqual([]);
+
+    // Naming a field that is not allowlisted, or searching where nothing is, fails with a hint.
+    expect(await outcome(dbStub, org.owner, q({ collection: "orders", search: { query: "quick", fields: ["secret"] } }))).toMatchObject({
+      error: { code: "INVALID_QUERY", details: { fields: ["secret"], allowlistedFields: ["note"] }, hint: expect.stringContaining("unencrypted: true") },
+    });
+    expect(await outcome(dbStub, org.owner, q({ collection: "tickets", search: { query: "quick" } }))).toMatchObject({
+      error: { code: "INVALID_QUERY", details: { allowlistedFields: [] }, hint: expect.stringContaining("unencrypted: true") },
+    });
+
+    // An entry without the marker is refused, and says what to add; the allowlist is reported.
+    const unmarked = { ...ORDER_RULES, fullTextFields: [marked, { match: "orders/{orderId}", fields: ["secret"] }] };
+    const plan = await dbStub.rulesPlan(org.owner, unmarked);
+    expect(plan).toMatchObject({ valid: false, diagnostics: [{ message: expect.stringContaining("fullTextFields.1") }] });
+    expect(plan.diagnostics).toHaveLength(1);
+    expect(plan.diagnostics[0]!.message).toContain("unencrypted: true");
+    expect(await rejection(dbStub.rulesApply(org.owner, unmarked))).toMatchObject({
+      code: "INVALID_RULES",
+      details: { diagnostics: [{ message: expect.stringContaining("fullTextFields.1") }] },
+    });
+    const valid = await dbStub.rulesPlan(org.owner, { ...ORDER_RULES, fullTextFields: [marked] });
+    expect(valid).toMatchObject({
+      valid: true,
+      fullTextEncryption: { unencrypted: [{ index: 0, match: "orders/{orderId}", fields: ["note"] }], inactive: [], notice: expect.stringContaining("unencrypted") },
+    });
+    expect((await dbStub.rulesGet(org.owner)).fullTextEncryption).toMatchObject({ unencrypted: [{ index: 0 }], inactive: [] });
+
+    // Vector search keeps working, encrypted.
+    expect(await ids(q({ collection: "orders", vector: { field: "embedding", values: [1, 0, 0] } }))).toEqual(["a"]);
+  });
+
+  it("keeps allowlisted full-text entries working while encryption turns on, and makes the others inactive at once", async () => {
+    const org = await setupOrg("fts-turn-on");
+    const { dbStub } = await org.createDatabase("fts");
+    const rules = {
+      ...ORDER_RULES,
+      fullTextFields: [
+        { match: "orders/{orderId}", fields: ["note"], unencrypted: true },
+        { match: "orders/{orderId}", fields: ["body"] },
+        // Shares the allowlisted field's name, for other documents.
+        { match: "tickets/{ticketId}", fields: ["note"] },
+      ],
+    };
+    await dbStub.rulesApply(org.owner, rules);
+    await seedOrders(dbStub, org.ownerId, 300);
+    await dbStub.createRecord(org.owner, "orders", { note: "quick fox", body: `quick ${CANARY}`, embedding: [1, 0, 0] }, { id: "a" });
+    await dbStub.createRecord(org.owner, "tickets", { note: `quick ${CANARY}` }, { id: "t" });
+
+    const search = (collection: string, fields?: string[]) =>
+      q({ collection, search: { query: "quick", ...(fields ? { fields } : {}) }, explain: true });
+    const found = async (req: QueryRequest) => {
+      const res = await outcome(dbStub, org.owner, req);
+      return "error" in res ? res : res.records.map((r) => r.id);
+    };
+    // A plain database: every entry is indexed and the marker changes nothing.
+    expect(await found(search("orders"))).toEqual(["a"]);
+    expect(await found(search("tickets"))).toEqual(["t"]);
+    expect((await dbStub.rulesGet(org.owner)).fullTextEncryption).toBeUndefined();
+    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#body", "orders/a#note", "tickets/t#note"]);
 
     await turnOnCustomerKey(org);
+    // In the transaction that turned encryption on: only the allowlisted entries are left, and
+    // they serve searches at once, while existing rows are still being re-encrypted.
+    expect((await dbStub.dataEncryptionStatus()).remainingRows).toBeGreaterThan(0);
+    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#note"]);
+    expect(await found(search("orders", ["note"]))).toEqual(["a"]);
+
+    // Searches that need an inactive entry fail, naming it, with the hint to re-apply with the marker.
+    const inactiveError = (index: number) => ({
+      error: {
+        code: "INVALID_QUERY",
+        details: { inactiveFullTextFields: [expect.objectContaining({ index })] },
+        hint: expect.stringContaining("`unencrypted: true` on fullTextFields." + index),
+      },
+    });
+    expect(await found(search("orders"))).toMatchObject(inactiveError(1));
+    expect(await found(search("orders", ["body"]))).toMatchObject(inactiveError(1));
+    expect(await found(search("tickets"))).toMatchObject(inactiveError(2));
+    // rules_get shows which entries are inactive; the bundle itself is unchanged.
+    const active = await dbStub.rulesGet(org.owner);
+    expect(active.fullTextFields).toEqual(rules.fullTextFields);
+    expect(active.fullTextEncryption).toMatchObject({
+      unencrypted: [{ index: 0, fields: ["note"] }],
+      inactive: [{ index: 1, fields: ["body"] }, { index: 2, match: "tickets/{ticketId}" }],
+      notice: expect.stringContaining("Inactive"),
+    });
+
+    // During re-encryption, and after it (and the index rebuild), allowlisted search keeps working.
+    await runAlarm(dbStub);
+    await dbStub.createRecord(org.owner, "orders", { note: "quick hare" }, { id: "b" });
+    expect(await found(search("orders", ["note"]))).toEqual(["a", "b"]);
     await drainAlarms(dbStub);
-    const ftsRows = await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM _fts_entries").one().n);
-    expect(ftsRows).toBe(0);
-    expect(await outcome(dbStub, org.owner, search)).toMatchObject({
-      error: { code: "INVALID_QUERY", hint: expect.stringContaining("vector search") },
-    });
-
-    const plan = await dbStub.rulesPlan(org.owner, withSearch);
-    expect(plan).toMatchObject({ valid: false, diagnostics: [{ message: expect.stringContaining("fullTextFields.0") }] });
-    expect(plan.diagnostics[0]!.message).toContain("plaintext");
-    expect(await rejection(dbStub.rulesApply(org.owner, withSearch))).toMatchObject({
-      code: "INVALID_RULES",
-      details: { diagnostics: [{ message: expect.stringContaining("full-text search is not available") }] },
-    });
-
-    const near = (await dbStub.queryRecords(org.owner, q({ collection: "orders", vector: { field: "embedding", values: [1, 0, 0] } }))) as QueryResponse;
-    expect(near.records.map((r) => r.id)).toEqual(["a"]);
+    expect(await dbStub.dataEncryptionStatus()).toEqual({ encrypting: true, remainingRows: 0 });
+    expect(await found(search("orders", ["note"]))).toEqual(["a", "b"]);
+    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#note", "orders/b#note"]);
     expect(await leaks(dbStub)).toEqual([]);
+
+    // Re-applying with the marker on every entry brings them back (after a rebuild).
+    const allMarked = { ...rules, fullTextFields: rules.fullTextFields.map((e) => ({ ...e, unencrypted: true })) };
+    const applied = await dbStub.rulesApply(org.owner, allMarked);
+    expect(applied.fullTextEncryption).toMatchObject({ unencrypted: [{ index: 0 }, { index: 1 }, { index: 2 }], inactive: [] });
+    await drainAlarms(dbStub);
+    expect(await found(search("tickets"))).toEqual(["t"]);
+    expect(await found(search("orders"))).toEqual(["a", "b"]);
+  });
+
+  it("rebuilds allowlisted full-text entries in batches, refusing searches until they are complete", async () => {
+    const org = await encryptingOrg("fts-rebuild");
+    const { dbStub } = await org.createDatabase("fts");
+    await seedOrders(dbStub, org.ownerId, INDEX_REBUILD_BATCH_RECORDS + 50);
+    await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [{ match: "orders/{orderId}", fields: ["status"], unencrypted: true }] });
+    const rare = q({ collection: "orders", search: { query: "rare" } });
+    expect(await outcome(dbStub, org.owner, rare)).toMatchObject({ error: { code: "INDEX_REBUILDING", details: { indexUsed: "fts5_bm25" } } });
+    await drainAlarms(dbStub);
+    expect(await outcome(dbStub, org.owner, rare)).toMatchObject({ records: [{ id: "o00000" }] });
+    expect((await fullTextEntries(dbStub)).length).toBe(INDEX_REBUILD_BATCH_RECORDS + 50);
+  });
+
+  it("indexes every entry of a plain database, with or without the marker", async () => {
+    const org = await setupOrg("fts-plain");
+    const { dbStub } = await org.createDatabase("fts");
+    const entry = { match: "orders/{orderId}", fields: ["note"] };
+    await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [entry] });
+    await dbStub.createRecord(org.owner, "orders", { note: "quick fox", other: "quick" }, { id: "a" });
+    const search = async (fields?: string[]) =>
+      outcome(dbStub, org.owner, q({ collection: "orders", search: { query: "quick", ...(fields ? { fields } : {}) } }));
+    const before = { all: await search(), named: await search(["note"]), unknown: await search(["other"]) };
+    expect(before.all).toMatchObject({ records: [{ id: "a" }] });
+    expect(before.unknown).toMatchObject({ records: [] });
+
+    for (const unencrypted of [true, false]) {
+      const plan = await dbStub.rulesPlan(org.owner, { ...ORDER_RULES, fullTextFields: [{ ...entry, unencrypted }] });
+      expect(plan).toEqual({ valid: true, diagnostics: [], indexCount: 0, indexedFieldCount: 1 });
+      const applied = await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [{ ...entry, unencrypted }] });
+      expect(applied.fullTextEncryption).toBeUndefined();
+      const active = await dbStub.rulesGet(org.owner);
+      // `false` is stored as no marker.
+      expect(active.fullTextFields).toEqual([unencrypted ? { ...entry, unencrypted: true } : entry]);
+      expect(active.fullTextEncryption).toBeUndefined();
+      // The marker changes nothing a plain database indexes: no rebuild, the same results.
+      expect({ all: await search(), named: await search(["note"]), unknown: await search(["other"]) }).toEqual(before);
+    }
+  });
+
+  it("keeps allowlisted full-text entries in clones and copies of an encrypting database, leaving the others inactive", async () => {
+    const org = await setupOrg("fts-copies");
+    const { databaseId, dbStub } = await org.createDatabase("source");
+    const rules = {
+      ...ORDER_RULES,
+      fullTextFields: [
+        { match: "orders/{orderId}", fields: ["note"], unencrypted: true },
+        { match: "orders/{orderId}", fields: ["body"] },
+      ],
+    };
+    await dbStub.rulesApply(org.owner, rules);
+    await dbStub.createRecord(org.owner, "orders", { note: "quick fox", body: `quick ${CANARY}` }, { id: "a" });
+    await turnOnCustomerKey(org);
+    await drainAlarms(dbStub);
+
+    const clone = await cloneDatabase(env, org.owner, { databaseId });
+    await setDatabaseTemplate(env, org.orgId, databaseId, { title: "Source" });
+    const fromTemplate = await createDatabase(env, org.owner, { name: "copy", template: `${org.orgId}/${databaseId}` });
+    for (const id of [clone.database.id, fromTemplate.id]) {
+      const copy = env.DATABASE_DO.getByName(doNames.database(org.orgId, id));
+      await drainAlarms(copy);
+      const active = await copy.rulesGet(org.owner);
+      expect(active.fullTextFields).toEqual(rules.fullTextFields);
+      expect(active.fullTextEncryption).toMatchObject({ unencrypted: [{ index: 0 }], inactive: [{ index: 1 }] });
+      const searched = (await copy.queryRecords(org.owner, q({ collection: "orders", search: { query: "quick", fields: ["note"] } }))) as QueryResponse;
+      expect(searched.records.map((r) => r.id)).toEqual(["a"]);
+      expect(await outcome(copy, org.owner, q({ collection: "orders", search: { query: "quick" } }))).toMatchObject({
+        error: { code: "INVALID_QUERY", details: { inactiveFullTextFields: [{ index: 1 }] } },
+      });
+      expect(await fullTextEntries(copy)).toEqual(["orders/a#note"]);
+      expect(await leaks(copy)).toEqual([]);
+    }
   });
 });

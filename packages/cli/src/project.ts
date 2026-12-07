@@ -25,6 +25,7 @@ import {
   type DatabaseProjectManifest,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
+  type FullTextEncryptionReport,
   type FullTextFieldsSpec,
   type InstalledExtensionRecord,
   type PageApi,
@@ -276,6 +277,11 @@ function normalizeMatchFields<T extends { match: string; fields: string[] }>(spe
     .sort((a, b) => a.match.localeCompare(b.match));
 }
 
+/** Full-text entries as the database stores them: `unencrypted: false` is the same as no marker. */
+function normalizeFullTextFields(specs: readonly FullTextFieldsSpec[]): FullTextFieldsSpec[] {
+  return normalizeMatchFields(specs.map(({ match, fields, unencrypted }) => ({ match, fields, ...(unencrypted ? { unencrypted } : {}) })));
+}
+
 function normalizeVectorFields(specs: readonly VectorFieldsSpec[]): VectorFieldsSpec[] {
   return [...specs]
     .map((s) => ({
@@ -461,6 +467,8 @@ export interface SyncProjectResult {
     applied: boolean;
     version?: number;
     indexesCount: number;
+    /** In a database that encrypts its data: the fields the rules store unencrypted for search. */
+    fullTextEncryption?: FullTextEncryptionReport;
   };
   extensions?: {
     changed: boolean;
@@ -542,6 +550,7 @@ export async function syncProject(
 
   // 2a. Rules & Indexes plan
   let rulesChanged = false;
+  let fullTextEncryption: { fullTextEncryption?: FullTextEncryptionReport } = {};
   let desiredRulesBundle:
     | {
         rules: string;
@@ -574,8 +583,8 @@ export async function syncProject(
       stableJson(normalizeMatchFields(nextIndexedFields)) ===
       stableJson(normalizeMatchFields(liveRules.indexedFields ?? []));
     const sameFullText =
-      stableJson(normalizeMatchFields(nextFullText)) ===
-      stableJson(normalizeMatchFields(liveRules.fullTextFields ?? []));
+      stableJson(normalizeFullTextFields(nextFullText)) ===
+      stableJson(normalizeFullTextFields(liveRules.fullTextFields ?? []));
     const sameVector =
       stableJson(normalizeVectorFields(nextVector)) ===
       stableJson(normalizeVectorFields(liveRules.vectorFields ?? []));
@@ -583,7 +592,8 @@ export async function syncProject(
     rulesChanged = force || !(sameRules && sameIndexes && sameIndexedFields && sameFullText && sameVector);
     if (rulesChanged) {
       // Validate server-side with rules_plan before taking a checkpoint or mutating anything
-      await connection.call("rules_plan", { databaseId, bundle: desiredRulesBundle });
+      const plan = await connection.call("rules_plan", { databaseId, bundle: desiredRulesBundle });
+      if (plan.fullTextEncryption) fullTextEncryption = { fullTextEncryption: plan.fullTextEncryption };
       hasChanges = true;
     }
   }
@@ -749,6 +759,7 @@ export async function syncProject(
               changed: rulesChanged,
               applied: false,
               indexesCount: desiredRulesBundle.indexes.length,
+              ...fullTextEncryption,
             },
           }
         : {}),
@@ -810,11 +821,12 @@ export async function syncProject(
   // 5. Apply in safe dependency order
   let appliedRulesVersion: number | undefined;
   if (wantRules && desiredRulesBundle && rulesChanged) {
-    const res = (await connection.call("rules_apply", {
+    const res = await connection.call("rules_apply", {
       databaseId,
       bundle: desiredRulesBundle,
-    })) as { version: number };
+    });
     appliedRulesVersion = res.version;
+    if (res.fullTextEncryption) fullTextEncryption = { fullTextEncryption: res.fullTextEncryption };
   }
 
   if (wantExtensions) {
@@ -892,6 +904,7 @@ export async function syncProject(
             applied: rulesChanged,
             ...(appliedRulesVersion !== undefined ? { version: appliedRulesVersion } : {}),
             indexesCount: desiredRulesBundle.indexes.length,
+            ...fullTextEncryption,
           },
         }
       : {}),
