@@ -152,9 +152,9 @@ export function OrgEncryptionCard({ orgName, isOrgAdmin, databaseNames }: OrgEnc
                 Encryption
               </CardTitle>
               <CardDescription className="mt-1">
-                Every database in <strong className="text-foreground">{orgName}</strong> has its own
-                data key. It is stored only wrapped by a key provider: Flamingo&apos;s platform key,
-                or a symmetric key in your own AWS KMS.
+                Every database in <strong className="text-foreground">{orgName}</strong> is encrypted
+                with its own data key. By default Flamingo holds the key that wraps it; with a symmetric
+                key in your own AWS KMS, you do.
               </CardDescription>
             </div>
             <Button size="sm" variant="ghost" onClick={() => void load()} disabled={loading}>
@@ -232,7 +232,7 @@ function CurrentKey({ config }: { config: OrgEncryptionConfig }) {
         {config.status === "active" ? (
           <Badge variant="success">Active</Badge>
         ) : (
-          <Badge variant="outline">Moving databases</Badge>
+          <Badge variant="outline">{config.status === "rewrapping" ? "Moving databases" : "Re-encrypting older databases"}</Badge>
         )}
       </div>
       {own ? (
@@ -246,8 +246,8 @@ function CurrentKey({ config }: { config: OrgEncryptionConfig }) {
         </dl>
       ) : (
         <p className="text-sm text-muted-foreground">
-          Flamingo wraps your databases&apos; data keys with a key it derives for this organization.
-          Nothing to set up.
+          Flamingo wraps your databases&apos; data keys with a key it derives for this organization:
+          your data is encrypted, and Flamingo can unwrap its keys. Nothing to set up.
         </p>
       )}
       {config.lastError && (
@@ -327,18 +327,20 @@ function Coverage() {
       </h3>
       <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
         <li>
-          <code className="font-mono text-xs text-foreground">$secret</code> values, such as API keys
-          and OAuth client secrets of outside APIs.
+          Each database&apos;s record data: documents, index values, the change log, database logs and
+          the rest of its content.
         </li>
-        <li>OAuth tokens Flamingo stores for outside APIs.</li>
+        <li>
+          Its files: uploaded files, hosted page files and the site&apos;s preview image, each stored
+          under a key of its own.
+        </li>
+        <li>
+          <code className="font-mono text-xs text-foreground">$secret</code> values, such as API keys
+          and OAuth client secrets of outside APIs, and the OAuth tokens Flamingo stores for them.
+        </li>
         <li>
           Identity keys: each database&apos;s <code className="font-mono text-xs text-foreground">$identity</code>{" "}
           seal and signing keys, and each agent session&apos;s signing key.
-        </li>
-        <li>
-          With your own key, also each database&apos;s record data (documents, index values, the change
-          log, database logs and the rest of its content) and its files: uploaded files, hosted page
-          files and the site&apos;s preview image, each stored under a key of its own.
         </li>
       </ul>
       <p className="text-muted-foreground">
@@ -346,8 +348,9 @@ function Coverage() {
         (not the values), the text of fields a database&apos;s rules allowlist for full-text search (
         <code className="font-mono text-xs text-foreground">unencrypted: true</code>; no other field is
         searchable there), and in file storage each file&apos;s name (with the organization, database
-        and file ids), size, content type and SHA-256 hash. Data from before encryption stays in
-        point-in-time history for {RESTORE_WINDOW_DAYS} days.{" "}
+        and file ids), size, content type and SHA-256 hash. A database created before every database
+        was encrypted re-encrypts what it stored in plaintext the first time it is used; its earlier
+        plaintext stays in point-in-time history for {RESTORE_WINDOW_DAYS} days.{" "}
         <GuideLink hash="what-someone-who-can-read-the-storage-still-learns">Details</GuideLink>
       </p>
     </section>
@@ -657,20 +660,16 @@ function Revocation() {
         <ul className="list-disc space-y-2 pl-5 text-sm text-muted-foreground">
           <li>
             <strong className="text-foreground">Within 5 minutes</strong> of disabling the key or changing
-            its key policy (allow for KMS&apos;s own propagation delay), databases can no longer read{" "}
-            <code className="font-mono text-xs text-foreground">$secret</code> values and OAuth tokens, or
-            mint and verify <code className="font-mono text-xs text-foreground">$identity</code> values.
-            Those calls fail with <code className="font-mono text-xs text-foreground">ENCRYPTION_KEY_ACCESS_DENIED</code>.
+            its key policy (allow for KMS&apos;s own propagation delay), databases stop serving their data:
+            reads, writes, queries, <code className="font-mono text-xs text-foreground">$secret</code> values,{" "}
+            <code className="font-mono text-xs text-foreground">$identity</code> values, file downloads and
+            uploads, and hosted pages fail with <code className="font-mono text-xs text-foreground">ENCRYPTION_KEY_ACCESS_DENIED</code>.
           </li>
           <li>
             A trust policy change only stops new sessions: credentials Flamingo already holds stay valid
             for up to 15 minutes, so allow <strong className="text-foreground">up to 20 minutes</strong>.
           </li>
-          <li>
-            Databases encrypted with your key stop serving their documents and files in the same window:
-            reads, writes, queries, file downloads and uploads, and hosted pages fail. They never go back
-            to storing plaintext (a rollback to before they encrypted is refused).
-          </li>
+          <li>Nothing falls back to plaintext: databases stay encrypted, and nothing is written meanwhile.</li>
           <li>Restoring access restores service within the same window. Nothing is lost.</li>
           <li>
             <strong className="text-foreground">Deleting the key</strong>, once its waiting period ends,

@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env.ts";
-import { preserveFlamingoErrors } from "./entry-points.ts";
+import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { renameTable } from "./sql-schema.ts";
 
 export interface UserProfile {
@@ -22,7 +22,7 @@ export interface UserProfile {
 export class UserDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.blockConcurrencyWhile(async () => {
+    setUpDurableObject(ctx, async () => {
       // The orgs a user belongs to were first stored as `_tenant_links(tenant_id)`.
       renameTable(this.ctx.storage.sql, "_tenant_links", "_org_links", [["tenant_id", "org_id"]]);
       this.ctx.storage.sql.exec(`

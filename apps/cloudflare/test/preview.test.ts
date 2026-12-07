@@ -14,7 +14,7 @@ import {
   sanitizeDiagnosticUrl,
   type PreviewBrowserLauncher,
 } from "../src/sites/preview.ts";
-import { renderOrServeSitePreview, sitePreviewObjectKey } from "../src/sites/site-preview.ts";
+import { renderOrServeSitePreview } from "../src/sites/site-preview.ts";
 import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
 import { SITE_PREVIEW_COOKIE, readSitePreviewToken } from "../src/sites/preview-token.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
@@ -391,7 +391,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
       siteRoute: null,
     });
 
-    // 3. Adding a non-root HTML page sets hasSite: true with that route
+    // 3. Adding a non-root HTML page sets hasSite: true (its route is content: the organization is not told it)
     const dashRec = (await dbStub.createRecord(auth, "flamingo:pages", {
       route: "/dashboard",
       contentType: "text/html",
@@ -400,9 +400,10 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     const withDash = await orgStub.getDatabaseMeta(databaseId);
     expect(withDash).toMatchObject({
       hasSite: true,
-      siteRoute: "/dashboard",
+      siteRoute: null,
       sitePreviewCached: false,
     });
+    expect(await dbStub.siteEntryRoute()).toBe("/dashboard");
     expect(withDash?.sitePreviewVersion).toBeTruthy();
 
     // 4. Adding a root '/' page makes '/' the primary siteRoute and changes sitePreviewVersion
@@ -458,7 +459,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     await dbStub.deleteRecord(auth, homeRec.path);
     expect(await orgStub.getDatabaseMeta(databaseId)).toMatchObject({
       hasSite: true,
-      siteRoute: "/dashboard",
+      siteRoute: null,
     });
     await dbStub.deleteRecord(auth, dashRec.path);
     expect(await orgStub.getDatabaseMeta(databaseId)).toMatchObject({
@@ -518,8 +519,10 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     // OrgDO now reports sitePreviewCached: true and R2 holds the PNG
     const metaCached = await orgStub.getDatabaseMeta(databaseId);
     expect(metaCached?.sitePreviewCached).toBe(true);
-    const r2Key = sitePreviewObjectKey(orgId, databaseId);
-    expect(await env.ASSETS_BUCKET.get(r2Key)).not.toBeNull();
+    // Stored under a customer key derived from the database's data key (its id is in the name).
+    const r2Key = ((await orgStub.getDatabaseSitePreviewState(databaseId)) as { sitePreviewKey: string }).sitePreviewKey;
+    expect(r2Key).toMatch(new RegExp(`^site-previews/${orgId}/${databaseId}\\.dk_.*\\.png$`));
+    expect(await env.ASSETS_BUCKET.head(r2Key)).not.toBeNull();
 
     // Second request: HIT from R2 without launching Chromium
     const res2 = await renderOrServeSitePreview({
@@ -604,6 +607,6 @@ describe("database catalog site tracking & R2-cached home previews", () => {
 
     // Deleting the database cleans up the R2 preview object
     await orgStub.deleteDatabase({ databaseId, confirmDatabaseId: databaseId });
-    expect(await env.ASSETS_BUCKET.get(r2Key)).toBeNull();
+    expect(await env.ASSETS_BUCKET.head(r2Key)).toBeNull();
   });
 });

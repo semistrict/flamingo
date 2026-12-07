@@ -210,6 +210,7 @@ You have the \`flamingo\` CLI binary installed. It works against any Flamingo se
   - \`flamingo rules push flamingo.rules [--indexes flamingo.indexes.json] [--checkpoint]\` (applies)
   - \`flamingo rules test --input @test.json\` (simulate any caller/auth/resource)
   - \`flamingo security audit\` (exits \`1\` if audit fails)
+- Every database is encrypted; a full-text index stores its fields' text unencrypted, so every \`fullTextFields\` entry must say \`"unencrypted": true\`. \`rules push\` and \`sync\` refuse a file with an entry lacking it, naming the entry: add the marker (or remove the entry) and push again.
 
 ## 4. Declarative Database Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps (\`flamingo:pages\`)
 
@@ -271,7 +272,7 @@ Use \`flamingo watch\` for live WebSocket subscriptions (collections, \`--collec
 
 ## 7. Binary & Text Assets (\`flamingo assets\`)
 
-- Upload any local file (auto-handles \`<1 MiB\` single-step AND \`>=1 MiB\` presigned R2 PUT):
+- Upload any local file (auto-handles \`<1 MiB\` single-step AND \`>=1 MiB\` upload intents, in parts above 32 MiB):
   \`flamingo assets put ./file.png [--attach records/id --field cover]\`
 - Download a record's \`$asset\` field to disk (or \`-\` for stdout):
   \`flamingo assets download records/id ./out.png [--field cover]\`

@@ -1,15 +1,17 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
+  createId,
+  CUSTOMER_KEY_TEMPLATE_NOTICE,
   DEFAULT_QUERY_LIMIT,
   doNames,
-  ENCRYPTED_TEMPLATE_NOTICE,
   MAX_QUERY_SCAN_DOCUMENTS,
   type AgentSessionRecord,
   type AuthContext,
   type LiveQueryServerFrame,
   type LogsQueryResponse,
   type AuditLogQueryResponse,
+  type DatabaseRulesBundle,
   type QueryRequest,
   type QueryResponse,
   type RecordEnvelope,
@@ -23,18 +25,19 @@ import {
   sha256Hex,
 } from "@flamingo/core";
 import { KEY_REVALIDATE_MS, type DatabaseKeyring } from "../src/dos/database-keyring.ts";
+import type { DataEncryption } from "../src/dos/data-encryption.ts";
 import { INDEX_REBUILD_BATCH_RECORDS } from "../src/dos/index-rebuild.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
-import { cloneDatabase } from "../src/copies.ts";
+import { cloneDatabase, createDatabaseCopy } from "../src/copies.ts";
 import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
 import { fakeAws } from "./fake-aws.ts";
 import {
   advanceKeyringClock,
   drainAlarms,
+  dueTasks,
   runAlarm,
   encryptingOrg,
   type DbStub,
-  keyRows,
   ORIGIN,
   recordOrgCalls,
   rejection,
@@ -42,14 +45,15 @@ import {
   runScheduledTasksNow,
   setupOrg,
   statementsDuring,
-  turnOnCustomerKey,
   useFakeAws,
 } from "./encryption-helpers.ts";
+import { storeAsLegacy, wakeUnderNewCode } from "./legacy-storage.ts";
 
 /**
- * Record data encryption: a database whose data key is wrapped by a customer-managed key seals
- * document bodies and every other value carrying content or user-supplied text, and stores keyed
- * hashes in its index, while behaving exactly like a plaintext database.
+ * Record data encryption: every database seals document bodies and every other value carrying
+ * content or user-supplied text with its data key, and stores keyed hashes in its index, whichever
+ * provider wraps that key. A database the previous version stored in plaintext moves to this form
+ * the first time it is woken, and stays correct while it re-encrypts what it held.
  */
 
 useFakeAws();
@@ -135,7 +139,7 @@ async function leaks(dbStub: DbStub) {
 }
 
 /**
- * The invariant of a database that encrypts its data: every full-text index row holds allowlisted
+ * The invariant of every database: every full-text index row holds allowlisted
  * text ({@link allowlistedSearchText}) under the rules in force. Returns the rows that do not, as
  * `path#field` (whatever their text: unlike {@link leaks}, it needs no canary).
  */
@@ -218,6 +222,19 @@ function seedOrders(dbStub: DbStub, ownerId: string, count: number) {
   });
 }
 
+/** How much a database still has to re-encrypt of what it stored in plaintext. */
+function remainingRows(dbStub: DbStub) {
+  return runInDurableObject(dbStub, (instance) => (instance as unknown as { dataEncryption: DataEncryption }).dataEncryption.statusSync().remainingRows);
+}
+
+/** The rules version and full-text entries of the stored rules, read straight from storage. */
+function storedRules(dbStub: DbStub) {
+  return runInDurableObject(dbStub, (_i, state) => {
+    const row = state.storage.sql.exec<{ bundle_json: string; version: number }>("SELECT bundle_json, version FROM _rules").one();
+    return { version: row.version, fullTextFields: (JSON.parse(row.bundle_json) as DatabaseRulesBundle).fullTextFields };
+  });
+}
+
 /** A query's outcome with what differs between databases (ids aside) left out. */
 async function outcome(dbStub: DbStub, owner: AuthContext, req: QueryRequest) {
   try {
@@ -255,8 +272,9 @@ const QUERY_SUITE: QueryRequest[] = [
 ];
 
 describe("record data encryption", () => {
-  it("leaves no content in plaintext anywhere in an encrypting database's storage", async () => {
-    const org = await encryptingOrg("canary");
+  it("leaves no content in plaintext anywhere in a new database's storage", async () => {
+    // Flamingo's platform key wraps this database's data key: it encrypts all the same.
+    const org = await setupOrg("canary");
     const { databaseId, dbStub } = await org.createDatabase("canary-db");
     const owner = org.owner;
     // Everything the database tells its organization (which is outside the database's key).
@@ -389,49 +407,49 @@ describe("record data encryption", () => {
     expect(await plainIndexEntries(dbStub)).toEqual({ values: 0, vectors: 0 });
   });
 
-  it("answers the same query suite identically with and without encryption", async () => {
-    const plainOrg = await setupOrg("parity-plain");
-    const plain = await plainOrg.createDatabase("plain");
-    const encOrg = await encryptingOrg("parity-encrypted");
-    const enc = await encOrg.createDatabase("encrypted");
+  it("answers the same query suite in a database that re-encrypted what it stored in plaintext as in a new one", async () => {
+    const org = await setupOrg("parity");
+    const fresh = await org.createDatabase("new");
+    const upgraded = await org.createDatabase("upgraded");
+    const rules = { ...ORDER_RULES, fullTextFields: [{ match: "orders/{orderId}", fields: ["status"], unencrypted: true }] };
+    const ORDERS = 600;
 
-    const prepare = async (dbStub: DbStub, owner: AuthContext, ownerId: string) => {
-      await seedOrders(dbStub, ownerId, MAX_QUERY_SCAN_DOCUMENTS - 1);
-      await dbStub.rulesApply(owner, ORDER_RULES);
-      // A large database finishes indexing for the new field settings from its alarm.
+    const prepare = async (dbStub: DbStub) => {
+      await seedOrders(dbStub, org.ownerId, ORDERS);
+      await dbStub.rulesApply(org.owner, rules);
       await drainAlarms(dbStub);
       for (const [i, embedding] of [[1, 0, 0], [0, 1, 0], [0.9, 0.1, 0]].entries()) {
-        await dbStub.updateRecord(owner, `orders/o0000${i}`, { embedding });
+        await dbStub.updateRecord(org.owner, `orders/o0000${i}`, { embedding });
       }
-      await dbStub.createRecord(owner, "orders", { status: "common", address: { city: "Lisbon" }, n: 4999 }, { id: "o04999" });
+      await dbStub.createRecord(org.owner, "orders", { status: "common", address: { city: "Lisbon" }, n: 4999 }, { id: "o04999" });
     };
-    await prepare(plain.dbStub, plainOrg.owner, plainOrg.ownerId);
-    await prepare(enc.dbStub, encOrg.owner, encOrg.ownerId);
-    expect(await bodyTypes(plain.dbStub)).toEqual([{ t: "text", n: MAX_QUERY_SCAN_DOCUMENTS }]);
-    expect(await bodyTypes(enc.dbStub)).toEqual([{ t: "blob", n: MAX_QUERY_SCAN_DOCUMENTS }]);
+    await prepare(fresh.dbStub);
+    await prepare(upgraded.dbStub);
+    await storeAsLegacy(upgraded.dbStub);
+    expect(await bodyTypes(upgraded.dbStub)).toEqual([{ t: "text", n: ORDERS + 1 }]);
+    await wakeUnderNewCode(upgraded.dbStub);
 
-    const run = async (suite: QueryRequest[]) => ({
-      plain: await Promise.all(suite.map((q) => outcome(plain.dbStub, plainOrg.owner, q))),
-      encrypted: await Promise.all(suite.map((q) => outcome(enc.dbStub, encOrg.owner, q))),
-    });
-    // At the scan limit (search is the one difference: an encrypting database has no full-text index).
-    const atLimit = await run(QUERY_SUITE.slice(0, -1));
-    expect(atLimit.encrypted).toEqual(atLimit.plain);
-    expect(atLimit.plain[0]).toMatchObject({ records: [{ id: "o00000" }], explain: { indexUsed: "idx_entries_col_field(status)", rowsScanned: 1 } });
-    expect(atLimit.plain[6]).toMatchObject({ explain: { indexUsed: "collection_scan", rowsScanned: MAX_QUERY_SCAN_DOCUMENTS } });
+    const run = () => Promise.all([fresh, upgraded].map(({ dbStub }) => Promise.all(QUERY_SUITE.map((req) => outcome(dbStub, org.owner, req)))));
+    // While it re-encrypts, the same documents answer; only how they are found differs (no index
+    // yet: vectors are scored from the documents themselves, at full precision).
+    await runAlarm(upgraded.dbStub);
+    const [expected, during] = await run();
+    const found = (outcomes: Awaited<ReturnType<typeof outcome>>[]) => outcomes.map((o) => (o.error ? o.error.code : o.records!.map((r) => [r.id, r.data])));
+    expect(found(during!)).toEqual(found(expected!).map((o, i) => (i === QUERY_SUITE.length - 1 ? "INDEX_REBUILDING" : o)));
 
-    // Over it: the same SCAN_LIMIT_EXCEEDED errors, with the same self-healing details.
-    await plain.dbStub.createRecord(plainOrg.owner, "orders", { status: "common", n: 5000 }, { id: "o05000" });
-    await enc.dbStub.createRecord(encOrg.owner, "orders", { status: "common", n: 5000 }, { id: "o05000" });
-    const overLimit = await run(QUERY_SUITE.slice(0, -1));
-    expect(overLimit.encrypted).toEqual(overLimit.plain);
-    // Exactly at the limit through the index (every "common" order), over it by scanning.
-    expect(overLimit.plain[4]).toMatchObject({ explain: { indexUsed: "idx_entries_col_field(status)", rowsScanned: MAX_QUERY_SCAN_DOCUMENTS } });
-    expect(overLimit.plain[6]).toMatchObject({ error: { code: "SCAN_LIMIT_EXCEEDED", details: { indexUsed: "collection_scan" } } });
+    // Once done, everything is the same, how it was found included.
+    await drainAlarms(upgraded.dbStub);
+    for (const { dbStub } of [fresh, upgraded]) expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: ORDERS + 1 }]);
+    const [fromNew, fromUpgraded] = await run();
+    expect(fromUpgraded).toEqual(fromNew);
+    expect(fromNew![0]).toMatchObject({ records: [{ id: "o00000" }], explain: { indexUsed: "idx_entries_col_field(status)", rowsScanned: 1 } });
+    expect(fromNew![6]).toMatchObject({ explain: { indexUsed: "collection_scan" } });
+    expect(fromNew![8]).toMatchObject({ records: [{ id: "o00000" }, { id: "o00002" }, { id: "o00001" }] });
+    expect(fromNew![9]).toMatchObject({ records: [{ id: "o00000" }] });
   });
 
   it("serves equality lookups from keyed hashes, refuses tampered or moved ciphertext, and keeps older keys readable", async () => {
-    const org = await encryptingOrg("hashes");
+    const org = await setupOrg("hashes");
     const { dbStub } = await org.createDatabase("hashes");
     await dbStub.rulesApply(org.owner, ORDER_RULES);
     for (const [id, status] of [["a", "open"], ["b", "open"], ["c", "closed"]] as const) {
@@ -488,47 +506,53 @@ describe("record data encryption", () => {
     expect([rebuilt.records.map((r) => r.id), rebuilt.explain?.indexUsed]).toEqual([["a", "d"], "idx_entries_col_field(status)"]);
   });
 
-  it("re-encrypts a populated database after its key moves to a customer key, staying correct throughout", async () => {
+  it("re-encrypts what a database stored in plaintext once woken under this version, staying correct throughout", async () => {
     const org = await setupOrg("migration");
     const { databaseId, dbStub } = await org.createDatabase("populated");
     await seedOrders(dbStub, org.ownerId, 600);
     await dbStub.rulesApply(org.owner, ORDER_RULES);
     await drainAlarms(dbStub);
     await dbStub.updateRecord(org.owner, "orders/o00001", { embedding: [1, 0, 0] });
-    expect(await plainIndexEntries(dbStub)).toEqual({ values: expect.any(Number), vectors: 1 });
     await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n1", idempotencyKey: "n1" });
     const n1Hash = await createRequestHash("notes", "n1", { text: CANARY });
-    expect(await findInStorage(dbStub, n1Hash)).toEqual(["_idempotency.request_hash"]);
     await dbStub.createSession(org.owner, { agentId: org.ownerId, participants: [], metadata: { purpose: CANARY } });
     await dbStub.recordPageLogs(org.owner, [{ level: "warn", message: `before ${CANARY}` }]);
     await dbStub.createCheckpoint(org.owner, `before ${CANARY}`);
+
+    // What the previous version stored: content, index values and vectors in plaintext.
+    await storeAsLegacy(dbStub);
     expect((await leaks(dbStub)).length).toBeGreaterThan(0);
+    expect(await findInStorage(dbStub, n1Hash)).toEqual(["_idempotency.request_hash"]);
+    expect(await plainIndexEntries(dbStub)).toEqual({ values: expect.any(Number), vectors: 1 });
+
+    await wakeUnderNewCode(dbStub);
+    // The moment it is woken it encrypts: no plain index value or vector is left (not even until
+    // the rebuild), and every value written from now on is sealed.
+    expect(await plainIndexEntries(dbStub)).toEqual({ values: 0, vectors: 0 });
+    const remaining = await remainingRows(dbStub);
+    expect(remaining).toBeGreaterThan(600);
+    expect(await dueTasks(dbStub)).toContain("encrypt_data");
 
     const rare = async () => {
       const res = (await dbStub.queryRecords(org.owner, q({ collection: "orders", where: { status: "rare" }, explain: true }))) as QueryResponse;
       return { ids: res.records.map((r) => r.id).sort(), indexUsed: res.explain?.indexUsed };
     };
-    expect(await rare()).toEqual({ ids: ["o00000"], indexUsed: "idx_entries_col_field(status)" });
-
-    await turnOnCustomerKey(org);
-    // The moment it starts encrypting, no plain index value or vector is left (not even until the rebuild).
-    expect(await plainIndexEntries(dbStub)).toEqual({ values: 0, vectors: 0 });
-    const pending = (await org.mcp("org_encryption_get")).body;
-    expect(pending).toMatchObject({ status: "encrypting", dataEncryption: { pending: [{ databaseId, lastError: null }] } });
-    const remaining = pending.dataEncryption.pending[0]!.remainingRows;
-    expect(remaining).toBeGreaterThan(600);
-
-    // Before and during the migration, results stay correct; equality lookups scan meanwhile.
+    // While it re-encrypts, results stay correct; equality lookups scan meanwhile.
     expect(await rare()).toEqual({ ids: ["o00000"], indexUsed: "collection_scan" });
     await dbStub.createRecord(org.owner, "orders", { status: "rare", n: -1 }, { id: "fresh" });
     await runAlarm(dbStub);
     const mixed = await bodyTypes(dbStub);
     expect(mixed.map((m) => m.t)).toEqual(["blob", "text"]);
     expect(await rare()).toEqual({ ids: ["fresh", "o00000"], indexUsed: "collection_scan" });
-    const progress = (await org.mcp("org_encryption_get")).body.dataEncryption.pending[0]!;
-    expect(progress.remainingRows).toBeLessThan(remaining);
+    // Its organization shows the progress.
+    const pending = ((await org.mcp("org_encryption_get")).body as { status: string; dataEncryption: { pending: Array<{ databaseId: string; remainingRows: number; lastError: string | null }> } });
+    expect(pending).toMatchObject({ status: "encrypting", dataEncryption: { pending: [{ databaseId, lastError: null }] } });
+    expect(pending.dataEncryption.pending[0]!.remainingRows).toBeLessThan(remaining);
 
+    // An idle database carries on by itself: each batch schedules the next from its alarm.
+    expect(await dueTasks(dbStub)).toContain("encrypt_data");
     await drainAlarms(dbStub);
+    expect(await remainingRows(dbStub)).toBe(0);
     expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 602 }]);
     expect(await rare()).toEqual({ ids: ["fresh", "o00000"], indexUsed: "idx_entries_col_field(status)" });
     expect(await leaks(dbStub)).toEqual([]);
@@ -545,12 +569,40 @@ describe("record data encryption", () => {
     // Everything written before is still there.
     expect(((await dbStub.queryLogs(org.owner, { search: "before" })) as LogsQueryResponse).entries.map((e) => e.message)).toContain(`before ${CANARY}`);
 
-    // It stays encrypted when the organization goes back to the platform key.
-    await org.mcp("org_encryption_remove");
-    await runRewraps(org.orgStub);
-    await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n2" });
-    expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 603 }]);
+    // Waking it again changes nothing.
+    await wakeUnderNewCode(dbStub);
+    expect(await dueTasks(dbStub)).not.toContain("encrypt_data");
+    expect(await rare()).toEqual({ ids: ["fresh", "o00000"], indexUsed: "idx_entries_col_field(status)" });
+  });
+
+  it("starts encrypting when woken even while its key cannot be used, and re-encrypts once it can", async () => {
+    const org = await encryptingOrg("upgrade-key-revoked");
+    const { databaseId, dbStub } = await org.createDatabase("upgrade");
+    await dbStub.rulesApply(org.owner, ORDER_RULES);
+    await seedOrders(dbStub, org.ownerId, 20);
+    await drainAlarms(dbStub);
+    await storeAsLegacy(dbStub);
+    fakeAws.setKeyState(org.keyArn, "access-revoked");
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
+
+    // The move to encrypted storage needs no key: it happens as the database is woken.
+    await wakeUnderNewCode(dbStub);
+    expect(await plainIndexEntries(dbStub)).toEqual({ values: 0, vectors: 0 });
+    const meta = await runInDurableObject(dbStub, (_i, state) =>
+      state.storage.sql.exec<{ k: string }>("SELECT k FROM _meta WHERE k IN ('data_encryption', 'data_encryption_migration') ORDER BY k").toArray().map((r) => r.k),
+    );
+    expect(meta).toEqual(["data_encryption", "data_encryption_migration"]);
+    // Re-encrypting does: the alarm backs it off, runs what needs no key, and the organization shows why.
+    await runAlarm(dbStub);
+    expect(await bodyTypes(dbStub)).toEqual([{ t: "text", n: 20 }]);
+    const blocked = ((await org.mcp("org_encryption_get")).body as { dataEncryption: { pending: Array<{ databaseId: string; lastError: string | null }> } }).dataEncryption.pending;
+    expect(blocked).toEqual([expect.objectContaining({ databaseId, lastError: expect.stringContaining("AccessDeniedException") })]);
+
+    fakeAws.setKeyState(org.keyArn, "enabled");
+    await runScheduledTasksNow(dbStub);
+    expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 20 }]);
     expect(await leaks(dbStub)).toEqual([]);
+    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
   });
 
   it("refuses reads, writes, LiveQuery and keyed background work once the customer key is revoked", async () => {
@@ -588,50 +640,56 @@ describe("record data encryption", () => {
 
     fakeAws.setKeyState(org.keyArn, "enabled");
     expect(((await dbStub.getRecord(org.owner, "notes/n1")) as RecordEnvelope | null)?.data).toEqual({ text: CANARY });
+
+    // Removing the organization's key rewraps the data key under the platform key: the data stays encrypted.
+    await org.mcp("org_encryption_remove");
+    await runRewraps(org.orgStub);
+    await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n2" });
+    expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 2 }]);
+    expect(await leaks(dbStub)).toEqual([]);
   });
 
-  it("refuses to roll back to a checkpoint from before it encrypted its data, and rolls back to later ones encrypted", async () => {
+  it("refuses to roll back to a checkpoint from before its data was fully encrypted, and rolls back to later ones", async () => {
     const org = await setupOrg("rollback");
     const { dbStub } = await org.createDatabase("rollback");
     await dbStub.rulesApply(org.owner, ORDER_RULES);
+    await seedOrders(dbStub, org.ownerId, 300);
     await dbStub.createRecord(org.owner, "orders", { status: "open", note: CANARY }, { id: "a" });
     const plaintextDays = await dbStub.createCheckpoint(org.owner, "plaintext days");
+    await storeAsLegacy(dbStub);
 
-    await turnOnCustomerKey(org);
+    await wakeUnderNewCode(dbStub);
+    await runAlarm(dbStub);
+    const during = await dbStub.createCheckpoint(org.owner, "while re-encrypting");
     await drainAlarms(dbStub);
     const encrypted = await dbStub.createCheckpoint(org.owner, "encrypted");
     await dbStub.updateRecord(org.owner, "orders/a", { status: "closed" });
     await dbStub.createRecord(org.owner, "orders", { status: "open", note: "after" }, { id: "b" });
 
-    // Rolling back to the plaintext checkpoint would restore the data unencrypted: refused, nothing changes.
+    // Rolling back to the plaintext checkpoint would restore the data unencrypted: refused, saying
+    // why, and nothing changes.
     const refused = await rejection(dbStub.rollbackToCheckpoint(org.owner, plaintextDays.checkpointId));
     expect(refused).toMatchObject({ code: "INVALID_QUERY", details: { checkpointId: plaintextDays.checkpointId, reason: "checkpoint_before_encryption" } });
-    expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 2 }]);
+    expect((refused as unknown as { message: string }).message).toContain("taken before this database encrypted its data");
+    expect((refused as unknown as { hint: string }).hint).toContain("Every database now encrypts its data");
+    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, during.checkpointId))).toMatchObject({
+      code: "INVALID_QUERY",
+      details: { reason: "checkpoint_during_reencryption" },
+    });
+    expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 302 }]);
     expect(((await dbStub.getRecord(org.owner, "orders/a")) as RecordEnvelope | null)?.data).toMatchObject({ status: "closed" });
-    // A checkpoint that recorded nothing (taken before checkpoints recorded it) counts as from before.
-    await runInDurableObject(dbStub, (_i, state) =>
-      state.storage.sql.exec("UPDATE _checkpoints SET encryption_state = NULL WHERE checkpoint_id = ?", encrypted.checkpointId),
-    );
-    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, encrypted.checkpointId))).toMatchObject({ code: "INVALID_QUERY" });
-    await runInDurableObject(dbStub, (_i, state) =>
-      state.storage.sql.exec("UPDATE _checkpoints SET encryption_state = 'encrypted' WHERE checkpoint_id = ?", encrypted.checkpointId),
-    );
 
-    // The organization going back to the platform key changes nothing: the database still encrypts.
-    await org.mcp("org_encryption_remove");
-    await runRewraps(org.orgStub);
-    expect(await rejection(dbStub.rollbackToCheckpoint(org.owner, plaintextDays.checkpointId))).toMatchObject({ code: "INVALID_QUERY" });
-
-    // A checkpoint taken since it encrypts restores, encrypted, with a current index.
+    // A checkpoint taken since it finished restores, encrypted, and its index is rebuilt.
     await dbStub.rollbackToCheckpoint(org.owner, encrypted.checkpointId);
-    expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 1 }]);
+    await drainAlarms(dbStub);
+    expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 301 }]);
     const open = (await dbStub.queryRecords(org.owner, q({ collection: "orders", where: { status: "open" }, explain: true }))) as QueryResponse;
     expect([open.records.map((r) => [r.id, r.data.note]), open.explain?.indexUsed]).toEqual([[["a", CANARY]], "idx_entries_col_field(status)"]);
     expect(await leaks(dbStub)).toEqual([]);
   });
 
-  it("clones an encrypting database into one encrypted under its own data key", async () => {
-    const org = await encryptingOrg("clone");
+  it("clones a database into one encrypted under its own data key", async () => {
+    const org = await setupOrg("clone");
     const { databaseId, dbStub } = await org.createDatabase("source");
     await dbStub.rulesApply(org.owner, ORDER_RULES);
     await dbStub.createRecord(org.owner, "orders", { status: "open", note: CANARY }, { id: "a" });
@@ -646,41 +704,28 @@ describe("record data encryption", () => {
     expect(await keyOf(cloneStub)).not.toBe(await keyOf(dbStub));
   });
 
-  it("keeps copies of an encrypting database encrypted within its organization, after the organization removes its key", async () => {
-    const org = await encryptingOrg("copies-after-remove");
+  it("says what sharing a database as a template means only while its organization's own key wraps its data key", async () => {
+    const org = await encryptingOrg("template-notice");
     const { databaseId, dbStub } = await org.createDatabase("source");
-    await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [] });
     await dbStub.createRecord(org.owner, "orders", { status: "open", note: CANARY }, { id: "a" });
+    expect((await setDatabaseTemplate(env, org.orgId, databaseId, { title: "Customer key" }))?.notice).toBe(CUSTOMER_KEY_TEMPLATE_NOTICE);
+    expect((await dbStub.inspectOverview(org.owner)).database.customerManagedKey).toBe(true);
+
+    // Under the platform key, a copy leaves no key of the organization's: no notice.
     await org.mcp("org_encryption_remove");
     await runRewraps(org.orgStub);
-    expect((await keyRows(dbStub))[0]).toMatchObject({ provider: "platform" });
-
-    // Sharing it as a template says what that means for its contents.
-    const shared = await setDatabaseTemplate(env, org.orgId, databaseId, { title: "Encrypted source" });
-    expect(shared?.notice).toBe(ENCRYPTED_TEMPLATE_NOTICE);
-
-    // A clone and a copy of the template in the same organization: new platform-wrapped keys, still encrypted.
-    const clone = await cloneDatabase(env, org.owner, { databaseId });
+    expect((await setDatabaseTemplate(env, org.orgId, databaseId, { title: "Platform key" }))?.notice).toBeUndefined();
+    expect((await dbStub.inspectOverview(org.owner)).database.customerManagedKey).toBe(false);
+    // Its copies are encrypted all the same, each under its own data key.
     const fromTemplate = await createDatabase(env, org.owner, { name: "copy", template: `${org.orgId}/${databaseId}` });
-    for (const id of [clone.database.id, fromTemplate.id]) {
-      const copy = env.DATABASE_DO.getByName(doNames.database(org.orgId, id));
-      expect((await keyRows(copy))[0]).toMatchObject({ provider: "platform" });
-      expect(((await copy.getRecord(org.owner, "orders/a")) as RecordEnvelope | null)?.data).toEqual({ status: "open", note: CANARY });
-      expect(await bodyTypes(copy)).toEqual([{ t: "blob", n: 1 }]);
-      expect(await leaks(copy)).toEqual([]);
-      // What it held before the copy (its creation's audit entries) is re-encrypted like any database's.
-      await drainAlarms(copy);
-      expect(await copy.dataEncryptionStatus()).toEqual({ encrypting: true, remainingRows: 0 });
-    }
-
-    // Sharing a database that does not encrypt its data carries no notice.
-    const plainOrg = await setupOrg("copies-plain");
-    const plain = await plainOrg.createDatabase("plain");
-    expect((await setDatabaseTemplate(env, plainOrg.orgId, plain.databaseId, { title: "Plain" }))?.notice).toBeUndefined();
+    const copy = env.DATABASE_DO.getByName(doNames.database(org.orgId, fromTemplate.id));
+    expect(((await copy.getRecord(org.owner, "orders/a")) as RecordEnvelope | null)?.data).toEqual({ status: "open", note: CANARY });
+    expect(await bodyTypes(copy)).toEqual([{ t: "blob", n: 1 }]);
+    expect(await leaks(copy)).toEqual([]);
   });
 
   it("searches only fields allowlisted with unencrypted: true, and refuses entries without it", async () => {
-    const org = await encryptingOrg("fts-allowlist");
+    const org = await setupOrg("fts-allowlist");
     const { dbStub } = await org.createDatabase("fts");
     const marked = { match: "orders/{orderId}", fields: ["note"], unencrypted: true };
     await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [marked] });
@@ -707,7 +752,7 @@ describe("record data encryption", () => {
     const plan = await dbStub.rulesPlan(org.owner, unmarked);
     expect(plan).toMatchObject({ valid: false, diagnostics: [{ message: expect.stringContaining("fullTextFields.1") }] });
     expect(plan.diagnostics).toHaveLength(1);
-    expect(plan.diagnostics[0]!.message).toContain("unencrypted: true");
+    expect(plan.diagnostics[0]!.message).toContain('Add "unencrypted": true to this entry');
     expect(await rejection(dbStub.rulesApply(org.owner, unmarked))).toMatchObject({
       code: "INVALID_RULES",
       details: { diagnostics: [{ message: expect.stringContaining("fullTextFields.1") }] },
@@ -715,94 +760,118 @@ describe("record data encryption", () => {
     const valid = await dbStub.rulesPlan(org.owner, { ...ORDER_RULES, fullTextFields: [marked] });
     expect(valid).toMatchObject({
       valid: true,
-      fullTextEncryption: { unencrypted: [{ index: 0, match: "orders/{orderId}", fields: ["note"] }], inactive: [], notice: expect.stringContaining("unencrypted") },
+      fullTextEncryption: { unencrypted: [{ index: 0, match: "orders/{orderId}", fields: ["note"] }], notice: expect.stringContaining("unencrypted") },
     });
-    expect((await dbStub.rulesGet(org.owner)).fullTextEncryption).toMatchObject({ unencrypted: [{ index: 0 }], inactive: [] });
+    expect((await dbStub.rulesGet(org.owner)).fullTextEncryption).toEqual({
+      unencrypted: [{ index: 0, match: "orders/{orderId}", fields: ["note"] }],
+      notice: expect.any(String),
+    });
 
     // Vector search keeps working, encrypted.
     expect(await ids(q({ collection: "orders", vector: { field: "embedding", values: [1, 0, 0] } }))).toEqual(["a"]);
   });
 
-  it("deletes every full-text entry as encryption turns on, rebuilds the allowlisted ones, and makes the others inactive at once", async () => {
-    const org = await setupOrg("fts-turn-on");
+  it("marks the full-text entries of a database that stored plaintext as it starts encrypting, keeping its search", async () => {
+    const org = await setupOrg("fts-upgrade");
     const { dbStub } = await org.createDatabase("fts");
-    const rules = {
-      ...ORDER_RULES,
-      fullTextFields: [
-        { match: "orders/{orderId}", fields: ["note"], unencrypted: true },
-        { match: "orders/{orderId}", fields: ["body"] },
-        // Shares the allowlisted field's name, for other documents.
-        { match: "tickets/{ticketId}", fields: ["note"] },
-      ],
-    };
-    await dbStub.rulesApply(org.owner, rules);
+    const entries = [
+      { match: "orders/{orderId}", fields: ["note"], unencrypted: true },
+      { match: "orders/{orderId}", fields: ["body"], unencrypted: true },
+      { match: "tickets/{ticketId}", fields: ["note"], unencrypted: true },
+    ];
+    await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: entries });
     await seedOrders(dbStub, org.ownerId, 300);
-    await dbStub.createRecord(org.owner, "orders", { note: "quick fox", body: `quick ${CANARY}`, embedding: [1, 0, 0] }, { id: "a" });
-    await dbStub.createRecord(org.owner, "tickets", { note: `quick ${CANARY}` }, { id: "t" });
+    await dbStub.createRecord(org.owner, "orders", { note: "quick fox", body: "quick body", embedding: [1, 0, 0] }, { id: "a" });
+    await dbStub.createRecord(org.owner, "tickets", { note: "quick ticket" }, { id: "t" });
+    await drainAlarms(dbStub);
 
-    const search = (collection: string, fields?: string[]) =>
-      q({ collection, search: { query: "quick", ...(fields ? { fields } : {}) }, explain: true });
+    // The previous version stored its rules without the marker, and indexed every entry in plaintext.
+    await storeAsLegacy(dbStub);
+    const before = await storedRules(dbStub);
+    expect(before.fullTextFields!.every((e) => e.unencrypted === undefined)).toBe(true);
+    const indexedBefore = await fullTextEntries(dbStub);
+    expect(indexedBefore).toEqual(["orders/a#body", "orders/a#note", "tickets/t#note"]);
+
+    // Woken, it marks every entry in the same transaction that starts its encryption: the rules
+    // now say exactly what its search stores unencrypted, which is what it stored before.
+    const wake = await statementsDuring(dbStub, () => wakeUnderNewCode(dbStub));
+    expect(wake.filter(changesFullText)).toEqual(["DELETE FROM _fts_entries"]);
+    const after = await storedRules(dbStub);
+    expect(after.fullTextFields).toEqual(entries);
+    expect(after.version).toBe(before.version + 1);
+    const active = await dbStub.rulesGet(org.owner);
+    expect(active.version).toBe(after.version);
+    expect(active.fullTextFields).toEqual(entries);
+    expect(active.fullTextEncryption).toMatchObject({
+      unencrypted: [{ index: 0 }, { index: 1 }, { index: 2 }],
+      marked: [
+        { index: 0, match: "orders/{orderId}", fields: ["note"] },
+        { index: 1, match: "orders/{orderId}", fields: ["body"] },
+        { index: 2, match: "tickets/{ticketId}", fields: ["note"] },
+      ],
+      notice: expect.stringContaining("Flamingo added `unencrypted: true` to fullTextFields.0, fullTextFields.1, fullTextFields.2"),
+    });
+
+    const search = (collection: string, fields?: string[]) => q({ collection, search: { query: "quick", ...(fields ? { fields } : {}) } });
     const found = async (req: QueryRequest) => {
       const res = await outcome(dbStub, org.owner, req);
-      return "error" in res ? res : res.records.map((r) => r.id);
+      return "error" in res ? res : res.records.map((r) => r.id).sort();
     };
-    // A plain database: every entry is indexed and the marker changes nothing.
-    expect(await found(search("orders"))).toEqual(["a"]);
-    expect(await found(search("tickets"))).toEqual(["t"]);
-    expect((await dbStub.rulesGet(org.owner)).fullTextEncryption).toBeUndefined();
-    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#body", "orders/a#note", "tickets/t#note"]);
-
-    await turnOnCustomerKey(org);
-    // In the transaction that turned encryption on, every entry went: allowlisted searches wait
-    // (retryably) for the rebuild, which follows the re-encryption of existing rows.
-    expect((await dbStub.dataEncryptionStatus()).remainingRows).toBeGreaterThan(0);
+    // Searches wait (retryably) for the rebuild, which follows the re-encryption of existing rows;
+    // a write meanwhile indexes its own text at once.
     expect(await fullTextEntries(dbStub)).toEqual([]);
-    expect(await found(search("orders", ["note"]))).toMatchObject({ error: { code: "INDEX_REBUILDING" } });
-
-    // Searches that need an inactive entry fail, naming it, with the hint to re-apply with the marker.
-    const inactiveError = (index: number) => ({
-      error: {
-        code: "INVALID_QUERY",
-        details: { inactiveFullTextFields: [expect.objectContaining({ index })] },
-        hint: expect.stringContaining("`unencrypted: true` on fullTextFields." + index),
-      },
-    });
-    expect(await found(search("orders"))).toMatchObject(inactiveError(1));
-    expect(await found(search("orders", ["body"]))).toMatchObject(inactiveError(1));
-    expect(await found(search("tickets"))).toMatchObject(inactiveError(2));
-    // rules_get shows which entries are inactive; the bundle itself is unchanged.
-    const active = await dbStub.rulesGet(org.owner);
-    expect(active.fullTextFields).toEqual(rules.fullTextFields);
-    expect(active.fullTextEncryption).toMatchObject({
-      unencrypted: [{ index: 0, fields: ["note"] }],
-      inactive: [{ index: 1, fields: ["body"] }, { index: 2, match: "tickets/{ticketId}" }],
-      notice: expect.stringContaining("Inactive"),
-    });
-
-    // A write during re-encryption indexes its allowlisted text at once; searches answer once the
-    // rebuild has completed.
+    expect(await found(search("orders"))).toMatchObject({ error: { code: "INDEX_REBUILDING" } });
     await runAlarm(dbStub);
     await dbStub.createRecord(org.owner, "orders", { note: "quick hare" }, { id: "b" });
     expect(await fullTextEntries(dbStub)).toEqual(["orders/b#note"]);
-    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
-    expect(await found(search("orders", ["note"]))).toMatchObject({ error: { code: "INDEX_REBUILDING" } });
     await drainAlarms(dbStub);
-    expect(await dbStub.dataEncryptionStatus()).toEqual({ encrypting: true, remainingRows: 0 });
-    expect(await found(search("orders", ["note"]))).toEqual(["a", "b"]);
-    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#note", "orders/b#note"]);
-    expect(await leaks(dbStub)).toEqual([]);
-
-    // Re-applying with the marker on every entry brings them back (after a rebuild).
-    const allMarked = { ...rules, fullTextFields: rules.fullTextFields.map((e) => ({ ...e, unencrypted: true })) };
-    const applied = await dbStub.rulesApply(org.owner, allMarked);
-    expect(applied.fullTextEncryption).toMatchObject({ unencrypted: [{ index: 0 }, { index: 1 }, { index: 2 }], inactive: [] });
-    await drainAlarms(dbStub);
-    expect(await found(search("tickets"))).toEqual(["t"]);
     expect(await found(search("orders"))).toEqual(["a", "b"]);
+    expect(await found(search("orders", ["body"]))).toEqual(["a"]);
+    expect(await found(search("tickets"))).toEqual(["t"]);
+    expect(await fullTextEntries(dbStub)).toEqual([...indexedBefore.slice(0, 2), "orders/b#note", indexedBefore[2]]);
+    expect(await disallowedFullTextRows(dbStub)).toEqual([]);
+
+    // Applying rules again is the owner's own choice: the note goes.
+    const applied = await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: entries.slice(0, 1) });
+    expect(applied.fullTextEncryption).toEqual({ unencrypted: [{ index: 0, match: "orders/{orderId}", fields: ["note"] }], notice: expect.any(String) });
+    expect((await dbStub.rulesGet(org.owner)).fullTextEncryption?.marked).toBeUndefined();
+  });
+
+  it("removes the full-text entries a database that already encrypted its data ignored", async () => {
+    const org = await encryptingOrg("fts-inactive");
+    const { dbStub } = await org.createDatabase("fts");
+    const allowlisted = { match: "orders/{orderId}", fields: ["note"], unencrypted: true };
+    await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [allowlisted] });
+    await dbStub.createRecord(org.owner, "orders", { note: "quick fox", body: `quick ${CANARY}` }, { id: "a" });
+    // The previous version encrypted this database already (under its organization's key), and
+    // ignored an entry applied without the marker: nothing was indexed for it.
+    await runInDurableObject(dbStub, (_i, state) => {
+      const sql = state.storage.sql;
+      const bundle = JSON.parse(sql.exec<{ bundle_json: string }>("SELECT bundle_json FROM _rules").one().bundle_json) as DatabaseRulesBundle;
+      bundle.fullTextFields = [...bundle.fullTextFields!, { match: "orders/{orderId}", fields: ["body"] }];
+      sql.exec("UPDATE _rules SET bundle_json = ?", JSON.stringify(bundle));
+      sql.exec("DELETE FROM _meta WHERE k = 'fulltext_markers'");
+    });
+    const before = await storedRules(dbStub);
+
+    const wake = await statementsDuring(dbStub, () => wakeUnderNewCode(dbStub));
+    // Nothing it indexed changes: the index is neither deleted nor rebuilt, and search answers at once.
+    expect(wake.filter(changesFullText)).toEqual([]);
+    expect(await storedRules(dbStub)).toEqual({ version: before.version + 1, fullTextFields: [allowlisted] });
+    expect((await dbStub.rulesGet(org.owner)).fullTextEncryption).toMatchObject({
+      unencrypted: [{ index: 0, fields: ["note"] }],
+      removed: [{ index: 1, match: "orders/{orderId}", fields: ["body"] }],
+      notice: expect.stringContaining("Flamingo removed full-text entries without `unencrypted: true`"),
+    });
+    const searched = (await dbStub.queryRecords(org.owner, q({ collection: "orders", search: { query: "quick" } }))) as QueryResponse;
+    expect(searched.records.map((r) => r.id)).toEqual(["a"]);
+    expect(await fullTextEntries(dbStub)).toEqual(["orders/a#note"]);
+    expect(await leaks(dbStub)).toEqual([]);
+    expect(await dueTasks(dbStub)).not.toContain("reindex");
   });
 
   it("rebuilds allowlisted full-text entries in batches, refusing searches until they are complete", async () => {
-    const org = await encryptingOrg("fts-rebuild");
+    const org = await setupOrg("fts-rebuild");
     const { dbStub } = await org.createDatabase("fts");
     await seedOrders(dbStub, org.ownerId, INDEX_REBUILD_BATCH_RECORDS + 50);
     await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [{ match: "orders/{orderId}", fields: ["status"], unencrypted: true }] });
@@ -813,62 +882,43 @@ describe("record data encryption", () => {
     expect((await fullTextEntries(dbStub)).length).toBe(INDEX_REBUILD_BATCH_RECORDS + 50);
   });
 
-  it("indexes every entry of a plain database, with or without the marker", async () => {
-    const org = await setupOrg("fts-plain");
-    const { dbStub } = await org.createDatabase("fts");
-    const entry = { match: "orders/{orderId}", fields: ["note"] };
-    await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [entry] });
-    await dbStub.createRecord(org.owner, "orders", { note: "quick fox", other: "quick" }, { id: "a" });
-    const search = async (fields?: string[]) =>
-      outcome(dbStub, org.owner, q({ collection: "orders", search: { query: "quick", ...(fields ? { fields } : {}) } }));
-    const before = { all: await search(), named: await search(["note"]), unknown: await search(["other"]) };
-    expect(before.all).toMatchObject({ records: [{ id: "a" }] });
-    expect(before.unknown).toMatchObject({ records: [] });
-
-    for (const unencrypted of [true, false]) {
-      const plan = await dbStub.rulesPlan(org.owner, { ...ORDER_RULES, fullTextFields: [{ ...entry, unencrypted }] });
-      expect(plan).toEqual({ valid: true, diagnostics: [], indexCount: 0, indexedFieldCount: 1 });
-      const applied = await dbStub.rulesApply(org.owner, { ...ORDER_RULES, fullTextFields: [{ ...entry, unencrypted }] });
-      expect(applied.fullTextEncryption).toBeUndefined();
-      const active = await dbStub.rulesGet(org.owner);
-      // `false` is stored as no marker.
-      expect(active.fullTextFields).toEqual([unencrypted ? { ...entry, unencrypted: true } : entry]);
-      expect(active.fullTextEncryption).toBeUndefined();
-      // The marker changes nothing a plain database indexes: no rebuild, the same results.
-      expect({ all: await search(), named: await search(["note"]), unknown: await search(["other"]) }).toEqual(before);
-    }
-  });
-
-  it("keeps allowlisted full-text entries in clones and copies of an encrypting database, leaving the others inactive", async () => {
+  it("keeps full-text entries in clones and copies, and marks those of rules copied from a database not woken since", async () => {
     const org = await setupOrg("fts-copies");
     const { databaseId, dbStub } = await org.createDatabase("source");
     const rules = {
       ...ORDER_RULES,
       fullTextFields: [
         { match: "orders/{orderId}", fields: ["note"], unencrypted: true },
-        { match: "orders/{orderId}", fields: ["body"] },
+        { match: "orders/{orderId}", fields: ["body"], unencrypted: true },
       ],
     };
     await dbStub.rulesApply(org.owner, rules);
-    await dbStub.createRecord(org.owner, "orders", { note: "quick fox", body: `quick ${CANARY}` }, { id: "a" });
-    await turnOnCustomerKey(org);
-    await drainAlarms(dbStub);
+    await dbStub.createRecord(org.owner, "orders", { note: "quick fox", body: "quick body" }, { id: "a" });
 
     const clone = await cloneDatabase(env, org.owner, { databaseId });
     await setDatabaseTemplate(env, org.orgId, databaseId, { title: "Source" });
     const fromTemplate = await createDatabase(env, org.owner, { name: "copy", template: `${org.orgId}/${databaseId}` });
-    for (const id of [clone.database.id, fromTemplate.id]) {
+    // A source still serving rules stored before every database encrypted (an object of the
+    // previous version, while a deploy rolls out): the copy marks them, as an upgrade would.
+    const legacyCopyId = createId("database");
+    const manifest = await dbStub.exportCloneManifest(org.owner, { databaseId: legacyCopyId, name: "legacy copy" });
+    const unmarked = { ...manifest, bundle: { ...manifest.bundle, fullTextFields: rules.fullTextFields.map(({ match, fields }) => ({ match, fields })) } };
+    const fromLegacy = await createDatabaseCopy(
+      env,
+      org.owner,
+      { name: "legacy copy", id: legacyCopyId, folderId: null, manifest: unmarked, copiedFrom: { kind: "clone", databaseId } },
+      "api",
+    );
+    for (const id of [clone.database.id, fromTemplate.id, fromLegacy.database.id]) {
       const copy = env.DATABASE_DO.getByName(doNames.database(org.orgId, id));
       await drainAlarms(copy);
       const active = await copy.rulesGet(org.owner);
       expect(active.fullTextFields).toEqual(rules.fullTextFields);
-      expect(active.fullTextEncryption).toMatchObject({ unencrypted: [{ index: 0 }], inactive: [{ index: 1 }] });
-      const searched = (await copy.queryRecords(org.owner, q({ collection: "orders", search: { query: "quick", fields: ["note"] } }))) as QueryResponse;
+      expect(active.fullTextEncryption?.unencrypted).toHaveLength(2);
+      expect(active.fullTextEncryption?.marked).toEqual(id === fromLegacy.database.id ? [{ index: 0, match: "orders/{orderId}", fields: ["note"] }, { index: 1, match: "orders/{orderId}", fields: ["body"] }] : undefined);
+      const searched = (await copy.queryRecords(org.owner, q({ collection: "orders", search: { query: "quick" } }))) as QueryResponse;
       expect(searched.records.map((r) => r.id)).toEqual(["a"]);
-      expect(await outcome(copy, org.owner, q({ collection: "orders", search: { query: "quick" } }))).toMatchObject({
-        error: { code: "INVALID_QUERY", details: { inactiveFullTextFields: [{ index: 1 }] } },
-      });
-      expect(await fullTextEntries(copy)).toEqual(["orders/a#note"]);
+      expect(await fullTextEntries(copy)).toEqual(["orders/a#body", "orders/a#note"]);
       expect(await leaks(copy)).toEqual([]);
     }
   });
@@ -917,10 +967,10 @@ function entryFields(dbStub: DbStub) {
   );
 }
 
-/** Statements touching the full-text index. */
-const touchesFullText = (statement: string) => statement.includes("_fts_entries");
+/** Statements changing the full-text index (its schema setup aside). */
+const changesFullText = (statement: string) => statement.includes("_fts_entries") && !statement.includes("CREATE");
 
-describe("the full-text index of a database that encrypts its data", () => {
+describe("the full-text index", () => {
   // More records than one rebuild batch: a rules change leaves the rebuild unfinished.
   const MANY = INDEX_REBUILD_BATCH_RECORDS + 50;
   const marked = (match: string, fields: string[]) => ({ match, fields, unencrypted: true });
@@ -928,7 +978,8 @@ describe("the full-text index of a database that encrypts its data", () => {
     q({ collection, search: { query: "quick", ...(fields ? { fields } : {}) } });
 
   it("holds only text allowlisted under the rules in force after every transaction that changes them", async () => {
-    // A plain database whose entries are then changed, mid-rebuild, just before encryption turns on.
+    // A database whose entries are changed, mid-rebuild, before it is stored as the previous
+    // version stored it, and woken under this one.
     const org = await setupOrg("fts-invariant");
     const { dbStub } = await org.createDatabase("fts");
     await seedRecords(dbStub, org.ownerId, "orders", MANY, (i) => ({ note: `quick ${i}`, body: `quick body ${i}` }));
@@ -945,10 +996,12 @@ describe("the full-text index of a database that encrypts its data", () => {
       rules: DEFAULT_RULES_SOURCE,
       fullTextFields: [marked("orders/{orderId}", ["note", "body"]), marked("archive/{ticketId}", ["note"])],
     });
-    // Encryption turns on: nothing of the earlier settings survives the transaction, and that
+    // It starts encrypting: nothing of the earlier index survives the transaction, and that
     // transaction's work on the index does not depend on how many rows it holds.
-    const turnOn = await statementsDuring(dbStub, () => turnOnCustomerKey(org));
-    expect(turnOn.filter(touchesFullText)).toEqual(["DELETE FROM _fts_entries"]);
+    await storeAsLegacy(dbStub);
+    const wake = await statementsDuring(dbStub, () => wakeUnderNewCode(dbStub));
+    expect(wake.filter(changesFullText)).toEqual(["DELETE FROM _fts_entries"]);
+    expect(await fullTextEntries(dbStub)).toEqual([]);
     expect(await disallowedFullTextRows(dbStub)).toEqual([]);
     await drainAlarms(dbStub);
     expect(await entryFields(dbStub)).toEqual({ "fts:body": MANY, "fts:note": MANY });
@@ -964,7 +1017,7 @@ describe("the full-text index of a database that encrypts its data", () => {
   });
 
   it("drops the text of fields removed from an entry (narrowing it), and the entries of other indexes no longer declared", async () => {
-    const org = await encryptingOrg("fts-narrow");
+    const org = await setupOrg("fts-narrow");
     const { dbStub } = await org.createDatabase("fts");
     await seedRecords(dbStub, org.ownerId, "orders", MANY, (i) => ({
       note: `quick ${i}`,
@@ -992,7 +1045,7 @@ describe("the full-text index of a database that encrypts its data", () => {
   });
 
   it("drops the text of a removed entry", async () => {
-    const org = await encryptingOrg("fts-remove");
+    const org = await setupOrg("fts-remove");
     const { dbStub } = await org.createDatabase("fts");
     await seedRecords(dbStub, org.ownerId, "tickets", MANY, (i) => ({ note: `quick ticket ${i}` }));
     await dbStub.rulesApply(org.owner, {
@@ -1013,7 +1066,7 @@ describe("the full-text index of a database that encrypts its data", () => {
   });
 
   it("drops the text of documents a changed path template no longer covers", async () => {
-    const org = await encryptingOrg("fts-template");
+    const org = await setupOrg("fts-template");
     const { dbStub } = await org.createDatabase("fts");
     await seedRecords(dbStub, org.ownerId, "orders", MANY, (i) => ({ note: `quick ${i}` }));
     await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("orders/{orderId}", ["note"])] });
@@ -1028,26 +1081,23 @@ describe("the full-text index of a database that encrypts its data", () => {
     expect(await disallowedFullTextRows(dbStub)).toEqual([]);
   });
 
-  it("drops every full-text entry when encryption turns on mid-rebuild, in one statement however many rows", async () => {
+  it("drops every full-text entry when a database that stored plaintext is woken mid-rebuild, in one statement however many rows", async () => {
     const org = await setupOrg("fts-mid-rebuild");
     const { dbStub } = await org.createDatabase("fts");
     await seedRecords(dbStub, org.ownerId, "tickets", MANY, (i) => ({ note: `quick ticket ${i}` }));
     await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("tickets/{ticketId}", ["note"])] });
     await drainAlarms(dbStub);
-    // The tickets' entry loses its marker (still indexed while the database is plain), and the
-    // same field name is allowlisted for other documents; the rebuild stops after one batch.
-    await dbStub.rulesApply(org.owner, {
-      rules: DEFAULT_RULES_SOURCE,
-      fullTextFields: [marked("archive/{ticketId}", ["note"]), { match: "tickets/{ticketId}", fields: ["note"] }],
-    });
-    expect((await fullTextEntries(dbStub)).length).toBeGreaterThanOrEqual(INDEX_REBUILD_BATCH_RECORDS);
+    // The entry moves to another path template; the rebuild stops after one batch.
+    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("archive/{ticketId}", ["note"])] });
+    await seedRecords(dbStub, org.ownerId, "archive", 1, () => ({ note: "quick archived" }));
+    await storeAsLegacy(dbStub);
 
-    // Turning encryption on deletes them all with one statement, not row by row.
-    const turnOn = await statementsDuring(dbStub, () => turnOnCustomerKey(org));
-    expect(turnOn.filter(touchesFullText)).toEqual(["DELETE FROM _fts_entries"]);
+    // Woken, it deletes them all with one statement, not row by row.
+    const wake = await statementsDuring(dbStub, () => wakeUnderNewCode(dbStub));
+    expect(wake.filter(changesFullText)).toEqual(["DELETE FROM _fts_entries"]);
     expect(await fullTextEntries(dbStub)).toEqual([]);
     await drainAlarms(dbStub);
-    expect(await fullTextEntries(dbStub)).toEqual([]);
+    expect(await fullTextEntries(dbStub)).toEqual(["archive/r00000#note"]);
     expect(await disallowedFullTextRows(dbStub)).toEqual([]);
   });
 
@@ -1078,7 +1128,7 @@ describe("the full-text index of a database that encrypts its data", () => {
   });
 
   it("rebuilds only what the restored rules allowlist after a rollback", async () => {
-    const org = await encryptingOrg("fts-rollback");
+    const org = await setupOrg("fts-rollback");
     const { dbStub } = await org.createDatabase("fts");
     await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [marked("orders/{orderId}", ["note"])] });
     await dbStub.createRecord(org.owner, "orders", { note: "quick", body: "quick body" }, { id: "a" });

@@ -45,7 +45,7 @@ import {
 } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
-import { preserveFlamingoErrors } from "./entry-points.ts";
+import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
 import {
   databaseKeyHolder,
@@ -167,7 +167,7 @@ export class OrgDO extends DurableObject<Env> {
       scheduleRewraps: (at) => this.scheduleAlarm(at),
       database: (databaseId) => databaseKeyHolder(env, this.getMetaOrThrow().org_id, databaseId),
     });
-    ctx.blockConcurrencyWhile(async () => {
+    setUpDurableObject(ctx, async () => {
       // One transaction, so the one-time renames and their data rewrite land together.
       this.ctx.storage.transactionSync(() => {
         // Organizations were first called tenants; storage written then is renamed once.
@@ -893,8 +893,8 @@ export class OrgDO extends DurableObject<Env> {
   }
 
   /**
-   * Delete a database's site preview if it is stored without a customer key (the database now
-   * encrypts its data; the preview is rendered again, encrypted, when next shown).
+   * Delete a database's legacy site preview, stored without a customer key before every database
+   * encrypted its data (it is rendered again, encrypted, when next shown).
    */
   async dropPlaintextSitePreview(databaseId: string): Promise<void> {
     const row = this.ctx.storage.sql

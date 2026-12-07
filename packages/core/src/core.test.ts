@@ -3,7 +3,6 @@ import type { RecordEnvelope } from "@flamingo/protocol";
 import {
   applyAssetTextEdits,
   applyAtomicPatch,
-  AssetPresigner,
   buildAssetFieldUpdatePatch,
   buildAssetObjectKey,
   buildSafeFts5Query,
@@ -123,26 +122,8 @@ describe("@flamingo/core", () => {
     expect(classifyLiveEvent(open, null, where)).toBe("delete");
   });
 
-  it("signs R2 presigned URLs via aws4fetch and computes Web Crypto hashes", async () => {
-    const key = buildAssetObjectKey("tnt_1", "db_1", "ast_1");
-    expect(key).toBe("orgs/tnt_1/dbs/db_1/assets/ast_1");
-
-    const presigner = new AssetPresigner({
-      endpoint: "https://acct.r2.cloudflarestorage.com",
-      bucket: "flamingo-assets",
-      accessKeyId: "AKIA_TEST",
-      secretAccessKey: "SECRET_TEST",
-    });
-    const put = await presigner.presignPut({
-      objectKey: key,
-      contentType: "image/png",
-      contentLength: 1024,
-    });
-    expect(put.url).toContain("X-Amz-Signature=");
-    expect(put.headers["Content-Type"]).toBe("image/png");
-
-    const get = await presigner.presignGet({ objectKey: key });
-    expect(get.url).toContain("X-Amz-Signature=");
+  it("names objects by organization, database, file and data key, and computes Web Crypto hashes", async () => {
+    expect(buildAssetObjectKey("tnt_1", "db_1", "ast_1", "dk_1")).toBe("orgs/tnt_1/dbs/db_1/assets/ast_1.dk_1");
 
     expect(await sha256Hex("hello")).toBe(
       "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
@@ -306,9 +287,10 @@ describe("@flamingo/core", () => {
       linkedAt: "2026-12-05T03:00:00.000Z",
     });
 
-    const entries = extractIndexEntries(enriched, ["projectDb", "relatedDbs"]);
-    expect(entries.some((e) => e.field === "projectDb" && e.valText === "db_proj1")).toBe(true);
-    expect(entries.some((e) => e.field === "relatedDbs" && e.valText === "db_proj2")).toBe(true);
+    // `$dbRef`s index by their target id (the keyed hash covers the plain key).
+    const entries = extractIndexEntries(enriched, ["projectDb", "relatedDbs"], (canonical) => canonical);
+    expect(entries.some((e) => e.field === "projectDb" && e.valText === '["projectDb",2,null,"db_proj1"]')).toBe(true);
+    expect(entries.some((e) => e.field === "relatedDbs" && e.valText === '["relatedDbs",2,null,"db_proj2"]')).toBe(true);
 
     const rec: RecordEnvelope = {
       id: "rec_1",

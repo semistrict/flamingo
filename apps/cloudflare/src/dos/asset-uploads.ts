@@ -3,9 +3,8 @@ import { FlamingoError, type StoredObjectRef } from "@flamingo/protocol";
 import { notAwaitingUploadError, partCount, partSize, partSizeError, uploadTargetMovedError } from "../asset-urls.ts";
 
 /**
- * Multipart uploads through the Worker: a file too large for one request (`UPLOAD_PART_BYTES`)
- * that cannot be uploaded straight to storage (its database encrypts its data, or the deployment
- * has no presigning credentials) is uploaded in parts, each a Worker-signed request.
+ * Multipart uploads through the Worker: a file too large for one request (`UPLOAD_PART_BYTES`) is
+ * uploaded in parts, each a Worker-signed request.
  *
  * The state lives here, with the file's row: the storage's upload id and each received part's
  * number, size and entity tag (`_asset_uploads`, `_asset_upload_parts`), written in transactions;
@@ -225,8 +224,8 @@ export class AssetUploads {
       return true;
     });
     if (finished) return { assetId: target.assetId, status: "staging", sizeBytes: stored!.sizeBytes };
-    // Assembled under a name no file names any longer (in an encrypting database it could be
-    // plaintext no migration reaches): nothing may stay there. The file was never committed to a
+    // Assembled under a name no file names any longer (it could be a legacy plaintext name no
+    // migration reaches): nothing may stay there. The file was never committed to a
     // record, so no checkpoint's record references the object.
     if (stored !== null && !this.#objectNamedSync(upload.object_key)) await this.#store.delete([upload.object_key]);
     this.#awaitingSync(target);

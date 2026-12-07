@@ -69,11 +69,10 @@ export interface PlainRecordRow {
 
 /**
  * The stored size of a document's body, in bytes, as SQL over a `_records` row (read from the
- * row's header, without loading the body). For a plaintext row that is its JSON text in UTF-8;
- * for a sealed row (a database that encrypts its data), the envelope: the same JSON plus a fixed
- * header and tag of a few dozen bytes. The difference is constant per row and small next to the
- * documents a scan budget bounds, so one measure serves both, and rows of either kind can be
- * mixed (while a database is being re-encrypted).
+ * row's header, without loading the body): the sealed envelope, i.e. the JSON text plus a fixed
+ * header and tag of a few dozen bytes. A legacy plaintext row (until its database has
+ * re-encrypted it) measures its JSON text in UTF-8; the difference is constant per row and small
+ * next to the documents a scan budget bounds, so one measure serves both.
  */
 const STORED_BODY_BYTES = "octet_length(data_json)";
 

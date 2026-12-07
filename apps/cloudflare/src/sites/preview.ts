@@ -91,7 +91,7 @@ function truncateText(text: string): string {
   return text.length > MAX_MESSAGE_CHARS ? `${text.slice(0, MAX_MESSAGE_CHARS)}…` : text;
 }
 
-function isAllowedRequestUrl(rawUrl: string, originUrl: URL, r2Host: string | null): boolean {
+function isAllowedRequestUrl(rawUrl: string, originUrl: URL): boolean {
   if (rawUrl.startsWith("data:") || rawUrl.startsWith("blob:") || rawUrl.startsWith("about:")) {
     return true;
   }
@@ -101,9 +101,6 @@ function isAllowedRequestUrl(rawUrl: string, originUrl: URL, r2Host: string | nu
       return true;
     }
     if ((u.protocol === "ws:" || u.protocol === "wss:") && u.host === originUrl.host) {
-      return true;
-    }
-    if (r2Host && u.protocol === "https:" && u.host === r2Host) {
       return true;
     }
     return false;
@@ -226,7 +223,7 @@ async function preparePreview(
       body,
       headers: {
         ...SANDBOX_RESOURCE_HEADERS,
-        "Content-Security-Policy": sandboxCsp(env),
+        "Content-Security-Policy": sandboxCsp(),
       },
     });
     return {
@@ -289,7 +286,7 @@ async function preparePreview(
       headers: {
         "Cache-Control": "no-store",
         "Referrer-Policy": "same-origin",
-        "Content-Security-Policy": shellCsp(originUrl, env),
+        "Content-Security-Policy": shellCsp(originUrl),
         "X-Content-Type-Options": "nosniff",
       },
     });
@@ -297,7 +294,7 @@ async function preparePreview(
       body: injectSandboxBootstrap(input.html, { siteBase, sandboxBase }, themeMarkup),
       headers: {
         ...SANDBOX_RESOURCE_HEADERS,
-        "Content-Security-Policy": sandboxCsp(env),
+        "Content-Security-Policy": sandboxCsp(),
       },
     });
     return {
@@ -370,7 +367,6 @@ export async function previewPage(
   }
 
   const originUrl = new URL(origin);
-  const r2Host = env.R2_ACCOUNT_ID ? `${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : null;
   const device = resolvePreviewDevice(input);
 
   const consoleEntries: PagePreviewConsoleEntry[] = [];
@@ -501,7 +497,7 @@ export async function previewPage(
         }
       }
 
-      if (isAllowedRequestUrl(reqUrl, originUrl, r2Host)) {
+      if (isAllowedRequestUrl(reqUrl, originUrl)) {
         void req.continue().catch(() => {});
         return;
       }

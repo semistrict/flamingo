@@ -286,12 +286,41 @@ export async function turnOnCustomerKeyAndSettle(org: Awaited<ReturnType<typeof 
   return key;
 }
 
+/** Replace `object[key]` until the returned function puts back what was there. */
+function replaceProperty<T extends object, K extends keyof T>(object: T, key: K, value: T[K]): () => void {
+  const own = Object.getOwnPropertyDescriptor(object, key);
+  Object.defineProperty(object, key, { value, configurable: true, writable: true });
+  return () => {
+    if (own) Object.defineProperty(object, key, own);
+    else delete object[key];
+  };
+}
+
+/**
+ * Construct the DO class `instance` belongs to again over `state` (as a deploy does), and wait
+ * for its setup (`blockConcurrencyWhile` in its constructor, which would otherwise run once the
+ * current call is over). The new object cannot arm the alarm: the test keeps running it ({@link holdAlarms}).
+ */
+export async function constructAgain(instance: object, state: DurableObjectState): Promise<void> {
+  let setup: Promise<unknown> = Promise.resolve();
+  const restore = [
+    replaceProperty(state, "blockConcurrencyWhile", (<T>(callback: () => Promise<T>) => (setup = callback()) as Promise<T>) as DurableObjectState["blockConcurrencyWhile"]),
+    replaceProperty(state.storage, "setAlarm", (async () => undefined) as DurableObjectStorage["setAlarm"]),
+  ];
+  try {
+    const DurableObjectClass = instance.constructor as new (state: DurableObjectState, env: unknown) => object;
+    new DurableObjectClass(state, env);
+    await setup;
+  } finally {
+    for (const undo of restore) undo();
+  }
+}
+
 /** Construct the DO class again over its storage (as a deploy does), after rewriting it. */
 export function restartFromStorage(stub: DurableObjectStub, rewrite: (sql: SqlStorage, instance: object) => void | Promise<void>) {
   return runInDurableObject(stub, async (instance: object, state) => {
     await rewrite(state.storage.sql, instance);
-    const DurableObjectClass = instance.constructor as new (state: DurableObjectState, env: unknown) => object;
-    new DurableObjectClass(state, env);
+    await constructAgain(instance, state);
   });
 }
 

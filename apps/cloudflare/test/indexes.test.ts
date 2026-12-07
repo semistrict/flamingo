@@ -94,7 +94,7 @@ describe("index maintenance", () => {
     const { dbStub } = await org.createDatabase("search");
     await dbStub.rulesApply(org.owner, {
       rules: DEFAULT_RULES_SOURCE,
-      fullTextFields: [{ match: "notes/{noteId}", fields: ["text"] }],
+      fullTextFields: [{ match: "notes/{noteId}", fields: ["text"], unencrypted: true }],
       vectorFields: [{ match: "notes/{noteId}", fields: { embedding: { dimensions: 3, metric: "cosine" as const } } }],
     });
     await dbStub.createRecord(org.owner, "notes", { text: "quick fox", embedding: [1, 0, 0] }, { id: "a" });

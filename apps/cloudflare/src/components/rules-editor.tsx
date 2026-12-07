@@ -265,8 +265,9 @@ export function RulesEditor({ databaseId, initialRules, onPublished }: RulesEdit
 }
 
 /**
- * In a database that encrypts its data: the fields its full-text index stores unencrypted (the
- * deliberate exception the rules allowlist), and the full-text entries it ignores.
+ * The fields the database's full-text index stores unencrypted (the deliberate exception to
+ * encryption the rules allowlist), and what Flamingo changed in those entries when the database
+ * started encrypting its data, until the rules are next applied.
  */
 function FullTextEncryptionNotice({ report }: { report: FullTextEncryptionReport }) {
   const entries = (list: FullTextFieldsEntry[]) => (
@@ -278,6 +279,7 @@ function FullTextEncryptionNotice({ report }: { report: FullTextEncryptionReport
       ))}
     </ul>
   );
+  const marker = <code className="font-mono text-xs text-foreground">unencrypted: true</code>;
   return (
     <Alert>
       <div className="flex min-w-0 items-start gap-2">
@@ -286,15 +288,23 @@ function FullTextEncryptionNotice({ report }: { report: FullTextEncryptionReport
           {report.unencrypted.length > 0 && (
             <div>
               This database encrypts its data, except these fields&apos; text, which its full-text index stores
-              unencrypted for search (<code className="font-mono text-xs text-foreground">unencrypted: true</code>):
+              unencrypted for search ({marker}):
               {entries(report.unencrypted)}
             </div>
           )}
-          {report.inactive.length > 0 && (
+          {report.marked && report.marked.length > 0 && (
             <div>
-              Inactive full-text entries: not indexed, and searches that need them fail. Re-apply the rules with{" "}
-              <code className="font-mono text-xs text-foreground">unencrypted: true</code> on them, or remove them:
-              {entries(report.inactive)}
+              Flamingo added {marker} to these entries when this database started encrypting its data, so search keeps
+              working with exactly the text it indexed before. Remove an entry (or some of its fields) to stop storing
+              that text unencrypted:
+              {entries(report.marked)}
+            </div>
+          )}
+          {report.removed && report.removed.length > 0 && (
+            <div>
+              Flamingo removed these entries without {marker}, which this database ignored (nothing was indexed for
+              them). Add them back with {marker} to search those fields, stored unencrypted:
+              {entries(report.removed)}
             </div>
           )}
         </div>

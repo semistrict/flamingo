@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { MemberContext, PrincipalType } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { preserveFlamingoErrors } from "./entry-points.ts";
+import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { renameColumn } from "./sql-schema.ts";
 
 export interface MemberRecord {
@@ -25,7 +25,7 @@ export interface MemberRecord {
 export class MemberDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.blockConcurrencyWhile(async () => {
+    setUpDurableObject(ctx, async () => {
       // The member's org was first stored as `tenant_id`.
       renameColumn(this.ctx.storage.sql, "_member_meta", "tenant_id", "org_id");
       this.ctx.storage.sql.exec(`

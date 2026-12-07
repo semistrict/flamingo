@@ -1,36 +1,36 @@
 # Assets (Object Storage on R2)
 
-Flamingo models binary files as **first-class document fields** (`{ "$asset": "ast_..." }`) backed by **Cloudflare R2** (S3-compatible via `aws4fetch` for future self-host portability). Assets inherit their owning record's Security Rules permissions and are automatically garbage-collected when unreferenced.
+Flamingo models binary files as **first-class document fields** (`{ "$asset": "ast_..." }`) backed by **Cloudflare R2**, each stored under a customer-supplied key derived from its database's data key and served only through Flamingo. Assets inherit their owning record's Security Rules permissions and are automatically garbage-collected when unreferenced.
 
 ## Object Key Layout
 
 ```
-orgs/{orgId}/dbs/{databaseId}/assets/{assetId}            stored without a customer key
-orgs/{orgId}/dbs/{databaseId}/assets/{assetId}.{keyId}    stored under a key derived from data key {keyId}
-site-previews/{orgId}/{databaseId}.png                    the console's screenshot of the database's site
-site-previews/{orgId}/{databaseId}.{keyId}.png
+orgs/{orgId}/dbs/{databaseId}/assets/{assetId}.{keyId}    a file, under a key derived from data key {keyId}
+site-previews/{orgId}/{databaseId}.{keyId}.png            the console's screenshot of the database's site
+orgs/{orgId}/dbs/{databaseId}/assets/{assetId}            legacy: stored without a key, before every database encrypted its data
+site-previews/{orgId}/{databaseId}.png                    legacy, likewise
 ```
 
 Every file has its own object: nothing is shared between files, so no upload can stand in for another file's bytes.
 
 ## One Storage Seam
 
-Every read, write, head and delete of an object a database owns (its files in every state, which include hosted page files, and its site preview) goes through the `AssetStore` adapter (`packages/core/src/adapters.ts`; `R2AssetStore` in `apps/cloudflare/src/asset-store.ts`). Each call names a `StoredObjectRef` (`{ objectKey, encryption }`), and `encryption` is never optional: a caller states `null` for an object stored without a customer key. `DatabaseObjects` (`apps/cloudflare/src/dos/database-objects.ts`) decides every object's name and key; the Worker gets a ref from the owning `DatabaseDO` over Workers RPC at request time and never derives a key itself.
+Every read, write, head and delete of an object a database owns (its files in every state, which include hosted page files, and its site preview) goes through the `AssetStore` adapter (`packages/core/src/adapters.ts`; `R2AssetStore` in `apps/cloudflare/src/asset-store.ts`). Each call names a `StoredObjectRef` (`{ objectKey, encryption }`), and `encryption` is never optional: every write states the object's key, and only a read or re-encryption of a legacy object states `null`. The seam hands out no URL to storage. `DatabaseObjects` (`apps/cloudflare/src/dos/database-objects.ts`) decides every object's name and key; the Worker gets a ref from the owning `DatabaseDO` over Workers RPC at request time and never derives a key itself.
 
 Extension bundles (`extensions/...`: content-addressed code shared by every installation) are not database content: `extensions.ts` reads and writes them directly, unencrypted.
 
 ## Encryption Under the Database's Key
 
-A database that encrypts its data ([encryption](../apps/cloudflare/src/docs/encryption.md): its data key is wrapped by the organization's own KMS key) stores every new object with an R2 **customer-supplied key** (SSE-C, `ssecKey` on the binding). Each object's key is `HMAC-SHA-256(assets subkey of data key K, "flamingo-object-v1\0" + objectKey)`: unique to the object, so one object's key opens nothing else, and derivable only with the data key.
+Every database ([encryption](../apps/cloudflare/src/docs/encryption.md)) stores every new object with an R2 **customer-supplied key** (SSE-C, `ssecKey` on the binding). Each object's key is `HMAC-SHA-256(assets subkey of data key K, "flamingo-object-v1\0" + objectKey)`: unique to the object, so one object's key opens nothing else, and derivable only with the data key.
 
-- `_assets.object_key_id` records the data key an object is stored under (`NULL`: stored without a customer key). Plaintext objects, objects under older data keys and current ones coexist; every read dispatches on its row.
+- `_assets.object_key_id` records the data key an object is stored under (`NULL`: a legacy object stored without one, until its database re-encrypts it). Legacy objects, objects under older data keys and current ones coexist; every read dispatches on its row.
 - R2 keeps only the key's MD5 and returns nothing without the key. R2's `head()` takes no key, so the metadata of an encrypted object is read with a keyed `get()` whose body is discarded.
-- **No presigned URLs**: a presigned R2 URL would have to carry the object's key to the browser. An encrypting database always mints Worker-signed URLs (below), for uploads and downloads, whatever credentials are configured. The sealed tokens name the database and the object, never a key.
-- **Revocation**: every Worker-signed request asks the owning `DatabaseDO` (`assetObject`) for the object's ref, and every `DatabaseDO` entry first makes its data keys usable. Once the customer key is revoked (within the 5-minute revalidation window) downloads, uploads, page serving and previews fail with `ENCRYPTION_KEY_ACCESS_DENIED` (or `ENCRYPTION_KEY_UNAVAILABLE`) in the canonical envelope, and nothing is served.
-- **Size limit**: the same 5 GiB (`MAX_ASSET_BYTES`) as every database. Uploads pass through the Worker, where one request is bounded by the zone plan's request body limit (100 MB on Free and Pro), so a file larger than one part (32 MiB) is uploaded in parts ([Mode C](#mode-c-multipart-upload-through-the-worker-files-larger-than-one-part)), each part sent with the object's key.
-- **Copies** (clone, template): the source hands the copy a ref with its key; the copy streams the object into its own storage under its own key (or without one, if it does not encrypt).
-- **Turning it on** for a database that already has files: the `encrypt_data` alarm task, after the rows, copies each plaintext object to an encrypted one (`{assetId}.{keyId}`), switches the row in one transaction, and queues the old object in `_object_deletes` (deleted after a 15-minute grace period, so direct presigned URLs issued earlier stay valid until they expire, or 1 hour for a file still awaiting its upload, so a direct upload URL minted earlier cannot leave plaintext behind). Worker-signed URL tokens name the file (`asset` id), not the object, so the Worker resolves the file's current object at request time: download and upload URLs issued before the switch keep working against the encrypted object. An upload already streaming to the old name when the row switches is discarded (`assetUploadStored` deletes it) and answered `VERSION_CONFLICT` (`details.reason: "upload_target_moved"`). A multipart upload of a file awaiting its upload cannot follow it (its parts are under the old name): the switch marks it moved and aborts it in storage (discarding its parts; a failed abort is retried by asset GC), and every later part, completion or abort request for it is answered `VERSION_CONFLICT` (`upload_target_moved`), so the client creates a new intent. Interrupting at any point loses nothing: before the switch the old object is still in use (the copy is rewritten next time), after it the deletion is queued durably. The plaintext site preview is deleted last, and rendered again (encrypted) when next shown. `org_encryption_get` counts each file still to re-encrypt in `remainingRows`.
-- **What stays visible** in object storage: object names (org, database and asset ids, and the data key id), sizes, content types and upload times. `_assets.sha256` stays readable in the database: only ever computed by Flamingo from the bytes (see [below](#automatic-presigned-get-expansion-on-read)).
+- **No presigned URLs**: a presigned R2 URL would have to carry the object's key to the browser. Every upload and download goes through Worker-signed URLs (below). The sealed tokens name the database and the file, never a key nor the object's name.
+- **Revocation**: every Worker-signed request asks the owning `DatabaseDO` (`assetObject`) for the object's ref, and every `DatabaseDO` entry first makes its data keys usable. Once an organization's own key is revoked (within the 5-minute revalidation window) downloads, uploads, page serving and previews fail with `ENCRYPTION_KEY_ACCESS_DENIED` (or `ENCRYPTION_KEY_UNAVAILABLE`) in the canonical envelope, and nothing is served.
+- **Size limit**: 5 GiB (`MAX_ASSET_BYTES`). Uploads pass through the Worker, where one request is bounded by the zone plan's request body limit (100 MB on Free and Pro), so a file larger than one part (32 MiB) is uploaded in parts ([Mode C](#mode-c-multipart-upload-through-the-worker-files-larger-than-one-part)), each part sent with the object's key.
+- **Copies** (clone, template): the source hands the copy a ref with its key; the copy streams the object into its own storage under its own key.
+- **Legacy objects** (a database created before every database encrypted its data, from its first wake under this version): the `encrypt_data` alarm task, after the rows, copies each plaintext object to an encrypted one (`{assetId}.{keyId}`), switches the row in one transaction, and queues the old object in `_object_deletes` (deleted after a 15-minute grace period, so requests already reading it can finish, or 1 hour for a file still awaiting its upload, so an upload streaming to the old name cannot leave plaintext behind). Worker-signed URL tokens name the file (`asset` id), not the object, so the Worker resolves the file's current object at request time: download and upload URLs issued before the switch keep working against the encrypted object. An upload already streaming to the old name when the row switches is discarded (`assetUploadStored` deletes it) and answered `VERSION_CONFLICT` (`details.reason: "upload_target_moved"`). A multipart upload of a file awaiting its upload cannot follow it (its parts are under the old name): the switch marks it moved and aborts it in storage (discarding its parts; a failed abort is retried by asset GC), and every later part, completion or abort request for it is answered `VERSION_CONFLICT` (`upload_target_moved`), so the client creates a new intent. Interrupting at any point loses nothing: before the switch the old object is still in use (the copy is rewritten next time), after it the deletion is queued durably. The plaintext site preview is deleted last, and rendered again (encrypted) when next shown. `org_encryption_get` counts each file still to re-encrypt in `remainingRows`.
+- **What stays visible** in object storage: object names (org, database and asset ids, and the data key id), sizes, content types and upload times. `_assets.sha256` stays readable in the database: only ever computed by Flamingo from the bytes (see [below](#automatic-download-url-expansion-on-read)).
 
 ## Upload Modes
 
@@ -38,13 +38,12 @@ Every file is limited to **5 GiB** (`MAX_ASSET_BYTES`, `packages/protocol/src/li
 
 | Mode | When | Requests |
 | :--- | :--- | :--- |
-| A, direct | presigning credentials configured and the database does not encrypt its data | one `PUT` straight to R2 (up to 5 GiB) |
-| A, through the Worker | otherwise, up to one part (32 MiB) | one Worker-signed `PUT` |
-| C, multipart through the Worker | otherwise, larger than one part | one Worker-signed `PUT` per part, then `POST` to complete |
+| A, two-phase | up to one part (32 MiB) | one Worker-signed `PUT` |
+| C, multipart | larger than one part | one Worker-signed `PUT` per part, then `POST` to complete |
 | B, proxy | `< 1 MiB` | one `POST` with the bytes |
 
 ### Mode A: Two-Phase Upload (Default)
-Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. With a direct presigned URL the bytes never pass through Worker or DO memory; a Worker-signed upload streams them through the Worker into R2.
+Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. The Worker streams the bytes into R2 (never through `DatabaseDO` memory), under the object's key.
 
 1. **Create Upload Intent:** `POST /v1/orgs/:org/dbs/:db/assets/intents`
    ```json
@@ -54,29 +53,29 @@ Used by browsers, `@flamingo/client`, and agents handling files ≥ 1 MiB. With 
      "sizeBytes": 4194304
    }
    ```
-   - `DatabaseDO` checks org/database storage quota lease, inserts a `staging` row in `_assets` (`expires_at = now + 15m`), arms the GC alarm, and mints an upload URL for the declared size and type that can only **create** the file's object, never replace it: a SigV4 presigned R2 `PUT` carrying a signed `If-None-Match: *` (a repeat gets `412 PreconditionFailed`; `Content-Type` and `Content-Length` are sent but not signed, and the commit checks the size) via **`aws4fetch`** when R2 S3 credentials are configured and the database does not encrypt its data, otherwise a Worker-signed `PUT /v1/assets/put/:token` (the Worker streams the body into R2 only while the file awaits its upload, create-only as well, under the object's key for an encrypting database; a repeat fails with `NOT_FOUND`, a body of another size with `INVALID_QUERY` (`details.reason: "body_size_mismatch"`), a storage failure with the retryable `INTERNAL_ERROR` (`storage_failed`)).
-   - **A file's bytes are written once.** The commit below verifies the object (its size, and a hosted page's HTML), so no upload URL may change it afterwards: a repeated `PUT` of the same URL, even one that passed the "awaiting its upload" check just before the record committed, cannot replace what is stored. To change a file, upload a new one. A browser uploading directly to R2 needs the bucket's CORS policy to allow the `If-None-Match` request header.
-   - A Worker-signed upload larger than one part gets a `multipart` description instead of `uploadUrl` ([Mode C](#mode-c-multipart-upload-through-the-worker-files-larger-than-one-part)).
+   - `DatabaseDO` checks org/database storage quota lease, inserts a `staging` row in `_assets` (`expires_at = now + 15m`), arms the GC alarm, and mints an upload URL for the declared size and type that can only **create** the file's object, never replace it: a Worker-signed `PUT /v1/assets/put/:token` (the Worker streams the body into R2 only while the file awaits its upload, create-only, under the object's key; a repeat fails with `NOT_FOUND`, a body of another size with `INVALID_QUERY` (`details.reason: "body_size_mismatch"`), a storage failure with the retryable `INTERNAL_ERROR` (`storage_failed`)).
+   - **A file's bytes are written once.** The commit below verifies the object (its size, and a hosted page's HTML), so no upload URL may change it afterwards: a repeated `PUT` of the same URL, even one that passed the "awaiting its upload" check just before the record committed, cannot replace what is stored. To change a file, upload a new one.
+   - A file larger than one part gets a `multipart` description instead of `uploadUrl` ([Mode C](#mode-c-multipart-upload-through-the-worker-files-larger-than-one-part)).
    - Response:
      ```json
      {
        "assetId": "ast_01J9X...",
        "status": "staging",
-       "uploadUrl": "https://<acct>.r2.cloudflarestorage.com/...",
-       "uploadHeaders": { "Content-Type": "application/pdf", "Content-Length": "4194304", "If-None-Match": "*" },
+       "uploadUrl": "https://<origin>/v1/assets/put/<token>",
+       "uploadHeaders": { "Content-Type": "application/pdf", "Content-Length": "4194304" },
        "expiresAt": "2026-12-04T21:15:00.000Z"
      }
      ```
      *(Every intent is a new file with its own object. An intent takes no hash: an earlier `sha256` field is ignored.)*
 
-2. **Upload Bytes Directly to R2:** `PUT <uploadUrl>` with exact `uploadHeaders`.
+2. **Upload the Bytes:** `PUT <uploadUrl>` with exact `uploadHeaders`.
 
 3. **Bind to a Record (Commit):** Include `{ "$asset": "ast_01J9X..." }` anywhere in a `create` or `update` document payload (including inside arrays).
    - Before opening `transactionSync()`, `DatabaseDO` verifies the object exists and its byte size matches (`AssetStore.head`, with the object's key when it has one).
    - Inside `transactionSync()`: writes the record, transitions `_assets.status = 'committed'`, increments `ref_count`, decrements any replaced asset's `ref_count`, and meters `asset.ingress_bytes` + storage delta.
 
 ### Mode C: Multipart Upload Through the Worker (Files Larger Than One Part)
-A file that uploads through the Worker (its database encrypts its data, or the deployment has no presigning credentials) and is larger than one part (`UPLOAD_PART_BYTES`, 32 MiB, `apps/cloudflare/src/asset-urls.ts`) is uploaded in parts, since one request through the Worker is bounded by the zone plan's request body limit (100 MB on Free and Pro, 200 MB on Business). 32 MiB is a third of the smallest, well above R2's 5 MiB minimum part size, and puts a 5 GiB file at 160 parts (R2 allows 10,000). The client needs nothing but the intent:
+A file larger than one part (`UPLOAD_PART_BYTES`, 32 MiB, `apps/cloudflare/src/asset-urls.ts`) is uploaded in parts, since one request through the Worker is bounded by the zone plan's request body limit (100 MB on Free and Pro, 200 MB on Business). 32 MiB is a third of the smallest, well above R2's 5 MiB minimum part size, and puts a 5 GiB file at 160 parts (R2 allows 10,000). The client needs nothing but the intent:
 
 ```json
 {
@@ -110,16 +109,16 @@ A file that uploads through the Worker (its database encrypts its data, or the d
 Designed for runtime agents and MCP tool workflows uploading small artifacts (JSON outputs, screenshots, patches) in one round-trip:
 
 - `POST /v1/orgs/:org/dbs/:db/assets/upload` (raw bytes or `multipart/form-data`, max **1,048,576 bytes**; larger payloads fail with `ASSET_TOO_LARGE` and hint Mode A).
-- The Worker hands the bytes to `DatabaseDO.uploadSmallAsset`, which stores the object (under its key, for an encrypting database), records the verified staging row, and returns `{ assetId, status: "staged_verified", sizeBytes, sha256 }` ready to bind to any record. The inline MCP upload (`assets_upload` with `contentBase64`) and partial text edits (`assets_edit`) write through the same path.
+- The Worker hands the bytes to `DatabaseDO.uploadSmallAsset`, which stores the object under its key, records the verified staging row, and returns `{ assetId, status: "staged_verified", sizeBytes, sha256 }` ready to bind to any record. The inline MCP upload (`assets_upload` with `contentBase64`) and partial text edits (`assets_edit`) write through the same path.
 
-## Automatic Presigned GET Expansion on Read
+## Automatic Download URL Expansion on Read
 
 On every `get`, `list`, `records_query`, and LiveQuery event push, Flamingo walks the authorized document **after** Security Rules checks, expanding every `{ "$asset": "ast_..." }` into:
 
 ```json
 {
   "$asset": "ast_01J9X...",
-  "url": "https://<acct>.r2.cloudflarestorage.com/...?X-Amz-Signature=...",
+  "url": "https://<origin>/v1/assets/get/<token>",
   "expiresAt": "2026-12-04T21:55:00.000Z",
   "sizeBytes": 4194304,
   "mimeType": "application/pdf",
@@ -127,9 +126,9 @@ On every `get`, `list`, `records_query`, and LiveQuery event push, Flamingo walk
 }
 ```
 
-- Download URLs are valid for **15 minutes**: presigned R2 GETs via `aws4fetch` when credentials are configured and the object is stored without a customer key, otherwise Worker-signed `GET /v1/assets/get/:token` URLs. The Worker serves those with the object's `Content-Type`, `ETag`, `Last-Modified`, `Accept-Ranges`, single `Range` requests (`206`, or `416` with `Content-Range: bytes */<size>` for a range starting at or beyond the end) and conditional requests, evaluated in HTTP's order (`If-Match` / `If-Unmodified-Since` failing: `412`; then `If-None-Match` / `If-Modified-Since`: `304`; then `Range`, honoured with `If-Range` only while its validator still matches: a strong `ETag` or the exact `Last-Modified`, else the whole object with `200`), identically whether or not the object is encrypted. `Cache-Control` is `private, max-age=300` for a plain database and `private, no-cache` for one that encrypts its data, so browsers revalidate every use and revoking its key reaches cached copies too (see `content-cache.ts`; hosted pages and the site preview follow the same rule).
-- `sha256` is the SHA-256 Flamingo computed from the bytes it stored: for a single-request upload (proxy, or a Worker-signed `PUT`, digested as it streams through), an edit, or a copy. It is `null` when the whole file never passed through Flamingo in one piece (an upload in parts, or a direct presigned `PUT`, or a file stored before hashes were only ever computed). It is never a value a client declared.
-- Asset read authorization is strictly derived from record read authorization; unreferenced or unauthorized assets never receive a signed GET URL.
+- Download URLs are Worker-signed `GET /v1/assets/get/:token` URLs, valid for **15 minutes**. The Worker serves them with the object's `Content-Type`, `ETag`, `Last-Modified`, `Accept-Ranges`, single `Range` requests (`206`, or `416` with `Content-Range: bytes */<size>` for a range starting at or beyond the end) and conditional requests, evaluated in HTTP's order (`If-Match` / `If-Unmodified-Since` failing: `412`; then `If-None-Match` / `If-Modified-Since`: `304`; then `Range`, honoured with `If-Range` only while its validator still matches: a strong `ETag` or the exact `Last-Modified`, else the whole object with `200`), identically for a legacy object not re-encrypted yet. `Cache-Control` is `private, no-cache`, so browsers revalidate every use and revoking its key reaches cached copies too (see `content-cache.ts`; hosted pages and the site preview follow the same rule).
+- `sha256` is the SHA-256 Flamingo computed from the bytes it stored: for a single-request upload (proxy, or a Worker-signed `PUT`, digested as it streams through), an edit, or a copy. It is `null` when the whole file never passed through Flamingo in one piece (an upload in parts, or a file stored before hashes were only ever computed). It is never a value a client declared.
+- Asset read authorization is strictly derived from record read authorization; unreferenced or unauthorized assets never receive a download URL.
 
 ## Reference Counting & Orphan Garbage Collection
 

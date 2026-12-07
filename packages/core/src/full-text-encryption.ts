@@ -8,10 +8,12 @@ import {
 import { describeScope, templateMayMatchScope, type QueryScope } from "./indexing.ts";
 
 /**
- * Full-text search in a database that encrypts its data. A full-text index needs the words of
- * the fields it indexes in plaintext, so such a database indexes only the `fullTextFields` entries
- * its owner explicitly allowlisted with `unencrypted: true`; every other entry is inactive. In a
- * database that does not encrypt its data, every entry is indexed and the marker changes nothing.
+ * Full-text search in a database, which always encrypts its data. A full-text index needs the
+ * words of the fields it indexes in plaintext, so a `fullTextFields` entry is accepted only when
+ * its owner explicitly allowlists it with `unencrypted: true`: rules without the marker are
+ * refused ({@link fullTextMarkerDiagnostics}, part of validating any rules bundle), and rules
+ * stored before every database encrypted get the marker when their database starts encrypting
+ * ({@link markFullTextFieldsUnencrypted}), so every entry a database holds carries it.
  *
  * The index keeps an allowlisted field's text as written (a string, or the strings of an array
  * joined by spaces), together with the document path, collection and field name: what matching
@@ -23,31 +25,8 @@ import { describeScope, templateMayMatchScope, type QueryScope } from "./indexin
 
 const MARKER = "`unencrypted: true`";
 
-/** Whether a database indexes a full-text entry: always, or when it encrypts its data, only one marked `unencrypted: true`. */
-export function fullTextEntryActive(spec: FullTextFieldsSpec, encrypting: boolean): boolean {
-  return !encrypting || spec.unencrypted === true;
-}
-
-/** The full-text entries a database indexes and searches. */
-export function activeFullTextFields(specs: readonly FullTextFieldsSpec[], encrypting: boolean): FullTextFieldsSpec[] {
-  return specs.filter((spec) => fullTextEntryActive(spec, encrypting));
-}
-
-/**
- * What the full-text index holds for these settings, comparable across bundles: the active
- * entries without their markers (adding the marker in a plain database changes no entry).
- */
-export function fullTextIndexSettings(
-  specs: readonly FullTextFieldsSpec[],
-  encrypting: boolean,
-): Array<{ match: string; fields: string[] }> {
-  return activeFullTextFields(specs, encrypting).map(({ match, fields }) => ({ match, fields }));
-}
-
-function entries(specs: readonly FullTextFieldsSpec[], active: boolean): FullTextFieldsEntry[] {
-  return specs.flatMap((spec, index) =>
-    (spec.unencrypted === true) === active ? [{ index, match: spec.match, fields: [...spec.fields] }] : [],
-  );
+function entriesOf(specs: readonly FullTextFieldsSpec[]): FullTextFieldsEntry[] {
+  return specs.map((spec, index) => ({ index, match: spec.match, fields: [...spec.fields] }));
 }
 
 function describe(list: readonly FullTextFieldsEntry[]): string {
@@ -55,84 +34,104 @@ function describe(list: readonly FullTextFieldsEntry[]): string {
 }
 
 /**
- * For a database that encrypts its data, what it does with `specs`: the fields it stores
- * unencrypted for search and the entries it ignores. `undefined` for any other database, or
- * without full-text entries.
+ * Diagnostics for every `fullTextFields` entry without `unencrypted: true`, each saying exactly
+ * what to add (`where` names the file or bundle the entries come from, for messages outside a
+ * database, e.g. a project file).
+ */
+export function fullTextMarkerDiagnostics(specs: readonly FullTextFieldsSpec[], where = "fullTextFields"): RulesDiagnostic[] {
+  return specs.flatMap((spec, index) =>
+    spec.unencrypted === true
+      ? []
+      : [
+          {
+            message:
+              `${where}.${index} ('${spec.match}'): a full-text index stores the text of the fields it indexes unencrypted, ` +
+              `and every database encrypts its data, so each entry must allowlist its fields explicitly. ` +
+              `Add "unencrypted": true to this entry to store ${spec.fields.map((f) => `'${f}'`).join(", ")} unencrypted for search, ` +
+              "or remove the entry.",
+          },
+        ],
+  );
+}
+
+/**
+ * Give every `fullTextFields` entry of a stored rules bundle (as JSON, possibly written before
+ * every database encrypted its data) the `unencrypted: true` marker it lacks, keeping exactly what
+ * it indexed: its database has indexed those fields in plaintext all along, and its search keeps
+ * working with the same exposure. Returns the bundle and the entries that were marked (empty when
+ * none needed it, the bundle then unchanged).
+ */
+export function markFullTextFieldsUnencrypted<T>(bundle: T): { bundle: T; marked: FullTextFieldsEntry[] } {
+  const raw = bundle as { fullTextFields?: unknown };
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.fullTextFields)) return { bundle, marked: [] };
+  const marked: FullTextFieldsEntry[] = [];
+  const fullTextFields = raw.fullTextFields.map((spec: unknown, index: number) => {
+    const entry = spec as Partial<FullTextFieldsSpec> | null;
+    if (!entry || typeof entry !== "object" || entry.unencrypted === true) return spec;
+    marked.push({ index, match: String(entry.match), fields: Array.isArray(entry.fields) ? entry.fields.map(String) : [] });
+    return { ...entry, unencrypted: true };
+  });
+  return marked.length === 0 ? { bundle, marked } : { bundle: { ...raw, fullTextFields } as T, marked };
+}
+
+/**
+ * What a database does with `specs`: the fields it stores unencrypted for search, and what
+ * Flamingo itself changed in its entries when the database started encrypting (`upgrade`: entries
+ * it marked, and inactive ones it removed). `undefined` when there is nothing to report.
  */
 export function fullTextEncryptionReport(
   specs: readonly FullTextFieldsSpec[],
-  encrypting: boolean,
+  upgrade: { marked?: readonly FullTextFieldsEntry[]; removed?: readonly FullTextFieldsEntry[] } = {},
 ): FullTextEncryptionReport | undefined {
-  if (!encrypting || specs.length === 0) return undefined;
-  const unencrypted = entries(specs, true);
-  const inactive = entries(specs, false);
+  const marked = upgrade.marked ?? [];
+  const removed = upgrade.removed ?? [];
+  if (specs.length === 0 && removed.length === 0) return undefined;
+  const unencrypted = entriesOf(specs);
   const sentences = [];
   if (unencrypted.length > 0) {
     sentences.push(
       `This database encrypts its data, except the text of these fields, which its full-text index stores unencrypted so they can be searched: ${describe(unencrypted)}.`,
     );
   }
-  if (inactive.length > 0) {
+  if (marked.length > 0) {
     sentences.push(
-      `Inactive full-text entries (not indexed, and searches that need them fail): ${describe(inactive)}. Re-apply the rules with ${MARKER} on them to store their fields unencrypted for search, or remove them.`,
+      `Flamingo added ${MARKER} to ${marked.map((e) => `fullTextFields.${e.index}`).join(", ")} when this database started encrypting its data, ` +
+        "so search keeps working with exactly the text it indexed before; remove an entry (or some of its fields) to stop storing that text unencrypted.",
     );
   }
-  return { unencrypted, inactive, notice: sentences.join(" ") };
+  if (removed.length > 0) {
+    sentences.push(
+      `Flamingo removed full-text entries without ${MARKER} that this database ignored (nothing was indexed for them): ${describe(removed)}. ` +
+        `Add them back with ${MARKER} to search those fields, stored unencrypted.`,
+    );
+  }
+  const copy = (list: readonly FullTextFieldsEntry[]) => list.map((e) => ({ ...e, fields: [...e.fields] }));
+  return {
+    unencrypted,
+    ...(marked.length > 0 ? { marked: copy(marked) } : {}),
+    ...(removed.length > 0 ? { removed: copy(removed) } : {}),
+    notice: sentences.join(" "),
+  };
 }
-
-/** `rules_plan` / `rules_apply` diagnostics for a database that encrypts its data: every entry without the marker. */
-export function fullTextEncryptionDiagnostics(specs: readonly FullTextFieldsSpec[]): RulesDiagnostic[] {
-  return entries(specs, false).map((e) => ({
-    message:
-      `fullTextFields.${e.index} ('${e.match}'): this database encrypts its data, and a full-text index stores the text of ` +
-      `its fields unencrypted. Add ${MARKER} to this entry to allowlist ${e.fields.map((f) => `'${f}'`).join(", ")} ` +
-      "for search, stored unencrypted, or remove the entry.",
-  }));
-}
-
-/** The hint of an `INVALID_RULES` error carrying {@link fullTextEncryptionDiagnostics}. */
-export const FULL_TEXT_ENCRYPTION_RULES_HINT =
-  `Add ${MARKER} to each fullTextFields entry whose fields may be stored unencrypted for search, or remove the entry; ` +
-  "indexedFields and vectorFields keep working encrypted.";
 
 /**
- * Refuse a full-text search a database that encrypts its data cannot answer completely from its
- * index, which holds only the allowlisted entries: one that needs an inactive entry that may
- * cover the scope (all fields, or a field named in `fields`), one naming a field no allowlisted
- * entry covering the scope declares, and one with no allowlisted field at all.
+ * Refuse a full-text search the index cannot answer: one naming a field no entry covering the
+ * scope declares, and one on a scope no entry covers at all.
  */
-export function assertEncryptedFullTextSearch(
+export function assertFullTextSearchable(
   specs: readonly FullTextFieldsSpec[],
   scope: QueryScope,
   fields: readonly string[] | undefined,
 ): void {
-  const reaching = (active: boolean) => entries(specs, active).filter((e) => templateMayMatchScope(e.match, scope));
-  const allowlisted = [...new Set(reaching(true).flatMap((e) => e.fields))].sort();
-  const named = fields && fields.length > 0 ? fields : null;
-  const needed = reaching(false).filter((e) => !named || e.fields.some((f) => named.includes(f)));
+  const allowlisted = [...new Set(entriesOf(specs).filter((e) => templateMayMatchScope(e.match, scope)).flatMap((e) => e.fields))].sort();
   const where = describeScope(scope);
-  if (needed.length > 0) {
-    throw new FlamingoError(
-      "INVALID_QUERY",
-      `Full-text search on ${where} needs fullTextFields entries that are inactive in this database: ${describe(needed)}. ` +
-        `It encrypts its data and indexes only entries marked ${MARKER}.`,
-      {
-        details: { inactiveFullTextFields: needed, allowlistedFields: allowlisted },
-        hint:
-          `Re-apply the rules (rules_apply) with ${MARKER} on ${needed.map((e) => `fullTextFields.${e.index}`).join(", ")} ` +
-          "to store those fields unencrypted for search" +
-          (allowlisted.length > 0 ? `, or search only allowlisted fields with search.fields (${allowlisted.join(", ")})` : "") +
-          ".",
-      },
-    );
-  }
+  const named = fields && fields.length > 0 ? fields : null;
   if (named) {
     const missing = named.filter((f) => !allowlisted.includes(f));
     if (missing.length > 0) {
       throw new FlamingoError(
         "INVALID_QUERY",
-        `Full-text search on ${where} names fields that are not allowlisted for search in this database: ${missing.join(", ")}. ` +
-          `It encrypts its data and indexes only fields of fullTextFields entries marked ${MARKER}.`,
+        `Full-text search on ${where} names fields no fullTextFields entry covering it declares: ${missing.join(", ")}.`,
         {
           details: { fields: missing, allowlistedFields: allowlisted },
           hint:
@@ -147,7 +146,7 @@ export function assertEncryptedFullTextSearch(
   if (allowlisted.length === 0) {
     throw new FlamingoError(
       "INVALID_QUERY",
-      `Full-text search is not available on ${where}: this database encrypts its data, and no fullTextFields entry covering it is marked ${MARKER} (allowlisted to be stored unencrypted for search).`,
+      `Full-text search is not available on ${where}: no fullTextFields entry covers it.`,
       {
         details: { allowlistedFields: [] },
         hint:

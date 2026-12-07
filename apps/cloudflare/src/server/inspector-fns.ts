@@ -60,7 +60,7 @@ export interface InspectorOverviewDto {
     quotaOpsRemaining: number;
     hasSite: boolean;
     siteRoute: string | null;
-    encryptsData: boolean;
+    customerManagedKey: boolean;
   };
   isDeveloper: boolean;
   extensions: InstalledExtensionRecord[];

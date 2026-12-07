@@ -28,14 +28,15 @@ import type { MetaAccess } from "./database-key-material.ts";
  * include hosted page files) and its site preview image. This module decides each object's name
  * and the key it is stored under; every read and write goes through the {@link AssetStore} seam.
  *
- * A database that encrypts its data stores every new object with a customer-supplied key (R2
- * SSE-C) unique to the object: HMAC-SHA-256 of the object's name under the `assets` subkey of a
- * data key. One object's key opens nothing else, and without the data key nobody (Flamingo
- * included) can derive it. Each file's row records the id of the data key its object is stored
- * under (`_assets.object_key_id`; `NULL` = stored without a customer key), so plaintext objects,
- * objects under older data keys and current ones coexist, and every read dispatches per object.
+ * Every new object is stored with a customer-supplied key (R2 SSE-C) unique to the object:
+ * HMAC-SHA-256 of the object's name under the `assets` subkey of a data key. One object's key
+ * opens nothing else, and without the data key nobody (Flamingo included) can derive it. Each
+ * file's row records the id of the data key its object is stored under (`_assets.object_key_id`;
+ * `NULL` = a legacy object stored without a customer key, before every database encrypted its
+ * data), so legacy objects, objects under older data keys and current ones coexist, and every read
+ * dispatches per object.
  *
- * Objects written before the database encrypted its data are re-encrypted by
+ * Legacy objects are re-encrypted by
  * {@link DatabaseObjects.migrateBatch} (from the `encrypt_data` alarm task): each is copied to a
  * new, encrypted object (its name carries the data key id), the row is switched to it in one
  * transaction, and the old object is deleted after a grace period through a durable queue
@@ -55,9 +56,9 @@ import type { MetaAccess } from "./database-key-material.ts";
  *   referenced, a multipart upload its client aborted, an upload whose file moved or expired while
  *   it was stored) are not restorable content: a checkpoint can hold their row, but no record of
  *   it references them, so they go once they expire or are given up.
- * - **Objects re-encryption replaces** (the plaintext originals, after a grace period for URLs
- *   issued earlier) are named only by checkpoints taken before re-encryption completed, which are
- *   not restorable (`DataEncryption.assertRestorableSync`).
+ * - **Objects re-encryption replaces** (the plaintext originals, after a grace period for
+ *   requests already reading them) are named only by checkpoints taken before re-encryption
+ *   completed, which are not restorable (`DataEncryption.assertRestorableSync`).
  * - **The site preview** lives in the organization's records, which a database rollback does not
  *   restore, so replacing or dropping it never matters here.
  * - **Purging a database** (it is being deleted) deletes its checkpoints with it: nothing can roll
@@ -78,8 +79,7 @@ export const OBJECT_COLUMN_MIGRATIONS = [
 ] as const;
 
 /**
- * Set while objects written before the database encrypted its data are still to re-encrypt, or
- * found missing: the current pass's {@link MigrationCursor} as JSON (`"1"`, written by earlier
+ * Set while legacy (plaintext) objects are still to re-encrypt, or found missing: the current pass's {@link MigrationCursor} as JSON (`"1"`, written by earlier
  * versions: a new pass).
  */
 const FILES_PENDING_META = "file_encryption";
@@ -106,14 +106,14 @@ const MIGRATION_BATCH_OBJECTS = 25;
 /** …stopping early once this much has been copied. */
 const MIGRATION_BATCH_BYTES = 256 * 1024 * 1024;
 /**
- * How long a re-encrypted file's old object stays: until every direct storage URL issued for it
- * has expired (Worker-signed URLs name the file and follow it to its new object at once), and
- * requests already reading it can finish.
+ * How long a re-encrypted file's old object stays: until requests already reading it can finish
+ * (URLs name the file, not its object, and follow it to its new object at once).
  */
 const REPLACED_OBJECT_GRACE_MS = ASSET_URL_TTL_SECONDS * 1000;
 /**
- * How long the old name of a file still awaiting its upload stays reserved: an upload URL minted
- * before the switch may still write there (that upload then fails to commit, and is deleted).
+ * How long the old name of a file still awaiting its upload stays reserved: an upload already
+ * streaming to it when the file switched may still write there (that upload is then discarded,
+ * and its object deleted).
  */
 const PENDING_UPLOAD_GRACE_MS = 60 * 60_000;
 
@@ -124,9 +124,9 @@ export function deriveObjectKey(assetsSubkey: Uint8Array, objectKey: string): Ui
   return new Uint8Array(createHmac("sha256", assetsSubkey).update(OBJECT_KEY_INFO + objectKey, "utf8").digest());
 }
 
-/** Where a database's site preview image is stored (with the data key id when stored under a customer key). */
-export function sitePreviewObjectKey(orgId: string, databaseId: string, keyId: string | null = null): string {
-  return `site-previews/${orgId}/${databaseId}${keyId === null ? "" : `.${keyId}`}.png`;
+/** Where a database's site preview image is stored, under data key `keyId` (whose id the name carries). */
+function sitePreviewObjectKey(orgId: string, databaseId: string, keyId: string): string {
+  return `site-previews/${orgId}/${databaseId}.${keyId}.png`;
 }
 
 /** A file's row, as far as its object is concerned. */
@@ -135,10 +135,10 @@ export type AssetObjectRow = {
   object_key_id: string | null;
 };
 
-/** An object to write, and the data key id to record for it. */
+/** An object to write (always under a customer key), and the data key id to record for it. */
 export interface NewObject {
-  ref: StoredObjectRef;
-  keyId: string | null;
+  ref: StoredObjectRef & { encryption: ObjectEncryption };
+  keyId: string;
 }
 
 /** How a new file is to be uploaded: the intent's URLs, when they expire, and a multipart upload begun in storage. */
@@ -168,12 +168,10 @@ export class DatabaseObjects {
   readonly #transactionSync: <T>(fn: () => T) => T;
   readonly #meta: MetaAccess;
   readonly #keyring: DatabaseKeyring;
-  readonly #encrypts: () => boolean;
   readonly #scope: () => KeyScope;
   readonly #scheduleDeletesSync: (at: number) => void;
   readonly #org: (orgId: string) => OrgPreviewAccess;
   readonly #hasSite: () => boolean;
-  readonly #scheduleMigrationSync: () => void;
 
   constructor(deps: {
     env: Env;
@@ -182,16 +180,12 @@ export class DatabaseObjects {
     transactionSync<T>(fn: () => T): T;
     meta: MetaAccess;
     keyring: DatabaseKeyring;
-    /** Whether the database encrypts its data (`DataEncryption.encryptsSync`). */
-    encrypts(): boolean;
     scope(): KeyScope;
     /** Run {@link drainDeletes} at (or soon after) `at`. */
     scheduleDeletesSync(at: number): void;
     org(orgId: string): OrgPreviewAccess;
     /** Whether the database has hosted pages (so it may have a site preview). */
     hasSite(): boolean;
-    /** Run the re-encryption ({@link migrateBatch}) soon. */
-    scheduleMigrationSync(): void;
   }) {
     this.store = deps.store;
     this.#env = deps.env;
@@ -199,12 +193,10 @@ export class DatabaseObjects {
     this.#transactionSync = deps.transactionSync;
     this.#meta = deps.meta;
     this.#keyring = deps.keyring;
-    this.#encrypts = deps.encrypts;
     this.#scope = deps.scope;
     this.#scheduleDeletesSync = deps.scheduleDeletesSync;
     this.#org = deps.org;
     this.#hasSite = deps.hasSite;
-    this.#scheduleMigrationSync = deps.scheduleMigrationSync;
     this.uploads = new AssetUploads({
       store: deps.store,
       sql: deps.sql,
@@ -224,7 +216,7 @@ export class DatabaseObjects {
     };
   }
 
-  /** Where a new file's object goes, under the current data key when the database encrypts its data. */
+  /** Where a new file's object goes, under the current data key. */
   async newAsset(assetId: string): Promise<NewObject> {
     const { orgId, databaseId } = this.#scope();
     return this.#newObject((keyId) => buildAssetObjectKey(orgId, databaseId, assetId, keyId));
@@ -238,17 +230,16 @@ export class DatabaseObjects {
 
   /**
    * How to read the stored site preview, or `null` when it must not be served: not this database's
-   * preview, or stored without a customer key while the database encrypts its data.
+   * preview, or a legacy one stored without a customer key (it is rendered again, encrypted).
    */
   async storedSitePreview(stored: { objectKey: string; keyId: string | null }): Promise<StoredObjectRef | null> {
+    if (stored.keyId === null) return null;
     const { orgId, databaseId } = this.#scope();
     if (stored.objectKey !== sitePreviewObjectKey(orgId, databaseId, stored.keyId)) return null;
-    if (stored.keyId === null && this.#encrypts()) return null;
     return this.ref({ object_key: stored.objectKey, object_key_id: stored.keyId });
   }
 
-  async #newObject(name: (keyId: string | null) => string): Promise<NewObject> {
-    if (!this.#encrypts()) return { ref: { objectKey: name(null), encryption: null }, keyId: null };
+  async #newObject(name: (keyId: string) => string): Promise<NewObject> {
     const keyId = (await this.#keyring.ensureReady()).keyId;
     const objectKey = name(keyId);
     return { ref: { objectKey, encryption: await this.#encryption(objectKey, keyId) }, keyId };
@@ -271,21 +262,21 @@ export class DatabaseObjects {
     });
   }
 
-  /** How URLs to this database's objects are minted (Worker-signed ones relative to `origin`). */
+  /** How URLs to this database's files are minted (relative to `origin`). */
   urlContext(origin: string | undefined): AssetUrlContext {
     const { orgId, databaseId } = this.#scope();
-    return { env: this.#env, store: this.store, orgId, databaseId, origin };
+    return { env: this.#env, orgId, databaseId, origin };
   }
 
-  async downloadUrl(row: AssetObjectRow & { id: string }, origin: string | undefined): Promise<{ url: string; expiresAt: string }> {
-    return assetDownloadUrl(this.urlContext(origin), { assetId: row.id, ref: await this.ref(row) });
+  /** A URL to download file `assetId` (it names the file: the Worker asks for its object and key when it is used). */
+  downloadUrl(assetId: string, origin: string | undefined): Promise<{ url: string; expiresAt: string }> {
+    return assetDownloadUrl(this.urlContext(origin), assetId);
   }
 
   /**
-   * How a new file (`assetId`, to be stored as `ref`) is to be uploaded: one request (straight to
-   * storage when it can sign a URL, else through the Worker), or, through the Worker and larger
-   * than one part, in parts: the storage upload is begun here, and is to be registered with the
-   * file's row ({@link AssetUploads.openSync}) or discarded ({@link AssetUploads.discard}).
+   * How a new file (`assetId`, to be stored as `ref`) is to be uploaded through the Worker: one
+   * request, or, larger than one part, in parts: the storage upload is begun here, and is to be
+   * registered with the file's row ({@link AssetUploads.openSync}) or discarded ({@link AssetUploads.discard}).
    */
   async uploadIntent(
     assetId: string,
@@ -294,8 +285,8 @@ export class DatabaseObjects {
   ): Promise<UploadIntent> {
     const ctx = this.urlContext(input.origin);
     const partBytes = this.uploadPartBytes;
-    const single = await assetUploadUrl(ctx, { assetId, ref }, { ...input, maxWorkerBytes: partBytes });
-    if (single) {
+    if (input.sizeBytes <= partBytes) {
+      const single = await assetUploadUrl(ctx, assetId, input);
       return { fields: { uploadUrl: single.url, uploadHeaders: single.headers, expiresAt: single.expiresAt }, expiresAt: Date.parse(single.expiresAt), upload: null };
     }
     const exp = Date.now() + uploadTtlSeconds(partCount(input.sizeBytes, partBytes)) * 1000;
@@ -306,7 +297,7 @@ export class DatabaseObjects {
       partBytes,
     };
     try {
-      const multipart = await assetMultipartUrls(ctx, { assetId }, { uploadId: upload.uploadId, sizeBytes: input.sizeBytes, partBytes, exp });
+      const multipart = await assetMultipartUrls(ctx, assetId, { uploadId: upload.uploadId, sizeBytes: input.sizeBytes, partBytes, exp });
       return { fields: { expiresAt: new Date(exp).toISOString(), multipart }, expiresAt: exp, upload };
     } catch (err) {
       await this.uploads.discard(upload);
@@ -357,21 +348,10 @@ export class DatabaseObjects {
 
   /* ----------------------------- Re-encrypting existing objects ----------------------------- */
 
-  /** The database just started encrypting its data: its existing objects (if any) are to be re-encrypted. */
+  /** The database just started encrypting its data: its legacy objects (if any) are to be re-encrypted. */
   startMigrationSync(): void {
     const hasFiles = this.#sql.exec("SELECT 1 FROM _assets LIMIT 1").toArray().length > 0;
     if (hasFiles || this.#hasSite()) this.#meta.set(FILES_PENDING_META, JSON.stringify(NEW_PASS));
-  }
-
-  /**
-   * A file was registered stored without a customer key (call in the transaction that inserts its
-   * row): its name and key were chosen before an await, during which the database may have started
-   * encrypting its data and even finished re-encrypting. Then it schedules its own re-encryption.
-   */
-  notePlaintextObjectSync(): void {
-    if (!this.#encrypts()) return;
-    if (!this.migratingSync()) this.#meta.set(FILES_PENDING_META, JSON.stringify(NEW_PASS));
-    this.#scheduleMigrationSync();
   }
 
   /**
@@ -412,10 +392,6 @@ export class DatabaseObjects {
   async migrateBatch(): Promise<boolean> {
     const cursor = this.#cursorSync();
     if (cursor === null) return true;
-    if (!this.#encrypts()) {
-      this.#meta.delete(FILES_PENDING_META);
-      return true;
-    }
     const rows = this.#sql
       .exec<PlaintextFile & { rowid: number }>(
         "SELECT rowid, id, object_key, status, mime_type FROM _assets WHERE object_key_id IS NULL AND rowid > ? ORDER BY rowid LIMIT ?",
@@ -519,8 +495,8 @@ export class DatabaseObjects {
         return true;
       }
       // Nothing was copied because the file had no object when this read it. If an upload was
-      // acknowledged since, or the file was committed (a direct upload verified at the old name),
-      // its only bytes are under the old name: switching now would lose them.
+      // acknowledged since (or the file was committed, which needs one), its only bytes are under
+      // the old name: switching now would lose them.
       if (!source?.body && (current.status !== "staging" || current.uploaded_at !== null)) return false;
       this.#sql.exec("UPDATE _assets SET object_key = ?, object_key_id = ? WHERE id = ?", target.ref.objectKey, target.keyId, row.id);
       // Safe to delete after the grace period although checkpoints name it: only checkpoints taken

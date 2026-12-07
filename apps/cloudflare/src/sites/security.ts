@@ -1,13 +1,8 @@
-import type { Env } from "../env.ts";
 import { SITE_SANDBOX_FLAGS } from "./shell-config.ts";
 
 export { SITE_SANDBOX_FLAGS };
 
-function r2Origin(env: Env): string {
-  return env.R2_ACCOUNT_ID ? ` https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : "";
-}
-
-export function shellCsp(url: URL, env: Env): string {
+export function shellCsp(url: URL): string {
   const wsOrigin = url.origin.replace(/^http/, "ws");
   return [
     "default-src 'none'",
@@ -15,8 +10,8 @@ export function shellCsp(url: URL, env: Env): string {
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
     "img-src 'self' data:",
-    // The shell talks to Flamingo for the page: RPC, live queries, uploads (incl. presigned R2 PUTs).
-    `connect-src 'self' ${wsOrigin}${r2Origin(env)}`,
+    // The shell talks to Flamingo for the page: RPC, live queries, uploads (files go through Flamingo, never straight to storage).
+    `connect-src 'self' ${wsOrigin}`,
     "frame-src 'self'",
     "frame-ancestors 'self'",
     "base-uri 'none'",
@@ -24,16 +19,15 @@ export function shellCsp(url: URL, env: Env): string {
   ].join("; ");
 }
 
-export function sandboxCsp(env: Env): string {
-  const r2 = r2Origin(env);
+export function sandboxCsp(): string {
   return [
     `sandbox ${SITE_SANDBOX_FLAGS}`,
     "default-src 'none'",
     // 'self' covers the page's own files, /npm/* libraries and /__flamingo/client.js.
     "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:",
     "style-src 'self' 'unsafe-inline'",
-    `img-src 'self' data: blob:${r2}`,
-    `media-src 'self' data: blob:${r2}`,
+    "img-src 'self' data: blob:",
+    "media-src 'self' data: blob:",
     "font-src 'self' data:",
     "worker-src 'self' blob:",
     "manifest-src 'self'",

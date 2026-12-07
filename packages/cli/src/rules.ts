@@ -1,13 +1,17 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { basename } from "node:path";
 import { z } from "zod";
+import { fullTextMarkerDiagnostics } from "@flamingo/core";
 import {
   CompositeIndexSpecSchema,
   FullTextFieldsSpecSchema,
   RulesetAstSchema,
   IndexedFieldsSpecSchema,
   VectorFieldsSpecSchema,
+  FlamingoError,
   type DatabaseRulesBundle,
   type FullTextEncryptionReport,
+  type FullTextFieldsSpec,
   type RulesetAst,
   type RulesPlanResult,
 } from "@flamingo/protocol";
@@ -21,6 +25,27 @@ export const IndexesFileSchema = z.object({
   vectorFields: z.array(VectorFieldsSpecSchema).default([]),
 });
 type IndexesFile = z.infer<typeof IndexesFileSchema>;
+
+/**
+ * Refuse local full-text entries without `unencrypted: true` before anything reaches the database,
+ * naming the file (`where`) and exactly what to add: every database encrypts its data, and stores
+ * a full-text entry's text unencrypted only when the entry says so. Files are never rewritten.
+ */
+export function assertFullTextMarkers(specs: readonly FullTextFieldsSpec[], where: string): void {
+  const diagnostics = fullTextMarkerDiagnostics(specs, `${where} fullTextFields`);
+  if (diagnostics.length === 0) return;
+  throw new FlamingoError("INVALID_RULES", diagnostics.map((d) => d.message).join("\n"), {
+    details: { diagnostics },
+    hint: `Add "unencrypted": true to each fullTextFields entry in ${where} whose fields may be stored unencrypted for search, or remove the entry, then push again.`,
+  });
+}
+
+/** Refuse a `rules_plan` that found the bundle invalid, with its diagnostics. */
+export function assertPlanValid(plan: RulesPlanResult): void {
+  if (plan.valid) return;
+  const lines = plan.diagnostics.map((d) => (d.line ? `${d.message} (line ${d.line}, column ${d.column})` : d.message));
+  throw new FlamingoError("INVALID_RULES", `Rules are invalid:\n${lines.join("\n")}`, { details: { diagnostics: plan.diagnostics } });
+}
 
 /** Rules source text, or a JSON AST when the file ends in `.json`. */
 export async function readRulesFile(path: string): Promise<string | RulesetAst> {
@@ -63,6 +88,7 @@ export async function pushRules(
   const indexes: IndexesFile = options.indexes
     ? IndexesFileSchema.parse(JSON.parse(await readFile(options.indexes, "utf8")))
     : await connection.call("rules_get", { databaseId });
+  if (options.indexes) assertFullTextMarkers(indexes.fullTextFields, basename(options.indexes));
   const bundle: DatabaseRulesBundle = {
     rules,
     indexes: indexes.indexes,

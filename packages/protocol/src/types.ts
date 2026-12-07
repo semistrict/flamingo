@@ -374,11 +374,10 @@ export type IndexedFieldsSpec = z.infer<typeof IndexedFieldsSpecSchema>;
 /**
  * Opt-in full-text indexing of string fields (or arrays of strings) for documents matching `match`.
  *
- * `unencrypted: true` allowlists the entry's fields to be stored unencrypted in the full-text
- * index. A database that encrypts its data honours an entry only with it (an entry without it is
- * refused by `rules_plan` / `rules_apply`, and inactive in a bundle applied before the database
- * started encrypting); in any other database it changes nothing, so one bundle works before and
- * after encryption is turned on.
+ * Every database encrypts its data, and a full-text index has to store the text it indexes
+ * unencrypted, so each entry must allowlist its fields explicitly with `unencrypted: true`:
+ * `rules_plan` / `rules_apply` refuse an entry without it, with a diagnostic saying what to add.
+ * (The field stays optional in the schema only so that a missing marker gets that diagnostic.)
  */
 export const FullTextFieldsSpecSchema = z.object({
   match: z.string().min(1),
@@ -395,19 +394,22 @@ export interface FullTextFieldsEntry {
   fields: string[];
 }
 
-/**
- * What a database that encrypts its data does with its `fullTextFields` (absent in any other
- * database, and when there are none): which fields it stores unencrypted for search, and which
- * entries it ignores.
- */
+/** What a database stores unencrypted for search (absent when the rules have no `fullTextFields`, and nothing changed in them). */
 export interface FullTextEncryptionReport {
-  /** Entries marked `unencrypted: true`: their fields' text is stored unencrypted in the full-text index. */
+  /** Every entry (each is marked `unencrypted: true`): their fields' text is stored unencrypted in the full-text index. */
   unencrypted: FullTextFieldsEntry[];
   /**
-   * Entries without the marker: nothing is indexed for them, and a search that needs them fails.
-   * Only in a bundle applied before the database started encrypting, or copied into it.
+   * Entries Flamingo marked `unencrypted: true` itself when the database started encrypting its
+   * data (rules applied before every database encrypted), so their search kept working as before.
+   * Present until the rules are next applied.
    */
-  inactive: FullTextFieldsEntry[];
+  marked?: FullTextFieldsEntry[];
+  /**
+   * Entries without the marker that a database encrypting under its organization's own key ignored
+   * (nothing was indexed for them), which Flamingo removed from its rules. Present until the rules
+   * are next applied.
+   */
+  removed?: FullTextFieldsEntry[];
   /** The same in a sentence, for people. */
   notice: string;
 }
@@ -451,7 +453,7 @@ export interface ActiveRulesBundle {
   indexedFields: IndexedFieldsSpec[];
   fullTextFields: FullTextFieldsSpec[];
   vectorFields: VectorFieldsSpec[];
-  /** In a database that encrypts its data: the fields it stores unencrypted for search, and inactive entries. */
+  /** The fields the database stores unencrypted for search (absent without `fullTextFields`). */
   fullTextEncryption?: FullTextEncryptionReport;
 }
 
@@ -519,11 +521,11 @@ export interface RulesPlanResult {
   diagnostics: RulesDiagnostic[];
   indexCount: number;
   indexedFieldCount: number;
-  /** In a database that encrypts its data: the fields the bundle would store unencrypted for search. */
+  /** The fields the bundle would store unencrypted for search (absent without `fullTextFields`). */
   fullTextEncryption?: FullTextEncryptionReport;
 }
 
-/** What `rules_apply` returns: the new version, and in a database that encrypts its data, what it stores unencrypted. */
+/** What `rules_apply` returns: the new version, and what the rules store unencrypted for search. */
 export interface RulesApplyResult {
   version: number;
   fullTextEncryption?: FullTextEncryptionReport;
@@ -1063,12 +1065,15 @@ export function defaultCloneName(sourceName: string): string {
   return `${sourceName.slice(0, maxLength - CLONE_NAME_SUFFIX.length)}${CLONE_NAME_SUFFIX}`;
 }
 
-/** What sharing a database that encrypts its data as a template means for its contents. */
-export const ENCRYPTED_TEMPLATE_NOTICE =
-  "This database encrypts its data with your organization's own key. Members who copy this template receive " +
-  "its documents and files: copies in your organization encrypt them again under their own data keys, but if the " +
-  "template is made public, copies in other organizations are stored under those organizations' settings, " +
-  "without your key, and revoking your key does not reach them.";
+/**
+ * What sharing a database as a template means for its contents when its data key is wrapped by
+ * the organization's own KMS key: copies leave that key's control.
+ */
+export const CUSTOMER_KEY_TEMPLATE_NOTICE =
+  "This database's data is encrypted under your organization's own KMS key. Members who copy this template " +
+  "receive its documents and files decrypted: copies in your organization are encrypted again under keys your " +
+  "KMS key wraps, but if the template is made public, copies in other organizations are encrypted under those " +
+  "organizations' keys, out of your key's control, and revoking your key does not reach them.";
 
 export interface DatabaseTemplateInfo {
   orgId: string;
@@ -1078,9 +1083,8 @@ export interface DatabaseTemplateInfo {
   visibility: TemplateVisibility;
   updatedAt: string;
   /**
-   * Set when sharing a database that encrypts its data: what sharing it means for its contents
-   * (copies made in other organizations are stored under their settings, not encrypted with this
-   * organization's key).
+   * Set when sharing a database whose data key the organization's own KMS key wraps: what sharing
+   * it means for its contents ({@link CUSTOMER_KEY_TEMPLATE_NOTICE}).
    */
   notice?: string;
 }
@@ -1115,11 +1119,6 @@ export interface DatabaseCopyManifest {
   extensions: InstalledExtensionRecord[];
   /** Documents in the source when the manifest was read. */
   records: number;
-  /**
-   * Whether the source encrypts its data with its organization's key. A copy in the same
-   * organization then encrypts its data too, whatever key the organization uses now.
-   */
-  encryptsData: boolean;
 }
 
 /** A file a copied document references (copied object by object in R2). */

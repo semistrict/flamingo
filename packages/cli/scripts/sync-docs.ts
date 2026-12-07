@@ -121,10 +121,10 @@ const DOC_MANIFEST: readonly Omit<EmbeddedDocEntry, "markdown">[] = [
   },
   {
     slug: "encryption",
-    title: "Encryption Keys (Customer-Managed)",
+    title: "Encryption",
     section: "Core Building Blocks",
     description:
-      "Protect each database's data key with your own AWS KMS key (customer-managed keys): what it covers, IAM trust and key policies, revocation within 5 minutes, and rotation.",
+      "Every database is encrypted with its own data key: what it covers, full-text search, how older databases re-encrypt themselves, and protecting the data keys with your own AWS KMS key (IAM trust and key policies, revocation within 5 minutes, rotation).",
   },
   {
     slug: "client-sdk",

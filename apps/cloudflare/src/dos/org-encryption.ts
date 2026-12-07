@@ -26,8 +26,9 @@ import { mintWorkloadToken } from "../workload-identity.ts";
 /**
  * An organization's key providers (`OrgDO`): which provider wraps its databases' data keys, the
  * wrap / unwrap calls those databases make over Workers RPC, and moving every database to a new
- * provider (a rewrap of each small data key). A database whose key moves to a customer-managed
- * provider then re-encrypts the data it held before, on its own; it reports its progress here.
+ * provider (a rewrap of each small data key; the data it seals stays as it is). A database created
+ * before every database encrypted its data re-encrypts what it stored in plaintext on its own,
+ * and reports its progress here.
  */
 
 export const ORG_ENCRYPTION_TABLES_SQL = `
@@ -80,11 +81,10 @@ export interface UnwrappedDataKey {
   rewrapped: WrappedDataKey | null;
 }
 
-/** How a database's own data encryption stands (what it reports to its organization). */
+/** How a database's re-encryption of what it stored in plaintext stands (what it reports to its organization). */
 export interface DataEncryptionReport {
   databaseId: string;
-  encrypting: boolean;
-  /** Existing rows still to re-encrypt. */
+  /** Rows (and objects) stored in plaintext still to re-encrypt; 0 once done. */
   remainingRows: number;
   lastError: string | null;
 }
@@ -100,7 +100,6 @@ export interface WrappedDataKeys {
 export interface DatabaseKeyHolder {
   listWrappedKeys(): Promise<WrappedDataKeys>;
   replaceWrappedKey(input: { keyId: string; expected: string; next: WrappedDataKey }): Promise<boolean>;
-  dataEncryptionStatus(): Promise<{ encrypting: boolean; remainingRows: number }>;
 }
 
 /** Databases moved to a new provider per alarm run (each is a few RPC and provider calls). */
@@ -194,7 +193,7 @@ export class OrgKeyService {
 
   /** Record how a database's re-encryption stands; a database that is done leaves the list. */
   recordDataEncryptionSync(report: DataEncryptionReport): void {
-    if (!report.encrypting || report.remainingRows === 0) {
+    if (report.remainingRows === 0) {
       this.#deps.sql.exec("DELETE FROM _data_encryption WHERE database_id = ?", report.databaseId);
       return;
     }
@@ -444,10 +443,6 @@ export class OrgKeyService {
       const dataKey = await this.#unwrap(databaseId, key.keyId, key);
       const next = await this.#wrapWithCurrent(databaseId, key.keyId, dataKey);
       if (await holder.replaceWrappedKey({ keyId: key.keyId, expected: key.wrapped, next })) rewrapped++;
-    }
-    if (rewrapped > 0) {
-      // A move to a customer-managed key starts re-encrypting the database's existing data.
-      this.recordDataEncryptionSync({ databaseId, ...(await holder.dataEncryptionStatus()), lastError: null });
     }
     return { rewrapped, firstKeyPending };
   }

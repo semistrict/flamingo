@@ -10,10 +10,10 @@ import {
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { DEFAULT_RULES_SOURCE } from "@flamingo/core";
+import { DEFAULT_RULES_SOURCE, indexKeyFor, type IndexKeyHasher } from "@flamingo/core";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
-import { type DbStub, encryptingOrg, ORIGIN, rejection, setupOrg, statementsDuring, useFakeAws } from "./encryption-helpers.ts";
+import { type DbStub, ORIGIN, rejection, setupOrg, statementsDuring, useFakeAws } from "./encryption-helpers.ts";
 
 /**
  * The scan byte budget: within the document limit, a query's candidates may hold at most
@@ -101,21 +101,27 @@ describe("scan byte budget", () => {
     await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("DELETE FROM _records WHERE id > 'd001'"));
     const res = (await dbStub.queryRecords(org.owner, { ...scan, limit: 1 })) as QueryResponse;
     expect(res.explain).toMatchObject({ indexUsed: "collection_scan", rowsScanned: 2, scanLimitBytes: MAX_QUERY_SCAN_BYTES });
+    // Each sealed body: its JSON plus the envelope's fixed header and tag.
     const json = JSON.stringify({ status: "big", pad: "x".repeat(PAD) }).length;
-    expect(res.explain!.bytesScanned).toBe(2 * json);
+    expect(res.explain!.bytesScanned).toBeGreaterThan(2 * json);
+    expect(res.explain!.bytesScanned).toBeLessThan(2 * (json + 100));
   });
 
-  it("measures sealed bodies as stored, and refuses before opening any", async () => {
-    const org = await encryptingOrg("bytes-sealed");
+  it("measures bodies as stored, sealed or still in plaintext, and refuses before opening any", async () => {
+    const org = await setupOrg("bytes-sealed");
     const { dbStub } = await org.createDatabase("sealed");
     const data = { status: "small", note: "y".repeat(1000) };
     await dbStub.createRecord(org.owner, "docs", data, { id: "a" });
     await dbStub.createRecord(org.owner, "docs", data, { id: "b" });
-    const res = (await dbStub.queryRecords(org.owner, q({ collection: "docs", explain: true }))) as QueryResponse;
+    const measured = async () => ((await dbStub.queryRecords(org.owner, q({ collection: "docs", explain: true }))) as QueryResponse).explain!.bytesScanned;
     // Each sealed body: its JSON plus the envelope's fixed header and tag.
     const json = JSON.stringify(data).length;
-    expect(res.explain!.bytesScanned).toBeGreaterThan(2 * json);
-    expect(res.explain!.bytesScanned).toBeLessThan(2 * (json + 100));
+    const sealed = await measured();
+    expect(sealed).toBeGreaterThan(2 * json);
+    expect(sealed).toBeLessThan(2 * (json + 100));
+    // A body the previous version stored in plaintext (not re-encrypted yet) measures its JSON.
+    await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("UPDATE _records SET data_json = ? WHERE id = 'b'", JSON.stringify(data)));
+    expect(await measured()).toBe(sealed / 2 + json);
 
     // Bodies over the budget that are not even valid envelopes: refused from their size, none opened.
     await runInDurableObject(dbStub, (_i, state) => {
@@ -154,13 +160,18 @@ describe("scan byte budget", () => {
     const { dbStub } = await org.createDatabase("large");
     await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, indexedFields: [{ match: "docs/{docId}", fields: ["status"] }] });
     await seedLarge(dbStub, org.ownerId, "docs", OVER_BUDGET);
-    // The bulk-written documents' entries, as writing them would have made them.
-    await runInDurableObject(dbStub, (_i, state) => {
+    // The bulk-written documents' entries, as writing them would have made them (keyed hashes).
+    await runInDurableObject(dbStub, async (instance, state) => {
+      const internals = instance as unknown as { keyring: DatabaseKeyring; indexHasherSync(): IndexKeyHasher };
+      await internals.keyring.prepareAll();
+      const key = indexKeyFor("status", "big", internals.indexHasherSync())!;
       for (let i = 0; i < OVER_BUDGET; i++) {
         const id = `d${String(i).padStart(3, "0")}`;
         state.storage.sql.exec(
           `INSERT INTO _index_entries (collection_path, collection_name, field, val_type, val_num, val_text, record_id, record_path)
-           VALUES ('docs', 'docs', 'status', 2, NULL, 'big', ?, ?)`,
+           VALUES ('docs', 'docs', 'status', ?, NULL, ?, ?, ?)`,
+          key.valType,
+          key.valText,
           id,
           `docs/${id}`,
         );
@@ -186,7 +197,7 @@ describe("scan byte budget", () => {
   it("bounds the documents a full-text search loads, before ranking any", async () => {
     const org = await setupOrg("bytes-search");
     const { dbStub } = await org.createDatabase("large");
-    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [{ match: "docs/{docId}", fields: ["status"] }] });
+    await dbStub.rulesApply(org.owner, { rules: DEFAULT_RULES_SOURCE, fullTextFields: [{ match: "docs/{docId}", fields: ["status"], unencrypted: true }] });
     await seedLarge(dbStub, org.ownerId, "docs", OVER_BUDGET);
     await runInDurableObject(dbStub, (_i, state) => {
       for (let i = 0; i < OVER_BUDGET; i++) {

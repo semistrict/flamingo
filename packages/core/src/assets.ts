@@ -1,4 +1,3 @@
-import { AwsClient } from "aws4fetch";
 import {
   FlamingoError,
   type AssetTextEdit,
@@ -261,21 +260,14 @@ export function readAssetTextSlice(
   };
 }
 
-export interface S3PresignConfig {
-  endpoint: string; // e.g. https://<accountId>.r2.cloudflarestorage.com
-  bucket: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-  region?: string;
-}
-
 /**
- * Where a file is stored. An object stored under a customer key derived from a data key carries
- * that key's id in its name (`keyId`), so re-encrypting a file writes a new object beside the old one.
+ * Where a file is stored: under a customer key derived from data key `keyId`, whose id the name
+ * carries, so re-encrypting a file under another key writes a new object beside the old one.
+ * (Objects stored before every database encrypted its data are named without a key id; they are
+ * read by their stored name, never by one built here.)
  */
-export function buildAssetObjectKey(orgId: string, databaseId: string, assetId: string, keyId: string | null = null): string {
-  const base = `orgs/${orgId}/dbs/${databaseId}/assets/${assetId}`;
-  return keyId === null ? base : `${base}.${keyId}`;
+export function buildAssetObjectKey(orgId: string, databaseId: string, assetId: string, keyId: string): string {
+  return `orgs/${orgId}/dbs/${databaseId}/assets/${assetId}.${keyId}`;
 }
 
 /** Web Crypto SHA-256 hex digest (Workers + Node compatible). */
@@ -303,71 +295,4 @@ export async function timingSafeEqualStrings(a: string, b: string): Promise<bool
     diff |= ba[i]! ^ bb[i]!;
   }
   return diff === 0;
-}
-
-/**
- * Edge-safe S3/R2 presigner backed by `aws4fetch` (Web Crypto SubtleCrypto, zero Node AWS SDK).
- */
-export class AssetPresigner {
-  private readonly aws: AwsClient;
-  private readonly baseUrl: string;
-
-  constructor(config: S3PresignConfig) {
-    this.aws = new AwsClient({
-      accessKeyId: config.accessKeyId,
-      secretAccessKey: config.secretAccessKey,
-      service: "s3",
-      region: config.region ?? "auto",
-    });
-    const cleanEndpoint = config.endpoint.replace(/\/+$/, "");
-    this.baseUrl = `${cleanEndpoint}/${config.bucket}`;
-  }
-
-  async presignPut(params: {
-    objectKey: string;
-    contentType: string;
-    contentLength: number;
-    expiresInSeconds?: number;
-  }): Promise<{ url: string; headers: Record<string, string>; expiresAt: string }> {
-    const expiresIn = params.expiresInSeconds ?? 900;
-    const objectUrl = new URL(`${this.baseUrl}/${params.objectKey}`);
-    objectUrl.searchParams.set("X-Amz-Expires", String(expiresIn));
-
-    const headers: Record<string, string> = {
-      "Content-Type": params.contentType,
-      "Content-Length": String(params.contentLength),
-      // Create-only, and signed (a request without it fails the signature): once the object exists,
-      // a repeated upload cannot replace the bytes the database verified when the file was committed.
-      "If-None-Match": "*",
-    };
-
-    const signed = await this.aws.sign(
-      new Request(objectUrl.toString(), { method: "PUT", headers }),
-      { aws: { signQuery: true } },
-    );
-
-    return {
-      url: signed.url,
-      headers,
-      expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
-    };
-  }
-
-  async presignGet(params: {
-    objectKey: string;
-    expiresInSeconds?: number;
-  }): Promise<{ url: string; expiresAt: string }> {
-    const expiresIn = params.expiresInSeconds ?? 900;
-    const objectUrl = new URL(`${this.baseUrl}/${params.objectKey}`);
-    objectUrl.searchParams.set("X-Amz-Expires", String(expiresIn));
-
-    const signed = await this.aws.sign(new Request(objectUrl.toString(), { method: "GET" }), {
-      aws: { signQuery: true },
-    });
-
-    return {
-      url: signed.url,
-      expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
-    };
-  }
 }

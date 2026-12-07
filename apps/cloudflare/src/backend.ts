@@ -235,7 +235,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       if (!input.sizeBytes) {
         throw new FlamingoError(
           "INVALID_QUERY",
-          "Provide either contentBase64 (<1 MiB) or sizeBytes for a presigned PUT intent.",
+          "Provide either contentBase64 (<1 MiB) or sizeBytes for an upload intent.",
         );
       }
       return absolutizeAssetUrls(

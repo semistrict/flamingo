@@ -21,8 +21,10 @@
   "indexedFields": [
     { "match": "issues/{issueId}", "fields": ["teamId", "status", "assignee"] },
   ],
+  // Full-text search: every database encrypts its data, and a full-text index stores the text of
+  // the fields it indexes unencrypted, so each entry allowlists its fields explicitly.
   "fullTextFields": [
-    { "match": "issues/{issueId}", "fields": ["title", "description", "identifier"] },
+    { "match": "issues/{issueId}", "fields": ["title", "description", "identifier"], "unencrypted": true },
   ],
   "pages": {
     "dir": "pages",

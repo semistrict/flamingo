@@ -1,6 +1,6 @@
 import {
   DatabaseTemplateInputSchema,
-  ENCRYPTED_TEMPLATE_NOTICE,
+  CUSTOMER_KEY_TEMPLATE_NOTICE,
   doNames,
   createId,
   FlamingoError,
@@ -209,9 +209,10 @@ export async function setDatabaseTemplate(
     actor ?? null,
   )) as DatabaseTemplateInfo | null;
   if (!info) return null;
-  // Sharing is an owner's explicit act, and allowed; what it means for encrypted contents is said here.
-  const { encrypting } = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).dataEncryptionStatus();
-  return encrypting ? { ...info, notice: ENCRYPTED_TEMPLATE_NOTICE } : info;
+  // Sharing is an owner's explicit act, and allowed; what it means for contents under the
+  // organization's own key (copies leave that key's control) is said here.
+  const customerKey = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).usesCustomerKey();
+  return customerKey ? { ...info, notice: CUSTOMER_KEY_TEMPLATE_NOTICE } : info;
 }
 
 

@@ -66,7 +66,7 @@ export async function handleExtensionSandboxRequest(
   const match = SANDBOX_EXT_RE.exec(url.pathname);
   if (!match) return null;
 
-  const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp(env) });
+  const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp() });
   const token = match[1]!;
   const rawPath = (match[2] ?? "").replace(/^\/+/, "");
   if (!rawPath || rawPath.includes("..") || rawPath.includes("\\")) {

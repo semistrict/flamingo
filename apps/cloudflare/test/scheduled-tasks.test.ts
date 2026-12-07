@@ -171,8 +171,9 @@ describe("scheduled tasks", () => {
     const rows = await taskRows(dbStub);
     expect(rows).toEqual([expect.objectContaining({ kind: "reindex", attempts: 1, last_error: expect.stringContaining("ENCRYPTION_KEY_ACCESS_DENIED") })]);
     expect(rows[0]!.run_at).toBeGreaterThanOrEqual(before + TASK_RETRY_BASE_MS);
-    // The organization is told, as before.
-    expect(orgCalls.some((c) => c.startsWith("reportDataEncryption(") && c.includes("AccessDeniedException"))).toBe(true);
+    // The usage went to the organization; with nothing to re-encrypt, there is no progress to report.
+    expect(orgCalls.some((c) => c.startsWith("ingestUsageBatch("))).toBe(true);
+    expect(orgCalls.filter((c) => c.startsWith("reportDataEncryption("))).toEqual([]);
 
     // Each further attempt backs off further; once the key is back, the task runs and is done.
     await runInDurableObject(dbStub, (_i, state) => state.storage.sql.exec("UPDATE _scheduled_tasks SET run_at = 0"));

@@ -248,7 +248,7 @@ class SharedRealtimeSocket {
 
 /**
  * Promise-pipelined Cap'n Web HTTP batch RPC for control and data operations, binary HTTP for
- * `<1 MiB` asset uploads (presigned R2 PUTs above that), and a multiplexed WebSocket for live queries.
+ * `<1 MiB` asset uploads (upload intents above that), and a multiplexed WebSocket for live queries.
  *
  * `mode: "site"` (used by a hosted site's shell) reaches the database as the site's viewer
  * through `root.site()`, with the browser session cookie instead of a token.

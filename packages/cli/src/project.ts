@@ -40,6 +40,7 @@ import {
 } from "@flamingo/protocol";
 import type { FlamingoConnection } from "./connection.ts";
 import { listPages, pullPagesDirectory, pushPagesDirectory, type PageSummary, type PushPagesResult } from "./pages.ts";
+import { assertFullTextMarkers, assertPlanValid } from "./rules.ts";
 
 export type SyncSection = "rules" | "extensions" | "apis" | "pages" | "template" | "seed";
 export const ALL_SYNC_SECTIONS: readonly SyncSection[] = ["rules", "extensions", "apis", "pages", "template", "seed"];
@@ -277,9 +278,9 @@ function normalizeMatchFields<T extends { match: string; fields: string[] }>(spe
     .sort((a, b) => a.match.localeCompare(b.match));
 }
 
-/** Full-text entries as the database stores them: `unencrypted: false` is the same as no marker. */
+/** Full-text entries, compared as the database stores them. */
 function normalizeFullTextFields(specs: readonly FullTextFieldsSpec[]): FullTextFieldsSpec[] {
-  return normalizeMatchFields(specs.map(({ match, fields, unencrypted }) => ({ match, fields, ...(unencrypted ? { unencrypted } : {}) })));
+  return normalizeMatchFields(specs.map(({ match, fields, unencrypted }) => ({ match, fields, unencrypted })));
 }
 
 function normalizeVectorFields(specs: readonly VectorFieldsSpec[]): VectorFieldsSpec[] {
@@ -467,7 +468,7 @@ export interface SyncProjectResult {
     applied: boolean;
     version?: number;
     indexesCount: number;
-    /** In a database that encrypts its data: the fields the rules store unencrypted for search. */
+    /** The fields the rules store unencrypted for search. */
     fullTextEncryption?: FullTextEncryptionReport;
   };
   extensions?: {
@@ -562,6 +563,7 @@ export async function syncProject(
     | undefined;
 
   if (wantRules && liveRules) {
+    if (manifest.fullTextFields) assertFullTextMarkers(manifest.fullTextFields, basename(project.manifestPath));
     const nextRules = project.rulesSource ?? liveRules.rules;
     const nextIndexes = manifest.indexes ?? liveRules.indexes ?? [];
     const nextIndexedFields = manifest.indexedFields ?? liveRules.indexedFields ?? [];
@@ -593,6 +595,7 @@ export async function syncProject(
     if (rulesChanged) {
       // Validate server-side with rules_plan before taking a checkpoint or mutating anything
       const plan = await connection.call("rules_plan", { databaseId, bundle: desiredRulesBundle });
+      assertPlanValid(plan);
       if (plan.fullTextEncryption) fullTextEncryption = { fullTextEncryption: plan.fullTextEncryption };
       hasChanges = true;
     }

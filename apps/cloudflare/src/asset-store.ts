@@ -1,12 +1,13 @@
-import { AssetPresigner, ObjectBodySizeError, type AssetStore, type StoredObjectInfo, type StoredObjectRead } from "@flamingo/core";
+import { ObjectBodySizeError, type AssetStore, type StoredObjectInfo, type StoredObjectRead } from "@flamingo/core";
 import type { StoredObjectRef } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 
 /**
  * The asset store over the `ASSETS_BUCKET` R2 binding: the only code that touches the bucket for
- * objects a database owns. An object with `encryption` is stored with a customer-supplied key
- * (R2 SSE-C, `ssecKey`): R2 encrypts it with that key, keeps only the key's MD5, and cannot return
- * its contents without the key.
+ * objects a database owns. An object with `encryption` (every object written) is stored with a
+ * customer-supplied key (R2 SSE-C, `ssecKey`): R2 encrypts it with that key, keeps only the key's
+ * MD5, and cannot return its contents without the key. Objects are reached only through the
+ * binding: no URL to the bucket is ever handed out (it would have to carry the key).
  *
  * R2's `head()` takes no customer key, so the metadata of an encrypted object is read with a keyed
  * `get()` whose body is discarded.
@@ -16,11 +17,9 @@ import type { Env } from "./env.ts";
  */
 export class R2AssetStore implements AssetStore {
   readonly #bucket: R2Bucket;
-  readonly #presigner: AssetPresigner | null;
 
-  constructor(bucket: R2Bucket, presigner: AssetPresigner | null) {
+  constructor(bucket: R2Bucket) {
     this.#bucket = bucket;
-    this.#presigner = presigner;
   }
 
   async head(ref: StoredObjectRef): Promise<StoredObjectInfo | null> {
@@ -88,19 +87,6 @@ export class R2AssetStore implements AssetStore {
     if (objectKeys.length > 0) await this.#bucket.delete(objectKeys);
   }
 
-  async presignPut(
-    ref: StoredObjectRef,
-    params: { contentType: string; contentLength: number; expiresInSeconds?: number },
-  ): Promise<{ url: string; headers: Record<string, string>; expiresAt: string } | null> {
-    if (!this.#presigner || ref.encryption) return null;
-    return this.#presigner.presignPut({ objectKey: ref.objectKey, ...params });
-  }
-
-  async presignGet(ref: StoredObjectRef, params: { expiresInSeconds?: number } = {}): Promise<{ url: string; expiresAt: string } | null> {
-    if (!this.#presigner || ref.encryption) return null;
-    return this.#presigner.presignGet({ objectKey: ref.objectKey, ...params });
-  }
-
   async createMultipartUpload(ref: StoredObjectRef, options: { contentType: string }): Promise<string> {
     const upload = await this.#bucket.createMultipartUpload(ref.objectKey, {
       httpMetadata: { contentType: options.contentType },
@@ -152,18 +138,9 @@ export class R2AssetStore implements AssetStore {
   }
 }
 
-/** The deployment's asset store (direct presigning when R2 S3 credentials are configured). */
+/** The deployment's asset store. */
 export function assetStore(env: Env): R2AssetStore {
-  const presigner =
-    env.R2_ACCOUNT_ID && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY
-      ? new AssetPresigner({
-          endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-          bucket: env.R2_BUCKET_NAME ?? "flamingo-assets",
-          accessKeyId: env.R2_ACCESS_KEY_ID,
-          secretAccessKey: env.R2_SECRET_ACCESS_KEY,
-        })
-      : null;
-  return new R2AssetStore(env.ASSETS_BUCKET, presigner);
+  return new R2AssetStore(env.ASSETS_BUCKET);
 }
 
 function info(obj: R2Object): StoredObjectInfo {
