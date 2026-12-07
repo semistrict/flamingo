@@ -36,7 +36,7 @@ class FakeSubscription extends RpcTarget {
 
 /** Stands in for the shell's SiteBridge on the other end of the MessagePort. */
 class FakeShellBridge extends RpcTarget {
-  uploads: Array<{ filename: string; mimeType: string; bytes: number[] }> = [];
+  uploads: Array<{ filename: string; mimeType: string; bytes: number[]; blob?: true }> = [];
   closed: string[] = [];
   cache = new Map<string, string>();
   subscribedFrames: LiveQuerySubscribeFrame[] = [];
@@ -45,8 +45,10 @@ class FakeShellBridge extends RpcTarget {
     return new FakeSiteDatabase();
   }
 
-  async uploadAsset(bytes: Uint8Array, filename: string, mimeType: string) {
-    this.uploads.push({ filename, mimeType, bytes: [...bytes] });
+  async uploadAsset(data: Blob | Uint8Array, filename: string, mimeType: string) {
+    // A page's Blob reaches the shell as a Blob, which the shell uploads part by part.
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(await data.arrayBuffer());
+    this.uploads.push({ filename, mimeType, bytes: [...bytes], ...(data instanceof Blob ? { blob: true as const } : {}) });
     return { $asset: "ast_1" };
   }
 
@@ -102,6 +104,8 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
     });
     expect(created.data).toEqual({ text: "hi", file: { $asset: "ast_1" } });
     expect(shell.uploads).toEqual([{ filename: "a.bin", mimeType: "application/octet-stream", bytes: [1, 2, 3] }]);
+    await db.collection("notes").create({ file: Asset.fromBlob(new Blob([new Uint8Array([4, 5])]), "b.bin") });
+    expect(shell.uploads[1]).toEqual({ filename: "b.bin", mimeType: "application/octet-stream", bytes: [4, 5], blob: true });
 
     const snapshots: Array<{ titles: unknown[]; seq: number }> = [];
     const unsubscribe = await new Promise<() => void>((resolve) => {
