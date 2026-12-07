@@ -31,8 +31,6 @@ import {
   type PrincipalType,
   type QuotaLease,
   type TemplateVisibility,
-  type OrgEncryptionConfig,
-  type OrgEncryptionSetInput,
   type OrgOverview,
   type UsageEvent,
   type UsageMetric,
@@ -48,15 +46,6 @@ import { assetStore } from "../asset-store.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
-import {
-  databaseKeyHolder,
-  ORG_ENCRYPTION_TABLES_SQL,
-  OrgKeyService,
-  type DataEncryptionReport,
-  type GeneratedDataKey,
-  type UnwrappedDataKey,
-  type WrappedDataKey,
-} from "./org-encryption.ts";
 
 /** Audit entries written in the same millisecond keep their order. */
 const createAuditId = monotonicIdFactory("audit");
@@ -155,22 +144,8 @@ const DEFAULT_STORAGE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
  * OIDC IdP configs, org-wide quota leasing to DatabaseDOs, and immutable usage ledger.
  */
 export class OrgDO extends FlamingoDurableObject {
-  private readonly keys: OrgKeyService;
-
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
-    this.keys = new OrgKeyService({
-      sql: ctx.storage.sql,
-      env: this.env,
-      transactionSync: (fn) => ctx.storage.transactionSync(fn),
-      orgId: () => this.getMetaOrThrow().org_id,
-      recordAuditSync: ({ action, actor, details }) => {
-        const meta = this.getMetaOrThrow();
-        this.recordAuditSync({ action, resourceType: "org", resourceId: meta.org_id, resourceName: meta.name, actor, details });
-      },
-      scheduleRewraps: (at) => this.scheduleAlarm(at),
-      database: (databaseId) => databaseKeyHolder(this.env, this.getMetaOrThrow().org_id, databaseId),
-    });
     setUpDurableObject(ctx, async () => {
       // One transaction, so the one-time renames and their data rewrite land together.
       this.ctx.storage.transactionSync(() => {
@@ -349,7 +324,6 @@ export class OrgDO extends FlamingoDurableObject {
             seeded_at TEXT NOT NULL
           );
         `);
-        this.ctx.storage.sql.exec(ORG_ENCRYPTION_TABLES_SQL);
         // `import_token`: set while a copy fills the database; NULL once it is ready.
         addMissingColumns(this.ctx.storage.sql, [
           ["_databases", "import_token", "TEXT"],
@@ -664,10 +638,6 @@ export class OrgDO extends FlamingoDurableObject {
     const folderRow = folderId ? this.assertFolderExistsSync(folderId) : null;
     const resolvedActor = input.actor ?? this.fallbackActor(input.ownerId, input.actorAgent);
 
-    // A provider change while the database's first key is wrapped would not enqueue it (it is not
-    // in the catalog yet): it is checked against this when it joins.
-    const keyGeneration = this.keys.providerGenerationSync();
-
     // Initialize DatabaseDO via Workers RPC first (external I/O outside transactionSync)
     const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, dbId));
     await dbStub.initialize({
@@ -691,7 +661,7 @@ export class OrgDO extends FlamingoDurableObject {
       : undefined;
     const finalFolderId = finalFolderRow ? finalFolderRow.id : null;
 
-    const rewrapNeeded = this.ctx.storage.transactionSync(() => {
+    this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
         "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, import_token, import_started_at, has_site) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         dbId,
@@ -715,9 +685,7 @@ export class OrgDO extends FlamingoDurableObject {
         },
         nowIso: now,
       });
-      return this.keys.enqueueIfChangedSinceSync(dbId, keyGeneration);
     });
-    if (rewrapNeeded) await this.scheduleAlarm(Date.now());
 
     return {
       database: {
@@ -897,28 +865,6 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   /**
-   * Delete a database's legacy site preview, stored without a customer key before every database
-   * encrypted its data (it is rendered again, encrypted, when next shown).
-   */
-  async dropPlaintextSitePreview(databaseId: string): Promise<void> {
-    const row = this.ctx.storage.sql
-      .exec<{ site_preview_key: string | null; site_preview_key_id: string | null }>(
-        "SELECT site_preview_key, site_preview_key_id FROM _databases WHERE id = ?",
-        databaseId,
-      )
-      .toArray()[0];
-    if (!row?.site_preview_key || row.site_preview_key_id !== null) return;
-    // Deleted first: if that fails, the row still names it and the next attempt retries.
-    await assetStore(this.env).delete([row.site_preview_key]);
-    this.ctx.storage.sql.exec(
-      `UPDATE _databases SET site_preview_key = NULL, site_preview_version = NULL, site_preview_updated_at = NULL
-       WHERE id = ? AND site_preview_key = ? AND site_preview_key_id IS NULL`,
-      databaseId,
-      row.site_preview_key,
-    );
-  }
-
-  /**
    * Delete a site preview object (best effort: a leftover preview is replaced or deleted later).
    * Only this organization's records name it, and a database rollback does not restore those.
    */
@@ -1004,7 +950,6 @@ export class OrgDO extends FlamingoDurableObject {
         : undefined;
       this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", input.databaseId);
       this.ctx.storage.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);
-      this.keys.forgetDatabaseSync(input.databaseId);
       this.recordAuditSync({
         action: "database.delete",
         resourceType: "database",
@@ -2496,59 +2441,11 @@ export class OrgDO extends FlamingoDurableObject {
     return { extensions, seededDefaults };
   }
 
-  /* ----------------------------- Encryption Keys ----------------------------- */
-
-  /** The organization's encryption configuration (`issuer`: this deployment's workload identity issuer). */
-  async getEncryption(issuer: string): Promise<OrgEncryptionConfig> {
-    return this.keys.configSync(issuer);
-  }
-
-  async setEncryption(input: { config: OrgEncryptionSetInput; issuer: string; actor: AuditActor }): Promise<OrgEncryptionConfig> {
-    return this.keys.set(input.config, input.issuer, input.actor);
-  }
-
-  async removeEncryption(input: { issuer: string; actor: AuditActor }): Promise<OrgEncryptionConfig> {
-    return this.keys.remove(input.issuer, input.actor);
-  }
-
-  /** A new data key for one of this organization's databases, wrapped by its current provider. */
-  async generateDataKey(input: { databaseId: string; keyId: string }): Promise<GeneratedDataKey> {
-    return this.keys.generateDataKey(input.databaseId, input.keyId);
-  }
-
-  async unwrapDataKey(input: { databaseId: string; keyId: string; wrapped: WrappedDataKey }): Promise<UnwrappedDataKey> {
-    return this.keys.unwrapDataKey(input.databaseId, input.keyId, input.wrapped);
-  }
-
-  /** A database reports how re-encrypting its existing data stands (shown by `org_encryption_get`). */
-  async reportDataEncryption(report: DataEncryptionReport): Promise<void> {
-    this.keys.recordDataEncryptionSync(report);
-  }
-
-  /** Queue a database for the rewrap fan-out (before it is rolled back: see `OrgKeyService.enqueueDatabase`). */
-  async enqueueKeyRewrap(databaseId: string): Promise<void> {
-    await this.keys.enqueueDatabase(databaseId);
-  }
-
-  /** Move a database's data keys to the current provider now (the fan-out does it for every database). */
-  async rewrapDatabaseKeys(databaseId: string): Promise<{ rewrapped: number }> {
-    return this.keys.rewrapDatabase(databaseId);
-  }
-
-  /** Set the alarm for `at` unless it is already set earlier. */
-  private async scheduleAlarm(at: number): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || at < current) await this.ctx.storage.setAlarm(at);
-  }
-
   async alarm(): Promise<void> {
     // Prune expired OAuth tokens and single-use PKCE authorization codes.
     const now = Date.now();
     this.ctx.storage.sql.exec("DELETE FROM _oauth_tokens WHERE expires_at < ?", now);
     this.ctx.storage.sql.exec("DELETE FROM _oauth_auth_codes WHERE expires_at < ?", now);
-    // Move databases to the organization's current key provider, a batch at a time.
-    const next = await this.keys.runDueRewraps(now);
-    if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now()));
   }
 }
 

@@ -12,7 +12,6 @@ import {
   LogsQuerySchema,
   LogsWatchSchema,
   OrderByClauseSchema,
-  OrgEncryptionSetInputSchema,
   OrgThemeInputSchema,
   PAGE_API_METHODS,
   PageApiSchema,
@@ -24,7 +23,6 @@ import {
   RulesTestInputSchema,
   VectorSearchSchema,
 } from "@flamingo/protocol";
-import { assertCanManageEncryption } from "./backend.ts";
 import { assertScopes, defineCommand } from "./command.ts";
 
 const databaseId = z.string().min(1);
@@ -118,7 +116,6 @@ export const FLAMINGO_COMMANDS = [
       "Read organization-level information (choose `section`, default `'overview'`):",
       "`overview` — compact summary of accessible databases, shared folders, active quotas, registered agents, and IdPs (call this first to discover database/folder IDs);",
       "`theme` — resolved `:root` CSS variables, appearance, fonts, stylesheets, org design guidelines, and hosted-page layout rules (call before authoring `flamingo:pages`);",
-      "`encryption` — active key provider (`platform` or `aws-kms`), rewrap/encryption status, and IAM role `trust` values (`issuer`, `subject`, `audience`);",
       "`templates` — org and featured public templates you can pass to `database_manage({ action: 'create', template })`;",
       "`audit_log` — immutable organization audit log (newest first, supports `action`, `resourceType`, `resourceId`, `actorId`, `since`, `until`, `limit`, `cursor`);",
       "`usage` — operation accounting (`op.read`/`write`/`delete`, `rt.event`, `asset`, `mcp`) and remaining org quotas (optional `databaseId`; requires `billing:read`).",
@@ -131,7 +128,6 @@ export const FLAMINGO_COMMANDS = [
       } else if (
         section === "overview" ||
         section === "theme" ||
-        section === "encryption" ||
         section === "templates" ||
         section === "audit_log"
       ) {
@@ -140,7 +136,7 @@ export const FLAMINGO_COMMANDS = [
     },
     input: z.object({
       section: z
-        .enum(["overview", "theme", "encryption", "templates", "audit_log", "usage"])
+        .enum(["overview", "theme", "templates", "audit_log", "usage"])
         .default("overview")
         .describe("Which organization section to read (default 'overview')."),
       databaseId: z.string().min(1).optional().describe("Optional database filter when section='usage'."),
@@ -153,8 +149,6 @@ export const FLAMINGO_COMMANDS = [
           return backend.orgOverview(auth);
         case "theme":
           return backend.orgThemeGet(auth);
-        case "encryption":
-          return backend.orgEncryptionGet(auth);
         case "templates":
           return backend.templatesList(auth);
         case "audit_log":
@@ -179,50 +173,18 @@ export const FLAMINGO_COMMANDS = [
     title: "Manage Organization Settings",
     description: [
       "Update organization-level settings (requires organization `admin` role and `org:manage` scope):",
-      "`action: 'set_theme'` — set hosted-page styling (`theme`: appearance, `:root` overrides, fonts, stylesheets, customCss, guidelines) or pass `theme: null` to reset to Flamingo defaults;",
-      "`action: 'set_encryption'` — protect all databases with your own AWS KMS key (`provider: 'aws-kms'`, `keyArn` key ARN not alias, `roleArn` trusting `org_inspect({ section: 'encryption' }).trust`, optional `region`/`audience`); verified with a round trip before saving and rewraps database keys in the background;",
-      "`action: 'remove_encryption'` — return to Flamingo's platform key (rewraps database keys in the background; keep old KMS key usable until `status: 'active'`).",
+      "`action: 'set_theme'` — set hosted-page styling (`theme`: appearance, `:root` overrides, fonts, stylesheets, customCss, guidelines) or pass `theme: null` to reset to Flamingo defaults.",
     ].join(" "),
     requiredScopes: ["org:manage"],
-    authorize: async (backend, auth, rawInput) => {
-      const action = peekStringField(rawInput, "action");
-      if (action === "set_encryption" || action === "remove_encryption") {
-        await assertCanManageEncryption(backend, auth);
-      } else {
-        await backend.assertOrgAdmin(auth, "manage organization settings");
-      }
+    authorize: async (backend, auth) => {
+      await backend.assertOrgAdmin(auth, "manage organization settings");
     },
     input: z
       .object({
-        action: z
-          .enum(["set_theme", "set_encryption", "remove_encryption"])
-          .describe("Organization setting operation to perform."),
+        action: z.enum(["set_theme"]).describe("Organization setting operation to perform."),
         theme: OrgThemeInputSchema.nullable()
           .optional()
           .describe("For action='set_theme': theme configuration object, or null to reset to defaults."),
-        provider: z
-          .literal("aws-kms")
-          .optional()
-          .describe("For action='set_encryption': key provider ('aws-kms')."),
-        keyArn: z
-          .string()
-          .optional()
-          .describe("For action='set_encryption': AWS KMS key ARN (not an alias)."),
-        roleArn: z
-          .string()
-          .optional()
-          .describe("For action='set_encryption': IAM role ARN trusting Flamingo's OIDC issuer."),
-        region: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("For action='set_encryption': optional AWS region matching keyArn."),
-        audience: z
-          .string()
-          .min(1)
-          .max(256)
-          .optional()
-          .describe("For action='set_encryption': optional OIDC audience (default 'sts.amazonaws.com')."),
       })
       .superRefine((input, ctx) => {
         if (input.action === "set_theme" && input.theme === undefined) {
@@ -232,34 +194,12 @@ export const FLAMINGO_COMMANDS = [
             message: "Provide 'theme' (object, or null to reset to Flamingo defaults).",
           });
         }
-        if (input.action === "set_encryption") {
-          const parsed = OrgEncryptionSetInputSchema.safeParse({
-            provider: input.provider ?? "aws-kms",
-            keyArn: input.keyArn,
-            roleArn: input.roleArn,
-            ...(input.region !== undefined ? { region: input.region } : {}),
-            ...(input.audience !== undefined ? { audience: input.audience } : {}),
-          });
-          if (!parsed.success) forwardIssues(parsed, ctx);
-        }
       }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     run: (backend, auth, input): Promise<unknown> => {
       switch (input.action) {
         case "set_theme":
           return backend.orgThemeSet(auth, { theme: input.theme ?? null });
-        case "set_encryption": {
-          const parsed = OrgEncryptionSetInputSchema.parse({
-            provider: input.provider ?? "aws-kms",
-            keyArn: input.keyArn,
-            roleArn: input.roleArn,
-            ...(input.region !== undefined ? { region: input.region } : {}),
-            ...(input.audience !== undefined ? { audience: input.audience } : {}),
-          });
-          return backend.orgEncryptionSet(auth, parsed);
-        }
-        case "remove_encryption":
-          return backend.orgEncryptionRemove(auth);
       }
     },
   }),
@@ -534,8 +474,8 @@ export const FLAMINGO_COMMANDS = [
     title: "Inspect, Validate, Test & Audit Security Rules",
     description: [
       "Read-only Security Rules, index, audit, and database role inspection (`rules:read`; choose `action`, default `'get'`):",
-      "`get` — read the active Security Rules (source + JSON AST), `indexes`, `indexedFields`, `fullTextFields`, `vectorFields`, and `fullTextEncryption`;",
-      "`plan` — compile a proposed `bundle` without applying and return diagnostics with line/column (including `fullTextFields` entries missing `unencrypted: true`);",
+      "`get` — read the active Security Rules (source + JSON AST), `indexes`, `indexedFields`, `fullTextFields`, and `vectorFields`;",
+      "`plan` — compile a proposed `bundle` without applying and return diagnostics with line/column;",
       "`test` — simulate `method` + `path` against active or draft `rules` with simulated `auth`, stored `resource`, and `requestData`;",
       "`audit` — audit active rules for compile errors, overly broad writes, and empty rulesets;",
       "`roles` — list all database-scoped roles (`request.auth.token.flamingo.roles`) granted to principals in this database.",
@@ -602,7 +542,7 @@ export const FLAMINGO_COMMANDS = [
     title: "Apply Security Rules & Database Roles",
     description: [
       "Mutate Security Rules, field index settings, or database-scoped roles (`rules:write`):",
-      "`action: 'apply'` — atomically apply a versioned `bundle` (`rules` source or JSON AST, `indexes`, `indexedFields` for equality indexes, `fullTextFields` requiring `unencrypted: true`, `vectorFields`) with optional `idempotencyKey`;",
+      "`action: 'apply'` — atomically apply a versioned `bundle` (`rules` source or JSON AST, `indexes`, `indexedFields` for equality indexes, `fullTextFields`, `vectorFields`) with optional `idempotencyKey`;",
       "`action: 'set_roles'` — grant or replace database-scoped `roles` (e.g. `['editor']`, `['developer']`, or `[]` to revoke) for `principalId` (`usr_...` or `agt_...`).",
     ].join(" "),
     requiredScopes: ["rules:write"],

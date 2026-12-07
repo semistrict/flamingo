@@ -72,13 +72,13 @@ export class ScheduledTasks {
     /** Run one task. Throwing leaves it scheduled for a retry. */
     run(kind: string, now: number): Promise<void>;
     /** A task failed (it is retried after a backoff). Must not throw. */
-    onFailed(kind: string, err: unknown, attempts: number): Promise<void>;
+    onFailed?(kind: string, err: unknown, attempts: number): Promise<void>;
   }) {
     this.#sql = deps.sql;
     this.#setAlarm = deps.setAlarm;
     this.#deleteAlarm = deps.deleteAlarm;
     this.#run = deps.run;
-    this.#onFailed = deps.onFailed;
+    this.#onFailed = deps.onFailed ?? (async () => undefined);
   }
 
   /** Schedule `kind` to run at `runAt` at the latest (an earlier schedule stands). */

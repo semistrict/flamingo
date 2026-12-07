@@ -26,7 +26,6 @@ import {
   resolveAuthContext,
   resolveAuthFromBouncerSession,
 } from "./auth.ts";
-import { handleWorkloadIdentityRequest } from "./workload-identity.ts";
 import {
   createBouncerAgentClient,
   createBouncerOrg,
@@ -106,14 +105,6 @@ const ASSET_UPLOAD_PATTERN = new URLPattern({
   pathname: "/v1/orgs/:orgId/dbs/:databaseId/assets/upload",
 });
 const DOCS_PATTERN = new URLPattern({ pathname: "/docs/:slug" });
-/** `/api/console/org/encryption`: the command and default input each method runs. */
-const CONSOLE_ENCRYPTION_COMMANDS: Partial<
-  Record<string, { command: FlamingoCommand; baseInput: Record<string, unknown> }>
-> = {
-  GET: { command: commandNamed("org_inspect"), baseInput: { section: "encryption" } },
-  PUT: { command: commandNamed("org_manage"), baseInput: { action: "set_encryption" } },
-  DELETE: { command: commandNamed("org_manage"), baseInput: { action: "remove_encryption" } },
-};
 
 const CONSOLE_AGENT_TOKEN_RE = /^\/api\/console\/agents\/([^/]+)\/token$/;
 const CONSOLE_AGENT_DELETE_RE = /^\/api\/console\/agents\/([^/]+)$/;
@@ -159,10 +150,6 @@ export async function handleWorkerApiRequest(
     //     /auth/callback, /auth/logout, /auth/session, /auth/switch-org.
     const bouncerResponse = await handleBouncerRequest(request, env);
     if (bouncerResponse) return bouncerResponse;
-
-    // 0b. Workload identity (customer-managed encryption keys): OpenID discovery and JWKS.
-    const workloadResponse = await handleWorkloadIdentityRequest(request, env);
-    if (workloadResponse) return workloadResponse;
 
     if (url.pathname === "/auth/me" && request.method === "GET") {
       const bearer = bearerTokenFrom(request);
@@ -716,22 +703,6 @@ export async function handleWorkerApiRequest(
         auditActorFromSession(session),
       )) as { record: OrgThemeRecord | null; version: number };
       return Response.json(resolveOrgTheme(record), { headers: { "Cache-Control": "no-store" } });
-    }
-
-    // The organization's encryption key: `org_inspect` / `org_manage`, run as the signed-in user.
-    if (url.pathname === "/api/console/org/encryption") {
-      const entry = CONSOLE_ENCRYPTION_COMMANDS[request.method];
-      if (entry) {
-        const session = await requireApiSession(request, env, "manage the organization's encryption key");
-        const auth = await resolveAuthFromBouncerSession(env, session);
-        const body = request.method === "PUT" ? await request.json().catch(() => null) : {};
-        const input =
-          body !== null && typeof body === "object" && !Array.isArray(body)
-            ? { ...(body as Record<string, unknown>), ...entry.baseInput }
-            : entry.baseInput;
-        const config = await runCommand(entry.command, buildFlamingoBackend(env, url.origin, "console"), auth, input);
-        return Response.json(config, { headers: { "Cache-Control": "no-store" } });
-      }
     }
 
     // 0b. Platform Admin Bootstrap (strictly gated on env.PLATFORM_ADMIN_SECRET)

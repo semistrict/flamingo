@@ -287,10 +287,10 @@ describe("@flamingo/core", () => {
       linkedAt: "2026-12-05T03:00:00.000Z",
     });
 
-    // `$dbRef`s index by their target id (the keyed hash covers the plain key).
-    const entries = extractIndexEntries(enriched, ["projectDb", "relatedDbs"], (canonical) => canonical);
-    expect(entries.some((e) => e.field === "projectDb" && e.valText === '["projectDb",2,null,"db_proj1"]')).toBe(true);
-    expect(entries.some((e) => e.field === "relatedDbs" && e.valText === '["relatedDbs",2,null,"db_proj2"]')).toBe(true);
+    // `$dbRef`s index by their target id.
+    const entries = extractIndexEntries(enriched, ["projectDb", "relatedDbs"]);
+    expect(entries.some((e) => e.field === "projectDb" && e.valText === "db_proj1")).toBe(true);
+    expect(entries.some((e) => e.field === "relatedDbs" && e.valText === "db_proj2")).toBe(true);
 
     const rec: RecordEnvelope = {
       id: "rec_1",

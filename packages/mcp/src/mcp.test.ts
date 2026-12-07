@@ -175,14 +175,14 @@ describe("@flamingo/mcp", () => {
   });
 
   it("checks the caller's role before its arguments, reports invalid arguments as the canonical error envelope, and meters every call", async () => {
-    const orgEncryptionSet = vi.fn<FlamingoBackend["orgEncryptionSet"]>();
+    const orgThemeSet = vi.fn<FlamingoBackend["orgThemeSet"]>();
     const recordToolCall = vi.fn(async () => {});
-    const call = async (admin: boolean, keyArn: string) => {
+    const call = async (admin: boolean) => {
       const client = await connect({
         backend: stubBackend({
-          orgEncryptionSet,
+          orgThemeSet,
           assertOrgAdmin: async () => {
-            if (!admin) throw new FlamingoError("FORBIDDEN_SCOPE", "Only organization admins can configure the organization's encryption key.");
+            if (!admin) throw new FlamingoError("FORBIDDEN_SCOPE", "Only organization admins can manage organization settings.");
           },
         }),
         auth: testAuth(),
@@ -191,21 +191,18 @@ describe("@flamingo/mcp", () => {
       const result = await client.callTool({
         name: "org_manage",
         arguments: {
-          action: "set_encryption",
-          provider: "aws-kms",
-          keyArn,
-          roleArn: "arn:aws:iam::111122223333:role/flamingo",
+          action: "set_theme",
         },
       });
       return { isError: result.isError, body: JSON.parse((result.content as Array<{ text: string }>)[0]!.text) };
     };
 
-    expect(await call(false, "alias/mine")).toMatchObject({ isError: true, body: { error: { code: "FORBIDDEN_SCOPE" } } });
-    expect(await call(true, "alias/mine")).toMatchObject({
+    expect(await call(false)).toMatchObject({ isError: true, body: { error: { code: "FORBIDDEN_SCOPE" } } });
+    expect(await call(true)).toMatchObject({
       isError: true,
-      body: { error: { code: "INVALID_QUERY", message: expect.stringContaining("Expected a KMS key ARN"), hint: expect.any(String) } },
+      body: { error: { code: "INVALID_QUERY", message: expect.stringContaining("Provide 'theme'"), hint: expect.any(String) } },
     });
-    expect(orgEncryptionSet).not.toHaveBeenCalled();
+    expect(orgThemeSet).not.toHaveBeenCalled();
     // Every /mcp invocation counts, refused ones too (attributed to no database: none was validated).
     expect(recordToolCall.mock.calls).toEqual([
       [testAuth(), "org_manage", undefined],

@@ -38,6 +38,5 @@
 - [Files & Atomic Partial Edits](/docs/assets.md): Uploading `$asset` files, automatic signed download URLs, and atomic find/replace text editing.
 - [Realtime LiveQuery & Presence](/docs/realtime.md): Exact, collection-group, and recursive subtree (`subscribeTree`) streams, per-subscriber Security Rules enforcement, `SUBSCRIPTION_OVERFLOW` skipped-update protection, `afterSeq` reconnects, and live viewer presence.
 - [Logs & Errors](/docs/logs.md): Each database's log of hosted page console output and uncaught errors, failed requests, and outside API failures; read or follow with `logs_read` / `flamingo logs [-f]`.
-- [Encryption](/docs/encryption.md): Every database is encrypted with its own data key (documents, index, logs, files; full-text search only for fields allowlisted with `"unencrypted": true`); by default Flamingo holds the key that wraps it, or use your own AWS KMS key (`org_inspect({ section: "encryption" })` / `org_manage`), IAM trust and key policies, 5-minute revocation, rotation, and how databases created before re-encrypt themselves.
 - [TypeScript SDK (`@flamingo/client`)](/docs/client-sdk.md): `createSiteClient`, `createClient`, Standard Schema typing, batches, `editAsset`, and `admin()`.
 - [Self-Healing Errors & Quotas](/docs/errors.md): Canonical error envelope, recovery hints, and usage accounting.

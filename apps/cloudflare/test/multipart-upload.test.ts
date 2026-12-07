@@ -2,23 +2,17 @@ import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "./env.ts";
 import { describe, expect, it } from "vitest";
 import { doNames, MAX_ASSET_BYTES, type AssetIntentResponse, type AuthContext, type RecordEnvelope } from "@flamingo/protocol";
-import { KEY_REVALIDATE_MS } from "../src/dos/database-keyring.ts";
 import { sealJson } from "../src/sealed.ts";
-import { fakeAws } from "./fake-aws.ts";
 import { fakeSsec, useFakeSsec } from "./fake-r2-ssec.ts";
 import {
-  advanceKeyringClock,
   drainAlarms,
   dueTasks,
   runAlarm,
-  encryptingOrg,
   ORIGIN,
   rejection,
   setupOrg,
-  useFakeAws,
   type DbStub,
 } from "./encryption-helpers.ts";
-import { storeAsLegacy, wakeUnderNewCode } from "./legacy-storage.ts";
 
 /**
  * Multipart uploads through the Worker: a file larger than one part is uploaded in parts, every
@@ -29,7 +23,6 @@ import { storeAsLegacy, wakeUnderNewCode } from "./legacy-storage.ts";
  * enforces them (see fake-r2-ssec.ts) and records each multipart upload's fate.
  */
 
-useFakeAws();
 useFakeSsec();
 
 const PART = 5 * 1024 * 1024;
@@ -204,7 +197,7 @@ describe("multipart upload through the Worker", () => {
   });
 
   it("refuses wrong parts and completions with the canonical error envelope, and never changes an uploaded file", async () => {
-    const org = await encryptingOrg("mp-refusals");
+    const org = await setupOrg("mp-refusals");
     const { databaseId, dbStub } = await database(org, "refusals");
     const bytes = threePartFile();
     const intent = await multipartIntent(dbStub, org.owner, bytes);
@@ -276,98 +269,8 @@ describe("multipart upload through the Worker", () => {
     expect(await digest(await SELF.fetch(await downloadUrl(dbStub, org.owner, "files/f")))).toBe(await digest(bytes));
   });
 
-  it("fails an upload cleanly when its database, which stored plaintext, starts encrypting meanwhile, leaving nothing in storage", async () => {
-    const org = await setupOrg("mp-moved");
-    const { databaseId, dbStub } = await database(org, "moved");
-    const bytes = threePartFile();
-    const idle = await multipartIntent(dbStub, org.owner, bytes, "idle.bin");
-    const racing = await multipartIntent(dbStub, org.owner, bytes, "racing.bin");
-    const completing = await multipartIntent(dbStub, org.owner, bytes, "completing.bin");
-    // Uploads the previous version began, under the files' plaintext names.
-    await storeAsLegacy(dbStub);
-    const before = new Map<string, string>();
-    for (const intent of [idle, racing, completing]) {
-      before.set(intent.assetId, (await assetRow(dbStub, intent.assetId))!.object_key);
-      expect((await putPart(intent, bytes, 1)).status).toBe(200);
-    }
-    for (const n of [2, 3]) expect((await putPart(completing, bytes, n)).status).toBe(200);
-    await wakeUnderNewCode(dbStub);
-
-    // The migration runs while a part streams in, and while storage assembles the parts. Storage
-    // calls run in the request's context, so they reach the database through a stub made there.
-    const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
-    const resume = proto.resumeMultipartUpload;
-    const racingKeys = new Set([before.get(racing.assetId), before.get(completing.assetId)]);
-    const migrateFirst = async <T>(key: string, call: () => Promise<T>) => {
-      if (racingKeys.has(key)) await drainAlarms(env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId)));
-      return call();
-    };
-    proto.resumeMultipartUpload = function (this: R2Bucket, key: string, uploadId: string): R2MultipartUpload {
-      const upload = resume.call(this, key, uploadId);
-      return {
-        key: upload.key,
-        uploadId: upload.uploadId,
-        uploadPart: (...args) => migrateFirst(key, () => upload.uploadPart(...args)),
-        complete: (parts) => migrateFirst(key, () => upload.complete(parts)),
-        abort: () => upload.abort(),
-      };
-    };
-    let racingPart: Awaited<ReturnType<typeof failure>>;
-    let completed: Awaited<ReturnType<typeof failure>>;
-    try {
-      racingPart = await failure(putPart(racing, bytes, 2));
-      completed = await failure(complete(completing));
-    } finally {
-      proto.resumeMultipartUpload = resume;
-    }
-    const moved = (assetId: string) => ({
-      status: 409,
-      error: expect.objectContaining({ code: "VERSION_CONFLICT", details: { assetId, reason: "upload_target_moved" }, hint: expect.stringContaining("new upload intent") }),
-    });
-    expect(racingPart).toEqual(moved(racing.assetId));
-    expect(completed).toEqual(moved(completing.assetId));
-    // Every later request for the moved uploads is refused the same way.
-    expect(await failure(putPart(idle, bytes, 2))).toEqual(moved(idle.assetId));
-    expect(await failure(complete(idle))).toEqual(moved(idle.assetId));
-
-    for (const intent of [idle, racing, completing]) {
-      // The storage uploads (under the plaintext names) are aborted; the files await an upload, encrypted.
-      expect(storageUpload(before.get(intent.assetId)!)![1].state).toBe("aborted");
-      expect(await assetRow(dbStub, intent.assetId)).toMatchObject({ status: "staging", object_key_id: expect.any(String) });
-    }
-    expect((await uploadState(dbStub)).uploads.map((u) => [u.state, u.storage_upload_id])).toEqual([
-      ["moved", null],
-      ["moved", null],
-      ["moved", null],
-    ]);
-    expect(await bucketKeys(org)).toEqual([]);
-  });
-
-  it("stops part uploads and completion once the customer key is revoked, serving nothing", async () => {
-    const org = await encryptingOrg("mp-revoked");
-    const { dbStub } = await database(org, "revoked");
-    const bytes = threePartFile();
-    const intent = await multipartIntent(dbStub, org.owner, bytes);
-    expect((await putPart(intent, bytes, 1)).status).toBe(200);
-    expect((await putPart(intent, bytes, 2)).status).toBe(200);
-
-    fakeAws.setKeyState(org.keyArn, "access-revoked");
-    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
-    const denied = { status: 403, error: expect.objectContaining({ code: "ENCRYPTION_KEY_ACCESS_DENIED" }) };
-    expect(await failure(putPart(intent, bytes, 3))).toEqual(denied);
-    expect(await failure(complete(intent))).toEqual(denied);
-    expect(await bucketKeys(org)).toEqual([]);
-    expect((await uploadState(dbStub)).parts.map((p) => p.part_number)).toEqual([1, 2]);
-
-    // Access restored: the same URLs finish the upload.
-    fakeAws.setKeyState(org.keyArn, "enabled");
-    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
-    expect((await putPart(intent, bytes, 3)).status).toBe(200);
-    expect((await complete(intent)).status).toBe(200);
-  });
-
   it("aborts an abandoned upload when its intent expires, and one its client gives up", async () => {
-    const org = await encryptingOrg("mp-cleanup");
+    const org = await setupOrg("mp-cleanup");
     const { dbStub } = await database(org, "cleanup");
     const bytes = threePartFile();
     const abandoned = await multipartIntent(dbStub, org.owner, bytes, "abandoned.bin");
@@ -451,7 +354,7 @@ describe("multipart upload through the Worker", () => {
   });
 
   it("answers a transient storage failure on a part as retryable, keeping the upload, and only a real size mismatch as one", async () => {
-    const org = await encryptingOrg("mp-transient");
+    const org = await setupOrg("mp-transient");
     const { dbStub } = await database(org, "transient");
     const bytes = threePartFile();
     const intent = await multipartIntent(dbStub, org.owner, bytes);
@@ -510,7 +413,7 @@ describe("multipart upload through the Worker", () => {
   });
 
   it("answers a transient storage failure on a single-request upload as retryable, and a short body as the size error", async () => {
-    const org = await encryptingOrg("single-transient");
+    const org = await setupOrg("single-transient");
     const { dbStub } = await database(org, "single-transient");
     const body = new TextEncoder().encode("single request body") as Uint8Array<ArrayBuffer>;
     const intent = (await dbStub.createAssetIntent(org.owner, { filename: "s.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
@@ -542,7 +445,7 @@ describe("multipart upload through the Worker", () => {
   });
 
   it("finishes an abort whose storage steps failed later, from asset GC, leaving nothing behind", async () => {
-    const org = await encryptingOrg("mp-abort-retry");
+    const org = await setupOrg("mp-abort-retry");
     const { dbStub } = await database(org, "abort-retry");
     const bytes = threePartFile();
     const intent = await multipartIntent(dbStub, org.owner, bytes);

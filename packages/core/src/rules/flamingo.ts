@@ -25,7 +25,6 @@ import {
   type RulesDecision,
 } from "./engine.ts";
 import { DocumentAccess, UNKNOWN_SEGMENT, type DocumentReader } from "./evaluate.ts";
-import { fullTextMarkerDiagnostics } from "../full-text-encryption.ts";
 import { indexedFieldsDiagnostics } from "../indexing.ts";
 import { printRules } from "./printer.ts";
 import { RulesEvalError, RulesMap, RulesTimestamp, fromJson, type RulesPath, type RulesValue } from "./values.ts";
@@ -462,10 +461,7 @@ export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
   if (!sized.success) return { ok: false, diagnostics: sized.error.issues.map((issue) => ({ message: issue.message })) };
   const compiled = compileRules(source);
   if (!compiled.ok) return { ok: false, diagnostics: compiled.diagnostics };
-  const fieldDiagnostics = [
-    ...indexedFieldsDiagnostics(parsed.data.indexedFields, parsed.data.vectorFields),
-    ...fullTextMarkerDiagnostics(parsed.data.fullTextFields),
-  ];
+  const fieldDiagnostics = indexedFieldsDiagnostics(parsed.data.indexedFields, parsed.data.vectorFields);
   if (fieldDiagnostics.length > 0) return { ok: false, diagnostics: fieldDiagnostics };
   return {
     ok: true,
@@ -474,7 +470,7 @@ export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
       compiled: compiled.rules,
       indexes: parsed.data.indexes,
       indexedFields: parsed.data.indexedFields,
-      fullTextFields: parsed.data.fullTextFields.map(({ match, fields }) => ({ match, fields, unencrypted: true })),
+      fullTextFields: parsed.data.fullTextFields,
       vectorFields: parsed.data.vectorFields,
     },
   };

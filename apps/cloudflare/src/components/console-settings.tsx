@@ -39,7 +39,6 @@ import { CopyButton } from "@/components/copy-button";
 import { CopyableId } from "@/components/copyable-id";
 import { OrgThemeCard } from "@/components/org-theme-card";
 import { OrgExtensionsCard } from "@/components/org-extensions-card";
-import { OrgEncryptionCard } from "@/components/org-encryption-card";
 import { OrgRenameButton } from "@/components/org-rename-button";
 import { SuperadminOrgsCard } from "@/components/superadmin-orgs-card";
 import { AuditLogPanel } from "@/components/audit-log-panel";
@@ -81,7 +80,6 @@ export type SettingsTab =
   | "extensions"
   | "agents"
   | "keys"
-  | "encryption"
   | "audit"
   | "account";
 
@@ -96,7 +94,6 @@ export const SETTINGS_TABS: ReadonlyArray<{
   { id: "extensions", label: "Extensions", icon: Puzzle },
   { id: "agents", label: "Agents", icon: Bot },
   { id: "keys", label: "API Keys", icon: KeyRound },
-  { id: "encryption", label: "Encryption", icon: LockKeyhole },
   { id: "audit", label: "Audit Log", icon: ScrollText },
   { id: "account", label: "Account & Usage", icon: Shield },
 ];
@@ -1252,15 +1249,6 @@ flamingo skill`}
             )}
 
             {/* AUDIT LOG */}
-            {/* ENCRYPTION (KEY PROVIDER: PLATFORM OR CUSTOMER-MANAGED) */}
-            {activeTab === "encryption" && (
-              <OrgEncryptionCard
-                orgName={session.orgName ?? initialOverview.name}
-                isOrgAdmin={session.roles.includes("admin")}
-                databaseNames={databaseNames}
-              />
-            )}
-
             {activeTab === "audit" && <AuditLogPanel scope="org" />}
 
             {/* ACCOUNT & USAGE */}

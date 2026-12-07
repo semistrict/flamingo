@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
 import { createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -17,16 +16,9 @@ import { E2E_SECRETS } from "./flamingo.ts";
 export const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 export const APP_DIR = path.join(REPO_DIR, "apps/cloudflare");
 
-/** Generated per test run: workload identity tokens (customer-managed keys) are signed with it. It protects nothing. */
-const WORKLOAD_IDENTITY_KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
-  type: "pkcs8",
-  format: "pem",
-}) as string;
-
 /** Bindings every Worker gets (the secrets `cloudflare.config.ts` declares). */
 const BASE_ENV: Record<string, string> = {
   ...E2E_SECRETS,
-  WORKLOAD_IDENTITY_KEY,
   // Test-only origin key seed (32 bytes of 0x07), so `/.well-known/bouncer.json` publishes a key.
   BOUNCER_ORIGIN_SEED: "bqs_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
   // Keep the Worker offline: no default extension downloads.

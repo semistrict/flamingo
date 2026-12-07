@@ -35,7 +35,6 @@ import {
   type DatabaseProjectManifest,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
-  type FullTextEncryptionReport,
   type FullTextFieldsSpec,
   type InstalledExtensionRecord,
   type PageApi,
@@ -57,7 +56,7 @@ import {
   type PageSummary,
   type PushPagesResult,
 } from "./pages.ts";
-import { assertFullTextMarkers, assertPlanValid } from "./rules.ts";
+import { assertPlanValid } from "./rules.ts";
 
 export type SyncSection = "rules" | "extensions" | "apis" | "pages" | "template" | "seed";
 export const ALL_SYNC_SECTIONS: readonly SyncSection[] = ["rules", "extensions", "apis", "pages", "template", "seed"];
@@ -335,7 +334,6 @@ export async function validateProjectOffline(
     sectionEnabled(options.only, "seed") && (options.seed === true || (options.seed === undefined && project.seedPath !== undefined));
 
   let rulesOut: OfflineProjectValidationResult["rules"];
-  if (wantRules && manifest.fullTextFields) assertFullTextMarkers(manifest.fullTextFields, basename(project.manifestPath));
   if (wantRules && project.rulesSource !== undefined) {
     const prepared = prepareRulesBundle({
       rules: project.rulesSource,
@@ -470,7 +468,7 @@ function normalizeMatchFields<T extends { match: string; fields: string[] }>(spe
 
 /** Full-text entries, compared as the database stores them. */
 function normalizeFullTextFields(specs: readonly FullTextFieldsSpec[]): FullTextFieldsSpec[] {
-  return normalizeMatchFields(specs.map(({ match, fields, unencrypted }) => ({ match, fields, unencrypted })));
+  return normalizeMatchFields(specs.map(({ match, fields }) => ({ match, fields })));
 }
 
 function normalizeVectorFields(specs: readonly VectorFieldsSpec[]): VectorFieldsSpec[] {
@@ -658,8 +656,6 @@ export interface SyncProjectResult {
     applied: boolean;
     version?: number;
     indexesCount: number;
-    /** The fields the rules store unencrypted for search. */
-    fullTextEncryption?: FullTextEncryptionReport;
   };
   extensions?: {
     changed: boolean;
@@ -745,7 +741,6 @@ export async function syncProject(
 
   // 2a. Rules & Indexes plan
   let rulesChanged = false;
-  let fullTextEncryption: { fullTextEncryption?: FullTextEncryptionReport } = {};
   let desiredRulesBundle:
     | {
         rules: string;
@@ -757,7 +752,6 @@ export async function syncProject(
     | undefined;
 
   if (wantRules && liveRules) {
-    if (manifest.fullTextFields) assertFullTextMarkers(manifest.fullTextFields, basename(project.manifestPath));
     const nextRules = project.rulesSource ?? liveRules.rules;
     const nextIndexes = manifest.indexes ?? liveRules.indexes ?? [];
     const nextIndexedFields = manifest.indexedFields ?? liveRules.indexedFields ?? [];
@@ -794,7 +788,6 @@ export async function syncProject(
         bundle: desiredRulesBundle,
       })) as import("@flamingo/protocol").RulesPlanResult;
       assertPlanValid(plan);
-      if (plan.fullTextEncryption) fullTextEncryption = { fullTextEncryption: plan.fullTextEncryption };
       hasChanges = true;
     }
   }
@@ -960,7 +953,6 @@ export async function syncProject(
               changed: rulesChanged,
               applied: false,
               indexesCount: desiredRulesBundle.indexes.length,
-              ...fullTextEncryption,
             },
           }
         : {}),
@@ -1029,7 +1021,6 @@ export async function syncProject(
       bundle: desiredRulesBundle,
     })) as import("@flamingo/protocol").RulesApplyResult;
     appliedRulesVersion = res.version;
-    if (res.fullTextEncryption) fullTextEncryption = { fullTextEncryption: res.fullTextEncryption };
   }
 
   if (wantExtensions) {
@@ -1111,7 +1102,6 @@ export async function syncProject(
             applied: rulesChanged,
             ...(appliedRulesVersion !== undefined ? { version: appliedRulesVersion } : {}),
             indexesCount: desiredRulesBundle.indexes.length,
-            ...fullTextEncryption,
           },
         }
       : {}),

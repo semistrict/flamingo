@@ -17,7 +17,7 @@ When you or your agents use Flamingo, we store the content you explicitly create
 - Binary and text assets, hosted `flamingo:pages` files, and installed site extensions (stored in Cloudflare R2).
 - Encrypted `$secret` credentials and outside-API OAuth tokens configured in `flamingo:apis` (sealed with authenticated encryption).
 
-Everything a database holds is encrypted at rest under a key of the database's own (documents, indexes, logs, change history, checkpoints and files alike; only full-text fields your Security Rules mark `unencrypted: true` are stored as plaintext). Installed extensions are shared code, not database content, and are stored as published. By default Flamingo holds the key that wraps each database's key; an organization can use its own AWS KMS key instead, and Flamingo then cannot read its databases without that key. While Flamingo can use the key, the service can decrypt the data to serve it, so encryption does not limit the operator access described below. See [Encryption](/docs/encryption).
+Files stored in object storage (`$asset` files, hosted page files, and site previews) are encrypted at rest under per-object keys derived from each database's platform-wrapped data key. Database documents, indexes, logs, change history, and checkpoints are stored in plain text in Cloudflare SQLite Durable Objects. Installed extensions are shared code, not database content, and are stored as published.
 
 ## 3. Operator (Superadmin) Access & Impersonation
 

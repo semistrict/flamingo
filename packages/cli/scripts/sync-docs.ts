@@ -120,13 +120,6 @@ const DOC_MANIFEST: readonly Omit<EmbeddedDocEntry, "markdown">[] = [
       "Follow each database's log: hosted page console output and uncaught errors, failed requests (rule denials, invalid queries, conflicts), and outside API failures — via logs_read, flamingo logs -f, and the Inspector.",
   },
   {
-    slug: "encryption",
-    title: "Encryption",
-    section: "Core Building Blocks",
-    description:
-      "Every database is encrypted with its own data key: what it covers, full-text search, how older databases re-encrypt themselves, and protecting the data keys with your own AWS KMS key (IAM trust and key policies, revocation within 5 minutes, rotation).",
-  },
-  {
     slug: "client-sdk",
     title: "TypeScript SDK (@flamingo/client)",
     section: "SDK & Reference",

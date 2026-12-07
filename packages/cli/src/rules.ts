@@ -1,7 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
-import { basename } from "node:path";
 import { z } from "zod";
-import { fullTextMarkerDiagnostics } from "@flamingo/core";
 import {
   CompositeIndexSpecSchema,
   FullTextFieldsSpecSchema,
@@ -12,8 +10,6 @@ import {
   type ActiveRulesBundle,
   type CheckpointRecord,
   type DatabaseRulesBundle,
-  type FullTextEncryptionReport,
-  type FullTextFieldsSpec,
   type RulesApplyResult,
   type RulesetAst,
   type RulesPlanResult,
@@ -28,20 +24,6 @@ export const IndexesFileSchema = z.object({
   vectorFields: z.array(VectorFieldsSpecSchema).default([]),
 });
 type IndexesFile = z.infer<typeof IndexesFileSchema>;
-
-/**
- * Refuse local full-text entries without `unencrypted: true` before anything reaches the database,
- * naming the file (`where`) and exactly what to add: every database encrypts its data, and stores
- * a full-text entry's text unencrypted only when the entry says so. Files are never rewritten.
- */
-export function assertFullTextMarkers(specs: readonly FullTextFieldsSpec[], where: string): void {
-  const diagnostics = fullTextMarkerDiagnostics(specs, `${where} fullTextFields`);
-  if (diagnostics.length === 0) return;
-  throw new FlamingoError("INVALID_RULES", diagnostics.map((d) => d.message).join("\n"), {
-    details: { diagnostics },
-    hint: `Add "unencrypted": true to each fullTextFields entry in ${where} whose fields may be stored unencrypted for search, or remove the entry, then push again.`,
-  });
-}
 
 /** Refuse a `rules_plan` that found the bundle invalid, with its diagnostics. */
 export function assertPlanValid(plan: RulesPlanResult): void {
@@ -76,7 +58,7 @@ export async function pullRules(
 
 export type PushRulesResult =
   | { applied: false; plan: RulesPlanResult }
-  | { applied: true; plan: RulesPlanResult; version: number; checkpointId?: string; fullTextEncryption?: FullTextEncryptionReport };
+  | { applied: true; plan: RulesPlanResult; version: number; checkpointId?: string };
 
 /**
  * Validate local rules (and indexes, else the database's current ones) with `rules_inspect(plan)`, then
@@ -91,7 +73,6 @@ export async function pushRules(
   const indexes: IndexesFile = options.indexes
     ? IndexesFileSchema.parse(JSON.parse(await readFile(options.indexes, "utf8")))
     : ((await connection.call("rules_inspect", { databaseId, action: "get" })) as ActiveRulesBundle);
-  if (options.indexes) assertFullTextMarkers(indexes.fullTextFields, basename(options.indexes));
   const bundle: DatabaseRulesBundle = {
     rules,
     indexes: indexes.indexes,
@@ -110,7 +91,7 @@ export async function pushRules(
         label: "pre-rules-push",
       })) as CheckpointRecord)
     : undefined;
-  const { version, fullTextEncryption } = (await connection.call("rules_manage", {
+  const { version } = (await connection.call("rules_manage", {
     databaseId,
     action: "apply",
     bundle,
@@ -120,6 +101,5 @@ export async function pushRules(
     plan,
     version,
     ...(checkpoint ? { checkpointId: checkpoint.checkpointId } : {}),
-    ...(fullTextEncryption ? { fullTextEncryption } : {}),
   };
 }

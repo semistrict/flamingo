@@ -28,19 +28,17 @@ describe("@flamingo/commands", () => {
       assertOrgAdmin: async (auth) => {
         if (!admins.has(auth.uid!)) throw new FlamingoError("FORBIDDEN_SCOPE", "Only organization admins can do that.");
       },
-      orgEncryptionSet: async (_auth, input) => {
+      orgThemeSet: async (_auth, input) => {
         calls.push(input);
-        return { provider: "aws-kms" } as never;
+        return { appearance: "light" } as never;
       },
     });
     const manage = commandNamed("org_manage");
     const input = {
-      action: "set_encryption",
-      provider: "aws-kms",
-      keyArn: "arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
-      roleArn: "arn:aws:iam::111122223333:role/flamingo",
+      action: "set_theme",
+      theme: { appearance: "light" },
     };
-    const malformed = { ...input, keyArn: "alias/mine" };
+    const malformed = { action: "set_theme" };
 
     const refusal = (promise: Promise<unknown>) => promise.then(() => null, (err: FlamingoError) => err);
     expect(await refusal(runCommand(manage, backend, testAuth(["org:read"]), input))).toMatchObject({ code: "FORBIDDEN_SCOPE" });
@@ -48,18 +46,12 @@ describe("@flamingo/commands", () => {
     const member = { ...testAuth(), uid: "agt_member" };
     expect(await refusal(runCommand(manage, backend, member, malformed))).toMatchObject({ code: "FORBIDDEN_SCOPE" });
     const invalid = await refusal(runCommand(manage, backend, testAuth(), malformed));
-    expect(invalid).toMatchObject({ code: "INVALID_QUERY", details: { issues: [{ path: ["keyArn"] }] } });
-    expect((invalid as FlamingoError).message).toContain("keyArn: Expected a KMS key ARN");
+    expect(invalid).toMatchObject({ code: "INVALID_QUERY", details: { issues: [{ path: ["theme"] }] } });
+    expect((invalid as FlamingoError).message).toContain("theme: Provide 'theme'");
     expect(calls).toEqual([]);
 
-    expect(await runCommand(manage, backend, testAuth(["org:manage"]), input)).toEqual({ provider: "aws-kms" });
-    expect(calls).toEqual([
-      {
-        provider: "aws-kms",
-        keyArn: input.keyArn,
-        roleArn: input.roleArn,
-      },
-    ]);
+    expect(await runCommand(manage, backend, testAuth(["org:manage"]), input)).toEqual({ appearance: "light" });
+    expect(calls).toEqual([{ theme: { appearance: "light" } }]);
   });
 
   it("enforces per-action scopes on consolidated commands before input validation", async () => {

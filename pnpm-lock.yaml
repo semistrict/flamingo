@@ -93,9 +93,6 @@ importers:
       '@cloudflare/workers-types':
         specifier: latest
         version: 5.20261203.1
-      '@flamingo/fake-aws':
-        specifier: workspace:*
-        version: link:../../tests/fake-aws
       '@noble/post-quantum':
         specifier: ^0.7.1
         version: 0.7.1
@@ -210,9 +207,6 @@ importers:
       '@flamingo/protocol':
         specifier: workspace:*
         version: link:../protocol
-      aws4fetch:
-        specifier: ^1.0.20
-        version: 1.0.20
 
   packages/extension-sdk:
     dependencies:
@@ -269,9 +263,6 @@ importers:
       '@flamingo/client':
         specifier: workspace:*
         version: link:../../packages/client
-      '@flamingo/fake-aws':
-        specifier: workspace:*
-        version: link:../fake-aws
       '@flamingo/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -282,12 +273,6 @@ importers:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.7
-
-  tests/fake-aws:
-    dependencies:
-      jose:
-        specifier: ^6.2.19
-        version: 6.2.19
 
 packages:
 
@@ -1965,9 +1950,6 @@ packages:
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
     engines: {node: '>=12'}
-
-  aws4fetch@1.0.20:
-    resolution: {integrity: sha512-/djoAN709iY65ETD6LKCtyyEI04XIBP5xVvfmNxsEP0uJB5tyaGBztSryRr4HqMStr9R06PisQE7m9zDTXKu6g==}
 
   babel-dead-code-elimination@1.0.12:
     resolution: {integrity: sha512-GERT7L2TiYcYDtYk1IpD+ASAYXjKbLTDPhBtYj7X1NuRMDTMtAx9kyBenub1Ev41lo91OHCKdmP+egTDmfQ7Ig==}
@@ -4488,8 +4470,6 @@ snapshots:
   argparse@2.0.1: {}
 
   assertion-error@2.0.1: {}
-
-  aws4fetch@1.0.20: {}
 
   babel-dead-code-elimination@1.0.12:
     dependencies:

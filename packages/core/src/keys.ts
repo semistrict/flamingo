@@ -1,14 +1,13 @@
-import { FlamingoError, type KeyProviderId } from "@flamingo/protocol";
+import { FlamingoError } from "@flamingo/protocol";
 import { utf8Bytes } from "./encoding.ts";
 
 /**
- * The key hierarchy. Every database has random 256-bit data keys (one current, older ones kept
- * for what they sealed); a {@link KeyProvider} wraps each for storage. Nothing is encrypted with a
- * data key directly: each purpose derives its own subkey (HKDF-SHA256), bound to the database and
- * key id, so a key or ciphertext moved to another database or purpose is useless there.
+ * Per-database data keys for R2 asset encryption (SSE-C) and `$secret` / identity key sealing.
+ * Each database has a random 256-bit data key wrapped for storage by {@link PlatformKeyProvider}.
+ * Nothing is encrypted with a data key directly: each purpose derives its own subkey (HKDF-SHA256),
+ * bound to the database and key id.
  */
 
-/** What a subkey encrypts. `secrets` is used today; the others are reserved for record bodies, index values and assets. */
 export const KEY_PURPOSES = ["secrets", "records", "index", "assets"] as const;
 export type KeyPurpose = (typeof KEY_PURPOSES)[number];
 
@@ -21,11 +20,7 @@ export interface KeyBindingContext {
   keyId: string;
 }
 
-/**
- * The binding context as key/value pairs: the AAD of platform wrapping (canonical JSON) and the
- * KMS encryption context (which shows up in the customer's audit trail, so the names are readable).
- */
-export function keyEncryptionContext(ctx: KeyBindingContext): Record<string, string> {
+function keyEncryptionContext(ctx: KeyBindingContext): Record<string, string> {
   return { "flamingo:org": ctx.orgId, "flamingo:database": ctx.databaseId, "flamingo:key": ctx.keyId };
 }
 
@@ -34,37 +29,18 @@ function contextAad(ctx: KeyBindingContext): Uint8Array<ArrayBuffer> {
   return utf8Bytes(JSON.stringify(entries));
 }
 
-/** Wraps and unwraps data keys. Implementations must bind the wrapped bytes to the context. */
-export interface KeyProvider {
-  readonly provider: KeyProviderId;
-  /** The provider's key (a KMS key ARN), or `null` for the platform key. Never secret. */
-  readonly keyRef: string | null;
-  wrap(dataKey: Uint8Array, ctx: KeyBindingContext): Promise<Uint8Array>;
-  unwrap(wrapped: Uint8Array, ctx: KeyBindingContext): Promise<Uint8Array>;
-}
-
 /** A fresh random data key. */
 export function generateDataKey(): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(new ArrayBuffer(DATA_KEY_BYTES)));
 }
 
-/** The error a provider raises when its key refuses Flamingo (not retryable). */
-export function keyAccessDenied(provider: KeyProviderId, keyRef: string | null, message: string): FlamingoError {
-  return new FlamingoError("ENCRYPTION_KEY_ACCESS_DENIED", message, { details: { provider, keyRef } });
-}
-
-/** The error a provider raises when its key cannot be reached right now (retryable). */
-export function keyUnavailable(provider: KeyProviderId, keyRef: string | null, message: string): FlamingoError {
-  return new FlamingoError("ENCRYPTION_KEY_UNAVAILABLE", message, { details: { provider, keyRef } });
-}
-
 const AES_GCM_IV_BYTES = 12;
 
 /**
- * The default provider: AES-256-GCM under a key-encryption key derived per organization from
- * the deployment's master secret (`SECRETS_KEY`), with the binding context as AAD.
+ * Wraps and unwraps data keys with AES-256-GCM under a key-encryption key derived per organization
+ * from the deployment's master secret (`SECRETS_KEY`), with the binding context as AAD.
  */
-export class PlatformKeyProvider implements KeyProvider {
+export class PlatformKeyProvider {
   readonly provider = "platform" as const;
   readonly keyRef = null;
   readonly #orgId: string;

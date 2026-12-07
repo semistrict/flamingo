@@ -7,7 +7,7 @@ import { setupOrg } from "./encryption-helpers.ts";
 const bigDocument = (i: number) => ({ i, text: `${"é✓".repeat(i + 1)}${String.fromCharCode(0x41 + i).repeat(900_000)}✓` });
 
 describe("checkpoints", () => {
-  it("snapshot a database larger than one SQLite value, sealed in parts, and restore it where no point-in-time history exists", async () => {
+  it("snapshot a database larger than one SQLite value in plain-text parts, and restore it where no point-in-time history exists", async () => {
     const org = await setupOrg("big-checkpoint");
     const { dbStub } = await org.createDatabase("big");
     for (let i = 0; i < 3; i++) await dbStub.createRecord(org.owner, "docs", bigDocument(i), { id: `d${i}` });
@@ -17,16 +17,16 @@ describe("checkpoints", () => {
     const parts = await runInDurableObject(dbStub, (_instance, state) =>
       state.storage.sql
         .exec<{ part: number; kind: string; bytes: number }>(
-          "SELECT part, typeof(data) AS kind, length(data) AS bytes FROM _checkpoint_parts WHERE checkpoint_id = ? ORDER BY part",
+          "SELECT part, typeof(data) AS kind, octet_length(data) AS bytes FROM _checkpoint_parts WHERE checkpoint_id = ? ORDER BY part",
           checkpoint.checkpointId,
         )
         .toArray(),
     );
-    expect(parts.map((p) => p.part)).toEqual([0, 1, 2]);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.map((p) => p.part)).toEqual(parts.map((_, i) => i));
     for (const p of parts) {
-      // Sealed (an envelope BLOB, never plaintext), each well under SQLite's limit.
-      expect(p.kind).toBe("blob");
-      expect(p.bytes).toBeLessThanOrEqual(CHECKPOINT_PART_BYTES + 256);
+      expect(p.kind).toBe("text");
+      expect(p.bytes).toBeLessThanOrEqual(CHECKPOINT_PART_BYTES);
     }
 
     await dbStub.deleteRecord(org.owner, "docs/d1");

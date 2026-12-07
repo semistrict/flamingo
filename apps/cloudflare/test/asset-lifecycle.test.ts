@@ -13,14 +13,13 @@ import {
 } from "@flamingo/protocol";
 import { sha256Hex } from "@flamingo/core";
 import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
-import { ORIGIN, rejection, restartFromStorage, setupOrg, useFakeAws, type DbStub } from "./encryption-helpers.ts";
+import { ORIGIN, rejection, restartFromStorage, setupOrg, type DbStub } from "./encryption-helpers.ts";
 
 /**
  * A file's life after its upload: kept while records reference it, and for the whole restore window
  * after the last one stops (a rollback restores records, not object storage), then collected.
  */
 
-useFakeAws();
 
 type Org = Awaited<ReturnType<typeof setupOrg>>;
 
