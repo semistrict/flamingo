@@ -590,7 +590,7 @@ export const FLAMINGO_COMMANDS = [
     name: "assets_upload",
     title: "Upload or Presign Asset",
     description:
-      "Upload small artifacts (<1 MiB via contentBase64) in one step, or mint a 2-phase presigned R2 PUT URL for larger files.",
+      "Upload small artifacts (<1 MiB via contentBase64) in one step, or (with sizeBytes, up to 5 GiB) mint a 2-phase upload intent for larger files: PUT the file to its uploadUrl with uploadHeaders, or, when it returns `multipart` instead, PUT each part to its url, then POST to multipart.complete.url (the flamingo CLI's `assets put` does this for local files).",
     requiredScopes: ["assets:write"],
     input: z.object({
       databaseId,

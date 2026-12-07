@@ -344,7 +344,7 @@ function Coverage() {
         Still readable: ids, collection names, sizes and timestamps, which indexed values are equal
         (not the values), and in file storage each file&apos;s name (with the organization, database
         and file ids), size, content type and SHA-256 hash. Data from before encryption stays in
-        point-in-time history for 30 days. With your own key, files are limited to 100 MB.{" "}
+        point-in-time history for 30 days.{" "}
         <GuideLink hash="what-someone-who-can-read-the-storage-still-learns">Details</GuideLink>
       </p>
     </section>

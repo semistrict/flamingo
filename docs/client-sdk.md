@@ -1,6 +1,6 @@
 # TypeScript Client SDK (`@flamingo/client`)
 
-`@flamingo/client` is a universal TypeScript SDK (Browser, Node, Bun, Deno, Cloudflare Workers) built on **`capnweb`** object-capability RPC (promise pipelining over HTTP batch), standard `fetch` for `<1 MiB` binary uploads, and `WebSocket` for hibernating LiveQuery.
+`@flamingo/client` is a universal TypeScript SDK (Browser, Node, Bun, Deno, Cloudflare Workers) built on **`capnweb`** object-capability RPC (promise pipelining over HTTP batch), standard `fetch` for binary uploads (`<1 MiB` in one request; larger files through an upload intent, in parts with bounded concurrency and retries when it says so, reading a `File`/`Blob` part by part), and `WebSocket` for hibernating LiveQuery.
 
 ## Client Initialization
 
