@@ -69,6 +69,8 @@ export type SiteDatabaseRpcApi = Pick<
   | "readAssetText"
   | "editAsset"
   | "verifyIdentity"
+  | "listTools"
+  | "callTool"
 > & {
   /** Add the page's console output and errors to the database log, as its viewer (rate-limited). */
   reportLogs(entries: PageLogInput[]): Promise<{ accepted: number; dropped: number }>;

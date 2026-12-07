@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { OAUTH_PRESETS, PAGE_API_METHODS, RESERVED_PROXY_HEADERS, type OAuthPreset } from "./apis.ts";
 import { SecretValueSchema } from "./secrets.ts";
+import { ToolDefinitionSchema } from "./tools.ts";
 import {
   CompositeIndexSpecSchema,
   DatabaseTemplateInputSchema,
@@ -14,8 +15,8 @@ import {
  *
  * Captures all developer-/agent-configured aspects of a database in a portable,
  * Git-friendly JSONC manifest alongside plain-text Security Rules (`flamingo.rules`),
- * hosted site files (`pages/`), outside API declarations (`apis/*.jsonc`), and
- * optional bootstrap seed records (`seed.jsonc`).
+ * hosted site files (`pages/`), outside API declarations (`apis/*.jsonc`), database tools
+ * (`tools/<name>.js` + `tools/<name>.jsonc`), and optional bootstrap seed records (`seed.jsonc`).
  */
 
 export const PROJECT_MANIFEST_FILENAME = "flamingo.jsonc";
@@ -23,6 +24,8 @@ export const PROJECT_MANIFEST_FILENAMES = ["flamingo.jsonc", "flamingo.json"] as
 export const DEFAULT_RULES_FILENAME = "flamingo.rules";
 export const DEFAULT_PAGES_DIR = "pages";
 export const DEFAULT_APIS_DIR = "apis";
+/** Database tools (`flamingo:tools`): `<name>.js` (the source) next to `<name>.jsonc` (the rest of its definition). */
+export const DEFAULT_TOOLS_DIR = "tools";
 export const DEFAULT_SEED_FILENAMES = ["seed.jsonc", "seed.json"] as const;
 
 /* ----------------------------- JSONC Parser ----------------------------- */
@@ -208,6 +211,10 @@ export const ProjectApiAuthSchema = z.discriminatedUnion("type", [
 ]);
 export type ProjectApiAuth = z.infer<typeof ProjectApiAuthSchema>;
 
+/** A tool's `<name>.jsonc` in a project: its definition without the source (that is `<name>.js`). */
+export const ProjectToolSpecSchema = ToolDefinitionSchema.omit({ source: true });
+export type ProjectToolSpec = z.input<typeof ProjectToolSpecSchema>;
+
 export const ProjectApiSpecSchema = z
   .object({
     name: z.string().min(1).max(120).optional(),
@@ -296,6 +303,8 @@ export const DatabaseProjectManifestSchema = z
      * files (default `"apis"` if present), or an inline map `{ "<id>": { ... } }`.
      */
     apis: z.union([z.string().min(1), z.record(z.string().min(1), ProjectApiSpecSchema)]).optional(),
+    /** Directory of database tools (`flamingo:tools`): `<name>.js` + `<name>.jsonc` pairs (default `"tools"` if present). */
+    tools: z.string().min(1).optional(),
     /** Optional template sharing metadata (set `null` to explicitly unpublish). */
     template: DatabaseTemplateInputSchema.nullable().optional(),
     /** Relative path to initial seed records (only applied when `--seed` is passed). */

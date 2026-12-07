@@ -85,9 +85,24 @@ Purpose subkeys: secrets · records (content columns) · index (keyed hashes) ·
 
 ## Runtime-Agnostic Adapter Seams (`@flamingo/core`)
 
-All business logic lives in `@flamingo/core` behind four narrow interfaces so a future self-hosted Node + Postgres (+ optional Redis) runtime (`apps/server-node`) reuses the exact same engine:
+All business logic lives in `@flamingo/core` behind five narrow interfaces so a future self-hosted Node + Postgres (+ optional Redis) runtime (`apps/server-node`) reuses the exact same engine:
 
 - `StorageAdapter`: Transactional document/index/ref/asset/idempotency store (DO SQLite in v1; Postgres RLS + JSONB later).
 - `RealtimeBus`: Mutation fan-out (`(before, after)` envelopes) to LiveQuery matchers (in-DO hibernating WS hub in v1; `EventEmitter` / Postgres `LISTEN/NOTIFY` / optional Redis Pub/Sub later).
 - `AssetStore`: `head()`, `get()` (range and conditional), `put()`, `create()`, `delete()` and multipart uploads (`createMultipartUpload()`, `uploadPart()` with the object's key on every part, `completeMultipartUpload()`, `abortMultipartUpload()`) of a `StoredObjectRef`, whose `encryption` (the object's customer-supplied key; explicitly `null` only to read a legacy plaintext object) every call must state. It hands out no URL to storage: objects are served through the runtime (R2 binding in v1; S3/MinIO with SSE-C later).
 - `MeterSink`: Durable batch ingestion of `UsageEvent[]` (`DatabaseDO → OrgDO` RPC in v1; Postgres/Stripe/OpenMeter/Lago later).
+- `ToolRuntime` (`packages/core/src/tools/runtime.ts`): loads a database tool's ES module in a sandbox and calls its default export with `(input, ctx)`, where every `ctx` method calls a per-call `ToolHost` (Dynamic Worker Loader isolates in v1, `apps/cloudflare/src/tools/`; another isolate sandbox later). See [Database Tools](#database-tools-flamingotools).
+
+## Database Tools (`flamingo:tools`)
+
+A tool is a document in its database's reserved `flamingo:tools` collection (description, kind, input/output JSON Schemas, visibility, one ES module of source), so it is encrypted, versioned, checkpointed, copied with templates and audited like any document. Writes to the collection need an owner or developer, and `DatabaseDO.prepareDocumentWrite` re-validates the definition and loads the source once (`ToolRuntime.check`) before saving.
+
+Running a tool never happens inside `DatabaseDO`: a DO is single-threaded and no transaction may stay open across RPC. The Worker runs it (`databaseToolRunner`, `apps/cloudflare/src/tools/service.ts`) with `ToolRunner` (`@flamingo/core`):
+
+1. `DatabaseDO.prepareToolCall` authorizes the call (the tool exists and is public unless a tool calls it, `allow invoke` admits the caller, the credential has `data:read` for queries or `data:write` otherwise, quota remains), counts one `tool.call`, and returns the definition and the hydrated caller.
+2. The runner checks the input against the tool's schema and loads the module in an isolate of its own: `LOADER.get("flamingo-tool:<org>/<db>:<sha256(source, limits)>")`, with `globalOutbound: null`, no bindings, `disallow_importable_env` and a CPU limit, so isolates are reused per tool version within one database and never shared across databases. The harness (`harness.js`) builds `ctx` from a per-call `RpcTarget` passed as an argument, so one cached isolate serves every caller and `ctx` dies with the call (it stops working when the call returns or times out).
+3. Every `ctx.db` call is an ordinary `DatabaseDO` RPC as the caller with `toolId` set, so Security Rules judge it (`request.auth.token.flamingo.tool`). Tools never write `flamingo:*` or `ext:*`. Actions reach outside APIs only through `callInstalledApi` (`flamingo:apis`).
+4. Kinds decide the access (`packages/core/src/tools/access.ts`): a query reads; an action reads and writes directly; a mutation reads (each document's version, each query's page are remembered) and stages its writes in a `MutationSession`. When it returns, the session commits one batch: an `assert` / `assertQuery` precondition for everything read, then the writes, each operation tagged with the tool that made it (`actingTools`, so nested tools' writes are judged as themselves). `DatabaseDO.batch` checks the preconditions inside the commit's `transactionSync()`, against the state before the batch, so the writes apply only if nothing read changed; on `VERSION_CONFLICT` the runner runs the mutation again (it has no other side effects, which is why it may not fetch), up to 5 times. This is optimistic concurrency with validation at commit, without holding a transaction open across the tool's awaits.
+5. Console output and failures go to the database log (`source: 'tool'`).
+
+`tools_run` code is an unnamed action in an uncached isolate (`LOADER.load`), acting as its caller.

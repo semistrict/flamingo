@@ -4,12 +4,15 @@ import {
   MAX_QUERY_SCAN_DOCUMENTS,
   matchPathTemplate,
   normalizePath,
+  parseCollectionPath,
+  parseDocumentPath,
   type IndexedFieldsSpec,
+  type QueryRequest,
   type QueryWhere,
   type RulesDiagnostic,
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
-import { getDataFieldValue, isSystemQueryField, normalizeComparable } from "./query.ts";
+import { getDataFieldValue, isSystemQueryField, matchesSubtreePrefix, normalizeComparable } from "./query.ts";
 import type { QuerySpan } from "./rules/engine.ts";
 
 /**
@@ -132,6 +135,29 @@ export function indexedFieldsDiagnostics(
 
 /** Every document a query can match: one collection, a collection group, or a subtree. */
 export type QueryScope = { kind: "collection"; collectionPath: string } | QuerySpan;
+
+/** The scope of a query: its collection, collection group (`collectionGroup`), or subtree (`recursive`). */
+export function queryScopeOf(req: Pick<QueryRequest, "collection" | "collectionGroup" | "recursive">): QueryScope {
+  if (req.recursive && req.collectionGroup) {
+    throw new FlamingoError("INVALID_QUERY", "Cannot combine 'recursive: true' and 'collectionGroup: true' in the same query.");
+  }
+  if (req.recursive) return { kind: "subtree", prefix: req.collection.replace(/^\/+|\/+$/g, "") || "*" };
+  if (req.collectionGroup) return { kind: "group", collectionId: req.collection };
+  return { kind: "collection", collectionPath: parseCollectionPath(req.collection).collectionPath };
+}
+
+/** Whether a query of `scope` can match the document at `docPath`. */
+export function queryScopeCoversDocument(scope: QueryScope, docPath: string): boolean {
+  const { collectionPath, collectionName, documentPath } = parseDocumentPath(docPath);
+  switch (scope.kind) {
+    case "collection":
+      return scope.collectionPath === collectionPath;
+    case "group":
+      return scope.collectionId === collectionName;
+    case "subtree":
+      return matchesSubtreePrefix(scope.prefix, documentPath);
+  }
+}
 
 /** A path segment no literal of `template` equals: it matches only the template's wildcards. */
 function probeSegment(template: string): string {

@@ -1,3 +1,13 @@
+import type { AuthContext } from "./types.ts";
+
+/**
+ * Whether a caller's credential carries `scope` (`*` carries every scope). Session viewers hold
+ * `*`; a restricted token stays restricted whatever its principal's roles.
+ */
+export function hasScope(auth: Pick<AuthContext, "scopes">, scope: string): boolean {
+  return auth.scopes.includes("*") || auth.scopes.includes(scope);
+}
+
 /** The scopes every organization member's credentials may carry (MCP tools, OAuth clients, API keys). */
 export const FLAMINGO_MCP_SCOPES = [
   "org:read",

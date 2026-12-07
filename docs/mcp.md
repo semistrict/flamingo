@@ -12,9 +12,9 @@ All `/mcp` clients — both interactive coding agents (Claude Code, Cursor, Code
 - **Scopes:** `org:read`, `org:manage`, `db:manage`, `rules:read`, `rules:write`, `data:read`, `data:write`, `assets:write`, `sessions:write`, `billing:read`.
 - Tool visibility is filtered dynamically per request via `getMcpAuthContext()` so agents only see tools their OAuth scopes permit.
 
-## Progressive-Disclosure Tool Catalog (18 Tools)
+## Progressive-Disclosure Tool Catalog (21 Tools)
 
-Flamingo avoids 1:1 REST wrapping. It exposes **18 cohesive, resource-oriented tools** with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), keeping hot-path data/preview tools dedicated and separating read-only inspection from write/management mutations. Start with `org_inspect` before calling deeper database or rule tools.
+Flamingo avoids 1:1 REST wrapping. It exposes **21 cohesive, resource-oriented tools** with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), keeping hot-path data/preview tools dedicated and separating read-only inspection from write/management mutations. Start with `org_inspect` before calling deeper database or rule tools.
 
 ### 1. Organization & Database Control Plane
 | Tool | Annotations | Purpose |
@@ -35,8 +35,8 @@ Flamingo avoids 1:1 REST wrapping. It exposes **18 cohesive, resource-oriented t
 | :--- | :--- | :--- |
 | `records_query` | `readOnly` | Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree (`default limit: 25`, `max: 100`, optional `explain: true`). `data:read`. |
 | `records_watch` | `readOnly` | Long-poll a collection, collection-group (`collectionGroup: true`), or recursive subtree (`recursive: true`) for up to 30s (`timeoutMs`) with gapless `afterSeq` resume. `data:read`. |
-| `records_mutate` | `destructive: true, idempotent` | Single or atomic batch (`<= 100`) `create` / `update` / `delete` supporting `$inc`, `$addUnique`, `$remove`, `$asset`, `$ref`, `ifVersion`, and `idempotencyKey`. `data:write`. |
-| `logs_read` | `readOnly` | Owners/developers read (`mode: 'query'`, default, newest first) or long-poll (`mode: 'watch'`, oldest first, `afterSeq`, up to 30s) the database's log in `DatabaseDO` `_logs` (`page`, `request`, `api`; kept 7 days / 10,000 entries). `data:read`. |
+| `records_mutate` | `destructive: true, idempotent` | Single or atomic batch (`<= 100`) `create` / `update` / `delete` supporting `$inc`, `$addUnique`, `$remove`, `$asset`, `$ref`, `ifVersion`, and `idempotencyKey`, plus up to 100 `assert` / `assertQuery` preconditions checked first against the pre-batch state (see [data-model.md](data-model.md)). `data:write`. |
+| `logs_read` | `readOnly` | Owners/developers read (`mode: 'query'`, default, newest first) or long-poll (`mode: 'watch'`, oldest first, `afterSeq`, up to 30s) the database's log in `DatabaseDO` `_logs` (`page`, `request`, `api`, `tool`; kept 7 days / 10,000 entries). `data:read`. |
 | `sessions_manage` | `destructive: false, idempotent` | Create, inspect, close, or add/remove human participants (`0..N`) on a first-class `AgentSession` (`ses_...`). `sessions:write`. |
 
 ### 4. Assets, Hosted Sites, Outside APIs, Extensions & Docs
@@ -49,6 +49,15 @@ Flamingo avoids 1:1 REST wrapping. It exposes **18 cohesive, resource-oriented t
 | `apis_fetch` | `openWorld` | Send an HTTP request to an installed outside API as yourself (Flamingo attaches the credential). `data:write`. |
 | `extensions_manage` | `idempotent` | Manage site extensions (`ext:<id>`) by `action`: `list` (`org:read` or `data:read`), `install` (`db:manage`; org admin for `scope: 'org'`), or `remove` (`db:manage`). |
 | `docs_get` | `readOnly` | Fetch any Flamingo agent Markdown doc by slug directly over MCP when offline from `/llms.txt`. |
+
+### 5. Database Tools (`flamingo:tools`)
+| Tool | Annotations | Purpose |
+| :--- | :--- | :--- |
+| `tools_manage` | `destructive: true, idempotent` | Manage a database's tools by `action`: `list` / `get` (`data:read`; `list` returns only tools `allow invoke` admits, `get` the whole definition with `source`), `install` / `remove` (`db:manage`; the `DatabaseDO` re-validates the definition and loads the source in an isolate before saving). |
+| `tools_call` | `destructive: true, openWorld` | Call a tool as the caller (`name`, `args`) through `ToolRunner` (`@flamingo/core`): input/output schemas, kind-specific `ctx`, mutation commit with preconditions and retries. `data:read` for query tools, `data:write` otherwise (checked by `DatabaseDO.prepareToolCall`). |
+| `tools_run` | `destructive: true, openWorld` | Run ad-hoc JavaScript (`code`, the body of `async (input, ctx) => …`) as an unnamed action in a fresh, uncached isolate. `data:write`. |
+
+Tools are not registered as MCP tools of their own: `/mcp` is organization-wide, so a database's tools are reached through `tools_manage({ action: 'list' })` (names, kinds, input JSON Schemas) and `tools_call`, keeping the tool list constant whatever the databases hold.
 
 ## One Command Catalog, Two Entrypoints
 

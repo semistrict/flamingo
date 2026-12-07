@@ -111,12 +111,13 @@ describe("@flamingo/protocol", () => {
       segments: ["flamingo:pages", "pg_1"],
     });
     expect(() => parseCollectionPath("flamingo:secrets")).toThrow(
-      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis).",
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis, flamingo:tools).",
     );
     expect(() => parseCollectionPath("users/u1/flamingo:pages")).toThrow(
-      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis).",
+      "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages, flamingo:apis, flamingo:tools).",
     );
     expect(parseCollectionPath("flamingo:apis").collectionPath).toBe("flamingo:apis");
+    expect(parseCollectionPath("flamingo:tools").collectionPath).toBe("flamingo:tools");
     expect(parseCollectionPath("ext:comments").collectionPath).toBe("ext:comments");
     expect(parseDocumentPath("ext:comments/thr_1/replies/rep_1").collectionPath).toBe(
       "ext:comments/thr_1/replies",

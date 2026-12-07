@@ -7,7 +7,9 @@ import { lintPageHtml, sha256Hex } from "@flamingo/core";
 import {
   FlamingoError,
   parseJsonc,
+  parseToolDefinition,
   RESERVED_PAGES_COLLECTION,
+  RESERVED_TOOLS_COLLECTION,
   type ActiveRulesBundle,
   type DatabaseTemplateInfo,
   type InstalledExtensionRecord,
@@ -302,6 +304,36 @@ function makeMockBackend() {
       const sha = await sha256Hex(bytes);
       db.assets.set(assetId, { bytes: new Uint8Array(bytes), mimeType: input.mimeType, sha256: sha });
       return { assetId, status: "staged_verified", sizeBytes: bytes.byteLength, sha256: sha };
+    },
+    toolsInstall: async (_auth, input) => {
+      const db = getDb(input.databaseId);
+      db.calls.push(`tools_install:${input.name}`);
+      const path = `${RESERVED_TOOLS_COLLECTION}/${input.name}`;
+      const prev = db.records.get(path);
+      db.records.set(path, {
+        id: input.name,
+        path,
+        collection: RESERVED_TOOLS_COLLECTION,
+        version: (prev?.version ?? 0) + 1,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        ownerId: "usr_owner",
+        sessionId: null,
+        createdBy: null,
+        updatedBy: null,
+        data: parseToolDefinition(input.name, input.tool),
+      });
+      return { name: input.name, path };
+    },
+    toolsCall: async (_auth, input) => {
+      getDb(input.databaseId).calls.push(`tools_call:${input.name}:${JSON.stringify(input.input)}`);
+      return { result: 2 };
+    },
+    toolsRemove: async (_auth, input) => {
+      const db = getDb(input.databaseId);
+      db.calls.push(`tools_remove:${input.name}`);
+      db.records.delete(`${RESERVED_TOOLS_COLLECTION}/${input.name}`);
+      return { deleted: true, path: `${RESERVED_TOOLS_COLLECTION}/${input.name}` };
     },
     recordsQuery: async (_auth, input) => {
       const db = getDb(input.databaseId);
@@ -660,6 +692,74 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(pruned.code).toBe(0);
     expect(JSON.parse(pruned.stdout).apis.removed).toEqual(["weather"]);
     expect(mock.dbs.get("db_created_1")!.apis.size).toBe(0);
+  });
+
+  it("syncs tools/<name>.js + <name>.jsonc pairs, installing only what changed, pruning, and pulling them back", async () => {
+    const mock = makeMockBackend();
+    const projectDir = join(tmpDir, "tools-app");
+    await mkdir(join(projectDir, "tools"), { recursive: true });
+    await writeFile(join(projectDir, "flamingo.jsonc"), `{ "schemaVersion": 1, "name": "tools-app" }\n`);
+    const source = "export default async (input, ctx) => (await ctx.db.query({ collection: 'tasks' })).records.length;\n";
+    await writeFile(join(projectDir, "tools", "count.js"), source);
+    await writeFile(
+      join(projectDir, "tools", "count.jsonc"),
+      `// Counts tasks.\n{ "description": "Count tasks.", "kind": "query", }\n`,
+    );
+
+    const dry = await run(["sync", projectDir, "--create", "--dry-run"], { transport: mock.transport, fetch: mock.mockFetch });
+    expect(dry.code).toBe(0);
+    expect(JSON.parse(dry.stdout).tools).toEqual({ count: 1, names: ["count"] });
+
+    const created = await run(["sync", projectDir, "--create"], { transport: mock.transport, fetch: mock.mockFetch });
+    expect(created.code).toBe(0);
+    const databaseId = JSON.parse(created.stdout).databaseId as string;
+    expect(JSON.parse(created.stdout).tools).toEqual({ installed: ["count"], unchanged: [], removed: [] });
+    const db = mock.dbs.get(databaseId)!;
+    expect(db.records.get("flamingo:tools/count")!.data).toEqual({
+      description: "Count tasks.",
+      kind: "query",
+      input: { type: "object" },
+      visibility: "public",
+      source,
+    });
+
+    const again = await run(["sync"], { cwd: projectDir, transport: mock.transport, fetch: mock.mockFetch });
+    expect(JSON.parse(again.stdout).tools).toEqual({ installed: [], unchanged: ["count"], removed: [] });
+
+    await writeFile(join(projectDir, "tools", "count.js"), source.replace("tasks", "todos"));
+    for (const name of ["stale", "constructor"]) {
+      db.records.set(`flamingo:tools/${name}`, { ...db.records.get("flamingo:tools/count")!, id: name, path: `flamingo:tools/${name}` });
+    }
+    const pruned = await run(["sync", "--prune"], { cwd: projectDir, transport: mock.transport, fetch: mock.mockFetch });
+    expect(JSON.parse(pruned.stdout).tools).toEqual({ installed: ["count"], unchanged: [], removed: ["constructor", "stale"] });
+    expect(db.records.has("flamingo:tools/stale") || db.records.has("flamingo:tools/constructor")).toBe(false);
+
+    const pulledDir = join(tmpDir, "tools-pulled");
+    const pulled = await run(["pull", pulledDir, "--db", databaseId, "--no-link"], { transport: mock.transport, fetch: mock.mockFetch });
+    expect(pulled.code).toBe(0);
+    expect(JSON.parse(pulled.stdout).toolsPulled).toEqual(["count"]);
+    expect(await readFile(join(pulledDir, "tools", "count.js"), "utf8")).toBe(source.replace("tasks", "todos"));
+    expect(parseJsonc(await readFile(join(pulledDir, "tools", "count.jsonc"), "utf8"), "count.jsonc")).toEqual({
+      description: "Count tasks.",
+      kind: "query",
+      input: { type: "object" },
+      visibility: "public",
+    });
+    expect((parseJsonc(await readFile(join(pulledDir, "flamingo.jsonc"), "utf8"), "flamingo.jsonc") as { tools?: string }).tools).toBe("tools");
+
+    const called = await run(["tools", "call", "--db", databaseId, "--name", "count", "--args", '{"status":"open"}'], {
+      transport: mock.transport,
+      fetch: mock.mockFetch,
+    });
+    expect(called.code).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual({ result: 2 });
+    expect(db.calls).toContain('tools_call:count:{"status":"open"}');
+
+    // A tool needs both files.
+    await rm(join(projectDir, "tools", "count.jsonc"));
+    const broken = await run(["sync", "--dry-run"], { cwd: projectDir, transport: mock.transport, fetch: mock.mockFetch });
+    expect(broken.code).not.toBe(0);
+    expect(broken.stderr).toContain("Tool 'count' in 'tools/' has no count.jsonc");
   });
 
   it("rejects invalid HTML on `sync` and `pages push` by default, and allows `--no-lint` / `pages.lint: false` override", async () => {

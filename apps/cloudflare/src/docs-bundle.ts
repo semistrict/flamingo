@@ -16,6 +16,7 @@ import clientSdkMd from "./docs/client-sdk.md?raw";
 import errorsMd from "./docs/errors.md?raw";
 import templatesMd from "./docs/templates.md?raw";
 import pageApisMd from "./docs/page-apis.md?raw";
+import toolsMd from "./docs/tools.md?raw";
 import cliMd from "./docs/cli.md?raw";
 import privacyMd from "./docs/privacy.md?raw";
 
@@ -115,6 +116,14 @@ export const DOC_PAGES: readonly DocPage[] = [
     description:
       "Let pages call GitHub, Slack, Google or any API with site.fetch(): install keys as write-only $secret values, or let Flamingo run OAuth for each viewer.",
     markdown: pageApisMd,
+  },
+  {
+    slug: "tools",
+    title: "Database Tools (flamingo:tools)",
+    section: "Core Building Blocks",
+    description:
+      "Server-side functions per database that agents, pages and clients call by name: queries, consistent mutations, and actions that call outside APIs, each in its own isolate, acting as the caller.",
+    markdown: toolsMd,
   },
   {
     slug: "data-model",

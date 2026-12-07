@@ -7,12 +7,15 @@ import {
   MAX_PROXY_ASSET_BYTES,
   MAX_QUERY_LIMIT,
   RESERVED_APIS_COLLECTION,
+  RESERVED_TOOLS_COLLECTION,
+  parseToolDefinition,
   resolveOrgTheme,
   type AuditSource,
   type AuthContext,
   type OrgThemeRecord,
   type QueryResponse,
   type RecordEnvelope,
+  type ToolInfo,
 } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
@@ -38,6 +41,7 @@ import { PreviewBrowserService } from "./sites/browser-session.ts";
 import { previewPage } from "./sites/preview.ts";
 import { workloadIssuer } from "./workload-identity.ts";
 import { secretRequestUrl } from "./sites/secret-requests.ts";
+import { databaseToolRunner } from "./tools/service.ts";
 
 const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
 
@@ -347,6 +351,53 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       );
       const { text, truncated } = await readBoundedText(res, MAX_API_FETCH_BODY_BYTES);
       return { status: res.status, headers: Object.fromEntries(res.headers), body: text, truncated };
+    },
+    toolsList: async (auth, input) => ({
+      tools: (await dbStub(auth, input.databaseId).listTools(auth)) as ToolInfo[],
+    }),
+    toolsGet: async (auth, input) => {
+      const record = (await dbStub(auth, input.databaseId).getRecord(
+        auth,
+        `${RESERVED_TOOLS_COLLECTION}/${input.name}`,
+      )) as RecordEnvelope | null;
+      if (!record) {
+        throw new FlamingoError("NOT_FOUND", `This database has no tool '${input.name}'.`, {
+          hint: "List the tools you may call with tools_manage({ action: 'list' }).",
+        });
+      }
+      return { name: record.id, path: record.path, version: record.version, updatedAt: record.updatedAt, tool: record.data };
+    },
+    toolsInstall: async (auth, input) => {
+      const db = dbStub(auth, input.databaseId);
+      const path = `${RESERVED_TOOLS_COLLECTION}/${input.name}`;
+      // Store the definition complete (defaults filled in), whichever entrypoint sent it.
+      const data: Record<string, unknown> = parseToolDefinition(input.name, input.tool);
+      const existing = (await db.getRecord(auth, path)) as RecordEnvelope | null;
+      const record = (existing
+        ? await db.updateRecord(auth, path, {
+            // Replace the definition: drop fields the new one omits (e.g. a removed output schema).
+            ...Object.fromEntries(Object.keys(existing.data).map((k) => [k, { $unset: true }])),
+            ...data,
+          })
+        : await db.createRecord(auth, RESERVED_TOOLS_COLLECTION, data, { id: input.name })) as RecordEnvelope;
+      return {
+        name: record.id,
+        path: record.path,
+        version: record.version,
+        next: `Call it with tools_call({ databaseId: "${input.databaseId}", name: "${record.id}", input: { ... } }); let others call it with \`allow invoke\` on /flamingo:tools/${record.id} in Security Rules.`,
+      };
+    },
+    toolsRemove: async (auth, input) => {
+      const res = await dbStub(auth, input.databaseId).deleteRecord(auth, `${RESERVED_TOOLS_COLLECTION}/${input.name}`);
+      return { deleted: res.deleted, path: res.path };
+    },
+    toolsCall: (auth, input) => {
+      assertDatabaseGrant(auth, input.databaseId);
+      return databaseToolRunner(env, origin, { orgId: auth.orgId, databaseId: input.databaseId }).call(auth, input.name, input.input);
+    },
+    toolsRun: (auth, input) => {
+      assertDatabaseGrant(auth, input.databaseId);
+      return databaseToolRunner(env, origin, { orgId: auth.orgId, databaseId: input.databaseId }).run(auth, input.code, input.input);
     },
     secretsRequest: async (auth, input) => {
       const request = await dbStub(auth, input.databaseId).createSecretRequest(auth, {

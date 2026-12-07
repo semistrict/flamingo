@@ -32,7 +32,7 @@ See [Auth, Permissions & Security Rules](auth-and-permissions.md) for the defaul
 
 ### The `flamingo:` Namespace
 
-`flamingo:pages` lives in the reserved `flamingo:` namespace, which holds Flamingo's built-in top-level collections (`flamingo:pages`, and [`flamingo:apis`](page-apis.md) for outside APIs). Writing to any other `flamingo:` collection, or to a nested `flamingo:pages`, fails with `INVALID_QUERY`. Your own collections can use any other namespace (see [Data, Nested Collections & Queries](data-model.md)).
+`flamingo:pages` lives in the reserved `flamingo:` namespace, which holds Flamingo's built-in top-level collections (`flamingo:pages`, [`flamingo:apis`](page-apis.md) for outside APIs, and [`flamingo:tools`](tools.md) for database tools). Writing to any other `flamingo:` collection, or to a nested `flamingo:pages`, fails with `INVALID_QUERY`. Your own collections can use any other namespace (see [Data, Nested Collections & Queries](data-model.md)).
 
 ## How an Agent Publishes & Iterates on a Site
 
@@ -173,6 +173,8 @@ Every HTML page in `flamingo:pages` automatically receives a `<style id="flaming
 ### 7. Call Outside APIs
 
 Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fetch()`. A database owner installs each API in `flamingo:apis` with its credential, which pages never see; Flamingo can also run OAuth sign-in for each viewer. See [Outside APIs for Pages](page-apis.md).
+
+Pages call the database's [tools](tools.md) with `db.tools.call(name, input)`, as their viewer: use one when viewers should be able to do something they may not do directly (vote once, place an order), granting it in Security Rules with `request.auth.token.flamingo.tool`.
 
 ```ts
 const res = await site.fetch("https://api.github.com/user/repos");

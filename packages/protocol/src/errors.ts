@@ -24,6 +24,8 @@ export const ERROR_CODES = [
   "STORAGE_LIMIT_EXCEEDED",
   "API_NOT_CONNECTED",
   "UPSTREAM_UNAVAILABLE",
+  "TOOL_ERROR",
+  "TOOL_TIMEOUT",
   "ENCRYPTION_KEY_UNAVAILABLE",
   "ENCRYPTION_KEY_ACCESS_DENIED",
   "INTERNAL_ERROR",
@@ -162,6 +164,18 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     status: 502,
     retryable: true,
     defaultHint: "The outside API could not be reached; retry with backoff.",
+  },
+  TOOL_ERROR: {
+    status: 422,
+    retryable: false,
+    defaultHint:
+      "The tool's own code threw: read details.tool, details.stack and details.logs (or logs_read({ sources: ['tool'] })), fix the input or the tool's source (tools_manage({ action: 'get' })), and retry.",
+  },
+  TOOL_TIMEOUT: {
+    status: 504,
+    retryable: true,
+    defaultHint:
+      "The tool did not finish within details.timeoutMs (or used up its CPU time). Make it do less per call (narrower queries, fewer outside API calls), or split the work across calls.",
   },
   ENCRYPTION_KEY_UNAVAILABLE: {
     status: 503,

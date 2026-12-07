@@ -54,6 +54,7 @@ Every stored document is returned wrapped in a standard envelope:
 ```
 
 - `version` increments on every write. Pass `ifVersion` on `update` or `delete` for optimistic concurrency control (`VERSION_CONFLICT` on mismatch).
+- A batch can also carry preconditions, checked first against the database as it was before the batch (`VERSION_CONFLICT` fails the whole batch): `{ "op": "assert", "path": "seats/s1", "version": 3 }` (`"version": null`: the document must not exist) and `{ "op": "assertQuery", "query": { ... }, "records": [{ "path", "version" }], "nextCursor": null }` (the query must still return exactly that page; with `nextCursor`, also the same `nextCursor`, `null` meaning no more matches follow). Read what you depend on, then write it together with preconditions for those reads: up to 100 writes and 100 preconditions per batch. A precondition is a read, so the caller must be allowed to read what it checks.
 - `ownerId` (the creator) and `sessionId` are set by Flamingo and cannot be forged; your Security Rules see them as `resource.flamingo.owner_id` and `resource.flamingo.session_id`.
 - User fields always live inside `data` (max 1 MiB per document). Top-level envelope keys (`id`, `path`, `collection`, `version`, `createdAt`, `updatedAt`, `ownerId`, `sessionId`, `createdBy`, `updatedBy`, `data`) are reserved for Flamingo metadata — read user fields from `record.data` rather than flattening `{ ...record, ...record.data }` so user fields never collide with envelope keys like `updatedBy`.
 

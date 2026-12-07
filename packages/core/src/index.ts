@@ -13,3 +13,4 @@ export * from "./keys.ts";
 export * from "./aws-kms.ts";
 export * from "./html-lint.ts";
 export * from "./tar.ts";
+export * from "./tools/index.ts";

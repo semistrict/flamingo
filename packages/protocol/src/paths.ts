@@ -14,10 +14,17 @@ export const RESERVED_PAGES_COLLECTION = `${RESERVED_NAMESPACE}:pages`;
 /** Built-in collection of outside APIs (host -> credential mappings) that hosted pages may call. */
 export const RESERVED_APIS_COLLECTION = `${RESERVED_NAMESPACE}:apis`;
 
+/**
+ * Built-in collection of database tools: server-side functions (source, kind, input schema) that
+ * agents, pages and clients call by name, each run in an isolate of its own as its caller.
+ */
+export const RESERVED_TOOLS_COLLECTION = `${RESERVED_NAMESPACE}:tools`;
+
 /** Built-in collections of the reserved namespace; they only exist at the top level. */
 const RESERVED_COLLECTIONS: ReadonlySet<string> = new Set([
   RESERVED_PAGES_COLLECTION,
   RESERVED_APIS_COLLECTION,
+  RESERVED_TOOLS_COLLECTION,
 ]);
 
 /** Whether a collection or document path lives in the reserved `flamingo:` namespace. */

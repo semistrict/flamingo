@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { newHttpBatchRpcResponse, RpcTarget } from "capnweb";
-import type { AssetIntentRequest } from "@flamingo/protocol";
+import type { AssetIntentRequest, BatchOperation } from "@flamingo/protocol";
 import { createFakeUploadServer } from "@flamingo/protocol/testing";
 import { Asset, createClient, op, ref } from "./index.ts";
 
@@ -12,6 +12,21 @@ class FakeDbTarget extends RpcTarget {
   async createAssetIntent(req: AssetIntentRequest) {
     if (!this.uploads) throw new Error("no upload server");
     return this.uploads.multipartIntent(req.sizeBytes);
+  }
+
+  readonly batches: BatchOperation[][] = [];
+
+  async listTools() {
+    return [{ name: "greet", description: "Greet.", kind: "query", visibility: "public", input: { type: "object" } }];
+  }
+
+  async callTool(name: string, input: Record<string, unknown>) {
+    return { result: `${name}: hello ${String(input.to)}`, logs: [{ level: "info", message: "greeted" }] };
+  }
+
+  async batch(operations: BatchOperation[]) {
+    this.batches.push(operations);
+    return { results: operations.map((op) => (op.op === "assert" ? { asserted: true, path: op.path } : { deleted: true })) };
   }
 
   async create(collection: string, data: Record<string, unknown>) {
@@ -260,5 +275,35 @@ describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
     expect(errors[0]!.details.skipped).toBe(99);
     expect(errors[0]!.details.reason).toBe("backlog_expired");
     unsub2();
+  });
+
+  it("calls database tools by name and sends batch preconditions as they are", async () => {
+    const target = new FakeDbTarget();
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const org = new (class extends RpcTarget {
+        async database() {
+          return target;
+        }
+      })();
+      const root = new (class extends RpcTarget {
+        async authenticate() {
+          return org;
+        }
+      })();
+      return newHttpBatchRpcResponse(req, root);
+    }) as typeof globalThis.fetch;
+    vi.stubGlobal("fetch", fetch);
+    const db = createClient({ url: "https://api.flamingo.dev", orgId: "org_1", databaseId: "db_1", getToken: () => "t", fetch, cache: false });
+
+    await expect(db.tools.list()).resolves.toMatchObject([{ name: "greet", kind: "query" }]);
+    await expect(db.tools.call<string>("greet", { to: "Ada" })).resolves.toBe("greet: hello Ada");
+
+    const res = await db.batch([
+      { op: "assert", path: "seats/s1", version: 3 },
+      { op: "delete", path: "holds/h1" },
+    ]);
+    expect(res.results[0]).toEqual({ asserted: true, path: "seats/s1" });
+    expect(target.batches[0]!.map((op) => op.op)).toEqual(["assert", "delete"]);
   });
 });
