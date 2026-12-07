@@ -62,6 +62,6 @@ Flamingo tracks usage per organization, database, principal, and session across:
 - `asset.ingress_bytes`, `asset.storage_byte_hours`, `asset.egress_ops`
 - `mcp.tool_call`
 - `api.call` (requests to outside APIs installed in `flamingo:apis`)
-- `code.execute` (`code_execute` runs) and `binding.call` (stored binding method calls)
+- `code.execute` (`code_execute` runs) and `binding.open` (stored binding instances a run starts)
 
 Query responses include an `ops` summary (`{ read, write, delete, quotaRemaining }`), and you can inspect period totals at any time via `usageReport()` in the SDK or `org_inspect({ section: "usage" })` over MCP.

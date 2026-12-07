@@ -87,12 +87,16 @@ const stripPos = (value: unknown): unknown =>
 
 /* ----------------------------- Parser & JSON AST ----------------------------- */
 
-describe("request.auth.token.flamingo.binding", () => {
-  it("names the stored binding acting for the caller (null otherwise)", () => {
-    const viaBinding = { ...member("usr_alice"), bindingId: "Votes" };
-    expect(check(`request.auth.token.flamingo.binding == "Votes"`, { auth: viaBinding })).toBe(true);
-    expect(check(`request.auth.token.flamingo.binding == "Votes"`)).toBe(false);
-    expect(check(`request.auth.token.flamingo.binding == null`)).toBe(true);
+describe("stored bindings", () => {
+  it("bypass rules: a binding is trusted server code, like a service key", () => {
+    const rules = rulesFor(`match /{document=**} { allow read, write: if false; }`);
+    const input = { method: "update" as const, path: "polls/p1", resource: null };
+    expect(allowed(rules, { ...input, auth: member("usr_alice") })).toBe(false);
+    expect(allowed(rules, { ...input, auth: { ...member("usr_alice"), bindingId: "Votes" } })).toBe(true);
+    // Even "View as member" (enforceRules) does not put rules on a binding.
+    expect(allowed(rules, { ...input, auth: { ...member("usr_alice"), bindingId: "Votes", enforceRules: true } })).toBe(true);
+    // Nobody outside the organization reaches data, binding or not.
+    expect(allowed(rules, { ...input, auth: { ...nonMember, bindingId: "Votes" } })).toBe(false);
   });
 });
 

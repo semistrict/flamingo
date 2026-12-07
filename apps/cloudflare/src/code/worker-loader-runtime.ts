@@ -1,25 +1,32 @@
 import { RpcTarget } from "cloudflare:workers";
-import { FlamingoError, type CodeCaller } from "@flamingo/protocol";
-import type { BindingHost, CodeHost, CodeModule, CodeOutcome, CodeRuntime, CodeThrown } from "@flamingo/core";
-import { rpcGuard } from "../rpc-errors.ts";
+import { FlamingoError, toFlamingoError, type CodeCaller, type CodeLogLine } from "@flamingo/protocol";
+import type { BindingHost, CodeHost, CodeLogs, CodeModule, CodeOutcome, CodeRuntime, CodeThrown, OpenOutcome } from "@flamingo/core";
 import HARNESS_SOURCE from "./harness.js?raw";
 
 /** The compatibility date code isolates run at (the Worker's own). */
 const CODE_COMPATIBILITY_DATE = "2026-12-04";
 
+/** A binding's instance as the harness hands it over: its public face (a stub) and a control to end it. */
+type HarnessOpen =
+  | ({ ok: true; instance: Disposable; control: { close(): Promise<CodeLogs> } & Disposable } & Partial<Disposable>)
+  | ({ ok: false; thrown: CodeThrown; logs: CodeLogLine[]; droppedLogs: number } & Partial<Disposable>);
+
 /** The harness's entrypoint (see `harness.js`). */
 interface CodeHarness {
-  execute(bindings: string[], caller: CodeCaller, host: CodeHostTarget): Promise<CodeOutcome>;
-  invoke(method: string, args: unknown[], bindings: string[], caller: CodeCaller, host: BindingHostTarget): Promise<CodeOutcome>;
+  execute(bindings: string[], caller: CodeCaller, host: CodeHostTarget): Promise<CodeOutcome & Partial<Disposable>>;
+  open(bindings: string[], caller: CodeCaller, host: BindingHostTarget): Promise<HarnessOpen>;
   inspect(): Promise<{ methods: string[] }>;
 }
 
 /**
  * Runs code in Dynamic Worker Loader isolates: the harness plus the user's module, with no
- * network (`globalOutbound: null`), no bindings, no importable `env`, and a CPU limit.
- * `code_execute` code gets a fresh isolate every run; a stored binding's isolate is reused per
- * binding version within one database (`scope`), never across databases, so module state never
- * leaks between tenants.
+ * network (`globalOutbound: null`), no bindings, no importable `env`, and a CPU limit. Every
+ * `code_execute` run, and every binding instance, gets a fresh isolate of its own: nothing of a
+ * run outlives it, and console output belongs to the one run there is. Inspecting a binding
+ * reuses an isolate per binding version within one database (`scope`), never across databases.
+ *
+ * A binding's instance crosses to code as a Workers RPC stub: code calls it, and the objects it
+ * returns, directly, with promise pipelining; the Worker only passes the stub along.
  */
 export class WorkerLoaderCodeRuntime implements CodeRuntime {
   readonly #loader: WorkerLoader | undefined;
@@ -31,26 +38,42 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
   }
 
   async execute(module: CodeModule, host: CodeHost): Promise<CodeOutcome> {
-    const harness = this.#harness(module);
     try {
-      return await harness.execute([...host.bindings], host.caller, new CodeHostTarget(host));
+      return plain(await this.#harness(module, true).execute([...host.bindings], host.caller, new CodeHostTarget(host)));
     } catch (err) {
       throw sandboxFailure(err);
     }
   }
 
-  async invoke(module: CodeModule, method: string, args: unknown[], host: BindingHost): Promise<CodeOutcome> {
-    const harness = this.#harness(module);
+  async open(module: CodeModule, host: BindingHost): Promise<OpenOutcome> {
+    let opened: HarnessOpen;
     try {
-      return await harness.invoke(method, args, [...host.bindings], host.caller, new BindingHostTarget(host));
+      opened = await this.#harness(module, true).open([...host.bindings], host.caller, new BindingHostTarget(host));
     } catch (err) {
       throw sandboxFailure(err);
     }
+    if (!opened.ok) return plain(opened);
+    const { instance, control } = opened;
+    return {
+      ok: true,
+      binding: {
+        instance,
+        close: async () => {
+          try {
+            return plain(await control.close());
+          } finally {
+            instance[Symbol.dispose]();
+            control[Symbol.dispose]();
+            opened[Symbol.dispose]?.();
+          }
+        },
+      },
+    };
   }
 
   async inspect(module: CodeModule): Promise<{ methods: string[] } | { thrown: CodeThrown }> {
     try {
-      return { methods: (await this.#harness(module).inspect()).methods };
+      return { methods: plain(await this.#harness(module, false).inspect()).methods };
     } catch (err) {
       if (err instanceof FlamingoError) throw err;
       const error = err instanceof Error ? err : new Error(String(err));
@@ -58,7 +81,8 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
     }
   }
 
-  #harness(module: CodeModule): CodeHarness {
+  /** The harness in an isolate for `module`: a fresh one (a run), or one reused by the module's key. */
+  #harness(module: CodeModule, fresh: boolean): CodeHarness {
     if (!this.#loader) {
       throw new FlamingoError("INTERNAL_ERROR", "This Flamingo deployment cannot run code.", {
         retryable: false,
@@ -67,7 +91,7 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
     }
     const code = (): WorkerLoaderWorkerCode => ({
       compatibilityDate: CODE_COMPATIBILITY_DATE,
-      compatibilityFlags: ["nodejs_als", "disallow_importable_env"],
+      compatibilityFlags: ["disallow_importable_env"],
       mainModule: "harness.js",
       modules: { "harness.js": HARNESS_SOURCE, "user.js": module.source },
       globalOutbound: null,
@@ -75,16 +99,16 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
       // spins there blocks the whole process, so tests never exercise CPU limits.
       limits: { cpuMs: module.cpuMs },
     });
-    const worker = module.key ? this.#loader.get(`flamingo-code:${this.#scope}:${module.key}`, code) : this.#loader.load(code());
+    const worker = fresh || !module.key ? this.#loader.load(code()) : this.#loader.get(`flamingo-code:${this.#scope}:${module.key}`, code);
     return worker.getEntrypoint() as unknown as CodeHarness;
   }
 }
 
 /**
- * The host object `code_execute` code's isolate calls: `env.NAME.method()`, nothing else. One per
- * run, delegating to the runner's {@link CodeHost}. Failures cross as canonical envelopes. Real
- * private fields: RPC exposes an `RpcTarget`'s prototype methods, nothing else, so agent code
- * holds no way to the database but the bindings.
+ * The host object `code_execute` code's isolate calls: `env.NAME`, nothing else. One per run,
+ * delegating to the runner's {@link CodeHost}. Failures cross as `FlamingoError`s (Workers RPC
+ * carries their `code`, `details` and `hint`). Real private fields: RPC exposes an `RpcTarget`'s
+ * prototype methods, nothing else, so agent code holds no way to the database but the bindings.
  */
 export class CodeHostTarget extends RpcTarget {
   readonly #host: CodeHost;
@@ -94,12 +118,13 @@ export class CodeHostTarget extends RpcTarget {
     this.#host = host;
   }
 
-  callBinding(name: string, method: string, args: unknown[]) {
-    return rpcGuard(() => this.#host.callBinding(name, method, args));
+  /** Binding `name`'s instance for the run: its stub, duplicated, since every holder disposes its own. */
+  binding(name: unknown) {
+    return hostCall(async () => ((await this.#host.binding(String(name))) as { dup(): unknown }).dup());
   }
 }
 
-/** The host object a stored binding's isolate calls: also `this.env.DB.*` and `fetch`. */
+/** The host object a binding's isolate calls: also `this.env.DB.*` and `fetch`. */
 export class BindingHostTarget extends CodeHostTarget {
   readonly #host: BindingHost;
 
@@ -109,31 +134,49 @@ export class BindingHostTarget extends CodeHostTarget {
   }
 
   dbGet(path: unknown) {
-    return rpcGuard(() => this.#host.db.get(path));
+    return hostCall(() => this.#host.db.get(path));
   }
 
   dbQuery(query: unknown) {
-    return rpcGuard(() => this.#host.db.query(query));
+    return hostCall(() => this.#host.db.query(query));
   }
 
   dbCreate(collection: unknown, data: unknown, options?: unknown) {
-    return rpcGuard(() => this.#host.db.create(collection, data, options));
+    return hostCall(() => this.#host.db.create(collection, data, options));
   }
 
   dbUpdate(path: unknown, patch: unknown, options?: unknown) {
-    return rpcGuard(() => this.#host.db.update(path, patch, options));
+    return hostCall(() => this.#host.db.update(path, patch, options));
   }
 
   dbDelete(path: unknown, options?: unknown) {
-    return rpcGuard(() => this.#host.db.delete(path, options));
+    return hostCall(() => this.#host.db.delete(path, options));
   }
 
   dbBatch(operations: unknown) {
-    return rpcGuard(() => this.#host.db.batch(operations));
+    return hostCall(() => this.#host.db.batch(operations));
   }
 
   fetch(request: Request) {
-    return rpcGuard(() => this.#host.fetch(request));
+    return hostCall(() => this.#host.fetch(request));
+  }
+}
+
+/** Run a host call for a code isolate: any failure leaves as a `FlamingoError`. */
+async function hostCall<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    throw toFlamingoError(err);
+  }
+}
+
+/** A Workers RPC result as plain data, the result itself disposed. */
+function plain<T>(result: T & Partial<Disposable>): T {
+  try {
+    return structuredClone(result);
+  } finally {
+    result[Symbol.dispose]?.();
   }
 }
 

@@ -323,8 +323,9 @@ export interface AuthContext {
   /** Non-null when this request originates from an attenuated sandboxed extension capability. */
   extensionId?: string | null;
   /**
-   * Non-null while a stored binding (`flamingo:bindings/<bindingId>`) runs on this caller's behalf:
-   * Security Rules see it as `request.auth.token.flamingo.binding`. Only the code runner sets it.
+   * Non-null when a stored binding (`flamingo:bindings/<bindingId>`) makes the request for this
+   * caller: trusted server code, like a service key, so Security Rules do not apply (they govern
+   * direct access from outside). Only the code runner sets it; never take it from a request.
    */
   bindingId?: string | null;
   session: Pick<AgentSessionRecord, "id" | "agentId" | "participants" | "status"> | null;
@@ -870,7 +871,7 @@ export const USAGE_METRICS = [
   "mcp.tool_call",
   "api.call",
   "code.execute",
-  "binding.call",
+  "binding.open",
 ] as const;
 
 export type UsageMetric = (typeof USAGE_METRICS)[number];

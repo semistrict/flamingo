@@ -167,16 +167,16 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
     ]);
   });
 
-  it("puts the bindings a caller may use in env, running as the caller with the binding stamped for Security Rules", async () => {
+  it("puts the bindings a caller may use in env; bindings are trusted server code that Security Rules never judge", async () => {
     const t = await setup("bindings");
+    // Polls are locked down: nobody reaches them directly, only through bindings.
     await t.dbStub.rulesApply(t.owner, {
       rules: `
 match /flamingo:bindings/{binding} {
   allow invoke: if request.auth != null && binding == "Votes";
 }
 match /polls/{poll} {
-  allow read: if request.auth != null;
-  allow update: if request.auth.token.flamingo.binding == "Votes";
+  allow read, write: if false;
 }
 `,
     });
@@ -188,33 +188,100 @@ match /polls/{poll} {
       binding: { description: "Resets polls.", source: "export default class { async reset() { await this.env.DB.update('polls/p1', { votes: 0 }); } }" },
     });
 
-    // Members cannot write polls themselves…
+    // Members cannot read or write polls themselves…
     expect(await failure(t.dbStub.updateRecord(t.member, "polls/p1", { votes: 100 }))).toMatchObject({ code: "RULE_DENIED" });
+    expect(await failure(t.dbStub.getRecord(t.member, "polls/p1"))).toMatchObject({ code: "RULE_DENIED" });
     // …and see only the bindings `allow invoke` admits them to…
     await expect(t.backend.codeDescribe(t.member, { databaseId: t.databaseId })).resolves.toMatchObject([{ name: "CALLER" }, { name: "Votes" }]);
-    // …but can vote through the binding, from code.
+    // …but vote through the binding, which decides for itself what its caller may do (once each).
+    // Code reaches the instance's public methods only, never its this.env.
     const res = await t.backend.codeExecute(t.member, {
       databaseId: t.databaseId,
       code: `export default async function (env) {
         const after = await env.Votes.cast("p1");
         let again;
         try { await env.Votes.cast("p1"); } catch (err) { again = err.message; }
-        return { after, again, admin: typeof env.Admin, tally: await env.Votes.tally("p1") };
+        const hidden = await env.Votes.env.then(() => "reachable", (err) => err.message);
+        return { after, again, admin: typeof env.Admin, hidden, tally: await env.Votes.tally("p1") };
       }`,
     });
-    expect(res.result).toEqual({ after: 1, again: expect.stringContaining("already voted"), admin: "undefined", tally: 1 });
+    expect(res.result).toEqual({ after: 1, again: expect.stringContaining("already voted"), admin: "undefined", hidden: expect.stringContaining("does not implement"), tally: 1 });
     // The binding's console output goes to the log, not to the member.
     expect(res.logs).toEqual([]);
     expect((await t.readDoc("polls/p1"))!.data).toEqual({ votes: 1, voters: [t.member.uid] });
+    const logs = (await t.backend.logsQuery(t.owner, { databaseId: t.databaseId, sources: ["code"] })) as LogsQueryResponse;
+    expect(logs.entries.filter((e) => e.route === "Votes").map((e) => e.message)).toEqual(["vote counted"]);
 
-    // A read-only credential reads through env, but cannot write, even through a binding.
-    await t.dbStub.createRecord(t.owner, "polls", { votes: 0, voters: [] }, { id: "p2" });
-    expect(
-      await failure(t.backend.codeExecute(t.reader, { databaseId: t.databaseId, code: `export default (env) => env.Votes.cast("p2")` })),
-    ).toMatchObject({ code: "FORBIDDEN_SCOPE", details: { binding: "Votes", method: "cast" } });
+    // Like a service key, a binding writes whatever its caller's credential: a read-only one votes too.
     await expect(
       t.backend.codeExecute(t.reader, { databaseId: t.databaseId, code: `export default (env) => env.Votes.tally("p1")` }),
     ).resolves.toMatchObject({ result: 1 });
+  });
+
+  it("hands code a binding's objects by reference: their methods are called directly, pipelined", async () => {
+    const t = await setup("objects");
+    await t.backend.recordsMutate(t.owner, {
+      databaseId: t.databaseId,
+      operations: [
+        { op: "create", collection: "tasks", id: "a", data: { title: "Pay rent", due: "2026-12-01", status: "open" } },
+        { op: "create", collection: "tasks", id: "b", data: { title: "Call mom", due: "2026-12-05", status: "open" } },
+        { op: "create", collection: "tasks", id: "c", data: { title: "Ship it", due: "2026-12-31", status: "open" } },
+      ],
+    });
+    await t.backend.bindingsInstall(t.owner, {
+      databaseId: t.databaseId,
+      name: "Tasks",
+      binding: {
+        description: "Tasks, as objects.",
+        source: `import { RpcTarget } from "cloudflare:workers";
+        class Task extends RpcTarget {
+          #db; #record;
+          constructor(db, record) { super(); this.#db = db; this.#record = record; }
+          get title() { return this.#record.data.title; }
+          async close(reason) {
+            await this.#db.update(this.#record.path, { status: "closed", reason });
+            return this.#record.path;
+          }
+        }
+        export default class Tasks {
+          async overdue(today) {
+            const { records } = await this.env.DB.query({ collection: "tasks", where: { status: "open", due: { $lt: today } }, orderBy: [{ field: "due" }] });
+            return records.map((r) => new Task(this.env.DB, r));
+          }
+          async get(id) {
+            const record = await this.env.DB.get("tasks/" + id);
+            if (!record) throw new Error("no task " + id);
+            return new Task(this.env.DB, record);
+          }
+          async broken() {
+            return this.env.DB.get("");
+          }
+        }`,
+      },
+    });
+    // Members may use every binding.
+    await t.dbStub.rulesApply(t.owner, { rules: `match /flamingo:bindings/{b} { allow invoke: if request.auth != null; }` });
+    const res = await t.backend.codeExecute(t.member, {
+      databaseId: t.databaseId,
+      code: `export default async function (env) {
+        const overdue = await env.Tasks.overdue("2026-12-07");
+        const titles = await Promise.all(overdue.map((task) => task.title));
+        const closed = await Promise.all(overdue.map((task) => task.close("overdue")));
+        const piped = await env.Tasks.get("c").close("pipelined");
+        return { titles, closed, piped };
+      }`,
+    });
+    expect(res.result).toEqual({ titles: ["Pay rent", "Call mom"], closed: ["tasks/a", "tasks/b"], piped: "tasks/c" });
+    expect((await t.readDoc("tasks/a"))!.data).toMatchObject({ status: "closed", reason: "overdue" });
+    expect((await t.readDoc("tasks/c"))!.data).toMatchObject({ status: "closed", reason: "pipelined" });
+
+    // A Flamingo error inside a binding reaches the code, and then the caller, unchanged; other throws as CODE_ERROR.
+    expect(
+      await failure(t.backend.codeExecute(t.member, { databaseId: t.databaseId, code: `export default (env) => env.Tasks.broken()` })),
+    ).toMatchObject({ code: "INVALID_QUERY", message: "env.DB.get() takes a document path." });
+    expect(
+      await failure(t.backend.codeExecute(t.member, { databaseId: t.databaseId, code: `export default (env) => env.Tasks.get("zzz").close("x")` })),
+    ).toMatchObject({ code: "CODE_ERROR", message: expect.stringContaining("no task zzz") });
   });
 
   it("describes env entries: DB's types, and a binding's types and source", async () => {
@@ -243,7 +310,7 @@ match /polls/{poll} {
     expect(await failure(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "Nope" }))).toMatchObject({ code: "NOT_FOUND" });
   });
 
-  it("lets code and bindings call installed outside APIs with fetch, as the caller", async () => {
+  it("lets bindings, and only bindings, call installed outside APIs with fetch", async () => {
     const t = await setup("fetch");
     const origFetch = globalThis.fetch;
     const upstream: Array<{ url: string; authorization: string | null }> = [];
@@ -291,12 +358,6 @@ match /polls/{poll} {
       ).toContain("no network");
       expect(upstream).toEqual([{ url: "https://api.example.com/today", authorization: "Bearer secret-weather-key" }]);
       expect((await t.readDoc("readings/today"))!.data).toEqual({ temp: 21 });
-      // Outside APIs need a credential that writes, even through a binding.
-      expect(
-        await failure(
-          t.backend.codeExecute({ ...t.owner, scopes: ["data:read"] }, { databaseId: t.databaseId, code: `export default (env) => env.Weather.today()` }),
-        ),
-      ).toMatchObject({ code: "FORBIDDEN_SCOPE", details: { binding: "Weather" } });
     } finally {
       globalThis.fetch = origFetch;
     }

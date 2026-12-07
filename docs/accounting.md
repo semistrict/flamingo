@@ -16,8 +16,8 @@ Flamingo meters every read, write, realtime delivery, asset byte, and MCP invoca
 | `asset.egress_ops` | Download URL mints | 1 per expanded download URL minted on read. |
 | `mcp.tool_call` | MCP tool calls | 1 per `/mcp` invocation, whatever its outcome (calls refused for the caller's role or invalid arguments count too, attributed to no database), tagged by `principalId` (`agt_...` / `usr_...`) and `sessionId`. |
 | `api.call` | Outside API calls | 1 per request forwarded to an API installed in `flamingo:apis` (pages' `site.fetch()`, the HTTP proxy, MCP `apis_fetch`, `fetch()` in code and bindings). |
-| `code.execute` | Code runs | 1 per `code_execute` run, counted when it is authorized; the reads, writes, binding calls and outside API calls it makes are metered on their own. |
-| `binding.call` | Stored binding calls | 1 per call of a method of a stored binding (`flamingo:bindings`), at any depth. |
+| `code.execute` | Code runs | 1 per `code_execute` run, counted when it is authorized; the reads, writes, binding instances and outside API calls it makes are metered on their own. |
+| `binding.open` | Stored binding instances | 1 per stored binding (`flamingo:bindings`) a `code_execute` run starts: one instance per binding per run, however many calls it then serves. |
 
 Storage as implemented today: the organization's `storageBytesUsed` grows by each `asset.ingress_bytes` event (a file's verified size, metered once when it is committed or uploaded in one request) and is not reduced when asset GC deletes a file, so an orphaned file counts as stored throughout its 30-day retention (and beyond). `asset.storage_byte_hours` is defined but not emitted yet.
 

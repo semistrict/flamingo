@@ -56,10 +56,15 @@ export function isAuthenticatedOrgMember(auth: AuthContext): boolean {
   return auth.principalType === "service" || auth.member !== null;
 }
 
-/** Database owners/developers/admins and service principals bypass rules (trusted server access). */
+/**
+ * Database owners/developers/admins, service principals and stored bindings bypass rules (trusted
+ * server access). A binding is server code the database's developers installed, like a service
+ * key: Security Rules govern direct access from outside, never what a binding does for its caller.
+ */
 export function isDatabaseDeveloper(auth: AuthContext): boolean {
-  if (auth.enforceRules) return false;
   if (!isAuthenticatedOrgMember(auth)) return false;
+  if (auth.bindingId) return true;
+  if (auth.enforceRules) return false;
   if (!auth.roleSimulation && auth.principalType === "service") return true;
   const roles = new Set(getEffectiveRoles(auth));
   return roles.has("admin") || roles.has("owner") || roles.has("developer");
@@ -106,7 +111,6 @@ export function authToRulesValue(auth: AuthContext): RulesValue {
     roles: getEffectiveRoles(auth),
     is_developer: isDatabaseDeveloper(auth),
     extension: auth.extensionId ?? null,
-    binding: auth.bindingId ?? null,
     display_name: claimName,
     agent: auth.agent
       ? RulesMap.of({

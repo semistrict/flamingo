@@ -8,17 +8,19 @@ import type { PrincipalType } from "./types.ts";
  * (`flamingo:bindings`).
  *
  * `code_execute` runs one ES module, `export default async function (env) { ... }`, in an isolate
- * of its own, as its caller. It never touches data itself: its `env` holds only
+ * of its own, for its caller. It never touches data itself: its `env` holds only
  *
- * - `env.CALLER`: who the code acts as (read only);
+ * - `env.CALLER`: who the code runs for (read only);
  * - `env.<NAME>`: each stored binding the caller may use (`allow invoke` on
  *   `/flamingo:bindings/{name}`), the database's only door.
  *
- * A binding is a document of `flamingo:bindings` whose source exports a class: calling
- * `env.NAME.method(...args)` runs that method in the binding's own isolate, where `this.env` also
- * holds `DB` (the database, every call checked by Security Rules as the same caller with the
- * binding stamped on it, `request.auth.token.flamingo.binding`, so rules can let a binding do what
- * its callers cannot), and where plain `fetch()` reaches the outside APIs installed in
+ * A binding is a document of `flamingo:bindings` whose source exports a class. `env.NAME` is one
+ * instance of it for the run, in an isolate of its own: code calls its methods directly, and the
+ * objects they return (`RpcTarget`s, functions) are live too, passed by reference, so
+ * `await env.Tasks.get(id).close()` is one pipelined round trip. A binding is trusted server code,
+ * like a service key: its `this.env.DB` reads and writes the database with no Security Rules
+ * (rules govern direct access from outside), so the binding decides what its caller
+ * (`this.env.CALLER`) may do. Plain `fetch()` in a binding reaches the outside APIs installed in
  * `flamingo:apis`. The isolates have no other network.
  */
 
@@ -42,8 +44,6 @@ export const MAX_CODE_SOURCE_BYTES = 256 * 1024;
 export const MAX_BINDING_TYPES_BYTES = 64 * 1024;
 /** Console lines one run keeps (the rest are counted, not kept). */
 export const MAX_CODE_LOG_LINES = 100;
-/** How deep bindings may call bindings (`code_execute` code is depth 0). */
-export const MAX_BINDING_CALL_DEPTH = 8;
 
 const utf8 = new TextEncoder();
 const withinBytes = (max: number, what: string) =>
@@ -83,7 +83,7 @@ export function parseBindingDefinition(name: string, data: unknown): BindingDefi
   return parsed.data;
 }
 
-/** `env.CALLER`: who code acts as (set by Flamingo; code cannot change it). */
+/** `env.CALLER`: who code runs for (set by Flamingo; code cannot change it). */
 export interface CodeCaller {
   uid: string | null;
   principalType: PrincipalType;
@@ -92,8 +92,6 @@ export interface CodeCaller {
   roles: string[];
   agent: { id: string; name: string | null; kind: "coding" | "runtime" } | null;
   session: { id: string; agentId: string; participants: string[] } | null;
-  /** The stored binding now running (`null` in `code_execute` code). */
-  binding: string | null;
 }
 
 /** One entry of `env`, as `code_describe` lists it. */
@@ -101,7 +99,7 @@ export interface EnvEntryInfo {
   name: string;
   kind: "database" | "caller" | "binding";
   description: string;
-  /** A binding's methods (its class's). */
+  /** A binding's methods (its class's public ones). */
   methods?: string[];
 }
 
@@ -128,7 +126,7 @@ export interface CodeExecuteResult {
 }
 
 /** TypeScript declarations of `env.DB` (bindings only) and `env.CALLER`, for writing code and bindings (`code_describe({ name })`). */
-export const ENV_TYPES = `/** this.env.DB, in stored bindings only: this database, as the caller. Every call is checked by Security Rules; failures throw FlamingoError. */
+export const ENV_TYPES = `/** this.env.DB, in stored bindings only: this database, with no Security Rules (a binding is trusted server code: it decides what this.env.CALLER may do). Failures throw FlamingoError. */
 interface FlamingoDatabase {
   get(path: string): Promise<FlamingoRecord | null>;
   query(query: FlamingoQuery): Promise<{ records: FlamingoRecord[]; nextCursor: string | null }>;
@@ -174,16 +172,15 @@ type FlamingoBatchOperation =
   | { op: "update"; path: string; data: Record<string, unknown>; ifVersion?: number }
   | { op: "delete"; path: string; ifVersion?: number };
 
-/** env.CALLER: who this code acts as. */
+/** env.CALLER: who this code runs for. */
 interface FlamingoCaller {
   uid: string | null;
   principalType: "user" | "agent" | "service";
   name: string | null;
+  /** Effective roles in this database. */
   roles: string[];
   agent: { id: string; name: string | null; kind: "coding" | "runtime" } | null;
   session: { id: string; agentId: string; participants: string[] } | null;
-  /** The stored binding now running (null in code_execute code). */
-  binding: string | null;
 }
 
 interface FlamingoError extends Error {

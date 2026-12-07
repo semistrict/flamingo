@@ -5462,31 +5462,37 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
   }
 
-  /** The stored bindings this caller may use (`allow invoke` on `/flamingo:bindings/{name}`), whole. */
-  async listCodeBindings(auth: AuthContext): Promise<StoredBinding[]> {
-    this.assertOrg(auth);
-    return this.listCodeBindingsSync(this.hydrateAuth(auth));
-  }
-
-  private listCodeBindingsSync(hydrated: AuthContext): StoredBinding[] {
-    const rules = this.rules();
+  /** Every valid stored binding, in name order, with its document. */
+  private storedBindingsSync(): Array<{ binding: StoredBinding; record: RecordEnvelope }> {
     return this.records
       .whereSync("collection_path = ?", [RESERVED_BINDINGS_COLLECTION], { orderBy: "path" })
       .flatMap((record) => {
         const definition = this.storedBindingSync(record);
-        if (!definition) return [];
-        const allowed = rules.authorize({ method: "invoke", path: record.path, auth: hydrated, resource: record }).allowed;
-        return allowed ? [{ name: record.id, definition }] : [];
+        return definition ? [{ binding: { name: record.id, definition }, record }] : [];
       });
   }
 
+  /** The stored bindings this caller may use from `code_execute` code (`allow invoke` on `/flamingo:bindings/{name}`), whole. */
+  async listCodeBindings(auth: AuthContext): Promise<StoredBinding[]> {
+    this.assertOrg(auth);
+    return this.listCodeBindingsSync(this.hydrateAuth({ ...auth, bindingId: null }));
+  }
+
+  private listCodeBindingsSync(hydrated: AuthContext): StoredBinding[] {
+    const rules = this.rules();
+    return this.storedBindingsSync()
+      .filter(({ record }) => rules.authorize({ method: "invoke", path: record.path, auth: hydrated, resource: record }).allowed)
+      .map(({ binding }) => binding);
+  }
+
   /**
-   * Authorize a `code_execute` run: the credential reads (`data:read`; writes are checked per call)
-   * and quota remains. Counts one `code.execute`; returns the run's `env` bindings and caller.
+   * Authorize a `code_execute` run: the credential reads (`data:read`) and quota remains. Counts
+   * one `code.execute`. Returns who it runs for, the bindings its code may use (`allow invoke`),
+   * and every binding (what bindings themselves may use: they are trusted server code).
    */
-  async prepareCodeExecution(auth: AuthContext): Promise<{ bindings: StoredBinding[]; caller: CodeCaller }> {
+  async prepareCodeExecution(auth: AuthContext): Promise<{ caller: CodeCaller; bindings: string[]; allBindings: string[] }> {
     const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
+    const hydrated = this.hydrateAuth({ ...auth, bindingId: null });
     if (!hasScope(hydrated, "data:read")) {
       throw new FlamingoError("FORBIDDEN_SCOPE", "Running code against a database needs the 'data:read' scope.", {
         details: { requiredScope: "data:read" },
@@ -5494,13 +5500,20 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
     await this.ensureQuota(meta, 1);
     this.chargeUsageSync(hydrated, "code.execute", 1);
-    return { bindings: this.listCodeBindingsSync(hydrated), caller: codeCallerOf(hydrated) };
+    return {
+      caller: codeCallerOf(hydrated),
+      bindings: this.listCodeBindingsSync(hydrated).map((b) => b.name),
+      allBindings: this.storedBindingsSync().map(({ binding }) => binding.name),
+    };
   }
 
-  /** Authorize one call of binding `name` (it exists, `allow invoke` admits the caller, quota remains). Counts one `binding.call`. */
-  async prepareBindingCall(auth: AuthContext, name: string): Promise<StoredBinding> {
+  /**
+   * Start binding `name` for a run of `auth`'s: it exists and quota remains (no rules: who may
+   * use it from code was settled when the run started, and bindings are trusted). Counts one
+   * `binding.open`.
+   */
+  async prepareBinding(auth: AuthContext, name: string): Promise<StoredBinding> {
     const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
     const record =
       BINDING_NAME_RE.test(name) && !RESERVED_ENV_NAMES.has(name) ? this.getRecordSync(`${RESERVED_BINDINGS_COLLECTION}/${name}`) : null;
     const definition = record ? this.storedBindingSync(record) : null;
@@ -5510,18 +5523,17 @@ export class DatabaseDO extends FlamingoDurableObject {
         hint: "List what env holds with code_describe({ databaseId }).",
       });
     }
-    this.rules().assertAllowed({ method: "invoke", path: record.path, auth: hydrated, resource: record });
     await this.ensureQuota(meta, 1);
-    this.chargeUsageSync(hydrated, "binding.call", 1);
+    this.chargeUsageSync(this.hydrateAuth(auth), "binding.open", 1);
     return { name, definition };
   }
 
-  /** Add a finished run (of `code_execute` code or a binding call) to the log: its console output, and its failure. */
+  /** Add a finished run (of `code_execute` code, or of one binding instance) to the log: its console output, and its failure. */
   async recordCodeRun(auth: AuthContext, run: CodeRunRecord): Promise<void> {
     this.assertOrg(auth);
     const actor = this.actorFromAuth(this.hydrateAuth(auth));
     const route = run.binding ?? "code_execute";
-    const details = { ...(run.method ? { method: run.method } : {}), durationMs: run.durationMs };
+    const details = { durationMs: run.durationMs };
     const entries: NewLogEntry[] = run.logs.map((line) => ({
       level: line.level,
       source: "code",
@@ -5544,7 +5556,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       entries.push({
         level: "error",
         source: "code",
-        message: `${run.binding ? `${run.binding}.${run.method}` : "code_execute"} failed: ${run.error.message}`.slice(0, MAX_LOG_MESSAGE_LENGTH),
+        message: `${run.binding ? `Starting ${run.binding}` : "code_execute"} failed: ${run.error.message}`.slice(0, MAX_LOG_MESSAGE_LENGTH),
         code: run.error.code,
         route,
         actor,
@@ -6917,7 +6929,8 @@ export class DatabaseDO extends FlamingoDurableObject {
       return jsonError(err);
     }
     const preAuthHeader = request.headers.get("X-Flamingo-PreAuth");
-    const preAuth = preAuthHeader ? (JSON.parse(preAuthHeader) as AuthContext) : null;
+    // Only the code runner names a binding (trusted server access); a realtime socket never is one.
+    const preAuth = preAuthHeader ? ({ ...(JSON.parse(preAuthHeader) as AuthContext), bindingId: null } satisfies AuthContext) : null;
     if (!preAuth || preAuth.orgId !== meta.orgId || !isAuthenticatedOrgMember(preAuth)) {
       return jsonError(
         new FlamingoError(

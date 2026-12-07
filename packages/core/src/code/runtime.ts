@@ -2,11 +2,17 @@ import type { AuthContext, CodeCaller, CodeLogLine, FlamingoErrorBody, QueryResp
 import { authDisplayName, getEffectiveRoles } from "../rules/flamingo.ts";
 
 /**
- * The seam between Flamingo's code runner (runtime-agnostic: what `env` holds, who code acts as,
+ * The seam between Flamingo's code runner (runtime-agnostic: what `env` holds, who code runs for,
  * limits, logs, all in `runner.ts`) and the sandbox that executes modules. Cloudflare implements
  * it with the Dynamic Worker Loader (isolates with no network and no bindings of their own); a
  * Node runtime can implement it with another isolate sandbox. Code reaches Flamingo only through
  * the {@link CodeHost} it is handed, so the sandbox needs no other capability.
+ *
+ * Stored bindings are live objects, not procedures: {@link CodeRuntime.open} starts one instance
+ * of a binding's class for a run, and code calls its methods directly, along with the methods of
+ * whatever objects those return (a runtime passes them by reference, as capabilities, with
+ * promise pipelining where it can). The runner never sees those calls; it decides who gets which
+ * instance, and stops them all when the run ends.
  */
 export interface CodeRuntime {
   /**
@@ -15,11 +21,11 @@ export interface CodeRuntime {
    */
   execute(module: CodeModule, host: CodeHost): Promise<CodeOutcome>;
   /**
-   * Call `method` of the class a binding's module exports (an instance whose `this.env` is backed
-   * by `host`, which adds the database and outside APIs). A runtime may reuse a loaded module by its key.
+   * Start one instance of the class a binding's module exports, for one run: `this.env` backed by
+   * `host`, which adds the database and outside APIs. Each instance is a sandbox of its own.
    */
-  invoke(module: CodeModule, method: string, args: unknown[], host: BindingHost): Promise<CodeOutcome>;
-  /** Load a binding's module without calling it: the methods of the class it exports, or what loading threw. */
+  open(module: CodeModule, host: BindingHost): Promise<OpenOutcome>;
+  /** Load a binding's module without starting it: the methods of the class it exports, or what loading threw. */
   inspect(module: CodeModule): Promise<{ methods: string[] } | { thrown: CodeThrown }>;
 }
 
@@ -32,31 +38,56 @@ export interface CodeModule {
   cpuMs: number;
 }
 
-/** CPU time one run (`code_execute` code, or one binding call) may use. */
+/** CPU time a sandbox may use per call into it (a `code_execute` run, or one call of a binding's). */
 export const CODE_CPU_LIMIT_MS = 30_000;
 
 /**
- * What one run of `code_execute` code reaches, acting as its caller: the caller and the stored
- * bindings, the database's only door (agent code never touches data itself). One object per run,
- * which stops working once the run ends. Arguments come from the code and are untrusted: the host
- * validates them. Its methods reject with `FlamingoError`s; a runtime carries them to the code so
- * that, if the code lets one propagate, {@link CodeThrown.error} brings it back unchanged.
+ * What one run of `code_execute` code reaches, for its caller: the caller and the stored bindings,
+ * the database's only door (agent code never touches data itself). One object per run, which
+ * stops working once the run ends. Arguments come from the code and are untrusted. Its methods
+ * reject with `FlamingoError`s; a runtime carries them to the code so that, if the code lets one
+ * propagate, {@link CodeThrown.error} brings it back unchanged.
  */
 export interface CodeHost {
   /** `env.CALLER`. */
   readonly caller: CodeCaller;
-  /** The stored bindings in `env` (those the caller may use). */
+  /** The stored bindings in `env`. */
   readonly bindings: readonly string[];
-  /** `env.<name>.<method>(...args)`. */
-  callBinding(name: string, method: string, args: unknown[]): Promise<unknown>;
+  /**
+   * `env.<name>`: binding `name`'s instance for this run ({@link OpenBinding.instance}), started on
+   * first use and shared by the code and every binding in the run.
+   */
+  binding(name: string): Promise<unknown>;
 }
 
-/** What one call of a stored binding reaches, besides a {@link CodeHost}'s: the database and outside APIs. */
+/**
+ * What a running binding reaches, besides a {@link CodeHost}'s (every stored binding, not only
+ * those its caller may use): the database, with no Security Rules (a binding is trusted server
+ * code, like a service key), and outside APIs.
+ */
 export interface BindingHost extends CodeHost {
   /** `this.env.DB`. */
   readonly db: DatabaseHost;
   /** `fetch()`: outside APIs installed in `flamingo:apis` only. */
   fetch(request: Request): Promise<Response>;
+}
+
+/** A binding's instance, started for one run. */
+export interface OpenBinding {
+  /** The instance as code holds it (`env.NAME`): the runtime's own capability, opaque to the runner. */
+  readonly instance: unknown;
+  /** Stop the instance (its methods, and its objects', stop working) and return its console output. */
+  close(): Promise<CodeLogs>;
+}
+
+/** How starting a binding went: its instance, or what its module or constructor threw. */
+export type OpenOutcome = { ok: true; binding: OpenBinding } | ({ ok: false; thrown: CodeThrown } & CodeLogs);
+
+/** Console output of a run. */
+export interface CodeLogs {
+  logs: CodeLogLine[];
+  /** Console lines beyond the kept ones. */
+  droppedLogs: number;
 }
 
 /** `env.DB`. */
@@ -79,11 +110,7 @@ export interface CodeThrown {
 }
 
 /** How one run ended, with its console output. */
-export type CodeOutcome = ({ ok: true; value: unknown } | { ok: false; thrown: CodeThrown }) & {
-  logs: CodeLogLine[];
-  /** Console lines beyond the kept ones. */
-  droppedLogs: number;
-};
+export type CodeOutcome = ({ ok: true; value: unknown } | { ok: false; thrown: CodeThrown }) & CodeLogs;
 
 /** `env.CALLER` of `auth` (hydrated: its roles and session as the database holds them). */
 export function codeCallerOf(auth: AuthContext): CodeCaller {
@@ -96,6 +123,5 @@ export function codeCallerOf(auth: AuthContext): CodeCaller {
     session: auth.session
       ? { id: auth.session.id, agentId: auth.session.agentId, participants: [...auth.session.participants] }
       : null,
-    binding: auth.bindingId ?? null,
   };
 }

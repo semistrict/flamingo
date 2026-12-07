@@ -167,7 +167,7 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     status: 422,
     retryable: false,
     defaultHint:
-      "The code threw (details.binding names the stored binding if it was one): read details.stack and details.logs (or logs_read({ sources: ['code'] })), fix the code or its arguments, and retry. Check the env API with code_describe first.",
+      "The code threw (details.binding names a stored binding that failed to start): read details.stack and details.logs (or logs_read({ sources: ['code'] })), fix the code or its arguments, and retry. Check the env API with code_describe first.",
   },
   CODE_TIMEOUT: {
     status: 504,

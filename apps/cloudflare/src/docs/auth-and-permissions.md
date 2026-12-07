@@ -37,7 +37,7 @@ match /{document=**} {
 These are good defaults for most apps:
 
 - **Everyone in your organization can read everything** — every collection at any depth, plus the hosted site (`flamingo:pages`). Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
-- **Only the database owner can write**, along with anyone they make a `developer`, organization admins, and `service` principals. They skip rules entirely (trusted server access), so writes need no rule — and everyone else's writes are denied until you add a rule for them.
+- **Only the database owner can write**, along with anyone they make a `developer`, organization admins, and `service` principals. They skip rules entirely (trusted server access), so writes need no rule — and everyone else's writes are denied until you add a rule for them. [Stored bindings](code.md) skip rules too: they are server code the owner and developers installed, and rules govern direct access from outside.
 
 ---
 
@@ -83,7 +83,6 @@ A query is checked as a whole — including collection-group queries, subtree (`
 | `request.auth.token.flamingo.actor_agent` | `null` for direct human actions, or `{ id, name, handle, kind, named }` when acting through a coding/MCP agent (`--agent` / `X-Flamingo-Agent-Name`) or headless agent |
 | `request.auth.token.flamingo.session` | `null`, or the bound session `{ id, agent_id, participants, status }` |
 | `request.auth.token.flamingo.extension` | `null`, or the extension ID when the request comes from a sandboxed site extension |
-| `request.auth.token.flamingo.binding` | `null`, or the name of the [stored binding](code.md) making the request on the caller's behalf |
 | `resource.data` | The stored document (`resource` is `null` if it does not exist) |
 | `resource.flamingo` | Server-stamped, unforgeable metadata: `owner_id` (creator), `session_id`, `version`, `create_time`, `update_time` |
 | `request.resource.data` | The document as it will be after a `create` / `update` |
@@ -147,7 +146,7 @@ match /mod:notes/{noteId} {
 | Keep one collection more private than the organization | Narrow the global rule (`isOrgMember() && document[0] != 'mod:notes'`) and grant access in that collection's own `match` |
 | Let members' pages call an outside API | `match /flamingo:apis/{api} { allow invoke: if request.auth.token.flamingo.org_member == true; }` |
 | Let members use a stored binding in their code | `match /flamingo:bindings/{binding} { allow invoke: if request.auth.token.flamingo.org_member == true && binding == 'Votes'; }` |
-| Allow a write only through a binding | `allow update: if request.auth.token.flamingo.binding == 'Votes';` |
+| Reach a collection only through bindings | `match /polls/{poll} { allow read, write: if false; }`: [stored bindings](code.md) are trusted server code that rules never judge |
 
 ---
 
