@@ -244,13 +244,11 @@ export class AssetUploads {
       await this.#abortQuietly();
       return { assetId: target.assetId, aborted: true };
     }
-    // Decided in one transaction: the file goes, and this row names what is left to remove.
+    // Decided in one transaction: the file goes, and its upload's row names what is left to remove.
     this.#transactionSync(() => {
       this.#awaitingSync(target);
-      this.#sql.exec("UPDATE _asset_uploads SET state = 'aborting' WHERE asset_id = ?", target.assetId);
-      this.#sql.exec("DELETE FROM _asset_upload_parts WHERE asset_id = ?", target.assetId);
+      this.abortSync([target.assetId]);
       this.#sql.exec("DELETE FROM _assets WHERE id = ? AND status = 'staging'", target.assetId);
-      this.#scheduleAbortsSync();
     });
     await this.#abortQuietly();
     return { assetId: target.assetId, aborted: true };
