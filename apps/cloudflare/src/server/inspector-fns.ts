@@ -5,8 +5,10 @@ import { env as workerEnv } from "cloudflare:workers";
 import {
   doNames,
   isReservedPath,
+  parseCollectionPath,
   toFlamingoError,
   type ActiveRulesBundle,
+  type AuthContext,
   type AssetTextEdit,
   type DatabaseAgentInfo,
   type DatabaseTemplateInfo,
@@ -24,7 +26,7 @@ import {
 } from "@flamingo/protocol";
 import type { Env } from "@/env.ts";
 import { auditActorFromAuth, resolveAuthFromBouncerSession } from "@/auth.ts";
-import type { DatabaseInspectorOverview } from "@/dos/database-do.ts";
+import type { DatabaseDO, DatabaseInspectorOverview } from "@/dos/database-do.ts";
 import {
   installExtensionFromSource,
   listEffectiveExtensions,
@@ -33,21 +35,16 @@ import {
 import { assertDatabaseDeveloper, setDatabaseTemplate } from "@/templates.ts";
 import { toPublicSessionUser, type PublicSessionUser } from "./console-fns.ts";
 import { readServerFnSession } from "./session.server.ts";
+import { buildCollectionIndex } from "@/lib/collection-tree.ts";
+import { toInspectorRecordItem, type InspectorRecordItem } from "@/lib/inspector-records.ts";
 
-export interface InspectorRecordItem {
-  id: string;
-  path: string;
-  collection: string;
-  version: number;
-  dataJson: string;
-  preview: string;
-  route: string | null;
-  ownerId: string | null;
-  sessionId: string | null;
-  createdByLabel: string | null;
-  updatedByLabel: string | null;
-  createdAt: string;
-  updatedAt: string;
+/** How many records of a collection the inspector lists. */
+const INSPECTOR_PAGE_SIZE = 100;
+
+/** The first page of a collection's records; `truncated` when more records exist beyond it. */
+export interface InspectorRecordsPage {
+  records: InspectorRecordItem[];
+  truncated: boolean;
 }
 
 export interface InspectorOverviewDto {
@@ -125,70 +122,37 @@ export interface InspectorPageData {
   session: PublicSessionUser | null;
   overview: InspectorOverviewDto | null;
   selectedCollection: string | null;
-  records: InspectorRecordItem[];
+  records: InspectorRecordsPage;
   /** Why the selected collection's documents could not be listed (message and hint). */
   recordsError: string | null;
   error: string | null;
 }
 
-function summarizeRecordData(data: Record<string, unknown>): {
-  preview: string;
-  route: string | null;
-} {
-  const route = typeof data.route === "string" ? data.route : null;
-  const preferredKeys = ["title", "name", "route", "status", "summary", "text", "contentType"];
-  const parts: string[] = [];
-  for (const key of preferredKeys) {
-    const val = data[key];
-    if (typeof val === "string" && val.trim()) {
-      parts.push(`${key}: ${val.trim().slice(0, 60)}`);
-    } else if (typeof val === "number" || typeof val === "boolean") {
-      parts.push(`${key}: ${String(val)}`);
-    }
-    if (parts.length >= 3) break;
+const EMPTY_RECORDS_PAGE: InspectorRecordsPage = { records: [], truncated: false };
+
+/** Whether `raw` names a collection (top-level or nested), with or without records of its own. */
+function isCollectionPath(raw: string): boolean {
+  try {
+    parseCollectionPath(raw);
+    return true;
+  } catch {
+    return false;
   }
-  if (parts.length === 0) {
-    const keys = Object.keys(data).slice(0, 4);
-    if (keys.length === 0) return { preview: "{}", route };
-    for (const k of keys) {
-      const v = data[k];
-      const rendered =
-        typeof v === "string"
-          ? v.slice(0, 40)
-          : typeof v === "number" || typeof v === "boolean"
-            ? String(v)
-            : v === null
-              ? "null"
-              : Array.isArray(v)
-                ? `[${v.length}]`
-                : "{…}";
-      parts.push(`${k}: ${rendered}`);
-    }
-  }
-  return { preview: parts.join(" · "), route };
 }
 
-function toRecordItem(rec: RecordEnvelope): InspectorRecordItem {
-  const { preview, route } = summarizeRecordData(rec.data);
-  return {
-    id: rec.id,
-    path: rec.path,
-    collection: rec.collection,
-    version: rec.version,
-    dataJson: JSON.stringify(rec.data, null, 2),
-    preview,
-    route,
-    ownerId: rec.ownerId ?? null,
-    sessionId: rec.sessionId ?? null,
-    createdByLabel: rec.createdBy
-      ? `${rec.createdBy.actorType}:${rec.createdBy.actorId}`
-      : null,
-    updatedByLabel: rec.updatedBy
-      ? `${rec.updatedBy.actorType}:${rec.updatedBy.actorId}`
-      : null,
-    createdAt: rec.createdAt,
-    updatedAt: rec.updatedAt,
-  };
+async function queryRecordsPage(
+  auth: AuthContext,
+  dbStub: DurableObjectStub<DatabaseDO>,
+  collection: string,
+): Promise<InspectorRecordsPage> {
+  const res = (await dbStub.queryRecords(auth, {
+    collection,
+    collectionGroup: false,
+    recursive: false,
+    limit: INSPECTOR_PAGE_SIZE,
+    explain: false,
+  })) as unknown as QueryResponse;
+  return { records: res.records.map(toInspectorRecordItem), truncated: res.nextCursor !== null };
 }
 
 function formatErr(err: unknown): string {
@@ -228,7 +192,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
           session: null,
           overview: null,
           selectedCollection: null,
-          records: [],
+          records: EMPTY_RECORDS_PAGE,
           recordsError: null,
           error: null,
         };
@@ -250,23 +214,19 @@ export const getInspectorState = createServerFn({ method: "GET" })
         return a.path.localeCompare(b.path);
       });
 
+      // A nested or empty collection named in the URL is valid; otherwise open the first top-level one.
       const selectedCollection =
-        data.collection && sortedCollections.some((c) => c.path === data.collection)
+        data.collection && isCollectionPath(data.collection)
           ? data.collection
-          : (sortedCollections[0]?.path ?? null);
+          : (buildCollectionIndex(sortedCollections).roots.find((c) => !isReservedPath(c.path))?.path ??
+            sortedCollections[0]?.path ??
+            null);
 
-      let records: InspectorRecordItem[] = [];
+      let records = EMPTY_RECORDS_PAGE;
       let recordsError: string | null = null;
       if (selectedCollection) {
         try {
-          const queryRes = (await dbStub.queryRecords(auth, {
-            collection: selectedCollection,
-            collectionGroup: false,
-            recursive: false,
-            limit: 100,
-            explain: false,
-          })) as unknown as QueryResponse;
-          records = queryRes.records.map(toRecordItem);
+          records = await queryRecordsPage(auth, dbStub, selectedCollection);
         } catch (err) {
           recordsError = formatErr(err);
         }
@@ -308,7 +268,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
         session: null,
         overview: null,
         selectedCollection: null,
-        records: [],
+        records: EMPTY_RECORDS_PAGE,
         recordsError: null,
         error: formatErr(err),
       };
@@ -316,24 +276,17 @@ export const getInspectorState = createServerFn({ method: "GET" })
   });
 
 export const listCollectionRecords = createServerFn({ method: "GET" })
-  .validator((input: { databaseId: string; collection: string; limit?: number }) => input)
+  .validator((input: { databaseId: string; collection: string }) => input)
   .handler(
     async ({
       data,
-    }): Promise<{ ok: true; records: InspectorRecordItem[] } | { ok: false; error: string }> => {
+    }): Promise<({ ok: true } & InspectorRecordsPage) | { ok: false; error: string }> => {
       try {
         const { auth, dbStub } = await requireInspectorContext(data.databaseId);
         if (!auth || !dbStub) {
           return { ok: false, error: "Sign in with Bouncer to query records." };
         }
-        const queryRes = (await dbStub.queryRecords(auth, {
-          collection: data.collection,
-          collectionGroup: false,
-          recursive: false,
-          limit: data.limit ?? 100,
-          explain: false,
-        })) as unknown as QueryResponse;
-        return { ok: true, records: queryRes.records.map(toRecordItem) };
+        return { ok: true, ...(await queryRecordsPage(auth, dbStub, data.collection)) };
       } catch (err) {
         return { ok: false, error: formatErr(err) };
       }
@@ -371,7 +324,7 @@ export const createInspectorRecord = createServerFn({ method: "POST" })
           parsed as Record<string, unknown>,
           data.id?.trim() ? { id: data.id.trim() } : undefined,
         )) as unknown as RecordEnvelope;
-        return { ok: true, record: toRecordItem(created) };
+        return { ok: true, record: toInspectorRecordItem(created) };
       } catch (err) {
         return { ok: false, error: formatErr(err) };
       }
@@ -409,7 +362,7 @@ export const updateInspectorRecord = createServerFn({ method: "POST" })
           parsed as Record<string, unknown>,
           data.ifVersion ? { ifVersion: data.ifVersion } : undefined,
         )) as unknown as RecordEnvelope;
-        return { ok: true, record: toRecordItem(updated) };
+        return { ok: true, record: toInspectorRecordItem(updated) };
       } catch (err) {
         return { ok: false, error: formatErr(err) };
       }
@@ -653,7 +606,7 @@ export const editInspectorAsset = createServerFn({ method: "POST" })
         })) as unknown as EditRecordAssetResult;
         return {
           ok: true,
-          record: toRecordItem(res.record),
+          record: toInspectorRecordItem(res.record),
           previousAssetId: res.previousAssetId,
           assetId: res.assetId,
           filename: res.filename,
