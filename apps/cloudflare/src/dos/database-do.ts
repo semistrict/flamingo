@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  assertedBatchResult,
   AuditLogQuerySchema,
+  BatchOperationSchema,
   createId,
   monotonicIdFactory,
   databaseCopyAuditDetails,
@@ -8,7 +10,10 @@ import {
   doNames,
   extensionIdFromPath,
   FlamingoError,
+  hasScope,
+  isBatchAssertOperation,
   isExtensionPath,
+  MAX_BATCH_ASSERTS,
   MAX_BATCH_OPS,
   MAX_DOCUMENT_BYTES,
   MAX_QUERY_LIMIT,
@@ -20,7 +25,11 @@ import {
   isReservedPath,
   RESERVED_APIS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
+  RESERVED_TOOLS_COLLECTION,
+  parseToolDefinition,
   slugifyMentionHandle,
+  TOOL_NAME_RE,
+  toolInfo,
   toFlamingoError,
   type ActorAgentContext,
   type AgentSessionRecord,
@@ -70,6 +79,8 @@ import {
   type PresenceViewer,
   type PageThemeMode,
   type QueryRequest,
+  type ToolDefinition,
+  type ToolInfo,
   type QueryWhere,
   type QueryResponse,
   type RulesDiagnostic,
@@ -100,6 +111,10 @@ import {
 import {
   applyAssetTextEdits,
   applyAtomicPatch,
+  TOOL_CPU_LIMITS_MS,
+  toolCallerOf,
+  type ToolPlan,
+  type ToolRunRecord,
   collectSecretRefs,
   getAtFieldPath,
   planSecretWrites,
@@ -125,6 +140,7 @@ import {
   type IndexLookup,
   planIndexLookup,
   type QueryScope,
+  queryScopeOf,
   exceededScanLimit,
   scanLimitExceeded,
   type ScanSize,
@@ -177,8 +193,9 @@ import { IndexRebuild } from "./index-rebuild.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import type { WrappedDataKey, WrappedDataKeys } from "./org-encryption.ts";
 import { addMissingColumns } from "./sql-schema.ts";
+import { WorkerLoaderToolRuntime } from "../tools/worker-loader-runtime.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
-import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
+import { DatabaseLogStore, LOG_TABLES_SQL, type NewLogEntry } from "./database-logs.ts";
 import { DataCodec, type ColumnCodec } from "./data-codec.ts";
 import { DataEncryption, type CheckpointEncryption } from "./data-encryption.ts";
 import {
@@ -225,6 +242,12 @@ export interface SecretRequestInfo {
 }
 
 const SECRET_REQUEST_TTL_MS = 60 * 60 * 1000;
+
+/** Built-in collections only owners and developers write or delete (what each holds, for messages). */
+const DEVELOPER_MANAGED_COLLECTIONS: ReadonlyMap<string, string> = new Map([
+  [RESERVED_APIS_COLLECTION, "outside APIs"],
+  [RESERVED_TOOLS_COLLECTION, "tools"],
+]);
 
 /** Staging files costs storage: only signed-in org members whose credential carries `assets:write`. */
 function assertCanStageAssets(auth: AuthContext): void {
@@ -1787,6 +1810,12 @@ export class DatabaseDO extends DurableObject<Env> {
   private fullTextUpgradeSync(): FullTextUpgrade {
     const raw = this.getMetaValue(FULL_TEXT_UPGRADE_META);
     return raw ? (JSON.parse(raw) as FullTextUpgrade) : {};
+  }
+
+  /** Only owners and developers remove outside APIs and tools (other built-in documents follow Security Rules). */
+  private assertReservedDeleteAllowed(hydrated: AuthContext, collectionPath: string): void {
+    const what = DEVELOPER_MANAGED_COLLECTIONS.get(collectionPath);
+    if (what) this.assertDeveloper(hydrated, `remove ${what} (${collectionPath})`);
   }
 
   private assertDeveloper(auth: AuthContext, action: string): AuthContext {
@@ -3737,8 +3766,8 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * Per-write processing shared by creates and updates, done before the write transaction:
-   * `flamingo:apis` documents need a developer and a valid schema, and `$secret` plaintexts are
-   * replaced by markers and encrypted.
+   * `flamingo:apis` and `flamingo:tools` documents need a developer and a valid definition (a
+   * tool's source must load), and `$secret` plaintexts are replaced by markers and encrypted.
    */
   private async prepareDocumentWrite(
     hydrated: AuthContext,
@@ -3759,6 +3788,10 @@ export class DatabaseDO extends DurableObject<Env> {
           `Changing the hosts or OAuth client of outside API '${existing!.id}' requires entering its secrets again: write { "$secret": "<value>" } (or null) for ${[...collectSecretRefs(data).keys()].join(", ")}.`,
         );
       }
+    }
+    if (collectionPath === RESERVED_TOOLS_COLLECTION) {
+      this.assertDeveloper(hydrated, `install tools (${RESERVED_TOOLS_COLLECTION})`);
+      await this.assertToolLoads(parseDocumentPath(docPath).id, data);
     }
     if (isReservedPath(collectionPath)) {
       // Deleting another document must never change a built-in one (pages delete data as viewers).
@@ -4398,9 +4431,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
         rules.assertAllowed({ method: "delete", path: docPath, auth: hydrated, resource: existing });
         const parsedTarget = parseDocumentPath(docPath);
-        if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
-          this.assertDeveloper(hydrated, `remove outside APIs (${RESERVED_APIS_COLLECTION})`);
-        }
+        this.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
 
         // Check incoming $ref policies ($onDelete restrict / cascade / nullify)
         const incoming = this.ctx.storage.sql
@@ -4795,18 +4826,79 @@ export class DatabaseDO extends DurableObject<Env> {
     return { candidates, scoreByPath, indexUsed, bytesScanned };
   }
 
+  /**
+   * Check one batch precondition, inside the batch's transaction, against the database as it is
+   * before the batch (`VERSION_CONFLICT` when it no longer holds). Reading counts as a read; the
+   * caller (as `actor`, the tool that made it) must be allowed to read what it checks.
+   */
+  private checkBatchPreconditionSync(
+    hydrated: AuthContext,
+    actor: AuthContext,
+    pre:
+      | { op: "assert"; path: string; version: number | null }
+      | { op: "assertQuery"; query: QueryRequest; records: Array<{ path: string; version: number }> },
+  ): void {
+    if (pre.op === "assert") {
+      const current = this.getRecordSync(pre.path);
+      if (current) {
+        this.rulesForPath(pre.path).assertAllowed({ method: "get", path: pre.path, auth: actor, resource: current });
+      }
+      this.chargeUsageSync(hydrated, "op.read", 1);
+      const version = current?.version ?? null;
+      if (version !== pre.version) {
+        const state = (v: number | null) => (v === null ? "absent" : `at version ${v}`);
+        throw new FlamingoError("VERSION_CONFLICT", `'${pre.path}' is ${state(version)}, not ${state(pre.version)}.`, {
+          details: { path: pre.path, expectedVersion: pre.version, actualVersion: version },
+        });
+      }
+      return;
+    }
+    const { pageSlice } = this.queryPageSync(actor, pre.query);
+    this.chargeUsageSync(hydrated, "op.read", Math.max(1, pageSlice.length));
+    const unchanged =
+      pageSlice.length === pre.records.length &&
+      pageSlice.every((r, i) => r.path === pre.records[i]!.path && r.version === pre.records[i]!.version);
+    if (!unchanged) {
+      throw new FlamingoError("VERSION_CONFLICT", `The results of a query on '${pre.query.collection}' changed.`, {
+        details: { collection: pre.query.collection },
+      });
+    }
+  }
+
+  /**
+   * Apply `operations` atomically: at most {@link MAX_BATCH_OPS} writes, each authorized by
+   * Security Rules, and at most {@link MAX_BATCH_ASSERTS} preconditions (`assert`, `assertQuery`),
+   * all checked first against the database as it was before the batch. `actingTools` (the tool
+   * runner's, one per operation) names the tool that made each operation, so Security Rules judge
+   * it as that tool (`request.auth.token.flamingo.tool`).
+   */
   async batch(
     auth: AuthContext,
     operations: BatchOperation[],
-    opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
+    opts?: {
+      idempotencyKey?: string;
+      ignoreHtmlErrors?: boolean;
+      clientMutationId?: string;
+      actingTools?: Array<string | null>;
+    },
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
     const meta = this.assertOrg(auth);
-    if (operations.length === 0 || operations.length > MAX_BATCH_OPS) {
-      throw new FlamingoError("INVALID_QUERY", `Batch must contain 1..${MAX_BATCH_OPS} operations.`);
+    const assertCount = operations.filter(isBatchAssertOperation).length;
+    if (operations.length === 0 || operations.length - assertCount > MAX_BATCH_OPS || assertCount > MAX_BATCH_ASSERTS) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Batch must contain 1..${MAX_BATCH_OPS} write operations and at most ${MAX_BATCH_ASSERTS} preconditions.`,
+      );
+    }
+    if (opts?.actingTools && opts.actingTools.length !== operations.length) {
+      throw new FlamingoError("INVALID_QUERY", "actingTools must name one tool (or null) per operation.");
     }
     await this.ensureQuota(meta, operations.length);
 
     const hydrated = this.hydrateAuth(auth);
+    /** Who Security Rules see making operation `index`: the caller, as the tool that made it. */
+    const actingAuth = (index: number): AuthContext =>
+      opts?.actingTools ? { ...hydrated, toolId: opts.actingTools[index] ?? null } : hydrated;
     const reqHash = opts?.idempotencyKey
       ? await sha256Hex(JSON.stringify({ op: "batch", operations }))
       : null;
@@ -4850,6 +4942,7 @@ export class DatabaseDO extends DurableObject<Env> {
     type PreparedBatchOp =
       | {
           op: "create";
+          index: number;
           col: ReturnType<typeof parseCollectionPath>;
           id: string;
           path: string;
@@ -4862,6 +4955,7 @@ export class DatabaseDO extends DurableObject<Env> {
         }
       | {
           op: "update";
+          index: number;
           parsedDoc: ReturnType<typeof parseDocumentPath>;
           path: string;
           ifVersion?: number;
@@ -4873,22 +4967,31 @@ export class DatabaseDO extends DurableObject<Env> {
         }
       | {
           op: "delete";
+          index: number;
           parsedDoc: ReturnType<typeof parseDocumentPath>;
           path: string;
           ifVersion?: number;
           clientMutationId?: string;
         };
+    type PreparedAssert =
+      | { op: "assert"; index: number; path: string; version: number | null }
+      | { op: "assertQuery"; index: number; query: QueryRequest; records: Array<{ path: string; version: number }> };
 
     // Phase 1: Async preparation (extensions, identity minting, $dbRef, $secret encryption, R2/HTML checks).
     // No SQLite mutations occur until Phase 2's single atomic transactionSync().
     const preparedOps: PreparedBatchOp[] = [];
+    const preparedAsserts: PreparedAssert[] = [];
+    let lastWriteIndex = -1;
+    operations.forEach((op, i) => {
+      if (!isBatchAssertOperation(op)) lastWriteIndex = i;
+    });
     const previewState = new Map<string, RecordEnvelope | null>();
     const readPreview = (path: string): RecordEnvelope | null =>
       previewState.has(path) ? previewState.get(path)! : this.getRecordSync(path);
 
     for (let i = 0; i < operations.length; i++) {
       const opItem = operations[i]!;
-      const clientMutationId = i === operations.length - 1 ? opts?.clientMutationId : undefined;
+      const clientMutationId = i === lastWriteIndex ? opts?.clientMutationId : undefined;
       if (opItem.op === "create") {
         const col = parseCollectionPath(opItem.collection);
         if (col.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
@@ -4948,6 +5051,7 @@ export class DatabaseDO extends DurableObject<Env> {
         });
         preparedOps.push({
           op: "create",
+          index: i,
           col,
           id,
           path: parsedDoc.documentPath,
@@ -5018,6 +5122,7 @@ export class DatabaseDO extends DurableObject<Env> {
         });
         preparedOps.push({
           op: "update",
+          index: i,
           parsedDoc,
           path: parsedDoc.documentPath,
           ifVersion: opItem.ifVersion,
@@ -5027,7 +5132,7 @@ export class DatabaseDO extends DurableObject<Env> {
           dataJson,
           ...(clientMutationId ? { clientMutationId } : {}),
         });
-      } else {
+      } else if (opItem.op === "delete") {
         const parsedDoc = parseDocumentPath(opItem.path);
         if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
         await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
@@ -5038,11 +5143,26 @@ export class DatabaseDO extends DurableObject<Env> {
         previewState.set(parsedDoc.documentPath, null);
         preparedOps.push({
           op: "delete",
+          index: i,
           parsedDoc,
           path: parsedDoc.documentPath,
           ifVersion: opItem.ifVersion,
           ...(clientMutationId ? { clientMutationId } : {}),
         });
+      } else {
+        const checked = BatchOperationSchema.safeParse(opItem);
+        if (!checked.success || !isBatchAssertOperation(checked.data)) {
+          throw new FlamingoError("INVALID_QUERY", `Invalid ${opItem.op} operation: ${checked.error?.issues[0]?.message ?? "malformed"}.`);
+        }
+        const pre = checked.data;
+        if (pre.op === "assert") {
+          const path = parseDocumentPath(pre.path).documentPath;
+          await this.ensureExtensionLoaded(meta, path);
+          preparedAsserts.push({ op: "assert", index: i, path, version: pre.version });
+        } else {
+          await this.ensureExtensionLoaded(meta, pre.query.collection);
+          preparedAsserts.push({ op: "assertQuery", index: i, query: pre.query, records: pre.records });
+        }
       }
     }
 
@@ -5094,6 +5214,11 @@ export class DatabaseDO extends DurableObject<Env> {
         before: RecordEnvelope | null;
         after: RecordEnvelope | null;
       }> = [];
+
+      // Preconditions first, against the database as it is before this batch.
+      for (const pre of preparedAsserts) {
+        this.checkBatchPreconditionSync(hydrated, actingAuth(pre.index), pre);
+      }
 
       for (const item of preparedOps) {
         const current = getCurrent(item.path);
@@ -5156,9 +5281,7 @@ export class DatabaseDO extends DurableObject<Env> {
               details: { expectedVersion: item.ifVersion, actualVersion: current.version },
             });
           }
-          if (item.parsedDoc.collectionPath === RESERVED_APIS_COLLECTION) {
-            this.assertDeveloper(hydrated, `remove outside APIs (${RESERVED_APIS_COLLECTION})`);
-          }
+          this.assertReservedDeleteAllowed(hydrated, item.parsedDoc.collectionPath);
           batchAfter.set(item.path, null);
           stagedOps.push({ op: item, before: current, after: null });
         }
@@ -5168,11 +5291,12 @@ export class DatabaseDO extends DurableObject<Env> {
       // final post-batch (`getAfter`/`existsAfter`) document states.
       for (const staged of stagedOps) {
         const rules = this.rulesForPath(staged.op.path);
+        const actor = actingAuth(staged.op.index);
         if (staged.op.op === "create") {
           rules.assertAllowed({
             method: "create",
             path: staged.op.path,
-            auth: hydrated,
+            auth: actor,
             resource: null,
             requestData: staged.after!.data,
             time: nowDate,
@@ -5183,7 +5307,7 @@ export class DatabaseDO extends DurableObject<Env> {
           rules.assertAllowed({
             method: "update",
             path: staged.op.path,
-            auth: hydrated,
+            auth: actor,
             resource: staged.before,
             requestData: staged.after!.data,
             time: nowDate,
@@ -5194,7 +5318,7 @@ export class DatabaseDO extends DurableObject<Env> {
           rules.assertAllowed({
             method: "delete",
             path: staged.op.path,
-            auth: hydrated,
+            auth: actor,
             resource: staged.before,
             time: nowDate,
             batchBefore,
@@ -5211,6 +5335,7 @@ export class DatabaseDO extends DurableObject<Env> {
       const deleteOneInBatchSync = (
         docPath: string,
         alreadyAuthorized: boolean,
+        actor: AuthContext,
         clientMutationId?: string,
       ): number => {
         const existing = this.getRecordSync(docPath);
@@ -5222,15 +5347,13 @@ export class DatabaseDO extends DurableObject<Env> {
           this.rulesForPath(docPath).assertAllowed({
             method: "delete",
             path: docPath,
-            auth: hydrated,
+            auth: actor,
             resource: existing,
             time: nowDate,
             batchBefore,
             batchAfter,
           });
-          if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
-            this.assertDeveloper(hydrated, `remove outside APIs (${RESERVED_APIS_COLLECTION})`);
-          }
+          this.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
         }
 
         const incoming = this.ctx.storage.sql
@@ -5282,7 +5405,7 @@ export class DatabaseDO extends DurableObject<Env> {
         for (const inc of incoming) {
           if (isReservedPath(inc.from_path)) continue;
           if (inc.on_delete === "cascade" && this.getRecordSync(inc.from_path)) {
-            maxSeq = Math.max(maxSeq, deleteOneInBatchSync(inc.from_path, false));
+            maxSeq = Math.max(maxSeq, deleteOneInBatchSync(inc.from_path, false, actor));
           } else if (inc.on_delete === "nullify") {
             const refDoc = this.getRecordSync(inc.from_path);
             if (refDoc) {
@@ -5396,13 +5519,18 @@ export class DatabaseDO extends DurableObject<Env> {
           rawResults.push({ ...updated, commitSeq: nextSeq });
         } else {
           const item = staged.op;
-          const delSeq = deleteOneInBatchSync(item.path, true, item.clientMutationId);
+          const delSeq = deleteOneInBatchSync(item.path, true, actingAuth(item.index), item.clientMutationId);
           commitSeq = Math.max(commitSeq, delSeq);
           rawResults.push({ deleted: true, path: item.path, commitSeq: delSeq });
         }
       }
 
-      const out = commitSeq > 0 ? { results: rawResults, commitSeq } : { results: rawResults };
+      // One result per operation, in order: each write's, and `{ asserted: true }` for preconditions.
+      const writeResults = rawResults.values();
+      const results: unknown[] = operations.map((op) =>
+        isBatchAssertOperation(op) ? assertedBatchResult(op) : writeResults.next().value,
+      );
+      const out = commitSeq > 0 ? { results, commitSeq } : { results };
       if (opts?.idempotencyKey && reqHash) {
         this.saveIdempotencySync(hydrated, opts.idempotencyKey, reqHash, out);
       }
@@ -5433,6 +5561,131 @@ export class DatabaseDO extends DurableObject<Env> {
     return txOut.out.commitSeq
       ? { results: expandedResults, commitSeq: txOut.out.commitSeq }
       : { results: expandedResults };
+  }
+
+  /* ----------------------------- Tools (`flamingo:tools`) ----------------------------- */
+
+  /** Refuse (`INVALID_QUERY`) a `flamingo:tools` document that is not a tool, or whose source does not load. */
+  private async assertToolLoads(name: string, data: Record<string, unknown>): Promise<void> {
+    const definition = parseToolDefinition(name, data);
+    const meta = this.getMetaOrThrow();
+    const runtime = new WorkerLoaderToolRuntime(this.env.LOADER, `${meta.orgId}/${meta.databaseId}`);
+    const thrown = await runtime.check({
+      key: null,
+      source: definition.source,
+      limits: { cpuMs: TOOL_CPU_LIMITS_MS[definition.kind] },
+    });
+    if (thrown) {
+      throw new FlamingoError("INVALID_QUERY", `Tool '${name}' does not load: ${thrown.name}: ${thrown.message}`, {
+        details: { tool: name, ...(thrown.stack ? { stack: thrown.stack } : {}) },
+        hint: "A tool's source is one ES module whose default export is an async function of (input, ctx); it cannot import other modules.",
+      });
+    }
+  }
+
+  /** The tool stored at `record`, or `null` when the document is not a valid tool (written before validation, or by a restore). */
+  private storedToolSync(record: RecordEnvelope): ToolDefinition | null {
+    try {
+      return parseToolDefinition(record.id, record.data);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The tools this caller may call (`allow invoke`; `internal` ones only for tools), without their source. */
+  async listTools(auth: AuthContext): Promise<ToolInfo[]> {
+    this.assertOrg(auth);
+    const hydrated = this.hydrateAuth(auth);
+    const rules = this.rules();
+    return this.records
+      .whereSync("collection_path = ?", [RESERVED_TOOLS_COLLECTION], { orderBy: "path" })
+      .flatMap((record) => {
+        const definition = this.storedToolSync(record);
+        if (!definition || (definition.visibility === "internal" && !hydrated.toolId)) return [];
+        const allowed = rules.authorize({ method: "invoke", path: record.path, auth: hydrated, resource: record }).allowed;
+        return allowed ? [toolInfo(record.id, definition)] : [];
+      });
+  }
+
+  /**
+   * Authorize a call of the tool `name` and hand the runner what it needs: the tool exists (and is
+   * public, unless a tool calls it), `allow invoke` admits the caller, the credential carries the
+   * scope the tool's kind needs (`data:read` for queries, `data:write` otherwise), and quota
+   * remains. Counts one `tool.call`.
+   */
+  async prepareToolCall(auth: AuthContext, name: string): Promise<ToolPlan> {
+    const meta = this.assertOrg(auth);
+    const hydrated = this.hydrateAuth(auth);
+    const record = TOOL_NAME_RE.test(name) ? this.getRecordSync(`${RESERVED_TOOLS_COLLECTION}/${name}`) : null;
+    const definition = record ? this.storedToolSync(record) : null;
+    if (!record || !definition || (definition.visibility === "internal" && !hydrated.toolId)) {
+      throw new FlamingoError("NOT_FOUND", `This database has no tool '${name}'.`, {
+        details: { tool: name },
+        hint: "List the tools you may call with tools_manage({ action: 'list' }).",
+      });
+    }
+    this.rules().assertAllowed({ method: "invoke", path: record.path, auth: hydrated, resource: record });
+    const scope = definition.kind === "query" ? "data:read" : "data:write";
+    if (!hasScope(hydrated, scope)) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", `Calling the ${definition.kind} tool '${name}' needs the '${scope}' scope.`, {
+        details: { tool: name, requiredScope: scope },
+      });
+    }
+    await this.ensureQuota(meta, 1);
+    this.chargeUsageSync(hydrated, "tool.call", 1);
+    return { definition, caller: toolCallerOf(hydrated), showLogs: isDatabaseDeveloper(hydrated) };
+  }
+
+  /** The same for `tools_run` code, which may read and write (`data:write`). Counts one `tool.call`. */
+  async prepareToolRun(auth: AuthContext): Promise<Omit<ToolPlan, "definition">> {
+    const meta = this.assertOrg(auth);
+    const hydrated = this.hydrateAuth(auth);
+    if (!hasScope(hydrated, "data:write")) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "Running code against a database needs the 'data:write' scope.", {
+        details: { requiredScope: "data:write" },
+      });
+    }
+    await this.ensureQuota(meta, 1);
+    this.chargeUsageSync(hydrated, "tool.call", 1);
+    return { caller: toolCallerOf(hydrated), showLogs: isDatabaseDeveloper(hydrated) };
+  }
+
+  /** Add a finished tool run to the log: its console output, and its failure. */
+  async recordToolRun(auth: AuthContext, run: ToolRunRecord): Promise<void> {
+    this.assertOrg(auth);
+    const actor = this.actorFromAuth(this.hydrateAuth(auth));
+    const route = run.tool ?? "tools_run";
+    const details = { kind: run.kind, attempts: run.attempts, durationMs: run.durationMs };
+    const entries: NewLogEntry[] = run.logs.map((line) => ({
+      level: line.level,
+      source: "tool",
+      message: line.message.slice(0, MAX_LOG_MESSAGE_LENGTH),
+      route,
+      actor,
+      details,
+    }));
+    if (run.droppedLogs > 0) {
+      entries.push({
+        level: "warn",
+        source: "tool",
+        message: `${run.droppedLogs} more console ${run.droppedLogs === 1 ? "line was" : "lines were"} not kept (a run keeps ${run.logs.length}).`,
+        route,
+        actor,
+        details,
+      });
+    }
+    if (!run.ok && run.error) {
+      entries.push({
+        level: "error",
+        source: "tool",
+        message: `${route} failed: ${run.error.message}`.slice(0, MAX_LOG_MESSAGE_LENGTH),
+        code: run.error.code,
+        route,
+        actor,
+        details,
+      });
+    }
+    this.logs.append(entries);
   }
 
   /* ----------------------------- Outside APIs (`flamingo:apis`) ----------------------------- */
@@ -6325,6 +6578,16 @@ export class DatabaseDO extends DurableObject<Env> {
         },
         nowIso,
       });
+    } else if (collectionPath === RESERVED_TOOLS_COLLECTION) {
+      this.recordAuditSync({
+        action: "tools.install",
+        resourceType: "tool",
+        resourceId: id,
+        resourceName: id,
+        actor: this.actorFromAuth(auth),
+        details: { op, ...(typeof data.kind === "string" ? { kind: data.kind } : {}) },
+        nowIso,
+      });
     } else if (collectionPath === RESERVED_APIS_COLLECTION) {
       const name = typeof data.name === "string" ? data.name : id;
       const baseUrl = typeof data.baseUrl === "string" ? data.baseUrl : null;
@@ -6364,6 +6627,15 @@ export class DatabaseDO extends DurableObject<Env> {
         resourceName: route,
         actor: this.actorFromAuth(auth),
         details: { route },
+      });
+    } else if (collectionPath === RESERVED_TOOLS_COLLECTION) {
+      this.recordAuditSync({
+        action: "tools.remove",
+        resourceType: "tool",
+        resourceId: id,
+        resourceName: id,
+        actor: this.actorFromAuth(auth),
+        details: {},
       });
     } else if (collectionPath === RESERVED_APIS_COLLECTION) {
       const name = typeof data.name === "string" ? data.name : id;
@@ -8283,16 +8555,6 @@ interface QueryCandidates {
   indexUsed: string;
   /** The stored bytes the candidates counted against `MAX_QUERY_SCAN_BYTES`. */
   bytesScanned: number;
-}
-
-/** Every document a query spans: one collection, a collection group, or a subtree (`*` = everything). */
-function queryScopeOf(req: Pick<QueryRequest, "collection" | "collectionGroup" | "recursive">): QueryScope {
-  if (req.recursive && req.collectionGroup) {
-    throw new FlamingoError("INVALID_QUERY", "Cannot combine 'recursive: true' and 'collectionGroup: true' in the same query.");
-  }
-  if (req.recursive) return { kind: "subtree", prefix: req.collection.replace(/^\/+|\/+$/g, "") || "*" };
-  if (req.collectionGroup) return { kind: "group", collectionId: req.collection };
-  return { kind: "collection", collectionPath: parseCollectionPath(req.collection).collectionPath };
 }
 
 /** SQL restricting a table with `collection_path` / `collection_name` columns to a query scope. */

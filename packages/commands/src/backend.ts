@@ -70,6 +70,9 @@ import type {
   RulesTestInput,
   RulesTestResult,
   SecurityAuditReport,
+  ToolCallResult,
+  ToolDefinitionInput,
+  ToolInfo,
   UsageReport,
 } from "@flamingo/protocol";
 
@@ -225,6 +228,17 @@ export interface FlamingoBackend {
     auth: AuthContext,
     input: { databaseId: string; url: string; method: string; headers?: Record<string, string>; body?: string },
   ): Promise<unknown>;
+  /** The tools (`flamingo:tools`) the caller may call. */
+  toolsList(auth: AuthContext, input: { databaseId: string }): Promise<{ tools: ToolInfo[] }>;
+  /** One tool's whole definition, source included (its document, as Security Rules let the caller read it). */
+  toolsGet(auth: AuthContext, input: { databaseId: string; name: string }): Promise<unknown>;
+  /** Install or replace a tool (owners and developers). */
+  toolsInstall(auth: AuthContext, input: { databaseId: string; name: string; tool: ToolDefinitionInput }): Promise<unknown>;
+  toolsRemove(auth: AuthContext, input: { databaseId: string; name: string }): Promise<unknown>;
+  /** Call a tool as the caller. */
+  toolsCall(auth: AuthContext, input: { databaseId: string; name: string; input: Record<string, unknown> }): Promise<ToolCallResult>;
+  /** Run code (the body of `async (input, ctx) => …`) against the database as the caller. */
+  toolsRun(auth: AuthContext, input: { databaseId: string; code: string; input: Record<string, unknown> }): Promise<ToolCallResult>;
   secretsRequest(
     auth: AuthContext,
     input: { databaseId: string; path: string; field: string; label?: string },

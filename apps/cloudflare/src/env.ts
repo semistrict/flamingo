@@ -16,6 +16,8 @@ export interface Env {
   BROWSER_CDP?: Fetcher;
   /** Optional external CDP endpoint (`http://...` or `ws://...`, e.g. `agent-browser get cdp-url` or Chromium sidecar) for `pages_preview` outside Cloudflare. */
   BROWSER_CDP_URL?: string;
+  /** Dynamic Worker Loader: runs database tools (`flamingo:tools`) and `tools_run` code in isolates of their own. */
+  LOADER?: WorkerLoader;
 
   /** Optional canonical public origin (e.g. https://flamingo.semistrict.com) for Worker-signed asset URLs. */
   PUBLIC_ORIGIN?: string;

@@ -30,24 +30,24 @@ Tool `records_query` is `flamingo records query`; multi-action tools accept thei
 
 ## Progressive Scope Disclosure
 
-Agents only see the tools their token's scopes authorize — keeping agent context windows small (18 core tools + 26 `browser_*` preview tools) and enforcing least privilege:
+Agents only see the tools their token's scopes authorize — keeping agent context windows small (21 core tools + 26 `browser_*` preview tools) and enforcing least privilege:
 
 | Scope | Unlocks |
 | :--- | :--- |
 | `org:read` | `org_inspect` (`overview`, `theme`, `encryption`, `templates`, `audit_log`), `database_inspect`, `extensions_manage` (`list`) |
 | `billing:read` | `org_inspect` (`usage`) |
 | `org:manage` (organization admins) | `org_manage` (`set_theme`, `set_encryption`, `remove_encryption`) |
-| `db:manage` | `database_manage`, `apis_manage` (`install`, `remove`, `request_secret`), `extensions_manage` (`install`, `remove`) |
+| `db:manage` | `database_manage`, `apis_manage` (`install`, `remove`, `request_secret`), `tools_manage` (`install`, `remove`), `extensions_manage` (`install`, `remove`) |
 | `rules:read` / `rules:write` | `rules_inspect` / `rules_manage` |
-| `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `apis_manage` (`list`), `extensions_manage` (`list`) |
-| `data:write` | `records_mutate`, `apis_fetch`, `assets_write` (`edit`, with `assets:write`) |
+| `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `apis_manage` (`list`), `tools_manage` (`list`, `get`), `tools_call` (query tools), `extensions_manage` (`list`) |
+| `data:write` | `records_mutate`, `apis_fetch`, `tools_call` (mutations and actions), `tools_run`, `assets_write` (`edit`, with `assets:write`) |
 | `assets:write` | `assets_write` (`upload`; `edit` also requires `data:write`) |
 | `sessions:write` | `sessions_manage` |
 | *(always available)* | `docs_get` |
 
 ---
 
-## Tool Catalog (18 Core Tools + 26 `browser_*` Preview Tools)
+## Tool Catalog (21 Core Tools + 26 `browser_*` Preview Tools)
 
 ### 1. Discover & Manage Organization and Databases
 | Tool | Purpose |
@@ -62,7 +62,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | :--- | :--- |
 | `records_query` | Filter, full-text search, vector search, sort, and cursor-paginate any collection, collection-group (`collectionGroup: true`), or recursive subtree (`recursive: true`) |
 | `records_watch` | Long-poll a collection, collection-group, or recursive subtree for up to 30s (`timeoutMs`); returns immediately on data (`returnOnFirst: true`) and supports gapless `afterSeq` resume |
-| `records_mutate` | Atomically run up to 100 `create`, `update`, and `delete` operations with optional `idempotencyKey` and `ifVersion` |
+| `records_mutate` | Atomically run up to 100 `create`, `update`, and `delete` operations with optional `idempotencyKey` and `ifVersion`, plus up to 100 `assert` / `assertQuery` preconditions checked first |
 | `logs_read` | Read (`mode: 'query'`, default) or long-poll (`mode: 'watch'`, `afterSeq`, up to 30s) a database's [log](/docs/logs): hosted page console output and errors, failed requests, and outside API failures (owners/developers) |
 
 ### 3. Configure & Verify Permissions
@@ -82,11 +82,18 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `apis_fetch` | Call an installed outside API as yourself (Flamingo adds the credential), e.g. to verify an installation |
 | `extensions_manage` | `list` (`org:read` or `data:read`), `install`, or `remove` (`db:manage`) site extensions (`ext:<id>`) |
 
-### 5. Coordinate Sessions & Self-Serve Docs
+### 5. Database Tools & Code
+| Tool | Purpose |
+| :--- | :--- |
+| `tools_manage` | Manage the database's [tools](/docs/tools) (`flamingo:tools`, server-side functions called by name) by `action`: `list` / `get` (`data:read`), `install` / `remove` (`db:manage`) |
+| `tools_call` | Call a tool as yourself (`name`, `args`); returns `{ result }` and, for owners and developers, its console `logs` |
+| `tools_run` | Run JavaScript (the body of `async (input, ctx) => …`) against the database as yourself, in a fresh isolate: many reads, writes and tool calls in one step |
+
+### 6. Coordinate Sessions & Self-Serve Docs
 | Tool | Purpose |
 | :--- | :--- |
 | `sessions_manage` | Create, inspect, add/remove human participants, or close an `AgentSession` |
-| `docs_get` | Fetch any Flamingo guide as Markdown (`getting-started`, `build-an-agent-board`, `templates`, `backing-end-user-agents`, `mcp`, `cli`, `auth-and-permissions`, `hosted-sites`, `data-model`, `assets`, `realtime`, `logs`, `client-sdk`, `page-apis`, `errors`, `llms`) |
+| `docs_get` | Fetch any Flamingo guide as Markdown (`getting-started`, `build-an-agent-board`, `templates`, `backing-end-user-agents`, `mcp`, `cli`, `auth-and-permissions`, `hosted-sites`, `data-model`, `assets`, `realtime`, `logs`, `client-sdk`, `page-apis`, `tools`, `errors`, `llms`) |
 
 ## Recommended Agent Skill Snippet
 

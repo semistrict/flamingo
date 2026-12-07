@@ -21,6 +21,9 @@ export const MAX_QUERY_SCAN_DOCUMENTS = 5000;
  * with `SCAN_LIMIT_EXCEEDED`.
  */
 export const MAX_QUERY_SCAN_BYTES = 16 * 1024 * 1024;
+/** Most create/update/delete operations one batch may write. */
 export const MAX_BATCH_OPS = 100;
+/** Most `assert` / `assertQuery` preconditions one batch may check, besides its writes. */
+export const MAX_BATCH_ASSERTS = 100;
 export const MAX_IN_ITEMS = 30;
 export const MAX_OR_BRANCHES = 10;

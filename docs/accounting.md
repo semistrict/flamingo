@@ -15,7 +15,8 @@ Flamingo meters every read, write, realtime delivery, asset byte, and MCP invoca
 | `asset.storage_byte_hours` | Object storage | Time-weighted integral of `staging + committed + orphan` asset bytes in `_assets`. Orphaned files count for as long as they are kept: the whole 30-day restore window after their last reference went. |
 | `asset.egress_ops` | Download URL mints | 1 per expanded download URL minted on read. |
 | `mcp.tool_call` | MCP tool calls | 1 per `/mcp` invocation, whatever its outcome (calls refused for the caller's role or invalid arguments count too, attributed to no database), tagged by `principalId` (`agt_...` / `usr_...`) and `sessionId`. |
-| `api.call` | Outside API calls | 1 per request forwarded to an API installed in `flamingo:apis` (pages' `site.fetch()`, the HTTP proxy, MCP `apis_fetch`). |
+| `api.call` | Outside API calls | 1 per request forwarded to an API installed in `flamingo:apis` (pages' `site.fetch()`, the HTTP proxy, MCP `apis_fetch`, tools' `ctx.fetch()`). |
+| `tool.call` | Database tool calls | 1 per call of a tool in `flamingo:tools` (nested calls included) and per `tools_run`, counted when it is authorized; the reads, writes and outside API calls it makes are metered on their own. |
 
 Storage as implemented today: the organization's `storageBytesUsed` grows by each `asset.ingress_bytes` event (a file's verified size, metered once when it is committed or uploaded in one request) and is not reduced when asset GC deletes a file, so an orphaned file counts as stored throughout its 30-day retention (and beyond). `asset.storage_byte_hours` is defined but not emitted yet.
 

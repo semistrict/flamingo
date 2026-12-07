@@ -56,6 +56,8 @@ export default defineConfig((ctx) => ({
       ...(ctx.mode === "e2e" ? { AWS_ENDPOINT_OVERRIDE: bindings.secret() } : {}),
       ASSETS_BUCKET: bindings.r2({ name: "flamingo-assets" }),
       BROWSER: bindings.browser(),
+      // Runs each database's tools (`flamingo:tools`) and agent code (`tools_run`) in their own isolates.
+      LOADER: bindings.workerLoader(),
       ORG_DO: bindings.durableObject({ worker: "flamingo", exportName: "OrgDO" }),
       USER_DO: bindings.durableObject({ worker: "flamingo", exportName: "UserDO" }),
       MEMBER_DO: bindings.durableObject({ worker: "flamingo", exportName: "MemberDO" }),

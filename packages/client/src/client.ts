@@ -47,6 +47,7 @@ import {
   type OrgRpcApi,
   type UsageReport,
   type VectorSearch,
+  type ToolInfo,
 } from "@flamingo/protocol";
 
 export interface StandardSchemaLike<TOutput = unknown> {
@@ -548,9 +549,10 @@ export class FlamingoClient {
         });
       } else if (opItem.op === "update") {
         optimisticOps.push({ kind: "update", path: opItem.path.replace(/^\/+|\/+$/g, ""), patch: opItem.data });
-      } else {
+      } else if (opItem.op === "delete") {
         optimisticOps.push({ kind: "delete", path: opItem.path.replace(/^\/+|\/+$/g, "") });
       }
+      // Preconditions (`assert`, `assertQuery`) change nothing to show optimistically.
     }
     const mutId = optimisticOps.length > 0 ? this.ledger.begin(optimisticOps) : null;
     try {
@@ -564,6 +566,20 @@ export class FlamingoClient {
       throw err;
     }
   }
+
+  /**
+   * The database's tools (`flamingo:tools`): server-side functions called by name, as you (or, in
+   * a hosted page, as its viewer). Who may call each is `allow invoke` in Security Rules.
+   */
+  readonly tools = {
+    /** The tools you may call, with their kinds and input schemas. */
+    list: (): Promise<ToolInfo[]> => this.transport.withDatabase((db) => db.listTools()),
+    /** Call a tool; resolves with its result (a tool's own failure rejects with `TOOL_ERROR`). */
+    call: async <TResult = unknown>(name: string, input: Record<string, unknown> = {}): Promise<TResult> => {
+      const { result } = await this.transport.withDatabase((db) => db.callTool(name, input));
+      return result as TResult;
+    },
+  };
 
   async verifyIdentity(
     identity: IdentityValue,

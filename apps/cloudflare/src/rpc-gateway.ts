@@ -4,9 +4,10 @@ import {
   doNames,
   extensionCollectionFor,
   extensionIdFromPath,
+  batchOperationAccess,
   FlamingoError,
+  hasScope,
   isExtensionPath,
-  toFlamingoError,
   type ActiveRulesBundle,
   type AgentSessionRecord,
   type AssetIntentRequest,
@@ -36,6 +37,8 @@ import {
   type FlamingoRpcRootApi,
   isReservedPath,
   type SiteDatabaseRpcApi,
+  type ToolCallResult,
+  type ToolInfo,
   type IdentityValue,
   type QueryRequest,
   type QueryResponse,
@@ -67,18 +70,10 @@ import { absolutizeAssetUrls } from "./asset-urls.ts";
 import { auditActorFromAuth, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import type { FlamingoSession } from "./bouncer.ts";
 import { currentSiteAuth, resolveSitePreviewCookie, siteViewerAuth } from "./sites/viewer.ts";
-import { hasScope } from "./sites/apis.ts";
 import { listEffectiveExtensions } from "./extensions.ts";
+import { rpcGuard } from "./rpc-errors.ts";
+import { databaseToolRunner } from "./tools/service.ts";
 
-/** Serialize FlamingoError into Error.message so Cap'n Web preserves canonical error envelopes across the wire. */
-async function rpcGuard<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (err) {
-    const flg = toFlamingoError(err);
-    throw new Error(JSON.stringify(flg.toEnvelope()));
-  }
-}
 
 export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminRpcApi {
   constructor(
@@ -309,6 +304,20 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
     });
   }
 
+  listTools(): Promise<ToolInfo[]> {
+    return rpcGuard(() => this.stub().listTools(this.auth) as Promise<ToolInfo[]>);
+  }
+
+  callTool(name: string, input?: Record<string, unknown>): Promise<ToolCallResult> {
+    return rpcGuard(() =>
+      databaseToolRunner(this.env, this.origin, { orgId: this.auth.orgId, databaseId: this.databaseId }).call(
+        this.auth,
+        name,
+        input ?? {},
+      ),
+    );
+  }
+
   async admin(): Promise<DatabaseAdminRpcApi> {
     return rpcGuard(async () => {
       const dbRoles = this.auth.uid ? await this.stub().getPrincipalRoles(this.auth.uid) : [];
@@ -426,7 +435,10 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
     return rpcGuard(async () => {
       this.#assertScope("data:write");
-      for (const op of operations) assertSiteWritable(op.op === "create" ? op.collection : op.path);
+      for (const op of operations) {
+        const { access, path } = batchOperationAccess(op);
+        if (access === "write") assertSiteWritable(path);
+      }
       const { db } = await this.#liveDb();
       return db.batch(operations, opts);
     });
@@ -466,6 +478,23 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
       this.#assertScope("data:read");
       const { db } = await this.#liveDb();
       return db.verifyIdentity(identity, expected);
+    });
+  }
+
+  /** The tools this viewer may call (`allow invoke`). */
+  listTools(): Promise<ToolInfo[]> {
+    return rpcGuard(async () => {
+      this.#assertScope("data:read");
+      const { db } = await this.#liveDb();
+      return db.listTools();
+    });
+  }
+
+  /** Call a tool as this viewer (its kind decides the scope it needs). */
+  callTool(name: string, input?: Record<string, unknown>): Promise<ToolCallResult> {
+    return rpcGuard(async () => {
+      const { db } = await this.#liveDb();
+      return db.callTool(name, input);
     });
   }
 
@@ -666,7 +695,9 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
     return rpcGuard(async () => {
       this.#assertScope("data:write");
       for (const op of operations) {
-        this.#assertWritable(op.op === "create" ? op.collection : op.path);
+        const { access, path } = batchOperationAccess(op);
+        if (access === "write") this.#assertWritable(path);
+        else this.#assertReadable(path);
       }
       const { db } = await this.#liveDb();
       return db.batch(operations, opts);

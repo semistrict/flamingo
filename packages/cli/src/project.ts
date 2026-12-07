@@ -15,6 +15,7 @@ import {
   DEFAULT_PAGES_DIR,
   DEFAULT_RULES_FILENAME,
   DEFAULT_SEED_FILENAMES,
+  DEFAULT_TOOLS_DIR,
   FlamingoError,
   isSecretEnvRef,
   isSecretRef,
@@ -45,6 +46,7 @@ import {
   type ProjectPagesConfig,
   type ProjectSeedDocument,
   type SecretRef,
+  type ToolDefinition,
   type IndexedFieldsSpec,
   type VectorFieldsSpec,
 } from "@flamingo/protocol";
@@ -58,9 +60,11 @@ import {
   type PushPagesResult,
 } from "./pages.ts";
 import { assertFullTextMarkers, assertPlanValid } from "./rules.ts";
+import { stableJson } from "./stable-json.ts";
+import { applyToolSync, listLiveTools, loadProjectTools, planToolSync, writeProjectTools, type ToolSyncPlan } from "./tools-project.ts";
 
-export type SyncSection = "rules" | "extensions" | "apis" | "pages" | "template" | "seed";
-export const ALL_SYNC_SECTIONS: readonly SyncSection[] = ["rules", "extensions", "apis", "pages", "template", "seed"];
+export type SyncSection = "rules" | "extensions" | "apis" | "tools" | "pages" | "template" | "seed";
+export const ALL_SYNC_SECTIONS: readonly SyncSection[] = ["rules", "extensions", "apis", "tools", "pages", "template", "seed"];
 
 export interface LoadedProject {
   dir: string;
@@ -71,6 +75,8 @@ export interface LoadedProject {
   pagesDir?: string;
   apis: Record<string, ProjectApiSpec>;
   apisDir?: string;
+  tools: Record<string, ToolDefinition>;
+  toolsDir?: string;
   seedPath?: string;
 }
 
@@ -214,7 +220,18 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
     }
   }
 
-  // 4. Optional seed file path
+  // 4. Tools (directory path or auto-detected `tools/`)
+  let tools: Record<string, ToolDefinition> = {};
+  let toolsDir: string | undefined;
+  const toolsCandidate = resolveProjectPath(root, manifest.tools ?? DEFAULT_TOOLS_DIR, "tools");
+  if (await isDirectory(toolsCandidate)) {
+    toolsDir = toolsCandidate;
+    tools = await loadProjectTools(root, toolsCandidate);
+  } else if (manifest.tools !== undefined) {
+    throw new FlamingoError("NOT_FOUND", `Tools directory '${manifest.tools}' not found at '${toolsCandidate}'.`);
+  }
+
+  // 5. Optional seed file path
   let seedPath: string | undefined;
   if (manifest.seed !== undefined) {
     seedPath = resolveProjectPath(root, manifest.seed, "seed");
@@ -240,6 +257,8 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
     pagesDir,
     apis,
     apisDir,
+    tools,
+    toolsDir,
     seedPath,
   };
 }
@@ -295,6 +314,7 @@ export interface OfflineProjectValidationResult {
   rules?: { valid: true; indexesCount: number };
   extensions?: { count: number; items: string[] };
   apis?: { count: number; ids: string[]; unsetSecrets: string[] };
+  tools?: { count: number; names: string[] };
   pages?: { count: number; routes: string[] };
   template?: { configured: boolean };
   seed?: { total: number };
@@ -329,6 +349,7 @@ export async function validateProjectOffline(
   const wantApis =
     sectionEnabled(options.only, "apis") &&
     (Object.keys(project.apis).length > 0 || manifest.apis !== undefined || project.apisDir !== undefined);
+  const wantTools = sectionEnabled(options.only, "tools") && project.toolsDir !== undefined;
   const wantPages = sectionEnabled(options.only, "pages") && project.pagesDir !== undefined;
   const wantTemplate = sectionEnabled(options.only, "template") && manifest.template !== undefined;
   const wantSeed =
@@ -365,6 +386,11 @@ export async function validateProjectOffline(
     }
     apisOut = { count: ids.length, ids, unsetSecrets };
   }
+
+  // Tool definitions were validated as the project loaded (their source loads only on the server).
+  const toolsOut: OfflineProjectValidationResult["tools"] = wantTools
+    ? { count: Object.keys(project.tools).length, names: Object.keys(project.tools) }
+    : undefined;
 
   let pagesOut: OfflineProjectValidationResult["pages"];
   if (wantPages && project.pagesDir) {
@@ -409,6 +435,7 @@ export async function validateProjectOffline(
     rulesOut ||
       (wantExtensions && (manifest.extensions?.length ?? 0) > 0) ||
       (apisOut && apisOut.count > 0) ||
+      (toolsOut && toolsOut.count > 0) ||
       (pagesOut && pagesOut.count > 0) ||
       wantTemplate ||
       (seedOut && seedOut.total > 0),
@@ -426,6 +453,7 @@ export async function validateProjectOffline(
     ...(rulesOut ? { rules: rulesOut } : {}),
     ...(wantExtensions ? { extensions: { count: manifest.extensions?.length ?? 0, items: manifest.extensions ?? [] } } : {}),
     ...(apisOut ? { apis: apisOut } : {}),
+    ...(toolsOut ? { tools: toolsOut } : {}),
     ...(pagesOut ? { pages: pagesOut } : {}),
     ...(wantTemplate ? { template: { configured: manifest.template !== null } } : {}),
     ...(seedOut ? { seed: seedOut } : {}),
@@ -440,15 +468,6 @@ function canonicalizeRules(source: string): string {
   } catch {
     return source.trim();
   }
-}
-
-function stableJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
 }
 
 function normalizeIndexes(indexes: readonly CompositeIndexSpec[]): CompositeIndexSpec[] {
@@ -675,6 +694,11 @@ export interface SyncProjectResult {
     preservedSecrets: string[];
     unsetSecrets: string[];
   };
+  tools?: {
+    installed: string[];
+    unchanged: string[];
+    removed: string[];
+  };
   pages?: PushPagesResult;
   template?: {
     changed: boolean;
@@ -718,12 +742,13 @@ export async function syncProject(
   const wantApis =
     sectionEnabled(options.only, "apis") &&
     (Object.keys(project.apis).length > 0 || manifest.apis !== undefined || project.apisDir !== undefined);
+  const wantTools = sectionEnabled(options.only, "tools") && project.toolsDir !== undefined;
   const wantPages = sectionEnabled(options.only, "pages") && project.pagesDir !== undefined;
   const wantTemplate = sectionEnabled(options.only, "template") && manifest.template !== undefined;
   const wantSeed = Boolean(options.seed) && sectionEnabled(options.only, "seed");
 
   // 1. Inspect live state in parallel for all enabled sections
-  const [liveRules, liveExtensionsRes, liveApisRes, liveTemplates] = await Promise.all([
+  const [liveRules, liveExtensionsRes, liveApisRes, liveTemplates, liveTools] = await Promise.all([
     wantRules
       ? (connection.call("rules_inspect", { databaseId, action: "get" }) as Promise<ActiveRulesBundle>)
       : Promise.resolve(null),
@@ -738,6 +763,7 @@ export async function syncProject(
     wantTemplate
       ? (connection.call("org_inspect", { section: "templates" }) as Promise<DatabaseTemplateInfo[]>)
       : Promise.resolve(null),
+    wantTools ? listLiveTools(connection, databaseId) : Promise.resolve(null),
   ]);
 
   // 2. Plan every section BEFORE mutating anything
@@ -863,6 +889,16 @@ export async function syncProject(
     if (apisToInstall.length > 0 || apisToRemove.length > 0) hasChanges = true;
   }
 
+  // 2c'. Tools plan
+  let toolsPlan: ToolSyncPlan | undefined;
+  if (wantTools && liveTools) {
+    toolsPlan = planToolSync(project.tools, liveTools, { force, prune });
+    if (toolsPlan.install.length > 0 || toolsPlan.remove.length > 0) hasChanges = true;
+  }
+  const toolsSummary = toolsPlan
+    ? { tools: { installed: toolsPlan.install.map((t) => t.name), unchanged: toolsPlan.unchanged, removed: toolsPlan.remove } }
+    : {};
+
   // 2d. Pages plan (dry-run check first so we know whether to checkpoint!)
   let pagesPreview: PushPagesResult | undefined;
   const pagesOptions = project.pagesDir
@@ -986,6 +1022,7 @@ export async function syncProject(
             },
           }
         : {}),
+      ...toolsSummary,
       ...(pagesPreview ? { pages: pagesPreview } : {}),
       ...(wantTemplate
         ? {
@@ -1065,6 +1102,9 @@ export async function syncProject(
     }
   }
 
+  // Tools after outside APIs (an action may call them).
+  if (toolsPlan) await applyToolSync(connection, databaseId, toolsPlan);
+
   let pagesResult = pagesPreview;
   if (wantPages && project.pagesDir && pagesOptions && pagesPreview && (pagesPreview.uploaded > 0 || pagesPreview.pruned > 0)) {
     pagesResult = await pushPagesDirectory(connection, databaseId, project.pagesDir, {
@@ -1137,6 +1177,7 @@ export async function syncProject(
           },
         }
       : {}),
+    ...toolsSummary,
     ...(pagesResult ? { pages: pagesResult } : {}),
     ...(wantTemplate
       ? {
@@ -1177,6 +1218,8 @@ export interface PullProjectResult {
   pagesRemoved: number;
   apisDir?: string;
   apisPulled: string[];
+  toolsDir?: string;
+  toolsPulled: string[];
   dryRun?: boolean;
 }
 
@@ -1278,13 +1321,14 @@ export async function pullProject(
   const root = resolve(dir);
   const pagesDirRel = options.pagesDir ?? DEFAULT_PAGES_DIR;
 
-  const [overview, rulesBundle, extensionsRes, apisRes, pagesList, templatesList] = await Promise.all([
+  const [overview, rulesBundle, extensionsRes, apisRes, pagesList, templatesList, liveTools] = await Promise.all([
     connection.call("org_inspect", { section: "overview" }) as Promise<{ databases: Array<{ id: string; name: string }> }>,
     connection.call("rules_inspect", { databaseId, action: "get" }) as Promise<ActiveRulesBundle>,
     connection.call("extensions_manage", { action: "list", databaseId }) as Promise<{ extensions: InstalledExtensionRecord[] }>,
     connection.call("apis_manage", { databaseId, action: "list" }) as Promise<{ apis: LiveApiRecord[] }>,
     listPages(connection, databaseId),
     connection.call("org_inspect", { section: "templates" }) as Promise<DatabaseTemplateInfo[]>,
+    listLiveTools(connection, databaseId),
   ]);
 
   const dbMeta = overview.databases.find((d) => d.id === databaseId);
@@ -1306,6 +1350,7 @@ export async function pullProject(
   if (dbExts.length > 0) manifestObj.extensions = dbExts;
   if (pagesList.length > 0) manifestObj.pages = inferPagesManifestConfig(pagesList, pagesDirRel);
   if (apisRes.apis.length > 0) manifestObj.apis = DEFAULT_APIS_DIR;
+  if (liveTools.size > 0) manifestObj.tools = DEFAULT_TOOLS_DIR;
   if (templateMeta) {
     manifestObj.template = {
       title: templateMeta.title,
@@ -1318,6 +1363,8 @@ export async function pullProject(
   const pagesAbs = pagesList.length > 0 ? join(root, pagesDirRel) : undefined;
   const apisAbs = apisRes.apis.length > 0 ? join(root, DEFAULT_APIS_DIR) : undefined;
   const apisPulled = apisRes.apis.map((a) => a.id).sort();
+  const toolsAbs = liveTools.size > 0 ? join(root, DEFAULT_TOOLS_DIR) : undefined;
+  let toolsPulled = [...liveTools.keys()].sort();
 
   let pagesPulled = 0;
   let pagesRemoved = 0;
@@ -1335,6 +1382,8 @@ export async function pullProject(
         await writeFile(join(apisAbs, `${api.id}.jsonc`), formatApiJsonc(api.id, redacted), "utf8");
       }
     }
+
+    if (toolsAbs) toolsPulled = await writeProjectTools(toolsAbs, liveTools);
   }
 
   if (pagesAbs) {
@@ -1356,6 +1405,8 @@ export async function pullProject(
     pagesRemoved,
     ...(apisAbs ? { apisDir: apisAbs } : {}),
     apisPulled,
+    ...(toolsAbs ? { toolsDir: toolsAbs } : {}),
+    toolsPulled,
     ...(options.dryRun ? { dryRun: true } : {}),
   };
 }
@@ -1486,6 +1537,8 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
       : []),
     '  // Outside APIs: drop <id>.jsonc files in apis/ or declare inline under "apis": { ... }',
     '  // "apis": "apis",',
+    "  // Database tools: <name>.js (export default async (input, ctx) => result) + <name>.jsonc in tools/",
+    '  // "tools": "tools",',
     "}",
     "",
   ];

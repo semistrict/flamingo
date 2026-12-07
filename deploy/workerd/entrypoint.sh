@@ -135,6 +135,8 @@ ${MODULES}  ],
     (name = "MEMBER_DO", durableObjectNamespace = "MemberDO"),
     (name = "DATABASE_DO", durableObjectNamespace = "DatabaseDO"),
     (name = "ASSETS_BUCKET", r2Bucket = (name = "assets-r2", props = (json = $(capnp_str "{\"bucket\": \"${ASSETS_BUCKET_NAME}\"}")))),
+    # Database tools (flamingo:tools) and tools_run code run in isolates of their own.
+    (name = "LOADER", workerLoader = ()),
 ${CDP_BINDING}
 ${ENV_BINDINGS}  ],
 );

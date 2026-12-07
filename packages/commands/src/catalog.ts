@@ -3,6 +3,7 @@ import {
   AssetTextEditSchema,
   AuditLogQuerySchema,
   BatchOperationSchema,
+  BatchOperationsSchema,
   DatabaseFolderNameSchema,
   DatabaseNameSchema,
   DatabaseRulesBundleSchema,
@@ -22,6 +23,9 @@ import {
   RESERVED_PAGES_COLLECTION,
   RESTORE_WINDOW_DAYS,
   RulesTestInputSchema,
+  MAX_TOOL_SOURCE_BYTES,
+  ToolDefinitionSchema,
+  ToolNameSchema,
   VectorSearchSchema,
 } from "@flamingo/protocol";
 import { assertCanManageEncryption } from "./backend.ts";
@@ -55,6 +59,10 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: 
 const BROWSER_ACTION = { readOnlyHint: false, destructiveHint: false, idempotentHint: false } as const;
 
 const API_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+/** What tool code can use, for the descriptions of the tool commands. */
+const TOOL_CTX =
+  "Tool code gets `(input, ctx)`: `ctx.auth` (the caller: uid, name, roles, agent, session, tool), `ctx.db.get(path)`, `ctx.db.query({ collection, where, orderBy, limit, ... })`, `ctx.db.create(collection, data, { id })`, `ctx.db.update(path, patch, { ifVersion })`, `ctx.db.delete(path)`, `ctx.db.batch(operations)`, `ctx.tools.call(name, input)`, and in actions `ctx.fetch(url, init)` (or plain `fetch`) for outside APIs installed in flamingo:apis; `console.*` goes to the database log (`logs_read`, source 'tool').";
 
 const AuditFilterShape = {
   action: AuditLogQuerySchema.shape.action,
@@ -698,11 +706,11 @@ export const FLAMINGO_COMMANDS = [
     name: "records_mutate",
     title: "Mutate Records",
     description:
-      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref and idempotencyKey.",
+      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref and idempotencyKey. Add up to 100 preconditions checked first against the database as it was before the batch (any failing one fails the batch with VERSION_CONFLICT): `{ op: 'assert', path, version }` (`version: null` = must not exist) and `{ op: 'assertQuery', query, records: [{ path, version }] }` (the query must still return exactly that page).",
     requiredScopes: ["data:write"],
     input: z.object({
       databaseId,
-      operations: z.array(BatchOperationSchema).min(1).max(100),
+      operations: BatchOperationsSchema,
       idempotencyKey: z.string().min(1).optional(),
       ignoreHtmlErrors: z
         .boolean()
@@ -1519,6 +1527,84 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
+    name: "tools_manage",
+    title: "Manage Database Tools",
+    description: [
+      "Manage a database's tools (`flamingo:tools`): server-side functions that agents, hosted pages (`db.tools.call`) and clients call by name, each running in its own isolate as its caller (Security Rules see it as `request.auth.token.flamingo.tool`; who may call it is `allow invoke` on `/flamingo:tools/{tool}`, by default owners and developers).",
+      "`list` (`data:read`) — tools you may call, with kinds and input schemas;",
+      "`get` (`data:read`) — one tool's whole definition including `source`;",
+      "`install` (`db:manage`) — install or replace tool `name` with `tool`: `description`, `kind` ('query' reads; 'mutation' reads and writes, no network, its writes apply together once it returns and only if nothing it read changed, otherwise it runs again; 'action' reads, writes at once and calls outside APIs, never re-run), `input` (JSON Schema object), optional `output`, `visibility` ('public' or 'internal': only other tools call it), and `source`: one ES module `export default async (input, ctx) => result`;",
+      `\`remove\` (\`db:manage\`) — uninstall tool \`name\`. ${TOOL_CTX}`,
+    ].join(" "),
+    requiredScopes: [["data:read", "db:manage"]],
+    authorize: async (_backend, auth, rawInput) => {
+      const action = peekStringField(rawInput, "action");
+      if (action === "list" || action === "get") {
+        assertScopes(auth, "tools_manage", ["data:read"]);
+      } else if (action === "install" || action === "remove") {
+        assertScopes(auth, "tools_manage", ["db:manage"]);
+      }
+    },
+    input: z
+      .object({
+        databaseId,
+        action: z.enum(["list", "get", "install", "remove"]).describe("Tool operation."),
+        name: ToolNameSchema.optional().describe("For get/install/remove: the tool's name (its document ID in flamingo:tools)."),
+        tool: ToolDefinitionSchema.optional().describe("For install: the tool's definition."),
+      })
+      .superRefine((input, ctx) => {
+        if (input.action !== "list" && !input.name) {
+          ctx.addIssue({ code: "custom", path: ["name"], message: `name is required for action='${input.action}'.` });
+        }
+        if (input.action === "install" && !input.tool) {
+          ctx.addIssue({ code: "custom", path: ["tool"], message: "tool is required for action='install'." });
+        }
+      }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    run: (backend, auth, input): Promise<unknown> => {
+      switch (input.action) {
+        case "list":
+          return backend.toolsList(auth, { databaseId: input.databaseId });
+        case "get":
+          return backend.toolsGet(auth, { databaseId: input.databaseId, name: input.name! });
+        case "install":
+          return backend.toolsInstall(auth, { databaseId: input.databaseId, name: input.name!, tool: input.tool! });
+        case "remove":
+          return backend.toolsRemove(auth, { databaseId: input.databaseId, name: input.name! });
+      }
+    },
+  }),
+
+  defineCommand({
+    name: "tools_call",
+    title: "Call a Database Tool",
+    description:
+      "Call one of a database's tools (`flamingo:tools`) as yourself with `args`, its input object (checked against its input schema). Returns `{ result }`, plus `logs` (its console output) for owners and developers. Queries need `data:read`; mutations and actions `data:write`. A tool's own failure is TOOL_ERROR (details.stack, details.logs).",
+    requiredScopes: [["data:read", "data:write"]],
+    input: z.object({
+      databaseId,
+      name: ToolNameSchema.describe("The tool to call (tools_manage({ action: 'list' }) lists them)."),
+      args: z.record(z.string(), z.unknown()).default({}).describe("The tool's input object."),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: (backend, auth, { databaseId, name, args }) => backend.toolsCall(auth, { databaseId, name, input: args }),
+  }),
+
+  defineCommand({
+    name: "tools_run",
+    title: "Run Code Against a Database",
+    description: `Run JavaScript against a database in a fresh isolate, as yourself (every read and write checked by Security Rules): \`code\` is the body of \`async (input, ctx) => { ... }\` and its \`return\` value is the result. Use it to do many reads, writes and tool calls in one step instead of one MCP call each. It acts like an action (writes apply at once; outside APIs via ctx.fetch) and cannot import modules. Returns \`{ result }\` plus \`logs\` for owners and developers. ${TOOL_CTX}`,
+    requiredScopes: ["data:write"],
+    input: z.object({
+      databaseId,
+      code: z.string().min(1).max(MAX_TOOL_SOURCE_BYTES).describe("The body of an async function of (input, ctx)."),
+      args: z.record(z.string(), z.unknown()).default({}).describe("Passed to the code as `input`."),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: (backend, auth, { databaseId, code, args }) => backend.toolsRun(auth, { databaseId, code, input: args }),
+  }),
+
+  defineCommand({
     name: "extensions_manage",
     title: "Manage Site Extensions",
     description: [
@@ -1597,7 +1683,7 @@ export const FLAMINGO_COMMANDS = [
     name: "docs_get",
     title: "Read Flamingo Docs",
     description:
-      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, templates, backing-end-user-agents, mcp, cli, auth-and-permissions, hosted-sites, data-model, assets, realtime, logs, client-sdk, page-apis, errors).",
+      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, templates, backing-end-user-agents, mcp, cli, auth-and-permissions, hosted-sites, data-model, assets, realtime, logs, client-sdk, page-apis, tools, errors).",
     requiredScopes: [],
     input: z.object({
       slug: z.enum([
@@ -1616,6 +1702,7 @@ export const FLAMINGO_COMMANDS = [
         "logs",
         "client-sdk",
         "page-apis",
+        "tools",
         "errors",
       ]),
     }),

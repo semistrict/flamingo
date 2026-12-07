@@ -117,7 +117,28 @@ await db.batch([
   }),
   tasks.opDelete("tsk_old"),
 ]);
+
+// Commit only if what you read is unchanged: preconditions are checked first, against the
+// database as it was before the batch (VERSION_CONFLICT otherwise; up to 100 per batch).
+const seat = await db.collection("seats").get("s1");
+await db.batch([
+  { op: "assert", path: "seats/s1", version: seat!.version },
+  { op: "assert", path: "orders/o1", version: null }, // must not exist yet
+  { op: "create", collection: "orders", id: "o1", data: { seat: "seats/s1" } },
+  { op: "update", path: "seats/s1", data: { taken: true } },
+]);
 ```
+
+## Database Tools
+
+Call the database's [tools](tools.md) (`flamingo:tools`), server-side functions its owners wrote, as yourself (or, in a hosted page, as its viewer). Who may call each one is `allow invoke` in Security Rules.
+
+```ts
+const tools = await db.tools.list(); // [{ name, description, kind, visibility, input, output? }]
+const { votes } = await db.tools.call<{ votes: number }>("vote", { poll: "p1" });
+```
+
+A tool's own failure rejects with `TOOL_ERROR` (`details.stack`); a Flamingo error it lets through (such as `RULE_DENIED`) rejects unchanged.
 
 ## Reactive LiveQuery Store (`live` & `liveTree`)
 

@@ -34,6 +34,7 @@ import type {
 import type { SiteDatabaseRpcApi } from "./site.ts";
 import type { LogsQueryInput, LogsQueryResponse, LogsWatchInput, LogsWatchResponse } from "./logs.ts";
 import type { ExtensionDatabaseRpcApi, InstalledExtensionRecord } from "./extensions.ts";
+import type { ToolCallResult, ToolInfo } from "./tools.ts";
 
 export interface DatabaseFolder {
   id: string;
@@ -167,6 +168,10 @@ export interface DatabaseRpcApi {
       issuedAt: string;
     };
   }>;
+  /** The tools (`flamingo:tools`) this caller may call, by `allow invoke`. */
+  listTools(): Promise<ToolInfo[]>;
+  /** Call a tool as this caller; resolves with its result (and, for owners/developers, its console output). */
+  callTool(name: string, input?: Record<string, unknown>): Promise<ToolCallResult>;
   admin(): Promise<DatabaseAdminRpcApi>;
 }
 

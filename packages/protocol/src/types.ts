@@ -1,7 +1,15 @@
 import { z } from "zod";
 import { RuleMethodSchema, RulesetAstSchema, type AllowMethod } from "./rules-ast.ts";
 
-import { DEFAULT_QUERY_LIMIT, MAX_ASSET_BYTES, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_OR_BRANCHES, MAX_QUERY_LIMIT } from "./limits.ts";
+import {
+  DEFAULT_QUERY_LIMIT,
+  MAX_ASSET_BYTES,
+  MAX_BATCH_ASSERTS,
+  MAX_BATCH_OPS,
+  MAX_IN_ITEMS,
+  MAX_OR_BRANCHES,
+  MAX_QUERY_LIMIT,
+} from "./limits.ts";
 import type { InstalledExtensionRecord } from "./extensions.ts";
 
 /* ----------------------------- Records ----------------------------- */
@@ -235,11 +243,79 @@ export const BatchOperationSchema = z.discriminatedUnion("op", [
     path: z.string().min(1),
     ifVersion: z.number().int().positive().optional(),
   }),
+  /**
+   * Precondition: the batch commits only if the document is at `version` (`null`: does not
+   * exist) before the batch. Writes nothing; needs `allow get` on the document when it exists.
+   */
+  z.object({
+    op: z.literal("assert"),
+    path: z.string().min(1),
+    version: z.number().int().positive().nullable(),
+  }),
+  /**
+   * Precondition: the batch commits only if `query` (run as the caller before the batch) still
+   * returns exactly `records`, in order, at those versions: no document of the page changed,
+   * left, or newly matched. Writes nothing.
+   */
+  z.object({
+    op: z.literal("assertQuery"),
+    query: QueryRequestSchema,
+    records: z
+      .array(z.object({ path: z.string().min(1), version: z.number().int().positive() }))
+      .max(MAX_QUERY_LIMIT),
+  }),
 ]);
 export type BatchOperation = z.infer<typeof BatchOperationSchema>;
+/** A batch operation that writes (`create`, `update`, `delete`). */
+export type BatchWriteOperation = Extract<BatchOperation, { op: "create" | "update" | "delete" }>;
+/** A batch precondition (`assert`, `assertQuery`): checked against the database before the batch. */
+export type BatchAssertOperation = Extract<BatchOperation, { op: "assert" | "assertQuery" }>;
+
+export function isBatchAssertOperation(op: BatchOperation): op is BatchAssertOperation {
+  return op.op === "assert" || op.op === "assertQuery";
+}
+
+/**
+ * What a batch operation touches and how: writes name their document (a create its collection),
+ * preconditions the document or collection they read. Capabilities that limit where their holder
+ * may read or write check every operation against this.
+ */
+export function batchOperationAccess(op: BatchOperation): { access: "read" | "write"; path: string } {
+  switch (op.op) {
+    case "create":
+      return { access: "write", path: op.collection };
+    case "update":
+    case "delete":
+      return { access: "write", path: op.path };
+    case "assert":
+      return { access: "read", path: op.path };
+    case "assertQuery":
+      return { access: "read", path: op.query.collection };
+  }
+}
+
+/** The result a precondition contributes to a batch's results (it writes nothing). */
+export function assertedBatchResult(op: BatchAssertOperation): { asserted: true; path: string } | { asserted: true; collection: string } {
+  return op.op === "assert" ? { asserted: true, path: op.path } : { asserted: true, collection: op.query.collection };
+}
+
+/** 1..{@link MAX_BATCH_OPS} writes plus up to {@link MAX_BATCH_ASSERTS} preconditions (at least one operation). */
+export const BatchOperationsSchema = z
+  .array(BatchOperationSchema)
+  .min(1)
+  .max(MAX_BATCH_OPS + MAX_BATCH_ASSERTS)
+  .superRefine((operations, ctx) => {
+    const asserts = operations.filter(isBatchAssertOperation).length;
+    if (operations.length - asserts > MAX_BATCH_OPS) {
+      ctx.addIssue({ code: "custom", message: `A batch writes at most ${MAX_BATCH_OPS} documents.` });
+    }
+    if (asserts > MAX_BATCH_ASSERTS) {
+      ctx.addIssue({ code: "custom", message: `A batch checks at most ${MAX_BATCH_ASSERTS} preconditions.` });
+    }
+  });
 
 export const BatchRequestSchema = z.object({
-  operations: z.array(BatchOperationSchema).min(1).max(MAX_BATCH_OPS),
+  operations: BatchOperationsSchema,
 });
 export type BatchRequest = z.infer<typeof BatchRequestSchema>;
 
@@ -322,6 +398,11 @@ export interface AuthContext {
   actorAgent?: ActorAgentContext | null;
   /** Non-null when this request originates from an attenuated sandboxed extension capability. */
   extensionId?: string | null;
+  /**
+   * Non-null while a database tool (`flamingo:tools/<toolId>`) runs on this caller's behalf:
+   * Security Rules see it as `request.auth.token.flamingo.tool`. Only the tool runner sets it.
+   */
+  toolId?: string | null;
   session: Pick<AgentSessionRecord, "id" | "agentId" | "participants" | "status"> | null;
   claims: Record<string, unknown>;
   scopes: string[];
@@ -901,6 +982,7 @@ export const USAGE_METRICS = [
   "asset.egress_ops",
   "mcp.tool_call",
   "api.call",
+  "tool.call",
 ] as const;
 
 export type UsageMetric = (typeof USAGE_METRICS)[number];
@@ -990,6 +1072,8 @@ export const AUDIT_ACTIONS = [
   "pages.delete",
   "apis.install",
   "apis.remove",
+  "tools.install",
+  "tools.remove",
 ] as const;
 
 export const AuditActionSchema = z.enum(AUDIT_ACTIONS);
@@ -1007,6 +1091,7 @@ export const AUDIT_RESOURCE_TYPES = [
   "checkpoint",
   "page",
   "api",
+  "tool",
 ] as const;
 export const AuditResourceTypeSchema = z.enum(AUDIT_RESOURCE_TYPES);
 export type AuditResourceType = z.infer<typeof AuditResourceTypeSchema>;

@@ -50,6 +50,8 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | `SUBSCRIPTION_OVERFLOW` | 429 | Yes | LiveQuery skipped updates (rate limit or compacted `afterSeq` backlog); resync with `includeInitial: true` |
 | `API_NOT_CONNECTED` | 409 | No | An OAuth outside API (`flamingo:apis`) has no connection for this viewer; connect with `site.apis.connect(apiId)` |
 | `UPSTREAM_UNAVAILABLE` | 502 | Yes | An outside API, the npm CDN, or Google Fonts could not be reached |
+| `TOOL_ERROR` | 422 | No | A [database tool](tools.md)'s own code threw (or could not run); `details: { tool, error, stack, logs }` (`logs` for owners and developers). Fix the input or the tool |
+| `TOOL_TIMEOUT` | 504 | Yes | A tool ran out of time (10 s for queries and mutations, 60 s for actions) or CPU; `details: { tool, timeoutMs }`. Make it do less per call |
 | `ENCRYPTION_KEY_UNAVAILABLE` | 503 | Yes | Your organization's own KMS key could not be reached (outage, timeout, throttling); `details: { provider, keyRef }`. Retry with backoff. See [Encryption Keys](/docs/encryption) |
 | `ENCRYPTION_KEY_ACCESS_DENIED` | 403 | No | Your organization's own KMS key refused Flamingo (access denied, disabled, pending deletion, not found, or the role does not trust Flamingo); `details: { provider, keyRef }`. A database protected by that key returns no data until access is restored. Fix the key or role, then retry. See [Encryption Keys](/docs/encryption) |
 
@@ -62,5 +64,6 @@ Flamingo tracks usage per organization, database, principal, and session across:
 - `asset.ingress_bytes`, `asset.storage_byte_hours`, `asset.egress_ops`
 - `mcp.tool_call`
 - `api.call` (requests to outside APIs installed in `flamingo:apis`)
+- `tool.call` (calls of database tools and `tools_run` code)
 
 Query responses include an `ops` summary (`{ read, write, delete, quotaRemaining }`), and you can inspect period totals at any time via `usageReport()` in the SDK or `org_inspect({ section: "usage" })` over MCP.

@@ -62,6 +62,9 @@ my-app/
 │   └── app.js
 ├── apis/               # Optional: one <id>.jsonc file per outside API -> flamingo:apis/<id>
 │   └── github.jsonc
+├── tools/              # Optional: database tools -> flamingo:tools/<name>
+│   ├── vote.js         #   its source: export default async (input, ctx) => result
+│   └── vote.jsonc      #   description, kind, input (JSON Schema), output, visibility
 ├── seed.jsonc          # Optional: initial records (ONLY applied when --seed is passed)
 └── .flamingo.json      # Local target binding ({ server, org, db }) — separate & gitignorable
 ```
@@ -94,6 +97,8 @@ Example `flamingo.jsonc`:
   },
   // Either a directory ("apis") of <id>.jsonc files or an inline { "<id>": { ... } } map
   "apis": "apis",
+  // Directory of <name>.js + <name>.jsonc tool pairs (default "tools" when it exists)
+  "tools": "tools",
   "seed": "seed.jsonc",
 }
 ```
@@ -113,14 +118,15 @@ flamingo sync my-app
 # Create a brand-new database from flamingo.jsonc, bind .flamingo.json, and apply seed data
 flamingo sync my-app --create --seed
 
-# Sync with pruning of removed pages/APIs, watch mode, or section filtering
+# Sync with pruning of removed pages/APIs/tools, watch mode, or section filtering
 flamingo sync my-app --prune --watch
 flamingo sync my-app --only rules,pages --no-checkpoint
 
-# Pull a live database's rules, indexes, extensions, APIs (secrets redacted), and pages onto disk
+# Pull a live database's rules, indexes, extensions, APIs (secrets redacted), tools, and pages onto disk
 flamingo pull ./downloaded-app --db db_your_database
 ```
 
+- **Tools:** `flamingo sync` installs the tools in `tools/` that differ from the database's (`--prune` removes the others); call one with `flamingo tools call --name vote --args '{"poll":"p1"}'`, or run code against the database with `flamingo tools run --code 'return (await ctx.db.query({ collection: "tasks" })).records.length;'`. See `flamingo docs tools`.
 - **Secrets stay out of Git:** In `apis/*.jsonc`, set secret fields to `null` (preserves whatever encrypted secret is already stored on the live DB) or `{ "$secretEnv": "MY_ENV_VAR" }` (reads from the local environment at sync time).
 - **Automatic HTML linting:** Every HTML page in `pages/` (and every server-side write or partial `assets_write(edit)` on `flamingo:pages`) is linted for broken tags, unclosed `<script>`/`<style>`, duplicate attributes, and blocked sandbox external `<script>`/`<link>` URLs. Pass `--no-lint` (or set `"pages": { "lint": false }` in `flamingo.jsonc`) to override and push anyway.
 

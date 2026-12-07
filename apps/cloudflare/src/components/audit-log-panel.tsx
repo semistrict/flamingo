@@ -56,6 +56,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "pages.delete": "Deleted page",
   "apis.install": "Installed API",
   "apis.remove": "Removed API",
+  "tools.install": "Installed tool",
+  "tools.remove": "Removed tool",
 };
 
 const ORG_FILTER_ACTIONS: AuditAction[] = [
@@ -85,6 +87,8 @@ const DB_FILTER_ACTIONS: AuditAction[] = [
   "pages.delete",
   "apis.install",
   "apis.remove",
+  "tools.install",
+  "tools.remove",
   "rules.apply",
   "extension.install",
   "extension.remove",
@@ -101,6 +105,7 @@ function actionTone(action: AuditAction): string {
     action.endsWith(".create") ||
     action === "pages.publish" ||
     action === "apis.install" ||
+    action === "tools.install" ||
     action === "extension.install" ||
     action === "agent.register"
   ) {
@@ -160,6 +165,10 @@ function formatDetails(entry: AuditLogEntry): string {
       if (typeof d.baseUrl === "string") parts.push(d.baseUrl);
       if (typeof d.authType === "string") parts.push(d.authType);
       return parts.join(" · ");
+    }
+    case "tools.install": {
+      const op = d.op === "create" ? "created" : d.op === "update" ? "updated" : "";
+      return [typeof d.kind === "string" ? d.kind : "", op].filter(Boolean).join(" · ");
     }
     case "rules.apply": {
       const v = typeof d.version === "number" ? `v${d.version}` : "";

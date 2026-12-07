@@ -7,7 +7,7 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(44);
+    expect(names).toHaveLength(47);
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
       expect(command.name).toMatch(/^[a-z]+_[a-z_]+$/);
@@ -188,7 +188,48 @@ describe("@flamingo/commands", () => {
     expect(can("extensions_manage", ["org:read"])).toBe(true);
     expect(can("extensions_manage", ["data:read"])).toBe(true);
     expect(can("extensions_manage", ["db:manage"])).toBe(true);
+    expect(can("tools_manage", ["data:read"])).toBe(true);
+    expect(can("tools_manage", ["db:manage"])).toBe(true);
+    expect(can("tools_call", ["data:read"])).toBe(true);
+    expect(can("tools_call", ["data:write"])).toBe(true);
+    expect(can("tools_run", ["data:read"])).toBe(false);
+    expect(can("tools_run", ["data:write"])).toBe(true);
     expect(can("sessions_manage", ["sessions:write"])).toBe(true);
     expect(can("docs_get", [])).toBe(true);
+  });
+
+  it("gates each tools_manage action by its own scope, and validates a tool before installing it", async () => {
+    const installed: unknown[] = [];
+    const backend = stubBackend({
+      toolsList: async () => ({ tools: [] }),
+      toolsInstall: async (_auth, input) => {
+        installed.push(input);
+        return { name: input.name };
+      },
+    });
+    const manage = commandNamed("tools_manage");
+    const refusal = (promise: Promise<unknown>) => promise.then(() => null, (err: FlamingoError) => err);
+    const tool = { description: "Count tasks.", kind: "query", source: "export default async () => 1;" };
+
+    expect(await runCommand(manage, backend, testAuth(["data:read"]), { databaseId: "db_1", action: "list" })).toEqual({ tools: [] });
+    expect(
+      await refusal(runCommand(manage, backend, testAuth(["data:read"]), { databaseId: "db_1", action: "install", name: "count", tool })),
+    ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    expect(
+      await refusal(runCommand(manage, backend, testAuth(), { databaseId: "db_1", action: "install", name: "9lives", tool })),
+    ).toMatchObject({ code: "INVALID_QUERY" });
+    expect(
+      await refusal(runCommand(manage, backend, testAuth(), { databaseId: "db_1", action: "install", name: "count", tool: { ...tool, kind: "job" } })),
+    ).toMatchObject({ code: "INVALID_QUERY" });
+    expect(installed).toEqual([]);
+
+    await runCommand(manage, backend, testAuth(["db:manage"]), { databaseId: "db_1", action: "install", name: "count", tool });
+    expect(installed).toEqual([
+      {
+        databaseId: "db_1",
+        name: "count",
+        tool: { ...tool, input: { type: "object" }, visibility: "public" },
+      },
+    ]);
   });
 });

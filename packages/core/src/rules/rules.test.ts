@@ -87,6 +87,15 @@ const stripPos = (value: unknown): unknown =>
 
 /* ----------------------------- Parser & JSON AST ----------------------------- */
 
+describe("request.auth.token.flamingo.tool", () => {
+  it("names the database tool acting for the caller (null otherwise)", () => {
+    const viaTool = { ...member("usr_alice"), toolId: "vote" };
+    expect(check(`request.auth.token.flamingo.tool == "vote"`, { auth: viaTool })).toBe(true);
+    expect(check(`request.auth.token.flamingo.tool == "vote"`)).toBe(false);
+    expect(check(`request.auth.token.flamingo.tool == null`)).toBe(true);
+  });
+});
+
 describe("rules parser", () => {
   it("parses the rules language into a JSON AST with source positions", () => {
     const ast = parseRules(`match /users/{userId} {
