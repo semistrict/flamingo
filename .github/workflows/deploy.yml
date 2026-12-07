@@ -2,6 +2,8 @@ name: Deploy
 
 # Every push to main is typechecked and tested, then deployed to the hosted instance
 # (apps/cloudflare/cloudflare.config.ts). Run it by hand from the Actions tab to redeploy main.
+# The checks are the CI workflow (ci.yml), called here rather than triggered by the push itself,
+# so main is checked once and a deploy starts only after its own checks pass.
 on:
   push:
     branches: [main]
@@ -20,25 +22,7 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Typecheck
-        run: pnpm run typecheck
-
-      - name: Test
-        run: pnpm test
+    uses: ./.github/workflows/ci.yml
 
   deploy:
     needs: test

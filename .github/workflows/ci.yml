@@ -1,0 +1,45 @@
+name: CI
+
+# Typechecks and tests every pull request into main. Pushes to main are not a trigger here: the
+# Deploy workflow calls this one (workflow_call) before it deploys, so main is checked once per
+# push. The job name "Typecheck and test" is the required status check for main.
+# End-to-end tests (tests/e2e: Chromium, full git history, several minutes) are not run here.
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its running check. Any other run (the Deploy workflow's
+# call on main) gets a group of its own, so it is never cancelled and never waits on another run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CF_SEND_TELEMETRY: "false"
+
+jobs:
+  check:
+    name: Typecheck and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Test
+        run: pnpm test
