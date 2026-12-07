@@ -30,11 +30,11 @@
       #channels button[aria-pressed="true"] { border-color: var(--primary); color: var(--primary); }
       main {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
         gap: 16px;
         padding: 20px;
       }
-      section { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
+      section { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
       section h2 {
         margin: 0 0 10px;
         font-size: 12px;

@@ -10,7 +10,7 @@
       }
       a { color: inherit; }
       button, input, textarea { font: inherit; color: inherit; }
-      .app { display: grid; grid-template-columns: 280px 1fr; min-height: 100vh; }
+      .app { display: grid; grid-template-columns: 280px minmax(0, 1fr); }
       aside { border-right: 1px solid var(--border); background: var(--card); color: var(--card-foreground); padding: 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
       main { padding: 24px 28px 48px; min-width: 0; max-width: 1040px; }
       .me { display: flex; align-items: center; gap: 10px; }
@@ -29,7 +29,7 @@
       h1 { font-size: 22px; margin: 0; }
       h2 { font-size: 15px; margin: 28px 0 10px; display: flex; align-items: center; gap: 8px; }
       .count { font-size: 12px; font-weight: 600; background: var(--primary-soft); color: var(--primary); padding: 1px 8px; border-radius: 99px; }
-      .card { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); }
+      .card { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: var(--radius); }
       .rows .row { padding: 11px 14px; border-top: 1px solid var(--border); }
       .rows .row:first-child { border-top: 0; }
       .row-head { display: flex; gap: 10px; align-items: baseline; justify-content: space-between; }
@@ -48,25 +48,25 @@
       .btn { border: 0; border-radius: var(--radius); padding: 7px 14px; background: var(--primary); color: var(--primary-foreground); font-weight: 600; cursor: pointer; }
       .btn.secondary { background: transparent; color: var(--foreground); border: 1px solid var(--border); }
       .btn:disabled { opacity: 0.6; cursor: default; }
-      .repo-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-      .stats { display: flex; gap: 16px; margin-top: 6px; color: var(--muted-foreground); font-size: 13px; }
+      .repo-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; }
+      .stats { display: flex; flex-wrap: wrap; gap: 12px 16px; margin-top: 6px; color: var(--muted-foreground); font-size: 13px; }
       .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-      .chart { padding: 14px 16px; }
+      .chart { padding: 16px; }
       .chart svg { width: 100%; height: 72px; display: block; }
       .chart rect { fill: var(--chart-1); opacity: 0.85; }
-      .readme { padding: 4px 22px 18px; overflow-wrap: anywhere; }
+      .readme { padding: 16px; overflow-wrap: anywhere; }
       .readme pre { background: var(--code-background); color: var(--code-foreground); padding: 10px 12px; border-radius: var(--radius); overflow: auto; }
       .readme code { background: var(--code-background); color: var(--code-foreground); padding: 1px 4px; border-radius: 4px; font-size: 12.5px; }
       .readme pre code { background: none; padding: 0; }
       .readme .img-alt { color: var(--muted-foreground); font-style: italic; }
-      form.new-issue { padding: 14px; display: grid; gap: 8px; }
+      form.new-issue { padding: 16px; display: grid; gap: 8px; }
       form.new-issue input, form.new-issue textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--input); border-radius: var(--radius); background: var(--background); }
       form.new-issue textarea { min-height: 90px; resize: vertical; }
       .actions { display: flex; gap: 8px; align-items: center; }
       .toast { position: fixed; right: 20px; bottom: 20px; background: var(--foreground); color: var(--background); padding: 10px 14px; border-radius: var(--radius); font-weight: 500; opacity: 0; transform: translateY(8px); transition: 0.2s; pointer-events: none; }
       .toast.show { opacity: 1; transform: none; }
-      .empty { padding: 14px; color: var(--muted-foreground); }
-      .skeleton { padding: 14px; color: var(--muted-foreground); }
+      .empty { padding: 16px; color: var(--muted-foreground); }
+      .skeleton { padding: 16px; color: var(--muted-foreground); }
       @media (max-width: 820px) { .app { grid-template-columns: 1fr; } aside { border-right: 0; border-bottom: 1px solid var(--border); } .grid { grid-template-columns: 1fr; } main { padding: 18px 16px 40px; } }
     </style>
   </head>

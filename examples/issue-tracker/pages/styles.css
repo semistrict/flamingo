@@ -1,14 +1,3 @@
-*, *::before, *::after {
-  box-sizing: border-box;
-}
-
-html, body, #app {
-  height: 100%;
-  margin: 0;
-  overflow: hidden;
-  -webkit-font-smoothing: antialiased;
-}
-
 button, input, textarea, select {
   font: inherit;
   color: inherit;
@@ -17,8 +6,6 @@ button, input, textarea, select {
 .shell {
   display: grid;
   grid-template-columns: 236px minmax(0, 1fr);
-  height: 100%;
-  background: var(--background);
   color: var(--foreground);
 }
 
@@ -37,10 +24,10 @@ button, input, textarea, select {
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border);
-  background: color-mix(in srgb, var(--card) 65%, var(--background));
-  padding: 12px 10px;
+  background: color-mix(in srgb, var(--card) 75%, transparent);
+  color: var(--card-foreground);
+  padding: 16px 12px;
   gap: 14px;
-  overflow-y: auto;
 }
 
 .workspace-row {
@@ -214,7 +201,6 @@ button, input, textarea, select {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  height: 100%;
 }
 
 .topbar {
@@ -253,6 +239,8 @@ button, input, textarea, select {
   border-radius: calc(var(--radius) - 2px);
   padding: 4px 8px;
   width: 210px;
+  max-width: 100%;
+  flex: 0 1 210px;
 }
 
 .search-box input {
@@ -281,6 +269,7 @@ button, input, textarea, select {
 .topbar-right {
   margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -321,15 +310,13 @@ button, input, textarea, select {
 
 .content-wrap {
   display: flex;
-  flex: 1;
-  min-height: 0;
+  align-items: stretch;
   position: relative;
 }
 
 .content-scroll {
   flex: 1;
   min-width: 0;
-  overflow-y: auto;
 }
 
 /* ---------------- List View ---------------- */
@@ -343,7 +330,8 @@ button, input, textarea, select {
   align-items: center;
   gap: 8px;
   padding: 8px 16px;
-  background: color-mix(in srgb, var(--card) 55%, var(--background));
+  background: color-mix(in srgb, var(--card) 85%, transparent);
+  backdrop-filter: blur(8px);
   font-size: 12.5px;
   font-weight: 600;
   position: sticky;
@@ -400,9 +388,20 @@ button, input, textarea, select {
 
 .issue-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .issue-row {
+    flex-wrap: wrap;
+  }
+  .issue-meta {
+    width: 100%;
+    padding-left: 32px;
+  }
 }
 
 .label-pill {
@@ -463,9 +462,8 @@ button, input, textarea, select {
 
 .board {
   display: flex;
-  gap: 12px;
-  padding: 14px 16px;
-  height: 100%;
+  gap: 16px;
+  padding: 16px;
   overflow-x: auto;
   align-items: flex-start;
 }
@@ -475,8 +473,8 @@ button, input, textarea, select {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  max-height: 100%;
-  background: color-mix(in srgb, var(--card) 50%, var(--background));
+  background: var(--card);
+  color: var(--card-foreground);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   transition: border-color 0.12s ease, background 0.12s ease;
@@ -491,26 +489,26 @@ button, input, textarea, select {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 16px;
   font-size: 12.5px;
   font-weight: 600;
   border-bottom: 1px solid var(--border);
 }
 
 .board-col-body {
-  padding: 8px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  overflow-y: auto;
   min-height: 120px;
 }
 
 .board-card {
-  background: var(--card);
+  background: var(--background);
+  color: var(--foreground);
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) - 2px);
-  padding: 10px 11px;
+  padding: 12px;
   cursor: grab;
   display: flex;
   flex-direction: column;
@@ -558,20 +556,20 @@ button, input, textarea, select {
   max-width: 100%;
   border-left: 1px solid var(--border);
   background: var(--card);
+  color: var(--card-foreground);
   display: flex;
   flex-direction: column;
-  height: 100%;
-  overflow-y: auto;
   flex-shrink: 0;
 }
 
 @media (max-width: 980px) {
   .drawer {
-    position: absolute;
+    position: fixed;
     right: 0;
     top: 0;
     bottom: 0;
-    z-index: 10;
+    overflow-y: auto;
+    z-index: 20;
     box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
   }
 }
@@ -716,13 +714,14 @@ button, input, textarea, select {
   background: rgba(0, 0, 0, 0.55);
   display: grid;
   place-items: start center;
-  padding-top: 10vh;
+  padding: 64px 16px 24px;
   z-index: 40;
 }
 
 .modal {
-  width: min(560px, calc(100vw - 24px));
+  width: min(560px, 100%);
   background: var(--card);
+  color: var(--card-foreground);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
@@ -740,7 +739,7 @@ button, input, textarea, select {
 }
 
 .modal-body {
-  padding: 14px 16px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -806,10 +805,11 @@ button, input, textarea, select {
   bottom: 16px;
   right: 16px;
   background: var(--card);
+  color: var(--card-foreground);
   border: 1px solid var(--border);
   border-left: 3px solid var(--primary);
-  border-radius: calc(var(--radius) - 2px);
-  padding: 9px 13px;
+  border-radius: var(--radius);
+  padding: 12px 16px;
   font-size: 12.5px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
   z-index: 60;

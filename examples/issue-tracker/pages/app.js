@@ -13,22 +13,22 @@ import { useHotkeys, useLiveQuery } from "./hooks.js";
 /* ----------------------------- Domain Metadata ----------------------------- */
 
 const STATUSES = [
-  { id: "in_progress", label: "In Progress", symbol: "◐", color: "#f59e0b" },
-  { id: "in_review", label: "In Review", symbol: "◔", color: "#8b5cf6" },
-  { id: "todo", label: "Todo", symbol: "○", color: "#94a3b8" },
-  { id: "backlog", label: "Backlog", symbol: "◌", color: "#64748b" },
-  { id: "done", label: "Done", symbol: "●", color: "#10b981" },
-  { id: "canceled", label: "Canceled", symbol: "⊘", color: "#ef4444" },
+  { id: "in_progress", label: "In Progress", symbol: "◐", color: "var(--warning)" },
+  { id: "in_review", label: "In Review", symbol: "◔", color: "var(--chart-4)" },
+  { id: "todo", label: "Todo", symbol: "○", color: "var(--muted-foreground)" },
+  { id: "backlog", label: "Backlog", symbol: "◌", color: "var(--muted-foreground)" },
+  { id: "done", label: "Done", symbol: "●", color: "var(--success)" },
+  { id: "canceled", label: "Canceled", symbol: "⊘", color: "var(--destructive)" },
 ];
 
 const BOARD_STATUSES = ["backlog", "todo", "in_progress", "in_review", "done"];
 
 const PRIORITIES = [
-  { id: 1, label: "Urgent", symbol: "▲", color: "#ef4444" },
-  { id: 2, label: "High", symbol: "▮▮▮", color: "#f97316" },
-  { id: 3, label: "Medium", symbol: "▮▮", color: "#eab308" },
-  { id: 4, label: "Low", symbol: "▮", color: "#64748b" },
-  { id: 0, label: "No priority", symbol: "—", color: "#64748b" },
+  { id: 1, label: "Urgent", symbol: "▲", color: "var(--destructive)" },
+  { id: 2, label: "High", symbol: "▮▮▮", color: "var(--warning)" },
+  { id: 3, label: "Medium", symbol: "▮▮", color: "var(--chart-3)" },
+  { id: 4, label: "Low", symbol: "▮", color: "var(--muted-foreground)" },
+  { id: 0, label: "No priority", symbol: "—", color: "var(--muted-foreground)" },
 ];
 
 const STATUS_BY_ID = Object.fromEntries(STATUSES.map((s) => [s.id, s]));

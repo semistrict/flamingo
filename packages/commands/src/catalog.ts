@@ -78,7 +78,7 @@ export const FLAMINGO_COMMANDS = [
     name: "org_theme_get",
     title: "Get Organization Page Theme",
     description:
-      "Return the effective styling for hosted pages (`flamingo:pages`) in this organization: resolved `:root` CSS variables (Flamingo defaults merged with any org overrides), appearance, fonts URL, and org design guidelines. Call this before authoring hosted pages.",
+      "Return the effective styling for hosted pages (`flamingo:pages`) in this organization: resolved `:root` CSS variables (Flamingo defaults merged with any org overrides), appearance, fonts URL, stylesheets, org design guidelines, and page layout/theme guidance (keep `html`, `body`, and outer wrappers transparent so pages fit custom org styles). Call this before authoring hosted pages.",
     requiredScopes: ["org:read"],
     input: z.object({}),
     annotations: READ_ONLY,
@@ -753,6 +753,7 @@ export const FLAMINGO_COMMANDS = [
       "Pass { databaseId, route } to render a saved hosted page with live database data (createSiteClient()), /npm/, /fonts/, and Security Rules.",
       "Pass { databaseId, html } to preview unsaved draft HTML inside that database's live Flamingo sandbox (createSiteClient() and sibling flamingo:pages assets work).",
       "Pass { html } without databaseId to preview standalone inline HTML in the same network-less sandbox (/npm/ and /fonts/ work).",
+      "Follow org_theme_get styling & layout rules (transparent html/body/outer wrappers, fluid widths, fixed pixel heights for charts, content-driven height without vh/height:100% on html/body, and :root CSS variables).",
     ].join(" "),
     requiredScopes: ["data:read"],
     input: z.object({

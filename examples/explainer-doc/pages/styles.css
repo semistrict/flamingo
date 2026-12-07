@@ -1,11 +1,5 @@
-*, *::before, *::after {
-  box-sizing: border-box;
-}
-
 body {
-  margin: 0;
   line-height: 1.65;
-  -webkit-font-smoothing: antialiased;
 }
 
 .layout {
@@ -167,10 +161,11 @@ article p {
 
 .callout {
   background: var(--card);
+  color: var(--card-foreground);
   border: 1px solid var(--border);
   border-left: 3px solid var(--primary);
   border-radius: var(--radius);
-  padding: 14px 16px;
+  padding: 16px;
   margin: 20px 0;
   font-size: 13.5px;
 }
@@ -182,9 +177,10 @@ article p {
 
 .diagram-card {
   background: var(--card);
+  color: var(--card-foreground);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 20px 16px 14px;
+  padding: 16px;
   margin: 22px 0;
   overflow-x: auto;
 }
@@ -202,8 +198,9 @@ article p {
   font-size: 12px;
   color: var(--muted-foreground);
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
 }
 
 table {
@@ -217,6 +214,7 @@ th, td {
   text-align: left;
   padding: 9px 12px;
   border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
 }
 
 th {
@@ -229,6 +227,7 @@ th {
 
 .card {
   background: var(--card);
+  color: var(--card-foreground);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;

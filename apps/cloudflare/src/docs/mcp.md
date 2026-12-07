@@ -117,6 +117,7 @@ When using Flamingo MCP:
 2. Call `database_checkpoint` before bulk mutations or structural updates.
 3. Keep the default global read rule (organization members only) and add only the write or narrower read rules you need; non-members are always denied before rules run.
 4. Always run `rules_plan` before `rules_apply`, and run `security_audit` after changing permissions.
-5. For edits to existing HTML/JS/CSS assets in `flamingo:pages`, use `assets_read_text` + `assets_edit` instead of re-uploading whole files.
-6. After writing or editing `flamingo:pages` (or before saving draft HTML), call `pages_preview` (desktop and `device: "mobile"`) to inspect the rendered PNG screenshot, `contentHeight`, console output, and any runtime/network errors before sharing the site URL.
+5. Before authoring `flamingo:pages`, call `org_theme_get`. Leave `html`, `body`, and outer wrappers with a transparent/unset background (no outer card or border) so pages fit the org's theme and custom styles; use `:root` theme CSS variables instead of fixed colors, fluid widths, `16px` padding + `var(--radius)` on inner surface boxes, fixed pixel heights for charts, and content-driven height (avoid `vh` or `height: 100%` on `html`/`body`).
+6. For edits to existing HTML/JS/CSS assets in `flamingo:pages`, use `assets_read_text` + `assets_edit` instead of re-uploading whole files.
+7. After writing or editing `flamingo:pages` (or before saving draft HTML), call `pages_preview` (desktop and `device: "mobile"`) to inspect the rendered PNG screenshot, `contentHeight`, console output, and any runtime/network errors before sharing the site URL.
 ```

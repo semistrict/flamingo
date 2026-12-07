@@ -137,9 +137,13 @@ describe("@flamingo/protocol", () => {
     expect(def.variables.dark["--primary"]).toBe("oklch(0.69 0.21 355)");
     const defaultHead = renderSiteThemeHeadMarkup(null);
     expect(defaultHead).toContain('<style id="flamingo-theme">:where(:root){color-scheme:dark;');
+    expect(defaultHead).toContain(":where(html){box-sizing:border-box;background:var(--background);");
+    expect(defaultHead).toContain(":where(body){margin:0;background:transparent;color:var(--foreground)}");
     expect(defaultHead).toContain("@media (prefers-color-scheme: light)");
     expect(defaultHead).toContain(':where(:root[data-flamingo-appearance="light"])');
     expect(defaultHead).toContain(':where(:root[data-flamingo-appearance="dark"])');
+    expect(def.guide).toContain("transparent");
+    expect(def.guide).toContain("height: 100%");
     expect(renderSiteThemeHeadMarkup(null, "none")).toBe("");
     expect(resolveShellBackgroundCss(null, "none")).toEqual({ background: "#fff" });
 

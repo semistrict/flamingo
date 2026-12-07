@@ -60,11 +60,15 @@ describe("@flamingo/mcp", () => {
     expect(await toolNames(testAuth(["assets:write"]))).toEqual(["assets_upload", "docs_get"]);
   });
 
-  it("advertises hosted-page theme CSS variables and pages_preview in server instructions", async () => {
+  it("advertises hosted-page theme CSS variables, transparent background layout guidance, and pages_preview in server instructions", async () => {
     const client = await connect({ backend: stubBackend({}), auth: testAuth(["org:read"]) });
-    expect(client.getInstructions()).toContain("--background");
-    expect(client.getInstructions()).toContain("org_theme_get");
-    expect(client.getInstructions()).toContain("pages_preview");
+    const instructions = client.getInstructions() ?? "";
+    expect(instructions).toContain("--background");
+    expect(instructions).toContain("transparent");
+    expect(instructions).toContain("16px");
+    expect(instructions).toContain("height: 100%");
+    expect(instructions).toContain("org_theme_get");
+    expect(instructions).toContain("pages_preview");
   });
 
   it("runs a tool's command with defaults applied and meters the call", async () => {

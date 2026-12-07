@@ -241,6 +241,7 @@ Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
     \`const { db, site } = await createSiteClient();\`
   - Prefer \`db.collection("...").live(opts)\` / \`db.collectionGroup("...").live(opts)\` / \`db.liveTree(prefix, opts)\` for reactive UIs: all queries multiplex over 1 WebSocket, hydrate instantly from the shell's scoped IndexedDB cache on reload (\`afterSeq\` delta resume), auto-resync on overflow, and apply 0ms optimistic mutations with automatic rollback.
   - For simple docs/dashboards use vanilla JS + \`collection.live()\` (+ \`/npm/mermaid@11.4.1/+esm\` for diagrams). For rich interactive apps with zero build step, use Preact + \`htm\` (\`/npm/htm@3.1.1/preact/standalone/+esm\`) over a small \`useLiveQuery\` hook.
+  - **Theme & layout:** Flamingo injects the org's \`:root\` CSS variables, any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`flamingo org theme get\` first; leave \`html\`, \`body\`, and outer wrappers with a transparent/unset background (no page background color or outer card/border) so pages fit custom org styles. Use \`:root\` theme variables instead of fixed colors, fluid responsive widths (desktop & ~390px mobile), \`16px\` padding + \`var(--radius)\` corners on inner boxes that need a surface (\`var(--card)\`/\`var(--muted)\`), fixed pixel heights for charts, and content-driven height (avoid \`vh\` or \`height: 100%\` on \`html\`/\`body\`).
   - Use Google Fonts from Flamingo's own origin: \`<link rel="stylesheet" href="/fonts/css2?family=Inter:wght@400;700&display=swap" />\`
   - Link internal files with relative URLs (\`./app.js\`, \`./styles.css\`). Save files via \`site.download(data, filename)\`.
   - Every database, API, and hosted site requires a signed-in member of the organization (non-members are always denied before Security Rules run).
@@ -330,6 +331,12 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
 - Load Google Fonts from \`/fonts/css2?family=Inter:wght@400;700&display=swap\`.
 - Always use relative links (\`./app.js\`, \`./styles.css\`). Trigger file downloads with \`site.download(data, filename)\`.
 - Access is strictly org-members only: unauthenticated callers and users from other organizations are always denied before rules run.
+
+## Theme & Layout
+- Flamingo automatically injects the org's \`:root\` CSS variables (\`--background\`, \`--foreground\`, \`--card\`, \`--popover\`, \`--primary\`, \`--secondary\`, \`--muted\`, \`--accent\`, \`--destructive\`, \`--warning\`, \`--success\`, \`--info\`, \`--code-background\` + matching \`-foreground\`, \`--border\`, \`--input\`, \`--ring\`, \`--chart-1..6\`, \`--radius\`, \`--font-sans\`, \`--font-mono\`), any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`flamingo org theme get\` before building UI.
+- Leave \`html\`, \`body\`, and outer page wrappers with a transparent/unset background (no page background color and no unnecessary outer card or border) so pages blend seamlessly with custom org styles (gradients, patterns, textures, light/dark modes).
+- Use fluid responsive widths across desktop and mobile (~390px). Give inner boxes that need their own background semantic tokens (\`var(--card)\`, \`var(--muted)\`, \`var(--popover)\`), \`1px solid var(--border)\`, \`16px\` padding, and \`var(--radius)\` corners.
+- Give charts and diagrams fixed pixel heights and let content set the document height; avoid \`vh\` units or \`height: 100%\` on \`html\` or \`body\` (they clip scrolled content or distort full-page previews and mobile layouts).
 
 ## Outside APIs (\`flamingo:apis\`)
 - Install API: \`flamingo apis install --id <id> --api '<json>'\` (\`hosts\`, \`paths\`, \`methods\`, \`auth\`).

@@ -131,8 +131,11 @@ export const FLAMINGO_DEFAULT_RADIUS = "0.625rem";
 
 /** Concise guide surfaced to agents via MCP instructions, docs, and `org_theme_get`. */
 export const SITE_THEME_GUIDE = [
-  "Hosted pages (`flamingo:pages`) automatically receive Flamingo's (or the org's) theme CSS variables on `:root` and a base sheet setting background, text, font, and focus ring.",
-  "Use CSS variables on `:root` instead of fixed colors:",
+  "Hosted pages (`flamingo:pages`) automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org stylesheets/customCss, and a base sheet setting page background, text, font, and focus ring.",
+  "Leave `html`, `body`, and outer page wrappers with a transparent/unset background — no page background color and no unnecessary outer card or border wrapping the whole page — so pages blend seamlessly with the org's theme and custom styles (gradients, patterns, textures, light/dark modes).",
+  "Use fluid responsive widths across desktop and mobile (~390px). Style inner boxes that need their own surface with semantic tokens (`var(--card)`, `var(--muted)`, `var(--popover)`), `1px solid var(--border)`, `16px` padding, and `var(--radius)` corners.",
+  "Give charts and diagrams fixed pixel heights and let content set the document height; avoid `vh` units or `height: 100%` on `html` or `body` (they clip scrolled content or distort full-page previews and mobile layouts).",
+  "Use theme CSS variables on `:root` instead of fixed colors:",
   "--background, --foreground, --card, --popover, --primary, --secondary, --muted, --accent, --destructive, --warning, --success, --info, --code-background",
   "(each has a matching -foreground), --border, --input, --ring, --chart-1 to --chart-6, --radius, --font-sans, --font-mono.",
   "Call `org_theme_get` before building pages to check the org's appearance, custom overrides, and guidelines. Set `theme: 'none'` on a page record only for fully bespoke pages.",
@@ -306,12 +309,12 @@ export function resolveOrgTheme(record: OrgThemeRecord | null): ResolvedOrgTheme
   };
 }
 
-/** Minimal base CSS applied before a page's own styles, matching T3 Code's lightweight approach. */
+/** Minimal zero-specificity base CSS applied before a page's own styles, matching T3 Code's lightweight approach. */
 export const SITE_THEME_BASE_CSS =
-  "html{box-sizing:border-box;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}" +
-  "*,*::before,*::after{box-sizing:inherit}" +
-  "body{margin:0;background:var(--background);color:var(--foreground)}" +
-  "code,kbd,pre,samp{font-family:var(--font-mono)}" +
+  ":where(html){box-sizing:border-box;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}" +
+  ":where(*,*::before,*::after){box-sizing:inherit}" +
+  ":where(body){margin:0;background:transparent;color:var(--foreground)}" +
+  ":where(code,kbd,pre,samp){font-family:var(--font-mono)}" +
   ":where(:focus-visible){outline:2px solid var(--ring);outline-offset:2px}";
 
 function formatRootRule(
