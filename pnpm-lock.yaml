@@ -93,6 +93,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: latest
         version: 5.20261203.1
+      '@flamingo/fake-aws':
+        specifier: workspace:*
+        version: link:../../tests/fake-aws
       '@noble/post-quantum':
         specifier: ^0.7.1
         version: 0.7.1
@@ -266,6 +269,9 @@ importers:
       '@flamingo/client':
         specifier: workspace:*
         version: link:../../packages/client
+      '@flamingo/fake-aws':
+        specifier: workspace:*
+        version: link:../fake-aws
       '@flamingo/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -276,6 +282,12 @@ importers:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.7
+
+  tests/fake-aws:
+    dependencies:
+      jose:
+        specifier: ^6.2.19
+        version: 6.2.19
 
 packages:
 

@@ -2,6 +2,8 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "types": ["node"],
+    // Run by Playwright's loader (never Node's type stripping); `@flamingo/client` sources use parameter properties.
+    "erasableSyntaxOnly": false,
     "rootDir": "."
   },
   "include": ["src/**/*.ts", "playwright.config.ts"]

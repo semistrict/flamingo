@@ -1,23 +1,15 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./support/fixtures.ts";
+import { bootstrapOrg } from "./support/flamingo.ts";
+import { signInToSite, siteUrl } from "./support/site.ts";
 import {
   createPiFlamingoAgent,
   fauxAssistantMessage,
   fauxToolCall,
 } from "./pi-agent.ts";
 
-async function sealSitePreviewCookie(secret: string, payload: unknown): Promise<string> {
-  const enc = new TextEncoder();
-  const hash = await crypto.subtle.digest("SHA-256", enc.encode(`flamingo:site-preview\u0000${secret}`));
-  const key = await crypto.subtle.importKey("raw", hash, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(payload)));
-  const b64u = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
-  return `${b64u(iv)}.${b64u(new Uint8Array(ct))}`;
-}
-
 /**
  * End-to-end test:
- * 1. Boots the real built Cloudflare Worker (`vite preview`) with 4 SQLite DOs + R2.
+ * 1. Serves the real built Cloudflare Worker (`vite preview`) with 4 SQLite DOs + R2 (fixture `flamingo`).
  * 2. Exchanges Agent OAuth 2.1 `client_credentials` for `/mcp`.
  * 3. Runs a real `@earendil-works/pi-durable` durable agent that creates a Database,
  *    applies Security Rules, uploads an R2 JS app bundle via `assets_upload`, writes a live
@@ -33,40 +25,9 @@ test("Pi Durable agent builds a hosted flamingo:pages app and streams live updat
 }) => {
   const url = baseURL!;
 
-  // 1. Bootstrap Org + Owner + Pi Agent via live Worker
-  const bootRes = await fetch(`${url}/_admin/bootstrap`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Flamingo-Platform-Secret": "e2e-secret",
-    },
-    body: JSON.stringify({
-      orgName: "Pi E2E Org",
-      ownerName: "Ramon",
-      agentName: "pi-durable-builder",
-      agentScopes: ["*"],
-    }),
-  });
-  expect(bootRes.status).toBe(201);
-  const boot = (await bootRes.json()) as {
-    orgId: string;
-    ownerUserId: string;
-    agent: { agentId: string; clientId: string; clientSecret: string };
-  };
-
-  // 2. Exchange Agent OAuth 2.1 client_credentials at /oauth/token
-  const tokRes = await fetch(`${url}/oauth/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      grant_type: "client_credentials",
-      org_id: boot.orgId,
-      client_id: boot.agent.clientId,
-      client_secret: boot.agent.clientSecret,
-    }),
-  });
-  expect(tokRes.status).toBe(200);
-  const { access_token: oauthToken } = (await tokRes.json()) as { access_token: string };
+  // 1-2. Bootstrap Org + Owner + admin agent, and exchange its OAuth 2.1 client_credentials at /oauth/token
+  const org = await bootstrapOrg(url, "Pi E2E Org");
+  const oauthToken = org.token;
 
   // 3. Spin up real @earendil-works/pi-durable agent Harness connected to Flamingo /mcp
   const agent = await createPiFlamingoAgent({ baseUrl: url, oauthToken });
@@ -333,44 +294,16 @@ match /flamingo:apis/{api} {
     expect(assetId.startsWith("ast_")).toBe(true);
 
     // 5a. Unauthenticated requests to the hosted site are always rejected (even with permissive rules).
-    const unauthRes = await fetch(`${url}/sites/${boot.orgId}/${databaseId}/`);
+    const unauthRes = await fetch(siteUrl(org, databaseId));
     expect(unauthRes.status).toBe(401);
 
-    // 5b. Mint a single-DB org-member site cookie so Playwright opens the hosted `flamingo:pages` site
+    // 5b. A single-DB org-member site cookie, so Playwright opens the hosted `flamingo:pages` site
     //     as a signed-in non-admin org member (real Bouncer login is covered in Worker integration tests).
-    const viewerUid = boot.ownerUserId;
-    const sitePreviewToken = await sealSitePreviewCookie("e2e-session-secret", {
-      v: 1,
-      orgId: boot.orgId,
-      databaseId,
-      hideChrome: false,
-      exp: Date.now() + 60_000,
-      auth: {
-        orgId: boot.orgId,
-        principalType: "user",
-        uid: viewerUid,
-        issuer: null,
-        member: { id: `mem_${boot.orgId}:${viewerUid}`, roles: ["member"], dbGrants: ["*"] },
-        dbRoles: [],
-        agent: null,
-        session: null,
-        claims: { name: "Ramon" },
-        scopes: ["*"],
-      },
-    });
-    await page.context().addCookies([
-      {
-        name: "flg_site_preview",
-        value: encodeURIComponent(sitePreviewToken),
-        url,
-        httpOnly: true,
-        sameSite: "Lax",
-      },
-    ]);
+    await signInToSite(page, org, databaseId, 60_000);
 
     // 5c. Playwright opens the hosted `flamingo:pages` site in real headless Chromium: Flamingo's
     //     shell frames the site in a sandbox, and the page reaches its database through the shell.
-    await page.goto(`${url}/sites/${boot.orgId}/${databaseId}/`);
+    await page.goto(siteUrl(org, databaseId));
     const site = page.frameLocator("#flamingo-site");
     await expect(site.locator("h1")).toHaveText("Flamingo Live Tasks");
     await expect(site.locator("#status")).toHaveText("connected");
@@ -380,11 +313,11 @@ match /flamingo:apis/{api} {
     await expect(site.locator("#write")).toHaveText("FORBIDDEN_SCOPE");
     await expect(site.locator("#api")).toHaveText("200 page e2e-key-4242");
     await expect(site.locator("#api-denied")).toHaveText("NOT_FOUND");
-    await expect(page).toHaveURL(`${url}/sites/${boot.orgId}/${databaseId}/board?view=open`);
+    await expect(page).toHaveURL(siteUrl(org, databaseId, "/board?view=open"));
     await expect(page).toHaveTitle("Flamingo Live Tasks");
 
     // Deep links keep their fragment (client-side routes): the shell passes it to the page.
-    await page.goto(`${url}/sites/${boot.orgId}/${databaseId}/board#done`);
+    await page.goto(siteUrl(org, databaseId, "/board#done"));
     await expect(site.locator("#hash")).toHaveText("#done");
 
     // Links out of the site go through the shell, which asks the viewer first.
