@@ -329,6 +329,99 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     }
   });
 
+  /** The SQL a database runs while `run` does (what a refused query never gets to read). */
+  async function statementsDuring(stub: DurableObjectStub, run: () => Promise<unknown>): Promise<string[]> {
+    const statements: string[] = [];
+    let restore = () => {};
+    await runInDurableObject(stub, (_instance, state) => {
+      const storage = state.storage.sql;
+      const exec = storage.exec;
+      storage.exec = ((statement: string, ...bindings: unknown[]) => {
+        statements.push(statement);
+        return exec.call(storage, statement, ...bindings);
+      }) as typeof storage.exec;
+      restore = () => {
+        storage.exec = exec;
+      };
+    });
+    try {
+      await run();
+    } finally {
+      await runInDurableObject(stub, () => restore());
+    }
+    return statements;
+  }
+
+  it("refuses a full-text search over MAX_QUERY_SCAN_DOCUMENTS matches before ranking any", async () => {
+    const ctx = await bootstrapOrgAndDb("search-cap");
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
+    try {
+      const owner = () =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc")
+          .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
+          .database(ctx.databaseId);
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      const search = () =>
+        owner().query({ collection: "orders", collectionGroup: false, search: { query: "common" }, limit: 10, explain: true });
+      const ranksMatches = (statement: string) => statement.includes("bm25(");
+
+      // The (empty) database indexes `status` for search; then one match more than a query may read,
+      // written in bulk exactly as indexing each document would have.
+      await owner().admin().rulesApply({
+        rules: DEFAULT_RULES_SOURCE,
+        fullTextFields: [{ match: "orders/{orderId}", fields: ["status"] }],
+      });
+      await runInDurableObject(dbStub, (_instance, state) => {
+        const now = new Date().toISOString();
+        for (let i = 0; i <= MAX_QUERY_SCAN_DOCUMENTS; i++) {
+          const id = `o${String(i).padStart(5, "0")}`;
+          state.storage.sql.exec(
+            `INSERT INTO _records (collection_path, collection_name, id, path, data_json, owner_id, created_at, updated_at)
+             VALUES ('orders', 'orders', ?, ?, ?, ?, ?, ?)`,
+            id,
+            `orders/${id}`,
+            JSON.stringify({ status: "common", n: i }),
+            ctx.ownerUserId,
+            now,
+            now,
+          );
+          state.storage.sql.exec(
+            "INSERT INTO _fts_entries (record_path, collection_path, collection_name, field, content) VALUES (?, 'orders', 'orders', 'status', 'common')",
+            `orders/${id}`,
+          );
+        }
+      });
+
+      // Refused from a count of the matching documents: none is ranked.
+      const refused: unknown[] = [];
+      const refusedStatements = await statementsDuring(dbStub, async () => {
+        refused.push(
+          await search().then(
+            () => expect.unreachable("search should fail"),
+            (e: unknown) => parseErrorEnvelope(JSON.parse((e as Error).message)),
+          ),
+        );
+      });
+      expect(refused[0]).toMatchObject({ code: "SCAN_LIMIT_EXCEEDED", details: { limit: MAX_QUERY_SCAN_DOCUMENTS, indexUsed: "fts5_bm25" } });
+      expect(refusedStatements.some(ranksMatches)).toBe(false);
+
+      // Exactly at the limit, every match is ranked and the search answers.
+      await owner().delete(`orders/o${String(MAX_QUERY_SCAN_DOCUMENTS).padStart(5, "0")}`);
+      const ranked: { records: unknown[]; explain?: { indexUsed: string; rowsScanned: number } }[] = [];
+      const rankedStatements = await statementsDuring(dbStub, async () => ranked.push(await search()));
+      expect([ranked[0]!.records.length, ranked[0]!.explain?.indexUsed, ranked[0]!.explain?.rowsScanned]).toEqual([
+        10,
+        "fts5_bm25",
+        MAX_QUERY_SCAN_DOCUMENTS,
+      ]);
+      expect(rankedStatements.some(ranksMatches)).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it("indexes only declared fields and caps every query at MAX_QUERY_SCAN_DOCUMENTS candidates", async () => {
     const ctx = await bootstrapOrgAndDb("scan-cap");
     const origFetch = globalThis.fetch;
@@ -410,6 +503,11 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
         },
       });
       expect(tooMany.hint).toContain("indexedFields");
+      // It is refused from a count: no document is read for a scan over the limit (a query within it reads them).
+      const ordersDb = env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId));
+      const readsDocuments = (statement: string) => /SELECT \* FROM _records/.test(statement);
+      expect((await statementsDuring(ordersDb, () => rejection(query({ status: "rare" })))).some(readsDocuments)).toBe(false);
+      expect((await statementsDuring(ordersDb, () => query({ id: "o00000" }))).some(readsDocuments)).toBe(true);
 
       // A LiveQuery subscription is a query too.
       const wsRes = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {

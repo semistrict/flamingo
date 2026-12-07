@@ -94,6 +94,16 @@ export class RecordStore {
     return this.#select(condition, params, options).map((row) => this.#decode(row).record);
   }
 
+  /**
+   * How many documents satisfy `condition`, counting no further than `limit`. It reads no document
+   * body, so a caller can refuse a scan that is too large before any body is loaded or decoded.
+   */
+  countWhereSync(condition: string, params: readonly SqlStorageValue[], limit: number): number {
+    return this.#sql
+      .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM _records WHERE ${condition} LIMIT ${Math.floor(limit)})`, ...params)
+      .one().n;
+  }
+
   /** The documents at `paths` that exist, in that order. */
   atPathsSync(paths: Iterable<string>): RecordEnvelope[] {
     return [...paths].flatMap((path) => {
