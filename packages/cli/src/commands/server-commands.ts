@@ -35,7 +35,6 @@ const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   docs: "Docs & Agent Skills (Offline)",
   logs: "Logs & Errors",
   browser: "Preview Browser",
-  pages: "Hosted Sites (flamingo:pages)",
 };
 
 interface JsonSchema {

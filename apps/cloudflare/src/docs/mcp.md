@@ -30,7 +30,7 @@ Tool `records_query` is `flamingo records query`; multi-action tools accept thei
 
 ## Progressive Scope Disclosure
 
-Agents only see the tools their token's scopes authorize — keeping agent context windows small (18 tools max) and enforcing least privilege:
+Agents only see the tools their token's scopes authorize — keeping agent context windows small (18 core tools + 26 `browser_*` preview tools) and enforcing least privilege:
 
 | Scope | Unlocks |
 | :--- | :--- |
@@ -47,7 +47,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 
 ---
 
-## Tool Catalog (18 Tools)
+## Tool Catalog (18 Core Tools + 26 `browser_*` Preview Tools)
 
 ### 1. Discover & Manage Organization and Databases
 | Tool | Purpose |
