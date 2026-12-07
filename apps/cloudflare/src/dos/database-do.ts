@@ -1098,6 +1098,8 @@ export class DatabaseDO extends DurableObject<Env> {
         .toArray()
         .map((r) => r.object_key),
       ...this.objects.queuedDeletesSync(),
+      // Aborted uploads still to clean up (their files' rows are gone).
+      ...this.objects.uploads.objectKeysSync(),
     ];
     await this.objects.uploads.abortAll();
     for (let i = 0; i < keys.length; i += 1000) await this.objects.store.delete(keys.slice(i, i + 1000));
@@ -3288,6 +3290,9 @@ export class DatabaseDO extends DurableObject<Env> {
       if (!row) continue;
       if (row.status === "staging") {
         this.chargeUsageSync(auth, "asset.ingress_bytes", row.size_bytes, false);
+        // Verified there (an interrupted completion may have left its upload looking open): no
+        // request may abort or change it any longer.
+        this.objects.uploads.removeSync([id]);
       }
       this.ctx.storage.sql.exec(
         "UPDATE _assets SET status = 'committed', ref_count = ref_count + 1, expires_at = NULL, orphan_since = NULL WHERE id = ?",

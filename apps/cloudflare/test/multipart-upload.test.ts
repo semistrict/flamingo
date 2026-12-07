@@ -8,6 +8,8 @@ import { fakeSsec, useFakeSsec } from "./fake-r2-ssec.ts";
 import {
   advanceKeyringClock,
   drainAlarms,
+  dueTasks,
+  runAlarm,
   encryptingOrg,
   ORIGIN,
   rejection,
@@ -400,6 +402,126 @@ describe("multipart upload through the Worker", () => {
     expect(await assetRow(dbStub, abandoned.assetId)).toBeNull();
     expect(await uploadState(dbStub)).toEqual({ uploads: [], parts: [] });
     expect(await bucketKeys(org)).toEqual([]);
+  });
+
+  it.each([
+    ["an encrypting database", true],
+    ["a plain database", false],
+  ])("recovers a completion interrupted after storage assembled the object, in %s: a retry completes it, an abort leaves nothing", async (_, encrypting) => {
+    const org = encrypting ? await encryptingOrg("mp-interrupted-enc") : await setupOrg("mp-interrupted");
+    const { dbStub } = await database(org, "interrupted");
+    const bytes = threePartFile();
+    const retried = await multipartIntent(dbStub, org.owner, bytes, "retried.bin");
+    const abandoned = await multipartIntent(dbStub, org.owner, bytes, "abandoned.bin");
+    for (const intent of [retried, abandoned]) for (const n of [1, 2, 3]) expect((await putPart(intent, bytes, n)).status).toBe(200);
+
+    // Storage assembles the object, then the database object goes away before it records that
+    // (as a restart would: the upload's rows still say it is open).
+    const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
+    const resume = proto.resumeMultipartUpload;
+    proto.resumeMultipartUpload = function (this: R2Bucket, key: string, uploadId: string): R2MultipartUpload {
+      const upload = resume.call(this, key, uploadId);
+      return {
+        key: upload.key,
+        uploadId: upload.uploadId,
+        uploadPart: (...args) => upload.uploadPart(...args),
+        complete: async (parts) => {
+          await upload.complete(parts);
+          throw new Error("Durable Object reset because its code was updated.");
+        },
+        abort: () => upload.abort(),
+      };
+    };
+    try {
+      for (const intent of [retried, abandoned]) expect((await complete(intent)).status).toBe(500);
+    } finally {
+      proto.resumeMultipartUpload = resume;
+    }
+    for (const intent of [retried, abandoned]) {
+      const row = (await assetRow(dbStub, intent.assetId))!;
+      expect(storageUpload(row.object_key)![1].state).toBe("completed");
+    }
+    expect((await uploadState(dbStub)).uploads.map((u) => u.state)).toEqual(["open", "open"]);
+
+    // A retry finds the object assembled and completes the upload with it.
+    const done = await complete(retried);
+    expect(done.status).toBe(200);
+    expect(await done.json()).toEqual({ assetId: retried.assetId, status: "staging", sizeBytes: bytes.byteLength });
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: retried.assetId } }, { id: "retried" });
+    expect(await digest(await SELF.fetch(await downloadUrl(dbStub, org.owner, "files/retried")))).toBe(await digest(bytes));
+
+    // Giving up the other removes the object storage assembled for it, with every row.
+    const abandonedKey = (await assetRow(dbStub, abandoned.assetId))!.object_key;
+    const aborted = await SELF.fetch(absolute(abandoned.multipart.abort.url), { method: abandoned.multipart.abort.method });
+    expect(aborted.status).toBe(200);
+    expect(await assetRow(dbStub, abandoned.assetId)).toBeNull();
+    expect(await uploadState(dbStub)).toEqual({ uploads: [], parts: [] });
+    expect(await bucketKeys(org)).toEqual([(await assetRow(dbStub, retried.assetId))!.object_key]);
+    expect(await bucketKeys(org)).not.toContain(abandonedKey);
+  });
+
+  it("finishes an abort whose storage steps failed later, from asset GC, leaving nothing behind", async () => {
+    const org = await encryptingOrg("mp-abort-retry");
+    const { dbStub } = await database(org, "abort-retry");
+    const bytes = threePartFile();
+    const intent = await multipartIntent(dbStub, org.owner, bytes);
+    for (const n of [1, 2]) expect((await putPart(intent, bytes, n)).status).toBe(200);
+    const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
+    const resume = proto.resumeMultipartUpload;
+    proto.resumeMultipartUpload = function (this: R2Bucket, key: string, uploadId: string): R2MultipartUpload {
+      const upload = resume.call(this, key, uploadId);
+      return { ...upload, key: upload.key, uploadId: upload.uploadId, uploadPart: upload.uploadPart.bind(upload), complete: upload.complete.bind(upload), abort: () => Promise.reject(new Error("We encountered an internal error. Please try again. (10001)")) };
+    };
+    try {
+      // The abort is decided (the file is gone at once); storage is cleaned up as soon as it can be.
+      const aborted = await SELF.fetch(absolute(intent.multipart.abort.url), { method: "DELETE" });
+      expect(aborted.status).toBe(200);
+    } finally {
+      proto.resumeMultipartUpload = resume;
+    }
+    const row = (await uploadState(dbStub)).uploads[0]!;
+    expect(row.state).toBe("aborting");
+    expect(await assetRow(dbStub, intent.assetId)).toBeNull();
+    expect(await failure(putPart(intent, bytes, 3))).toMatchObject({ status: 404 });
+    expect(await failure(complete(intent))).toMatchObject({ status: 404 });
+    expect(await dueTasks(dbStub)).toContain("asset_gc");
+    await runAlarm(dbStub);
+    expect(await uploadState(dbStub)).toEqual({ uploads: [], parts: [] });
+    expect([...fakeSsec.uploads.values()].map((u) => u.state)).toEqual(["aborted"]);
+    expect(await bucketKeys(org)).toEqual([]);
+  });
+
+  it("keeps a file committed after an interrupted completion: a late abort cannot remove it", async () => {
+    const org = await setupOrg("mp-committed");
+    const { dbStub } = await database(org, "committed");
+    const bytes = threePartFile();
+    const intent = await multipartIntent(dbStub, org.owner, bytes);
+    for (const n of [1, 2, 3]) expect((await putPart(intent, bytes, n)).status).toBe(200);
+    const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
+    const resume = proto.resumeMultipartUpload;
+    proto.resumeMultipartUpload = function (this: R2Bucket, key: string, uploadId: string): R2MultipartUpload {
+      const upload = resume.call(this, key, uploadId);
+      return {
+        key: upload.key,
+        uploadId: upload.uploadId,
+        uploadPart: (...args) => upload.uploadPart(...args),
+        complete: async (parts) => {
+          await upload.complete(parts);
+          throw new Error("Durable Object reset because its code was updated.");
+        },
+        abort: () => upload.abort(),
+      };
+    };
+    try {
+      expect((await complete(intent)).status).toBe(500);
+    } finally {
+      proto.resumeMultipartUpload = resume;
+    }
+    // The object is there, so a record can commit the file; its upload is then over.
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "f" });
+    expect(await uploadState(dbStub)).toEqual({ uploads: [], parts: [] });
+    expect(await failure(SELF.fetch(absolute(intent.multipart.abort.url), { method: "DELETE" }))).toMatchObject({ status: 404 });
+    expect(await digest(await SELF.fetch(await downloadUrl(dbStub, org.owner, "files/f")))).toBe(await digest(bytes));
   });
 
   it(`takes files up to ${MAX_ASSET_BYTES} bytes in every database, and refuses larger ones`, async () => {

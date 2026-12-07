@@ -16,12 +16,21 @@ import { notAwaitingUploadError, partCount, partSize, partSizeError, uploadTarge
  *   removes the upload's rows: the file then awaits its commit exactly as after a single-request
  *   upload, and no request can change its bytes (a late part or a second completion finds no
  *   upload: `NOT_FOUND`, as does any request once the file is committed).
+ *   Storage assembling the object and the transaction recording it are separate steps: if the
+ *   object is reset between them, the upload still looks open. A retried completion then finds the
+ *   storage upload gone and the object assembled (of the file's exact size), and completes with it.
  * - **moved**: re-encryption moved the file to a new, encrypted object while it awaited its upload.
  *   The storage upload (under the old, plaintext name) is aborted, which discards its parts, and
  *   every later request for it fails with `VERSION_CONFLICT` (`upload_target_moved`). Until the
- *   abort succeeds the row keeps the storage's id, so it is retried (`abortPending`).
+ *   abort succeeds the row keeps the storage's id, so it is retried (`abortPending`). (An object a
+ *   completion assembled under the old name is queued for deletion by the move itself.)
+ * - **aborting**: its client gave up. The file's row is gone; this row still names the storage
+ *   upload and the object, until the storage upload is aborted and then the object deleted (an
+ *   interrupted completion may have assembled it), in that order, so no completion can assemble an
+ *   object after its deletion (`abortPending`, retried by asset GC). Then the row goes too.
  *
  * An upload left unfinished is aborted with its file when the file's intent expires (asset GC).
+ * Whichever way an upload ends, no object is left that no row (nor queued deletion) names.
  */
 
 export const UPLOAD_TABLES_SQL = `
@@ -64,7 +73,7 @@ type UploadRow = {
   object_key: string;
   storage_upload_id: string | null;
   part_bytes: number;
-  state: "open" | "moved";
+  state: "open" | "moved" | "aborting";
 };
 
 /** The file's row, as far as its upload is concerned. */
@@ -194,11 +203,19 @@ export class AssetUploads {
         },
       );
     }
-    const stored = await this.#store.completeMultipartUpload(
-      await this.#ref(file),
+    const ref = await this.#ref(file);
+    let stored = await this.#store.completeMultipartUpload(
+      ref,
       upload.storage_upload_id!,
       parts.map((p) => ({ partNumber: p.part_number, etag: p.etag })),
     );
+    if (stored === null) {
+      // Storage no longer has the upload. If an earlier completion assembled the object and was
+      // interrupted before recording it, the object is there with the file's exact size: only this
+      // upload writes the file's object (its single-request upload is refused), so it is complete.
+      const assembled = await this.#store.head(ref);
+      if (assembled?.sizeBytes === file.size_bytes) stored = assembled;
+    }
     const finished = this.#transactionSync(() => {
       // The file may have moved, expired or been aborted while storage assembled it.
       if (stored === null || this.#awaitingOrNullSync(target) === null) return false;
@@ -222,17 +239,30 @@ export class AssetUploads {
    */
   async abort(target: UploadTarget): Promise<{ assetId: string; aborted: true }> {
     const upload = this.#rowSync(target.assetId);
-    if (upload === null || upload.upload_id !== target.uploadId) throw notAwaitingUploadError();
-    if (upload.storage_upload_id !== null) await this.#store.abortMultipartUpload(upload.object_key, upload.storage_upload_id);
-    const removed = this.#transactionSync(() => {
-      // Completed meanwhile: the file keeps its bytes.
-      if (this.#rowSync(target.assetId)?.upload_id !== target.uploadId) return false;
-      this.removeSync([target.assetId]);
+    // Asked again (the first answer was lost, or its storage steps are still to succeed).
+    if (upload?.upload_id === target.uploadId && upload.state === "aborting") {
+      await this.#abortQuietly();
+      return { assetId: target.assetId, aborted: true };
+    }
+    // Decided in one transaction: the file goes, and this row names what is left to remove.
+    this.#transactionSync(() => {
+      this.#awaitingSync(target);
+      this.#sql.exec("UPDATE _asset_uploads SET state = 'aborting' WHERE asset_id = ?", target.assetId);
+      this.#sql.exec("DELETE FROM _asset_upload_parts WHERE asset_id = ?", target.assetId);
       this.#sql.exec("DELETE FROM _assets WHERE id = ? AND status = 'staging'", target.assetId);
-      return true;
+      this.#scheduleAbortsSync();
     });
-    if (!removed) throw notAwaitingUploadError();
+    await this.#abortQuietly();
     return { assetId: target.assetId, aborted: true };
+  }
+
+  /** {@link abortPending}, its failure left to the retry it scheduled (the abort itself is durable). */
+  async #abortQuietly(): Promise<void> {
+    try {
+      await this.abortPending();
+    } catch (err) {
+      console.error("Aborting an upload in storage failed; asset GC retries it.", err);
+    }
   }
 
   /* ----------------------------- Moving, cleaning up ----------------------------- */
@@ -251,20 +281,34 @@ export class AssetUploads {
     return true;
   }
 
-  /** Abort the storage uploads of moved uploads not aborted yet. */
+  /**
+   * Finish what moved and aborting uploads leave to storage: abort the storage uploads of moved
+   * ones not aborted yet; for aborting ones, abort the storage upload, then delete the object (an
+   * interrupted completion may have assembled it), then forget the upload.
+   */
   async abortPending(): Promise<void> {
     const pending = this.#sql
-      .exec<{ asset_id: string; object_key: string; storage_upload_id: string }>(
-        "SELECT asset_id, object_key, storage_upload_id FROM _asset_uploads WHERE state = 'moved' AND storage_upload_id IS NOT NULL",
+      .exec<Pick<UploadRow, "asset_id" | "upload_id" | "object_key" | "storage_upload_id" | "state">>(
+        `SELECT asset_id, upload_id, object_key, storage_upload_id, state FROM _asset_uploads
+         WHERE (state = 'moved' AND storage_upload_id IS NOT NULL) OR state = 'aborting'`,
       )
       .toArray();
     for (const row of pending) {
-      await this.#store.abortMultipartUpload(row.object_key, row.storage_upload_id);
-      this.#sql.exec(
-        "UPDATE _asset_uploads SET storage_upload_id = NULL WHERE asset_id = ? AND storage_upload_id = ?",
-        row.asset_id,
-        row.storage_upload_id,
-      );
+      if (row.storage_upload_id !== null) await this.#store.abortMultipartUpload(row.object_key, row.storage_upload_id);
+      if (row.state === "moved") {
+        this.#sql.exec(
+          "UPDATE _asset_uploads SET storage_upload_id = NULL WHERE asset_id = ? AND storage_upload_id = ?",
+          row.asset_id,
+          row.storage_upload_id,
+        );
+        continue;
+      }
+      // Aborted first, so no completion can assemble the object after it is deleted. No file names
+      // it: the file's row went with the decision to abort (the object name holds its asset id).
+      await this.#store.delete([row.object_key]);
+      this.#transactionSync(() => {
+        if (this.#rowSync(row.asset_id)?.upload_id === row.upload_id) this.removeSync([row.asset_id]);
+      });
     }
   }
 
@@ -289,6 +333,11 @@ export class AssetUploads {
       )
       .toArray();
     for (const row of rows) await this.#store.abortMultipartUpload(row.object_key, row.storage_upload_id);
+  }
+
+  /** The object of every upload, whatever its state (the database is being purged). */
+  objectKeysSync(): string[] {
+    return this.#sql.exec<{ object_key: string }>("SELECT object_key FROM _asset_uploads").toArray().map((r) => r.object_key);
   }
 
   /** Forget these files' uploads and parts. */
