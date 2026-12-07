@@ -1,8 +1,25 @@
 import { createHmac } from "node:crypto";
 import { buildAssetObjectKey, type AssetStore } from "@flamingo/core";
-import { FlamingoError, MAX_ENCRYPTED_ASSET_BYTES, type ObjectEncryption, type StoredObjectRef } from "@flamingo/protocol";
+import {
+  createId,
+  FlamingoError,
+  MAX_ASSET_BYTES,
+  type AssetIntentResponse,
+  type ObjectEncryption,
+  type StoredObjectRef,
+} from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { ASSET_URL_TTL_SECONDS, assetDownloadUrl, assetUploadUrl, type AssetUrlContext } from "../asset-urls.ts";
+import {
+  ASSET_URL_TTL_SECONDS,
+  assetDownloadUrl,
+  assetMultipartUrls,
+  assetUploadUrl,
+  partCount,
+  UPLOAD_PART_BYTES,
+  uploadTtlSeconds,
+  type AssetUrlContext,
+} from "../asset-urls.ts";
+import { AssetUploads, type NewUpload } from "./asset-uploads.ts";
 import type { DatabaseKeyring, KeyScope } from "./database-keyring.ts";
 import type { MetaAccess } from "./database-key-material.ts";
 
@@ -111,6 +128,14 @@ export interface NewObject {
   keyId: string | null;
 }
 
+/** How a new file is to be uploaded: the intent's URLs, when they expire, and a multipart upload begun in storage. */
+export interface UploadIntent {
+  fields: Pick<AssetIntentResponse, "uploadUrl" | "uploadHeaders" | "expiresAt" | "multipart">;
+  expiresAt: number;
+  /** Register with the file's row ({@link AssetUploads.openSync}); `null` for a single-request upload. */
+  upload: NewUpload | null;
+}
+
 /** What re-encrypting files needs from the organization. */
 export interface OrgPreviewAccess {
   /** Delete the database's site preview if it is stored without a customer key. */
@@ -119,6 +144,12 @@ export interface OrgPreviewAccess {
 
 export class DatabaseObjects {
   readonly store: AssetStore;
+  readonly uploads: AssetUploads;
+  /**
+   * The part size of multipart uploads ({@link UPLOAD_PART_BYTES}; tests set a small one, at least
+   * the storage's 5 MiB minimum, instead of uploading hundreds of megabytes).
+   */
+  uploadPartBytes = UPLOAD_PART_BYTES;
   readonly #env: Env;
   readonly #sql: SqlStorage;
   readonly #transactionSync: <T>(fn: () => T) => T;
@@ -161,6 +192,13 @@ export class DatabaseObjects {
     this.#org = deps.org;
     this.#hasSite = deps.hasSite;
     this.#scheduleMigrationSync = deps.scheduleMigrationSync;
+    this.uploads = new AssetUploads({
+      store: deps.store,
+      sql: deps.sql,
+      transactionSync: deps.transactionSync,
+      ref: (row) => this.ref(row),
+      scheduleAbortsSync: () => deps.scheduleDeletesSync(Date.now()),
+    });
   }
 
   /* ----------------------------- Naming objects and their keys ----------------------------- */
@@ -211,20 +249,13 @@ export class DatabaseObjects {
 
   /* ----------------------------- Uploads and URLs ----------------------------- */
 
-  /**
-   * Refuse a file larger than this database accepts: one that encrypts its data takes uploads
-   * through the Worker only, so at most {@link MAX_ENCRYPTED_ASSET_BYTES}.
-   */
+  /** Refuse a file larger than any database accepts ({@link MAX_ASSET_BYTES}, whatever its upload path). */
   assertAcceptsSize(sizeBytes: number): void {
-    if (!this.#encrypts() || sizeBytes <= MAX_ENCRYPTED_ASSET_BYTES) return;
-    throw new FlamingoError(
-      "ASSET_TOO_LARGE",
-      `This database encrypts its data, so it accepts files of at most ${MAX_ENCRYPTED_ASSET_BYTES} bytes (100 MB); this one has ${sizeBytes}.`,
-      {
-        details: { sizeBytes, maxBytes: MAX_ENCRYPTED_ASSET_BYTES },
-        hint: "Files of a database encrypted with your organization's key are uploaded through Flamingo (a direct storage URL would hand out the file's key), and the platform caps a request body at 100 MB. Split the file, or store it in a database that does not encrypt its data.",
-      },
-    );
+    if (sizeBytes <= MAX_ASSET_BYTES) return;
+    throw new FlamingoError("ASSET_TOO_LARGE", `Files are limited to ${MAX_ASSET_BYTES} bytes (5 GiB); this one has ${sizeBytes}.`, {
+      details: { sizeBytes, maxBytes: MAX_ASSET_BYTES },
+      hint: "Split the file into files of at most 5 GiB.",
+    });
   }
 
   /** How URLs to this database's objects are minted (Worker-signed ones relative to `origin`). */
@@ -237,12 +268,37 @@ export class DatabaseObjects {
     return assetDownloadUrl(this.urlContext(origin), { assetId: row.id, ref: await this.ref(row) });
   }
 
-  async uploadUrl(
+  /**
+   * How a new file (`assetId`, to be stored as `ref`) is to be uploaded: one request (straight to
+   * storage when it can sign a URL, else through the Worker), or, through the Worker and larger
+   * than one part, in parts: the storage upload is begun here, and is to be registered with the
+   * file's row ({@link AssetUploads.openSync}) or discarded ({@link AssetUploads.discard}).
+   */
+  async uploadIntent(
     assetId: string,
     ref: StoredObjectRef,
     input: { mimeType: string; sizeBytes: number; origin: string | undefined },
-  ): Promise<{ url: string; headers: Record<string, string>; expiresAt: string }> {
-    return assetUploadUrl(this.urlContext(input.origin), { assetId, ref }, input);
+  ): Promise<UploadIntent> {
+    const ctx = this.urlContext(input.origin);
+    const partBytes = this.uploadPartBytes;
+    const single = await assetUploadUrl(ctx, { assetId, ref }, { ...input, maxWorkerBytes: partBytes });
+    if (single) {
+      return { fields: { uploadUrl: single.url, uploadHeaders: single.headers, expiresAt: single.expiresAt }, expiresAt: Date.parse(single.expiresAt), upload: null };
+    }
+    const exp = Date.now() + uploadTtlSeconds(partCount(input.sizeBytes, partBytes)) * 1000;
+    const upload: NewUpload = {
+      uploadId: createId("upload"),
+      objectKey: ref.objectKey,
+      storageUploadId: await this.store.createMultipartUpload(ref, { contentType: input.mimeType }),
+      partBytes,
+    };
+    try {
+      const multipart = await assetMultipartUrls(ctx, { assetId }, { uploadId: upload.uploadId, sizeBytes: input.sizeBytes, partBytes, exp });
+      return { fields: { expiresAt: new Date(exp).toISOString(), multipart }, expiresAt: exp, upload };
+    } catch (err) {
+      await this.uploads.discard(upload);
+      throw err;
+    }
   }
 
   /** The text of a file's object, or `null` when the object is missing. */
@@ -266,6 +322,8 @@ export class DatabaseObjects {
 
   /** Delete the queued objects that are due (at most 1,000 at a time), and schedule the next ones. */
   async drainDeletes(now: number): Promise<number> {
+    // Moved multipart uploads whose abort failed (or is still to run).
+    await this.uploads.abortPending();
     const due = this.#sql
       .exec<{ object_key: string }>("SELECT object_key FROM _object_deletes WHERE delete_after <= ? LIMIT 1000", now)
       .toArray()
@@ -422,7 +480,10 @@ export class DatabaseObjects {
       }
       this.#sql.exec("UPDATE _assets SET object_key = ?, object_key_id = ? WHERE id = ?", target.ref.objectKey, target.keyId, row.id);
       this.queueDeleteSync(row.object_key, Date.now() + grace);
+      // A multipart upload in flight wrote to the old (plaintext) name: it is aborted, its client told to upload again.
+      this.uploads.moveSync(row.id);
     });
+    await this.uploads.abortPending();
     return source?.sizeBytes ?? 0;
   }
 }

@@ -858,9 +858,9 @@ const watchCommand: CliCommand = {
 const assetsPutCommand: CliCommand = {
   path: ["assets", "put"],
   category: "Assets",
-  summary: "Upload a local file (or - for stdin) as an asset (<1 MiB or presigned R2 PUT)",
+  summary: "Upload a local file (or - for stdin) as an asset (up to 5 GiB)",
   description:
-    "Automatically chooses single-step upload (< 1 MiB) or 2-phase presigned R2 PUT with SHA-256 verification (>= 1 MiB). Optionally attach the resulting { $asset } directly to a record field with --attach.",
+    "Automatically chooses single-step upload (< 1 MiB) or a 2-phase upload intent (>= 1 MiB): one PUT to its upload URL, or, when the intent says so, the file in parts (4 at a time, each retried up to 3 times, the upload aborted if a part cannot be sent). A local file is read from disk part by part. Optionally attach the resulting { $asset } directly to a record field with --attach.",
   positionals: [{ name: "file" }],
   options: {
     filename: { type: "string", valueName: "name", description: "Override asset filename (default: file basename)" },

@@ -118,6 +118,37 @@ export interface AssetStore {
   ): Promise<{ url: string; headers: Record<string, string>; expiresAt: string } | null>;
   /** A URL to download the object directly from storage, or `null` (as for {@link presignPut}). */
   presignGet(ref: StoredObjectRef, params?: { expiresInSeconds?: number }): Promise<{ url: string; expiresAt: string } | null>;
+
+  /**
+   * Begin storing the object in parts (under its key, which every part must then be sent with):
+   * returns the storage's id of the upload. Nothing exists under the object's name until
+   * {@link completeMultipartUpload}; the caller must ensure nothing else writes that name meanwhile.
+   * Parts are numbered from 1, every one but the last of the same size.
+   */
+  createMultipartUpload(ref: StoredObjectRef, options: { contentType: string }): Promise<string>;
+  /**
+   * Store one part (a stream must be exactly `sizeBytes` long, or nothing is stored). Sending a part
+   * number again replaces that part. Returns the part's entity tag, or `null` when the upload no
+   * longer exists (completed or aborted).
+   */
+  uploadPart(
+    ref: StoredObjectRef,
+    uploadId: string,
+    partNumber: number,
+    body: ReadableStream | Uint8Array,
+    sizeBytes: number,
+  ): Promise<{ etag: string } | null>;
+  /**
+   * Assemble the parts (in part number order) into the object. Returns its metadata, or `null` when
+   * the upload no longer exists (completed or aborted already).
+   */
+  completeMultipartUpload(
+    ref: StoredObjectRef,
+    uploadId: string,
+    parts: Array<{ partNumber: number; etag: string }>,
+  ): Promise<StoredObjectInfo | null>;
+  /** Discard an upload and its parts (one that no longer exists is not an error; aborting needs no key). */
+  abortMultipartUpload(objectKey: string, uploadId: string): Promise<void>;
 }
 
 /** Adapter seam for DatabaseDO -> OrgDO RPC (v1) and future Stripe/OpenMeter/Postgres sinks. */

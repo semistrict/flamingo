@@ -2,7 +2,6 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   doNames,
-  MAX_ENCRYPTED_ASSET_BYTES,
   type AssetIntentResponse,
   type AuthContext,
   type OrgEncryptionConfig,
@@ -965,30 +964,6 @@ describe("file encryption", () => {
     const [cloneRow] = await assetRows(cloneStub);
     expect(cloneRow!.object_key_id).not.toBe(sourceRow!.object_key_id);
     expect(fakeSsec.keys.get(cloneRow!.object_key)).not.toBe(fakeSsec.keys.get(sourceRow!.object_key));
-  });
-
-  it(`accepts files of at most ${MAX_ENCRYPTED_ASSET_BYTES} bytes in an encrypting database`, async () => {
-    const org = await encryptingOrg("size");
-    const { dbStub } = await org.createDatabase("size");
-    const intent = (size: number) =>
-      dbStub.createAssetIntent(org.owner, { filename: "f.bin", mimeType: "application/octet-stream", sizeBytes: size });
-    expect(((await intent(MAX_ENCRYPTED_ASSET_BYTES)) as AssetIntentResponse).status).toBe("staging");
-    const tooLarge = (await rejection(intent(MAX_ENCRYPTED_ASSET_BYTES + 1))) as { code: string; details: unknown; hint?: string };
-    expect(tooLarge).toMatchObject({
-      code: "ASSET_TOO_LARGE",
-      details: { sizeBytes: MAX_ENCRYPTED_ASSET_BYTES + 1, maxBytes: MAX_ENCRYPTED_ASSET_BYTES },
-    });
-    expect(tooLarge.hint).toContain("encrypted with your organization's key");
-
-    // A plain database still takes it (direct uploads go up to 5 GiB).
-    const plain = await setupOrg("size-plain");
-    const { dbStub: plainStub } = await plain.createDatabase("size");
-    const res = (await plainStub.createAssetIntent(plain.owner, {
-      filename: "f.bin",
-      mimeType: "application/octet-stream",
-      sizeBytes: MAX_ENCRYPTED_ASSET_BYTES + 1,
-    })) as AssetIntentResponse;
-    expect(res.status).toBe("staging");
   });
 
   it("garbage-collects encrypted orphans and expired uploads", async () => {

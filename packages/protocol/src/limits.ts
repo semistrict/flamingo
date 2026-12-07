@@ -1,14 +1,11 @@
 /** Size and count limits (kept free of schema code so browser bundles can import them cheaply). */
 export const MAX_DOCUMENT_BYTES = 1_048_576; // 1 MiB
 export const MAX_PROXY_ASSET_BYTES = 1_048_576; // 1 MiB
-/** Largest file a direct (presigned) upload accepts: 5 GiB. */
-export const MAX_ASSET_BYTES = 5 * 1024 * 1024 * 1024;
 /**
- * Largest file a database that encrypts its data accepts. Its uploads go through the Worker (a
- * presigned URL would hand the object's key to the browser), so they are bounded by the smallest
- * request body the platform accepts on any plan: 100 MB (Cloudflare Free and Pro).
+ * Largest file any database accepts: 5 GiB, uploaded in one request (a direct presigned URL) or,
+ * through the Worker, in parts (a multipart intent).
  */
-export const MAX_ENCRYPTED_ASSET_BYTES = 100_000_000;
+export const MAX_ASSET_BYTES = 5 * 1024 * 1024 * 1024;
 export const MAX_QUERY_LIMIT = 100;
 export const DEFAULT_QUERY_LIMIT = 25;
 /**

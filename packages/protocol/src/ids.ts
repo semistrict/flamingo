@@ -10,6 +10,7 @@ export const ID_PREFIXES = {
   session: "ses",
   record: "rec",
   asset: "ast",
+  upload: "upl",
   checkpoint: "chk",
   event: "evt",
   key: "key",

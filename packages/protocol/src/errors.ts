@@ -123,12 +123,13 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     status: 413,
     retryable: false,
     defaultHint:
-      "Use the 2-phase upload (/assets/intents -> PUT to uploadUrl) for files >= 1 MiB; a database that encrypts its data accepts files up to 100 MB.",
+      "Use the 2-phase upload (/assets/intents, then PUT to uploadUrl or upload its multipart parts) for files >= 1 MiB; files are limited to 5 GiB.",
   },
   ASSET_NOT_UPLOADED: {
     status: 400,
     retryable: true,
-    defaultHint: "Complete the PUT to uploadUrl (or create a new intent if expired) before committing.",
+    defaultHint:
+      "Complete the PUT to uploadUrl, or upload every part of a multipart intent and complete it (or create a new intent if expired), before committing.",
   },
   QUOTA_EXCEEDED: {
     status: 429,
@@ -260,6 +261,20 @@ export class FlamingoError extends Error {
       },
     };
   }
+}
+
+/** The error an HTTP response carries: its canonical envelope, or a generic error naming its status. */
+export async function errorFromResponse(res: Response): Promise<FlamingoError> {
+  const text = await res.text().catch(() => "");
+  let body: unknown = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    // Not JSON: a generic error below.
+  }
+  const e = parseErrorEnvelope(body);
+  if (e) return FlamingoError.fromBody(e, { status: res.status });
+  return new FlamingoError("INTERNAL_ERROR", `HTTP ${res.status}: ${text}`, { status: res.status });
 }
 
 export function isFlamingoError(err: unknown): err is FlamingoError {
