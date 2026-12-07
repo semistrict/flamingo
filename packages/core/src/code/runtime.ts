@@ -9,13 +9,16 @@ import { authDisplayName, getEffectiveRoles } from "../rules/flamingo.ts";
  * the {@link CodeHost} it is handed, so the sandbox needs no other capability.
  */
 export interface CodeRuntime {
-  /** Run `module` (`export default async function (env) { ... }`) once, with `env` backed by `host`. */
+  /**
+   * Run `module` (`export default async function (env) { ... }`) once, with `env` backed by
+   * `host`: the caller and the stored bindings, nothing else (no database, no network).
+   */
   execute(module: CodeModule, host: CodeHost): Promise<CodeOutcome>;
   /**
    * Call `method` of the class a binding's module exports (an instance whose `this.env` is backed
-   * by `host`). A runtime may reuse a loaded module by its key.
+   * by `host`, which adds the database and outside APIs). A runtime may reuse a loaded module by its key.
    */
-  invoke(module: CodeModule, method: string, args: unknown[], host: CodeHost): Promise<CodeOutcome>;
+  invoke(module: CodeModule, method: string, args: unknown[], host: BindingHost): Promise<CodeOutcome>;
   /** Load a binding's module without calling it: the methods of the class it exports, or what loading threw. */
   inspect(module: CodeModule): Promise<{ methods: string[] } | { thrown: CodeThrown }>;
 }
@@ -33,20 +36,25 @@ export interface CodeModule {
 export const CODE_CPU_LIMIT_MS = 30_000;
 
 /**
- * What one run's `env` and `fetch()` reach, acting as the run's caller: one object per run, which
- * stops working once the run ends. Arguments come from the code and are untrusted: the host
+ * What one run of `code_execute` code reaches, acting as its caller: the caller and the stored
+ * bindings, the database's only door (agent code never touches data itself). One object per run,
+ * which stops working once the run ends. Arguments come from the code and are untrusted: the host
  * validates them. Its methods reject with `FlamingoError`s; a runtime carries them to the code so
  * that, if the code lets one propagate, {@link CodeThrown.error} brings it back unchanged.
  */
 export interface CodeHost {
   /** `env.CALLER`. */
   readonly caller: CodeCaller;
-  /** The stored bindings in `env` besides `DB` and `CALLER` (those the caller may use). */
+  /** The stored bindings in `env` (those the caller may use). */
   readonly bindings: readonly string[];
-  /** `env.DB`. */
-  readonly db: DatabaseHost;
   /** `env.<name>.<method>(...args)`. */
   callBinding(name: string, method: string, args: unknown[]): Promise<unknown>;
+}
+
+/** What one call of a stored binding reaches, besides a {@link CodeHost}'s: the database and outside APIs. */
+export interface BindingHost extends CodeHost {
+  /** `this.env.DB`. */
+  readonly db: DatabaseHost;
   /** `fetch()`: outside APIs installed in `flamingo:apis` only. */
   fetch(request: Request): Promise<Response>;
 }

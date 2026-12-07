@@ -96,7 +96,7 @@ const DOC_MANIFEST: readonly Omit<EmbeddedDocEntry, "markdown">[] = [
     title: "Code & Stored Bindings (code_execute)",
     section: "Core Building Blocks",
     description:
-      "Run JavaScript against a database with code_execute, as yourself, with env.DB, env.CALLER and the database's stored bindings (flamingo:bindings) as env.NAME objects whose methods Security Rules can grant more than their callers.",
+      "Run JavaScript against a database with code_execute, as yourself, through the database's stored bindings (flamingo:bindings): env.NAME objects that are code's only way to data, and that Security Rules can grant more than their callers.",
   },
   {
     slug: "data-model",

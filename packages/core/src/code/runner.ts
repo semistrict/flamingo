@@ -24,7 +24,16 @@ import {
   type RecordEnvelope,
 } from "@flamingo/protocol";
 import type { z } from "zod";
-import { CODE_CPU_LIMIT_MS, type CodeHost, type CodeModule, type CodeOutcome, type CodeRuntime, type CodeThrown, type DatabaseHost } from "./runtime.ts";
+import {
+  CODE_CPU_LIMIT_MS,
+  type BindingHost,
+  type CodeHost,
+  type CodeModule,
+  type CodeOutcome,
+  type CodeRuntime,
+  type CodeThrown,
+  type DatabaseHost,
+} from "./runtime.ts";
 
 /** How code reaches its database, as one caller (with the running binding stamped on its auth). */
 export interface CodeDatabase {
@@ -97,18 +106,24 @@ export class CodeRunner {
     const { bindings, caller } = await this.#env.prepareExecution(auth);
     const execution = new Execution(bindings.map((b) => b.name), caller);
     const runAuth: AuthContext = { ...auth, bindingId: null };
-    const { outcome } = await this.#run(execution, runAuth, 0, null, null, (host) =>
+    const host = new CodeRunHost(this, execution, runAuth, 0);
+    const { outcome } = await this.#run(host, runAuth, null, null, () =>
       this.#env.runtime.execute({ key: null, source, cpuMs: CODE_CPU_LIMIT_MS }, host),
     );
     return { result: outcome.value, logs: outcome.logs, ...(outcome.droppedLogs > 0 ? { droppedLogs: outcome.droppedLogs } : {}) };
   }
 
-  /** What `env` holds for `auth`, or one entry of it in full (TypeScript declarations included). */
+  /**
+   * What `code_execute` code's `env` holds for `auth` (`CALLER` and the stored bindings), or one
+   * entry in full (TypeScript declarations included). `DB` is not in that `env`, only in bindings'
+   * (`this.env.DB`); describing it gives its declarations, for whoever writes bindings.
+   */
   async describe(auth: AuthContext, name?: string): Promise<EnvEntryInfo[] | EnvEntryDescription> {
     const database: EnvEntryDescription = {
       name: DATABASE_BINDING_NAME,
       kind: "database",
-      description: "This database, as you: get, query, create, update, delete and batch, every call checked by Security Rules.",
+      description:
+        "Only inside stored bindings (this.env.DB): the database as the caller, get, query, create, update, delete and batch, every call checked by Security Rules. code_execute code reaches data only through bindings.",
     };
     const caller: EnvEntryDescription = {
       name: CALLER_BINDING_NAME,
@@ -118,7 +133,7 @@ export class CodeRunner {
     const bindings = await this.#env.listBindings(auth);
     if (name === undefined) {
       const entries = await Promise.all(bindings.map((b) => this.#bindingInfo(b)));
-      return [database, caller, ...entries];
+      return [caller, ...entries];
     }
     if (name === DATABASE_BINDING_NAME || name === CALLER_BINDING_NAME) {
       return { ...(name === DATABASE_BINDING_NAME ? database : caller), types: ENV_TYPES };
@@ -166,27 +181,24 @@ export class CodeRunner {
     const binding = await this.#env.prepareBindingCall(auth, name);
     const module = await bindingModule(binding);
     const bindingAuth: AuthContext = { ...auth, bindingId: name };
-    const { outcome } = await this.#run(execution, bindingAuth, depth + 1, name, method, (host) =>
-      this.#env.runtime.invoke(module, method, args, host),
-    );
+    const host = new BindingRunHost(this, this.#env, execution, bindingAuth, depth + 1);
+    const { outcome } = await this.#run(host, bindingAuth, name, method, () => this.#env.runtime.invoke(module, method, args, host));
     return outcome.value;
   }
 
-  /** One run with a host of its own (closed when it ends), logged; throws what the code threw. */
+  /** One run on `host` (closed when it ends), logged; throws what the code threw. */
   async #run(
-    execution: Execution,
+    host: CodeRunHost,
     auth: AuthContext,
-    depth: number,
     binding: string | null,
     method: string | null,
-    start: (host: CodeHost) => Promise<CodeOutcome>,
+    start: () => Promise<CodeOutcome>,
   ): Promise<{ outcome: CodeOutcome & { ok: true } }> {
     const started = Date.now();
-    const host = new RunHost(this, this.#env, execution, auth, depth);
     let outcome: CodeOutcome | null = null;
     try {
       try {
-        outcome = await withDeadline(start(host), CODE_TIMEOUT_MS, binding, method);
+        outcome = await withDeadline(start(), CODE_TIMEOUT_MS, binding, method);
       } finally {
         host.close();
       }
@@ -243,27 +255,23 @@ class Execution {
   }
 }
 
-/** The {@link CodeHost} of one run: `env.DB`, the bindings, and `fetch`, as the run's caller. */
-class RunHost implements CodeHost {
+/** The {@link CodeHost} of one run of `code_execute` code: the caller and the bindings, as the run's caller. */
+class CodeRunHost implements CodeHost {
   readonly caller: CodeCaller;
   readonly bindings: readonly string[];
-  readonly db: DatabaseHost;
+  protected readonly execution: Execution;
+  protected readonly auth: AuthContext;
   readonly #runner: CodeRunner;
-  readonly #env: CodeEnvironment;
-  readonly #execution: Execution;
-  readonly #auth: AuthContext;
   readonly #depth: number;
   #open = true;
 
-  constructor(runner: CodeRunner, env: CodeEnvironment, execution: Execution, auth: AuthContext, depth: number) {
+  constructor(runner: CodeRunner, execution: Execution, auth: AuthContext, depth: number) {
     this.#runner = runner;
-    this.#env = env;
-    this.#execution = execution;
-    this.#auth = auth;
+    this.execution = execution;
+    this.auth = auth;
     this.#depth = depth;
     this.bindings = execution.bindings;
     this.caller = { ...execution.caller, binding: auth.bindingId ?? null };
-    this.db = new DatabaseBinding(env.database(auth), auth, () => this.#assertOpen());
   }
 
   close(): void {
@@ -271,23 +279,35 @@ class RunHost implements CodeHost {
   }
 
   async callBinding(name: string, method: string, args: unknown[]): Promise<unknown> {
-    this.#assertOpen();
-    return this.#runner.callBinding(this.#execution, this.#auth, this.#depth, name, method, args);
+    this.assertOpen();
+    return this.#runner.callBinding(this.execution, this.auth, this.#depth, name, method, args);
   }
 
-  async fetch(request: Request): Promise<Response> {
-    this.#assertOpen();
-    requireScope(this.#auth, "data:write", "call outside APIs");
-    this.#execution.countFetch();
-    return this.#env.fetch(this.#auth, request);
-  }
-
-  #assertOpen(): void {
+  protected assertOpen(): void {
     if (!this.#open) {
       throw new FlamingoError("INVALID_QUERY", "This run already finished: its env no longer works.", {
         hint: "Await every env call before the code returns.",
       });
     }
+  }
+}
+
+/** The {@link BindingHost} of one binding call: adds the database and outside APIs, as the caller with the binding stamped. */
+class BindingRunHost extends CodeRunHost implements BindingHost {
+  readonly db: DatabaseHost;
+  readonly #env: CodeEnvironment;
+
+  constructor(runner: CodeRunner, env: CodeEnvironment, execution: Execution, auth: AuthContext, depth: number) {
+    super(runner, execution, auth, depth);
+    this.#env = env;
+    this.db = new DatabaseBinding(env.database(auth), auth, () => this.assertOpen());
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    this.assertOpen();
+    requireScope(this.auth, "data:write", "call outside APIs");
+    this.execution.countFetch();
+    return this.#env.fetch(this.auth, request);
   }
 }
 

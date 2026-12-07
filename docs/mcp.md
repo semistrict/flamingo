@@ -53,8 +53,8 @@ Flamingo avoids 1:1 REST wrapping. It exposes **21 cohesive, resource-oriented t
 ### 5. Code & Stored Bindings (`flamingo:bindings`)
 | Tool | Annotations | Purpose |
 | :--- | :--- | :--- |
-| `code_execute` | `destructive: true, openWorld` | Run one ES module (`export default async function (env)`) as the caller through `CodeRunner` (`@flamingo/core`) in a fresh, uncached isolate. `env.DB` checks the credential's scopes per call (`data:read` / `data:write`); `env.<NAME>` are the stored bindings `allow invoke` admits. `data:read`. |
-| `code_describe` | `readOnly` | List `env` (`DB`, `CALLER`, bindings with descriptions and methods), or one entry's TypeScript declarations (`ENV_TYPES`, a binding's own `types`) and a binding's source when Security Rules let the caller read its document. `data:read`. |
+| `code_execute` | `destructive: true, openWorld` | Run one ES module (`export default async function (env)`) as the caller through `CodeRunner` (`@flamingo/core`) in a fresh, uncached isolate whose `env` is `CALLER` plus the stored bindings `allow invoke` admits (no `DB`, no network: bindings do the data access, their `this.env.DB` checking the credential's scopes per call). `data:read`. |
+| `code_describe` | `readOnly` | List `env` (`CALLER`, bindings with descriptions and methods), or one entry's TypeScript declarations (`ENV_TYPES` for `DB`/`CALLER`, a binding's own `types`) and a binding's source when Security Rules let the caller read its document. `data:read`. |
 | `bindings_manage` | `destructive: true, idempotent` | `get` (`data:read`), `install` / `remove` (`db:manage`) a stored binding; the `DatabaseDO` re-validates it and loads its module in an isolate before saving. |
 
 Bindings are not registered as MCP tools of their own: agents reach them from code, the way capabilities are reached through `env`, keeping the tool list constant whatever the databases hold.

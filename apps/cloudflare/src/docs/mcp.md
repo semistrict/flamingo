@@ -39,7 +39,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `org:manage` (organization admins) | `org_manage` (`set_theme`) |
 | `db:manage` | `database_manage`, `apis_manage` (`install`, `remove`, `request_secret`), `bindings_manage` (`install`, `remove`), `extensions_manage` (`install`, `remove`) |
 | `rules:read` / `rules:write` | `rules_inspect` / `rules_manage` |
-| `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `apis_manage` (`list`), `code_execute` (its writes need `data:write`), `code_describe`, `bindings_manage` (`get`), `extensions_manage` (`list`) |
+| `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `apis_manage` (`list`), `code_execute` (bindings' writes need `data:write`), `code_describe`, `bindings_manage` (`get`), `extensions_manage` (`list`) |
 | `data:write` | `records_mutate`, `apis_fetch`, `assets_write` (`edit`, with `assets:write`) |
 | `assets:write` | `assets_write` (`upload`; `edit` also requires `data:write`) |
 | `sessions:write` | `sessions_manage` |
@@ -85,7 +85,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 ### 5. Code & Stored Bindings
 | Tool | Purpose |
 | :--- | :--- |
-| `code_execute` | Run JavaScript (`export default async function (env) { ... }`) against the database as yourself, in a fresh isolate: `env.DB`, `env.CALLER`, and the database's [stored bindings](/docs/code) as `env.NAME`. Many reads, writes and binding calls in one step |
+| `code_execute` | Run JavaScript (`export default async function (env) { ... }`) against the database as yourself, in a fresh isolate. Its `env` holds `CALLER` and the database's [stored bindings](/docs/code) as `env.NAME`, the only way it reaches data: many binding calls in one step |
 | `code_describe` | What `env` holds for you, or one entry's TypeScript declarations (and a binding's source when you may read it). Call it before writing code |
 | `bindings_manage` | `get` (`data:read`), `install` / `remove` (`db:manage`) the database's stored bindings (`flamingo:bindings`) |
 

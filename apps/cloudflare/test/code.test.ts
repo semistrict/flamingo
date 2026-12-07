@@ -103,7 +103,6 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
       version: 1,
     });
     await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId })).resolves.toEqual([
-      expect.objectContaining({ name: "DB", kind: "database" }),
       expect.objectContaining({ name: "CALLER", kind: "caller" }),
       { name: "Votes", kind: "binding", description: "Votes in polls.", methods: ["cast", "tally"] },
     ]);
@@ -115,7 +114,7 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
     });
   });
 
-  it("runs code with env.DB acting as its caller, returning its result and console output", async () => {
+  it("gives code only the caller and the stored bindings: data and outside APIs only through bindings", async () => {
     const t = await setup("execute");
     await t.backend.recordsMutate(t.owner, {
       databaseId: t.databaseId,
@@ -124,19 +123,32 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
         { op: "create", collection: "tasks", id: "b", data: { status: "done" } },
       ],
     });
+    await t.backend.bindingsInstall(t.owner, {
+      databaseId: t.databaseId,
+      name: "Reports",
+      binding: {
+        description: "Open-task reports.",
+        source: `export default class {
+          async openTasks() {
+            const { records } = await this.env.DB.query({ collection: "tasks", where: { status: "open" } });
+            await this.env.DB.create("reports", { open: records.length }, { id: "r1" });
+            return records.length;
+          }
+        }`,
+      },
+    });
     const res = await t.backend.codeExecute(t.owner, {
       databaseId: t.databaseId,
       code: `export default async function (env) {
-        const { records } = await env.DB.query({ collection: "tasks", where: { status: "open" } });
-        await env.DB.create("reports", { open: records.length }, { id: "r1" });
+        const open = await env.Reports.openTasks();
         let blocked;
-        try { await fetch("https://example.com/"); } catch (err) { blocked = err.code; }
-        console.log("open", records.length);
-        return { open: records.length, blocked, keys: Object.keys(env), me: env.CALLER.name };
+        try { await fetch("https://example.com/"); } catch (err) { blocked = err.message; }
+        console.log("open", open);
+        return { open, blocked, keys: Object.keys(env).sort(), db: typeof env.DB, me: env.CALLER.name };
       }`,
     });
     expect(res).toEqual({
-      result: { open: 1, blocked: "NOT_FOUND", keys: ["CALLER", "DB"], me: "Owner" },
+      result: { open: 1, blocked: expect.stringContaining("no network"), keys: ["CALLER", "Reports"], db: "undefined", me: "Owner" },
       logs: [{ level: "info", message: "open 1" }],
     });
     expect((await t.readDoc("reports/r1"))!.data).toEqual({ open: 1 });
@@ -147,7 +159,7 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
       "must export a function",
     );
     const logs = (await t.backend.logsQuery(t.owner, { databaseId: t.databaseId, sources: ["code"] })) as LogsQueryResponse;
-    expect(logs.entries.map((e) => [e.route, e.level])).toEqual([
+    expect(logs.entries.filter((e) => e.route === "code_execute").map((e) => [e.route, e.level])).toEqual([
       ["code_execute", "error"],
       ["code_execute", "error"],
       ["code_execute", "warn"],
@@ -179,11 +191,7 @@ match /polls/{poll} {
     // Members cannot write polls themselves…
     expect(await failure(t.dbStub.updateRecord(t.member, "polls/p1", { votes: 100 }))).toMatchObject({ code: "RULE_DENIED" });
     // …and see only the bindings `allow invoke` admits them to…
-    await expect(t.backend.codeDescribe(t.member, { databaseId: t.databaseId })).resolves.toMatchObject([
-      { name: "DB" },
-      { name: "CALLER" },
-      { name: "Votes" },
-    ]);
+    await expect(t.backend.codeDescribe(t.member, { databaseId: t.databaseId })).resolves.toMatchObject([{ name: "CALLER" }, { name: "Votes" }]);
     // …but can vote through the binding, from code.
     const res = await t.backend.codeExecute(t.member, {
       databaseId: t.databaseId,
@@ -220,7 +228,10 @@ match /polls/{poll} {
         types: "interface Greeter { hello(name: string): Promise<string> }",
       },
     });
-    await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "DB" })).resolves.toMatchObject({ types: ENV_TYPES });
+    await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "DB" })).resolves.toMatchObject({
+      types: ENV_TYPES,
+      description: expect.stringContaining("Only inside stored bindings"),
+    });
     await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "Greeter" })).resolves.toEqual({
       name: "Greeter",
       kind: "binding",
@@ -273,12 +284,19 @@ match /polls/{poll} {
       await expect(
         t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: `export default (env) => env.Weather.today()` }),
       ).resolves.toMatchObject({ result: 21 });
+      // Agent code itself has no network, even to an installed API.
+      expect(
+        (await failure(t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: `export default () => fetch("https://api.example.com/today")` })))
+          .message,
+      ).toContain("no network");
       expect(upstream).toEqual([{ url: "https://api.example.com/today", authorization: "Bearer secret-weather-key" }]);
       expect((await t.readDoc("readings/today"))!.data).toEqual({ temp: 21 });
-      // Outside APIs need a credential that writes.
+      // Outside APIs need a credential that writes, even through a binding.
       expect(
-        await failure(t.backend.codeExecute(t.reader, { databaseId: t.databaseId, code: `export default () => fetch("https://api.example.com/today")` })),
-      ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+        await failure(
+          t.backend.codeExecute({ ...t.owner, scopes: ["data:read"] }, { databaseId: t.databaseId, code: `export default (env) => env.Weather.today()` }),
+        ),
+      ).toMatchObject({ code: "FORBIDDEN_SCOPE", details: { binding: "Weather" } });
     } finally {
       globalThis.fetch = origFetch;
     }

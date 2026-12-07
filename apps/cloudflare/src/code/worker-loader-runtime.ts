@@ -1,6 +1,6 @@
 import { RpcTarget } from "cloudflare:workers";
 import { FlamingoError, type CodeCaller } from "@flamingo/protocol";
-import type { CodeHost, CodeModule, CodeOutcome, CodeRuntime, CodeThrown } from "@flamingo/core";
+import type { BindingHost, CodeHost, CodeModule, CodeOutcome, CodeRuntime, CodeThrown } from "@flamingo/core";
 import { rpcGuard } from "../rpc-errors.ts";
 import HARNESS_SOURCE from "./harness.js?raw";
 
@@ -10,7 +10,7 @@ const CODE_COMPATIBILITY_DATE = "2026-12-04";
 /** The harness's entrypoint (see `harness.js`). */
 interface CodeHarness {
   execute(bindings: string[], caller: CodeCaller, host: CodeHostTarget): Promise<CodeOutcome>;
-  invoke(method: string, args: unknown[], bindings: string[], caller: CodeCaller, host: CodeHostTarget): Promise<CodeOutcome>;
+  invoke(method: string, args: unknown[], bindings: string[], caller: CodeCaller, host: BindingHostTarget): Promise<CodeOutcome>;
   inspect(): Promise<{ methods: string[] }>;
 }
 
@@ -39,10 +39,10 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
     }
   }
 
-  async invoke(module: CodeModule, method: string, args: unknown[], host: CodeHost): Promise<CodeOutcome> {
+  async invoke(module: CodeModule, method: string, args: unknown[], host: BindingHost): Promise<CodeOutcome> {
     const harness = this.#harness(module);
     try {
-      return await harness.invoke(method, args, [...host.bindings], host.caller, new CodeHostTarget(host));
+      return await harness.invoke(method, args, [...host.bindings], host.caller, new BindingHostTarget(host));
     } catch (err) {
       throw sandboxFailure(err);
     }
@@ -81,15 +81,30 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
 }
 
 /**
- * The host object a code isolate calls (`env.DB.*`, `env.NAME.method()`, `fetch`): one per run,
- * delegating to the runner's {@link CodeHost}. Failures cross as canonical envelopes. Real
- * private fields: RPC exposes an `RpcTarget`'s prototype methods, nothing else.
+ * The host object `code_execute` code's isolate calls: `env.NAME.method()`, nothing else. One per
+ * run, delegating to the runner's {@link CodeHost}. Failures cross as canonical envelopes. Real
+ * private fields: RPC exposes an `RpcTarget`'s prototype methods, nothing else, so agent code
+ * holds no way to the database but the bindings.
  */
 export class CodeHostTarget extends RpcTarget {
   readonly #host: CodeHost;
 
   constructor(host: CodeHost) {
     super();
+    this.#host = host;
+  }
+
+  callBinding(name: string, method: string, args: unknown[]) {
+    return rpcGuard(() => this.#host.callBinding(name, method, args));
+  }
+}
+
+/** The host object a stored binding's isolate calls: also `this.env.DB.*` and `fetch`. */
+export class BindingHostTarget extends CodeHostTarget {
+  readonly #host: BindingHost;
+
+  constructor(host: BindingHost) {
+    super(host);
     this.#host = host;
   }
 
@@ -115,10 +130,6 @@ export class CodeHostTarget extends RpcTarget {
 
   dbBatch(operations: unknown) {
     return rpcGuard(() => this.#host.db.batch(operations));
-  }
-
-  callBinding(name: string, method: string, args: unknown[]) {
-    return rpcGuard(() => this.#host.callBinding(name, method, args));
   }
 
   fetch(request: Request) {

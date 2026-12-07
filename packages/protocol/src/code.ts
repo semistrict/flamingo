@@ -8,19 +8,18 @@ import type { PrincipalType } from "./types.ts";
  * (`flamingo:bindings`).
  *
  * `code_execute` runs one ES module, `export default async function (env) { ... }`, in an isolate
- * of its own, as its caller. Its `env` holds:
+ * of its own, as its caller. It never touches data itself: its `env` holds only
  *
- * - `env.DB`: the database (every call checked by Security Rules as the caller);
  * - `env.CALLER`: who the code acts as (read only);
  * - `env.<NAME>`: each stored binding the caller may use (`allow invoke` on
- *   `/flamingo:bindings/{name}`). A binding is a document of `flamingo:bindings` whose source
- *   exports a class: calling `env.NAME.method(...args)` runs that method in the binding's own
- *   isolate, where `this.env` is the same kind of `env`, acting as the same caller with the
- *   binding stamped on it (`request.auth.token.flamingo.binding`), so rules can let a binding do
- *   what its callers cannot.
+ *   `/flamingo:bindings/{name}`), the database's only door.
  *
- * Plain `fetch()` reaches only the outside APIs installed in `flamingo:apis` (Flamingo adds the
- * credential); the isolates have no other network.
+ * A binding is a document of `flamingo:bindings` whose source exports a class: calling
+ * `env.NAME.method(...args)` runs that method in the binding's own isolate, where `this.env` also
+ * holds `DB` (the database, every call checked by Security Rules as the same caller with the
+ * binding stamped on it, `request.auth.token.flamingo.binding`, so rules can let a binding do what
+ * its callers cannot), and where plain `fetch()` reaches the outside APIs installed in
+ * `flamingo:apis`. The isolates have no other network.
  */
 
 /** The name of the database in `env`. */
@@ -128,8 +127,8 @@ export interface CodeExecuteResult {
   droppedLogs?: number;
 }
 
-/** TypeScript declarations of `env.DB` and `env.CALLER`, for agents writing code (`code_describe({ name: "DB" })`). */
-export const ENV_TYPES = `/** env.DB: this database, as you. Every call is checked by Security Rules; failures throw FlamingoError. */
+/** TypeScript declarations of `env.DB` (bindings only) and `env.CALLER`, for writing code and bindings (`code_describe({ name })`). */
+export const ENV_TYPES = `/** this.env.DB, in stored bindings only: this database, as the caller. Every call is checked by Security Rules; failures throw FlamingoError. */
 interface FlamingoDatabase {
   get(path: string): Promise<FlamingoRecord | null>;
   query(query: FlamingoQuery): Promise<{ records: FlamingoRecord[]; nextCursor: string | null }>;

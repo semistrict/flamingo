@@ -1,9 +1,10 @@
 // The main module of every code isolate (loaded as text into the Dynamic Worker Loader, next to
 // the user's module, `user.js`): `code_execute` code (a default-exported function of `env`) or a
 // stored binding (a default-exported class whose methods are its API). It builds `env` from the
-// host object the Worker passes each run (`env.DB`, and a proxy per binding), keeps each run's
-// console output apart (one isolate serves concurrent runs), and reports what the code returned
-// or threw. The isolate has no network and no bindings: everything goes through the host.
+// host object the Worker passes each run, keeps each run's console output apart (one isolate
+// serves concurrent runs), and reports what the code returned or threw. The isolate has no
+// network and no bindings: everything goes through the host. `code_execute` code's env holds only
+// `CALLER` and a proxy per stored binding; a binding's also holds `DB`, and only bindings fetch.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { AsyncLocalStorage } from "node:async_hooks";
 // A namespace import: a module without a default export still loads, so the harness can say what is wrong.
@@ -79,26 +80,33 @@ for (const [method, level] of [
   };
 }
 
-// No network of its own: `fetch()` calls the outside APIs installed in flamingo:apis through the host.
+// No network of its own: in a binding, `fetch()` calls the outside APIs installed in flamingo:apis
+// through the host; `code_execute` code reaches them only through bindings.
 globalThis.fetch = (input, init) => {
   const run = runs.getStore();
   if (!run) return Promise.reject(new Error("fetch() only works while code runs."));
+  if (!run.binding) {
+    return Promise.reject(new Error("code_execute code has no network: call a stored binding (env.NAME) that reaches the outside API."));
+  }
   return viaHost(() => run.host.fetch(new Request(input, init)));
 };
 
-/** `env`: `DB`, `CALLER`, and one object per stored binding whose methods call it through the host. */
-function envFor(bindings, caller, host) {
-  const env = {
-    CALLER: Object.freeze(caller),
-    DB: Object.freeze({
+/**
+ * `env`: `CALLER`, one object per stored binding whose methods call it through the host, and for
+ * a binding (`withDatabase`) `DB`.
+ */
+function envFor(bindings, caller, host, withDatabase) {
+  const env = { CALLER: Object.freeze(caller) };
+  if (withDatabase) {
+    env.DB = Object.freeze({
       get: (path) => viaHost(() => host.dbGet(path)),
       query: (query) => viaHost(() => host.dbQuery(query)),
       create: (collection, data, options) => viaHost(() => host.dbCreate(collection, data, options)),
       update: (path, patch, options) => viaHost(() => host.dbUpdate(path, patch, options)),
       delete: (path, options) => viaHost(() => host.dbDelete(path, options)),
       batch: (operations) => viaHost(() => host.dbBatch(operations)),
-    }),
-  };
+    });
+  }
   for (const name of bindings) {
     env[name] = new Proxy(Object.freeze({}), {
       get(_target, method) {
@@ -148,9 +156,9 @@ function describeThrown(err) {
   return { name: "Error", message };
 }
 
-/** Run `body` as one run: its console output kept apart, its result as JSON. */
-function asRun(host, body) {
-  const run = { logs: [], dropped: 0, host };
+/** Run `body` as one run (of a binding, or of `code_execute` code): its console output kept apart, its result as JSON. */
+function asRun(host, binding, body) {
+  const run = { logs: [], dropped: 0, host, binding };
   return runs.run(run, async () => {
     try {
       const value = await body();
@@ -170,20 +178,20 @@ function asRun(host, body) {
 export default class CodeHarness extends WorkerEntrypoint {
   /** `code_execute`: call the module's default export with `env`. */
   execute(bindings, caller, host) {
-    return asRun(host, async () => {
+    return asRun(host, false, async () => {
       if (typeof exported !== "function" || isClass(exported)) {
         throw new TypeError("code_execute code must export a function as its default export: export default async function (env) { ... }");
       }
-      return exported(envFor(bindings, caller, host));
+      return exported(envFor(bindings, caller, host, false));
     });
   }
 
   /** A stored binding: call `method` of a fresh instance whose `this.env` is `env`. */
   invoke(method, args, bindings, caller, host) {
-    return asRun(host, async () => {
+    return asRun(host, true, async () => {
       const { cls, methods } = bindingClass();
       if (!methods.includes(method)) throw new TypeError(`The binding has no method '${method}' (it has ${methods.join(", ")}).`);
-      const env = envFor(bindings, caller, host);
+      const env = envFor(bindings, caller, host, true);
       const instance = new cls(env);
       if (instance.env === undefined) instance.env = env;
       return instance[method](...args);
