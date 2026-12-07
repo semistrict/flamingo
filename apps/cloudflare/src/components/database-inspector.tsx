@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -30,11 +30,9 @@ import {
   Users,
 } from "lucide-react";
 import {
-  isReservedPath,
   RESERVED_PAGES_COLLECTION,
   type LiveQueryServerFrame,
   type PresenceViewer,
-  type RecordEnvelope,
 } from "@flamingo/protocol";
 import { RulesEditor } from "@/components/rules-editor";
 import { TemplateSettings } from "@/components/template-settings";
@@ -48,8 +46,15 @@ import {
   removeInspectorExtension,
   updateInspectorRecord,
   type InspectorOverviewDto,
-  type InspectorRecordItem,
+  type InspectorRecordsPage,
 } from "@/server/inspector-fns.ts";
+import { toInspectorRecordItem, type InspectorRecordItem } from "@/lib/inspector-records.ts";
+import { buildCollectionIndex, documentLeadingTo } from "@/lib/collection-tree.ts";
+import {
+  CollectionBreadcrumbs,
+  CollectionSidebar,
+  SubcollectionList,
+} from "@/components/collection-navigation";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -107,7 +112,7 @@ const DEVELOPER_ONLY_TABS = new Set<InspectorTab>(["rules", "checkpoints", "inte
 interface DatabaseInspectorProps {
   overview: InspectorOverviewDto;
   initialCollection: string | null;
-  initialRecords: InspectorRecordItem[];
+  initialRecords: InspectorRecordsPage;
   initialRecordsError: string | null;
   search?: InspectorSearch;
 }
@@ -131,57 +136,6 @@ function parseJsonSafe(raw: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
-}
-
-function envelopeToInspectorItem(rec: RecordEnvelope): InspectorRecordItem {
-  const data = rec.data ?? {};
-  const route = typeof data.route === "string" ? data.route : null;
-  const preferredKeys = ["title", "name", "route", "status", "summary", "text", "contentType"];
-  const parts: string[] = [];
-  for (const key of preferredKeys) {
-    const val = data[key];
-    if (typeof val === "string" && val.trim()) {
-      parts.push(`${key}: ${val.trim().slice(0, 60)}`);
-    } else if (typeof val === "number" || typeof val === "boolean") {
-      parts.push(`${key}: ${String(val)}`);
-    }
-    if (parts.length >= 3) break;
-  }
-  if (parts.length === 0) {
-    for (const k of Object.keys(data).slice(0, 4)) {
-      const v = data[k];
-      const rendered =
-        typeof v === "string"
-          ? v.slice(0, 40)
-          : typeof v === "number" || typeof v === "boolean"
-            ? String(v)
-            : v === null
-              ? "null"
-              : Array.isArray(v)
-                ? `[${v.length}]`
-                : "{…}";
-      parts.push(`${k}: ${rendered}`);
-    }
-  }
-  return {
-    id: rec.id,
-    path: rec.path,
-    collection: rec.collection,
-    version: rec.version,
-    dataJson: JSON.stringify(data, null, 2),
-    preview: parts.length > 0 ? parts.join(" · ") : "{}",
-    route,
-    ownerId: rec.ownerId ?? null,
-    sessionId: rec.sessionId ?? null,
-    createdByLabel: rec.createdBy
-      ? `${rec.createdBy.actorType}:${rec.createdBy.actorId}`
-      : null,
-    updatedByLabel: rec.updatedBy
-      ? `${rec.updatedBy.actorType}:${rec.updatedBy.actorId}`
-      : null,
-    createdAt: rec.createdAt,
-    updatedAt: rec.updatedAt,
-  };
 }
 
 export function DatabaseInspector({
@@ -215,17 +169,20 @@ export function DatabaseInspector({
   const [extensionError, setExtensionError] = useState<string | null>(null);
 
   const [selectedCollection, setSelectedCollection] = useState<string | null>(initialCollection);
-  const [records, setRecords] = useState<InspectorRecordItem[]>(initialRecords);
+  const [records, setRecords] = useState<InspectorRecordItem[]>(initialRecords.records);
+  // Whether the selected collection has more records than the inspector lists.
+  const [recordsTruncated, setRecordsTruncated] = useState(initialRecords.truncated);
   // Why the selected collection could not be listed (e.g. SCAN_LIMIT_EXCEEDED: message and hint).
   const [recordsError, setRecordsError] = useState<string | null>(initialRecordsError);
-  const [selectedPath, setSelectedPath] = useState<string | null>(initialRecords[0]?.path ?? null);
+  // The selected document: a listed record, or a document that only holds subcollections.
+  const [selectedPath, setSelectedPath] = useState<string | null>(initialRecords.records[0]?.path ?? null);
   const [detailMode, setDetailMode] = useState<"fields" | "json">("fields");
   const [loadingRecords, setLoadingRecords] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Inline JSON Editor state for the selected record
-  const [editJson, setEditJson] = useState(initialRecords[0]?.dataJson ?? "");
+  // Unsaved JSON edit, tied to the record it edits so it never carries over to another record.
+  const [editDraft, setEditDraft] = useState<{ path: string; json: string } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -272,30 +229,70 @@ export function DatabaseInspector({
     setLiveSeq((prev) => Math.max(prev, db.seq));
   }, [db.seq]);
 
-  const dataCollections = useMemo(
-    () => overview.collections.filter((c) => !isReservedPath(c.path)),
-    [overview.collections],
-  );
-  const systemCollections = useMemo(
-    () => overview.collections.filter((c) => isReservedPath(c.path)),
+  const collectionIndex = useMemo(
+    () => buildCollectionIndex(overview.collections),
     [overview.collections],
   );
 
+  // Documents in the selected collection that hold subcollections but are not among the listed
+  // records: they have no data of their own (or lie beyond the listed page when truncated).
+  const dataLessDocumentIds = useMemo(() => {
+    if (!selectedCollection) return [];
+    const listed = new Set(records.map((r) => r.id));
+    return collectionIndex
+      .documentsWithSubcollections(selectedCollection)
+      .filter((id) => !listed.has(id));
+  }, [collectionIndex, selectedCollection, records]);
+
+  const subcollectionCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!selectedCollection) return counts;
+    for (const id of collectionIndex.documentsWithSubcollections(selectedCollection)) {
+      counts.set(id, collectionIndex.subcollections(`${selectedCollection}/${id}`).length);
+    }
+    return counts;
+  }, [collectionIndex, selectedCollection]);
+
+  const normalizedSearch = searchQuery.trim().toLowerCase();
   const filteredRecords = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return records;
+    if (!normalizedSearch) return records;
     return records.filter(
       (r) =>
-        r.id.toLowerCase().includes(q) ||
-        r.path.toLowerCase().includes(q) ||
-        r.preview.toLowerCase().includes(q) ||
-        r.dataJson.toLowerCase().includes(q),
+        r.id.toLowerCase().includes(normalizedSearch) ||
+        r.path.toLowerCase().includes(normalizedSearch) ||
+        r.preview.toLowerCase().includes(normalizedSearch) ||
+        r.dataJson.toLowerCase().includes(normalizedSearch),
     );
-  }, [records, searchQuery]);
+  }, [records, normalizedSearch]);
+  const filteredDataLessIds = useMemo(
+    () =>
+      normalizedSearch
+        ? dataLessDocumentIds.filter((id) => id.toLowerCase().includes(normalizedSearch))
+        : dataLessDocumentIds,
+    [dataLessDocumentIds, normalizedSearch],
+  );
+
+  // Keep an explicit selection while it still names a document here; otherwise select the first.
+  const selectedDocumentPath = useMemo(() => {
+    const isDataLess = (path: string) =>
+      selectedCollection !== null &&
+      dataLessDocumentIds.some((id) => `${selectedCollection}/${id}` === path);
+    if (selectedPath && (records.some((r) => r.path === selectedPath) || isDataLess(selectedPath))) {
+      return selectedPath;
+    }
+    if (filteredRecords[0]) return filteredRecords[0].path;
+    return selectedCollection && filteredDataLessIds[0]
+      ? `${selectedCollection}/${filteredDataLessIds[0]}`
+      : null;
+  }, [selectedPath, selectedCollection, records, dataLessDocumentIds, filteredRecords, filteredDataLessIds]);
 
   const selectedRecord = useMemo(
-    () => records.find((r) => r.path === selectedPath) ?? filteredRecords[0] ?? null,
-    [records, selectedPath, filteredRecords],
+    () => records.find((r) => r.path === selectedDocumentPath) ?? null,
+    [records, selectedDocumentPath],
+  );
+  const selectedSubcollections = useMemo(
+    () => (selectedDocumentPath ? collectionIndex.subcollections(selectedDocumentPath) : []),
+    [collectionIndex, selectedDocumentPath],
   );
 
   const selectedParsedData = useMemo(
@@ -303,23 +300,25 @@ export function DatabaseInspector({
     [selectedRecord],
   );
 
+  const editJson =
+    selectedRecord && editDraft?.path === selectedRecord.path
+      ? editDraft.json
+      : (selectedRecord?.dataJson ?? "");
+  const setEditJson = (json: string) => {
+    if (selectedRecord) setEditDraft({ path: selectedRecord.path, json });
+  };
   const isDirty = selectedRecord !== null && editJson !== selectedRecord.dataJson;
 
   selectedCollectionRef.current = selectedCollection;
   selectedPathRef.current = selectedRecord?.path ?? null;
   isDirtyRef.current = isDirty;
 
+  // Selecting another record discards the previous record's draft and its editor messages.
   useEffect(() => {
-    if (!selectedRecord) {
-      setExternalConflictVersion(null);
-      return;
-    }
-    if (!isDirty) {
-      setEditJson(selectedRecord.dataJson);
-      setEditError(null);
-      setExternalConflictVersion(null);
-    }
-  }, [selectedRecord?.path, selectedRecord?.version]);
+    setEditDraft(null);
+    setEditError(null);
+    setExternalConflictVersion(null);
+  }, [selectedRecord?.path]);
 
   // Connect to DatabaseDO hibernating WebSocket for live record updates & live presence
   useEffect(() => {
@@ -401,7 +400,7 @@ export function DatabaseInspector({
         } else if (msg.op === "event") {
           setLiveStatus("live");
           setLiveSeq((prev) => Math.max(prev, msg.seq));
-          const item = envelopeToInspectorItem(msg.record);
+          const item = toInspectorRecordItem(msg.record);
           if (item.collection !== selectedCollectionRef.current) return;
 
           if (msg.event === "delete" || msg.event === "leave") {
@@ -488,16 +487,15 @@ export function DatabaseInspector({
       if (!res.ok) {
         setRecordsError(res.error);
         setRecords([]);
+        setRecordsTruncated(false);
         setSelectedPath(null);
         return;
       }
       setRecordsError(null);
       setRecords(res.records);
-      const next =
-        (preferPath && res.records.find((r) => r.path === preferPath)?.path) ??
-        res.records[0]?.path ??
-        null;
-      setSelectedPath(next);
+      setRecordsTruncated(res.truncated);
+      // An unknown preferred path falls back to the first document (see selectedDocumentPath).
+      setSelectedPath(preferPath ?? null);
     } finally {
       setLoadingRecords(false);
     }
@@ -518,11 +516,15 @@ export function DatabaseInspector({
     await loadCollection(colPath, preferPath);
   }
 
-  // Keep selected collection in sync with browser Back/Forward navigation.
+  // Keep selected collection in sync with browser Back/Forward navigation. Going back up from a
+  // subcollection reselects the document it belongs to.
   useEffect(() => {
     const urlCol = search.collection;
     if (urlCol && urlCol !== selectedCollection) {
-      void loadCollection(urlCol);
+      void loadCollection(
+        urlCol,
+        (selectedCollection && documentLeadingTo(urlCol, selectedCollection)) ?? undefined,
+      );
     }
   }, [search.collection]);
 
@@ -537,9 +539,7 @@ export function DatabaseInspector({
         setRecordsError(res.ok ? null : res.error);
         if (res.ok) {
           setRecords(res.records);
-          if (selectedPath && !res.records.some((r) => r.path === selectedPath)) {
-            setSelectedPath(res.records[0]?.path ?? null);
-          }
+          setRecordsTruncated(res.truncated);
         }
       }
     } finally {
@@ -547,8 +547,8 @@ export function DatabaseInspector({
     }
   }
 
-  function openCreateDialog() {
-    setNewCollection(selectedCollection ?? "items");
+  function openCreateDialog(collection = selectedCollection ?? "items") {
+    setNewCollection(collection);
     setNewId("");
     setNewDataJson('{\n  "title": "New item"\n}');
     setNewError(null);
@@ -601,7 +601,7 @@ export function DatabaseInspector({
         return;
       }
       setRecords((prev) => prev.map((r) => (r.path === res.record.path ? res.record : r)));
-      setEditJson(res.record.dataJson);
+      setEditDraft(null);
       toastManager.add({
         title: `Saved ${res.record.path} (v${res.record.version})`,
         type: "success",
@@ -623,11 +623,7 @@ export function DatabaseInspector({
         toastManager.add({ title: "Delete failed", description: res.error, type: "error" });
         return;
       }
-      const remaining = records.filter((r) => r.path !== deleteTarget.path);
-      setRecords(remaining);
-      if (selectedPath === deleteTarget.path) {
-        setSelectedPath(remaining[0]?.path ?? null);
-      }
+      setRecords((prev) => prev.filter((r) => r.path !== deleteTarget.path));
       toastManager.add({ title: `Deleted ${deleteTarget.path}`, type: "success" });
       setDeleteTarget(null);
       await router.invalidate();
@@ -857,7 +853,7 @@ export function DatabaseInspector({
               </TabsTrigger>
             </TabsList>
 
-            <Button size="sm" onClick={openCreateDialog}>
+            <Button size="sm" onClick={() => openCreateDialog()}>
               <Plus className="size-3.5" />
               <span>New Record</span>
             </Button>
@@ -873,90 +869,27 @@ export function DatabaseInspector({
                     Collections
                   </span>
                   <span className="font-mono text-[11px] text-muted-foreground">
-                    {overview.collections.length}
+                    {collectionIndex.roots.length}
                   </span>
                 </div>
 
                 <div className="flex-1 space-y-4 overflow-y-auto p-2.5">
-                  {overview.collections.length === 0 ? (
+                  {collectionIndex.roots.length === 0 ? (
                     <div className="px-2 py-6 text-center text-xs text-muted-foreground">
                       No collections yet.
                       <div className="mt-2">
-                        <Button size="xs" onClick={openCreateDialog}>
+                        <Button size="xs" onClick={() => openCreateDialog()}>
                           <Plus className="size-3" />
                           Create Record
                         </Button>
                       </div>
                     </div>
                   ) : (
-                    <>
-                      {dataCollections.length > 0 && (
-                        <nav className="flex flex-col gap-1">
-                          {dataCollections.map((col) => {
-                            const active = col.path === selectedCollection;
-                            return (
-                              <button
-                                key={col.path}
-                                type="button"
-                                onClick={() => selectCollection(col.path)}
-                                className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
-                                  active
-                                    ? "bg-primary/15 font-medium text-pink-100 ring-1 ring-primary/35"
-                                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                                }`}
-                              >
-                                <span className="flex min-w-0 items-center gap-2 truncate font-mono">
-                                  <FolderOpen className="size-3.5 shrink-0 opacity-80" />
-                                  <span className="truncate">{col.path}</span>
-                                </span>
-                                <Badge
-                                  variant="secondary"
-                                  className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
-                                >
-                                  {col.count}
-                                </Badge>
-                              </button>
-                            );
-                          })}
-                        </nav>
-                      )}
-
-                      {systemCollections.length > 0 && (
-                        <div className="space-y-1.5">
-                          <div className="px-2 text-[10px] font-semibold tracking-wider text-muted-foreground/70 uppercase">
-                            Hosted Site
-                          </div>
-                          <nav className="flex flex-col gap-1">
-                            {systemCollections.map((col) => {
-                              const active = col.path === selectedCollection;
-                              return (
-                                <button
-                                  key={col.path}
-                                  type="button"
-                                  onClick={() => selectCollection(col.path)}
-                                  className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
-                                    active
-                                      ? "bg-primary/15 font-medium text-pink-100 ring-1 ring-primary/35"
-                                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                                  }`}
-                                >
-                                  <span className="flex min-w-0 items-center gap-2 truncate font-mono">
-                                    <Globe className="size-3.5 shrink-0 text-primary" />
-                                    <span className="truncate">{col.path}</span>
-                                  </span>
-                                  <Badge
-                                    variant="secondary"
-                                    className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
-                                  >
-                                    {col.count}
-                                  </Badge>
-                                </button>
-                              );
-                            })}
-                          </nav>
-                        </div>
-                      )}
-                    </>
+                    <CollectionSidebar
+                      roots={collectionIndex.roots}
+                      selectedCollection={selectedCollection}
+                      onOpen={(collection) => void selectCollection(collection)}
+                    />
                   )}
                 </div>
               </aside>
@@ -965,11 +898,20 @@ export function DatabaseInspector({
               <section className="flex max-h-72 flex-col border-b border-border bg-background/20 lg:max-h-none lg:border-r lg:border-b-0">
                 <div className="space-y-2 border-b border-border/80 px-3 py-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-mono text-xs font-semibold text-foreground">
-                      {selectedCollection ?? "Documents"}
-                    </span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    {selectedCollection ? (
+                      <CollectionBreadcrumbs
+                        collection={selectedCollection}
+                        onOpen={(collection, document) => void selectCollection(collection, document)}
+                      />
+                    ) : (
+                      <span className="font-mono text-xs font-semibold text-foreground">Documents</span>
+                    )}
+                    <span
+                      className="shrink-0 font-mono text-[11px] text-muted-foreground"
+                      title={recordsTruncated ? `Showing the first ${records.length} records` : undefined}
+                    >
                       {filteredRecords.length}/{records.length}
+                      {recordsTruncated ? "+" : ""}
                     </span>
                   </div>
                   <div className="relative">
@@ -994,59 +936,82 @@ export function DatabaseInspector({
                       <p className="font-medium text-destructive">Could not list {selectedCollection}</p>
                       <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{recordsError}</p>
                     </div>
-                  ) : filteredRecords.length === 0 ? (
+                  ) : filteredRecords.length === 0 && filteredDataLessIds.length === 0 ? (
                     <div className="px-4 py-10 text-center text-xs text-muted-foreground">
-                      {records.length === 0
+                      {records.length === 0 && dataLessDocumentIds.length === 0
                         ? "No documents in this collection."
                         : "No documents match your filter."}
                     </div>
                   ) : (
-                    filteredRecords.map((rec) => {
-                      const isSelected = selectedRecord?.path === rec.path;
-                      const flashKind = flashedPaths.get(rec.path);
-                      return (
-                        <button
+                    <>
+                      {filteredRecords.map((rec) => (
+                        <DocumentRow
                           key={rec.path}
-                          type="button"
-                          onClick={() => setSelectedPath(rec.path)}
-                          className={`flex w-full flex-col gap-1 px-3.5 py-2.5 text-left transition-colors ${
-                            flashKind === "create"
-                              ? "border-l-2 border-l-emerald-400 bg-emerald-500/15"
-                              : flashKind === "update"
-                                ? "border-l-2 border-l-amber-400 bg-amber-500/12"
-                                : isSelected
-                                  ? "border-l-2 border-l-primary bg-primary/10"
-                                  : "border-l-2 border-l-transparent hover:bg-muted/40"
-                          }`}
+                          id={rec.id}
+                          selected={selectedDocumentPath === rec.path}
+                          flash={flashedPaths.get(rec.path)}
+                          subcollections={subcollectionCounts.get(rec.id) ?? 0}
+                          onSelect={() => setSelectedPath(rec.path)}
+                          badge={`v${rec.version}`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <code className="truncate font-mono text-xs font-semibold text-foreground">
-                              {rec.id}
-                            </code>
-                            <Badge
-                              variant="outline"
-                              className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
-                            >
-                              v{rec.version}
-                            </Badge>
-                          </div>
-                          <div className="truncate text-xs text-muted-foreground">
-                            {rec.preview}
-                          </div>
+                          <div className="truncate text-xs text-muted-foreground">{rec.preview}</div>
                           <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground/75">
                             <Clock className="size-2.5" />
                             <span>{rec.updatedAt.slice(0, 19).replace("T", " ")}</span>
                           </div>
-                        </button>
-                      );
-                    })
+                        </DocumentRow>
+                      ))}
+                      {filteredDataLessIds.map((id) => {
+                        const path = `${selectedCollection}/${id}`;
+                        return (
+                          <DocumentRow
+                            key={path}
+                            id={id}
+                            dataLess
+                            selected={selectedDocumentPath === path}
+                            subcollections={subcollectionCounts.get(id) ?? 0}
+                            onSelect={() => setSelectedPath(path)}
+                          >
+                            <div className="truncate text-xs text-muted-foreground italic">
+                              {recordsTruncated ? "Not in the listed records" : "No data"} · holds subcollections
+                            </div>
+                          </DocumentRow>
+                        );
+                      })}
+                    </>
                   )}
                 </div>
               </section>
 
               {/* Pane 3: Document Inspector & Live Editor */}
               <section className="flex min-w-0 flex-col bg-card/60">
-                {!selectedRecord ? (
+                {!selectedRecord && selectedDocumentPath ? (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2 border-b border-border/80 px-4 py-2.5">
+                      <CopyableId
+                        value={selectedDocumentPath}
+                        label="document path"
+                        className="font-semibold text-foreground"
+                      />
+                      <Badge variant="outline" className="text-[10px] italic">
+                        {recordsTruncated ? "not listed" : "no data"}
+                      </Badge>
+                    </div>
+                    <div className="flex-1 space-y-4 overflow-y-auto p-3.5 sm:p-4">
+                      <p className="text-xs text-muted-foreground">
+                        {recordsTruncated
+                          ? `This document holds subcollections but is not among the first ${records.length} records listed, so its data is not shown here.`
+                          : "No record exists at this path. It only holds subcollections, the way a folder holds files."}
+                      </p>
+                      <SubcollectionList
+                        documentPath={selectedDocumentPath}
+                        subcollections={selectedSubcollections}
+                        onOpen={(collection) => void selectCollection(collection)}
+                        onAdd={openCreateDialog}
+                      />
+                    </div>
+                  </>
+                ) : !selectedRecord ? (
                   <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
                     <Database className="size-7 opacity-40" />
                     <div>Select a document to inspect its fields and JSON</div>
@@ -1164,6 +1129,13 @@ export function DatabaseInspector({
                           </pre>
                         )}
 
+                        <SubcollectionList
+                          documentPath={selectedRecord.path}
+                          subcollections={selectedSubcollections}
+                          onOpen={(collection) => void selectCollection(collection)}
+                          onAdd={openCreateDialog}
+                        />
+
                         {/* Compact Document Metadata Footer */}
                         <div className="grid gap-2 rounded-lg border border-border/70 bg-background/40 p-3 text-xs text-muted-foreground sm:grid-cols-2">
                           <div>
@@ -1212,7 +1184,7 @@ export function DatabaseInspector({
                               size="xs"
                               variant="outline"
                               onClick={() => {
-                                setEditJson(selectedRecord.dataJson);
+                                setEditDraft(null);
                                 setExternalConflictVersion(null);
                                 setEditError(null);
                               }}
@@ -1247,7 +1219,7 @@ export function DatabaseInspector({
                                 size="sm"
                                 variant="ghost"
                                 onClick={() => {
-                                  setEditJson(selectedRecord.dataJson);
+                                  setEditDraft(null);
                                   setEditError(null);
                                 }}
                               >
@@ -1781,7 +1753,7 @@ export function DatabaseInspector({
           assetId={assetEditTarget.assetId}
           onApplied={(updated) => {
             setRecords((prev) => prev.map((r) => (r.path === updated.path ? updated : r)));
-            setEditJson(updated.dataJson);
+            setEditDraft(null);
             void router.invalidate();
           }}
         />
@@ -1997,6 +1969,72 @@ export function DatabaseInspector({
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+/** One document in the documents pane: a listed record, or a data-less document holding subcollections. */
+function DocumentRow({
+  id,
+  selected,
+  flash,
+  dataLess = false,
+  subcollections,
+  badge,
+  onSelect,
+  children,
+}: {
+  id: string;
+  selected: boolean;
+  flash?: "create" | "update";
+  dataLess?: boolean;
+  subcollections: number;
+  badge?: string;
+  onSelect: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-current={selected ? "true" : undefined}
+      className={`flex w-full flex-col gap-1 border-l-2 px-3.5 py-2.5 text-left transition-colors ${
+        flash === "create"
+          ? "border-l-emerald-400 bg-emerald-500/15"
+          : flash === "update"
+            ? "border-l-amber-400 bg-amber-500/12"
+            : selected
+              ? "border-l-primary bg-primary/10"
+              : "border-l-transparent hover:bg-muted/40"
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <code
+          className={`truncate font-mono text-xs font-semibold ${
+            dataLess ? "text-muted-foreground italic" : "text-foreground"
+          }`}
+        >
+          {id}
+        </code>
+        <span className="flex shrink-0 items-center gap-1">
+          {subcollections > 0 && (
+            <Badge
+              variant="outline"
+              className="gap-1 px-1.5 py-0 font-mono text-[10px]"
+              title={`${subcollections} ${subcollections === 1 ? "subcollection" : "subcollections"}`}
+            >
+              <FolderOpen className="size-2.5" />
+              {subcollections}
+            </Badge>
+          )}
+          {badge && (
+            <Badge variant="outline" className="px-1.5 py-0 font-mono text-[10px]">
+              {badge}
+            </Badge>
+          )}
+        </span>
+      </div>
+      {children}
+    </button>
   );
 }
 

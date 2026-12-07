@@ -2,11 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { FileEdit, Loader2, Plus, Search, Trash2 } from "lucide-react";
 import type { ReadRecordAssetResult } from "@flamingo/protocol";
-import {
-  editInspectorAsset,
-  readInspectorAssetText,
-  type InspectorRecordItem,
-} from "@/server/inspector-fns.ts";
+import { editInspectorAsset, readInspectorAssetText } from "@/server/inspector-fns.ts";
+import type { InspectorRecordItem } from "@/lib/inspector-records.ts";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

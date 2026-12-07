@@ -3085,6 +3085,30 @@ match /approvals/{approvalId} {
       expect(inspectorHtml).toContain("Collections");
       expect(inspectorHtml).toContain("Checkpoints");
 
+      // 7d-2b. Nested collections: the sidebar lists only top-level collections, a nested collection
+      // opens with a breadcrumb trail, and a parent document with no data of its own is still listed.
+      const ownerDb = () =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>(`${appOrigin}/rpc`)
+          .authenticate({ orgId: meBody.org.orgId, token: idToken })
+          .database(createdDb.id);
+      await ownerDb().create("channels/dev/threads", { title: "Nested thread" }, { id: "t_1" });
+      const channelsHtml = await (
+        await SELF.fetch(`${appOrigin}/databases/${createdDb.id}?collection=channels`, {
+          headers: { Cookie: sessionCookie },
+        })
+      ).text();
+      expect(channelsHtml).not.toContain("channels/dev/threads</span>");
+      expect(channelsHtml).toContain(">dev</code>");
+      expect(channelsHtml).toContain("holds subcollections");
+      const threadsHtml = await (
+        await SELF.fetch(
+          `${appOrigin}/databases/${createdDb.id}?collection=${encodeURIComponent("channels/dev/threads")}`,
+          { headers: { Cookie: sessionCookie } },
+        )
+      ).text();
+      expect(threadsHtml).toContain('aria-label="Collection path"');
+      expect(threadsHtml).toContain("Nested thread");
+
       // 7d-3. Hosted site viewed with the session cookie: the shell acts as the signed-in viewer.
       await newHttpBatchRpcSession<FlamingoRpcRootApi>(`${appOrigin}/rpc`)
         .authenticate({ orgId: meBody.org.orgId, token: idToken })
