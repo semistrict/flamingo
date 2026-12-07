@@ -203,6 +203,8 @@ export class AssetUploads {
       // The file may have moved, expired or been aborted while storage assembled it.
       if (stored === null || this.#awaitingOrNullSync(target) === null) return false;
       this.removeSync([target.assetId]);
+      // The file has its bytes from here on: re-encryption must copy them, not switch to an empty object.
+      this.#sql.exec("UPDATE _assets SET uploaded_at = ? WHERE id = ?", Date.now(), target.assetId);
       return true;
     });
     if (finished) return { assetId: target.assetId, status: "staging", sizeBytes: stored!.sizeBytes };

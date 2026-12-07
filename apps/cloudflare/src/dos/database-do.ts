@@ -713,6 +713,7 @@ export class DatabaseDO extends DurableObject<Env> {
           id TEXT PRIMARY KEY,
           object_key TEXT NOT NULL UNIQUE,
           object_key_id TEXT,
+          uploaded_at INTEGER,
           status TEXT NOT NULL,
           filename TEXT NOT NULL,
           mime_type TEXT NOT NULL,
@@ -2801,7 +2802,9 @@ export class DatabaseDO extends DurableObject<Env> {
    */
   async assetUploadStored(target: AssetTarget, objectKey: string): Promise<void> {
     this.getMetaOrThrow();
-    if (this.assetRowSync(target)?.object_key === objectKey) return;
+    const row = this.assetRowSync(target);
+    // Recorded with the check: from here on re-encryption may not treat the file as having no bytes yet.
+    if (row && this.objects.noteUploadedSync(row.id, objectKey)) return;
     if (!this.assetRowSync({ objectKey })) await this.objects.store.delete([objectKey]);
     throw uploadTargetMovedError("assetId" in target ? target.assetId : undefined);
   }

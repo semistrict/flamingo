@@ -662,6 +662,42 @@ describe("file encryption", () => {
     expect((await download(await downloadUrl(dbStub, org.owner, "files/l", "file"))).text).toBe(`later ${CANARY}`);
   });
 
+  it("keeps an upload acknowledged while re-encryption was switching its file to an encrypted object", async () => {
+    const org = await setupOrg("upload-during-switch");
+    const { dbStub } = await org.createDatabase("racing");
+    const body = enc.encode(`raced ${CANARY}`);
+    const intent = (await dbStub.createAssetIntent(org.owner, { filename: "raced.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
+    const [pending] = await assetRows(dbStub);
+    await turnOnCustomerKey(org);
+
+    // Re-encryption reads the file's object (none yet); the upload then lands under that name and is
+    // acknowledged, before re-encryption gets to switch the file to its encrypted object.
+    type Internals = { objects: { store: R2AssetStore } };
+    const uploads: number[] = [];
+    await runInDurableObject(dbStub, (instance) => {
+      const store = (instance as unknown as Internals).objects.store;
+      const get = store.get.bind(store);
+      store.get = (async (ref, options) => {
+        const read = await get(ref, options);
+        if (ref.objectKey === pending!.object_key && uploads.length === 0) {
+          const put = await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body });
+          uploads.push(put.status);
+        }
+        return read;
+      }) as typeof store.get;
+    });
+    await drainAlarms(dbStub);
+    expect(uploads).toEqual([200]);
+
+    // The file kept its bytes: it was re-encrypted with them, and it commits and downloads.
+    const [row] = await assetRows(dbStub);
+    expect(row!.object_key_id).toBe(await currentKeyId(dbStub));
+    await expectUnreadableWithoutItsKey(row!.object_key);
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "r" });
+    expect(await download(await downloadUrl(dbStub, org.owner, "files/r", "file"))).toMatchObject({ status: 200, text: `raced ${CANARY}` });
+    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+  });
+
   it("still serves download URLs minted before URLs named files (they name the object)", async () => {
     const org = await encryptingOrg("legacy-token");
     const { databaseId, dbStub } = await org.createDatabase("legacy");

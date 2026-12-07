@@ -62,7 +62,11 @@ export const OBJECT_TABLES_SQL = `
   );
 `;
 
-export const OBJECT_COLUMN_MIGRATIONS = [["_assets", "object_key_id", "TEXT"]] as const;
+export const OBJECT_COLUMN_MIGRATIONS = [
+  ["_assets", "object_key_id", "TEXT"],
+  // When an upload through the Worker was acknowledged as stored (see `noteUploadedSync`).
+  ["_assets", "uploaded_at", "INTEGER"],
+] as const;
 
 /**
  * Set while objects written before the database encrypted its data are still to re-encrypt, or
@@ -413,8 +417,9 @@ export class DatabaseObjects {
     let bytes = 0;
     for (const row of rows) {
       const copied = await this.#reencrypt(row);
-      if (copied === null) cursor.missing.push(row.id);
-      bytes += copied ?? 0;
+      if (copied === "missing") cursor.missing.push(row.id);
+      // "later": the file stays plaintext and is not missing, so the pass below starts another for it.
+      if (typeof copied === "number") bytes += copied;
       cursor.after = row.rowid;
       if (bytes >= MIGRATION_BATCH_BYTES) break;
     }
@@ -456,33 +461,58 @@ export class DatabaseObjects {
   }
 
   /**
-   * Copy one plaintext object to an encrypted one and switch its row over. Returns the bytes
-   * copied, or `null` when the object is missing although the file is not awaiting its upload (the
-   * row is then left as it is).
+   * An upload through the Worker stored the file's bytes at `objectKey` and is about to be
+   * acknowledged: record it, if the file still has its object there. Returns whether it does.
+   *
+   * Re-encryption reads a file's object and switches the file over later, in another transaction.
+   * A file awaiting its upload has no object to copy, so it is switched to an empty encrypted
+   * name. This mark is what tells that switch that bytes arrived in between, so it never leaves
+   * an acknowledged upload behind under the old name (see `#reencrypt`).
    */
-  async #reencrypt(row: PlaintextFile): Promise<number | null> {
+  noteUploadedSync(assetId: string, objectKey: string): boolean {
+    return (
+      this.#sql.exec("UPDATE _assets SET uploaded_at = ? WHERE id = ? AND object_key = ?", Date.now(), assetId, objectKey).rowsWritten > 0
+    );
+  }
+
+  /**
+   * Copy one plaintext object to an encrypted one and switch its row over. Returns the bytes
+   * copied; `"missing"` when the object is missing although the file is not awaiting its upload
+   * (the row is then left as it is); or `"later"` when the file got its bytes while this ran
+   * (the row is left as it is too, for the next pass to copy them).
+   */
+  async #reencrypt(row: PlaintextFile): Promise<number | "missing" | "later"> {
     const source = await this.store.get({ objectKey: row.object_key, encryption: null });
     // No object: only a file awaiting its upload may have none (the upload goes to the encrypted name from now on).
-    if (!source?.body && row.status !== "staging") return null;
+    if (!source?.body && row.status !== "staging") return "missing";
     const target = await this.newAsset(row.id);
     if (source?.body) {
       await this.store.put(target.ref, source.body, { contentType: row.mime_type, sizeBytes: source.sizeBytes });
     }
     const grace = source ? REPLACED_OBJECT_GRACE_MS : PENDING_UPLOAD_GRACE_MS;
-    this.#transactionSync(() => {
+    const switched = this.#transactionSync(() => {
       const current = this.#sql
-        .exec<AssetObjectRow>("SELECT object_key, object_key_id FROM _assets WHERE id = ?", row.id)
+        .exec<AssetObjectRow & { status: string; uploaded_at: number | null }>(
+          "SELECT object_key, object_key_id, status, uploaded_at FROM _assets WHERE id = ?",
+          row.id,
+        )
         .toArray()[0];
       if (current?.object_key !== row.object_key || current.object_key_id !== null) {
         // The file was deleted or changed meanwhile: the copy is not needed.
         this.queueDeleteSync(target.ref.objectKey, Date.now());
-        return;
+        return true;
       }
+      // Nothing was copied because the file had no object when this read it. If an upload was
+      // acknowledged since, or the file was committed (a direct upload verified at the old name),
+      // its only bytes are under the old name: switching now would lose them.
+      if (!source?.body && (current.status !== "staging" || current.uploaded_at !== null)) return false;
       this.#sql.exec("UPDATE _assets SET object_key = ?, object_key_id = ? WHERE id = ?", target.ref.objectKey, target.keyId, row.id);
       this.queueDeleteSync(row.object_key, Date.now() + grace);
       // A multipart upload in flight wrote to the old (plaintext) name: it is aborted, its client told to upload again.
       this.uploads.moveSync(row.id);
+      return true;
     });
+    if (!switched) return "later";
     await this.uploads.abortPending();
     return source?.sizeBytes ?? 0;
   }
