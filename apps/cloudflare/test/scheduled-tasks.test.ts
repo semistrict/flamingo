@@ -1,4 +1,5 @@
-import { runInDurableObject } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
+import { doNames } from "@flamingo/protocol";
 import { describe, expect, it } from "vitest";
 import { TASK_RETRY_BASE_MS, taskRetryDelay, type ScheduledTasks } from "../src/dos/scheduled-tasks.ts";
 import { KEY_REVALIDATE_MS } from "../src/dos/database-keyring.ts";
@@ -182,5 +183,28 @@ describe("scheduled tasks", () => {
     fakeAws.setKeyState(org.keyArn, "enabled");
     await runScheduledTasksNow(dbStub);
     expect(await taskRows(dbStub)).toEqual([]);
+  });
+
+  it("leaves a deleted database no task to run and no alarm to wake it", async () => {
+    const org = await setupOrg("tasks-deleted");
+    // Not through `org.createDatabase`: this database arms its alarm as in production.
+    const { id: databaseId } = await org.orgStub.createDatabase({ name: "tasks", ownerId: org.ownerId });
+    const dbStub: DbStub = env.DATABASE_DO.getByName(doNames.database(org.orgId, databaseId));
+    const alarm = () => runInDurableObject(dbStub, (_i, state) => state.storage.getAlarm());
+    // Usage to send to the organization later: a scheduled task, and the alarm that runs it.
+    await dbStub.createRecord(org.owner, "notes", { text: "a" }, { id: "a" });
+    expect((await taskRows(dbStub)).map((t) => t.kind)).toContain("usage_flush");
+    expect(await alarm()).toEqual(expect.any(Number));
+
+    await org.orgStub.deleteDatabase({ databaseId, confirmDatabaseId: databaseId });
+    expect(await taskRows(dbStub)).toEqual([]);
+    expect(await alarm()).toBeNull();
+
+    // A database deleted by a version that left its tasks behind: its alarm drops them instead of failing each forever.
+    await schedule(dbStub, ["usage_flush", "asset_gc"], Date.now() + 60_000);
+    expect(await alarm()).toEqual(expect.any(Number));
+    await runInDurableObject(dbStub, (instance) => (instance as unknown as { alarm(): Promise<void> }).alarm());
+    expect(await taskRows(dbStub)).toEqual([]);
+    expect(await alarm()).toBeNull();
   });
 });

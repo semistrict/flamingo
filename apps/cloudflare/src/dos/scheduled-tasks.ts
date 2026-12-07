@@ -131,6 +131,12 @@ export class ScheduledTasks {
     await this.#arm();
   }
 
+  /** Forget every task and disarm the alarm: the object's data is gone, so no work is left to continue. */
+  async clear(): Promise<void> {
+    this.#sql.exec("DELETE FROM _scheduled_tasks");
+    await this.#deleteAlarm();
+  }
+
   /**
    * Stop arming the object's alarm (tests): the runtime then never runs tasks on its own, and the
    * test runs them, deterministically, through the alarm handler.

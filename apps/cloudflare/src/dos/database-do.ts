@@ -1177,6 +1177,8 @@ export class DatabaseDO extends DurableObject<Env> {
     if (this.ftsAvailable) {
       this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
     }
+    // Its scheduled tasks have nothing left to work on (and would fail: the database's metadata is gone).
+    await this.tasks.clear();
     this.subRateState.clear();
     this.socketAuthCache.clear();
     this.cachedRules = null;
@@ -8018,6 +8020,9 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    // A deleted database has nothing to continue. `purgeAllData` clears its tasks; one deleted
+    // before it did still holds them, and each would fail and be retried forever.
+    if (!this.getMetaValue("org_id")) return this.tasks.clear();
     await this.tasks.runDue();
   }
 
