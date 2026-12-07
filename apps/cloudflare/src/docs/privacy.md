@@ -23,7 +23,7 @@ Flamingo is operated by its service superadmin (the Bouncer superadmin). **Pleas
 
 - **Cross-organization access:** The superadmin can list organizations and databases across Flamingo, inspect database contents and logs, configure organization auto-join domains, publish or unpublish public templates, and run maintenance queries.
 - **User impersonation in any organization:** The superadmin can **enter any organization and impersonate any user in any organization (or personal workspace)** to reproduce bugs, verify Security Rules and permissions, provide support, investigate abuse, or perform maintenance.
-- **Strict scope of impersonation:** Impersonation is restricted exclusively to the Bouncer superadmin—never to other users, organization admins, or agents. It requires an active, verified superadmin session and uses a short-lived, cryptographically sealed cookie bound to that session.
+- **Strict scope, confirmation & audit trail:** Impersonation is managed directly by Bouncer (`impersonation_supported: true`) and restricted exclusively to Bouncer's superadmin—never to other users, organization admins, or agents. Starting an impersonation requires fresh email authentication and explicit confirmation at Bouncer, lasts at most 60 minutes (re-checked every minute), carries an RFC 8693 `act` actor claim for audit attribution, and is logged in Bouncer's audit trail and visible on your Bouncer home page.
 
 ## 4. Sandboxed Hosted Sites & Third-Party APIs
 

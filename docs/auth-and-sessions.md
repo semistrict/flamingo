@@ -257,7 +257,7 @@ const { idToken } = await cli.pollDeviceLogin({ deviceCode: device.device_code, 
 | `POST /v1/superadmin/bouncer/orgs` | Create a Bouncer organization (`{ name, slug?, domains?, auto_join_domains? }`) |
 | `PATCH /v1/superadmin/bouncer/orgs/:orgId` | Update any Bouncer organization (`{ name?, slug?, domains?, auto_join_domains? }`) |
 | `GET /v1/superadmin/bouncer/orgs/:orgId/members` | List members of any Bouncer organization (pairwise `user_sub` + Flamingo `displayName`) |
-| `POST` / `DELETE /v1/superadmin/impersonate` | Enter any organization (`{ orgId }`) or impersonate any member (`{ orgId, userSub }`), or clear impersonation |
+| `GET /auth/impersonate` / `POST /auth/impersonate/stop` | Bouncer-native admin impersonation (`impersonation_supported: true` in `bouncer.json`): re-authenticates & confirms at Bouncer, issues RFC 8693 `act` tokens, and stops/revokes via `/auth/impersonate/stop` |
 | `GET /v1/superadmin/orgs/:orgId/databases` | Databases of any organization |
 | `PUT` / `DELETE /v1/superadmin/orgs/:orgId/databases/:databaseId/template` | Publish a database as a template (`{ title, description, visibility: "org" \| "public" }`) or unpublish it. Public templates can be promoted under slugs with the `FEATURED_TEMPLATES` var (`{ "<slug>": "<orgId>/<databaseId>" }`), which powers one-click `GET /templates/<slug>/use` links. |
 | `POST /v1/superadmin/orgs/:orgId/databases/:databaseId/sql` | `{ statements: [{ sql, params? }] }` run in one transaction against that `DatabaseDO`'s SQLite; returns each statement's rows. For manual maintenance. |

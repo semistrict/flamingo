@@ -16,11 +16,12 @@ import { toastManager } from "@/components/ui/toast";
 interface OrgRenameButtonProps {
   orgId: string;
   currentName: string;
+  sessionId?: string | null;
   onRenamed: (nextName: string) => void;
 }
 
 /** Button + modal dialog for org admins to rename a Bouncer organization (including auto-created "Team" orgs). */
-export function OrgRenameButton({ orgId, currentName, onRenamed }: OrgRenameButtonProps) {
+export function OrgRenameButton({ orgId, currentName, sessionId, onRenamed }: OrgRenameButtonProps) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(currentName);
   const [saving, setSaving] = useState(false);
@@ -33,7 +34,10 @@ export function OrgRenameButton({ orgId, currentName, onRenamed }: OrgRenameButt
     try {
       const res = await fetch(`/api/console/orgs/${encodeURIComponent(orgId)}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(sessionId ? { "X-Flamingo-Session-Id": sessionId } : {}),
+        },
         body: JSON.stringify({ name: trimmed }),
       });
       const data = (await res.json().catch(() => ({}))) as {

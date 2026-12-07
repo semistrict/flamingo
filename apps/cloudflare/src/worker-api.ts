@@ -36,8 +36,6 @@ import {
   listBouncerOrgMembersAsApp,
   mintBouncerAgentToken,
   readBouncerSession,
-  readRealBouncerSession,
-  resolveSuperadminImpersonation,
   revokeBouncerOrgInvitation,
   rotateAndMintBouncerAgentToken,
   updateBouncerOrg,
@@ -48,7 +46,6 @@ import {
   type BouncerOrgUpdateInput,
   type FlamingoSession,
 } from "./bouncer.ts";
-import { clearImpersonationCookie, mintImpersonationCookie } from "./impersonation.ts";
 import { FlamingoRpcRoot } from "./rpc-gateway.ts";
 import { createDatabase, setDatabaseTemplate } from "./templates.ts";
 import { handleTemplateUsePage } from "./template-use-page.ts";
@@ -187,6 +184,7 @@ export async function handleWorkerApiRequest(
             bouncerOrgId: session.bouncerOrgId,
             orgName: session.orgName,
             superadmin: session.appAdmin,
+            sessionId: session.sessionId,
             impersonating: session.impersonating,
           },
           org: overview,
@@ -225,51 +223,6 @@ export async function handleWorkerApiRequest(
       const patch = parseBouncerOrgUpdateInput(await request.json().catch(() => null));
       const organization = await updateBouncerOrgAsApp(env, url.origin, orgId, patch);
       return Response.json({ organization }, { headers: { "Cache-Control": "no-store" } });
-    }
-    if (url.pathname === "/v1/superadmin/impersonate" && request.method === "POST") {
-      if (!isSameOriginRequest(request, url)) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", "Superadmin impersonation is only accepted from Flamingo's own pages.");
-      }
-      const { session: realSession } = await readRealBouncerSession(request, env, { refresh: false });
-      if (!realSession) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer as a superadmin to impersonate.");
-      }
-      if (!realSession.appAdmin) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", "The superadmin API is restricted to Flamingo superadmins.");
-      }
-      const body = (await request.json().catch(() => null)) as { orgId?: unknown; userSub?: unknown } | null;
-      const orgId = typeof body?.orgId === "string" ? body.orgId.trim() : "";
-      if (!orgId) {
-        throw new FlamingoError("INVALID_QUERY", "Target 'orgId' (Bouncer org_... or 'personal') is required.");
-      }
-      const userSub =
-        body?.userSub === undefined || body?.userSub === null
-          ? null
-          : typeof body.userSub === "string"
-            ? body.userSub.trim() || null
-            : (() => {
-                throw new FlamingoError("INVALID_QUERY", "'userSub' must be a string or null.");
-              })();
-      const payload = await resolveSuperadminImpersonation(env, url.origin, realSession, { orgId, userSub });
-      const { cookie, impersonating } = await mintImpersonationCookie(env, url.origin, payload);
-      const headers = new Headers({ "Cache-Control": "no-store" });
-      headers.append("Set-Cookie", cookie);
-      return Response.json({ impersonating }, { headers });
-    }
-    if (url.pathname === "/v1/superadmin/impersonate" && request.method === "DELETE") {
-      if (!isSameOriginRequest(request, url)) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", "Superadmin impersonation is only accepted from Flamingo's own pages.");
-      }
-      const { session: realSession } = await readRealBouncerSession(request, env, { refresh: false });
-      if (!realSession) {
-        throw new FlamingoError("UNAUTHENTICATED", "Sign in with Bouncer to stop impersonating.");
-      }
-      if (!realSession.appAdmin) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", "The superadmin API is restricted to Flamingo superadmins.");
-      }
-      const headers = new Headers({ "Cache-Control": "no-store" });
-      headers.append("Set-Cookie", clearImpersonationCookie(url.origin));
-      return Response.json({ impersonating: null }, { headers });
     }
     const superadminTemplateMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/template$/.exec(url.pathname);
     if (superadminTemplateMatch && (request.method === "PUT" || request.method === "DELETE")) {
@@ -635,6 +588,13 @@ export async function handleWorkerApiRequest(
     // Switching organizations is Bouncer's `POST /auth/switch-org` (handleBouncerRequest).
     if (url.pathname === "/api/console/orgs" && request.method === "POST") {
       const session = await requireApiSession(request, env, "create an organization");
+      if (session.impersonating) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          "Cannot create an organization while impersonating.",
+          { hint: "Stop impersonating first." },
+        );
+      }
       const input = parseBouncerOrgCreateInput(await request.json().catch(() => null));
       if ((input.domains !== undefined || input.auto_join_domains !== undefined) && !session.appAdmin) {
         throw new FlamingoError(
@@ -650,6 +610,12 @@ export async function handleWorkerApiRequest(
     if (consoleOrgMatch && request.method === "PATCH") {
       const session = await requireApiSession(request, env, "update an organization");
       const orgId = decodeURIComponent(consoleOrgMatch[1]!);
+      if (session.impersonating && orgId !== session.bouncerOrgId) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          "While impersonating, organization edits are restricted to the active organization.",
+        );
+      }
       const patch = parseBouncerOrgUpdateInput(await request.json().catch(() => null));
       if ((patch.domains !== undefined || patch.auto_join_domains !== undefined) && !session.appAdmin) {
         throw new FlamingoError(
@@ -1325,12 +1291,26 @@ async function readOAuthParams(request: Request): Promise<Record<string, string 
  * carry the session cookie, and refresh tokens are single use. Page loads refresh the session.
  */
 async function apiSession(request: Request, env: Env): Promise<FlamingoSession | null> {
-  return (await readBouncerSession(request, env, { refresh: false })).session;
+  const expectSessionId = request.headers.get("X-Flamingo-Session-Id")?.trim() || undefined;
+  return (await readBouncerSession(request, env, { refresh: false, expectSessionId })).session;
 }
 
 async function requireApiSession(request: Request, env: Env, action: string): Promise<FlamingoSession> {
-  const session = await apiSession(request, env);
+  const expectSessionId = request.headers.get("X-Flamingo-Session-Id")?.trim() || undefined;
+  const { session, sessionMismatch, impersonationEnded } = await readBouncerSession(request, env, {
+    refresh: false,
+    expectSessionId,
+  });
   if (!session) {
+    if (sessionMismatch || impersonationEnded) {
+      throw new FlamingoError(
+        "UNAUTHENTICATED",
+        impersonationEnded
+          ? `Your impersonation session ended before completing this request to ${action}.`
+          : `Your browser session changed in another tab before completing this request to ${action}.`,
+        { hint: "Reload the page and try again." },
+      );
+    }
     throw new FlamingoError("UNAUTHENTICATED", `Sign in with Bouncer to ${action}.`, {
       hint: "Sign in at /auth/login, or reload the page to renew your session.",
     });

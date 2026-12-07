@@ -883,6 +883,8 @@ export interface AuditActor {
   id: string | null;
   type: PrincipalType | "system";
   name?: string | null;
+  /** Pairwise Bouncer `sub` of the admin acting via RFC 8693 `act` impersonation, when present. */
+  impersonatedBy?: string | null;
   agentId?: string | null;
   agentName?: string | null;
   agentKind?: "coding" | "runtime" | null;

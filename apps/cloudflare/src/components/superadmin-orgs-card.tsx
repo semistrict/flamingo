@@ -77,9 +77,23 @@ function parseDomainsCsv(raw: string): string[] {
     .filter(Boolean);
 }
 
+/** Build a Bouncer-native `/auth/impersonate` link (`@bouncer/client`'s `impersonationPath` shape). */
+function bouncerImpersonateHref(options: {
+  sub?: string;
+  organizationId?: string;
+  returnTo?: string;
+}): string {
+  const params = new URLSearchParams();
+  if (options.sub) params.set("sub", options.sub);
+  if (options.organizationId) params.set("organization_id", options.organizationId);
+  if (options.returnTo) params.set("return_to", options.returnTo);
+  const query = params.toString();
+  return `/auth/impersonate${query ? `?${query}` : ""}`;
+}
+
 /**
  * Superadmin-only card for managing auto-join email domains, entering any organization,
- * and impersonating any user in any organization.
+ * and starting Bouncer-native admin impersonation for any user.
  */
 export function SuperadminOrgsCard() {
   const [orgs, setOrgs] = useState<SuperadminOrgItem[]>([]);
@@ -101,8 +115,6 @@ export function SuperadminOrgsCard() {
   const [members, setMembers] = useState<SuperadminMemberItem[]>([]);
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [membersError, setMembersError] = useState<string | null>(null);
-
-  const [impersonatingKey, setImpersonatingKey] = useState<string | null>(null);
 
   async function loadOrgs() {
     setLoading(true);
@@ -152,42 +164,6 @@ export function SuperadminOrgsCard() {
       setMembersError(err instanceof Error ? err.message : "Failed to load members.");
     } finally {
       setLoadingMembers(false);
-    }
-  }
-
-  async function startImpersonation(
-    orgId: string,
-    userSub: string | null,
-    label: string,
-    key: string,
-  ) {
-    if (impersonatingKey) return;
-    setImpersonatingKey(key);
-    try {
-      const res = await fetch("/v1/superadmin/impersonate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orgId, ...(userSub ? { userSub } : {}) }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toastManager.add({
-          title: "Impersonation failed",
-          description: formatApiError(data, res.status),
-          type: "error",
-        });
-        setImpersonatingKey(null);
-        return;
-      }
-      toastManager.add({ title: label, type: "success" });
-      window.location.assign("/");
-    } catch (err) {
-      toastManager.add({
-        title: "Network error",
-        description: err instanceof Error ? err.message : "Impersonation failed",
-        type: "error",
-      });
-      setImpersonatingKey(null);
     }
   }
 
@@ -292,19 +268,29 @@ export function SuperadminOrgsCard() {
             </CardTitle>
             <CardDescription>
               Manage Bouncer email-domain auto-join rules, enter any organization, or impersonate
-              any member across Flamingo.
+              any user via Bouncer confirmation.
             </CardDescription>
           </div>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={loading}
-            onClick={() => void loadOrgs()}
-          >
-            <RefreshCw className={`size-3 ${loading ? "animate-spin" : ""}`} />
-            <span>Refresh</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="xs"
+              variant="outline"
+              render={<a href={bouncerImpersonateHref({ returnTo: "/" })} />}
+            >
+              <UserCheck className="size-3" />
+              <span>Pick User on Bouncer</span>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={loading}
+              onClick={() => void loadOrgs()}
+            >
+              <RefreshCw className={`size-3 ${loading ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </Button>
+          </div>
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -375,88 +361,79 @@ export function SuperadminOrgsCard() {
                 </TableCell>
               </TableRow>
             ) : (
-              orgs.map((org) => {
-                const enterKey = `enter:${org.id}`;
-                return (
-                  <TableRow key={org.id}>
-                    <TableCell>
-                      <div className="font-semibold text-foreground">{org.name}</div>
-                      <code className="font-mono text-xs text-muted-foreground">{org.id}</code>
-                    </TableCell>
-                    <TableCell>
-                      {org.domains.length === 0 && !org.auto_domain_org ? (
-                        <span className="text-xs text-muted-foreground">None</span>
-                      ) : (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {org.auto_domain_org && (
-                            <Badge variant="outline" className="text-[10px]">
-                              Auto-domain
-                            </Badge>
-                          )}
-                          {org.domains.map((d) => (
-                            <Badge
-                              key={d}
-                              variant={org.auto_join_domains ? "success" : "secondary"}
-                              className="font-mono text-[10px]"
-                            >
-                              <Globe className="mr-1 size-2.5" />
-                              {d}
-                            </Badge>
-                          ))}
-                          {org.domains.length > 0 && !org.auto_join_domains && (
-                            <span className="text-[10px] text-muted-foreground">
-                              (auto-join off)
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          disabled={impersonatingKey !== null}
-                          onClick={() =>
-                            void startImpersonation(
-                              org.id,
-                              null,
-                              `Entered "${org.name}" as superadmin`,
-                              enterKey,
-                            )
-                          }
-                        >
-                          {impersonatingKey === enterKey ? (
-                            <Loader2 className="size-3 animate-spin" />
-                          ) : (
-                            <ArrowLeftRight className="size-3" />
-                          )}
-                          <span>Enter</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          onClick={() => void openMembers(org)}
-                        >
-                          <Users className="size-3" />
-                          <span>Users</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => openEdit(org)}
-                        >
-                          <Pencil className="size-3" />
-                          <span>Edit</span>
-                        </Button>
+              orgs.map((org) => (
+                <TableRow key={org.id}>
+                  <TableCell>
+                    <div className="font-semibold text-foreground">{org.name}</div>
+                    <code className="font-mono text-xs text-muted-foreground">{org.id}</code>
+                  </TableCell>
+                  <TableCell>
+                    {org.domains.length === 0 && !org.auto_domain_org ? (
+                      <span className="text-xs text-muted-foreground">None</span>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {org.auto_domain_org && (
+                          <Badge variant="outline" className="text-[10px]">
+                            Auto-domain
+                          </Badge>
+                        )}
+                        {org.domains.map((d) => (
+                          <Badge
+                            key={d}
+                            variant={org.auto_join_domains ? "success" : "secondary"}
+                            className="font-mono text-[10px]"
+                          >
+                            <Globe className="mr-1 size-2.5" />
+                            {d}
+                          </Badge>
+                        ))}
+                        {org.domains.length > 0 && !org.auto_join_domains && (
+                          <span className="text-[10px] text-muted-foreground">
+                            (auto-join off)
+                          </span>
+                        )}
                       </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              })
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        render={
+                          <a
+                            href={bouncerImpersonateHref({
+                              organizationId: org.id,
+                              returnTo: "/",
+                            })}
+                          />
+                        }
+                      >
+                        <ArrowLeftRight className="size-3" />
+                        <span>Enter</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => void openMembers(org)}
+                      >
+                        <Users className="size-3" />
+                        <span>Users</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => openEdit(org)}
+                      >
+                        <Pencil className="size-3" />
+                        <span>Edit</span>
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))
             )}
           </TableBody>
         </Table>
@@ -530,7 +507,8 @@ export function SuperadminOrgsCard() {
           <DialogHeader>
             <DialogTitle>Impersonate User in {membersOrg?.name}</DialogTitle>
             <DialogDescription>
-              Pick any member to view Flamingo with their exact identity, roles, and Security Rules.
+              Opens Bouncer confirmation to act as any member with their exact identity, roles, and
+              Security Rules.
             </DialogDescription>
           </DialogHeader>
           {membersError && <div className="text-xs text-destructive">{membersError}</div>}
@@ -554,81 +532,67 @@ export function SuperadminOrgsCard() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {members.map((m) => {
-                    const orgKey = `imp:${membersOrg?.id}:${m.user_sub}`;
-                    const personalKey = `imp:personal:${m.user_sub}`;
-                    return (
-                      <TableRow key={m.id}>
-                        <TableCell>
-                          <div className="font-medium text-foreground">
-                            {m.displayName ?? m.user_sub ?? m.id}
+                  {members.map((m) => (
+                    <TableRow key={m.id}>
+                      <TableCell>
+                        <div className="font-medium text-foreground">
+                          {m.displayName ?? m.user_sub ?? m.id}
+                        </div>
+                        {m.user_sub && (
+                          <code className="font-mono text-[11px] text-muted-foreground">
+                            {m.user_sub}
+                          </code>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1">
+                          {m.roles.map((r) => (
+                            <Badge key={r} variant="secondary" className="font-mono text-[10px]">
+                              {r}
+                            </Badge>
+                          ))}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        {m.user_sub && membersOrg ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              render={
+                                <a
+                                  href={bouncerImpersonateHref({
+                                    sub: m.user_sub,
+                                    organizationId: membersOrg.id,
+                                    returnTo: "/",
+                                  })}
+                                />
+                              }
+                            >
+                              <UserCheck className="size-3" />
+                              <span>Impersonate</span>
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              render={
+                                <a
+                                  href={bouncerImpersonateHref({
+                                    sub: m.user_sub,
+                                    returnTo: "/",
+                                  })}
+                                />
+                              }
+                            >
+                              <span>Personal</span>
+                            </Button>
                           </div>
-                          {m.user_sub && (
-                            <code className="font-mono text-[11px] text-muted-foreground">
-                              {m.user_sub}
-                            </code>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-wrap gap-1">
-                            {m.roles.map((r) => (
-                              <Badge key={r} variant="secondary" className="font-mono text-[10px]">
-                                {r}
-                              </Badge>
-                            ))}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          {m.user_sub && membersOrg ? (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                disabled={impersonatingKey !== null}
-                                onClick={() =>
-                                  void startImpersonation(
-                                    membersOrg.id,
-                                    m.user_sub,
-                                    `Impersonating ${m.displayName ?? m.user_sub} in ${membersOrg.name}`,
-                                    orgKey,
-                                  )
-                                }
-                              >
-                                {impersonatingKey === orgKey ? (
-                                  <Loader2 className="size-3 animate-spin" />
-                                ) : (
-                                  <UserCheck className="size-3" />
-                                )}
-                                <span>Impersonate</span>
-                              </Button>
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                disabled={impersonatingKey !== null}
-                                onClick={() =>
-                                  void startImpersonation(
-                                    "personal",
-                                    m.user_sub,
-                                    `Impersonating ${m.displayName ?? m.user_sub}'s personal workspace`,
-                                    personalKey,
-                                  )
-                                }
-                              >
-                                {impersonatingKey === personalKey ? (
-                                  <Loader2 className="size-3 animate-spin" />
-                                ) : null}
-                                <span>Personal</span>
-                              </Button>
-                            </div>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">Pending</span>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
+                        ) : (
+                          <span className="text-xs text-muted-foreground">Pending</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
                 </TableBody>
               </Table>
             </div>

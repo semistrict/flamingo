@@ -191,6 +191,10 @@ export function ConsoleSettings({
     );
   }, [initialOverview.quota.opsLimit, initialOverview.quota.opsUsed]);
 
+  const sessionHeaders: Record<string, string> = session.sessionId
+    ? { "X-Flamingo-Session-Id": session.sessionId }
+    : {};
+
   function trackRequest<T>(fn: () => Promise<T>): Promise<T> {
     setActiveRequests((n) => n + 1);
     return fn().finally(() => setActiveRequests((n) => Math.max(0, n - 1)));
@@ -210,7 +214,7 @@ export function ConsoleSettings({
       try {
         const res = await fetch("/api/console/orgs", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
           body: JSON.stringify({ name: trimmed }),
         });
         const data = await res.json().catch(() => ({}));
@@ -295,7 +299,7 @@ export function ConsoleSettings({
       try {
         const res = await fetch("/api/console/orgs/invitations", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
           body: JSON.stringify({ email, role: inviteRole }),
         });
         const data = await res.json().catch(() => ({}));
@@ -333,7 +337,7 @@ export function ConsoleSettings({
       try {
         const res = await fetch(
           `/api/console/orgs/invitations/${encodeURIComponent(invitationId)}`,
-          { method: "DELETE" },
+          { method: "DELETE", headers: sessionHeaders },
         );
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
@@ -363,7 +367,10 @@ export function ConsoleSettings({
 
     await trackRequest(async () => {
       try {
-        const res = await fetch("/api/console/api-keys", { method: "POST" });
+        const res = await fetch("/api/console/api-keys", {
+          method: "POST",
+          headers: sessionHeaders,
+        });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           const msg = formatApiError(data, res.status);
@@ -406,7 +413,7 @@ export function ConsoleSettings({
       try {
         const res = await fetch("/api/console/agents", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
           body: JSON.stringify({ name: trimmed, kind: "coding", scopes: ["*"] }),
         });
         const data = await res.json().catch(() => ({}));
@@ -492,7 +499,7 @@ export function ConsoleSettings({
           `/api/console/agents/${encodeURIComponent(clientId)}/token`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...sessionHeaders },
             body: JSON.stringify(cachedSecret ? { clientSecret: cachedSecret } : {}),
           },
         );
@@ -560,7 +567,7 @@ export function ConsoleSettings({
       try {
         const res = await fetch(
           `/api/console/agents/${encodeURIComponent(target.client_id)}`,
-          { method: "DELETE" },
+          { method: "DELETE", headers: sessionHeaders },
         );
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -841,6 +848,7 @@ flamingo skill`}
                                       <OrgRenameButton
                                         orgId={org.id}
                                         currentName={org.name}
+                                        sessionId={session.sessionId}
                                         onRenamed={(nextName) =>
                                           setOrgs((prev) =>
                                             prev.map((o) =>
