@@ -578,4 +578,79 @@ describe("ToolRunner", () => {
     expect(runs).toBe(2);
     expect(db.docs.has("flags/f1")).toBe(false);
   });
+
+  it("keeps what a mutation staged while a nested call it started was failing", async () => {
+    const { runner, runtime, db } = setup({ parent: tool("mutation", "parent"), q: tool("query", "q") });
+    const gate = deferred();
+    runtime.handlers.set("q", async () => {
+      await gate.promise;
+      throw new Error("query failed");
+    });
+    runtime.handlers.set("parent", async (_i, ctx) => {
+      const pending = ctx.tools.call("q", {}).catch(() => "caught");
+      await ctx.db.create("notes", {}, { id: "n1" });
+      gate.resolve();
+      return pending;
+    });
+    await expect(runner.call(CALLER, "parent", {})).resolves.toMatchObject({ result: "caught" });
+    expect(db.batches.map((b) => b.operations.map((op) => op.op))).toEqual([["create"]]);
+    expect(db.docs.has("notes/n1")).toBe(true);
+  });
+
+  it("refuses writes from calls still running inside a nested call that failed", async () => {
+    const { runner, runtime, db } = setup({
+      parent: tool("mutation", "parent"),
+      child: tool("mutation", "child"),
+      grandchild: tool("mutation", "grandchild"),
+    });
+    const started = deferred();
+    const childFailed = deferred();
+    const attempted = deferred<unknown>();
+    runtime.handlers.set("grandchild", async (_i, ctx) => {
+      started.resolve();
+      await childFailed.promise;
+      attempted.resolve(await ctx.db.create("notes", {}, { id: "late" }).then(() => null, (err: unknown) => err));
+    });
+    runtime.handlers.set("child", async (_i, ctx) => {
+      void ctx.tools.call("grandchild", {}).catch(() => null);
+      await started.promise;
+      throw new Error("child failed");
+    });
+    runtime.handlers.set("parent", async (_i, ctx) => {
+      await ctx.tools.call("child", {}).catch(() => null);
+      childFailed.resolve();
+      const lateError = await attempted.promise;
+      await ctx.db.create("notes", {}, { id: "own" });
+      return (lateError as FlamingoError).message;
+    });
+    const res = await runner.call(CALLER, "parent", {});
+    expect(res.result).toContain("part of a tool call that failed");
+    expect(db.batches.map((b) => b.operations.map((op) => op.op === "create" && op.id))).toEqual([["own"]]);
+  });
+
+  it("refuses writes staged after the mutation finished", async () => {
+    const { runner, runtime, db } = setup({ parent: tool("mutation", "parent"), late: tool("mutation", "late") });
+    const parentDone = deferred();
+    const attempted = deferred<unknown>();
+    runtime.handlers.set("late", async (_i, ctx) => {
+      await parentDone.promise;
+      attempted.resolve(await ctx.db.create("notes", {}, { id: "late" }).then(() => null, (err: unknown) => err));
+    });
+    runtime.handlers.set("parent", async (_i, ctx) => {
+      void ctx.tools.call("late", {}).catch(() => null);
+      await ctx.db.create("notes", {}, { id: "own" });
+    });
+    await runner.call(CALLER, "parent", {});
+    parentDone.resolve();
+    expect(((await attempted.promise) as FlamingoError).message).toContain("after its mutation finished");
+    expect(db.batches.map((b) => b.operations.map((op) => op.op === "create" && op.id))).toEqual([["own"]]);
+  });
 });
+
+function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}

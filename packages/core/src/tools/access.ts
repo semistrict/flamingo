@@ -118,83 +118,115 @@ interface Tagged<T> {
   tool: string;
 }
 
-/** Where a {@link MutationSession} stood, to discard what a failed nested call staged after it. */
-export interface SessionMark {
-  writes: number;
-  asserts: number;
+/**
+ * One call's part of a {@link MutationSession}: the top-level mutation's, or a nested call's
+ * inside it. What a call stages belongs to its scope; when the call fails, its scope dies, and so
+ * does everything staged in it or in the scopes of the calls it made, whenever they stage (tool
+ * code may run calls concurrently, and a failed call may leave descendants still running).
+ */
+export class SessionScope {
+  readonly parent: SessionScope | null;
+  #failed = false;
+
+  constructor(parent: SessionScope | null) {
+    this.parent = parent;
+  }
+
+  /** The scope of a call made from this one. */
+  child(): SessionScope {
+    return new SessionScope(this);
+  }
+
+  /** This call failed: discard what it and the calls inside it staged, and refuse more. */
+  fail(): void {
+    this.#failed = true;
+  }
+
+  /** Whether neither this call nor any call it is inside has failed. */
+  get live(): boolean {
+    for (let scope: SessionScope | null = this; scope; scope = scope.parent) {
+      if (scope.#failed) return false;
+    }
+    return true;
+  }
+}
+
+/** One staged operation, the tool that made it, and the call's scope. */
+interface Staged<T> extends Tagged<T> {
+  scope: SessionScope;
 }
 
 /**
  * One top-level `mutation` call (with the query and mutation tools it calls): reads go to the
  * database and are remembered (each document's version, each query's page and whether more
- * follow); writes and explicit preconditions are staged. When the mutation returns,
- * {@link commit} applies them in one batch, preceded by `assert` / `assertQuery` preconditions for
- * everything read, so the writes apply only if none of it changed meanwhile (otherwise
- * `VERSION_CONFLICT`, and the runner runs the mutation again).
+ * follow); writes and explicit preconditions are staged, each in the scope of the call that made
+ * it. When the mutation returns, {@link commit} applies what live scopes staged in one batch,
+ * preceded by `assert` / `assertQuery` preconditions for everything read, so the writes apply
+ * only if none of it changed meanwhile (otherwise `VERSION_CONFLICT`, and the runner runs the
+ * mutation again).
  *
  * A mutation reads the database as it was before its own writes, so reading a document after
  * writing it (or querying where it wrote) is refused rather than answered with stale data.
  */
 export class MutationSession {
   readonly #db: ToolDatabase;
+  /** The top-level mutation's scope. */
+  readonly root = new SessionScope(null);
   /** Version each document read had (`null`: did not exist), and the tool that read it. */
   readonly #reads = new Map<string, { version: number | null; tool: string }>();
   readonly #queries: Array<Tagged<Extract<BatchAssertOperation, { op: "assertQuery" }>>> = [];
-  readonly #asserts: Array<Tagged<BatchAssertOperation>> = [];
+  readonly #asserts: Array<Staged<BatchAssertOperation>> = [];
   /** Staged writes, with the document each touches. */
-  readonly #writes: Array<Tagged<BatchWriteOperation> & { path: string }> = [];
+  readonly #writes: Array<Staged<BatchWriteOperation> & { path: string }> = [];
+  /** Set once {@link commit} starts: nothing staged afterwards could apply. */
+  #committing = false;
 
   /** `db` commits the batch (any of the session's tools' databases: each operation names its tool). */
   constructor(db: ToolDatabase) {
     this.#db = db;
   }
 
-  /** `ctx.db` of a tool taking part in this mutation: reads through `reader`, stages its writes as `tool`. */
-  view(reader: ToolDatabase, tool: string): ToolDataAccess {
+  /**
+   * `ctx.db` of a tool taking part in this mutation: reads through `reader`, stages its writes as
+   * `tool` in `scope` (the top-level mutation's by default).
+   */
+  view(reader: ToolDatabase, tool: string, scope: SessionScope = this.root): ToolDataAccess {
     return {
       get: (path) => this.#get(reader, tool, path),
       query: (request) => this.#query(reader, tool, request),
-      batch: async (operations) => this.#stage(tool, operations),
+      batch: async (operations) => this.#stage(tool, scope, operations),
     };
   }
 
-  /** Whether anything is staged to commit (writes, or preconditions the tools asked for). */
+  /** Whether anything live is staged to commit (writes, or preconditions the tools asked for). */
   get hasStaged(): boolean {
-    return this.#writes.length > 0 || this.#asserts.length > 0;
+    return this.#liveWrites().length > 0 || this.#asserts.some((a) => a.scope.live);
   }
 
-  /** Where the session stands now (see {@link rollback}). */
-  mark(): SessionMark {
-    return { writes: this.#writes.length, asserts: this.#asserts.length };
-  }
-
-  /**
-   * Discard what was staged since `mark` (a nested call that failed: its caller may catch the
-   * error and go on, but nothing the failed call wrote may commit). What it read stays checked.
-   */
-  rollback(mark: SessionMark): void {
-    this.#writes.length = mark.writes;
-    this.#asserts.length = mark.asserts;
-  }
-
-  /** The batch {@link commit} sends: the preconditions, then the writes in the order they were made. */
+  /** The batch {@link commit} sends: the preconditions, then the live writes in the order they were made. */
   operations(): { operations: BatchOperation[]; actingTools: string[] } {
     const reads: Array<Tagged<BatchAssertOperation>> = [...this.#reads].map(([path, { version, tool }]) => ({
       op: { op: "assert", path, version },
       tool,
     }));
-    const all: Array<Tagged<BatchOperation>> = [...reads, ...this.#queries, ...this.#asserts, ...this.#writes];
+    const all: Array<Tagged<BatchOperation>> = [
+      ...reads,
+      ...this.#queries,
+      ...this.#asserts.filter((a) => a.scope.live),
+      ...this.#liveWrites(),
+    ];
     return { operations: all.map((t) => t.op), actingTools: all.map((t) => t.tool) };
   }
 
   /**
-   * Apply what is staged if nothing read has changed and every explicit precondition holds
-   * (`VERSION_CONFLICT` otherwise). A mutation that staged nothing has nothing to commit.
+   * Apply what live scopes staged if nothing read has changed and every explicit precondition
+   * holds (`VERSION_CONFLICT` otherwise). A mutation that staged nothing has nothing to commit.
    */
   async commit(): Promise<void> {
+    this.#committing = true;
     if (!this.hasStaged) return;
     const { operations, actingTools } = this.operations();
-    const preconditions = operations.length - this.#writes.length;
+    const preconditions = operations.length - this.#liveWrites().length;
     if (preconditions > MAX_BATCH_ASSERTS) {
       throw new FlamingoError(
         "INVALID_QUERY",
@@ -205,8 +237,12 @@ export class MutationSession {
     await this.#db.batch(operations, { actingTools });
   }
 
+  #liveWrites(): Array<Staged<BatchWriteOperation> & { path: string }> {
+    return this.#writes.filter((w) => w.scope.live);
+  }
+
   #written(): string[] {
-    return this.#writes.map((w) => w.path);
+    return this.#liveWrites().map((w) => w.path);
   }
 
   async #get(reader: ToolDatabase, tool: string, path: string): Promise<RecordEnvelope | null> {
@@ -243,11 +279,21 @@ export class MutationSession {
   }
 
   /** Stage `operations` all or nothing: one that cannot be staged leaves the session as it was. */
-  #stage(tool: string, operations: BatchOperation[]): unknown[] {
+  #stage(tool: string, scope: SessionScope, operations: BatchOperation[]): unknown[] {
+    if (this.#committing) {
+      throw new FlamingoError("INVALID_QUERY", `Tool '${tool}' wrote after its mutation finished: nothing it writes now can apply.`, {
+        hint: "Await every ctx call (and every ctx.tools.call) before the mutation returns.",
+      });
+    }
+    if (!scope.live) {
+      throw new FlamingoError("INVALID_QUERY", `Tool '${tool}' is part of a tool call that failed: its writes are discarded.`, {
+        hint: "Await nested ctx.tools.call()s before the calling tool fails or returns.",
+      });
+    }
     const staged = operations.map((op) => stagedOperation(op));
     for (const entry of staged) {
-      if (entry.kind === "assert") this.#asserts.push({ op: entry.op, tool });
-      else this.#writes.push({ op: entry.op, path: entry.path, tool });
+      if (entry.kind === "assert") this.#asserts.push({ op: entry.op, tool, scope });
+      else this.#writes.push({ op: entry.op, path: entry.path, tool, scope });
     }
     return staged.map((entry) => entry.result);
   }

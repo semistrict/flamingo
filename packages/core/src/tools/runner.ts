@@ -16,7 +16,14 @@ import {
   type ToolLogLine,
 } from "@flamingo/protocol";
 import type { z } from "zod";
-import { DirectAccess, MutationSession, ReadOnlyAccess, type ToolDataAccess, type ToolDatabase } from "./access.ts";
+import {
+  DirectAccess,
+  MutationSession,
+  ReadOnlyAccess,
+  type SessionScope,
+  type ToolDataAccess,
+  type ToolDatabase,
+} from "./access.ts";
 import {
   TOOL_CPU_LIMITS_MS,
   toolRunModuleSource,
@@ -138,13 +145,12 @@ export class ToolRunner {
     // Tools called inside a mutation (by it, or by the queries it calls) take part in its session:
     // their reads are checked and their writes applied when it commits. A failed call stages
     // nothing, even if its caller catches the error and goes on.
-    const shared = parent.session;
-    const mark = shared?.mark();
+    const shared = parent.session ? { session: parent.session, scope: parent.scope!.child() } : null;
     try {
       const { result } = await this.invoke(parent.request, parent.auth, name, plan, input, parent.depth + 1, shared);
       return result;
     } catch (err) {
-      if (shared && mark) shared.rollback(mark);
+      shared?.scope.fail();
       throw err;
     }
   }
@@ -157,7 +163,7 @@ export class ToolRunner {
 
   /**
    * Run one tool: `auth` is its caller (with the calling tool's `toolId` when nested); `shared` is
-   * the session of the mutation it takes part in, if any.
+   * the session of the mutation it takes part in, if any, with the scope of this call in it.
    */
   private async invoke(
     request: ToolRequest,
@@ -166,7 +172,7 @@ export class ToolRunner {
     plan: ToolPlan,
     rawInput: unknown,
     depth: number,
-    shared: MutationSession | null,
+    shared: { session: MutationSession; scope: SessionScope } | null,
   ): Promise<{ result: unknown; logs: ToolLogLine[] }> {
     const { definition } = plan;
     const label = name ?? RUN_LABEL;
@@ -182,8 +188,8 @@ export class ToolRunner {
         attempts += 1;
         const db = this.env.database(toolAuth);
         const owned = definition.kind === "mutation" && !shared ? new MutationSession(db) : null;
-        const session = owned ?? shared;
-        const call = new ToolCall(this, request, toolAuth, label, definition.kind, depth, accessFor(definition.kind, label, db, session), session);
+        const part = owned ? { session: owned, scope: owned.root } : shared;
+        const call = new ToolCall(this, request, toolAuth, label, definition.kind, depth, accessFor(definition.kind, label, db, part), part);
         try {
           outcome = await withDeadline(this.env.runtime.run(module, input, caller, call), TOOL_TIMEOUTS_MS[definition.kind], label);
         } finally {
@@ -269,8 +275,8 @@ export class ToolCall implements ToolHost {
   readonly label: string;
   readonly kind: ToolKind;
   readonly depth: number;
-  /** The mutation session this run takes part in, if any. */
-  readonly session: MutationSession | null;
+  /** The mutation session this run takes part in, if any, and its scope in it. */
+  readonly part: { session: MutationSession; scope: SessionScope } | null;
 
   constructor(
     runner: ToolRunner,
@@ -280,7 +286,7 @@ export class ToolCall implements ToolHost {
     kind: ToolKind,
     depth: number,
     access: ToolDataAccess,
-    session: MutationSession | null,
+    part: { session: MutationSession; scope: SessionScope } | null,
   ) {
     this.#runner = runner;
     this.#access = access;
@@ -289,7 +295,15 @@ export class ToolCall implements ToolHost {
     this.label = label;
     this.kind = kind;
     this.depth = depth;
-    this.session = session;
+    this.part = part;
+  }
+
+  get session(): MutationSession | null {
+    return this.part?.session ?? null;
+  }
+
+  get scope(): SessionScope | null {
+    return this.part?.scope ?? null;
   }
 
   close(): void {
@@ -360,12 +374,17 @@ export class ToolCall implements ToolHost {
 }
 
 /** What `ctx.db` is for a tool of `kind` (see `access.ts`). */
-function accessFor(kind: ToolKind, label: string, db: ToolDatabase, session: MutationSession | null): ToolDataAccess {
+function accessFor(
+  kind: ToolKind,
+  label: string,
+  db: ToolDatabase,
+  part: { session: MutationSession; scope: SessionScope } | null,
+): ToolDataAccess {
   switch (kind) {
     case "query":
-      return new ReadOnlyAccess(session ? session.view(db, label) : new DirectAccess(db), label);
+      return new ReadOnlyAccess(part ? part.session.view(db, label, part.scope) : new DirectAccess(db), label);
     case "mutation":
-      return session!.view(db, label);
+      return part!.session.view(db, label, part!.scope);
     case "action":
       return new DirectAccess(db);
   }
