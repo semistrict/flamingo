@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { packTarGz, parseRules, printRules, sha256Hex, type TarEntry } from "@flamingo/core";
 import {
+  AssetTextEditSchema,
   ExtensionManifestSchema,
   FlamingoError,
   LOG_LEVELS,
@@ -18,8 +19,12 @@ import {
   type LogEntry,
   type LogLevel,
   type LogSource,
+  type LogsQueryResponse,
+  type LogsWatchResponse,
   type OrderByClause,
+  type OrgOverview,
   type QueryWhere,
+  type ResolvedOrgTheme,
 } from "@flamingo/protocol";
 import { z } from "zod";
 import { downloadRecordAsset, fetchSingleRecord, putLocalAsset } from "../assets.ts";
@@ -209,7 +214,7 @@ const statusCommand: CliCommand = {
 
     if (options.offline !== true && authMode !== "none") {
       try {
-        const overview = await (await ctx.connect()).call("org_overview", {});
+        const overview = (await (await ctx.connect()).call("org_inspect", { section: "overview" })) as OrgOverview;
         summary.connected = true;
         summary.organization = {
           orgId: overview.orgId,
@@ -339,7 +344,8 @@ const syncCommand: CliCommand = {
         loaded.manifest.name ||
         targetDir.split("/").filter(Boolean).pop() ||
         "flamingo-app";
-      const created = (await connection.call("database_create", {
+      const created = (await connection.call("database_manage", {
+        action: "create",
         name: dbName,
         ...(loaded.manifest.extensions ? { extensions: loaded.manifest.extensions } : {}),
       })) as { id: string };
@@ -482,14 +488,33 @@ const pullCommand: CliCommand = {
 const docsCommand: CliCommand = {
   path: ["docs"],
   category: "Docs & Agent Skills (Offline)",
-  summary: "List all embedded guides offline, or read one by slug",
+  summary: "List embedded guides offline, read one by slug, or dump all (--all)",
   description:
-    "Reads Flamingo's complete documentation embedded inside the CLI binary — no network or sign-in required. Run 'flamingo docs' to list guides, 'flamingo docs <slug>' (or 'flamingo docs get <slug>') to read one, 'flamingo docs search <query>' to search, or 'flamingo docs all' to print all guides.",
+    "Reads Flamingo's complete documentation embedded inside the CLI binary — no network or sign-in required. Run 'flamingo docs' to list guides, 'flamingo docs <slug>' to read one, 'flamingo docs --all [--section <name>]' to print every guide, or 'flamingo docs search <query>' to search.",
   positionals: [{ name: "slug", optional: true }],
   options: {
+    all: { type: "boolean", description: "Print all embedded guides concatenated" },
+    section: { type: "string", valueName: "name", description: "Filter --all to one section (e.g. 'Core Building Blocks')" },
     json: { type: "boolean", description: "Output as JSON" },
   },
   async run(ctx, { positionals: [slug], options }) {
+    if (options.all === true) {
+      const filter = typeof options.section === "string" ? options.section.trim().toLowerCase() : undefined;
+      const docs = filter ? EMBEDDED_DOCS.filter((d) => d.section.toLowerCase().includes(filter)) : EMBEDDED_DOCS;
+      if (docs.length === 0) {
+        throw new FlamingoError("NOT_FOUND", `No guides matched section '${options.section}'.`);
+      }
+      if (options.json === true) {
+        printJson(ctx.io, docs);
+        return;
+      }
+      ctx.io.stdout(
+        docs
+          .map((d) => `<!-- flamingo-doc: ${d.slug} -->\n${d.markdown.trimEnd()}`)
+          .join("\n\n---\n\n"),
+      );
+      return;
+    }
     if (slug) {
       const doc = requireEmbeddedDoc(slug);
       if (options.json === true) printJson(ctx.io, doc);
@@ -504,56 +529,6 @@ const docsCommand: CliCommand = {
       return;
     }
     ctx.io.stdout(formatDocsIndex());
-  },
-};
-
-const docsListCommand: CliCommand = {
-  path: ["docs", "list"],
-  category: "Docs & Agent Skills (Offline)",
-  summary: "List all embedded Flamingo guides (offline)",
-  options: {
-    json: { type: "boolean", description: "Output as JSON" },
-  },
-  async run(ctx, { options }) {
-    if (options.json === true) {
-      printJson(
-        ctx.io,
-        EMBEDDED_DOCS.map(({ slug, title, section, description }) => ({ slug, title, section, description })),
-      );
-      return;
-    }
-    ctx.io.stdout(formatDocsIndex());
-  },
-};
-
-const docsGetCommand: CliCommand = {
-  path: ["docs", "get"],
-  category: "Docs & Agent Skills (Offline)",
-  summary: "Read an embedded Flamingo guide by slug (offline)",
-  description:
-    "Prints the embedded Markdown guide directly from the CLI binary (offline, no login required). Accepts either a positional <slug> or --slug <slug> (MCP-compatible). Pass --json for { slug, title, markdown }.",
-  positionals: [{ name: "slug", optional: true }],
-  options: {
-    slug: { type: "string", valueName: "slug", description: "Guide slug (e.g. hosted-sites, page-apis, realtime, cli)" },
-    json: { type: "boolean", description: "Output as JSON ({ slug, title, section, description, markdown })" },
-    input: { type: "string", valueName: "json", description: "JSON object with { slug } (MCP-compatible)" },
-  },
-  async run(ctx, { positionals: [posSlug], options }) {
-    let slug = posSlug ?? (typeof options.slug === "string" ? options.slug : undefined);
-    if (!slug && typeof options.input === "string") {
-      const parsed = await readJsonObject(options.input, "--input");
-      if (typeof parsed.slug === "string") slug = parsed.slug;
-    }
-    if (!slug) {
-      ctx.io.stdout(formatDocsIndex());
-      return;
-    }
-    const doc = requireEmbeddedDoc(slug);
-    if (options.json === true) {
-      printJson(ctx.io, doc);
-    } else {
-      ctx.io.stdout(doc.markdown.trimEnd());
-    }
   },
 };
 
@@ -582,27 +557,6 @@ const docsSearchCommand: CliCommand = {
       return `${loc}\n  ${h.snippet}`;
     });
     ctx.io.stdout(lines.join("\n\n"));
-  },
-};
-
-const docsAllCommand: CliCommand = {
-  path: ["docs", "all"],
-  category: "Docs & Agent Skills (Offline)",
-  summary: "Print all embedded guides concatenated (offline)",
-  options: {
-    section: { type: "string", valueName: "name", description: "Filter to one section (e.g. 'Core Building Blocks')" },
-  },
-  async run(ctx, { options }) {
-    const filter = typeof options.section === "string" ? options.section.trim().toLowerCase() : undefined;
-    const docs = filter ? EMBEDDED_DOCS.filter((d) => d.section.toLowerCase().includes(filter)) : EMBEDDED_DOCS;
-    if (docs.length === 0) {
-      throw new FlamingoError("NOT_FOUND", `No guides matched section '${options.section}'.`);
-    }
-    ctx.io.stdout(
-      docs
-        .map((d) => `<!-- flamingo-doc: ${d.slug} -->\n${d.markdown.trimEnd()}`)
-        .join("\n\n---\n\n"),
-    );
   },
 };
 
@@ -653,7 +607,7 @@ async function siteUrl(ctx: CliContext, databaseId: string): Promise<string | un
     return new URL(`/sites/${ctx.defaultOrgId}/${databaseId}/`, ctx.serverUrl).toString();
   }
   try {
-    const { orgId } = await (await ctx.connect()).call("org_overview", {});
+    const { orgId } = (await (await ctx.connect()).call("org_inspect", { section: "overview" })) as OrgOverview;
     return new URL(`/sites/${orgId}/${databaseId}/`, ctx.serverUrl).toString();
   } catch (err) {
     if (err instanceof FlamingoError && err.code === "FORBIDDEN_SCOPE") return undefined;
@@ -936,6 +890,44 @@ const assetsDownloadCommand: CliCommand = {
   },
 };
 
+const assetsEditCommand: CliCommand = {
+  path: ["assets", "edit"],
+  category: "Assets",
+  summary: "Atomically apply exact find/replace edits to a record's text $asset field",
+  positionals: [{ name: "path", optional: true }],
+  options: {
+    path: { type: "string", valueName: "docPath", description: "Document path containing the $asset field" },
+    field: { type: "string", valueName: "name", description: "Field name containing the $asset (default 'asset')" },
+    edits: { type: "string", valueName: "json", description: "JSON array of { target, replacement, replaceAll? } (@<file> or -)" },
+    "if-version": { type: "string", valueName: "number", description: "Optimistic concurrency version" },
+    "ignore-html-errors": { type: "boolean", description: "Override HTML lint/validation errors when editing an HTML page" },
+    input: { type: "string", valueName: "json", description: "The whole input as JSON (@<file>, or - for stdin)" },
+  },
+  async run(ctx, { positionals: [posPath], options }) {
+    const input: Record<string, unknown> = { action: "edit" };
+    if (typeof options.input === "string") {
+      Object.assign(input, await readJsonObject(options.input, "--input"));
+      input.action = "edit";
+    }
+    const path = posPath ?? (typeof options.path === "string" ? options.path : undefined);
+    if (path) input.path = path;
+    if (typeof options.field === "string") input.field = options.field;
+    if (typeof options.edits === "string") {
+      const parsed = z.array(AssetTextEditSchema).min(1).max(100).safeParse(await readJsonInput(options.edits, "--edits"));
+      if (!parsed.success) {
+        throw new FlamingoError("INVALID_QUERY", `Invalid --edits:\n${z.prettifyError(parsed.error)}`);
+      }
+      input.edits = parsed.data;
+    }
+    const ifVersion = parsePositiveInt(options["if-version"], "if-version");
+    if (ifVersion !== undefined) input.ifVersion = ifVersion;
+    if (options["ignore-html-errors"] === true) input.ignoreHtmlErrors = true;
+    if (input.databaseId === undefined) input.databaseId = requireDatabaseId(ctx);
+    const res = await (await ctx.connect()).call("assets_write", input as never);
+    printJson(ctx.io, res);
+  },
+};
+
 /* ----------------------------- Records (Ergonomic CRUD & Bulk File I/O) ----------------------------- */
 
 const recordsGetCommand: CliCommand = {
@@ -1132,38 +1124,35 @@ const rulesPushCommand: CliCommand = {
   },
 };
 
-const rulesAstCommand: CliCommand = {
-  path: ["rules", "ast"],
-  category: "Security Rules & Indexes",
-  summary: "Print the JSON AST of a rules file (offline)",
-  positionals: [{ name: "rules" }],
-  async run(ctx, { positionals: [path] }) {
-    const rules = await readRulesFile(path!);
-    printJson(ctx.io, typeof rules === "string" ? parseRules(rules) : rules);
-  },
-};
-
 const rulesFmtCommand: CliCommand = {
   path: ["rules", "fmt"],
   category: "Security Rules & Indexes",
-  summary: "Print a rules file in canonical form (offline)",
+  summary: "Print a rules file in canonical form, or as JSON AST with --ast (offline)",
   positionals: [{ name: "rules" }],
-  async run(ctx, { positionals: [path] }) {
+  options: {
+    ast: { type: "boolean", description: "Output the parsed JSON AST instead of canonical source" },
+  },
+  async run(ctx, { positionals: [path], options }) {
     const rules = await readRulesFile(path!);
-    ctx.io.stdout(printRules(typeof rules === "string" ? parseRules(rules) : rules).trimEnd());
+    const parsed = typeof rules === "string" ? parseRules(rules) : rules;
+    if (options.ast === true) {
+      printJson(ctx.io, parsed);
+      return;
+    }
+    ctx.io.stdout(printRules(parsed).trimEnd());
   },
 };
 
 /* ----------------------------- Organization Themes ----------------------------- */
 
-const themePushCommand: CliCommand = {
-  path: ["theme", "push"],
+const orgThemePushCommand: CliCommand = {
+  path: ["org", "theme", "push"],
   category: "Orgs, Databases & Sessions",
   summary: "Validate and push an organization theme directory (theme.jsonc, theme.css, guidelines.md)",
   description: [
     "Reads an organization theme from <dir> (default '.') containing theme.jsonc or theme.json,",
     "optional theme.css (mapped to customCss), and optional guidelines.md (mapped to guidelines),",
-    "and applies it with org_theme_set.",
+    "and applies it with org_manage({ action: 'set_theme' }).",
     "Theme configs may reference design-system token stylesheets via stylesheets: [\"/npm/<pkg>@<ver>/<file>.css\"].",
     "Pass --dry-run to validate offline without writing, or --reset to restore Flamingo's default theme.",
   ].join("\n\n"),
@@ -1178,7 +1167,7 @@ const themePushCommand: CliCommand = {
         printJson(ctx.io, { dryRun: true, theme: null });
         return;
       }
-      const res = await (await ctx.connect()).call("org_theme_set", { theme: null });
+      const res = await (await ctx.connect()).call("org_manage", { action: "set_theme", theme: null });
       printJson(ctx.io, res);
       return;
     }
@@ -1189,20 +1178,20 @@ const themePushCommand: CliCommand = {
       printJson(ctx.io, { dryRun: true, files: loaded.files, theme: loaded.theme });
       return;
     }
-    const res = await (await ctx.connect()).call("org_theme_set", { theme: loaded.theme });
+    const res = await (await ctx.connect()).call("org_manage", { action: "set_theme", theme: loaded.theme });
     printJson(ctx.io, res);
   },
 };
 
-const themePullCommand: CliCommand = {
-  path: ["theme", "pull"],
+const orgThemePullCommand: CliCommand = {
+  path: ["org", "theme", "pull"],
   category: "Orgs, Databases & Sessions",
   summary: "Write the organization's active theme to a local directory (theme.json, theme.css, guidelines.md)",
   positionals: [{ name: "dir", optional: true }],
   async run(ctx, { positionals: [dir] }) {
     const cwd = ctx.io.cwd ?? process.cwd();
     const target = dir ? resolve(cwd, dir) : cwd;
-    const resolved = await (await ctx.connect()).call("org_theme_get", {});
+    const resolved = (await (await ctx.connect()).call("org_inspect", { section: "theme" })) as ResolvedOrgTheme;
     const written = await writeOrgThemeDir(target, resolved);
     printJson(ctx.io, written);
   },
@@ -1650,45 +1639,86 @@ function aborted(signal: AbortSignal): Promise<void> {
   return signal.aborted ? Promise.resolve() : new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
 }
 
-const logsTailCommand: CliCommand = {
-  path: ["logs", "tail"],
+const logsCommand: CliCommand = {
+  path: ["logs"],
   category: "Logs & Errors",
-  summary: "Follow a database's log: page console output, failed requests and outside API failures",
+  summary: "Query or follow (-f) a database's log (page console, failed requests, outside API failures)",
   description: [
-    "Prints the most recent log entries of the database (--lines, default 20), then follows new ones as they arrive until interrupted (or --timeout).",
-    "Entries come from its hosted pages' console and uncaught errors ('page'), calls against it that failed ('request'), and outside API calls that failed ('api'). Filter with --level (shows that level and above) and --source; pass --json for NDJSON.",
-    "For one-shot reads use 'flamingo logs query' and 'flamingo logs watch --after-seq <lastSeq>'.",
+    "Reads a database's log: hosted pages' console output and uncaught errors ('page'), failed calls ('request'), and outside API failures ('api').",
+    "By default prints recent entries (filter with --level, --source, --search, --since, --before-seq; pass --json for raw JSON response).",
+    "Pass --follow (-f) to stream new entries as they arrive until interrupted (or --timeout); pass --after-seq to resume without gaps.",
   ].join("\n\n"),
   options: {
-    lines: { type: "string", short: "n", valueName: "number", description: "Recent entries to show first (default 20, 0 for none, max 200)" },
+    follow: { type: "boolean", short: "f", description: "Follow new log entries as they arrive (long-poll loop)" },
+    lines: { type: "string", short: "n", valueName: "number", description: "Recent entries to fetch (default 50, or 20 with --follow; 0 for none; max 200)" },
     level: { type: "string", valueName: "level", description: "Only this level and above (debug, info, warn, error)" },
     source: { type: "string", valueName: "list", description: "Comma-separated sources (page, request, api)" },
+    search: { type: "string", valueName: "text", description: "Filter by message substring (case-insensitive; query mode)" },
+    since: { type: "string", valueName: "iso", description: "Only entries at or after this ISO timestamp (query mode)" },
+    "before-seq": { type: "string", valueName: "seq", description: "Page backwards before this sequence number (query mode)" },
+    "after-seq": { type: "string", valueName: "seq", description: "Start following after this sequence number (--follow)" },
     timeout: { type: "string", valueName: "duration", description: "Stop following after duration (e.g. 30s, 5m)" },
-    json: { type: "boolean", description: "Print entries as NDJSON instead of text lines" },
+    json: { type: "boolean", description: "Print JSON (response object in query mode, NDJSON lines with --follow)" },
   },
   async run(ctx, { options }) {
     const databaseId = requireDatabaseId(ctx);
     const filter = parseLogFilter(options);
-    const lines = Math.min(parseNonNegInt(options.lines, "lines") ?? 20, 200);
-    const timeoutMs = typeof options.timeout === "string" ? parseDurationMs(options.timeout) : undefined;
-    const print = (entry: LogEntry) => ctx.io.stdout(options.json === true ? JSON.stringify(entry) : formatLogEntry(entry));
+    const follow = options.follow === true;
+    const defaultLines = follow ? 20 : 50;
+    const lines = Math.min(parseNonNegInt(options.lines, "lines") ?? defaultLines, 200);
+    const printLine = (entry: LogEntry) => ctx.io.stdout(options.json === true ? JSON.stringify(entry) : formatLogEntry(entry));
 
     const connection = await ctx.connect();
-    const recent = await connection.call("logs_query", { databaseId, ...filter, limit: Math.max(lines, 1) });
-    if (lines > 0) for (const entry of [...recent.entries].reverse()) print(entry);
-    let afterSeq = recent.lastSeq;
+
+    if (!follow) {
+      const beforeSeq = parsePositiveInt(options["before-seq"], "before-seq");
+      const res = (await connection.call("logs_read", {
+        databaseId,
+        mode: "query",
+        ...filter,
+        ...(typeof options.search === "string" ? { search: options.search } : {}),
+        ...(typeof options.since === "string" ? { since: options.since } : {}),
+        ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+        limit: Math.max(lines, 1),
+      })) as LogsQueryResponse;
+      if (options.json === true) {
+        printJson(ctx.io, res);
+      } else if (lines > 0) {
+        for (const entry of [...res.entries].reverse()) ctx.io.stdout(formatLogEntry(entry));
+      }
+      return;
+    }
+
+    const timeoutMs = typeof options.timeout === "string" ? parseDurationMs(options.timeout) : undefined;
+    let afterSeq = parseNonNegInt(options["after-seq"], "after-seq");
+    if (afterSeq === undefined) {
+      const recent = (await connection.call("logs_read", {
+        databaseId,
+        mode: "query",
+        ...filter,
+        limit: Math.max(lines, 1),
+      })) as LogsQueryResponse;
+      if (lines > 0) for (const entry of [...recent.entries].reverse()) printLine(entry);
+      afterSeq = recent.lastSeq;
+    }
 
     const { signal, dispose } = withProcessSignals(ctx.signal);
     const deadline = timeoutMs === undefined ? Number.POSITIVE_INFINITY : Date.now() + timeoutMs;
     const stopped = aborted(signal);
     try {
       while (!signal.aborted && Date.now() < deadline) {
-        const next = await Promise.race([
-          connection.call("logs_watch", { databaseId, ...filter, afterSeq, timeoutMs: Math.min(25_000, deadline - Date.now()) }),
+        const next = (await Promise.race([
+          connection.call("logs_read", {
+            databaseId,
+            mode: "watch",
+            ...filter,
+            afterSeq,
+            timeoutMs: Math.min(25_000, Math.max(0, deadline - Date.now())),
+          }),
           stopped,
-        ]);
+        ])) as LogsWatchResponse | undefined;
         if (!next) break;
-        for (const entry of next.entries) print(entry);
+        for (const entry of next.entries) printLine(entry);
         afterSeq = next.lastSeq;
       }
     } finally {
@@ -1708,10 +1738,7 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   diffCommand,
   pullCommand,
   docsCommand,
-  docsListCommand,
-  docsGetCommand,
   docsSearchCommand,
-  docsAllCommand,
   skillCommand,
   pagesPushCommand,
   pagesPullCommand,
@@ -1720,9 +1747,10 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   extensionsPackCommand,
   extensionsPushCommand,
   watchCommand,
-  logsTailCommand,
+  logsCommand,
   assetsPutCommand,
   assetsDownloadCommand,
+  assetsEditCommand,
   recordsGetCommand,
   recordsCreateCommand,
   recordsUpdateCommand,
@@ -1731,8 +1759,7 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   recordsImportCommand,
   rulesPullCommand,
   rulesPushCommand,
-  rulesAstCommand,
   rulesFmtCommand,
-  themePushCommand,
-  themePullCommand,
+  orgThemePushCommand,
+  orgThemePullCommand,
 ];

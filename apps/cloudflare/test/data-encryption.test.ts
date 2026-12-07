@@ -548,7 +548,7 @@ describe("record data encryption", () => {
     expect(mixed.map((m) => m.t)).toEqual(["blob", "text"]);
     expect(await rare()).toEqual({ ids: ["fresh", "o00000"], indexUsed: "collection_scan" });
     // Its organization shows the progress.
-    const pending = ((await org.mcp("org_encryption_get")).body as { status: string; dataEncryption: { pending: Array<{ databaseId: string; remainingRows: number; lastError: string | null }> } });
+    const pending = ((await org.mcp("org_inspect", { section: "encryption" })).body as { status: string; dataEncryption: { pending: Array<{ databaseId: string; remainingRows: number; lastError: string | null }> } });
     expect(pending).toMatchObject({ status: "encrypting", dataEncryption: { pending: [{ databaseId, lastError: null }] } });
     expect(pending.dataEncryption.pending[0]!.remainingRows).toBeLessThan(remaining);
 
@@ -568,7 +568,7 @@ describe("record data encryption", () => {
     expect(await rejection(dbStub.createRecord(org.owner, "notes", { text: "other" }, { id: "n1", idempotencyKey: "n1" }))).toMatchObject({
       code: "IDEMPOTENCY_CONFLICT",
     });
-    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
+    expect((await org.mcp("org_inspect", { section: "encryption" })).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
     // Everything written before is still there.
     expect(((await dbStub.queryLogs(org.owner, { search: "before" })) as LogsQueryResponse).entries.map((e) => e.message)).toContain(`before ${CANARY}`);
 
@@ -598,14 +598,14 @@ describe("record data encryption", () => {
     // Re-encrypting does: the alarm backs it off, runs what needs no key, and the organization shows why.
     await runAlarm(dbStub);
     expect(await bodyTypes(dbStub)).toEqual([{ t: "text", n: 20 }]);
-    const blocked = ((await org.mcp("org_encryption_get")).body as { dataEncryption: { pending: Array<{ databaseId: string; lastError: string | null }> } }).dataEncryption.pending;
+    const blocked = ((await org.mcp("org_inspect", { section: "encryption" })).body as { dataEncryption: { pending: Array<{ databaseId: string; lastError: string | null }> } }).dataEncryption.pending;
     expect(blocked).toEqual([expect.objectContaining({ databaseId, lastError: expect.stringContaining("AccessDeniedException") })]);
 
     fakeAws.setKeyState(org.keyArn, "enabled");
     await runScheduledTasksNow(dbStub);
     expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 20 }]);
     expect(await leaks(dbStub)).toEqual([]);
-    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
+    expect((await org.mcp("org_inspect", { section: "encryption" })).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
   });
 
   it("refuses reads, writes, LiveQuery and keyed background work once the customer key is revoked", async () => {
@@ -645,7 +645,7 @@ describe("record data encryption", () => {
     expect(((await dbStub.getRecord(org.owner, "notes/n1")) as RecordEnvelope | null)?.data).toEqual({ text: CANARY });
 
     // Removing the organization's key rewraps the data key under the platform key: the data stays encrypted.
-    await org.mcp("org_encryption_remove");
+    await org.mcp("org_manage", { action: "remove_encryption" });
     await runRewraps(org.orgStub);
     await dbStub.createRecord(org.owner, "notes", { text: CANARY }, { id: "n2" });
     expect(await bodyTypes(dbStub)).toEqual([{ t: "blob", n: 2 }]);
@@ -715,7 +715,7 @@ describe("record data encryption", () => {
     expect((await dbStub.inspectOverview(org.owner)).database.customerManagedKey).toBe(true);
 
     // Under the platform key, a copy leaves no key of the organization's: no notice.
-    await org.mcp("org_encryption_remove");
+    await org.mcp("org_manage", { action: "remove_encryption" });
     await runRewraps(org.orgStub);
     expect((await setDatabaseTemplate(env, org.orgId, databaseId, { title: "Platform key" }))?.notice).toBeUndefined();
     expect((await dbStub.inspectOverview(org.owner)).database.customerManagedKey).toBe(false);

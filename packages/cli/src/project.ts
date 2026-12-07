@@ -724,15 +724,19 @@ export async function syncProject(
 
   // 1. Inspect live state in parallel for all enabled sections
   const [liveRules, liveExtensionsRes, liveApisRes, liveTemplates] = await Promise.all([
-    wantRules ? (connection.call("rules_get", { databaseId }) as Promise<ActiveRulesBundle>) : Promise.resolve(null),
+    wantRules
+      ? (connection.call("rules_inspect", { databaseId, action: "get" }) as Promise<ActiveRulesBundle>)
+      : Promise.resolve(null),
     wantExtensions
-      ? (connection.call("extensions_list", { databaseId }) as Promise<{ extensions: InstalledExtensionRecord[] }>)
+      ? (connection.call("extensions_manage", { action: "list", databaseId }) as Promise<{
+          extensions: InstalledExtensionRecord[];
+        }>)
       : Promise.resolve(null),
     wantApis
-      ? (connection.call("apis_list", { databaseId }) as Promise<{ apis: LiveApiRecord[] }>)
+      ? (connection.call("apis_manage", { databaseId, action: "list" }) as Promise<{ apis: LiveApiRecord[] }>)
       : Promise.resolve(null),
     wantTemplate
-      ? (connection.call("templates_list", {}) as Promise<DatabaseTemplateInfo[]>)
+      ? (connection.call("org_inspect", { section: "templates" }) as Promise<DatabaseTemplateInfo[]>)
       : Promise.resolve(null),
   ]);
 
@@ -783,8 +787,12 @@ export async function syncProject(
 
     rulesChanged = force || !(sameRules && sameIndexes && sameIndexedFields && sameFullText && sameVector);
     if (rulesChanged) {
-      // Validate server-side with rules_plan before taking a checkpoint or mutating anything
-      const plan = await connection.call("rules_plan", { databaseId, bundle: desiredRulesBundle });
+      // Validate server-side with rules_inspect(plan) before taking a checkpoint or mutating anything
+      const plan = (await connection.call("rules_inspect", {
+        databaseId,
+        action: "plan",
+        bundle: desiredRulesBundle,
+      })) as import("@flamingo/protocol").RulesPlanResult;
       assertPlanValid(plan);
       if (plan.fullTextEncryption) fullTextEncryption = { fullTextEncryption: plan.fullTextEncryption };
       hasChanges = true;
@@ -1004,34 +1012,38 @@ export async function syncProject(
   let checkpointId: string | undefined;
   if (hasChanges && !options.noCheckpoint && !options.isNewDatabase) {
     const label = `sync ${manifest.name ?? basename(project.dir)}`;
-    const cp = await connection.call("database_checkpoint", {
+    const cp = (await connection.call("database_manage", {
+      action: "checkpoint",
       databaseId,
       label,
-    });
+    })) as import("@flamingo/protocol").CheckpointRecord;
     checkpointId = cp.checkpointId;
   }
 
   // 5. Apply in safe dependency order
   let appliedRulesVersion: number | undefined;
   if (wantRules && desiredRulesBundle && rulesChanged) {
-    const res = await connection.call("rules_apply", {
+    const res = (await connection.call("rules_manage", {
       databaseId,
+      action: "apply",
       bundle: desiredRulesBundle,
-    });
+    })) as import("@flamingo/protocol").RulesApplyResult;
     appliedRulesVersion = res.version;
     if (res.fullTextEncryption) fullTextEncryption = { fullTextEncryption: res.fullTextEncryption };
   }
 
   if (wantExtensions) {
     for (const source of extensionsToInstall) {
-      await connection.call("extensions_install", {
+      await connection.call("extensions_manage", {
+        action: "install",
         databaseId,
         scope: "database",
         source,
       });
     }
     for (const extensionId of extensionsToRemove) {
-      await connection.call("extensions_remove", {
+      await connection.call("extensions_manage", {
+        action: "remove",
         databaseId,
         scope: "database",
         extensionId,
@@ -1041,14 +1053,15 @@ export async function syncProject(
 
   if (wantApis) {
     for (const item of apisToInstall) {
-      await connection.call("apis_install", {
+      await connection.call("apis_manage", {
         databaseId,
+        action: "install",
         id: item.id,
         api: item.api,
       });
     }
     for (const id of apisToRemove) {
-      await connection.call("apis_remove", { databaseId, id });
+      await connection.call("apis_manage", { databaseId, action: "remove", id });
     }
   }
 
@@ -1065,7 +1078,8 @@ export async function syncProject(
 
   let appliedTemplate: DatabaseTemplateInfo | null = currentTemplate;
   if (wantTemplate && templateChanged) {
-    appliedTemplate = (await connection.call("database_template_set", {
+    appliedTemplate = (await connection.call("database_manage", {
+      action: "update",
       databaseId,
       template: manifest.template ?? null,
     })) as DatabaseTemplateInfo | null;
@@ -1265,12 +1279,12 @@ export async function pullProject(
   const pagesDirRel = options.pagesDir ?? DEFAULT_PAGES_DIR;
 
   const [overview, rulesBundle, extensionsRes, apisRes, pagesList, templatesList] = await Promise.all([
-    connection.call("org_overview", {}) as Promise<{ databases: Array<{ id: string; name: string }> }>,
-    connection.call("rules_get", { databaseId }) as Promise<ActiveRulesBundle>,
-    connection.call("extensions_list", { databaseId }) as Promise<{ extensions: InstalledExtensionRecord[] }>,
-    connection.call("apis_list", { databaseId }) as Promise<{ apis: LiveApiRecord[] }>,
+    connection.call("org_inspect", { section: "overview" }) as Promise<{ databases: Array<{ id: string; name: string }> }>,
+    connection.call("rules_inspect", { databaseId, action: "get" }) as Promise<ActiveRulesBundle>,
+    connection.call("extensions_manage", { action: "list", databaseId }) as Promise<{ extensions: InstalledExtensionRecord[] }>,
+    connection.call("apis_manage", { databaseId, action: "list" }) as Promise<{ apis: LiveApiRecord[] }>,
     listPages(connection, databaseId),
-    connection.call("templates_list", {}) as Promise<DatabaseTemplateInfo[]>,
+    connection.call("org_inspect", { section: "templates" }) as Promise<DatabaseTemplateInfo[]>,
   ]);
 
   const dbMeta = overview.databases.find((d) => d.id === databaseId);

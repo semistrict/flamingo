@@ -42,7 +42,7 @@ import type {
   UsageReport,
 } from "@flamingo/protocol";
 
-/** An asset stored in one step from inline bytes (`assets_upload` with `contentBase64`). */
+/** An asset stored in one step from inline bytes (`assets_write({ action: "upload", contentBase64 })`). */
 export interface StagedAsset {
   assetId: string;
   status: "staged_verified";
@@ -51,7 +51,7 @@ export interface StagedAsset {
 }
 
 /**
- * The rule for changing an organization's encryption key (`org_encryption_set` / `_remove`): the
+ * The rule for changing an organization's encryption key (`org_manage` `set_encryption` / `remove_encryption`): the
  * organization `admin` role. The commands check it before reading their input (`authorize`), and
  * every backend checks it again where it makes the change, so no other entry into the backend can
  * skip it.

@@ -9,6 +9,7 @@ import {
   parseCollectionPath,
   parseDocumentPath,
   type BatchOperation,
+  type CheckpointRecord,
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
@@ -225,7 +226,11 @@ export async function importRecords(
 
   const checkpoint =
     options.checkpoint && operations.length > 0
-      ? await connection.call("database_checkpoint", { databaseId, label: "pre-records-import" })
+      ? ((await connection.call("database_manage", {
+          action: "checkpoint",
+          databaseId,
+          label: "pre-records-import",
+        })) as CheckpointRecord)
       : undefined;
 
   for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {

@@ -161,8 +161,7 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
             <CardDescription>
               Console output and errors from this database&rsquo;s pages as people use them, requests against it that
               failed, and outside API calls that failed. Kept for 7 days. Agents read the same log with{" "}
-              <code className="font-mono text-xs">logs_query</code> and{" "}
-              <code className="font-mono text-xs">logs_watch</code>.
+              <code className="font-mono text-xs">logs_read</code>.
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">

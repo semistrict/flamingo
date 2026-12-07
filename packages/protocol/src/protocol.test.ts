@@ -125,7 +125,7 @@ describe("@flamingo/protocol", () => {
         message: "Write denied",
         retryable: false,
         details: { failedExpr: "resource.ownerId == auth.uid" },
-        hint: "Call rules_test with the current auth and record to verify permissions.",
+        hint: "Call rules_inspect({ action: 'test', ... }) with the current auth and record to verify permissions.",
       },
     });
   });

@@ -97,7 +97,8 @@ test("a database the previous version populated re-encrypts itself and keeps wor
   const openOrders = new Set<string>();
   try {
     org = await bootstrapOrg(oldWorker.url, "Upgrade");
-    databaseId = await createDatabase(org, "from-the-previous-version");
+    // Note: oldWorker runs the pre-consolidation commit's MCP tool names (database_create, assets_upload, etc.).
+    databaseId = (await org.mcp.call<{ id: string }>("database_create", { name: "from-the-previous-version" })).id;
 
     // Old rules format: full-text entries had no `unencrypted` marker (and every field was indexed).
     const oldRules = await org.mcp.call<{ rules: string }>("rules_get", { databaseId });
@@ -132,10 +133,28 @@ test("a database the previous version populated re-encrypts itself and keeps wor
 
     // Files: one inline upload and one through an upload intent, each referenced by a record, plus
     // more small ones so that re-encrypting files takes several batches too.
-    const inlineId = await uploadInline(org, databaseId, "inline.bin", "application/octet-stream", inlineBytes);
-    const intentId = await uploadThroughIntent(org, databaseId, "intent.bin", "application/octet-stream", intentBytes);
+    const oldUploadInline = async (filename: string, mimeType: string, bytes: Uint8Array<ArrayBuffer>): Promise<string> =>
+      (
+        await org.mcp.call<{ assetId: string }>("assets_upload", {
+          databaseId,
+          filename,
+          mimeType,
+          contentBase64: Buffer.from(bytes).toString("base64"),
+        })
+      ).assetId;
+    const oldUploadThroughIntent = async (filename: string, mimeType: string, bytes: Uint8Array<ArrayBuffer>): Promise<string> => {
+      const intent = await org.mcp.call<{ assetId: string; uploadUrl?: string; uploadHeaders?: Record<string, string> }>(
+        "assets_upload",
+        { databaseId, filename, mimeType, sizeBytes: bytes.byteLength },
+      );
+      const put = await fetch(intent.uploadUrl!, { method: "PUT", headers: intent.uploadHeaders, body: bytes });
+      if (!put.ok) throw new Error(`oldWorker upload PUT failed: ${put.status}`);
+      return intent.assetId;
+    };
+    const inlineId = await oldUploadInline("inline.bin", "application/octet-stream", inlineBytes);
+    const intentId = await oldUploadThroughIntent("intent.bin", "application/octet-stream", intentBytes);
     const smallFiles = await Promise.all(
-      Array.from({ length: FILES }, (_, i) => uploadInline(org, databaseId, `small-${i}.txt`, "text/plain", new TextEncoder().encode(`file ${i}`))),
+      Array.from({ length: FILES }, (_, i) => oldUploadInline(`small-${i}.txt`, "text/plain", new TextEncoder().encode(`file ${i}`))),
     );
     await writeRecords(org, databaseId, "files", [
       { id: "inline", data: { file: { $asset: inlineId } } },
@@ -145,7 +164,7 @@ test("a database the previous version populated re-encrypts itself and keeps wor
 
     // A hosted page and its script, served from a file.
     const script = new TextEncoder().encode(`document.getElementById("from-script").textContent = "script ran";`);
-    const scriptId = await uploadInline(org, databaseId, "app.js", "application/javascript; charset=utf-8", script);
+    const scriptId = await oldUploadInline("app.js", "application/javascript; charset=utf-8", script);
     await org.mcp.call("records_mutate", {
       databaseId,
       operations: [
@@ -259,7 +278,7 @@ test("a database the previous version populated re-encrypts itself and keeps wor
     await expect(site.locator("#from-script")).toHaveText("script ran");
 
     // The outside API and its secret survived (write-only: listed, never shown).
-    const apis = await org.mcp.call<unknown>("apis_list", { databaseId });
+    const apis = await org.mcp.call<unknown>("apis_manage", { action: "list", databaseId });
     expect(JSON.stringify(apis)).toContain("echo");
     expect(JSON.stringify(apis)).not.toContain("upgrade-secret-4242");
 
@@ -271,11 +290,11 @@ test("a database the previous version populated re-encrypts itself and keeps wor
     await writeRecords(org, databaseId, "files", [{ id: "new", data: { file: { $asset: newId } } }]);
     const newFile = (await org.client(databaseId).collection("files").get("new"))!.data.file as ExpandedAsset;
     expect(sha256((await download(newFile.url)).bytes)).toBe(sha256(newBytes));
-    const after = await org.mcp.call<CheckpointRecord>("database_checkpoint", { databaseId, label: "after the upgrade" });
+    const after = await org.mcp.call<CheckpointRecord>("database_manage", { action: "checkpoint", databaseId, label: "after the upgrade" });
     expect(after.checkpointId).toBeTruthy();
 
     // The checkpoint from before the upgrade holds plaintext: restoring it is refused.
-    const refused = await org.mcp.fails("database_rollback", { databaseId, checkpointId: checkpoint.checkpointId });
+    const refused = await org.mcp.fails("database_manage", { action: "rollback", databaseId, checkpointId: checkpoint.checkpointId });
     expect(refused.code).toBe("INVALID_QUERY");
     expect(refused.details).toMatchObject({ checkpointId: checkpoint.checkpointId, reason: "checkpoint_before_encryption" });
     // Nothing was restored.

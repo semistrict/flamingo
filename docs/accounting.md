@@ -43,7 +43,7 @@ X-Flamingo-Ops-Delete: 0
 X-Flamingo-Quota-Remaining: 98420
 ```
 
-MCP tool results include an equivalent compact `_meta.usage` object when supported by the client, plus the `usage_report` tool for aggregated inspection.
+MCP tool results include an equivalent compact `_meta.usage` object when supported by the client, plus `org_inspect({ section: "usage" })` for aggregated inspection.
 
 ## Immutable Ledger & Billing Export (`OrgDO`)
 

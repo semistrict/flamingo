@@ -162,8 +162,9 @@ describe("file encryption", () => {
     const { databaseId, dbStub } = await org.createDatabase("paths");
     await populate(org, databaseId, dbStub);
 
-    // Inline upload (assets_upload with contentBase64).
-    const inline = await org.mcp<{ assetId: string }>("assets_upload", {
+    // Inline upload (assets_write with action='upload' and contentBase64).
+    const inline = await org.mcp<{ assetId: string }>("assets_write", {
+      action: "upload",
       databaseId,
       filename: "inline.txt",
       mimeType: "text/plain",
@@ -535,7 +536,7 @@ describe("file encryption", () => {
 
     await wakeUnderNewCode(dbStub);
     await everythingReads();
-    const pendingReport = async () => ((await org.mcp("org_encryption_get")).body as OrgEncryptionConfig).dataEncryption.pending;
+    const pendingReport = async () => ((await org.mcp("org_inspect", { section: "encryption" })).body as OrgEncryptionConfig).dataEncryption.pending;
 
     // Interrupt a batch: one object's encrypted copy fails to write.
     const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
@@ -563,7 +564,7 @@ describe("file encryption", () => {
       proto.put = put;
     }
     await drainAlarms(dbStub);
-    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
+    expect((await org.mcp("org_inspect", { section: "encryption" })).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
 
     const keyId = await currentKeyId(dbStub);
     const after = await assetRows(dbStub);
@@ -667,7 +668,7 @@ describe("file encryption", () => {
     await expectUnreadableWithoutItsKey(row!.object_key);
     await dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "r" });
     expect(await download(await downloadUrl(dbStub, org.owner, "files/r", "file"))).toMatchObject({ status: 200, text: `raced ${CANARY}` });
-    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+    expect((await org.mcp("org_inspect", { section: "encryption" })).body.status).toBe("active");
   });
 
   it("still serves download URLs minted before URLs named files (they name the object)", async () => {
@@ -703,7 +704,7 @@ describe("file encryption", () => {
     expect(await assetRows(dbStub)).toEqual([after]);
     await dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "e" });
     expect(await download(await downloadUrl(dbStub, org.owner, "files/e", "file"))).toMatchObject({ status: 200, text: `early ${CANARY}` });
-    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
+    expect((await org.mcp("org_inspect", { section: "encryption" })).body.status).toBe("active");
   });
 
   it("discards an upload whose file expired while it streamed, and says to create a new intent", async () => {
@@ -860,7 +861,7 @@ describe("file encryption", () => {
     const [lostAfter, keptAfter] = await assetRows(dbStub);
     expect(lostAfter).toEqual(lostBefore);
     expect(keptAfter!.object_key_id).not.toBeNull();
-    const config = (await org.mcp("org_encryption_get")).body as OrgEncryptionConfig;
+    const config = (await org.mcp("org_inspect", { section: "encryption" })).body as OrgEncryptionConfig;
     expect(config.status).toBe("encrypting");
     expect(config.dataEncryption.pending).toEqual([
       expect.objectContaining({ databaseId, remainingRows: 1, lastError: expect.stringContaining(lost) }),
@@ -878,7 +879,7 @@ describe("file encryption", () => {
     expect(await dbStub.getRecord(org.owner, "files/after")).toBeNull();
     await runRewraps(org.orgStub);
     await runScheduledTasksNow(dbStub);
-    expect(((await org.mcp("org_encryption_get")).body as OrgEncryptionConfig).dataEncryption.pending).toEqual([
+    expect(((await org.mcp("org_inspect", { section: "encryption" })).body as OrgEncryptionConfig).dataEncryption.pending).toEqual([
       expect.objectContaining({ databaseId, remainingRows: 1, lastError: expect.stringContaining(lost) }),
     ]);
 
@@ -886,7 +887,7 @@ describe("file encryption", () => {
     await dbStub.deleteRecord(org.owner, "files/lost");
     await runAssetGc(dbStub, Date.now() + RESTORE_WINDOW_MS + 60_000);
     await runScheduledTasksNow(dbStub);
-    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
+    expect((await org.mcp("org_inspect", { section: "encryption" })).body).toMatchObject({ status: "active", dataEncryption: { pending: [] } });
     expect((await download(await downloadUrl(dbStub, org.owner, "files/kept", "file"))).text).toBe(`kept ${CANARY}`);
   });
 

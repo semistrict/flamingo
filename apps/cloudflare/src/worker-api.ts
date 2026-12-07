@@ -106,11 +106,13 @@ const ASSET_UPLOAD_PATTERN = new URLPattern({
   pathname: "/v1/orgs/:orgId/dbs/:databaseId/assets/upload",
 });
 const DOCS_PATTERN = new URLPattern({ pathname: "/docs/:slug" });
-/** `/api/console/org/encryption`: the command each method runs. */
-const CONSOLE_ENCRYPTION_COMMANDS: Partial<Record<string, FlamingoCommand>> = {
-  GET: commandNamed("org_encryption_get"),
-  PUT: commandNamed("org_encryption_set"),
-  DELETE: commandNamed("org_encryption_remove"),
+/** `/api/console/org/encryption`: the command and default input each method runs. */
+const CONSOLE_ENCRYPTION_COMMANDS: Partial<
+  Record<string, { command: FlamingoCommand; baseInput: Record<string, unknown> }>
+> = {
+  GET: { command: commandNamed("org_inspect"), baseInput: { section: "encryption" } },
+  PUT: { command: commandNamed("org_manage"), baseInput: { action: "set_encryption" } },
+  DELETE: { command: commandNamed("org_manage"), baseInput: { action: "remove_encryption" } },
 };
 
 const CONSOLE_AGENT_TOKEN_RE = /^\/api\/console\/agents\/([^/]+)\/token$/;
@@ -716,14 +718,18 @@ export async function handleWorkerApiRequest(
       return Response.json(resolveOrgTheme(record), { headers: { "Cache-Control": "no-store" } });
     }
 
-    // The organization's encryption key: the `org_encryption_*` commands, run as the signed-in user.
+    // The organization's encryption key: `org_inspect` / `org_manage`, run as the signed-in user.
     if (url.pathname === "/api/console/org/encryption") {
-      const command = CONSOLE_ENCRYPTION_COMMANDS[request.method];
-      if (command) {
+      const entry = CONSOLE_ENCRYPTION_COMMANDS[request.method];
+      if (entry) {
         const session = await requireApiSession(request, env, "manage the organization's encryption key");
         const auth = await resolveAuthFromBouncerSession(env, session);
-        const input = request.method === "PUT" ? await request.json().catch(() => null) : {};
-        const config = await runCommand(command, buildFlamingoBackend(env, url.origin, "console"), auth, input);
+        const body = request.method === "PUT" ? await request.json().catch(() => null) : {};
+        const input =
+          body !== null && typeof body === "object" && !Array.isArray(body)
+            ? { ...(body as Record<string, unknown>), ...entry.baseInput }
+            : entry.baseInput;
+        const config = await runCommand(entry.command, buildFlamingoBackend(env, url.origin, "console"), auth, input);
         return Response.json(config, { headers: { "Cache-Control": "no-store" } });
       }
     }

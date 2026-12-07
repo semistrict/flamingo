@@ -144,7 +144,7 @@ const tree = await db.queryTree("channels/dev", {
 
 A query reads its candidate documents, filters them with `where`, checks `allow list` on every match, then sorts and paginates. **A query may read at most 5000 candidate documents** (`MAX_QUERY_SCAN_DOCUMENTS`; for vector search, 5000 vectors to score), **holding at most 16 MiB** as stored (`MAX_QUERY_SCAN_BYTES`: their bodies, plus the vectors a vector search scores). One that needs more fails with `SCAN_LIMIT_EXCEEDED` before reading any of them, instead of returning partial results. A single document of the largest size (1 MiB) always fits; many large documents may not, so keep large values in files (`$asset` fields) rather than in documents you query in bulk. LiveQuery subscriptions and `records_watch` count as queries; reading one document by path never does.
 
-Without an index, the candidates are every document in the queried collection (or collection group, or subtree). **Nothing is indexed unless you declare it** with `indexedFields` in the bundle you send to `rules_apply` (existing documents are backfilled in the background, in batches; a small database is done when `rules_apply` returns, a large one shortly after). Until it is done, queries scan instead; a query over either limit that the new index will serve, and full-text search, fail with the retryable `INDEX_REBUILDING` meanwhile, and vector search scores the documents directly:
+Without an index, the candidates are every document in the queried collection (or collection group, or subtree). **Nothing is indexed unless you declare it** with `indexedFields` in the bundle you send to `rules_manage({ action: "apply" })` (existing documents are backfilled in the background, in batches; a small database is done when `rules_manage` returns, a large one shortly after). Until it is done, queries scan instead; a query over either limit that the new index will serve, and full-text search, fail with the retryable `INDEX_REBUILDING` meanwhile, and vector search scores the documents directly:
 
 ```json
 {
@@ -159,7 +159,7 @@ Without an index, the candidates are every document in the queried collection (o
 - An equality filter on a declared field (`status: "open"` or `status: { $eq: "open" }`, at the top level or inside `$and`) then reads only the matching documents. Equality on `id` always reads just that document.
 - The index must cover **every** document the query could match: `tasks/{taskId}` serves queries on `tasks`, and `users/{userId}/notes/{noteId}` serves every user's `notes`. Collection-group queries are served only by `{document=**}`; recursive subtree queries are never index-served.
 - Range filters (`$gt`, …), `$in`, `$contains`, `$or` branches and `orderBy` never use these indexes.
-- `rules_plan` rejects field paths with empty or `$`-prefixed segments, system fields such as `id` or `createdAt`, and fields that are also `vectorFields`.
+- `rules_inspect(plan)` rejects field paths with empty or `$`-prefixed segments, system fields such as `id` or `createdAt`, and fields that are also `vectorFields`.
 
 `explain: true` returns `{ indexUsed, rowsScanned, scanLimit, bytesScanned, scanLimitBytes, rulesChecked, opsCharged }`. When a query hits a limit, its error says which (`reason`: `documents` or `bytes`) and how to fix it:
 
@@ -182,7 +182,7 @@ Add `suggestedIndexedFields` to your bundle's `indexedFields` and re-apply it; w
 
 ## Opt-In Full-Text & Vector Search
 
-Equality indexes are declared with `indexedFields` (above). You can also opt specific fields into **full-text search** and **vector similarity search** for any document path with `fullTextFields` and `vectorFields` in the bundle you send to `rules_apply` (existing records are backfilled automatically):
+Equality indexes are declared with `indexedFields` (above). You can also opt specific fields into **full-text search** and **vector similarity search** for any document path with `fullTextFields` and `vectorFields` in the bundle you send to `rules_manage({ action: "apply" })` (existing records are backfilled automatically):
 
 ```json
 {
@@ -201,7 +201,7 @@ Equality indexes are declared with `indexedFields` (above). You can also opt spe
 
 Search queries follow the same Security Rules as every other query: every document a search matches must satisfy `allow list`, so combine `search`/`vector` with a `where` filter that your rules require.
 
-> **Encryption:** every database is encrypted ([encryption](/docs/encryption)): document data is encrypted, equality indexes store keyed hashes instead of values, and vector search works on encrypted vectors. The one exception is full-text search: a full-text index stores the text of its fields in plaintext, so every `fullTextFields` entry must explicitly allowlist its fields with `"unencrypted": true` (their text is then readable to anyone who can read the database's storage). `rules_apply` refuses an entry without the marker (`INVALID_RULES`, saying what to add), and a `search` naming a field no entry declares fails with `INVALID_QUERY` and a hint, rather than return partial results. Document ids, paths, collection names and declared field names stay readable, so keep personal data out of them. [Full details](/docs/encryption#full-text-search-only-allowlisted-fields).
+> **Encryption:** every database is encrypted ([encryption](/docs/encryption)): document data is encrypted, equality indexes store keyed hashes instead of values, and vector search works on encrypted vectors. The one exception is full-text search: a full-text index stores the text of its fields in plaintext, so every `fullTextFields` entry must explicitly allowlist its fields with `"unencrypted": true` (their text is then readable to anyone who can read the database's storage). `rules_manage(apply)` refuses an entry without the marker (`INVALID_RULES`, saying what to add), and a `search` naming a field no entry declares fails with `INVALID_QUERY` and a hint, rather than return partial results. Document ids, paths, collection names and declared field names stay readable, so keep personal data out of them. [Full details](/docs/encryption#full-text-search-only-allowlisted-fields).
 
 ### Full-Text Search (BM25 Ranking)
 

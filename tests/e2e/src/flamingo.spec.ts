@@ -151,17 +151,17 @@ history.pushState({}, "", "./board?view=open");
     const turn1 = await agent.submitTurn(
       "Create a Flamingo database, deploy a live tasks web app to flamingo:pages, and seed an initial open task.",
       [
-        // Step 1: database_create
+        // Step 1: database_manage(create)
         fauxAssistantMessage(
           [
             fauxToolCall("flamingo_mcp", {
-              tool: "database_create",
-              arguments: { name: "pi-live-app" },
+              tool: "database_manage",
+              arguments: { action: "create", name: "pi-live-app" },
             }),
           ],
           { stopReason: "toolUse" },
         ),
-        // Step 2: dynamically inspect created databaseId -> rules_apply + assets_upload
+        // Step 2: dynamically inspect created databaseId -> rules_manage + apis_manage + assets_write
         (ctx) => {
           const lastToolMsg = [...ctx.messages].reverse().find((m) => m.role === "toolResult");
           const textBlock = lastToolMsg?.content.find((c) => c.type === "text");
@@ -172,8 +172,9 @@ history.pushState({}, "", "./board?view=open");
           return fauxAssistantMessage(
             [
               fauxToolCall("flamingo_mcp", {
-                tool: "rules_apply",
+                tool: "rules_manage",
                 arguments: {
+                  action: "apply",
                   databaseId,
                   bundle: {
                     rules: `function isOrgMember() {
@@ -197,8 +198,9 @@ match /flamingo:apis/{api} {
                 },
               }),
               fauxToolCall("flamingo_mcp", {
-                tool: "apis_install",
+                tool: "apis_manage",
                 arguments: {
+                  action: "install",
                   databaseId,
                   id: "echo",
                   api: {
@@ -210,8 +212,9 @@ match /flamingo:apis/{api} {
                 },
               }),
               fauxToolCall("flamingo_mcp", {
-                tool: "apis_install",
+                tool: "apis_manage",
                 arguments: {
+                  action: "install",
                   databaseId,
                   id: "gh",
                   api: {
@@ -221,8 +224,9 @@ match /flamingo:apis/{api} {
                 },
               }),
               fauxToolCall("flamingo_mcp", {
-                tool: "assets_upload",
+                tool: "assets_write",
                 arguments: {
+                  action: "upload",
                   databaseId,
                   filename: "app.js",
                   mimeType: "application/javascript; charset=utf-8",
@@ -367,13 +371,14 @@ match /flamingo:apis/{api} {
       "Built by Pi Durable",
     ]);
 
-    // 8. Agent patches app.js in place via `assets_edit` and Chromium sees the updated status label
+    // 8. Agent patches app.js in place via `assets_write(edit)` and Chromium sees the updated status label
     const turnEdit = await agent.submitTurn("Update connected label in app.js.", [
       fauxAssistantMessage(
         [
           fauxToolCall("flamingo_mcp", {
-            tool: "assets_edit",
+            tool: "assets_write",
             arguments: {
+              action: "edit",
               databaseId,
               path: "flamingo:pages/pg_app_js",
               field: "asset",
@@ -398,8 +403,8 @@ match /flamingo:apis/{api} {
       fauxAssistantMessage(
         [
           fauxToolCall("flamingo_mcp", {
-            tool: "usage_report",
-            arguments: { databaseId },
+            tool: "org_inspect",
+            arguments: { section: "usage", databaseId },
           }),
         ],
         { stopReason: "toolUse" },

@@ -24,11 +24,46 @@ import {
   VectorSearchSchema,
 } from "@flamingo/protocol";
 import { assertCanManageEncryption } from "./backend.ts";
-import { defineCommand } from "./command.ts";
+import { assertScopes, defineCommand } from "./command.ts";
 
 const databaseId = z.string().min(1);
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true } as const;
+
+const API_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+const AuditFilterShape = {
+  action: AuditLogQuerySchema.shape.action,
+  resourceType: AuditLogQuerySchema.shape.resourceType,
+  resourceId: AuditLogQuerySchema.shape.resourceId,
+  actorId: AuditLogQuerySchema.shape.actorId,
+  since: AuditLogQuerySchema.shape.since,
+  until: AuditLogQuerySchema.shape.until,
+  limit: AuditLogQuerySchema.shape.limit.unwrap().optional(),
+  cursor: AuditLogQuerySchema.shape.cursor,
+};
+
+function peekStringField(rawInput: unknown, field: string): string | undefined {
+  if (rawInput !== null && typeof rawInput === "object" && !Array.isArray(rawInput)) {
+    const value = (rawInput as Record<string, unknown>)[field];
+    if (typeof value === "string") return value;
+  }
+  return undefined;
+}
+
+function forwardIssues(
+  result: { success: false; error: z.ZodError },
+  ctx: z.RefinementCtx,
+  prefix: readonly (string | number)[] = [],
+): void {
+  for (const issue of result.error.issues) {
+    ctx.addIssue({
+      code: "custom",
+      path: [...prefix, ...issue.path],
+      message: issue.message,
+    });
+  }
+}
 
 /** When a mutation writes to `flamingo:pages`, pick an HTML route to suggest for `pages_preview`. */
 function suggestedPreviewRoute(operations: readonly z.output<typeof BatchOperationSchema>[]): string | null {
@@ -53,455 +88,540 @@ function suggestedPreviewRoute(operations: readonly z.output<typeof BatchOperati
 /** Every Flamingo command, in the order entrypoints list them. */
 export const FLAMINGO_COMMANDS = [
   defineCommand({
-    name: "org_overview",
-    title: "Org Overview",
-    description:
-      "Return compact summary of accessible databases, shared folders, active quotas, registered agents, and IdPs for the active organization. Call this first to discover database and folder IDs.",
-    requiredScopes: ["org:read"],
-    input: z.object({}),
-    annotations: READ_ONLY,
-    run: (backend, auth) => backend.orgOverview(auth),
-  }),
-
-  defineCommand({
-    name: "org_audit_log",
-    title: "Organization Audit Log",
-    description:
-      "Query the immutable organization audit log (newest first): database create/rename/move/delete, folder create/rename/delete, template sharing, theme updates, API keys, and agent registrations, with actor/agent attribution and cursor pagination.",
-    requiredScopes: ["org:read"],
-    input: AuditLogQuerySchema,
-    annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.orgAuditLog(auth, input),
-  }),
-
-  defineCommand({
-    name: "org_theme_get",
-    title: "Get Organization Page Theme",
-    description:
-      "Return the effective styling for hosted pages (`flamingo:pages`) in this organization: resolved `:root` CSS variables (Flamingo defaults merged with any org overrides), appearance, fonts URL, stylesheets, org design guidelines, and page layout/theme guidance (keep `html`, `body`, and outer wrappers transparent so pages fit custom org styles). Call this before authoring hosted pages.",
-    requiredScopes: ["org:read"],
-    input: z.object({}),
-    annotations: READ_ONLY,
-    run: (backend, auth) => backend.orgThemeGet(auth),
-  }),
-
-  defineCommand({
-    name: "org_theme_set",
-    title: "Set Organization Page Theme",
-    description:
-      "Customize styling for all hosted pages (`flamingo:pages`) in this organization (appearance, `:root` color overrides, fonts/googleFonts, radius, `/npm/<pkg>@<ver>/<file>.css` token stylesheets, optional customCss, and agent guidelines), or pass `theme: null` to reset to native Flamingo styling. Requires the organization `admin` role.",
-    requiredScopes: ["org:manage"],
-    input: z.object({
-      theme: OrgThemeInputSchema.nullable(),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => backend.orgThemeSet(auth, input),
-  }),
-
-  defineCommand({
-    name: "org_encryption_get",
-    title: "Get Organization Encryption Key",
-    description:
-      "Show which key wraps the data keys of this organization's databases (every database's data is encrypted under its own data key): `provider` 'platform' (Flamingo-managed, the default) or 'aws-kms' (your own AWS KMS key: `keyRef`, `roleArn`, `region`, `audience`), its `status` ('rewrapping' while databases move to it, with `rewrap.pending`; 'encrypting' while databases created before every database was encrypted re-encrypt the data they stored in plaintext, with `dataEncryption.pending` and each database's `remainingRows`, counting each file still to re-encrypt as one), `lastVerifiedAt` and `lastError`. `trust` holds the values for your IAM role's trust policy (`issuer` = Flamingo's OIDC issuer, `subject` = `org:<orgId>`, `audience`), available before you set a key. Never returns key material.",
-    requiredScopes: ["org:read"],
-    input: z.object({}),
-    annotations: READ_ONLY,
-    run: (backend, auth) => backend.orgEncryptionGet(auth),
-  }),
-
-  defineCommand({
-    name: "org_encryption_set",
-    title: "Set Organization Encryption Key",
-    description:
-      "Protect this organization's databases with your own AWS KMS key (customer-managed key): pass `keyArn` (a key ARN, not an alias), `roleArn` (an IAM role trusting Flamingo's OIDC issuer for subject `org:<orgId>`; see org_encryption_get `trust`), optional `audience` (default 'sts.amazonaws.com'). Flamingo first proves the setup works with an encrypt + decrypt round trip through the key and saves nothing if it fails (ENCRYPTION_KEY_ACCESS_DENIED / ENCRYPTION_KEY_UNAVAILABLE explain why). Then every database's data key is rewrapped by the new key in the background (the data, always encrypted under the data key, is not re-encrypted). Requires the organization `admin` role. Setup steps: docs `encryption`.",
-    requiredScopes: ["org:manage"],
-    authorize: assertCanManageEncryption,
-    input: OrgEncryptionSetInputSchema,
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    run: (backend, auth, input) => backend.orgEncryptionSet(auth, input),
-  }),
-
-  defineCommand({
-    name: "org_encryption_remove",
-    title: "Remove Organization Encryption Key",
-    description:
-      "Stop using your own KMS key: every database's data key is rewrapped by Flamingo's platform key in the background, and its data stays encrypted (the old key must stay usable until org_encryption_get shows `status: 'active'`). Requires the organization `admin` role.",
-    requiredScopes: ["org:manage"],
-    authorize: assertCanManageEncryption,
-    input: z.object({}),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth) => backend.orgEncryptionRemove(auth),
-  }),
-
-  defineCommand({
-    name: "templates_list",
-    title: "List Templates",
-    description:
-      "Templates you can instantiate with database_create({ template }): your organization's templates plus featured public ones. Each has `orgId`, `databaseId`, `title`, `description`, `visibility`.",
-    requiredScopes: ["org:read"],
-    input: z.object({}),
-    annotations: READ_ONLY,
-    run: (backend, auth) => backend.templatesList(auth),
-  }),
-
-  defineCommand({
-    name: "database_create",
-    title: "Create Database",
-    description:
-      "Provision a new isolated database in the organization. Pass `template` (a template slug such as `agent-board`, or `<orgId>/<databaseId>` from templates_list) to copy that template's rules, settings, documents and assets into it; `name` then defaults to the template's title. Pass `folderId` to place the database directly in a shared folder from org_overview. Pass `extensions` (e.g. `[\"comments\"]` or release tarball URLs) to mount site extensions on creation. Pass your own `id` to make retries safe: an existing `id` returns that database unchanged.",
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      name: z.string().min(1).max(64).optional(),
-      id: z.string().min(1).max(64).optional(),
-      template: z.string().min(1).optional(),
-      folderId: z.string().min(1).optional(),
-      extensions: z.array(z.string().min(1)).optional(),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    run: (backend, auth, input) => backend.databaseCreate(auth, input),
-  }),
-
-  defineCommand({
-    name: "database_clone",
-    title: "Clone Database",
-    description:
-      "Copy a database you own/develop into a new database in the same organization that you own: its Security Rules and index settings, documents, files ($asset), and installed extensions. Secrets (re-enter them with secrets_request) and $identity values are bound to the source and are not copied, nor are its roles, sessions, checkpoints or audit log. `name` defaults to '<source name> (copy)' and `folderId` to the source's folder (null = Unfiled). Pass your own `id` to make retries safe: an existing `id` returns that database unchanged.",
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      databaseId,
-      name: DatabaseNameSchema.optional(),
-      id: z.string().min(1).max(64).optional(),
-      folderId: z.string().min(1).nullable().optional(),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    run: (backend, auth, input) => backend.databaseClone(auth, input),
-  }),
-
-  defineCommand({
-    name: "database_rename",
-    title: "Rename Database",
-    description: "Rename a database in the organization (1–64 characters).",
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      databaseId,
-      name: DatabaseNameSchema,
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => backend.databaseRename(auth, input),
-  }),
-
-  defineCommand({
-    name: "database_summary",
-    title: "Summarize Database Contents",
-    description:
-      "Inspect a database's metadata and contents at a glance: name, folder, collections with document counts and last-updated timestamps, hosted page routes, installed API IDs, asset count/bytes, rules version, extensions, and template status. Useful when organizing or auditing databases.",
-    requiredScopes: ["org:read"],
-    input: z.object({
-      databaseId,
-    }),
-    annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.databaseSummary(auth, input),
-  }),
-
-  defineCommand({
-    name: "database_audit_log",
-    title: "Database Audit Log",
-    description:
-      "Query a database's sharded control-plane audit log (newest first): database create/rename/move, template changes, Security Rules applies, extensions, role changes, PITR checkpoints/rollbacks, hosted page publishes/deletes (`flamingo:pages`), and installed API changes (`flamingo:apis`). Excludes ordinary data-plane record CRUD.",
-    requiredScopes: ["org:read"],
-    input: AuditLogQuerySchema.extend({
-      databaseId,
-    }),
-    annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.databaseAuditLog(auth, input),
-  }),
-
-  defineCommand({
-    name: "logs_query",
-    title: "Query Database Logs",
-    description:
-      "Read a database's log, newest first: console output and uncaught errors of its hosted pages (`source: 'page'`, as viewers use the site), calls against it that failed (`'request'`: rule denials, invalid queries, quota, version conflicts — from MCP, RPC, HTTP and pages), and outside API calls that were refused or failed upstream (`'api'`). Filter by `minLevel`, `sources`, `search` text and `since`; page back with `beforeSeq: previous.nextBeforeSeq`. Owners/developers only. Kept 7 days (newest 10,000 entries).",
-    requiredScopes: ["data:read"],
-    input: LogsQuerySchema.extend({ databaseId }),
-    annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.logsQuery(auth, input),
-  }),
-
-  defineCommand({
-    name: "logs_watch",
-    title: "Follow Database Logs",
-    description:
-      "Long-poll a database's log (see logs_query): returns entries after `afterSeq` (oldest first), waiting up to `timeoutMs` (default 15000, max 30000) for the first matching one. Pass `afterSeq: previous.lastSeq` on each next call to follow the log without gaps; omit it to wait for new entries only. Filter by `minLevel` and `sources`. Owners/developers only.",
-    requiredScopes: ["data:read"],
-    input: LogsWatchSchema.extend({ databaseId }),
-    annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.logsWatch(auth, input),
-  }),
-
-  defineCommand({
-    name: "database_move",
-    title: "Move Database(s) to Folder",
-    description:
-      "Assign one database (`databaseId`) or multiple databases (`databaseIds`, up to 100) to a shared organization folder (`folderId`), or pass `folderId: null` (or omit it) to move back to Unfiled.",
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      databaseId: z.string().min(1).optional(),
-      databaseIds: z.array(z.string().min(1)).min(1).max(100).optional(),
-      folderId: z.string().nullable().optional(),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: async (backend, auth, input): Promise<unknown> => {
-      const normalized = typeof input.folderId === "string" ? input.folderId.trim() || null : null;
-      if (input.databaseIds && input.databaseIds.length > 0) {
-        return backend.databaseMoveMany(auth, {
-          databaseIds: input.databaseIds,
-          folderId: normalized,
-        });
+    name: "org_inspect",
+    title: "Inspect Organization",
+    description: [
+      "Read organization-level information (choose `section`, default `'overview'`):",
+      "`overview` — compact summary of accessible databases, shared folders, active quotas, registered agents, and IdPs (call this first to discover database/folder IDs);",
+      "`theme` — resolved `:root` CSS variables, appearance, fonts, stylesheets, org design guidelines, and hosted-page layout rules (call before authoring `flamingo:pages`);",
+      "`encryption` — active key provider (`platform` or `aws-kms`), rewrap/encryption status, and IAM role `trust` values (`issuer`, `subject`, `audience`);",
+      "`templates` — org and featured public templates you can pass to `database_manage({ action: 'create', template })`;",
+      "`audit_log` — immutable organization audit log (newest first, supports `action`, `resourceType`, `resourceId`, `actorId`, `since`, `until`, `limit`, `cursor`);",
+      "`usage` — operation accounting (`op.read`/`write`/`delete`, `rt.event`, `asset`, `mcp`) and remaining org quotas (optional `databaseId`; requires `billing:read`).",
+    ].join(" "),
+    requiredScopes: [["org:read", "billing:read"]],
+    authorize: async (_backend, auth, rawInput) => {
+      const section = peekStringField(rawInput, "section") ?? "overview";
+      if (section === "usage") {
+        assertScopes(auth, "org_inspect", ["billing:read"]);
+      } else if (
+        section === "overview" ||
+        section === "theme" ||
+        section === "encryption" ||
+        section === "templates" ||
+        section === "audit_log"
+      ) {
+        assertScopes(auth, "org_inspect", ["org:read"]);
       }
-      if (!input.databaseId) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          "Provide either 'databaseId' or 'databaseIds' to move databases.",
-        );
+    },
+    input: z.object({
+      section: z
+        .enum(["overview", "theme", "encryption", "templates", "audit_log", "usage"])
+        .default("overview")
+        .describe("Which organization section to read (default 'overview')."),
+      databaseId: z.string().min(1).optional().describe("Optional database filter when section='usage'."),
+      ...AuditFilterShape,
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input): Promise<unknown> => {
+      switch (input.section) {
+        case "overview":
+          return backend.orgOverview(auth);
+        case "theme":
+          return backend.orgThemeGet(auth);
+        case "encryption":
+          return backend.orgEncryptionGet(auth);
+        case "templates":
+          return backend.templatesList(auth);
+        case "audit_log":
+          return backend.orgAuditLog(auth, {
+            ...(input.action !== undefined ? { action: input.action } : {}),
+            ...(input.resourceType !== undefined ? { resourceType: input.resourceType } : {}),
+            ...(input.resourceId !== undefined ? { resourceId: input.resourceId } : {}),
+            ...(input.actorId !== undefined ? { actorId: input.actorId } : {}),
+            ...(input.since !== undefined ? { since: input.since } : {}),
+            ...(input.until !== undefined ? { until: input.until } : {}),
+            limit: input.limit ?? 50,
+            ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
+          });
+        case "usage":
+          return backend.usageReport(auth, input.databaseId ? { databaseId: input.databaseId } : {});
       }
-      return backend.databaseMove(auth, { databaseId: input.databaseId, folderId: normalized });
     },
   }),
 
   defineCommand({
-    name: "folders_create",
-    title: "Create Database Folder",
-    description:
-      "Create a shared organization folder for grouping databases (one-level hierarchy; names are unique case-insensitively within the org).",
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      name: DatabaseFolderNameSchema,
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    run: (backend, auth, input) => backend.folderCreate(auth, { name: input.name }),
+    name: "org_manage",
+    title: "Manage Organization Settings",
+    description: [
+      "Update organization-level settings (requires organization `admin` role and `org:manage` scope):",
+      "`action: 'set_theme'` — set hosted-page styling (`theme`: appearance, `:root` overrides, fonts, stylesheets, customCss, guidelines) or pass `theme: null` to reset to Flamingo defaults;",
+      "`action: 'set_encryption'` — protect all databases with your own AWS KMS key (`provider: 'aws-kms'`, `keyArn` key ARN not alias, `roleArn` trusting `org_inspect({ section: 'encryption' }).trust`, optional `region`/`audience`); verified with a round trip before saving and rewraps database keys in the background;",
+      "`action: 'remove_encryption'` — return to Flamingo's platform key (rewraps database keys in the background; keep old KMS key usable until `status: 'active'`).",
+    ].join(" "),
+    requiredScopes: ["org:manage"],
+    authorize: async (backend, auth, rawInput) => {
+      const action = peekStringField(rawInput, "action");
+      if (action === "set_encryption" || action === "remove_encryption") {
+        await assertCanManageEncryption(backend, auth);
+      } else {
+        await backend.assertOrgAdmin(auth, "manage organization settings");
+      }
+    },
+    input: z
+      .object({
+        action: z
+          .enum(["set_theme", "set_encryption", "remove_encryption"])
+          .describe("Organization setting operation to perform."),
+        theme: OrgThemeInputSchema.nullable()
+          .optional()
+          .describe("For action='set_theme': theme configuration object, or null to reset to defaults."),
+        provider: z
+          .literal("aws-kms")
+          .optional()
+          .describe("For action='set_encryption': key provider ('aws-kms')."),
+        keyArn: z
+          .string()
+          .optional()
+          .describe("For action='set_encryption': AWS KMS key ARN (not an alias)."),
+        roleArn: z
+          .string()
+          .optional()
+          .describe("For action='set_encryption': IAM role ARN trusting Flamingo's OIDC issuer."),
+        region: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("For action='set_encryption': optional AWS region matching keyArn."),
+        audience: z
+          .string()
+          .min(1)
+          .max(256)
+          .optional()
+          .describe("For action='set_encryption': optional OIDC audience (default 'sts.amazonaws.com')."),
+      })
+      .superRefine((input, ctx) => {
+        if (input.action === "set_theme" && input.theme === undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["theme"],
+            message: "Provide 'theme' (object, or null to reset to Flamingo defaults).",
+          });
+        }
+        if (input.action === "set_encryption") {
+          const parsed = OrgEncryptionSetInputSchema.safeParse({
+            provider: input.provider ?? "aws-kms",
+            keyArn: input.keyArn,
+            roleArn: input.roleArn,
+            ...(input.region !== undefined ? { region: input.region } : {}),
+            ...(input.audience !== undefined ? { audience: input.audience } : {}),
+          });
+          if (!parsed.success) forwardIssues(parsed, ctx);
+        }
+      }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    run: (backend, auth, input): Promise<unknown> => {
+      switch (input.action) {
+        case "set_theme":
+          return backend.orgThemeSet(auth, { theme: input.theme ?? null });
+        case "set_encryption": {
+          const parsed = OrgEncryptionSetInputSchema.parse({
+            provider: input.provider ?? "aws-kms",
+            keyArn: input.keyArn,
+            roleArn: input.roleArn,
+            ...(input.region !== undefined ? { region: input.region } : {}),
+            ...(input.audience !== undefined ? { audience: input.audience } : {}),
+          });
+          return backend.orgEncryptionSet(auth, parsed);
+        }
+        case "remove_encryption":
+          return backend.orgEncryptionRemove(auth);
+      }
+    },
   }),
 
   defineCommand({
-    name: "folders_rename",
-    title: "Rename Database Folder",
-    description: "Rename a shared organization folder.",
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      folderId: z.string().min(1),
-      name: DatabaseFolderNameSchema,
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => backend.folderRename(auth, { folderId: input.folderId, name: input.name }),
-  }),
-
-  defineCommand({
-    name: "folders_delete",
-    title: "Delete Database Folder",
-    description:
-      "Delete a shared organization folder. Databases inside the folder are NOT deleted—they are moved back to Unfiled.",
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      folderId: z.string().min(1),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    run: (backend, auth, input) => backend.folderDelete(auth, { folderId: input.folderId }),
-  }),
-
-  defineCommand({
-    name: "extensions_list",
-    title: "List Site Extensions",
-    description:
-      "List installed site extensions (database-scoped and org-wide) along with their namespaces (`ext:<id>`), permissions, and `agentGuide` markdown, plus any featured release catalog entries. Pass `databaseId` for a database's effective extensions, or omit for org-wide extensions.",
-    requiredScopes: [["org:read", "data:read"]],
-    input: z.object({
-      databaseId: databaseId.optional(),
-    }),
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => backend.extensionsList(auth, input),
-  }),
-
-  defineCommand({
-    name: "extensions_install",
-    title: "Install Site Extension",
-    description:
-      "Install a deployable Flamingo extension artifact (`.tar.gz` release URL or featured slug such as `comments`) on a database (`scope: 'database'`) or organization-wide (`scope: 'org'`, requires org admin). Unpacks static UI assets into R2 by SHA-256 and enforces the extension's `ext:<id>` Security Rules.",
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      databaseId: databaseId.optional(),
-      scope: z.enum(["database", "org"]).optional(),
-      source: z.string().min(1).describe("Featured extension slug (e.g. 'comments') or https:// .tar.gz release URL"),
-      sha256: z.string().min(16).max(128).optional().describe("Optional expected SHA-256 hex digest of the tarball"),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => backend.extensionsInstall(auth, input),
-  }),
-
-  defineCommand({
-    name: "extensions_remove",
-    title: "Remove Site Extension",
-    description: "Uninstall a site extension by ID from a database or organization.",
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      databaseId: databaseId.optional(),
-      scope: z.enum(["database", "org"]).optional(),
-      extensionId: z.string().min(1),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => backend.extensionsRemove(auth, input),
-  }),
-
-  defineCommand({
-    name: "database_template_set",
-    title: "Share Database as Template",
-    description:
-      "Mark a database you own/develop as a template for your organization (or pass `template: null` to stop sharing it). Members can then create copies with database_create({ template }). Sharing a database whose data key the organization's own KMS key wraps returns a `notice`: copies receive its contents decrypted and encrypt them under their own keys (a public template's copies in other organizations under keys outside your key's control).",
-    requiredScopes: ["db:manage"],
+    name: "database_inspect",
+    title: "Inspect Database",
+    description: [
+      "Read a database's metadata or control-plane audit log (choose `section`, default `'summary'`):",
+      "`summary` — name, folder, collections with document counts and timestamps, hosted page routes, installed API IDs, asset count/bytes, rules version, extensions, and template status;",
+      "`audit_log` — sharded control-plane audit log (newest first: create/rename/move, templates, rules, extensions, roles, checkpoints/rollbacks, hosted page publishes, API changes; excludes ordinary record CRUD).",
+    ].join(" "),
+    requiredScopes: ["org:read"],
     input: z.object({
       databaseId,
-      template: z
-        .object({ title: z.string().min(1).max(120), description: z.string().max(2000).optional() })
-        .nullable(),
+      section: z
+        .enum(["summary", "audit_log"])
+        .default("summary")
+        .describe("Which database view to inspect (default 'summary')."),
+      ...AuditFilterShape,
     }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => backend.databaseTemplateSet(auth, input),
+    annotations: READ_ONLY,
+    run: (backend, auth, input): Promise<unknown> => {
+      if (input.section === "audit_log") {
+        return backend.databaseAuditLog(auth, {
+          databaseId: input.databaseId,
+          ...(input.action !== undefined ? { action: input.action } : {}),
+          ...(input.resourceType !== undefined ? { resourceType: input.resourceType } : {}),
+          ...(input.resourceId !== undefined ? { resourceId: input.resourceId } : {}),
+          ...(input.actorId !== undefined ? { actorId: input.actorId } : {}),
+          ...(input.since !== undefined ? { since: input.since } : {}),
+          ...(input.until !== undefined ? { until: input.until } : {}),
+          limit: input.limit ?? 50,
+          ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
+        });
+      }
+      return backend.databaseSummary(auth, { databaseId: input.databaseId });
+    },
   }),
 
   defineCommand({
-    name: "database_delete",
-    title: "Delete Database",
-    description:
-      "Permanently delete a database and schedule R2 asset cleanup. Requires confirmDatabaseId matching databaseId.",
+    name: "database_manage",
+    title: "Manage Databases & Folders",
+    description: [
+      "Create, clone, update, delete, checkpoint/rollback databases, or manage shared organization folders (`db:manage`):",
+      "`create` — provision a new isolated database (optional `name`, client `id` for idempotent retries, `template` slug or `<orgId>/<databaseId>`, `folderId`, `extensions`);",
+      "`clone` — copy a database you own/develop (`databaseId`, optional `name`, `id`, `folderId`; omits secrets, `$identity`, roles, sessions, checkpoints, audit log);",
+      "`update` — rename (`name`), move to/out of a folder (`folderId` or `null`, supports single `databaseId` or bulk `databaseIds` up to 100), and/or share/unshare as an org template (`template: { title, description? } | null`);",
+      "`delete` — permanently delete a database and schedule R2 cleanup (requires `databaseId` and matching `confirmDatabaseId`);",
+      "`checkpoint` — capture a SQLite PITR bookmark before risky writes or rule updates (`databaseId`, optional `label`);",
+      `\`rollback\` — restore a database to a checkpoint taken within ${RESTORE_WINDOW_DAYS} days (\`databaseId\`, \`checkpointId\`; files are retained across the ${RESTORE_WINDOW_DAYS}-day window);`,
+      "`folder_create` / `folder_rename` / `folder_delete` — create (`name`), rename (`folderId`, `name`), or delete (`folderId`; moves databases back to Unfiled) a shared organization folder.",
+    ].join(" "),
     requiredScopes: ["db:manage"],
-    input: z.object({
-      databaseId,
-      confirmDatabaseId: z.string().min(1),
-    }),
+    input: z
+      .object({
+        action: z
+          .enum([
+            "create",
+            "clone",
+            "update",
+            "delete",
+            "checkpoint",
+            "rollback",
+            "folder_create",
+            "folder_rename",
+            "folder_delete",
+          ])
+          .describe("Database or folder lifecycle action to perform."),
+        databaseId: z.string().min(1).optional().describe("Target database ID (required for clone, update, delete, checkpoint, rollback)."),
+        databaseIds: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("For action='update': move up to 100 databases to folderId at once."),
+        name: z.string().min(1).max(64).optional().describe("Database name (1–64 chars) or folder name."),
+        id: z.string().min(1).max(64).optional().describe("For create/clone: caller-chosen database ID for safe retries."),
+        template: z
+          .union([
+            z.string().min(1),
+            z.object({ title: z.string().min(1).max(120), description: z.string().max(2000).optional() }),
+            z.null(),
+          ])
+          .optional()
+          .describe("For create: template slug or '<orgId>/<databaseId>'. For update: { title, description? } to share as a template, or null to unshare."),
+        folderId: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("Shared folder ID (null or empty string unfiles on update/clone; required for folder_rename/folder_delete)."),
+        extensions: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("For create: site extensions to mount (e.g. ['comments'] or release tarball URLs)."),
+        confirmDatabaseId: z.string().min(1).optional().describe("For delete: must match databaseId."),
+        label: z.string().max(128).optional().describe("For checkpoint: optional human-readable label."),
+        checkpointId: z.string().min(1).optional().describe("For rollback: checkpoint bookmark ID (chk_...)."),
+      })
+      .superRefine((input, ctx) => {
+        switch (input.action) {
+          case "create": {
+            if (input.template !== undefined && typeof input.template !== "string") {
+              ctx.addIssue({ code: "custom", path: ["template"], message: "For action='create', template must be a template slug or '<orgId>/<databaseId>' string." });
+            }
+            if (input.folderId === null) {
+              ctx.addIssue({ code: "custom", path: ["folderId"], message: "Omit folderId instead of passing null when creating a database." });
+            }
+            break;
+          }
+          case "clone": {
+            if (!input.databaseId) {
+              ctx.addIssue({ code: "custom", path: ["databaseId"], message: "databaseId is required for action='clone'." });
+            }
+            if (input.name !== undefined) {
+              const r = DatabaseNameSchema.safeParse(input.name);
+              if (!r.success) forwardIssues(r, ctx, ["name"]);
+            }
+            break;
+          }
+          case "update": {
+            const hasName = input.name !== undefined;
+            const hasFolder = input.folderId !== undefined;
+            const hasTemplate = input.template !== undefined;
+            if (!hasName && !hasFolder && !hasTemplate) {
+              ctx.addIssue({
+                code: "custom",
+                path: [],
+                message: "For action='update', provide at least one of 'name', 'folderId', or 'template'.",
+              });
+            }
+            if (input.databaseIds && input.databaseIds.length > 0) {
+              if (hasName || hasTemplate) {
+                ctx.addIssue({
+                  code: "custom",
+                  path: ["databaseIds"],
+                  message: "Bulk 'databaseIds' updates only support moving databases with 'folderId'.",
+                });
+              }
+            } else if (!input.databaseId) {
+              ctx.addIssue({
+                code: "custom",
+                path: ["databaseId"],
+                message: "Provide 'databaseId' (or 'databaseIds' for a bulk folder move) for action='update'.",
+              });
+            }
+            if (hasName) {
+              const r = DatabaseNameSchema.safeParse(input.name);
+              if (!r.success) forwardIssues(r, ctx, ["name"]);
+            }
+            if (hasTemplate && typeof input.template === "string") {
+              ctx.addIssue({
+                code: "custom",
+                path: ["template"],
+                message: "For action='update', template must be { title, description? } or null.",
+              });
+            }
+            break;
+          }
+          case "delete": {
+            if (!input.databaseId) ctx.addIssue({ code: "custom", path: ["databaseId"], message: "databaseId is required for action='delete'." });
+            if (!input.confirmDatabaseId) ctx.addIssue({ code: "custom", path: ["confirmDatabaseId"], message: "confirmDatabaseId is required for action='delete'." });
+            break;
+          }
+          case "checkpoint": {
+            if (!input.databaseId) ctx.addIssue({ code: "custom", path: ["databaseId"], message: "databaseId is required for action='checkpoint'." });
+            break;
+          }
+          case "rollback": {
+            if (!input.databaseId) ctx.addIssue({ code: "custom", path: ["databaseId"], message: "databaseId is required for action='rollback'." });
+            if (!input.checkpointId) ctx.addIssue({ code: "custom", path: ["checkpointId"], message: "checkpointId is required for action='rollback'." });
+            break;
+          }
+          case "folder_create": {
+            const r = DatabaseFolderNameSchema.safeParse(input.name);
+            if (!r.success) forwardIssues(r, ctx, ["name"]);
+            break;
+          }
+          case "folder_rename": {
+            if (!input.folderId?.trim()) ctx.addIssue({ code: "custom", path: ["folderId"], message: "folderId is required for action='folder_rename'." });
+            const r = DatabaseFolderNameSchema.safeParse(input.name);
+            if (!r.success) forwardIssues(r, ctx, ["name"]);
+            break;
+          }
+          case "folder_delete": {
+            if (!input.folderId?.trim()) ctx.addIssue({ code: "custom", path: ["folderId"], message: "folderId is required for action='folder_delete'." });
+            break;
+          }
+        }
+      }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
-    run: (backend, auth, input) => backend.databaseDelete(auth, input),
+    run: async (backend, auth, input): Promise<unknown> => {
+      switch (input.action) {
+        case "create":
+          return backend.databaseCreate(auth, {
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.id !== undefined ? { id: input.id } : {}),
+            ...(typeof input.template === "string" ? { template: input.template } : {}),
+            ...(typeof input.folderId === "string" && input.folderId.trim() ? { folderId: input.folderId } : {}),
+            ...(input.extensions !== undefined ? { extensions: input.extensions } : {}),
+          });
+        case "clone":
+          return backend.databaseClone(auth, {
+            databaseId: input.databaseId!,
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.id !== undefined ? { id: input.id } : {}),
+            ...(input.folderId !== undefined ? { folderId: input.folderId } : {}),
+          });
+        case "update": {
+          const normalizedFolder =
+            input.folderId === undefined
+              ? undefined
+              : typeof input.folderId === "string"
+                ? input.folderId.trim() || null
+                : null;
+          if (input.databaseIds && input.databaseIds.length > 0) {
+            return backend.databaseMoveMany(auth, {
+              databaseIds: input.databaseIds,
+              folderId: normalizedFolder ?? null,
+            });
+          }
+          const dbId = input.databaseId!;
+          let meta: unknown;
+          let templateResult: unknown;
+          let updatedMeta = false;
+          let updatedTemplate = false;
+          if (input.name !== undefined) {
+            meta = await backend.databaseRename(auth, { databaseId: dbId, name: input.name });
+            updatedMeta = true;
+          }
+          if (normalizedFolder !== undefined) {
+            meta = await backend.databaseMove(auth, { databaseId: dbId, folderId: normalizedFolder });
+            updatedMeta = true;
+          }
+          if (input.template !== undefined && typeof input.template !== "string") {
+            templateResult = await backend.databaseTemplateSet(auth, {
+              databaseId: dbId,
+              template: input.template,
+            });
+            updatedTemplate = true;
+          }
+          if (updatedMeta && updatedTemplate) return { database: meta, template: templateResult };
+          return updatedTemplate ? templateResult : meta;
+        }
+        case "delete":
+          return backend.databaseDelete(auth, {
+            databaseId: input.databaseId!,
+            confirmDatabaseId: input.confirmDatabaseId!,
+          });
+        case "checkpoint":
+          return backend.databaseCheckpoint(auth, {
+            databaseId: input.databaseId!,
+            ...(input.label !== undefined ? { label: input.label } : {}),
+          });
+        case "rollback":
+          return backend.databaseRollback(auth, {
+            databaseId: input.databaseId!,
+            checkpointId: input.checkpointId!,
+          });
+        case "folder_create":
+          return backend.folderCreate(auth, { name: input.name! });
+        case "folder_rename":
+          return backend.folderRename(auth, { folderId: input.folderId!, name: input.name! });
+        case "folder_delete":
+          return backend.folderDelete(auth, { folderId: input.folderId! });
+      }
+    },
   }),
 
   defineCommand({
-    name: "database_checkpoint",
-    title: "Create PITR Checkpoint",
-    description: "Capture a SQLite Point-In-Time Recovery bookmark before risky mutations or rule updates.",
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      databaseId,
-      label: z.string().max(128).optional(),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    run: (backend, auth, input) => backend.databaseCheckpoint(auth, input),
-  }),
-
-  defineCommand({
-    name: "database_rollback",
-    title: "Rollback to Checkpoint",
-    description:
-      `Restore a DatabaseDO to a previously captured PITR checkpoint bookmark, taken at most ${RESTORE_WINDOW_DAYS} days ago: its documents, rules, roles and other SQLite state. Files are not rolled back, and need not be: a file no record references any longer is kept for those ${RESTORE_WINDOW_DAYS} days, so the files restored records reference are still there. A checkpoint taken before the database's data was fully encrypted (a database created before every database was encrypted, until it has re-encrypted what it stored in plaintext) cannot be restored: it would bring its data back unencrypted, or name files deleted since.`,
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      databaseId,
-      checkpointId: z.string().min(1),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
-    run: (backend, auth, input) => backend.databaseRollback(auth, input),
-  }),
-
-  defineCommand({
-    name: "rules_get",
-    title: "Get Security Rules & Indexes",
-    description:
-      "Read the active Security Rules (source text plus its JSON AST) and field settings: composite indexes, indexedFields (equality indexes), fullTextFields, and vectorFields. `fullTextEncryption` lists the fullTextFields entries stored unencrypted for search (each marked `unencrypted: true`), and what Flamingo marked or removed itself when the database started encrypting.",
+    name: "rules_inspect",
+    title: "Inspect, Validate, Test & Audit Security Rules",
+    description: [
+      "Read-only Security Rules, index, audit, and database role inspection (`rules:read`; choose `action`, default `'get'`):",
+      "`get` — read the active Security Rules (source + JSON AST), `indexes`, `indexedFields`, `fullTextFields`, `vectorFields`, and `fullTextEncryption`;",
+      "`plan` — compile a proposed `bundle` without applying and return diagnostics with line/column (including `fullTextFields` entries missing `unencrypted: true`);",
+      "`test` — simulate `method` + `path` against active or draft `rules` with simulated `auth`, stored `resource`, and `requestData`;",
+      "`audit` — audit active rules for compile errors, overly broad writes, and empty rulesets;",
+      "`roles` — list all database-scoped roles (`request.auth.token.flamingo.roles`) granted to principals in this database.",
+    ].join(" "),
     requiredScopes: ["rules:read"],
-    input: z.object({ databaseId }),
+    input: z
+      .object({
+        databaseId,
+        action: z
+          .enum(["get", "plan", "test", "audit", "roles"])
+          .default("get")
+          .describe("Rules inspection action (default 'get')."),
+        bundle: DatabaseRulesBundleSchema.optional().describe("For action='plan': proposed Security Rules and field settings bundle."),
+        method: RulesTestInputSchema.shape.method.optional().describe("For action='test': operation method (read/get/list/write/create/update/delete/invoke)."),
+        path: RulesTestInputSchema.shape.path.optional().describe("For action='test': document path, e.g. 'users/usr_1/notes/n1'."),
+        rules: RulesTestInputSchema.shape.rules.describe("For action='test': optional draft rules source to test instead of active rules."),
+        auth: RulesTestInputSchema.shape.auth.describe("For action='test': simulated signed-in org member caller (omitted = caller)."),
+        resource: RulesTestInputSchema.shape.resource.describe("For action='test': stored document (omitted/null = does not exist)."),
+        requestData: RulesTestInputSchema.shape.requestData.describe("For action='test': incoming write data (request.resource.data)."),
+      })
+      .superRefine((input, ctx) => {
+        if (input.action === "plan" && input.bundle === undefined) {
+          ctx.addIssue({ code: "custom", path: ["bundle"], message: "bundle is required for action='plan'." });
+        }
+        if (input.action === "test") {
+          const parsed = RulesTestInputSchema.safeParse({
+            method: input.method,
+            path: input.path,
+            ...(input.rules !== undefined ? { rules: input.rules } : {}),
+            ...(input.auth !== undefined ? { auth: input.auth } : {}),
+            ...(input.resource !== undefined ? { resource: input.resource } : {}),
+            ...(input.requestData !== undefined ? { requestData: input.requestData } : {}),
+          });
+          if (!parsed.success) forwardIssues(parsed, ctx);
+        }
+      }),
     annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.rulesGet(auth, input),
+    run: (backend, auth, input): Promise<unknown> => {
+      switch (input.action) {
+        case "get":
+          return backend.rulesGet(auth, { databaseId: input.databaseId });
+        case "plan":
+          return backend.rulesPlan(auth, { databaseId: input.databaseId, bundle: input.bundle! });
+        case "test":
+          return backend.rulesTest(auth, {
+            databaseId: input.databaseId,
+            method: input.method!,
+            path: input.path!,
+            ...(input.rules !== undefined ? { rules: input.rules } : {}),
+            ...(input.auth !== undefined ? { auth: input.auth } : {}),
+            ...(input.resource !== undefined ? { resource: input.resource } : {}),
+            ...(input.requestData !== undefined ? { requestData: input.requestData } : {}),
+          });
+        case "audit":
+          return backend.securityAudit(auth, { databaseId: input.databaseId });
+        case "roles":
+          return backend.rolesList(auth, { databaseId: input.databaseId });
+      }
+    },
   }),
 
   defineCommand({
-    name: "rules_plan",
-    title: "Validate Security Rules",
-    description:
-      "Compile proposed Security Rules (source text or JSON AST) plus field settings without applying; returns diagnostics with line/column (invalid indexedFields paths included). A fullTextFields entry without `unencrypted: true` is a diagnostic (every database encrypts its data, and the full-text index stores its fields' text unencrypted), and `fullTextEncryption` names the fields the bundle would store unencrypted for search.",
-    requiredScopes: ["rules:read"],
-    input: z.object({
-      databaseId,
-      bundle: DatabaseRulesBundleSchema,
-    }),
-    annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.rulesPlan(auth, input),
-  }),
-
-  defineCommand({
-    name: "rules_test",
-    title: "Simulate Security Rules",
-    description:
-      "Evaluate the active (or a draft) Security Rules for a method + document path with a simulated signed-in organization member (`auth` omitted = caller), stored `resource`, and `requestData`; returns allow/deny with the trace of evaluated allow statements.",
-    requiredScopes: ["rules:read"],
-    input: RulesTestInputSchema.extend({ databaseId }),
-    annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.rulesTest(auth, input),
-  }),
-
-  defineCommand({
-    name: "roles_list",
-    title: "List Database Roles",
-    description:
-      "List all database-scoped roles granted to principals (users or agents) in this database. Exposed to Security Rules under `request.auth.token.flamingo.roles`.",
-    requiredScopes: ["rules:read"],
-    input: z.object({ databaseId }),
-    annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.rolesList(auth, input),
-  }),
-
-  defineCommand({
-    name: "roles_set",
-    title: "Set Database Roles",
-    description:
-      "Grant or replace database-scoped roles (e.g. `['approver']`, `['editor']`, `['developer']`, or `[]` to clear) for a principal (`usr_...` or `agt_...`) in this database.",
+    name: "rules_manage",
+    title: "Apply Security Rules & Database Roles",
+    description: [
+      "Mutate Security Rules, field index settings, or database-scoped roles (`rules:write`):",
+      "`action: 'apply'` — atomically apply a versioned `bundle` (`rules` source or JSON AST, `indexes`, `indexedFields` for equality indexes, `fullTextFields` requiring `unencrypted: true`, `vectorFields`) with optional `idempotencyKey`;",
+      "`action: 'set_roles'` — grant or replace database-scoped `roles` (e.g. `['editor']`, `['developer']`, or `[]` to revoke) for `principalId` (`usr_...` or `agt_...`).",
+    ].join(" "),
     requiredScopes: ["rules:write"],
-    input: z.object({
-      databaseId,
-      principalId: z.string().min(1).describe("Target user or agent ID (e.g. 'usr_...' or 'agt_...')."),
-      roles: z
-        .array(z.string().min(1))
-        .describe("Database-scoped roles to assign (replaces existing roles; pass [] to revoke all)."),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => backend.rolesSet(auth, input),
-  }),
-
-  defineCommand({
-    name: "security_audit",
-    title: "Security Audit",
-    description:
-      "Audit the active rules for compile errors, overly broad writes (unconditional or gated only on `request.auth != null`), and empty rulesets.",
-    requiredScopes: ["rules:read"],
-    input: z.object({ databaseId }),
-    annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.securityAudit(auth, input),
-  }),
-
-  defineCommand({
-    name: "rules_apply",
-    title: "Apply Security Rules & Indexes",
-    description:
-      "Atomically apply versioned Security Rules (source text or JSON AST) and field settings. Nothing is equality-indexed unless declared in `indexedFields` ([{ match: 'tasks/{taskId}', fields: ['status', 'address.city'] }]); existing documents are re-indexed when field settings change. Full-text search uses `fullTextFields` ([{ match, fields, unencrypted: true }]): every entry needs `unencrypted: true` (its fields are stored unencrypted for search, reported in the result's `fullTextEncryption`).",
-    requiredScopes: ["rules:write"],
-    input: z.object({
-      databaseId,
-      bundle: DatabaseRulesBundleSchema,
-      idempotencyKey: z.string().min(1).optional(),
-    }),
+    input: z
+      .object({
+        databaseId,
+        action: z.enum(["apply", "set_roles"]).describe("Rules or role write operation."),
+        bundle: DatabaseRulesBundleSchema.optional().describe("For action='apply': Security Rules and index settings bundle."),
+        idempotencyKey: z.string().min(1).optional().describe("For action='apply': idempotency key for safe retries."),
+        principalId: z.string().min(1).optional().describe("For action='set_roles': target user or agent ID ('usr_...' or 'agt_...')."),
+        roles: z.array(z.string().min(1)).optional().describe("For action='set_roles': roles to assign (replaces existing; pass [] to clear)."),
+      })
+      .superRefine((input, ctx) => {
+        if (input.action === "apply" && input.bundle === undefined) {
+          ctx.addIssue({ code: "custom", path: ["bundle"], message: "bundle is required for action='apply'." });
+        }
+        if (input.action === "set_roles") {
+          if (!input.principalId) ctx.addIssue({ code: "custom", path: ["principalId"], message: "principalId is required for action='set_roles'." });
+          if (input.roles === undefined) ctx.addIssue({ code: "custom", path: ["roles"], message: "roles is required for action='set_roles'." });
+        }
+      }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-    run: (backend, auth, input) => backend.rulesApply(auth, input),
+    run: (backend, auth, input): Promise<unknown> => {
+      if (input.action === "set_roles") {
+        return backend.rolesSet(auth, {
+          databaseId: input.databaseId,
+          principalId: input.principalId!,
+          roles: input.roles!,
+        });
+      }
+      return backend.rulesApply(auth, {
+        databaseId: input.databaseId,
+        bundle: input.bundle!,
+        ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+      });
+    },
   }),
 
   defineCommand({
     name: "records_query",
     title: "Query Records",
     description:
-      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents holding at most 16 MiB: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED (details.reason says which limit), whose details.suggestedIndexedFields is ready for rules_apply; over 16 MiB, moving large values into files also helps. `search` covers the `fullTextFields` entries' fields and fails with a hint when it names a field no entry covering the scope declares.",
+      "Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree prefix (default limit 25, max 100). A query reads at most 5000 candidate documents holding at most 16 MiB: an equality filter on an `indexedFields` field (or on `id`) narrows them, otherwise the whole scope is scanned; more fails with SCAN_LIMIT_EXCEEDED (details.reason says which limit), whose details.suggestedIndexedFields is ready for `rules_manage({ action: 'apply' })`; over 16 MiB, moving large values into files also helps. `search` covers the `fullTextFields` entries' fields and fails with a hint when it names a field no entry covering the scope declares.",
     requiredScopes: ["data:read"],
     input: z.object({
       databaseId,
@@ -579,25 +699,53 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
-    name: "sessions_manage",
-    title: "Manage Agent Sessions",
-    description: "Create, inspect, close, or add/remove 0..N human participants on a first-class AgentSession.",
-    requiredScopes: ["sessions:write"],
+    name: "logs_read",
+    title: "Read / Follow Database Logs",
+    description: [
+      "Read or long-poll a database's log (owners/developers; kept 7 days / newest 10,000 entries): hosted page console output and uncaught errors (`source: 'page'`), failed calls (`'request'`: rule denials, invalid queries, quota, version conflicts), and outside API failures (`'api'`).",
+      "`mode: 'query'` (default) — newest first; filter by `minLevel`, `sources`, `search`, `since`; page backwards with `beforeSeq: previous.nextBeforeSeq`.",
+      "`mode: 'watch'` — long-poll (oldest first) for entries after `afterSeq`, waiting up to `timeoutMs` (default 15000, max 30000); pass `afterSeq: previous.lastSeq` on subsequent calls to follow without gaps.",
+    ].join(" "),
+    requiredScopes: ["data:read"],
     input: z.object({
       databaseId,
-      action: z.enum(["create", "get", "add_participant", "remove_participant", "close"]),
-      sessionId: z.string().min(1).optional(),
-      agentId: z.string().min(1).optional(),
-      participants: z.array(z.string().min(1)).optional(),
-      participantId: z.string().min(1).optional(),
-      metadata: z.record(z.string(), z.unknown()).optional(),
+      mode: z.enum(["query", "watch"]).default("query").describe("Read mode: 'query' (newest first) or 'watch' (long-poll after afterSeq)."),
+      minLevel: LogsQuerySchema.shape.minLevel,
+      sources: LogsQuerySchema.shape.sources,
+      search: LogsQuerySchema.shape.search,
+      since: LogsQuerySchema.shape.since,
+      beforeSeq: LogsQuerySchema.shape.beforeSeq,
+      limit: LogsQuerySchema.shape.limit.unwrap().optional().describe("For mode='query': max entries (default 50, max 200)."),
+      afterSeq: LogsWatchSchema.shape.afterSeq,
+      timeoutMs: LogsWatchSchema.shape.timeoutMs.unwrap().optional().describe("For mode='watch': wait time in ms (default 15000, max 30000)."),
+      maxEntries: LogsWatchSchema.shape.maxEntries.unwrap().optional().describe("For mode='watch': max entries to return (default 100, max 200)."),
     }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => backend.sessionsManage(auth, input),
+    annotations: READ_ONLY,
+    run: (backend, auth, input): Promise<unknown> => {
+      if (input.mode === "watch") {
+        return backend.logsWatch(auth, {
+          databaseId: input.databaseId,
+          ...(input.minLevel !== undefined ? { minLevel: input.minLevel } : {}),
+          ...(input.sources !== undefined ? { sources: input.sources } : {}),
+          ...(input.afterSeq !== undefined ? { afterSeq: input.afterSeq } : {}),
+          timeoutMs: input.timeoutMs ?? 15_000,
+          maxEntries: input.maxEntries ?? 100,
+        });
+      }
+      return backend.logsQuery(auth, {
+        databaseId: input.databaseId,
+        ...(input.minLevel !== undefined ? { minLevel: input.minLevel } : {}),
+        ...(input.sources !== undefined ? { sources: input.sources } : {}),
+        ...(input.search !== undefined ? { search: input.search } : {}),
+        ...(input.since !== undefined ? { since: input.since } : {}),
+        ...(input.beforeSeq !== undefined ? { beforeSeq: input.beforeSeq } : {}),
+        limit: input.limit ?? 50,
+      });
+    },
   }),
 
   defineCommand({
-    name: "assets_read_text",
+    name: "assets_read",
     title: "Read / Search Text Asset",
     description:
       "Read a line range or search substring matches inside a text-based $asset field on a record (e.g. HTML/JS/CSS/JSON/Markdown in flamingo:pages) without downloading the whole file.",
@@ -616,44 +764,66 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
-    name: "assets_upload",
-    title: "Upload Asset",
-    description:
-      "Upload small artifacts (<1 MiB via contentBase64) in one step, or (with sizeBytes, up to 5 GiB) mint a 2-phase upload intent for larger files: PUT the file to its uploadUrl with uploadHeaders, or, when it returns `multipart` instead, PUT each part to its url, then POST to multipart.complete.url (the flamingo CLI's `assets put` does this for local files).",
+    name: "assets_write",
+    title: "Upload or Edit Asset",
+    description: [
+      "Upload files or partially edit text assets (`assets:write`; `edit` also requires `data:write`):",
+      "`action: 'upload'` — upload `<1 MiB` artifacts inline via `contentBase64` in one step, or pass `sizeBytes` (up to 5 GiB) to mint a 2-phase upload intent (PUT to `uploadUrl` with `uploadHeaders`, or PUT each part and POST `multipart.complete.url`);",
+      "`action: 'edit'` — atomically apply 1..100 exact find/replace `edits` to a text `$asset` field on a record (`path`, `field` default `'asset'`, optional `ifVersion`, `ignoreHtmlErrors`).",
+    ].join(" "),
     requiredScopes: ["assets:write"],
-    input: z.object({
-      databaseId,
-      filename: z.string().min(1),
-      mimeType: z.string().min(1),
-      sizeBytes: z.number().int().positive().optional(),
-      contentBase64: z.string().optional(),
-    }),
+    authorize: async (_backend, auth, rawInput) => {
+      if (peekStringField(rawInput, "action") === "edit") {
+        assertScopes(auth, "assets_write", ["assets:write", "data:write"]);
+      }
+    },
+    input: z
+      .object({
+        databaseId,
+        action: z.enum(["upload", "edit"]).describe("Asset write operation: 'upload' or 'edit'."),
+        filename: z.string().min(1).optional().describe("For action='upload': asset filename."),
+        mimeType: z.string().min(1).optional().describe("For action='upload': MIME type."),
+        sizeBytes: z.number().int().positive().optional().describe("For action='upload': file size in bytes (for 2-phase upload intent)."),
+        contentBase64: z.string().optional().describe("For action='upload': inline base64 bytes (<1 MiB)."),
+        path: z.string().min(1).optional().describe("For action='edit': document path containing the $asset field."),
+        field: z.string().min(1).optional().describe("For action='edit': field name holding the $asset (default 'asset')."),
+        edits: z.array(AssetTextEditSchema).min(1).max(100).optional().describe("For action='edit': exact find/replace edits."),
+        ifVersion: z.number().int().positive().optional().describe("For action='edit': optimistic concurrency version."),
+        ignoreHtmlErrors: z
+          .boolean()
+          .optional()
+          .describe("For action='edit': override HTML lint/validation errors when editing an HTML page asset."),
+      })
+      .superRefine((input, ctx) => {
+        if (input.action === "upload") {
+          if (!input.filename) ctx.addIssue({ code: "custom", path: ["filename"], message: "filename is required for action='upload'." });
+          if (!input.mimeType) ctx.addIssue({ code: "custom", path: ["mimeType"], message: "mimeType is required for action='upload'." });
+        } else if (input.action === "edit") {
+          if (!input.path) ctx.addIssue({ code: "custom", path: ["path"], message: "path is required for action='edit'." });
+          if (!input.edits) ctx.addIssue({ code: "custom", path: ["edits"], message: "edits is required for action='edit'." });
+        }
+      }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    run: (backend, auth, input) => backend.assetsUpload(auth, input),
-  }),
-
-  defineCommand({
-    name: "assets_edit",
-    title: "Partial Edit Text Asset (Find/Replace)",
-    description:
-      "Atomically apply one or more exact find/replace edits to a text-based $asset field on a record (stores the edited text as a new file and updates the record's $asset pointer in one step).",
-    requiredScopes: ["assets:write", "data:write"],
-    input: z.object({
-      databaseId,
-      path: z.string().min(1),
-      field: z.string().min(1).default("asset"),
-      edits: z.array(AssetTextEditSchema).min(1).max(100),
-      ifVersion: z.number().int().positive().optional(),
-      ignoreHtmlErrors: z
-        .boolean()
-        .optional()
-        .describe("Override HTML lint/validation errors when partially editing an HTML page asset."),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    run: async (backend, auth, input) => {
-      const res = await backend.assetsEdit(auth, input);
+    run: async (backend, auth, input): Promise<unknown> => {
+      if (input.action === "upload") {
+        return backend.assetsUpload(auth, {
+          databaseId: input.databaseId,
+          filename: input.filename!,
+          mimeType: input.mimeType!,
+          ...(input.sizeBytes !== undefined ? { sizeBytes: input.sizeBytes } : {}),
+          ...(input.contentBase64 !== undefined ? { contentBase64: input.contentBase64 } : {}),
+        });
+      }
+      const res = await backend.assetsEdit(auth, {
+        databaseId: input.databaseId,
+        path: input.path!,
+        field: input.field ?? "asset",
+        edits: input.edits!,
+        ...(input.ifVersion !== undefined ? { ifVersion: input.ifVersion } : {}),
+        ...(input.ignoreHtmlErrors !== undefined ? { ignoreHtmlErrors: input.ignoreHtmlErrors } : {}),
+      });
       if (
-        input.path.startsWith(`${RESERVED_PAGES_COLLECTION}/`) &&
+        input.path!.startsWith(`${RESERVED_PAGES_COLLECTION}/`) &&
         res !== null &&
         typeof res === "object" &&
         !Array.isArray(res)
@@ -668,84 +838,6 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
-    name: "apis_list",
-    title: "List Outside APIs",
-    description:
-      "List the outside APIs installed in a database's flamingo:apis collection (secrets show as { $secret: true, hint }), and whether each OAuth API is connected for you.",
-    requiredScopes: ["data:read"],
-    input: z.object({ databaseId }),
-    annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.apisList(auth, input),
-  }),
-
-  defineCommand({
-    name: "apis_install",
-    title: "Install Outside API for Pages",
-    description: [
-      "Install (or replace) an outside API that the database's hosted pages may call with site.fetch(url): Flamingo adds the credential, pages never see it.",
-      "`api.hosts`: exact hostnames (e.g. api.github.com). `api.paths`/`api.methods`: allowlists.",
-      "`api.auth`: { type: 'none' } | { type: 'headers', headers: { Authorization: { $secret: 'Bearer …' } }, query: {} } | { type: 'oauth2', preset: 'github' | 'google' | 'slack' (or authorizeUrl + tokenUrl), clientId, clientSecret: { $secret: '…' } | null, scopes: [], tokens: 'viewer' (each viewer connects their own account) | 'installer' (one shared account) }.",
-      "Secrets: pass { $secret: '<value>' } only if you already hold the value; otherwise set it to null and call secrets_request so a person types it.",
-      "OAuth: register the returned callbackUrl with the provider. Viewers connect from the page with site.apis.connect(id).",
-      "Only database owners/developers may call an API until the rules allow others: match /flamingo:apis/{api} { allow invoke: if request.auth != null; }.",
-    ].join(" "),
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      databaseId,
-      id: z
-        .string()
-        .regex(/^[a-zA-Z0-9_-]{1,64}$/)
-        .describe("Document ID in flamingo:apis, e.g. 'github'."),
-      api: PageApiSchema,
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => backend.apisInstall(auth, input),
-  }),
-
-  defineCommand({
-    name: "apis_remove",
-    title: "Remove Outside API",
-    description: "Uninstall an outside API from flamingo:apis, deleting its secrets and every OAuth connection to it.",
-    requiredScopes: ["db:manage"],
-    input: z.object({ databaseId, id: z.string().min(1) }),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-    run: (backend, auth, input) => backend.apisRemove(auth, input),
-  }),
-
-  defineCommand({
-    name: "secrets_request",
-    title: "Ask a Person for a Secret",
-    description:
-      "Get a one-time link (valid 1 hour) where a database owner types a secret (API key, OAuth client secret) into a document field, e.g. path 'flamingo:apis/github', field 'auth.clientSecret'. The value never passes through you; check apis_list for { $secret: true } afterwards.",
-    requiredScopes: ["db:manage"],
-    input: z.object({
-      databaseId,
-      path: z.string().min(1),
-      field: z.string().min(1),
-      label: z.string().max(200).optional(),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    run: (backend, auth, input) => backend.secretsRequest(auth, input),
-  }),
-
-  defineCommand({
-    name: "apis_fetch",
-    title: "Call Outside API",
-    description:
-      "Send an HTTP request to an installed outside API as yourself (Flamingo adds the credential), e.g. to check an installation. Returns status, headers and up to 64 KiB of body text.",
-    requiredScopes: ["data:write"],
-    input: z.object({
-      databaseId,
-      url: z.string().url(),
-      method: z.enum(PAGE_API_METHODS).default("GET"),
-      headers: z.record(z.string(), z.string()).optional(),
-      body: z.string().optional(),
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    run: (backend, auth, input) => backend.apisFetch(auth, input),
-  }),
-
-  defineCommand({
     name: "pages_preview",
     title: "Preview HTML / Hosted Page",
     description: [
@@ -753,7 +845,7 @@ export const FLAMINGO_COMMANDS = [
       "Pass { databaseId, route } to render a saved hosted page with live database data (createSiteClient()), /npm/, /fonts/, and Security Rules.",
       "Pass { databaseId, html } to preview unsaved draft HTML inside that database's live Flamingo sandbox (createSiteClient() and sibling flamingo:pages assets work).",
       "Pass { html } without databaseId to preview standalone inline HTML in the same network-less sandbox (/npm/ and /fonts/ work).",
-      "Follow org_theme_get styling & layout rules (transparent html/body/outer wrappers, fluid widths, fixed pixel heights for charts, content-driven height without vh/height:100% on html/body, and :root CSS variables).",
+      "Follow org_inspect({ section: 'theme' }) styling & layout rules (transparent html/body/outer wrappers, fluid widths, fixed pixel heights for charts, content-driven height without vh/height:100% on html/body, and :root CSS variables).",
     ].join(" "),
     requiredScopes: ["data:read"],
     input: z.object({
@@ -886,15 +978,157 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
-    name: "usage_report",
-    title: "Usage & Quota Report",
-    description: "Inspect op.read/op.write/op.delete/rt.event/asset/mcp usage and remaining org quotas.",
-    requiredScopes: ["billing:read"],
+    name: "apis_manage",
+    title: "Manage Outside APIs & Secrets",
+    description: [
+      "Manage outside APIs in `flamingo:apis` (for hosted pages' `site.fetch(url)`) and one-time secret collection links:",
+      "`list` (`data:read`) — list installed APIs (secrets shown as `{ $secret: true, hint }`) and OAuth connection status;",
+      "`install` (`db:manage`) — install or replace an outside API (`id`, `api`: `hosts`, `paths`/`methods` allowlists, `auth`: `none` | `headers` with `{ $secret }` | `oauth2` preset/URLs; pass `null` for secrets you don't hold then call `request_secret`; allow non-owners via `allow invoke` in Security Rules);",
+      "`remove` (`db:manage`) — uninstall an outside API by `id`, deleting its secrets and OAuth connections;",
+      "`request_secret` (`db:manage`) — mint a one-time 1-hour link where a database owner types a secret into a document `path` + `field` (e.g. `path: 'flamingo:apis/github'`, `field: 'auth.clientSecret'`), never passing the value through you.",
+    ].join(" "),
+    requiredScopes: [["data:read", "db:manage"]],
+    authorize: async (_backend, auth, rawInput) => {
+      const action = peekStringField(rawInput, "action");
+      if (action === "list") {
+        assertScopes(auth, "apis_manage", ["data:read"]);
+      } else if (action === "install" || action === "remove" || action === "request_secret") {
+        assertScopes(auth, "apis_manage", ["db:manage"]);
+      }
+    },
+    input: z
+      .object({
+        databaseId,
+        action: z.enum(["list", "install", "remove", "request_secret"]).describe("Outside API or secret operation."),
+        id: z.string().min(1).optional().describe("For install/remove: document ID in flamingo:apis (e.g. 'github')."),
+        api: PageApiSchema.optional().describe("For install: outside API configuration."),
+        path: z.string().min(1).optional().describe("For request_secret: target document path (e.g. 'flamingo:apis/github')."),
+        field: z.string().min(1).optional().describe("For request_secret: target field path (e.g. 'auth.clientSecret')."),
+        label: z.string().max(200).optional().describe("For request_secret: optional human-facing prompt label."),
+      })
+      .superRefine((input, ctx) => {
+        if (input.action === "install") {
+          if (!input.id || !API_ID_RE.test(input.id)) {
+            ctx.addIssue({ code: "custom", path: ["id"], message: "id must match /^[a-zA-Z0-9_-]{1,64}$/ for action='install'." });
+          }
+          if (!input.api) ctx.addIssue({ code: "custom", path: ["api"], message: "api is required for action='install'." });
+        } else if (input.action === "remove") {
+          if (!input.id) ctx.addIssue({ code: "custom", path: ["id"], message: "id is required for action='remove'." });
+        } else if (input.action === "request_secret") {
+          if (!input.path) ctx.addIssue({ code: "custom", path: ["path"], message: "path is required for action='request_secret'." });
+          if (!input.field) ctx.addIssue({ code: "custom", path: ["field"], message: "field is required for action='request_secret'." });
+        }
+      }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    run: (backend, auth, input): Promise<unknown> => {
+      switch (input.action) {
+        case "list":
+          return backend.apisList(auth, { databaseId: input.databaseId });
+        case "install":
+          return backend.apisInstall(auth, { databaseId: input.databaseId, id: input.id!, api: input.api! });
+        case "remove":
+          return backend.apisRemove(auth, { databaseId: input.databaseId, id: input.id! });
+        case "request_secret":
+          return backend.secretsRequest(auth, {
+            databaseId: input.databaseId,
+            path: input.path!,
+            field: input.field!,
+            ...(input.label !== undefined ? { label: input.label } : {}),
+          });
+      }
+    },
+  }),
+
+  defineCommand({
+    name: "apis_fetch",
+    title: "Call Outside API",
+    description:
+      "Send an HTTP request to an installed outside API as yourself (Flamingo adds the credential), e.g. to check an installation. Returns status, headers and up to 64 KiB of body text.",
+    requiredScopes: ["data:write"],
     input: z.object({
-      databaseId: z.string().min(1).optional(),
+      databaseId,
+      url: z.string().url(),
+      method: z.enum(PAGE_API_METHODS).default("GET"),
+      headers: z.record(z.string(), z.string()).optional(),
+      body: z.string().optional(),
     }),
-    annotations: READ_ONLY,
-    run: (backend, auth, input) => backend.usageReport(auth, input),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    run: (backend, auth, input) => backend.apisFetch(auth, input),
+  }),
+
+  defineCommand({
+    name: "extensions_manage",
+    title: "Manage Site Extensions",
+    description: [
+      "List, install, or remove deployable Flamingo site extensions (`ext:<id>`):",
+      "`list` (`org:read` or `data:read`) — list installed database-scoped or org-wide extensions with namespaces, permissions, `agentGuide` markdown, and featured catalog entries (pass `databaseId` for effective extensions or omit for org-wide);",
+      "`install` (`db:manage`; org admin for `scope: 'org'`) — install a featured slug (e.g. `'comments'`) or `https://` `.tar.gz` release URL (`source`, optional `sha256`, `scope`, `databaseId`);",
+      "`remove` (`db:manage`) — uninstall an extension by `extensionId` from a database or organization.",
+    ].join(" "),
+    requiredScopes: [["org:read", "data:read", "db:manage"]],
+    authorize: async (_backend, auth, rawInput) => {
+      const action = peekStringField(rawInput, "action");
+      if (action === "list") {
+        assertScopes(auth, "extensions_manage", [["org:read", "data:read"]]);
+      } else if (action === "install" || action === "remove") {
+        assertScopes(auth, "extensions_manage", ["db:manage"]);
+      }
+    },
+    input: z
+      .object({
+        action: z.enum(["list", "install", "remove"]).describe("Site extension operation."),
+        databaseId: databaseId.optional().describe("Target database ID (omit for org-wide extensions)."),
+        scope: z.enum(["database", "org"]).optional().describe("For install/remove: 'database' or 'org' (org requires admin)."),
+        source: z.string().min(1).optional().describe("For install: featured slug (e.g. 'comments') or https:// .tar.gz URL."),
+        sha256: z.string().min(16).max(128).optional().describe("For install: optional expected SHA-256 hex digest."),
+        extensionId: z.string().min(1).optional().describe("For remove: extension ID to uninstall."),
+      })
+      .superRefine((input, ctx) => {
+        if (input.action === "install" && !input.source) {
+          ctx.addIssue({ code: "custom", path: ["source"], message: "source is required for action='install'." });
+        }
+        if (input.action === "remove" && !input.extensionId) {
+          ctx.addIssue({ code: "custom", path: ["extensionId"], message: "extensionId is required for action='remove'." });
+        }
+      }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input): Promise<unknown> => {
+      switch (input.action) {
+        case "list":
+          return backend.extensionsList(auth, input.databaseId ? { databaseId: input.databaseId } : {});
+        case "install":
+          return backend.extensionsInstall(auth, {
+            ...(input.databaseId !== undefined ? { databaseId: input.databaseId } : {}),
+            ...(input.scope !== undefined ? { scope: input.scope } : {}),
+            source: input.source!,
+            ...(input.sha256 !== undefined ? { sha256: input.sha256 } : {}),
+          });
+        case "remove":
+          return backend.extensionsRemove(auth, {
+            ...(input.databaseId !== undefined ? { databaseId: input.databaseId } : {}),
+            ...(input.scope !== undefined ? { scope: input.scope } : {}),
+            extensionId: input.extensionId!,
+          });
+      }
+    },
+  }),
+
+  defineCommand({
+    name: "sessions_manage",
+    title: "Manage Agent Sessions",
+    description: "Create, inspect, close, or add/remove 0..N human participants on a first-class AgentSession.",
+    requiredScopes: ["sessions:write"],
+    input: z.object({
+      databaseId,
+      action: z.enum(["create", "get", "add_participant", "remove_participant", "close"]),
+      sessionId: z.string().min(1).optional(),
+      agentId: z.string().min(1).optional(),
+      participants: z.array(z.string().min(1)).optional(),
+      participantId: z.string().min(1).optional(),
+      metadata: z.record(z.string(), z.unknown()).optional(),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.sessionsManage(auth, input),
   }),
 
   defineCommand({

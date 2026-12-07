@@ -909,7 +909,7 @@ describe("security audit", () => {
         state: "fail",
         line: 1,
         warning: "Expected 'match' or 'function' but found 'nope'",
-        solution: "Fix the rules source and validate it with rules_plan.",
+        solution: "Fix the rules source and validate it with rules_inspect({ action: 'plan' }).",
       },
     ]);
   });

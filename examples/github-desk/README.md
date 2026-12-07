@@ -9,7 +9,7 @@ installed in `flamingo:apis` — the page never sees the token.
 - **Pins and notes:** pinned repositories and private notes on pull requests and issues, stored in
   this database's `pins` and `notes` collections and synced live.
 
-Install the API (an owner; or MCP `apis_install`), with a token from e.g. `gh auth token`:
+Install the API (an owner; or MCP `apis_manage({ action: "install" })`), with a token from e.g. `gh auth token`:
 
 ```json
 {

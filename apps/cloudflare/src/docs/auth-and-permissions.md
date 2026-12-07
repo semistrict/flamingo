@@ -151,8 +151,8 @@ match /mod:notes/{noteId} {
 ## Editing, Testing & Auditing Rules
 
 - **Inspector → Security Rules:** Edit the rules source with live error checking, view the JSON form, simulate requests in the **Rules Playground**, and run the security audit.
-- **CLI:** `flamingo rules pull` writes `flamingo.rules` and `flamingo.indexes.json`; `flamingo rules push <file> --dry-run` validates; `flamingo rules push <file> [--indexes <file>] [--checkpoint]` applies; `flamingo rules fmt <file>` reformats offline. `flamingo rules test` and `flamingo security audit` run the MCP tools of the same name.
-- **MCP:** `rules_get` → `rules_plan` → `rules_test` → `rules_apply` → `security_audit`. Rules can be sent as source text or as their JSON form; invalid rules are rejected with `INVALID_RULES` and the line and column of each problem.
-- **`rules_test`:** Simulate a `method` and document `path` against your active rules or a draft, as yourself or as any organization user, agent, role, or session, with a stored `resource` and the `requestData` being written. Returns whether it is allowed and which `allow` statements were evaluated.
+- **CLI:** `flamingo rules pull` writes `flamingo.rules` and `flamingo.indexes.json`; `flamingo rules push <file> --dry-run` validates; `flamingo rules push <file> [--indexes <file>] [--checkpoint]` applies; `flamingo rules fmt <file>` reformats offline (`--ast` for JSON AST). `flamingo rules inspect test` and `flamingo rules inspect audit` run the MCP tool actions directly.
+- **MCP:** `rules_inspect(get)` → `rules_inspect(plan)` → `rules_inspect(test)` → `rules_manage(apply)` → `rules_inspect(audit)`. Rules can be sent as source text or as their JSON form; invalid rules are rejected with `INVALID_RULES` and the line and column of each problem.
+- **`rules_inspect(test)`:** Simulate a `method` and document `path` against your active rules or a draft, as yourself or as any organization user, agent, role, or session, with a stored `resource` and the `requestData` being written. Returns whether it is allowed and which `allow` statements were evaluated.
 - **`RULE_DENIED` errors** list each evaluated `allow` statement with its line and result, so you can see exactly why a request was denied.
-- **`security_audit`:** Flags rules that fail to compile, unconditional writes, writes gated only on `request.auth != null`, and rules that allow nothing.
+- **`rules_inspect(audit)`:** Flags rules that fail to compile, unconditional writes, writes gated only on `request.auth != null`, and rules that allow nothing.

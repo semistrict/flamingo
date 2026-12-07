@@ -37,7 +37,7 @@ export function assertTemplateCopyable(records: RecordStore, databaseId: string)
     throw new FlamingoError(
       "INVALID_QUERY",
       `Templates hold at most ${MAX_TEMPLATE_RECORDS} documents; this database has ${count}.`,
-      { hint: "Clone the database within your organization instead (database_clone): clones have no size cap." },
+      { hint: "Clone the database within your organization instead (database_manage({ action: 'clone' })): clones have no size cap." },
     );
   }
   let bytes = 0;

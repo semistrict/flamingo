@@ -22,7 +22,7 @@ export function runSecurityAudit(source: string): SecurityAuditReport {
         state: "fail",
         ...(d.line ? { line: d.line } : {}),
         warning: d.message,
-        solution: "Fix the rules source and validate it with rules_plan.",
+        solution: "Fix the rules source and validate it with rules_inspect({ action: 'plan' }).",
       });
     }
     return report(checks);

@@ -22,7 +22,7 @@ await db.collection("posts").create({
 - Every upload is a file of its own, even when its content matches another file's.
 - An intent describes the upload one of two ways. With `uploadUrl` (a file up to 32 MiB), `PUT` the whole file there. With `multipart` instead (a larger file), upload it in parts, as in the example below. Either way the intent is all you need: every upload and download goes through Flamingo.
 - An upload URL stores the file once: send the returned `uploadHeaders` exactly. Once the file is uploaded, the URL cannot replace it, even before the file is attached to a record; to change a file, upload a new one.
-- Unreferenced files are kept for **30 days** after the last record referencing them stops doing so, then deleted. That is as far back as a rollback (`database_rollback`) reaches, so rolling a database back never brings back a record whose file is gone. (A file you upload but never attach to a record is discarded when its upload URL expires.)
+- Unreferenced files are kept for **30 days** after the last record referencing them stops doing so, then deleted. That is as far back as a rollback (`database_manage({ action: "rollback" })`) reaches, so rolling a database back never brings back a record whose file is gone. (A file you upload but never attach to a record is discarded when its upload URL expires.)
 
 ### Uploading in parts
 
@@ -119,4 +119,4 @@ const result = await db.editAsset({
 
 - **Strict uniqueness by default:** If `target` matches more than one occurrence and `replaceAll: true` is **not** set, the edit fails cleanly without modifying the record.
 - **All-or-nothing:** Every edit is validated for existence, uniqueness, and non-overlap before writing the new asset version and bumping the record's `version`.
-- **Available everywhere:** Use `db.readAssetText()` / `db.editAsset()` in `@flamingo/client`, `assets_read_text` / `assets_edit` over MCP, or the **Find & Replace** modal in the Database Inspector.
+- **Available everywhere:** Use `db.readAssetText()` / `db.editAsset()` in `@flamingo/client`, `assets_read` / `assets_write(edit)` over MCP, or the **Find & Replace** modal in the Database Inspector.

@@ -92,17 +92,19 @@ export async function uploadAsset(
 
   if (sizeBytes < MAX_PROXY_ASSET_BYTES) {
     const bytes = input.body instanceof Uint8Array ? input.body : new Uint8Array(await input.body.arrayBuffer());
-    const staged = await connection.call("assets_upload", {
+    const staged = (await connection.call("assets_write", {
       databaseId,
+      action: "upload",
       filename: input.filename,
       mimeType,
       contentBase64: Buffer.from(bytes).toString("base64"),
-    });
+    })) as { assetId: string };
     return { assetId: staged.assetId, filename: input.filename, mimeType, sizeBytes, sha256 };
   }
 
-  const intent = (await connection.call("assets_upload", {
+  const intent = (await connection.call("assets_write", {
     databaseId,
+    action: "upload",
     filename: input.filename,
     mimeType,
     sizeBytes,

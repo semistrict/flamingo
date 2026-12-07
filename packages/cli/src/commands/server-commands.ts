@@ -14,20 +14,24 @@ import { printJson, type CliCommand, type CliCommandCategory, type CliOptionSpec
  * One CLI subcommand per Flamingo command (each MCP tool): `records_query` becomes
  * `flamingo records query`, its input fields become options, and running it calls the tool.
  *
- * Commands replaced by richer offline/native implementations in `workflows.ts` (such as
- * `docs_get`) are excluded here so every path stays unique.
+ * Commands replaced by richer offline/native implementations in `workflows.ts` are excluded
+ * here so every CLI path stays unique and free of duplicate siblings.
  */
 
-const OVERRIDDEN_COMMANDS = new Set<FlamingoCommandName>(["docs_get"]);
+export const OVERRIDDEN_COMMANDS = new Set<FlamingoCommandName>([
+  "docs_get",
+  "records_watch",
+  "logs_read",
+  "assets_write",
+]);
 
 const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   records: "Records",
   rules: "Security Rules & Indexes",
-  roles: "Security Rules & Indexes",
-  security: "Security Rules & Indexes",
   assets: "Assets",
   apis: "Outside APIs & Secrets",
-  secrets: "Outside APIs & Secrets",
+  pages: "Hosted Sites (flamingo:pages)",
+  extensions: "Hosted Sites (flamingo:pages)",
   docs: "Docs & Agent Skills (Offline)",
   logs: "Logs & Errors",
 };
@@ -70,7 +74,7 @@ export function optionName(field: string): string {
   return field.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 }
 
-/** `database_template_set` → `["database", "template-set"]`. */
+/** `database_manage` → `["database", "manage"]`. */
 export function commandPath(name: string): [string, string] {
   const split = name.indexOf("_");
   return [name.slice(0, split), name.slice(split + 1).replaceAll("_", "-")];
@@ -112,6 +116,23 @@ function inputFields(command: FlamingoCommandSpec): InputField[] {
   }));
 }
 
+/**
+ * Leading dispatch field (`section` before `action`, since `org_inspect`/`database_inspect` also
+ * carry an audit-log `action` filter) accepted as an optional positional argument on the CLI.
+ */
+function findDispatchField(fields: readonly InputField[]): InputField | undefined {
+  const byName = (name: string) =>
+    fields.find((f) => f.field === name && Array.isArray(f.schema.enum) && f.schema.enum.length > 0);
+  return byName("section") ?? byName("action");
+}
+
+function normalizeEnumPositional(raw: string, allowed: readonly unknown[]): string {
+  if (allowed.includes(raw)) return raw;
+  const underscored = raw.replaceAll("-", "_");
+  if (allowed.includes(underscored)) return underscored;
+  return raw;
+}
+
 function describeField({ kind, required, schema, field }: InputField): string {
   const notes = [
     schema.description,
@@ -142,12 +163,19 @@ async function coerce(value: string | boolean, { kind, option }: InputField): Pr
 }
 
 /** Commands whose output decides the exit code, so scripts and CI can act on it. */
-const EXIT_CODES: { [TName in FlamingoCommandName]?: (output: CommandOutput<TName>) => number } = {
-  security_audit: (report) => (report.state === "fail" ? 1 : 0),
+const EXIT_CODES: { [TName in FlamingoCommandName]?: (output: CommandOutput<TName>, input: Record<string, unknown>) => number } = {
+  rules_inspect: (report, input) =>
+    input.action === "audit" &&
+    report !== null &&
+    typeof report === "object" &&
+    (report as { state?: unknown }).state === "fail"
+      ? 1
+      : 0,
 };
 
 function toCliCommand(command: FlamingoCommandSpec): CliCommand {
   const fields = inputFields(command);
+  const dispatchField = findDispatchField(fields);
   const options: Record<string, CliOptionSpec> = {};
   for (const f of fields) {
     const spec: CliOptionSpec = {
@@ -179,6 +207,7 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
     category: CATEGORY_BY_GROUP[path[0]] ?? "Orgs, Databases & Sessions",
     summary: command.title,
     description: `${command.description}\n\nMCP tool: ${command.name}`,
+    ...(dispatchField ? { positionals: [{ name: dispatchField.field, optional: true }] } : {}),
     options,
     async run(ctx, args) {
       const raw = args.options[INPUT_OPTION];
@@ -189,6 +218,12 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
           throw new Error(`--${INPUT_OPTION} must be a JSON object.`);
         }
         Object.assign(input, base);
+      }
+      if (dispatchField && args.positionals[0] !== undefined) {
+        input[dispatchField.field] = normalizeEnumPositional(
+          args.positionals[0],
+          dispatchField.schema.enum ?? [],
+        );
       }
       for (const f of fields) {
         const value = args.options[f.option] ?? args.options[f.field];
@@ -201,7 +236,11 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
                   ? await readFile(value.slice(1), "utf8")
                   : value;
           } else {
-            input[f.field] = await coerce(value, f);
+            const coerced = await coerce(value, f);
+            input[f.field] =
+              dispatchField && f.field === dispatchField.field && typeof coerced === "string"
+                ? normalizeEnumPositional(coerced, dispatchField.schema.enum ?? [])
+                : coerced;
           }
         }
       }
@@ -224,8 +263,10 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
       } else {
         printJson(ctx.io, output);
       }
-      const exitCode = EXIT_CODES[command.name] as ((output: unknown) => number) | undefined;
-      return exitCode?.(output) ?? 0;
+      const exitCode = EXIT_CODES[command.name] as
+        | ((output: unknown, input: Record<string, unknown>) => number)
+        | undefined;
+      return exitCode?.(output, input) ?? 0;
     },
   };
 }

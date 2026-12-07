@@ -8,8 +8,8 @@ Objects, and R2.
 - **MCP built in.** `/mcp` speaks OAuth 2.1, so a stock coding agent can create databases, write
   Security Rules, mutate records, and upload assets with no backend code.
 - **Security Rules.** Declarative `match` / `allow` rules with database-relative paths, run by an
-  in-house lexer, parser, and tree-walking interpreter (no `eval`). Ships with `rules_test`
-  simulation and a `security_audit`.
+  in-house lexer, parser, and tree-walking interpreter (no `eval`). Ships with `rules_inspect`
+  simulation (`test`) and security auditing (`audit`).
 - **Schemaless nested data.** Collections of JSON documents, atomic ops (`$inc`, `$addUnique`,
   `$remove`, `$unset`, `$serverTimestamp`, `$identity`), `$ref` links with referential actions,
   opt-in equality indexes, a query scan cap (5000 documents, 16 MiB), and idempotent writes.

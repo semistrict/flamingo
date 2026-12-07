@@ -176,7 +176,7 @@ export class PageApiStore {
     const found = this.listSync().find((a) => a.id === apiId);
     if (!found) {
       throw new FlamingoError("NOT_FOUND", `No outside API '${apiId}' is installed in ${RESERVED_APIS_COLLECTION}.`, {
-        hint: "List installed APIs with apis_list (MCP) or site.apis.list() (pages).",
+        hint: "List installed APIs with apis_manage({ action: 'list' }) (MCP) or site.apis.list() (pages).",
       });
     }
     return found;

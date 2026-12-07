@@ -426,7 +426,7 @@ async function preparePreview(
     const dbMeta = overview.databases.find((d) => d.id === databaseId);
     if (!dbMeta) {
       throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`, {
-        hint: "Discover accessible databases with org_overview.",
+        hint: "Discover accessible databases with org_inspect.",
       });
     }
     const sandboxBase = `/sandbox/${await mintSandboxToken(env, previewAuth, databaseId)}`;

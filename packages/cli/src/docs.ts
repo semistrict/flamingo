@@ -65,7 +65,7 @@ export function formatDocsIndex(docs: readonly EmbeddedDoc[] = EMBEDDED_DOCS): s
     }
     lines.push("");
   }
-  lines.push("Read a guide:  flamingo docs get <slug>");
+  lines.push("Read a guide:  flamingo docs <slug>");
   lines.push("Search guides: flamingo docs search <query>");
   lines.push("Agent skill:   flamingo skill [--list | <name>]");
   return lines.join("\n");
@@ -163,15 +163,15 @@ You have the \`flamingo\` CLI binary installed. It works against any Flamingo se
 - Check current server/database/auth: \`flamingo status\`
 - Save default server & database once: \`flamingo use --server <url> --db <databaseId>\` (pass \`--local\` to write \`.flamingo.json\`)
 - List all embedded guides offline: \`flamingo docs\`
-- Read any guide offline: \`flamingo docs get <slug>\` (e.g. \`hosted-sites\`, \`page-apis\`, \`auth-and-permissions\`, \`data-model\`, \`realtime\`, \`assets\`, \`errors\`, \`templates\`, \`cli\`)
+- Read any guide offline: \`flamingo docs <slug>\` (e.g. \`hosted-sites\`, \`page-apis\`, \`auth-and-permissions\`, \`data-model\`, \`realtime\`, \`assets\`, \`errors\`, \`templates\`, \`cli\`)
 - Search every guide offline: \`flamingo docs search "<query>"\`
 - Print other built-in skills: \`flamingo skill --list\`
 
 ## 1. Core Operating Checklist
 
-1. Discover or create a database: \`flamingo org overview\` or \`flamingo database create --name <name> [--template agent-board]\`.
-2. Capture a PITR checkpoint before bulk writes or migrations: \`flamingo database checkpoint --label pre-migration\`.
-3. Every command prints JSON to stdout (except raw markdown in \`docs get\` / \`skill\`) and canonical errors \`{ code, message, hint }\` to stderr with exit code \`1\`.
+1. Discover or create a database: \`flamingo org inspect\` or \`flamingo database manage create --name <name> [--template agent-board]\`.
+2. Capture a PITR checkpoint before bulk writes or migrations: \`flamingo database manage checkpoint --label pre-migration\`.
+3. Every command prints JSON to stdout (except raw markdown in \`docs\` / \`skill\`, and human text in \`logs\`) and canonical errors \`{ code, message, hint }\` to stderr with exit code \`1\`.
 4. Pass \`--db <id>\` or configure it once with \`flamingo use --db <id>\` / \`FLAMINGO_DATABASE_ID\`.
 
 ## 2. Data Model, Atomic Ops & Optimistic Concurrency
@@ -205,11 +205,11 @@ You have the \`flamingo\` CLI binary installed. It works against any Flamingo se
 - **Rules are not filters:** queries and subscriptions fail with \`RULE_DENIED\` if ANY matching document fails \`allow list\`. Always constrain \`--where\` to match the rule predicate.
 - Local rules workflow:
   - \`flamingo rules pull\` (writes \`flamingo.rules\` + \`flamingo.indexes.json\`)
-  - \`flamingo rules fmt flamingo.rules\` / \`flamingo rules ast flamingo.rules\` (offline)
-  - \`flamingo rules push flamingo.rules --dry-run\` (validates with \`rules_plan\`)
+  - \`flamingo rules fmt flamingo.rules [--ast]\` (offline)
+  - \`flamingo rules push flamingo.rules --dry-run\` (validates with \`rules_inspect(plan)\`)
   - \`flamingo rules push flamingo.rules [--indexes flamingo.indexes.json] [--checkpoint]\` (applies)
-  - \`flamingo rules test --input @test.json\` (simulate any caller/auth/resource)
-  - \`flamingo security audit\` (exits \`1\` if audit fails)
+  - \`flamingo rules inspect test --input @test.json\` (simulate any caller/auth/resource)
+  - \`flamingo rules inspect audit\` (exits \`1\` if audit fails)
 - Every database is encrypted; a full-text index stores its fields' text unencrypted, so every \`fullTextFields\` entry must say \`"unencrypted": true\`. \`rules push\` and \`sync\` refuse a file with an entry lacking it, naming the entry: add the marker (or remove the entry) and push again.
 
 ## 4. Declarative Database Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps (\`flamingo:pages\`)
@@ -233,7 +233,7 @@ Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
   - \`flamingo pages preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
   - \`flamingo pages preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
   - Preview unsaved draft HTML before writing: \`flamingo pages preview --html '<!doctype html>...' --out draft.png\` (with \`--db\` to run inside that database's sandbox, or standalone without \`--db\`)
-- **Automatic HTML linting & validation:** Every HTML page write (\`sync\`, \`pages push\`, \`records_mutate\`, and partial \`assets_edit\`) is automatically linted for broken/unclosed tags, unclosed \`<script>\`/\`<style>\`, duplicate attributes, external CDN \`<script>\`/\`<link>\` blocked by CSP, and broken root-relative asset paths (\`/app.js\` instead of \`./app.js\`). Override only when intentional via \`--no-lint\` (CLI), \`"pages": { "lint": false }\` (\`flamingo.jsonc\`), or \`ignoreHtmlErrors: true\` (\`records_mutate\` / \`assets_edit\` / SDK).
+- **Automatic HTML linting & validation:** Every HTML page write (\`sync\`, \`pages push\`, \`records_mutate\`, and partial \`assets_write(edit)\`) is automatically linted for broken/unclosed tags, unclosed \`<script>\`/\`<style>\`, duplicate attributes, external CDN \`<script>\`/\`<link>\` blocked by CSP, and broken root-relative asset paths (\`/app.js\` instead of \`./app.js\`). Override only when intentional via \`--no-lint\` (CLI), \`"pages": { "lint": false }\` (\`flamingo.jsonc\`), or \`ignoreHtmlErrors: true\` (\`records_mutate\` / \`assets_write(edit)\` / SDK).
 - Inside a hosted page:
   - Sandboxed opaque origin: NO direct \`fetch()\`, NO cookies, NO \`localStorage\`/\`IndexedDB\`.
   - Connect to the database as the current viewer with zero config:
@@ -241,17 +241,17 @@ Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
     \`const { db, site } = await createSiteClient();\`
   - Prefer \`db.collection("...").live(opts)\` / \`db.collectionGroup("...").live(opts)\` / \`db.liveTree(prefix, opts)\` for reactive UIs: all queries multiplex over 1 WebSocket, hydrate instantly from the shell's scoped IndexedDB cache on reload (\`afterSeq\` delta resume), auto-resync on overflow, and apply 0ms optimistic mutations with automatic rollback.
   - For simple docs/dashboards use vanilla JS + \`collection.live()\` (+ \`/npm/mermaid@11.4.1/+esm\` for diagrams). For rich interactive apps with zero build step, use Preact + \`htm\` (\`/npm/htm@3.1.1/preact/standalone/+esm\`) over a small \`useLiveQuery\` hook.
-  - **Theme & layout:** Flamingo injects the org's \`:root\` CSS variables, any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`flamingo org theme get\` first; leave \`html\`, \`body\`, and outer wrappers with a transparent/unset background (no page background color or outer card/border) so pages fit custom org styles. Use \`:root\` theme variables instead of fixed colors, fluid responsive widths (desktop & ~390px mobile), \`16px\` padding + \`var(--radius)\` corners on inner boxes that need a surface (\`var(--card)\`/\`var(--muted)\`), fixed pixel heights for charts, and content-driven height (avoid \`vh\` or \`height: 100%\` on \`html\`/\`body\`).
+  - **Theme & layout:** Flamingo injects the org's \`:root\` CSS variables, any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`flamingo org inspect theme\` first; leave \`html\`, \`body\`, and outer wrappers with a transparent/unset background (no page background color or outer card/border) so pages fit custom org styles. Use \`:root\` theme variables instead of fixed colors, fluid responsive widths (desktop & ~390px mobile), \`16px\` padding + \`var(--radius)\` corners on inner boxes that need a surface (\`var(--card)\`/\`var(--muted)\`), fixed pixel heights for charts, and content-driven height (avoid \`vh\` or \`height: 100%\` on \`html\`/\`body\`).
   - Use Google Fonts from Flamingo's own origin: \`<link rel="stylesheet" href="/fonts/css2?family=Inter:wght@400;700&display=swap" />\`
   - Link internal files with relative URLs (\`./app.js\`, \`./styles.css\`). Save files via \`site.download(data, filename)\`.
   - Every database, API, and hosted site requires a signed-in member of the organization (non-members are always denied before Security Rules run).
-  - For small edits to an existing \`$asset\` page without pulling the whole site, use \`flamingo assets read-text\` + \`flamingo assets edit\`.
+  - For small edits to an existing \`$asset\` page without pulling the whole site, use \`flamingo assets read\` + \`flamingo assets edit\`.
 
 ## 5. Outside APIs for Pages (\`flamingo:apis\`) & Secrets
 
 - Pages reach external APIs via \`site.fetch("https://api.github.com/...")\` — Flamingo injects credentials server-side; pages never see keys or tokens.
-- Install an API with \`flamingo apis install --id github --api '<json>'\` (\`type: "none" | "headers" | "oauth2"\`).
-- **Never ask for or relay secrets you don't hold:** set the secret field to \`null\` during \`apis install\`, then call \`flamingo secrets request --path flamingo:apis/<id> --field <fieldPath>\` and give the one-time URL to a database owner.
+- Install an API with \`flamingo apis manage install --id github --api '<json>'\` (\`type: "none" | "headers" | "oauth2"\`).
+- **Never ask for or relay secrets you don't hold:** set the secret field to \`null\` during \`apis manage install\`, then call \`flamingo apis manage request-secret --path flamingo:apis/<id> --field <fieldPath>\` and give the one-time URL to a database owner.
 - Allow non-owner viewers to invoke an API with \`match /flamingo:apis/{api} { allow invoke: if ...; }\` (\`read\`/\`write\` never grant \`invoke\`).
 - Test an installed API from the CLI: \`flamingo apis fetch --url https://...\`.
 
@@ -269,7 +269,7 @@ Use \`flamingo watch\` for live WebSocket subscriptions (collections, \`--collec
 - **Gapless resume across tool calls** using \`lastSeq\` from the previous result:
   \`flamingo watch channels/dev --recursive --after-seq 42 --timeout 30s --once --collect\`
 - Filter specific transitions with \`--events create,enter\` and stop after N events with \`--count <n>\`.
-- Over MCP (or via \`flamingo records watch\`), call \`records_watch\` with \`timeoutMs\` (up to 30000), \`returnOnFirst: true\`, \`recursive: true\`, and \`afterSeq\` for server-side long-polling without opening a WebSocket.
+- Over MCP, call \`records_watch\` with \`timeoutMs\` (up to 30000), \`returnOnFirst: true\`, \`recursive: true\`, and \`afterSeq\` for server-side long-polling without opening a WebSocket.
 
 ## 7. Binary & Text Assets (\`flamingo assets\`)
 
@@ -277,11 +277,11 @@ Use \`flamingo watch\` for live WebSocket subscriptions (collections, \`--collec
   \`flamingo assets put ./file.png [--attach records/id --field cover]\`
 - Download a record's \`$asset\` field to disk (or \`-\` for stdout):
   \`flamingo assets download records/id ./out.png [--field cover]\`
-- Inspect or patch text \`$asset\`s in place: \`flamingo assets read-text\` / \`flamingo assets edit\`.
+- Inspect or patch text \`$asset\`s in place: \`flamingo assets read\` / \`flamingo assets edit\`.
 
 ## 8. Self-Healing Errors
 
-Every failure prints \`CODE: message\` and \`Hint: ...\` to stderr. Follow the hint (e.g. \`MISSING_INDEX\` gives the exact index spec, \`RULE_DENIED\` lists every evaluated allow statement and line number, \`VERSION_CONFLICT\` tells you to re-read and retry with the new version, \`UNAUTHENTICATED\` tells you to run \`flamingo login\`). Run \`flamingo docs get errors\` for the full error catalog.
+Every failure prints \`CODE: message\` and \`Hint: ...\` to stderr. Follow the hint (e.g. \`MISSING_INDEX\` gives the exact index spec, \`RULE_DENIED\` lists every evaluated allow statement and line number, \`VERSION_CONFLICT\` tells you to re-read and retry with the new version, \`UNAUTHENTICATED\` tells you to run \`flamingo login\`). Run \`flamingo docs errors\` for the full error catalog.
 `;
 
 function extractAgentBoardSkill(): string {
@@ -314,8 +314,8 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
   \`flamingo pages preview --html '<!doctype html>...' --out draft.png\` (preview draft HTML before saving)
   Inspect the rendered PNG screenshot plus \`contentHeight\`, \`console\`, \`pageErrors\`, and \`failedRequests\` before handing the site URL to the user.
 - Surgical in-place edits on \`$asset\` pages without pulling:
-  \`flamingo assets read-text --path flamingo:pages/<id> --query "..."\`
-  \`flamingo assets edit --path flamingo:pages/<id> --edits '[{"target":"...","replacement":"..."}]'\`
+  \`flamingo assets read --path flamingo:pages/<id> --query "..."\`
+  \`flamingo assets edit flamingo:pages/<id> --edits '[{"target":"...","replacement":"..."}]'\`
 
 ## Sandbox Rules Inside Pages
 - Pages run in an opaque-origin, network-less sandbox (no \`fetch()\`, no cookies, no \`localStorage\`/\`IndexedDB\`).
@@ -333,19 +333,19 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
 - Access is strictly org-members only: unauthenticated callers and users from other organizations are always denied before rules run.
 
 ## Theme & Layout
-- Flamingo automatically injects the org's \`:root\` CSS variables (\`--background\`, \`--foreground\`, \`--card\`, \`--popover\`, \`--primary\`, \`--secondary\`, \`--muted\`, \`--accent\`, \`--destructive\`, \`--warning\`, \`--success\`, \`--info\`, \`--code-background\` + matching \`-foreground\`, \`--border\`, \`--input\`, \`--ring\`, \`--chart-1..6\`, \`--radius\`, \`--font-sans\`, \`--font-mono\`), any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`flamingo org theme get\` before building UI.
+- Flamingo automatically injects the org's \`:root\` CSS variables (\`--background\`, \`--foreground\`, \`--card\`, \`--popover\`, \`--primary\`, \`--secondary\`, \`--muted\`, \`--accent\`, \`--destructive\`, \`--warning\`, \`--success\`, \`--info\`, \`--code-background\` + matching \`-foreground\`, \`--border\`, \`--input\`, \`--ring\`, \`--chart-1..6\`, \`--radius\`, \`--font-sans\`, \`--font-mono\`), any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`flamingo org inspect theme\` before building UI.
 - Leave \`html\`, \`body\`, and outer page wrappers with a transparent/unset background (no page background color and no unnecessary outer card or border) so pages blend seamlessly with custom org styles (gradients, patterns, textures, light/dark modes).
 - Use fluid responsive widths across desktop and mobile (~390px). Give inner boxes that need their own background semantic tokens (\`var(--card)\`, \`var(--muted)\`, \`var(--popover)\`), \`1px solid var(--border)\`, \`16px\` padding, and \`var(--radius)\` corners.
 - Give charts and diagrams fixed pixel heights and let content set the document height; avoid \`vh\` units or \`height: 100%\` on \`html\` or \`body\` (they clip scrolled content or distort full-page previews and mobile layouts).
 
 ## Outside APIs (\`flamingo:apis\`)
-- Install API: \`flamingo apis install --id <id> --api '<json>'\` (\`hosts\`, \`paths\`, \`methods\`, \`auth\`).
-- Never ask users to paste secrets into chat: leave secret fields \`null\` and call \`flamingo secrets request --path flamingo:apis/<id> --field <field>\`.
+- Install API: \`flamingo apis manage install --id <id> --api '<json>'\` (\`hosts\`, \`paths\`, \`methods\`, \`auth\`).
+- Never ask users to paste secrets into chat: leave secret fields \`null\` and call \`flamingo apis manage request-secret --path flamingo:apis/<id> --field <field>\`.
 - Allow non-owners to invoke: \`match /flamingo:apis/{api} { allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true; }\`.
 - Call from a page: \`const res = await site.fetch("https://api.example.com/...");\`.
 - For viewer OAuth APIs: check \`await site.apis.list()\` and call \`await site.apis.connect("<id>")\` inside a click handler.
 
-For full reference, run \`flamingo docs get hosted-sites\` and \`flamingo docs get page-apis\`.
+For full reference, run \`flamingo docs hosted-sites\` and \`flamingo docs page-apis\`.
 `;
 
 const SECURITY_RULES_SKILL = `---
@@ -367,13 +367,13 @@ description: Author, format, test, apply, and audit Flamingo Security Rules and 
 
 ## Safe CLI Workflow
 1. \`flamingo rules pull\` — saves \`flamingo.rules\` and \`flamingo.indexes.json\`.
-2. \`flamingo rules fmt flamingo.rules\` — canonical formatting (offline).
+2. \`flamingo rules fmt flamingo.rules\` — canonical formatting (offline; \`--ast\` for JSON AST).
 3. \`flamingo rules push flamingo.rules --dry-run\` — compile & check diagnostics without applying.
-4. \`flamingo rules test --input @case.json\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any organization user, agent, role, or session.
+4. \`flamingo rules inspect test --input @case.json\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any organization user, agent, role, or session.
 5. \`flamingo rules push flamingo.rules --checkpoint\` — capture PITR checkpoint and apply atomically.
-6. \`flamingo security audit\` — verify zero open writes or unsafe rules (exits \`1\` on fail).
+6. \`flamingo rules inspect audit\` — verify zero open writes or unsafe rules (exits \`1\` on fail).
 
-For full reference, run \`flamingo docs get auth-and-permissions\`.
+For full reference, run \`flamingo docs auth-and-permissions\`.
 `;
 
 const REALTIME_SKILL = `---
@@ -399,13 +399,13 @@ description: Subscribe to Flamingo LiveQuery streams and recursive subtrees from
 - **Stream NDJSON continuously:** omit \`--timeout\`, \`--once\`, \`--count\`, and \`--collect\`.
 
 ## MCP Long-Polling (\`records_watch\`)
-- Agents on \`/mcp\` (or \`flamingo records watch\`) can long-poll collections, collection groups, and recursive subtrees server-side for up to 30s (\`timeoutMs\`) with \`returnOnFirst: true\`, \`includeInitial: false\`, \`events\`, and gapless \`afterSeq\` catch-up.
+- Agents on \`/mcp\` can long-poll collections, collection groups, and recursive subtrees server-side for up to 30s (\`timeoutMs\`) with \`returnOnFirst: true\`, \`includeInitial: false\`, \`events\`, and gapless \`afterSeq\` catch-up.
 
 ## Handling Overflow & Events
 - The 5 LiveQuery transitions are \`create\`, \`update\`, \`delete\`, \`enter\`, \`leave\`.
 - If an \`overflow\` frame arrives (\`rate_limit\` or \`backlog_expired\`), resync by querying or re-subscribing with the initial snapshot enabled (without \`--after-seq\`).
 
-For full reference, run \`flamingo docs get realtime\`.
+For full reference, run \`flamingo docs realtime\`.
 `;
 
 export const EMBEDDED_SKILLS: readonly EmbeddedSkill[] = [

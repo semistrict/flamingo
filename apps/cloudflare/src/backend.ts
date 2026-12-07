@@ -322,7 +322,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         api: record.data,
         unsetSecrets,
         ...(unsetSecrets.length > 0
-          ? { next: `Call secrets_request for each unset secret field (path '${record.path}').` }
+          ? { next: `Call apis_manage({ action: 'request_secret', ... }) for each unset secret field (path '${record.path}').` }
           : {}),
         ...(auth2.type === "oauth2" ? { callbackUrl: `${origin}${API_OAUTH_CALLBACK_PATH}` } : {}),
       };

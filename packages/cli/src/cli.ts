@@ -441,7 +441,7 @@ export async function runCli(
       resolveToken: (opts) => resolveBearerToken({ mcpUrl, token, store, refresh: opts?.refresh }),
       resolveOrgId: async () => {
         if (cachedOrgId) return cachedOrgId;
-        const overview = await (await connect()).call("org_overview", {});
+        const overview = (await (await connect()).call("org_inspect", { section: "overview" })) as { orgId: string };
         cachedOrgId = overview.orgId;
         return cachedOrgId;
       },

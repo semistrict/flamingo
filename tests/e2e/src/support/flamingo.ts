@@ -198,7 +198,7 @@ export async function retryWhile<T>(retryableCode: string, call: () => Promise<T
 
 /** A new database (the creating agent is its owner); returns its id. */
 export async function createDatabase(org: Org, name: string): Promise<string> {
-  const created = await org.mcp.call<{ id: string }>("database_create", { name });
+  const created = await org.mcp.call<{ id: string }>("database_manage", { action: "create", name });
   return created.id;
 }
 
@@ -248,10 +248,10 @@ export async function readAll(
 }
 
 export function rulesGet(org: Org, databaseId: string): Promise<ActiveRulesBundle> {
-  return org.mcp.call<ActiveRulesBundle>("rules_get", { databaseId });
+  return org.mcp.call<ActiveRulesBundle>("rules_inspect", { databaseId, action: "get" });
 }
 
-/** The bundle a client sends back to `rules_plan` / `rules_apply` for the rules in force. */
+/** The bundle a client sends back to `rules_inspect(plan)` / `rules_manage(apply)` for the rules in force. */
 export function bundleOf(active: ActiveRulesBundle): DatabaseRulesBundle {
   return {
     rules: active.rules,
@@ -262,11 +262,11 @@ export function bundleOf(active: ActiveRulesBundle): DatabaseRulesBundle {
   };
 }
 
-/** Apply `bundle`, the way a client does: `rules_plan` first (failing on its diagnostics), then `rules_apply`. */
+/** Apply `bundle`, the way a client does: `rules_inspect(plan)` first (failing on its diagnostics), then `rules_manage(apply)`. */
 export async function planAndApply(org: Org, databaseId: string, bundle: DatabaseRulesBundle): Promise<RulesApplyResult> {
-  const plan = await org.mcp.call<RulesPlanResult>("rules_plan", { databaseId, bundle });
-  if (!plan.valid) throw new Error(`rules_plan reported: ${plan.diagnostics.map((d) => d.message).join("; ")}`);
-  return org.mcp.call<RulesApplyResult>("rules_apply", { databaseId, bundle });
+  const plan = await org.mcp.call<RulesPlanResult>("rules_inspect", { databaseId, action: "plan", bundle });
+  if (!plan.valid) throw new Error(`rules_inspect(plan) reported: ${plan.diagnostics.map((d) => d.message).join("; ")}`);
+  return org.mcp.call<RulesApplyResult>("rules_manage", { databaseId, action: "apply", bundle });
 }
 
 /** Apply the rules in force with `change` made to their field settings. */
@@ -279,7 +279,7 @@ export async function changeFieldSettings(
 }
 
 export function orgEncryption(org: Org): Promise<OrgEncryptionConfig> {
-  return org.mcp.call<OrgEncryptionConfig>("org_encryption_get");
+  return org.mcp.call<OrgEncryptionConfig>("org_inspect", { section: "encryption" });
 }
 
 export function sha256(bytes: Uint8Array): string {
@@ -318,9 +318,10 @@ export async function download(url: string, init?: RequestInit): Promise<{ res: 
   return { res, bytes: new Uint8Array(await res.arrayBuffer()) };
 }
 
-/** Upload a small file in one step (`assets_upload` with `contentBase64`). */
+/** Upload a small file in one step (`assets_write` with `action: "upload"` and `contentBase64`). */
 export async function uploadInline(org: Org, databaseId: string, filename: string, mimeType: string, bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  const res = await org.mcp.call<{ assetId: string }>("assets_upload", {
+  const res = await org.mcp.call<{ assetId: string }>("assets_write", {
+    action: "upload",
     databaseId,
     filename,
     mimeType,
@@ -329,9 +330,9 @@ export async function uploadInline(org: Org, databaseId: string, filename: strin
   return res.assetId;
 }
 
-/** An upload intent (`assets_upload` with `sizeBytes`). */
+/** An upload intent (`assets_write` with `action: "upload"` and `sizeBytes`). */
 export function uploadIntent(org: Org, databaseId: string, filename: string, mimeType: string, sizeBytes: number): Promise<AssetIntentResponse> {
-  return org.mcp.call<AssetIntentResponse>("assets_upload", { databaseId, filename, mimeType, sizeBytes });
+  return org.mcp.call<AssetIntentResponse>("assets_write", { action: "upload", databaseId, filename, mimeType, sizeBytes });
 }
 
 /** Upload a file of at most one part through its intent's single Worker-signed `PUT`. */

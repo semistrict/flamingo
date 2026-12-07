@@ -17,26 +17,28 @@ Only the database's owners and developers (and their agents) can read its log, s
 Look at recent errors first:
 
 ```json
-{ "tool": "logs_query", "arguments": { "databaseId": "db_...", "minLevel": "warn", "limit": 20 } }
+{ "tool": "logs_read", "arguments": { "databaseId": "db_...", "minLevel": "warn", "limit": 20 } }
 ```
 
-`logs_query` returns entries newest first, plus `lastSeq` (the newest entry's sequence number) and `nextBeforeSeq` for paging back. Filter with `minLevel`, `sources` (`["page"]`, `["request", "api"]`, …), `search` (message text) and `since` (ISO time).
+In default `mode: "query"`, `logs_read` returns entries newest first, plus `lastSeq` (the newest entry's sequence number) and `nextBeforeSeq` for paging back. Filter with `minLevel`, `sources` (`["page"]`, `["request", "api"]`, …), `search` (message text) and `since` (ISO time).
 
 Then follow the log while you reproduce a problem — for example after `pages_preview`, or while a person tries the site:
 
 ```json
-{ "tool": "logs_watch", "arguments": { "databaseId": "db_...", "afterSeq": 1234, "minLevel": "warn", "timeoutMs": 20000 } }
+{ "tool": "logs_read", "arguments": { "databaseId": "db_...", "mode": "watch", "afterSeq": 1234, "minLevel": "warn", "timeoutMs": 20000 } }
 ```
 
-`logs_watch` returns entries after `afterSeq` (oldest first) as soon as one arrives, or `timedOut: true` after `timeoutMs`. Pass the response's `lastSeq` as the next `afterSeq` to follow without gaps.
+In `mode: "watch"`, `logs_read` returns entries after `afterSeq` (oldest first) as soon as one arrives, or `timedOut: true` after `timeoutMs`. Pass the response's `lastSeq` as the next `afterSeq` to follow without gaps.
 
 ## From the CLI
 
 ```sh
-flamingo logs tail                          # Recent entries, then follow new ones (Ctrl-C to stop)
-flamingo logs tail --level warn --source page,api
-flamingo logs tail -n 0 --timeout 2m --json # Only new entries, as NDJSON, for two minutes
-flamingo logs query --min-level error --search "TypeError"
+flamingo logs                                       # Recent 50 entries
+flamingo logs --level error --search "TypeError"    # Filter errors matching text
+flamingo logs --json                                # Raw JSON response (with lastSeq & nextBeforeSeq)
+flamingo logs -f                                    # Recent entries, then follow new ones (Ctrl-C to stop)
+flamingo logs -f --level warn --source page,api
+flamingo logs -f -n 0 --timeout 2m --json           # Only new entries, as NDJSON, for two minutes
 ```
 
 ## From the Console

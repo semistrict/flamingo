@@ -129,7 +129,7 @@ export const FLAMINGO_DEFAULT_FONTS = {
 
 export const FLAMINGO_DEFAULT_RADIUS = "0.625rem";
 
-/** Concise guide surfaced to agents via MCP instructions, docs, and `org_theme_get`. */
+/** Concise guide surfaced to agents via MCP instructions, docs, and `org_inspect({ section: 'theme' })`. */
 export const SITE_THEME_GUIDE = [
   "Hosted pages (`flamingo:pages`) automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org stylesheets/customCss, and a base sheet setting page background, text, font, and focus ring.",
   "Leave `html`, `body`, and outer page wrappers with a transparent/unset background — no page background color and no unnecessary outer card or border wrapping the whole page — so pages blend seamlessly with the org's theme and custom styles (gradients, patterns, textures, light/dark modes).",
@@ -138,7 +138,7 @@ export const SITE_THEME_GUIDE = [
   "Use theme CSS variables on `:root` instead of fixed colors:",
   "--background, --foreground, --card, --popover, --primary, --secondary, --muted, --accent, --destructive, --warning, --success, --info, --code-background",
   "(each has a matching -foreground), --border, --input, --ring, --chart-1 to --chart-6, --radius, --font-sans, --font-mono.",
-  "Call `org_theme_get` before building pages to check the org's appearance, custom overrides, and guidelines. Set `theme: 'none'` on a page record only for fully bespoke pages.",
+  "Call `org_inspect({ section: 'theme' })` before building pages to check the org's appearance, custom overrides, and guidelines. Set `theme: 'none'` on a page record only for fully bespoke pages.",
 ].join(" ");
 
 const UNSAFE_CSS_VALUE_RE = /[;{}<>\\\r\n]|\/\*|\*\/|url\s*\(|expression\s*\(/i;

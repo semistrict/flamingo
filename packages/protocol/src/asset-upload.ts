@@ -45,7 +45,7 @@ export async function uploadIntentBody(intent: AssetIntentResponse, body: Upload
   if (!intent.uploadUrl) {
     throw new FlamingoError("ASSET_NOT_UPLOADED", `The upload intent for ${label(options)} has neither an uploadUrl nor a multipart upload.`, {
       details: { assetId: intent.assetId },
-      hint: "Create a new upload intent (assets_upload with sizeBytes).",
+      hint: "Create a new upload intent (assets_write({ action: 'upload', sizeBytes, ... })).",
     });
   }
   const fetchFn = options.fetch ?? globalThis.fetch;

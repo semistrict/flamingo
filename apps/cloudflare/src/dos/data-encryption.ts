@@ -150,7 +150,7 @@ export class DataEncryption {
         : `Checkpoint '${checkpointId}' cannot be restored: it was taken before this database encrypted its data. Restoring it would bring the data back unencrypted.`,
       {
         details: { checkpointId, reason },
-        hint: "Every database now encrypts its data, so checkpoints from before its data was fully encrypted cannot be restored. Roll back to a checkpoint taken since (org_encryption_get no longer lists the database in dataEncryption.pending), or write the documents you need back by hand.",
+        hint: "Every database now encrypts its data, so checkpoints from before its data was fully encrypted cannot be restored. Roll back to a checkpoint taken since (org_inspect({ section: 'encryption' }) no longer lists the database in dataEncryption.pending), or write the documents you need back by hand.",
       },
     );
   }

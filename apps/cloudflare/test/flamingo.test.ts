@@ -1982,9 +1982,9 @@ match /channels/{channelId}/threads/{threadId} {
     });
     expect(listRes.status).toBe(200);
     const listText = await listRes.text();
-    expect(listText).toContain("org_overview");
-    expect(listText).toContain("records_query");
-    expect(listText).not.toContain("database_delete"); // Agent was NOT granted db:manage!
+    expect(listText).toContain('"name":"org_inspect"');
+    expect(listText).toContain('"name":"records_query"');
+    expect(listText).not.toContain('"name":"database_manage"'); // Agent was NOT granted db:manage!
 
     // 4. Verify /llms.txt and public /docs routes serve clean user-facing documentation
     const llmsRes = await SELF.fetch("https://flamingo.test/llms.txt");
@@ -2049,10 +2049,11 @@ match /channels/{channelId}/threads/{threadId} {
     }) as typeof fetch;
 
     try {
-      const created = await mcp("database_create", { name: "weather-app" });
+      const created = await mcp("database_manage", { action: "create", name: "weather-app" });
       const databaseId = created.body.id as string;
 
-      const install = await mcp("apis_install", {
+      const install = await mcp("apis_manage", {
+        action: "install",
         databaseId,
         id: "weather",
         api: {
@@ -2076,11 +2077,12 @@ match /channels/{channelId}/threads/{threadId} {
             auth: { type: "headers", headers: {}, query: { appid: null } },
           },
           unsetSecrets: ["auth.query.appid"],
-          next: "Call secrets_request for each unset secret field (path 'flamingo:apis/weather').",
+          next: "Call apis_manage({ action: 'request_secret', ... }) for each unset secret field (path 'flamingo:apis/weather').",
         },
       });
 
-      const request = await mcp("secrets_request", {
+      const request = await mcp("apis_manage", {
+        action: "request_secret",
         databaseId,
         path: "flamingo:apis/weather",
         field: "auth.query.appid",
@@ -2097,7 +2099,8 @@ match /channels/{channelId}/threads/{threadId} {
       expect(JSON.stringify(unset.body)).toContain("has no value for 'auth.query.appid'");
 
       // Re-installing with a value the agent already holds replaces the document.
-      await mcp("apis_install", {
+      await mcp("apis_manage", {
+        action: "install",
         databaseId,
         id: "weather",
         api: { hosts: ["api.openweathermap.org"], paths: ["/data/"], methods: ["GET"], auth: { type: "headers", headers: {}, query: { appid: { $secret: "owm_key_5150" } } } },
@@ -2109,7 +2112,7 @@ match /channels/{channelId}/threads/{threadId} {
         authorization: null,
       });
 
-      const listed = await mcp("apis_list", { databaseId });
+      const listed = await mcp("apis_manage", { action: "list", databaseId });
       expect(listed.body).toEqual({
         callbackUrl: "https://flamingo.test/oauth/apis/callback",
         apis: [
@@ -2124,8 +2127,8 @@ match /channels/{channelId}/threads/{threadId} {
         ],
       });
 
-      expect((await mcp("apis_remove", { databaseId, id: "weather" })).body).toEqual({ deleted: true, path: "flamingo:apis/weather" });
-      expect((await mcp("apis_list", { databaseId })).body.apis).toEqual([]);
+      expect((await mcp("apis_manage", { action: "remove", databaseId, id: "weather" })).body).toEqual({ deleted: true, path: "flamingo:apis/weather" });
+      expect((await mcp("apis_manage", { action: "list", databaseId })).body.apis).toEqual([]);
 
       // MCP checks the caller's database grant on every database tool.
       await env.MEMBER_DO.getByName(doNames.member(ctx.orgId, agent.agentId)).upsertMember({
@@ -2135,7 +2138,7 @@ match /channels/{channelId}/threads/{threadId} {
         roles: ["member"],
         dbGrants: [ctx.databaseId],
       });
-      const denied = await mcp("apis_list", { databaseId });
+      const denied = await mcp("apis_manage", { action: "list", databaseId });
       expect(denied).toMatchObject({ isError: true, body: { error: { code: "FORBIDDEN_SCOPE" } } });
     } finally {
       globalThis.fetch = origFetch;
@@ -2445,7 +2448,7 @@ match /channels/{channelId}/threads/{threadId} {
         jsonrpc: "2.0",
         id: 2,
         method: "tools/call",
-        params: { name: "org_overview", arguments: {} },
+        params: { name: "org_inspect", arguments: {} },
       }),
     });
     expect(mcpCall.status).toBe(200);
@@ -3033,7 +3036,7 @@ match /approvals/{approvalId} {
           jsonrpc: "2.0",
           id: 99,
           method: "tools/call",
-          params: { name: "org_overview", arguments: {} },
+          params: { name: "org_inspect", arguments: {} },
         }),
       });
       expect(mcpRes.status).toBe(200);
@@ -3622,7 +3625,7 @@ match /approvals/{approvalId} {
           jsonrpc: "2.0",
           id: 2,
           method: "tools/call",
-          params: { name: "database_create", arguments: { name: "bouncer-mcp-db" } },
+          params: { name: "database_manage", arguments: { action: "create", name: "bouncer-mcp-db" } },
         }),
       });
       expect(createRes.status).toBe(200);
@@ -3641,7 +3644,7 @@ match /approvals/{approvalId} {
           jsonrpc: "2.0",
           id: 3,
           method: "tools/call",
-          params: { name: "org_overview", arguments: {} },
+          params: { name: "org_inspect", arguments: {} },
         }),
       });
       expect(agentRes.status).toBe(200);
@@ -3658,7 +3661,7 @@ match /approvals/{approvalId} {
             "Content-Type": "application/json",
             Accept: "application/json, text/event-stream",
           },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "org_overview", arguments: {} } }),
+          body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "org_inspect", arguments: {} } }),
         });
       const opaqueUserToken = fakeBouncer.issueOpaqueAccessToken({
         sub: "usr_ada_pairwise",
@@ -4766,7 +4769,7 @@ match /approvals/{approvalId} {
       return { isError: result.isError === true, body: JSON.parse(result.content[0]!.text) as Record<string, unknown> };
     };
 
-    const created = await mcp("database_create", { name: "watch-db" });
+    const created = await mcp("database_manage", { action: "create", name: "watch-db" });
     expect(created.isError).toBe(false);
     const databaseId = created.body.id as string;
 
@@ -5123,19 +5126,21 @@ match /approvals/{approvalId} {
       };
 
       // Regular member can read org theme...
-      const memberRead = await callMcp(memberTok.access_token, "org_theme_get", {});
+      const memberRead = await callMcp(memberTok.access_token, "org_inspect", { section: "theme" });
       expect(memberRead.isError).toBe(false);
       expect(memberRead.payload).toMatchObject({ customized: false, appearance: "system" });
 
       // ...but is rejected when trying to update org styling (even if token carried org:manage).
-      const memberWrite = await callMcp(memberTok.access_token, "org_theme_set", {
+      const memberWrite = await callMcp(memberTok.access_token, "org_manage", {
+        action: "set_theme",
         theme: { appearance: "light", colors: { primary: "#00aa88" } },
       });
       expect(memberWrite.isError).toBe(true);
       expect(memberWrite.payload.error.code).toBe("FORBIDDEN_SCOPE");
 
       // 3. Org admin customizes org theme via MCP.
-      const adminWrite = await callMcp(adminTok.access_token, "org_theme_set", {
+      const adminWrite = await callMcp(adminTok.access_token, "org_manage", {
+        action: "set_theme",
         theme: {
           appearance: "light",
           colors: { primary: "#2563eb", background: "#f8fafc" },
@@ -5171,7 +5176,7 @@ match /approvals/{approvalId} {
       expect(pinnedPage.html).not.toContain("#2563eb");
 
       // 5. Org admin resets back to native Flamingo default; ETag advances monotonically.
-      const reset = await callMcp(adminTok.access_token, "org_theme_set", { theme: null });
+      const reset = await callMcp(adminTok.access_token, "org_manage", { action: "set_theme", theme: null });
       expect(reset.isError).toBe(false);
       expect(reset.payload).toMatchObject({ customized: false, appearance: "system" });
       const afterReset = await fetchPage("/");
@@ -5394,7 +5399,7 @@ match /approvals/{approvalId} {
         jsonrpc: "2.0",
         id: 2,
         method: "tools/call",
-        params: { name: "extensions_list", arguments: { databaseId: dbId } },
+        params: { name: "extensions_manage", arguments: { action: "list", databaseId: dbId } },
       }),
     });
     expect(listExtRes.status).toBe(200);
@@ -6006,32 +6011,36 @@ match /approvals/{approvalId} {
         return JSON.parse(payload.result.content[0]!.text);
       };
 
-      const mcpFolder = (await callMcp(1, "folders_create", { name: "Experiments" })) as {
+      const mcpFolder = (await callMcp(1, "database_manage", { action: "folder_create", name: "Experiments" })) as {
         id: string;
         name: string;
       };
       expect(mcpFolder.id).toMatch(/^fld_/);
       expect(mcpFolder.name).toBe("Experiments");
 
-      const mcpMoved = (await callMcp(2, "database_move", {
+      const mcpMoved = (await callMcp(2, "database_manage", {
+        action: "update",
         databaseId: dbInProd.id,
         folderId: mcpFolder.id,
       })) as { folderId: string | null };
       expect(mcpMoved.folderId).toBe(mcpFolder.id);
 
-      const mcpRenamed = (await callMcp(3, "folders_rename", {
+      const mcpRenamed = (await callMcp(3, "database_manage", {
+        action: "folder_rename",
         folderId: mcpFolder.id,
         name: "Labs",
       })) as { name: string };
       expect(mcpRenamed.name).toBe("Labs");
 
-      const mcpUnfiled = (await callMcp(4, "database_move", {
+      const mcpUnfiled = (await callMcp(4, "database_manage", {
+        action: "update",
         databaseId: dbInProd.id,
         folderId: null,
       })) as { folderId: string | null };
       expect(mcpUnfiled.folderId).toBeNull();
 
-      const mcpDeleted = (await callMcp(5, "folders_delete", {
+      const mcpDeleted = (await callMcp(5, "database_manage", {
+        action: "folder_delete",
         folderId: mcpFolder.id,
       })) as { deleted: boolean; folderId: string };
       expect(mcpDeleted).toEqual({ deleted: true, folderId: mcpFolder.id });
@@ -6295,28 +6304,31 @@ match /approvals/{approvalId} {
         return JSON.parse(payload.result.content[0]!.text);
       };
 
-      const mcpSummary = (await callMcp(1, "database_summary", { databaseId: ctx.databaseId })) as {
+      const mcpSummary = (await callMcp(1, "database_inspect", { databaseId: ctx.databaseId })) as {
         database: { name: string };
         pages: Array<{ route: string }>;
       };
       expect(mcpSummary.database.name).toBe("customer-portal");
       expect(mcpSummary.pages).toHaveLength(1);
 
-      const mcpBatch = (await callMcp(2, "database_move", {
+      const mcpBatch = (await callMcp(2, "database_manage", {
+        action: "update",
         databaseIds: [ctx.databaseId, secondDb.id],
         folderId: null,
       })) as { moved: Array<{ folderId: string | null }>; folderId: string | null };
       expect(mcpBatch.folderId).toBeNull();
       expect(mcpBatch.moved).toHaveLength(2);
 
-      const mcpOrgAudit = (await callMcp(3, "org_audit_log", {
+      const mcpOrgAudit = (await callMcp(3, "org_inspect", {
+        section: "audit_log",
         action: "database.move",
         limit: 10,
       })) as { entries: Array<{ actor: { source?: string } }> };
       expect(mcpOrgAudit.entries.length).toBeGreaterThanOrEqual(4);
       expect(mcpOrgAudit.entries[0]?.actor.source).toBe("mcp");
 
-      const mcpDbAudit = (await callMcp(4, "database_audit_log", {
+      const mcpDbAudit = (await callMcp(4, "database_inspect", {
+        section: "audit_log",
         databaseId: ctx.databaseId,
         limit: 20,
       })) as { entries: Array<{ action: string }> };

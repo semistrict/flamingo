@@ -13,13 +13,13 @@ The new database is yours: you are its owner, its documents are owned by you, an
 
 - **One click:** template buttons in these docs (like **[Use the Agent Board template →](/templates/agent-board/use)**) show what you'll get; **Create my copy** creates it and opens it in the Database Inspector. You'll be asked to sign in first if needed; the copy goes into your active organization.
 - **From the console:** under **Databases**, pick a template in **Start from** before you create the database. The name defaults to the template's title.
-- **From an agent:** call `templates_list` to see what's available, then `database_create`:
+- **From an agent:** call `org_inspect({ section: "templates" })` to see what's available, then `database_manage`:
 
 ```json
-{ "tool": "database_create", "arguments": { "name": "agent-board", "template": "agent-board" } }
+{ "tool": "database_manage", "arguments": { "action": "create", "name": "agent-board", "template": "agent-board" } }
 ```
 
-`template` is either a featured template's short name (like `agent-board`) or the `orgId/databaseId` shown by `templates_list`; `name` is optional and defaults to the template's title. To retry safely, pass your own `id`: if that database already exists you get it back unchanged.
+`template` is either a featured template's short name (like `agent-board`) or the `orgId/databaseId` shown by `org_inspect({ section: "templates" })`; `name` is optional and defaults to the template's title. To retry safely, pass your own `id`: if that database already exists you get it back unchanged.
 
 - **From the SDK:** `await client.org.createDatabase({ name: "agent-board", template: "agent-board" })`.
 
@@ -30,7 +30,7 @@ Owners and developers can make any database a template for everyone in their org
 From an agent:
 
 ```json
-{ "tool": "database_template_set", "arguments": { "databaseId": "db_...", "template": { "title": "Support inbox", "description": "Tickets, macros and an agent triage queue." } } }
+{ "tool": "database_manage", "arguments": { "action": "update", "databaseId": "db_...", "template": { "title": "Support inbox", "description": "Tickets, macros and an agent triage queue." } } }
 ```
 
 Pass `"template": null` (or **Stop sharing**) to stop sharing it. Organization templates are visible only to your organization; Flamingo also features a few public templates that anyone can use. Editing a public template's title or description keeps it public.
@@ -45,7 +45,7 @@ To duplicate one of your own databases (a staging copy, an experiment, a fresh s
 - **From an agent:**
 
 ```json
-{ "tool": "database_clone", "arguments": { "databaseId": "db_...", "name": "billing (staging)" } }
+{ "tool": "database_manage", "arguments": { "action": "clone", "databaseId": "db_...", "name": "billing (staging)" } }
 ```
 
 `name` defaults to `<source name> (copy)` and `folderId` to the source's folder (`null` puts it in Unfiled). To retry safely, pass your own `id`: if that database already exists you get it back unchanged.
@@ -55,4 +55,4 @@ To duplicate one of your own databases (a staging copy, an experiment, a fresh s
 
 Every copy is encrypted under its own data key, wrapped by its organization's key provider. A public template copied into another organization is encrypted under that organization's keys, so content you protect with your own KMS key leaves its control when you share it publicly ([encryption](/docs/encryption#copies-templates-and-your-organizations-records)).
 
-Cloning copies everything, so only the source's owners and developers can clone it, and the source's audit log records each clone (`database.clone`). Clones have no size cap and keep `$dbRef`s to your organization's other databases; a `$dbRef` to the source itself points at the clone. Like templates, clones never copy database roles, agent sessions, checkpoints, history, or `$secret` values (re-enter them with `secrets_request`), and `$identity` values are left out (set to `null`, counted in `copied.clearedIdentities`) because they are sealed to the database that created them.
+Cloning copies everything, so only the source's owners and developers can clone it, and the source's audit log records each clone (`database.clone`). Clones have no size cap and keep `$dbRef`s to your organization's other databases; a `$dbRef` to the source itself points at the clone. Like templates, clones never copy database roles, agent sessions, checkpoints, history, or `$secret` values (re-enter them with `apis_manage({ action: "request_secret" })`), and `$identity` values are left out (set to `null`, counted in `copied.clearedIdentities`) because they are sealed to the database that created them.

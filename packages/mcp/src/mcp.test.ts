@@ -19,45 +19,54 @@ const toolNames = async (auth: AuthContext) =>
 describe("@flamingo/mcp", () => {
   it("lists only the tools the credential's scopes permit", async () => {
     const all = await toolNames(testAuth(["*"]));
-    expect(all).toContain("records_mutate");
-    expect(all).toContain("assets_edit");
-    expect(all).toContain("org_theme_get");
-    expect(all).toContain("org_theme_set");
-    expect(all).toContain("folders_create");
-    expect(all).toContain("folders_rename");
-    expect(all).toContain("folders_delete");
-    expect(all).toContain("database_rename");
-    expect(all).toContain("database_summary");
-    expect(all).toContain("database_audit_log");
-    expect(all).toContain("database_move");
-    expect(all).toContain("org_audit_log");
-
-    const dbManager = await toolNames(testAuth(["db:manage"]));
-    expect(dbManager).toContain("folders_create");
-    expect(dbManager).toContain("folders_rename");
-    expect(dbManager).toContain("folders_delete");
-    expect(dbManager).toContain("database_rename");
-    expect(dbManager).toContain("database_move");
-
-    const memberOrg = await toolNames(testAuth(["org:read", "data:read"]));
-    expect(memberOrg).toContain("org_theme_get");
-    expect(memberOrg).not.toContain("org_theme_set");
-
-    const readOnly = await toolNames(testAuth(["data:read"]));
-    expect(readOnly).toEqual([
-      "logs_query",
-      "logs_watch",
-      "extensions_list",
+    expect(all).toEqual([
+      "org_inspect",
+      "org_manage",
+      "database_inspect",
+      "database_manage",
+      "rules_inspect",
+      "rules_manage",
       "records_query",
       "records_watch",
-      "assets_read_text",
-      "apis_list",
+      "records_mutate",
+      "logs_read",
+      "assets_read",
+      "assets_write",
       "pages_preview",
+      "apis_manage",
+      "apis_fetch",
+      "extensions_manage",
+      "sessions_manage",
       "docs_get",
     ]);
 
-    // assets_edit needs both assets:write and data:write.
-    expect(await toolNames(testAuth(["assets:write"]))).toEqual(["assets_upload", "docs_get"]);
+    const dbManager = await toolNames(testAuth(["db:manage"]));
+    expect(dbManager).toEqual([
+      "database_manage",
+      "apis_manage",
+      "extensions_manage",
+      "docs_get",
+    ]);
+
+    const memberOrg = await toolNames(testAuth(["org:read", "data:read"]));
+    expect(memberOrg).toContain("org_inspect");
+    expect(memberOrg).toContain("database_inspect");
+    expect(memberOrg).not.toContain("org_manage");
+    expect(memberOrg).not.toContain("database_manage");
+
+    const readOnly = await toolNames(testAuth(["data:read"]));
+    expect(readOnly).toEqual([
+      "records_query",
+      "records_watch",
+      "logs_read",
+      "assets_read",
+      "pages_preview",
+      "apis_manage",
+      "extensions_manage",
+      "docs_get",
+    ]);
+
+    expect(await toolNames(testAuth(["assets:write"]))).toEqual(["assets_write", "docs_get"]);
   });
 
   it("advertises hosted-page theme CSS variables, transparent background layout guidance, and pages_preview in server instructions", async () => {
@@ -67,7 +76,7 @@ describe("@flamingo/mcp", () => {
     expect(instructions).toContain("transparent");
     expect(instructions).toContain("16px");
     expect(instructions).toContain("height: 100%");
-    expect(instructions).toContain("org_theme_get");
+    expect(instructions).toContain("org_inspect");
     expect(instructions).toContain("pages_preview");
   });
 
@@ -105,7 +114,7 @@ describe("@flamingo/mcp", () => {
       auth: testAuth(),
     });
 
-    const result = await client.callTool({ name: "rules_get", arguments: { databaseId: "db_x" } });
+    const result = await client.callTool({ name: "rules_inspect", arguments: { databaseId: "db_x" } });
 
     expect(result.isError).toBe(true);
     expect(JSON.parse((result.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
@@ -128,8 +137,13 @@ describe("@flamingo/mcp", () => {
         recordToolCall,
       });
       const result = await client.callTool({
-        name: "org_encryption_set",
-        arguments: { provider: "aws-kms", keyArn, roleArn: "arn:aws:iam::111122223333:role/flamingo" },
+        name: "org_manage",
+        arguments: {
+          action: "set_encryption",
+          provider: "aws-kms",
+          keyArn,
+          roleArn: "arn:aws:iam::111122223333:role/flamingo",
+        },
       });
       return { isError: result.isError, body: JSON.parse((result.content as Array<{ text: string }>)[0]!.text) };
     };
@@ -142,8 +156,8 @@ describe("@flamingo/mcp", () => {
     expect(orgEncryptionSet).not.toHaveBeenCalled();
     // Every /mcp invocation counts, refused ones too (attributed to no database: none was validated).
     expect(recordToolCall.mock.calls).toEqual([
-      [testAuth(), "org_encryption_set", undefined],
-      [testAuth(), "org_encryption_set", undefined],
+      [testAuth(), "org_manage", undefined],
+      [testAuth(), "org_manage", undefined],
     ]);
   });
 
@@ -243,9 +257,10 @@ describe("@flamingo/mcp", () => {
     expect(JSON.parse((regularWrite.content as Array<{ text: string }>)[0]!.text)).not.toHaveProperty("next");
 
     const pageAssetEdit = await client.callTool({
-      name: "assets_edit",
+      name: "assets_write",
       arguments: {
         databaseId: "db_1",
+        action: "edit",
         path: "flamingo:pages/pg_1",
         edits: [{ target: "a", replacement: "b" }],
       },

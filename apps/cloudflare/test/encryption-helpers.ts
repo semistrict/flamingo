@@ -168,14 +168,14 @@ export async function setupOrg(label: string) {
 export async function encryptingOrg(label: string) {
   const org = await setupOrg(label);
   const { keyArn, roleArn } = await customerKey(org.orgId);
-  expect((await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn })).isError).toBe(false);
+  expect((await org.mcp("org_manage", { action: "set_encryption", provider: "aws-kms", keyArn, roleArn })).isError).toBe(false);
   return { ...org, keyArn, roleArn };
 }
 
 /** Move a platform organization to a customer key and run the rewrap fan-out. */
 export async function turnOnCustomerKey(org: Awaited<ReturnType<typeof setupOrg>>) {
   const { keyArn, roleArn } = await customerKey(org.orgId);
-  expect((await org.mcp("org_encryption_set", { provider: "aws-kms", keyArn, roleArn })).isError).toBe(false);
+  expect((await org.mcp("org_manage", { action: "set_encryption", provider: "aws-kms", keyArn, roleArn })).isError).toBe(false);
   await runRewraps(org.orgStub);
   return { keyArn, roleArn };
 }
@@ -280,7 +280,7 @@ export async function runRewraps(orgStub: DurableObjectStub) {
 /** Move an organization to a new customer key and let `dbStub` finish moving to it. */
 export async function turnOnCustomerKeyAndSettle(org: Awaited<ReturnType<typeof setupOrg>>, dbStub: DurableObjectStub) {
   const key = await customerKey(org.orgId);
-  await org.mcp("org_encryption_set", { provider: "aws-kms", ...key });
+  await org.mcp("org_manage", { action: "set_encryption", provider: "aws-kms", ...key });
   await runRewraps(org.orgStub);
   await drainAlarms(dbStub);
   return key;

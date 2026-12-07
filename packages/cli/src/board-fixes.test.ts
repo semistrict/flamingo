@@ -226,7 +226,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
 
     // camelCase option `--folderId` works directly
     const c1 = captureIo(tmp);
-    const code1 = await runCli(["database", "create", "--name", "Board", "--folderId", "fld_123"], {
+    const code1 = await runCli(["database", "manage", "create", "--name", "Board", "--folderId", "fld_123"], {
       io: c1.io,
       transport,
     });
@@ -254,7 +254,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
 
     // Unknown close option suggests canonical kebab-case option
     const c3 = captureIo(tmp);
-    const code3 = await runCli(["database", "create", "--name", "X", "--folder-i"], {
+    const code3 = await runCli(["database", "manage", "create", "--name", "X", "--folder-i"], {
       io: c3.io,
       transport,
     });
@@ -273,14 +273,14 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     expect(provider.discoveryState()).toBeUndefined();
   });
 
-  it("#16593: CLI exposes roles list and roles set subcommands", async () => {
+  it("#16593: CLI exposes rules inspect roles and rules manage set_roles", async () => {
     const calls: Array<{ tool: string; input: unknown }> = [];
     const transport = makeMemoryTransport(makeFakeBackend(calls));
 
     const c1 = captureIo(tmp);
     expect(
       await runCli(
-        ["roles", "set", "--db", "db_1", "--principal-id", "usr_alice", "--roles", '["approver","reviewer"]'],
+        ["rules", "manage", "set-roles", "--db", "db_1", "--principal-id", "usr_alice", "--roles", '["approver","reviewer"]'],
         { io: c1.io, transport },
       ),
     ).toBe(0);
@@ -291,14 +291,14 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     });
 
     const c2 = captureIo(tmp);
-    expect(await runCli(["roles", "list", "--db", "db_1"], { io: c2.io, transport })).toBe(0);
+    expect(await runCli(["rules", "inspect", "roles", "--db", "db_1"], { io: c2.io, transport })).toBe(0);
     expect(c2.err).toEqual([]);
     expect(JSON.parse(c2.out.join("\n"))).toEqual({
       roles: [{ principalId: "usr_a", roles: ["approver"] }],
     });
   });
 
-  it("#16596: flamingo theme push <dir> and theme pull <dir> manage file-based org themes with /npm/ token sheets", async () => {
+  it("#16596: flamingo org theme push <dir> and org theme pull <dir> manage file-based org themes with /npm/ token sheets", async () => {
     const themeDir = join(tmp, "macaw-theme");
     await mkdir(themeDir, { recursive: true });
     await writeFile(
@@ -318,7 +318,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
 
     // Offline --dry-run validates without calling server
     const dry = captureIo(tmp);
-    expect(await runCli(["theme", "push", "macaw-theme", "--dry-run"], { io: dry.io, transport })).toBe(0);
+    expect(await runCli(["org", "theme", "push", "macaw-theme", "--dry-run"], { io: dry.io, transport })).toBe(0);
     expect(dry.err).toEqual([]);
     expect(calls).toEqual([]);
     const dryJson = JSON.parse(dry.out.join("\n")) as { dryRun: boolean; theme: Record<string, unknown> };
@@ -331,11 +331,11 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
       guidelines: "Use Macaw semantic tokens.",
     });
 
-    // Push applies theme via org_theme_set
+    // Push applies theme via org_manage({ action: 'set_theme' })
     const pushed = captureIo(tmp);
-    expect(await runCli(["theme", "push", "macaw-theme"], { io: pushed.io, transport })).toBe(0);
+    expect(await runCli(["org", "theme", "push", "macaw-theme"], { io: pushed.io, transport })).toBe(0);
     expect(pushed.err).toEqual([]);
-    expect(calls[0]).toEqual({
+    expect(calls.find((c) => c.tool === "orgThemeSet")).toEqual({
       tool: "orgThemeSet",
       input: {
         theme: {
@@ -351,7 +351,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     // Pull splits theme back into theme.json, theme.css, and guidelines.md
     const pullDir = join(tmp, "pulled-theme");
     const pulled = captureIo(tmp);
-    expect(await runCli(["theme", "pull", pullDir], { io: pulled.io, transport })).toBe(0);
+    expect(await runCli(["org", "theme", "pull", pullDir], { io: pulled.io, transport })).toBe(0);
     expect(pulled.err).toEqual([]);
     expect(JSON.parse(await readFile(join(pullDir, "theme.json"), "utf8"))).toEqual({
       appearance: "system",

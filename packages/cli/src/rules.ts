@@ -9,9 +9,12 @@ import {
   IndexedFieldsSpecSchema,
   VectorFieldsSpecSchema,
   FlamingoError,
+  type ActiveRulesBundle,
+  type CheckpointRecord,
   type DatabaseRulesBundle,
   type FullTextEncryptionReport,
   type FullTextFieldsSpec,
+  type RulesApplyResult,
   type RulesetAst,
   type RulesPlanResult,
 } from "@flamingo/protocol";
@@ -59,7 +62,7 @@ export async function pullRules(
   databaseId: string,
   paths: { rules: string; indexes: string },
 ): Promise<{ version: number }> {
-  const active = await connection.call("rules_get", { databaseId });
+  const active = (await connection.call("rules_inspect", { databaseId, action: "get" })) as ActiveRulesBundle;
   const indexes: IndexesFile = {
     indexes: active.indexes,
     indexedFields: active.indexedFields,
@@ -76,8 +79,8 @@ export type PushRulesResult =
   | { applied: true; plan: RulesPlanResult; version: number; checkpointId?: string; fullTextEncryption?: FullTextEncryptionReport };
 
 /**
- * Validate local rules (and indexes, else the database's current ones) with `rules_plan`, then
- * unless `dryRun` apply them with `rules_apply`, optionally after a checkpoint.
+ * Validate local rules (and indexes, else the database's current ones) with `rules_inspect(plan)`, then
+ * unless `dryRun` apply them with `rules_manage(apply)`, optionally after a checkpoint.
  */
 export async function pushRules(
   connection: FlamingoConnection,
@@ -87,7 +90,7 @@ export async function pushRules(
   const rules = await readRulesFile(options.rules);
   const indexes: IndexesFile = options.indexes
     ? IndexesFileSchema.parse(JSON.parse(await readFile(options.indexes, "utf8")))
-    : await connection.call("rules_get", { databaseId });
+    : ((await connection.call("rules_inspect", { databaseId, action: "get" })) as ActiveRulesBundle);
   if (options.indexes) assertFullTextMarkers(indexes.fullTextFields, basename(options.indexes));
   const bundle: DatabaseRulesBundle = {
     rules,
@@ -97,13 +100,21 @@ export async function pushRules(
     vectorFields: indexes.vectorFields,
   };
 
-  const plan = await connection.call("rules_plan", { databaseId, bundle });
+  const plan = (await connection.call("rules_inspect", { databaseId, action: "plan", bundle })) as RulesPlanResult;
   if (!plan.valid || options.dryRun) return { applied: false, plan };
 
   const checkpoint = options.checkpoint
-    ? await connection.call("database_checkpoint", { databaseId, label: "pre-rules-push" })
+    ? ((await connection.call("database_manage", {
+        action: "checkpoint",
+        databaseId,
+        label: "pre-rules-push",
+      })) as CheckpointRecord)
     : undefined;
-  const { version, fullTextEncryption } = await connection.call("rules_apply", { databaseId, bundle });
+  const { version, fullTextEncryption } = (await connection.call("rules_manage", {
+    databaseId,
+    action: "apply",
+    bundle,
+  })) as RulesApplyResult;
   return {
     applied: true,
     plan,

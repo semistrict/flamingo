@@ -390,7 +390,7 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
 
           <label className="block space-y-1.5 text-xs">
             <span className="font-medium text-muted-foreground">
-              Agent Design Guidelines (Markdown returned by org_theme_get)
+              Agent Design Guidelines (Markdown returned by org_inspect)
             </span>
             <Textarea
               value={guidelines}

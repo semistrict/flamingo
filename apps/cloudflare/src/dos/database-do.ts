@@ -3124,7 +3124,7 @@ export class DatabaseDO extends DurableObject<Env> {
     assertCanStageAssets(auth);
     if (input.bytes.byteLength >= MAX_PROXY_ASSET_BYTES) {
       throw new FlamingoError("ASSET_TOO_LARGE", "Single-request uploads are limited to files < 1 MiB.", {
-        hint: "Create an upload intent instead (assets_upload with sizeBytes), then PUT the file to its uploadUrl.",
+        hint: "Create an upload intent instead (assets_write({ action: 'upload', sizeBytes, ... })), then PUT the file to its uploadUrl.",
       });
     }
     await this.ensureQuota(meta, 1);
@@ -5421,7 +5421,7 @@ export class DatabaseDO extends DurableObject<Env> {
     if (!installed) {
       throw new FlamingoError("NOT_FOUND", `No outside API is installed for host '${input.host}'.`, {
         details: { host: input.host },
-        hint: `A database owner can install one in ${RESERVED_APIS_COLLECTION} (MCP: apis_install).`,
+        hint: `A database owner can install one in ${RESERVED_APIS_COLLECTION} (MCP: apis_manage({ action: 'install' })).`,
       });
     }
     if (!(installed.api.methods as readonly string[]).includes(input.method)) {

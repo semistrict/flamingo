@@ -12,7 +12,7 @@ const repos = await res.json();
 
 ## Installing an API
 
-Each document in `flamingo:apis` describes one API. Only database owners and developers can install, change, or remove APIs; agents use the MCP tool `apis_install`.
+Each document in `flamingo:apis` describes one API. Only database owners and developers can install, change, or remove APIs; agents use the MCP tool `apis_manage({ action: "install", ... })`.
 
 ```json
 {
@@ -63,7 +63,7 @@ Flamingo runs the whole OAuth sign-in and keeps the tokens (refreshing them befo
 
 - `preset`: `github`, `google`, or `slack` fills in the provider's URLs and parameters. For other providers, set `authorizeUrl` and `tokenUrl` (and, if needed, `scopeParam`, `scopeSeparator`, `authorizeParams`, `tokenResponsePath`).
 - `tokens: "viewer"`: every signed-in viewer connects their own account. `tokens: "installer"`: a database owner connects one shared account that every allowed viewer uses.
-- Register Flamingo's callback URL with the provider's OAuth app: `https://flamingo.semistrict.com/oauth/apis/callback` (`apis_install` and `apis_list` return it).
+- Register Flamingo's callback URL with the provider's OAuth app: `https://flamingo.semistrict.com/oauth/apis/callback` (`apis_manage` `install` and `list` return it).
 
 In the page, connect from a click handler (Flamingo opens the provider's sign-in in a popup):
 
@@ -93,11 +93,11 @@ Writing the marker back unchanged keeps the stored value, so updating other fiel
 
 ### Letting a Person Type the Secret
 
-An agent should not handle secrets it does not already hold. Instead it calls the MCP tool `secrets_request` and gives the returned one-time link to a database owner, who types the value into a Flamingo page:
+An agent should not handle secrets it does not already hold. Instead it calls `apis_manage({ action: "request_secret", ... })` and gives the returned one-time link to a database owner, who types the value into a Flamingo page:
 
-1. `apis_install` with the secret field set to `null`.
-2. `secrets_request({ path: "flamingo:apis/stripe", field: "auth.headers.Authorization" })` returns a link valid for one hour.
-3. The owner opens the link (signed in) and saves the value; `apis_list` then shows `{ "$secret": true }`. Each link works once.
+1. `apis_manage({ action: "install", ... })` with the secret field set to `null`.
+2. `apis_manage({ action: "request_secret", databaseId, path: "flamingo:apis/stripe", field: "auth.headers.Authorization" })` returns a link valid for one hour.
+3. The owner opens the link (signed in) and saves the value; `apis_manage({ action: "list", databaseId })` then shows `{ "$secret": true }`. Each link works once.
 
 ## Who Can Call an API
 
@@ -122,10 +122,10 @@ Agents and servers can call installed APIs too, as themselves:
 
 | Tool | Purpose |
 | :--- | :--- |
-| `apis_install` | Install or replace an API (`id`, `api`). Returns unset secret fields and the OAuth callback URL. |
-| `apis_list` | Installed APIs (secrets as markers) and whether each OAuth API is connected for you. |
-| `apis_remove` | Uninstall an API, deleting its secrets and every OAuth connection. |
+| `apis_manage` (`action: "install"`) | Install or replace an API (`id`, `api`). Returns unset secret fields and the OAuth callback URL. |
+| `apis_manage` (`action: "list"`) | Installed APIs (secrets as markers) and whether each OAuth API is connected for you. |
+| `apis_manage` (`action: "remove"`) | Uninstall an API, deleting its secrets and every OAuth connection. |
 | `apis_fetch` | Call an installed API as yourself. |
-| `secrets_request` | One-time link for a person to type a secret into a document field. |
+| `apis_manage` (`action: "request_secret"`) | One-time link for a person to type a secret into a document field. |
 
 Each call through an API counts one `api.call` operation.

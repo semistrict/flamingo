@@ -8,7 +8,7 @@ import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { FlamingoError, type BatchOperation, type LogEntry, type QueryResponse } from "@flamingo/protocol";
 import { CLI_COMMANDS, GLOBAL_OPTIONS, collectSiteFiles, pageIdForRoute, runCli } from "./index.ts";
-import { commandPath } from "./commands/server-commands.ts";
+import { commandPath, OVERRIDDEN_COMMANDS } from "./commands/server-commands.ts";
 
 let configDir: string;
 beforeEach(async () => {
@@ -36,9 +36,11 @@ async function flamingo(argv: string[], backend: Partial<FlamingoBackend> = {}, 
 const emptyPage: QueryResponse = { records: [], nextCursor: null, ops: { read: 0, write: 0, delete: 0, quotaRemaining: 1 } };
 
 describe("flamingo CLI: server commands", () => {
-  it("has a subcommand for every MCP tool, with no option shadowing a global one", () => {
+  it("has a subcommand for every non-overridden MCP tool, with no option shadowing a global one", () => {
     const paths = CLI_COMMANDS.map((c) => c.path.join(" "));
-    for (const { name } of FLAMINGO_COMMANDS) expect(paths).toContain(commandPath(name).join(" "));
+    for (const { name } of FLAMINGO_COMMANDS) {
+      if (!OVERRIDDEN_COMMANDS.has(name)) expect(paths).toContain(commandPath(name).join(" "));
+    }
     expect(new Set(paths).size).toBe(paths.length);
     for (const command of CLI_COMMANDS) {
       for (const option of Object.keys(command.options ?? {})) expect(Object.keys(GLOBAL_OPTIONS)).not.toContain(option);
@@ -82,7 +84,7 @@ describe("flamingo CLI: server commands", () => {
         ? { entries: [entry(3, "third")], lastSeq: 3, timedOut: false }
         : { entries: [], lastSeq: input.afterSeq ?? 3, timedOut: true },
     );
-    const res = await flamingo(["logs", "tail", "--db", "db_1", "-n", "2", "--level", "warn", "--timeout", "1s"], {
+    const res = await flamingo(["logs", "-f", "--db", "db_1", "-n", "2", "--level", "warn", "--timeout", "1s"], {
       logsQuery,
       logsWatch,
     });
@@ -96,9 +98,14 @@ describe("flamingo CLI: server commands", () => {
     expect(logsQuery).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_1", minLevel: "warn", limit: 2 }));
     expect(logsWatch.mock.calls[0]![1]).toMatchObject({ databaseId: "db_1", minLevel: "warn", afterSeq: 2 });
     expect(logsWatch.mock.calls[1]![1]).toMatchObject({ afterSeq: 3 });
+
+    // One-shot query mode without --follow
+    const oneShot = await flamingo(["logs", "--db", "db_1", "--json"], { logsQuery });
+    expect(oneShot.code).toBe(0);
+    expect(JSON.parse(oneShot.stdout)).toMatchObject({ lastSeq: 2 });
   });
 
-  it("takes the whole input as --input JSON, with options overriding its fields", async () => {
+  it("takes the whole input as --input JSON, with positional action and options overriding its fields", async () => {
     const databaseCreate = vi.fn<FlamingoBackend["databaseCreate"]>(async (_auth, input) => ({
       id: input.id!,
       orgId: "tnt_1",
@@ -106,9 +113,10 @@ describe("flamingo CLI: server commands", () => {
       ownerId: null,
       createdAt: "2026-12-05T00:00:00.000Z",
     }));
-    const res = await flamingo(["database", "create", "--input", '{"id":"db_9","name":"From JSON"}', "--name", "Board"], {
-      databaseCreate,
-    });
+    const res = await flamingo(
+      ["database", "manage", "create", "--input", '{"id":"db_9","name":"From JSON"}', "--name", "Board"],
+      { databaseCreate },
+    );
 
     expect(res.code).toBe(0);
     expect(databaseCreate).toHaveBeenCalledWith(expect.anything(), { id: "db_9", name: "Board" });
@@ -158,14 +166,14 @@ describe("flamingo CLI: server commands", () => {
   });
 
   it("reports server errors with their hint", async () => {
-    const res = await flamingo(["rules", "get", "--db", "db_x"], {
+    const res = await flamingo(["rules", "inspect", "--db", "db_x"], {
       rulesGet: async () => {
-        throw new FlamingoError("NOT_FOUND", "No database 'db_x'.", { hint: "List databases with flamingo org overview." });
+        throw new FlamingoError("NOT_FOUND", "No database 'db_x'.", { hint: "List databases with flamingo org inspect." });
       },
     });
 
     expect(res.code).toBe(1);
-    expect(res.stderr).toBe("NOT_FOUND: No database 'db_x'.\nHint: List databases with flamingo org overview.");
+    expect(res.stderr).toBe("NOT_FOUND: No database 'db_x'.\nHint: List databases with flamingo org inspect.");
   });
 
   it("explains which scopes a command the credential cannot see needs", async () => {
@@ -180,7 +188,7 @@ describe("flamingo CLI: server commands", () => {
   });
 
   it("exits non-zero when the security audit fails", async () => {
-    const res = await flamingo(["security", "audit", "--db", "db_1"], {
+    const res = await flamingo(["rules", "inspect", "audit", "--db", "db_1"], {
       securityAudit: async () => ({
         version: "1.0.0",
         state: "fail",
@@ -241,11 +249,11 @@ describe("flamingo CLI: help and sign-in", () => {
     expect(overview.code).toBe(0);
     expect(overview.stdout).toContain("pages push <dir>");
     expect(overview.stdout).toContain("records query");
-    expect(overview.stdout).toContain("database template-set");
+    expect(overview.stdout).toContain("database manage [action]");
 
     const group = await flamingo(["rules"]);
     expect(group.stdout).toContain("rules push <rules>");
-    expect(group.stdout).toContain("rules plan");
+    expect(group.stdout).toContain("rules inspect [action]");
 
     const command = await flamingo(["records", "query", "--help"]);
     expect(command.stdout).toContain("--collection <string>");
@@ -257,7 +265,7 @@ describe("flamingo CLI: help and sign-in", () => {
 
   it("asks to sign in when there is no credential", async () => {
     const stderr: string[] = [];
-    const code = await runCli(["org", "overview"], {
+    const code = await runCli(["org", "inspect"], {
       io: { stdout: () => {}, stderr: (m) => stderr.push(m), env: { FLAMINGO_CONFIG_DIR: configDir } },
     });
 
@@ -268,7 +276,7 @@ describe("flamingo CLI: help and sign-in", () => {
 
   it("explains a credential the server rejects", async () => {
     const stderr: string[] = [];
-    const code = await runCli(["org", "overview", "--token", "expired"], {
+    const code = await runCli(["org", "inspect", "--token", "expired"], {
       io: { stdout: () => {}, stderr: (m) => stderr.push(m), env: { FLAMINGO_CONFIG_DIR: configDir } },
       transport: async () => {
         const [clientSide] = InMemoryTransport.createLinkedPair();
@@ -377,7 +385,7 @@ describe("flamingo CLI: rules files", () => {
 match /tasks/{taskId} { allow read: if request.auth != null; }`;
       await writeFile(join(dir, "flamingo.rules"), source);
 
-      const ast = await flamingo(["rules", "ast", join(dir, "flamingo.rules")]);
+      const ast = await flamingo(["rules", "fmt", join(dir, "flamingo.rules"), "--ast"]);
       expect(ast.code).toBe(0);
       const parsed = JSON.parse(ast.stdout) as { matches: Array<{ allows: unknown[] }> };
       expect(parsed.matches[0]!.allows).toHaveLength(1);

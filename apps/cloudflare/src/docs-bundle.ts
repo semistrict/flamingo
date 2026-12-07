@@ -89,7 +89,7 @@ export const DOC_PAGES: readonly DocPage[] = [
     title: "Permissions, Security Rules & Sessions",
     section: "Core Building Blocks",
     description:
-      "Security Rules: org-wide read defaults, global rules, agent and session identity in request.auth, common patterns, and rules_test.",
+      "Security Rules: org-wide read defaults, global rules, agent and session identity in request.auth, common patterns, and rules_inspect(test).",
     markdown: authAndPermissionsMd,
   },
   {
@@ -97,7 +97,7 @@ export const DOC_PAGES: readonly DocPage[] = [
     title: "Live Apps (flamingo:pages)",
     section: "Core Building Blocks",
     description:
-      "Let agents publish org-only apps that run sandboxed as their viewer, use npm packages, and iterate in place with assets_edit.",
+      "Let agents publish org-only apps that run sandboxed as their viewer, use npm packages, and iterate in place with assets_write(edit).",
     markdown: hostedSitesMd,
   },
   {
@@ -145,7 +145,7 @@ export const DOC_PAGES: readonly DocPage[] = [
     title: "Logs & Errors",
     section: "Core Building Blocks",
     description:
-      "Follow each database's log: hosted page console output and uncaught errors, failed requests (rule denials, invalid queries, conflicts), and outside API failures — via logs_query/logs_watch, flamingo logs tail, and the Inspector.",
+      "Follow each database's log: hosted page console output and uncaught errors, failed requests (rule denials, invalid queries, conflicts), and outside API failures — via logs_read, flamingo logs -f, and the Inspector.",
     markdown: logsMd,
   },
   {

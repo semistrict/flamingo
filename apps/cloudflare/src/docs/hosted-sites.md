@@ -66,18 +66,18 @@ await db.collection("flamingo:pages").create({
 });
 ```
 
-Over MCP, a stock agent does the exact same thing with `assets_upload` + `records_mutate` on `flamingo:pages` — zero custom build or deploy scripts required.
+Over MCP, a stock agent does the exact same thing with `assets_write({ action: "upload" })` + `records_mutate` on `flamingo:pages` — zero custom build or deploy scripts required.
 
 Link between pages and files with **relative** URLs (`./app.js`, `../styles.css`): the sandbox serves your site from its own path.
 
 In a database encrypted with your organization's key ([encryption](/docs/encryption)), page files are stored under that key like every other file (each page file is a file). The site is served exactly the same way; once access to the key is revoked, its pages fail with `ENCRYPTION_KEY_ACCESS_DENIED` instead of being served.
 
-### 2. Patch Live Code Surgically with `assets_edit`
+### 2. Patch Live Code Surgically with `assets_write(edit)`
 
 Once `app.js` or `index.html` is stored as an `$asset`, your agent never needs to regenerate or re-upload the entire file to make a small change:
 
-1. Call `assets_read_text` with `query` or `startLine`/`endLine` to inspect the relevant lines.
-2. Call `assets_edit` with exact `{ target, replacement }` edits.
+1. Call `assets_read` with `query` or `startLine`/`endLine` to inspect the relevant lines.
+2. Call `assets_write` with `action: "edit"` and exact `{ target, replacement }` edits.
 3. The live site serves the updated asset on the next load.
 
 ### 3. Visually Preview Before Sharing (`pages_preview`)
@@ -89,7 +89,7 @@ Agents can inspect how a page renders — without leaving MCP — by calling `pa
 
 From the CLI, pass `--out preview.png` to save the screenshot to disk: `flamingo pages preview --db db_... --route / --out preview.png`.
 
-Once people use the site, its console output and uncaught errors are recorded in the database's [log](/docs/logs) along with failed requests: check `logs_query` (or `flamingo logs tail`) when something breaks for a viewer.
+Once people use the site, its console output and uncaught errors are recorded in the database's [log](/docs/logs) along with failed requests: check `logs_read` (or `flamingo logs -f`) when something breaks for a viewer.
 
 ### 4. Connect to the Database Inside the App
 
@@ -161,10 +161,10 @@ The stylesheet's font files load from `/fonts/s/...` automatically. Viewers' bro
 Every HTML page in `flamingo:pages` automatically receives a `<style id="flamingo-theme">` block at the top of `<head>` with `:root` CSS variables and a minimal zero-specificity (`:where(...)`) base sheet (`html` background, text color, `font-family`, `font-size: 14px`, transparent `body`, monospace `code`/`pre`, and focus ring):
 
 - **Default across orgs:** If an organization has not customized its theme, Flamingo injects its native styling (matching the Flamingo Console).
-- **Custom per org (admin-only):** Organization admins can customize appearance (`dark`, `light`, or `system`), `:root` colors, fonts (including Google Fonts loaded via `/fonts/css2`), version-pinned design-system token `stylesheets` (`/npm/<pkg>@<ver>/<file>.css`), `--radius`, optional `customCss`, and Markdown `guidelines` in the Console's **Organization** tab, via `org_theme_set` (`theme: null` resets to Flamingo default), or from a local directory (`theme.jsonc`, `theme.css`, `guidelines.md`) via `flamingo theme push <dir>` / `flamingo theme pull <dir>`. The shell top bar and overlays inherit the org's theme tokens too.
+- **Custom per org (admin-only):** Organization admins can customize appearance (`dark`, `light`, or `system`), `:root` colors, fonts (including Google Fonts loaded via `/fonts/css2`), version-pinned design-system token `stylesheets` (`/npm/<pkg>@<ver>/<file>.css`), `--radius`, optional `customCss`, and Markdown `guidelines` in the Console's **Organization** tab, via `org_manage({ action: "set_theme", theme })` (`theme: null` resets to Flamingo default), or from a local directory (`theme.jsonc`, `theme.css`, `guidelines.md`) via `flamingo org theme push <dir>` / `flamingo org theme pull <dir>`. The shell top bar and overlays inherit the org's theme tokens too.
 - **Page styling & layout recommendations (for agents & templates):**
   - **Transparent page background:** Leave `html`, `body`, and outer page wrappers with no background color (transparent) and avoid wrapping the whole page in an outer card or border. The injected base sheet and any org `stylesheets`/`customCss` already provide the canvas, text color, and typography — keeping outer elements transparent lets custom org backgrounds (gradients, patterns, textures, and dark/light modes) shine through cleanly.
-  - **Use `:root` theme variables instead of fixed colors:** `--background`, `--foreground`, `--card`, `--popover`, `--primary`, `--secondary`, `--muted`, `--accent`, `--destructive`, `--warning`, `--success`, `--info`, `--code-background` (each with a matching `-foreground`), `--border`, `--input`, `--ring`, `--chart-1` to `--chart-6`, `--radius`, `--font-sans`, `--font-mono`. Call `org_theme_get` before building a UI to inspect the org's active theme, appearance, and `guidelines`.
+  - **Use `:root` theme variables instead of fixed colors:** `--background`, `--foreground`, `--card`, `--popover`, `--primary`, `--secondary`, `--muted`, `--accent`, `--destructive`, `--warning`, `--success`, `--info`, `--code-background` (each with a matching `-foreground`), `--border`, `--input`, `--ring`, `--chart-1` to `--chart-6`, `--radius`, `--font-sans`, `--font-mono`. Call `org_inspect({ section: "theme" })` before building a UI to inspect the org's active theme, appearance, and `guidelines`.
   - **Style inner surfaces consistently:** When an inner card, panel, or callout genuinely needs its own background, use semantic surface tokens (`var(--card)` / `var(--card-foreground)`, `var(--muted)`, `var(--popover)`), `1px solid var(--border)`, `16px` padding, and `var(--radius)` corners.
   - **Fluid widths & content-driven height:** Use fluid responsive widths that work from desktop (`1280px`) down to mobile (`390px`) without horizontal overflow. Give charts and diagrams explicit fixed pixel heights and let content set the document height — avoid `vh` units or `height: 100%` on `html` or `body`, which can clip scrolled containers or distort `pages_preview` full-page captures and mobile scrolling.
 - **Per-page opt-out:** Set `theme: "none"` on a page record to skip theme injection for a fully bespoke app, or `theme: "flamingo"` to pin a page to native Flamingo defaults.
@@ -179,10 +179,10 @@ const res = await site.fetch("https://api.github.com/user/repos");
 
 ### 8. Automatic HTML Linting & Validation
 
-Every HTML page written to `flamingo:pages` — whether created/updated via `records_mutate` or `@flamingo/client`, partially patched with `assets_edit`, or synced via `flamingo sync` / `flamingo pages push` — is automatically validated for structural HTML errors (unclosed/mismatched tags, unclosed `<script>`/`<style>` blocks, unclosed comments/quotes, duplicate attributes) and Flamingo sandbox mistakes (external `<script src="https://...">` or `<link rel="stylesheet" href="https://...">` blocked by CSP, or root-relative `/app.js` paths that 404 inside `/sandbox/<token>/`).
+Every HTML page written to `flamingo:pages` — whether created/updated via `records_mutate` or `@flamingo/client`, partially patched with `assets_write(edit)`, or synced via `flamingo sync` / `flamingo pages push` — is automatically validated for structural HTML errors (unclosed/mismatched tags, unclosed `<script>`/`<style>` blocks, unclosed comments/quotes, duplicate attributes) and Flamingo sandbox mistakes (external `<script src="https://...">` or `<link rel="stylesheet" href="https://...">` blocked by CSP, or root-relative `/app.js` paths that 404 inside `/sandbox/<token>/`).
 
 - **Default:** Rejects invalid HTML with `INVALID_QUERY` and exact `line:column` diagnostics before committing.
-- **Override:** Pass `ignoreHtmlErrors: true` (on `records_mutate`, `assets_edit`, or SDK `create`/`update`/`batch`) or `--no-lint` in the CLI (or `"pages": { "lint": false }` in `flamingo.jsonc`) to push anyway.
+- **Override:** Pass `ignoreHtmlErrors: true` (on `records_mutate`, `assets_write(edit)`, or SDK `create`/`update`/`batch`) or `--no-lint` in the CLI (or `"pages": { "lint": false }` in `flamingo.jsonc`) to push anyway.
 
 ## Page Fields Reference
 
@@ -191,7 +191,7 @@ Every HTML page written to `flamingo:pages` — whether created/updated via `rec
 | `route` | `string` | Route served under `/sites/:orgId/:databaseId` (e.g. `"/"`, `"/app.js"`, `"/styles.css"`). |
 | `contentType` | `string` | HTTP `Content-Type` header. |
 | `body` | `string` | Inline response body for small HTML/CSS/JS files. |
-| `asset` | `{ "$asset": "ast_..." }` | Uploaded file served directly from asset storage (supports `assets_edit`). |
+| `asset` | `{ "$asset": "ast_..." }` | Uploaded file served directly from asset storage (supports `assets_write(edit)`). |
 | `spaFallback` | `boolean` | When `true`, serves this page for unmatched client-side routes. |
 | `cacheControl` | `string` | Optional custom `Cache-Control` header (always `private`; default `private, no-store`). Any caching becomes `private, no-cache`: browsers revalidate on every use, so revoking your organization's key reaches cached pages too. |
 | `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (database link, live presence) above HTML pages. |
@@ -206,9 +206,9 @@ Hosted sites support **capability-isolated site extensions** packaged as deploya
   - `ext.page()` mediated through Flamingo's frozen Page Bridge (`page:selection`, `page:visual-pin`, `page:highlights`, `page:markers`, `page:scroll`).
   - `ext.ui()` for topbar badges, docked push-aside desktop sidebars, and anchored floating popovers.
 - **Install & manage:**
-  - From a GitHub Release `.tar.gz` URL or featured slug: `extensions_install` (MCP), `flamingo extensions install --source <slug-or-url> --db <id>`, or the **Extensions** button in the Database Inspector.
+  - From a GitHub Release `.tar.gz` URL or featured slug: `extensions_manage({ action: "install" })` (MCP), `flamingo extensions manage install --source <slug-or-url> --db <id>`, or the **Extensions** button in the Database Inspector.
   - From a local repo directory: `flamingo extensions pack ./extensions/comments` (produces a release `.tar.gz`) or `flamingo extensions push ./extensions/comments --db <id>` (or `--org-wide` for org admins).
-  - Inspect installed extensions and their `agentGuide` docs via `extensions_list` (`flamingo extensions list --db <id>`).
+  - Inspect installed extensions and their `agentGuide` docs via `extensions_manage({ action: "list" })` (`flamingo extensions manage list --db <id>`).
 - **Agent interoperability:** Every extension's data lives inside the target database under `ext:<id>/*` and is governed by the extension's own `rules.flg`, so coding agents can query, mutate, and `records_watch` it directly (passing `--agent "Your Name"` / `FLAMINGO_AGENT_NAME` / `X-Flamingo-Agent-Name` when an extension's rules require a named agent, and using `{ "$actor": "caller" }` for server-stamped author fields).
 
 ## Browser Details

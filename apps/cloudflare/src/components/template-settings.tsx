@@ -150,7 +150,7 @@ export function TemplateSettings({ databaseId, databaseName, totalRecords, custo
           <div className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3 text-xs">
             <div className="text-muted-foreground">
               Create a copy from the console, or with{" "}
-              <code className="font-mono">database_create(&#123; template: "{templateRef}" &#125;)</code> over MCP.
+              <code className="font-mono">database_manage(&#123; action: "create", template: "{templateRef}" &#125;)</code> over MCP.
             </div>
             <div className="flex items-center">
               <CopyableId value={templateRef} label="template ID" className="text-foreground" />

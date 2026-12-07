@@ -50,7 +50,7 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
   ORG_MISMATCH: {
     status: 403,
     retryable: false,
-    defaultHint: "Verify orgId and databaseId via org_overview.",
+    defaultHint: "Verify orgId and databaseId via org_inspect.",
   },
   SESSION_FORBIDDEN: {
     status: 403,
@@ -65,12 +65,12 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
   RULE_DENIED: {
     status: 403,
     retryable: false,
-    defaultHint: "Call rules_test with the current auth and record to verify permissions.",
+    defaultHint: "Call rules_inspect({ action: 'test', ... }) with the current auth and record to verify permissions.",
   },
   NOT_FOUND: {
     status: 404,
     retryable: false,
-    defaultHint: "Verify the path or ID via records_query or org_overview.",
+    defaultHint: "Verify the path or ID via records_query or org_inspect.",
   },
   VERSION_CONFLICT: {
     status: 409,
@@ -95,18 +95,18 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
   INVALID_RULES: {
     status: 400,
     retryable: false,
-    defaultHint: "Fix the rules at each details.diagnostics line/column, re-validate with rules_plan, then retry rules_apply.",
+    defaultHint: "Fix the rules at each details.diagnostics line/column, re-validate with rules_inspect({ action: 'plan' }), then retry rules_manage({ action: 'apply' }).",
   },
   INDEX_REQUIRED: {
     status: 400,
     retryable: false,
-    defaultHint: "Apply details.requiredIndex via rules_plan and rules_apply, then re-run the query.",
+    defaultHint: "Apply details.requiredIndex via rules_inspect({ action: 'plan' }) and rules_manage({ action: 'apply' }), then re-run the query.",
   },
   SCAN_LIMIT_EXCEEDED: {
     status: 400,
     retryable: false,
     defaultHint:
-      "Declare details.suggestedIndexedFields in the rules bundle's indexedFields (rules_plan, then rules_apply), or add an equality filter on one of details.indexableFields, or query a narrower (sub)collection.",
+      "Declare details.suggestedIndexedFields in the rules bundle's indexedFields (rules_inspect({ action: 'plan' }), then rules_manage({ action: 'apply' })), or add an equality filter on one of details.indexableFields, or query a narrower (sub)collection.",
   },
   INDEX_REBUILDING: {
     status: 503,
@@ -134,7 +134,7 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
   QUOTA_EXCEEDED: {
     status: 429,
     retryable: true,
-    defaultHint: "Inspect details.{metric, used, limit, resetsAt} and usage_report before continuing.",
+    defaultHint: "Inspect details.{metric, used, limit, resetsAt} and org_inspect({ section: 'usage' }) before continuing.",
   },
   RATE_LIMITED: {
     status: 429,
@@ -150,7 +150,7 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
   STORAGE_LIMIT_EXCEEDED: {
     status: 507,
     retryable: false,
-    defaultHint: "Delete obsolete records/assets or create a new database via database_create.",
+    defaultHint: "Delete obsolete records/assets or create a new database via database_manage({ action: 'create' }).",
   },
   API_NOT_CONNECTED: {
     status: 409,

@@ -5,9 +5,10 @@ The `flamingo` CLI is a standalone native binary that gives both humans and AI a
 - **Declarative database projects (`flamingo.jsonc`):** define rules, indexes, add-ons, outside APIs, and hosted pages in a Git-friendly JSONC directory and sync bidirectionally (`flamingo init`, `flamingo sync`, `flamingo diff`, `flamingo pull`) with automatic safety checkpoints and HTML validation.
 - **Local files & directories:** push or pull an entire hosted site (`pages push` / `pages pull`), upload or download arbitrary binary assets (`assets put` / `assets download`), and import or export database records (`records import` / `records export`).
 - **Realtime LiveQuery & long-polling:** subscribe to collections, collection-groups, or recursive subtrees (`flamingo watch`), with bounded `--timeout`, return-on-first-data `--once` long-polling, and gapless `--after-seq` resume.
+- **Unified logs:** query recent logs (`flamingo logs`) or follow live (`flamingo logs -f`).
 - **Offline embedded docs & skills:** every Flamingo guide and agent skill is compiled directly into the CLI binary (`flamingo docs`, `flamingo docs search`, `flamingo skill`) — zero network calls or source downloads required.
 - **Project & user defaults:** save your server, organization, and database once with `flamingo use` (or commit `.flamingo.json` per repo).
-- **Every MCP tool:** every command in `@flamingo/commands` is available as `flamingo <group> <action>` (e.g. `records_query` → `flamingo records query`).
+- **Consolidated MCP parity:** every consolidated MCP tool is exposed cleanly with positional `action`/`section` dispatch (e.g. `flamingo org inspect theme`, `flamingo database manage create --name app`, `flamingo rules inspect audit`).
 
 ## Setup & Context
 
@@ -43,9 +44,9 @@ flamingo skill agent-board               # Print the Agent Task Board skill
 flamingo skill --write SKILL.md          # Write the skill straight to a file
 
 flamingo docs                            # List all embedded guides
-flamingo docs get hosted-sites           # Read a guide as Markdown (offline)
+flamingo docs hosted-sites               # Read a guide as Markdown (offline)
 flamingo docs search "site.fetch"        # Search across every embedded guide
-flamingo docs all                        # Dump every guide concatenated
+flamingo docs --all                      # Dump every guide concatenated
 ```
 
 ## Database Project Format (`flamingo.jsonc`)
@@ -121,7 +122,7 @@ flamingo pull ./downloaded-app --db db_your_database
 ```
 
 - **Secrets stay out of Git:** In `apis/*.jsonc`, set secret fields to `null` (preserves whatever encrypted secret is already stored on the live DB) or `{ "$secretEnv": "MY_ENV_VAR" }` (reads from the local environment at sync time).
-- **Automatic HTML linting:** Every HTML page in `pages/` (and every server-side write or partial `assets_edit` on `flamingo:pages`) is linted for broken tags, unclosed `<script>`/`<style>`, duplicate attributes, and blocked sandbox external `<script>`/`<link>` URLs. Pass `--no-lint` (or set `"pages": { "lint": false }` in `flamingo.jsonc`) to override and push anyway.
+- **Automatic HTML linting:** Every HTML page in `pages/` (and every server-side write or partial `assets_write(edit)` on `flamingo:pages`) is linted for broken tags, unclosed `<script>`/`<style>`, duplicate attributes, and blocked sandbox external `<script>`/`<link>` URLs. Pass `--no-lint` (or set `"pages": { "lint": false }` in `flamingo.jsonc`) to override and push anyway.
 
 ## Hosted Sites (`flamingo:pages`)
 
@@ -152,7 +153,7 @@ flamingo pages preview --route / --color-scheme light --out light.png
 flamingo pages preview --html '<!doctype html><h1>Draft</h1>' --out draft.png
 ```
 
-Inside a hosted page, import `createSiteClient` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=...`. Call outside APIs installed in `flamingo:apis` with `site.fetch(url)`. Read `flamingo docs get hosted-sites` and `flamingo docs get page-apis` for the full reference.
+Inside a hosted page, import `createSiteClient` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=...`. Call outside APIs installed in `flamingo:apis` with `site.fetch(url)`. Read `flamingo docs hosted-sites` and `flamingo docs page-apis` for the full reference.
 
 ## Realtime Watch & Long-Polling (`flamingo watch`)
 
@@ -198,14 +199,16 @@ Key flags:
 
 ## Logs (`flamingo logs`)
 
-Follow a database's [log](/docs/logs) — its hosted pages' console output and uncaught errors, failed requests, and outside API failures:
+Query or follow a database's [log](/docs/logs) — its hosted pages' console output and uncaught errors, failed requests, and outside API failures:
 
 ```sh
-flamingo logs tail                                   # Last 20 entries, then follow (Ctrl-C to stop)
-flamingo logs tail --level warn --source page,api    # Only warnings and errors from pages and outside APIs
-flamingo logs tail -n 0 --timeout 2m --json          # Only new entries, as NDJSON, for two minutes
-flamingo logs query --min-level error --search "TypeError"
-flamingo logs watch --after-seq 1234 --timeout-ms 20000   # One long-poll (agents)
+flamingo logs                                       # Recent 50 entries
+flamingo logs --level error --search "TypeError"    # Filter errors matching text
+flamingo logs --json                                # Raw JSON response (with nextBeforeSeq & lastSeq)
+flamingo logs -f                                    # Last 20 entries, then follow (Ctrl-C to stop)
+flamingo logs -f --level warn --source page,api     # Follow warnings/errors from pages and outside APIs
+flamingo logs -f -n 0 --timeout 2m --json           # Only new entries, as NDJSON, for two minutes
+flamingo logs -f --after-seq 1234 --timeout 20s     # Resume gaplessly after seq 1234
 ```
 
 ## Local Assets (`flamingo assets`)
@@ -222,9 +225,9 @@ flamingo assets put ./report.pdf --attach reports/r_1 --field attachment
 # Download a record's $asset field to a local file (or - for stdout)
 flamingo assets download reports/r_1 ./report.pdf --field attachment
 
-# Surgical partial edits on text assets (HTML/JS/CSS/JSON/Markdown)
-flamingo assets read-text --path flamingo:pages/pg_abc --query "Welcome"
-flamingo assets edit --path flamingo:pages/pg_abc --edits '[{"target":"Draft","replacement":"Live"}]'
+# Surgical partial reads and edits on text assets (HTML/JS/CSS/JSON/Markdown)
+flamingo assets read --path flamingo:pages/pg_abc --query "Welcome"
+flamingo assets edit flamingo:pages/pg_abc --edits '[{"target":"Draft","replacement":"Live"}]'
 ```
 
 ## Records & Bulk Import / Export (`flamingo records`)
@@ -249,36 +252,42 @@ flamingo records export threads.ndjson --tree channels/dev
 flamingo records import backup.ndjson --mode upsert --checkpoint
 ```
 
-## Security Rules & Indexes (`flamingo rules`)
+## Security Rules, Indexes & Roles (`flamingo rules`)
 
 ```sh
 flamingo rules pull                                  # Write flamingo.rules + flamingo.indexes.json
 flamingo rules fmt flamingo.rules                    # Format canonically offline
-flamingo rules ast flamingo.rules                    # Print JSON AST offline
-flamingo rules push flamingo.rules --dry-run         # Validate with rules_plan
+flamingo rules fmt flamingo.rules --ast              # Print JSON AST offline
+flamingo rules push flamingo.rules --dry-run         # Validate with rules_inspect(plan)
 flamingo rules push flamingo.rules --checkpoint      # Checkpoint + apply
-flamingo security audit                              # Exits 1 if audit state is "fail"
+flamingo rules inspect audit                         # Exits 1 if audit state is "fail"
+flamingo rules inspect roles                         # List database-scoped roles
+flamingo rules manage set_roles --principal-id usr_1 --roles '["editor"]'
 ```
 
-`flamingo.indexes.json` holds `indexes`, `indexedFields`, `fullTextFields` and `vectorFields` exactly as `rules_apply` takes them, `"unencrypted": true` markers included. Every `fullTextFields` entry needs the marker: `rules push` and `sync` refuse a file with an entry lacking it before contacting the database, naming the file and the entry and saying what to add (they never rewrite your files). They print `fullTextEncryption`: which fields the rules store unencrypted for search ([encryption](/docs/encryption#full-text-search-only-allowlisted-fields)).
+`flamingo.indexes.json` holds `indexes`, `indexedFields`, `fullTextFields` and `vectorFields` exactly as `rules_manage({ action: "apply" })` takes them, `"unencrypted": true` markers included. Every `fullTextFields` entry needs the marker: `rules push` and `sync` refuse a file with an entry lacking it before contacting the database, naming the file and the entry and saying what to add (they never rewrite your files). They print `fullTextEncryption`: which fields the rules store unencrypted for search ([encryption](/docs/encryption#full-text-search-only-allowlisted-fields)).
 
-## Organizing Databases & Audit Logs (`flamingo folders`, `audit-log`)
+## Organization, Databases, Folders & Themes (`flamingo org`, `flamingo database`)
 
-Group databases across your organization using shared one-level folders, inspect contents at a glance, and query the two-tier control-plane audit log:
+Inspect your organization, manage themes and encryption keys, group databases with shared one-level folders, and query the two-tier control-plane audit log:
 
 ```sh
-flamingo org overview                                                       # List databases and folders
-flamingo database summary --database-id db_...                              # Inspect collections, pages, APIs & assets
-flamingo database rename --database-id db_... --name "billing-prod"         # Rename a database
-flamingo folders create --name "Production"                                 # Create a shared folder
-flamingo database create --name "billing" --folder-id fld_...               # Create a DB inside a folder
-flamingo database clone --database-id db_... --name "billing-staging"     # Clone a DB (rules, documents, files, extensions)
-flamingo database move --database-id db_... --folder-id fld_...             # Move one DB into a folder
-flamingo database move --database-ids '["db_1","db_2"]' --folder-id fld_... # Batch-move multiple DBs
-flamingo database move --database-id db_...                                 # Unfile a DB (omit --folder-id)
-flamingo folders rename --folder-id fld_... --name "Core Prod"              # Rename a folder
-flamingo folders delete --folder-id fld_...                                 # Delete folder (unfiles its DBs)
+flamingo org inspect                                                       # List databases and folders
+flamingo org inspect theme                                                 # Effective page theme & guidelines
+flamingo org inspect templates                                             # Org + featured public templates
+flamingo org inspect audit-log --limit 25                                  # Top-level organization audit log
+flamingo org inspect usage                                                 # Operation usage & remaining quota
+flamingo org theme pull ./theme                                            # Write theme.json, theme.css, guidelines.md
+flamingo org theme push ./theme                                            # Validate & push org theme directory
 
-flamingo org audit-log --limit 25                                           # Top-level organization audit log
-flamingo database audit-log --database-id db_... --action pages.publish     # Per-database control-plane audit log
+flamingo database inspect --db db_...                                      # Inspect collections, pages, APIs & assets
+flamingo database inspect audit-log --db db_... --action pages.publish     # Per-database control-plane audit log
+flamingo database manage create --name "billing" --folder-id fld_...       # Create a DB inside a folder
+flamingo database manage clone --db db_... --name "billing-staging"        # Clone a DB (rules, docs, files, extensions)
+flamingo database manage update --db db_... --name "billing-prod"          # Rename a database
+flamingo database manage update --db db_... --folder-id fld_...            # Move one DB into a folder
+flamingo database manage update --database-ids '["db_1","db_2"]' --folder-id fld_... # Batch-move DBs
+flamingo database manage folder-create --name "Production"                 # Create a shared folder
+flamingo database manage folder-rename --folder-id fld_... --name "Core"   # Rename a folder
+flamingo database manage folder-delete --folder-id fld_...                 # Delete folder (unfiles its DBs)
 ```

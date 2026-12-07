@@ -63,7 +63,7 @@ An `AgentSession` represents a stateful execution or collaboration context owned
 
 ## Authorization Model (Security Rules)
 
-Every database stores one rules source (top-level `function` and `match` blocks). `DatabaseDO` evaluates it synchronously on every get, list, create, update, delete, query, LiveQuery push, and hosted-site page via the in-house lexer, parser, and tree-walking interpreter in `packages/core/src/rules/` (**zero `eval`/`new Function`, zero third-party expression runtime**). Edit rules in the Inspector's **Security Rules** tab, with `flamingo rules push`, or with MCP `rules_apply`.
+Every database stores one rules source (top-level `function` and `match` blocks). `DatabaseDO` evaluates it synchronously on every get, list, create, update, delete, query, LiveQuery push, and hosted-site page via the in-house lexer, parser, and tree-walking interpreter in `packages/core/src/rules/` (**zero `eval`/`new Function`, zero third-party expression runtime**). Edit rules in the Inspector's **Security Rules** tab, with `flamingo rules push`, or with MCP `rules_manage({ action: "apply" })`.
 
 ### Language & Semantics
 
@@ -231,9 +231,9 @@ match /audit/{entryId} {
 - A rules bundle is `{ rules, indexes, indexedFields, fullTextFields, vectorFields }`. `rules` is the source text **or** its JSON AST (`RulesetAst` = `{ functions, matches }`, schema in `packages/protocol/src/rules-ast.ts`). A JSON AST is printed to canonical source and stored as text; comments survive only when you submit text.
 - `indexedFields` opts fields into equality indexes (nothing is indexed otherwise): `[{ "match": "tasks/{taskId}", "fields": ["status"] }]`; see [data-model.md](data-model.md).
 - `fullTextFields` opts string fields into full-text search; every entry must carry `"unencrypted": true`, an explicit allowlist of fields stored unencrypted in the search index (see [data-model.md](data-model.md)).
-- `rules_get` returns `{ version, rules: <source>, ast: <JSON AST>, indexes, indexedFields, fullTextFields, vectorFields }`, plus `fullTextEncryption` (the full-text entries stored unencrypted for search) when there are any.
-- `rules_plan` validates a bundle without applying it: `{ valid, diagnostics: [{ message, line, column }], indexCount, indexedFieldCount }`.
-- `rules_apply` with invalid rules fails with `INVALID_RULES` (`400`, `details.diagnostics`).
+- `rules_inspect({ action: "get" })` returns `{ version, rules: <source>, ast: <JSON AST>, indexes, indexedFields, fullTextFields, vectorFields }`, plus `fullTextEncryption` (the full-text entries stored unencrypted for search) when there are any.
+- `rules_inspect({ action: "plan" })` validates a bundle without applying it: `{ valid, diagnostics: [{ message, line, column }], indexCount, indexedFieldCount }`.
+- `rules_manage({ action: "apply" })` with invalid rules fails with `INVALID_RULES` (`400`, `details.diagnostics`).
 - CLI: `flamingo rules pull [--out flamingo.rules] [--indexes flamingo.indexes.json]`, `flamingo rules plan|push <rules> [--indexes file] [--checkpoint]` (`<rules>` is source, or a JSON AST if it ends in `.json`; without `--indexes` the current indexes are kept), `flamingo rules ast <rules>`, and `flamingo rules fmt <rules>` (offline).
 
 ---
@@ -268,5 +268,5 @@ const { idToken } = await cli.pollDeviceLogin({ deviceCode: device.device_code, 
 Unlike Postgres RLS (which silently returns `[]` on denied access), Flamingo gives explicit diagnostics:
 
 - **`RULE_DENIED` (`403`):** `details: { path, method, evaluations }` — each evaluation is `{ match, methods, line, column, result, error? }` with a database-relative `match` such as `/sessions/{sessionId}/tasks/{taskId}`. Message, e.g. `Operation 'get' on 'things/t1' denied by rules: no 'allow get' condition evaluated to true.`
-- **`rules_test` (RPC, MCP & Inspector Rules Playground; owners/developers only, since it reads real documents for any simulated caller):** `{ method, path, rules?, auth?, resource?, requestData? }` → `{ allowed, bypass: 'developer' | null, evaluations, diagnostics }`. `rules` tests a draft source instead of the active rules. `{ principalType, uid, roles, claims, session }` simulates a signed-in org member; omitted means the caller. `resource: { data, ownerId?, sessionId? } | null` is the stored document.
-- **`security_audit` (RPC, Inspector & MCP):** Audit of the rules source. Fails on compile errors and unconditional/`true` writes; warns on writes gated only on `request.auth != null` and rulesets with no `allow` statements. Each check carries its `line`.
+- **`rules_inspect({ action: "test" })` (RPC, MCP & Inspector Rules Playground; owners/developers only, since it reads real documents for any simulated caller):** `{ method, path, rules?, auth?, resource?, requestData? }` → `{ allowed, bypass: 'developer' | null, evaluations, diagnostics }`. `rules` tests a draft source instead of the active rules. `{ principalType, uid, roles, claims, session }` simulates a signed-in org member; omitted means the caller. `resource: { data, ownerId?, sessionId? } | null` is the stored document.
+- **`rules_inspect({ action: "audit" })` (RPC, Inspector & MCP):** Audit of the rules source. Fails on compile errors and unconditional/`true` writes; warns on writes gated only on `request.auth != null` and rulesets with no `allow` statements. Each check carries its `line`.

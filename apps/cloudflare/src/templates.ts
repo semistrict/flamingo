@@ -63,7 +63,7 @@ export async function getVisibleTemplate(env: Env, caller: AuthContext, ref: str
   const info = await templateInfo(env, resolveTemplateRef(env, ref));
   if (!info || (info.visibility !== "public" && info.orgId !== caller.orgId)) {
     throw new FlamingoError("NOT_FOUND", `Template '${ref}' not found.`, {
-      hint: "List the templates you can use with templates_list (or org listTemplates()).",
+      hint: "List the templates you can use with org_inspect({ section: 'templates' }) (or org listTemplates()).",
     });
   }
   return info;

@@ -50,7 +50,7 @@ test("a customer-managed KMS key wraps new and existing databases, cuts access w
     const { keyArn, roleArn } = await aws.customerKey(org.orgId, trust.issuer);
 
     // Turning it on verifies the setup (STS with the Worker's token, then KMS) before saving.
-    const set = await org.mcp.call<{ provider: string; keyRef: string }>("org_encryption_set", { provider: "aws-kms", keyArn, roleArn });
+    const set = await org.mcp.call<{ provider: string; keyRef: string }>("org_manage", { action: "set_encryption", provider: "aws-kms", keyArn, roleArn });
     expect(set).toMatchObject({ provider: "aws-kms", keyRef: keyArn });
     expect(aws.aws.calls.some((c) => c.operation === "sts:AssumeRoleWithWebIdentity")).toBe(true);
 
@@ -89,7 +89,7 @@ test("a customer-managed KMS key wraps new and existing databases, cuts access w
     expect(sha256((await download(file.url)).bytes)).toBe(sha256(fileBytes));
 
     // Back to the platform key: every database is rewrapped by it.
-    const removed = await org.mcp.call<{ provider: string }>("org_encryption_remove");
+    const removed = await org.mcp.call<{ provider: string }>("org_manage", { action: "remove_encryption" });
     expect(removed.provider).toBe("platform");
     await eventually("every database to be rewrapped by the platform key", async () => {
       const state = await orgEncryption(org);

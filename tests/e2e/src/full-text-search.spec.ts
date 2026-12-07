@@ -13,12 +13,12 @@ test("full-text search covers only fields allowlisted with unencrypted: true", a
   const databaseId = await createDatabase(org, "full-text");
   const base = bundleOf(await rulesGet(org, databaseId));
 
-  // An entry without the marker: rules_plan reports it, rules_apply refuses the bundle.
+  // An entry without the marker: rules_inspect(plan) reports it, rules_manage(apply) refuses the bundle.
   const unmarked: DatabaseRulesBundle = { ...base, fullTextFields: [{ match: "articles/{articleId}", fields: ["title"] }] };
-  const plan = await org.mcp.call<RulesPlanResult>("rules_plan", { databaseId, bundle: unmarked });
+  const plan = await org.mcp.call<RulesPlanResult>("rules_inspect", { action: "plan", databaseId, bundle: unmarked });
   expect(plan.valid).toBe(false);
   expect(plan.diagnostics.map((d) => d.message).join("\n")).toContain('"unencrypted": true');
-  const refused = await org.mcp.fails("rules_apply", { databaseId, bundle: unmarked });
+  const refused = await org.mcp.fails("rules_manage", { action: "apply", databaseId, bundle: unmarked });
   expect(refused.code).toBe("INVALID_RULES");
   // A diagnostic per entry, saying exactly what to add (quotes are escaped in the serialized details).
   expect(JSON.stringify(refused.details)).toContain('Add \\"unencrypted\\": true to this entry');

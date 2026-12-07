@@ -1088,7 +1088,7 @@ export class OrgDO extends DurableObject<Env> {
       .toArray()[0];
     if (!row) {
       throw new FlamingoError("NOT_FOUND", `Folder '${folderId}' not found.`, {
-        hint: "List existing folders with org_overview or create one with folders_create.",
+        hint: "List existing folders with org_inspect or create one with database_manage({ action: 'folder_create' }).",
       });
     }
     return row;

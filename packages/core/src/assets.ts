@@ -143,7 +143,7 @@ export function applyAssetTextEdits(
   if (errors.length > 0) {
     throw new FlamingoError("INVALID_QUERY", errors.join(" "), {
       details: { errors },
-      hint: "Use assets_read_text to inspect the exact text before calling assets_edit.",
+      hint: "Use assets_read to inspect the exact text before calling assets_write({ action: 'edit', ... }).",
     });
   }
 

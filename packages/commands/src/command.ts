@@ -34,11 +34,11 @@ export interface FlamingoCommand<
   /** Every requirement must hold; a credential with `*` holds them all. */
   requiredScopes: readonly ScopeRequirement[];
   /**
-   * Checks of the caller beyond its scopes (e.g. an organization role) that need the backend.
-   * They run before the input is validated, so a caller who may not run the command learns
-   * that first, whatever it sent.
+   * Checks of the caller beyond its coarse `requiredScopes` (e.g. an organization role or a
+   * per-action scope on a multi-action command) before the input is validated, so a caller who
+   * may not run the command learns that first, whatever it sent.
    */
-  authorize?(backend: FlamingoBackend, auth: AuthContext): Promise<void>;
+  authorize?(backend: FlamingoBackend, auth: AuthContext, rawInput: unknown): Promise<void>;
   input: TInput;
   annotations: CommandAnnotations;
   run(backend: FlamingoBackend, auth: AuthContext, input: z.output<TInput>): Promise<TOutput>;
@@ -67,6 +67,19 @@ export function isCommandPermitted(
   );
 }
 
+/** Throw `FORBIDDEN_SCOPE` unless `auth` holds every scope requirement. */
+export function assertScopes(
+  auth: Pick<AuthContext, "scopes">,
+  commandName: string,
+  requiredScopes: readonly ScopeRequirement[],
+): void {
+  if (!isCommandPermitted(auth, { requiredScopes })) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", `This credential may not run ${commandName}.`, {
+      details: { command: commandName, requiredScopes },
+    });
+  }
+}
+
 /**
  * Run `command` from untrusted JSON, the way every entrypoint does: check the caller's scopes,
  * then its other permissions (`authorize`), validate `rawInput` against the command's input
@@ -85,7 +98,7 @@ export async function runCommand<TName extends string, TInput extends z.ZodObjec
       details: { command: command.name, requiredScopes: command.requiredScopes },
     });
   }
-  await command.authorize?.(backend, auth);
+  await command.authorize?.(backend, auth, rawInput);
   const parsed = command.input.safeParse(rawInput ?? {});
   if (!parsed.success) {
     const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);

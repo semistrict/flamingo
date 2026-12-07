@@ -168,9 +168,9 @@ describe("flamingo CLI: offline embedded docs & skills", () => {
     expect(byPositional.stdout).toContain("createSiteClient");
     expect(byPositional.stdout).toContain("/npm/");
 
-    const byGetSlugFlag = await runOffline(["docs", "get", "--slug", "page-apis", "--json"]);
-    expect(byGetSlugFlag.code).toBe(0);
-    const parsedDoc = JSON.parse(byGetSlugFlag.stdout) as { slug: string; markdown: string };
+    const byJsonFlag = await runOffline(["docs", "page-apis", "--json"]);
+    expect(byJsonFlag.code).toBe(0);
+    const parsedDoc = JSON.parse(byJsonFlag.stdout) as { slug: string; markdown: string };
     expect(parsedDoc.slug).toBe("page-apis");
     expect(parsedDoc.markdown).toContain("site.fetch");
 
@@ -179,13 +179,13 @@ describe("flamingo CLI: offline embedded docs & skills", () => {
     const hits = JSON.parse(search.stdout) as { hits: Array<{ slug: string; snippet: string }> };
     expect(hits.hits.some((h) => h.slug === "realtime")).toBe(true);
 
-    const all = await runOffline(["docs", "all"]);
+    const all = await runOffline(["docs", "--all"]);
     expect(all.code).toBe(0);
     for (const doc of EMBEDDED_DOCS) {
       expect(all.stdout).toContain(`<!-- flamingo-doc: ${doc.slug} -->`);
     }
 
-    const missing = await runOffline(["docs", "get", "does-not-exist"]);
+    const missing = await runOffline(["docs", "does-not-exist"]);
     expect(missing.code).toBe(1);
     expect(missing.stderr).toContain("NOT_FOUND");
   });

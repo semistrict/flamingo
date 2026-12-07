@@ -21,7 +21,7 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
         }
       ]
     },
-    "hint": "Call rules_test with the current auth and record to verify permissions."
+    "hint": "Call rules_inspect({ action: 'test', ... }) with the current auth and record to verify permissions."
   }
 }
 ```
@@ -41,7 +41,7 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | `REF_RESTRICTED` | 409 | No | Cannot delete a document referenced by another record with `$onDelete: "restrict"` |
 | `INVALID_QUERY` | 400 | No | Malformed path, query operator, or edit target; or a full-text `search` naming fields no `fullTextFields` entry declares (the hint says what to add); or a rollback to a checkpoint taken before the database's data was fully encrypted (`details.reason`) |
 | `INDEX_REQUIRED` | 400 | No | Reserved for queries that need a composite index (`details.requiredIndex`); not currently returned |
-| `SCAN_LIMIT_EXCEEDED` | 400 | No | Query would read more than 5000 documents (`details.reason: "documents"`), or documents holding more than 16 MiB (`details.reason: "bytes"`). Add `details.suggestedIndexedFields` to the rules bundle's `indexedFields` (`rules_plan` → `rules_apply`), filter by equality on one of `details.indexableFields`, or query a narrower subcollection; for `bytes`, you can also move large values out of the documents into files |
+| `SCAN_LIMIT_EXCEEDED` | 400 | No | Query would read more than 5000 documents (`details.reason: "documents"`), or documents holding more than 16 MiB (`details.reason: "bytes"`). Add `details.suggestedIndexedFields` to the rules bundle's `indexedFields` (`rules_inspect(plan)` → `rules_manage(apply)`), filter by equality on one of `details.indexableFields`, or query a narrower subcollection; for `bytes`, you can also move large values out of the documents into files |
 | `INDEX_REBUILDING` | 503 | Yes | The database is rebuilding its indexes (after you changed `indexedFields`, `fullTextFields` or `vectorFields`, or it started encrypting its data), and this query cannot be answered completely until it finishes: a full-text search, or an equality query over a scan limit (5,000 documents or 16 MiB) that the new index will serve. Retry with backoff, usually within seconds to minutes |
 | `DOCUMENT_TOO_LARGE` | 413 | No | Document JSON exceeds the 1 MiB limit |
 | `ASSET_NOT_STAGED` | 422 | No | Referenced `$asset` was not uploaded or its staging intent expired |
@@ -63,4 +63,4 @@ Flamingo tracks usage per organization, database, principal, and session across:
 - `mcp.tool_call`
 - `api.call` (requests to outside APIs installed in `flamingo:apis`)
 
-Query responses include an `ops` summary (`{ read, write, delete, quotaRemaining }`), and you can inspect period totals at any time via `usageReport()` in the SDK or `usage_report` over MCP.
+Query responses include an `ops` summary (`{ read, write, delete, quotaRemaining }`), and you can inspect period totals at any time via `usageReport()` in the SDK or `org_inspect({ section: "usage" })` over MCP.
