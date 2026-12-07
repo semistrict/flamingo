@@ -403,6 +403,8 @@ const ASSET_STAGING_TTL_MS = 15 * 60 * 1000;
  */
 const ASSET_ORPHAN_RETENTION_MS = RESTORE_WINDOW_MS;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+/** Files asset GC claims per run at most (a full batch runs it again at once). */
+const ASSET_GC_BATCH = 500;
 /** Set once `_assets.sha256` holds only hashes Flamingo computed (`forgetDeclaredHashesSync`). */
 const ASSET_HASHES_COMPUTED_META = "asset_sha256_computed_only";
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
@@ -3287,7 +3289,14 @@ export class DatabaseDO extends DurableObject<Env> {
           id,
         )
         .toArray()[0];
-      if (!row) continue;
+      // Verified before the transaction, and removed since: asset GC claimed it (its upload expired,
+      // or its retention as an orphan ended) while the write awaited storage.
+      if (!row) {
+        throw new FlamingoError("ASSET_NOT_UPLOADED", `Referenced asset '${id}' no longer exists (it expired, or was collected).`, {
+          details: { assetId: id },
+          hint: "Upload the file again and reference the new asset.",
+        });
+      }
       if (row.status === "staging") {
         this.chargeUsageSync(auth, "asset.ingress_bytes", row.size_bytes, false);
         // Verified there (an interrupted completion may have left its upload looking open): no
@@ -6721,31 +6730,21 @@ export class DatabaseDO extends DurableObject<Env> {
    * Asset GC (alarm task): remove files whose upload intent expired without a record committing
    * them (never referenced, so not restorable content), and orphaned files once the restore window
    * has passed since their last reference went (no restorable checkpoint references them then).
+   *
+   * Each file is claimed before anything of it is deleted: one transaction decides, at that moment,
+   * which files are still collectable, removes their rows and queues their objects for deletion
+   * (`claimCollectableAssetsSync`). Storage is only touched afterwards, from the durable queue. A
+   * file a record references while GC waits on storage is no longer collectable when it is claimed,
+   * and keeps its bytes; a record referencing a file once it is claimed is refused (its row is gone).
    */
   async runAssetGc(now = Date.now()): Promise<{ deletedAssets: number }> {
-    const expired = this.ctx.storage.sql
-      .exec<{ id: string; object_key: string }>(
-        `SELECT id, object_key FROM _assets
-         WHERE (status IN ('staging', 'staged_verified') AND expires_at IS NOT NULL AND expires_at <= ?)
-            OR (status = 'orphan' AND orphan_since IS NOT NULL AND orphan_since <= ?)`,
-        now,
-        now - ASSET_ORPHAN_RETENTION_MS,
-      )
-      .toArray();
-
+    // What earlier runs, re-encryption and aborted uploads left to storage.
     await this.objects.drainDeletes(now);
-    if (expired.length > 0) {
-      // An upload left unfinished is aborted (its parts discarded); deleting and aborting need no key.
-      await this.objects.uploads.abortFor(expired.map((a) => a.id));
-      await this.objects.store.delete(expired.map((a) => a.object_key));
-      this.ctx.storage.transactionSync(() => {
-        for (const a of expired) {
-          this.ctx.storage.sql.exec("DELETE FROM _assets WHERE id = ?", a.id);
-        }
-        this.objects.uploads.removeSync(expired.map((a) => a.id));
-      });
-    }
-    // Come back when the next upload expires or the next orphan's grace period ends.
+    const claimed = this.ctx.storage.transactionSync(() => this.claimCollectableAssetsSync(now));
+    if (claimed > 0) await this.objects.drainDeletes(now);
+    // A full batch: more may be collectable now.
+    if (claimed === ASSET_GC_BATCH) this.scheduleTaskSync("asset_gc", now);
+    // Come back when the next upload expires or the next orphan's retention ends.
     const next = this.ctx.storage.sql
       .exec<{ at: number | null }>(
         `SELECT MIN(at) AS at FROM (
@@ -6757,7 +6756,34 @@ export class DatabaseDO extends DurableObject<Env> {
       )
       .one().at;
     if (next !== null) this.scheduleTaskSync("asset_gc", next);
-    return { deletedAssets: expired.length };
+    return { deletedAssets: claimed };
+  }
+
+  /**
+   * Claim the files collectable at `now` (at most {@link ASSET_GC_BATCH}; call in a transaction):
+   * remove their rows, and queue their objects for deletion (an unfinished upload's object through
+   * its abort, which aborts the storage upload first). Returns how many were claimed.
+   */
+  private claimCollectableAssetsSync(now: number): number {
+    const claimed = this.ctx.storage.sql
+      .exec<{ id: string; object_key: string }>(
+        `SELECT id, object_key FROM _assets
+         WHERE (status IN ('staging', 'staged_verified') AND expires_at IS NOT NULL AND expires_at <= ?)
+            OR (status = 'orphan' AND orphan_since IS NOT NULL AND orphan_since <= ?)
+         LIMIT ?`,
+        now,
+        now - ASSET_ORPHAN_RETENTION_MS,
+        ASSET_GC_BATCH,
+      )
+      .toArray();
+    if (claimed.length === 0) return 0;
+    const ids = claimed.map((a) => a.id);
+    const deletedByUploads = this.objects.uploads.abortSync(ids);
+    this.ctx.storage.sql.exec("DELETE FROM _assets WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
+    for (const a of claimed) {
+      if (!deletedByUploads.has(a.object_key)) this.objects.queueDeleteSync(a.object_key, now);
+    }
+    return claimed.length;
   }
 }
 

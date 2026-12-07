@@ -221,3 +221,66 @@ describe("every upload stores its own object", () => {
     expect((await state()).sha256).toBe("c".repeat(64));
   });
 });
+
+describe("asset GC claims what it deletes", () => {
+  /** An orphan whose retention has passed, and GC running with `during` called at its first storage delete. */
+  async function racingGc(label: string, opts: { somethingQueued: boolean }) {
+    const org = await setupOrg(label);
+    const { databaseId, dbStub } = await org.createDatabase(label);
+    const assetId = await proxyUpload(org, databaseId, "a.txt", "text/plain", "still wanted");
+    await dbStub.createRecord(org.owner, "files", { file: { $asset: assetId } }, { id: "a" });
+    await dbStub.deleteRecord(org.owner, "files/a");
+    const row = (await assetRow(dbStub, assetId))!;
+    const now = row.orphan_since! + RESTORE_WINDOW_MS + 60_000;
+    // An object whose queued deletion is due: GC then deletes from storage before anything else.
+    if (opts.somethingQueued) {
+      await runInDurableObject(dbStub, (_i, state) => {
+        state.storage.sql.exec("INSERT INTO _object_deletes (object_key, delete_after) VALUES (?, ?)", `orgs/${org.orgId}/dbs/${databaseId}/assets/ast_leftover`, 0);
+      });
+    }
+    let referenced: unknown = null;
+    const result = await runInDurableObject(dbStub, async (instance) => {
+      const db = instance as unknown as {
+        runAssetGc(now: number): Promise<{ deletedAssets: number }>;
+        createRecord(auth: AuthContext, collection: string, data: Record<string, unknown>, opts: { id: string }): Promise<unknown>;
+      };
+      const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
+      const del = proto.delete;
+      let raced = false;
+      proto.delete = async function (this: R2Bucket, keys: string | string[]) {
+        if (!raced) {
+          raced = true;
+          // A record references the file while GC waits on storage.
+          const write = db.createRecord(org.owner, "files", { file: { $asset: assetId } }, { id: "again" });
+          referenced = await write.then(() => "created", () => rejection(write));
+        }
+        return del.call(this, keys);
+      };
+      try {
+        return await db.runAssetGc(now);
+      } finally {
+        proto.delete = del;
+      }
+    });
+    return { org, dbStub, assetId, objectKey: row.object_key, result, referenced };
+  }
+
+  it("keeps a file a record references while GC waits on storage, with its bytes", async () => {
+    const { org, dbStub, assetId, objectKey, result, referenced } = await racingGc("gc-race-kept", { somethingQueued: true });
+    expect(referenced).toBe("created");
+    expect(result).toEqual({ deletedAssets: 0 });
+    expect((await assetRow(dbStub, assetId))?.status).toBe("committed");
+    expect(await env.ASSETS_BUCKET.head(objectKey)).not.toBeNull();
+    expect(await (await SELF.fetch(await downloadUrl(dbStub, org.owner, "files/again"))).text()).toBe("still wanted");
+  });
+
+  it("refuses a record referencing a file GC has claimed, so no record names a deleted file", async () => {
+    const { org, dbStub, assetId, objectKey, result, referenced } = await racingGc("gc-race-claimed", { somethingQueued: false });
+    expect(referenced).toMatchObject({ code: "ASSET_NOT_UPLOADED" });
+    expect(result).toEqual({ deletedAssets: 1 });
+    expect(await dbStub.getRecord(org.owner, "files/again")).toBeNull();
+    expect(await assetRow(dbStub, assetId)).toBeNull();
+    expect(await env.ASSETS_BUCKET.head(objectKey)).toBeNull();
+  });
+});
+

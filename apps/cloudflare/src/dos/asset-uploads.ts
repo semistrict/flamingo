@@ -312,17 +312,24 @@ export class AssetUploads {
     }
   }
 
-  /** Abort the storage uploads of these files (being removed; call before removing their rows). */
-  async abortFor(assetIds: string[]): Promise<void> {
-    if (assetIds.length === 0) return;
-    const rows = this.#sql
-      .exec<{ object_key: string; storage_upload_id: string }>(
-        `SELECT object_key, storage_upload_id FROM _asset_uploads
-         WHERE storage_upload_id IS NOT NULL AND asset_id IN (SELECT value FROM json_each(?))`,
-        JSON.stringify(assetIds),
-      )
-      .toArray();
-    for (const row of rows) await this.#store.abortMultipartUpload(row.object_key, row.storage_upload_id);
+  /**
+   * These files are being removed (call in the transaction that removes their rows): their uploads,
+   * if any, are marked aborting, so {@link abortPending} aborts each in storage and then deletes its
+   * object (scheduled). Returns the objects those uploads will delete, which the caller must not
+   * delete any other way: deleted before the storage upload is aborted, an object could be
+   * assembled again.
+   */
+  abortSync(assetIds: string[]): Set<string> {
+    const ids = JSON.stringify(assetIds);
+    const keys = this.#sql
+      .exec<{ object_key: string }>("SELECT object_key FROM _asset_uploads WHERE asset_id IN (SELECT value FROM json_each(?))", ids)
+      .toArray()
+      .map((r) => r.object_key);
+    if (keys.length === 0) return new Set();
+    this.#sql.exec("UPDATE _asset_uploads SET state = 'aborting' WHERE asset_id IN (SELECT value FROM json_each(?))", ids);
+    this.#sql.exec("DELETE FROM _asset_upload_parts WHERE asset_id IN (SELECT value FROM json_each(?))", ids);
+    this.#scheduleAbortsSync();
+    return new Set(keys);
   }
 
   /** Abort every storage upload (the database is being purged). */
