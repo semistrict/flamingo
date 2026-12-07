@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -73,6 +73,7 @@ import {
 } from "@/components/ui/table";
 import { toastManager } from "@/components/ui/toast";
 import { formatApiError } from "@/lib/api-error.ts";
+import { errorMessage, whilePending } from "@/lib/pending.ts";
 
 export type SettingsTab =
   | "connect"
@@ -177,18 +178,11 @@ export function ConsoleSettings({
   const [activeRequests, setActiveRequests] = useState(0);
   const sessionSecretsRef = useRef(new Map<string, string>());
 
-  const databaseNames = useMemo(
-    () => new Map(initialOverview.databases.map((db) => [db.id, db.name])),
-    [initialOverview.databases],
-  );
+  const databaseNames = new Map(initialOverview.databases.map((db) => [db.id, db.name]));
   const isBusy = activeRequests > 0 || signingOut || switchingOrgId !== null;
-  const quotaPct = useMemo(() => {
-    if (!initialOverview.quota.opsLimit) return 0;
-    return Math.min(
-      100,
-      Math.round((initialOverview.quota.opsUsed / initialOverview.quota.opsLimit) * 100),
-    );
-  }, [initialOverview.quota.opsLimit, initialOverview.quota.opsUsed]);
+  const quotaPct = initialOverview.quota.opsLimit
+    ? Math.min(100, Math.round((initialOverview.quota.opsUsed / initialOverview.quota.opsLimit) * 100))
+    : 0;
 
   const sessionHeaders: Record<string, string> = session.sessionId
     ? { "X-Flamingo-Session-Id": session.sessionId }
@@ -207,10 +201,9 @@ export function ConsoleSettings({
     e.preventDefault();
     const trimmed = newOrgName.trim();
     if (!trimmed || creatingOrg) return;
-    setCreatingOrg(true);
 
-    await trackRequest(async () => {
-      try {
+    await trackRequest(() =>
+      whilePending(setCreatingOrg, async () => {
         const res = await fetch("/api/console/orgs", {
           method: "POST",
           headers: { "Content-Type": "application/json", ...sessionHeaders },
@@ -249,15 +242,13 @@ export function ConsoleSettings({
           return;
         }
         window.location.reload();
-      } catch (err) {
-        toastManager.add({
-          title: "Network error",
-          description: err instanceof Error ? err.message : "Failed to create organization",
-          type: "error",
-        });
-      } finally {
-        setCreatingOrg(false);
-      }
+      }),
+    ).catch((err) => {
+      toastManager.add({
+        title: "Network error",
+        description: errorMessage(err, "Failed to create organization"),
+        type: "error",
+      });
     });
   }
 
@@ -265,25 +256,23 @@ export function ConsoleSettings({
     if (switchingOrgId || targetOrgId === session.bouncerOrgId) return;
     setSwitchingOrgId(targetOrgId);
     await trackRequest(async () => {
-      try {
-        const res = await switchOrganization(targetOrgId);
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          const msg = formatApiError(data, res.status);
-          toastManager.add({ title: "Failed to switch org", description: msg, type: "error" });
-          setSwitchingOrgId(null);
-          return;
-        }
-        toastManager.add({ title: "Switched organization", type: "success" });
-        window.location.reload();
-      } catch (err) {
-        toastManager.add({
-          title: "Network error",
-          description: err instanceof Error ? err.message : "Failed to switch org",
-          type: "error",
-        });
+      const res = await switchOrganization(targetOrgId);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = formatApiError(data, res.status);
+        toastManager.add({ title: "Failed to switch org", description: msg, type: "error" });
         setSwitchingOrgId(null);
+        return;
       }
+      toastManager.add({ title: "Switched organization", type: "success" });
+      window.location.reload();
+    }).catch((err) => {
+      toastManager.add({
+        title: "Network error",
+        description: errorMessage(err, "Failed to switch org"),
+        type: "error",
+      });
+      setSwitchingOrgId(null);
     });
   }
 
@@ -291,11 +280,10 @@ export function ConsoleSettings({
     e.preventDefault();
     const email = inviteEmail.trim();
     if (!email || sendingInvite) return;
-    setSendingInvite(true);
     setInviteStatus({ kind: "default", title: `Sending invitation to ${email}…` });
 
-    await trackRequest(async () => {
-      try {
+    await trackRequest(() =>
+      whilePending(setSendingInvite, async () => {
         const res = await fetch("/api/console/orgs/invitations", {
           method: "POST",
           headers: { "Content-Type": "application/json", ...sessionHeaders },
@@ -319,21 +307,18 @@ export function ConsoleSettings({
           copyLabel: "Copy Invite Link",
         });
         toastManager.add({ title: `Invited ${email}`, type: "success" });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Network error";
-        setInviteStatus({ kind: "destructive", title: "Invitation failed", detail: msg });
-        toastManager.add({ title: "Network error", description: msg, type: "error" });
-      } finally {
-        setSendingInvite(false);
-      }
+      }),
+    ).catch((err) => {
+      const msg = errorMessage(err);
+      setInviteStatus({ kind: "destructive", title: "Invitation failed", detail: msg });
+      toastManager.add({ title: "Network error", description: msg, type: "error" });
     });
   }
 
   async function handleRevokeInvite(invitationId: string) {
     if (revokingInviteId) return;
-    setRevokingInviteId(invitationId);
-    await trackRequest(async () => {
-      try {
+    await trackRequest(() =>
+      whilePending((on) => setRevokingInviteId(on ? invitationId : null), async () => {
         const res = await fetch(
           `/api/console/orgs/invitations/${encodeURIComponent(invitationId)}`,
           { method: "DELETE", headers: sessionHeaders },
@@ -349,23 +334,20 @@ export function ConsoleSettings({
         }
         setOrgInvitations((prev) => prev.filter((i) => i.id !== invitationId));
         toastManager.add({ title: "Invitation revoked", type: "success" });
-      } finally {
-        setRevokingInviteId(null);
-      }
-    });
+      }),
+    );
   }
 
   async function handleIssueApiKey() {
     if (issuingKey) return;
-    setIssuingKey(true);
     setKeyStatus({
       kind: "default",
       title: "Minting user API key…",
       detail: "Generating prefix-routed flg_ credential.",
     });
 
-    await trackRequest(async () => {
-      try {
+    await trackRequest(() =>
+      whilePending(setIssuingKey, async () => {
         const res = await fetch("/api/console/api-keys", {
           method: "POST",
           headers: sessionHeaders,
@@ -386,13 +368,11 @@ export function ConsoleSettings({
           copyLabel: "Copy Key",
         });
         toastManager.add({ title: "User API key minted", type: "success" });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Network error";
-        setKeyStatus({ kind: "destructive", title: "Failed to issue API key", detail: msg });
-        toastManager.add({ title: "Network error", description: msg, type: "error" });
-      } finally {
-        setIssuingKey(false);
-      }
+      }),
+    ).catch((err) => {
+      const msg = errorMessage(err);
+      setKeyStatus({ kind: "destructive", title: "Failed to issue API key", detail: msg });
+      toastManager.add({ title: "Network error", description: msg, type: "error" });
     });
   }
 
@@ -401,15 +381,14 @@ export function ConsoleSettings({
     const trimmed = agentName.trim();
     if (!trimmed || creatingAgent) return;
 
-    setCreatingAgent(true);
     setAgentStatus({
       kind: "default",
       title: `Registering "${trimmed}"…`,
       detail: "Creating confidential OAuth 2.1 client and minting ML-DSA-65 bearer token.",
     });
 
-    await trackRequest(async () => {
-      try {
+    await trackRequest(() =>
+      whilePending(setCreatingAgent, async () => {
         const res = await fetch("/api/console/agents", {
           method: "POST",
           headers: { "Content-Type": "application/json", ...sessionHeaders },
@@ -471,19 +450,16 @@ export function ConsoleSettings({
           description: created.clientId,
           type: "success",
         });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Network error";
-        setAgentStatus({ kind: "destructive", title: "Agent registration failed", detail: msg });
-        toastManager.add({ title: "Network error", description: msg, type: "error" });
-      } finally {
-        setCreatingAgent(false);
-      }
+      }),
+    ).catch((err) => {
+      const msg = errorMessage(err);
+      setAgentStatus({ kind: "destructive", title: "Agent registration failed", detail: msg });
+      toastManager.add({ title: "Network error", description: msg, type: "error" });
     });
   }
 
   async function handleMintToken(clientId: string) {
     if (mintingClientId) return;
-    setMintingClientId(clientId);
     const cachedSecret = sessionSecretsRef.current.get(clientId);
     setAgentTokenStatus({
       kind: "default",
@@ -492,8 +468,8 @@ export function ConsoleSettings({
         : `Rotating secret & minting bearer token for ${clientId}…`,
     });
 
-    await trackRequest(async () => {
-      try {
+    await trackRequest(() =>
+      whilePending((on) => setMintingClientId(on ? clientId : null), async () => {
         const res = await fetch(
           `/api/console/agents/${encodeURIComponent(clientId)}/token`,
           {
@@ -543,27 +519,24 @@ export function ConsoleSettings({
           copyLabel: "Copy Token",
         });
         toastManager.add({ title: `Bearer token minted for ${clientId}`, type: "success" });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Network error";
-        setAgentTokenStatus({
-          kind: "destructive",
-          title: "Failed to mint bearer token",
-          detail: msg,
-        });
-        toastManager.add({ title: "Network error", description: msg, type: "error" });
-      } finally {
-        setMintingClientId(null);
-      }
+      }),
+    ).catch((err) => {
+      const msg = errorMessage(err);
+      setAgentTokenStatus({
+        kind: "destructive",
+        title: "Failed to mint bearer token",
+        detail: msg,
+      });
+      toastManager.add({ title: "Network error", description: msg, type: "error" });
     });
   }
 
   async function confirmRevokeAgent() {
     if (!revokeTarget) return;
     const target = revokeTarget;
-    setRevokingClientId(target.client_id);
 
-    await trackRequest(async () => {
-      try {
+    await trackRequest(() =>
+      whilePending((on) => setRevokingClientId(on ? target.client_id : null), async () => {
         const res = await fetch(
           `/api/console/agents/${encodeURIComponent(target.client_id)}`,
           { method: "DELETE", headers: sessionHeaders },
@@ -582,12 +555,9 @@ export function ConsoleSettings({
           description: target.client_id,
           type: "success",
         });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Network error";
-        toastManager.add({ title: "Network error", description: msg, type: "error" });
-      } finally {
-        setRevokingClientId(null);
-      }
+      }),
+    ).catch((err) => {
+      toastManager.add({ title: "Network error", description: errorMessage(err), type: "error" });
     });
   }
 

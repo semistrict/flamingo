@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { BookOpen, KeyRound, Loader2, LockKeyhole, RefreshCw, ShieldCheck } from "lucide-react";
 import {
@@ -125,7 +125,7 @@ export function OrgEncryptionCard({ orgName, isOrgAdmin, databaseNames }: OrgEnc
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<ConsoleApiError | null>(null);
 
-  const load = useCallback(async () => {
+  async function load() {
     setLoading(true);
     const result = await callEncryption("GET");
     if (result.ok) {
@@ -135,11 +135,12 @@ export function OrgEncryptionCard({ orgName, isOrgAdmin, databaseNames }: OrgEnc
       setLoadError(result.error);
     }
     setLoading(false);
-  }, []);
+  }
 
+  // Load once on mount; the Refresh button reloads.
   useEffect(() => {
     void load();
-  }, [load]);
+  }, []);
 
   return (
     <div className="space-y-5">

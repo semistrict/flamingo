@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { Loader2, Plus, Puzzle, RefreshCw, Trash2, Upload } from "lucide-react";
 import type { FeaturedExtensionEntry, InstalledExtensionRecord } from "@flamingo/protocol";
 import { Alert } from "@/components/ui/alert";
@@ -13,6 +13,17 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { toastManager } from "@/components/ui/toast";
+import { errorMessage, whilePending } from "@/lib/pending.ts";
+
+/** Call the org extensions endpoint; a failure throws the response's error message. */
+async function extensionsRequest<T>(url: string, init: RequestInit, failure: string): Promise<T> {
+  const res = await fetch(url, { credentials: "same-origin", ...init });
+  const data = (await res.json()) as T & { error?: { message?: string } };
+  if (!res.ok) {
+    throw new Error(data.error?.message || `${failure} (${res.status})`);
+  }
+  return data;
+}
 
 interface OrgExtensionsCardProps {
   orgId: string;
@@ -30,58 +41,43 @@ export function OrgExtensionsCard({ orgId, orgName, isOrgAdmin }: OrgExtensionsC
 
   const endpoint = `/v1/orgs/${encodeURIComponent(orgId)}/extensions`;
 
-  const loadExtensions = useCallback(async () => {
-    setLoading(true);
+  async function loadExtensions() {
     setError(null);
-    try {
-      const res = await fetch(endpoint, { credentials: "same-origin" });
-      const data = (await res.json()) as {
+    await whilePending(setLoading, async () => {
+      const data = await extensionsRequest<{
         extensions?: InstalledExtensionRecord[];
         featured?: FeaturedExtensionEntry[];
-        error?: { message?: string };
-      };
-      if (!res.ok) {
-        throw new Error(data.error?.message || `Failed to load extensions (${res.status})`);
-      }
+      }>(endpoint, {}, "Failed to load extensions");
       setExtensions(data.extensions ?? []);
       setFeatured(data.featured ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load org extensions.");
-    } finally {
-      setLoading(false);
-    }
-  }, [endpoint]);
+    }).catch((err) => setError(errorMessage(err, "Failed to load org extensions.")));
+  }
 
+  // Load on mount and whenever the organization changes.
   useEffect(() => {
     void loadExtensions();
-  }, [loadExtensions]);
+  }, [endpoint]);
 
   async function installFromSource(source: string) {
     if (!isOrgAdmin || !source.trim()) return;
-    setBusy(true);
     setError(null);
-    try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source: source.trim() }),
-      });
-      const data = (await res.json()) as InstalledExtensionRecord & { error?: { message?: string } };
-      if (!res.ok) {
-        throw new Error(data.error?.message || `Install failed (${res.status})`);
-      }
+    await whilePending(setBusy, async () => {
+      const data = await extensionsRequest<InstalledExtensionRecord>(
+        endpoint,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ source: source.trim() }),
+        },
+        "Install failed",
+      );
       setSourceUrl("");
       toastManager.add({
         title: `Installed ${data.name} v${data.version} org-wide`,
         type: "success",
       });
       await loadExtensions();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to install extension.");
-    } finally {
-      setBusy(false);
-    }
+    }).catch((err) => setError(errorMessage(err, "Failed to install extension.")));
   }
 
   async function handleUrlSubmit(ev: FormEvent) {
@@ -93,52 +89,37 @@ export function OrgExtensionsCard({ orgId, orgName, isOrgAdmin }: OrgExtensionsC
     const file = ev.target.files?.[0];
     ev.target.value = "";
     if (!file || !isOrgAdmin) return;
-    setBusy(true);
     setError(null);
-    try {
-      const bytes = await file.arrayBuffer();
-      const res = await fetch(endpoint, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/gzip" },
-        body: bytes,
-      });
-      const data = (await res.json()) as InstalledExtensionRecord & { error?: { message?: string } };
-      if (!res.ok) {
-        throw new Error(data.error?.message || `Upload failed (${res.status})`);
-      }
+    await whilePending(setBusy, async () => {
+      const data = await extensionsRequest<InstalledExtensionRecord>(
+        endpoint,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/gzip" },
+          body: await file.arrayBuffer(),
+        },
+        "Upload failed",
+      );
       toastManager.add({
         title: `Uploaded ${data.name} v${data.version} org-wide`,
         type: "success",
       });
       await loadExtensions();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to upload extension tarball.");
-    } finally {
-      setBusy(false);
-    }
+    }).catch((err) => setError(errorMessage(err, "Failed to upload extension tarball.")));
   }
 
   async function handleRemove(extId: string) {
     if (!isOrgAdmin) return;
-    setBusy(true);
     setError(null);
-    try {
-      const res = await fetch(`${endpoint}?id=${encodeURIComponent(extId)}`, {
-        method: "DELETE",
-        credentials: "same-origin",
-      });
-      const data = (await res.json()) as { removed?: boolean; error?: { message?: string } };
-      if (!res.ok) {
-        throw new Error(data.error?.message || `Remove failed (${res.status})`);
-      }
+    await whilePending(setBusy, async () => {
+      await extensionsRequest<{ removed?: boolean }>(
+        `${endpoint}?id=${encodeURIComponent(extId)}`,
+        { method: "DELETE" },
+        "Remove failed",
+      );
       toastManager.add({ title: `Removed org extension ${extId}`, type: "info" });
       await loadExtensions();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to remove extension.");
-    } finally {
-      setBusy(false);
-    }
+    }).catch((err) => setError(errorMessage(err, "Failed to remove extension.")));
   }
 
   return (

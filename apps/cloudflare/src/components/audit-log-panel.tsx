@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Bot, Loader2, RefreshCw, ScrollText, User } from "lucide-react";
 import type { AuditAction, AuditLogEntry, AuditLogQueryResponse } from "@flamingo/protocol";
@@ -20,6 +20,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { errorMessage, whilePending } from "@/lib/pending.ts";
 
 interface AuditLogPanelProps {
   scope: "org" | "database";
@@ -207,43 +208,33 @@ export function AuditLogPanel({ scope, databaseId, title, description }: AuditLo
 
   const filterActions = scope === "org" ? ORG_FILTER_ACTIONS : DB_FILTER_ACTIONS;
 
-  const fetchEntries = useCallback(
-    async (opts: { cursor?: string | null; append?: boolean } = {}) => {
-      if (opts.append) setLoadingMore(true);
-      else setLoading(true);
-      setError(null);
-
-      try {
-        const params = new URLSearchParams({ limit: "40" });
-        if (actionFilter) params.set("action", actionFilter);
-        if (opts.cursor) params.set("cursor", opts.cursor);
-        const basePath =
-          scope === "database" && databaseId
-            ? `/api/console/databases/${encodeURIComponent(databaseId)}/audit-log`
-            : "/api/console/audit-log";
-        const res = await fetch(`${basePath}?${params.toString()}`);
-        const data = (await res.json().catch(() => ({}))) as AuditLogQueryResponse & {
-          error?: { message?: string };
-        };
-        if (!res.ok) {
-          setError(data.error?.message ?? `Failed to load audit log (HTTP ${res.status})`);
-          return;
-        }
-        setEntries((prev) => (opts.append ? [...prev, ...(data.entries ?? [])] : (data.entries ?? [])));
-        setNextCursor(data.nextCursor ?? null);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Network error");
-      } finally {
-        setLoading(false);
-        setLoadingMore(false);
+  async function fetchEntries(opts: { cursor?: string | null; append?: boolean } = {}) {
+    setError(null);
+    await whilePending(opts.append ? setLoadingMore : setLoading, async () => {
+      const params = new URLSearchParams({ limit: "40" });
+      if (actionFilter) params.set("action", actionFilter);
+      if (opts.cursor) params.set("cursor", opts.cursor);
+      const basePath =
+        scope === "database" && databaseId
+          ? `/api/console/databases/${encodeURIComponent(databaseId)}/audit-log`
+          : "/api/console/audit-log";
+      const res = await fetch(`${basePath}?${params.toString()}`);
+      const data = (await res.json().catch(() => ({}))) as AuditLogQueryResponse & {
+        error?: { message?: string };
+      };
+      if (!res.ok) {
+        setError(data.error?.message ?? `Failed to load audit log (HTTP ${res.status})`);
+        return;
       }
-    },
-    [scope, databaseId, actionFilter],
-  );
+      setEntries((prev) => (opts.append ? [...prev, ...(data.entries ?? [])] : (data.entries ?? [])));
+      setNextCursor(data.nextCursor ?? null);
+    }).catch((err) => setError(errorMessage(err)));
+  }
 
+  // Reload from the first page whenever the scope or the action filter changes.
   useEffect(() => {
     void fetchEntries();
-  }, [fetchEntries]);
+  }, [scope, databaseId, actionFilter]);
 
   return (
     <Card>

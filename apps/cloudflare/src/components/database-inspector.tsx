@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -51,6 +51,12 @@ import {
 import { toInspectorRecordItem, type InspectorRecordItem } from "@/lib/inspector-records.ts";
 import { buildCollectionIndex, documentLeadingTo } from "@/lib/collection-tree.ts";
 import {
+  connectInspectorRealtime,
+  inspectorRealtimeUrl,
+  type InspectorRealtime,
+  type LiveStatus,
+} from "@/lib/inspector-realtime.ts";
+import {
   CollectionBreadcrumbs,
   CollectionSidebar,
   SubcollectionList,
@@ -86,6 +92,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
+import { whilePending } from "@/lib/pending";
 import { CopyableId } from "@/components/copyable-id";
 import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
 import { AuditLogPanel } from "@/components/audit-log-panel";
@@ -135,6 +142,20 @@ function parseJsonSafe(raw: string): Record<string, unknown> | null {
       : null;
   } catch {
     return null;
+  }
+}
+
+/** Pretty-print the JSON text in an editor, or report why it does not parse. */
+function formatJsonInto(
+  raw: string,
+  setJson: (json: string) => void,
+  setError: (error: string | null) => void,
+) {
+  try {
+    setJson(JSON.stringify(JSON.parse(raw), null, 2));
+    setError(null);
+  } catch (err) {
+    setError(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -215,90 +236,49 @@ export function DatabaseInspector({
   const [rollingBack, setRollingBack] = useState(false);
 
   // Live Realtime WebSocket Streaming state
-  const [liveStatus, setLiveStatus] = useState<"connecting" | "live" | "reconnecting">("connecting");
+  const [liveStatus, setLiveStatus] = useState<LiveStatus>("connecting");
   const [liveSeq, setLiveSeq] = useState(db.seq);
   const [livePresence, setLivePresence] = useState<PresenceViewer[]>(overview.activePresence);
   const [flashedPaths, setFlashedPaths] = useState<Map<string, "create" | "update">>(() => new Map());
   const [externalConflictVersion, setExternalConflictVersion] = useState<number | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const selectedCollectionRef = useRef<string | null>(selectedCollection);
-  const selectedPathRef = useRef<string | null>(selectedPath);
-  const isDirtyRef = useRef(false);
+  const realtimeRef = useRef<InspectorRealtime | null>(null);
 
   useEffect(() => {
     setLiveSeq((prev) => Math.max(prev, db.seq));
   }, [db.seq]);
 
-  const collectionIndex = useMemo(
-    () => buildCollectionIndex(overview.collections),
-    [overview.collections],
-  );
+  const collectionIndex = buildCollectionIndex(overview.collections);
 
-  // Documents in the selected collection that hold subcollections but are not among the listed
-  // records: they have no data of their own (or lie beyond the listed page when truncated).
-  const dataLessDocumentIds = useMemo(() => {
-    if (!selectedCollection) return [];
-    const listed = new Set(records.map((r) => r.id));
-    return collectionIndex
-      .documentsWithSubcollections(selectedCollection)
-      .filter((id) => !listed.has(id));
-  }, [collectionIndex, selectedCollection, records]);
-
-  const subcollectionCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    if (!selectedCollection) return counts;
-    for (const id of collectionIndex.documentsWithSubcollections(selectedCollection)) {
-      counts.set(id, collectionIndex.subcollections(`${selectedCollection}/${id}`).length);
-    }
-    return counts;
-  }, [collectionIndex, selectedCollection]);
+  // How many subcollections each document of the selected collection has, by document ID.
+  const subcollectionCounts = new Map<string, number>();
+  for (const id of selectedCollection ? collectionIndex.documentsWithSubcollections(selectedCollection) : []) {
+    subcollectionCounts.set(id, collectionIndex.subcollections(`${selectedCollection}/${id}`).length);
+  }
+  // Documents that hold subcollections but are not among the listed records: they have no data
+  // of their own (or lie beyond the listed page when truncated).
+  const listedIds = new Set(records.map((r) => r.id));
+  const dataLessDocumentIds = [...subcollectionCounts.keys()].filter((id) => !listedIds.has(id));
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
-  const filteredRecords = useMemo(() => {
-    if (!normalizedSearch) return records;
-    return records.filter(
-      (r) =>
-        r.id.toLowerCase().includes(normalizedSearch) ||
-        r.path.toLowerCase().includes(normalizedSearch) ||
-        r.preview.toLowerCase().includes(normalizedSearch) ||
-        r.dataJson.toLowerCase().includes(normalizedSearch),
-    );
-  }, [records, normalizedSearch]);
-  const filteredDataLessIds = useMemo(
-    () =>
-      normalizedSearch
-        ? dataLessDocumentIds.filter((id) => id.toLowerCase().includes(normalizedSearch))
-        : dataLessDocumentIds,
-    [dataLessDocumentIds, normalizedSearch],
-  );
+  const matchesSearch = (...texts: string[]) =>
+    !normalizedSearch || texts.some((text) => text.toLowerCase().includes(normalizedSearch));
+  const filteredRecords = records.filter((r) => matchesSearch(r.id, r.path, r.preview, r.dataJson));
+  const filteredDataLessIds = dataLessDocumentIds.filter((id) => matchesSearch(id));
+  const documentPath = (id: string) => `${selectedCollection}/${id}`;
 
   // Keep an explicit selection while it still names a document here; otherwise select the first.
-  const selectedDocumentPath = useMemo(() => {
-    const isDataLess = (path: string) =>
-      selectedCollection !== null &&
-      dataLessDocumentIds.some((id) => `${selectedCollection}/${id}` === path);
-    if (selectedPath && (records.some((r) => r.path === selectedPath) || isDataLess(selectedPath))) {
-      return selectedPath;
-    }
-    if (filteredRecords[0]) return filteredRecords[0].path;
-    return selectedCollection && filteredDataLessIds[0]
-      ? `${selectedCollection}/${filteredDataLessIds[0]}`
-      : null;
-  }, [selectedPath, selectedCollection, records, dataLessDocumentIds, filteredRecords, filteredDataLessIds]);
-
-  const selectedRecord = useMemo(
-    () => records.find((r) => r.path === selectedDocumentPath) ?? null,
-    [records, selectedDocumentPath],
-  );
-  const selectedSubcollections = useMemo(
-    () => (selectedDocumentPath ? collectionIndex.subcollections(selectedDocumentPath) : []),
-    [collectionIndex, selectedDocumentPath],
-  );
-
-  const selectedParsedData = useMemo(
-    () => (selectedRecord ? parseJsonSafe(selectedRecord.dataJson) : null),
-    [selectedRecord],
-  );
+  const selectedDocumentPath =
+    selectedPath &&
+    (records.some((r) => r.path === selectedPath) ||
+      dataLessDocumentIds.some((id) => documentPath(id) === selectedPath))
+      ? selectedPath
+      : (filteredRecords[0]?.path ??
+        (filteredDataLessIds[0] !== undefined ? documentPath(filteredDataLessIds[0]) : null));
+  const selectedRecord = records.find((r) => r.path === selectedDocumentPath) ?? null;
+  const selectedSubcollections = selectedDocumentPath
+    ? collectionIndex.subcollections(selectedDocumentPath)
+    : [];
+  const selectedParsedData = selectedRecord ? parseJsonSafe(selectedRecord.dataJson) : null;
 
   const editJson =
     selectedRecord && editDraft?.path === selectedRecord.path
@@ -309,10 +289,6 @@ export function DatabaseInspector({
   };
   const isDirty = selectedRecord !== null && editJson !== selectedRecord.dataJson;
 
-  selectedCollectionRef.current = selectedCollection;
-  selectedPathRef.current = selectedRecord?.path ?? null;
-  isDirtyRef.current = isDirty;
-
   // Selecting another record discards the previous record's draft and its editor messages.
   useEffect(() => {
     setEditDraft(null);
@@ -320,169 +296,64 @@ export function DatabaseInspector({
     setExternalConflictVersion(null);
   }, [selectedRecord?.path]);
 
-  // Connect to DatabaseDO hibernating WebSocket for live record updates & live presence
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    let closed = false;
-    let pingTimer: ReturnType<typeof setInterval> | null = null;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let backoffMs = 1000;
-
-    const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${wsProto}//${window.location.host}/v1/orgs/${encodeURIComponent(db.orgId)}/dbs/${encodeURIComponent(db.id)}/realtime`;
-
-    const flashPath = (path: string, kind: "create" | "update") => {
+  const flashPath = (path: string, kind: "create" | "update") => {
+    setFlashedPaths((prev) => new Map(prev).set(path, kind));
+    setTimeout(() => {
       setFlashedPaths((prev) => {
+        if (!prev.has(path)) return prev;
         const next = new Map(prev);
-        next.set(path, kind);
+        next.delete(path);
         return next;
       });
-      setTimeout(() => {
-        setFlashedPaths((prev) => {
-          if (!prev.has(path)) return prev;
-          const next = new Map(prev);
-          next.delete(path);
-          return next;
-        });
-      }, 2400);
-    };
+    }, 2400);
+  };
 
-    const sendSubscribe = (ws: WebSocket, collection: string | null) => {
-      if (!collection || ws.readyState !== WebSocket.OPEN) return;
-      ws.send(
-        JSON.stringify({
-          op: "subscribe",
-          subId: "insp_col",
-          collection,
-          collectionGroup: false,
-          limit: 100,
-          includeInitial: false,
-        }),
-      );
-    };
+  const onLiveFrame = useEffectEvent((frame: LiveQueryServerFrame) => {
+    if (frame.op === "presence") {
+      setLivePresence(frame.viewers);
+      return;
+    }
+    if (frame.op !== "event") return;
+    setLiveSeq((prev) => Math.max(prev, frame.seq));
+    const item = toInspectorRecordItem(frame.record);
+    if (item.collection !== selectedCollection) return;
+    if (frame.event === "delete" || frame.event === "leave") {
+      setRecords((prev) => prev.filter((r) => r.path !== item.path));
+      return;
+    }
+    setRecords((prev) =>
+      prev.some((r) => r.path === item.path)
+        ? prev.map((r) => (r.path === item.path ? item : r))
+        : [item, ...prev],
+    );
+    flashPath(item.path, frame.event === "create" || frame.event === "enter" ? "create" : "update");
+    if (item.path === selectedRecord?.path && isDirty) {
+      setExternalConflictVersion(item.version);
+    }
+  });
+  const watchedCollection = useEffectEvent(() => selectedCollection);
 
-    const connect = () => {
-      if (closed) return;
-      setLiveStatus((prev) => (prev === "live" ? "reconnecting" : "connecting"));
-      let ws: WebSocket;
-      try {
-        ws = new WebSocket(wsUrl);
-      } catch {
-        scheduleReconnect();
-        return;
-      }
-      wsRef.current = ws;
-
-      ws.addEventListener("open", () => {
-        backoffMs = 1000;
-        ws.send(JSON.stringify({ op: "presence", page: "/inspector" }));
-        sendSubscribe(ws, selectedCollectionRef.current);
-        if (pingTimer) clearInterval(pingTimer);
-        pingTimer = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ op: "ping" }));
-          }
-        }, 25000);
-      });
-
-      ws.addEventListener("message", (ev) => {
-        let msg: LiveQueryServerFrame;
-        try {
-          msg = JSON.parse(String(ev.data)) as LiveQueryServerFrame;
-        } catch {
-          return;
-        }
-        if (msg.op === "subscribed") {
-          setLiveStatus("live");
-        } else if (msg.op === "presence") {
-          setLiveStatus("live");
-          setLivePresence(msg.viewers);
-        } else if (msg.op === "event") {
-          setLiveStatus("live");
-          setLiveSeq((prev) => Math.max(prev, msg.seq));
-          const item = toInspectorRecordItem(msg.record);
-          if (item.collection !== selectedCollectionRef.current) return;
-
-          if (msg.event === "delete" || msg.event === "leave") {
-            setRecords((prev) => prev.filter((r) => r.path !== item.path));
-          } else {
-            setRecords((prev) => {
-              const exists = prev.some((r) => r.path === item.path);
-              return exists
-                ? prev.map((r) => (r.path === item.path ? item : r))
-                : [item, ...prev];
-            });
-            flashPath(item.path, msg.event === "create" || msg.event === "enter" ? "create" : "update");
-            if (item.path === selectedPathRef.current && isDirtyRef.current) {
-              setExternalConflictVersion(item.version);
-            }
-          }
-        }
-      });
-
-      ws.addEventListener("close", () => {
-        if (pingTimer) {
-          clearInterval(pingTimer);
-          pingTimer = null;
-        }
-        if (wsRef.current === ws) wsRef.current = null;
-        if (!closed) {
-          setLiveStatus("reconnecting");
-          scheduleReconnect();
-        }
-      });
-    };
-
-    const scheduleReconnect = () => {
-      if (closed || retryTimer) return;
-      const delay = backoffMs;
-      backoffMs = Math.min(backoffMs * 2, 10000);
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
-        connect();
-      }, delay);
-    };
-
-    connect();
-
+  // Live record updates and presence over the database's realtime WebSocket.
+  useEffect(() => {
+    const realtime = connectInspectorRealtime(inspectorRealtimeUrl(db.orgId, db.id), {
+      onStatus: setLiveStatus,
+      onFrame: onLiveFrame,
+    });
+    realtime.watch(watchedCollection());
+    realtimeRef.current = realtime;
     return () => {
-      closed = true;
-      if (pingTimer) clearInterval(pingTimer);
-      if (retryTimer) clearTimeout(retryTimer);
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        try {
-          wsRef.current.close(1000, "unmount");
-        } catch {
-          // ignore
-        }
-      }
-      wsRef.current = null;
+      realtime.close();
+      realtimeRef.current = null;
     };
   }, [db.orgId, db.id]);
 
-  // Re-subscribe live WebSocket whenever the user switches collections
   useEffect(() => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify({ op: "unsubscribe", subId: "insp_col" }));
-    if (selectedCollection) {
-      ws.send(
-        JSON.stringify({
-          op: "subscribe",
-          subId: "insp_col",
-          collection: selectedCollection,
-          collectionGroup: false,
-          limit: 100,
-          includeInitial: false,
-        }),
-      );
-    }
+    realtimeRef.current?.watch(selectedCollection);
   }, [selectedCollection]);
 
   async function loadCollection(colPath: string, preferPath?: string) {
     setSelectedCollection(colPath);
-    setLoadingRecords(true);
-    try {
+    await whilePending(setLoadingRecords, async () => {
       const res = await listRecordsFn({ data: { databaseId: db.id, collection: colPath } });
       if (!res.ok) {
         setRecordsError(res.error);
@@ -496,9 +367,7 @@ export function DatabaseInspector({
       setRecordsTruncated(res.truncated);
       // An unknown preferred path falls back to the first document (see selectedDocumentPath).
       setSelectedPath(preferPath ?? null);
-    } finally {
-      setLoadingRecords(false);
-    }
+    });
   }
 
   async function selectCollection(colPath: string, preferPath?: string) {
@@ -529,8 +398,7 @@ export function DatabaseInspector({
   }, [search.collection]);
 
   async function refreshAll() {
-    setRefreshing(true);
-    try {
+    await whilePending(setRefreshing, async () => {
       await router.invalidate();
       if (selectedCollection) {
         const res = await listRecordsFn({
@@ -542,9 +410,7 @@ export function DatabaseInspector({
           setRecordsTruncated(res.truncated);
         }
       }
-    } finally {
-      setRefreshing(false);
-    }
+    });
   }
 
   function openCreateDialog(collection = selectedCollection ?? "items") {
@@ -558,9 +424,8 @@ export function DatabaseInspector({
   async function handleCreateRecord(e: FormEvent) {
     e.preventDefault();
     if (!newCollection.trim() || savingNew) return;
-    setSavingNew(true);
     setNewError(null);
-    try {
+    await whilePending(setSavingNew, async () => {
       const res = await createRecordFn({
         data: {
           databaseId: db.id,
@@ -577,17 +442,14 @@ export function DatabaseInspector({
       toastManager.add({ title: `Created ${res.record.path}`, type: "success" });
       await router.invalidate();
       await selectCollection(res.record.collection, res.record.path);
-    } finally {
-      setSavingNew(false);
-    }
+    });
   }
 
   async function handleSaveInlineEdit(e: FormEvent) {
     e.preventDefault();
     if (!selectedRecord || savingEdit) return;
-    setSavingEdit(true);
     setEditError(null);
-    try {
+    await whilePending(setSavingEdit, async () => {
       const res = await updateRecordFn({
         data: {
           databaseId: db.id,
@@ -607,15 +469,12 @@ export function DatabaseInspector({
         type: "success",
       });
       await router.invalidate();
-    } finally {
-      setSavingEdit(false);
-    }
+    });
   }
 
   async function handleConfirmDelete() {
     if (!deleteTarget || deleting) return;
-    setDeleting(true);
-    try {
+    await whilePending(setDeleting, async () => {
       const res = await deleteRecordFn({
         data: { databaseId: db.id, path: deleteTarget.path },
       });
@@ -627,30 +486,13 @@ export function DatabaseInspector({
       toastManager.add({ title: `Deleted ${deleteTarget.path}`, type: "success" });
       setDeleteTarget(null);
       await router.invalidate();
-    } finally {
-      setDeleting(false);
-    }
-  }
-
-  function formatJsonEditor(
-    current: string,
-    setter: (v: string) => void,
-    onError: (m: string) => void,
-  ) {
-    try {
-      const parsed = JSON.parse(current);
-      setter(JSON.stringify(parsed, null, 2));
-      onError("");
-    } catch (err) {
-      onError(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    });
   }
 
   async function handleCreateCheckpoint(e: FormEvent) {
     e.preventDefault();
     if (creatingCheckpoint) return;
-    setCreatingCheckpoint(true);
-    try {
+    await whilePending(setCreatingCheckpoint, async () => {
       const res = await createCheckpointFn({
         data: { databaseId: db.id, label: checkpointLabel.trim() || undefined },
       });
@@ -665,15 +507,12 @@ export function DatabaseInspector({
         description: res.checkpoint.checkpointId,
         type: "success",
       });
-    } finally {
-      setCreatingCheckpoint(false);
-    }
+    });
   }
 
   async function handleConfirmRollback() {
     if (!rollbackTarget || rollingBack) return;
-    setRollingBack(true);
-    try {
+    await whilePending(setRollingBack, async () => {
       const res = await rollbackCheckpointFn({
         data: { databaseId: db.id, checkpointId: rollbackTarget.checkpointId },
       });
@@ -687,9 +526,7 @@ export function DatabaseInspector({
       });
       setRollbackTarget(null);
       await refreshAll();
-    } finally {
-      setRollingBack(false);
-    }
+    });
   }
 
   const busyBar = refreshing || loadingRecords || savingNew || savingEdit || deleting;
@@ -962,7 +799,7 @@ export function DatabaseInspector({
                         </DocumentRow>
                       ))}
                       {filteredDataLessIds.map((id) => {
-                        const path = `${selectedCollection}/${id}`;
+                        const path = documentPath(id);
                         return (
                           <DocumentRow
                             key={path}
@@ -1206,9 +1043,7 @@ export function DatabaseInspector({
                               size="sm"
                               variant="outline"
                               onClick={() =>
-                                formatJsonEditor(editJson, setEditJson, (m) =>
-                                  setEditError(m || null),
-                                )
+                                formatJsonInto(editJson, setEditJson, setEditError)
                               }
                             >
                               Format JSON
@@ -1677,7 +1512,7 @@ export function DatabaseInspector({
                   size="xs"
                   variant="ghost"
                   onClick={() =>
-                    formatJsonEditor(newDataJson, setNewDataJson, (m) => setNewError(m || null))
+                    formatJsonInto(newDataJson, setNewDataJson, setNewError)
                   }
                 >
                   Format JSON
@@ -1843,9 +1678,8 @@ export function DatabaseInspector({
                         variant="outline"
                         disabled={extensionBusy}
                         onClick={async () => {
-                          setExtensionBusy(true);
                           setExtensionError(null);
-                          try {
+                          await whilePending(setExtensionBusy, async () => {
                             const res = await removeExtensionFn({
                               data: { databaseId: db.id, extensionId: ext.id },
                             });
@@ -1857,9 +1691,7 @@ export function DatabaseInspector({
                             } else {
                               setExtensionError(res.error);
                             }
-                          } finally {
-                            setExtensionBusy(false);
-                          }
+                          });
                         }}
                       >
                         Remove
@@ -1889,9 +1721,8 @@ export function DatabaseInspector({
                         variant={already ? "secondary" : "default"}
                         disabled={extensionBusy || already}
                         onClick={async () => {
-                          setExtensionBusy(true);
                           setExtensionError(null);
-                          try {
+                          await whilePending(setExtensionBusy, async () => {
                             const res = await installExtensionFn({
                               data: { databaseId: db.id, source: feat.slug },
                             });
@@ -1904,9 +1735,7 @@ export function DatabaseInspector({
                             } else {
                               setExtensionError(res.error);
                             }
-                          } finally {
-                            setExtensionBusy(false);
-                          }
+                          });
                         }}
                       >
                         {already ? "Installed" : "Install"}
@@ -1932,9 +1761,8 @@ export function DatabaseInspector({
                   size="sm"
                   disabled={extensionBusy || !extensionSourceUrl.trim()}
                   onClick={async () => {
-                    setExtensionBusy(true);
                     setExtensionError(null);
-                    try {
+                    await whilePending(setExtensionBusy, async () => {
                       const res = await installExtensionFn({
                         data: { databaseId: db.id, source: extensionSourceUrl.trim() },
                       });
@@ -1948,9 +1776,7 @@ export function DatabaseInspector({
                       } else {
                         setExtensionError(res.error);
                       }
-                    } finally {
-                      setExtensionBusy(false);
-                    }
+                    });
                   }}
                 >
                   Install

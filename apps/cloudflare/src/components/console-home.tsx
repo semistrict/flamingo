@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type DragEvent, type FormEvent } from "react";
+import { useEffect, useState, type DragEvent, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowRight,
@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toastManager } from "@/components/ui/toast";
+import { errorMessage, whilePending } from "@/lib/pending.ts";
 
 export const HOME_MAGIC_VIEWS = ["sites", "all", "mine", "recent", "templates", "unfiled"] as const;
 export type MagicView = (typeof HOME_MAGIC_VIEWS)[number];
@@ -119,6 +120,181 @@ function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
   };
 }
 
+/** What a console view needs to know beyond the databases themselves. */
+interface ViewContext {
+  currentUserId: string;
+  referenceNowMs: number;
+  ownTemplatesByDbId: Map<string, DatabaseTemplateInfo>;
+  folderById: Map<string, DatabaseFolder>;
+}
+
+function countDatabases(
+  databases: ConsoleDatabaseItem[],
+  ctx: ViewContext,
+  featuredTemplateCount: number,
+) {
+  const byFolder = new Map<string, number>();
+  let sites = 0;
+  let mine = 0;
+  let recent = 0;
+  let ownTemplates = 0;
+  let unfiled = 0;
+  for (const db of databases) {
+    if (db.hasSite) sites++;
+    if (db.ownerId === ctx.currentUserId) mine++;
+    if (isCreatedWithin24h(db.createdAt, ctx.referenceNowMs)) recent++;
+    if (ctx.ownTemplatesByDbId.has(db.id)) ownTemplates++;
+    if (db.folderId && ctx.folderById.has(db.folderId)) {
+      byFolder.set(db.folderId, (byFolder.get(db.folderId) ?? 0) + 1);
+    } else {
+      unfiled++;
+    }
+  }
+  return {
+    sites,
+    all: databases.length,
+    mine,
+    recent,
+    templates: ownTemplates + featuredTemplateCount,
+    unfiled,
+    byFolder,
+  };
+}
+
+type DatabaseCounts = ReturnType<typeof countDatabases>;
+
+/** The databases a folder or built-in view shows. */
+function databasesInView(
+  databases: ConsoleDatabaseItem[],
+  selection: ActiveSelection,
+  ctx: ViewContext,
+): ConsoleDatabaseItem[] {
+  if (selection.kind === "folder") {
+    return databases.filter((db) => db.folderId === selection.folderId);
+  }
+  switch (selection.view) {
+    case "sites":
+      return databases.filter((db) => db.hasSite);
+    case "all":
+      return databases;
+    case "mine":
+      return databases.filter((db) => db.ownerId === ctx.currentUserId);
+    case "recent":
+      return databases.filter((db) => isCreatedWithin24h(db.createdAt, ctx.referenceNowMs));
+    case "templates":
+      return databases.filter((db) => ctx.ownTemplatesByDbId.has(db.id));
+    case "unfiled":
+      return databases.filter((db) => !db.folderId || !ctx.folderById.has(db.folderId));
+  }
+}
+
+/** The built-in views in the sidebar; Templates and Unfiled only when they have something to show. */
+function magicViewItems(counts: DatabaseCounts, folderCount: number, selection: ActiveSelection) {
+  const items: Array<{
+    view: MagicView;
+    label: string;
+    shortLabel: string;
+    count: number;
+    icon: typeof Database;
+  }> = [
+    { view: "sites", label: "Sites", shortLabel: "Sites", count: counts.sites, icon: Globe },
+    { view: "all", label: "All databases", shortLabel: "All", count: counts.all, icon: Database },
+    { view: "mine", label: "Created by me", shortLabel: "Mine", count: counts.mine, icon: User },
+    { view: "recent", label: "New (24h)", shortLabel: "24h", count: counts.recent, icon: Clock },
+  ];
+  if (counts.templates > 0 || (selection.kind === "magic" && selection.view === "templates")) {
+    items.push({
+      view: "templates",
+      label: "Templates",
+      shortLabel: "Templates",
+      count: counts.templates,
+      icon: LayoutTemplate,
+    });
+  }
+  if (folderCount > 0 || (selection.kind === "magic" && selection.view === "unfiled")) {
+    items.push({
+      view: "unfiled",
+      label: "Unfiled",
+      shortLabel: "Unfiled",
+      count: counts.unfiled,
+      icon: Inbox,
+    });
+  }
+  return items;
+}
+
+function pluralDatabases(count: number): string {
+  return `${count} ${count === 1 ? "database" : "databases"}`;
+}
+
+/** Title and subtitle above the database list for a folder or built-in view. */
+function describeView(
+  selection: ActiveSelection,
+  info: {
+    folderName: string;
+    orgName: string;
+    viewCount: number;
+    totalCount: number;
+    featuredTemplateCount: number;
+  },
+): { title: string; subtitle: string } {
+  const { folderName, orgName, viewCount, totalCount } = info;
+  if (selection.kind === "folder") {
+    return {
+      title: folderName,
+      subtitle:
+        viewCount === 0 ? `No databases in ${folderName} yet.` : `${pluralDatabases(viewCount)} in ${folderName}`,
+    };
+  }
+  switch (selection.view) {
+    case "sites":
+      return {
+        title: "Sites",
+        subtitle:
+          viewCount === 0
+            ? "No databases with a hosted site yet."
+            : `${pluralDatabases(viewCount)} with a hosted site in ${orgName}`,
+      };
+    case "all":
+      return {
+        title: "Databases",
+        subtitle:
+          totalCount === 0 ? `No databases in ${orgName} yet.` : `${pluralDatabases(totalCount)} in ${orgName}`,
+      };
+    case "mine":
+      return {
+        title: "Created by me",
+        subtitle:
+          viewCount === 0
+            ? "You haven't created any databases in this organization yet."
+            : `${pluralDatabases(viewCount)} created by you`,
+      };
+    case "recent":
+      return {
+        title: "New in last 24 hours",
+        subtitle:
+          viewCount === 0
+            ? "No databases created in the last 24 hours."
+            : `${pluralDatabases(viewCount)} created in the last 24 hours`,
+      };
+    case "templates": {
+      const total = viewCount + info.featuredTemplateCount;
+      return {
+        title: "Templates",
+        subtitle: `${total} reusable ${total === 1 ? "template" : "templates"} available in ${orgName}`,
+      };
+    }
+    case "unfiled":
+      return {
+        title: "Unfiled",
+        subtitle:
+          viewCount === 0
+            ? "Every database is organized into a folder."
+            : `${pluralDatabases(viewCount)} not in any folder`,
+      };
+  }
+}
+
 export function ConsoleHome({
   initialOverview,
   currentUserId,
@@ -177,29 +353,18 @@ export function ConsoleHome({
   const [cloneDbError, setCloneDbError] = useState<string | null>(null);
 
   const templates = initialOverview.templates;
-  const ownTemplatesByDbId = useMemo(
-    () =>
-      new Map(
-        templates
-          .filter((t) => t.orgId === initialOverview.orgId)
-          .map((t) => [t.databaseId, t]),
-      ),
-    [templates, initialOverview.orgId],
+  const ownTemplatesByDbId = new Map(
+    templates.filter((t) => t.orgId === initialOverview.orgId).map((t) => [t.databaseId, t]),
   );
-  const featuredTemplates = useMemo(
-    () => templates.filter((t) => t.orgId !== initialOverview.orgId),
-    [templates, initialOverview.orgId],
-  );
+  const featuredTemplates = templates.filter((t) => t.orgId !== initialOverview.orgId);
   const selectedTemplate = templates.find((t) => templateId(t) === dbTemplate) ?? null;
 
-  const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+  const folderById = new Map(folders.map((f) => [f.id, f]));
 
-  const selection: ActiveSelection = useMemo(() => {
-    if (search.folder && folderById.has(search.folder)) {
-      return { kind: "folder", folderId: search.folder };
-    }
-    return { kind: "magic", view: search.view ?? "sites" };
-  }, [search.folder, search.view, folderById]);
+  const selection: ActiveSelection =
+    search.folder && folderById.has(search.folder)
+      ? { kind: "folder", folderId: search.folder }
+      : { kind: "magic", view: search.view ?? "sites" };
 
   function buildSelectionSearch(next: ActiveSelection, nextFilter = filter): HomeSearch {
     const out: HomeSearch = {};
@@ -231,181 +396,40 @@ export function ConsoleHome({
     });
   }
 
-  const counts = useMemo(() => {
-    const byFolder = new Map<string, number>();
-    let sites = 0;
-    let mine = 0;
-    let recent = 0;
-    let ownTemplates = 0;
-    let unfiled = 0;
-    for (const db of databases) {
-      if (db.hasSite) sites++;
-      if (db.ownerId === currentUserId) mine++;
-      if (isCreatedWithin24h(db.createdAt, referenceNowMs)) recent++;
-      if (ownTemplatesByDbId.has(db.id)) ownTemplates++;
-      if (db.folderId && folderById.has(db.folderId)) {
-        byFolder.set(db.folderId, (byFolder.get(db.folderId) ?? 0) + 1);
-      } else {
-        unfiled++;
-      }
-    }
-    return {
-      sites,
-      all: databases.length,
-      mine,
-      recent,
-      templates: ownTemplates + featuredTemplates.length,
-      unfiled,
-      byFolder,
-    };
-  }, [databases, currentUserId, referenceNowMs, ownTemplatesByDbId, featuredTemplates.length, folderById]);
+  const viewContext: ViewContext = { currentUserId, referenceNowMs, ownTemplatesByDbId, folderById };
+  const counts = countDatabases(databases, viewContext, featuredTemplates.length);
 
   const activeFolder =
     selection.kind === "folder" ? (folderById.get(selection.folderId) ?? null) : null;
 
-  const viewDatabases = useMemo(() => {
-    if (selection.kind === "folder") {
-      return databases.filter((db) => db.folderId === selection.folderId);
-    }
-    switch (selection.view) {
-      case "sites":
-        return databases.filter((db) => db.hasSite);
-      case "all":
-        return databases;
-      case "mine":
-        return databases.filter((db) => db.ownerId === currentUserId);
-      case "recent":
-        return databases.filter((db) => isCreatedWithin24h(db.createdAt, referenceNowMs));
-      case "templates":
-        return databases.filter((db) => ownTemplatesByDbId.has(db.id));
-      case "unfiled":
-        return databases.filter((db) => !db.folderId || !folderById.has(db.folderId));
-    }
-  }, [databases, selection, currentUserId, referenceNowMs, ownTemplatesByDbId, folderById]);
+  const viewDatabases = databasesInView(databases, selection, viewContext);
 
-  const filteredFeaturedTemplates = useMemo(() => {
-    if (!(selection.kind === "magic" && selection.view === "templates")) return [];
-    const q = filter.trim().toLowerCase();
-    if (!q) return featuredTemplates;
-    return featuredTemplates.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        templateId(t).toLowerCase().includes(q),
-    );
-  }, [selection, featuredTemplates, filter]);
+  const query = filter.trim().toLowerCase();
+  const matchesQuery = (db: ConsoleDatabaseItem) =>
+    db.name.toLowerCase().includes(query) || db.id.toLowerCase().includes(query);
+  const filteredFeaturedTemplates =
+    selection.kind === "magic" && selection.view === "templates"
+      ? featuredTemplates.filter(
+          (t) =>
+            !query ||
+            t.title.toLowerCase().includes(query) ||
+            t.description.toLowerCase().includes(query) ||
+            templateId(t).toLowerCase().includes(query),
+        )
+      : [];
+  const filteredDatabases = query ? viewDatabases.filter(matchesQuery) : viewDatabases;
 
-  const filteredDatabases = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return viewDatabases;
-    return viewDatabases.filter(
-      (db) => db.name.toLowerCase().includes(q) || db.id.toLowerCase().includes(q),
-    );
-  }, [viewDatabases, filter]);
+  const totalMatchesAcrossAll = query ? databases.filter(matchesQuery).length : databases.length;
 
-  const totalMatchesAcrossAll = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return databases.length;
-    return databases.filter(
-      (db) => db.name.toLowerCase().includes(q) || db.id.toLowerCase().includes(q),
-    ).length;
-  }, [databases, filter]);
+  const magicItems = magicViewItems(counts, folders.length, selection);
 
-  const magicItems = useMemo(() => {
-    const items: Array<{
-      view: MagicView;
-      label: string;
-      shortLabel: string;
-      count: number;
-      icon: typeof Database;
-    }> = [
-      { view: "sites", label: "Sites", shortLabel: "Sites", count: counts.sites, icon: Globe },
-      { view: "all", label: "All databases", shortLabel: "All", count: counts.all, icon: Database },
-      { view: "mine", label: "Created by me", shortLabel: "Mine", count: counts.mine, icon: User },
-      { view: "recent", label: "New (24h)", shortLabel: "24h", count: counts.recent, icon: Clock },
-    ];
-    if (counts.templates > 0 || (selection.kind === "magic" && selection.view === "templates")) {
-      items.push({
-        view: "templates",
-        label: "Templates",
-        shortLabel: "Templates",
-        count: counts.templates,
-        icon: LayoutTemplate,
-      });
-    }
-    if (folders.length > 0 || (selection.kind === "magic" && selection.view === "unfiled")) {
-      items.push({
-        view: "unfiled",
-        label: "Unfiled",
-        shortLabel: "Unfiled",
-        count: counts.unfiled,
-        icon: Inbox,
-      });
-    }
-    return items;
-  }, [counts, folders.length, selection]);
-
-  const viewHeader = useMemo(() => {
-    if (selection.kind === "folder") {
-      const name = activeFolder?.name ?? "Folder";
-      return {
-        title: name,
-        subtitle:
-          viewDatabases.length === 0
-            ? `No databases in ${name} yet.`
-            : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} in ${name}`,
-      };
-    }
-    switch (selection.view) {
-      case "sites":
-        return {
-          title: "Sites",
-          subtitle:
-            viewDatabases.length === 0
-              ? "No databases with a hosted site yet."
-              : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} with a hosted site in ${initialOverview.name}`,
-        };
-      case "all":
-        return {
-          title: "Databases",
-          subtitle:
-            databases.length === 0
-              ? `No databases in ${initialOverview.name} yet.`
-              : `${databases.length} ${databases.length === 1 ? "database" : "databases"} in ${initialOverview.name}`,
-        };
-      case "mine":
-        return {
-          title: "Created by me",
-          subtitle:
-            viewDatabases.length === 0
-              ? "You haven't created any databases in this organization yet."
-              : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} created by you`,
-        };
-      case "recent":
-        return {
-          title: "New in last 24 hours",
-          subtitle:
-            viewDatabases.length === 0
-              ? "No databases created in the last 24 hours."
-              : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} created in the last 24 hours`,
-        };
-      case "templates": {
-        const total = viewDatabases.length + featuredTemplates.length;
-        return {
-          title: "Templates",
-          subtitle: `${total} reusable ${total === 1 ? "template" : "templates"} available in ${initialOverview.name}`,
-        };
-      }
-      case "unfiled":
-        return {
-          title: "Unfiled",
-          subtitle:
-            viewDatabases.length === 0
-              ? "Every database is organized into a folder."
-              : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} not in any folder`,
-        };
-    }
-  }, [selection, activeFolder, viewDatabases.length, databases.length, initialOverview.name]);
+  const viewHeader = describeView(selection, {
+    folderName: activeFolder?.name ?? "Folder",
+    orgName: initialOverview.name,
+    viewCount: viewDatabases.length,
+    totalCount: databases.length,
+    featuredTemplateCount: featuredTemplates.length,
+  });
 
   function openCreateModal(presetTemplate = "") {
     setDbName("");
@@ -444,9 +468,8 @@ export function ConsoleHome({
       return;
     }
 
-    setSavingDbRename(true);
     setRenameDbError(null);
-    try {
+    await whilePending(setSavingDbRename, async () => {
       const res = await fetch(`/api/console/databases/${encodeURIComponent(renamingDb.id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
@@ -463,11 +486,7 @@ export function ConsoleHome({
       );
       setRenamingDb(null);
       toastManager.add({ title: `Renamed database to "${updated.name}"`, type: "success" });
-    } catch (err) {
-      setRenameDbError(err instanceof Error ? err.message : "Network error");
-    } finally {
-      setSavingDbRename(false);
-    }
+    }).catch((err) => setRenameDbError(errorMessage(err)));
   }
 
   function openCloneDbModal(db: ConsoleDatabaseItem) {
@@ -481,9 +500,8 @@ export function ConsoleHome({
     const trimmed = cloneDbInput.trim();
     if (!cloningDb || !trimmed || savingDbClone) return;
 
-    setSavingDbClone(true);
     setCloneDbError(null);
-    try {
+    await whilePending(setSavingDbClone, async () => {
       const res = await fetch(`/api/console/databases/${encodeURIComponent(cloningDb.id)}/clone`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
@@ -513,11 +531,7 @@ export function ConsoleHome({
           : database.id,
         type: "success",
       });
-    } catch (err) {
-      setCloneDbError(err instanceof Error ? err.message : "Network error");
-    } finally {
-      setSavingDbClone(false);
-    }
+    }).catch((err) => setCloneDbError(errorMessage(err)));
   }
 
   async function handleCreateDatabase(e: FormEvent) {
@@ -526,9 +540,8 @@ export function ConsoleHome({
     const trimmed = dbName.trim() || template?.title || "";
     if (!trimmed || creatingDb) return;
 
-    setCreatingDb(true);
     setCreateError(null);
-    try {
+    await whilePending(setCreatingDb, async () => {
       const res = await fetch("/api/console/databases", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
@@ -562,13 +575,11 @@ export function ConsoleHome({
         description: created.id,
         type: "success",
       });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
+    }).catch((err) => {
+      const msg = errorMessage(err);
       setCreateError(msg);
       toastManager.add({ title: "Network error", description: msg, type: "error" });
-    } finally {
-      setCreatingDb(false);
-    }
+    });
   }
 
   async function handleSaveFolder(e: FormEvent) {
@@ -576,9 +587,8 @@ export function ConsoleHome({
     const trimmed = folderNameInput.trim();
     if (!trimmed || savingFolder || !folderDialogMode) return;
 
-    setSavingFolder(true);
     setFolderError(null);
-    try {
+    await whilePending(setSavingFolder, async () => {
       const isRename = folderDialogMode === "rename" && editingFolder;
       const url = isRename
         ? `/api/console/folders/${encodeURIComponent(editingFolder.id)}`
@@ -604,19 +614,13 @@ export function ConsoleHome({
         title: isRename ? `Renamed folder to "${saved.name}"` : `Created folder "${saved.name}"`,
         type: "success",
       });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setFolderError(msg);
-    } finally {
-      setSavingFolder(false);
-    }
+    }).catch((err) => setFolderError(errorMessage(err)));
   }
 
   async function handleConfirmDeleteFolder() {
     if (!deletingFolder || confirmingDeleteFolder) return;
     const target = deletingFolder;
-    setConfirmingDeleteFolder(true);
-    try {
+    await whilePending(setConfirmingDeleteFolder, async () => {
       const res = await fetch(`/api/console/folders/${encodeURIComponent(target.id)}`, {
         method: "DELETE",
         headers: sessionHeaders,
@@ -643,15 +647,9 @@ export function ConsoleHome({
         description: "Databases inside were moved to Unfiled.",
         type: "success",
       });
-    } catch (err) {
-      toastManager.add({
-        title: "Network error",
-        description: err instanceof Error ? err.message : "Network error",
-        type: "error",
-      });
-    } finally {
-      setConfirmingDeleteFolder(false);
-    }
+    }).catch((err) => {
+      toastManager.add({ title: "Network error", description: errorMessage(err), type: "error" });
+    });
   }
 
   async function handleMoveDatabase(db: ConsoleDatabaseItem, nextFolderId: string | null) {
@@ -659,12 +657,22 @@ export function ConsoleHome({
     if ((db.folderId ?? null) === normalized || movingDbIds.has(db.id)) return;
 
     const previousFolderId = db.folderId;
-    setMovingDbIds((prev) => new Set(prev).add(db.id));
+    const markMoving = (on: boolean) =>
+      setMovingDbIds((prev) => {
+        const next = new Set(prev);
+        if (on) next.add(db.id);
+        else next.delete(db.id);
+        return next;
+      });
+    const restoreFolder = () =>
+      setDatabases((prev) =>
+        prev.map((item) => (item.id === db.id ? { ...item, folderId: previousFolderId } : item)),
+      );
     setDatabases((prev) =>
       prev.map((item) => (item.id === db.id ? { ...item, folderId: normalized } : item)),
     );
 
-    try {
+    await whilePending(markMoving, async () => {
       const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/folder`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", ...sessionHeaders },
@@ -672,9 +680,7 @@ export function ConsoleHome({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setDatabases((prev) =>
-          prev.map((item) => (item.id === db.id ? { ...item, folderId: previousFolderId } : item)),
-        );
+        restoreFolder();
         toastManager.add({
           title: "Could not move database",
           description: formatApiError(data, res.status),
@@ -687,22 +693,10 @@ export function ConsoleHome({
         title: `Moved "${db.name}" to ${destName}`,
         type: "success",
       });
-    } catch (err) {
-      setDatabases((prev) =>
-        prev.map((item) => (item.id === db.id ? { ...item, folderId: previousFolderId } : item)),
-      );
-      toastManager.add({
-        title: "Network error",
-        description: err instanceof Error ? err.message : "Network error",
-        type: "error",
-      });
-    } finally {
-      setMovingDbIds((prev) => {
-        const next = new Set(prev);
-        next.delete(db.id);
-        return next;
-      });
-    }
+    }).catch((err) => {
+      restoreFolder();
+      toastManager.add({ title: "Network error", description: errorMessage(err), type: "error" });
+    });
   }
 
   function handleCardDragStart(e: DragEvent, dbId: string) {

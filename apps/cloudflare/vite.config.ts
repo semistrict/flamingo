@@ -1,7 +1,8 @@
 import { defineConfig } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
-import viteReact from "@vitejs/plugin-react";
+import viteReact, { reactCompilerPreset } from "@vitejs/plugin-react";
+import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 
 /**
@@ -23,6 +24,10 @@ export default defineConfig({
     }),
     tanstackStart(),
     viteReact(),
+    // React Compiler memoizes components and hooks, so they carry no hand-written useMemo/useCallback.
+    // A component it cannot compile (for example one holding a `try`/`finally`; see `lib/pending.ts`)
+    // fails the build instead of silently losing its memoization.
+    babel({ presets: [reactCompilerPreset({ panicThreshold: "all_errors" })] }),
     tailwindcss(),
   ],
 });

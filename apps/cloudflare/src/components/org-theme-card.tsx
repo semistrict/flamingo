@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { formatApiError } from "@/lib/api-error.ts";
+import { errorMessage, whilePending } from "@/lib/pending.ts";
 
 interface OrgThemeCardProps {
   orgName: string;
@@ -132,9 +133,8 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
   async function handleSave(e: FormEvent) {
     e.preventDefault();
     if (!isOrgAdmin || saving || resetting) return;
-    setSaving(true);
     setError(null);
-    try {
+    await whilePending(setSaving, async () => {
       const res = await fetch("/api/console/org/theme", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -153,19 +153,13 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
         description: "All hosted pages in this organization now inherit this theme.",
         type: "success",
       });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setError(msg);
-    } finally {
-      setSaving(false);
-    }
+    }).catch((err) => setError(errorMessage(err)));
   }
 
   async function handleReset() {
     if (!isOrgAdmin || saving || resetting) return;
-    setResetting(true);
     setError(null);
-    try {
+    await whilePending(setResetting, async () => {
       const res = await fetch("/api/console/org/theme", { method: "DELETE" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -180,12 +174,7 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
         description: "Hosted pages now use Flamingo's default theme.",
         type: "success",
       });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setError(msg);
-    } finally {
-      setResetting(false);
-    }
+    }).catch((err) => setError(errorMessage(err)));
   }
 
   return (
