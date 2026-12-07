@@ -163,6 +163,42 @@ function templateCoversScope(template: string, scope: QueryScope): boolean {
   }
 }
 
+const SINGLE_WILDCARD = /^\{[A-Za-z_][A-Za-z0-9_]*\}$/;
+const REST_WILDCARD = /^\{[A-Za-z_][A-Za-z0-9_]*=\*\*\}$/;
+
+/**
+ * Whether `template` matches at least one document path `scope` spans (never a wrong "no"; a
+ * subtree's own document path counts as in it). Template segments are literals, `{name}` (one
+ * segment) and a trailing `{name=**}` (one or more); a scope's document IDs, and the ancestors of
+ * a collection group, can be anything.
+ */
+export function templateMayMatchScope(template: string, scope: QueryScope): boolean {
+  const segments = normalizePath(template).split("/").filter(Boolean);
+  const rest = segments.length > 0 && REST_WILDCARD.test(segments.at(-1)!);
+  const fixed = rest ? segments.slice(0, -1) : segments;
+  /** Whether template segment `i` can equal `literal`. */
+  const fits = (i: number, literal: string) => SINGLE_WILDCARD.test(fixed[i]!) || fixed[i] === literal;
+  /** Whether the template can match a path of `length` segments whose first segments are `known`. */
+  const fitsPath = (known: readonly string[], length: number) =>
+    (rest ? fixed.length < length : fixed.length === length) && known.every((literal, i) => i >= fixed.length || fits(i, literal));
+  switch (scope.kind) {
+    case "collection": {
+      const collection = normalizePath(scope.collectionPath).split("/");
+      return fitsPath(collection, collection.length + 1);
+    }
+    case "group": {
+      // A deep enough document puts the collection inside the trailing wildcard.
+      if (rest) return true;
+      return fixed.length >= 2 && fixed.length % 2 === 0 && fits(fixed.length - 2, scope.collectionId);
+    }
+    case "subtree": {
+      if (scope.prefix === "*" || scope.prefix === "") return true;
+      const prefix = scope.prefix.split("/");
+      return rest ? fitsPath(prefix, Math.max(prefix.length, fixed.length + 1)) : fixed.length >= prefix.length && fitsPath(prefix, fixed.length);
+    }
+  }
+}
+
 /** Fields indexed for every document `scope` spans, sorted. */
 export function fieldsIndexedThroughout(specs: readonly IndexedFieldsSpec[], scope: QueryScope): string[] {
   return [
@@ -282,7 +318,8 @@ function suggestedMatchFor(scope: QueryScope): string | null {
   return [...out, wildcard(segments.at(-1)!)].join("/");
 }
 
-function describeScope(scope: QueryScope): string {
+/** A query scope in words, for messages. */
+export function describeScope(scope: QueryScope): string {
   switch (scope.kind) {
     case "collection":
       return `collection '${scope.collectionPath}'`;

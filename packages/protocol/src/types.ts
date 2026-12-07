@@ -361,12 +361,46 @@ export const IndexedFieldsSpecSchema = z.object({
 });
 export type IndexedFieldsSpec = z.infer<typeof IndexedFieldsSpecSchema>;
 
-/** Opt-in FTS5 full-text indexing of string fields for documents matching `match`. */
+/**
+ * Opt-in full-text indexing of string fields (or arrays of strings) for documents matching `match`.
+ *
+ * `unencrypted: true` allowlists the entry's fields to be stored unencrypted in the full-text
+ * index. A database that encrypts its data honours an entry only with it (an entry without it is
+ * refused by `rules_plan` / `rules_apply`, and inactive in a bundle applied before the database
+ * started encrypting); in any other database it changes nothing, so one bundle works before and
+ * after encryption is turned on.
+ */
 export const FullTextFieldsSpecSchema = z.object({
   match: z.string().min(1),
   fields: z.array(z.string().min(1)).min(1),
+  unencrypted: z.boolean().optional(),
 });
 export type FullTextFieldsSpec = z.infer<typeof FullTextFieldsSpecSchema>;
+
+/** A `fullTextFields` entry, by its position in the bundle. */
+export interface FullTextFieldsEntry {
+  /** Position in `fullTextFields`. */
+  index: number;
+  match: string;
+  fields: string[];
+}
+
+/**
+ * What a database that encrypts its data does with its `fullTextFields` (absent in any other
+ * database, and when there are none): which fields it stores unencrypted for search, and which
+ * entries it ignores.
+ */
+export interface FullTextEncryptionReport {
+  /** Entries marked `unencrypted: true`: their fields' text is stored unencrypted in the full-text index. */
+  unencrypted: FullTextFieldsEntry[];
+  /**
+   * Entries without the marker: nothing is indexed for them, and a search that needs them fails.
+   * Only in a bundle applied before the database started encrypting, or copied into it.
+   */
+  inactive: FullTextFieldsEntry[];
+  /** The same in a sentence, for people. */
+  notice: string;
+}
 
 /** Opt-in vector indexing of numeric-array fields (field → dimensions/metric) for documents matching `match`. */
 export const VectorFieldsSpecSchema = z.object({
@@ -407,6 +441,8 @@ export interface ActiveRulesBundle {
   indexedFields: IndexedFieldsSpec[];
   fullTextFields: FullTextFieldsSpec[];
   vectorFields: VectorFieldsSpec[];
+  /** In a database that encrypts its data: the fields it stores unencrypted for search, and inactive entries. */
+  fullTextEncryption?: FullTextEncryptionReport;
 }
 
 /** A rules compile error, positioned in the source when known. */
@@ -473,6 +509,14 @@ export interface RulesPlanResult {
   diagnostics: RulesDiagnostic[];
   indexCount: number;
   indexedFieldCount: number;
+  /** In a database that encrypts its data: the fields the bundle would store unencrypted for search. */
+  fullTextEncryption?: FullTextEncryptionReport;
+}
+
+/** What `rules_apply` returns: the new version, and in a database that encrypts its data, what it stores unencrypted. */
+export interface RulesApplyResult {
+  version: number;
+  fullTextEncryption?: FullTextEncryptionReport;
 }
 
 /** One evaluated `allow` statement in a rules decision trace. */

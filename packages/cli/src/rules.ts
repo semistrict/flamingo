@@ -7,6 +7,7 @@ import {
   IndexedFieldsSpecSchema,
   VectorFieldsSpecSchema,
   type DatabaseRulesBundle,
+  type FullTextEncryptionReport,
   type RulesetAst,
   type RulesPlanResult,
 } from "@flamingo/protocol";
@@ -47,7 +48,7 @@ export async function pullRules(
 
 export type PushRulesResult =
   | { applied: false; plan: RulesPlanResult }
-  | { applied: true; plan: RulesPlanResult; version: number; checkpointId?: string };
+  | { applied: true; plan: RulesPlanResult; version: number; checkpointId?: string; fullTextEncryption?: FullTextEncryptionReport };
 
 /**
  * Validate local rules (and indexes, else the database's current ones) with `rules_plan`, then
@@ -76,6 +77,12 @@ export async function pushRules(
   const checkpoint = options.checkpoint
     ? await connection.call("database_checkpoint", { databaseId, label: "pre-rules-push" })
     : undefined;
-  const { version } = await connection.call("rules_apply", { databaseId, bundle });
-  return { applied: true, plan, version, ...(checkpoint ? { checkpointId: checkpoint.checkpointId } : {}) };
+  const { version, fullTextEncryption } = await connection.call("rules_apply", { databaseId, bundle });
+  return {
+    applied: true,
+    plan,
+    version,
+    ...(checkpoint ? { checkpointId: checkpoint.checkpointId } : {}),
+    ...(fullTextEncryption ? { fullTextEncryption } : {}),
+  };
 }

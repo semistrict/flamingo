@@ -7,17 +7,21 @@ import type { RecordStore, StoredRecord } from "./record-store.ts";
  *
  * Entries are current when `_meta.index_format` equals the format the database expects (its
  * index format version, and for a database that encrypts its data, keyed hashes under its current
- * data key). New field settings, a new format, or a database that starts encrypting its data make
- * them stale ({@link markStaleSync}); no query uses stale entries. A rebuild goes through the
- * records in path order, a bounded batch per transaction, behind a durable cursor
- * (`_meta.index_rebuild`), so a large database never needs one transaction over everything, and
- * the format is marked current only when a full pass has completed. A write during the rebuild
- * indexes its own record in the expected format, so it is right whichever side of the cursor it
- * lands on.
+ * data key) and the full-text entries were built for the full-text settings in force
+ * (`_meta.fulltext_index`). New field settings or a new format make them stale
+ * ({@link markStaleSync}); no query uses stale entries. A database that starts encrypting its
+ * data makes its scalar and vector entries stale but can keep its full-text entries usable
+ * ({@link markValuesStaleSync}). A rebuild goes through the records in path order, a bounded batch
+ * per transaction, behind a durable cursor (`_meta.index_rebuild`), so a large database never
+ * needs one transaction over everything, and the entries are marked current only when a full pass
+ * has completed. A write during the rebuild indexes its own record in the expected format, so it
+ * is right whichever side of the cursor it lands on.
  */
 
 const META = {
   format: "index_format",
+  /** The full-text settings (see `expectedFullText`) the full-text entries hold every document's entries for. */
+  fullText: "fulltext_index",
   /** While rebuilding: the format being built and the last record path rebuilt (JSON {@link Cursor}). */
   cursor: "index_rebuild",
 } as const;
@@ -36,6 +40,7 @@ export class IndexRebuild {
   readonly #transactionSync: <T>(fn: () => T) => T;
   readonly #records: RecordStore;
   readonly #expectedFormat: () => string;
+  readonly #expectedFullText: () => string;
   readonly #reindexRecordSync: (stored: StoredRecord) => void;
 
   constructor(deps: {
@@ -44,6 +49,8 @@ export class IndexRebuild {
     records: RecordStore;
     /** The format entries must have to be used. */
     expectedFormat(): string;
+    /** What the full-text entries must have been built for to be used (the active full-text settings). */
+    expectedFullText(): string;
     /** Rewrite one record's entries in the expected format. */
     reindexRecordSync(stored: StoredRecord): void;
   }) {
@@ -51,24 +58,54 @@ export class IndexRebuild {
     this.#transactionSync = deps.transactionSync;
     this.#records = deps.records;
     this.#expectedFormat = deps.expectedFormat;
+    this.#expectedFullText = deps.expectedFullText;
     this.#reindexRecordSync = deps.reindexRecordSync;
   }
 
-  /** Whether queries may use the index entries. */
+  /** Whether queries may use the index entries, all of them. */
   currentSync(): boolean {
-    return this.#meta.get(META.format) === this.#expectedFormat();
+    return this.#meta.get(META.format) === this.#expectedFormat() && this.fullTextCurrentSync();
+  }
+
+  /** Whether full-text queries may use the full-text entries (the others may be stale). */
+  fullTextCurrentSync(): boolean {
+    const expected = this.#expectedFullText();
+    return this.#fullTextBuiltFor(expected) === expected;
+  }
+
+  /**
+   * What the full-text entries were built for. Before that was recorded on its own, a completed
+   * pass (`format` set) covered them for the settings then in force, which `assumed` names: new
+   * settings always made every entry stale, deleting `format`.
+   */
+  #fullTextBuiltFor(assumed: string): string | null {
+    return this.#meta.get(META.fullText) ?? (this.#meta.get(META.format) !== null ? assumed : null);
   }
 
   /** The entries are current (an empty database, or every record was just indexed). */
   markCurrentSync(): void {
     this.#meta.set(META.format, this.#expectedFormat());
+    this.#meta.set(META.fullText, this.#expectedFullText());
     this.#meta.delete(META.cursor);
   }
 
-  /** The entries no longer match (new field settings, encryption turned on): rebuild from the start. */
+  /** The entries no longer match (new field settings, a restore): rebuild from the start. */
   markStaleSync(): void {
     this.#meta.delete(META.format);
+    this.#meta.delete(META.fullText);
     this.#meta.delete(META.cursor);
+  }
+
+  /**
+   * The scalar and vector entries no longer match (the database started encrypting its data, and
+   * the caller deleted them), while the full-text entries, if they were complete for `was`, now
+   * hold exactly what the expected full-text settings need (the caller deleted what those
+   * settings no longer index): they stay usable meanwhile. Rebuild from the start.
+   */
+  markValuesStaleSync(was: string): void {
+    const keepFullText = this.#fullTextBuiltFor(was) === was;
+    this.markStaleSync();
+    if (keepFullText) this.#meta.set(META.fullText, this.#expectedFullText());
   }
 
   /**

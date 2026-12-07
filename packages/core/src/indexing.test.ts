@@ -9,6 +9,7 @@ import {
   matchesWhere,
   planIndexLookup,
   scanLimitExceeded,
+  templateMayMatchScope,
   type QueryScope,
 } from "./index.ts";
 
@@ -85,6 +86,40 @@ describe("index coverage", () => {
 
   it("never serves subtrees", () => {
     expect(fieldsIndexedThroughout(specs, { kind: "subtree", prefix: "*" })).toEqual([]);
+  });
+});
+
+describe("templates reaching a scope", () => {
+  const reaches = (template: string, scope: QueryScope) => templateMayMatchScope(template, scope);
+  const subtree = (prefix: string): QueryScope => ({ kind: "subtree", prefix });
+
+  it("reaches a collection through wildcards, literal ids and trailing wildcards", () => {
+    expect(reaches("tasks/{taskId}", collection("tasks"))).toBe(true);
+    expect(reaches("tasks/pinned", collection("tasks"))).toBe(true);
+    expect(reaches("{document=**}", collection("users/u1/notes"))).toBe(true);
+    expect(reaches("users/{rest=**}", collection("users/u1/notes"))).toBe(true);
+    expect(reaches("users/{userId}/notes/{noteId}", collection("users/u1/notes"))).toBe(true);
+    expect(reaches("users/{userId}", collection("users/u1/notes"))).toBe(false);
+    expect(reaches("tasks/{taskId}", collection("notes"))).toBe(false);
+    expect(reaches("users/u2/notes/{noteId}", collection("users/u1/notes"))).toBe(false);
+  });
+
+  it("reaches a collection group at any depth", () => {
+    expect(reaches("comments/{id}", group("comments"))).toBe(true);
+    expect(reaches("posts/{postId}/comments/{id}", group("comments"))).toBe(true);
+    expect(reaches("{a}/{b}/{c}/{d}", group("comments"))).toBe(true);
+    expect(reaches("posts/{rest=**}", group("comments"))).toBe(true);
+    expect(reaches("posts/{postId}", group("comments"))).toBe(false);
+    expect(reaches("comments/{id}/likes/{likeId}", group("comments"))).toBe(false);
+  });
+
+  it("reaches a subtree whose prefix it can extend", () => {
+    expect(reaches("tasks/{taskId}", subtree("*"))).toBe(true);
+    expect(reaches("users/{userId}/notes/{noteId}", subtree("users/u1"))).toBe(true);
+    expect(reaches("users/{userId}", subtree("users/u1"))).toBe(true);
+    expect(reaches("{document=**}", subtree("users/u1/notes"))).toBe(true);
+    expect(reaches("tasks/{taskId}", subtree("users"))).toBe(false);
+    expect(reaches("users/{userId}", subtree("users/u1/notes"))).toBe(false);
   });
 });
 

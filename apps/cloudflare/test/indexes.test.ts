@@ -101,9 +101,9 @@ describe("index maintenance", () => {
     await dbStub.createRecord(org.owner, "notes", { text: "quick dog", embedding: [0, 1, 0] }, { id: "b" });
     await dbStub.createRecord(org.owner, "notes", { text: "slow cat", embedding: [0.9, 0.1, 0] }, { id: "c" });
 
-    // A rebuild that failed partway: the index is stale and holds only some entries.
+    // A rebuild that failed partway: the index (full-text entries included) is stale and holds only some entries.
     const outcome = await runInDurableObject(dbStub, async (instance, state) => {
-      state.storage.sql.exec("DELETE FROM _meta WHERE k = 'index_format'");
+      state.storage.sql.exec("DELETE FROM _meta WHERE k IN ('index_format', 'fulltext_index')");
       state.storage.sql.exec("DELETE FROM _fts_entries WHERE record_path != 'notes/a'");
       state.storage.sql.exec("DELETE FROM _vector_entries WHERE record_path != 'notes/a'");
       const db = instance as unknown as { queryRecords(auth: unknown, req: QueryRequest): Promise<QueryResponse> };

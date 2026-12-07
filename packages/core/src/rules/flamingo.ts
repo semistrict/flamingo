@@ -417,7 +417,12 @@ export function prepareRulesBundle(raw: unknown): PrepareRulesResult {
       compiled: compiled.rules,
       indexes: parsed.data.indexes,
       indexedFields: parsed.data.indexedFields,
-      fullTextFields: parsed.data.fullTextFields,
+      // `unencrypted: false` says the same as no marker: stored (and compared) without it.
+      fullTextFields: parsed.data.fullTextFields.map(({ match, fields, unencrypted }) => ({
+        match,
+        fields,
+        ...(unencrypted ? { unencrypted: true } : {}),
+      })),
       vectorFields: parsed.data.vectorFields,
     },
   };

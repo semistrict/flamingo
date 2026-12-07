@@ -3,6 +3,7 @@ export * from "./query.ts";
 export * from "./indexing.ts";
 export * from "./rules/index.ts";
 export * from "./search.ts";
+export * from "./full-text-encryption.ts";
 export * from "./assets.ts";
 export * from "./identity.ts";
 export * from "./adapters.ts";
