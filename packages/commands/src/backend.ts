@@ -6,6 +6,37 @@ import type {
   AuditLogQueryResponse,
   AuthContext,
   BatchOperation,
+  BrowserClickInput,
+  BrowserCloseResult,
+  BrowserConsoleMessagesInput,
+  BrowserConsoleResult,
+  BrowserDialogResult,
+  BrowserDragInput,
+  BrowserEvaluateInput,
+  BrowserEvaluateResult,
+  BrowserFileUploadInput,
+  BrowserFillFormInput,
+  BrowserHandleDialogInput,
+  BrowserHoverInput,
+  BrowserMouseClickInput,
+  BrowserMouseDragInput,
+  BrowserMouseMoveInput,
+  BrowserNavigateInput,
+  BrowserNetworkRequestsInput,
+  BrowserNetworkResult,
+  BrowserPressKeyInput,
+  BrowserResizeInput,
+  BrowserScreenshotResult,
+  BrowserSelectOptionInput,
+  BrowserSessionInput,
+  BrowserSetRoleInput,
+  BrowserSnapshotInput,
+  BrowserSnapshotResult,
+  BrowserTabsInput,
+  BrowserTabsResult,
+  BrowserTakeScreenshotInput,
+  BrowserTypeInput,
+  BrowserWaitForInput,
   CheckpointRecord,
   CloneDatabaseInput,
   ClonedDatabase,
@@ -199,5 +230,31 @@ export interface FlamingoBackend {
     input: { databaseId: string; path: string; field: string; label?: string },
   ): Promise<unknown>;
   pagesPreview(auth: AuthContext, input: PagePreviewInput): Promise<PagePreviewResult>;
+  browserNavigate(auth: AuthContext, input: BrowserNavigateInput): Promise<BrowserSnapshotResult>;
+  browserNavigateBack(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult>;
+  browserNavigateForward(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult>;
+  browserReload(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult>;
+  browserSnapshot(auth: AuthContext, input: BrowserSnapshotInput): Promise<BrowserSnapshotResult>;
+  browserClick(auth: AuthContext, input: BrowserClickInput): Promise<BrowserSnapshotResult>;
+  browserHover(auth: AuthContext, input: BrowserHoverInput): Promise<BrowserSnapshotResult>;
+  browserDrag(auth: AuthContext, input: BrowserDragInput): Promise<BrowserSnapshotResult>;
+  browserType(auth: AuthContext, input: BrowserTypeInput): Promise<BrowserSnapshotResult>;
+  browserFillForm(auth: AuthContext, input: BrowserFillFormInput): Promise<BrowserSnapshotResult>;
+  browserSelectOption(auth: AuthContext, input: BrowserSelectOptionInput): Promise<BrowserSnapshotResult>;
+  browserPressKey(auth: AuthContext, input: BrowserPressKeyInput): Promise<BrowserSnapshotResult>;
+  browserMouseMoveXy(auth: AuthContext, input: BrowserMouseMoveInput): Promise<BrowserSnapshotResult>;
+  browserMouseClickXy(auth: AuthContext, input: BrowserMouseClickInput): Promise<BrowserSnapshotResult>;
+  browserMouseDragXy(auth: AuthContext, input: BrowserMouseDragInput): Promise<BrowserSnapshotResult>;
+  browserTakeScreenshot(auth: AuthContext, input: BrowserTakeScreenshotInput): Promise<BrowserScreenshotResult>;
+  browserConsoleMessages(auth: AuthContext, input: BrowserConsoleMessagesInput): Promise<BrowserConsoleResult>;
+  browserNetworkRequests(auth: AuthContext, input: BrowserNetworkRequestsInput): Promise<BrowserNetworkResult>;
+  browserEvaluate(auth: AuthContext, input: BrowserEvaluateInput): Promise<BrowserEvaluateResult>;
+  browserWaitFor(auth: AuthContext, input: BrowserWaitForInput): Promise<BrowserSnapshotResult>;
+  browserHandleDialog(auth: AuthContext, input: BrowserHandleDialogInput): Promise<BrowserDialogResult>;
+  browserFileUpload(auth: AuthContext, input: BrowserFileUploadInput): Promise<BrowserSnapshotResult>;
+  browserResize(auth: AuthContext, input: BrowserResizeInput): Promise<BrowserSnapshotResult>;
+  browserTabs(auth: AuthContext, input: BrowserTabsInput): Promise<BrowserTabsResult>;
+  browserSetRole(auth: AuthContext, input: BrowserSetRoleInput): Promise<BrowserSnapshotResult>;
+  browserClose(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserCloseResult>;
   docsGet(slug: string): Promise<{ slug: string; markdown: string }>;
 }

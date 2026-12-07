@@ -220,7 +220,12 @@ export async function setDatabaseTemplate(
  * Require the caller to hold a grant for `databaseId` and, right now, its owner/developer role
  * (roles live in the DatabaseDO; ones captured when the caller authenticated may be stale).
  */
-export async function assertDatabaseDeveloper(env: Env, caller: AuthContext, databaseId: string): Promise<void> {
+export async function assertDatabaseDeveloper(
+  env: Env,
+  caller: AuthContext,
+  databaseId: string,
+  action = "manage this database's settings",
+): Promise<void> {
   assertDatabaseGrant(caller, databaseId);
   const dbRoles = caller.uid
     ? await env.DATABASE_DO.getByName(doNames.database(caller.orgId, databaseId)).getPrincipalRoles(caller.uid)
@@ -228,8 +233,11 @@ export async function assertDatabaseDeveloper(env: Env, caller: AuthContext, dat
   if (!isDatabaseDeveloper({ ...caller, dbRoles })) {
     throw new FlamingoError(
       "FORBIDDEN_SCOPE",
-      "Managing a database's template settings requires its 'owner' or 'developer' role.",
-      { details: { databaseId, requiredRole: "developer" } },
+      `Only a database 'owner' or 'developer' can ${action}.`,
+      {
+        details: { databaseId, requiredRole: "developer", requiredRoles: ["owner", "developer"] },
+        hint: "Ask a database owner to grant you the 'developer' or 'owner' role with roles_set.",
+      },
     );
   }
 }

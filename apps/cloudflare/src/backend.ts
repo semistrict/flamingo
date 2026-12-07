@@ -34,6 +34,7 @@ import {
   parseFeaturedExtensions,
 } from "./extensions.ts";
 import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "./sites/apis.ts";
+import { PreviewBrowserService } from "./sites/browser-session.ts";
 import { previewPage } from "./sites/preview.ts";
 import { workloadIssuer } from "./workload-identity.ts";
 import { secretRequestUrl } from "./sites/secret-requests.ts";
@@ -45,6 +46,7 @@ const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
  * `source` is the entrypoint the audit log records for each change.
  */
 export function buildFlamingoBackend(env: Env, origin: string, source: AuditSource = "mcp"): FlamingoBackend {
+  const previewBrowser = new PreviewBrowserService(env, origin);
   const orgStub = (auth: AuthContext) =>
     env.ORG_DO.getByName(doNames.org(auth.orgId));
   const dbStub = (auth: AuthContext, databaseId: string) => {
@@ -359,6 +361,32 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       };
     },
     pagesPreview: (auth, input) => previewPage(env, origin, auth, input),
+    browserNavigate: (auth, input) => previewBrowser.navigate(auth, input),
+    browserNavigateBack: (auth, input) => previewBrowser.navigateBack(auth, input),
+    browserNavigateForward: (auth, input) => previewBrowser.navigateForward(auth, input),
+    browserReload: (auth, input) => previewBrowser.reload(auth, input),
+    browserSnapshot: (auth, input) => previewBrowser.snapshot(auth, input),
+    browserClick: (auth, input) => previewBrowser.click(auth, input),
+    browserHover: (auth, input) => previewBrowser.hover(auth, input),
+    browserDrag: (auth, input) => previewBrowser.drag(auth, input),
+    browserType: (auth, input) => previewBrowser.type(auth, input),
+    browserFillForm: (auth, input) => previewBrowser.fillForm(auth, input),
+    browserSelectOption: (auth, input) => previewBrowser.selectOption(auth, input),
+    browserPressKey: (auth, input) => previewBrowser.pressKey(auth, input),
+    browserMouseMoveXy: (auth, input) => previewBrowser.mouseMoveXy(auth, input),
+    browserMouseClickXy: (auth, input) => previewBrowser.mouseClickXy(auth, input),
+    browserMouseDragXy: (auth, input) => previewBrowser.mouseDragXy(auth, input),
+    browserTakeScreenshot: (auth, input) => previewBrowser.takeScreenshot(auth, input),
+    browserConsoleMessages: (auth, input) => previewBrowser.consoleMessages(auth, input),
+    browserNetworkRequests: (auth, input) => previewBrowser.networkRequests(auth, input),
+    browserEvaluate: (auth, input) => previewBrowser.evaluate(auth, input),
+    browserWaitFor: (auth, input) => previewBrowser.waitFor(auth, input),
+    browserHandleDialog: (auth, input) => previewBrowser.handleDialog(auth, input),
+    browserFileUpload: (auth, input) => previewBrowser.fileUpload(auth, input),
+    browserResize: (auth, input) => previewBrowser.resize(auth, input),
+    browserTabs: (auth, input) => previewBrowser.tabs(auth, input),
+    browserSetRole: (auth, input) => previewBrowser.setRole(auth, input),
+    browserClose: (auth, input) => previewBrowser.close(auth, input),
     docsGet: async (slug) => ({ slug, markdown: getEmbeddedDoc(slug) }),
   };
   return backend;

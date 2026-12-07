@@ -13,6 +13,7 @@ import { sealJson, unsealJson } from "../sealed.ts";
  */
 export const SITE_PREVIEW_COOKIE = "flg_site_preview";
 export const SITE_PREVIEW_TTL_MS = 60 * 1000;
+export const MAX_SITE_PREVIEW_TTL_MS = 15 * 60 * 1000;
 
 interface SitePreviewTokenPayload {
   v: 1;
@@ -36,15 +37,16 @@ export function sitePreviewCookieFrom(request: Request): string | null {
 
 export function mintSitePreviewToken(
   env: Env,
-  input: { orgId: string; databaseId: string; auth: AuthContext; hideChrome: boolean },
+  input: { orgId: string; databaseId: string; auth: AuthContext; hideChrome: boolean; ttlMs?: number },
 ): Promise<string> {
+  const ttlMs = Math.min(Math.max(input.ttlMs ?? SITE_PREVIEW_TTL_MS, 5_000), MAX_SITE_PREVIEW_TTL_MS);
   return sealJson(env, "site-preview", {
     v: 1,
     orgId: input.orgId,
     databaseId: input.databaseId,
     auth: input.auth,
     hideChrome: input.hideChrome,
-    exp: Date.now() + SITE_PREVIEW_TTL_MS,
+    exp: Date.now() + ttlMs,
   } satisfies SitePreviewTokenPayload);
 }
 

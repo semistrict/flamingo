@@ -34,6 +34,8 @@ const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   extensions: "Hosted Sites (flamingo:pages)",
   docs: "Docs & Agent Skills (Offline)",
   logs: "Logs & Errors",
+  browser: "Preview Browser",
+  pages: "Hosted Sites (flamingo:pages)",
 };
 
 interface JsonSchema {
@@ -188,11 +190,15 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
       options[f.field] = { ...spec, hidden: true };
     }
   }
-  if (command.name === "pages_preview") {
+  const hasScreenshotOutput =
+    command.name === "pages_preview" || command.name === "browser_take_screenshot";
+  const hasHtmlFileArg =
+    command.name === "pages_preview" || command.name === "browser_navigate" || command.name === "browser_tabs";
+  if (hasScreenshotOutput) {
     options[OUT_OPTION] = {
       type: "string",
       valueName: "path",
-      description: "Write the rendered PNG screenshot to this file path",
+      description: "Write the rendered screenshot image to this file path",
     };
   }
   options[INPUT_OPTION] = {
@@ -228,7 +234,7 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
       for (const f of fields) {
         const value = args.options[f.option] ?? args.options[f.field];
         if (value !== undefined) {
-          if (command.name === "pages_preview" && f.field === "html" && typeof value === "string") {
+          if (hasHtmlFileArg && f.field === "html" && typeof value === "string") {
             input[f.field] =
               value === "-"
                 ? await text(process.stdin)
@@ -249,8 +255,8 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
       }
       const connection = await ctx.connect();
       const output = await connection.call(command.name, input as CommandInput<typeof command.name>);
-      if (command.name === "pages_preview") {
-        const preview = output as CommandOutput<"pages_preview">;
+      if (hasScreenshotOutput) {
+        const preview = output as { screenshotBase64: string; [key: string]: unknown };
         const { screenshotBase64, ...meta } = preview;
         const bytes = Buffer.from(screenshotBase64, "base64");
         const outPath = args.options[OUT_OPTION];

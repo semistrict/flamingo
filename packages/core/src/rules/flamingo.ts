@@ -39,7 +39,9 @@ import { RulesEvalError, RulesMap, RulesTimestamp, fromJson, type RulesPath, typ
 const PRIVILEGED_ROLES = new Set(["admin", "owner", "developer"]);
 
 export function getEffectiveRoles(auth: AuthContext): string[] {
-  const combined = [...new Set([...(auth.member?.roles ?? []), ...(auth.dbRoles ?? [])])];
+  const combined = auth.roleSimulation
+    ? [...new Set(auth.roleSimulation.roles)]
+    : [...new Set([...(auth.member?.roles ?? []), ...(auth.dbRoles ?? [])])];
   if (!auth.enforceRules) return combined;
   const filtered = combined.filter((r) => !PRIVILEGED_ROLES.has(r));
   return filtered.length > 0 ? filtered : ["member"];
@@ -59,7 +61,7 @@ export function isAuthenticatedOrgMember(auth: AuthContext): boolean {
 export function isDatabaseDeveloper(auth: AuthContext): boolean {
   if (auth.enforceRules) return false;
   if (!isAuthenticatedOrgMember(auth)) return false;
-  if (auth.principalType === "service") return true;
+  if (!auth.roleSimulation && auth.principalType === "service") return true;
   const roles = new Set(getEffectiveRoles(auth));
   return roles.has("admin") || roles.has("owner") || roles.has("developer");
 }

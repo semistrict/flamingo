@@ -862,6 +862,67 @@ describe("default rules", () => {
     });
   });
 
+  it("enforces Security Rules under roleSimulation for owners/developers and service principals", () => {
+    const customRules = rulesFor(`
+      match /tasks/{id} {
+        allow read: if "viewer" in request.auth.token.flamingo.roles || "editor" in request.auth.token.flamingo.roles;
+        allow create: if "editor" in request.auth.token.flamingo.roles && request.auth.token.flamingo.is_developer == false;
+        allow delete: if resource.data.ownerId == request.auth.uid;
+      }
+    `);
+
+    // Owner simulating ["viewer"]: loses developer bypass, can read, cannot create
+    const ownerAsViewer: AuthContext = {
+      ...member("usr_owner", ["admin"]),
+      dbRoles: ["owner", "developer"],
+      roleSimulation: { roles: ["viewer"], authorizedByUid: "usr_owner" },
+    };
+    expect(customRules.authorize({ method: "get", path: "tasks/t1", auth: ownerAsViewer, resource: null })).toMatchObject({
+      allowed: true,
+      bypass: null,
+    });
+    expect(
+      customRules.authorize({ method: "create", path: "tasks/t1", auth: ownerAsViewer, resource: null, requestData: {} }),
+    ).toMatchObject({ allowed: false, bypass: null });
+
+    // Owner simulating ["editor"] with a different simulated UID: can create, cannot delete owner's record
+    const ownerAsAliceEditor: AuthContext = {
+      ...member("usr_alice", []),
+      uid: "usr_alice",
+      dbRoles: ["editor"],
+      roleSimulation: { roles: ["editor"], uid: "usr_alice", displayName: "Alice", authorizedByUid: "usr_owner" },
+    };
+    expect(
+      customRules.authorize({ method: "create", path: "tasks/t1", auth: ownerAsAliceEditor, resource: null, requestData: {} }),
+    ).toMatchObject({ allowed: true, bypass: null });
+    expect(
+      customRules.authorize({
+        method: "delete",
+        path: "tasks/t1",
+        auth: ownerAsAliceEditor,
+        resource: { id: "t1", path: "tasks/t1", data: { ownerId: "usr_owner" }, ownerId: "usr_owner", sessionId: null },
+      }),
+    ).toMatchObject({ allowed: false, bypass: null });
+    expect(
+      customRules.authorize({
+        method: "delete",
+        path: "tasks/t2",
+        auth: ownerAsAliceEditor,
+        resource: { id: "t2", path: "tasks/t2", data: { ownerId: "usr_alice" }, ownerId: "usr_alice", sessionId: null },
+      }),
+    ).toMatchObject({ allowed: true, bypass: null });
+
+    // Even a service principal simulating ["viewer"] does not bypass rules
+    const serviceAsViewer: AuthContext = {
+      ...member("svc_1"),
+      principalType: "service",
+      roleSimulation: { roles: ["viewer"], authorizedByUid: "svc_1" },
+    };
+    expect(
+      customRules.authorize({ method: "create", path: "tasks/t1", auth: serviceAsViewer, resource: null, requestData: {} }),
+    ).toMatchObject({ allowed: false, bypass: null });
+  });
+
   it("denies unauthenticated callers and signed-in non-members even under permissive rules", () => {
     const permissive = rulesFor(`match /{document=**} { allow read, write, invoke: if true; }`);
     for (const auth of [unauthenticated, nonMember]) {

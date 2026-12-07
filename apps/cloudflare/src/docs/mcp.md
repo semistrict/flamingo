@@ -39,7 +39,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `org:manage` (organization admins) | `org_manage` (`set_theme`, `set_encryption`, `remove_encryption`) |
 | `db:manage` | `database_manage`, `apis_manage` (`install`, `remove`, `request_secret`), `extensions_manage` (`install`, `remove`) |
 | `rules:read` / `rules:write` | `rules_inspect` / `rules_manage` |
-| `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `apis_manage` (`list`), `extensions_manage` (`list`) |
+| `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `apis_manage` (`list`), `extensions_manage` (`list`) |
 | `data:write` | `records_mutate`, `apis_fetch`, `assets_write` (`edit`, with `assets:write`) |
 | `assets:write` | `assets_write` (`upload`; `edit` also requires `data:write`) |
 | `sessions:write` | `sessions_manage` |
@@ -76,7 +76,8 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | :--- | :--- |
 | `assets_read` | Read line slices or search matches inside a text `$asset` (HTML, JS, CSS, JSON, Markdown, SVG) |
 | `assets_write` | `action: 'upload'` (`<1 MiB` inline via `contentBase64`, or 2-phase upload intent / multipart via `sizeBytes` up to 5 GiB; see [assets](/docs/assets#uploading-in-parts)) or `action: 'edit'` (atomic exact find/replace edits on a text `$asset`) |
-| `pages_preview` | Render a saved `flamingo:pages` route or inline draft HTML in headless Chromium (`device`: `desktop`/`mobile`/`mobile-landscape`/`tablet`/`tablet-landscape`, `colorScheme`: `dark` default or `light`) and return a PNG screenshot, `contentHeight`, console logs, uncaught `pageErrors`, and failed/blocked requests |
+| `pages_preview` | Render a saved `flamingo:pages` route or inline draft HTML in headless Chromium (`device`: `desktop`/`mobile`/`mobile-landscape`/`tablet`/`tablet-landscape`, `colorScheme`: `dark` default or `light`, optional owner/developer `asRoles`/`asUser`) and return a PNG screenshot, `contentHeight`, console logs, uncaught `pageErrors`, and failed/blocked requests |
+| `browser_*` | Stateful Playwright-MCP-style preview browser tools (`browser_navigate`, `browser_navigate_back`, `browser_navigate_forward`, `browser_reload`, `browser_snapshot`, `browser_click`, `browser_hover`, `browser_drag`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_press_key`, `browser_mouse_move_xy`, `browser_mouse_click_xy`, `browser_mouse_drag_xy`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_wait_for`, `browser_handle_dialog`, `browser_file_upload`, `browser_resize`, `browser_tabs`, `browser_set_role`, `browser_close`): interact via ARIA `[ref=eN]` snapshots; defaults to the logged-in user, and database owners/developers can simulate other roles/users with `asRoles`/`asUser` or `browser_set_role` |
 | `apis_manage` | Manage [outside APIs](/docs/page-apis) in `flamingo:apis` and one-time secret links by `action`: `list` (`data:read`), `install` (`db:manage`), `remove` (`db:manage`), or `request_secret` (`db:manage` — one-time link for a person to type a secret so it never passes through you) |
 | `apis_fetch` | Call an installed outside API as yourself (Flamingo adds the credential), e.g. to verify an installation |
 | `extensions_manage` | `list` (`org:read` or `data:read`), `install`, or `remove` (`db:manage`) site extensions (`ext:<id>`) |

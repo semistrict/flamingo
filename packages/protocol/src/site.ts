@@ -1,4 +1,5 @@
 import type { PageApiStatus } from "./apis.ts";
+import type { BrowserRoleInfo, PreviewRoleUserInput } from "./browser.ts";
 import type { DatabaseRpcApi } from "./rpc.ts";
 import type { PageLogInput } from "./logs.ts";
 import type { LiveQueryClientFrame, LiveQueryServerFrame, PrincipalType } from "./types.ts";
@@ -142,7 +143,8 @@ export interface PagePreviewFailedRequest {
 
 /** Concise visual-verification guide surfaced via MCP server instructions. */
 export const SITE_PREVIEW_GUIDE = [
-  "After creating or editing hosted pages (`flamingo:pages`) — or before saving draft HTML — call `pages_preview` to visually inspect the rendered PNG screenshot, `contentHeight`, console logs, uncaught `pageErrors`, and failed/blocked requests before sharing the site URL.",
+  "After creating or editing hosted pages (`flamingo:pages`) — or before saving draft HTML — call `pages_preview` for a quick visual screenshot, or use the stateful `browser_*` tools (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_close`) to interactively test workflows via ARIA snapshots and element refs.",
+  "By default, preview and browser tools act as the logged-in user. Database owners/developers can pass `asRoles` (and optional `asUser`) to `browser_navigate` / `pages_preview`, or call `browser_set_role`, to test the site as another role (e.g. `[\"member\"]`, `[\"viewer\"]`, `[\"editor\"]`) with Security Rules enforced.",
   "Supports `device` presets (`desktop`, `mobile`, `mobile-landscape`, `tablet`, `tablet-landscape`), custom viewport/DPR/touch/UA overrides, and `colorScheme` (`dark` default, or `light`).",
 ].join(" ");
 
@@ -252,6 +254,10 @@ export interface PagePreviewInput {
   hideChrome: boolean;
   /** Optional interactive steps (`click`, `fill`, `wait`) run after initial load before screenshotting. */
   actions?: PagePreviewAction[];
+  /** Database owner/developer only: preview the page under these exact simulated roles (Security Rules enforced). */
+  asRoles?: string[];
+  /** Database owner/developer only: optionally override the simulated viewer UID/displayName/principalType. */
+  asUser?: PreviewRoleUserInput;
 }
 
 /** Merge a `device` preset with any explicit per-call overrides. */
@@ -293,6 +299,7 @@ export interface PagePreviewResult {
   console: PagePreviewConsoleEntry[];
   pageErrors: string[];
   failedRequests: PagePreviewFailedRequest[];
+  role?: BrowserRoleInfo;
   truncated?: {
     console?: boolean;
     pageErrors?: boolean;

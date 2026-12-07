@@ -80,14 +80,15 @@ Once `app.js` or `index.html` is stored as an `$asset`, your agent never needs t
 2. Call `assets_write` with `action: "edit"` and exact `{ target, replacement }` edits.
 3. The live site serves the updated asset on the next load.
 
-### 3. Visually Preview Before Sharing (`pages_preview`)
+### 3. Visually Preview & Interactively Test Before Sharing (`pages_preview` & `browser_*`)
 
-Agents can inspect how a page renders — without leaving MCP — by calling `pages_preview`:
+Agents can inspect how a page renders and interactively test workflows — without leaving MCP:
 
-- **Saved page:** `pages_preview({ databaseId, route: "/", device: "desktop", colorScheme: "dark" })` opens the real hosted site in headless Chromium (with `createSiteClient()`, `/npm/`, `/fonts/`, and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `device: "mobile"` (`390x844`, 2x Retina, touch & mobile UA), `"mobile-landscape"`, `"tablet"`, or `"tablet-landscape"` (with optional `width`, `height`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `userAgent` overrides), or `colorScheme: "light"` to preview light mode (defaults to `"dark"`).
-- **Draft HTML before saving:** `pages_preview({ databaseId, html: "<!doctype html>..." })` renders unsaved HTML inside that database's live sandbox (so `createSiteClient()` and existing sibling assets still work), or omit `databaseId` to preview standalone HTML in the same network-less sandbox.
+- **One-shot visual preview (`pages_preview`):** `pages_preview({ databaseId, route: "/", device: "desktop", colorScheme: "dark" })` opens the real hosted site in headless Chromium (with `createSiteClient()`, `/npm/`, `/fonts/`, and Security Rules active) and returns a PNG screenshot (as an MCP `image` block), `contentHeight`, `console` logs, `pageErrors`, and `failedRequests`. Pass `device: "mobile"` (`390x844`, 2x Retina, touch & mobile UA), `"mobile-landscape"`, `"tablet"`, or `"tablet-landscape"` (with optional `width`, `height`, `deviceScaleFactor`, `isMobile`, `hasTouch`, `userAgent` overrides), or `colorScheme: "light"` to preview light mode (defaults to `"dark"`). Pass `{ databaseId, html }` for draft HTML before saving, or `{ html }` for standalone HTML.
+- **Interactive Playwright-style browser automation (`browser_*`):** Call `browser_navigate({ databaseId, route: "/" })` to start a persistent headless browser session and get a structured ARIA accessibility snapshot with `[ref=eN]` element references. Follow up with `browser_click`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_hover`, `browser_drag`, `browser_press_key`, `browser_mouse_*_xy`, `browser_wait_for`, `browser_evaluate`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_handle_dialog`, `browser_file_upload`, `browser_resize`, `browser_tabs`, and `browser_close`.
+- **Test as another user or role (database owners/developers only):** By default, preview and `browser_*` tools interact as the logged-in user. Database owners and developers can pass `asRoles` (e.g. `["member"]`, `["viewer"]`, `["editor"]`) and optional `asUser` (`{ uid, displayName, principalType }`) to `browser_navigate` or `pages_preview` — or switch mid-session with `browser_set_role({ roles: ["viewer"] })` and reset with `browser_set_role({ roles: null })` — to verify Security Rules and viewer UI as a regular end user.
 
-From the CLI, pass `--out preview.png` to save the screenshot to disk: `flamingo pages preview --db db_... --route / --out preview.png`.
+From the CLI, pass `--out preview.png` to save screenshots to disk: `flamingo pages preview --db db_... --route / --out preview.png` or `flamingo browser take-screenshot --out shot.png`.
 
 Once people use the site, its console output and uncaught errors are recorded in the database's [log](/docs/logs) along with failed requests: check `logs_read` (or `flamingo logs -f`) when something breaks for a viewer.
 

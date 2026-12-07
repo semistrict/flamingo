@@ -292,6 +292,19 @@ export interface AgentSessionRecord {
   updatedAt: string;
 }
 
+export interface AuthRoleSimulation {
+  /** Exact effective roles to test as (replaces org + database roles for Security Rules and developer checks). */
+  roles: string[];
+  /** Optional simulated principal UID (defaults to the caller's own UID). */
+  uid?: string;
+  /** Optional simulated display name exposed via `site.info().viewer.name`, `$actor`, and `request.auth.token.flamingo.display_name`. */
+  displayName?: string;
+  /** Optional simulated principal type (`user` default, or `agent`). */
+  principalType?: "user" | "agent";
+  /** Real caller UID who authorized this simulation (re-verified against MemberDO and DatabaseDO on every request). */
+  authorizedByUid: string;
+}
+
 export interface AuthContext {
   orgId: string;
   principalType: PrincipalType;
@@ -312,6 +325,11 @@ export interface AuthContext {
   expiresAt?: number | null;
   /** When true ("View as member"), opt out of owner/developer/admin rule bypass for this request. */
   enforceRules?: boolean;
+  /**
+   * Server-verified preview/test role simulation minted only for a database owner or developer.
+   * Replaces effective roles (and optionally UID/display name) for hosted-site preview and automation.
+   */
+  roleSimulation?: AuthRoleSimulation | null;
 }
 
 export const OidcProviderConfigSchema = z.object({

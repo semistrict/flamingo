@@ -1016,8 +1016,14 @@ export class DatabaseDO extends DurableObject<Env> {
   /**
    * The caller as of now: its current database roles and AgentSession binding (this DO holds both;
    * whatever a long-lived capability or socket captured when it authenticated may be stale).
+   * When a server-verified `roleSimulation` is active (previewing/testing as another role),
+   * preserve its simulated roles instead of overwriting them with the real caller's `_db_roles`.
    */
   private hydrateAuth(auth: AuthContext): AuthContext {
+    if (auth.roleSimulation) {
+      const simulated = { ...auth, dbRoles: [...auth.roleSimulation.roles] };
+      return { ...simulated, session: this.currentSessionSync(simulated) };
+    }
     const withRoles = { ...auth, dbRoles: auth.uid ? this.getPrincipalRolesSync(auth.uid) : [] };
     return { ...withRoles, session: this.currentSessionSync(withRoles) };
   }
@@ -1416,7 +1422,8 @@ export class DatabaseDO extends DurableObject<Env> {
     const hydrated = this.hydrateAuth(auth);
     const displayName = resolveCallerDisplayName(hydrated);
     const isOwner =
-      isDatabaseDeveloper(hydrated) || (Boolean(meta.ownerId) && hydrated.uid === meta.ownerId);
+      isDatabaseDeveloper(hydrated) ||
+      (!hydrated.roleSimulation && !hydrated.enforceRules && Boolean(meta.ownerId) && hydrated.uid === meta.ownerId);
     return {
       agents,
       currentUser: {
@@ -1435,7 +1442,8 @@ export class DatabaseDO extends DurableObject<Env> {
   private buildCallerActorStamp(meta: DbMeta, hydrated: AuthContext): Record<string, unknown> {
     const displayName = resolveCallerDisplayName(hydrated) ?? hydrated.uid ?? "Member";
     const isOwner =
-      isDatabaseDeveloper(hydrated) || (Boolean(meta.ownerId) && hydrated.uid === meta.ownerId);
+      isDatabaseDeveloper(hydrated) ||
+      (!hydrated.roleSimulation && !hydrated.enforceRules && Boolean(meta.ownerId) && hydrated.uid === meta.ownerId);
     const resolvedAgentName =
       hydrated.actorAgent?.name ||
       hydrated.agent?.name ||

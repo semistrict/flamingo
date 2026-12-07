@@ -59,6 +59,7 @@ const CATEGORY_ORDER: readonly CliCommandCategory[] = [
   "Project Sync (flamingo.jsonc)",
   "Docs & Agent Skills (Offline)",
   "Hosted Sites (flamingo:pages)",
+  "Preview Browser",
   "Realtime Watch",
   "Logs & Errors",
   "Records",

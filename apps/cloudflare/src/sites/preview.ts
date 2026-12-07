@@ -7,6 +7,7 @@ import {
   resolveShellBackgroundCss,
   toFlamingoError,
   type AuthContext,
+  type BrowserRoleInfo,
   type OrgThemeRecord,
   type PagePreviewAction,
   type PagePreviewConsoleEntry,
@@ -22,17 +23,45 @@ import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "./preview-token.ts";
 import { mintSandboxToken } from "./sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp } from "./security.ts";
 import { SITE_FRAME_ELEMENT_ID, type ShellConfig } from "./shell-config.ts";
-import { resolveViewerName } from "./viewer.ts";
+import { resolvePreviewAuth, resolveViewerName } from "./viewer.ts";
 
-const MAX_CAPTURE_HEIGHT = 12_000;
-const NAVIGATION_TIMEOUT_MS = 20_000;
+export const MAX_CAPTURE_HEIGHT = 12_000;
+export const NAVIGATION_TIMEOUT_MS = 20_000;
 const FRAME_WAIT_TIMEOUT_MS = 10_000;
 const FONTS_WAIT_TIMEOUT_MS = 2_000;
 const MAX_CONSOLE_ENTRIES = 100;
 const MAX_PAGE_ERRORS = 50;
 const MAX_FAILED_REQUESTS = 50;
 const MAX_MESSAGE_CHARS = 1000;
-const STANDALONE_PREVIEW_PATH = "/__flamingo/preview";
+export const STANDALONE_PREVIEW_PATH = "/__flamingo/preview";
+
+/** Resolve the configured browser backend (`env.BROWSER`, `env.BROWSER_CDP`, or `env.BROWSER_CDP_URL`). */
+export function resolveBrowserBinding(env: Env): {
+  binding: BrowserWorker;
+  isExternalCdp: boolean;
+} {
+  const cdpUrl = env.BROWSER_CDP_URL?.trim();
+  const cdpFetch: typeof fetch | undefined = env.BROWSER_CDP
+    ? (input, init) => {
+        const raw = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        return env.BROWSER_CDP!.fetch(normalizeBoundCdpUrl(raw), init);
+      }
+    : undefined;
+  const binding =
+    env.BROWSER ??
+    (env.BROWSER_CDP || cdpUrl ? createCdpBrowserWorker(cdpUrl || "http://cdp.internal", cdpFetch) : null);
+  const isExternalCdp = !env.BROWSER && Boolean(env.BROWSER_CDP || cdpUrl);
+  if (!binding) {
+    throw new FlamingoError(
+      "UPSTREAM_UNAVAILABLE",
+      "No browser backend (BROWSER binding, BROWSER_CDP, or BROWSER_CDP_URL) is configured on this server.",
+      {
+        hint: "Enable `BROWSER: bindings.browser()` on Cloudflare, or set `BROWSER_CDP_URL` to a CDP browser endpoint (e.g. `agent-browser get cdp-url` or a headless Chromium sidecar).",
+      },
+    );
+  }
+  return { binding, isExternalCdp };
+}
 
 /** Minimal browser handle seam so unit tests and external CDP servers work cleanly. */
 export type PreviewBrowserHandle = Pick<Browser, "newPage" | "close"> &
@@ -220,7 +249,7 @@ function truncateText(text: string): string {
   return text.length > MAX_MESSAGE_CHARS ? `${text.slice(0, MAX_MESSAGE_CHARS)}…` : text;
 }
 
-function isAllowedRequestUrl(rawUrl: string, originUrl: URL): boolean {
+export function isAllowedRequestUrl(rawUrl: string, originUrl: URL): boolean {
   if (rawUrl.startsWith("data:") || rawUrl.startsWith("blob:") || rawUrl.startsWith("about:")) {
     return true;
   }
@@ -238,12 +267,12 @@ function isAllowedRequestUrl(rawUrl: string, originUrl: URL): boolean {
   }
 }
 
-function isNavigationTimeout(err: unknown): boolean {
+export function isNavigationTimeout(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   return err.name === "TimeoutError" || /timed out/i.test(err.message);
 }
 
-function mapBrowserError(err: unknown): FlamingoError {
+export function mapBrowserError(err: unknown): FlamingoError {
   if (err instanceof FlamingoError) return err;
   const message = err instanceof Error ? err.message : String(err);
   if (/\b429\b|rate limit|browser time limit|too many/i.test(message)) {
@@ -263,7 +292,7 @@ async function sleep(ms: number): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitForSiteFrame(page: Page, sandboxBase: string | null, origin: string): Promise<Frame> {
+export async function waitForSiteFrame(page: Page, sandboxBase: string | null, origin: string): Promise<Frame> {
   const initialHandle = await page.$(`#${SITE_FRAME_ELEMENT_ID}`).catch(() => null);
   if (!initialHandle) return page.mainFrame();
 
@@ -326,7 +355,7 @@ async function runPreviewActions(frame: Frame, actions: readonly PagePreviewActi
   }
 }
 
-async function settleFrame(frame: Frame, waitMs: number): Promise<void> {
+export async function settleFrame(frame: Frame, waitMs: number): Promise<void> {
   await Promise.race([
     frame
       .evaluate(async () => {
@@ -354,26 +383,37 @@ function injectStandaloneTheme(html: string, themeMarkup: string): string {
   return doctype ? html.slice(0, doctype[0].length) + themeMarkup + html.slice(doctype[0].length) : themeMarkup + html;
 }
 
-interface PreparedPreview {
+export interface PreparedPreview {
   mode: "saved" | "draft" | "standalone";
   targetUrl: string;
   framed: boolean;
+  databaseId?: string;
   routeDisplay?: string;
   siteUrl?: string;
   previewCookieToken?: string;
   sandboxBase?: string;
+  roleInfo?: BrowserRoleInfo;
   /** Intercepted document responses keyed by `pathname` (for draft & standalone HTML modes). */
   interceptedHtml: Map<string, { body: string; headers: Record<string, string> }>;
 }
 
-async function preparePreview(
+export async function preparePreview(
   env: Env,
   origin: string,
   auth: AuthContext,
-  input: PagePreviewInput,
+  input: Pick<
+    PagePreviewInput,
+    "databaseId" | "route" | "html" | "colorScheme" | "hideChrome" | "asRoles" | "asUser"
+  >,
+  opts?: { cookieTtlMs?: number },
 ): Promise<PreparedPreview> {
   const originUrl = new URL(origin);
   const interceptedHtml = new Map<string, { body: string; headers: Record<string, string> }>();
+
+  const { auth: previewAuth, roleInfo } = await resolvePreviewAuth(env, auth, input.databaseId, {
+    asRoles: input.asRoles,
+    asUser: input.asUser,
+  });
 
   // Mode 3: Standalone inline HTML (no database).
   if (!input.databaseId) {
@@ -396,6 +436,7 @@ async function preparePreview(
       mode: "standalone",
       targetUrl: `${origin}${STANDALONE_PREVIEW_PATH}`,
       framed: false,
+      roleInfo,
       interceptedHtml,
     };
   }
@@ -405,8 +446,6 @@ async function preparePreview(
   assertDatabaseGrant(auth, databaseId);
   const route = normalizePreviewRoute(input.route);
 
-  const previewAuth: AuthContext = auth;
-
   const siteBase = `/sites/${encodeURIComponent(auth.orgId)}/${encodeURIComponent(databaseId)}`;
   const siteUrl = `${origin}${siteBase}${route.display}`;
   const previewCookieToken = await mintSitePreviewToken(env, {
@@ -414,6 +453,7 @@ async function preparePreview(
     databaseId,
     auth: previewAuth,
     hideChrome: input.hideChrome,
+    ttlMs: opts?.cookieTtlMs,
   });
 
   // Mode 2: Draft inline HTML rendered inside this database's live Flamingo sandbox.
@@ -439,6 +479,7 @@ async function preparePreview(
       databaseId,
       databaseName: dbMeta.name,
       viewer: { uid: previewAuth.uid!, name: viewerName, principalType: previewAuth.principalType },
+      viewerIsDeveloper: roleInfo.isDeveloper,
       chrome: !input.hideChrome,
       siteBase,
       sandboxBase,
@@ -468,10 +509,12 @@ async function preparePreview(
       mode: "draft",
       targetUrl: siteUrl,
       framed: true,
+      databaseId,
       routeDisplay: route.display,
       siteUrl,
       previewCookieToken,
       sandboxBase,
+      roleInfo,
       interceptedHtml,
     };
   }
@@ -501,9 +544,11 @@ async function preparePreview(
     mode: "saved",
     targetUrl: siteUrl,
     framed: true,
+    databaseId,
     routeDisplay: route.display,
     siteUrl,
     previewCookieToken,
+    roleInfo,
     interceptedHtml,
   };
 }
@@ -809,6 +854,7 @@ export async function previewPage(
       console: consoleEntries,
       pageErrors,
       failedRequests,
+      ...(prepared.roleInfo ? { role: prepared.roleInfo } : {}),
       ...(truncated ? { truncated } : {}),
     };
   } catch (err) {

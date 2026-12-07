@@ -1,8 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import type { MemberContext, PrincipalType } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
+import type { PreviewBrowserSessionState } from "../sites/browser-session-types.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { renameColumn } from "./sql-schema.ts";
+
+const MAX_PREVIEW_SESSIONS_PER_MEMBER = 4;
 
 export interface MemberRecord {
   memberId: string;
@@ -40,6 +43,12 @@ export class MemberDO extends DurableObject<Env> {
           ops_used INTEGER NOT NULL DEFAULT 0,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS _preview_browser_sessions (
+          session_id TEXT PRIMARY KEY,
+          state_json TEXT NOT NULL,
+          updated_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL
         );
       `);
     });
@@ -207,6 +216,88 @@ export class MemberDO extends DurableObject<Env> {
         row.member_id,
       );
       return { allowed: true, opsUsed: next, limit: row.ops_quota_limit };
+    });
+  }
+
+  /* ----------------------------- Preview Browser Sessions ----------------------------- */
+
+  private pruneExpiredPreviewSessionsSync(now: number): void {
+    this.ctx.storage.sql.exec("DELETE FROM _preview_browser_sessions WHERE expires_at <= ?", now);
+  }
+
+  async getPreviewSession(sessionId?: string): Promise<PreviewBrowserSessionState | null> {
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      this.pruneExpiredPreviewSessionsSync(now);
+      const row = sessionId
+        ? this.ctx.storage.sql
+            .exec<{ state_json: string }>(
+              "SELECT state_json FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
+              sessionId,
+            )
+            .toArray()[0]
+        : this.ctx.storage.sql
+            .exec<{ state_json: string }>(
+              "SELECT state_json FROM _preview_browser_sessions ORDER BY updated_at DESC LIMIT 1",
+            )
+            .toArray()[0];
+      return row ? (JSON.parse(row.state_json) as PreviewBrowserSessionState) : null;
+    });
+  }
+
+  async savePreviewSession(state: PreviewBrowserSessionState): Promise<void> {
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      this.pruneExpiredPreviewSessionsSync(now);
+      this.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO _preview_browser_sessions (session_id, state_json, updated_at, expires_at)
+         VALUES (?, ?, ?, ?)`,
+        state.sessionId,
+        JSON.stringify(state),
+        state.updatedAt,
+        state.expiresAt,
+      );
+      const rows = this.ctx.storage.sql
+        .exec<{ session_id: string }>(
+          "SELECT session_id FROM _preview_browser_sessions ORDER BY updated_at DESC",
+        )
+        .toArray();
+      for (const stale of rows.slice(MAX_PREVIEW_SESSIONS_PER_MEMBER)) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM _preview_browser_sessions WHERE session_id = ?",
+          stale.session_id,
+        );
+      }
+    });
+  }
+
+  async deletePreviewSession(sessionId: string): Promise<boolean> {
+    return this.ctx.storage.transactionSync(() => {
+      const existing = this.ctx.storage.sql
+        .exec<{ session_id: string }>(
+          "SELECT session_id FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
+          sessionId,
+        )
+        .toArray()[0];
+      if (!existing) return false;
+      this.ctx.storage.sql.exec(
+        "DELETE FROM _preview_browser_sessions WHERE session_id = ?",
+        sessionId,
+      );
+      return true;
+    });
+  }
+
+  async listPreviewSessions(): Promise<PreviewBrowserSessionState[]> {
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      this.pruneExpiredPreviewSessionsSync(now);
+      return this.ctx.storage.sql
+        .exec<{ state_json: string }>(
+          "SELECT state_json FROM _preview_browser_sessions ORDER BY updated_at DESC",
+        )
+        .toArray()
+        .map((r) => JSON.parse(r.state_json) as PreviewBrowserSessionState);
     });
   }
 }

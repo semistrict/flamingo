@@ -40,6 +40,7 @@ export type CliCommandCategory =
   | "Project Sync (flamingo.jsonc)"
   | "Docs & Agent Skills (Offline)"
   | "Hosted Sites (flamingo:pages)"
+  | "Preview Browser"
   | "Realtime Watch"
   | "Logs & Errors"
   | "Assets"

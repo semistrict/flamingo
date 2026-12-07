@@ -33,6 +33,32 @@ describe("@flamingo/mcp", () => {
       "assets_read",
       "assets_write",
       "pages_preview",
+      "browser_navigate",
+      "browser_navigate_back",
+      "browser_navigate_forward",
+      "browser_reload",
+      "browser_snapshot",
+      "browser_click",
+      "browser_hover",
+      "browser_drag",
+      "browser_type",
+      "browser_fill_form",
+      "browser_select_option",
+      "browser_press_key",
+      "browser_mouse_move_xy",
+      "browser_mouse_click_xy",
+      "browser_mouse_drag_xy",
+      "browser_take_screenshot",
+      "browser_console_messages",
+      "browser_network_requests",
+      "browser_evaluate",
+      "browser_wait_for",
+      "browser_handle_dialog",
+      "browser_file_upload",
+      "browser_resize",
+      "browser_tabs",
+      "browser_set_role",
+      "browser_close",
       "apis_manage",
       "apis_fetch",
       "extensions_manage",
@@ -61,6 +87,32 @@ describe("@flamingo/mcp", () => {
       "logs_read",
       "assets_read",
       "pages_preview",
+      "browser_navigate",
+      "browser_navigate_back",
+      "browser_navigate_forward",
+      "browser_reload",
+      "browser_snapshot",
+      "browser_click",
+      "browser_hover",
+      "browser_drag",
+      "browser_type",
+      "browser_fill_form",
+      "browser_select_option",
+      "browser_press_key",
+      "browser_mouse_move_xy",
+      "browser_mouse_click_xy",
+      "browser_mouse_drag_xy",
+      "browser_take_screenshot",
+      "browser_console_messages",
+      "browser_network_requests",
+      "browser_evaluate",
+      "browser_wait_for",
+      "browser_handle_dialog",
+      "browser_file_upload",
+      "browser_resize",
+      "browser_tabs",
+      "browser_set_role",
+      "browser_close",
       "apis_manage",
       "extensions_manage",
       "docs_get",
@@ -219,6 +271,39 @@ describe("@flamingo/mcp", () => {
     expect(JSON.parse((routeOnly.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
       error: { code: "INVALID_QUERY" },
     });
+  });
+
+  it("exposes Playwright-style browser_take_screenshot as metadata JSON plus an MCP image block", async () => {
+    const pngBase64 = btoa("\x89PNG\r\n\x1a\n");
+    const browserTakeScreenshot = vi.fn<FlamingoBackend["browserTakeScreenshot"]>(async () => ({
+      sessionId: "ses_1",
+      screenshotBase64: pngBase64,
+      mimeType: "image/png",
+      width: 1280,
+      height: 800,
+      url: "https://flamingo.test/sites/tnt_1/db_1/",
+      title: "App",
+    }));
+    const client = await connect({
+      backend: stubBackend({ browserTakeScreenshot }),
+      auth: testAuth(["data:read"]),
+    });
+
+    const result = await client.callTool({
+      name: "browser_take_screenshot",
+      arguments: { raw: true },
+    });
+
+    expect(result.isError).toBeFalsy();
+    const content = result.content as Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+    expect(content).toHaveLength(2);
+    expect(JSON.parse(content[0]!.text!)).toMatchObject({
+      sessionId: "ses_1",
+      width: 1280,
+      height: 800,
+      title: "App",
+    });
+    expect(content[1]).toEqual({ type: "image", data: pngBase64, mimeType: "image/png" });
   });
 
   it("nudges agents to call pages_preview when mutating or editing flamingo:pages", async () => {

@@ -17,6 +17,7 @@ import {
   PAGE_API_METHODS,
   PageApiSchema,
   PREVIEW_DEVICE_PRESETS,
+  PreviewRoleUserInputSchema,
   QueryWhereSchema,
   RESERVED_PAGES_COLLECTION,
   RESTORE_WINDOW_DAYS,
@@ -27,8 +28,31 @@ import { assertCanManageEncryption } from "./backend.ts";
 import { assertScopes, defineCommand } from "./command.ts";
 
 const databaseId = z.string().min(1);
+const browserSessionId = z
+  .string()
+  .min(1)
+  .optional()
+  .describe("Optional preview browser session ID (defaults to your active preview browser session).");
+const browserAsRoles = z
+  .array(z.string().min(1))
+  .optional()
+  .describe(
+    "Database owner/developer only: test the site under these exact roles (e.g. ['member'], ['viewer'], ['editor'], or []) with Security Rules enforced. Omit to interact as the logged-in user.",
+  );
+const browserAsUser = PreviewRoleUserInputSchema.optional().describe(
+  "Database owner/developer only: optionally simulate a different viewer UID/displayName/principalType alongside asRoles (defaults roles to ['member'] if asRoles is omitted).",
+);
+const browserElementRef = z.object({
+  sessionId: browserSessionId,
+  element: z
+    .string()
+    .optional()
+    .describe("Human-readable element description (e.g. 'Submit button')."),
+  ref: z.string().min(1).describe("Exact target element reference from browser_snapshot (e.g. 'e12')."),
+});
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true } as const;
+const BROWSER_ACTION = { readOnlyHint: false, destructiveHint: false, idempotentHint: false } as const;
 
 const API_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -949,6 +973,8 @@ export const FLAMINGO_COMMANDS = [
         .describe(
           "Optional interactive steps (click, fill, wait) executed inside the page after initial load before taking the screenshot.",
         ),
+      asRoles: browserAsRoles,
+      asUser: browserAsUser,
     }),
     annotations: READ_ONLY,
     run: (backend, auth, input) => {
@@ -975,6 +1001,442 @@ export const FLAMINGO_COMMANDS = [
         { type: "image", data: screenshotBase64, mimeType: result.mimeType },
       ];
     },
+  }),
+
+  /* ----------------------------- Interactive Preview Browser (Playwright-MCP style) ----------------------------- */
+
+  defineCommand({
+    name: "browser_navigate",
+    title: "Navigate Preview Browser",
+    description: [
+      "Open (or reuse) a persistent headless preview browser session and navigate to a Flamingo hosted page ({ databaseId, route }), draft HTML inside a database sandbox ({ databaseId, html }), standalone inline HTML ({ html }), or a Flamingo site URL ({ url }).",
+      "Returns a structured ARIA accessibility snapshot with [ref=eN] element references for subsequent browser_* calls.",
+      "By default interacts as the logged-in user; database owners/developers can pass asRoles (and optional asUser) to test the site as another role.",
+    ].join(" "),
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      databaseId: z.string().min(1).optional().describe("Target database ID (required for saved pages or draft HTML with createSiteClient())."),
+      route: z.string().min(1).max(2048).optional().describe("Database-relative route (e.g. '/' or '/tasks?tab=open')."),
+      html: z.string().min(1).max(512_000).optional().describe("Inline HTML document to render (draft inside databaseId sandbox, or standalone without databaseId)."),
+      url: z.string().min(1).max(2048).optional().describe("Same-origin Flamingo site URL (/sites/<orgId>/<databaseId>/...) or relative route within the active database tab."),
+      device: z.enum(PREVIEW_DEVICE_PRESETS).optional().describe("Simulated device preset (desktop, mobile, mobile-landscape, tablet, tablet-landscape)."),
+      width: z.number().int().min(240).max(1920).optional().describe("Viewport width in CSS pixels (240..1920)."),
+      height: z.number().int().min(240).max(2400).optional().describe("Viewport height in CSS pixels (240..2400)."),
+      deviceScaleFactor: z.number().min(1).max(3).optional().describe("Device pixel ratio (1..3)."),
+      isMobile: z.boolean().optional().describe("Emulate mobile viewport and browser mode."),
+      hasTouch: z.boolean().optional().describe("Emulate touch input."),
+      userAgent: z.string().min(1).max(512).optional().describe("Custom User-Agent header."),
+      colorScheme: z.enum(["dark", "light"]).optional().describe("Emulated prefers-color-scheme ('dark' or 'light')."),
+      hideChrome: z.boolean().optional().describe("Hide the Flamingo top bar chrome (default true)."),
+      asRoles: browserAsRoles,
+      asUser: browserAsUser,
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserNavigate(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_navigate_back",
+    title: "Navigate Back",
+    description: "Go back to the previous page in the active preview browser tab's history and return an updated ARIA snapshot.",
+    requiredScopes: ["data:read"],
+    input: z.object({ sessionId: browserSessionId }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserNavigateBack(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_navigate_forward",
+    title: "Navigate Forward",
+    description: "Go forward to the next page in the active preview browser tab's history and return an updated ARIA snapshot.",
+    requiredScopes: ["data:read"],
+    input: z.object({ sessionId: browserSessionId }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserNavigateForward(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_reload",
+    title: "Reload Page",
+    description: "Reload the current page in the active preview browser tab and return an updated ARIA snapshot.",
+    requiredScopes: ["data:read"],
+    input: z.object({ sessionId: browserSessionId }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserReload(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_snapshot",
+    title: "Page Accessibility Snapshot",
+    description:
+      "Capture a structured ARIA accessibility tree snapshot of the current preview page with [ref=eN] element references. Prefer this over screenshots for finding and interacting with elements.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      onlyInteractive: z
+        .boolean()
+        .optional()
+        .describe("Only include interactive elements like buttons, links, inputs, and clickable controls (default false)."),
+      includePatterns: z
+        .array(z.string().min(1))
+        .optional()
+        .describe('Only include snapshot lines matching these case-insensitive patterns (e.g. ["button", "textbox", "Save"]).'),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.browserSnapshot(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_click",
+    title: "Click Element",
+    description: "Click (or double-click / right-click / modifier-click) an element referenced by [ref=eN] from browser_snapshot, then return an updated ARIA snapshot.",
+    requiredScopes: ["data:read"],
+    input: browserElementRef.extend({
+      doubleClick: z.boolean().optional().describe("Perform a double click instead of a single click."),
+      button: z.enum(["left", "right", "middle"]).optional().describe("Mouse button to click (default 'left')."),
+      modifiers: z
+        .array(z.enum(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"]))
+        .optional()
+        .describe("Modifier keys to hold during the click."),
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserClick(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_hover",
+    title: "Hover Element",
+    description: "Hover the mouse pointer over an element referenced by [ref=eN] from browser_snapshot and return an updated ARIA snapshot.",
+    requiredScopes: ["data:read"],
+    input: browserElementRef,
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.browserHover(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_drag",
+    title: "Drag and Drop",
+    description: "Perform drag and drop between two elements referenced by startRef and endRef from browser_snapshot, then return an updated ARIA snapshot.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      startElement: z.string().min(1).describe("Human-readable source element description."),
+      startRef: z.string().min(1).describe("Source element reference from browser_snapshot."),
+      endElement: z.string().min(1).describe("Human-readable target element description."),
+      endRef: z.string().min(1).describe("Target element reference from browser_snapshot."),
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserDrag(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_type",
+    title: "Type Text",
+    description: "Type or fill text into an editable element referenced by [ref=eN] from browser_snapshot, optionally pressing Enter to submit.",
+    requiredScopes: ["data:read"],
+    input: browserElementRef.extend({
+      text: z.string().describe("Text to enter into the element."),
+      submit: z.boolean().optional().describe("Press Enter after typing to submit."),
+      slowly: z
+        .boolean()
+        .optional()
+        .describe("Type one character at a time (triggers per-keystroke handlers); default fills immediately."),
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserType(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_fill_form",
+    title: "Fill Form Fields",
+    description: "Fill multiple form fields (textbox, checkbox, radio, combobox, slider) in a single call using element refs from browser_snapshot.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      fields: z
+        .array(
+          z.object({
+            name: z.string().min(1).describe("Human-readable field name."),
+            type: z.enum(["textbox", "checkbox", "radio", "combobox", "slider"]).describe("Control type."),
+            ref: z.string().min(1).describe("Exact field reference from browser_snapshot."),
+            value: z
+              .string()
+              .describe("Value to set ('true'/'false' for checkbox/radio; option value or label for combobox)."),
+          }),
+        )
+        .min(1)
+        .max(50),
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserFillForm(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_select_option",
+    title: "Select Dropdown Option",
+    description: "Select one or more options by value or visible label in a <select> dropdown referenced by [ref=eN].",
+    requiredScopes: ["data:read"],
+    input: browserElementRef.extend({
+      values: z.array(z.string()).describe("Option values or visible labels to select."),
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserSelectOption(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_press_key",
+    title: "Press Keyboard Key",
+    description: "Press a key or key combination on the keyboard (e.g. 'Enter', 'Escape', 'Tab', 'ArrowDown', 'Control+a').",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      key: z.string().min(1).describe("Key name or combo (e.g. 'Enter', 'ArrowLeft', 'a', 'Shift+Tab')."),
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserPressKey(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_mouse_move_xy",
+    title: "Move Mouse to Coordinates",
+    description: "Move the mouse cursor to viewport coordinates (x, y).",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      element: z.string().optional().describe("Human-readable description of the target area."),
+      x: z.number().describe("X coordinate in CSS pixels."),
+      y: z.number().describe("Y coordinate in CSS pixels."),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.browserMouseMoveXy(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_mouse_click_xy",
+    title: "Click at Coordinates",
+    description: "Click the mouse at viewport coordinates (x, y). Prefer browser_click with snapshot refs when possible.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      element: z.string().optional().describe("Human-readable description of the target area."),
+      x: z.number().describe("X coordinate in CSS pixels."),
+      y: z.number().describe("Y coordinate in CSS pixels."),
+      button: z.enum(["left", "right", "middle"]).optional().describe("Mouse button (default 'left')."),
+      doubleClick: z.boolean().optional().describe("Double-click at the coordinates."),
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserMouseClickXy(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_mouse_drag_xy",
+    title: "Drag Mouse Between Coordinates",
+    description: "Drag the left mouse button from (startX, startY) to (endX, endY).",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      element: z.string().optional().describe("Human-readable description of the drag operation."),
+      startX: z.number().describe("Start X coordinate in CSS pixels."),
+      startY: z.number().describe("Start Y coordinate in CSS pixels."),
+      endX: z.number().describe("End X coordinate in CSS pixels."),
+      endY: z.number().describe("End Y coordinate in CSS pixels."),
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserMouseDragXy(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_take_screenshot",
+    title: "Take Browser Screenshot",
+    description:
+      "Capture a PNG or JPEG screenshot of the current preview viewport, the full scrollable page (fullPage: true), or a specific element by [ref=eN]. Use browser_snapshot for interactive refs.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      type: z.enum(["png", "jpeg"]).optional().describe("Image format ('png' default, or 'jpeg')."),
+      raw: z.boolean().optional().describe("Return uncompressed PNG (overrides type)."),
+      fullPage: z.boolean().optional().describe("Capture full scrollable height up to 12000px (cannot combine with ref)."),
+      element: z.string().optional().describe("Human-readable element description when capturing a specific element."),
+      ref: z.string().min(1).optional().describe("Exact target element ref from browser_snapshot to screenshot only that element."),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.browserTakeScreenshot(auth, input),
+    formatResult: (result) => {
+      const { screenshotBase64, ...meta } = result;
+      return [
+        { type: "text", text: JSON.stringify(meta, null, 2) },
+        { type: "image", data: screenshotBase64, mimeType: result.mimeType },
+      ];
+    },
+  }),
+
+  defineCommand({
+    name: "browser_console_messages",
+    title: "Get Browser Console Messages",
+    description: "Return console logs and uncaught pageErrors captured in the active preview browser tab.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      level: z
+        .enum(["error", "warning", "info", "debug"])
+        .optional()
+        .describe("Minimum severity level to return ('error', 'warning', 'info' default, or 'debug')."),
+      clear: z.boolean().optional().describe("Clear buffered console messages after returning them."),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.browserConsoleMessages(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_network_requests",
+    title: "List Browser Network Requests",
+    description:
+      "Return network requests recorded in the active preview browser tab (including HTTP failures and sandbox-blocked requests with redacted sandbox tokens).",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      includeStatic: z
+        .boolean()
+        .optional()
+        .describe("Include successful static assets (images, fonts, scripts, styles). Defaults to false (dynamic + failed/blocked only)."),
+      clear: z.boolean().optional().describe("Clear recorded network requests after returning them."),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.browserNetworkRequests(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_evaluate",
+    title: "Evaluate JavaScript in Page",
+    description:
+      "Evaluate a JavaScript function expression (`() => ...` or `(element) => ...` when ref is provided) strictly inside the sandboxed preview page frame and return its JSON result.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      function: z.string().min(1).describe("JavaScript function expression: `() => { ... }` or `(element) => { ... }` when ref is provided."),
+      element: z.string().optional().describe("Human-readable element description when ref is provided."),
+      ref: z.string().min(1).optional().describe("Optional target element ref from browser_snapshot passed as the argument."),
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserEvaluate(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_wait_for",
+    title: "Wait For Condition",
+    description: "Wait for text to appear, text to disappear, or a specified number of seconds to pass, then return an updated ARIA snapshot.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      time: z.number().min(0).max(30).optional().describe("Duration to wait in seconds (0..30)."),
+      text: z.string().min(1).optional().describe("Visible text to wait for to appear."),
+      textGone: z.string().min(1).optional().describe("Visible text to wait for to disappear."),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.browserWaitFor(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_handle_dialog",
+    title: "Configure / Handle Dialog",
+    description:
+      "Configure how the next JavaScript alert/confirm/prompt dialog on the active preview tab is handled (accept or dismiss, with optional promptText).",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      accept: z.boolean().describe("True to accept the dialog, false to dismiss it."),
+      promptText: z.string().optional().describe("Text to enter when accepting a prompt() dialog."),
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserHandleDialog(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_file_upload",
+    title: "Upload Files to File Input",
+    description: "Populate an <input type=\"file\"> referenced by [ref=eN] with base64-encoded file payloads and dispatch input/change events.",
+    requiredScopes: ["data:read"],
+    input: browserElementRef.extend({
+      files: z
+        .array(
+          z.object({
+            name: z.string().min(1).describe("Filename (e.g. 'avatar.png')."),
+            mimeType: z.string().min(1).describe("MIME type (e.g. 'image/png' or 'text/plain')."),
+            contentBase64: z.string().describe("Base64-encoded file bytes."),
+          }),
+        )
+        .min(1)
+        .max(10),
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserFileUpload(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_resize",
+    title: "Resize Preview Viewport",
+    description: "Resize the preview browser viewport (or switch device preset / colorScheme) and return an updated ARIA snapshot.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      width: z.number().int().min(240).max(1920).optional().describe("New viewport width in CSS pixels (240..1920)."),
+      height: z.number().int().min(240).max(2400).optional().describe("New viewport height in CSS pixels (240..2400)."),
+      device: z.enum(PREVIEW_DEVICE_PRESETS).optional().describe("Switch to a simulated device preset."),
+      colorScheme: z.enum(["dark", "light"]).optional().describe("Switch emulated prefers-color-scheme ('dark' or 'light')."),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.browserResize(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_tabs",
+    title: "Manage Preview Browser Tabs",
+    description: "List, open, select, or close tabs in the active preview browser session.",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      action: z.enum(["list", "new", "select", "close"]).describe("Tab operation: 'list', 'new', 'select', or 'close'."),
+      index: z.number().int().min(0).optional().describe("Zero-based tab index (required for 'select', optional for 'close')."),
+      databaseId: z.string().min(1).optional().describe("Optional target database ID when opening a new tab."),
+      route: z.string().min(1).max(2048).optional().describe("Optional database-relative route when opening a new tab."),
+      html: z.string().min(1).max(512_000).optional().describe("Optional inline HTML when opening a new tab."),
+      url: z.string().min(1).max(2048).optional().describe("Optional Flamingo site URL when opening a new tab."),
+      asRoles: browserAsRoles,
+      asUser: browserAsUser,
+    }),
+    annotations: BROWSER_ACTION,
+    run: (backend, auth, input) => backend.browserTabs(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_set_role",
+    title: "Switch Preview Role (Test As User/Role)",
+    description: [
+      "Database owner/developer only: switch the active preview tab to interact as another role (e.g. roles: ['member'], ['viewer'], ['editor'], or []) and optional simulated user identity, reloading the page with Security Rules enforced.",
+      "Pass roles: null to reset back to the real logged-in user's identity and roles.",
+    ].join(" "),
+    requiredScopes: ["data:read"],
+    input: z.object({
+      sessionId: browserSessionId,
+      roles: z
+        .array(z.string().min(1))
+        .nullable()
+        .describe("Exact roles to simulate (e.g. ['member'], ['viewer'], ['editor']), or null to reset to the logged-in user."),
+      user: PreviewRoleUserInputSchema.optional().describe("Optional simulated viewer UID, displayName, and principalType (ignored when roles is null)."),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.browserSetRole(auth, input),
+  }),
+
+  defineCommand({
+    name: "browser_close",
+    title: "Close Preview Browser",
+    description: "Close the active preview browser session and release its remote Chromium resources.",
+    requiredScopes: ["data:read"],
+    input: z.object({ sessionId: browserSessionId }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.browserClose(auth, input),
   }),
 
   defineCommand({
