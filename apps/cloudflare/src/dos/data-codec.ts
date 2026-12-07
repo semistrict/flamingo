@@ -4,11 +4,12 @@ import { envelopeKeyId, keyedHash, openValue, sealValue } from "./record-cipher.
 
 /**
  * The storage seam for every DatabaseDO column that holds document content or user-supplied text:
- * values are encoded on write and decoded on read here, and nowhere else. A database that does not
- * encrypt its data stores plaintext exactly as before (TEXT); one that does seals each value with
- * its data key's `records` subkey (a BLOB envelope, see `record-cipher.ts`). Reads dispatch per
- * row on the stored type, so plaintext rows, rows sealed under older data keys and current rows
- * coexist in one table.
+ * values are encoded on write and decoded on read here, and nowhere else. Every value is written
+ * sealed with the current data key's `records` subkey (a BLOB envelope, see `record-cipher.ts`).
+ * Reads dispatch per row on the stored type: a TEXT value is plaintext a database stored before
+ * every database encrypted its data, readable until its re-encryption (`data-encryption.ts`)
+ * rewrites it, so legacy rows, rows sealed under older data keys and current rows coexist in one
+ * table.
  */
 
 /** Columns of one table that are encrypted, and the columns identifying a row. */
@@ -47,7 +48,7 @@ export const ENCRYPTED_TABLES: readonly EncryptedTable[] = [
   { table: "_secret_requests", rowKey: ["id"], columns: ["label"] },
 ];
 
-/** Vector index entries: Float32 BLOBs, sealed into an envelope BLOB when the database encrypts. */
+/** Vector index entries: Float32 vectors, each sealed into an envelope BLOB. */
 export const ENCRYPTED_VECTORS = { table: "_vector_entries", rowKey: ["record_path", "field"], column: "vec_blob" } as const;
 
 /** The data keys values are sealed with: the current one, and any by id (made ready beforehand). */
@@ -68,17 +69,11 @@ const fromUtf8 = new TextDecoder();
 
 export class DataCodec {
   readonly #keys: SealingKeys;
-  readonly #encrypting: () => boolean;
   readonly #columns = new Map<string, ColumnCodec>();
   readonly vectors: VectorCodec;
 
-  constructor(deps: {
-    keys: SealingKeys;
-    /** Whether the database encrypts its data (new values are sealed). */
-    encrypting(): boolean;
-  }) {
-    this.#keys = deps.keys;
-    this.#encrypting = deps.encrypting;
+  constructor(keys: SealingKeys) {
+    this.#keys = keys;
     this.vectors = new VectorCodec(this);
   }
 
@@ -96,13 +91,8 @@ export class DataCodec {
     return codec;
   }
 
-  encryptingSync(): boolean {
-    return this.#encrypting();
-  }
-
-  /** Seal `plaintext` for `location` when the database encrypts its data; otherwise `null`. */
-  sealSync(location: string, plaintext: Uint8Array): ArrayBuffer | null {
-    if (!this.#encrypting()) return null;
+  /** Seal `plaintext` for `location` with the current data key. */
+  sealSync(location: string, plaintext: Uint8Array): ArrayBuffer {
     const key = this.#keys.currentSync();
     return sealValue(key.subkeyBytes("records"), key.keyId, location, plaintext).buffer;
   }
@@ -113,14 +103,14 @@ export class DataCodec {
     return openValue(key.subkeyBytes("records"), location, envelope);
   }
 
-  /** The keyed hash an encrypting database's index stores, under data key `keyId`'s `index` subkey. */
+  /** The keyed hash the index stores, under data key `keyId`'s `index` subkey. */
   indexHasher(keyId: string): IndexKeyHasher {
     const key = this.#keys.keySync(keyId).subkeyBytes("index");
     return (canonical) => keyedHash(key, canonical);
   }
 }
 
-/** One encrypted TEXT column: plaintext TEXT, or a sealed BLOB. */
+/** One encrypted column: a sealed BLOB (or legacy plaintext TEXT, read only). */
 export class ColumnCodec {
   constructor(
     private readonly codec: DataCodec,
@@ -136,10 +126,10 @@ export class ColumnCodec {
   /** The stored form of `text` in `row` (`null` stays `NULL`). */
   encodeText(row: RowKey, text: string | null | undefined): SqlStorageValue {
     if (text === null || text === undefined) return null;
-    return this.codec.sealSync(this.#location(row), utf8.encode(text)) ?? text;
+    return this.codec.sealSync(this.#location(row), utf8.encode(text));
   }
 
-  /** The text stored in `row`, whichever form it is in. */
+  /** The text stored in `row`, sealed or legacy plaintext. */
   decodeText(row: RowKey, stored: SqlStorageValue | ArrayBufferView | undefined): string | null {
     if (stored === null || stored === undefined) return null;
     if (typeof stored === "string") return stored;
@@ -157,16 +147,16 @@ export class ColumnCodec {
     return text === null ? null : (JSON.parse(text) as T);
   }
 
-  /** Whether a stored value is still plaintext (re-encrypting a database rewrites these). */
+  /** Whether a stored value is legacy plaintext (re-encrypting a database rewrites these). */
   static isPlaintext(stored: SqlStorageValue | undefined): stored is string {
     return typeof stored === "string";
   }
 }
 
 /**
- * Vector index entries (`_vector_entries.vec_blob`). A plaintext vector is a BLOB too, of exactly
- * `dimensions * 4` bytes; an envelope is always longer (header, nonce and tag), so the length tells
- * the two forms apart.
+ * Vector index entries (`_vector_entries.vec_blob`), each sealed. A database stored plaintext
+ * vectors before every database encrypted its data; those were deleted, with the rest of its
+ * index, in the transaction that made it start encrypting, so every entry is an envelope.
  */
 export class VectorCodec {
   constructor(private readonly codec: DataCodec) {}
@@ -175,16 +165,15 @@ export class VectorCodec {
     return `${ENCRYPTED_VECTORS.table}\u0000${ENCRYPTED_VECTORS.column}\u0000${recordPath}\u0000${field}`;
   }
 
-  encode(recordPath: string, field: string, vector: Uint8Array): Uint8Array | ArrayBuffer {
-    return this.codec.sealSync(this.#location(recordPath, field), vector) ?? vector;
+  encode(recordPath: string, field: string, vector: Uint8Array): ArrayBuffer {
+    return this.codec.sealSync(this.#location(recordPath, field), vector);
   }
 
   decode(recordPath: string, field: string, stored: ArrayBuffer | ArrayBufferView, dimensions: number): Uint8Array {
-    const bytes = bytesOf(stored);
-    if (bytes.byteLength === dimensions * 4) return bytes;
-    if (bytes.byteLength < dimensions * 4) {
-      throw new FlamingoError("INTERNAL_ERROR", `Vector entry '${recordPath}' (${field}) is truncated.`, { retryable: false });
+    const vector = this.codec.openSync(this.#location(recordPath, field), bytesOf(stored));
+    if (vector.byteLength !== dimensions * 4) {
+      throw new FlamingoError("INTERNAL_ERROR", `Vector entry '${recordPath}' (${field}) does not have ${dimensions} dimensions.`, { retryable: false });
     }
-    return this.codec.openSync(this.#location(recordPath, field), bytes);
+    return vector;
   }
 }

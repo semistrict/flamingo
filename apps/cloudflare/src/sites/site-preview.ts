@@ -14,8 +14,6 @@ import { previewPage, type PreviewBrowserLauncher } from "./preview.ts";
 const SITE_PREVIEW_WIDTH = 1280;
 const SITE_PREVIEW_HEIGHT = 800;
 const SITE_PREVIEW_WAIT_MS = 500;
-/** How a plain database's preview is cached (an encrypting database's is revalidated on every use). */
-const PLAIN_CACHE_CONTROL = "private, max-age=300, stale-while-revalidate=3600";
 
 /** Deduplicate concurrent Chromium renders for the same database + version within one isolate. */
 const inflightRenders = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
@@ -52,8 +50,8 @@ function pngResponse(
  * screenshot exists for the current site revision + org theme version.
  *
  * The screenshot is the database's content: the database names where it is stored and the key it
- * is stored under (a database that encrypts its data stores it under a customer key, and never
- * serves one stored without), and refuses both once its key is revoked.
+ * is stored under (always a customer key; a legacy preview stored without one is never served),
+ * and refuses both once its key is revoked.
  */
 export async function renderOrServeSitePreview(input: {
   env: Env;
@@ -72,8 +70,8 @@ export async function renderOrServeSitePreview(input: {
     throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' does not have a hosted site.`);
   }
   const dbStub = env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
-  // A database that encrypts its data does not tell the organization a route derived from its
-  // pages: ask the database itself (the route is used here, never stored).
+  // A database does not tell the organization a route derived from its pages (other than `/`):
+  // ask the database itself (the route is used here, never stored).
   const siteRoute = state.siteRoute ?? (await dbStub.siteEntryRoute());
   if (!siteRoute) {
     throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' does not have a hosted site.`);
@@ -91,7 +89,7 @@ export async function renderOrServeSitePreview(input: {
     throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' does not have a matching site page.`);
   }
 
-  const cacheControl = contentCacheControl(resolved.encryptsData, PLAIN_CACHE_CONTROL);
+  const cacheControl = contentCacheControl();
   const expectedVersion = state.expectedPreviewVersion ?? `v0-t${state.orgThemeVersion}`;
   const etag = `"${expectedVersion}"`;
 
@@ -154,7 +152,7 @@ export async function renderOrServeSitePreview(input: {
             launcher,
           );
           const pngBytes = base64ToBytes(result.screenshotBase64);
-          // Where and under which key, asked right before writing (the database may have started encrypting).
+          // Where and under which key, asked right before writing (its current data key).
           const target = await dbStub.sitePreviewObject();
           await store.put(target.ref, pngBytes, { contentType: "image/png" });
           await orgStub.setDatabaseSitePreview({
@@ -163,13 +161,6 @@ export async function renderOrServeSitePreview(input: {
             keyId: target.keyId,
             previewVersion: expectedVersion,
           });
-          // Written without a key, the database may have started encrypting meanwhile, and already
-          // dropped the plaintext preview it had: if so, this one goes too (it would never be served).
-          // Asked after recording it, so either this sees the database encrypting or its drop sees it.
-          if (target.keyId === null) {
-            const servable = await dbStub.storedSitePreviewObject({ objectKey: target.ref.objectKey, keyId: null });
-            if (!servable) await orgStub.dropPlaintextSitePreview(databaseId);
-          }
           return pngBytes;
         } finally {
           if (inflightRenders.get(inflightKey) === renderPromise) {

@@ -6,8 +6,7 @@ import type { RecordStore, StoredRecord } from "./record-store.ts";
  * them when they cannot.
  *
  * Entries are current when `_meta.index_format` equals the format the database expects (its
- * index format version, and for a database that encrypts its data, keyed hashes under its current
- * data key) and the full-text entries were built for the full-text settings in force
+ * index format version, and keyed hashes under its current data key) and the full-text entries were built for the full-text settings in force
  * (`_meta.fulltext_index`). No query uses stale entries. A rebuild goes through the records in
  * path order, a bounded batch per transaction, behind a durable cursor (`_meta.index_rebuild`),
  * so a large database never needs one transaction over everything, and the entries are marked
@@ -20,11 +19,10 @@ import type { RecordStore, StoredRecord } from "./record-store.ts";
  * which deletes every entry, one statement per table whatever the database's size, and marks the
  * index stale. So at every moment after such a transaction commits, the index holds nothing but
  * entries written under the settings now in force: by writes, and by the rebuild, which writes
- * back what those settings index, batch by batch, without needing anything to be left over. In a
- * database that encrypts its data this is what keeps the full-text index, which stores text
- * unencrypted, to the text of fields allowlisted (`unencrypted: true`) for the document it came
- * from under the rules now in force, even while the rebuild cannot run (e.g. the key is
- * unavailable). The price is that searches answer `INDEX_REBUILDING`, and equality lookups scan,
+ * back what those settings index, batch by batch, without needing anything to be left over. This
+ * is what keeps the full-text index, which stores text unencrypted, to the text of fields
+ * allowlisted (`unencrypted: true`) for the document it came from under the rules now in force,
+ * even while the rebuild cannot run (e.g. the key is unavailable). The price is that searches answer `INDEX_REBUILDING`, and equality lookups scan,
  * until the rebuild completes.
  */
 

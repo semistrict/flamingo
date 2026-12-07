@@ -1,26 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { FlamingoError, type FullTextFieldsSpec } from "@flamingo/protocol";
 import {
-  activeFullTextFields,
-  assertEncryptedFullTextSearch,
-  fullTextEncryptionDiagnostics,
+  assertFullTextSearchable,
   fullTextEncryptionReport,
-  fullTextIndexSettings,
+  fullTextMarkerDiagnostics,
+  markFullTextFieldsUnencrypted,
   prepareRulesBundle,
   type QueryScope,
 } from "./index.ts";
 
 const specs: FullTextFieldsSpec[] = [
   { match: "orders/{orderId}", fields: ["note"], unencrypted: true },
-  { match: "orders/{orderId}", fields: ["body"] },
-  { match: "tickets/{ticketId}", fields: ["note"] },
+  { match: "tickets/{ticketId}", fields: ["body", "title"], unencrypted: true },
 ];
 const collection = (collectionPath: string): QueryScope => ({ kind: "collection", collectionPath });
 
 /** The error a search raises, or `null`. */
 function refusal(scope: QueryScope, fields?: string[]) {
   try {
-    assertEncryptedFullTextSearch(specs, scope, fields);
+    assertFullTextSearchable(specs, scope, fields);
     return null;
   } catch (err) {
     expect(err).toBeInstanceOf(FlamingoError);
@@ -29,47 +27,85 @@ function refusal(scope: QueryScope, fields?: string[]) {
   }
 }
 
-describe("full-text search in a database that encrypts its data", () => {
-  it("indexes every entry of a plain database, and only marked ones of an encrypting one", () => {
-    expect(activeFullTextFields(specs, false)).toEqual(specs);
-    expect(activeFullTextFields(specs, true)).toEqual([specs[0]]);
-    // The marker itself changes nothing the index holds.
-    expect(fullTextIndexSettings(specs, false)).toEqual(fullTextIndexSettings(specs.map(({ unencrypted: _, ...s }) => s), false));
-    expect(fullTextIndexSettings(specs, true)).toEqual([{ match: "orders/{orderId}", fields: ["note"] }]);
-  });
-
-  it("stores `unencrypted: false` as no marker", () => {
-    const prepared = prepareRulesBundle({ rules: "", fullTextFields: [{ match: "a/{id}", fields: ["x"], unencrypted: false }] });
-    expect(prepared.ok && prepared.bundle.fullTextFields).toEqual([{ match: "a/{id}", fields: ["x"] }]);
-  });
-
-  it("reports the allowlisted and inactive entries, and refuses unmarked ones at plan/apply", () => {
-    expect(fullTextEncryptionReport(specs, false)).toBeUndefined();
-    expect(fullTextEncryptionReport([], true)).toBeUndefined();
-    expect(fullTextEncryptionReport(specs, true)).toMatchObject({
-      unencrypted: [{ index: 0, match: "orders/{orderId}", fields: ["note"] }],
-      inactive: [{ index: 1 }, { index: 2 }],
-      notice: expect.stringContaining("orders/{orderId} (note)"),
+describe("full-text entries", () => {
+  it("refuses every entry without `unencrypted: true`, saying exactly what to add", () => {
+    const prepared = prepareRulesBundle({
+      rules: "",
+      fullTextFields: [
+        { match: "a/{id}", fields: ["x"], unencrypted: true },
+        { match: "b/{id}", fields: ["y", "z"] },
+        { match: "c/{id}", fields: ["w"], unencrypted: false },
+      ],
     });
-    expect(fullTextEncryptionDiagnostics(specs).map((d) => d.message.split(" ")[0])).toEqual(["fullTextFields.1", "fullTextFields.2"]);
-    expect(fullTextEncryptionDiagnostics([specs[0]!])).toEqual([]);
+    expect(prepared.ok).toBe(false);
+    const messages = prepared.ok ? [] : prepared.diagnostics.map((d) => d.message);
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toMatch(/^fullTextFields\.1 \('b\/\{id\}'\): .*Add "unencrypted": true to this entry to store 'y', 'z' unencrypted for search, or remove the entry\.$/);
+    expect(messages[1]).toMatch(/^fullTextFields\.2 /);
+    expect(fullTextMarkerDiagnostics(specs)).toEqual([]);
+    // Messages for entries outside a database name where they come from.
+    expect(fullTextMarkerDiagnostics([{ match: "b/{id}", fields: ["y"] }], "flamingo.jsonc fullTextFields")[0]!.message).toMatch(
+      /^flamingo\.jsonc fullTextFields\.0 /,
+    );
   });
 
-  it("serves searches the allowlisted entries answer completely, and refuses the rest with a hint", () => {
+  it("stores every accepted entry with its marker", () => {
+    const prepared = prepareRulesBundle({ rules: "", fullTextFields: specs });
+    expect(prepared.ok && prepared.bundle.fullTextFields).toEqual(specs);
+  });
+
+  it("marks the entries of a bundle stored before every database encrypted, keeping everything else", () => {
+    const stored = {
+      rules: "rules_version = '1';",
+      indexedFields: [{ match: "a/{id}", fields: ["k"] }],
+      fullTextFields: [{ match: "a/{id}", fields: ["x"] }, { match: "b/{id}", fields: ["y"], unencrypted: true }, { match: "c/{id}", fields: ["z"], unencrypted: false }],
+    };
+    const { bundle, marked } = markFullTextFieldsUnencrypted(stored);
+    expect(marked).toEqual([
+      { index: 0, match: "a/{id}", fields: ["x"] },
+      { index: 2, match: "c/{id}", fields: ["z"] },
+    ]);
+    expect(bundle).toEqual({
+      ...stored,
+      fullTextFields: [
+        { match: "a/{id}", fields: ["x"], unencrypted: true },
+        { match: "b/{id}", fields: ["y"], unencrypted: true },
+        { match: "c/{id}", fields: ["z"], unencrypted: true },
+      ],
+    });
+    // Nothing to mark: the very same bundle.
+    expect(markFullTextFieldsUnencrypted(bundle)).toEqual({ bundle, marked: [] });
+    expect(markFullTextFieldsUnencrypted({ rules: "" })).toEqual({ bundle: { rules: "" }, marked: [] });
+  });
+
+  it("reports the fields stored unencrypted, and what Flamingo changed when the database started encrypting", () => {
+    expect(fullTextEncryptionReport([])).toBeUndefined();
+    expect(fullTextEncryptionReport(specs)).toEqual({
+      unencrypted: [
+        { index: 0, match: "orders/{orderId}", fields: ["note"] },
+        { index: 1, match: "tickets/{ticketId}", fields: ["body", "title"] },
+      ],
+      notice: expect.stringContaining("orders/{orderId} (note); tickets/{ticketId} (body, title)"),
+    });
+    const marked = [{ index: 1, match: "tickets/{ticketId}", fields: ["body", "title"] }];
+    expect(fullTextEncryptionReport(specs, { marked })).toMatchObject({ marked, notice: expect.stringContaining("Flamingo added `unencrypted: true` to fullTextFields.1") });
+    const removed = [{ index: 0, match: "drafts/{id}", fields: ["text"] }];
+    expect(fullTextEncryptionReport([], { removed })).toMatchObject({
+      unencrypted: [],
+      removed,
+      notice: expect.stringContaining("Flamingo removed full-text entries without `unencrypted: true` that this database ignored"),
+    });
+  });
+
+  it("serves searches the entries answer, and refuses the rest with a hint", () => {
+    expect(refusal(collection("orders"))).toBeNull();
     expect(refusal(collection("orders"), ["note"])).toBeNull();
-    // Without fields, every entry reaching the scope is needed, inactive ones included.
-    expect(refusal(collection("orders"))).toMatchObject({
+    expect(refusal({ kind: "group", collectionId: "tickets" }, ["title"])).toBeNull();
+    expect(refusal(collection("orders"), ["title"])).toMatchObject({
       code: "INVALID_QUERY",
-      details: { inactiveFullTextFields: [{ index: 1 }], allowlistedFields: ["note"] },
-      hint: expect.stringContaining("`unencrypted: true` on fullTextFields.1"),
+      details: { fields: ["title"], allowlistedFields: ["note"] },
+      hint: expect.stringContaining("unencrypted: true"),
     });
-    expect(refusal(collection("orders"), ["body"])).toMatchObject({ details: { inactiveFullTextFields: [{ index: 1 }] } });
-    expect(refusal(collection("tickets"), ["note"])).toMatchObject({ details: { inactiveFullTextFields: [{ index: 2 }] } });
-    // A collection group reaches both the allowlisted and the inactive `note` entries.
-    expect(refusal({ kind: "group", collectionId: "tickets" }, ["note"])).toMatchObject({
-      details: { inactiveFullTextFields: [{ index: 2 }] },
-    });
-    expect(refusal(collection("orders"), ["title"])).toMatchObject({ details: { fields: ["title"], allowlistedFields: ["note"] } });
     expect(refusal(collection("users"))).toMatchObject({ details: { allowlistedFields: [] }, hint: expect.stringContaining("unencrypted: true") });
   });
 });

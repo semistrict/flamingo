@@ -100,7 +100,6 @@ export class DatabaseKeyring {
   readonly #org: (scope: KeyScope) => OrgKeyAccess;
   readonly #scope: () => KeyScope;
   readonly #masterSecret: string | undefined;
-  readonly #onKeyStoredSync: (provider: KeyProviderId) => void;
   readonly #loaded = new Map<string, LoadedKey>();
   readonly #loading = new Map<string, Promise<DataKey>>();
   /** Why the last attempt to confirm access to a key failed (cleared when one succeeds). */
@@ -116,18 +115,12 @@ export class DatabaseKeyring {
     scope(): KeyScope;
     /** `SECRETS_KEY`, for values sealed with the {@link LEGACY_KEY_ID} key. */
     masterSecret: string | undefined;
-    /**
-     * Called inside the transaction that stores a data key wrapped by `provider`: when the key is
-     * created, and each time it is rewrapped by another provider.
-     */
-    onKeyStoredSync?(provider: KeyProviderId): void;
   }) {
     this.#sql = deps.sql;
     this.#transactionSync = deps.transactionSync;
     this.#org = deps.org;
     this.#scope = deps.scope;
     this.#masterSecret = deps.masterSecret;
-    this.#onKeyStoredSync = deps.onKeyStoredSync ?? (() => undefined);
   }
 
   /* ----------------------------- Async: getting keys ready ----------------------------- */
@@ -186,7 +179,6 @@ export class DatabaseKeyring {
         generated.wrapped,
         new Date().toISOString(),
       );
-      this.#onKeyStoredSync(generated.provider);
       return keyId;
     });
     if (stored !== keyId) return this.#key(stored, scope);
@@ -345,19 +337,15 @@ export class DatabaseKeyring {
 
   /** Store a key wrapped by another provider, if it is still wrapped as `expected`. */
   replaceWrappedSync(input: { keyId: string; expected: string; next: WrappedDataKey }): boolean {
-    const changed = this.#transactionSync(() => {
-      const written = this.#sql.exec(
-        "UPDATE _keys SET provider = ?, key_ref = ?, wrapped = ?, rewrapped_at = ? WHERE key_id = ? AND wrapped = ?",
-        input.next.provider,
-        input.next.keyRef,
-        input.next.wrapped,
-        new Date().toISOString(),
-        input.keyId,
-        input.expected,
-      ).rowsWritten;
-      if (written > 0) this.#onKeyStoredSync(input.next.provider);
-      return written;
-    });
+    const changed = this.#sql.exec(
+      "UPDATE _keys SET provider = ?, key_ref = ?, wrapped = ?, rewrapped_at = ? WHERE key_id = ? AND wrapped = ?",
+      input.next.provider,
+      input.next.keyRef,
+      input.next.wrapped,
+      new Date().toISOString(),
+      input.keyId,
+      input.expected,
+    ).rowsWritten;
     const loaded = this.#loaded.get(input.keyId);
     if (changed > 0 && loaded) {
       // The next entry confirms access through the new provider; calls already running keep the key.

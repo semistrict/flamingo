@@ -893,8 +893,8 @@ export class OrgDO extends DurableObject<Env> {
   }
 
   /**
-   * Delete a database's site preview if it is stored without a customer key (the database now
-   * encrypts its data; the preview is rendered again, encrypted, when next shown).
+   * Delete a database's legacy site preview, stored without a customer key before every database
+   * encrypted its data (it is rendered again, encrypted, when next shown).
    */
   async dropPlaintextSitePreview(databaseId: string): Promise<void> {
     const row = this.ctx.storage.sql

@@ -14,15 +14,14 @@ import {
   ORIGIN,
   rejection,
   setupOrg,
-  turnOnCustomerKey,
   useFakeAws,
   type DbStub,
 } from "./encryption-helpers.ts";
+import { storeAsLegacy, wakeUnderNewCode } from "./legacy-storage.ts";
 
 /**
- * Multipart uploads through the Worker: a file larger than one part, in a database whose uploads go
- * through the Worker (one that encrypts its data, or any database here: the tests configure no
- * presigning credentials), is uploaded in parts.
+ * Multipart uploads through the Worker: a file larger than one part is uploaded in parts, every
+ * part under the key of the object it assembles.
  *
  * Parts are 5 MiB here (the storage's minimum part size) instead of 32 MiB, set on each database
  * object ({@link useSmallParts}). The local R2 simulator ignores customer keys, so `useFakeSsec`
@@ -146,12 +145,9 @@ function partToken(org: Org, databaseId: string, fields: { asset: string; upload
 }
 
 describe("multipart upload through the Worker", () => {
-  it.each([
-    ["an encrypting database", true],
-    ["a plain database without presigning credentials", false],
-  ])("uploads a file larger than one part in parts, in %s", async (_, encrypting) => {
+  it("uploads a file larger than one part in parts", async () => {
     {
-      const org = encrypting ? await encryptingOrg("mp-enc") : await setupOrg("mp-plain");
+      const org = await setupOrg("mp");
       const { dbStub } = await database(org, "mp");
       const bytes = threePartFile();
 
@@ -199,16 +195,10 @@ describe("multipart upload through the Worker", () => {
       expect(upload.state).toBe("completed");
       const sentKeys = fakeSsec.parts.filter((p) => p.uploadId === storageId).map((p) => p.key);
       expect(sentKeys).toHaveLength(4);
-      if (encrypting) {
-        expect(row.object_key_id).not.toBeNull();
-        // Every part went with the object's key, and the object cannot be read without it.
-        expect(new Set(sentKeys)).toEqual(new Set([fakeSsec.keys.get(row.object_key)]));
-        expect(await rawRead(row.object_key)).toEqual({ error: expect.stringContaining("customer-supplied key") });
-      } else {
-        expect(row.object_key_id).toBeNull();
-        expect(new Set(sentKeys)).toEqual(new Set([null]));
-        expect(await rawRead(row.object_key)).toEqual({ sha256: await digest(bytes) });
-      }
+      expect(row.object_key_id).not.toBeNull();
+      // Every part went with the object's key, and the object cannot be read without it.
+      expect(new Set(sentKeys)).toEqual(new Set([fakeSsec.keys.get(row.object_key)]));
+      expect(await rawRead(row.object_key)).toEqual({ error: expect.stringContaining("customer-supplied key") });
     }
   });
 
@@ -285,20 +275,22 @@ describe("multipart upload through the Worker", () => {
     expect(await digest(await SELF.fetch(await downloadUrl(dbStub, org.owner, "files/f")))).toBe(await digest(bytes));
   });
 
-  it("fails an upload cleanly when its database starts encrypting meanwhile, leaving nothing in storage", async () => {
+  it("fails an upload cleanly when its database, which stored plaintext, starts encrypting meanwhile, leaving nothing in storage", async () => {
     const org = await setupOrg("mp-moved");
     const { databaseId, dbStub } = await database(org, "moved");
     const bytes = threePartFile();
     const idle = await multipartIntent(dbStub, org.owner, bytes, "idle.bin");
     const racing = await multipartIntent(dbStub, org.owner, bytes, "racing.bin");
     const completing = await multipartIntent(dbStub, org.owner, bytes, "completing.bin");
+    // Uploads the previous version began, under the files' plaintext names.
+    await storeAsLegacy(dbStub);
     const before = new Map<string, string>();
     for (const intent of [idle, racing, completing]) {
       before.set(intent.assetId, (await assetRow(dbStub, intent.assetId))!.object_key);
       expect((await putPart(intent, bytes, 1)).status).toBe(200);
     }
     for (const n of [2, 3]) expect((await putPart(completing, bytes, n)).status).toBe(200);
-    await turnOnCustomerKey(org);
+    await wakeUnderNewCode(dbStub);
 
     // The migration runs while a part streams in, and while storage assembles the parts. Storage
     // calls run in the request's context, so they reach the database through a stub made there.
@@ -404,11 +396,8 @@ describe("multipart upload through the Worker", () => {
     expect(await bucketKeys(org)).toEqual([]);
   });
 
-  it.each([
-    ["an encrypting database", true],
-    ["a plain database", false],
-  ])("recovers a completion interrupted after storage assembled the object, in %s: a retry completes it, an abort leaves nothing", async (_, encrypting) => {
-    const org = encrypting ? await encryptingOrg("mp-interrupted-enc") : await setupOrg("mp-interrupted");
+  it("recovers a completion interrupted after storage assembled the object: a retry completes it, an abort leaves nothing", async () => {
+    const org = await setupOrg("mp-interrupted");
     const { dbStub } = await database(org, "interrupted");
     const bytes = threePartFile();
     const retried = await multipartIntent(dbStub, org.owner, bytes, "retried.bin");
@@ -615,8 +604,9 @@ describe("multipart upload through the Worker", () => {
     expect(await digest(await SELF.fetch(await downloadUrl(dbStub, org.owner, "files/f")))).toBe(await digest(bytes));
   });
 
-  it(`takes files up to ${MAX_ASSET_BYTES} bytes in every database, and refuses larger ones`, async () => {
-    for (const org of [await encryptingOrg("mp-size-enc"), await setupOrg("mp-size-plain")]) {
+  it(`takes files up to ${MAX_ASSET_BYTES} bytes, and refuses larger ones`, async () => {
+    {
+      const org = await setupOrg("mp-size");
       const { dbStub } = await org.createDatabase("size");
       const intent = (size: number) => dbStub.createAssetIntent(org.owner, { filename: "f.bin", mimeType: "application/octet-stream", sizeBytes: size });
       // 32 MiB parts: the largest file is 160 of them.

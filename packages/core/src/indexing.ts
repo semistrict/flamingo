@@ -27,37 +27,35 @@ export const INDEX_FORMAT_VERSION = 3;
 /** A query value an equality index can look up. */
 export type IndexScalar = string | number | boolean;
 
-/** How one indexed value is stored in a plain database: 1 = number/timestamp, 2 = string/ref, 3 = boolean (0/1 in `valNum`). */
-export interface PlainIndexKey {
+/**
+ * A value's plain key, before hashing: 1 = number/timestamp, 2 = string/ref, 3 = boolean (0/1 in
+ * `valNum`). Never stored: it is what the keyed hash covers.
+ */
+interface PlainIndexKey {
   valType: 1 | 2 | 3;
   valNum: number | null;
   valText: string | null;
 }
 
-/** `valType` of an entry holding a keyed hash of its field and value instead of the value. */
+/** `valType` of every stored index entry: a keyed hash of its field and value instead of the value. */
 export const HASHED_INDEX_VALUE_TYPE = 0;
 
-/** How one indexed value is stored in a database that encrypts its data: a keyed hash in `valText`. */
-export interface HashedIndexKey {
+/** How one indexed value is stored: a keyed hash in `valText`, so no value reaches the index. */
+export interface IndexKey {
   valType: typeof HASHED_INDEX_VALUE_TYPE;
   valNum: null;
   valText: string;
 }
 
-export type IndexKey = PlainIndexKey | HashedIndexKey;
-
 /**
  * Turns the canonical form of an index entry (field, value type and normalised value) into the
- * keyed hash an encrypting database stores, so no value reaches its index. Injected by the
- * runtime (this module stays synchronous and runtime-agnostic); deterministic for one index.
+ * keyed hash the index stores, so no value reaches it. Injected by the runtime (this module stays
+ * synchronous and runtime-agnostic); deterministic for one index.
  */
 export type IndexKeyHasher = (canonical: string) => string;
 
-export interface IndexEntry {
+export interface IndexEntry extends IndexKey {
   field: string;
-  valType: IndexKey["valType"];
-  valNum: number | null;
-  valText: string | null;
 }
 
 /** The plain key of a value, or `null` when it is not indexable. */
@@ -75,14 +73,14 @@ function canonicalIndexKey(field: string, key: PlainIndexKey): string {
 }
 
 /**
- * The stored key of `field`'s value, or `null` when it is not indexable. The single conversion
- * from a value to index columns, used both to write entries and to look them up, and consistent
- * with query equality: values equal under `where` always map to the same key. With a `hasher`
- * (an encrypting database) the key is a keyed hash of the field and the plain key.
+ * The stored key of `field`'s value (a keyed hash of the field and the plain key), or `null` when
+ * it is not indexable. The single conversion from a value to index columns, used both to write
+ * entries and to look them up, and consistent with query equality: values equal under `where`
+ * always map to the same key.
  */
-export function indexKeyFor(field: string, value: unknown, hasher: IndexKeyHasher | null = null): IndexKey | null {
+export function indexKeyFor(field: string, value: unknown, hasher: IndexKeyHasher): IndexKey | null {
   const plain = plainIndexKey(value);
-  if (!plain || !hasher) return plain;
+  if (!plain) return null;
   return { valType: HASHED_INDEX_VALUE_TYPE, valNum: null, valText: hasher(canonicalIndexKey(field, plain)) };
 }
 
@@ -90,7 +88,7 @@ export function indexKeyFor(field: string, value: unknown, hasher: IndexKeyHashe
 export function extractIndexEntries(
   data: Record<string, unknown>,
   fields: readonly string[],
-  hasher: IndexKeyHasher | null = null,
+  hasher: IndexKeyHasher,
 ): IndexEntry[] {
   const entries: IndexEntry[] = [];
   const seen = new Set<string>();
@@ -99,9 +97,8 @@ export function extractIndexEntries(
     for (const item of Array.isArray(value) ? value : [value]) {
       const key = indexKeyFor(field, item, hasher);
       if (!key) continue;
-      const id = JSON.stringify([field, key.valType, key.valNum, key.valText]);
-      if (seen.has(id)) continue;
-      seen.add(id);
+      if (seen.has(key.valText)) continue;
+      seen.add(key.valText);
       entries.push({ field, ...key });
     }
   }
@@ -260,13 +257,13 @@ export interface IndexPlan {
 /**
  * Plan a query's narrowing. Equality on `id` in a single collection is a point read; equality on
  * a field indexed throughout the scope is an index lookup (a superset: `where` still filters).
- * `hasher`: the one the index's entries were written with (`null` for a plain index).
+ * `hasher`: the one the index's entries were written with.
  */
 export function planIndexLookup(
   scope: QueryScope,
   where: QueryWhere | undefined,
   settings: { indexedFields: readonly IndexedFieldsSpec[]; vectorFields: readonly VectorFieldsSpec[] },
-  hasher: IndexKeyHasher | null = null,
+  hasher: IndexKeyHasher,
 ): IndexPlan {
   const equalities = conjunctiveEqualities(where);
   const indexableFields = fieldsIndexedThroughout(settings.indexedFields, scope);

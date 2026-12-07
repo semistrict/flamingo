@@ -22,6 +22,7 @@ import {
   advanceKeyringClock,
   customerKey,
   drainAlarms,
+  dueTasks,
   encryptingOrg,
   installSecretApi,
   interceptDataKeys,
@@ -459,16 +460,12 @@ describe("encryption keys", () => {
     // The fan-out runs from the organization's alarm.
     await runRewraps(org.orgStub);
     expect(await keyRows(dbStub)).toEqual([{ ...platformKey, provider: "aws-kms", key_ref: keyArn }]);
-    // Now under a customer-managed key, the database re-encrypts the data it already held.
-    expect((await org.mcp("org_encryption_get")).body).toMatchObject({
-      status: "encrypting",
-      rewrap: { pending: [] },
-      dataEncryption: { pending: [{ databaseId, remainingRows: expect.any(Number), lastError: null }] },
-    });
+    // Its data was encrypted all along, under that data key: a rewrap is all it takes, nothing is re-encrypted.
+    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", rewrap: { pending: [] }, dataEncryption: { pending: [] } });
+    expect(await dueTasks(dbStub)).not.toContain("encrypt_data");
     // The same data key, now unwrapped through the customer's key.
     fakeAws.calls.length = 0;
-    await drainAlarms(dbStub);
-    expect((await org.mcp("org_encryption_get")).body).toMatchObject({ status: "active", rewrap: { pending: [] }, dataEncryption: { pending: [] } });
+    await advanceKeyringClock(dbStub, KEY_REVALIDATE_MS + 1);
     expect(await readSecret(dbStub, org.owner)).toBe(SECRET);
     expect(fakeAws.calls.map((c) => c.operation)).toContain("kms:Decrypt");
 

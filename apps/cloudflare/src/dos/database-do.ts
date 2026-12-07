@@ -40,7 +40,7 @@ import {
   type DatabaseRulesBundle,
   type DatabaseSummary,
   type FullTextEncryptionReport,
-  type FullTextFieldsSpec,
+  type FullTextFieldsEntry,
   type DbRefMarker,
   type EditRecordAssetInput,
   type EditRecordAssetResult,
@@ -117,7 +117,6 @@ import {
   extractAssetIds,
   extractFullTextValue,
   extractIndexEntries,
-  HASHED_INDEX_VALUE_TYPE,
   INDEX_FORMAT_VERSION,
   type IndexKeyHasher,
   type IndexLookup,
@@ -154,12 +153,9 @@ import {
   sha256Hex,
   sortRecords,
   fullTextFieldsFor,
-  activeFullTextFields,
-  assertEncryptedFullTextSearch,
-  FULL_TEXT_ENCRYPTION_RULES_HINT,
-  fullTextEncryptionDiagnostics,
+  assertFullTextSearchable,
   fullTextEncryptionReport,
-  fullTextIndexSettings,
+  markFullTextFieldsUnencrypted,
   indexedFieldsFor,
   vectorFieldsFor,
   verifySealedIdentity,
@@ -180,7 +176,7 @@ import { addMissingColumns } from "./sql-schema.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
 import { DataCodec, type ColumnCodec } from "./data-codec.ts";
-import { DataEncryption, type CheckpointEncryption, type DataEncryptionStatus } from "./data-encryption.ts";
+import { DataEncryption, type CheckpointEncryption } from "./data-encryption.ts";
 import {
   DatabaseObjects,
   OBJECT_COLUMN_MIGRATIONS,
@@ -188,7 +184,7 @@ import {
   type AssetObjectRow,
   type NewObject,
 } from "./database-objects.ts";
-import { contentCacheControl, PLAIN_DOWNLOAD_CACHE_CONTROL } from "../content-cache.ts";
+import { contentCacheControl } from "../content-cache.ts";
 import { notAwaitingUploadError, uploadTargetMovedError, type AssetTarget } from "../asset-urls.ts";
 import { UPLOAD_TABLES_SQL, type UploadTarget } from "./asset-uploads.ts";
 import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow, type StoredRecord } from "./record-store.ts";
@@ -290,7 +286,7 @@ interface QueryPage {
   indexUsed: string;
 }
 
-/** What a checkpoint stores (one value, sealed when the database encrypts its data). */
+/** What a checkpoint stores (one value, sealed like all content). */
 interface CheckpointSnapshot {
   /** Plaintext bodies, whatever form they were stored in. */
   records: PlainRecordRow[];
@@ -321,10 +317,8 @@ export interface ResolvedSitePage {
   route: string;
   databaseName: string;
   contentType: string;
-  /** As the page asks, unless the database encrypts its data (see `contentCacheControl`). */
+  /** Revalidated on every use, or not stored where the page asks (see `contentCacheControl`). */
   cacheControl: string;
-  /** Whether the database encrypts its data (its other responses are cached accordingly). */
-  encryptsData: boolean;
   /** Changes whenever the page's content can (a hash of its document's data). */
   etag: string;
   hideChrome?: boolean;
@@ -351,8 +345,8 @@ export interface DatabaseInspectorOverview {
     quotaOpsRemaining: number;
     hasSite: boolean;
     siteRoute: string | null;
-    /** Whether the database encrypts its data with its organization's key. */
-    encryptsData: boolean;
+    /** Whether the organization's own KMS key wraps the database's data key (not Flamingo's platform key). */
+    customerManagedKey: boolean;
   };
   isDeveloper: boolean;
   agents: DatabaseAgentInfo[];
@@ -411,6 +405,18 @@ const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 const ASSET_GC_BATCH = 500;
 /** Set once `_assets.sha256` holds only hashes Flamingo computed (`forgetDeclaredHashesSync`). */
 const ASSET_HASHES_COMPUTED_META = "asset_sha256_computed_only";
+/** `"1"` once every full-text entry of the database's rules is marked `unencrypted: true` (see `upgradeStorageSync`). */
+const FULL_TEXT_MARKERS_META = "fulltext_markers";
+/** What Flamingo changed in the rules' full-text entries when it made them explicit (JSON {@link FullTextUpgrade}), until rules are next applied. */
+const FULL_TEXT_UPGRADE_META = "fulltext_upgrade";
+
+/** Full-text entries Flamingo marked `unencrypted: true`, or removed as inactive, in a database's stored rules. */
+type FullTextUpgrade = { marked?: FullTextFieldsEntry[]; removed?: FullTextFieldsEntry[] };
+
+/** What the full-text index holds for a bundle's settings, comparable across bundles (every entry is marked). */
+function fullTextIndexSettings(bundle: PreparedRulesBundle): Array<{ match: string; fields: string[] }> {
+  return bundle.fullTextFields.map(({ match, fields }) => ({ match, fields }));
+}
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
 /** Usage events sent to the organization per flush (a full flush continues at once). */
 const USAGE_FLUSH_BATCH = 500;
@@ -439,12 +445,6 @@ interface SubRateState {
 const UNLOGGED_METHODS = new Set(["queryLogs", "watchLogs", "recordPageLogs", "recordApiFailure"]);
 /** Methods serving outside API calls (`flamingo:apis`): their failures are logged as `api`. */
 const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "storeApiConnection", "disconnectApi"]);
-/**
- * Entries that run without the database's data keys (they read and write nothing encrypted), so
- * moving keys between providers, deleting a database and copy bookkeeping keep working while the
- * organization's key provider refuses or cannot be reached. `initialize` creates the first key
- * itself, and a retry of it answers without any key.
- */
 /** What a rollback did; `restart`: a restore is armed, and happens when the object restarts. */
 export interface RollbackResult {
   restored: true;
@@ -457,12 +457,18 @@ export interface RollbackResult {
 /** The kinds of scheduled task (what each does: `DatabaseDO.TASK_KINDS`). */
 type TaskKind = "usage_flush" | "idempotency_gc" | "asset_gc" | "reindex" | "encrypt_data" | "reseal_secrets";
 
+/**
+ * Entries that run without the database's data keys (they read and write nothing encrypted), so
+ * moving keys between providers, deleting a database and copy bookkeeping keep working while the
+ * organization's key provider refuses or cannot be reached. `initialize` creates the first key
+ * itself, and a retry of it answers without any key.
+ */
 const KEYLESS_ENTRIES = [
   "initialize",
   "purgeAllData",
   "listWrappedKeys",
   "replaceWrappedKey",
-  "dataEncryptionStatus",
+  "usesCustomerKey",
   "importState",
   "cancelImport",
 ];
@@ -510,7 +516,7 @@ export class DatabaseDO extends DurableObject<Env> {
   private readonly secretStore: SecretStore;
   /** Re-sealing values written before data keys existed under the current data key. */
   private readonly legacySecrets: LegacySecrets;
-  /** Whether this database encrypts its data, and re-encrypting existing rows when it starts to. */
+  /** Moving a database that stored plaintext to encrypted storage, and guarding rollbacks across that move. */
   private readonly dataEncryption: DataEncryption;
   /** Its objects in asset storage (files, page files, site preview): names, keys, deletion, re-encryption. */
   private readonly objects: DatabaseObjects;
@@ -575,7 +581,6 @@ export class DatabaseDO extends DurableObject<Env> {
       org: (scope) => this.env.ORG_DO.getByName(doNames.org(scope.orgId)),
       scope: () => this.getMetaOrThrow(),
       masterSecret: env.SECRETS_KEY,
-      onKeyStoredSync: (provider) => this.dataEncryption.noteKeySync(provider),
     });
     const meta = {
       get: (key: string) => this.getMetaValue(key),
@@ -598,10 +603,8 @@ export class DatabaseDO extends DurableObject<Env> {
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
       meta,
-      keyring: this.keyring,
       codec: () => this.codec,
-      initialized: () => this.getMetaValue("org_id") !== null,
-      onTurnedOnSync: () => this.onDataEncryptionTurnedOnSync(),
+      onUpgradedSync: () => this.onDataEncryptionUpgradedSync(),
       objects: () => this.objects,
     });
     this.objects = new DatabaseObjects({
@@ -611,15 +614,13 @@ export class DatabaseDO extends DurableObject<Env> {
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
       meta,
       keyring: this.keyring,
-      encrypts: () => this.dataEncryption.encryptsSync(),
       scope: () => this.getMetaOrThrow(),
       scheduleDeletesSync: (at) => this.scheduleTaskSync("asset_gc", at),
       org: (orgId) => this.env.ORG_DO.getByName(doNames.org(orgId)),
       hasSite: () =>
         ctx.storage.sql.exec("SELECT 1 FROM _records WHERE collection_path = ? LIMIT 1", RESERVED_PAGES_COLLECTION).toArray().length > 0,
-      scheduleMigrationSync: () => this.scheduleTaskSync("encrypt_data", Date.now()),
     });
-    this.codec = new DataCodec({ keys: this.keyring, encrypting: () => this.dataEncryption.encryptsSync() });
+    this.codec = new DataCodec(this.keyring);
     this.records = new RecordStore(ctx.storage.sql, this.codec);
     this.indexes = new IndexRebuild({
       meta,
@@ -868,6 +869,9 @@ export class DatabaseDO extends DurableObject<Env> {
         this.ftsAvailable = false;
       }
 
+      // A database created before every database encrypted its data starts now (and its rules'
+      // full-text entries are made explicit about what they store unencrypted).
+      this.upgradeStorageSync();
       // Values sealed before data keys existed move under the current data key, from the alarm.
       this.scheduleLegacyResealSync();
       // Scheduled work survives a restart (or a restore to a point in time): make sure it runs.
@@ -1038,6 +1042,9 @@ export class DatabaseDO extends DurableObject<Env> {
       this.setMetaValue("quota_hard_limit", "1");
       this.setMetaValue("quota_resets_at", now);
       this.setMetaValue("rules_version", "1");
+      // A new database encrypts from its first value; its rules have no full-text entries to upgrade.
+      this.dataEncryption.markNewSync();
+      this.setMetaValue(FULL_TEXT_MARKERS_META, "1");
       this.indexes.markCurrentSync();
       if (input.importToken) this.setMetaValue("import_token", input.importToken);
       for (const [key, value] of identityKeys) this.setMetaValue(key, value);
@@ -1717,14 +1724,23 @@ export class DatabaseDO extends DurableObject<Env> {
       indexedFields: bundle.indexedFields,
       fullTextFields: bundle.fullTextFields,
       vectorFields: bundle.vectorFields,
-      ...this.fullTextEncryptionOf(bundle),
+      ...this.fullTextEncryptionOf(bundle, true),
     };
   }
 
-  /** In a database that encrypts its data: what `bundle` stores unencrypted for search, and its inactive entries. */
-  private fullTextEncryptionOf(bundle: PreparedRulesBundle): { fullTextEncryption?: FullTextEncryptionReport } {
-    const report = fullTextEncryptionReport(bundle.fullTextFields, this.dataEncryption.encryptsSync());
+  /**
+   * What `bundle` stores unencrypted for search; for the rules in force (`stored`), also the
+   * entries Flamingo marked when the database started encrypting, until the rules are next applied.
+   */
+  private fullTextEncryptionOf(bundle: PreparedRulesBundle, stored = false): { fullTextEncryption?: FullTextEncryptionReport } {
+    const report = fullTextEncryptionReport(bundle.fullTextFields, stored ? this.fullTextUpgradeSync() : {});
     return report ? { fullTextEncryption: report } : {};
+  }
+
+  /** What Flamingo changed in the full-text entries of the rules in force (see {@link upgradeStorageSync}). */
+  private fullTextUpgradeSync(): FullTextUpgrade {
+    const raw = this.getMetaValue(FULL_TEXT_UPGRADE_META);
+    return raw ? (JSON.parse(raw) as FullTextUpgrade) : {};
   }
 
   private assertDeveloper(auth: AuthContext, action: string): AuthContext {
@@ -1874,7 +1890,6 @@ export class DatabaseDO extends DurableObject<Env> {
       bundle: JSON.parse(serializeRulesBundle(bundle)) as DatabaseRulesBundle,
       extensions: kind === "clone" ? this.listInstalledExtensionsInternal() : [],
       records,
-      encryptsData: this.dataEncryption.encryptsSync(),
     };
   }
 
@@ -1927,16 +1942,12 @@ export class DatabaseDO extends DurableObject<Env> {
     if (this.records.countSync() > 0) {
       throw new FlamingoError("INVALID_QUERY", "Only an empty database can be filled with a copy.");
     }
-    // A copy of a database of this organization that encrypts its data encrypts its data too,
-    // whatever the organization's key provider is now: encryption is permanent, and a copy must
-    // not be a way around it. (A template copied into another organization follows that one's.)
-    if (manifest.encryptsData && manifest.sourceOrgId === meta.orgId && !this.dataEncryption.encryptsSync()) {
-      this.ctx.storage.transactionSync(() => this.dataEncryption.turnOnSync());
-      await this.dataEncryption.prepare();
-    }
-    // The source's rules as they are: in a database that encrypts its data, full-text entries
-    // without `unencrypted: true` are inactive, as when a database starts encrypting.
-    await this.installRules(auth, this.prepareRulesOrThrow(manifest.bundle));
+    // The source's rules. A source whose rules predate every database encrypting its data (one
+    // not woken since) may still have full-text entries without `unencrypted: true`: they get it,
+    // as the source's own do when it starts encrypting, and the copy's rules notice says so.
+    const { bundle, marked } = markFullTextFieldsUnencrypted(manifest.bundle);
+    await this.installRules(auth, this.prepareRulesOrThrow(bundle));
+    if (marked.length > 0) this.setMetaValue(FULL_TEXT_UPGRADE_META, JSON.stringify({ marked } satisfies FullTextUpgrade));
     for (const extension of manifest.extensions) {
       await this.installExtension(auth, extension);
     }
@@ -1973,7 +1984,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * Copy a source file into this database's storage and register it, unreferenced until written:
-   * read with the source's key, written under this database's (plaintext if it does not encrypt).
+   * read with the source's key, written under this database's.
    */
   private async copyAsset(asset: DatabaseCopyAsset): Promise<void> {
     const source = await this.objects.store.get(asset.object);
@@ -2025,10 +2036,6 @@ export class DatabaseDO extends DurableObject<Env> {
     if (!prepared.ok) {
       return { valid: false, diagnostics: prepared.diagnostics, indexCount: 0, indexedFieldCount: 0 };
     }
-    const refused = this.unsupportedFieldSettingsSync(prepared.bundle);
-    if (refused.length > 0) {
-      return { valid: false, diagnostics: refused, indexCount: 0, indexedFieldCount: 0 };
-    }
     return {
       valid: true,
       diagnostics: [],
@@ -2041,15 +2048,7 @@ export class DatabaseDO extends DurableObject<Env> {
   async rulesApply(auth: AuthContext, bundle: unknown, opts?: { idempotencyKey?: string }): Promise<RulesApplyResult> {
     this.assertOrg(auth);
     this.assertDeveloper(auth, "modify database rules");
-    const prepared = this.prepareRulesOrThrow(bundle);
-    const refused = this.unsupportedFieldSettingsSync(prepared);
-    if (refused.length > 0) {
-      throw new FlamingoError("INVALID_RULES", refused.map(formatDiagnostic).join("; "), {
-        details: { diagnostics: refused },
-        hint: FULL_TEXT_ENCRYPTION_RULES_HINT,
-      });
-    }
-    return this.installRules(auth, prepared, opts);
+    return this.installRules(auth, this.prepareRulesOrThrow(bundle), opts);
   }
 
   private prepareRulesOrThrow(bundle: unknown): PreparedRulesBundle {
@@ -2098,15 +2097,6 @@ export class DatabaseDO extends DurableObject<Env> {
     return { ...result, ...this.fullTextEncryptionOf(prepared) };
   }
 
-  /**
-   * Field settings `rules_plan` / `rules_apply` refuse: in a database that encrypts its data, a
-   * full-text entry not explicitly allowlisted with `unencrypted: true` (a full-text index stores
-   * the text of its fields unencrypted).
-   */
-  private unsupportedFieldSettingsSync(bundle: PreparedRulesBundle): RulesDiagnostic[] {
-    return this.dataEncryption.encryptsSync() ? fullTextEncryptionDiagnostics(bundle.fullTextFields) : [];
-  }
-
   private applyRulesBundleSync(
     next: PreparedRulesBundle,
     serialized: string,
@@ -2130,13 +2120,13 @@ export class DatabaseDO extends DurableObject<Env> {
       );
       this.setMetaValue("rules_version", String(nextVersion));
       this.cachedRules = { version: nextVersion, bundle: next };
+      // The owner has now applied rules of their own: none of their markers are Flamingo's any longer.
+      this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = ?", FULL_TEXT_UPGRADE_META);
 
       // New field settings change what may be indexed: no entry made under the old ones may
       // outlive this transaction (see IndexRebuild), and queries do not use the index until it is
       // rebuilt under the new ones.
-      const encrypting = this.dataEncryption.encryptsSync();
-      const indexSignature = (b: PreparedRulesBundle) =>
-        JSON.stringify([b.indexedFields, fullTextIndexSettings(b.fullTextFields, encrypting), b.vectorFields]);
+      const indexSignature = (b: PreparedRulesBundle) => JSON.stringify([b.indexedFields, fullTextIndexSettings(b), b.vectorFields]);
       if (indexSignature(cur.bundle) !== indexSignature(next)) {
         this.indexes.resetSync();
       }
@@ -2301,7 +2291,7 @@ export class DatabaseDO extends DurableObject<Env> {
         quotaOpsRemaining: meta.quotaOpsRemaining,
         hasSite: siteSummary.hasSite,
         siteRoute: siteSummary.siteRoute,
-        encryptsData: this.dataEncryption.encryptsSync(),
+        customerManagedKey: this.usesCustomerKeySync(),
       },
       isDeveloper: isDev,
       agents: this.listAgentsSync(),
@@ -2780,9 +2770,6 @@ export class DatabaseDO extends DurableObject<Env> {
       row.expiresAt,
       Date.now(),
     );
-    // Its name and key were chosen before an await: if the database encrypts its data by now, the
-    // object is re-encrypted (decided here, in the transaction that registers it).
-    if (row.object.keyId === null) this.objects.notePlaintextObjectSync();
     if (row.expiresAt !== null) this.scheduleTaskSync("asset_gc", row.expiresAt);
   }
 
@@ -2826,7 +2813,7 @@ export class DatabaseDO extends DurableObject<Env> {
       ref: await this.objects.ref(row),
       contentType: row.mime_type,
       sizeBytes: Number(row.size_bytes),
-      cacheControl: contentCacheControl(this.dataEncryption.encryptsSync(), PLAIN_DOWNLOAD_CACHE_CONTROL),
+      cacheControl: contentCacheControl(),
     };
   }
 
@@ -2834,7 +2821,7 @@ export class DatabaseDO extends DurableObject<Env> {
    * For the Worker, once it has stored an upload where {@link assetObject} told it (`sha256`: of the
    * bytes it stored, computed as they passed through): confirm the file still has its object there. Re-encryption may have moved the file to a new, encrypted object
    * while the upload ran (or the file expired): then nothing may stay under the old name, which no
-   * file names (in an encrypting database it would be plaintext no migration ever reaches), and the
+   * file names (it would be plaintext no migration ever reaches), and the
    * client is told to upload again.
    */
   async assetUploadStored(target: AssetTarget, objectKey: string, sha256: string): Promise<void> {
@@ -2886,7 +2873,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * For the Worker serving this database's stored site preview: how to read it, or `null` when it
-   * must not be served (stored without a customer key while this database encrypts its data).
+   * must not be served (not this database's, or a legacy one stored without a customer key).
    */
   async storedSitePreviewObject(stored: { objectKey: string; keyId: string | null }): Promise<StoredObjectRef | null> {
     this.getMetaOrThrow();
@@ -3372,7 +3359,7 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * The response stored for a retried request, or `null`. `requestHash` is the SHA-256 of the
-   * request; it is stored like other content (sealed when the database encrypts its data).
+   * request; it is stored like other content (sealed).
    */
   private checkIdempotencySync<T>(key: string, requestHash: string): T | null {
     const row = this.ctx.storage.sql
@@ -3476,12 +3463,11 @@ export class DatabaseDO extends DurableObject<Env> {
   ): void {
     const { bundle } = this.loadRulesSync();
 
-    // 1. Opt-in Full-Text Search (FTS5), for the active entries only: in a database that encrypts
-    //    its data, those its owner allowlisted to be stored unencrypted (see full-text-encryption.ts
-    //    for exactly what an entry stores).
+    // 1. Opt-in Full-Text Search (FTS5): the fields its owner allowlisted to be stored unencrypted
+    //    (see full-text-encryption.ts for exactly what an entry stores).
     if (this.ftsAvailable) {
       this.ctx.storage.sql.exec("DELETE FROM _fts_entries WHERE record_path = ?", docPath);
-      for (const field of fullTextFieldsFor(this.activeFullTextFieldsSync(bundle), docPath)) {
+      for (const field of fullTextFieldsFor(bundle.fullTextFields, docPath)) {
         const text = extractFullTextValue(data, field);
         if (text) {
           this.ctx.storage.sql.exec(
@@ -3520,23 +3506,19 @@ export class DatabaseDO extends DurableObject<Env> {
   }
 
   /**
-   * The `index_format` the index entries must have to be used: this format version, and for a
-   * database that encrypts its data, keyed hashes under its current data key (`<version>:hmac:<keyId>`).
-   * Anything else (an older format, new field settings, plain values in an encrypting database)
-   * makes the entries stale.
+   * The `index_format` the index entries must have to be used: this format version, and keyed
+   * hashes under the current data key (`<version>:hmac:<keyId>`). Anything else (an older format,
+   * plain values a database stored before it encrypted its data, another data key) makes the
+   * entries stale.
    */
   private expectedIndexFormatSync(): string {
-    if (!this.dataEncryption.encryptsSync()) return String(INDEX_FORMAT_VERSION);
     return `${INDEX_FORMAT_VERSION}:hmac:${this.keyring.currentKeyIdSync()}`;
   }
 
-  /**
-   * What the full-text entries must have been built for to be used: this format version and the
-   * active entries (in a database that encrypts its data, only those marked `unencrypted: true`).
-   */
+  /** What the full-text entries must have been built for to be used: this format version and the entries. */
   private expectedFullTextSync(): string {
     const { bundle } = this.loadRulesSync();
-    return `${INDEX_FORMAT_VERSION}:${JSON.stringify(fullTextIndexSettings(bundle.fullTextFields, this.dataEncryption.encryptsSync()))}`;
+    return `${INDEX_FORMAT_VERSION}:${JSON.stringify(fullTextIndexSettings(bundle))}`;
   }
 
   /** Delete every index entry: one statement per table (see `IndexRebuild.resetSync`). */
@@ -3546,22 +3528,16 @@ export class DatabaseDO extends DurableObject<Env> {
     if (this.ftsAvailable) this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
   }
 
-  /** The full-text entries this database indexes and searches. */
-  private activeFullTextFieldsSync(bundle: PreparedRulesBundle): FullTextFieldsSpec[] {
-    return activeFullTextFields(bundle.fullTextFields, this.dataEncryption.encryptsSync());
-  }
-
-  /** How index values are written and looked up: keyed hashes when the database encrypts its data. */
-  private indexHasherSync(): IndexKeyHasher | null {
-    if (!this.dataEncryption.encryptsSync()) return null;
-    return this.codec.indexHasher(this.keyring.currentKeyIdSync()!);
+  /** How index values are written and looked up: keyed hashes under the current data key. */
+  private indexHasherSync(): IndexKeyHasher {
+    return this.codec.indexHasher(this.keyring.currentSync().keyId);
   }
 
   /**
    * Whether queries may use the index entries. While they are stale (new field settings, an older
    * format, a database that just started encrypting its data), equality lookups scan and
-   * full-text and vector queries do not use them; the rebuild runs from an alarm (after existing
-   * rows are re-encrypted, for a database that just started encrypting its data).
+   * full-text and vector queries do not use them; the rebuild runs from an alarm (after its
+   * plaintext rows are re-encrypted, for a database that just started encrypting its data).
    */
   private indexesCurrentSync(): boolean {
     return this.scheduleReindexUnless(this.indexes.currentSync());
@@ -3638,7 +3614,7 @@ export class DatabaseDO extends DurableObject<Env> {
     id: string,
     docPath: string,
     data: Record<string, unknown>,
-    hasher: IndexKeyHasher | null = this.indexHasherSync(),
+    hasher: IndexKeyHasher = this.indexHasherSync(),
   ): void {
     this.ctx.storage.sql.exec("DELETE FROM _index_entries WHERE record_path = ?", docPath);
     const { bundle } = this.loadRulesSync();
@@ -4317,7 +4293,7 @@ export class DatabaseDO extends DurableObject<Env> {
   private queryCandidatesSync(scope: QueryScope, req: Pick<QueryRequest, "where" | "search" | "vector">): QueryCandidates {
     const { bundle } = this.loadRulesSync();
     const indexesCurrent = this.indexesCurrentSync();
-    const plan = planIndexLookup(scope, req.where, bundle, indexesCurrent ? this.indexHasherSync() : null);
+    const plan = planIndexLookup(scope, req.where, bundle, this.indexHasherSync());
     const sql = this.ctx.storage.sql;
     // Every read below is measured first, by a query that loads no document body, vector or
     // rank: a query over a limit fails before the Durable Object loads what it would refuse.
@@ -4374,8 +4350,8 @@ export class DatabaseDO extends DurableObject<Env> {
     }
 
     if (req.search) {
-      // Its index holds only allowlisted entries: refuse what it cannot answer completely.
-      if (this.dataEncryption.encryptsSync()) assertEncryptedFullTextSearch(bundle.fullTextFields, scope, req.search.fields);
+      // Refuse what the index cannot answer (fields no entry declares, a scope no entry covers).
+      assertFullTextSearchable(bundle.fullTextFields, scope, req.search.fields);
       if (!this.ftsAvailable) {
         throw new FlamingoError("INVALID_QUERY", "Full-text search (FTS5) is not available in this runtime.");
       }
@@ -4882,15 +4858,14 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * What the organization keeps about this database's hosted site (its database list, the
-   * console's site link and preview). A database that encrypts its data sends nothing derived from
-   * its pages' content: its entry route only when that is `/`, otherwise none (`null`; the console
-   * opens the site at `/`, and the preview asks for the route with {@link siteEntryRoute}). The
-   * revision is a fingerprint of page ids, versions and update times, which stay readable anyway.
+   * console's site link and preview). It holds nothing derived from its pages' content (which the
+   * database's key protects): its entry route only when that is `/`, otherwise none (`null`; the
+   * console opens the site at `/`, and the preview asks for the route with {@link siteEntryRoute}).
+   * The revision is a fingerprint of page ids, versions and update times, which stay readable anyway.
    */
   private siteSummaryForOrgSync(): DatabaseSiteSummary {
     const summary = this.computeSiteSummarySync();
-    if (!this.dataEncryption.encryptsSync() || summary.siteRoute === "/") return summary;
-    return { ...summary, siteRoute: null };
+    return summary.siteRoute === "/" ? summary : { ...summary, siteRoute: null };
   }
 
   /** The site summary for the organization (see {@link siteSummaryForOrgSync}). */
@@ -4957,8 +4932,8 @@ export class DatabaseDO extends DurableObject<Env> {
 
     const data = matchedRec.data;
     const route = typeof data.route === "string" ? data.route : cleanRoute;
-    const encryptsData = this.dataEncryption.encryptsSync();
-    const cacheControl = contentCacheControl(encryptsData, sanitizePrivateCacheControl(data.cacheControl));
+    // A page that does not say how it may be cached is not stored.
+    const cacheControl = contentCacheControl(typeof data.cacheControl === "string" && data.cacheControl.trim() ? data.cacheControl : "no-store");
     // From everything the response is made of (a page backed by a file names it, and a file's
     // bytes never change): a version number would not do, since a rollback can reuse one.
     const etag = `"p-${(await sha256Hex(JSON.stringify(data))).slice(0, 32)}"`;
@@ -4984,7 +4959,6 @@ export class DatabaseDO extends DurableObject<Env> {
         contentType:
           typeof data.contentType === "string" ? data.contentType : assetRow.mime_type,
         cacheControl,
-        encryptsData,
         etag,
         ...(hideChrome ? { hideChrome: true } : {}),
         ...(themeMode ? { themeMode } : {}),
@@ -5001,7 +4975,6 @@ export class DatabaseDO extends DurableObject<Env> {
           ? data.contentType
           : inferContentType(route),
       cacheControl,
-      encryptsData,
       etag,
       ...(hideChrome ? { hideChrome: true } : {}),
       ...(themeMode ? { themeMode } : {}),
@@ -5020,8 +4993,8 @@ export class DatabaseDO extends DurableObject<Env> {
         "Only a database owner/developer can create PITR checkpoints.",
       );
     }
-    // Read before the bookmark is taken: if the database encrypted its data (and had re-encrypted
-    // everything) then, the bookmark does too (a rollback to a checkpoint from before is refused).
+    // Read before the bookmark is taken: if the database had re-encrypted everything it stored
+    // in plaintext then, the bookmark has too (a rollback to a checkpoint from before is refused).
     const encryptionState = this.dataEncryption.checkpointStateSync();
     let bookmark: string;
     try {
@@ -6540,26 +6513,88 @@ export class DatabaseDO extends DurableObject<Env> {
     return { keys: this.keyring.listWrappedSync(), firstKeyPending: this.keyring.creatingFirstKeySync() };
   }
 
-  /**
-   * Store a data key rewrapped by another provider, if it is still wrapped as `expected`. A move
-   * to a provider the policy names makes the database encrypt its data from now on.
-   */
+  /** Store a data key rewrapped by another provider, if it is still wrapped as `expected`. */
   async replaceWrappedKey(input: { keyId: string; expected: string; next: WrappedDataKey }): Promise<boolean> {
     return this.keyring.replaceWrappedSync(input);
   }
 
   /* ----------------------------- Data encryption ----------------------------- */
 
-  /** Whether this database encrypts its data, and how many existing rows are still to re-encrypt. */
-  async dataEncryptionStatus(): Promise<DataEncryptionStatus> {
-    return this.dataEncryption.statusSync();
+  /** Whether the organization's own KMS key (not Flamingo's platform key) wraps this database's data key. */
+  private usesCustomerKeySync(): boolean {
+    const provider = this.keyring.currentProviderSync();
+    return provider !== null && provider !== "platform";
+  }
+
+  /** Whether the organization's own KMS key wraps this database's data key (see {@link usesCustomerKeySync}). */
+  async usesCustomerKey(): Promise<boolean> {
+    this.getMetaOrThrow();
+    return this.usesCustomerKeySync();
   }
 
   /**
-   * In the transaction that makes the database encrypt its data: drop what cannot be kept
-   * encrypted, and get existing rows re-encrypted (the index is rebuilt as keyed hashes after).
+   * One-time storage upgrades for a database created before every database encrypted its data
+   * (schema-time work: run from the constructor, before any entry, and needing no key):
+   *
+   * - it starts encrypting ({@link DataEncryption.upgradeSync}): every value it writes from now on
+   *   is sealed, and what it stored in plaintext is re-encrypted from the alarm;
+   * - its rules' full-text entries become explicit about what they store unencrypted. A database
+   *   that stored plaintext indexed every entry's text in plaintext, so each entry without the
+   *   `unencrypted: true` marker gets it, and its search keeps exactly the exposure it had. One that
+   *   already encrypted (under its organization's own key) indexed only marked entries, and ignored
+   *   the others: those are removed, which changes nothing it indexes or stores. Either change is
+   *   reported with the rules (`fullTextEncryption.marked` / `.removed`) until they are next applied.
    */
-  private onDataEncryptionTurnedOnSync(): void {
+  private upgradeStorageSync(): void {
+    if (!this.getMetaValue("org_id")) return;
+    if (!this.dataEncryption.needsUpgradeSync() && this.getMetaValue(FULL_TEXT_MARKERS_META) !== null) return;
+    this.ctx.storage.transactionSync(() => {
+      const storedPlaintext = this.dataEncryption.needsUpgradeSync();
+      this.upgradeFullTextFieldsSync(storedPlaintext ? "mark" : "remove");
+      this.setMetaValue(FULL_TEXT_MARKERS_META, "1");
+      this.dataEncryption.upgradeSync();
+    });
+  }
+
+  /** Give the stored rules' unmarked full-text entries the marker, or remove them (see {@link upgradeStorageSync}). */
+  private upgradeFullTextFieldsSync(how: "mark" | "remove"): void {
+    const row = this.ctx.storage.sql
+      .exec<{ bundle_json: string; version: number }>("SELECT bundle_json, version FROM _rules WHERE id = 1")
+      .toArray()[0];
+    if (!row) return;
+    const stored = JSON.parse(row.bundle_json) as DatabaseRulesBundle;
+    let next: DatabaseRulesBundle;
+    let upgrade: FullTextUpgrade;
+    if (how === "mark") {
+      const { bundle, marked } = markFullTextFieldsUnencrypted(stored);
+      if (marked.length === 0) return;
+      next = bundle;
+      upgrade = { marked };
+    } else {
+      const entries = stored.fullTextFields ?? [];
+      const removed = entries.flatMap((spec, index) => (spec.unencrypted === true ? [] : [{ index, match: spec.match, fields: [...spec.fields] }]));
+      if (removed.length === 0) return;
+      next = { ...stored, fullTextFields: entries.filter((spec) => spec.unencrypted === true) };
+      upgrade = { removed };
+    }
+    this.setMetaValue(FULL_TEXT_UPGRADE_META, JSON.stringify(upgrade));
+    const version = row.version + 1;
+    this.ctx.storage.sql.exec(
+      "UPDATE _rules SET bundle_json = ?, version = ?, updated_at = ? WHERE id = 1",
+      JSON.stringify(next),
+      version,
+      new Date().toISOString(),
+    );
+    this.setMetaValue("rules_version", String(version));
+    this.cachedRules = null;
+  }
+
+  /**
+   * In the transaction that moves a database that stored plaintext to encrypted storage: drop what
+   * cannot be kept encrypted, and get what it stored re-encrypted (the index is rebuilt as keyed
+   * hashes after).
+   */
+  private onDataEncryptionUpgradedSync(): void {
     // Scalar entries hold plain values, vector entries plain vectors, and full-text entries text
     // that may now be indexed only if allowlisted (`unencrypted: true`): every entry is deleted
     // in this transaction, whatever the database's size (IndexRebuild.resetSync). Queries scan,
@@ -6567,9 +6602,9 @@ export class DatabaseDO extends DurableObject<Env> {
     // vectors and allowlisted text; every entry written from now on (a write's, or the rebuild's)
     // is in that form, so an interrupted rebuild leaves none other.
     this.indexes.resetSync();
-    // Rows and objects written before are re-encrypted from the alarm (objects need async I/O).
+    // Rows and objects stored before are re-encrypted from the alarm (objects need async I/O).
     if (this.dataEncryption.pendingSync()) this.scheduleTaskSync("encrypt_data", Date.now());
-    if (!this.dataEncryption.migratingSync() && this.getMetaValue("org_id")) this.scheduleTaskSync("reindex", Date.now());
+    if (!this.dataEncryption.migratingSync()) this.scheduleTaskSync("reindex", Date.now());
   }
 
   /**
@@ -6587,7 +6622,7 @@ export class DatabaseDO extends DurableObject<Env> {
   /** Tell the organization how this database's re-encryption stands (best effort). */
   private async reportDataEncryption(lastError: string | null): Promise<void> {
     const meta = this.getMetaSync();
-    if (!meta || !this.dataEncryption.encryptsSync()) return;
+    if (!meta) return;
     try {
       await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).reportDataEncryption({
         databaseId: meta.databaseId,
@@ -6615,12 +6650,15 @@ export class DatabaseDO extends DurableObject<Env> {
 
   /**
    * Before every entry (see `defineEntryPoints` below): restart the object if a restore is armed
-   * for its next session (nothing this session would do survives the restore), then make usable
-   * the data keys an encrypting database needs.
+   * for its next session (nothing this session would do survives the restore), then make its data
+   * keys usable (`null`, at no cost, while they are: a key is confirmed with the organization at
+   * most once per `KEY_REVALIDATE_MS`, and only when an entry needs it, so an idle database is
+   * never woken for it).
    */
   static prepareEntry(db: DatabaseDO): Promise<void> | null {
     if (db.restoreArmed) db.ctx.abort("Restarting to restore a checkpoint.");
-    return db.dataEncryption.prepare();
+    if (!db.getMetaValue("org_id")) return null;
+    return db.keyring.prepareAll();
   }
 
   /** A LiveQuery frame that arrived while the data keys could not be made usable. */
@@ -6650,15 +6688,15 @@ export class DatabaseDO extends DurableObject<Env> {
    */
   static async alarmWithoutKeys(db: DatabaseDO, err: unknown): Promise<void> {
     await db.tasks.runDue({ blocks: (kind) => DatabaseDO.taskKind(kind)?.needsKeys ?? false, error: err });
-    await db.reportDataEncryption(errorForOrg(err));
+    if (db.dataEncryption.pendingSync()) await db.reportDataEncryption(errorForOrg(err));
   }
 
   /* ----------------------------- Scheduled tasks (the alarm) ----------------------------- */
 
   /**
    * Every kind of scheduled task the database runs from its alarm: what it does, and whether it
-   * needs the data keys (of a database that encrypts its data). When those cannot be loaded, the
-   * alarm still runs the tasks that need none ({@link alarmWithoutKeys}).
+   * needs the data keys. When those cannot be loaded, the alarm still runs the tasks that need
+   * none ({@link alarmWithoutKeys}).
    */
   private static readonly TASK_KINDS: Record<TaskKind, { needsKeys: boolean; run(db: DatabaseDO, now: number): unknown }> = {
     usage_flush: { needsKeys: false, run: (db, now) => db.continueUsageFlush(now) },
@@ -6885,13 +6923,12 @@ function candidateRecordsCondition(
   }
   if (lookup?.kind === "field" && scope.kind !== "subtree") {
     const within = scopeCondition(scope, "record_path");
-    const { valType, valNum, valText } = lookup.key;
-    // Strings and keyed hashes are text; numbers and booleans are numeric.
-    const [valueColumn, value] = valType === 2 || valType === HASHED_INDEX_VALUE_TYPE ? ["val_text", valText] : ["val_num", valNum];
+    // Every entry is a keyed hash, in `val_text`.
+    const { valType, valText } = lookup.key;
     return {
       sql: `path IN (SELECT record_path FROM _index_entries
-                     WHERE ${within.sql} AND field = ? AND val_type = ? AND ${valueColumn} = ?)`,
-      params: [...within.params, lookup.field, valType, value],
+                     WHERE ${within.sql} AND field = ? AND val_type = ? AND val_text = ?)`,
+      params: [...within.params, lookup.field, valType, valText],
       indexUsed: `${scope.kind === "group" ? "idx_entries_cg_field" : "idx_entries_col_field"}(${lookup.field})`,
     };
   }
@@ -6930,22 +6967,6 @@ function clampQueryLimit(limit: number | undefined): number {
 }
 
 /** Ensure hosted page responses are never cached by shared/public caches. */
-function sanitizePrivateCacheControl(raw: unknown): string {
-  if (typeof raw !== "string" || !raw.trim()) return "private, no-store";
-  const directives = raw
-    .split(",")
-    .map((part) => part.trim())
-    .filter((part) => {
-      if (!part) return false;
-      const lower = part.toLowerCase();
-      return lower !== "public" && !lower.startsWith("s-maxage");
-    });
-  if (!directives.some((d) => d.toLowerCase() === "private" || d.toLowerCase() === "no-store")) {
-    directives.unshift("private");
-  }
-  return directives.join(", ");
-}
-
 /** Stored form of a rules bundle: canonical source text plus index settings. */
 function serializeRulesBundle(bundle: PreparedRulesBundle): string {
   return JSON.stringify({

@@ -349,7 +349,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       // written in bulk exactly as indexing each document would have.
       await owner().admin().rulesApply({
         rules: DEFAULT_RULES_SOURCE,
-        fullTextFields: [{ match: "orders/{orderId}", fields: ["status"] }],
+        fullTextFields: [{ match: "orders/{orderId}", fields: ["status"], unencrypted: true }],
       });
       await runInDurableObject(dbStub, (_instance, state) => {
         const now = new Date().toISOString();
@@ -1782,7 +1782,7 @@ match /channels/{channelId}/threads/{threadId} {
         { route: "/legacy", contentType: "text/html; charset=utf-8", body: "<!doctype html><p>legacy</p>", cacheControl: "public, max-age=60" },
         { id: "legacy" },
       );
-      // Public cacheControl directives are always sanitized to private.
+      // A page's own cacheControl never makes it public, nor lets browsers skip revalidating it.
       const legacyShell = await SELF.fetch(`https://flamingo.test/sites/${ctx.orgId}/${ctx.databaseId}/legacy`, {
         headers: { Authorization: `Bearer ${ctx.endUserKey}` },
       });
@@ -1792,7 +1792,7 @@ match /channels/{channelId}/threads/{threadId} {
       ) as { sandboxBase: string };
       const legacyPage = await SELF.fetch(`https://flamingo.test${legacyCfg.sandboxBase}/legacy`);
       expect(legacyPage.status).toBe(200);
-      expect(legacyPage.headers.get("Cache-Control")).toBe("private, max-age=60");
+      expect(legacyPage.headers.get("Cache-Control")).toBe("private, no-cache");
       // Even with `allow read: if true`, revoking a member's dbGrants immediately blocks their sandbox URL.
       const memberDo = env.MEMBER_DO.getByName(doNames.member(ctx.orgId, ctx.endUserId));
       await memberDo.upsertMember({ orgId: ctx.orgId, principalId: ctx.endUserId, principalType: "user", roles: ["member"], dbGrants: ["db_other"] });
@@ -2264,8 +2264,14 @@ match /channels/{channelId}/threads/{threadId} {
 
     const abandonedId = await uploadAsset("abandoned.txt", "never bound");
     const boundId = await uploadAsset("bound.txt", "bound then deleted");
-    const abandonedKey = `orgs/${ctx.orgId}/dbs/${ctx.databaseId}/assets/${abandonedId}`;
-    const boundKey = `orgs/${ctx.orgId}/dbs/${ctx.databaseId}/assets/${boundId}`;
+    // Each object's name carries the id of the data key it is stored under.
+    const objectKeyOf = (assetId: string) =>
+      runInDurableObject(env.DATABASE_DO.getByName(doNames.database(ctx.orgId, ctx.databaseId)), (_i, state) =>
+        state.storage.sql.exec<{ object_key: string }>("SELECT object_key FROM _assets WHERE id = ?", assetId).one().object_key,
+      );
+    const abandonedKey = await objectKeyOf(abandonedId);
+    const boundKey = await objectKeyOf(boundId);
+    expect(abandonedKey).toMatch(new RegExp(`^orgs/${ctx.orgId}/dbs/${ctx.databaseId}/assets/${abandonedId}\\.dk_`));
 
     // Verify both exist in R2
     expect(await env.ASSETS_BUCKET.head(abandonedKey)).not.toBeNull();
@@ -3959,7 +3965,7 @@ match /approvals/{approvalId} {
     && (resource.data.visibility == 'public' || resource.data.owner == request.auth.uid);
   allow write: if request.auth.token.flamingo.org_member == true;
 }`,
-          fullTextFields: [{ match: "articles/{id}", fields: ["title", "body"] }],
+          fullTextFields: [{ match: "articles/{id}", fields: ["title", "body"], unencrypted: true }],
           vectorFields: [{ match: "articles/{id}", fields: { embedding: { dimensions: 4, metric: "cosine" } } }],
         });
 

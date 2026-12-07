@@ -33,15 +33,16 @@ import {
   restartFromStorage,
   runRewraps,
   setupOrg,
-  turnOnCustomerKey,
   useFakeAws,
   type DbStub,
 } from "./encryption-helpers.ts";
+import { storeAsLegacy, wakeUnderNewCode } from "./legacy-storage.ts";
 
 /**
- * File encryption: a database that encrypts its data stores every object it owns in R2 (files in
- * every state, hosted page files, its site preview) with a customer-supplied key unique to the
- * object, derived from its data key, and serves them only through the Worker.
+ * File encryption: every database stores every object it owns in R2 (files in every state, hosted
+ * page files, its site preview) with a customer-supplied key unique to the object, derived from
+ * its data key, and serves them only through the Worker. A database the previous version stored
+ * in plaintext re-encrypts its objects once woken under this one.
  *
  * The local R2 simulator ignores customer keys, so `useFakeSsec` enforces them on the binding (see
  * fake-r2-ssec.ts): "unreadable without the key" below means the object was written with a key
@@ -158,8 +159,8 @@ async function populate(org: Org, databaseId: string, dbStub: DbStub) {
 }
 
 describe("file encryption", () => {
-  it("stores every object of an encrypting database under its own key, through every write path", async () => {
-    const org = await encryptingOrg("paths");
+  it("stores every object of a database under its own key, through every write path", async () => {
+    const org = await setupOrg("paths");
     const { databaseId, dbStub } = await org.createDatabase("paths");
     await populate(org, databaseId, dbStub);
 
@@ -219,11 +220,19 @@ describe("file encryption", () => {
     expect(await hit.text()).toBe(atob(FAKE_PNG_B64));
   });
 
-  it("serves downloads identically for encrypting and plain databases (ranges, conditional requests)", async () => {
-    const summarize = async (org: Org, label: string) => {
+  it("serves downloads of encrypted files and of files not re-encrypted yet identically (ranges, conditional requests)", async () => {
+    const summarize = async (org: Org, label: string, legacy: boolean) => {
       const { dbStub } = await org.createDatabase(label);
       const assetId = await intentUpload(dbStub, org.owner, "digits.txt", enc.encode("0123456789abcdef"));
       await dbStub.createRecord(org.owner, "files", { file: { $asset: assetId } }, { id: "d" });
+      const emptyId = await intentUpload(dbStub, org.owner, "empty.txt", new Uint8Array(new ArrayBuffer(0)));
+      await dbStub.createRecord(org.owner, "files", { file: { $asset: emptyId } }, { id: "empty" });
+      if (legacy) {
+        // Stored in plaintext by the previous version; woken, but its files not re-encrypted yet.
+        await storeAsLegacy(dbStub);
+        await wakeUnderNewCode(dbStub);
+        expect((await assetRows(dbStub)).map((r) => r.object_key_id)).toEqual([null, null]);
+      }
       const url = await downloadUrl(dbStub, org.owner, "files/d", "file");
       expect(new URL(url).pathname.startsWith("/v1/assets/get/")).toBe(true);
       const full = await download(url);
@@ -276,8 +285,6 @@ describe("file encryption", () => {
       };
       const beyond = await download(url, { Range: "bytes=16-" });
       // An empty file: no range can be satisfied, and HTTP answers 416 rather than a server error.
-      const emptyId = await intentUpload(dbStub, org.owner, "empty.txt", new Uint8Array(new ArrayBuffer(0)));
-      await dbStub.createRecord(org.owner, "files", { file: { $asset: emptyId } }, { id: "empty" });
       const emptyUrl = await downloadUrl(dbStub, org.owner, "files/empty", "file");
       const empty = await download(emptyUrl, { Range: "bytes=0-" });
       const emptyWhole = await download(emptyUrl);
@@ -303,14 +310,14 @@ describe("file encryption", () => {
         emptyWhole: [emptyWhole.status, emptyWhole.text, emptyWhole.headers.get("Content-Length")],
       };
     };
-    const { cacheControl: encryptedCaching, ...encrypted } = await summarize(await encryptingOrg("downloads-enc"), "enc");
-    const { cacheControl: plainCaching, ...plain } = await summarize(await setupOrg("downloads-plain"), "plain");
-    // Browsers revalidate an encrypting database's files on every use (revoking its key must reach
-    // them too); a plain database's are cached for a while.
-    expect(encryptedCaching).toEqual(Array(3).fill("private, no-cache"));
-    expect(plainCaching).toEqual(Array(3).fill("private, max-age=300"));
-    expect(encrypted).toEqual(plain);
-    expect(encrypted).toEqual({
+    const org = await setupOrg("downloads");
+    const encrypted = await summarize(org, "encrypted", false);
+    const legacy = await summarize(org, "legacy", true);
+    // Browsers revalidate every database's files on every use (revoking its key must reach them too).
+    expect(encrypted.cacheControl).toEqual(Array(3).fill("private, no-cache"));
+    expect(legacy).toEqual(encrypted);
+    const { cacheControl: _caching, ...served } = encrypted;
+    expect(served).toEqual({
       full: [200, "0123456789abcdef", "text/plain", "16", "bytes", true],
       range: [206, "2345", "bytes 2-5/16", "4"],
       suffix: [206, "def", "bytes 13-15/16"],
@@ -352,8 +359,8 @@ describe("file encryption", () => {
     });
   });
 
-  it("answers every missing object of an encrypting database with the canonical error envelope", async () => {
-    const org = await encryptingOrg("missing-objects");
+  it("answers every missing object with the canonical error envelope", async () => {
+    const org = await setupOrg("missing-objects");
     const { databaseId, dbStub } = await org.createDatabase("missing");
     await populate(org, databaseId, dbStub);
     const rows = await assetRows(dbStub);
@@ -391,7 +398,7 @@ describe("file encryption", () => {
     await expectUnreadableWithoutItsKey((await previewState(org, databaseId))!.sitePreviewKey!);
   });
 
-  it("has browsers revalidate an encrypting database's pages and site preview on every use, and keeps a plain database's caching", async () => {
+  it("has browsers revalidate a database's pages and site preview on every use", async () => {
     const caching = async (org: Org, label: string) => {
       const { databaseId, dbStub } = await org.createDatabase(label);
       await populate(org, databaseId, dbStub);
@@ -427,19 +434,13 @@ describe("file encryption", () => {
         previewNotModified: [previewNotModified.status, previewNotModified.headers.get("Cache-Control")],
       };
     };
-    expect(await caching(await encryptingOrg("caching-enc"), "enc")).toEqual({
+    // A page that asks to be cached is revalidated on every use; one that says nothing is not stored.
+    expect(await caching(await setupOrg("caching"), "caching")).toEqual({
       home: "private, no-store",
       cached: "private, no-cache",
       revalidated: [304, "private, no-cache"],
       preview: ["private, no-cache", "private, no-cache"],
       previewNotModified: [304, "private, no-cache"],
-    });
-    expect(await caching(await setupOrg("caching-plain"), "plain")).toEqual({
-      home: "private, no-store",
-      cached: "private, max-age=600",
-      revalidated: [304, "private, max-age=600"],
-      preview: Array(2).fill("private, max-age=300, stale-while-revalidate=3600"),
-      previewNotModified: [304, "private, max-age=300, stale-while-revalidate=3600"],
     });
   });
 
@@ -467,41 +468,6 @@ describe("file encryption", () => {
     expect(revalidated.etag).not.toBe(two.etag);
     // Unchanged content still revalidates.
     expect((await page({ "If-None-Match": revalidated.etag })).status).toBe(304);
-  });
-
-  it("never hands out a direct storage URL for an encrypting database, even with presigning credentials", async () => {
-    /** Give the database's asset store R2 S3 presigning credentials. */
-    const withPresigning = (dbStub: DbStub) =>
-      runInDurableObject(dbStub, (instance) => {
-        const presigner = new AssetPresigner({
-          endpoint: "https://account.r2.cloudflarestorage.com",
-          bucket: "flamingo-assets",
-          accessKeyId: "AKIDEXAMPLE",
-          secretAccessKey: "secret",
-        });
-        (instance as unknown as { objects: { store: unknown } }).objects.store = new R2AssetStore(env.ASSETS_BUCKET, presigner);
-      });
-    const intentFor = (dbStub: DbStub, owner: AuthContext) =>
-      dbStub.createAssetIntent(owner, { filename: "a.txt", mimeType: "text/plain", sizeBytes: 3 }) as Promise<AssetIntentResponse>;
-
-    // The credentials work: a plain database hands out direct URLs.
-    const plain = await setupOrg("presign-plain");
-    const { dbStub: plainStub } = await plain.createDatabase("plain");
-    await withPresigning(plainStub);
-    expect((await intentFor(plainStub, plain.owner)).uploadUrl).toMatch(/^https:\/\/account\.r2\.cloudflarestorage\.com\/flamingo-assets\/.*X-Amz-Signature=/);
-
-    const org = await encryptingOrg("presign-enc");
-    const { dbStub } = await org.createDatabase("enc");
-    await withPresigning(dbStub);
-    const intent = await intentFor(dbStub, org.owner);
-    expect(absolute(intent.uploadUrl!)).toMatch(new RegExp(`^${ORIGIN}/v1/assets/put/`));
-    expect(intent.uploadUrl).not.toContain("X-Amz");
-    const put = await SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body: "abc" });
-    expect(put.status).toBe(200);
-    await dbStub.createRecord(org.owner, "files", { file: { $asset: intent.assetId } }, { id: "p" });
-    const url = await downloadUrl(dbStub, org.owner, "files/p", "file");
-    expect(url).toMatch(new RegExp(`^${ORIGIN}/v1/assets/get/`));
-    expect((await download(url)).text).toBe("abc");
   });
 
   it("serves no file, upload, page or preview once the customer key is revoked", async () => {
@@ -546,7 +512,7 @@ describe("file encryption", () => {
     expect((await download(url)).text).toBe(`notes ${CANARY}`);
   });
 
-  it("re-encrypts the files and preview of a database when encryption is turned on, losing nothing", async () => {
+  it("re-encrypts the files and preview a database stored in plaintext once woken under this version, losing nothing", async () => {
     const org = await setupOrg("migrate-files");
     const { databaseId, dbStub } = await org.createDatabase("migrate");
     await populate(org, databaseId, dbStub);
@@ -554,6 +520,7 @@ describe("file encryption", () => {
     const many: Record<string, { $asset: string }> = {};
     for (let i = 0; i < 30; i++) many[`f${i}`] = { $asset: await proxyUpload(org, databaseId, `f${i}.txt`, "text/plain", `file ${i} ${CANARY}`) };
     await dbStub.createRecord(org.owner, "files", many, { id: "many" });
+    await storeAsLegacy(dbStub);
     const before = await assetRows(dbStub);
     expect(before.every((r) => r.object_key_id === null)).toBe(true);
     expect(fakeSsec.keys.size).toBe(0);
@@ -568,7 +535,7 @@ describe("file encryption", () => {
       expect(await (await SELF.fetch(`${ORIGIN}/sandbox/${token}/`)).text()).toContain(`page ${CANARY}`);
     };
 
-    await turnOnCustomerKey(org);
+    await wakeUnderNewCode(dbStub);
     await everythingReads();
     const pendingReport = async () => ((await org.mcp("org_encryption_get")).body as OrgEncryptionConfig).dataEncryption.pending;
 
@@ -645,9 +612,10 @@ describe("file encryption", () => {
     const url = await downloadUrl(dbStub, org.owner, "files/k", "file");
     const later = enc.encode(`later ${CANARY}`);
     const intent = (await dbStub.createAssetIntent(org.owner, { filename: "later.txt", mimeType: "text/plain", sizeBytes: later.byteLength })) as AssetIntentResponse;
+    await storeAsLegacy(dbStub);
     const [, pendingBefore] = await assetRows(dbStub);
 
-    await turnOnCustomerKey(org);
+    await wakeUnderNewCode(dbStub);
     await drainAlarms(dbStub);
     const [keptAfter, pendingAfter] = await assetRows(dbStub);
     expect(keptAfter!.object_key_id).not.toBeNull();
@@ -668,8 +636,9 @@ describe("file encryption", () => {
     const { dbStub } = await org.createDatabase("racing");
     const body = enc.encode(`raced ${CANARY}`);
     const intent = (await dbStub.createAssetIntent(org.owner, { filename: "raced.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
+    await storeAsLegacy(dbStub);
     const [pending] = await assetRows(dbStub);
-    await turnOnCustomerKey(org);
+    await wakeUnderNewCode(dbStub);
 
     // Re-encryption reads the file's object (none yet); the upload then lands under that name and is
     // acknowledged, before re-encryption gets to switch the file to its encrypted object.
@@ -714,8 +683,9 @@ describe("file encryption", () => {
     const { databaseId, dbStub } = await org.createDatabase("in-flight");
     const body = enc.encode(`in flight ${CANARY}`);
     const intent = (await dbStub.createAssetIntent(org.owner, { filename: "f.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
+    await storeAsLegacy(dbStub);
     const [before] = await assetRows(dbStub);
-    await turnOnCustomerKey(org);
+    await wakeUnderNewCode(dbStub);
 
     // The migration runs (and moves the file awaiting its upload) while the body streams in. The
     // write runs in the upload request's context, so it reaches the database through a stub made there.
@@ -744,7 +714,7 @@ describe("file encryption", () => {
   });
 
   it("keeps a file an earlier upload stored when a repeated upload of it fails", async () => {
-    const org = await encryptingOrg("repeat-upload");
+    const org = await setupOrg("repeat-upload");
     const { dbStub } = await org.createDatabase("repeat");
     const body = enc.encode(`first ${CANARY}`);
     const intent = (await dbStub.createAssetIntent(org.owner, { filename: "f.txt", mimeType: "text/plain", sizeBytes: body.byteLength })) as AssetIntentResponse;
@@ -768,13 +738,19 @@ describe("file encryption", () => {
   });
 
   it("never lets an upload URL change a file's bytes once uploaded, even one racing the commit", async () => {
-    for (const org of [await encryptingOrg("race-commit-enc"), await setupOrg("race-commit-plain")]) {
-      const { databaseId, dbStub } = await org.createDatabase("race");
+    const org = await setupOrg("race-commit");
+    // A file stored under its key, and one the previous version stored without one.
+    for (const legacy of [false, true]) {
+      const { databaseId, dbStub } = await org.createDatabase(legacy ? "legacy" : "race");
       const first = enc.encode(`first ${CANARY}`);
       const intent = (await dbStub.createAssetIntent(org.owner, { filename: "f.html", mimeType: "text/plain", sizeBytes: first.byteLength })) as AssetIntentResponse;
       const upload = (body: Uint8Array<ArrayBuffer>) =>
         SELF.fetch(absolute(intent.uploadUrl!), { method: "PUT", headers: intent.uploadHeaders, body });
       expect((await upload(first)).status).toBe(200);
+      if (legacy) {
+        await storeAsLegacy(dbStub);
+        await wakeUnderNewCode(dbStub);
+      }
 
       // The same URL again, with other bytes of the same size: it passes the "awaiting its upload"
       // check, and the record commits while its body streams in.
@@ -825,7 +801,8 @@ describe("file encryption", () => {
     const assetId = await proxyUpload(org, databaseId, "a.txt", "text/plain", `rolled ${CANARY}`);
     await dbStub.createRecord(org.owner, "files", { file: { $asset: assetId } }, { id: "a" });
     const plain = await dbStub.createCheckpoint(org.owner, "plain");
-    await turnOnCustomerKey(org);
+    await storeAsLegacy(dbStub);
+    await wakeUnderNewCode(dbStub);
     // Encrypting, but its file is still the plaintext object: re-encryption deletes that object later.
     const during = await dbStub.createCheckpoint(org.owner, "during re-encryption");
     await drainAlarms(dbStub);
@@ -859,10 +836,11 @@ describe("file encryption", () => {
     const kept = await proxyUpload(org, databaseId, "kept.txt", "text/plain", `kept ${CANARY}`);
     await dbStub.createRecord(org.owner, "files", { file: { $asset: lost } }, { id: "lost" });
     await dbStub.createRecord(org.owner, "files", { file: { $asset: kept } }, { id: "kept" });
+    await storeAsLegacy(dbStub);
     const [lostBefore] = await assetRows(dbStub);
     await env.ASSETS_BUCKET.delete(lostBefore!.object_key);
 
-    await turnOnCustomerKey(org);
+    await wakeUnderNewCode(dbStub);
     await drainAlarms(dbStub);
     await runScheduledTasksNow(dbStub);
     const [lostAfter, keptAfter] = await assetRows(dbStub);
@@ -898,113 +876,46 @@ describe("file encryption", () => {
     expect((await download(await downloadUrl(dbStub, org.owner, "files/kept", "file"))).text).toBe(`kept ${CANARY}`);
   });
 
-  it("re-encrypts a file whose plaintext name was chosen before the database started encrypting, even after re-encryption finished", async () => {
-    const org = await setupOrg("late-plaintext");
-    const { dbStub } = await org.createDatabase("late");
-    type Internals = {
-      objects: { newAsset(id: string): Promise<{ ref: { objectKey: string; encryption: null }; keyId: null }>; store: R2AssetStore };
-      ctx: DurableObjectState;
-      insertAssetSync(row: Record<string, unknown>): void;
-    };
-    const assetId = `ast_${crypto.randomUUID().replaceAll("-", "")}`;
-    // A write path chose the object's name and key, and is awaiting its write...
-    const object = await runInDurableObject(dbStub, async (instance) => {
-      const db = instance as unknown as Internals;
-      const chosen = await db.objects.newAsset(assetId);
-      await db.objects.store.put(chosen.ref, `late ${CANARY}`, { contentType: "text/plain" });
-      return chosen;
-    });
-    expect(object.keyId).toBeNull();
-    // ...while the database starts encrypting and re-encrypts everything it has.
-    await turnOnCustomerKey(org);
-    await drainAlarms(dbStub);
-    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
-    // Then the write registers its plaintext object.
-    await runInDurableObject(dbStub, (instance) => {
-      const db = instance as unknown as Internals;
-      db.ctx.storage.transactionSync(() =>
-        db.insertAssetSync({ id: assetId, object, status: "staged_verified", filename: "late.txt", mimeType: "text/plain", sizeBytes: 13 + CANARY.length, sha256: null, expiresAt: Date.now() + 60_000 }),
-      );
-    });
-    expect(await dueTasks(dbStub)).toContain("encrypt_data");
-    await drainAlarms(dbStub);
-    const [row] = await assetRows(dbStub);
-    expect(row!.object_key_id).toBe(await currentKeyId(dbStub));
-    await expectUnreadableWithoutItsKey(row!.object_key);
-    expect((await org.mcp("org_encryption_get")).body.status).toBe("active");
-  });
-
-  it("does not keep a plaintext site preview recorded after the database dropped its plaintext preview", async () => {
-    const org = await setupOrg("late-preview");
-    const { databaseId, dbStub } = await org.createDatabase("late-preview");
-    await populate(org, databaseId, dbStub);
-    await dbStub.updateRecord(org.owner, "flamingo:pages/home", { hideChrome: true });
-    // The new render's plaintext write waits while the database starts encrypting and finishes re-encrypting.
-    const proto = Object.getPrototypeOf(env.ASSETS_BUCKET) as R2Bucket;
-    const put = proto.put;
-    let turnedOn = false;
-    proto.put = async function (this: R2Bucket, key: string, ...rest: unknown[]) {
-      if (key.startsWith(`site-previews/${org.orgId}/`) && !turnedOn) {
-        turnedOn = true;
-        await turnOnCustomerKey(org);
-        await drainAlarms(dbStub);
-      }
-      return (put as (...a: unknown[]) => Promise<R2Object>).call(this, key, ...rest);
-    } as R2Bucket["put"];
-    try {
-      expect((await renderPreview(org, databaseId)).status).toBe(200);
-    } finally {
-      proto.put = put;
-    }
-    expect(turnedOn).toBe(true);
-    expect((await previewState(org, databaseId))?.sitePreviewKey).toBeNull();
-    expect(await rawRead(sitePreviewObjectKey(org.orgId, databaseId))).toBeNull();
-  });
-
-  it("copies files between encrypting and plain databases in both directions", async () => {
-    const plainOrg = await setupOrg("copy-plain");
-    const encOrg = await encryptingOrg("copy-enc");
-    const source = async (org: Org, label: string) => {
+  it("copies files between databases and organizations, each stored under the copy's own key", async () => {
+    const platformOrg = await setupOrg("copy-platform");
+    const customerOrg = await encryptingOrg("copy-customer");
+    const source = async (org: Org, label: string, legacy = false) => {
       const { databaseId, dbStub } = await org.createDatabase(label);
       const assetId = await intentUpload(dbStub, org.owner, "copied.txt", enc.encode(`copied from ${label} ${CANARY}`));
       await dbStub.createRecord(org.owner, "files", { file: { $asset: assetId } }, { id: "c" });
+      // A source still holding its file in plaintext (not woken since the previous version).
+      if (legacy) await storeAsLegacy(dbStub);
       await setDatabaseTemplate(env, org.orgId, databaseId, { title: label, description: "copy source" }, "public");
       return databaseId;
     };
-    const copyInto = async (org: Org, from: Org, fromDb: string) => {
+    const expectCopied = async (org: Org, from: Org, fromDb: string, label: string) => {
       const meta = await createDatabase(env, org.owner, { name: "copy", template: `${from.orgId}/${fromDb}` });
-      return env.DATABASE_DO.getByName(doNames.database(org.orgId, meta.id));
+      const copy = env.DATABASE_DO.getByName(doNames.database(org.orgId, meta.id));
+      expect((await download(await downloadUrl(copy, org.owner, "files/c", "file"))).text).toBe(`copied from ${label} ${CANARY}`);
+      const [row] = await assetRows(copy);
+      expect(row!.object_key_id).toBe(await currentKeyId(copy));
+      await expectUnreadableWithoutItsKey(row!.object_key);
     };
+    // Read with the source's key (or none, for a plaintext file), stored under the copy's.
+    await expectCopied(customerOrg, platformOrg, await source(platformOrg, "platform-src"), "platform-src");
+    await expectCopied(platformOrg, customerOrg, await source(customerOrg, "customer-src"), "customer-src");
+    await expectCopied(customerOrg, platformOrg, await source(platformOrg, "legacy-src", true), "legacy-src");
 
-    // Plain into encrypting: stored under the target's key.
-    const intoEnc = await copyInto(encOrg, plainOrg, await source(plainOrg, "plain-src"));
-    expect((await download(await downloadUrl(intoEnc, encOrg.owner, "files/c", "file"))).text).toBe(`copied from plain-src ${CANARY}`);
-    const [encRow] = await assetRows(intoEnc);
-    expect(encRow!.object_key_id).toBe(await currentKeyId(intoEnc));
-    await expectUnreadableWithoutItsKey(encRow!.object_key);
-
-    // Encrypting into plain: read with the source's key, stored without one.
-    const intoPlain = await copyInto(plainOrg, encOrg, await source(encOrg, "enc-src"));
-    expect((await download(await downloadUrl(intoPlain, plainOrg.owner, "files/c", "file"))).text).toBe(`copied from enc-src ${CANARY}`);
-    const [plainRow] = await assetRows(intoPlain);
-    expect(plainRow!.object_key_id).toBeNull();
-    expect(await rawRead(plainRow!.object_key)).toEqual({ text: `copied from enc-src ${CANARY}` });
-
-    // A clone of an encrypting database: its own data key, so its own object keys.
-    const { databaseId: encDb, dbStub: encStub } = await encOrg.createDatabase("clone-src");
-    const assetId = await proxyUpload(encOrg, encDb, "c.txt", "text/plain", `cloned ${CANARY}`);
-    await encStub.createRecord(encOrg.owner, "files", { file: { $asset: assetId } }, { id: "c" });
-    const clone = await cloneDatabase(env, encOrg.owner, { databaseId: encDb });
-    const cloneStub = env.DATABASE_DO.getByName(doNames.database(encOrg.orgId, clone.database.id));
-    expect((await download(await downloadUrl(cloneStub, encOrg.owner, "files/c", "file"))).text).toBe(`cloned ${CANARY}`);
-    const [sourceRow] = await assetRows(encStub);
+    // A clone: its own data key, so its own object keys.
+    const { databaseId: srcDb, dbStub: srcStub } = await customerOrg.createDatabase("clone-src");
+    const assetId = await proxyUpload(customerOrg, srcDb, "c.txt", "text/plain", `cloned ${CANARY}`);
+    await srcStub.createRecord(customerOrg.owner, "files", { file: { $asset: assetId } }, { id: "c" });
+    const clone = await cloneDatabase(env, customerOrg.owner, { databaseId: srcDb });
+    const cloneStub = env.DATABASE_DO.getByName(doNames.database(customerOrg.orgId, clone.database.id));
+    expect((await download(await downloadUrl(cloneStub, customerOrg.owner, "files/c", "file"))).text).toBe(`cloned ${CANARY}`);
+    const [sourceRow] = await assetRows(srcStub);
     const [cloneRow] = await assetRows(cloneStub);
     expect(cloneRow!.object_key_id).not.toBe(sourceRow!.object_key_id);
     expect(fakeSsec.keys.get(cloneRow!.object_key)).not.toBe(fakeSsec.keys.get(sourceRow!.object_key));
   });
 
   it("garbage-collects encrypted orphans and expired uploads", async () => {
-    const org = await encryptingOrg("gc");
+    const org = await setupOrg("gc");
     const { databaseId, dbStub } = await org.createDatabase("gc");
     const kept = await proxyUpload(org, databaseId, "kept.txt", "text/plain", "kept");
     const orphan = await proxyUpload(org, databaseId, "orphan.txt", "text/plain", "orphan");
