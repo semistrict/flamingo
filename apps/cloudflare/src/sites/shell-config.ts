@@ -25,6 +25,8 @@ export interface ShellConfig {
   appearance?: ThemeAppearance;
   /** Mounted site extensions (org-wide + database-scoped), with zero built-in vs. user-built distinction. */
   extensions?: ShellExtensionMount[];
+  /** Optional cache partition key (e.g. role simulation) so preview caches never mix across personas. */
+  cachePartition?: string;
   /** `/sites/<orgId>/<databaseId>`: the address-bar base of the site. */
   siteBase: string;
   /** `/sandbox/<token>`: where the sandboxed page's files are served. */

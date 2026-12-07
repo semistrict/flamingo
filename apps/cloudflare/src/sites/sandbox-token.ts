@@ -1,4 +1,4 @@
-import type { AuthContext } from "@flamingo/protocol";
+import { FlamingoError, type AuthContext } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { sealJson, unsealJson } from "../sealed.ts";
 
@@ -18,11 +18,17 @@ interface SandboxTokenPayload {
 export const SANDBOX_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 
 export function mintSandboxToken(env: Env, auth: AuthContext, databaseId: string): Promise<string> {
+  const now = Date.now();
+  const callerExp = auth.expiresAt ?? null;
+  if (callerExp !== null && callerExp <= now) {
+    return Promise.reject(new FlamingoError("TOKEN_EXPIRED", "Authentication token has expired."));
+  }
+  const exp = callerExp !== null ? Math.min(now + SANDBOX_TOKEN_TTL_MS, callerExp) : now + SANDBOX_TOKEN_TTL_MS;
   return sealJson(env, "sandbox-token", {
     v: 1,
     databaseId,
     auth,
-    exp: Date.now() + SANDBOX_TOKEN_TTL_MS,
+    exp,
   } satisfies SandboxTokenPayload);
 }
 
@@ -30,7 +36,21 @@ export async function readSandboxToken(
   env: Env,
   token: string,
 ): Promise<{ auth: AuthContext; orgId: string; databaseId: string } | null> {
+  const now = Date.now();
   const payload = await unsealJson<SandboxTokenPayload>(env, "sandbox-token", token);
-  if (!payload || payload.v !== 1 || payload.exp <= Date.now()) return null;
-  return { auth: payload.auth, orgId: payload.auth.orgId, databaseId: payload.databaseId };
+  if (
+    !payload ||
+    payload.v !== 1 ||
+    payload.exp <= now ||
+    (payload.auth.expiresAt != null && payload.auth.expiresAt <= now)
+  ) {
+    return null;
+  }
+  const effectiveExp =
+    payload.auth.expiresAt != null ? Math.min(payload.auth.expiresAt, payload.exp) : payload.exp;
+  return {
+    auth: { ...payload.auth, expiresAt: effectiveExp },
+    orgId: payload.auth.orgId,
+    databaseId: payload.databaseId,
+  };
 }

@@ -1257,6 +1257,12 @@ export async function handleWorkerApiRequest(
               { orgId, databaseId, sessionId: rtSessionId },
             );
 
+      if (!hasScope(auth, "data:read")) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'data:read' scope.", {
+          details: { requiredScope: "data:read" },
+        });
+      }
+
       const enforceRules = url.searchParams.get("enforceRules") === "1";
       const effectiveAuth = enforceRules ? { ...auth, enforceRules: true } : auth;
 

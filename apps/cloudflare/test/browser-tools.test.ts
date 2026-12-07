@@ -1,18 +1,23 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Browser, BrowserContext, Dialog, ElementHandle, Frame, HTTPRequest, Page } from "@cloudflare/puppeteer";
-import { createId, doNames, toFlamingoError, type AuthContext } from "@flamingo/protocol";
+import { createId, doNames, toFlamingoError, type AuthContext, type QueryRequest, type RecordEnvelope } from "@flamingo/protocol";
+import { SiteDatabaseCapability } from "../src/rpc-gateway.ts";
 import { PreviewBrowserService, type PreviewBrowserConnector } from "../src/sites/browser-session.ts";
-import { previewPage } from "../src/sites/preview.ts";
-import { SITE_PREVIEW_COOKIE, readSitePreviewToken } from "../src/sites/preview-token.ts";
+import { previewPage, sanitizeDiagnosticUrl } from "../src/sites/preview.ts";
+import { mintSitePreviewToken, SITE_PREVIEW_COOKIE, readSitePreviewToken } from "../src/sites/preview-token.ts";
+import { mintSandboxToken } from "../src/sites/sandbox-token.ts";
 import { filterAriaSnapshot } from "../src/sites/snapshot-filter.ts";
-import { currentSiteAuth, resolveSitePreviewCookie } from "../src/sites/viewer.ts";
+import { currentSiteAuth, resolvePreviewAuth, resolveSitePreviewCookie, shellCachePartition } from "../src/sites/viewer.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
 
 interface FakeTabRecord {
   targetId: string;
   windowName: string;
   url: string;
+  sandboxFrameUrl: string;
+  sandboxAttr: string;
+  missingIframe?: boolean;
   history: string[];
   historyIndex: number;
   title: string;
@@ -22,8 +27,9 @@ interface FakeTabRecord {
   cookies: Array<Record<string, unknown>>;
   viewport: { width: number; height: number; deviceScaleFactor?: number; isMobile?: boolean; hasTouch?: boolean; isLandscape?: boolean };
   colorScheme: string;
-  runtimeInstalled: boolean;
+  runtimeVersion: number;
   refs: Set<string>;
+  draggableRefs: Set<string>;
   closed: boolean;
   consoleSeq: number;
   inPageConsole: Array<{ seq: number; level: "error" | "warning" | "info" | "debug"; type: string; text: string; timestamp: number }>;
@@ -36,11 +42,15 @@ function createFakeStatefulConnector(opts?: {
   initialBodyText?: string;
   initialTitle?: string;
   subresourceRequests?: Array<{ url: string; method?: string; resourceType?: string }>;
+  nextReconnectError?: Error | null;
 }) {
   const actions: string[] = [];
   const dialogOutcomes: Array<{ message: string; accepted: boolean; promptText?: string }> = [];
   const tabs: FakeTabRecord[] = [];
+  const allTabs: FakeTabRecord[] = [];
   const externalContexts = new Map<string, { id: string; closed: boolean; tabs: FakeTabRecord[] }>();
+  const acquiredAllowedDomains: Array<string[] | undefined> = [];
+  let nextReconnectError: Error | null = opts?.nextReconnectError ?? null;
   let nextTargetId = 1;
   let nextContextId = 1;
   let acquireCount = 0;
@@ -48,38 +58,45 @@ function createFakeStatefulConnector(opts?: {
   let disconnectCount = 0;
   let browserCloseCount = 0;
 
-  const makeTabRecord = (): FakeTabRecord => ({
-    targetId: `target_${nextTargetId++}`,
-    windowName: "",
-    url: "about:blank",
-    history: [],
-    historyIndex: -1,
-    title: opts?.initialTitle ?? "Flamingo App",
-    yaml:
-      opts?.initialYaml ??
-      [
-        '- heading "Tasks" [level=1] [ref=e1]',
-        '- textbox "New Task" [ref=e2]: ""',
-        '- checkbox "Urgent" [ref=e3]',
-        '- combobox "Status" [ref=e4]:',
-        '  - option "Open" [selected] [ref=e5]',
-        '  - option "Done" [ref=e6]',
-        '- button "Add Task" [ref=e7] [cursor=pointer]',
-        '- link "Settings" [ref=e8]:',
-        "  - /url: /settings",
-      ].join("\n"),
-    bodyText: opts?.initialBodyText ?? "Tasks Add Task Settings",
-    contentHeight: 1600,
-    cookies: [],
-    viewport: { width: 1280, height: 800 },
-    colorScheme: "dark",
-    runtimeInstalled: false,
-    refs: new Set(["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8"]),
-    closed: false,
-    consoleSeq: 0,
-    inPageConsole: [],
-    inPageErrors: [],
-  });
+  const makeTabRecord = (): FakeTabRecord => {
+    const rec: FakeTabRecord = {
+      targetId: `target_${nextTargetId++}`,
+      windowName: "",
+      url: "about:blank",
+      sandboxFrameUrl: "https://flamingo.test/sandbox/fake_tok/",
+      sandboxAttr: "allow-scripts allow-forms allow-modals",
+      history: [],
+      historyIndex: -1,
+      title: opts?.initialTitle ?? "Flamingo App",
+      yaml:
+        opts?.initialYaml ??
+        [
+          '- heading "Tasks" [level=1] [ref=e1]',
+          '- textbox "New Task" [ref=e2]: ""',
+          '- checkbox "Urgent" [ref=e3]',
+          '- combobox "Status" [ref=e4]:',
+          '  - option "Open" [selected] [ref=e5]',
+          '  - option "Done" [ref=e6]',
+          '- button "Add Task" [ref=e7] [cursor=pointer]',
+          '- link "Settings" [ref=e8]:',
+          "  - /url: /settings",
+        ].join("\n"),
+      bodyText: opts?.initialBodyText ?? "Tasks Add Task Settings",
+      contentHeight: 1600,
+      cookies: [],
+      viewport: { width: 1280, height: 800 },
+      colorScheme: "dark",
+      runtimeVersion: 0,
+      refs: new Set(["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8"]),
+      draggableRefs: new Set(["e1"]),
+      closed: false,
+      consoleSeq: 0,
+      inPageConsole: [],
+      inPageErrors: [],
+    };
+    allTabs.push(rec);
+    return rec;
+  };
 
   const makePage = (rec: FakeTabRecord): Page => {
     const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
@@ -155,79 +172,101 @@ function createFakeStatefulConnector(opts?: {
         dispose: async () => {},
       }) as unknown as ElementHandle<Element>;
 
-    const frame = {
-      url: () => rec.url,
-      evaluateHandle: async (_fn: unknown, ref: string) => {
-        if (!rec.refs.has(ref)) {
-          return { asElement: () => null, dispose: async () => {} };
-        }
-        return makeElementHandle(ref);
-      },
-      evaluate: async (fn: string | ((...args: unknown[]) => unknown), ...args: unknown[]) => {
-        if (typeof fn === "string") {
-          rec.runtimeInstalled = true;
-          actions.push("installRuntime");
-          return undefined;
-        }
-        const src = fn.toString();
-        if (src.includes("__flamingoPreview?.version")) return rec.runtimeInstalled;
-        if (src.includes("drainConsole")) {
-          const afterSeq = Number(args[0] ?? 0);
-          return {
-            entries: rec.inPageConsole.filter((e) => e.seq > afterSeq),
-            pageErrors: rec.inPageErrors.filter((e) => e.seq > afterSeq).map((e) => e.message),
-            lastSeq: rec.consoleSeq,
-          };
-        }
-        if (src.includes("rt.snapshot()")) {
-          return { url: rec.url, title: rec.title, yaml: rec.yaml, refCount: rec.refs.size };
-        }
-        if (src.includes("rt.fillElement")) {
-          const [ref, val] = args as [string, string];
-          if (!rec.refs.has(ref)) return { ok: false, code: "ELEMENT_NOT_FOUND", message: `Ref '${ref}' not found.` };
-          actions.push(`fill:${ref}=${val}`);
-          return { ok: true };
-        }
-        if (src.includes("rt.setChecked")) {
-          const [ref, checked] = args as [string, boolean];
-          if (!rec.refs.has(ref)) return { ok: false, code: "ELEMENT_NOT_FOUND", message: `Ref '${ref}' not found.` };
-          actions.push(`setChecked:${ref}=${String(checked)}`);
-          return { ok: true };
-        }
-        if (src.includes("rt.selectOption")) {
-          const [ref, values] = args as [string, string[]];
-          if (!rec.refs.has(ref)) return { ok: false, code: "ELEMENT_NOT_FOUND", message: `Ref '${ref}' not found.` };
-          actions.push(`selectOption:${ref}=${values.join(",")}`);
-          return { ok: true };
-        }
-        if (src.includes("rt.dragElements")) {
-          const [sRef, eRef] = args as [string, string];
-          actions.push(`drag:${sRef}->${eRef}`);
-          return { ok: true };
-        }
-        if (src.includes("rt.uploadFiles")) {
-          const [ref, files] = args as [string, Array<{ name: string }>];
-          if (!rec.refs.has(ref)) return { ok: false, code: "ELEMENT_NOT_FOUND", message: `Ref '${ref}' not found.` };
-          actions.push(`upload:${ref}=${files.map((f) => f.name).join(",")}`);
-          return { ok: true };
-        }
-        if (src.includes("rt.hasText")) {
-          return rec.bodyText.includes(String(args[0]));
-        }
-        if (src.includes("rt.evaluateFn")) {
-          const [fnSrc, ref] = args as [string, string | null];
-          if (ref && !rec.refs.has(ref)) {
-            return { ok: false, code: "ELEMENT_NOT_FOUND", message: `Ref '${ref}' not found.` };
+    const makeFrame = (isSandboxIframe: boolean) =>
+      ({
+        url: () => (isSandboxIframe ? rec.sandboxFrameUrl : rec.url),
+        evaluateHandle: async (_fn: unknown, ref: string) => {
+          if (!rec.refs.has(ref)) {
+            return { asElement: () => null, dispose: async () => {} };
           }
-          actions.push(`evaluate:${ref ?? "page"}:${fnSrc}`);
-          const value = ref ? { ref, tag: "BUTTON" } : { title: rec.title, ok: true };
-          return { ok: true, value, valueJson: JSON.stringify(value, null, 2) };
-        }
-        if (src.includes("scrollHeight")) return rec.contentHeight;
-        if (src.includes("readyState")) return true;
-        return undefined;
-      },
-    } as unknown as Frame;
+          return makeElementHandle(ref);
+        },
+        evaluate: async (fn: string | ((...args: unknown[]) => unknown), ...args: unknown[]) => {
+          if (typeof fn === "string") {
+            rec.runtimeVersion = 2;
+            actions.push("installRuntime");
+            return undefined;
+          }
+          const src = fn.toString();
+          if (src.includes("__flamingoPreview?.version")) return rec.runtimeVersion;
+          if (src.includes("drainConsole")) {
+            const afterSeq = Number(args[0] ?? 0);
+            return {
+              entries: rec.inPageConsole.filter((e) => e.seq > afterSeq),
+              pageErrors: rec.inPageErrors.filter((e) => e.seq > afterSeq).map((e) => e.message),
+              lastSeq: rec.consoleSeq,
+            };
+          }
+          if (src.includes("rt.refInfo")) {
+            const ref = String(args[0]);
+            if (!rec.refs.has(ref)) return { ok: false, code: "ELEMENT_NOT_FOUND", message: `Ref '${ref}' not found.` };
+            return {
+              ok: true,
+              x: 100,
+              y: 200,
+              width: 80,
+              height: 32,
+              tagName: "div",
+              editable: false,
+              isSelect: false,
+              isCheckboxOrRadio: false,
+              isFileInput: false,
+              isDraggable: rec.draggableRefs.has(ref),
+              disabled: false,
+            };
+          }
+          if (src.includes("rt.snapshot()")) {
+            return { url: rec.url, title: rec.title, yaml: rec.yaml, refCount: rec.refs.size };
+          }
+          if (src.includes("rt.fillElement")) {
+            const [ref, val] = args as [string, string];
+            if (!rec.refs.has(ref)) return { ok: false, code: "ELEMENT_NOT_FOUND", message: `Ref '${ref}' not found.` };
+            actions.push(`fill:${ref}=${val}`);
+            return { ok: true };
+          }
+          if (src.includes("rt.setChecked")) {
+            const [ref, checked] = args as [string, boolean];
+            if (!rec.refs.has(ref)) return { ok: false, code: "ELEMENT_NOT_FOUND", message: `Ref '${ref}' not found.` };
+            actions.push(`setChecked:${ref}=${String(checked)}`);
+            return { ok: true };
+          }
+          if (src.includes("rt.selectOption")) {
+            const [ref, values] = args as [string, string[]];
+            if (!rec.refs.has(ref)) return { ok: false, code: "ELEMENT_NOT_FOUND", message: `Ref '${ref}' not found.` };
+            actions.push(`selectOption:${ref}=${values.join(",")}`);
+            return { ok: true };
+          }
+          if (src.includes("rt.dragElements")) {
+            const [sRef, eRef] = args as [string, string];
+            actions.push(`drag:${sRef}->${eRef}`);
+            return { ok: true };
+          }
+          if (src.includes("rt.uploadFiles")) {
+            const [ref, files] = args as [string, Array<{ name: string }>];
+            if (!rec.refs.has(ref)) return { ok: false, code: "ELEMENT_NOT_FOUND", message: `Ref '${ref}' not found.` };
+            actions.push(`upload:${ref}=${files.map((f) => f.name).join(",")}`);
+            return { ok: true };
+          }
+          if (src.includes("rt.hasText")) {
+            return rec.bodyText.includes(String(args[0]));
+          }
+          if (src.includes("rt.evaluateFn")) {
+            const [fnSrc, ref] = args as [string, string | null];
+            if (ref && !rec.refs.has(ref)) {
+              return { ok: false, code: "ELEMENT_NOT_FOUND", message: `Ref '${ref}' not found.` };
+            }
+            actions.push(`evaluate:${ref ?? "page"}:${fnSrc}`);
+            const value = ref ? { ref, tag: "BUTTON" } : { title: rec.title, ok: true };
+            return { ok: true, value, valueJson: JSON.stringify(value, null, 2) };
+          }
+          if (src.includes("scrollHeight")) return rec.contentHeight;
+          if (src.includes("readyState")) return true;
+          return undefined;
+        },
+      }) as unknown as Frame;
+
+    const mainFrameObj = makeFrame(false);
+    const sandboxFrameObj = makeFrame(true);
 
     const page = {
       target: () => ({ id: rec.targetId }),
@@ -243,6 +282,27 @@ function createFakeStatefulConnector(opts?: {
       emulateMediaFeatures: async (features: Array<{ name: string; value: string }>) => {
         rec.colorScheme = features[0]?.value ?? rec.colorScheme;
       },
+      createCDPSession: async () => ({
+        send: async (method: string, params?: Record<string, unknown>) => {
+          actions.push(`cdp:${method}`);
+          if (method === "Emulation.setDeviceMetricsOverride" && params) {
+            rec.viewport = {
+              width: Number(params.width ?? rec.viewport.width),
+              height: Number(params.height ?? rec.viewport.height),
+              deviceScaleFactor: Number(params.deviceScaleFactor ?? 1),
+              isMobile: Boolean(params.mobile),
+              hasTouch: rec.viewport.hasTouch,
+              isLandscape: (params.screenOrientation as { type?: string } | undefined)?.type === "landscapePrimary",
+            };
+          } else if (method === "Emulation.setEmulatedMedia" && params) {
+            const features = params.features as Array<{ name: string; value: string }> | undefined;
+            if (features?.[0]?.value) rec.colorScheme = features[0].value;
+          } else if (method === "Emulation.setTouchEmulationEnabled" && params) {
+            rec.viewport.hasTouch = Boolean(params.enabled);
+          }
+        },
+        detach: async () => {},
+      }),
       setCookie: async (...items: Array<Record<string, unknown>>) => {
         rec.cookies.push(...items);
       },
@@ -259,7 +319,13 @@ function createFakeStatefulConnector(opts?: {
       setRequestInterception: async () => {},
       goto: async (url: string) => {
         rec.url = url;
-        rec.runtimeInstalled = false;
+        rec.runtimeVersion = 0;
+        if (url.includes("/sites/")) {
+          // Keep any custom sandbox URL if explicitly overridden by a test; otherwise align with origin /sandbox/
+          if (!rec.sandboxFrameUrl.startsWith("https://evil")) {
+            rec.sandboxFrameUrl = "https://flamingo.test/sandbox/fake_tok/";
+          }
+        }
         rec.history = rec.history.slice(0, rec.historyIndex + 1);
         rec.history.push(url);
         rec.historyIndex = rec.history.length - 1;
@@ -297,8 +363,17 @@ function createFakeStatefulConnector(opts?: {
         rec.closed = true;
         actions.push(`closeTab:${rec.targetId}`);
       },
-      $: async () => null,
-      mainFrame: () => frame,
+      $: async (selector: string) => {
+        if (selector === "#flamingo-site" && rec.url.includes("/sites/") && !rec.missingIframe) {
+          return {
+            evaluate: async () => rec.sandboxAttr,
+            contentFrame: async () => sandboxFrameObj,
+            dispose: async () => {},
+          };
+        }
+        return null;
+      },
+      mainFrame: () => mainFrameObj,
       evaluate: async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => {
         const src = fn.toString();
         if (src.includes("window.name =")) {
@@ -401,6 +476,7 @@ function createFakeStatefulConnector(opts?: {
   const connector: PreviewBrowserConnector = {
     acquireAndConnect: async (_binding, options) => {
       acquireCount += 1;
+      acquiredAllowedDomains.push(options.allowedDomains);
       return {
         browser: makeBrowser(),
         ...(options.isExternalCdp ? {} : { cdpSessionId: `cf_sess_${acquireCount}` }),
@@ -408,17 +484,26 @@ function createFakeStatefulConnector(opts?: {
     },
     reconnect: async () => {
       reconnectCount += 1;
+      if (nextReconnectError) {
+        const err = nextReconnectError;
+        nextReconnectError = null;
+        throw err;
+      }
       return makeBrowser();
     },
   };
 
   return {
     connector,
+    setNextReconnectError: (err: Error | null) => {
+      nextReconnectError = err;
+    },
     state: () => ({
       actions,
       dialogOutcomes,
-      tabs,
+      tabs: allTabs,
       externalContexts,
+      acquiredAllowedDomains,
       acquireCount,
       reconnectCount,
       disconnectCount,
@@ -522,6 +607,16 @@ describe("ARIA snapshot filter", () => {
     expect(filtered).toContain('button "Save"');
     expect(filtered).not.toContain('link "Home"');
     expect(filtered).not.toContain('textbox "Search"');
+  });
+
+  it("intersects onlyInteractive and includePatterns (AND semantics)", () => {
+    const filtered = filterAriaSnapshot(sampleYaml, {
+      onlyInteractive: true,
+      includePatterns: ["dashboard", "save"],
+    });
+    expect(filtered).toContain('button "Save"');
+    expect(filtered).not.toContain('heading "Dashboard"');
+    expect(filtered).not.toContain('link "Home"');
   });
 });
 
@@ -678,10 +773,13 @@ describe("Playwright-MCP preview browser tools", () => {
     // Navigate using relative url inside existing database tab
     const navSettings = await service.navigate(ownerAuth, { url: "/settings" });
     expect(navSettings.route).toBe("/settings");
-    await service.navigateBack(ownerAuth, {});
-    await service.navigateForward(ownerAuth, {});
+    const backSnap = await service.navigateBack(ownerAuth, {});
+    expect(backSnap.route).toBe("/");
+    const forwardSnap = await service.navigateForward(ownerAuth, {});
+    expect(forwardSnap.route).toBe("/settings");
     await service.reload(ownerAuth, {});
-    expect(fake.state().actions).toEqual(expect.arrayContaining([expect.stringMatching(/^goBack:/), expect.stringMatching(/^goForward:/), expect.stringMatching(/^reload:/)]));
+    expect(fake.state().actions).toEqual(expect.arrayContaining([expect.stringMatching(/^reload:/)]));
+    expect(fake.state().acquiredAllowedDomains).toEqual([["flamingo.test"]]);
 
     // Reject external URLs
     await expect(service.navigate(ownerAuth, { url: "https://evil.example/" })).rejects.toMatchObject({
@@ -878,5 +976,219 @@ describe("Playwright-MCP preview browser tools", () => {
     await expect(currentSiteAuth(env, decodedDevToken!.auth, databaseId)).rejects.toMatchObject({
       code: "FORBIDDEN_SCOPE",
     });
+
+    // Resetting back to real identity still works after developer role was revoked (does not refresh old simulated cookie)
+    const resetAfterRevoke = await service.setRole(memberAuth, { roles: null });
+    expect(resetAfterRevoke.role).toMatchObject({ simulated: false, uid: memberAuth.uid, isDeveloper: false });
+  });
+
+  it("enforces OAuth scopes and live revocation on retained SiteDatabaseCapability, records simulatedBy on sealed $identity, and caps preview token expiry", async () => {
+    const { orgId, ownerId, memberId, databaseId, dbStub, ownerAuth, memberAuth } = await seedOrgWithMembers();
+    await dbStub.rulesApply(ownerAuth, {
+      rules: `
+        match /tasks/{id} {
+          allow read, create: if request.auth != null;
+        }
+      `,
+      indexes: [],
+      indexedFields: [],
+      fullTextFields: [],
+      vectorFields: [],
+    });
+
+    // 1. data:read-only caller cannot write via SiteDatabaseCapability
+    const readOnlyAuth: AuthContext = {
+      ...ownerAuth,
+      scopes: ["data:read"],
+    };
+    const readOnlyCap = new SiteDatabaseCapability(env, readOnlyAuth, databaseId, "https://flamingo.test");
+    await expect(
+      (async () => {
+        try {
+          return await readOnlyCap.create("tasks", { title: "should fail" });
+        } catch (err) {
+          throw toFlamingoError(err);
+        }
+      })(),
+    ).rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    await expect(
+      (async () => {
+        try {
+          return await readOnlyCap.createAssetIntent({ filename: "a.txt", mimeType: "text/plain", sizeBytes: 5 });
+        } catch (err) {
+          throw toFlamingoError(err);
+        }
+      })(),
+    ).rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    const listTasksReq: QueryRequest = {
+      collection: "tasks",
+      where: {},
+      orderBy: [],
+      limit: 20,
+      recursive: false,
+      collectionGroup: false,
+      explain: false,
+    };
+
+    // Reads still succeed for data:read-only caller
+    const readList = await readOnlyCap.query(listTasksReq);
+    expect(readList.records).toEqual([]);
+
+    // 2. Retained SiteDatabaseCapability with role simulation immediately fails when authorizer loses developer role
+    await dbStub.setPrincipalRoles(ownerAuth, memberId, ["developer"]);
+    const { auth: devSimAuth } = await resolvePreviewAuth(env, memberAuth, databaseId, {
+      asRoles: ["editor"],
+      asUser: { uid: "usr_sim_target" },
+    });
+    const retainedSimCap = new SiteDatabaseCapability(env, devSimAuth, databaseId, "https://flamingo.test");
+    expect((await retainedSimCap.query(listTasksReq)).records).toEqual([]);
+
+    await dbStub.setPrincipalRoles(ownerAuth, memberId, []);
+    await expect(
+      (async () => {
+        try {
+          return await retainedSimCap.query(listTasksReq);
+        } catch (err) {
+          throw toFlamingoError(err);
+        }
+      })(),
+    ).rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
+
+    // 3. Sealed $identity records simulatedBy when written under role simulation
+    const { auth: ownerSimAuth } = await resolvePreviewAuth(env, ownerAuth, databaseId, {
+      asRoles: ["editor"],
+      asUser: { uid: "usr_sim_author" },
+    });
+    const simRecord = (await dbStub.createRecord(ownerSimAuth, "tasks", { title: "Sim provenance" })) as RecordEnvelope;
+    expect(simRecord.createdBy).toMatchObject({
+      actorId: "usr_sim_author",
+      simulatedBy: ownerId,
+    });
+    const verified = await dbStub.verifyIdentity(ownerAuth, simRecord.createdBy!, {
+      path: simRecord.path,
+      field: "_createdBy",
+    });
+    expect(verified.valid).toBe(true);
+    expect(verified.payload?.simulatedBy).toBe(ownerId);
+
+    // 4. Token expiry is capped by caller's expiresAt and rejects already-expired tokens
+    const shortExp = Date.now() + 5_000;
+    const shortAuth: AuthContext = { ...ownerAuth, expiresAt: shortExp };
+    const cappedToken = await mintSitePreviewToken(env, {
+      orgId,
+      databaseId,
+      auth: shortAuth,
+      hideChrome: true,
+      ttlMs: 60 * 60 * 1000,
+    });
+    const decodedCapped = await readSitePreviewToken(env, cappedToken, { orgId, databaseId });
+    expect(decodedCapped?.auth.expiresAt).toBeLessThanOrEqual(shortExp);
+
+    const expiredAuth: AuthContext = { ...ownerAuth, expiresAt: Date.now() - 1000 };
+    await expect(
+      mintSitePreviewToken(env, { orgId, databaseId, auth: expiredAuth, hideChrome: true }),
+    ).rejects.toMatchObject({ code: "TOKEN_EXPIRED" });
+    await expect(mintSandboxToken(env, expiredAuth, databaseId)).rejects.toMatchObject({
+      code: "TOKEN_EXPIRED",
+    });
+
+    // 5. Service principal role simulation works consistently without MemberDO lookup
+    const serviceAuth: AuthContext = {
+      orgId,
+      principalType: "service",
+      uid: "svc_ci",
+      issuer: null,
+      member: null,
+      dbRoles: [],
+      agent: null,
+      session: null,
+      claims: {},
+      scopes: ["*"],
+    };
+    const { auth: svcSimAuth } = await resolvePreviewAuth(env, serviceAuth, databaseId, {
+      asRoles: ["viewer"],
+      asUser: { uid: "usr_svc_viewer" },
+    });
+    expect(svcSimAuth.roleSimulation?.authorizedByPrincipalType).toBe("service");
+    expect(await currentSiteAuth(env, svcSimAuth, databaseId)).toMatchObject({
+      uid: "usr_svc_viewer",
+      dbRoles: ["viewer"],
+    });
+    expect(shellCachePartition(svcSimAuth)).toBe("sim:usr_svc_viewer:viewer");
+    expect(shellCachePartition(ownerAuth)).toBeUndefined();
+  });
+
+  it("enforces strict iframe isolation, per-tab BrowserContexts, activeTabIndex math, transient error preservation, bounds, and URL conflict checks", async () => {
+    const { orgId, databaseId, ownerAuth } = await seedOrgWithMembers();
+    const fake = createFakeStatefulConnector();
+    const service = new PreviewBrowserService({ ...env, BROWSER: FAKE_BROWSER }, "https://flamingo.test", fake.connector);
+
+    // 1. Conflicting databaseId + explicit /sites/ URL for another database is rejected
+    await expect(
+      service.navigate(ownerAuth, {
+        databaseId,
+        url: `https://flamingo.test/sites/${orgId}/db_other/settings`,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_QUERY" });
+
+    // 2. Oversized draft HTML (>512 KiB) is rejected before launching a browser
+    await expect(
+      service.navigate(ownerAuth, { html: "a".repeat(512 * 1024 + 1) }),
+    ).rejects.toMatchObject({ code: "INVALID_QUERY" });
+    expect(fake.state().acquireCount).toBe(0);
+
+    // 3. Navigate & verify strict iframe enforcement (#5131): missing iframe or allow-same-origin refuses outer shell
+    const nav = await service.navigate(ownerAuth, { databaseId, route: "/" });
+    const tab0 = fake.state().tabs[0]!;
+    tab0.sandboxAttr = "allow-scripts allow-same-origin";
+    await expect(service.snapshot(ownerAuth, { sessionId: nav.sessionId })).rejects.toMatchObject({
+      code: "FORBIDDEN_SCOPE",
+    });
+    tab0.sandboxAttr = "allow-scripts allow-forms allow-modals";
+    tab0.sandboxFrameUrl = "https://evil.example/phish";
+    await expect(service.snapshot(ownerAuth, { sessionId: nav.sessionId })).rejects.toMatchObject({
+      code: "FORBIDDEN_SCOPE",
+    });
+    tab0.sandboxFrameUrl = "https://flamingo.test/sandbox/fake_tok/";
+    expect((await service.snapshot(ownerAuth, { sessionId: nav.sessionId })).sessionId).toBe(nav.sessionId);
+
+    // 4. Transient reconnect error (429 rate limit) preserves MemberDO session row (#5146)
+    fake.setNextReconnectError(new Error("HTTP 429 rate limit exceeded"));
+    await expect(service.snapshot(ownerAuth, { sessionId: nav.sessionId })).rejects.toMatchObject({
+      code: "RATE_LIMITED",
+    });
+    // Session is STILL alive on retry!
+    expect((await service.snapshot(ownerAuth, { sessionId: nav.sessionId })).sessionId).toBe(nav.sessionId);
+
+    // 5. Per-tab BrowserContext isolation (#5133) + closing lower-index tab updates activeTabIndex (#5144)
+    await service.tabs(ownerAuth, { action: "new", sessionId: nav.sessionId, databaseId, route: "/settings" });
+    await service.tabs(ownerAuth, { action: "new", sessionId: nav.sessionId, databaseId, route: "/" });
+    expect(fake.state().externalContexts.size).toBe(3); // 3 tabs = 3 isolated BrowserContexts!
+    // Active tab is index 2; closing index 0 must shift activeTabIndex to 1 (pointing to the SAME tab!)
+    const afterCloseLower = await service.tabs(ownerAuth, { action: "close", sessionId: nav.sessionId, index: 0 });
+    expect(afterCloseLower.tabs).toHaveLength(2);
+    expect(afterCloseLower.activeTabIndex).toBe(1);
+    expect(fake.state().actions).toContain("closeContext:ctx_1");
+
+    // 6. Per-session lease prevents overlapping concurrent mutations (#5145)
+    const member = env.MEMBER_DO.getByName(doNames.member(orgId, ownerAuth.uid!));
+    const lease1 = await member.acquirePreviewSessionLease(nav.sessionId, "lease_a", 10_000);
+    expect(lease1.acquired).toBe(true);
+    const lease2 = await member.acquirePreviewSessionLease(nav.sessionId, "lease_b", 10_000);
+    expect(lease2.acquired).toBe(false);
+    await member.releasePreviewSessionLease(nav.sessionId, "lease_a");
+    const lease3 = await member.acquirePreviewSessionLease(nav.sessionId, "lease_b", 10_000);
+    expect(lease3.acquired).toBe(true);
+    await member.releasePreviewSessionLease(nav.sessionId, "lease_b");
+
+    // 7. sanitizeDiagnosticUrl redacts both /sandbox/ and /sandbox-ext/ (#5157)
+    expect(sanitizeDiagnosticUrl("https://flamingo.test/sandbox/secret_tok/app.js")).toBe(
+      "https://flamingo.test/sandbox/<redacted>/app.js",
+    );
+    expect(sanitizeDiagnosticUrl("https://flamingo.test/sandbox-ext/ext_secret_tok/index.js")).toBe(
+      "https://flamingo.test/sandbox-ext/<redacted>/index.js",
+    );
+
+    await service.close(ownerAuth, { sessionId: nav.sessionId });
   });
 });

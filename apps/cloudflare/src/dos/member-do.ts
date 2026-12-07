@@ -1,11 +1,19 @@
 import { DurableObject } from "cloudflare:workers";
-import type { MemberContext, PrincipalType } from "@flamingo/protocol";
+import { FlamingoError, type MemberContext, type PrincipalType } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import type { PreviewBrowserSessionState } from "../sites/browser-session-types.ts";
+import type {
+  PreviewBrowserDisposableHandle,
+  PreviewBrowserSessionState,
+  PreviewBrowserTabState,
+} from "../sites/browser-session-types.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { renameColumn } from "./sql-schema.ts";
 
 const MAX_PREVIEW_SESSIONS_PER_MEMBER = 4;
+export const MAX_TABS_PER_PREVIEW_SESSION = 8;
+export const MAX_PREVIEW_DRAFT_HTML_BYTES = 512 * 1024;
+const DEFAULT_PREVIEW_LEASE_MS = 30_000;
+const utf8Encoder = new TextEncoder();
 
 export interface MemberRecord {
   memberId: string;
@@ -48,9 +56,36 @@ export class MemberDO extends DurableObject<Env> {
           session_id TEXT PRIMARY KEY,
           state_json TEXT NOT NULL,
           updated_at INTEGER NOT NULL,
-          expires_at INTEGER NOT NULL
+          expires_at INTEGER NOT NULL,
+          lease_id TEXT,
+          lease_expires_at INTEGER,
+          version INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS _preview_browser_tabs (
+          session_id TEXT NOT NULL,
+          tab_id TEXT NOT NULL,
+          tab_index INTEGER NOT NULL,
+          state_json TEXT NOT NULL,
+          PRIMARY KEY (session_id, tab_id)
         );
       `);
+      const cols = new Set(
+        this.ctx.storage.sql
+          .exec<{ name: string }>("PRAGMA table_info(_preview_browser_sessions)")
+          .toArray()
+          .map((c) => c.name),
+      );
+      if (!cols.has("lease_id")) {
+        this.ctx.storage.sql.exec("ALTER TABLE _preview_browser_sessions ADD COLUMN lease_id TEXT");
+      }
+      if (!cols.has("lease_expires_at")) {
+        this.ctx.storage.sql.exec("ALTER TABLE _preview_browser_sessions ADD COLUMN lease_expires_at INTEGER");
+      }
+      if (!cols.has("version")) {
+        this.ctx.storage.sql.exec(
+          "ALTER TABLE _preview_browser_sessions ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
+        );
+      }
     });
   }
 
@@ -221,8 +256,93 @@ export class MemberDO extends DurableObject<Env> {
 
   /* ----------------------------- Preview Browser Sessions ----------------------------- */
 
-  private pruneExpiredPreviewSessionsSync(now: number): void {
-    this.ctx.storage.sql.exec("DELETE FROM _preview_browser_sessions WHERE expires_at <= ?", now);
+  private assemblePreviewSessionSync(row: {
+    session_id: string;
+    state_json: string;
+    version?: number;
+  }): PreviewBrowserSessionState {
+    const parsed = JSON.parse(row.state_json) as PreviewBrowserSessionState;
+    const tabRows = this.ctx.storage.sql
+      .exec<{ state_json: string }>(
+        "SELECT state_json FROM _preview_browser_tabs WHERE session_id = ? ORDER BY tab_index ASC",
+        row.session_id,
+      )
+      .toArray();
+    const tabs =
+      tabRows.length > 0
+        ? tabRows.map((r) => JSON.parse(r.state_json) as PreviewBrowserTabState)
+        : parsed.tabs;
+    return {
+      ...parsed,
+      tabs,
+      version: typeof row.version === "number" ? row.version : (parsed.version ?? 0),
+    };
+  }
+
+  private toDisposableHandle(state: PreviewBrowserSessionState): PreviewBrowserDisposableHandle {
+    const contextIds = new Set<string>();
+    if (state.browserContextId) contextIds.add(state.browserContextId);
+    for (const tab of state.tabs) {
+      if (tab.browserContextId) contextIds.add(tab.browserContextId);
+    }
+    return {
+      sessionId: state.sessionId,
+      backendKind: state.backendKind,
+      ...(state.cdpSessionId ? { cdpSessionId: state.cdpSessionId } : {}),
+      browserContextIds: [...contextIds],
+    };
+  }
+
+  private deletePreviewSessionSync(sessionId: string): void {
+    this.ctx.storage.sql.exec("DELETE FROM _preview_browser_tabs WHERE session_id = ?", sessionId);
+    this.ctx.storage.sql.exec("DELETE FROM _preview_browser_sessions WHERE session_id = ?", sessionId);
+  }
+
+  private pruneExpiredPreviewSessionsSync(now: number): PreviewBrowserDisposableHandle[] {
+    const expired = this.ctx.storage.sql
+      .exec<{ session_id: string; state_json: string; version: number }>(
+        "SELECT session_id, state_json, version FROM _preview_browser_sessions WHERE expires_at <= ?",
+        now,
+      )
+      .toArray();
+    const evicted: PreviewBrowserDisposableHandle[] = [];
+    for (const row of expired) {
+      evicted.push(this.toDisposableHandle(this.assemblePreviewSessionSync(row)));
+      this.deletePreviewSessionSync(row.session_id);
+    }
+    return evicted;
+  }
+
+  private validatePreviewSessionBounds(state: PreviewBrowserSessionState): void {
+    if (state.tabs.length > MAX_TABS_PER_PREVIEW_SESSION) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Preview browser sessions are limited to ${MAX_TABS_PER_PREVIEW_SESSION} open tabs.`,
+        { hint: "Close an unused tab with browser_tabs({ action: 'close', index }) before opening another." },
+      );
+    }
+    for (const tab of state.tabs) {
+      if (tab.draftHtml !== undefined) {
+        const bytes = utf8Encoder.encode(tab.draftHtml).byteLength;
+        if (bytes > MAX_PREVIEW_DRAFT_HTML_BYTES) {
+          throw new FlamingoError(
+            "INVALID_QUERY",
+            `Draft preview HTML (${bytes} bytes) exceeds the ${MAX_PREVIEW_DRAFT_HTML_BYTES}-byte limit.`,
+            { hint: "Reduce inline HTML size or save large assets to flamingo:pages / R2." },
+          );
+        }
+      }
+      if (tab.history) {
+        for (const entry of tab.history) {
+          if (entry.draftHtml !== undefined && utf8Encoder.encode(entry.draftHtml).byteLength > MAX_PREVIEW_DRAFT_HTML_BYTES) {
+            throw new FlamingoError(
+              "INVALID_QUERY",
+              `History draft HTML exceeds the ${MAX_PREVIEW_DRAFT_HTML_BYTES}-byte limit.`,
+            );
+          }
+        }
+      }
+    }
   }
 
   async getPreviewSession(sessionId?: string): Promise<PreviewBrowserSessionState | null> {
@@ -231,43 +351,162 @@ export class MemberDO extends DurableObject<Env> {
       this.pruneExpiredPreviewSessionsSync(now);
       const row = sessionId
         ? this.ctx.storage.sql
-            .exec<{ state_json: string }>(
-              "SELECT state_json FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
+            .exec<{ session_id: string; state_json: string; version: number }>(
+              "SELECT session_id, state_json, version FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
               sessionId,
             )
             .toArray()[0]
         : this.ctx.storage.sql
-            .exec<{ state_json: string }>(
-              "SELECT state_json FROM _preview_browser_sessions ORDER BY updated_at DESC LIMIT 1",
+            .exec<{ session_id: string; state_json: string; version: number }>(
+              "SELECT session_id, state_json, version FROM _preview_browser_sessions ORDER BY updated_at DESC LIMIT 1",
             )
             .toArray()[0];
-      return row ? (JSON.parse(row.state_json) as PreviewBrowserSessionState) : null;
+      return row ? this.assemblePreviewSessionSync(row) : null;
     });
   }
 
-  async savePreviewSession(state: PreviewBrowserSessionState): Promise<void> {
+  async acquirePreviewSessionLease(
+    sessionId: string | undefined,
+    leaseId: string,
+    ttlMs = DEFAULT_PREVIEW_LEASE_MS,
+  ): Promise<
+    | { acquired: true; state: PreviewBrowserSessionState | null; evicted: PreviewBrowserDisposableHandle[] }
+    | { acquired: false; sessionId: string; retryAfterMs: number; evicted: PreviewBrowserDisposableHandle[] }
+  > {
     const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
-      this.pruneExpiredPreviewSessionsSync(now);
+    return this.ctx.storage.transactionSync(() => {
+      const evicted = this.pruneExpiredPreviewSessionsSync(now);
+      const row = sessionId
+        ? this.ctx.storage.sql
+            .exec<{
+              session_id: string;
+              state_json: string;
+              lease_id: string | null;
+              lease_expires_at: number | null;
+              version: number;
+            }>(
+              "SELECT session_id, state_json, lease_id, lease_expires_at, version FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
+              sessionId,
+            )
+            .toArray()[0]
+        : this.ctx.storage.sql
+            .exec<{
+              session_id: string;
+              state_json: string;
+              lease_id: string | null;
+              lease_expires_at: number | null;
+              version: number;
+            }>(
+              "SELECT session_id, state_json, lease_id, lease_expires_at, version FROM _preview_browser_sessions ORDER BY updated_at DESC LIMIT 1",
+            )
+            .toArray()[0];
+      if (!row) {
+        return { acquired: true as const, state: null, evicted };
+      }
+      if (row.lease_id && row.lease_id !== leaseId && row.lease_expires_at !== null && row.lease_expires_at > now) {
+        return {
+          acquired: false as const,
+          sessionId: row.session_id,
+          retryAfterMs: Math.max(50, row.lease_expires_at - now),
+          evicted,
+        };
+      }
       this.ctx.storage.sql.exec(
-        `INSERT OR REPLACE INTO _preview_browser_sessions (session_id, state_json, updated_at, expires_at)
-         VALUES (?, ?, ?, ?)`,
+        "UPDATE _preview_browser_sessions SET lease_id = ?, lease_expires_at = ? WHERE session_id = ?",
+        leaseId,
+        now + ttlMs,
+        row.session_id,
+      );
+      return {
+        acquired: true as const,
+        state: this.assemblePreviewSessionSync(row),
+        evicted,
+      };
+    });
+  }
+
+  async releasePreviewSessionLease(sessionId: string, leaseId: string): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "UPDATE _preview_browser_sessions SET lease_id = NULL, lease_expires_at = NULL WHERE session_id = ? AND lease_id = ?",
+        sessionId,
+        leaseId,
+      );
+    });
+  }
+
+  async savePreviewSession(
+    state: PreviewBrowserSessionState,
+    opts?: { leaseId?: string; releaseLease?: boolean },
+  ): Promise<{ evicted: PreviewBrowserDisposableHandle[] }> {
+    this.validatePreviewSessionBounds(state);
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      const evicted = this.pruneExpiredPreviewSessionsSync(now);
+      const existing = this.ctx.storage.sql
+        .exec<{ lease_id: string | null; lease_expires_at: number | null; version: number }>(
+          "SELECT lease_id, lease_expires_at, version FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
+          state.sessionId,
+        )
+        .toArray()[0];
+
+      if (
+        opts?.leaseId &&
+        existing?.lease_id &&
+        existing.lease_id !== opts.leaseId &&
+        existing.lease_expires_at !== null &&
+        existing.lease_expires_at > now
+      ) {
+        throw new FlamingoError(
+          "VERSION_CONFLICT",
+          `Preview browser session '${state.sessionId}' is locked by another in-flight operation.`,
+          { retryable: true, hint: "Retry the browser action once the previous call finishes." },
+        );
+      }
+
+      const nextVersion = (existing?.version ?? 0) + 1;
+      const headerState: PreviewBrowserSessionState = {
+        ...state,
+        tabs: [],
+        version: nextVersion,
+      };
+      const keepLease = opts?.leaseId && opts.releaseLease === false;
+      this.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO _preview_browser_sessions
+         (session_id, state_json, updated_at, expires_at, lease_id, lease_expires_at, version)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
         state.sessionId,
-        JSON.stringify(state),
+        JSON.stringify(headerState),
         state.updatedAt,
         state.expiresAt,
+        keepLease ? opts.leaseId! : null,
+        keepLease ? now + DEFAULT_PREVIEW_LEASE_MS : null,
+        nextVersion,
       );
+
+      this.ctx.storage.sql.exec("DELETE FROM _preview_browser_tabs WHERE session_id = ?", state.sessionId);
+      for (let i = 0; i < state.tabs.length; i += 1) {
+        const tab = state.tabs[i]!;
+        this.ctx.storage.sql.exec(
+          `INSERT INTO _preview_browser_tabs (session_id, tab_id, tab_index, state_json)
+           VALUES (?, ?, ?, ?)`,
+          state.sessionId,
+          tab.tabId,
+          i,
+          JSON.stringify(tab),
+        );
+      }
+
       const rows = this.ctx.storage.sql
-        .exec<{ session_id: string }>(
-          "SELECT session_id FROM _preview_browser_sessions ORDER BY updated_at DESC",
+        .exec<{ session_id: string; state_json: string; version: number }>(
+          "SELECT session_id, state_json, version FROM _preview_browser_sessions ORDER BY updated_at DESC",
         )
         .toArray();
       for (const stale of rows.slice(MAX_PREVIEW_SESSIONS_PER_MEMBER)) {
-        this.ctx.storage.sql.exec(
-          "DELETE FROM _preview_browser_sessions WHERE session_id = ?",
-          stale.session_id,
-        );
+        evicted.push(this.toDisposableHandle(this.assemblePreviewSessionSync(stale)));
+        this.deletePreviewSessionSync(stale.session_id);
       }
+      return { evicted };
     });
   }
 
@@ -280,10 +519,7 @@ export class MemberDO extends DurableObject<Env> {
         )
         .toArray()[0];
       if (!existing) return false;
-      this.ctx.storage.sql.exec(
-        "DELETE FROM _preview_browser_sessions WHERE session_id = ?",
-        sessionId,
-      );
+      this.deletePreviewSessionSync(sessionId);
       return true;
     });
   }
@@ -293,11 +529,11 @@ export class MemberDO extends DurableObject<Env> {
     return this.ctx.storage.transactionSync(() => {
       this.pruneExpiredPreviewSessionsSync(now);
       return this.ctx.storage.sql
-        .exec<{ state_json: string }>(
-          "SELECT state_json FROM _preview_browser_sessions ORDER BY updated_at DESC",
+        .exec<{ session_id: string; state_json: string; version: number }>(
+          "SELECT session_id, state_json, version FROM _preview_browser_sessions ORDER BY updated_at DESC",
         )
         .toArray()
-        .map((r) => JSON.parse(r.state_json) as PreviewBrowserSessionState);
+        .map((r) => this.assemblePreviewSessionSync(r));
     });
   }
 }

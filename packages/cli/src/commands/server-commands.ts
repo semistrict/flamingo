@@ -250,7 +250,17 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
           }
         }
       }
-      if (fields.some((f) => f.field === "databaseId") && input.databaseId === undefined && ctx.defaultDatabaseId) {
+      const skipDefaultDatabaseId =
+        ((command.name === "browser_navigate" || command.name === "browser_tabs") &&
+          typeof input.url === "string" &&
+          /\/sites\/[^/]+\/[^/]+/.test(input.url)) ||
+        (command.name === "browser_tabs" && input.action !== "new");
+      if (
+        !skipDefaultDatabaseId &&
+        fields.some((f) => f.field === "databaseId") &&
+        input.databaseId === undefined &&
+        ctx.defaultDatabaseId
+      ) {
         input.databaseId = ctx.defaultDatabaseId;
       }
       const connection = await ctx.connect();

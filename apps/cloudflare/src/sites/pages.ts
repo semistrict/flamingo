@@ -36,7 +36,13 @@ import {
   type ShellConfig,
   type ShellExtensionMount,
 } from "./shell-config.ts";
-import { currentSiteAuth, resolveSiteViewer, resolveViewerName, SiteViewerAuthError } from "./viewer.ts";
+import {
+  currentSiteAuth,
+  resolveSiteViewer,
+  resolveViewerName,
+  shellCachePartition,
+  SiteViewerAuthError,
+} from "./viewer.ts";
 
 /**
  * Hosted sites (`flamingo:pages`):
@@ -149,7 +155,7 @@ async function serveShell(
   const effectiveExtensions = previewHideChrome
     ? []
     : await listEffectiveExtensions(env, site.orgId, site.databaseId).catch(() => []);
-  const [siteCtx, mountedExtensions, viewerName] = await Promise.all([
+  const [siteCtx, mountedExtensions, viewerName, viewerDbRoles] = await Promise.all([
     effectiveExtensions.length > 0
       ? databaseStub(env, site.orgId, site.databaseId)
           .getSiteContext(auth)
@@ -175,10 +181,16 @@ async function serveShell(
       }),
     ),
     resolveViewerName(env, auth, session?.name ?? null),
+    auth.roleSimulation || !auth.uid
+      ? Promise.resolve(auth.dbRoles ?? [])
+      : databaseStub(env, site.orgId, site.databaseId)
+          .getPrincipalRoles(auth.uid)
+          .catch(() => []),
   ]);
   const resolvedTheme =
     themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
-  const viewerIsDeveloper = isDatabaseDeveloper(auth);
+  const viewerIsDeveloper = isDatabaseDeveloper({ ...auth, dbRoles: viewerDbRoles });
+  const cachePartition = shellCachePartition(auth);
   const config: ShellConfig = {
     orgId: site.orgId,
     databaseId: site.databaseId,
@@ -190,6 +202,7 @@ async function serveShell(
     chrome: !page.hideChrome && !previewHideChrome,
     ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
     ...(mountedExtensions.length > 0 ? { extensions: mountedExtensions } : {}),
+    ...(cachePartition ? { cachePartition } : {}),
     siteBase,
     sandboxBase,
     apiBase,

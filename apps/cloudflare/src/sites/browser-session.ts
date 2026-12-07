@@ -58,6 +58,8 @@ import {
 import type { Env } from "../env.ts";
 import type {
   FlamingoPreviewRuntimeContract as FlamingoPreviewRuntime,
+  PreviewBrowserDisposableHandle,
+  PreviewBrowserHistoryEntry,
   PreviewBrowserRoleOverride,
   PreviewBrowserSessionState,
   PreviewBrowserTabState,
@@ -65,6 +67,7 @@ import type {
   PreviewRuntimeResult,
   PreviewRuntimeSnapshotOutput,
 } from "./browser-session-types.ts";
+import { MAX_PREVIEW_DRAFT_HTML_BYTES, MAX_TABS_PER_PREVIEW_SESSION } from "../dos/member-do.ts";
 import {
   isAllowedRequestUrl,
   isNavigationTimeout,
@@ -76,24 +79,29 @@ import {
   resolveBrowserBinding,
   sanitizeDiagnosticUrl,
   settleFrame,
-  waitForSiteFrame,
+  STANDALONE_PREVIEW_PATH,
   type PreparedPreview,
 } from "./preview.ts";
 import { PREVIEW_RUNTIME_JS } from "./preview-runtime-bundle.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "./preview-token.ts";
+import { SITE_FRAME_ELEMENT_ID } from "./shell-config.ts";
 import { filterAriaSnapshot } from "./snapshot-filter.ts";
 import { resolvePreviewAuth } from "./viewer.ts";
 
 /** Keep remote Cloudflare Browser Rendering sessions alive for 10 minutes of inactivity. */
 export const PREVIEW_SESSION_KEEP_ALIVE_MS = 10 * 60 * 1000;
 const ACTION_SETTLE_MS = 120;
+const FRAME_WAIT_TIMEOUT_MS = 10_000;
 const WAIT_FOR_TIMEOUT_MS = 15_000;
 const MAX_STORED_CONSOLE = 200;
 const MAX_STORED_PAGE_ERRORS = 100;
 const MAX_STORED_NETWORK = 200;
+const MAX_TAB_HISTORY = 16;
 const MAX_MESSAGE_CHARS = 1000;
+const EXPECTED_PREVIEW_RUNTIME_VERSION = 2;
 const SITE_URL_RE = /^\/sites\/([^/]+)\/([^/]+)(?:\/(.*))?$/;
 const TAB_NAME_PREFIX = "__flgp:";
+const utf8Encoder = new TextEncoder();
 
 const CONSOLE_LEVEL_RANK: Record<BrowserConsoleLevel, number> = {
   error: 0,
@@ -106,7 +114,7 @@ const CONSOLE_LEVEL_RANK: Record<BrowserConsoleLevel, number> = {
 export interface PreviewBrowserConnector {
   acquireAndConnect(
     binding: BrowserWorker,
-    options: { keepAliveMs: number; isExternalCdp: boolean },
+    options: { keepAliveMs: number; isExternalCdp: boolean; allowedDomains?: string[] },
   ): Promise<{ browser: Browser; cdpSessionId?: string }>;
   reconnect(
     binding: BrowserWorker,
@@ -120,7 +128,12 @@ const defaultConnector: PreviewBrowserConnector = {
       const browser = await puppeteer.launch(binding);
       return { browser };
     }
-    const acquired = await puppeteer.acquire(binding, { keep_alive: options.keepAliveMs });
+    const acquired = await puppeteer.acquire(binding, {
+      keep_alive: options.keepAliveMs,
+      ...(options.allowedDomains && options.allowedDomains.length > 0
+        ? { guardrails: { allowedDomains: options.allowedDomains } }
+        : {}),
+    });
     const browser = await puppeteer.connect(binding, acquired.sessionId);
     return { browser, cdpSessionId: acquired.sessionId };
   },
@@ -234,6 +247,43 @@ function appendNetwork(tab: PreviewBrowserTabState, entry: BrowserNetworkEntry):
   }
 }
 
+function validateDraftHtmlSize(html: string | undefined): void {
+  if (html === undefined) return;
+  const bytes = utf8Encoder.encode(html).byteLength;
+  if (bytes > MAX_PREVIEW_DRAFT_HTML_BYTES) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Inline HTML (${bytes} bytes) exceeds the ${MAX_PREVIEW_DRAFT_HTML_BYTES}-byte preview limit.`,
+      { hint: "Reduce inline HTML size or save large assets to flamingo:pages / R2." },
+    );
+  }
+}
+
+function isPermanentSessionGoneError(err: unknown): boolean {
+  if (err instanceof FlamingoError) {
+    return err.code === "NOT_FOUND";
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/\b(429|409|502|503|504)\b|rate limit|too many|already connected|in use|timed out|timeout|econnrefused/i.test(msg)) {
+    return false;
+  }
+  return /\b404\b|session.*not found|no such session|unknown session|invalid session|target closed|session closed|browser context.*closed|no longer active/i.test(
+    msg,
+  );
+}
+
+function recordTabHistory(tab: PreviewBrowserTabState, entry: PreviewBrowserHistoryEntry): void {
+  const list = tab.history ? [...tab.history] : [];
+  const curIdx = typeof tab.historyIndex === "number" ? tab.historyIndex : list.length - 1;
+  const truncated = curIdx >= 0 ? list.slice(0, curIdx + 1) : [];
+  truncated.push(entry);
+  while (truncated.length > MAX_TAB_HISTORY) {
+    truncated.shift();
+  }
+  tab.history = truncated;
+  tab.historyIndex = truncated.length - 1;
+}
+
 function parseNavigateTarget(
   origin: string,
   auth: AuthContext,
@@ -242,9 +292,18 @@ function parseNavigateTarget(
 ): { databaseId?: string; route?: string; html?: string } {
   if (input.databaseId || input.html !== undefined) {
     let route = input.route;
-    if (route === undefined && input.url) {
+    if (input.url) {
       const parsed = parseSiteUrlOrRelative(origin, auth, input.url, input.databaseId);
-      route = parsed.route;
+      if (input.databaseId && parsed.explicitDatabaseId && parsed.databaseId !== input.databaseId) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Conflicting databaseId '${input.databaseId}' and site URL database '${parsed.databaseId}'.`,
+          { hint: "Pass matching databaseId and url, or omit databaseId when passing a full /sites/<org>/<db>/... URL." },
+        );
+      }
+      if (route === undefined) {
+        route = parsed.route;
+      }
     }
     return {
       ...(input.databaseId ? { databaseId: input.databaseId } : {}),
@@ -283,7 +342,7 @@ function parseSiteUrlOrRelative(
   auth: AuthContext,
   rawUrl: string,
   fallbackDatabaseId?: string,
-): { databaseId: string; route: string } {
+): { databaseId: string; route: string; explicitDatabaseId: boolean } {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
     throw new FlamingoError("INVALID_QUERY", "Navigation URL cannot be empty.");
@@ -335,7 +394,7 @@ function parseSiteUrlOrRelative(
       );
     }
     const route = `/${siteMatch[3] ?? ""}${search}${hash}`;
-    return { databaseId: urlDbId, route };
+    return { databaseId: urlDbId, route, explicitDatabaseId: true };
   }
 
   if (!fallbackDatabaseId) {
@@ -346,7 +405,7 @@ function parseSiteUrlOrRelative(
     );
   }
   const normalized = normalizePreviewRoute(`${pathname}${search}${hash}`);
-  return { databaseId: fallbackDatabaseId, route: normalized.display };
+  return { databaseId: fallbackDatabaseId, route: normalized.display, explicitDatabaseId: false };
 }
 
 function getPageTargetId(page: Page): string | undefined {
@@ -358,29 +417,50 @@ function getPageTargetId(page: Page): string | undefined {
   }
 }
 
-async function getContextPages(
+async function createIsolatedTabPage(
+  browser: Browser,
+): Promise<{ page: Page; context: BrowserContext | null; browserContextId?: string }> {
+  if (typeof browser.createBrowserContext === "function") {
+    const context = await browser.createBrowserContext();
+    try {
+      const page = await context.newPage();
+      return { page, context, browserContextId: context.id };
+    } catch (err) {
+      await context.close().catch(() => {});
+      throw err;
+    }
+  }
+  const page = await browser.newPage();
+  return { page, context: null };
+}
+
+async function resolveTabContextAndPage(
   browser: Browser,
   state: PreviewBrowserSessionState,
-): Promise<{ context: BrowserContext | null; pages: Page[] }> {
-  if (state.backendKind === "external_cdp") {
+  tab: PreviewBrowserTabState,
+): Promise<{ context: BrowserContext | null; page: Page | null }> {
+  const ctxId = tab.browserContextId ?? state.browserContextId;
+  let context: BrowserContext | null = null;
+  let pages: Page[];
+  if (ctxId) {
     const contexts = typeof browser.browserContexts === "function" ? browser.browserContexts() : [];
-    const ctx = state.browserContextId
-      ? contexts.find((c) => c.id === state.browserContextId) ?? null
-      : null;
-    if (!ctx) {
+    context = contexts.find((c) => c.id === ctxId) ?? null;
+    if (!context) {
       throw new FlamingoError(
         "NOT_FOUND",
         "Preview browser session is no longer active (browser context closed or restarted).",
         { hint: "Call browser_navigate to start a new preview browser session." },
       );
     }
-    return { context: ctx, pages: await ctx.pages() };
+    pages = await context.pages();
+  } else {
+    pages = typeof browser.pages === "function" ? await browser.pages() : [];
   }
-  const pages = typeof browser.pages === "function" ? await browser.pages() : [];
-  return { context: null, pages };
+  const page = await resolveTabPage(pages, tab);
+  return { context, page };
 }
 
-async function resolveTabPage(pages: Page[], tab: PreviewBrowserTabState, tabIndex: number): Promise<Page | null> {
+async function resolveTabPage(pages: Page[], tab: PreviewBrowserTabState): Promise<Page | null> {
   if (tab.targetId) {
     const byTarget = pages.find((p) => getPageTargetId(p) === tab.targetId);
     if (byTarget) return byTarget;
@@ -389,7 +469,7 @@ async function resolveTabPage(pages: Page[], tab: PreviewBrowserTabState, tabInd
     const name = await p.evaluate(() => window.name).catch(() => "");
     if (name === `${TAB_NAME_PREFIX}${tab.tabId}`) return p;
   }
-  return pages[tabIndex] ?? pages[0] ?? null;
+  return null;
 }
 
 async function applyPageEmulation(page: Page, device: PreviewDeviceProfile, colorScheme: "dark" | "light"): Promise<void> {
@@ -405,6 +485,45 @@ async function applyPageEmulation(page: Page, device: PreviewDeviceProfile, colo
     isLandscape: device.isLandscape,
   });
   await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: colorScheme }]);
+}
+
+/**
+ * Restore viewport, DPR, touch, media features, and user agent directly via CDP without
+ * triggering Puppeteer's `setViewport` reload (or the default 800x600 viewport reset on reconnect).
+ */
+async function restoreEmulationViaCdp(
+  page: Page,
+  device: PreviewDeviceProfile,
+  colorScheme: "dark" | "light",
+): Promise<boolean> {
+  if (typeof page.createCDPSession !== "function") {
+    return false;
+  }
+  const client = await page.createCDPSession();
+  try {
+    await client.send("Emulation.setDeviceMetricsOverride", {
+      width: device.width,
+      height: device.height,
+      deviceScaleFactor: device.deviceScaleFactor,
+      mobile: device.isMobile,
+      screenOrientation: device.isLandscape
+        ? { type: "landscapePrimary", angle: 90 }
+        : { type: "portraitPrimary", angle: 0 },
+    });
+    await client.send("Emulation.setTouchEmulationEnabled", {
+      enabled: device.hasTouch,
+      maxTouchPoints: device.hasTouch ? 5 : 1,
+    });
+    await client.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: colorScheme }],
+    });
+    if (device.userAgent) {
+      await client.send("Network.setUserAgentOverride", { userAgent: device.userAgent });
+    }
+    return true;
+  } finally {
+    await client.detach().catch(() => {});
+  }
 }
 
 interface AttachedTurnHooks {
@@ -579,10 +698,13 @@ async function attachTurnHooks(
 }
 
 async function ensurePreviewRuntime(frame: Frame): Promise<void> {
-  const installed = await frame
-    .evaluate(() => Boolean((window as Window & { __flamingoPreview?: FlamingoPreviewRuntime }).__flamingoPreview?.version))
-    .catch(() => false);
-  if (installed) return;
+  const version = await frame
+    .evaluate(
+      () =>
+        (window as Window & { __flamingoPreview?: FlamingoPreviewRuntime }).__flamingoPreview?.version ?? 0,
+    )
+    .catch(() => 0);
+  if (version === EXPECTED_PREVIEW_RUNTIME_VERSION) return;
   await frame.evaluate(PREVIEW_RUNTIME_JS);
 }
 
@@ -609,10 +731,103 @@ async function drainInPageConsole(frame: Frame, tab: PreviewBrowserTabState): Pr
   }
 }
 
-async function getTargetFrame(page: Page, tab: PreviewBrowserTabState, origin: string): Promise<Frame> {
-  const frame = tab.framed ? await waitForSiteFrame(page, tab.sandboxBase ?? null, origin) : page.mainFrame();
-  await ensurePreviewRuntime(frame);
-  return frame;
+/**
+ * Strictly resolve and verify the preview target frame:
+ * - For framed hosted sites (`tab.framed === true`), NEVER fall back to `page.mainFrame()`
+ *   (the same-origin Flamingo shell holding cookies/Cap'n Web bridge). Require `#flamingo-site`
+ *   to exist, omit `allow-same-origin` in its `sandbox` attribute, and point at `${origin}/sandbox/`.
+ * - For standalone HTML previews (`tab.mode === "standalone"`), require the page URL to stay on
+ *   `${origin}${STANDALONE_PREVIEW_PATH}`.
+ */
+async function requireTargetFrame(page: Page, tab: PreviewBrowserTabState, origin: string): Promise<Frame> {
+  const originUrl = new URL(origin);
+
+  if (!tab.framed) {
+    const outerUrl = page.url?.() ?? "";
+    if (tab.mode === "standalone") {
+      const expectedPrefix = `${originUrl.origin}${STANDALONE_PREVIEW_PATH}`;
+      if (outerUrl && !outerUrl.startsWith(expectedPrefix)) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          `Standalone preview page navigated outside '${STANDALONE_PREVIEW_PATH}' to '${sanitizeDiagnosticUrl(outerUrl)}'.`,
+          { hint: "Call browser_navigate to return to an allowed Flamingo preview page." },
+        );
+      }
+    }
+    const frame = page.mainFrame();
+    await ensurePreviewRuntime(frame);
+    return frame;
+  }
+
+  const outerUrl = page.url?.() ?? "";
+  if (outerUrl && !outerUrl.startsWith(`${originUrl.origin}/sites/`)) {
+    throw new FlamingoError(
+      "FORBIDDEN_SCOPE",
+      `Preview browser page navigated outside Flamingo hosted sites to '${sanitizeDiagnosticUrl(outerUrl)}'.`,
+      { hint: "Call browser_navigate to return to a Flamingo site route." },
+    );
+  }
+
+  const expectedSandboxPrefix = tab.sandboxBase
+    ? `${originUrl.origin}${tab.sandboxBase}`
+    : `${originUrl.origin}/sandbox/`;
+
+  const deadline = Date.now() + FRAME_WAIT_TIMEOUT_MS;
+  let lastReason = `iframe '#${SITE_FRAME_ELEMENT_ID}' was not found in the Flamingo shell.`;
+  while (Date.now() < deadline) {
+    const handle = await page.$(`#${SITE_FRAME_ELEMENT_ID}`).catch(() => null);
+    if (handle) {
+      try {
+        const sandboxAttr =
+          typeof handle.evaluate === "function"
+            ? await handle
+                .evaluate((el) => (el instanceof Element ? el.getAttribute("sandbox") : null))
+                .catch(() => null)
+            : null;
+        if (sandboxAttr !== null && /\ballow-same-origin\b/i.test(sandboxAttr)) {
+          throw new FlamingoError(
+            "FORBIDDEN_SCOPE",
+            "Refused to interact with preview iframe carrying 'allow-same-origin'.",
+          );
+        }
+        const frame = await handle.contentFrame();
+        if (frame && frame !== page.mainFrame()) {
+          const frameUrl = frame.url?.() ?? "";
+          if (frameUrl.startsWith(expectedSandboxPrefix)) {
+            const ready = await frame
+              .evaluate(() => document.readyState === "interactive" || document.readyState === "complete")
+              .catch(() => false);
+            if (ready) {
+              await ensurePreviewRuntime(frame);
+              return frame;
+            }
+            lastReason = "sandboxed preview iframe document is not yet ready.";
+          } else if (frameUrl && frameUrl !== "about:blank") {
+            throw new FlamingoError(
+              "FORBIDDEN_SCOPE",
+              `Refused to access preview iframe outside '${sanitizeDiagnosticUrl(expectedSandboxPrefix)}': '${sanitizeDiagnosticUrl(frameUrl)}'.`,
+              { hint: "Call browser_navigate or browser_reload to restore the sandboxed site iframe." },
+            );
+          } else {
+            lastReason = "sandboxed preview iframe has not finished loading its /sandbox/ document.";
+          }
+        } else {
+          lastReason = `iframe '#${SITE_FRAME_ELEMENT_ID}' has no isolated contentFrame.`;
+        }
+      } finally {
+        if (typeof handle.dispose === "function") {
+          await handle.dispose().catch(() => {});
+        }
+      }
+    }
+    await sleep(50);
+  }
+
+  throw new FlamingoError(
+    "FORBIDDEN_SCOPE",
+    `Refused to access Flamingo outer shell: ${lastReason}`,
+    { hint: "Call browser_navigate or browser_reload to restore the sandboxed site iframe." },
+  );
 }
 
 async function resolveElementHandle(frame: Frame, ref: string): Promise<ElementHandle<Element>> {
@@ -791,7 +1006,7 @@ async function navigatePageToPrepared(
     window.name = name;
   }, `${TAB_NAME_PREFIX}${tab.tabId}`).catch(() => {});
 
-  const frame = await getTargetFrame(page, tab, origin);
+  const frame = await requireTargetFrame(page, tab, origin);
   await settleFrame(frame, ACTION_SETTLE_MS);
   void turnHooks;
 }
@@ -839,6 +1054,83 @@ export class PreviewBrowserService {
     this.connector = connector;
   }
 
+  private async disposeRemoteHandles(handles: readonly PreviewBrowserDisposableHandle[]): Promise<void> {
+    if (handles.length === 0) return;
+    let binding: BrowserWorker;
+    let isExternalCdp: boolean;
+    try {
+      ({ binding, isExternalCdp } = resolveBrowserBinding(this.env));
+    } catch {
+      return;
+    }
+    for (const handle of handles) {
+      let browser: Browser | undefined;
+      try {
+        browser = await this.connector.reconnect(binding, {
+          cdpSessionId: handle.cdpSessionId,
+          isExternalCdp: handle.backendKind === "external_cdp" || isExternalCdp,
+        });
+        if (handle.backendKind === "external_cdp") {
+          const contexts = typeof browser.browserContexts === "function" ? browser.browserContexts() : [];
+          for (const ctxId of handle.browserContextIds) {
+            const ctx = contexts.find((c) => c.id === ctxId);
+            if (ctx) await ctx.close().catch(() => {});
+          }
+          await disconnectBrowser(browser);
+        } else {
+          await browser.close().catch(() => {});
+        }
+      } catch {
+        await disconnectBrowser(browser);
+      }
+    }
+  }
+
+  private async acquireSessionLease(
+    auth: AuthContext,
+    sessionId: string | undefined,
+  ): Promise<{ leaseId: string; state: PreviewBrowserSessionState | null }> {
+    const member = memberStub(this.env, auth);
+    const leaseId = createId("session");
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const res = await member.acquirePreviewSessionLease(sessionId, leaseId);
+      if (res.evicted.length > 0) {
+        await this.disposeRemoteHandles(res.evicted).catch(() => {});
+      }
+      if (res.acquired) {
+        return {
+          leaseId,
+          state: res.state ? (structuredClone(res.state) as PreviewBrowserSessionState) : null,
+        };
+      }
+      if (attempt < 5) {
+        await sleep(Math.min(250, res.retryAfterMs));
+      }
+    }
+    throw new FlamingoError(
+      "VERSION_CONFLICT",
+      "Another browser tool call is currently operating on this preview session.",
+      {
+        retryable: true,
+        hint: "Retry once the in-flight browser call completes, or pass a distinct sessionId for parallel sessions.",
+      },
+    );
+  }
+
+  private async saveSession(
+    auth: AuthContext,
+    state: PreviewBrowserSessionState,
+    opts?: { leaseId?: string; releaseLease?: boolean },
+  ): Promise<void> {
+    const now = Date.now();
+    state.updatedAt = now;
+    state.expiresAt = now + PREVIEW_SESSION_KEEP_ALIVE_MS;
+    const { evicted } = await memberStub(this.env, auth).savePreviewSession(state, opts);
+    if (evicted.length > 0) {
+      await this.disposeRemoteHandles(evicted).catch(() => {});
+    }
+  }
+
   private async loadActiveSession(
     auth: AuthContext,
     sessionId?: string,
@@ -857,13 +1149,6 @@ export class PreviewBrowserService {
     return state;
   }
 
-  private async saveSession(auth: AuthContext, state: PreviewBrowserSessionState): Promise<void> {
-    const now = Date.now();
-    state.updatedAt = now;
-    state.expiresAt = now + PREVIEW_SESSION_KEEP_ALIVE_MS;
-    await memberStub(this.env, auth).savePreviewSession(state);
-  }
-
   private async withActiveTab<T>(
     auth: AuthContext,
     sessionId: string | undefined,
@@ -876,45 +1161,80 @@ export class PreviewBrowserService {
       hooks: AttachedTurnHooks;
       roleInfo: BrowserRoleInfo;
     }) => Promise<T>,
-    opts?: { skipRuntime?: boolean; interceptedHtml?: Map<string, { body: string; headers: Record<string, string> }> },
+    opts?: {
+      skipRuntime?: boolean;
+      skipCookieRefresh?: boolean;
+      interceptedHtml?: Map<string, { body: string; headers: Record<string, string> }>;
+    },
   ): Promise<T> {
-    const state = await this.loadActiveSession(auth, sessionId);
-    const { binding, isExternalCdp } = resolveBrowserBinding(this.env);
+    const { leaseId, state } = await this.acquireSessionLease(auth, sessionId);
+    if (!state || state.tabs.length === 0) {
+      throw new FlamingoError(
+        "NOT_FOUND",
+        sessionId
+          ? `Preview browser session '${sessionId}' was not found or has expired.`
+          : "No active preview browser session.",
+        { hint: "Call browser_navigate({ databaseId, route }) (or { html }) first to open a page." },
+      );
+    }
+
+    const member = memberStub(this.env, auth);
+    let leaseHeld = true;
     let browser: Browser | undefined;
     try {
+      const { binding, isExternalCdp } = resolveBrowserBinding(this.env);
       try {
         browser = await this.connector.reconnect(binding, {
           cdpSessionId: state.cdpSessionId,
           isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
         });
       } catch (err) {
-        await memberStub(this.env, auth).deletePreviewSession(state.sessionId).catch(() => {});
-        throw new FlamingoError(
-          "NOT_FOUND",
-          `Preview browser session '${state.sessionId}' is no longer reachable and was cleared: ${err instanceof Error ? err.message : String(err)}`,
-          { hint: "Call browser_navigate to start a fresh preview browser session." },
-        );
+        if (isPermanentSessionGoneError(err)) {
+          await member.deletePreviewSession(state.sessionId).catch(() => {});
+          leaseHeld = false;
+          throw new FlamingoError(
+            "NOT_FOUND",
+            `Preview browser session '${state.sessionId}' is no longer reachable and was cleared: ${err instanceof Error ? err.message : String(err)}`,
+            { hint: "Call browser_navigate to start a fresh preview browser session." },
+          );
+        }
+        throw mapBrowserError(err);
       }
 
-      const { pages } = await getContextPages(browser, state);
       const tabIndex = Math.min(Math.max(state.activeTabIndex, 0), state.tabs.length - 1);
       state.activeTabIndex = tabIndex;
       const tab = state.tabs[tabIndex]!;
-      const page = await resolveTabPage(pages, tab, tabIndex);
+      let page: Page | null;
+      try {
+        ({ page } = await resolveTabContextAndPage(browser, state, tab));
+      } catch (err) {
+        if (isPermanentSessionGoneError(err)) {
+          await member.deletePreviewSession(state.sessionId).catch(() => {});
+          leaseHeld = false;
+        }
+        throw err;
+      }
       if (!page) {
-        await memberStub(this.env, auth).deletePreviewSession(state.sessionId).catch(() => {});
+        await member.deletePreviewSession(state.sessionId).catch(() => {});
+        leaseHeld = false;
         throw new FlamingoError("NOT_FOUND", "Active preview browser tab was closed.", {
           hint: "Call browser_navigate to open a new preview tab.",
         });
       }
       tab.targetId = getPageTargetId(page) ?? tab.targetId;
 
-      const roleInfo = await refreshPreviewCookieIfNeeded(this.env, this.origin, auth, page, tab);
+      // Restore exact device viewport/DPR/touch/colorScheme/UA via CDP without reloading.
+      await restoreEmulationViaCdp(page, tab.device, tab.colorScheme);
+
+      const roleInfo = opts?.skipCookieRefresh
+        ? (tab.roleInfo ?? defaultRoleInfo(auth))
+        : await refreshPreviewCookieIfNeeded(this.env, this.origin, auth, page, tab);
       const hooks = await attachTurnHooks(page, new URL(this.origin), tab, opts?.interceptedHtml);
       try {
-        const frame = opts?.skipRuntime ? page.mainFrame() : await getTargetFrame(page, tab, this.origin);
+        const frame = opts?.skipRuntime ? page.mainFrame() : await requireTargetFrame(page, tab, this.origin);
         const result = await fn({ browser, state, tab, page, frame, hooks, roleInfo });
-        await this.saveSession(auth, state);
+        await this.saveSession(auth, state, { leaseId, releaseLease: true });
+        leaseHeld = false;
         return result;
       } finally {
         hooks.detach();
@@ -922,6 +1242,9 @@ export class PreviewBrowserService {
     } catch (err) {
       throw mapBrowserError(err);
     } finally {
+      if (leaseHeld) {
+        await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
+      }
       await disconnectBrowser(browser);
     }
   }
@@ -930,56 +1253,60 @@ export class PreviewBrowserService {
 
   async navigate(auth: AuthContext, input: BrowserNavigateInput): Promise<BrowserSnapshotResult> {
     const member = memberStub(this.env, auth);
-    const rawExisting = await member.getPreviewSession(input.sessionId);
-    const existing = rawExisting ? (structuredClone(rawExisting) as PreviewBrowserSessionState) : null;
+    const { leaseId, state: existing } = await this.acquireSessionLease(auth, input.sessionId);
+    const leasedSessionId = existing?.sessionId ?? null;
+    let leaseHeld = leasedSessionId !== null;
     const existingTab = existing ? existing.tabs[existing.activeTabIndex] : undefined;
 
-    const target = parseNavigateTarget(this.origin, auth, input, existingTab);
-
-    // Determine effective role override: explicit override on call wins, else keep tab's override if staying in same DB.
-    const roleOverride: PreviewBrowserRoleOverride | undefined =
-      input.asRoles !== undefined || input.asUser !== undefined
-        ? { asRoles: input.asRoles, asUser: input.asUser }
-        : target.databaseId && existingTab?.databaseId === target.databaseId
-          ? existingTab.roleOverride
-          : undefined;
-
-    const device = resolvePreviewDevice({
-      device: input.device ?? existingTab?.device.device ?? "desktop",
-      width: input.width ?? (input.device ? undefined : existingTab?.device.width),
-      height: input.height ?? (input.device ? undefined : existingTab?.device.height),
-      deviceScaleFactor: input.deviceScaleFactor ?? (input.device ? undefined : existingTab?.device.deviceScaleFactor),
-      isMobile: input.isMobile ?? (input.device ? undefined : existingTab?.device.isMobile),
-      hasTouch: input.hasTouch ?? (input.device ? undefined : existingTab?.device.hasTouch),
-      userAgent: input.userAgent ?? (input.device ? undefined : existingTab?.device.userAgent),
-    });
-    const colorScheme = input.colorScheme ?? existingTab?.colorScheme ?? "dark";
-    const hideChrome = input.hideChrome ?? existingTab?.hideChrome ?? true;
-
-    // Validate permissions, role simulation authority, and page existence BEFORE launching/connecting Chromium.
-    const prepared = await preparePreview(
-      this.env,
-      this.origin,
-      auth,
-      {
-        databaseId: target.databaseId,
-        route: target.route,
-        html: target.html,
-        colorScheme,
-        hideChrome,
-        asRoles: roleOverride?.asRoles,
-        asUser: roleOverride?.asUser,
-      },
-      { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
-    );
-
-    const { binding, isExternalCdp } = resolveBrowserBinding(this.env);
     let browser: Browser | undefined;
-    let state: PreviewBrowserSessionState | null = existing;
-
+    let newlyAcquiredBrowser = false;
+    let resolvedIsExternalCdp = false;
+    let newlyCreatedContext: BrowserContext | null = null;
     try {
+      const target = parseNavigateTarget(this.origin, auth, input, existingTab);
+      validateDraftHtmlSize(target.html);
+
+      // Determine effective role override: explicit override on call wins, else keep tab's override if staying in same DB.
+      const roleOverride: PreviewBrowserRoleOverride | undefined =
+        input.asRoles !== undefined || input.asUser !== undefined
+          ? { asRoles: input.asRoles, asUser: input.asUser }
+          : target.databaseId && existingTab?.databaseId === target.databaseId
+            ? existingTab.roleOverride
+            : undefined;
+
+      const device = resolvePreviewDevice({
+        device: input.device ?? existingTab?.device.device ?? "desktop",
+        width: input.width ?? (input.device ? undefined : existingTab?.device.width),
+        height: input.height ?? (input.device ? undefined : existingTab?.device.height),
+        deviceScaleFactor: input.deviceScaleFactor ?? (input.device ? undefined : existingTab?.device.deviceScaleFactor),
+        isMobile: input.isMobile ?? (input.device ? undefined : existingTab?.device.isMobile),
+        hasTouch: input.hasTouch ?? (input.device ? undefined : existingTab?.device.hasTouch),
+        userAgent: input.userAgent ?? (input.device ? undefined : existingTab?.device.userAgent),
+      });
+      const colorScheme = input.colorScheme ?? existingTab?.colorScheme ?? "dark";
+      const hideChrome = input.hideChrome ?? existingTab?.hideChrome ?? true;
+
+      // Validate permissions, role simulation authority, and page existence BEFORE launching/connecting Chromium.
+      const prepared = await preparePreview(
+        this.env,
+        this.origin,
+        auth,
+        {
+          databaseId: target.databaseId,
+          route: target.route,
+          html: target.html,
+          colorScheme,
+          hideChrome,
+          asRoles: roleOverride?.asRoles,
+          asUser: roleOverride?.asUser,
+        },
+        { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
+      );
+
+      const { binding, isExternalCdp } = resolveBrowserBinding(this.env);
+      resolvedIsExternalCdp = isExternalCdp;
+      let state: PreviewBrowserSessionState | null = existing;
       let page: Page | null = null;
-      let browserContextId: string | undefined;
 
       if (state) {
         try {
@@ -987,35 +1314,46 @@ export class PreviewBrowserService {
             cdpSessionId: state.cdpSessionId,
             isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
           });
-          const { context, pages } = await getContextPages(browser, state);
           const tab = state.tabs[state.activeTabIndex];
-          page = tab ? await resolveTabPage(pages, tab, state.activeTabIndex) : null;
-          if (!page) {
-            page = context ? await context.newPage() : await browser.newPage();
+          if (tab) {
+            const resolved = await resolveTabContextAndPage(browser, state, tab);
+            page = resolved.page;
+            if (!page) {
+              if (resolved.context) {
+                page = await resolved.context.newPage();
+              } else {
+                const created = await createIsolatedTabPage(browser);
+                page = created.page;
+                newlyCreatedContext = created.context;
+                if (created.browserContextId) tab.browserContextId = created.browserContextId;
+              }
+            }
           }
-        } catch {
-          // Stale remote browser session — transparently spin up a fresh one.
+        } catch (err) {
+          if (!isPermanentSessionGoneError(err)) {
+            throw err;
+          }
+          // Permanently gone remote session — cleanly spin up a fresh one.
           await disconnectBrowser(browser);
           browser = undefined;
           await member.deletePreviewSession(state.sessionId).catch(() => {});
+          leaseHeld = false;
           state = null;
         }
       }
 
       if (!state || !browser) {
+        const originUrl = new URL(this.origin);
         const acquired = await this.connector.acquireAndConnect(binding, {
           keepAliveMs: PREVIEW_SESSION_KEEP_ALIVE_MS,
           isExternalCdp,
+          allowedDomains: [originUrl.hostname],
         });
         browser = acquired.browser;
-        if (isExternalCdp && typeof browser.createBrowserContext === "function") {
-          const ctx = await browser.createBrowserContext();
-          browserContextId = ctx.id;
-          page = await ctx.newPage();
-        } else {
-          const existingPages = typeof browser.pages === "function" ? await browser.pages() : [];
-          page = existingPages[0] ?? (await browser.newPage());
-        }
+        newlyAcquiredBrowser = true;
+        const created = await createIsolatedTabPage(browser);
+        page = created.page;
+        newlyCreatedContext = created.context;
         const now = Date.now();
         const tabId = createId("session");
         state = {
@@ -1024,12 +1362,12 @@ export class PreviewBrowserService {
           ownerUid: auth.uid!,
           backendKind: isExternalCdp ? "external_cdp" : "cf_browser",
           ...(acquired.cdpSessionId ? { cdpSessionId: acquired.cdpSessionId } : {}),
-          ...(browserContextId ? { browserContextId } : {}),
           activeTabIndex: 0,
           tabs: [
             {
               tabId,
-              targetId: getPageTargetId(page!),
+              targetId: getPageTargetId(page),
+              ...(created.browserContextId ? { browserContextId: created.browserContextId } : {}),
               mode: prepared.mode,
               databaseId: prepared.databaseId,
               route: prepared.routeDisplay,
@@ -1071,42 +1409,113 @@ export class PreviewBrowserService {
       const hooks = await attachTurnHooks(page!, new URL(this.origin), tab, prepared.interceptedHtml);
       try {
         await navigatePageToPrepared(page!, this.origin, prepared, tab, hooks);
-        const frame = await getTargetFrame(page!, tab, this.origin);
+        recordTabHistory(tab, {
+          mode: prepared.mode,
+          databaseId: prepared.databaseId,
+          route: prepared.routeDisplay,
+          siteUrl: prepared.siteUrl,
+          framed: prepared.framed,
+          roleOverride,
+          draftHtml: target.html,
+        });
+        const frame = await requireTargetFrame(page!, tab, this.origin);
         const result = await captureTabSnapshot(page!, frame, state, tab, auth, {
           turnDialogs: hooks.turnDialogs,
         });
-        await this.saveSession(auth, state);
+        await this.saveSession(auth, state, {
+          ...(leaseHeld ? { leaseId, releaseLease: true } : {}),
+        });
+        leaseHeld = false;
+        newlyAcquiredBrowser = false;
+        newlyCreatedContext = null;
         return result;
       } finally {
         hooks.detach();
       }
     } catch (err) {
+      if (newlyCreatedContext) {
+        await newlyCreatedContext.close().catch(() => {});
+      }
+      if (newlyAcquiredBrowser && browser && !resolvedIsExternalCdp) {
+        await browser.close().catch(() => {});
+        browser = undefined;
+      }
       throw mapBrowserError(err);
     } finally {
+      if (leaseHeld && leasedSessionId) {
+        await member.releasePreviewSessionLease(leasedSessionId, leaseId).catch(() => {});
+      }
       await disconnectBrowser(browser);
     }
   }
 
-  async navigateBack(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult> {
+  private async navigateHistoryStep(
+    auth: AuthContext,
+    input: BrowserSessionInput,
+    delta: -1 | 1,
+  ): Promise<BrowserSnapshotResult> {
+    const preState = await this.loadActiveSession(auth, input.sessionId);
+    const preTab = preState.tabs[preState.activeTabIndex]!;
+    const history = preTab.history ?? [];
+    const curIndex = typeof preTab.historyIndex === "number" ? preTab.historyIndex : history.length - 1;
+    const nextIndex = curIndex + delta;
+    const targetEntry = nextIndex >= 0 && nextIndex < history.length ? history[nextIndex] : undefined;
+
+    if (targetEntry) {
+      const prepared = await preparePreview(
+        this.env,
+        this.origin,
+        auth,
+        {
+          databaseId: targetEntry.databaseId,
+          route: targetEntry.route,
+          html: targetEntry.mode === "draft" || targetEntry.mode === "standalone" ? targetEntry.draftHtml : undefined,
+          colorScheme: preTab.colorScheme,
+          hideChrome: preTab.hideChrome,
+          asRoles: targetEntry.roleOverride?.asRoles,
+          asUser: targetEntry.roleOverride?.asUser,
+        },
+        { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
+      );
+
+      return this.withActiveTab(
+        auth,
+        input.sessionId,
+        async ({ page, state, tab, hooks }) => {
+          tab.roleOverride = targetEntry.roleOverride;
+          tab.draftHtml = targetEntry.draftHtml;
+          tab.historyIndex = nextIndex;
+          await navigatePageToPrepared(page, this.origin, prepared, tab, hooks);
+          const nextFrame = await requireTargetFrame(page, tab, this.origin);
+          await settleFrame(nextFrame, ACTION_SETTLE_MS);
+          return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
+        },
+        { skipRuntime: true, skipCookieRefresh: true, interceptedHtml: prepared.interceptedHtml },
+      );
+    }
+
     return this.withActiveTab(auth, input.sessionId, async ({ page, state, tab, hooks }) => {
-      await page.goBack({ waitUntil: "networkidle2", timeout: NAVIGATION_TIMEOUT_MS }).catch((err) => {
-        if (!isNavigationTimeout(err)) throw err;
-      });
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
+      if (delta < 0) {
+        await page.goBack({ waitUntil: "networkidle2", timeout: NAVIGATION_TIMEOUT_MS }).catch((err) => {
+          if (!isNavigationTimeout(err)) throw err;
+        });
+      } else {
+        await page.goForward({ waitUntil: "networkidle2", timeout: NAVIGATION_TIMEOUT_MS }).catch((err) => {
+          if (!isNavigationTimeout(err)) throw err;
+        });
+      }
+      const nextFrame = await requireTargetFrame(page, tab, this.origin);
       await settleFrame(nextFrame, ACTION_SETTLE_MS);
       return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
     });
   }
 
+  async navigateBack(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult> {
+    return this.navigateHistoryStep(auth, input, -1);
+  }
+
   async navigateForward(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult> {
-    return this.withActiveTab(auth, input.sessionId, async ({ page, state, tab, hooks }) => {
-      await page.goForward({ waitUntil: "networkidle2", timeout: NAVIGATION_TIMEOUT_MS }).catch((err) => {
-        if (!isNavigationTimeout(err)) throw err;
-      });
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
-      await settleFrame(nextFrame, ACTION_SETTLE_MS);
-      return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
-    });
+    return this.navigateHistoryStep(auth, input, 1);
   }
 
   async reload(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult> {
@@ -1145,11 +1554,11 @@ export class PreviewBrowserService {
             if (!isNavigationTimeout(err)) throw err;
           });
         }
-        const nextFrame = await getTargetFrame(page, tab, this.origin);
+        const nextFrame = await requireTargetFrame(page, tab, this.origin);
         await settleFrame(nextFrame, ACTION_SETTLE_MS);
         return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
       },
-      { skipRuntime: true, interceptedHtml },
+      { skipRuntime: true, skipCookieRefresh: Boolean(prepared), interceptedHtml },
     );
   }
 
@@ -1179,7 +1588,7 @@ export class PreviewBrowserService {
         for (const mod of [...modifiers].reverse()) await page.keyboard.up(mod).catch(() => {});
         await handle.dispose().catch(() => {});
       }
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
+      const nextFrame = await requireTargetFrame(page, tab, this.origin);
       await settleFrame(nextFrame, ACTION_SETTLE_MS);
       return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
     });
@@ -1200,33 +1609,45 @@ export class PreviewBrowserService {
 
   async drag(auth: AuthContext, input: BrowserDragInput): Promise<BrowserSnapshotResult> {
     return this.withActiveTab(auth, input.sessionId, async ({ page, frame, state, tab, hooks }) => {
-      const startHandle = await resolveElementHandle(frame, input.startRef);
-      const endHandle = await resolveElementHandle(frame, input.endRef);
-      try {
-        const startBox = await startHandle.boundingBox();
-        const endBox = await endHandle.boundingBox();
-        if (startBox && endBox) {
+      const startInfo = await frame.evaluate((ref: string) => {
+        const rt = (window as Window & { __flamingoPreview?: FlamingoPreviewRuntime }).__flamingoPreview;
+        return rt && typeof rt.refInfo === "function" ? rt.refInfo(ref) : null;
+      }, input.startRef);
+      const useHtml5Drag = Boolean(startInfo && startInfo.ok && startInfo.isDraggable);
+
+      if (useHtml5Drag) {
+        const res = await frame.evaluate(
+          (sRef: string, eRef: string) => {
+            const rt = (window as Window & { __flamingoPreview?: FlamingoPreviewRuntime }).__flamingoPreview;
+            return rt ? rt.dragElements(sRef, eRef) : null;
+          },
+          input.startRef,
+          input.endRef,
+        );
+        throwIfRuntimeError(res, "browser_drag");
+      } else {
+        const startHandle = await resolveElementHandle(frame, input.startRef);
+        const endHandle = await resolveElementHandle(frame, input.endRef);
+        try {
+          const startBox = await startHandle.boundingBox();
+          const endBox = await endHandle.boundingBox();
+          if (!startBox || !endBox) {
+            throw new FlamingoError(
+              "INVALID_QUERY",
+              "Cannot drag elements that have no visible bounding box.",
+            );
+          }
           await page.mouse.move(startBox.x + startBox.width / 2, startBox.y + startBox.height / 2);
           await page.mouse.down();
           await page.mouse.move(endBox.x + endBox.width / 2, endBox.y + endBox.height / 2, { steps: 5 });
           await page.mouse.up();
+        } finally {
+          await startHandle.dispose().catch(() => {});
+          await endHandle.dispose().catch(() => {});
         }
-        // Also dispatch HTML5 DragEvent sequence so native draggable lists/cards respond too.
-        await frame
-          .evaluate(
-            (sRef: string, eRef: string) => {
-              const rt = (window as Window & { __flamingoPreview?: FlamingoPreviewRuntime }).__flamingoPreview;
-              return rt ? rt.dragElements(sRef, eRef) : null;
-            },
-            input.startRef,
-            input.endRef,
-          )
-          .catch(() => {});
-      } finally {
-        await startHandle.dispose().catch(() => {});
-        await endHandle.dispose().catch(() => {});
       }
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
+
+      const nextFrame = await requireTargetFrame(page, tab, this.origin);
       await settleFrame(nextFrame, ACTION_SETTLE_MS);
       return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
     });
@@ -1257,7 +1678,7 @@ export class PreviewBrowserService {
       if (input.submit) {
         await page.keyboard.press("Enter");
       }
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
+      const nextFrame = await requireTargetFrame(page, tab, this.origin);
       await settleFrame(nextFrame, ACTION_SETTLE_MS);
       return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
     });
@@ -1298,7 +1719,7 @@ export class PreviewBrowserService {
           throwIfRuntimeError(res, `browser_fill_form(${field.name})`);
         }
       }
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
+      const nextFrame = await requireTargetFrame(page, tab, this.origin);
       await settleFrame(nextFrame, ACTION_SETTLE_MS);
       return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
     });
@@ -1315,7 +1736,7 @@ export class PreviewBrowserService {
         input.values,
       );
       throwIfRuntimeError(res, "browser_select_option");
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
+      const nextFrame = await requireTargetFrame(page, tab, this.origin);
       await settleFrame(nextFrame, ACTION_SETTLE_MS);
       return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
     });
@@ -1324,7 +1745,7 @@ export class PreviewBrowserService {
   async pressKey(auth: AuthContext, input: BrowserPressKeyInput): Promise<BrowserSnapshotResult> {
     return this.withActiveTab(auth, input.sessionId, async ({ page, tab, state, hooks }) => {
       await pressKeySpec(page, input.key);
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
+      const nextFrame = await requireTargetFrame(page, tab, this.origin);
       await settleFrame(nextFrame, ACTION_SETTLE_MS);
       return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
     });
@@ -1346,7 +1767,7 @@ export class PreviewBrowserService {
         button: input.button ?? "left",
         count: input.doubleClick ? 2 : 1,
       });
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
+      const nextFrame = await requireTargetFrame(page, tab, this.origin);
       await settleFrame(nextFrame, ACTION_SETTLE_MS);
       return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
     });
@@ -1358,7 +1779,7 @@ export class PreviewBrowserService {
       await page.mouse.down();
       await page.mouse.move(input.endX, input.endY, { steps: 5 });
       await page.mouse.up();
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
+      const nextFrame = await requireTargetFrame(page, tab, this.origin);
       await settleFrame(nextFrame, ACTION_SETTLE_MS);
       return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
     });
@@ -1532,7 +1953,7 @@ export class PreviewBrowserService {
       }
       const deadline = Date.now() + WAIT_FOR_TIMEOUT_MS;
       const pageHasText = async (needle: string): Promise<boolean> => {
-        const activeFrame = await getTargetFrame(page, tab, this.origin);
+        const activeFrame = await requireTargetFrame(page, tab, this.origin);
         return activeFrame
           .evaluate((n: string) => {
             const rt = (window as Window & { __flamingoPreview?: FlamingoPreviewRuntime }).__flamingoPreview;
@@ -1566,7 +1987,7 @@ export class PreviewBrowserService {
         }
       }
 
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
+      const nextFrame = await requireTargetFrame(page, tab, this.origin);
       await settleFrame(nextFrame, ACTION_SETTLE_MS);
       return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
     });
@@ -1575,20 +1996,38 @@ export class PreviewBrowserService {
   /* ----------------------------- Dialogs, File Upload, Resize, Roles, Tabs, Close ----------------------------- */
 
   async handleDialog(auth: AuthContext, input: BrowserHandleDialogInput): Promise<BrowserDialogResult> {
-    const state = await this.loadActiveSession(auth, input.sessionId);
-    const tab = state.tabs[state.activeTabIndex]!;
-    tab.dialogPolicy = {
-      accept: input.accept,
-      ...(input.promptText !== undefined ? { promptText: input.promptText } : {}),
-    };
-    await this.saveSession(auth, state);
-    return {
-      sessionId: state.sessionId,
-      status: "queued",
-      accept: input.accept,
-      ...(input.promptText !== undefined ? { promptText: input.promptText } : {}),
-      note: `Next alert/confirm/prompt dialog on this tab will be ${input.accept ? "accepted" : "dismissed"}${input.promptText !== undefined ? ` with promptText=${JSON.stringify(input.promptText)}` : ""}.`,
-    };
+    const member = memberStub(this.env, auth);
+    const { leaseId, state } = await this.acquireSessionLease(auth, input.sessionId);
+    if (!state || state.tabs.length === 0) {
+      throw new FlamingoError(
+        "NOT_FOUND",
+        input.sessionId
+          ? `Preview browser session '${input.sessionId}' was not found or has expired.`
+          : "No active preview browser session.",
+        { hint: "Call browser_navigate({ databaseId, route }) (or { html }) first to open a page." },
+      );
+    }
+    let leaseHeld = true;
+    try {
+      const tab = state.tabs[state.activeTabIndex]!;
+      tab.dialogPolicy = {
+        accept: input.accept,
+        ...(input.promptText !== undefined ? { promptText: input.promptText } : {}),
+      };
+      await this.saveSession(auth, state, { leaseId, releaseLease: true });
+      leaseHeld = false;
+      return {
+        sessionId: state.sessionId,
+        status: "queued",
+        accept: input.accept,
+        ...(input.promptText !== undefined ? { promptText: input.promptText } : {}),
+        note: `Next alert/confirm/prompt dialog triggered during a subsequent attached browser tool action on this tab will be ${input.accept ? "accepted" : "dismissed"}${input.promptText !== undefined ? ` with promptText=${JSON.stringify(input.promptText)}` : ""}.`,
+      };
+    } finally {
+      if (leaseHeld) {
+        await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
+      }
+    }
   }
 
   async fileUpload(auth: AuthContext, input: BrowserFileUploadInput): Promise<BrowserSnapshotResult> {
@@ -1602,30 +2041,62 @@ export class PreviewBrowserService {
         input.files,
       );
       throwIfRuntimeError(res, "browser_file_upload");
-      const nextFrame = await getTargetFrame(page, tab, this.origin);
+      const nextFrame = await requireTargetFrame(page, tab, this.origin);
       await settleFrame(nextFrame, ACTION_SETTLE_MS);
       return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
     });
   }
 
   async resize(auth: AuthContext, input: BrowserResizeInput): Promise<BrowserSnapshotResult> {
-    return this.withActiveTab(auth, input.sessionId, async ({ page, frame, state, tab, hooks }) => {
-      const nextDevice = resolvePreviewDevice({
-        device: input.device ?? tab.device.device,
-        width: input.width ?? (input.device ? undefined : tab.device.width),
-        height: input.height ?? (input.device ? undefined : tab.device.height),
-        deviceScaleFactor: input.device ? undefined : tab.device.deviceScaleFactor,
-        isMobile: input.device ? undefined : tab.device.isMobile,
-        hasTouch: input.device ? undefined : tab.device.hasTouch,
-        userAgent: input.device ? undefined : tab.device.userAgent,
-      });
-      const nextColorScheme = input.colorScheme ?? tab.colorScheme;
-      tab.device = nextDevice;
-      tab.colorScheme = nextColorScheme;
-      await applyPageEmulation(page, nextDevice, nextColorScheme);
-      await settleFrame(frame, ACTION_SETTLE_MS);
-      return captureTabSnapshot(page, frame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
-    });
+    const preState = await this.loadActiveSession(auth, input.sessionId);
+    const preTab = preState.tabs[preState.activeTabIndex]!;
+    const nextColorScheme = input.colorScheme ?? preTab.colorScheme;
+    let interceptedHtml: Map<string, { body: string; headers: Record<string, string> }> | undefined;
+    if ((preTab.mode === "draft" || preTab.mode === "standalone") && preTab.draftHtml !== undefined) {
+      const prepared = await preparePreview(
+        this.env,
+        this.origin,
+        auth,
+        {
+          databaseId: preTab.databaseId,
+          route: preTab.route,
+          html: preTab.draftHtml,
+          colorScheme: nextColorScheme,
+          hideChrome: preTab.hideChrome,
+          asRoles: preTab.roleOverride?.asRoles,
+          asUser: preTab.roleOverride?.asUser,
+        },
+        { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
+      );
+      interceptedHtml = prepared.interceptedHtml;
+    }
+
+    return this.withActiveTab(
+      auth,
+      input.sessionId,
+      async ({ page, state, tab, hooks }) => {
+        const nextDevice = resolvePreviewDevice({
+          device: input.device ?? tab.device.device,
+          width: input.width ?? (input.device ? undefined : tab.device.width),
+          height: input.height ?? (input.device ? undefined : tab.device.height),
+          deviceScaleFactor: input.device ? undefined : tab.device.deviceScaleFactor,
+          isMobile: input.device ? undefined : tab.device.isMobile,
+          hasTouch: input.device ? undefined : tab.device.hasTouch,
+          userAgent: input.device ? undefined : tab.device.userAgent,
+        });
+        const colorScheme = input.colorScheme ?? tab.colorScheme;
+        tab.device = nextDevice;
+        tab.colorScheme = colorScheme;
+        const appliedViaCdp = await restoreEmulationViaCdp(page, nextDevice, colorScheme);
+        if (!appliedViaCdp) {
+          await applyPageEmulation(page, nextDevice, colorScheme);
+        }
+        const nextFrame = await requireTargetFrame(page, tab, this.origin);
+        await settleFrame(nextFrame, ACTION_SETTLE_MS);
+        return captureTabSnapshot(page, nextFrame, state, tab, auth, { turnDialogs: hooks.turnDialogs });
+      },
+      { interceptedHtml },
+    );
   }
 
   async setRole(auth: AuthContext, input: BrowserSetRoleInput): Promise<BrowserSnapshotResult> {
@@ -1675,7 +2146,13 @@ export class PreviewBrowserService {
         tab.networkRequests = [];
         tab.lastConsoleSeq = 0;
         await navigatePageToPrepared(page, this.origin, prepared, tab, hooks);
-        const nextFrame = await getTargetFrame(page, tab, this.origin);
+        if (tab.history && typeof tab.historyIndex === "number" && tab.history[tab.historyIndex]) {
+          tab.history[tab.historyIndex] = {
+            ...tab.history[tab.historyIndex]!,
+            roleOverride: nextOverride,
+          };
+        }
+        const nextFrame = await requireTargetFrame(page, tab, this.origin);
         await settleFrame(nextFrame, ACTION_SETTLE_MS);
         return captureTabSnapshot(page, nextFrame, state, tab, auth, {
           turnDialogs: hooks.turnDialogs,
@@ -1685,14 +2162,13 @@ export class PreviewBrowserService {
               : `Switched preview browser to simulated roles [${(prepared.roleInfo?.roles ?? []).join(", ")}].`,
         });
       },
-      { skipRuntime: true, interceptedHtml: prepared.interceptedHtml },
+      { skipRuntime: true, skipCookieRefresh: true, interceptedHtml: prepared.interceptedHtml },
     );
   }
 
   async tabs(auth: AuthContext, input: BrowserTabsInput): Promise<BrowserTabsResult> {
-    const state = await this.loadActiveSession(auth, input.sessionId);
-
     if (input.action === "list") {
+      const state = await this.loadActiveSession(auth, input.sessionId);
       return {
         sessionId: state.sessionId,
         activeTabIndex: state.activeTabIndex,
@@ -1700,16 +2176,36 @@ export class PreviewBrowserService {
       };
     }
 
+    const member = memberStub(this.env, auth);
+
     if (input.action === "select") {
-      if (input.index === undefined || !Number.isInteger(input.index) || input.index < 0 || input.index >= state.tabs.length) {
+      const { leaseId, state } = await this.acquireSessionLease(auth, input.sessionId);
+      if (!state || state.tabs.length === 0) {
         throw new FlamingoError(
-          "INVALID_QUERY",
-          `Tab index '${input.index}' is out of range (0..${state.tabs.length - 1}).`,
-          { hint: "Call browser_tabs({ action: 'list' }) to see valid tab indices." },
+          "NOT_FOUND",
+          input.sessionId
+            ? `Preview browser session '${input.sessionId}' was not found or has expired.`
+            : "No active preview browser session.",
+          { hint: "Call browser_navigate({ databaseId, route }) (or { html }) first to open a page." },
         );
       }
-      state.activeTabIndex = input.index;
-      await this.saveSession(auth, state);
+      let leaseHeld = true;
+      try {
+        if (input.index === undefined || !Number.isInteger(input.index) || input.index < 0 || input.index >= state.tabs.length) {
+          throw new FlamingoError(
+            "INVALID_QUERY",
+            `Tab index '${input.index}' is out of range (0..${state.tabs.length - 1}).`,
+            { hint: "Call browser_tabs({ action: 'list' }) to see valid tab indices." },
+          );
+        }
+        state.activeTabIndex = input.index;
+        await this.saveSession(auth, state, { leaseId, releaseLease: true });
+        leaseHeld = false;
+      } finally {
+        if (leaseHeld) {
+          await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
+        }
+      }
       const snap = await this.withActiveTab(auth, state.sessionId, async ({ page, frame, state: s, tab, hooks }) => {
         if (typeof page.bringToFront === "function") await page.bringToFront().catch(() => {});
         return captureTabSnapshot(page, frame, s, tab, auth, { turnDialogs: hooks.turnDialogs });
@@ -1727,48 +2223,72 @@ export class PreviewBrowserService {
     }
 
     if (input.action === "new") {
-      const hasTarget = Boolean(input.databaseId || input.html !== undefined || input.url || input.route !== undefined);
-      const activeTab = state.tabs[state.activeTabIndex]!;
-      let prepared: PreparedPreview | undefined;
-      let targetHtml: string | undefined;
-      let roleOverride: PreviewBrowserRoleOverride | undefined;
-
-      if (hasTarget) {
-        const target = parseNavigateTarget(this.origin, auth, input, activeTab);
-        targetHtml = target.html;
-        roleOverride =
-          input.asRoles !== undefined || input.asUser !== undefined
-            ? { asRoles: input.asRoles, asUser: input.asUser }
-            : undefined;
-        prepared = await preparePreview(
-          this.env,
-          this.origin,
-          auth,
-          {
-            databaseId: target.databaseId,
-            route: target.route,
-            html: target.html,
-            colorScheme: activeTab.colorScheme,
-            hideChrome: activeTab.hideChrome,
-            asRoles: roleOverride?.asRoles,
-            asUser: roleOverride?.asUser,
-          },
-          { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
+      const { leaseId, state } = await this.acquireSessionLease(auth, input.sessionId);
+      if (!state || state.tabs.length === 0) {
+        throw new FlamingoError(
+          "NOT_FOUND",
+          input.sessionId
+            ? `Preview browser session '${input.sessionId}' was not found or has expired.`
+            : "No active preview browser session.",
+          { hint: "Call browser_navigate({ databaseId, route }) (or { html }) first to open a page." },
         );
       }
-
-      const { binding, isExternalCdp } = resolveBrowserBinding(this.env);
+      let leaseHeld = true;
       let browser: Browser | undefined;
+      let createdContext: BrowserContext | null = null;
+      let createdPage: Page | null = null;
       try {
+        if (state.tabs.length >= MAX_TABS_PER_PREVIEW_SESSION) {
+          throw new FlamingoError(
+            "INVALID_QUERY",
+            `Preview browser sessions are limited to ${MAX_TABS_PER_PREVIEW_SESSION} open tabs.`,
+            { hint: "Close an unused tab with browser_tabs({ action: 'close', index }) before opening another." },
+          );
+        }
+        const hasTarget = Boolean(input.databaseId || input.html !== undefined || input.url || input.route !== undefined);
+        const activeTab = state.tabs[state.activeTabIndex]!;
+        let prepared: PreparedPreview | undefined;
+        let targetHtml: string | undefined;
+        let roleOverride: PreviewBrowserRoleOverride | undefined;
+
+        if (hasTarget) {
+          const target = parseNavigateTarget(this.origin, auth, input, activeTab);
+          validateDraftHtmlSize(target.html);
+          targetHtml = target.html;
+          roleOverride =
+            input.asRoles !== undefined || input.asUser !== undefined
+              ? { asRoles: input.asRoles, asUser: input.asUser }
+              : undefined;
+          prepared = await preparePreview(
+            this.env,
+            this.origin,
+            auth,
+            {
+              databaseId: target.databaseId,
+              route: target.route,
+              html: target.html,
+              colorScheme: activeTab.colorScheme,
+              hideChrome: activeTab.hideChrome,
+              asRoles: roleOverride?.asRoles,
+              asUser: roleOverride?.asUser,
+            },
+            { cookieTtlMs: PREVIEW_SESSION_KEEP_ALIVE_MS },
+          );
+        }
+
+        const { binding, isExternalCdp } = resolveBrowserBinding(this.env);
         browser = await this.connector.reconnect(binding, {
           cdpSessionId: state.cdpSessionId,
           isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
         });
-        const { context } = await getContextPages(browser, state);
-        const page = context ? await context.newPage() : await browser.newPage();
+        const created = await createIsolatedTabPage(browser);
+        const page = created.page;
+        createdContext = created.context;
+        createdPage = page;
         const newTab: PreviewBrowserTabState = {
           tabId: createId("session"),
           targetId: getPageTargetId(page),
+          ...(created.browserContextId ? { browserContextId: created.browserContextId } : {}),
           mode: prepared?.mode ?? "blank",
           databaseId: prepared?.databaseId,
           route: prepared?.routeDisplay,
@@ -1799,14 +2319,26 @@ export class PreviewBrowserService {
           const hooks = await attachTurnHooks(page, new URL(this.origin), newTab, prepared.interceptedHtml);
           try {
             await navigatePageToPrepared(page, this.origin, prepared, newTab, hooks);
-            const frame = await getTargetFrame(page, newTab, this.origin);
+            recordTabHistory(newTab, {
+              mode: prepared.mode,
+              databaseId: prepared.databaseId,
+              route: prepared.routeDisplay,
+              siteUrl: prepared.siteUrl,
+              framed: prepared.framed,
+              roleOverride,
+              draftHtml: targetHtml,
+            });
+            const frame = await requireTargetFrame(page, newTab, this.origin);
             const snap = await captureTabSnapshot(page, frame, state, newTab, auth, { turnDialogs: hooks.turnDialogs });
             snapshot = snap.snapshot;
           } finally {
             hooks.detach();
           }
         }
-        await this.saveSession(auth, state);
+        await this.saveSession(auth, state, { leaseId, releaseLease: true });
+        leaseHeld = false;
+        createdContext = null;
+        createdPage = null;
         return {
           sessionId: state.sessionId,
           activeTabIndex: state.activeTabIndex,
@@ -1817,27 +2349,56 @@ export class PreviewBrowserService {
           role: newTab.roleInfo,
         };
       } catch (err) {
+        if (createdContext) {
+          await createdContext.close().catch(() => {});
+        } else if (createdPage && typeof createdPage.close === "function") {
+          await createdPage.close().catch(() => {});
+        }
         throw mapBrowserError(err);
       } finally {
+        if (leaseHeld) {
+          await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
+        }
         await disconnectBrowser(browser);
       }
     }
 
     // action === "close"
+    const preCheck = await this.loadActiveSession(auth, input.sessionId);
+    const closeIdxCheck = input.index ?? preCheck.activeTabIndex;
+    if (!Number.isInteger(closeIdxCheck) || closeIdxCheck < 0 || closeIdxCheck >= preCheck.tabs.length) {
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Tab index '${closeIdxCheck}' is out of range (0..${preCheck.tabs.length - 1}).`,
+      );
+    }
+    if (preCheck.tabs.length === 1) {
+      await this.close(auth, { sessionId: preCheck.sessionId });
+      return {
+        sessionId: preCheck.sessionId,
+        activeTabIndex: -1,
+        tabs: [],
+      };
+    }
+
+    const { leaseId, state } = await this.acquireSessionLease(auth, preCheck.sessionId);
+    if (!state || state.tabs.length === 0) {
+      return { sessionId: preCheck.sessionId, activeTabIndex: -1, tabs: [] };
+    }
+    let leaseHeld = true;
     const idx = input.index ?? state.activeTabIndex;
     if (!Number.isInteger(idx) || idx < 0 || idx >= state.tabs.length) {
+      await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
       throw new FlamingoError(
         "INVALID_QUERY",
         `Tab index '${idx}' is out of range (0..${state.tabs.length - 1}).`,
       );
     }
     if (state.tabs.length === 1) {
+      await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
+      leaseHeld = false;
       await this.close(auth, { sessionId: state.sessionId });
-      return {
-        sessionId: state.sessionId,
-        activeTabIndex: -1,
-        tabs: [],
-      };
+      return { sessionId: state.sessionId, activeTabIndex: -1, tabs: [] };
     }
 
     const { binding, isExternalCdp } = resolveBrowserBinding(this.env);
@@ -1847,15 +2408,27 @@ export class PreviewBrowserService {
         cdpSessionId: state.cdpSessionId,
         isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
       });
-      const { pages } = await getContextPages(browser, state);
       const targetTab = state.tabs[idx]!;
-      const page = await resolveTabPage(pages, targetTab, idx);
-      if (page && typeof page.close === "function") {
-        await page.close().catch(() => {});
+      const resolved = await resolveTabContextAndPage(browser, state, targetTab).catch(() => ({
+        context: null,
+        page: null,
+      }));
+      const remainingShareContext =
+        targetTab.browserContextId !== undefined &&
+        state.tabs.some((t, i) => i !== idx && t.browserContextId === targetTab.browserContextId);
+      if (resolved.context && targetTab.browserContextId && !remainingShareContext) {
+        await resolved.context.close().catch(() => {});
+      } else if (resolved.page && typeof resolved.page.close === "function") {
+        await resolved.page.close().catch(() => {});
       }
       state.tabs.splice(idx, 1);
-      state.activeTabIndex = Math.min(state.activeTabIndex, state.tabs.length - 1);
-      await this.saveSession(auth, state);
+      if (idx < state.activeTabIndex) {
+        state.activeTabIndex -= 1;
+      } else if (state.activeTabIndex >= state.tabs.length) {
+        state.activeTabIndex = state.tabs.length - 1;
+      }
+      await this.saveSession(auth, state, { leaseId, releaseLease: true });
+      leaseHeld = false;
       return {
         sessionId: state.sessionId,
         activeTabIndex: state.activeTabIndex,
@@ -1864,43 +2437,60 @@ export class PreviewBrowserService {
     } catch (err) {
       throw mapBrowserError(err);
     } finally {
+      if (leaseHeld) {
+        await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
+      }
       await disconnectBrowser(browser);
     }
   }
 
   async close(auth: AuthContext, input: BrowserSessionInput = {}): Promise<BrowserCloseResult> {
     const member = memberStub(this.env, auth);
-    const rawState = await member.getPreviewSession(input.sessionId);
-    const state = rawState ? (structuredClone(rawState) as PreviewBrowserSessionState) : null;
+    const { leaseId, state } = await this.acquireSessionLease(auth, input.sessionId);
     if (!state) {
       return { closed: false };
     }
-    await member.deletePreviewSession(state.sessionId);
 
+    let leaseHeld = true;
+    let browser: Browser | undefined;
     try {
       const { binding, isExternalCdp } = resolveBrowserBinding(this.env);
-      const browser = await this.connector.reconnect(binding, {
-        cdpSessionId: state.cdpSessionId,
-        isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
-      });
       try {
+        browser = await this.connector.reconnect(binding, {
+          cdpSessionId: state.cdpSessionId,
+          isExternalCdp: state.backendKind === "external_cdp" || isExternalCdp,
+        });
+        const contextIds = new Set<string>();
+        if (state.browserContextId) contextIds.add(state.browserContextId);
+        for (const tab of state.tabs) {
+          if (tab.browserContextId) contextIds.add(tab.browserContextId);
+        }
         if (state.backendKind === "external_cdp") {
           const contexts = typeof browser.browserContexts === "function" ? browser.browserContexts() : [];
-          const ctx = state.browserContextId
-            ? contexts.find((c) => c.id === state.browserContextId) ?? null
-            : null;
-          if (ctx) await ctx.close().catch(() => {});
+          for (const ctxId of contextIds) {
+            const ctx = contexts.find((c) => c.id === ctxId);
+            if (ctx) await ctx.close().catch(() => {});
+          }
           await disconnectBrowser(browser);
+          browser = undefined;
         } else {
           await browser.close().catch(() => {});
+          browser = undefined;
         }
-      } catch {
-        await disconnectBrowser(browser);
+      } catch (err) {
+        if (!isPermanentSessionGoneError(err)) {
+          throw mapBrowserError(err);
+        }
       }
-    } catch {
-      // Session already gone on remote browser; local state is already deleted.
-    }
 
-    return { closed: true, sessionId: state.sessionId };
+      await member.deletePreviewSession(state.sessionId);
+      leaseHeld = false;
+      return { closed: true, sessionId: state.sessionId };
+    } finally {
+      if (leaseHeld) {
+        await member.releasePreviewSessionLease(state.sessionId, leaseId).catch(() => {});
+      }
+      await disconnectBrowser(browser);
+    }
   }
 }

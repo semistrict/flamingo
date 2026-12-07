@@ -23,7 +23,7 @@ import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "./preview-token.ts";
 import { mintSandboxToken } from "./sandbox-token.ts";
 import { SANDBOX_RESOURCE_HEADERS, sandboxCsp, shellCsp } from "./security.ts";
 import { SITE_FRAME_ELEMENT_ID, type ShellConfig } from "./shell-config.ts";
-import { resolvePreviewAuth, resolveViewerName } from "./viewer.ts";
+import { resolvePreviewAuth, resolveViewerName, shellCachePartition } from "./viewer.ts";
 
 export const MAX_CAPTURE_HEIGHT = 12_000;
 export const NAVIGATION_TIMEOUT_MS = 20_000;
@@ -242,7 +242,9 @@ export function normalizePreviewRoute(rawRoute: string | undefined): {
 
 /** Redact sealed sandbox tokens before echoing URLs in preview diagnostics. */
 export function sanitizeDiagnosticUrl(rawUrl: string): string {
-  return rawUrl.replace(/\/sandbox\/[^/?#]+/g, "/sandbox/<redacted>");
+  return rawUrl.replace(/\/sandbox(?:-ext)?\/[^/?#]+/g, (match) =>
+    match.startsWith("/sandbox-ext/") ? "/sandbox-ext/<redacted>" : "/sandbox/<redacted>",
+  );
 }
 
 function truncateText(text: string): string {
@@ -474,6 +476,7 @@ export async function preparePreview(
     const sandboxUrl = `${sandboxPathname}${route.search}`;
     const apiBase = `/v1/orgs/${encodeURIComponent(auth.orgId)}/dbs/${encodeURIComponent(databaseId)}`;
     const viewerName = await resolveViewerName(env, previewAuth);
+    const cachePartition = shellCachePartition(previewAuth);
     const config: ShellConfig = {
       orgId: auth.orgId,
       databaseId,
@@ -481,6 +484,7 @@ export async function preparePreview(
       viewer: { uid: previewAuth.uid!, name: viewerName, principalType: previewAuth.principalType },
       viewerIsDeveloper: roleInfo.isDeveloper,
       chrome: !input.hideChrome,
+      ...(cachePartition ? { cachePartition } : {}),
       siteBase,
       sandboxBase,
       apiBase,

@@ -66,7 +66,8 @@ import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
 import { auditActorFromAuth, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import type { FlamingoSession } from "./bouncer.ts";
-import { resolveSitePreviewCookie, siteViewerAuth } from "./sites/viewer.ts";
+import { currentSiteAuth, resolveSitePreviewCookie, siteViewerAuth } from "./sites/viewer.ts";
+import { hasScope } from "./sites/apis.ts";
 import { listEffectiveExtensions } from "./extensions.ts";
 
 /** Serialize FlamingoError into Error.message so Cap'n Web preserves canonical error envelopes across the wire. */
@@ -330,18 +331,47 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
  * rewrite itself or install outside APIs, even when its viewer is the database owner).
  */
 export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpcApi {
+  readonly #env: Env;
+  readonly #auth: AuthContext;
+  readonly #databaseId: string;
+  readonly #origin?: string;
   readonly #db: DatabaseCapability;
-  readonly #log: (entries: PageLogInput[]) => Promise<{ accepted: number; dropped: number }>;
 
   constructor(env: Env, auth: AuthContext, databaseId: string, origin?: string) {
     super();
+    this.#env = env;
+    this.#auth = auth;
+    this.#databaseId = databaseId;
+    this.#origin = origin;
     this.#db = new DatabaseCapability(env, auth, databaseId, origin);
-    this.#log = (entries) =>
-      env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId)).recordPageLogs(auth, entries);
+  }
+
+  #assertScope(scope: string): void {
+    if (!hasScope(this.#auth, scope)) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", `This token lacks the '${scope}' scope.`, {
+        details: { requiredScope: scope },
+      });
+    }
+  }
+
+  async #liveDb(): Promise<{ db: DatabaseCapability; auth: AuthContext }> {
+    if (this.#auth.expiresAt == null && !this.#auth.roleSimulation) {
+      return { db: this.#db, auth: this.#auth };
+    }
+    const fresh = await currentSiteAuth(this.#env, this.#auth, this.#databaseId);
+    const effective = this.#auth.enforceRules ? { ...fresh, enforceRules: true } : fresh;
+    return {
+      db: new DatabaseCapability(this.#env, effective, this.#databaseId, this.#origin),
+      auth: effective,
+    };
   }
 
   get(path: string): Promise<RecordEnvelope | null> {
-    return this.#db.get(path);
+    return rpcGuard(async () => {
+      this.#assertScope("data:read");
+      const { db } = await this.#liveDb();
+      return db.get(path);
+    });
   }
 
   create(
@@ -350,8 +380,10 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
     opts?: { id?: string; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     return rpcGuard(async () => {
+      this.#assertScope("data:write");
       assertSiteWritable(collection);
-      return this.#db.create(collection, data, opts);
+      const { db } = await this.#liveDb();
+      return db.create(collection, data, opts);
     });
   }
 
@@ -361,8 +393,10 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
     opts?: { ifVersion?: number; idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     return rpcGuard(async () => {
+      this.#assertScope("data:write");
       assertSiteWritable(path);
-      return this.#db.update(path, patch, opts);
+      const { db } = await this.#liveDb();
+      return db.update(path, patch, opts);
     });
   }
 
@@ -371,13 +405,19 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
     opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
     return rpcGuard(async () => {
+      this.#assertScope("data:write");
       assertSiteWritable(path);
-      return this.#db.delete(path, opts);
+      const { db } = await this.#liveDb();
+      return db.delete(path, opts);
     });
   }
 
   query(req: QueryRequest): Promise<QueryResponse> {
-    return this.#db.query(req);
+    return rpcGuard(async () => {
+      this.#assertScope("data:read");
+      const { db } = await this.#liveDb();
+      return db.query(req);
+    });
   }
 
   batch(
@@ -385,23 +425,36 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
     opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
     return rpcGuard(async () => {
+      this.#assertScope("data:write");
       for (const op of operations) assertSiteWritable(op.op === "create" ? op.collection : op.path);
-      return this.#db.batch(operations, opts);
+      const { db } = await this.#liveDb();
+      return db.batch(operations, opts);
     });
   }
 
   createAssetIntent(req: AssetIntentRequest): Promise<AssetIntentResponse> {
-    return this.#db.createAssetIntent(req);
+    return rpcGuard(async () => {
+      this.#assertScope("assets:write");
+      const { db } = await this.#liveDb();
+      return db.createAssetIntent(req);
+    });
   }
 
   readAssetText(input: ReadRecordAssetInput): Promise<ReadRecordAssetResult> {
-    return this.#db.readAssetText(input);
+    return rpcGuard(async () => {
+      this.#assertScope("data:read");
+      const { db } = await this.#liveDb();
+      return db.readAssetText(input);
+    });
   }
 
   editAsset(input: EditRecordAssetInput): Promise<EditRecordAssetResult> {
     return rpcGuard(async () => {
+      this.#assertScope("assets:write");
+      this.#assertScope("data:write");
       assertSiteWritable(input.path);
-      return this.#db.editAsset(input);
+      const { db } = await this.#liveDb();
+      return db.editAsset(input);
     });
   }
 
@@ -409,11 +462,22 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
     identity: IdentityValue,
     expected?: { path?: string; field?: string },
   ): ReturnType<DatabaseRpcApi["verifyIdentity"]> {
-    return this.#db.verifyIdentity(identity, expected);
+    return rpcGuard(async () => {
+      this.#assertScope("data:read");
+      const { db } = await this.#liveDb();
+      return db.verifyIdentity(identity, expected);
+    });
   }
 
   reportLogs(entries: PageLogInput[]): Promise<{ accepted: number; dropped: number }> {
-    return rpcGuard(() => this.#log(entries));
+    return rpcGuard(async () => {
+      this.#assertScope("data:read");
+      const { auth } = await this.#liveDb();
+      return this.#env.DATABASE_DO.getByName(doNames.database(auth.orgId, this.#databaseId)).recordPageLogs(
+        auth,
+        entries,
+      );
+    });
   }
 
   /** Not available to pages; answers with a clear error instead of an unknown-method failure. */
@@ -454,6 +518,7 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
   readonly #databaseId: string;
   readonly #extensionId: string;
   readonly #permissions: Set<ExtensionPermission>;
+  readonly #origin?: string;
 
   constructor(
     env: Env,
@@ -469,7 +534,32 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
     this.#databaseId = databaseId;
     this.#extensionId = extensionId;
     this.#permissions = new Set(permissions);
+    this.#origin = origin;
     this.#db = new DatabaseCapability(env, this.#auth, databaseId, origin);
+  }
+
+  #assertScope(scope: string): void {
+    if (!hasScope(this.#auth, scope)) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", `This token lacks the '${scope}' scope.`, {
+        details: { requiredScope: scope },
+      });
+    }
+  }
+
+  async #liveDb(): Promise<{ db: DatabaseCapability; auth: AuthContext }> {
+    if (this.#auth.expiresAt == null && !this.#auth.roleSimulation) {
+      return { db: this.#db, auth: this.#auth };
+    }
+    const fresh = await currentSiteAuth(this.#env, this.#auth, this.#databaseId);
+    const effective: AuthContext = {
+      ...fresh,
+      extensionId: this.#extensionId,
+      ...(this.#auth.enforceRules ? { enforceRules: true } : {}),
+    };
+    return {
+      db: new DatabaseCapability(this.#env, effective, this.#databaseId, this.#origin),
+      auth: effective,
+    };
   }
 
   #assertReadable(path: string): void {
@@ -509,8 +599,10 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
 
   get(path: string): Promise<RecordEnvelope | null> {
     return rpcGuard(async () => {
+      this.#assertScope("data:read");
       this.#assertReadable(path);
-      return this.#db.get(path);
+      const { db } = await this.#liveDb();
+      return db.get(path);
     });
   }
 
@@ -520,8 +612,10 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
     opts?: { id?: string; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     return rpcGuard(async () => {
+      this.#assertScope("data:write");
       this.#assertWritable(collection);
-      return this.#db.create(collection, data, opts);
+      const { db } = await this.#liveDb();
+      return db.create(collection, data, opts);
     });
   }
 
@@ -531,8 +625,10 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
     opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<RecordEnvelope> {
     return rpcGuard(async () => {
+      this.#assertScope("data:write");
       this.#assertWritable(path);
-      return this.#db.update(path, patch, opts);
+      const { db } = await this.#liveDb();
+      return db.update(path, patch, opts);
     });
   }
 
@@ -541,13 +637,16 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
     opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<{ deleted: true; path: string; commitSeq?: number }> {
     return rpcGuard(async () => {
+      this.#assertScope("data:write");
       this.#assertWritable(path);
-      return this.#db.delete(path, opts);
+      const { db } = await this.#liveDb();
+      return db.delete(path, opts);
     });
   }
 
   query(req: QueryRequest): Promise<QueryResponse> {
     return rpcGuard(async () => {
+      this.#assertScope("data:read");
       if (req.collectionGroup) {
         throw new FlamingoError(
           "FORBIDDEN_SCOPE",
@@ -555,7 +654,8 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
         );
       }
       this.#assertReadable(req.collection);
-      return this.#db.query(req);
+      const { db } = await this.#liveDb();
+      return db.query(req);
     });
   }
 
@@ -564,10 +664,12 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
     opts?: { idempotencyKey?: string; clientMutationId?: string },
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
     return rpcGuard(async () => {
+      this.#assertScope("data:write");
       for (const op of operations) {
         this.#assertWritable(op.op === "create" ? op.collection : op.path);
       }
-      return this.#db.batch(operations, opts);
+      const { db } = await this.#liveDb();
+      return db.batch(operations, opts);
     });
   }
 
@@ -575,20 +677,26 @@ export class ExtensionDatabaseCapability extends RpcTarget implements ExtensionD
     identity: IdentityValue,
     expected?: { path?: string; field?: string },
   ): ReturnType<DatabaseRpcApi["verifyIdentity"]> {
-    return this.#db.verifyIdentity(identity, expected);
+    return rpcGuard(async () => {
+      this.#assertScope("data:read");
+      const { db } = await this.#liveDb();
+      return db.verifyIdentity(identity, expected);
+    });
   }
 
   actors(): Promise<DatabaseAgentInfo[]> {
     return rpcGuard(async () => {
+      this.#assertScope("data:read");
       if (!this.#permissions.has("actors:read")) {
         throw new FlamingoError(
           "FORBIDDEN_SCOPE",
           `Extension '${this.#extensionId}' was not granted 'actors:read' permission.`,
         );
       }
+      const { auth } = await this.#liveDb();
       return this.#env.DATABASE_DO.getByName(
-        doNames.database(this.#auth.orgId, this.#databaseId),
-      ).listActors(this.#auth);
+        doNames.database(auth.orgId, this.#databaseId),
+      ).listActors(auth);
     });
   }
 }

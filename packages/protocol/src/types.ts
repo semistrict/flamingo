@@ -74,6 +74,8 @@ export interface IdentityValue {
   actorId: string | null;
   actorType: PrincipalType;
   participants: string[]; // 0..N human usr_... IDs from the session
+  /** Present when minted under preview role simulation: names the real authorizing owner/developer UID. */
+  simulatedBy?: string;
   issuedAt: string;
 }
 
@@ -303,6 +305,8 @@ export interface AuthRoleSimulation {
   principalType?: "user" | "agent";
   /** Real caller UID who authorized this simulation (re-verified against MemberDO and DatabaseDO on every request). */
   authorizedByUid: string;
+  /** Principal type of the real caller who authorized this simulation (`user`, `agent`, or `service`). */
+  authorizedByPrincipalType?: PrincipalType;
 }
 
 export interface AuthContext {

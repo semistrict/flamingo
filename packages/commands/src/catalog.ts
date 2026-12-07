@@ -1341,7 +1341,7 @@ export const FLAMINGO_COMMANDS = [
     name: "browser_handle_dialog",
     title: "Configure / Handle Dialog",
     description:
-      "Configure how the next JavaScript alert/confirm/prompt dialog on the active preview tab is handled (accept or dismiss, with optional promptText).",
+      "Configure how the next JavaScript alert/confirm/prompt dialog triggered during a subsequent browser tool action on the active preview tab is handled (accept or dismiss, with optional promptText). Applies to dialogs raised while attached during tool turns, not asynchronous timers firing while disconnected.",
     requiredScopes: ["data:read"],
     input: z.object({
       sessionId: browserSessionId,

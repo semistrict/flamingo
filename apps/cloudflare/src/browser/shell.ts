@@ -81,10 +81,11 @@ const http = new HttpTransport({
   mode: "site",
   ...(viewAsMember ? { enforceRules: true } : {}),
 });
+const cacheBase = config.cachePartition ?? config.viewer.uid;
 const shellCache = createScopedShellCache(
   config.orgId,
   config.databaseId,
-  viewAsMember ? `${config.viewer.uid}:member` : config.viewer.uid,
+  viewAsMember ? `${cacheBase}:member` : cacheBase,
 );
 
 /** Cap'n Web errors carry only a message: send the canonical envelope as JSON, as the server does. */

@@ -144,39 +144,45 @@ export async function currentSiteAuth(env: Env, snapshot: AuthContext, databaseI
   if (!snapshot.uid || (snapshot.principalType as string) === "anonymous") {
     throw new FlamingoError("UNAUTHENTICATED", "Sign in as a member of this organization to access this site.");
   }
+  if (snapshot.expiresAt != null && snapshot.expiresAt <= Date.now()) {
+    throw new FlamingoError("TOKEN_EXPIRED", "Preview authentication token has expired.");
+  }
   if (snapshot.roleSimulation) {
     const actorUid = snapshot.roleSimulation.authorizedByUid;
     if (!actorUid) {
       throw new FlamingoError("FORBIDDEN_SCOPE", "Invalid role simulation token.");
     }
-    const member = await env.MEMBER_DO.getByName(doNames.member(snapshot.orgId, actorUid)).getMemberContext();
-    if (!member) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization.");
-    }
-    if (!member.dbGrants.includes("*") && !member.dbGrants.includes(databaseId)) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", `Principal '${actorUid}' lacks access grant for database '${databaseId}'.`, {
-        details: { databaseId },
-      });
-    }
-    const dbRoles = await env.DATABASE_DO.getByName(doNames.database(snapshot.orgId, databaseId)).getPrincipalRoles(actorUid);
-    const realAuth: AuthContext = {
-      orgId: snapshot.orgId,
-      principalType: "user",
-      uid: actorUid,
-      issuer: snapshot.issuer,
-      member: { id: member.id, roles: [...member.roles], dbGrants: [...member.dbGrants] },
-      dbRoles,
-      agent: null,
-      session: null,
-      claims: {},
-      scopes: snapshot.scopes,
-    };
-    if (!isDatabaseDeveloper(realAuth)) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        "Role simulation requires the 'owner' or 'developer' role on this database.",
-        { details: { databaseId, requiredRoles: ["owner", "developer"] } },
-      );
+    const actorType = snapshot.roleSimulation.authorizedByPrincipalType ?? "user";
+    if (actorType !== "service") {
+      const member = await env.MEMBER_DO.getByName(doNames.member(snapshot.orgId, actorUid)).getMemberContext();
+      if (!member) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization.");
+      }
+      if (!member.dbGrants.includes("*") && !member.dbGrants.includes(databaseId)) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", `Principal '${actorUid}' lacks access grant for database '${databaseId}'.`, {
+          details: { databaseId },
+        });
+      }
+      const dbRoles = await env.DATABASE_DO.getByName(doNames.database(snapshot.orgId, databaseId)).getPrincipalRoles(actorUid);
+      const realAuth: AuthContext = {
+        orgId: snapshot.orgId,
+        principalType: actorType,
+        uid: actorUid,
+        issuer: snapshot.issuer,
+        member: { id: member.id, roles: [...member.roles], dbGrants: [...member.dbGrants] },
+        dbRoles,
+        agent: null,
+        session: null,
+        claims: {},
+        scopes: snapshot.scopes,
+      };
+      if (!isDatabaseDeveloper(realAuth)) {
+        throw new FlamingoError(
+          "FORBIDDEN_SCOPE",
+          "Role simulation requires the 'owner' or 'developer' role on this database.",
+          { details: { databaseId, requiredRoles: ["owner", "developer"] } },
+        );
+      }
     }
     return {
       ...snapshot,
@@ -275,6 +281,7 @@ export async function resolvePreviewAuth(
     ...(simDisplayName ? { displayName: simDisplayName } : {}),
     ...(override.asUser?.principalType ? { principalType: override.asUser.principalType } : {}),
     authorizedByUid: callerAuth.uid,
+    authorizedByPrincipalType: callerAuth.principalType,
   };
 
   const simClaims: Record<string, unknown> = override.asUser?.uid
@@ -305,6 +312,7 @@ export async function resolvePreviewAuth(
     session: null,
     claims: simClaims,
     scopes: callerAuth.scopes,
+    ...(callerAuth.expiresAt !== undefined ? { expiresAt: callerAuth.expiresAt } : {}),
     roleSimulation,
   };
 
@@ -319,6 +327,12 @@ export async function resolvePreviewAuth(
       isDeveloper: isDatabaseDeveloper(simulatedAuth),
     },
   };
+}
+
+/** Stable IndexedDB cache partition key when role simulation is active. */
+export function shellCachePartition(auth: AuthContext): string | undefined {
+  if (!auth.roleSimulation) return undefined;
+  return `sim:${auth.uid ?? "anon"}:${auth.roleSimulation.roles.join(",")}`;
 }
 
 /** The viewer's AgentSession if it still exists and still includes them, else `null`. */

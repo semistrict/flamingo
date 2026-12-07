@@ -2550,6 +2550,16 @@ export class DatabaseDO extends DurableObject<Env> {
     this.socketAuthCache.set(socketId, auth);
   }
 
+  /** Which principal's MemberDO must be checked when refreshing live membership/grants. */
+  private memberLookupUid(raw: AuthContext): string | null {
+    if (raw.roleSimulation) {
+      if (raw.roleSimulation.authorizedByPrincipalType === "service") return null;
+      return raw.roleSimulation.authorizedByUid || null;
+    }
+    if (raw.principalType === "service" || !raw.uid) return null;
+    return raw.uid;
+  }
+
   /** Reconcile a socket's stored caller against its latest MemberDO roles and database grants. */
   private applyFreshMember(
     raw: AuthContext,
@@ -2558,6 +2568,61 @@ export class DatabaseDO extends DurableObject<Env> {
   ):
     | { ok: true; auth: AuthContext; changed: boolean }
     | { ok: false; error: FlamingoError } {
+    if (raw.roleSimulation) {
+      const actorUid = raw.roleSimulation.authorizedByUid;
+      if (!actorUid) {
+        return {
+          ok: false,
+          error: new FlamingoError("FORBIDDEN_SCOPE", "Invalid role simulation token."),
+        };
+      }
+      const actorType = raw.roleSimulation.authorizedByPrincipalType ?? "user";
+      if (actorType !== "service") {
+        if (!freshMember) {
+          return {
+            ok: false,
+            error: new FlamingoError("FORBIDDEN_SCOPE", "You are no longer a member of this organization."),
+          };
+        }
+        if (!freshMember.dbGrants.includes("*") && !freshMember.dbGrants.includes(databaseId)) {
+          return {
+            ok: false,
+            error: new FlamingoError(
+              "FORBIDDEN_SCOPE",
+              `Principal '${actorUid}' lacks access grant for database '${databaseId}'.`,
+              { details: { databaseId } },
+            ),
+          };
+        }
+        const actorAuth: AuthContext = {
+          orgId: raw.orgId,
+          principalType: actorType,
+          uid: actorUid,
+          issuer: raw.issuer,
+          member: {
+            id: freshMember.id,
+            roles: [...freshMember.roles],
+            dbGrants: [...freshMember.dbGrants],
+          },
+          dbRoles: this.getPrincipalRolesSync(actorUid),
+          agent: null,
+          session: null,
+          claims: {},
+          scopes: raw.scopes,
+        };
+        if (!isDatabaseDeveloper(actorAuth)) {
+          return {
+            ok: false,
+            error: new FlamingoError(
+              "FORBIDDEN_SCOPE",
+              "Role simulation requires the 'owner' or 'developer' role on this database.",
+              { details: { databaseId, requiredRoles: ["owner", "developer"] } },
+            ),
+          };
+        }
+      }
+      return { ok: true, auth: raw, changed: false };
+    }
     if (raw.principalType === "service" || !raw.uid) {
       return { ok: true, auth: raw, changed: false };
     }
@@ -2618,10 +2683,11 @@ export class DatabaseDO extends DurableObject<Env> {
         "Authentication token has expired. Send { op: 'auth', token } with a fresh token to resume.",
       );
     }
-    if (raw.principalType !== "service" && raw.uid) {
-      const freshMember = await this.env.MEMBER_DO.getByName(
-        doNames.member(raw.orgId, raw.uid),
-      ).getMemberContext();
+    const lookupUid = this.memberLookupUid(raw);
+    if (lookupUid || raw.roleSimulation) {
+      const freshMember = lookupUid
+        ? await this.env.MEMBER_DO.getByName(doNames.member(raw.orgId, lookupUid)).getMemberContext()
+        : null;
       const checked = this.applyFreshMember(raw, freshMember, databaseId);
       if (!checked.ok) throw checked.error;
       if (checked.changed) {
@@ -2747,6 +2813,7 @@ export class DatabaseDO extends DurableObject<Env> {
         agentId: sesRow.agent_id,
         actorId: auth.uid,
         actorType: auth.principalType,
+        ...(auth.roleSimulation ? { simulatedBy: auth.roleSimulation.authorizedByUid } : {}),
         participants: JSON.parse(sesRow.participants_json) as string[],
         keyId: sesRow.id,
         signingPrivateKeyJwk: await this.keyMaterial.sessionPrivateKey(sesRow.id, sesRow),
@@ -2774,6 +2841,7 @@ export class DatabaseDO extends DurableObject<Env> {
       agentId: auth.agent?.id ?? null,
       actorId: auth.uid,
       actorType: auth.principalType,
+      ...(auth.roleSimulation ? { simulatedBy: auth.roleSimulation.authorizedByUid } : {}),
       participants: auth.principalType === "user" && auth.uid ? [auth.uid] : [],
       keyId: meta.databaseId,
       signingPrivateKeyJwk: dbPrivJwk,
@@ -7296,8 +7364,9 @@ export class DatabaseDO extends DurableObject<Env> {
       if (!att) continue;
       socketById.set(att.socketId, { ws, att });
       const raw = this.socketAuth(att);
-      if (raw && raw.principalType !== "service" && raw.uid && !memberLookups.has(raw.uid)) {
-        memberLookups.set(raw.uid, { orgId: raw.orgId, uid: raw.uid });
+      const lookupUid = raw ? this.memberLookupUid(raw) : null;
+      if (raw && lookupUid && !memberLookups.has(lookupUid)) {
+        memberLookups.set(lookupUid, { orgId: raw.orgId, uid: lookupUid });
       }
     }
 
@@ -7338,9 +7407,10 @@ export class DatabaseDO extends DurableObject<Env> {
         }
         return null;
       }
+      const lookupUid = this.memberLookupUid(rawSubAuth);
       const refreshed = this.applyFreshMember(
         rawSubAuth,
-        rawSubAuth.uid ? (memberByUid.get(rawSubAuth.uid) ?? null) : null,
+        lookupUid ? (memberByUid.get(lookupUid) ?? null) : null,
         databaseId,
       );
       if (!refreshed.ok) {
@@ -7720,8 +7790,9 @@ export class DatabaseDO extends DurableObject<Env> {
     const memberLookups = new Map<string, { orgId: string; uid: string }>();
     for (const waiter of waiters) {
       if (waiter.resolved) continue;
-      if (waiter.auth.principalType !== "service" && waiter.auth.uid && !memberLookups.has(waiter.auth.uid)) {
-        memberLookups.set(waiter.auth.uid, { orgId: waiter.auth.orgId, uid: waiter.auth.uid });
+      const lookupUid = this.memberLookupUid(waiter.auth);
+      if (lookupUid && !memberLookups.has(lookupUid)) {
+        memberLookups.set(lookupUid, { orgId: waiter.auth.orgId, uid: lookupUid });
       }
     }
     const memberByUid = new Map<string, MemberContext | null>();
@@ -7749,9 +7820,10 @@ export class DatabaseDO extends DurableObject<Env> {
           waiter.resolve("timeout");
           continue;
         }
+        const lookupUid = this.memberLookupUid(waiter.auth);
         const refreshed = this.applyFreshMember(
           waiter.auth,
-          waiter.auth.uid ? (memberByUid.get(waiter.auth.uid) ?? null) : null,
+          lookupUid ? (memberByUid.get(lookupUid) ?? null) : null,
           databaseId,
         );
         if (!refreshed.ok) {

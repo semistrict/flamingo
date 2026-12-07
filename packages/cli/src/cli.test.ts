@@ -433,4 +433,39 @@ match /tasks/{taskId} {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("does not auto-inject --db into browser navigate when given explicit /sites/ url, while preserving --db for --html draft previews", async () => {
+    const seen: unknown[] = [];
+    const backend: Partial<FlamingoBackend> = {
+      browserNavigate: async (_auth, input) => {
+        seen.push(input);
+        return {
+          sessionId: "ses_1",
+          url: "https://flamingo.test/sites/org_1/db_other/",
+          title: "Other",
+          mode: "saved",
+          role: { simulated: false, uid: "u1", displayName: null, principalType: "user", roles: [], isDeveloper: true },
+          snapshot: "- document: (empty)",
+          consoleSummary: { total: 0, errors: 0, warnings: 0 },
+        };
+      },
+    };
+
+    const resUrl = await flamingo(
+      ["browser", "navigate", "--db", "db_default", "--url", "/sites/org_1/db_other/settings"],
+      backend,
+    );
+    expect(resUrl.code).toBe(0);
+
+    const resHtml = await flamingo(
+      ["browser", "navigate", "--db", "db_default", "--html", "<h1>Draft</h1>"],
+      backend,
+    );
+    expect(resHtml.code).toBe(0);
+
+    expect(seen).toEqual([
+      { url: "/sites/org_1/db_other/settings" },
+      { databaseId: "db_default", html: "<h1>Draft</h1>" },
+    ]);
+  });
 });

@@ -8,7 +8,7 @@
  * - In-page console & uncaught error ring buffer so asynchronous logs between tool calls are never lost
  */
 
-export const PREVIEW_RUNTIME_VERSION = 1;
+export const PREVIEW_RUNTIME_VERSION = 2;
 
 export interface PreviewRuntimeConsoleItem {
   seq: number;
@@ -36,6 +36,8 @@ export interface PreviewRuntimeRefInfo {
   isSelect: boolean;
   isCheckboxOrRadio: boolean;
   isFileInput: boolean;
+  isDraggable: boolean;
+  disabled: boolean;
 }
 
 export type PreviewRuntimeResult<T = { ok: true }> = T | { ok: false; code: string; message: string };
@@ -107,6 +109,24 @@ const INTERACTIVE_ROLES = new Set([
   "option",
 ]);
 const SECTIONING_ANCESTORS = new Set(["ARTICLE", "ASIDE", "MAIN", "NAV", "SECTION"]);
+const NON_FILLABLE_INPUT_TYPES = new Set([
+  "checkbox",
+  "radio",
+  "file",
+  "button",
+  "submit",
+  "reset",
+  "image",
+  "hidden",
+]);
+
+function isDisabledElement(el: Element): boolean {
+  if (el.getAttribute("aria-disabled") === "true") return true;
+  if ("disabled" in el && Boolean((el as HTMLButtonElement).disabled)) return true;
+  const fieldset = el.closest("fieldset:disabled");
+  if (fieldset && !el.closest("fieldset:disabled > legend")) return true;
+  return false;
+}
 
 function sanitizeUrl(raw: string): string {
   return raw.replace(SANDBOX_PREFIX_RE, "/sandbox/<redacted>");
@@ -295,19 +315,19 @@ function getHeadingLevel(el: Element): number | null {
   return m ? Number.parseInt(m[1]!, 10) : null;
 }
 
-function visibleTextOf(node: Node, depth = 0): string {
+function visibleTextOf(node: Node, depth = 0, includeHidden = false): string {
   if (depth > 20) return "";
   if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
   if (node.nodeType !== Node.ELEMENT_NODE) return "";
   const el = node as Element;
-  if (isHiddenElement(el)) return "";
+  if (includeHidden ? SKIP_TAGS.has(el.tagName) : isHiddenElement(el)) return "";
   if (el.tagName === "IMG") return el.getAttribute("alt") ?? "";
   const ariaLabel = el.getAttribute("aria-label");
   if (ariaLabel && ariaLabel.trim()) return ariaLabel;
   let out = "";
   const root: ParentNode = el.shadowRoot ?? el;
   for (const child of Array.from(root.childNodes)) {
-    const part = visibleTextOf(child, depth + 1);
+    const part = visibleTextOf(child, depth + 1, includeHidden);
     if (part) out += (out ? " " : "") + part;
   }
   return out;
@@ -322,7 +342,7 @@ function getAccessibleName(el: Element, role: string): string {
     for (const id of labelledBy.trim().split(/\s+/)) {
       const refEl = lookup.getElementById(id);
       if (refEl) {
-        const text = collapseWs(visibleTextOf(refEl));
+        const text = collapseWs(visibleTextOf(refEl, 0, true));
         if (text) parts.push(text);
       }
     }
@@ -425,7 +445,9 @@ function hasPointerCursor(el: Element): boolean {
 }
 
 function createRuntime(): FlamingoPreviewRuntime {
-  let refs = new Map<string, Element>();
+  const refs = new Map<string, Element>();
+  const elementToRef = new WeakMap<Element, string>();
+  let nextRefId = 0;
   let consoleSeq = 0;
   const consoleBuffer: PreviewRuntimeConsoleItem[] = [];
   const pageErrorBuffer: Array<{ seq: number; message: string }> = [];
@@ -530,14 +552,22 @@ function createRuntime(): FlamingoPreviewRuntime {
     version: PREVIEW_RUNTIME_VERSION,
 
     snapshot() {
-      const nextRefs = new Map<string, Element>();
-      let refCounter = 0;
+      for (const [id, el] of refs) {
+        if (!el.isConnected) refs.delete(id);
+      }
+      let snapshotRefCount = 0;
       let nodeCounter = 0;
 
       const assignRef = (el: Element): string => {
-        refCounter += 1;
-        const id = `e${refCounter}`;
-        nextRefs.set(id, el);
+        snapshotRefCount += 1;
+        const existing = elementToRef.get(el);
+        if (existing && refs.get(existing) === el) {
+          return existing;
+        }
+        nextRefId += 1;
+        const id = `e${nextRefId}`;
+        elementToRef.set(el, id);
+        refs.set(id, el);
         return id;
       };
 
@@ -718,12 +748,11 @@ function createRuntime(): FlamingoPreviewRuntime {
       const rootNodes = body ? buildChildren(body, false) : [];
       const yaml = rootNodes.length > 0 ? renderNodes(rootNodes, 0).join("\n") : "- document: (empty)";
 
-      refs = nextRefs;
       return {
         url: sanitizeUrl(window.location.href),
         title: typeof document.title === "string" ? document.title : "",
         yaml,
-        refCount: refs.size,
+        refCount: snapshotRefCount,
       };
     },
 
@@ -738,10 +767,15 @@ function createRuntime(): FlamingoPreviewRuntime {
       const isCheckboxOrRadio =
         target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio");
       const isFileInput = target instanceof HTMLInputElement && target.type === "file";
+      const disabled = isDisabledElement(target);
+      const inputType = target instanceof HTMLInputElement ? (target.type || "text").toLowerCase() : "";
       const editable =
-        (target instanceof HTMLInputElement && !isCheckboxOrRadio && !isFileInput) ||
-        target instanceof HTMLTextAreaElement ||
-        (target instanceof HTMLElement && target.isContentEditable);
+        !disabled &&
+        ((target instanceof HTMLInputElement && !NON_FILLABLE_INPUT_TYPES.has(inputType) && !target.readOnly) ||
+          (target instanceof HTMLTextAreaElement && !target.readOnly) ||
+          (target instanceof HTMLElement && target.isContentEditable));
+      const isDraggable =
+        (target instanceof HTMLElement && target.draggable) || target.getAttribute("draggable") === "true";
       return {
         ok: true,
         x: rect.left + rect.width / 2,
@@ -753,12 +787,45 @@ function createRuntime(): FlamingoPreviewRuntime {
         isSelect,
         isCheckboxOrRadio,
         isFileInput,
+        isDraggable,
+        disabled,
       };
     },
 
     fillElement(ref, value) {
       const target = resolveRef(ref);
       if (!target) return notFound(ref);
+      if (isDisabledElement(target)) {
+        return {
+          ok: false,
+          code: "INVALID_QUERY",
+          message: `Element ref '${ref}' is disabled and cannot be edited.`,
+        };
+      }
+      if (target instanceof HTMLInputElement) {
+        const inputType = (target.type || "text").toLowerCase();
+        if (NON_FILLABLE_INPUT_TYPES.has(inputType)) {
+          return {
+            ok: false,
+            code: "INVALID_QUERY",
+            message: `Element ref '${ref}' (<input type="${inputType}">) is not an editable text or range field.`,
+          };
+        }
+        if (target.readOnly) {
+          return {
+            ok: false,
+            code: "INVALID_QUERY",
+            message: `Element ref '${ref}' is read-only and cannot be edited.`,
+          };
+        }
+      }
+      if (target instanceof HTMLTextAreaElement && target.readOnly) {
+        return {
+          ok: false,
+          code: "INVALID_QUERY",
+          message: `Element ref '${ref}' is read-only and cannot be edited.`,
+        };
+      }
       target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
       if (target instanceof HTMLElement) target.focus({ preventScroll: true });
 
@@ -783,16 +850,30 @@ function createRuntime(): FlamingoPreviewRuntime {
     setChecked(ref, checked) {
       const target = resolveRef(ref);
       if (!target) return notFound(ref);
+      if (isDisabledElement(target)) {
+        return {
+          ok: false,
+          code: "INVALID_QUERY",
+          message: `Element ref '${ref}' is disabled and cannot be toggled.`,
+        };
+      }
       target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
       if (target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio")) {
+        if (target.type === "radio" && !checked) {
+          return {
+            ok: false,
+            code: "INVALID_QUERY",
+            message: `Radio input ref '${ref}' cannot be unchecked directly; select another radio in the group.`,
+          };
+        }
         if (target.checked !== checked) {
           target.click();
           if (target.checked !== checked) {
-            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked")?.set;
-            if (setter) setter.call(target, checked);
-            else target.checked = checked;
-            target.dispatchEvent(new Event("input", { bubbles: true }));
-            target.dispatchEvent(new Event("change", { bubbles: true }));
+            return {
+              ok: false,
+              code: "INVALID_QUERY",
+              message: `Element ref '${ref}' prevented state change to checked=${String(checked)}.`,
+            };
           }
         }
         return { ok: true };
@@ -819,23 +900,45 @@ function createRuntime(): FlamingoPreviewRuntime {
           message: `Element ref '${ref}' is <${target.tagName.toLowerCase()}>, not a <select> dropdown.`,
         };
       }
-      const wanted = new Set(values);
-      let matched = 0;
+      if (isDisabledElement(target)) {
+        return {
+          ok: false,
+          code: "INVALID_QUERY",
+          message: `Dropdown '${ref}' is disabled.`,
+        };
+      }
+      if (!target.multiple && values.length > 1) {
+        return {
+          ok: false,
+          code: "INVALID_QUERY",
+          message: `Dropdown '${ref}' does not support multiple selection; pass a single value.`,
+        };
+      }
+      const options = Array.from(target.options);
+      const matchedOptions = new Set<HTMLOptionElement>();
       let firstMatchedValue: string | null = null;
-      for (const opt of Array.from(target.options)) {
-        const shouldSelect = wanted.has(opt.value) || wanted.has(opt.text.trim()) || wanted.has(opt.label.trim());
-        opt.selected = shouldSelect;
-        if (shouldSelect) {
-          if (firstMatchedValue === null) firstMatchedValue = opt.value;
-          matched += 1;
+      const missing: string[] = [];
+      for (const wanted of values) {
+        const match = options.find(
+          (opt) =>
+            !opt.disabled && (opt.value === wanted || opt.text.trim() === wanted || opt.label.trim() === wanted),
+        );
+        if (!match) {
+          missing.push(wanted);
+        } else {
+          matchedOptions.add(match);
+          if (firstMatchedValue === null) firstMatchedValue = match.value;
         }
       }
-      if (matched === 0 && values.length > 0) {
+      if (missing.length > 0) {
         return {
           ok: false,
           code: "ELEMENT_NOT_FOUND",
-          message: `No option matching [${values.join(", ")}] found in dropdown '${ref}'.`,
+          message: `Option(s) not found or disabled in dropdown '${ref}': [${missing.join(", ")}].`,
         };
+      }
+      for (const opt of options) {
+        opt.selected = matchedOptions.has(opt);
       }
       if (!target.multiple && firstMatchedValue !== null) {
         const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
@@ -874,6 +977,20 @@ function createRuntime(): FlamingoPreviewRuntime {
           message: `Element ref '${ref}' is not a file input (<input type="file">).`,
         };
       }
+      if (isDisabledElement(target)) {
+        return {
+          ok: false,
+          code: "INVALID_QUERY",
+          message: `File input ref '${ref}' is disabled.`,
+        };
+      }
+      if (files.length > 1 && !target.multiple) {
+        return {
+          ok: false,
+          code: "INVALID_QUERY",
+          message: `File input ref '${ref}' does not allow multiple files.`,
+        };
+      }
       const dt = new DataTransfer();
       for (const f of files) {
         const bin = atob(f.contentBase64);
@@ -888,7 +1005,7 @@ function createRuntime(): FlamingoPreviewRuntime {
     },
 
     hasText(needle) {
-      const bodyText = document.body?.innerText || document.body?.textContent || "";
+      const bodyText = document.body?.innerText ?? "";
       return bodyText.includes(needle);
     },
 

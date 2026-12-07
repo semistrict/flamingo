@@ -22,6 +22,7 @@ export interface SealedIdentityPayload {
   actorId: string | null;
   actorType: PrincipalType;
   participants: string[];
+  simulatedBy?: string;
   issuedAt: string;
   nonce: string;
 }
@@ -76,6 +77,7 @@ export async function mintSealedIdentity(input: {
   actorId: string | null;
   actorType: PrincipalType;
   participants: string[];
+  simulatedBy?: string;
   keyId: string;
   signingPrivateKeyJwk: JsonWebKey;
   sealKeyJwk: JsonWebKey;
@@ -97,6 +99,7 @@ export async function mintSealedIdentity(input: {
     actorId: input.actorId,
     actorType: input.actorType,
     participants: [...input.participants],
+    ...(input.simulatedBy ? { simulatedBy: input.simulatedBy } : {}),
     issuedAt,
     nonce: toBase64Url(nonceBytes),
   };
@@ -140,6 +143,7 @@ export async function mintSealedIdentity(input: {
     actorId: input.actorId,
     actorType: input.actorType,
     participants: [...input.participants],
+    ...(input.simulatedBy ? { simulatedBy: input.simulatedBy } : {}),
     issuedAt,
   };
 }
@@ -217,6 +221,7 @@ export async function verifySealedIdentity(input: {
       payload.agentId !== identity.agentId ||
       payload.actorId !== identity.actorId ||
       payload.actorType !== identity.actorType ||
+      (payload.simulatedBy ?? undefined) !== (identity.simulatedBy ?? undefined) ||
       payload.issuedAt !== identity.issuedAt
     ) {
       return { valid: false, reason: "Outer identity fields do not match sealed payload." };

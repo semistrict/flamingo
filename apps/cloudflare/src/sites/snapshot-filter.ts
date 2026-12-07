@@ -95,19 +95,19 @@ function renderYamlNodes(nodes: YamlNode[]): string {
 }
 
 function matchesNode(node: YamlNode, options: SnapshotFilterOptions): boolean {
-  let matched = false;
-  if (options.onlyInteractive) {
-    matched = matched || Boolean(node.metadata.isInteractive);
+  if (options.onlyInteractive && !node.metadata.isInteractive) {
+    return false;
   }
   if (options.includePatterns && options.includePatterns.length > 0) {
     const haystack = [node.metadata.role, node.metadata.name, node.content]
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
-    matched =
-      matched || options.includePatterns.some((pat) => haystack.includes(pat.toLowerCase()));
+    if (!options.includePatterns.some((pat) => haystack.includes(pat.toLowerCase()))) {
+      return false;
+    }
   }
-  return matched;
+  return true;
 }
 
 function filterTree(nodes: YamlNode[], options: SnapshotFilterOptions): YamlNode[] {
