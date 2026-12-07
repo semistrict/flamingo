@@ -148,6 +148,7 @@ export class ToolRunner {
     const shared = parent.session ? { session: parent.session, scope: parent.scope!.child() } : null;
     try {
       const { result } = await this.invoke(parent.request, parent.auth, name, plan, input, parent.depth + 1, shared);
+      shared?.scope.finish();
       return result;
     } catch (err) {
       shared?.scope.fail();

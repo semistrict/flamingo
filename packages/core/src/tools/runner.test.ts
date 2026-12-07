@@ -628,7 +628,7 @@ describe("ToolRunner", () => {
     expect(db.batches.map((b) => b.operations.map((op) => op.op === "create" && op.id))).toEqual([["own"]]);
   });
 
-  it("refuses writes staged after the mutation finished", async () => {
+  it("commits nothing when a mutation returns while a tool it called is still running", async () => {
     const { runner, runtime, db } = setup({ parent: tool("mutation", "parent"), late: tool("mutation", "late") });
     const parentDone = deferred();
     const attempted = deferred<unknown>();
@@ -640,10 +640,44 @@ describe("ToolRunner", () => {
       void ctx.tools.call("late", {}).catch(() => null);
       await ctx.db.create("notes", {}, { id: "own" });
     });
-    await runner.call(CALLER, "parent", {});
+    const refused = await failure(runner.call(CALLER, "parent", {}));
+    expect(refused).toMatchObject({ code: "INVALID_QUERY" });
+    expect(refused.message).toContain("still running");
     parentDone.resolve();
     expect(((await attempted.promise) as FlamingoError).message).toContain("after its mutation finished");
-    expect(db.batches.map((b) => b.operations.map((op) => op.op === "create" && op.id))).toEqual([["own"]]);
+    expect(db.batches).toHaveLength(0);
+  });
+
+  it("never commits half of a sibling still running when Promise.all rejects", async () => {
+    const { runner, runtime, db } = setup({
+      parent: tool("mutation", "parent"),
+      fails: tool("mutation", "fails"),
+      transfer: tool("mutation", "transfer"),
+    });
+    db.put("accounts/a", { balance: 10 });
+    db.put("accounts/b", { balance: 0 });
+    const debited = deferred();
+    const released = deferred();
+    const credited = deferred<unknown>();
+    runtime.handlers.set("fails", async () => {
+      await debited.promise;
+      throw new Error("sibling failed");
+    });
+    runtime.handlers.set("transfer", async (_i, ctx) => {
+      await ctx.db.update("accounts/a", { balance: { $inc: -5 } });
+      debited.resolve();
+      // Still running (debit staged, credit not yet) until the parent's call has settled.
+      await released.promise;
+      credited.resolve(await ctx.db.update("accounts/b", { balance: { $inc: 5 } }).then(() => null, (err: unknown) => err));
+    });
+    runtime.handlers.set("parent", async (_i, ctx) => {
+      await Promise.all([ctx.tools.call("fails", {}), ctx.tools.call("transfer", {})]).catch(() => null);
+    });
+    expect((await failure(runner.call(CALLER, "parent", {}))).message).toContain("still running");
+    released.resolve();
+    expect(((await credited.promise) as FlamingoError).message).toContain("after its mutation finished");
+    expect(db.batches).toHaveLength(0);
+    expect(db.docs.get("accounts/a")!.data.balance).toBe(10);
   });
 });
 

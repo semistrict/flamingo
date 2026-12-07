@@ -126,26 +126,45 @@ interface Tagged<T> {
  */
 export class SessionScope {
   readonly parent: SessionScope | null;
-  #failed = false;
+  readonly #children: SessionScope[] = [];
+  #state: "running" | "finished" | "failed" = "running";
 
   constructor(parent: SessionScope | null) {
     this.parent = parent;
   }
 
-  /** The scope of a call made from this one. */
+  /** The scope of a call made from this one (running until it finishes or fails). */
   child(): SessionScope {
-    return new SessionScope(this);
+    const scope = new SessionScope(this);
+    this.#children.push(scope);
+    return scope;
+  }
+
+  /** This call returned. */
+  finish(): void {
+    if (this.#state === "running") this.#state = "finished";
   }
 
   /** This call failed: discard what it and the calls inside it staged, and refuse more. */
   fail(): void {
-    this.#failed = true;
+    this.#state = "failed";
+  }
+
+  /** A live call, at or below this scope, that has not returned yet (failed calls' are ignored). */
+  runningCall(): SessionScope | null {
+    if (this.#state === "failed") return null;
+    if (this.#state === "running" && this.parent) return this;
+    for (const child of this.#children) {
+      const running = child.runningCall();
+      if (running) return running;
+    }
+    return null;
   }
 
   /** Whether neither this call nor any call it is inside has failed. */
   get live(): boolean {
     for (let scope: SessionScope | null = this; scope; scope = scope.parent) {
-      if (scope.#failed) return false;
+      if (scope.#state === "failed") return false;
     }
     return true;
   }
@@ -221,9 +240,16 @@ export class MutationSession {
   /**
    * Apply what live scopes staged if nothing read has changed and every explicit precondition
    * holds (`VERSION_CONFLICT` otherwise). A mutation that staged nothing has nothing to commit.
+   * Refused (nothing applies) while a call inside the mutation is still running: committing what
+   * it staged so far could apply half of it.
    */
   async commit(): Promise<void> {
     this.#committing = true;
+    if (this.root.runningCall()) {
+      throw new FlamingoError("INVALID_QUERY", "The mutation returned while a tool it called was still running, so none of its writes apply.", {
+        hint: "Await every ctx.tools.call() (with Promise.allSettled rather than Promise.all, to wait for each call even when one fails) before the mutation returns.",
+      });
+    }
     if (!this.hasStaged) return;
     const { operations, actingTools } = this.operations();
     const preconditions = operations.length - this.#liveWrites().length;

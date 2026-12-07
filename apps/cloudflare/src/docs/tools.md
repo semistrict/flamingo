@@ -78,7 +78,7 @@ Errors from `ctx` are `FlamingoError`s with `code`, `message`, `details` and `hi
 
 Tools never write the `flamingo:` collections (so a tool cannot rewrite tools, pages or API credentials) or extension namespaces (`ext:*`), whoever calls them.
 
-Queries call only queries. Mutations call queries and mutations, which join the calling mutation: their reads are checked and their writes applied when it commits. If a call inside a mutation fails, nothing it (or any call it made) wrote is applied, even when the caller catches the error. Await every `ctx` call: a write made after its mutation returned, or by a call inside one that failed, is refused. Actions call any tool. Tools call tools at most 8 deep, and one call may make at most 64 nested tool calls and 50 outside API calls.
+Queries call only queries. Mutations call queries and mutations, which join the calling mutation: their reads are checked and their writes applied when it commits. If a call inside a mutation fails, nothing it (or any call it made) wrote is applied, even when the caller catches the error. Await every `ctx` call (use `Promise.allSettled` rather than `Promise.all`, which stops waiting at the first failure): a mutation that returns while a tool it called is still running commits nothing (`INVALID_QUERY`), and a write made after its mutation returned, or by a call inside one that failed, is refused. Actions call any tool. Tools call tools at most 8 deep, and one call may make at most 64 nested tool calls and 50 outside API calls.
 
 Module-level variables are kept between calls of the same tool in the same database. Never keep caller data there.
 
