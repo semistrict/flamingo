@@ -26,6 +26,8 @@ export interface Env {
   // Bouncer OIDC Identity Provider (https://bouncer.semistrict.com)
   BOUNCER_ISSUER?: string;
   BOUNCER_ORGS?: string;
+  /** Invite-only waitlist gate ("false" disables; defaults to enabled). */
+  BOUNCER_WAITLIST?: string;
   /** Optional override for `@bouncer/client` `privateApp` ("true" for internal HTTPS on 443 like *.ts.net; omit to auto-detect). */
   BOUNCER_PRIVATE_APP?: string;
   /** Set to "true" to permit plain HTTP off loopback (e.g. LAN http://10.0.0.5:8787) with Bouncer private apps. */

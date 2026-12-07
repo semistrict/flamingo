@@ -4298,6 +4298,7 @@ match /approvals/{approvalId} {
         v: 1,
         name: "Flamingo",
         privacy_policy_uri: `${APP_ORIGIN}/privacy`,
+        waitlist: true,
         orgs: true,
         auto_domain_orgs: true,
         roles: {

@@ -14,6 +14,7 @@ export default defineConfig((ctx) => ({
     env: {
       BOUNCER_ISSUER: bindings.text("https://bouncer.semistrict.com"),
       BOUNCER_ORGS: bindings.text("true"),
+      BOUNCER_WAITLIST: bindings.text("true"),
       FEATURED_TEMPLATES: bindings.text(
         JSON.stringify({ "agent-board": "tnt_12e7c31b6181311fe7b8/db_01M93RPM4ZJVW2Z4ZGCZ193TKF" }),
       ),

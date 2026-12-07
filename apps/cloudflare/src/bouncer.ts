@@ -137,10 +137,11 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
   const resolvedOrigin = resolveAppOrigin(env, origin);
   const issuer = getBouncerIssuerUrl(env);
   const orgs = env.BOUNCER_ORGS !== "false";
+  const waitlist = env.BOUNCER_WAITLIST?.trim().toLowerCase() !== "false";
   const privateApp = parseOptionalBool(env.BOUNCER_PRIVATE_APP);
   const insecureHttp = env.BOUNCER_INSECURE_HTTP?.trim().toLowerCase() === "true";
   const effectivePrivate = isPrivateAppOrigin(resolvedOrigin, privateApp);
-  const cacheKey = JSON.stringify([issuer, resolvedOrigin, orgs, seed, privateApp, insecureHttp]);
+  const cacheKey = JSON.stringify([issuer, resolvedOrigin, orgs, waitlist, seed, privateApp, insecureHttp]);
   let client = clientCache.get(cacheKey);
   if (!client) {
     client = new BouncerClient({
@@ -149,6 +150,7 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
       originKey: { seed },
       name: "Flamingo",
       privacyPolicyUri: `${resolvedOrigin}/privacy`,
+      waitlist,
       orgs,
       defaultRole: "member",
       roles: FLAMINGO_BOUNCER_ROLES,
