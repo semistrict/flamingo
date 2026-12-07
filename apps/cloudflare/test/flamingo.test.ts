@@ -1167,7 +1167,7 @@ match /channels/{channelId}/threads/{threadId} {
   it("serves `flamingo:pages` as a shell framing the site in a cookie-less, network-less sandbox", async () => {
     const ctx = await bootstrapOrgAndDb("site");
 
-    // 1. Upload a small JS bundle (<1 MiB) via binary proxy endpoint straight to R2
+    // 1. Upload a small JS bundle (<1 MiB) via the binary proxy endpoint
     const jsBytes = new TextEncoder().encode("console.log('hello from flamingo:pages');");
     const uploadRes = await SELF.fetch(
       `https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/assets/upload?filename=app.js`,
@@ -5245,7 +5245,7 @@ match /approvals/{approvalId} {
     }
   });
 
-  it("Worker-signed asset download and 2-phase upload work without R2 S3 presigning secrets", async () => {
+  it("downloads and uploads files (2-phase) through Worker-signed URLs", async () => {
     const ctx = await bootstrapOrgAndDb("signed-assets");
     const origFetch = globalThis.fetch;
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
@@ -5257,7 +5257,7 @@ match /approvals/{approvalId} {
           .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
           .database(ctx.databaseId);
 
-      // 1. Create a 2-phase upload intent (no R2 S3 secrets configured -> Worker-signed /v1/assets/put/:token)
+      // 1. Create a 2-phase upload intent (a Worker-signed /v1/assets/put/:token)
       const payloadBytes = new TextEncoder().encode("hello worker-signed r2 asset!\n");
       const intent = await openDb().createAssetIntent({
         filename: "greeting.txt",

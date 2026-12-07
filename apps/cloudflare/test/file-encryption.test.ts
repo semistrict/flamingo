@@ -8,7 +8,6 @@ import {
   type RecordEnvelope,
   RESTORE_WINDOW_MS,
 } from "@flamingo/protocol";
-import { AssetPresigner } from "@flamingo/core";
 import { KEY_REVALIDATE_MS } from "../src/dos/database-keyring.ts";
 import type { DatabaseSitePreviewState } from "../src/dos/org-do.ts";
 import { R2AssetStore } from "../src/asset-store.ts";
@@ -20,7 +19,6 @@ import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
 import { fakeAws } from "./fake-aws.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
 import { fakeSsec, useFakeSsec } from "./fake-r2-ssec.ts";
-import { sitePreviewObjectKey } from "../src/dos/database-objects.ts";
 import {
   advanceKeyringClock,
   dueTasks,
@@ -777,22 +775,6 @@ describe("file encryption", () => {
       expect((await upload(enc.encode(`later ${CANARY}`))).status).toBe(404);
       expect((await download(await downloadUrl(dbStub, org.owner, "files/r", "file"))).text).toBe(`first ${CANARY}`);
     }
-  });
-
-  it("binds a direct upload URL to creating the object, so it cannot replace an uploaded file", async () => {
-    const presigner = new AssetPresigner({
-      endpoint: "https://account.r2.cloudflarestorage.com",
-      bucket: "flamingo-assets",
-      accessKeyId: "AKIDEXAMPLE",
-      secretAccessKey: "secret",
-    });
-    const signed = await new R2AssetStore(env.ASSETS_BUCKET, presigner).presignPut(
-      { objectKey: "orgs/o/dbs/d/assets/a", encryption: null },
-      { contentType: "text/plain", contentLength: 3 },
-    );
-    expect(signed!.headers).toMatchObject({ "If-None-Match": "*" });
-    // The condition is signed: a request without it (which could overwrite) fails the signature.
-    expect(new URL(signed!.url).searchParams.get("X-Amz-SignedHeaders")!.split(";")).toContain("if-none-match");
   });
 
   it("refuses to roll back to a checkpoint taken before re-encryption finished, whose rows name deleted plaintext objects", async () => {

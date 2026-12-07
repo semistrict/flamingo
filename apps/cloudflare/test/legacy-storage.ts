@@ -1,8 +1,8 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { buildAssetObjectKey, extractIndexEntries, INDEX_FORMAT_VERSION, indexedFieldsFor, type PreparedRulesBundle } from "@flamingo/core";
+import { extractIndexEntries, INDEX_FORMAT_VERSION, indexedFieldsFor, type PreparedRulesBundle } from "@flamingo/core";
 import { doNames, type DatabaseRulesBundle, type StoredObjectRef } from "@flamingo/protocol";
 import { ENCRYPTED_TABLES, ENCRYPTED_VECTORS, type DataCodec } from "../src/dos/data-codec.ts";
-import { sitePreviewObjectKey, type AssetObjectRow, type DatabaseObjects } from "../src/dos/database-objects.ts";
+import type { AssetObjectRow, DatabaseObjects } from "../src/dos/database-objects.ts";
 import type { DatabaseKeyring } from "../src/dos/database-keyring.ts";
 import type { RecordStore } from "../src/dos/record-store.ts";
 import { constructAgain, type DbStub } from "./encryption-helpers.ts";
@@ -96,7 +96,7 @@ export async function storeAsLegacy(dbStub: DbStub): Promise<void> {
       .exec<AssetObjectRow & { id: string; mime_type: string }>("SELECT id, object_key, object_key_id, mime_type FROM _assets WHERE object_key_id IS NOT NULL")
       .toArray();
     for (const row of assets) {
-      const plain = buildAssetObjectKey(orgId, databaseId, row.id);
+      const plain = `orgs/${orgId}/dbs/${databaseId}/assets/${row.id}`;
       const read = await store.get(await db.objects.ref(row));
       if (read?.body) await store.put({ objectKey: plain, encryption: null }, read.body, { contentType: row.mime_type, sizeBytes: read.sizeBytes });
       await store.delete([row.object_key]);
@@ -119,7 +119,7 @@ export async function storeAsLegacy(dbStub: DbStub): Promise<void> {
     if (!state_?.sitePreviewKey || state_.sitePreviewKeyId === null) return null;
     const ref = (await db.objects.storedSitePreview({ objectKey: state_.sitePreviewKey, keyId: state_.sitePreviewKeyId })) as StoredObjectRef;
     const read = await store.get(ref);
-    const plain = sitePreviewObjectKey(orgId, databaseId, null);
+    const plain = `site-previews/${orgId}/${databaseId}.png`;
     if (read?.body) await store.put({ objectKey: plain, encryption: null }, read.body, { contentType: "image/png", sizeBytes: read.sizeBytes });
     await store.delete([ref.objectKey]);
     return { orgId, databaseId, objectKey: plain };

@@ -14,7 +14,7 @@ import {
   sanitizeDiagnosticUrl,
   type PreviewBrowserLauncher,
 } from "../src/sites/preview.ts";
-import { renderOrServeSitePreview, sitePreviewObjectKey } from "../src/sites/site-preview.ts";
+import { renderOrServeSitePreview } from "../src/sites/site-preview.ts";
 import { createDatabase, setDatabaseTemplate } from "../src/templates.ts";
 import { SITE_PREVIEW_COOKIE, readSitePreviewToken } from "../src/sites/preview-token.ts";
 import { createFakeLauncher, FAKE_BROWSER, FAKE_PNG_B64 } from "./fake-browser.ts";
@@ -521,7 +521,7 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     expect(metaCached?.sitePreviewCached).toBe(true);
     // Stored under a customer key derived from the database's data key (its id is in the name).
     const r2Key = ((await orgStub.getDatabaseSitePreviewState(databaseId)) as { sitePreviewKey: string }).sitePreviewKey;
-    expect(r2Key).toMatch(new RegExp(`^${sitePreviewObjectKey(orgId, databaseId).replace(/\.png$/, "")}\\.dk_.*\\.png$`));
+    expect(r2Key).toMatch(new RegExp(`^site-previews/${orgId}/${databaseId}\\.dk_.*\\.png$`));
     expect(await env.ASSETS_BUCKET.head(r2Key)).not.toBeNull();
 
     // Second request: HIT from R2 without launching Chromium

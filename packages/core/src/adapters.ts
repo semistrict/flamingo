@@ -93,10 +93,12 @@ export class ObjectBodySizeError extends Error {
 }
 
 /**
- * Adapter seam for the objects a database owns (files, hosted page files, site previews): Cloudflare
- * R2 + aws4fetch (v1) and future S3/MinIO. Every call names a {@link StoredObjectRef}, whose
- * `encryption` the caller must decide (`null` explicitly for an object stored without a customer
- * key), so no call site can forget an object's key.
+ * Adapter seam for the objects a database owns (files, hosted page files, site previews):
+ * Cloudflare R2 (v1) and future S3/MinIO with customer-supplied keys. Every call names a
+ * {@link StoredObjectRef}, whose `encryption` the caller must decide (every object is written under
+ * its own customer key; `null` only reads or re-encrypts a legacy object stored without one), so no
+ * call site can forget an object's key. Objects are only ever served through the runtime, which
+ * asks the owning database for the key: the store hands out no URL to storage.
  */
 export interface AssetStore {
   /** The object's metadata, or `null` when it does not exist. */
@@ -127,19 +129,6 @@ export interface AssetStore {
   ): Promise<StoredObjectInfo | null>;
   /** Delete objects by key (a missing object is not an error; deleting needs no key). */
   delete(objectKeys: string[]): Promise<void>;
-  /**
-   * A URL to upload the object directly to storage, or `null` when the store cannot sign one: not
-   * configured, or the object is stored under a customer key (signing would hand the key out).
-   * Like {@link create}, the URL only creates the object: once one exists, it cannot replace it.
-   * The returned `headers` must be sent exactly.
-   */
-  presignPut(
-    ref: StoredObjectRef,
-    params: { contentType: string; contentLength: number; expiresInSeconds?: number },
-  ): Promise<{ url: string; headers: Record<string, string>; expiresAt: string } | null>;
-  /** A URL to download the object directly from storage, or `null` (as for {@link presignPut}). */
-  presignGet(ref: StoredObjectRef, params?: { expiresInSeconds?: number }): Promise<{ url: string; expiresAt: string } | null>;
-
   /**
    * Begin storing the object in parts (under its key, which every part must then be sent with):
    * returns the storage's id of the upload. Nothing exists under the object's name until

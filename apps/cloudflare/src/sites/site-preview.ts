@@ -18,7 +18,6 @@ const SITE_PREVIEW_WAIT_MS = 500;
 /** Deduplicate concurrent Chromium renders for the same database + version within one isolate. */
 const inflightRenders = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
 
-export { sitePreviewObjectKey } from "../dos/database-objects.ts";
 
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(b64);

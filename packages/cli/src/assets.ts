@@ -252,7 +252,7 @@ export async function downloadRecordAsset(
     throw new FlamingoError(
       "ASSET_NOT_UPLOADED",
       `Asset '${asset.$asset}' on '${record.path}.${field}' did not include a signed download URL.`,
-      { hint: "Ensure the asset finished uploading and the server has R2 presigning configured." },
+      { hint: "Ensure the asset finished uploading (an upload intent's file has no URL until its record commits it)." },
     );
   }
   const fetchFn = options.fetch ?? globalThis.fetch;

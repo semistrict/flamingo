@@ -191,7 +191,7 @@ async function serveShell(
     realtimeUrl: `${url.origin.replace(/^http/, "ws")}${apiBase}/realtime`,
   };
   headers.set("Content-Type", "text/html; charset=utf-8");
-  headers.set("Content-Security-Policy", shellCsp(url, env));
+  headers.set("Content-Security-Policy", shellCsp(url));
   headers.set("X-Content-Type-Options", "nosniff");
   const shellBg = resolveShellBackgroundCss(themeState.record, themeMode);
   const shellThemeMarkup = renderShellThemeHeadMarkup(themeState.record, themeMode);
@@ -250,7 +250,7 @@ ${lightRule}#${SITE_FRAME_ELEMENT_ID} {
 }
 
 async function serveSandbox(request: Request, env: Env, token: string, route: string): Promise<Response> {
-  const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp(env) });
+  const headers = new Headers({ ...SANDBOX_RESOURCE_HEADERS, "Content-Security-Policy": sandboxCsp() });
   const sandbox = await readSandboxToken(env, token);
   if (!sandbox) {
     headers.set("Content-Type", "text/html; charset=utf-8");

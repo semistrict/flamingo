@@ -1,25 +1,22 @@
-import type { AssetStore } from "@flamingo/core";
-import { FlamingoError, type AssetMultipartUpload, type StoredObjectRef } from "@flamingo/protocol";
+import { FlamingoError, type AssetMultipartUpload } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 import { sealJson, unsealJson } from "./sealed.ts";
 
 /**
  * Upload and download URLs for a database's files.
  *
- * A file is uploaded and downloaded directly from R2 through a presigned URL when R2 S3
- * credentials (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) are configured and the
- * file is stored without a customer key. Otherwise (no credentials, or a database that encrypts
- * its data) the URL is **Worker-signed**: a token AES-256-GCM sealed under `SESSION_SECRET`, with
- * strict purpose isolation and a short expiry, naming the database and the **file** (its asset
- * id; never a key, nor the object's name). The Worker serves it by asking the owning `DatabaseDO`
- * for the file's current object and its key at request time (`assetObject`), so revoking the
- * database's key stops it at once, and a URL keeps working when the file's object is renamed (as
- * re-encryption does).
+ * Every file goes through the Worker: its object is stored under a customer key derived from the
+ * database's data key, and a URL straight to object storage would have to carry that key. A URL
+ * is **Worker-signed**: a token AES-256-GCM sealed under `SESSION_SECRET`, with strict purpose
+ * isolation and a short expiry, naming the database and the **file** (its asset id; never a key,
+ * nor the object's name). The Worker serves it by asking the owning `DatabaseDO` for the file's
+ * current object and its key at request time (`assetObject`), so revoking the database's key stops
+ * it at once, and a URL keeps working when the file's object is renamed (as re-encryption does).
  *
- * A Worker-signed upload larger than one part ({@link UPLOAD_PART_BYTES}) is a **multipart**
- * upload: one URL per part (its token also names the upload, the part number and the part's exact
- * size), and one URL to complete (`POST`) or abort (`DELETE`) it. The owning `DatabaseDO` keeps the
- * upload's state (`dos/asset-uploads.ts`).
+ * An upload larger than one part ({@link UPLOAD_PART_BYTES}) is a **multipart** upload: one URL
+ * per part (its token also names the upload, the part number and the part's exact size), and one
+ * URL to complete (`POST`) or abort (`DELETE`) it. The owning `DatabaseDO` keeps the upload's
+ * state (`dos/asset-uploads.ts`).
  */
 
 export const ASSET_DOWNLOAD_PATH_PREFIX = "/v1/assets/get/";
@@ -33,8 +30,8 @@ const WORKER_ASSET_PATH_PREFIXES = [ASSET_DOWNLOAD_PATH_PREFIX, ASSET_UPLOAD_PAT
 export const ASSET_URL_TTL_SECONDS = 900;
 
 /**
- * The size of every part of a multipart upload through the Worker but the last, and the largest
- * file uploaded through the Worker in one request: 32 MiB (33,554,432 bytes).
+ * The size of every part of a multipart upload but the last, and the largest file uploaded in one
+ * request: 32 MiB (33,554,432 bytes).
  *
  * Every part is one request to the Worker, so it must fit the smallest request body any zone plan
  * accepts: 100 MB on Free and Pro (Business 200 MB, Enterprise more). 32 MiB is a third of that,
@@ -129,72 +126,50 @@ export interface AssetPartToken extends AssetMultipartToken {
   size: number;
 }
 
-/** A file to mint a URL for: its asset id, and how its object is read or written now. */
-export interface AssetUrlTarget {
-  assetId: string;
-  ref: StoredObjectRef;
-}
-
+/** Whose files URLs are minted for, and where they point. */
 export interface AssetUrlContext {
   env: Env;
-  store: AssetStore;
   orgId: string;
   databaseId: string;
-  /** The origin Worker-signed URLs are relative to (absent: a relative URL, absolutized later). */
+  /** The origin URLs are relative to (absent: a relative URL, absolutized later). */
   origin: string | undefined;
 }
 
-/** A URL to download `ref` (direct when the store can sign one, else Worker-signed). */
-export async function assetDownloadUrl(ctx: AssetUrlContext, file: AssetUrlTarget): Promise<{ url: string; expiresAt: string }> {
-  const direct = await ctx.store.presignGet(file.ref, { expiresInSeconds: ASSET_URL_TTL_SECONDS });
-  if (direct) return direct;
+/** A URL to download file `assetId`. */
+export async function assetDownloadUrl(ctx: AssetUrlContext, assetId: string): Promise<{ url: string; expiresAt: string }> {
   const exp = Date.now() + ASSET_URL_TTL_SECONDS * 1000;
-  if (!ctx.env.SESSION_SECRET) return placeholderUrl(file.ref, exp);
-  const token = await sealJson(ctx.env, "asset-download", tokenPayload(ctx, file, exp));
+  const token = await sealJson(ctx.env, "asset-download", tokenPayload(ctx, assetId, exp));
   return { url: `${normalizedOrigin(ctx.origin)}${ASSET_DOWNLOAD_PATH_PREFIX}${token}`, expiresAt: new Date(exp).toISOString() };
 }
 
 /**
- * A URL to upload `ref` (`sizeBytes` exactly) in one request, direct when the store can sign one,
- * else Worker-signed: `null` when a Worker-signed upload would be larger than `maxWorkerBytes`
- * (it is to be uploaded in parts, {@link assetMultipartUrls}).
+ * A URL to upload file `assetId` (`sizeBytes` exactly, at most {@link UPLOAD_PART_BYTES}) in one
+ * request; a larger file is uploaded in parts ({@link assetMultipartUrls}).
  */
 export async function assetUploadUrl(
   ctx: AssetUrlContext,
-  file: AssetUrlTarget,
-  input: { mimeType: string; sizeBytes: number; maxWorkerBytes: number },
-): Promise<{ url: string; headers: Record<string, string>; expiresAt: string } | null> {
-  const direct = await ctx.store.presignPut(file.ref, {
-    contentType: input.mimeType,
-    contentLength: input.sizeBytes,
-    expiresInSeconds: ASSET_URL_TTL_SECONDS,
-  });
-  if (direct) return direct;
+  assetId: string,
+  input: { mimeType: string; sizeBytes: number },
+): Promise<{ url: string; headers: Record<string, string>; expiresAt: string }> {
   const exp = Date.now() + ASSET_URL_TTL_SECONDS * 1000;
-  const headers = { "Content-Type": input.mimeType, "Content-Length": String(input.sizeBytes) };
-  if (!ctx.env.SESSION_SECRET) return { ...placeholderUrl(file.ref, exp), headers };
-  if (input.sizeBytes > input.maxWorkerBytes) return null;
   const token = await sealJson(ctx.env, "asset-upload", {
-    ...tokenPayload(ctx, file, exp),
+    ...tokenPayload(ctx, assetId, exp),
     size: input.sizeBytes,
   } satisfies AssetUploadTokenPayload);
   return {
     url: `${normalizedOrigin(ctx.origin)}${ASSET_UPLOAD_PATH_PREFIX}${token}`,
-    headers,
+    headers: { "Content-Type": input.mimeType, "Content-Length": String(input.sizeBytes) },
     expiresAt: new Date(exp).toISOString(),
   };
 }
 
-/**
- * The Worker-signed URLs of a multipart upload of `file` (`uploadId`: Flamingo's id for the
- * upload), all expiring at `exp`. Needs `SESSION_SECRET`.
- */
+/** The URLs of a multipart upload of file `assetId` (`uploadId`: Flamingo's id for the upload), all expiring at `exp`. */
 export async function assetMultipartUrls(
   ctx: AssetUrlContext,
-  file: { assetId: string },
+  assetId: string,
   input: { uploadId: string; sizeBytes: number; partBytes: number; exp: number },
 ): Promise<AssetMultipartUpload> {
-  const base = tokenPayload(ctx, file, input.exp);
+  const base = tokenPayload(ctx, assetId, input.exp);
   const origin = normalizedOrigin(ctx.origin);
   const parts = await Promise.all(
     Array.from({ length: partCount(input.sizeBytes, input.partBytes) }, async (_, i) => {
@@ -225,8 +200,9 @@ export function notAwaitingUploadError(): FlamingoError {
 }
 
 /**
- * An upload whose file moved to a new, encrypted object while it ran (its database started
- * encrypting its data): it was discarded, and the client is to upload again.
+ * An upload whose file moved to a new, encrypted object while it ran (its database re-encrypted the
+ * files it stored before every database encrypted its data): it was discarded, and the client is
+ * to upload again.
  */
 export function uploadTargetMovedError(assetId: string | undefined): FlamingoError {
   return new FlamingoError(
@@ -298,8 +274,8 @@ function readMultipart(payload: AssetMultipartTokenPayload | null): AssetMultipa
   return { org: read.org, db: read.db, assetId: read.target.assetId, uploadId: payload.upload };
 }
 
-function tokenPayload(ctx: AssetUrlContext, file: { assetId: string }, exp: number): AssetTokenPayload {
-  return { v: 3, org: ctx.orgId, db: ctx.databaseId, asset: file.assetId, exp };
+function tokenPayload(ctx: AssetUrlContext, assetId: string, exp: number): AssetTokenPayload {
+  return { v: 3, org: ctx.orgId, db: ctx.databaseId, asset: assetId, exp };
 }
 
 function readToken(payload: AssetTokenPayload | LegacyAssetTokenPayload | null): AssetToken | null {
@@ -307,11 +283,6 @@ function readToken(payload: AssetTokenPayload | LegacyAssetTokenPayload | null):
   if (payload.v === 3 && typeof payload.asset === "string") return { org: payload.org, db: payload.db, target: { assetId: payload.asset } };
   if (payload.v === 2 && typeof payload.key === "string") return { org: payload.org, db: payload.db, target: { objectKey: payload.key } };
   return null;
-}
-
-/** Neither presigning credentials nor `SESSION_SECRET`: a URL that names the object (local development only). */
-function placeholderUrl(ref: StoredObjectRef, exp: number): { url: string; expiresAt: string } {
-  return { url: `https://r2.local/${ref.objectKey}`, expiresAt: new Date(exp).toISOString() };
 }
 
 function normalizedOrigin(origin?: string): string {
@@ -339,10 +310,10 @@ function absolutizeMultipart(value: unknown, base: string): unknown {
 }
 
 /**
- * Prefix any relative Worker-signed asset URL (`/v1/assets/get/...`, `/v1/assets/put/...`, and a
- * multipart intent's part and complete/abort URLs) in a returned record, query/watch/batch
- * payload, or asset intent with the request's origin.
- * No-op when `origin` is absent or URLs are already absolute (e.g. `PUBLIC_ORIGIN` or R2 SigV4).
+ * Prefix any relative asset URL (`/v1/assets/get/...`, `/v1/assets/put/...`, and a multipart
+ * intent's part and complete/abort URLs) in a returned record, query/watch/batch payload, or asset
+ * intent with the request's origin. No-op when `origin` is absent or URLs are already absolute
+ * (minted relative to `PUBLIC_ORIGIN`).
  */
 export function absolutizeAssetUrls<T>(value: T, origin: string | undefined): T {
   const base = normalizedOrigin(origin);

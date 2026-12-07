@@ -2,8 +2,8 @@
 export const MAX_DOCUMENT_BYTES = 1_048_576; // 1 MiB
 export const MAX_PROXY_ASSET_BYTES = 1_048_576; // 1 MiB
 /**
- * Largest file any database accepts: 5 GiB, uploaded in one request (a direct presigned URL) or,
- * through the Worker, in parts (a multipart intent).
+ * Largest file any database accepts: 5 GiB, uploaded through Flamingo in parts (a multipart
+ * intent) when larger than one part.
  */
 export const MAX_ASSET_BYTES = 5 * 1024 * 1024 * 1024;
 export const MAX_QUERY_LIMIT = 100;

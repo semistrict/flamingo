@@ -111,8 +111,9 @@ const MIGRATION_BATCH_BYTES = 256 * 1024 * 1024;
  */
 const REPLACED_OBJECT_GRACE_MS = ASSET_URL_TTL_SECONDS * 1000;
 /**
- * How long the old name of a file still awaiting its upload stays reserved: an upload URL minted
- * before the switch may still write there (that upload then fails to commit, and is deleted).
+ * How long the old name of a file still awaiting its upload stays reserved: an upload already
+ * streaming to it when the file switched may still write there (that upload is then discarded,
+ * and its object deleted).
  */
 const PENDING_UPLOAD_GRACE_MS = 60 * 60_000;
 
@@ -123,9 +124,9 @@ export function deriveObjectKey(assetsSubkey: Uint8Array, objectKey: string): Ui
   return new Uint8Array(createHmac("sha256", assetsSubkey).update(OBJECT_KEY_INFO + objectKey, "utf8").digest());
 }
 
-/** Where a database's site preview image is stored: under data key `keyId` (`null`: the legacy plaintext preview's name). */
-export function sitePreviewObjectKey(orgId: string, databaseId: string, keyId: string | null = null): string {
-  return `site-previews/${orgId}/${databaseId}${keyId === null ? "" : `.${keyId}`}.png`;
+/** Where a database's site preview image is stored, under data key `keyId` (whose id the name carries). */
+function sitePreviewObjectKey(orgId: string, databaseId: string, keyId: string): string {
+  return `site-previews/${orgId}/${databaseId}.${keyId}.png`;
 }
 
 /** A file's row, as far as its object is concerned. */
@@ -261,21 +262,21 @@ export class DatabaseObjects {
     });
   }
 
-  /** How URLs to this database's objects are minted (Worker-signed ones relative to `origin`). */
+  /** How URLs to this database's files are minted (relative to `origin`). */
   urlContext(origin: string | undefined): AssetUrlContext {
     const { orgId, databaseId } = this.#scope();
-    return { env: this.#env, store: this.store, orgId, databaseId, origin };
+    return { env: this.#env, orgId, databaseId, origin };
   }
 
-  async downloadUrl(row: AssetObjectRow & { id: string }, origin: string | undefined): Promise<{ url: string; expiresAt: string }> {
-    return assetDownloadUrl(this.urlContext(origin), { assetId: row.id, ref: await this.ref(row) });
+  /** A URL to download file `assetId` (it names the file: the Worker asks for its object and key when it is used). */
+  downloadUrl(assetId: string, origin: string | undefined): Promise<{ url: string; expiresAt: string }> {
+    return assetDownloadUrl(this.urlContext(origin), assetId);
   }
 
   /**
-   * How a new file (`assetId`, to be stored as `ref`) is to be uploaded: one request (straight to
-   * storage when it can sign a URL, else through the Worker), or, through the Worker and larger
-   * than one part, in parts: the storage upload is begun here, and is to be registered with the
-   * file's row ({@link AssetUploads.openSync}) or discarded ({@link AssetUploads.discard}).
+   * How a new file (`assetId`, to be stored as `ref`) is to be uploaded through the Worker: one
+   * request, or, larger than one part, in parts: the storage upload is begun here, and is to be
+   * registered with the file's row ({@link AssetUploads.openSync}) or discarded ({@link AssetUploads.discard}).
    */
   async uploadIntent(
     assetId: string,
@@ -284,8 +285,8 @@ export class DatabaseObjects {
   ): Promise<UploadIntent> {
     const ctx = this.urlContext(input.origin);
     const partBytes = this.uploadPartBytes;
-    const single = await assetUploadUrl(ctx, { assetId, ref }, { ...input, maxWorkerBytes: partBytes });
-    if (single) {
+    if (input.sizeBytes <= partBytes) {
+      const single = await assetUploadUrl(ctx, assetId, input);
       return { fields: { uploadUrl: single.url, uploadHeaders: single.headers, expiresAt: single.expiresAt }, expiresAt: Date.parse(single.expiresAt), upload: null };
     }
     const exp = Date.now() + uploadTtlSeconds(partCount(input.sizeBytes, partBytes)) * 1000;
@@ -296,7 +297,7 @@ export class DatabaseObjects {
       partBytes,
     };
     try {
-      const multipart = await assetMultipartUrls(ctx, { assetId }, { uploadId: upload.uploadId, sizeBytes: input.sizeBytes, partBytes, exp });
+      const multipart = await assetMultipartUrls(ctx, assetId, { uploadId: upload.uploadId, sizeBytes: input.sizeBytes, partBytes, exp });
       return { fields: { expiresAt: new Date(exp).toISOString(), multipart }, expiresAt: exp, upload };
     } catch (err) {
       await this.uploads.discard(upload);
@@ -494,8 +495,8 @@ export class DatabaseObjects {
         return true;
       }
       // Nothing was copied because the file had no object when this read it. If an upload was
-      // acknowledged since, or the file was committed (a direct upload verified at the old name),
-      // its only bytes are under the old name: switching now would lose them.
+      // acknowledged since (or the file was committed, which needs one), its only bytes are under
+      // the old name: switching now would lose them.
       if (!source?.body && (current.status !== "staging" || current.uploaded_at !== null)) return false;
       this.#sql.exec("UPDATE _assets SET object_key = ?, object_key_id = ? WHERE id = ?", target.ref.objectKey, target.keyId, row.id);
       // Safe to delete after the grace period although checkpoints name it: only checkpoints taken

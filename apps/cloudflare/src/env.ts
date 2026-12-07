@@ -13,11 +13,6 @@ export interface Env {
   /** Cloudflare Browser Rendering binding for `pages_preview` (headless Chromium). */
   BROWSER?: BrowserWorker;
 
-  // Optional R2 S3 presigning credentials (declare with bindings.secret() in cloudflare.config.ts)
-  R2_ACCOUNT_ID?: string;
-  R2_BUCKET_NAME?: string;
-  R2_ACCESS_KEY_ID?: string;
-  R2_SECRET_ACCESS_KEY?: string;
   /** Optional canonical public origin (e.g. https://flamingo.semistrict.com) for Worker-signed asset URLs. */
   PUBLIC_ORIGIN?: string;
 
@@ -30,8 +25,13 @@ export interface Env {
   BOUNCER_ORGS?: string;
   /** 32-byte FIPS 204 ML-DSA-65 origin key seed (`bqs_...`): Flamingo's identity to Bouncer, published in `/.well-known/bouncer.json`. */
   BOUNCER_ORIGIN_SEED?: string;
+  /** Seals browser sessions and the Worker-signed URLs every file is uploaded and downloaded through. */
   SESSION_SECRET?: string;
-  /** Master secret for `$secret` field values and OAuth tokens (each database derives its own key). */
+  /**
+   * The deployment's master secret: the platform key provider derives each organization's key
+   * wrapping its databases' data keys from it (needed to create a database), and values sealed
+   * before data keys existed were sealed with keys derived from it.
+   */
   SECRETS_KEY?: string;
   /**
    * RS256 private key (PKCS#8 PEM) Flamingo signs workload identity tokens with, published at

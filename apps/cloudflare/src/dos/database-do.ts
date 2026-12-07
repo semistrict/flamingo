@@ -3332,14 +3332,14 @@ export class DatabaseDO extends DurableObject<Env> {
     const assetOrigin = origin ?? this.env.PUBLIC_ORIGIN;
     const expandedData = await expandAssetsInData(record.data, async (assetId) => {
       const row = this.ctx.storage.sql
-        .exec<AssetObjectRow & { id: string; mime_type: string; size_bytes: number; sha256: string | null }>(
-          "SELECT id, object_key, object_key_id, mime_type, size_bytes, sha256 FROM _assets WHERE id = ?",
+        .exec<{ id: string; mime_type: string; size_bytes: number; sha256: string | null }>(
+          "SELECT id, mime_type, size_bytes, sha256 FROM _assets WHERE id = ?",
           assetId,
         )
         .toArray()[0];
       if (!row) return null;
 
-      const signed = await this.objects.downloadUrl(row, assetOrigin);
+      const signed = await this.objects.downloadUrl(row.id, assetOrigin);
 
       this.chargeUsageSync(auth, "asset.egress_ops", 1, false);
       return {
