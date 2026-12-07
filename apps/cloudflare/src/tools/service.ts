@@ -18,18 +18,31 @@ export function databaseToolRunner(env: Env, origin: string | undefined, scope: 
     prepareCall: (auth, name) => db.prepareToolCall(auth, name) as Promise<ToolPlan>,
     prepareRun: (auth) => db.prepareToolRun(auth) as Promise<Omit<ToolPlan, "definition">>,
     database: (auth) => ({
-      get: async (path) => absolutizeAssetUrls((await db.getRecord(auth, path)) as RecordEnvelope | null, origin),
-      query: async (request) => absolutizeAssetUrls((await db.queryRecords(auth, request)) as QueryResponse, origin),
+      get: async (path) => absolutizeAssetUrls(await plainResult<RecordEnvelope | null>(db.getRecord(auth, path)), origin),
+      query: async (request) => absolutizeAssetUrls(await plainResult<QueryResponse>(db.queryRecords(auth, request)), origin),
       batch: async (operations, options) =>
         absolutizeAssetUrls(
-          (await db.batch(auth, operations, options?.actingTools ? { actingTools: [...options.actingTools] } : undefined)) as {
-            results: unknown[];
-            commitSeq?: number;
-          },
+          await plainResult<{ results: unknown[]; commitSeq?: number }>(
+            db.batch(auth, operations, options?.actingTools ? { actingTools: [...options.actingTools] } : undefined),
+          ),
           origin,
         ),
     }),
     fetch: (auth, request) => callInstalledApi(env, auth, scope, request),
     record: (auth, run) => db.recordToolRun(auth, run),
   });
+}
+
+/**
+ * A Workers RPC result as plain data, the result itself disposed. These results go on to tool
+ * isolates over RPC; passing an RPC result object itself along keeps its call open (the Durable
+ * Object's request never finishes).
+ */
+async function plainResult<T>(call: Promise<unknown>): Promise<T> {
+  const result = await call;
+  try {
+    return structuredClone(result) as T;
+  } finally {
+    (result as Partial<Disposable> | null)?.[Symbol.dispose]?.();
+  }
 }
