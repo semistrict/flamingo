@@ -40,7 +40,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `data:read` / `data:write` | `records_query`, `records_watch`, `logs_query`, `logs_watch`, `records_mutate`, `pages_preview`, `apis_list`, `apis_fetch` |
 | `db:manage` | `database_create`, `database_clone`, `database_rename`, `database_move`, `database_delete`, `database_template_set`, `extensions_install`, `extensions_remove`, `database_checkpoint`, `database_rollback`, `folders_create`, `folders_rename`, `folders_delete`, `apis_install`, `apis_remove`, `secrets_request` |
 | `rules:read` / `rules:write` | `rules_get`, `rules_plan`, `rules_test`, `rules_apply`, `security_audit` |
-| `assets:write` | `assets_upload`, `assets_intent`, `assets_read_text`, `assets_edit` |
+| `assets:write` | `assets_upload`, `assets_read_text`, `assets_edit` |
 | `sessions:write` | `sessions_manage` |
 | *(always available)* | `docs_get` |
 
@@ -92,8 +92,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 ### 4. Ship & Iterate on Hosted Sites & Files
 | Tool | Purpose |
 | :--- | :--- |
-| `assets_upload` | Upload a `<1 MiB` file directly and receive `{ assetId }` |
-| `assets_intent` | Mint an upload URL for larger files (up to 5 GiB; 100 MB in a database encrypted with your organization's key) |
+| `assets_upload` | Upload a `<1 MiB` file directly (`contentBase64`) and receive `{ assetId }`; or, with `sizeBytes`, mint an upload intent for a larger file (up to 5 GiB): one upload URL, or a file in parts (see [assets](/docs/assets#uploading-in-parts)) |
 | `assets_read_text` | Read line slices or search matches inside a text `$asset` (HTML, JS, CSS, JSON, Markdown, SVG) |
 | `assets_edit` | Atomically apply exact find/replace edits to a text `$asset` (fails cleanly on missing or ambiguous targets unless `replaceAll: true`) |
 | `pages_preview` | Render a saved `flamingo:pages` route or inline draft HTML in headless Chromium (`device`: `desktop`/`mobile`/`mobile-landscape`/`tablet`/`tablet-landscape`, `colorScheme`: `dark` default or `light`) and return a PNG screenshot, `contentHeight`, console logs, uncaught `pageErrors`, and failed/blocked requests |

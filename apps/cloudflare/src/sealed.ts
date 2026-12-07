@@ -14,7 +14,9 @@ export type SealPurpose =
   | "api-oauth-state"
   | "site-preview"
   | "asset-download"
-  | "asset-upload";
+  | "asset-upload"
+  | "asset-upload-part"
+  | "asset-multipart";
 
 const keyCache = new Map<string, Promise<CryptoKey>>();
 

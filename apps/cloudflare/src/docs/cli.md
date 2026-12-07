@@ -210,7 +210,7 @@ flamingo logs watch --after-seq 1234 --timeout-ms 20000   # One long-poll (agent
 
 ## Local Assets (`flamingo assets`)
 
-Upload any local file (automatically uses single-step upload `< 1 MiB` or 2-phase presigned R2 `PUT` `>= 1 MiB` with SHA-256 verification) or download a record's `$asset` to disk:
+Upload any local file up to 5 GiB (automatically uses single-step upload `< 1 MiB`, or a 2-phase upload intent `>= 1 MiB`: one `PUT`, or the file in parts when the intent says so, 4 at a time with retries, read from disk part by part) or download a record's `$asset` to disk:
 
 ```sh
 # Upload a local file and print { assetId, sizeBytes, sha256, ... }

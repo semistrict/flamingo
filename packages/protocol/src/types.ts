@@ -563,9 +563,37 @@ export type AssetIntentRequest = z.infer<typeof AssetIntentRequestSchema>;
 export interface AssetIntentResponse {
   assetId: string;
   status: "staging" | "deduplicated";
+  /** Upload in one request: `PUT` the whole file here, with exactly `uploadHeaders`. */
   uploadUrl?: string;
   uploadHeaders?: Record<string, string>;
+  /** When the upload's URLs (single or multipart) stop working. */
   expiresAt?: string;
+  /** Upload in parts instead (present in place of `uploadUrl` when the file is too large for one request). */
+  multipart?: AssetMultipartUpload;
+}
+
+/**
+ * A file uploaded through Flamingo in parts: `PUT` each part (in any order, concurrently, a part
+ * again if its request failed) to its `url` with exactly its `headers`, then `POST` to
+ * `complete.url`. To give up, `DELETE` `abort.url`. Every URL is signed and expires at the intent's
+ * `expiresAt`.
+ */
+export interface AssetMultipartUpload {
+  /** The size of every part but the last (which holds the rest). */
+  partSizeBytes: number;
+  /** Every part, in order: part `n` holds the file's bytes from `(n - 1) * partSizeBytes`. */
+  parts: AssetUploadPart[];
+  complete: { method: "POST"; url: string };
+  abort: { method: "DELETE"; url: string };
+}
+
+export interface AssetUploadPart {
+  /** 1-based. */
+  partNumber: number;
+  /** The part's exact size: a body of any other size is refused. */
+  sizeBytes: number;
+  url: string;
+  headers: Record<string, string>;
 }
 
 /**

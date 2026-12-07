@@ -184,7 +184,8 @@ import {
   type NewObject,
 } from "./database-objects.ts";
 import { contentCacheControl, PLAIN_DOWNLOAD_CACHE_CONTROL } from "../content-cache.ts";
-import { notAwaitingUploadError, type AssetTarget } from "../asset-urls.ts";
+import { notAwaitingUploadError, uploadTargetMovedError, type AssetTarget } from "../asset-urls.ts";
+import { UPLOAD_TABLES_SQL, type UploadTarget } from "./asset-uploads.ts";
 import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow, type StoredRecord } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
@@ -829,6 +830,7 @@ export class DatabaseDO extends DurableObject<Env> {
       addMissingColumns(this.ctx.storage.sql, KEY_MATERIAL_COLUMN_MIGRATIONS);
       addMissingColumns(this.ctx.storage.sql, OBJECT_COLUMN_MIGRATIONS);
       this.ctx.storage.sql.exec(OBJECT_TABLES_SQL);
+      this.ctx.storage.sql.exec(UPLOAD_TABLES_SQL);
       // The org this database belongs to was first stored as `tenant_id`.
       this.ctx.storage.sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
 
@@ -1069,7 +1071,9 @@ export class DatabaseDO extends DurableObject<Env> {
         .map((r) => r.object_key),
       ...this.objects.queuedDeletesSync(),
     ];
+    await this.objects.uploads.abortAll();
     for (let i = 0; i < keys.length; i += 1000) await this.objects.store.delete(keys.slice(i, i + 1000));
+    this.objects.uploads.clearSync();
     this.ctx.storage.sql.exec(`
       DELETE FROM _records;
       DELETE FROM _object_deletes;
@@ -2774,6 +2778,12 @@ export class DatabaseDO extends DurableObject<Env> {
     const row = this.assetRowSync(target);
     if (purpose === "upload" && row?.status !== "staging") throw notAwaitingUploadError();
     if (!row) throw new FlamingoError("NOT_FOUND", "File not found.");
+    if (purpose === "upload" && this.objects.uploads.hasUploadSync(row.id)) {
+      throw new FlamingoError("INVALID_QUERY", "This file is uploaded in parts, not in one request.", {
+        details: { assetId: row.id },
+        hint: "Upload each part to its URL in the intent's multipart description, then complete the upload.",
+      });
+    }
     return {
       ref: await this.objects.ref(row),
       contentType: row.mime_type,
@@ -2793,14 +2803,37 @@ export class DatabaseDO extends DurableObject<Env> {
     this.getMetaOrThrow();
     if (this.assetRowSync(target)?.object_key === objectKey) return;
     if (!this.assetRowSync({ objectKey })) await this.objects.store.delete([objectKey]);
-    throw new FlamingoError(
-      "VERSION_CONFLICT",
-      "The file moved to new storage while it was being uploaded (its database started encrypting its data), so this upload was discarded.",
-      {
-        details: { ...("assetId" in target ? { assetId: target.assetId } : {}), reason: "upload_target_moved" },
-        hint: "Create a new upload intent (assets_upload with sizeBytes) and upload the file to its new uploadUrl.",
-      },
-    );
+    throw uploadTargetMovedError("assetId" in target ? target.assetId : undefined);
+  }
+
+  /**
+   * For the Worker serving a multipart upload's part URL: where the part goes (with the object's
+   * key), while the file awaits that upload and the part has that exact size.
+   */
+  async assetUploadPart(
+    target: UploadTarget,
+    part: { partNumber: number; sizeBytes: number },
+  ): Promise<{ ref: StoredObjectRef; storageUploadId: string }> {
+    this.getMetaOrThrow();
+    return this.objects.uploads.partTarget(target, part);
+  }
+
+  /** For the Worker, once storage took a part (`etag`) or refused it (`null`: no such upload any longer). */
+  async assetUploadPartStored(target: UploadTarget, part: { partNumber: number; sizeBytes: number; etag: string | null }): Promise<void> {
+    this.getMetaOrThrow();
+    return this.objects.uploads.partStored(target, part);
+  }
+
+  /** For the Worker serving a multipart upload's `POST`: assemble its parts into the file. */
+  async completeAssetUpload(target: UploadTarget): Promise<{ assetId: string; status: "staging"; sizeBytes: number }> {
+    this.getMetaOrThrow();
+    return this.objects.uploads.complete(target);
+  }
+
+  /** For the Worker serving a multipart upload's `DELETE`: give it up, removing the file. */
+  async abortAssetUpload(target: UploadTarget): Promise<{ assetId: string; aborted: true }> {
+    this.getMetaOrThrow();
+    return this.objects.uploads.abort(target);
   }
 
   /** For the Worker rendering this database's site preview: where to write it, and under which key. */
@@ -2842,32 +2875,34 @@ export class DatabaseDO extends DurableObject<Env> {
 
     const assetId = createId("asset");
     const object = await this.objects.newAsset(assetId);
-    const signed = await this.objects.uploadUrl(assetId, object.ref, {
+    const intent = await this.objects.uploadIntent(assetId, object.ref, {
       mimeType: req.mimeType,
       sizeBytes: req.sizeBytes,
       origin: this.env.PUBLIC_ORIGIN,
     });
 
-    this.ctx.storage.transactionSync(() =>
-      this.insertAssetSync({
-        id: assetId,
-        object,
-        status: "staging",
-        filename: req.filename,
-        mimeType: req.mimeType,
-        sizeBytes: req.sizeBytes,
-        sha256: req.sha256 ?? null,
-        expiresAt: Date.now() + ASSET_STAGING_TTL_MS,
-      }),
-    );
+    try {
+      this.ctx.storage.transactionSync(() => {
+        this.insertAssetSync({
+          id: assetId,
+          object,
+          status: "staging",
+          filename: req.filename,
+          mimeType: req.mimeType,
+          sizeBytes: req.sizeBytes,
+          sha256: req.sha256 ?? null,
+          // A multipart upload's URLs live longer: the file awaits its upload until they expire.
+          expiresAt: Math.max(Date.now() + ASSET_STAGING_TTL_MS, intent.expiresAt),
+        });
+        if (intent.upload) this.objects.uploads.openSync(assetId, intent.upload);
+      });
+    } catch (err) {
+      // Not registered, so asset GC would never find it: abort the storage upload now.
+      if (intent.upload) await this.objects.uploads.discard(intent.upload);
+      throw err;
+    }
 
-    return {
-      assetId,
-      status: "staging",
-      uploadUrl: signed.url,
-      uploadHeaders: signed.headers,
-      expiresAt: signed.expiresAt,
-    };
+    return { assetId, status: "staging", ...intent.fields };
   }
 
   /**
@@ -3213,6 +3248,12 @@ export class DatabaseDO extends DurableObject<Env> {
         continue;
       }
       const head = await this.objects.store.head(await this.objects.ref(row));
+      if (!head && this.objects.uploads.hasUploadSync(assetId)) {
+        throw new FlamingoError("ASSET_NOT_UPLOADED", `Asset '${assetId}' is uploaded in parts, and its upload has not been completed.`, {
+          details: { assetId },
+          hint: "Upload every part to its URL in the intent's multipart description, then POST to its complete URL before committing.",
+        });
+      }
       if (!head) {
         throw new FlamingoError(
           "ASSET_NOT_UPLOADED",
@@ -6676,12 +6717,14 @@ export class DatabaseDO extends DurableObject<Env> {
 
     await this.objects.drainDeletes(now);
     if (expired.length > 0) {
-      // Deleting needs no key, whatever key each object is stored under.
+      // An upload left unfinished is aborted (its parts discarded); deleting and aborting need no key.
+      await this.objects.uploads.abortFor(expired.map((a) => a.id));
       await this.objects.store.delete(expired.map((a) => a.object_key));
       this.ctx.storage.transactionSync(() => {
         for (const a of expired) {
           this.ctx.storage.sql.exec("DELETE FROM _assets WHERE id = ?", a.id);
         }
+        this.objects.uploads.removeSync(expired.map((a) => a.id));
       });
     }
     // Come back when the next upload expires or the next orphan's grace period ends.

@@ -13,7 +13,7 @@ import {
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { asExpandedAsset, inferMime, uploadAssetBytes } from "./assets.ts";
+import { asExpandedAsset, inferMime, uploadAsset } from "./assets.ts";
 import type { FlamingoConnection } from "./connection.ts";
 
 export { inferMime } from "./assets.ts";
@@ -288,8 +288,8 @@ export async function pushPagesDirectory(
   // Upload asset-backed files concurrently, then build mutations in deterministic route order.
   const assetIds = await mapPool(toUpload, UPLOAD_CONCURRENCY, async (item) => {
     if (item.inline) return undefined;
-    const uploaded = await uploadAssetBytes(connection, databaseId, {
-      bytes: item.file.bytes,
+    const uploaded = await uploadAsset(connection, databaseId, {
+      body: item.file.bytes,
       filename: item.file.route.replace(/^\//, ""),
       mimeType: item.contentType,
       fetch: options.fetch,

@@ -1,8 +1,19 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { newHttpBatchRpcResponse, RpcTarget } from "capnweb";
+import type { AssetIntentRequest } from "@flamingo/protocol";
+import { createFakeUploadServer } from "@flamingo/protocol/testing";
 import { Asset, createClient, op, ref } from "./index.ts";
 
 class FakeDbTarget extends RpcTarget {
+  constructor(private readonly uploads?: ReturnType<typeof createFakeUploadServer>) {
+    super();
+  }
+
+  async createAssetIntent(req: AssetIntentRequest) {
+    if (!this.uploads) throw new Error("no upload server");
+    return this.uploads.multipartIntent(req.sizeBytes);
+  }
+
   async create(collection: string, data: Record<string, unknown>) {
     return {
       id: "rec_1",
@@ -21,15 +32,49 @@ class FakeDbTarget extends RpcTarget {
 }
 
 class FakeOrgTarget extends RpcTarget {
+  constructor(private readonly uploads?: ReturnType<typeof createFakeUploadServer>) {
+    super();
+  }
+
   async database() {
-    return new FakeDbTarget();
+    return new FakeDbTarget(this.uploads);
   }
 }
 
 class FakeRootTarget extends RpcTarget {
-  async authenticate() {
-    return new FakeOrgTarget();
+  constructor(private readonly uploads?: ReturnType<typeof createFakeUploadServer>) {
+    super();
   }
+
+  async authenticate() {
+    return new FakeOrgTarget(this.uploads);
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/**
+ * A client whose RPC reaches the fake targets and whose uploads reach `uploads` (Cap'n Web's HTTP
+ * batches use the global `fetch`, so it is stubbed until the test ends).
+ */
+function clientWithUploads(uploads: ReturnType<typeof createFakeUploadServer>) {
+  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = input instanceof Request ? input : new Request(String(input), init);
+    if (req.url.endsWith("/rpc")) return newHttpBatchRpcResponse(req, new FakeRootTarget(uploads));
+    return uploads.fetch(input, init);
+  }) as typeof globalThis.fetch;
+  vi.stubGlobal("fetch", fetch);
+  return createClient({ url: "https://api.flamingo.dev", orgId: "org_1", databaseId: "db_1", getToken: () => "t", fetch, cache: false });
+}
+
+const PART = 512 * 1024;
+
+function largeFile(): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(3 * PART + 999);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 7) % 253;
+  return bytes;
 }
 
 describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
@@ -72,6 +117,33 @@ describe("@flamingo/client (Cap'n Web RPC + Assets)", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("uploads a large file in parts from a Blob, retrying a part that failed in a way that may pass", async () => {
+    const uploads = createFakeUploadServer({ partBytes: PART });
+    uploads.failNext((r) => r.url.endsWith("/2"), () => new Response("busy", { status: 503 }));
+    const db = clientWithUploads(uploads);
+    const bytes = largeFile();
+    const rec = await db.collection("files").create({ file: Asset.fromBlob(new Blob([bytes]), "big.bin") });
+    const assetId = (rec.data.file as { $asset: string }).$asset;
+    expect(uploads.files.get(assetId)).toEqual(bytes);
+    expect(uploads.requests.filter((r) => r.startsWith("PUT /part/")).length).toBe(5);
+    expect(uploads.aborted.size).toBe(0);
+  });
+
+  it("aborts a multipart upload whose part is refused, and fails the write", async () => {
+    const uploads = createFakeUploadServer({ partBytes: PART });
+    uploads.failNext(
+      (r) => r.url.endsWith("/3"),
+      () => Response.json({ error: { code: "VERSION_CONFLICT", message: "moved", details: { reason: "upload_target_moved" }, hint: "again" } }, { status: 409 }),
+    );
+    const db = clientWithUploads(uploads);
+    await expect(db.collection("files").create({ file: Asset.fromBytes(largeFile(), "big.bin") })).rejects.toMatchObject({
+      code: "VERSION_CONFLICT",
+      details: { reason: "upload_target_moved" },
+    });
+    expect(uploads.aborted.size).toBe(1);
+    expect(uploads.files.size).toBe(0);
   });
 
   it("wires subscribeTree with recursive/maxEventsPerSecond/afterSeq and surfaces SUBSCRIPTION_OVERFLOW to onOverflow or onError", async () => {

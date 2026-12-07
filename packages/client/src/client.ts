@@ -237,11 +237,13 @@ export class FlamingoClient {
     );
   }
 
-  /** Upload an AssetUpload (`<1 MiB` proxy upload, presigned R2 PUT above that). */
+  /**
+   * Upload an AssetUpload: `<1 MiB` in one request; larger files as their upload intent says (one
+   * `PUT`, or in parts with bounded concurrency and retries). A `File` or `Blob` is read part by
+   * part, never into memory as a whole.
+   */
   async uploadAsset(asset: AssetUpload): Promise<{ $asset: string }> {
-    const bytes =
-      asset.data instanceof Uint8Array ? asset.data : new Uint8Array(await asset.data.arrayBuffer());
-    return this.transport.uploadAsset(bytes, asset.filename, asset.mimeType);
+    return this.transport.uploadAsset(asset.data, asset.filename, asset.mimeType);
   }
 
   private hasAssetUpload(node: unknown): boolean {

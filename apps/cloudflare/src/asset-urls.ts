@@ -1,5 +1,5 @@
 import type { AssetStore } from "@flamingo/core";
-import { FlamingoError, type StoredObjectRef } from "@flamingo/protocol";
+import { FlamingoError, type AssetMultipartUpload, type StoredObjectRef } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 import { sealJson, unsealJson } from "./sealed.ts";
 
@@ -15,13 +15,58 @@ import { sealJson, unsealJson } from "./sealed.ts";
  * for the file's current object and its key at request time (`assetObject`), so revoking the
  * database's key stops it at once, and a URL keeps working when the file's object is renamed (as
  * re-encryption does).
+ *
+ * A Worker-signed upload larger than one part ({@link UPLOAD_PART_BYTES}) is a **multipart**
+ * upload: one URL per part (its token also names the upload, the part number and the part's exact
+ * size), and one URL to complete (`POST`) or abort (`DELETE`) it. The owning `DatabaseDO` keeps the
+ * upload's state (`dos/asset-uploads.ts`).
  */
 
 export const ASSET_DOWNLOAD_PATH_PREFIX = "/v1/assets/get/";
 export const ASSET_UPLOAD_PATH_PREFIX = "/v1/assets/put/";
+export const ASSET_PART_PATH_PREFIX = "/v1/assets/part/";
+export const ASSET_MULTIPART_PATH_PREFIX = "/v1/assets/multipart/";
+
+const WORKER_ASSET_PATH_PREFIXES = [ASSET_DOWNLOAD_PATH_PREFIX, ASSET_UPLOAD_PATH_PREFIX, ASSET_PART_PATH_PREFIX, ASSET_MULTIPART_PATH_PREFIX];
 
 /** How long a minted upload or download URL stays valid. */
 export const ASSET_URL_TTL_SECONDS = 900;
+
+/**
+ * The size of every part of a multipart upload through the Worker but the last, and the largest
+ * file uploaded through the Worker in one request: 32 MiB (33,554,432 bytes).
+ *
+ * Every part is one request to the Worker, so it must fit the smallest request body any zone plan
+ * accepts: 100 MB on Free and Pro (Business 200 MB, Enterprise more). 32 MiB is a third of that,
+ * leaving room for any overhead without coming near it. It is far above R2's 5 MiB minimum part
+ * size, and puts the largest file (5 GiB) at 160 parts, far below R2's 10,000. A client reading the
+ * file from a stream holds each part in flight in memory to retry it, so a smaller part also keeps
+ * a client's memory modest (four parts in flight: 128 MiB).
+ */
+export const UPLOAD_PART_BYTES = 32 * 1024 * 1024;
+
+/**
+ * How much longer a multipart upload's URLs stay valid per part beyond the first: an upload must
+ * finish within its URLs' lifetime, which for the largest file (160 parts) is then about three
+ * hours (a sustained rate of at least about 0.5 MB/s), not the 15 minutes one request gets.
+ */
+const UPLOAD_PART_TTL_SECONDS = 60;
+
+/** How long the URLs of an upload of `partCount` parts stay valid (one part: {@link ASSET_URL_TTL_SECONDS}). */
+export function uploadTtlSeconds(partCount: number): number {
+  return ASSET_URL_TTL_SECONDS + Math.max(0, partCount - 1) * UPLOAD_PART_TTL_SECONDS;
+}
+
+/** The number of parts of a file of `sizeBytes` uploaded in parts of `partBytes`. */
+export function partCount(sizeBytes: number, partBytes: number): number {
+  return Math.max(1, Math.ceil(sizeBytes / partBytes));
+}
+
+/** The exact size of part `partNumber` (1-based), or `null` when the file has no such part. */
+export function partSize(sizeBytes: number, partBytes: number, partNumber: number): number | null {
+  if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > partCount(sizeBytes, partBytes)) return null;
+  return Math.min(partBytes, sizeBytes - (partNumber - 1) * partBytes);
+}
 
 /** The file a Worker-signed URL is for, and the database that owns it. */
 export interface AssetTokenPayload {
@@ -59,6 +104,31 @@ export interface AssetUploadTokenPayload extends AssetTokenPayload {
   size: number;
 }
 
+/** A multipart upload's complete/abort URL: the file, and the upload (Flamingo's id for it). */
+export interface AssetMultipartTokenPayload extends AssetTokenPayload {
+  upload: string;
+}
+
+/** One part's URL: the upload, the part number and the part's exact size. */
+export interface AssetPartTokenPayload extends AssetMultipartTokenPayload {
+  part: number;
+  size: number;
+}
+
+/** A multipart upload's URL, read. */
+export interface AssetMultipartToken {
+  org: string;
+  db: string;
+  assetId: string;
+  uploadId: string;
+}
+
+/** A part's URL, read. */
+export interface AssetPartToken extends AssetMultipartToken {
+  partNumber: number;
+  size: number;
+}
+
 /** A file to mint a URL for: its asset id, and how its object is read or written now. */
 export interface AssetUrlTarget {
   assetId: string;
@@ -84,12 +154,16 @@ export async function assetDownloadUrl(ctx: AssetUrlContext, file: AssetUrlTarge
   return { url: `${normalizedOrigin(ctx.origin)}${ASSET_DOWNLOAD_PATH_PREFIX}${token}`, expiresAt: new Date(exp).toISOString() };
 }
 
-/** A URL to upload `ref` (`sizeBytes` exactly), direct when the store can sign one, else Worker-signed. */
+/**
+ * A URL to upload `ref` (`sizeBytes` exactly) in one request, direct when the store can sign one,
+ * else Worker-signed: `null` when a Worker-signed upload would be larger than `maxWorkerBytes`
+ * (it is to be uploaded in parts, {@link assetMultipartUrls}).
+ */
 export async function assetUploadUrl(
   ctx: AssetUrlContext,
   file: AssetUrlTarget,
-  input: { mimeType: string; sizeBytes: number },
-): Promise<{ url: string; headers: Record<string, string>; expiresAt: string }> {
+  input: { mimeType: string; sizeBytes: number; maxWorkerBytes: number },
+): Promise<{ url: string; headers: Record<string, string>; expiresAt: string } | null> {
   const direct = await ctx.store.presignPut(file.ref, {
     contentType: input.mimeType,
     contentLength: input.sizeBytes,
@@ -99,6 +173,7 @@ export async function assetUploadUrl(
   const exp = Date.now() + ASSET_URL_TTL_SECONDS * 1000;
   const headers = { "Content-Type": input.mimeType, "Content-Length": String(input.sizeBytes) };
   if (!ctx.env.SESSION_SECRET) return { ...placeholderUrl(file.ref, exp), headers };
+  if (input.sizeBytes > input.maxWorkerBytes) return null;
   const token = await sealJson(ctx.env, "asset-upload", {
     ...tokenPayload(ctx, file, exp),
     size: input.sizeBytes,
@@ -111,6 +186,35 @@ export async function assetUploadUrl(
 }
 
 /**
+ * The Worker-signed URLs of a multipart upload of `file` (`uploadId`: Flamingo's id for the
+ * upload), all expiring at `exp`. Needs `SESSION_SECRET`.
+ */
+export async function assetMultipartUrls(
+  ctx: AssetUrlContext,
+  file: { assetId: string },
+  input: { uploadId: string; sizeBytes: number; partBytes: number; exp: number },
+): Promise<AssetMultipartUpload> {
+  const base = tokenPayload(ctx, file, input.exp);
+  const origin = normalizedOrigin(ctx.origin);
+  const parts = await Promise.all(
+    Array.from({ length: partCount(input.sizeBytes, input.partBytes) }, async (_, i) => {
+      const partNumber = i + 1;
+      const sizeBytes = partSize(input.sizeBytes, input.partBytes, partNumber)!;
+      const token = await sealJson(ctx.env, "asset-upload-part", {
+        ...base,
+        upload: input.uploadId,
+        part: partNumber,
+        size: sizeBytes,
+      } satisfies AssetPartTokenPayload);
+      return { partNumber, sizeBytes, url: `${origin}${ASSET_PART_PATH_PREFIX}${token}`, headers: { "Content-Length": String(sizeBytes) } };
+    }),
+  );
+  const token = await sealJson(ctx.env, "asset-multipart", { ...base, upload: input.uploadId } satisfies AssetMultipartTokenPayload);
+  const url = `${origin}${ASSET_MULTIPART_PATH_PREFIX}${token}`;
+  return { partSizeBytes: input.partBytes, parts, complete: { method: "POST", url }, abort: { method: "DELETE", url } };
+}
+
+/**
  * An upload URL for a file that no longer awaits its upload: it expired, or its bytes were stored
  * already (a file's object is written once; an upload can never replace it).
  */
@@ -118,6 +222,39 @@ export function notAwaitingUploadError(): FlamingoError {
   return new FlamingoError("NOT_FOUND", "This file is not awaiting an upload (it expired, or was uploaded already).", {
     hint: "Create a new upload intent (assets_upload with sizeBytes).",
   });
+}
+
+/**
+ * An upload whose file moved to a new, encrypted object while it ran (its database started
+ * encrypting its data): it was discarded, and the client is to upload again.
+ */
+export function uploadTargetMovedError(assetId: string | undefined): FlamingoError {
+  return new FlamingoError(
+    "VERSION_CONFLICT",
+    "The file moved to new storage while it was being uploaded (its database started encrypting its data), so this upload was discarded.",
+    {
+      details: { ...(assetId !== undefined ? { assetId } : {}), reason: "upload_target_moved" },
+      hint: "Create a new upload intent (assets_upload with sizeBytes) and upload the file to its new uploadUrl (or parts).",
+    },
+  );
+}
+
+/** A part sent (or announced) with another size than its own. */
+export function partSizeError(assetId: string, partNumber: number, expectedBytes: number, receivedBytes: number): FlamingoError {
+  return new FlamingoError("INVALID_QUERY", `Part ${partNumber} of this upload has exactly ${expectedBytes} bytes; received ${receivedBytes}.`, {
+    details: { assetId, partNumber, expectedBytes, receivedBytes, reason: "part_size_mismatch" },
+    hint: "Send each part with exactly the sizeBytes the intent lists for it (every part but the last is partSizeBytes long).",
+  });
+}
+
+/** A part whose body did not have its exact size (nothing was stored). */
+export function partBodySizeError(assetId: string, partNumber: number, expectedBytes: number, receivedBytes: number | null): FlamingoError {
+  return receivedBytes === null
+    ? new FlamingoError("INVALID_QUERY", `Part ${partNumber}'s body did not have its exact size (${expectedBytes} bytes).`, {
+        details: { assetId, partNumber, expectedBytes, reason: "part_size_mismatch" },
+        hint: "Send each part with exactly the sizeBytes the intent lists for it.",
+      })
+    : partSizeError(assetId, partNumber, expectedBytes, receivedBytes);
 }
 
 export async function readAssetDownloadToken(env: Env, token: string): Promise<AssetToken | null> {
@@ -130,7 +267,24 @@ export async function readAssetUploadToken(env: Env, token: string): Promise<(As
   return read && typeof payload?.size === "number" ? { ...read, size: payload.size } : null;
 }
 
-function tokenPayload(ctx: AssetUrlContext, file: AssetUrlTarget, exp: number): AssetTokenPayload {
+export async function readAssetMultipartToken(env: Env, token: string): Promise<AssetMultipartToken | null> {
+  return readMultipart(await unsealJson<AssetMultipartTokenPayload>(env, "asset-multipart", token));
+}
+
+export async function readAssetPartToken(env: Env, token: string): Promise<AssetPartToken | null> {
+  const payload = await unsealJson<AssetPartTokenPayload>(env, "asset-upload-part", token);
+  const read = readMultipart(payload);
+  if (!read || !Number.isInteger(payload?.part) || !Number.isInteger(payload?.size)) return null;
+  return { ...read, partNumber: payload!.part, size: payload!.size };
+}
+
+function readMultipart(payload: AssetMultipartTokenPayload | null): AssetMultipartToken | null {
+  const read = readToken(payload);
+  if (!read || !("assetId" in read.target) || typeof payload?.upload !== "string") return null;
+  return { org: read.org, db: read.db, assetId: read.target.assetId, uploadId: payload.upload };
+}
+
+function tokenPayload(ctx: AssetUrlContext, file: { assetId: string }, exp: number): AssetTokenPayload {
   return { v: 3, org: ctx.orgId, db: ctx.databaseId, asset: file.assetId, exp };
 }
 
@@ -151,18 +305,29 @@ function normalizedOrigin(origin?: string): string {
 }
 
 function absolutizeWorkerAssetUrl(url: unknown, base: string): string | null {
-  if (
-    typeof url === "string" &&
-    (url.startsWith(ASSET_DOWNLOAD_PATH_PREFIX) || url.startsWith(ASSET_UPLOAD_PATH_PREFIX))
-  ) {
+  if (typeof url === "string" && WORKER_ASSET_PATH_PREFIXES.some((prefix) => url.startsWith(prefix))) {
     return `${base}${url}`;
   }
   return null;
 }
 
+/** A multipart upload description with its relative Worker-signed URLs made absolute. */
+function absolutizeMultipart(value: unknown, base: string): unknown {
+  if (value === null || typeof value !== "object") return value;
+  const upload = value as AssetMultipartUpload;
+  const abs = (url: string) => absolutizeWorkerAssetUrl(url, base) ?? url;
+  return {
+    ...upload,
+    parts: upload.parts.map((part) => ({ ...part, url: abs(part.url) })),
+    complete: { ...upload.complete, url: abs(upload.complete.url) },
+    abort: { ...upload.abort, url: abs(upload.abort.url) },
+  };
+}
+
 /**
- * Prefix any relative Worker-signed asset URL (`/v1/assets/get/...` or `/v1/assets/put/...`)
- * in a returned record, query/watch/batch payload, or asset intent with the request's origin.
+ * Prefix any relative Worker-signed asset URL (`/v1/assets/get/...`, `/v1/assets/put/...`, and a
+ * multipart intent's part and complete/abort URLs) in a returned record, query/watch/batch
+ * payload, or asset intent with the request's origin.
  * No-op when `origin` is absent or URLs are already absolute (e.g. `PUBLIC_ORIGIN` or R2 SigV4).
  */
 export function absolutizeAssetUrls<T>(value: T, origin: string | undefined): T {
@@ -193,6 +358,11 @@ function walkValue(value: unknown, base: string): unknown {
         changed = true;
         continue;
       }
+    }
+    if (key === "multipart" && typeof obj.assetId === "string") {
+      copy[key] = absolutizeMultipart(val, base);
+      changed = true;
+      continue;
     }
     if (key === "uploadUrl" && typeof obj.assetId === "string") {
       const abs = absolutizeWorkerAssetUrl(val, base);

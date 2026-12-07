@@ -1,4 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { openAsBlob } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { sha256Hex } from "@flamingo/core";
@@ -6,7 +8,10 @@ import {
   FlamingoError,
   MAX_PROXY_ASSET_BYTES,
   parseDocumentPath,
+  uploadIntentBody,
+  type AssetIntentResponse,
   type RecordEnvelope,
+  type UploadBody,
 } from "@flamingo/protocol";
 import type { FlamingoConnection } from "./connection.ts";
 
@@ -66,57 +71,60 @@ export interface UploadBytesResult {
 }
 
 /**
- * Upload raw bytes as a Flamingo asset: single-step `< 1 MiB`, or 2-phase presigned R2 PUT
- * with SHA-256 verification for larger files.
+ * Upload a file as a Flamingo asset: in one step when `< 1 MiB`, else through an upload intent
+ * (one `PUT`, or in parts with bounded concurrency, retries and an abort on failure; see
+ * `uploadIntentBody`). A `Blob` (e.g. a local file opened with `openAsBlob`) is read part by part,
+ * never into memory as a whole.
  */
-export async function uploadAssetBytes(
+export async function uploadAsset(
   connection: FlamingoConnection,
   databaseId: string,
   input: {
-    bytes: Uint8Array<ArrayBuffer>;
+    body: UploadBody;
     filename: string;
     mimeType?: string;
     fetch?: typeof globalThis.fetch;
   },
 ): Promise<UploadBytesResult> {
-  const fetchFn = input.fetch ?? globalThis.fetch;
   const mimeType = input.mimeType ?? inferMime(input.filename).type;
-  const sha256 = await sha256Hex(input.bytes);
-  const sizeBytes = input.bytes.byteLength;
+  const sha256 = await bodySha256(input.body);
+  const sizeBytes = input.body instanceof Uint8Array ? input.body.byteLength : input.body.size;
 
   if (sizeBytes < MAX_PROXY_ASSET_BYTES) {
+    const bytes = input.body instanceof Uint8Array ? input.body : new Uint8Array(await input.body.arrayBuffer());
     const staged = await connection.call("assets_upload", {
       databaseId,
       filename: input.filename,
       mimeType,
-      contentBase64: Buffer.from(input.bytes).toString("base64"),
+      contentBase64: Buffer.from(bytes).toString("base64"),
     });
     return { assetId: staged.assetId, filename: input.filename, mimeType, sizeBytes, sha256 };
   }
 
-  const intent = await connection.call("assets_upload", {
+  const intent = (await connection.call("assets_upload", {
     databaseId,
     filename: input.filename,
     mimeType,
     sizeBytes,
     sha256,
-  });
+  })) as AssetIntentResponse;
+  await uploadIntentBody(intent, input.body, { filename: input.filename, ...(input.fetch ? { fetch: input.fetch } : {}) });
+  return {
+    assetId: intent.assetId,
+    filename: input.filename,
+    mimeType,
+    sizeBytes,
+    sha256,
+    ...(intent.status === "deduplicated" ? { deduplicated: true } : {}),
+  };
+}
 
-  if ("uploadUrl" in intent && intent.uploadUrl) {
-    const failed = (reason: string) =>
-      new FlamingoError("ASSET_NOT_UPLOADED", `Uploading ${input.filename} to ${new URL(intent.uploadUrl!).host} failed: ${reason}`);
-    const res = await fetchFn(intent.uploadUrl, {
-      method: "PUT",
-      headers: intent.uploadHeaders,
-      body: input.bytes,
-    }).catch((err: unknown) => {
-      throw failed(err instanceof Error ? err.message : String(err));
-    });
-    if (!res.ok) throw failed(`HTTP ${res.status}`);
-    return { assetId: intent.assetId, filename: input.filename, mimeType, sizeBytes, sha256 };
-  }
-
-  return { assetId: intent.assetId, filename: input.filename, mimeType, sizeBytes, sha256, deduplicated: true };
+/** The SHA-256 (hex) of the file's bytes, read as a stream. */
+async function bodySha256(body: UploadBody): Promise<string> {
+  if (body instanceof Uint8Array) return sha256Hex(body);
+  const hash = createHash("sha256");
+  for await (const chunk of body.stream()) hash.update(chunk);
+  return hash.digest("hex");
 }
 
 export interface PutLocalAssetOptions {
@@ -140,15 +148,15 @@ export async function putLocalAsset(
   options: PutLocalAssetOptions,
 ): Promise<PutLocalAssetResult> {
   const fromStdin = options.file === "-";
-  const raw = fromStdin ? await buffer(process.stdin) : await readFile(options.file);
-  const bytes = new Uint8Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)) as Uint8Array<ArrayBuffer>;
+  // A file is read from disk part by part as it uploads; stdin can only be read once, so it is buffered.
+  const body: UploadBody = fromStdin ? new Uint8Array(await buffer(process.stdin)) : await openAsBlob(options.file);
   const filename = options.filename ?? (fromStdin ? "upload.bin" : basename(options.file));
-  if (bytes.byteLength === 0) {
+  if ((body instanceof Uint8Array ? body.byteLength : body.size) === 0) {
     throw new FlamingoError("INVALID_QUERY", `File '${options.file}' is empty; assets must be at least 1 byte.`);
   }
 
-  const uploaded = await uploadAssetBytes(connection, databaseId, {
-    bytes,
+  const uploaded = await uploadAsset(connection, databaseId, {
+    body,
     filename,
     mimeType: options.mimeType,
     fetch: options.fetch,

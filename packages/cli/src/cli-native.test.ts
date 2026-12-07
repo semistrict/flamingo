@@ -6,6 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/client";
 import type { FlamingoBackend } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { sha256Hex } from "@flamingo/core";
+import { createFakeUploadServer } from "@flamingo/protocol/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import type {
   BatchOperation,
@@ -586,6 +587,53 @@ describe("flamingo CLI: assets put & download", () => {
     );
     expect(dl.code).toBe(0);
     expect(await readFile(outPath, "utf8")).toBe("hello flamingo");
+  });
+});
+
+describe("flamingo CLI: assets put of a large file in parts", () => {
+  const PART = 512 * 1024;
+  const bigFile = async () => {
+    const bytes = new Uint8Array(3 * PART + 77);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 11) % 249;
+    const filePath = join(workDir, "big.bin");
+    await writeFile(filePath, bytes);
+    return { bytes, filePath };
+  };
+
+  it("uploads the parts of a multipart intent, retrying one that failed, and returns the asset", async () => {
+    const { bytes, filePath } = await bigFile();
+    const uploads = createFakeUploadServer({ partBytes: PART });
+    uploads.failNext((r) => r.url.endsWith("/1") && r.url.startsWith("/part/"), () => new TypeError("connection reset"));
+    const put = await flamingo(["assets", "put", filePath, "--db", "db_1"], {
+      backend: {
+        assetsUpload: async (_auth, input) => {
+          expect(input).toMatchObject({ filename: "big.bin", sizeBytes: bytes.byteLength, sha256: await sha256Hex(bytes) });
+          return uploads.multipartIntent(input.sizeBytes!, "ast_big");
+        },
+      },
+      fetch: uploads.fetch,
+    });
+    expect(put.code).toBe(0);
+    expect(JSON.parse(put.stdout)).toMatchObject({ assetId: "ast_big", sizeBytes: bytes.byteLength });
+    expect(uploads.files.get("ast_big")).toEqual(bytes);
+    expect(uploads.requests.filter((r) => r === "PUT /part/ast_big/1")).toHaveLength(2);
+  });
+
+  it("aborts the upload when a part is refused, and fails with the server's error", async () => {
+    const { filePath } = await bigFile();
+    const uploads = createFakeUploadServer({ partBytes: PART });
+    uploads.failNext(
+      (r) => r.url.endsWith("/2") && r.url.startsWith("/part/"),
+      () => Response.json({ error: { code: "ENCRYPTION_KEY_ACCESS_DENIED", message: "revoked", details: {}, hint: "check the key" } }, { status: 403 }),
+    );
+    const put = await flamingo(["assets", "put", filePath, "--db", "db_1"], {
+      backend: { assetsUpload: async (_auth, input) => uploads.multipartIntent(input.sizeBytes!, "ast_big") },
+      fetch: uploads.fetch,
+    });
+    expect(put.code).not.toBe(0);
+    expect(put.stderr).toContain("ENCRYPTION_KEY_ACCESS_DENIED");
+    expect(uploads.aborted).toEqual(new Set(["ast_big"]));
+    expect(uploads.files.size).toBe(0);
   });
 });
 

@@ -1,9 +1,11 @@
 import { newHttpBatchRpcSession, type RpcStub } from "capnweb";
 import {
+  errorFromResponse,
   FlamingoError,
-  parseErrorEnvelope,
   toFlamingoError,
+  uploadIntentBody,
   MAX_PROXY_ASSET_BYTES,
+  type UploadBody,
   type FlamingoRpcRootApi,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
@@ -31,7 +33,11 @@ export interface FlamingoTransport {
   withDatabase<T>(fn: (db: DatabaseHandle) => Promise<T>): Promise<T>;
   /** Run calls on the organization capability. */
   withOrg<T>(fn: (org: OrgHandle) => Promise<T>): Promise<T>;
-  uploadAsset(bytes: Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }>;
+  /**
+   * Upload a file (`< 1 MiB` in one request, larger ones as the upload intent says: one request,
+   * or in parts). A `Blob` is read part by part, never as a whole.
+   */
+  uploadAsset(data: UploadBody, filename: string, mimeType: string): Promise<{ $asset: string }>;
   /** Open a live query; returns a function that closes it. */
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void;
   /** Optional persistent cache backing instant live-query hydration + `afterSeq` delta resume. */
@@ -61,16 +67,7 @@ export const normalizeRpcError = toFlamingoError;
 
 /** Throw the canonical error of a failed Flamingo HTTP response. */
 export async function throwHttpError(res: Response): Promise<never> {
-  const text = await res.text();
-  let body: unknown = null;
-  try {
-    body = text ? JSON.parse(text) : null;
-  } catch {
-    // Not JSON: fall through to a generic error.
-  }
-  const e = parseErrorEnvelope(body);
-  if (e) throw FlamingoError.fromBody(e, { status: res.status });
-  throw new FlamingoError("INTERNAL_ERROR", `HTTP ${res.status}: ${text}`, { status: res.status });
+  throw await errorFromResponse(res);
 }
 
 interface ActiveRealtimeSub {
@@ -321,8 +318,9 @@ export class HttpTransport implements FlamingoTransport {
     });
   }
 
-  async uploadAsset(bytes: Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }> {
-    if (bytes.byteLength < MAX_PROXY_ASSET_BYTES) {
+  async uploadAsset(data: UploadBody, filename: string, mimeType: string): Promise<{ $asset: string }> {
+    const sizeBytes = data instanceof Uint8Array ? data.byteLength : data.size;
+    if (sizeBytes < MAX_PROXY_ASSET_BYTES) {
       const headers: Record<string, string> = { "Content-Type": mimeType };
       const token = await this.config.getToken?.();
       if (token) headers.Authorization = `Bearer ${token}`;
@@ -330,26 +328,15 @@ export class HttpTransport implements FlamingoTransport {
       const res = await this.fetchFn(`${this.dbUrl("/assets/upload")}?${new URLSearchParams({ filename })}`, {
         method: "POST",
         headers,
-        body: bytes as unknown as BodyInit,
+        body: data as BodyInit,
       });
       if (!res.ok) await throwHttpError(res);
-      const data = (await res.json()) as { assetId: string };
-      return { $asset: data.assetId };
+      const uploaded = (await res.json()) as { assetId: string };
+      return { $asset: uploaded.assetId };
     }
 
-    const intent = await this.withDatabase((db) =>
-      db.createAssetIntent({ filename, mimeType, sizeBytes: bytes.byteLength }),
-    );
-    if (intent.status === "staging" && intent.uploadUrl) {
-      const putRes = await this.fetchFn(intent.uploadUrl, {
-        method: "PUT",
-        headers: intent.uploadHeaders,
-        body: bytes as unknown as BodyInit,
-      });
-      if (!putRes.ok) {
-        throw new FlamingoError("ASSET_NOT_UPLOADED", `Direct R2 upload failed with HTTP ${putRes.status}.`);
-      }
-    }
+    const intent = await this.withDatabase((db) => db.createAssetIntent({ filename, mimeType, sizeBytes }));
+    await uploadIntentBody(intent, data, { fetch: this.fetchFn, filename });
     return { $asset: intent.assetId };
   }
 

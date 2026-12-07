@@ -83,7 +83,8 @@ export interface SiteSubscription {
 export interface SiteBridgeApi {
   info(): Promise<SiteInfo>;
   database(): SiteDatabaseRpcApi;
-  uploadAsset(bytes: Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }>;
+  /** Upload a file as the viewer (a `Blob` is streamed across, and uploaded in parts when large). */
+  uploadAsset(data: Blob | Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }>;
   subscribe(
     frame: LiveQuerySubscribeFrame,
     onFrame: (frame: LiveQueryServerFrame) => void,

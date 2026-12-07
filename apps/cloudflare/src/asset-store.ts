@@ -35,7 +35,7 @@ export class R2AssetStore implements AssetStore {
   }
 
   async get(ref: StoredObjectRef, options: { range?: Headers } = {}): Promise<StoredObjectRead | null> {
-    const key = ref.encryption ? { ssecKey: keyBuffer(ref) } : {};
+    const key = ssec(ref);
     let obj: R2ObjectBody | null;
     try {
       obj = await this.#bucket.get(ref.objectKey, { ...(options.range?.has("Range") ? { range: options.range } : {}), ...key });
@@ -67,7 +67,7 @@ export class R2AssetStore implements AssetStore {
   }
 
   /** Write the object; `null` when a precondition in `conditions` failed (nothing stored, the body discarded). */
-  async #write(
+  #write(
     ref: StoredObjectRef,
     body: ReadableStream | ArrayBuffer | Uint8Array | string,
     options: { contentType: string; sizeBytes?: number },
@@ -77,30 +77,11 @@ export class R2AssetStore implements AssetStore {
       this.#bucket.put(ref.objectKey, value, {
         ...conditions,
         httpMetadata: { contentType: options.contentType },
-        ...(ref.encryption ? { ssecKey: keyBuffer(ref) } : {}),
+        ...ssec(ref),
       });
     if (!(body instanceof ReadableStream)) return put(body);
     if (options.sizeBytes === undefined) throw new TypeError("Storing a stream needs its sizeBytes.");
-    // R2 needs a stream's length up front; a stream of another length fails the write.
-    const fixed = new FixedLengthStream(options.sizeBytes);
-    const stop = new AbortController();
-    const piped = body.pipeTo(fixed.writable, { signal: stop.signal });
-    // Handled here too, so a failing pipe is never unhandled while the write is awaited.
-    piped.catch(() => undefined);
-    let stored: R2Object | null;
-    try {
-      stored = await put(fixed.readable);
-    } catch (err) {
-      stop.abort();
-      throw err;
-    }
-    if (stored === null) {
-      // Refused before reading it all: drop the rest of the body.
-      stop.abort();
-      return null;
-    }
-    await piped;
-    return stored;
+    return withFixedLength(body, options.sizeBytes, put);
   }
 
   async delete(objectKeys: string[]): Promise<void> {
@@ -118,6 +99,55 @@ export class R2AssetStore implements AssetStore {
   async presignGet(ref: StoredObjectRef, params: { expiresInSeconds?: number } = {}): Promise<{ url: string; expiresAt: string } | null> {
     if (!this.#presigner || ref.encryption) return null;
     return this.#presigner.presignGet({ objectKey: ref.objectKey, ...params });
+  }
+
+  async createMultipartUpload(ref: StoredObjectRef, options: { contentType: string }): Promise<string> {
+    const upload = await this.#bucket.createMultipartUpload(ref.objectKey, {
+      httpMetadata: { contentType: options.contentType },
+      ...ssec(ref),
+    });
+    return upload.uploadId;
+  }
+
+  async uploadPart(
+    ref: StoredObjectRef,
+    uploadId: string,
+    partNumber: number,
+    body: ReadableStream | Uint8Array,
+    sizeBytes: number,
+  ): Promise<{ etag: string } | null> {
+    const upload = this.#bucket.resumeMultipartUpload(ref.objectKey, uploadId);
+    // R2 needs every part's key (the one the upload was created with).
+    const send = (value: ReadableStream | Uint8Array) => upload.uploadPart(partNumber, value, ssec(ref));
+    try {
+      const part = body instanceof ReadableStream ? await withFixedLength(body, sizeBytes, send) : await send(body);
+      return { etag: part.etag };
+    } catch (err) {
+      if (isNoSuchUpload(err)) return null;
+      throw err;
+    }
+  }
+
+  async completeMultipartUpload(
+    ref: StoredObjectRef,
+    uploadId: string,
+    parts: Array<{ partNumber: number; etag: string }>,
+  ): Promise<StoredObjectInfo | null> {
+    try {
+      // R2 takes no key here: the upload was created with it.
+      return info(await this.#bucket.resumeMultipartUpload(ref.objectKey, uploadId).complete(parts));
+    } catch (err) {
+      if (isNoSuchUpload(err)) return null;
+      throw err;
+    }
+  }
+
+  async abortMultipartUpload(objectKey: string, uploadId: string): Promise<void> {
+    try {
+      await this.#bucket.resumeMultipartUpload(objectKey, uploadId).abort();
+    } catch (err) {
+      if (!isNoSuchUpload(err)) throw err;
+    }
   }
 }
 
@@ -137,6 +167,47 @@ export function assetStore(env: Env): R2AssetStore {
 
 function info(obj: R2Object): StoredObjectInfo {
   return { sizeBytes: obj.size, httpEtag: obj.httpEtag, uploaded: obj.uploaded };
+}
+
+/**
+ * Write a stream of exactly `sizeBytes` through `write` (R2 needs a stream's length up front; a
+ * stream of another length fails the write). `write` resolving to `null` (a precondition failed,
+ * nothing stored) drops the rest of the body.
+ */
+async function withFixedLength<T>(
+  body: ReadableStream,
+  sizeBytes: number,
+  write: (fixed: ReadableStream) => Promise<T>,
+): Promise<T> {
+  const fixed = new FixedLengthStream(sizeBytes);
+  const stop = new AbortController();
+  const piped = body.pipeTo(fixed.writable, { signal: stop.signal });
+  // Handled here too, so a failing pipe is never unhandled while the write is awaited.
+  piped.catch(() => undefined);
+  let written: T;
+  try {
+    written = await write(fixed.readable);
+  } catch (err) {
+    stop.abort();
+    throw err;
+  }
+  if (written === null) {
+    // Refused before reading it all: drop the rest of the body.
+    stop.abort();
+    return written;
+  }
+  await piped;
+  return written;
+}
+
+/** The binding's options for an object's customer key (none for an object stored without one). */
+function ssec(ref: StoredObjectRef): { ssecKey?: ArrayBuffer } {
+  return ref.encryption ? { ssecKey: keyBuffer(ref) } : {};
+}
+
+/** R2's error for a multipart upload that does not exist (completed or aborted): its message ends with `(10024)`. */
+function isNoSuchUpload(err: unknown): boolean {
+  return err instanceof Error && /\(10024\)\s*$/.test(err.message);
 }
 
 /** R2's error for a range it cannot satisfy: its message ends with `(10039)`. */

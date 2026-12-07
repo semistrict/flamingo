@@ -164,8 +164,8 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
     return server.root().site({ orgId: config.orgId, databaseId: config.databaseId }) as unknown as SiteDatabaseRpcApi;
   }
 
-  uploadAsset(bytes: Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }> {
-    return guard(() => http.uploadAsset(bytes, filename, mimeType));
+  uploadAsset(data: Blob | Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }> {
+    return guard(() => http.uploadAsset(data, filename, mimeType));
   }
 
   async subscribe(

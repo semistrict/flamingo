@@ -14,3 +14,4 @@ export * from "./extensions.ts";
 export * from "./scopes.ts";
 export * from "./logs.ts";
 export * from "./encryption.ts";
+export * from "./asset-upload.ts";

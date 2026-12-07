@@ -9,6 +9,7 @@ import {
   type SiteBridgeApi,
   type SiteInfo,
   type SiteViewer,
+  type UploadBody,
 } from "@flamingo/protocol";
 import { FlamingoClient } from "./client.ts";
 import type { FlamingoCacheStorage } from "./cache.ts";
@@ -86,9 +87,10 @@ export class BridgeTransport implements FlamingoTransport {
     );
   }
 
-  async uploadAsset(bytes: Uint8Array, filename: string, mimeType: string): Promise<{ $asset: string }> {
+  async uploadAsset(data: UploadBody, filename: string, mimeType: string): Promise<{ $asset: string }> {
     try {
-      return await this.bridge.uploadAsset(bytes, filename, mimeType);
+      // A Blob crosses the MessagePort as a stream; the shell uploads it (in parts when large).
+      return await this.bridge.uploadAsset(data, filename, mimeType);
     } catch (err) {
       throw normalizeRpcError(err);
     }
