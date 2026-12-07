@@ -4,6 +4,7 @@ import {
   doNames,
   FLAMINGO_MCP_SCOPES,
   FlamingoError,
+  toFlamingoError,
   MAX_PROXY_ASSET_BYTES,
   OrgThemeInputSchema,
   resolveOrgTheme,
@@ -266,6 +267,7 @@ export async function handleWorkerApiRequest(
     }
     const superadminDbsMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases$/.exec(url.pathname);
     const superadminSqlMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/sql$/.exec(url.pathname);
+    const superadminRewriteMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/rewrite-plaintext$/.exec(url.pathname);
     if (url.pathname === "/v1/superadmin/me" && request.method === "GET") {
       const { userId } = await requireSuperadmin(request, env, url.origin);
       return Response.json(
@@ -273,11 +275,79 @@ export async function handleWorkerApiRequest(
         { headers: { "Cache-Control": "no-store" } },
       );
     }
+    if (url.pathname === "/v1/superadmin/databases" && request.method === "GET") {
+      await requireSuperadmin(request, env, url.origin);
+      const extraOrgIds = (url.searchParams.get("orgIds") ?? "")
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean);
+      const bouncerOrgs = extraOrgIds.length > 0 && url.searchParams.get("onlyOrgIds") === "true"
+        ? []
+        : await listAllBouncerOrgs(env, url.origin);
+      const seen = new Set<string>();
+      const targets: Array<{ orgId: string; bouncerOrgId: string | null; name: string | null; slug: string | null }> = [];
+      for (const org of bouncerOrgs) {
+        if (seen.has(org.flamingoOrgId)) continue;
+        seen.add(org.flamingoOrgId);
+        targets.push({ orgId: org.flamingoOrgId, bouncerOrgId: org.id, name: org.name, slug: org.slug });
+      }
+      for (const orgId of extraOrgIds) {
+        if (seen.has(orgId)) continue;
+        seen.add(orgId);
+        targets.push({ orgId, bouncerOrgId: null, name: null, slug: null });
+      }
+      const orgs: Array<{
+        orgId: string;
+        bouncerOrgId: string | null;
+        name: string | null;
+        slug: string | null;
+        databases: OrgOverview["databases"];
+        error?: string;
+      }> = [];
+      const databases: Array<
+        OrgOverview["databases"][number] & { orgId: string; orgName: string | null; bouncerOrgId: string | null }
+      > = [];
+      for (let i = 0; i < targets.length; i += 10) {
+        const chunk = targets.slice(i, i + 10);
+        const settled = await Promise.all(
+          chunk.map(async (target) => {
+            try {
+              const overview = (await env.ORG_DO.getByName(doNames.org(target.orgId)).getOverview()) as OrgOverview;
+              return { ...target, name: target.name ?? overview.name, databases: overview.databases };
+            } catch (err) {
+              const fe = toFlamingoError(err);
+              if (fe.code === "NOT_FOUND") {
+                return { ...target, databases: [] as OrgOverview["databases"] };
+              }
+              return { ...target, databases: [] as OrgOverview["databases"], error: fe.message };
+            }
+          }),
+        );
+        for (const entry of settled) {
+          orgs.push(entry);
+          for (const db of entry.databases) {
+            databases.push({ ...db, orgId: entry.orgId, orgName: entry.name, bouncerOrgId: entry.bouncerOrgId });
+          }
+        }
+      }
+      return Response.json({ orgs, databases }, { headers: { "Cache-Control": "no-store" } });
+    }
     if (superadminDbsMatch && request.method === "GET") {
       await requireSuperadmin(request, env, url.origin);
       const orgId = decodeURIComponent(superadminDbsMatch[1]!);
       const { databases } = (await env.ORG_DO.getByName(doNames.org(orgId)).getOverview()) as OrgOverview;
       return Response.json({ orgId, databases }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (superadminRewriteMatch && request.method === "POST") {
+      await requireSuperadmin(request, env, url.origin);
+      const orgId = decodeURIComponent(superadminRewriteMatch[1]!);
+      const databaseId = decodeURIComponent(superadminRewriteMatch[2]!);
+      const body = (await request.json().catch(() => ({}))) as { maxRows?: number; maxIndexBatches?: number };
+      const result = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).superadminRewritePlaintext({
+        ...(typeof body?.maxRows === "number" ? { maxRows: body.maxRows } : {}),
+        ...(typeof body?.maxIndexBatches === "number" ? { maxIndexBatches: body.maxIndexBatches } : {}),
+      });
+      return Response.json({ orgId, databaseId, ...result }, { headers: { "Cache-Control": "no-store" } });
     }
     if (superadminSqlMatch && request.method === "POST") {
       await requireSuperadmin(request, env, url.origin);

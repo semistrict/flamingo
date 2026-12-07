@@ -615,6 +615,90 @@ describe("file encryption", () => {
     await expectUnreadableWithoutItsKey(stored.asset.object_key);
   });
 
+  it("superadminRewritePlaintext decrypts legacy sealed SQLite rows and checkpoint parts while keeping R2 assets encrypted", async () => {
+    const { createCipheriv, randomBytes } = await import("node:crypto");
+    const org = await setupOrg("rewrite-plaintext");
+    const { databaseId, dbStub } = await org.createDatabase("rewrite");
+    const assetId = await proxyUpload(org, databaseId, "sealed-name.txt", "text/plain", `asset ${CANARY}`);
+    await dbStub.rulesApply(org.owner, {
+      rules: "match /{doc=**} { allow read, write: if true; }",
+      indexedFields: [{ match: "notes/{id}", fields: ["tag"] }],
+    });
+    await dbStub.createRecord(org.owner, "notes", { tag: "alpha", body: "legacy secret", file: { $asset: assetId } }, { id: "n1" });
+    const cp = await dbStub.createCheckpoint(org.owner, "cp-label");
+
+    // Rewrite stored SQLite rows into legacy v1 AES-256-GCM BLOB envelopes and mark indexes stale.
+    await runInDurableObject(dbStub, async (instance, state) => {
+      const keyring = (instance as unknown as { keyring: import("../src/dos/database-keyring.ts").DatabaseKeyring }).keyring;
+      const key = await keyring.ensureReady();
+      const subkey = key.subkeyBytes("records");
+      const sealLegacy = (location: string, plaintext: string): ArrayBuffer => {
+        const id = enc.encode(key.keyId);
+        const head = new Uint8Array(2 + id.byteLength);
+        head[0] = 1;
+        head[1] = id.byteLength;
+        head.set(id, 2);
+        const loc = enc.encode(location);
+        const aad = new Uint8Array(head.byteLength + loc.byteLength);
+        aad.set(head);
+        aad.set(loc, head.byteLength);
+        const nonce = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", subkey, nonce, { authTagLength: 16 });
+        cipher.setAAD(aad);
+        const body = cipher.update(enc.encode(plaintext));
+        const final = cipher.final();
+        const tag = cipher.getAuthTag();
+        const out = new Uint8Array(head.byteLength + 12 + body.byteLength + final.byteLength + 16);
+        let at = 0;
+        for (const p of [head, nonce, body, final, tag]) {
+          out.set(p, at);
+          at += p.byteLength;
+        }
+        return out.buffer;
+      };
+      const sql = state.storage.sql;
+      const rec = sql.exec<{ data_json: string }>("SELECT data_json FROM _records WHERE path = 'notes/n1'").one().data_json;
+      sql.exec("UPDATE _records SET data_json = ? WHERE path = 'notes/n1'", sealLegacy("_records\u0000data_json\u0000notes/n1", rec));
+      sql.exec("UPDATE _assets SET filename = ? WHERE id = ?", sealLegacy(`_assets\u0000filename\u0000${assetId}`, "sealed-name.txt"), assetId);
+      const part0 = sql.exec<{ data: string }>("SELECT data FROM _checkpoint_parts WHERE checkpoint_id = ? AND part = 0", cp.checkpointId).one().data;
+      sql.exec(
+        "UPDATE _checkpoint_parts SET data = ? WHERE checkpoint_id = ? AND part = 0",
+        sealLegacy(`_checkpoint_parts\u0000data\u0000${cp.checkpointId}\u00000`, part0),
+        cp.checkpointId,
+      );
+      sql.exec("DELETE FROM _index_entries");
+      sql.exec("INSERT OR REPLACE INTO _meta (k, v) VALUES ('index_format', ?)", `3:hmac:${key.keyId}`);
+    });
+
+    const first = await dbStub.superadminRewritePlaintext();
+    expect(first).toMatchObject({ done: true, rewrittenRows: 2, rewrittenCheckpoints: 1, indexesCurrent: true });
+    expect(first.reindexedBatches).toBeGreaterThanOrEqual(1);
+
+    const after = await runInDurableObject(dbStub, (_i, state) => ({
+      record: state.storage.sql.exec<{ data_json: SqlStorageValue }>("SELECT data_json FROM _records WHERE path = 'notes/n1'").one().data_json,
+      filename: state.storage.sql.exec<{ filename: SqlStorageValue }>("SELECT filename FROM _assets WHERE id = ?", assetId).one().filename,
+      part: state.storage.sql.exec<{ data: SqlStorageValue }>("SELECT data FROM _checkpoint_parts WHERE checkpoint_id = ? AND part = 0", cp.checkpointId).one().data,
+      index: state.storage.sql.exec<{ val_type: number; val_text: string | null }>("SELECT val_type, val_text FROM _index_entries WHERE record_path = 'notes/n1'").one(),
+      objectKey: state.storage.sql.exec<{ object_key: string }>("SELECT object_key FROM _assets WHERE id = ?", assetId).one().object_key,
+    }));
+    expect(typeof after.record).toBe("string");
+    expect(JSON.parse(after.record as string)).toMatchObject({ tag: "alpha", body: "legacy secret" });
+    expect(after.filename).toBe("sealed-name.txt");
+    expect(typeof after.part).toBe("string");
+    expect(after.index).toEqual({ val_type: 2, val_text: "alpha" });
+    await expectUnreadableWithoutItsKey(after.objectKey);
+    expect((await download(await downloadUrl(dbStub, org.owner, "notes/n1", "file"))).text).toBe(`asset ${CANARY}`);
+
+    // Second call is an idempotent no-op.
+    expect(await dbStub.superadminRewritePlaintext()).toEqual({
+      done: true,
+      rewrittenRows: 0,
+      rewrittenCheckpoints: 0,
+      reindexedBatches: 0,
+      indexesCurrent: true,
+    });
+  });
+
   it("garbage-collects encrypted orphans and expired uploads", async () => {
     const org = await setupOrg("gc");
     const { databaseId, dbStub } = await org.createDatabase("gc");

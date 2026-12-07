@@ -171,7 +171,7 @@ import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-
 import { addMissingColumns } from "./sql-schema.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
-import { DataCodec, type ColumnCodec } from "./data-codec.ts";
+import { DataCodec, STORED_TABLES, type ColumnCodec } from "./data-codec.ts";
 import {
   DatabaseObjects,
   OBJECT_COLUMN_MIGRATIONS,
@@ -1983,6 +1983,102 @@ export class DatabaseDO extends FlamingoDurableObject {
     // Rules and their compiled form may have changed underneath the cache.
     this.cachedRules = null;
     return { results };
+  }
+
+  /**
+   * Superadmin maintenance: decrypt any legacy sealed SQLite BLOB rows (records, change log,
+   * checkpoints/parts, logs, audit log, etc.) back to plain text, and rebuild stale indexes/vectors
+   * in plain format. Leaves R2 assets, `$secret`s, OAuth tokens, and `_keys` untouched.
+   * Safe to call repeatedly until `done` is `true`.
+   */
+  async superadminRewritePlaintext(options?: {
+    maxRows?: number;
+    maxIndexBatches?: number;
+  }): Promise<{
+    done: boolean;
+    rewrittenRows: number;
+    rewrittenCheckpoints: number;
+    reindexedBatches: number;
+    indexesCurrent: boolean;
+  }> {
+    this.getMetaOrThrow();
+    const maxRows = Math.max(1, Math.min(2000, Math.floor(options?.maxRows ?? 500)));
+    const maxIndexBatches = Math.max(1, Math.min(50, Math.floor(options?.maxIndexBatches ?? 10)));
+    let rewrittenRows = 0;
+    let rewrittenCheckpoints = 0;
+    let moreRows = false;
+
+    this.ctx.storage.transactionSync(() => {
+      for (const { table, rowKey, columns } of STORED_TABLES) {
+        if (table === "_checkpoint_parts") continue;
+        if (rewrittenRows >= maxRows) {
+          moreRows = true;
+          break;
+        }
+        const blobPredicate = columns.map((c) => `typeof(${c}) = 'blob'`).join(" OR ");
+        const limit = maxRows - rewrittenRows + 1;
+        const rows = this.ctx.storage.sql
+          .exec<Record<string, SqlStorageValue>>(
+            `SELECT rowid AS _rowid, ${[...rowKey, ...columns].join(", ")} FROM ${table} WHERE ${blobPredicate} ORDER BY rowid LIMIT ?`,
+            limit,
+          )
+          .toArray();
+        if (rows.length > maxRows - rewrittenRows) {
+          moreRows = true;
+          rows.pop();
+        }
+        for (const row of rows) {
+          const key = rowKey.map((c) => row[c] as string | number);
+          const blobCols = columns.filter((c) => row[c] instanceof ArrayBuffer);
+          if (blobCols.length === 0) continue;
+          const decoded = blobCols.map((c) => this.codec.column(table, c).decodeText(key, row[c]));
+          this.ctx.storage.sql.exec(
+            `UPDATE ${table} SET ${blobCols.map((c) => `${c} = ?`).join(", ")} WHERE rowid = ?`,
+            ...decoded,
+            row._rowid!,
+          );
+          rewrittenRows++;
+        }
+      }
+
+      if (!moreRows) {
+        const blobCheckpoints = this.ctx.storage.sql
+          .exec<{ checkpoint_id: string }>(
+            "SELECT DISTINCT checkpoint_id FROM _checkpoint_parts WHERE typeof(data) = 'blob' LIMIT 11",
+          )
+          .toArray();
+        if (blobCheckpoints.length > 10) {
+          moreRows = true;
+          blobCheckpoints.pop();
+        }
+        for (const { checkpoint_id } of blobCheckpoints) {
+          const snapshot = this.checkpointParts.readSync<CheckpointSnapshot>(checkpoint_id);
+          if (snapshot !== null) {
+            this.ctx.storage.sql.exec("DELETE FROM _checkpoint_parts WHERE checkpoint_id = ?", checkpoint_id);
+            this.checkpointParts.writeSync(checkpoint_id, snapshot);
+            rewrittenCheckpoints++;
+          }
+        }
+      }
+    });
+
+    let reindexedBatches = 0;
+    let indexesCurrent = this.indexes.currentSync();
+    if (!moreRows && !indexesCurrent) {
+      for (let i = 0; i < maxIndexBatches && !indexesCurrent; i++) {
+        indexesCurrent = this.indexes.rebuildBatchSync();
+        reindexedBatches++;
+      }
+      if (!indexesCurrent) this.scheduleTaskSync("reindex", Date.now());
+    }
+
+    return {
+      done: !moreRows && indexesCurrent,
+      rewrittenRows,
+      rewrittenCheckpoints,
+      reindexedBatches,
+      indexesCurrent,
+    };
   }
 
   async rulesGet(auth: AuthContext): Promise<ActiveRulesBundle> {
