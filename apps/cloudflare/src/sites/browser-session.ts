@@ -1093,10 +1093,9 @@ export class PreviewBrowserService {
     try {
       ({ binding, isExternalCdp } = resolveBrowserBinding(this.env));
     } catch {
-      await memberStub(this.env, auth).requeuePreviewDisposals([...handles]).catch(() => {});
       return;
     }
-    const failed: PreviewBrowserDisposableHandle[] = [];
+    const acked: string[] = [];
     for (const handle of handles) {
       let browser: Browser | undefined;
       try {
@@ -1126,15 +1125,16 @@ export class PreviewBrowserService {
           }
           browser = undefined;
         }
+        acked.push(handle.sessionId);
       } catch (err) {
         await disconnectBrowser(browser);
-        if (!isPermanentSessionGoneError(err)) {
-          failed.push(handle);
+        if (isPermanentSessionGoneError(err)) {
+          acked.push(handle.sessionId);
         }
       }
     }
-    if (failed.length > 0) {
-      await memberStub(this.env, auth).requeuePreviewDisposals(failed).catch(() => {});
+    if (acked.length > 0) {
+      await memberStub(this.env, auth).ackPreviewDisposals(acked).catch(() => {});
     }
   }
 
@@ -1268,7 +1268,9 @@ export class PreviewBrowserService {
         });
       } catch (err) {
         if (isPermanentSessionGoneError(err)) {
-          await member.deletePreviewSession(state.sessionId).catch(() => {});
+          await member
+            .deletePreviewSession(state.sessionId, { leaseId, expectedVersion: state.version })
+            .catch(() => {});
           leaseHeld = false;
           throw new FlamingoError(
             "NOT_FOUND",
@@ -1284,13 +1286,17 @@ export class PreviewBrowserService {
         ({ page } = await resolveTabContextAndPage(browser, state, tab));
       } catch (err) {
         if (isPermanentSessionGoneError(err)) {
-          await member.deletePreviewSession(state.sessionId).catch(() => {});
+          await member
+            .deletePreviewSession(state.sessionId, { leaseId, expectedVersion: state.version })
+            .catch(() => {});
           leaseHeld = false;
         }
         throw err;
       }
       if (!page) {
-        await member.deletePreviewSession(state.sessionId).catch(() => {});
+        await member
+          .deletePreviewSession(state.sessionId, { leaseId, expectedVersion: state.version })
+          .catch(() => {});
         leaseHeld = false;
         throw new FlamingoError("NOT_FOUND", "Active preview browser tab was closed.", {
           hint: "Call browser_navigate to open a new preview tab.",
@@ -1415,7 +1421,9 @@ export class PreviewBrowserService {
           // Permanently gone remote session — cleanly spin up a fresh one.
           await disconnectBrowser(browser);
           browser = undefined;
-          await member.deletePreviewSession(state.sessionId).catch(() => {});
+          await member
+            .deletePreviewSession(state.sessionId, { leaseId, expectedVersion: state.version })
+            .catch(() => {});
           leaseHeld = false;
           state = null;
         }
@@ -2620,7 +2628,7 @@ export class PreviewBrowserService {
         }
       }
 
-      await member.deletePreviewSession(state.sessionId);
+      await member.deletePreviewSession(state.sessionId, { leaseId, expectedVersion: state.version });
       leaseHeld = false;
     } finally {
       if (leaseHeld) {

@@ -52,6 +52,7 @@ function createFakeStatefulConnector(opts?: {
   const acquiredAllowedDomains: Array<string[] | undefined> = [];
   let nextReconnectError: Error | null = opts?.nextReconnectError ?? null;
   let nextCloseError: Error | null = null;
+  let nextCloseErrorCount = 0;
   let nextTargetId = 1;
   let nextContextId = 1;
   let acquireCount = 0;
@@ -470,9 +471,10 @@ function createFakeStatefulConnector(opts?: {
         disconnectCount += 1;
       },
       close: async () => {
-        if (nextCloseError) {
+        if (nextCloseError && nextCloseErrorCount > 0) {
           const err = nextCloseError;
-          nextCloseError = null;
+          nextCloseErrorCount -= 1;
+          if (nextCloseErrorCount === 0) nextCloseError = null;
           throw err;
         }
         browserCloseCount += 1;
@@ -504,8 +506,9 @@ function createFakeStatefulConnector(opts?: {
     setNextReconnectError: (err: Error | null) => {
       nextReconnectError = err;
     },
-    setNextCloseError: (err: Error | null) => {
+    setNextCloseError: (err: Error | null, count = 1) => {
       nextCloseError = err;
+      nextCloseErrorCount = err ? count : 0;
     },
     state: () => ({
       actions,
@@ -1200,7 +1203,7 @@ describe("Playwright-MCP preview browser tools", () => {
     const lease2 = await member.acquirePreviewSessionLease(nav.sessionId, "lease_b", 10_000);
     expect(lease2.acquired).toBe(false);
     await member.releasePreviewSessionLease(nav.sessionId, "lease_a");
-    // Stale lease_a write AFTER release must fail with VERSION_CONFLICT!
+    // Stale lease_a write OR delete AFTER release must fail with VERSION_CONFLICT (#5203, #5228)!
     await expect(
       (async () => {
         try {
@@ -1210,6 +1213,16 @@ describe("Playwright-MCP preview browser tools", () => {
         }
       })(),
     ).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    await expect(
+      (async () => {
+        try {
+          return await member.deletePreviewSession(nav.sessionId, { leaseId: "lease_a", expectedVersion: lease1State.version });
+        } catch (err) {
+          throw toFlamingoError(err);
+        }
+      })(),
+    ).rejects.toMatchObject({ code: "VERSION_CONFLICT" });
+    expect(await member.getPreviewSession(nav.sessionId)).not.toBeNull();
     const lease3 = await member.acquirePreviewSessionLease(nav.sessionId, "lease_b", 10_000);
     expect(lease3.acquired).toBe(true);
     await member.releasePreviewSessionLease(nav.sessionId, "lease_b");
@@ -1225,7 +1238,8 @@ describe("Playwright-MCP preview browser tools", () => {
       1024 * 1024,
     );
 
-    // 6c. Read-side expiry pruning retains pending disposal handles (#5207) and next lease drains them
+    // 6c. Read-side expiry pruning retains pending disposal handles (#5207, #5229):
+    // peek-then-ack keeps the handle persisted on transient failure and only clears it after close succeeds!
     const expiredSession = {
       ...structuredClone(afterBigDrafts!),
       sessionId: "ses_expired_test",
@@ -1235,7 +1249,11 @@ describe("Playwright-MCP preview browser tools", () => {
     expect(await member.getPreviewSession("ses_expired_test")).toBeNull();
     const pendingDisposals = await member.listPendingPreviewDisposals();
     expect(pendingDisposals.map((h) => h.sessionId)).toContain("ses_expired_test");
-    // Next active operation drains and disposes the queued handle
+    // Transient disposal failures across acquire + save leave handle unacked in MemberDO
+    fake.setNextCloseError(new Error("HTTP 503 transient cleanup failure"), 2);
+    await service.snapshot(ownerAuth, { sessionId: nav.sessionId });
+    expect((await member.listPendingPreviewDisposals()).map((h) => h.sessionId)).toContain("ses_expired_test");
+    // Subsequent turn succeeds and acks the handle
     await service.snapshot(ownerAuth, { sessionId: nav.sessionId });
     expect(await member.listPendingPreviewDisposals()).toEqual([]);
 

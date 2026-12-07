@@ -316,15 +316,12 @@ export class MemberDO extends DurableObject<Env> {
     }
   }
 
-  private drainPendingDisposalsSync(): PreviewBrowserDisposableHandle[] {
+  private peekPendingDisposalsSync(): PreviewBrowserDisposableHandle[] {
     const rows = this.ctx.storage.sql
       .exec<{ handle_json: string }>(
         "SELECT handle_json FROM _preview_browser_pending_disposals ORDER BY created_at ASC",
       )
       .toArray();
-    if (rows.length > 0) {
-      this.ctx.storage.sql.exec("DELETE FROM _preview_browser_pending_disposals");
-    }
     return rows.map((r) => JSON.parse(r.handle_json) as PreviewBrowserDisposableHandle);
   }
 
@@ -343,23 +340,17 @@ export class MemberDO extends DurableObject<Env> {
     this.enqueuePendingDisposalsSync(evicted, now);
   }
 
-  async requeuePreviewDisposals(handles: PreviewBrowserDisposableHandle[]): Promise<void> {
-    if (handles.length === 0) return;
-    const now = Date.now();
+  async ackPreviewDisposals(sessionIds: string[]): Promise<void> {
+    if (sessionIds.length === 0) return;
     this.ctx.storage.transactionSync(() => {
-      this.enqueuePendingDisposalsSync(handles, now);
+      for (const id of sessionIds) {
+        this.ctx.storage.sql.exec("DELETE FROM _preview_browser_pending_disposals WHERE session_id = ?", id);
+      }
     });
   }
 
   async listPendingPreviewDisposals(): Promise<PreviewBrowserDisposableHandle[]> {
-    return this.ctx.storage.transactionSync(() =>
-      this.ctx.storage.sql
-        .exec<{ handle_json: string }>(
-          "SELECT handle_json FROM _preview_browser_pending_disposals ORDER BY created_at ASC",
-        )
-        .toArray()
-        .map((r) => JSON.parse(r.handle_json) as PreviewBrowserDisposableHandle),
-    );
+    return this.ctx.storage.transactionSync(() => this.peekPendingDisposalsSync());
   }
 
   private validatePreviewSessionBounds(state: PreviewBrowserSessionState): string[] {
@@ -437,7 +428,7 @@ export class MemberDO extends DurableObject<Env> {
     const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
       this.pruneExpiredPreviewSessionsSync(now);
-      const evicted = this.drainPendingDisposalsSync();
+      const evicted = this.peekPendingDisposalsSync();
       const row = sessionId
         ? this.ctx.storage.sql
             .exec<{
@@ -579,20 +570,39 @@ export class MemberDO extends DurableObject<Env> {
         this.deletePreviewSessionSync(stale.session_id);
       }
       this.enqueuePendingDisposalsSync(lruEvicted, now);
-      const evicted = this.drainPendingDisposalsSync();
+      const evicted = this.peekPendingDisposalsSync();
       return { evicted };
     });
   }
 
-  async deletePreviewSession(sessionId: string): Promise<boolean> {
+  async deletePreviewSession(
+    sessionId: string,
+    opts?: { leaseId?: string; expectedVersion?: number },
+  ): Promise<boolean> {
+    const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
       const existing = this.ctx.storage.sql
-        .exec<{ session_id: string }>(
-          "SELECT session_id FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
+        .exec<{ session_id: string; lease_id: string | null; lease_expires_at: number | null; version: number }>(
+          "SELECT session_id, lease_id, lease_expires_at, version FROM _preview_browser_sessions WHERE session_id = ? LIMIT 1",
           sessionId,
         )
         .toArray()[0];
       if (!existing) return false;
+      if (opts?.leaseId) {
+        const leaseMatches =
+          existing.lease_id === opts.leaseId &&
+          existing.lease_expires_at !== null &&
+          existing.lease_expires_at > now;
+        const versionMatches =
+          opts.expectedVersion === undefined || existing.version === opts.expectedVersion;
+        if (!leaseMatches || !versionMatches) {
+          throw new FlamingoError(
+            "VERSION_CONFLICT",
+            `Preview browser session '${sessionId}' lease expired or was updated before deletion.`,
+            { retryable: true, hint: "Retry closing the preview session against its latest state." },
+          );
+        }
+      }
       this.deletePreviewSessionSync(sessionId);
       return true;
     });
