@@ -35,18 +35,21 @@ export function CopyableId({
 
   async function handleCopy(e: MouseEvent<HTMLButtonElement>) {
     e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      toastManager.add({
-        title: label ? `Copied ${label}` : "Copied to clipboard",
-        type: "success",
-      });
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => setCopied(false), 1600);
-    } catch {
+    const copiedToClipboard = await navigator.clipboard.writeText(value).then(
+      () => true,
+      () => false,
+    );
+    if (!copiedToClipboard) {
       toastManager.add({ title: "Clipboard copy failed", type: "error" });
+      return;
     }
+    setCopied(true);
+    toastManager.add({
+      title: label ? `Copied ${label}` : "Copied to clipboard",
+      type: "success",
+    });
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 1600);
   }
 
   const copyPrompt = label ? `Copy ${label}` : "Copy";

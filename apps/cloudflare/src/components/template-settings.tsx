@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { CopyableId } from "@/components/copyable-id";
+import { whilePending } from "@/lib/pending.ts";
 
 interface TemplateSettingsProps {
   databaseId: string;
@@ -35,26 +36,26 @@ export function TemplateSettings({ databaseId, databaseName, totalRecords, custo
   const templateRef = template ? `${template.orgId}/${template.databaseId}` : null;
 
   async function save(next: { title: string; description: string } | null) {
-    setSaving(next ? "save" : "remove");
     setError(null);
-    try {
-      const res = await saveTemplateFn({ data: { databaseId, template: next } });
-      if (!res.ok) {
-        setError(res.error);
-        return;
-      }
-      setTemplate(res.template);
-      if (res.template) {
-        setTitle(res.template.title);
-        setDescription(res.template.description);
-      }
-      toastManager.add({
-        title: !next ? "Stopped sharing as a template" : template ? "Template updated" : "Shared as a template",
-        type: "success",
-      });
-    } finally {
-      setSaving(null);
-    }
+    await whilePending(
+      (on) => setSaving(on ? (next ? "save" : "remove") : null),
+      async () => {
+        const res = await saveTemplateFn({ data: { databaseId, template: next } });
+        if (!res.ok) {
+          setError(res.error);
+          return;
+        }
+        setTemplate(res.template);
+        if (res.template) {
+          setTitle(res.template.title);
+          setDescription(res.template.description);
+        }
+        toastManager.add({
+          title: !next ? "Stopped sharing as a template" : template ? "Template updated" : "Shared as a template",
+          type: "success",
+        });
+      },
+    );
   }
 
   function handleSubmit(e: FormEvent) {

@@ -38,6 +38,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { toastManager } from "@/components/ui/toast";
+import { errorMessage, whilePending } from "@/lib/pending.ts";
 
 interface SuperadminOrgItem {
   id: string;
@@ -120,9 +121,8 @@ export function SuperadminOrgsCard() {
   const [membersError, setMembersError] = useState<string | null>(null);
 
   async function loadOrgs() {
-    setLoading(true);
     setLoadError(null);
-    try {
+    await whilePending(setLoading, async () => {
       const res = await fetch("/v1/superadmin/bouncer/orgs");
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -130,11 +130,7 @@ export function SuperadminOrgsCard() {
         return;
       }
       setOrgs((data as { orgs: SuperadminOrgItem[] }).orgs ?? []);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load organizations.");
-    } finally {
-      setLoading(false);
-    }
+    }).catch((err) => setLoadError(errorMessage(err, "Failed to load organizations.")));
   }
 
   useEffect(() => {
@@ -152,8 +148,7 @@ export function SuperadminOrgsCard() {
     setMembersOrg(org);
     setMembers([]);
     setMembersError(null);
-    setLoadingMembers(true);
-    try {
+    await whilePending(setLoadingMembers, async () => {
       const res = await fetch(
         `/v1/superadmin/bouncer/orgs/${encodeURIComponent(org.id)}/members`,
       );
@@ -163,19 +158,14 @@ export function SuperadminOrgsCard() {
         return;
       }
       setMembers((data as { members: SuperadminMemberItem[] }).members ?? []);
-    } catch (err) {
-      setMembersError(err instanceof Error ? err.message : "Failed to load members.");
-    } finally {
-      setLoadingMembers(false);
-    }
+    }).catch((err) => setMembersError(errorMessage(err, "Failed to load members.")));
   }
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
     const name = createName.trim();
     if (!name || creating) return;
-    setCreating(true);
-    try {
+    await whilePending(setCreating, async () => {
       const domains = parseDomainsCsv(createDomains);
       const res = await fetch("/v1/superadmin/bouncer/orgs", {
         method: "POST",
@@ -207,9 +197,7 @@ export function SuperadminOrgsCard() {
             : undefined,
         type: "success",
       });
-    } finally {
-      setCreating(false);
-    }
+    });
   }
 
   async function handleSaveEdit(e: FormEvent) {
@@ -217,8 +205,7 @@ export function SuperadminOrgsCard() {
     if (!editTarget || saving) return;
     const name = editName.trim();
     if (!name) return;
-    setSaving(true);
-    try {
+    await whilePending(setSaving, async () => {
       const domains = parseDomainsCsv(editDomains);
       const preserveHiddenAutoDomain =
         editTarget.auto_domain_org && editTarget.domains.length === 0 && domains.length === 0;
@@ -260,15 +247,12 @@ export function SuperadminOrgsCard() {
             : "Domain auto-join settings saved.",
         type: "success",
       });
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   async function handleConfirmDelete() {
     if (!deleteTarget || deleting) return;
-    setDeleting(true);
-    try {
+    await whilePending(setDeleting, async () => {
       const res = await fetch(
         `/v1/superadmin/bouncer/orgs/${encodeURIComponent(deleteTarget.id)}`,
         { method: "DELETE" },
@@ -288,9 +272,7 @@ export function SuperadminOrgsCard() {
         type: "success",
       });
       setDeleteTarget(null);
-    } finally {
-      setDeleting(false);
-    }
+    });
   }
 
   return (

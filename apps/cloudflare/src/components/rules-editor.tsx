@@ -1,7 +1,6 @@
 import {
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -47,6 +46,7 @@ import {
   runInspectorAudit,
   testInspectorRules,
 } from "@/server/inspector-fns.ts";
+import { whilePending } from "@/lib/pending.ts";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -146,17 +146,14 @@ export function RulesEditor({ databaseId, initialRules, onPublished }: RulesEdit
   }
 
   const analyzedSource = useDebouncedValue(source, ANALYSIS_DEBOUNCE_MS);
-  const analysis = useMemo(() => analyzeRules(analyzedSource), [analyzedSource]);
+  const analysis = analyzeRules(analyzedSource);
   const analyzing = analyzedSource !== source;
   const dirty = source !== published.rules;
   const failure = publishFailure?.source === source ? publishFailure : null;
   const diagnostics = failure?.diagnostics.length ? failure.diagnostics : analysis.diagnostics;
   const canPublish = dirty && !analyzing && analysis.diagnostics.length === 0 && !publishing;
 
-  const errorLines = useMemo(
-    () => new Set(diagnostics.flatMap((d) => (d.line === undefined ? [] : [d.line]))),
-    [diagnostics],
-  );
+  const errorLines = new Set(diagnostics.flatMap((d) => (d.line === undefined ? [] : [d.line])));
 
   const jumpTo: JumpToLine = (line, column) => {
     setView("source");
@@ -166,8 +163,7 @@ export function RulesEditor({ databaseId, initialRules, onPublished }: RulesEdit
   async function handlePublish() {
     if (!canPublish) return;
     const submitted = source;
-    setPublishing(true);
-    try {
+    await whilePending(setPublishing, async () => {
       const res = await applyRulesFn({ data: { databaseId, rules: submitted } });
       if (!res.ok) {
         setPublishFailure({ source: submitted, error: res.error, diagnostics: res.diagnostics });
@@ -179,9 +175,7 @@ export function RulesEditor({ databaseId, initialRules, onPublished }: RulesEdit
       setSource((current) => (current === submitted ? res.rules.rules : current));
       toastManager.add({ title: `Published rules (v${res.rules.version})`, type: "success" });
       await onPublished();
-    } finally {
-      setPublishing(false);
-    }
+    });
   }
 
   return (
@@ -394,7 +388,7 @@ function CodeEditor({ value, onChange, errorLines, reveal, className }: CodeEdit
   const pendingCaret = useRef<number | null>(null);
   const [revealedLine, setRevealedLine] = useState<number | null>(null);
 
-  const highlightedLines = useMemo(() => tokenizeRulesByLine(value), [value]);
+  const highlightedLines = tokenizeRulesByLine(value);
 
   function syncScroll(el: HTMLTextAreaElement) {
     if (gutterInnerRef.current) {
@@ -636,8 +630,8 @@ function highlightJson(json: string): ReactNode[] {
 }
 
 function AstView({ ast }: { ast: RulesetAst | null }) {
-  const json = useMemo(() => (ast ? JSON.stringify(ast, null, 2) : null), [ast]);
-  const highlighted = useMemo(() => (json ? highlightJson(json) : null), [json]);
+  const json = ast ? JSON.stringify(ast, null, 2) : null;
+  const highlighted = json ? highlightJson(json) : null;
 
   if (!json || !highlighted) {
     return (
@@ -791,8 +785,7 @@ function RulesPlayground({
       return;
     }
     setFormError(null);
-    setRunning(true);
-    try {
+    await whilePending(setRunning, async () => {
       const res = await testRulesFn({ data: { databaseId, test: input.value } });
       if (!res.ok) {
         setFormError(res.error);
@@ -800,9 +793,7 @@ function RulesPlayground({
         return;
       }
       setResult(res.result);
-    } finally {
-      setRunning(false);
-    }
+    });
   }
 
   return (
@@ -1071,8 +1062,7 @@ function SecurityAuditPanel({ databaseId, onJump }: { databaseId: string; onJump
 
   async function handleRun() {
     if (running) return;
-    setRunning(true);
-    try {
+    await whilePending(setRunning, async () => {
       const res = await runAuditFn({ data: { databaseId } });
       if (!res.ok) {
         toastManager.add({ title: "Security audit failed", description: res.error, type: "error" });
@@ -1083,9 +1073,7 @@ function SecurityAuditPanel({ databaseId, onJump }: { databaseId: string; onJump
         title: `Security audit: ${AUDIT_STATE[res.report.state].toast}`,
         type: res.report.state === "fail" ? "error" : "success",
       });
-    } finally {
-      setRunning(false);
-    }
+    });
   }
 
   return (

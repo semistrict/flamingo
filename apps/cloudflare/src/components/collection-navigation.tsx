@@ -1,4 +1,4 @@
-import { Fragment, useMemo, type ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { ChevronRight, FolderOpen, Globe, Plus } from "lucide-react";
 import { isReservedPath } from "@flamingo/protocol";
 import {
@@ -58,10 +58,8 @@ export function CollectionSidebar({
   onOpen: OpenCollection;
 }) {
   const activeRoot = selectedCollection ? rootCollectionOf(selectedCollection) : null;
-  const [dataRoots, siteRoots] = useMemo(
-    () => [roots.filter((c) => !isReservedPath(c.path)), roots.filter((c) => isReservedPath(c.path))],
-    [roots],
-  );
+  const dataRoots = roots.filter((c) => !isReservedPath(c.path));
+  const siteRoots = roots.filter((c) => isReservedPath(c.path));
   return (
     <>
       {dataRoots.length > 0 && (

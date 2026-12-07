@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Loader2, Pause, Play, RefreshCw, Terminal } from "lucide-react";
 import {
   LOG_SOURCES,
@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { errorMessage, whilePending } from "@/lib/pending.ts";
 
 interface LogsPanelProps {
   databaseId: string;
@@ -57,6 +58,35 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
 }
 
 /**
+ * Follow a database's log after `afterSeq` until `signal` aborts, passing on each batch of entries
+ * that match the filter (newest first). A failed watch is reported and retried after 5 seconds.
+ */
+async function followLogs(
+  base: string,
+  filter: LogFilter,
+  afterSeq: number,
+  signal: AbortSignal,
+  handlers: { onEntries: (entries: LogEntry[]) => void; onError: (err: unknown) => void },
+): Promise<void> {
+  const needle = filter.search.toLowerCase();
+  while (!signal.aborted) {
+    try {
+      const params = filterParams(filter);
+      params.set("afterSeq", String(afterSeq));
+      params.set("timeoutMs", "25000");
+      const res = await fetchJson<LogsWatchResponse>(`${base}/watch?${params}`, signal);
+      afterSeq = res.lastSeq;
+      const arrived = res.entries.filter((e) => !needle || e.message.toLowerCase().includes(needle));
+      if (arrived.length > 0) handlers.onEntries(arrived.reverse());
+    } catch (err) {
+      if (signal.aborted) return;
+      handlers.onError(err);
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+    }
+  }
+}
+
+/**
  * A database's log for its owners and developers: hosted page console output and errors, failed
  * requests, and outside API failures, followed live.
  */
@@ -73,68 +103,45 @@ export function LogsPanel({ databaseId }: LogsPanelProps) {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  async function load() {
     setError(null);
-    try {
+    await whilePending(setLoading, async () => {
       const params = filterParams(filter);
       if (filter.search) params.set("search", filter.search);
       const res = await fetchJson<LogsQueryResponse>(`${base}?${params}`);
       setEntries(res.entries);
       setNextBeforeSeq(res.nextBeforeSeq);
       setLastSeq(res.lastSeq);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [base, filter]);
+    }).catch((err) => setError(errorMessage(err, String(err))));
+  }
 
+  // Reload whenever the database or the filter changes.
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [base, filter]);
 
   // Follow new entries while live.
   useEffect(() => {
     if (!live || lastSeq === null) return;
     const controller = new AbortController();
-    void (async () => {
-      let afterSeq = lastSeq;
-      while (!controller.signal.aborted) {
-        try {
-          const params = filterParams(filter);
-          params.set("afterSeq", String(afterSeq));
-          params.set("timeoutMs", "25000");
-          const res = await fetchJson<LogsWatchResponse>(`${base}/watch?${params}`, controller.signal);
-          afterSeq = res.lastSeq;
-          const needle = filter.search.toLowerCase();
-          const arrived = res.entries.filter((e) => !needle || e.message.toLowerCase().includes(needle));
-          if (arrived.length > 0) setEntries((prev) => [...arrived.reverse(), ...prev]);
-        } catch (err) {
-          if (controller.signal.aborted) return;
-          setError(err instanceof Error ? err.message : String(err));
-          await new Promise((resolve) => setTimeout(resolve, 5_000));
-        }
-      }
-    })();
+    void followLogs(base, filter, lastSeq, controller.signal, {
+      onEntries: (arrived) => setEntries((prev) => [...arrived, ...prev]),
+      onError: (err) => setError(errorMessage(err, String(err))),
+    });
     return () => controller.abort();
   }, [base, filter, live, lastSeq]);
 
   async function loadOlder() {
     if (nextBeforeSeq === null) return;
-    setLoadingOlder(true);
-    try {
+    const beforeSeq = nextBeforeSeq;
+    await whilePending(setLoadingOlder, async () => {
       const params = filterParams(filter);
       if (filter.search) params.set("search", filter.search);
-      params.set("beforeSeq", String(nextBeforeSeq));
+      params.set("beforeSeq", String(beforeSeq));
       const res = await fetchJson<LogsQueryResponse>(`${base}?${params}`);
       setEntries((prev) => [...prev, ...res.entries]);
       setNextBeforeSeq(res.nextBeforeSeq);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoadingOlder(false);
-    }
+    }).catch((err) => setError(errorMessage(err, String(err))));
   }
 
   function toggle(seq: number) {

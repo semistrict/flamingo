@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -45,18 +45,16 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
   const [filter, setFilter] = useState("");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const filteredPages = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return DOC_PAGES;
-    return DOC_PAGES.filter(
-      (p) =>
-        p.title.toLowerCase().includes(q) ||
-        p.slug.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q),
-    );
-  }, [filter]);
-
-  const sections = useMemo(() => groupPages(filteredPages), [filteredPages]);
+  const q = filter.trim().toLowerCase();
+  const filteredPages = q
+    ? DOC_PAGES.filter(
+        (p) =>
+          p.title.toLowerCase().includes(q) ||
+          p.slug.toLowerCase().includes(q) ||
+          p.description.toLowerCase().includes(q),
+      )
+    : DOC_PAGES;
+  const sections = groupPages(filteredPages);
   const activePageTitle = activeSlug
     ? (DOC_PAGES.find((p) => p.slug === activeSlug)?.title ?? "Guides")
     : "Documentation Home";
@@ -212,7 +210,7 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
 }
 
 export function DocsIndexView() {
-  const sections = useMemo(() => groupPages(DOC_PAGES), []);
+  const sections = groupPages(DOC_PAGES);
 
   return (
     <DocsShell activeSlug={null} rawUrl="/llms.txt">
@@ -354,7 +352,7 @@ export function DocsIndexView() {
 }
 
 export function DocsArticleView({ page }: { page: DocPage }) {
-  const headings = useMemo(() => extractTocHeadings(page.markdown), [page.markdown]);
+  const headings = extractTocHeadings(page.markdown);
 
   const idx = DOC_PAGES.findIndex((p) => p.slug === page.slug);
   const prevPage = idx > 0 ? DOC_PAGES[idx - 1]! : null;

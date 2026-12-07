@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toastManager } from "@/components/ui/toast";
+import { whilePending } from "@/lib/pending";
 
 interface OrgRenameButtonProps {
   orgId: string;
@@ -30,8 +31,7 @@ export function OrgRenameButton({ orgId, currentName, sessionId, onRenamed }: Or
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed || saving) return;
-    setSaving(true);
-    try {
+    await whilePending(setSaving, async () => {
       const res = await fetch(`/api/console/orgs/${encodeURIComponent(orgId)}`, {
         method: "PATCH",
         headers: {
@@ -56,9 +56,7 @@ export function OrgRenameButton({ orgId, currentName, sessionId, onRenamed }: Or
       onRenamed(nextName);
       setOpen(false);
       toastManager.add({ title: `Renamed organization to "${nextName}"`, type: "success" });
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   return (
