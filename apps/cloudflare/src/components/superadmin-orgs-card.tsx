@@ -111,6 +111,9 @@ export function SuperadminOrgsCard() {
   const [editAutoJoin, setEditAutoJoin] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  const [deleteTarget, setDeleteTarget] = useState<SuperadminOrgItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
   const [membersOrg, setMembersOrg] = useState<SuperadminOrgItem | null>(null);
   const [members, setMembers] = useState<SuperadminMemberItem[]>([]);
   const [loadingMembers, setLoadingMembers] = useState(false);
@@ -142,7 +145,7 @@ export function SuperadminOrgsCard() {
     setEditTarget(org);
     setEditName(org.name);
     setEditDomains(org.domains.join(", "));
-    setEditAutoJoin(org.auto_join_domains || org.domains.length === 0);
+    setEditAutoJoin(org.auto_join_domains || (!org.auto_domain_org && org.domains.length === 0));
   }
 
   async function openMembers(org: SuperadminOrgItem) {
@@ -217,16 +220,24 @@ export function SuperadminOrgsCard() {
     setSaving(true);
     try {
       const domains = parseDomainsCsv(editDomains);
+      const preserveHiddenAutoDomain =
+        editTarget.auto_domain_org && editTarget.domains.length === 0 && domains.length === 0;
+      const patchPayload = preserveHiddenAutoDomain
+        ? {
+            name,
+            auto_join_domains: editAutoJoin,
+          }
+        : {
+            name,
+            domains,
+            auto_join_domains: domains.length > 0 ? editAutoJoin : false,
+          };
       const res = await fetch(
         `/v1/superadmin/bouncer/orgs/${encodeURIComponent(editTarget.id)}`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name,
-            domains,
-            auto_join_domains: domains.length > 0 ? editAutoJoin : false,
-          }),
+          body: JSON.stringify(patchPayload),
         },
       );
       const data = await res.json().catch(() => ({}));
@@ -251,6 +262,34 @@ export function SuperadminOrgsCard() {
       });
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      const res = await fetch(
+        `/v1/superadmin/bouncer/orgs/${encodeURIComponent(deleteTarget.id)}`,
+        { method: "DELETE" },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toastManager.add({
+          title: "Failed to delete organization",
+          description: formatApiError(data, res.status),
+          type: "error",
+        });
+        return;
+      }
+      setOrgs((prev) => prev.filter((o) => o.id !== deleteTarget.id));
+      toastManager.add({
+        title: `Deleted "${deleteTarget.name}"`,
+        type: "success",
+      });
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -430,6 +469,15 @@ export function SuperadminOrgsCard() {
                         <Pencil className="size-3" />
                         <span>Edit</span>
                       </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        className="text-destructive hover:text-destructive"
+                        onClick={() => setDeleteTarget(org)}
+                      >
+                        <span>Delete</span>
+                      </Button>
                     </div>
                   </TableCell>
                 </TableRow>
@@ -498,6 +546,42 @@ export function SuperadminOrgsCard() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete org confirmation dialog */}
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => !open && !deleting && setDeleteTarget(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete Organization</DialogTitle>
+            <DialogDescription>
+              Delete <strong>{deleteTarget?.name}</strong> ({deleteTarget?.id}) from Bouncer?
+              Members will lose access to this organization in Bouncer.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose render={<Button type="button" variant="outline" disabled={deleting} />}>
+              Cancel
+            </DialogClose>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => void handleConfirmDelete()}
+            >
+              {deleting ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  <span>Deleting…</span>
+                </>
+              ) : (
+                <span>Delete</span>
+              )}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

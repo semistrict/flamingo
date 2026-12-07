@@ -29,6 +29,7 @@ import {
   createBouncerOrgAsApp,
   createBouncerOrgInvitation,
   deleteBouncerAgentClient,
+  deleteBouncerOrgAsApp,
   getBouncerIssuerUrl,
   handleBouncerRequest,
   isBouncerAppAdmin,
@@ -223,6 +224,12 @@ export async function handleWorkerApiRequest(
       const patch = parseBouncerOrgUpdateInput(await request.json().catch(() => null));
       const organization = await updateBouncerOrgAsApp(env, url.origin, orgId, patch);
       return Response.json({ organization }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (superadminBouncerOrgMatch && request.method === "DELETE") {
+      await requireSuperadmin(request, env, url.origin);
+      const orgId = decodeURIComponent(superadminBouncerOrgMatch[1]!);
+      const deleted = await deleteBouncerOrgAsApp(env, url.origin, orgId);
+      return Response.json(deleted, { headers: { "Cache-Control": "no-store" } });
     }
     const superadminTemplateMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/template$/.exec(url.pathname);
     if (superadminTemplateMatch && (request.method === "PUT" || request.method === "DELETE")) {

@@ -919,6 +919,16 @@ export async function updateBouncerOrgAsApp(
   };
 }
 
+/** Superadmin only: delete a Bouncer organization as the app itself. */
+export async function deleteBouncerOrgAsApp(
+  env: Env,
+  origin: string,
+  orgId: string,
+): Promise<{ deleted: true; id: string }> {
+  await bouncerApi(getBouncerClient(env, origin).deleteOrg(orgId));
+  return { deleted: true, id: orgId };
+}
+
 /** Invite a coworker by email to the session's organization. */
 export async function createBouncerOrgInvitation(
   env: Env,
