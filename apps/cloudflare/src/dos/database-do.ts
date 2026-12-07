@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   AuditLogQuerySchema,
   createId,
+  monotonicIdFactory,
   databaseCopyAuditDetails,
   DEFAULT_QUERY_LIMIT,
   doNames,
@@ -209,6 +210,9 @@ import {
   type ApiTokens,
   type InstalledApi,
 } from "./page-apis.ts";
+
+/** Audit entries written in the same millisecond keep their order. */
+const createAuditId = monotonicIdFactory("audit");
 
 /** A one-time request for a person to enter a `$secret` value. */
 export interface SecretRequestInfo {
@@ -6385,7 +6389,7 @@ export class DatabaseDO extends DurableObject<Env> {
   }): void {
     const ts = entry.nowIso ? Date.parse(entry.nowIso) || Date.now() : Date.now();
     const createdAt = entry.nowIso ?? new Date(ts).toISOString();
-    const id = createId("audit", ts);
+    const id = createAuditId(ts);
     const actor: AuditActor = {
       id: entry.actor.id ?? null,
       type: entry.actor.type ?? "system",

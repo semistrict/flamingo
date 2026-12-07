@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   AuditLogQuerySchema,
   createId,
+  monotonicIdFactory,
   databaseCopyAuditDetails,
   DatabaseFolderNameSchema,
   DatabaseNameSchema,
@@ -56,6 +57,9 @@ import {
   type UnwrappedDataKey,
   type WrappedDataKey,
 } from "./org-encryption.ts";
+
+/** Audit entries written in the same millisecond keep their order. */
+const createAuditId = monotonicIdFactory("audit");
 
 export interface VerifiedCredential {
   orgId: string;
@@ -1406,7 +1410,7 @@ export class OrgDO extends DurableObject<Env> {
   }): void {
     const ts = entry.nowIso ? Date.parse(entry.nowIso) || Date.now() : Date.now();
     const createdAt = entry.nowIso ?? new Date(ts).toISOString();
-    const id = createId("audit", ts);
+    const id = createAuditId(ts);
     const actor: AuditActor = {
       id: entry.actor.id ?? null,
       type: entry.actor.type ?? "system",
