@@ -15,6 +15,7 @@ import {
   type CodeHost,
   type CodeLogs,
   type CodeModule,
+  type InspectedModule,
   type CodeOutcome,
   type CodeRuntime,
   type OpenOutcome,
@@ -89,9 +90,11 @@ class FakeRuntime implements CodeRuntime {
     }
   }
 
-  async inspect(module: CodeModule): Promise<{ methods: string[] }> {
+  /** Its methods, and declarations of them as a runtime would extract them from the source. */
+  async inspect(module: CodeModule): Promise<InspectedModule> {
     const cls = this.classes.get(module.source);
-    return { methods: cls ? Object.getOwnPropertyNames(cls.prototype).filter((m) => m !== "constructor") : [] };
+    const methods = cls ? Object.getOwnPropertyNames(cls.prototype).filter((m) => m !== "constructor") : [];
+    return { methods, types: `export default class {\n${methods.map((m) => `  ${m}(): Promise<unknown>;\n`).join("")}}\n`, typeWarnings: [] };
   }
 }
 
@@ -173,7 +176,7 @@ const CALLER: AuthContext = {
 };
 
 /** `bindings`: every stored binding; `allowed`: those `allow invoke` lets the caller use (default: all). */
-function setup(bindings: Record<string, { description?: string; types?: string }> = {}, allowed?: string[]) {
+function setup(bindings: Record<string, { description?: string }> = {}, allowed?: string[]) {
   const runtime = new FakeRuntime();
   const db = new FakeDatabase();
   const records: Array<{ auth: AuthContext; run: CodeRunRecord }> = [];
@@ -181,7 +184,7 @@ function setup(bindings: Record<string, { description?: string; types?: string }
   const fetched: Array<{ bindingId: string | null; url: string }> = [];
   const stored: StoredBinding[] = Object.entries(bindings).map(([name, b]) => ({
     name,
-    definition: { description: b.description ?? name, source: name, ...(b.types ? { types: b.types } : {}) },
+    definition: { description: b.description ?? name, source: name },
   }));
   const usable = allowed ?? stored.map((b) => b.name);
   const runner = new CodeRunner({
@@ -493,8 +496,8 @@ describe("CodeRunner", () => {
     expect(runtime.closed).toEqual(["Tasks"]);
   });
 
-  it("describes env: the caller and each binding (methods, types, source when readable), and DB's types for binding authors", async () => {
-    const { runner, runtime, db } = setup({ Billing: { description: "Charge customers.", types: "interface Billing { charge(): Promise<number> }" } });
+  it("describes env: the caller and each binding (methods, declarations from its source, source when readable), and DB's types for binding authors", async () => {
+    const { runner, runtime, db } = setup({ Billing: { description: "Charge customers." } });
     runtime.classes.set(
       "Billing",
       class {
@@ -512,7 +515,10 @@ describe("CodeRunner", () => {
     ]);
     // DB is not in code_execute's env, but its declarations are there for whoever writes bindings.
     await expect(runner.describe(CALLER, "DB")).resolves.toMatchObject({ types: ENV_TYPES, description: expect.stringContaining("Only inside stored bindings") });
-    await expect(runner.describe(CALLER, "Billing")).resolves.toMatchObject({ types: expect.stringContaining("charge"), source: "Billing" });
+    await expect(runner.describe(CALLER, "Billing")).resolves.toMatchObject({
+      types: "export default class {\n  charge(): Promise<unknown>;\n  refund(): Promise<unknown>;\n}\n",
+      source: "Billing",
+    });
     // Whether the source shows is the caller's Security Rules' call, never a binding's.
     db.readable = (path) => !path.startsWith("flamingo:bindings/");
     expect(await runner.describe({ ...CALLER, bindingId: "Billing" }, "Billing")).not.toHaveProperty("source");

@@ -3,8 +3,7 @@ import { MAX_BATCH_OPS, parseJsonc, type BatchOperation, type DatabaseProjectMan
 import MANIFEST from "../../../examples/issue-tracker/flamingo.jsonc?raw";
 import RULES from "../../../examples/issue-tracker/flamingo.rules?raw";
 import SEED from "../../../examples/issue-tracker/seed.jsonc?raw";
-import TRACKER_SOURCE from "../../../examples/issue-tracker/bindings/Tracker.js?raw";
-import TRACKER_TYPES from "../../../examples/issue-tracker/bindings/Tracker.d.ts?raw";
+import TRACKER_SOURCE from "../../../examples/issue-tracker/bindings/Tracker.ts?raw";
 import { failure, setup } from "./code-setup.ts";
 
 /** examples/issue-tracker as `flamingo sync --create --seed` would install it, with Maya leading and Devon a member. */
@@ -22,25 +21,37 @@ async function issueTracker() {
   for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
     await t.backend.recordsMutate(t.owner, { databaseId: t.databaseId, operations: operations.slice(i, i + MAX_BATCH_OPS) });
   }
-  const tracker = manifest.bindings!.Tracker!;
-  await t.backend.bindingsInstall(t.owner, {
+  const installed = await t.backend.bindingsInstall(t.owner, {
     databaseId: t.databaseId,
     name: "Tracker",
-    binding: { description: tracker.description, source: TRACKER_SOURCE, types: TRACKER_TYPES },
+    binding: { description: manifest.bindings!.Tracker!.description, source: TRACKER_SOURCE },
   });
+  // Every member agents call is annotated, so its declarations say exactly what it does.
+  expect(installed).not.toHaveProperty("typeWarnings");
   const run = (auth: typeof t.owner, code: string) => t.backend.codeExecute(auth, { databaseId: t.databaseId, code });
   return { ...t, run };
 }
 
 describe("examples/issue-tracker: agents work the tracker through env.Tracker's objects", () => {
-  it("shows members' agents the Tracker binding, with its declarations", async () => {
+  it("shows members' agents the Tracker binding, with the declarations its TypeScript makes", async () => {
     const t = await issueTracker();
     await expect(t.backend.codeDescribe(t.member, { databaseId: t.databaseId })).resolves.toEqual(
       expect.arrayContaining([expect.objectContaining({ name: "Tracker", kind: "binding", methods: ["issue", "mine", "search", "team"] })]),
     );
-    await expect(t.backend.codeDescribe(t.member, { databaseId: t.databaseId, name: "Tracker" })).resolves.toMatchObject({
-      types: TRACKER_TYPES,
-    });
+    const { types } = (await t.backend.codeDescribe(t.member, { databaseId: t.databaseId, name: "Tracker" })) as { types: string };
+    for (const declaration of [
+      "export default class Tracker {",
+      "team(key: string): Promise<Team>;",
+      "declare class Issue extends RpcTarget {",
+      "move(status: Status): Promise<void>;",
+      "carryOver(): Promise<string[]>;",
+      "/** Full-text search over identifiers, titles and descriptions (at most 25). */",
+    ]) {
+      expect(types).toContain(declaration);
+    }
+    // Nothing of how it works: private state and helpers stay out.
+    expect(types).not.toContain("isLead");
+    expect(types).not.toMatch(/#env|#record/);
   });
 
   it("hands out teams, cycles and issues as objects whose methods agents call", async () => {

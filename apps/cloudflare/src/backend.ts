@@ -39,7 +39,8 @@ import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "./sites/apis.ts";
 import { PreviewBrowserService } from "./sites/browser-session.ts";
 import { previewPage } from "./sites/preview.ts";
 import { secretRequestUrl } from "./sites/secret-requests.ts";
-import { databaseCodeRunner } from "./code/service.ts";
+import { bindingModule } from "@flamingo/core";
+import { databaseCodeRunner, databaseCodeRuntime } from "./code/service.ts";
 
 const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
 
@@ -381,15 +382,26 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       const existing = (await db.getRecord(auth, path)) as RecordEnvelope | null;
       const record = (existing
         ? await db.updateRecord(auth, path, {
-            // Replace the definition: drop fields the new one omits (e.g. removed types).
+            // Replace the definition: drop fields the new one omits.
             ...Object.fromEntries(Object.keys(existing.data).map((k) => [k, { $unset: true }])),
             ...data,
           })
         : await db.createRecord(auth, RESERVED_BINDINGS_COLLECTION, data, { id: input.name })) as RecordEnvelope;
+      // Saving it compiled and loaded it already: this reads what that found about its declarations.
+      const inspected = await databaseCodeRuntime(env, { orgId: auth.orgId, databaseId: input.databaseId }).inspect(
+        await bindingModule(String(data.source)),
+      );
+      const typeWarnings = "typeWarnings" in inspected ? inspected.typeWarnings : [];
       return {
         name: record.id,
         path: record.path,
         version: record.version,
+        ...(typeWarnings.length > 0
+          ? {
+              typeWarnings,
+              hint: "code_describe shows these members as inferred or unknown: annotate their parameter and return types in the source, and install it again.",
+            }
+          : {}),
         next: `Use it as env.${record.id} in code_execute; let others use it with \`allow invoke\` on /flamingo:bindings/${record.id} in Security Rules.`,
       };
     },

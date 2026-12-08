@@ -278,17 +278,18 @@ match /polls/{poll} {
     });
   });
 
-  it("describes env entries (DB's types, a binding's types and source) and lists installed bindings", async () => {
+  it("describes env entries (DB's types; a binding's declarations, from its TypeScript, and source) and lists installed bindings", async () => {
     const t = await setup("describe");
-    await t.backend.bindingsInstall(t.owner, {
-      databaseId: t.databaseId,
-      name: "Greeter",
-      binding: {
-        description: "Greets people.",
-        source: "export default class { async hello(name) { return 'hello ' + name; } }",
-        types: "interface Greeter { hello(name: string): Promise<string> }",
-      },
-    });
+    const GREETER = `/** Greets people. */
+export default class Greeter {
+  /** A greeting for \`name\`. */
+  async hello(name: string): Promise<string> {
+    return "hello " + name;
+  }
+}`;
+    expect(
+      await t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "Greeter", binding: { description: "Greets people.", source: GREETER } }),
+    ).not.toHaveProperty("typeWarnings");
     await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "DB" })).resolves.toMatchObject({
       types: ENV_TYPES,
       description: expect.stringContaining("Only inside stored bindings"),
@@ -298,30 +299,79 @@ match /polls/{poll} {
       kind: "binding",
       description: "Greets people.",
       methods: ["hello"],
-      types: "interface Greeter { hello(name: string): Promise<string> }",
-      source: "export default class { async hello(name) { return 'hello ' + name; } }",
+      types: `/** Greets people. */
+export default class Greeter {
+    /** A greeting for \`name\`. */
+    hello(name: string): Promise<string>;
+}
+`,
+      source: GREETER,
     });
     expect(await failure(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "Nope" }))).toMatchObject({ code: "NOT_FOUND" });
 
-    // bindings_manage({ action: "list" }): every definition, by name (what `flamingo pull` and `sync` compare).
-    await t.backend.bindingsInstall(t.owner, {
-      databaseId: t.databaseId,
-      name: "Admin",
-      binding: { description: "Owners only.", source: "export default class { async reset() {} }" },
+    // JavaScript is TypeScript too; what its declarations cannot say exactly comes back as warnings.
+    const ADMIN = "export default class { async reset(everything) { return everything; } }";
+    await expect(
+      t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "Admin", binding: { description: "Owners only.", source: ADMIN } }),
+    ).resolves.toMatchObject({
+      typeWarnings: [
+        "1:30: Method must have an explicit return type annotation with --isolatedDeclarations.",
+        "1:36: Parameter must have an explicit type annotation with --isolatedDeclarations.",
+      ],
+      hint: expect.stringContaining("annotate"),
     });
+
+    // bindings_manage({ action: "list" }): every definition, by name (what `flamingo pull` and `sync` compare).
     await expect(t.backend.bindingsList(t.owner, { databaseId: t.databaseId })).resolves.toEqual({
       bindings: [
-        { name: "Admin", description: "Owners only.", source: "export default class { async reset() {} }", version: 1, updatedAt: expect.any(String) },
-        {
-          name: "Greeter",
-          description: "Greets people.",
-          source: "export default class { async hello(name) { return 'hello ' + name; } }",
-          types: "interface Greeter { hello(name: string): Promise<string> }",
-          version: 1,
-          updatedAt: expect.any(String),
-        },
+        { name: "Admin", description: "Owners only.", source: ADMIN, version: 1, updatedAt: expect.any(String) },
+        { name: "Greeter", description: "Greets people.", source: GREETER, version: 1, updatedAt: expect.any(String) },
       ],
     });
+  });
+
+  it("runs TypeScript, code and bindings alike, and refuses or fails what does not compile", async () => {
+    const t = await setup("typescript");
+    await t.backend.bindingsInstall(t.owner, {
+      databaseId: t.databaseId,
+      name: "Counter",
+      binding: {
+        description: "Counts.",
+        source: `import { RpcTarget } from "cloudflare:workers";
+        interface Step { by: number }
+        class Tally extends RpcTarget {
+          #n = 0;
+          add({ by }: Step): number { return (this.#n += by); }
+        }
+        export default class Counter {
+          declare private env: unknown;
+          start(): Tally { return new Tally(); }
+        }`,
+      },
+    });
+    const res = await t.backend.codeExecute(t.owner, {
+      databaseId: t.databaseId,
+      code: `type Env = { Counter: { start(): { add(step: { by: number }): Promise<number> } } };
+      export default async function (env: Env): Promise<number> {
+        const tally = env.Counter.start();
+        await tally.add({ by: 2 });
+        return tally.add({ by: 3 } satisfies { by: number });
+      }`,
+    });
+    expect(res.result).toBe(5);
+
+    expect(
+      await failure(
+        t.backend.bindingsInstall(t.owner, {
+          databaseId: t.databaseId,
+          name: "Broken",
+          binding: { description: "Does not compile.", source: "export default class { go(: string) {} }" },
+        }),
+      ),
+    ).toMatchObject({ code: "INVALID_QUERY", message: expect.stringContaining("does not compile: 1:27: Parameter declaration expected.") });
+    expect(
+      await failure(t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: "export default async function (env: {) {}" })),
+    ).toMatchObject({ code: "CODE_ERROR", message: expect.stringContaining("does not compile: 1:38: Property or signature expected.") });
   });
 
   it("lets bindings, and only bindings, call installed outside APIs with fetch", async () => {

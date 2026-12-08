@@ -287,15 +287,8 @@ function makeMockBackend() {
       const db = getDb(input.databaseId);
       db.calls.push(`bindings_install:${input.name}`);
       const version = (db.bindings.get(input.name)?.version ?? 0) + 1;
-      const { description, source, types } = input.binding;
-      db.bindings.set(input.name, {
-        name: input.name,
-        description,
-        source,
-        ...(types !== undefined ? { types } : {}),
-        version,
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      });
+      const { description, source } = input.binding;
+      db.bindings.set(input.name, { name: input.name, description, source, version, updatedAt: "2026-01-01T00:00:00.000Z" });
       return { name: input.name, path: `flamingo:bindings/${input.name}`, version };
     },
     bindingsRemove: async (_auth, input) => {
@@ -689,19 +682,17 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(mock.dbs.get("db_created_1")!.apis.size).toBe(0);
   });
 
-  it("syncs, diffs, prunes and pulls stored bindings (modules and declarations in bindings/)", async () => {
+  it("syncs, diffs, prunes and pulls stored bindings (TypeScript modules in bindings/)", async () => {
     const mock = makeMockBackend();
     const projectDir = join(tmpDir, "tasks-app");
     await mkdir(join(projectDir, "bindings"), { recursive: true });
-    const TASKS = "export default class Tasks { async open() { return []; } }\n";
-    const TASKS_TYPES = "interface Tasks { open(): Promise<string[]> }\n";
+    const TASKS = "export default class Tasks { async open(): Promise<string[]> { return []; } }\n";
     const NOTES = "export default class Notes { async all() { return []; } }\n";
-    await writeFile(join(projectDir, "bindings", "Tasks.js"), TASKS);
-    await writeFile(join(projectDir, "bindings", "Tasks.d.ts"), TASKS_TYPES);
+    await writeFile(join(projectDir, "bindings", "Tasks.ts"), TASKS);
     await writeFile(join(projectDir, "bindings", "Notes.js"), NOTES);
     const manifest = (bindings: Record<string, unknown>) =>
       writeFile(join(projectDir, "flamingo.jsonc"), JSON.stringify({ schemaVersion: 1, name: "tasks-app", bindings }, null, 2));
-    const tasks = { description: "Tasks, as objects.", source: "bindings/Tasks.js", types: "bindings/Tasks.d.ts" };
+    const tasks = { description: "Tasks, as objects.", source: "bindings/Tasks.ts" };
     await manifest({ Tasks: tasks, Notes: { description: "Notes.", source: "bindings/Notes.js" } });
     const live = mock.dbs.get("db_live")!;
     const sync = async (...args: string[]) => {
@@ -718,24 +709,23 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
 
     // `sync` installs them with their files' contents; again, nothing changes.
     expect((await sync()).bindings).toEqual({ installed: ["Notes", "Tasks"], unchanged: [], removed: [] });
-    expect(live.bindings.get("Tasks")).toMatchObject({ description: "Tasks, as objects.", source: TASKS, types: TASKS_TYPES });
-    expect(live.bindings.get("Notes")).not.toHaveProperty("types");
+    expect(live.bindings.get("Tasks")).toMatchObject({ description: "Tasks, as objects.", source: TASKS });
+    expect(live.bindings.get("Notes")).toMatchObject({ source: NOTES });
     expect(await sync()).toMatchObject({ hasChanges: false, bindings: { installed: [], unchanged: ["Notes", "Tasks"] } });
 
     // Editing a module reinstalls only that binding; `--prune` removes the ones the manifest dropped.
-    await writeFile(join(projectDir, "bindings", "Tasks.js"), TASKS.replace("[]", '["t1"]'));
+    await writeFile(join(projectDir, "bindings", "Tasks.ts"), TASKS.replace("[];", '["t1"];'));
     expect((await sync()).bindings).toEqual({ installed: ["Tasks"], unchanged: ["Notes"], removed: [] });
     await manifest({ Tasks: tasks });
     expect((await sync("--prune")).bindings).toEqual({ installed: [], unchanged: ["Tasks"], removed: ["Notes"] });
     expect([...live.bindings.keys()]).toEqual(["Tasks"]);
 
-    // `pull` writes each binding's files and names them in the manifest; the pulled project diffs clean.
+    // `pull` writes each binding's module (as TypeScript) and names it in the manifest; the pulled project diffs clean.
     const pulledDir = join(tmpDir, "pulled-tasks");
     const pull = await run(["pull", pulledDir, "--db", "db_live"], { transport: mock.transport, fetch: mock.mockFetch });
     expect(pull.code).toBe(0);
     expect(JSON.parse(pull.stdout).bindingsPulled).toEqual(["Tasks"]);
-    expect(await readFile(join(pulledDir, "bindings", "Tasks.js"), "utf8")).toBe(TASKS.replace("[]", '["t1"]'));
-    expect(await readFile(join(pulledDir, "bindings", "Tasks.d.ts"), "utf8")).toBe(TASKS_TYPES);
+    expect(await readFile(join(pulledDir, "bindings", "Tasks.ts"), "utf8")).toBe(TASKS.replace("[];", '["t1"];'));
     expect(parseJsonc<{ bindings: unknown }>(await readFile(join(pulledDir, "flamingo.jsonc"), "utf8")).bindings).toEqual({ Tasks: tasks });
     const diffPulled = await run(["diff", "--exit-code"], { cwd: pulledDir, transport: mock.transport, fetch: mock.mockFetch });
     expect(diffPulled.code).toBe(0);

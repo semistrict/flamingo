@@ -540,7 +540,7 @@ const pullCommand: CliCommand = {
   category: "Project Sync (flamingo.jsonc)",
   summary: "Pull a live database's rules, indexes, extensions, APIs, and pages into a project directory",
   description:
-    "Materializes the live database's developer-configured state into <dir> (default '.') as flamingo.jsonc, flamingo.rules, pages/, apis/*.jsonc (with secrets redacted to null), and bindings/*.js. Also writes .flamingo.json unless --no-link is passed.",
+    "Materializes the live database's developer-configured state into <dir> (default '.') as flamingo.jsonc, flamingo.rules, pages/, apis/*.jsonc (with secrets redacted to null), and bindings/*.ts. Also writes .flamingo.json unless --no-link is passed.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     clean: { type: "boolean", description: "Delete local files in pages/ that no longer exist on the server" },

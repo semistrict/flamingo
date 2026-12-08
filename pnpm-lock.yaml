@@ -29,6 +29,9 @@ importers:
       '@flamingo/client':
         specifier: workspace:*
         version: link:../../packages/client
+      '@flamingo/code-compiler':
+        specifier: workspace:*
+        version: link:../../packages/code-compiler
       '@flamingo/commands':
         specifier: workspace:*
         version: link:../../packages/commands
@@ -195,6 +198,12 @@ importers:
       capnweb:
         specifier: ^0.13.1
         version: 0.13.1
+
+  packages/code-compiler:
+    dependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
 
   packages/commands:
     dependencies:

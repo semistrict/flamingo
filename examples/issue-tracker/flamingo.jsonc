@@ -35,8 +35,7 @@
   "bindings": {
     "Tracker": {
       "description": "The issue tracker as objects: teams, cycles and issues whose methods you call (file, move, assign, comment, carry over a cycle).",
-      "source": "bindings/Tracker.js",
-      "types": "bindings/Tracker.d.ts",
+      "source": "bindings/Tracker.ts",
     },
   },
   "seed": "seed.jsonc",

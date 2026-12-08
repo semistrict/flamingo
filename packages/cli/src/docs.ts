@@ -213,7 +213,7 @@ You have the \`flamingo\` CLI binary installed. It works against any Flamingo se
 
 ## 4. Declarative Database Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps (\`flamingo:pages\`)
 
-You can define all developer-/agent-configured parts of a database in a portable JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`pages/\`, \`apis/*.jsonc\`, \`bindings/*.js\`, optional \`seed.jsonc\`) and sync bidirectionally:
+You can define all developer-/agent-configured parts of a database in a portable JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`pages/\`, \`apis/*.jsonc\`, \`bindings/*.ts\`, optional \`seed.jsonc\`) and sync bidirectionally:
 
 - \`flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`pages/\`
 - \`flamingo pull ./my-app --db <dbId>\` — materialize a live DB's rules, indexes, extensions, APIs (secrets redacted to \`null\`), stored bindings, and pages onto disk

@@ -7,14 +7,16 @@ import type { PrincipalType } from "./types.ts";
  * Code against a database (`code_execute`) and the database's stored bindings
  * (`flamingo:bindings`).
  *
- * `code_execute` runs one ES module, `export default async function (env) { ... }`, in an isolate
- * of its own, for its caller. It never touches data itself: its `env` holds only
+ * `code_execute` runs one module, `export default async function (env) { ... }`, in an isolate
+ * of its own, for its caller. Modules (code and bindings alike) are TypeScript, or JavaScript:
+ * Flamingo erases their types without checking them. It never touches data itself: its `env` holds only
  *
  * - `env.CALLER`: who the code runs for (read only);
  * - `env.<NAME>`: each stored binding the caller may use (`allow invoke` on
  *   `/flamingo:bindings/{name}`), the database's only door.
  *
- * A binding is a document of `flamingo:bindings` whose source exports a class. `env.NAME` is one
+ * A binding is a document of `flamingo:bindings` whose source exports a class; the declarations
+ * `code_describe` shows come from that source (no separate types). `env.NAME` is one
  * instance of it for the run, in an isolate of its own: code calls its methods directly, and the
  * objects they return (`RpcTarget`s, functions) are live too, passed by reference, so
  * `await env.Tasks.get(id).close()` is one pipelined round trip. A binding is trusted server code,
@@ -40,8 +42,6 @@ export const BindingNameSchema = z
 
 /** Largest module (`code_execute` code, or a binding's source). */
 export const MAX_CODE_SOURCE_BYTES = 256 * 1024;
-/** Largest `types` text of a binding. */
-export const MAX_BINDING_TYPES_BYTES = 64 * 1024;
 /** Console lines one run keeps (the rest are counted, not kept). */
 export const MAX_CODE_LOG_LINES = 100;
 
@@ -56,10 +56,11 @@ export const BindingDefinitionSchema = z
   .object({
     /** What the binding offers (shown by `code_describe`). */
     description: z.string().trim().min(1).max(2_000),
-    /** One ES module whose default export is a class; its methods are the binding's API. */
+    /**
+     * One TypeScript (or JavaScript) module whose default export is a class; its methods are the
+     * binding's API, and the declarations `code_describe` shows come from it.
+     */
     source: withinBytes(MAX_CODE_SOURCE_BYTES, "A binding's source").pipe(z.string().min(1)),
-    /** Optional TypeScript declarations of the API (shown by `code_describe`). */
-    types: withinBytes(MAX_BINDING_TYPES_BYTES, "A binding's types").optional(),
   })
   .strict();
 export type BindingDefinition = z.output<typeof BindingDefinitionSchema>;
@@ -113,7 +114,7 @@ export interface EnvEntryInfo {
 
 /** One entry of `env` in full, as `code_describe({ name })` describes it. */
 export interface EnvEntryDescription extends EnvEntryInfo {
-  /** TypeScript declarations of its API (a binding's own `types`, when it has them). */
+  /** TypeScript declarations of its API (a binding's: extracted from its source). */
   types?: string;
   /** A binding's source, when the caller may read its document. */
   source?: string;
@@ -134,7 +135,15 @@ export interface CodeExecuteResult {
 }
 
 /** TypeScript declarations of `env.DB` (bindings only) and `env.CALLER`, for writing code and bindings (`code_describe({ name })`). */
-export const ENV_TYPES = `/** this.env.DB, in stored bindings only: this database, with no Security Rules (a binding is trusted server code: it decides what this.env.CALLER may do). Failures throw FlamingoError. */
+export const ENV_TYPES = `/** A stored binding's this.env (also its constructor's argument): declare it in a TypeScript binding with \`declare private env: BindingEnv;\`. */
+interface BindingEnv {
+  DB: FlamingoDatabase;
+  CALLER: FlamingoCaller;
+  /** Every other stored binding, by name. */
+  [binding: string]: unknown;
+}
+
+/** this.env.DB, in stored bindings only: this database, with no Security Rules (a binding is trusted server code: it decides what this.env.CALLER may do). Failures throw FlamingoError. */
 interface FlamingoDatabase {
   get(path: string): Promise<FlamingoRecord | null>;
   query(query: FlamingoQuery): Promise<{ records: FlamingoRecord[]; nextCursor: string | null }>;

@@ -21,7 +21,7 @@ Aligned with the declarative Flamingo project format (`flamingo sync`):
 
 - `flamingo.jsonc` — manifest with composite index, equality-indexed fields, FTS5 full-text fields, SPA fallback, and `pages/` directory.
 - `flamingo.rules` — Security Rules for teams, projects, cycles, labels, issues, and owner-scoped comment edits/deletes, plus `allow invoke` letting members' agents use the `Tracker` binding.
-- `bindings/Tracker.js`, `bindings/Tracker.d.ts` — the `Tracker` stored binding (`flamingo:bindings/Tracker`) and the declarations `code_describe` shows agents.
+- `bindings/Tracker.ts` — the `Tracker` stored binding (`flamingo:bindings/Tracker`), in TypeScript: `code_describe` shows agents the declarations extracted from it.
 - `seed.jsonc` — sample teams, projects, cycles, labels, 12 issues, and nested comments.
 - `pages/index.html`, `pages/styles.css`, `pages/hooks.js`, `pages/app.js` — multi-file hosted SPA.
 
@@ -34,7 +34,7 @@ flamingo sync examples/issue-tracker --create --seed
 ## Agents: `env.Tracker`
 
 People use the page; agents write code. `code_execute` runs a module whose `env.Tracker` is a live
-instance of [`bindings/Tracker.js`](bindings/Tracker.js). What its methods return are objects too
+instance of [`bindings/Tracker.ts`](bindings/Tracker.ts). What its methods return are objects too
 (`Team`, `Cycle`, `Issue`), so code calls methods on what it got, and calls chained without an
 `await` in between travel together:
 
@@ -59,7 +59,8 @@ every open issue into the next cycle in one atomic batch.
 The binding is server code the database's developers installed: its `this.env.DB` writes with no
 Security Rules, and it decides for itself what each caller may do (here, closing an issue is for
 its assignee or a lead, an owner or developer). `allow invoke` in `flamingo.rules` decides who may
-use it. `code_describe({ databaseId, name: "Tracker" })` shows agents the declarations in
-[`bindings/Tracker.d.ts`](bindings/Tracker.d.ts). `apps/cloudflare/test/example-issue-tracker.test.ts`
-runs this example against the real runtime.
+use it. `code_describe({ databaseId, name: "Tracker" })` shows agents the declarations Flamingo
+extracts from `Tracker.ts` (the classes, their methods' parameter and return types, and their doc
+comments), so the source is the binding's only documentation.
+`apps/cloudflare/test/example-issue-tracker.test.ts` runs this example against the real runtime.
 

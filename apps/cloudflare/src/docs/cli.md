@@ -83,9 +83,8 @@ my-app/
 │   └── app.js
 ├── apis/               # Optional: one <id>.jsonc file per outside API -> flamingo:apis/<id>
 │   └── github.jsonc
-├── bindings/           # Optional: stored bindings' modules (named in flamingo.jsonc) -> flamingo:bindings/<Name>
-│   ├── Tasks.js
-│   └── Tasks.d.ts
+├── bindings/           # Optional: stored bindings' TypeScript modules (named in flamingo.jsonc) -> flamingo:bindings/<Name>
+│   └── Tasks.ts
 ├── seed.jsonc          # Optional: initial records (ONLY applied when --seed is passed)
 └── .flamingo.json      # Local target binding ({ server, org, db }) — separate & gitignorable
 ```
@@ -118,9 +117,9 @@ Example `flamingo.jsonc`:
   },
   // Either a directory ("apis") of <id>.jsonc files or an inline { "<id>": { ... } } map
   "apis": "apis",
-  // Stored bindings: env.<Name> in code_execute (see code.md); types are optional
+  // Stored bindings: env.<Name> in code_execute (see code.md); agents see the declarations of their TypeScript
   "bindings": {
-    "Tasks": { "description": "Tasks, as objects.", "source": "bindings/Tasks.js", "types": "bindings/Tasks.d.ts" },
+    "Tasks": { "description": "Tasks, as objects.", "source": "bindings/Tasks.ts" },
   },
   "seed": "seed.jsonc",
 }

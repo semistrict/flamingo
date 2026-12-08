@@ -15,7 +15,8 @@ describe("stored bindings", () => {
   it("parses a binding definition and refuses anything else", () => {
     const binding = { description: "Greets.", source: "export default class { hello() {} }" };
     expect(parseBindingDefinition("Greeter", binding)).toEqual(binding);
-    expect(parseBindingDefinition("Greeter", { ...binding, types: "interface Greeter {}" })).toMatchObject({ types: "interface Greeter {}" });
+    // Its declarations come from its source: there is no separate types field.
+    expect(refusal(() => parseBindingDefinition("Greeter", { ...binding, types: "interface Greeter {}" })).message).toContain("types");
     expect(refusal(() => parseBindingDefinition("Greeter", { ...binding, extra: 1 })).message).toContain("extra");
     expect(refusal(() => parseBindingDefinition("Greeter", { description: "x" })).message).toContain("source");
     expect(refusal(() => parseBindingDefinition("Greeter", { ...binding, source: "x".repeat(256 * 1024 + 1) })).message).toContain("256 KiB");

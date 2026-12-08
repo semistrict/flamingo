@@ -13,7 +13,7 @@ import { WorkerLoaderCodeRuntime } from "./worker-loader-runtime.ts";
 export function databaseCodeRunner(env: Env, origin: string | undefined, scope: { orgId: string; databaseId: string }): CodeRunner {
   const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
   return new CodeRunner({
-    runtime: new WorkerLoaderCodeRuntime(env.LOADER, `${scope.orgId}/${scope.databaseId}`),
+    runtime: databaseCodeRuntime(env, scope),
     listBindings: (auth) => plainResult<StoredBinding[]>(db.listCodeBindings(auth)),
     prepareExecution: (auth) => plainResult<{ caller: CodeCaller; bindings: string[]; allBindings: string[] }>(db.prepareCodeExecution(auth)),
     prepareBinding: (auth, name) => plainResult<StoredBinding>(db.prepareBinding(auth, name)),
@@ -41,4 +41,9 @@ async function plainResult<T>(call: Promise<unknown>): Promise<T> {
   } finally {
     (result as Partial<Disposable> | null)?.[Symbol.dispose]?.();
   }
+}
+
+/** The runtime one database's code and stored bindings run in (isolates it reuses are its own). */
+export function databaseCodeRuntime(env: Env, scope: { orgId: string; databaseId: string }): WorkerLoaderCodeRuntime {
+  return new WorkerLoaderCodeRuntime(env.LOADER, `${scope.orgId}/${scope.databaseId}`);
 }

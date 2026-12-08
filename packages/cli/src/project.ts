@@ -220,21 +220,14 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
     }
   }
 
-  // 4. Stored bindings (inline descriptions, module and declaration files)
+  // 4. Stored bindings (inline descriptions, module files)
   const bindings: Record<string, BindingDefinition> = {};
   for (const [name, spec] of Object.entries(manifest.bindings ?? {})) {
-    const readBindingFile = async (rel: string, label: string): Promise<string> => {
-      const abs = resolveProjectPath(root, rel, `bindings.${name}.${label}`);
-      if (!(await fileExists(abs))) {
-        throw new FlamingoError("NOT_FOUND", `Binding '${name}' ${label} file '${rel}' not found at '${abs}'.`);
-      }
-      return readFile(abs, "utf8");
-    };
-    bindings[name] = parseBindingDefinition(name, {
-      description: spec.description,
-      source: await readBindingFile(spec.source, "source"),
-      ...(spec.types !== undefined ? { types: await readBindingFile(spec.types, "types") } : {}),
-    });
+    const abs = resolveProjectPath(root, spec.source, `bindings.${name}.source`);
+    if (!(await fileExists(abs))) {
+      throw new FlamingoError("NOT_FOUND", `Binding '${name}' source file '${spec.source}' not found at '${abs}'.`);
+    }
+    bindings[name] = parseBindingDefinition(name, { description: spec.description, source: await readFile(abs, "utf8") });
   }
 
   // 5. Optional seed file path
@@ -663,13 +656,9 @@ function normalizeApiForComparison(api: {
   };
 }
 
-/** Whether an installed binding already is `desired` (types compared as absent when empty). */
+/** Whether an installed binding already is `desired`. */
 function sameBinding(desired: BindingDefinition, live: InstalledBinding): boolean {
-  return (
-    desired.description === live.description &&
-    desired.source === live.source &&
-    (desired.types ?? "") === (live.types ?? "")
-  );
+  return desired.description === live.description && desired.source === live.source;
 }
 
 /* ----------------------------- Sync & Diff ----------------------------- */
@@ -1389,17 +1378,10 @@ export async function pullProject(
   if (dbExts.length > 0) manifestObj.extensions = dbExts;
   if (pagesList.length > 0) manifestObj.pages = inferPagesManifestConfig(pagesList, pagesDirRel);
   if (apisRes.apis.length > 0) manifestObj.apis = DEFAULT_APIS_DIR;
-  const bindingFiles = bindingsRes.bindings.map((b) => ({
-    binding: b,
-    source: `${DEFAULT_BINDINGS_DIR}/${b.name}.js`,
-    types: b.types ? `${DEFAULT_BINDINGS_DIR}/${b.name}.d.ts` : undefined,
-  }));
+  const bindingFiles = bindingsRes.bindings.map((b) => ({ binding: b, source: `${DEFAULT_BINDINGS_DIR}/${b.name}.ts` }));
   if (bindingFiles.length > 0) {
     manifestObj.bindings = Object.fromEntries(
-      bindingFiles.map(({ binding, source, types }) => [
-        binding.name,
-        { description: binding.description, source, ...(types ? { types } : {}) } satisfies ProjectBindingSpec,
-      ]),
+      bindingFiles.map(({ binding, source }) => [binding.name, { description: binding.description, source } satisfies ProjectBindingSpec]),
     );
   }
   if (templateMeta) {
@@ -1435,10 +1417,7 @@ export async function pullProject(
 
     if (bindingsAbs) {
       await mkdir(bindingsAbs, { recursive: true });
-      for (const { binding, source, types } of bindingFiles) {
-        await writeFile(join(root, source), binding.source, "utf8");
-        if (types) await writeFile(join(root, types), binding.types!, "utf8");
-      }
+      for (const { binding, source } of bindingFiles) await writeFile(join(root, source), binding.source, "utf8");
     }
   }
 
@@ -1594,7 +1573,7 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
     '  // Outside APIs: drop <id>.jsonc files in apis/ or declare inline under "apis": { ... }',
     '  // "apis": "apis",',
     "  // Stored bindings: live objects agents use from code_execute (env.<Name>)",
-    '  // "bindings": { "Tasks": { "description": "...", "source": "bindings/Tasks.js" } },',
+    '  // "bindings": { "Tasks": { "description": "...", "source": "bindings/Tasks.ts" } },',
     "}",
     "",
   ];

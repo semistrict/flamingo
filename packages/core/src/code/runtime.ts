@@ -13,6 +13,9 @@ import { authDisplayName, getEffectiveRoles } from "../rules/flamingo.ts";
  * whatever objects those return (a runtime passes them by reference, as capabilities, with
  * promise pipelining where it can). The runner never sees those calls; it decides who gets which
  * instance, and stops them all when the run ends.
+ *
+ * Modules are TypeScript (JavaScript is TypeScript too): a runtime compiles them, erasing types
+ * without checking them, and extracts a binding's declarations from its own source.
  */
 export interface CodeRuntime {
   /**
@@ -25,17 +28,34 @@ export interface CodeRuntime {
    * `host`, which adds the database and outside APIs. Each instance is a sandbox of its own.
    */
   open(module: CodeModule, host: BindingHost): Promise<OpenOutcome>;
-  /** Load a binding's module without starting it: the methods of the class it exports, or what loading threw. */
-  inspect(module: CodeModule): Promise<{ methods: string[] } | { thrown: CodeThrown }>;
+  /**
+   * Load a binding's module without starting it: the methods of the class it exports and its
+   * declarations, or what compiling or loading it threw.
+   */
+  inspect(module: CodeModule): Promise<InspectedModule | { thrown: CodeThrown }>;
 }
 
 /** One ES module to load. */
 export interface CodeModule {
   /** Equal keys always mean equal source and limits, so a runtime may reuse a loaded module; `null`: never reuse. */
   key: string | null;
+  /** TypeScript (or JavaScript). */
   source: string;
   /** CPU time one run may use. */
   cpuMs: number;
+}
+
+/** A binding's module, loaded without starting it. */
+export interface InspectedModule {
+  /** The public methods of the class it exports. */
+  methods: string[];
+  /** Its TypeScript declarations (`.d.ts`), extracted from its source: what `code_describe` shows. */
+  types: string;
+  /**
+   * Where the declarations could not say exactly what the source does (`line:column: message`),
+   * such as a method without a return type annotation, which shows as inferred or `unknown`.
+   */
+  typeWarnings: string[];
 }
 
 /** CPU time a sandbox may use per call into it (a `code_execute` run, or one call of a binding's). */

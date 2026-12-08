@@ -16,7 +16,7 @@ import {
  * Captures all developer-/agent-configured aspects of a database in a portable,
  * Git-friendly JSONC manifest alongside plain-text Security Rules (`flamingo.rules`),
  * hosted site files (`pages/`), outside API declarations (`apis/*.jsonc`), stored bindings'
- * modules (`bindings/*.js`), and optional bootstrap seed records (`seed.jsonc`).
+ * modules (`bindings/*.ts`), and optional bootstrap seed records (`seed.jsonc`).
  */
 
 export const PROJECT_MANIFEST_FILENAME = "flamingo.jsonc";
@@ -24,7 +24,7 @@ export const PROJECT_MANIFEST_FILENAMES = ["flamingo.jsonc", "flamingo.json"] as
 export const DEFAULT_RULES_FILENAME = "flamingo.rules";
 export const DEFAULT_PAGES_DIR = "pages";
 export const DEFAULT_APIS_DIR = "apis";
-/** Where `flamingo pull` writes stored bindings' modules and declarations. */
+/** Where `flamingo pull` writes stored bindings' modules. */
 export const DEFAULT_BINDINGS_DIR = "bindings";
 export const DEFAULT_SEED_FILENAMES = ["seed.jsonc", "seed.json"] as const;
 
@@ -227,17 +227,18 @@ export const ProjectApiSpecSchema = z
 export type ProjectApiSpec = z.infer<typeof ProjectApiSpecSchema>;
 
 /**
- * A stored binding (`flamingo:bindings/<name>`) in the manifest: its description inline, its ES
- * module and optional TypeScript declarations as files relative to the project directory.
+ * A stored binding (`flamingo:bindings/<name>`) in the manifest: its description inline, its
+ * module as a file relative to the project directory.
  */
 export const ProjectBindingSpecSchema = z
   .object({
     /** What the binding offers (shown by `code_describe`). */
     description: z.string().trim().min(1).max(2_000),
-    /** Path of its ES module, whose default export is a class (e.g. `"bindings/Issues.js"`). */
+    /**
+     * Path of its TypeScript (or JavaScript) module, whose default export is a class (e.g.
+     * `"bindings/Issues.ts"`); `code_describe` shows the declarations extracted from it.
+     */
     source: z.string().min(1),
-    /** Path of its TypeScript declarations (e.g. `"bindings/Issues.d.ts"`). */
-    types: z.string().min(1).optional(),
   })
   .strict();
 export type ProjectBindingSpec = z.infer<typeof ProjectBindingSpecSchema>;
@@ -315,7 +316,7 @@ export const DatabaseProjectManifestSchema = z
      * files (default `"apis"` if present), or an inline map `{ "<id>": { ... } }`.
      */
     apis: z.union([z.string().min(1), z.record(z.string().min(1), ProjectApiSpecSchema)]).optional(),
-    /** Stored bindings (`flamingo:bindings`), by name: `{ "Issues": { description, source, types? } }`. */
+    /** Stored bindings (`flamingo:bindings`), by name: `{ "Issues": { description, source } }`. */
     bindings: z.record(BindingNameSchema, ProjectBindingSpecSchema).optional(),
     /** Optional template sharing metadata (set `null` to explicitly unpublish). */
     template: DatabaseTemplateInputSchema.nullable().optional(),

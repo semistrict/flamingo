@@ -104,7 +104,7 @@ import {
 import {
   applyAssetTextEdits,
   applyAtomicPatch,
-  CODE_CPU_LIMIT_MS,
+  bindingModule,
   codeCallerOf,
   type CodeRunRecord,
   type StoredBinding,
@@ -5444,11 +5444,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     const definition = parseBindingDefinition(name, data);
     const meta = this.getMetaOrThrow();
     const runtime = new WorkerLoaderCodeRuntime(this.env.LOADER, `${meta.orgId}/${meta.databaseId}`);
-    const inspected = await runtime.inspect({ key: null, source: definition.source, cpuMs: CODE_CPU_LIMIT_MS });
+    // Keyed like every load of it, so what compiling it produced is there for its runs.
+    const inspected = await runtime.inspect(await bindingModule(definition.source));
     if ("thrown" in inspected) {
       throw new FlamingoError("INVALID_QUERY", `Binding '${name}' does not load: ${inspected.thrown.name}: ${inspected.thrown.message}`, {
         details: { binding: name, ...(inspected.thrown.stack ? { stack: inspected.thrown.stack } : {}) },
-        hint: "A binding's source is one ES module whose default export is a class with at least one method; it cannot import other modules.",
+        hint: "A binding's source is one TypeScript (or JavaScript) module whose default export is a class with at least one method; it can import cloudflare:workers, nothing else.",
       });
     }
   }

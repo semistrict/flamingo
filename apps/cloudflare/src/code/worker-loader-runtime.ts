@@ -1,6 +1,18 @@
 import { RpcTarget } from "cloudflare:workers";
 import { FlamingoError, toFlamingoError, type CodeCaller, type CodeLogLine } from "@flamingo/protocol";
-import type { BindingHost, CodeHost, CodeLogs, CodeModule, CodeOutcome, CodeRuntime, CodeThrown, OpenOutcome } from "@flamingo/core";
+import {
+  CODE_CPU_LIMIT_MS,
+  type BindingHost,
+  type CodeHost,
+  type CodeLogs,
+  type CodeModule,
+  type CodeOutcome,
+  type CodeRuntime,
+  type CodeThrown,
+  type InspectedModule,
+  type OpenOutcome,
+} from "@flamingo/core";
+import { compilerModules, TYPESCRIPT_VERSION } from "@flamingo/code-compiler";
 import HARNESS_SOURCE from "./harness.js?raw";
 
 /** The compatibility date code isolates run at (the Worker's own). */
@@ -18,12 +30,30 @@ interface CodeHarness {
   inspect(): Promise<{ methods: string[] }>;
 }
 
+/** A module compiled from TypeScript: its JavaScript (and declarations, when asked), or its syntax errors. */
+type Compiled =
+  | { ok: true; js: string; declarations?: string; warnings?: string[] }
+  | { ok: false; errors: string[] };
+
+/** The compiler isolate's entrypoint (see `compiler.js`). */
+interface Compiler {
+  compile(source: string, options: { declarations: boolean }): Promise<Compiled & Partial<Disposable>>;
+}
+
+/** How many compiled modules (stored bindings, by key) an isolate of the Worker keeps. */
+const MAX_COMPILED_MODULES = 256;
+const compiledByKey = new Map<string, Promise<Compiled>>();
+
 /**
  * Runs code in Dynamic Worker Loader isolates: the harness plus the user's module, with no
  * network (`globalOutbound: null`), no bindings, no importable `env`, and a CPU limit. Every
  * `code_execute` run, and every binding instance, gets a fresh isolate of its own: nothing of a
  * run outlives it, and console output belongs to the one run there is. Inspecting a binding
  * reuses an isolate per binding version within one database (`scope`), never across databases.
+ *
+ * Modules are TypeScript: a compiler isolate (TypeScript itself, `@flamingo/code-compiler`) turns each
+ * into the JavaScript the harness loads. A stored binding's module (keyed) is compiled once per
+ * key, its declarations included; `code_execute` code once per run, JavaScript only.
  *
  * A binding's instance crosses to code as a Workers RPC stub: code calls it, and the objects it
  * returns, directly, with promise pipelining; the Worker only passes the stub along.
@@ -39,7 +69,9 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
 
   async execute(module: CodeModule, host: CodeHost): Promise<CodeOutcome> {
     try {
-      return plain(await this.#harness(module, true).execute([...host.bindings], host.caller, new CodeHostTarget(host)));
+      const compiled = await this.#compile(module);
+      if (!compiled.ok) return { ok: false, thrown: syntaxErrors(compiled), logs: [], droppedLogs: 0 };
+      return plain(await this.#harness(module, compiled.js, true).execute([...host.bindings], host.caller, new CodeHostTarget(host)));
     } catch (err) {
       throw sandboxFailure(err);
     }
@@ -48,7 +80,9 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
   async open(module: CodeModule, host: BindingHost): Promise<OpenOutcome> {
     let opened: HarnessOpen;
     try {
-      opened = await this.#harness(module, true).open([...host.bindings], host.caller, new BindingHostTarget(host));
+      const compiled = await this.#compile(module);
+      if (!compiled.ok) return { ok: false, thrown: syntaxErrors(compiled), logs: [], droppedLogs: 0 };
+      opened = await this.#harness(module, compiled.js, true).open([...host.bindings], host.caller, new BindingHostTarget(host));
     } catch (err) {
       throw sandboxFailure(err);
     }
@@ -71,9 +105,17 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
     };
   }
 
-  async inspect(module: CodeModule): Promise<{ methods: string[] } | { thrown: CodeThrown }> {
+  async inspect(module: CodeModule): Promise<InspectedModule | { thrown: CodeThrown }> {
+    let compiled: Compiled;
     try {
-      return { methods: plain(await this.#harness(module, false).inspect()).methods };
+      compiled = await this.#compile(module, true);
+    } catch (err) {
+      throw sandboxFailure(err);
+    }
+    if (!compiled.ok) return { thrown: syntaxErrors(compiled) };
+    try {
+      const { methods } = plain(await this.#harness(module, compiled.js, false).inspect());
+      return { methods, types: compiled.declarations ?? "", typeWarnings: compiled.warnings ?? [] };
     } catch (err) {
       if (err instanceof FlamingoError) throw err;
       const error = err instanceof Error ? err : new Error(String(err));
@@ -81,27 +123,78 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
     }
   }
 
-  /** The harness in an isolate for `module`: a fresh one (a run), or one reused by the module's key. */
-  #harness(module: CodeModule, fresh: boolean): CodeHarness {
+  /**
+   * `module` compiled: a stored binding's (keyed) once per key, declarations included, kept for
+   * later runs; anything else (`code_execute` code) as JavaScript only, unless `declarations`.
+   */
+  #compile(module: CodeModule, declarations = false): Promise<Compiled> {
+    const compile = (withDeclarations: boolean) =>
+      this.#compiler()
+        .compile(module.source, { declarations: withDeclarations })
+        .then((result) => plain(result));
+    if (!module.key) return compile(declarations);
+    const cached = compiledByKey.get(module.key);
+    if (cached) {
+      // Most recently used last: the first entry is the one to evict.
+      compiledByKey.delete(module.key);
+      compiledByKey.set(module.key, cached);
+      return cached;
+    }
+    const compiling = compile(true);
+    compiledByKey.set(module.key, compiling);
+    // A failure to compile at all (not syntax errors, which are a result) is not kept.
+    compiling.catch(() => compiledByKey.delete(module.key!));
+    while (compiledByKey.size > MAX_COMPILED_MODULES) compiledByKey.delete(compiledByKey.keys().next().value!);
+    return compiling;
+  }
+
+  /**
+   * The compiler isolate (`@flamingo/code-compiler`): TypeScript, which only parses what it is
+   * given (it never runs it), so one isolate serves every database. Its source loads lazily, on
+   * the isolate's first start.
+   */
+  #compiler(): Compiler {
+    return this.#worker()
+      .get(`flamingo-typescript:${TYPESCRIPT_VERSION}`, async () => ({
+        compatibilityDate: CODE_COMPATIBILITY_DATE,
+        ...(await compilerModules()),
+        globalOutbound: null,
+        limits: { cpuMs: CODE_CPU_LIMIT_MS },
+      }))
+      .getEntrypoint() as unknown as Compiler;
+  }
+
+  /** The harness in an isolate for `module` (compiled: `js`): a fresh one (a run), or one reused by the module's key. */
+  #harness(module: CodeModule, js: string, fresh: boolean): CodeHarness {
+    const code = (): WorkerLoaderWorkerCode => ({
+      compatibilityDate: CODE_COMPATIBILITY_DATE,
+      compatibilityFlags: ["disallow_importable_env"],
+      mainModule: "harness.js",
+      modules: { "harness.js": HARNESS_SOURCE, "user.js": js },
+      globalOutbound: null,
+      // Enforced in production. Local workerd (cf dev, vitest) does not enforce it: code that
+      // spins there blocks the whole process, so tests never exercise CPU limits.
+      limits: { cpuMs: module.cpuMs },
+    });
+    const loader = this.#worker();
+    const worker = fresh || !module.key ? loader.load(code()) : loader.get(`flamingo-code:${this.#scope}:${module.key}`, code);
+    return worker.getEntrypoint() as unknown as CodeHarness;
+  }
+
+  #worker(): WorkerLoader {
     if (!this.#loader) {
       throw new FlamingoError("INTERNAL_ERROR", "This Flamingo deployment cannot run code.", {
         retryable: false,
         hint: "The operator must give the Worker a Dynamic Worker Loader binding named LOADER.",
       });
     }
-    const code = (): WorkerLoaderWorkerCode => ({
-      compatibilityDate: CODE_COMPATIBILITY_DATE,
-      compatibilityFlags: ["disallow_importable_env"],
-      mainModule: "harness.js",
-      modules: { "harness.js": HARNESS_SOURCE, "user.js": module.source },
-      globalOutbound: null,
-      // Enforced in production. Local workerd (cf dev, vitest) does not enforce it: code that
-      // spins there blocks the whole process, so tests never exercise CPU limits.
-      limits: { cpuMs: module.cpuMs },
-    });
-    const worker = fresh || !module.key ? this.#loader.load(code()) : this.#loader.get(`flamingo-code:${this.#scope}:${module.key}`, code);
-    return worker.getEntrypoint() as unknown as CodeHarness;
+    return this.#loader;
   }
+}
+
+/** Syntax errors, as what the code threw. */
+function syntaxErrors(compiled: { errors: string[] }): CodeThrown {
+  return { name: "SyntaxError", message: `The module does not compile: ${compiled.errors.join("; ")}` };
 }
 
 /**

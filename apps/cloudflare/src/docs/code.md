@@ -1,8 +1,8 @@
 # Code & Stored Bindings (`code_execute`, `flamingo:bindings`)
 
-Agents work with a database by **writing code** against the database's **stored bindings**. These are live server-side objects its owners and developers write, and they are the only way that code reaches data. `code_execute` runs one JavaScript module, for you, in an isolate of its own:
+Agents work with a database by **writing code** against the database's **stored bindings**. These are live server-side objects its owners and developers write, and they are the only way that code reaches data. `code_execute` runs one TypeScript module (or JavaScript, which is TypeScript too), for you, in an isolate of its own:
 
-```js
+```ts
 export default async function (env) {
   const overdue = await env.Tasks.overdue("2026-12-07");   // Task objects, not data to pass back
   await Promise.all(overdue.map((task) => task.close("overdue")));
@@ -23,42 +23,49 @@ Bindings are objects, not endpoints. Their methods can return other objects (an 
 | `env.CALLER` | Who the code runs for (read only): `{ uid, principalType, name, roles, agent, session }`. |
 | `env.<NAME>` | Each stored binding you may use: one live instance of its class for this run. |
 
-That's all. `code_execute` code has **no `env.DB` and no network**: reading, writing and outside API calls happen inside bindings, which decide what callers can do. Call `code_describe({ databaseId })` to see what `env` holds (each binding's description and methods), and `code_describe({ databaseId, name })` for its TypeScript declarations, before writing code. Errors from `env` are `FlamingoError`s with `code`, `message`, `details` and `hint`.
+That's all. `code_execute` code has **no `env.DB` and no network**: reading, writing and outside API calls happen inside bindings, which decide what callers can do. Call `code_describe({ databaseId })` to see what `env` holds (each binding's description and methods), and `code_describe({ databaseId, name })` for its TypeScript declarations, before writing code. Every member of a binding is reached over RPC, so where a declaration says `get title(): string` or `summary(): IssueSummary`, you `await` it. Errors from `env` are `FlamingoError`s with `code`, `message`, `details` and `hint`.
+
+Flamingo erases types and never checks them: a type error is no error, and code runs as the JavaScript it amounts to. Code that does not parse fails with `CODE_ERROR`, naming the line and column.
 
 ## Stored Bindings
 
-A stored binding is a document in `flamingo:bindings`, named by its ID, whose source exports a class. Owners and developers install them; the source must load and export a class with at least one method, or Flamingo refuses to save it.
+A stored binding is a document in `flamingo:bindings`, named by its ID, whose source is a TypeScript module exporting a class. Owners and developers install them; the source must compile, load and export a class with at least one method, or Flamingo refuses to save it.
 
-```js
+```ts
 // flamingo:bindings/Tasks, field "source"
 import { RpcTarget } from "cloudflare:workers";
 
 class Task extends RpcTarget {
-  #db;
-  #record;
-  constructor(db, record) {
+  #db: FlamingoDatabase;
+  #record: FlamingoRecord;
+  constructor(db: FlamingoDatabase, record: FlamingoRecord) {
     super();
     this.#db = db;
     this.#record = record;
   }
-  get title() {
-    return this.#record.data.title;
+  get title(): string {
+    return String(this.#record.data.title);
   }
-  async close(reason) {
+  /** Close it, saying why. */
+  async close(reason: string): Promise<void> {
     await this.#db.update(this.#record.path, { status: "closed", reason });
   }
-  async assign(uid) {
+  async assign(uid: string): Promise<void> {
     await this.#db.update(this.#record.path, { assignee: uid });
   }
 }
 
+/** Tasks, as objects. */
 export default class Tasks {
-  async overdue(today) {
+  declare private env: BindingEnv;
+
+  /** Open tasks due before `today` (YYYY-MM-DD). */
+  async overdue(today: string): Promise<Task[]> {
     const { records } = await this.env.DB.query({ collection: "tasks", where: { status: "open", due: { $lt: today } } });
     return records.map((record) => new Task(this.env.DB, record));
   }
 
-  async get(id) {
+  async get(id: string): Promise<Task> {
     const record = await this.env.DB.get(`tasks/${id}`);
     if (!record) throw new Error(`no task ${id}`);
     // Bindings decide for themselves what their caller may do.
@@ -67,6 +74,8 @@ export default class Tasks {
   }
 }
 ```
+
+**Its declarations are its documentation.** `code_describe({ name: "Tasks" })` shows agents the declarations Flamingo extracts from the source: the exported class, the classes and types its methods return, and their doc comments, never private state or helpers. Each module is read on its own, without checking, so annotate the parameter and return types of what agents call: where one is missing, the declaration shows what Flamingo can infer, or `unknown`, and `bindings_manage` install says so in `typeWarnings`. `BindingEnv`, `FlamingoDatabase`, `FlamingoRecord` and `FlamingoCaller` are the declarations `code_describe({ name: "DB" })` gives.
 
 Code reaches the class's methods, except those starting with `_`; of the objects it returns, everything on their prototype (keep helpers in `#private` fields and methods). It never reaches an instance's fields, `this.env` included. Inside a binding, `this.env` (also the constructor's argument) holds:
 
@@ -81,10 +90,9 @@ Plain `fetch(url)` in a binding reaches the [outside APIs](page-apis.md) install
 | Field | Description |
 | :--- | :--- |
 | `description` | What it offers (shown by `code_describe`). |
-| `source` | One ES module (at most 256 KiB) whose default export is a class. It can import `cloudflare:workers` (for `RpcTarget`), nothing else. |
-| `types` | Optional TypeScript declarations of its API, shown by `code_describe({ name })`. |
+| `source` | One TypeScript (or JavaScript) module, at most 256 KiB, whose default export is a class. It can import `cloudflare:workers` (for `RpcTarget`), nothing else. |
 
-In a [project directory](cli.md#database-project-format-flamingojsonc), `flamingo.jsonc` names each binding with its description and files (`"bindings": { "Tasks": { "description": "...", "source": "bindings/Tasks.js", "types": "bindings/Tasks.d.ts" } }`); `flamingo sync` installs the ones that changed (`--prune` removes the rest), and `flamingo pull` writes them back.
+In a [project directory](cli.md#database-project-format-flamingojsonc), `flamingo.jsonc` names each binding with its description and module (`"bindings": { "Tasks": { "description": "...", "source": "bindings/Tasks.ts" } }`); `flamingo sync` installs the ones that changed (`--prune` removes the rest), and `flamingo pull` writes them back.
 
 Each binding you use gets **one instance per run**, started the first time the run touches it, in an isolate of its own, and shared by your code and the other bindings. Its fields last for the run, and nothing outlives it: once the run ends, the instance and every object it handed out stop working.
 
@@ -111,11 +119,11 @@ With these rules, members can't read or edit `polls` at all, but they can vote t
 
 | Tool | Purpose |
 | :--- | :--- |
-| `code_execute` | Run a module (`export default async function (env) { ... }`) for yourself; returns `{ result, logs }`. Needs `data:read`. |
-| `code_describe` | What `env` holds for you, or one entry in full (`name`): TypeScript declarations, and a binding's source when Security Rules let you read its document. |
+| `code_execute` | Run a TypeScript module (`export default async function (env) { ... }`) for yourself; returns `{ result, logs }`. Needs `data:read`. |
+| `code_describe` | What `env` holds for you, or one entry in full (`name`): TypeScript declarations (a binding's, extracted from its source), and a binding's source when Security Rules let you read its document. |
 | `bindings_manage` (`action: "list"`) | Every installed binding's definition (what `flamingo pull` writes to `bindings/`). |
 | `bindings_manage` (`action: "get"`) | One binding's document. |
-| `bindings_manage` (`action: "install"`) | Install or replace a binding (`name`, `binding`; `db:manage`). |
+| `bindings_manage` (`action: "install"`) | Install or replace a binding (`name`, `binding`; `db:manage`); `typeWarnings` lists what its declarations could not express exactly. |
 | `bindings_manage` (`action: "remove"`) | Uninstall a binding (`db:manage`). |
 
 ## Logs, Limits and Accounting

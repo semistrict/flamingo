@@ -1465,15 +1465,15 @@ export const FLAMINGO_COMMANDS = [
     name: "code_execute",
     title: "Execute Code Against a Database",
     description: [
-      "Run one JavaScript module against a database, for yourself, in a fresh isolate: `code` is `export default async function (env) { ... }` and its return value (JSON) is the result; `console.*` output comes back as `logs`.",
+      "Run one TypeScript (or JavaScript) module against a database, for yourself, in a fresh isolate: `code` is `export default async function (env) { ... }` and its return value (JSON) is the result; `console.*` output comes back as `logs`. Types are erased, never checked.",
       "The code reaches the database only through its stored bindings (`flamingo:bindings`): `env` holds `CALLER` (who you are) and each binding you may use, a live object for the run. Call its methods directly; objects they return are live too (call their methods, e.g. `for (const t of await env.Tasks.overdue()) await t.close()`), and calls on a result you have not awaited are pipelined (`await env.Tasks.get(id).close()`: one round trip). Bindings are trusted server code that does the reading and writing and decides what you may do. The code has no `env.DB` and no network of its own.",
       "Use this to do a task in one step (many binding calls) instead of one call each.",
-      "IMPORTANT: `env` entries do NOT implement any API you know. Call code_describe first (and `code_describe({ name })` for an entry's TypeScript types); do not guess or enumerate them from code.",
+      "IMPORTANT: `env` entries do NOT implement any API you know. Call code_describe first (and `code_describe({ name })` for an entry's TypeScript declarations: every member is reached over RPC, so await methods and getters alike); do not guess or enumerate them from code.",
     ].join(" "),
     requiredScopes: ["data:read"],
     input: z.object({
       databaseId,
-      code: CodeSourceSchema.describe("One ES module: export default async function (env) { ... }."),
+      code: CodeSourceSchema.describe("One TypeScript (or JavaScript) module: export default async function (env) { ... }."),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     run: (backend, auth, input) => backend.codeExecute(auth, input),
@@ -1483,7 +1483,7 @@ export const FLAMINGO_COMMANDS = [
     name: "code_describe",
     title: "Describe a Database's env",
     description:
-      "List what `env` holds for you in code_execute (`CALLER`, and each stored binding `allow invoke` admits you to, with its description and methods), or pass `name` for one entry in full: its TypeScript declarations (a binding's own `types`), and a binding's source when you may read it. `name: 'DB'` gives the declarations of `this.env.DB`, which only bindings have (for writing them).",
+      "List what `env` holds for you in code_execute (`CALLER`, and each stored binding `allow invoke` admits you to, with its description and methods), or pass `name` for one entry in full: its TypeScript declarations (a binding's are extracted from its source: the classes and types its methods take and return, with their doc comments; every member is reached over RPC, so await getters too), and a binding's source when you may read it. `name: 'DB'` gives the declarations of `this.env.DB`, which only bindings have (for writing them).",
     requiredScopes: ["data:read"],
     input: z.object({
       databaseId,
@@ -1500,7 +1500,7 @@ export const FLAMINGO_COMMANDS = [
       "Manage a database's stored bindings (`flamingo:bindings`), the only way code_execute code reaches the database: each becomes `env.<name>` there (and in other bindings), one live instance per run in an isolate of its own, whose methods code calls directly and whose returned objects (`RpcTarget`s from `cloudflare:workers`, functions) cross by reference. A binding is trusted server code, like a service key: its `this.env.DB` reads and writes with no Security Rules, so it decides from `this.env.CALLER` what callers may do, and `fetch` reaches outside APIs in flamingo:apis. Who may use it from code is `allow invoke` on `/flamingo:bindings/{name}` (by default owners and developers); code_describe lists the ones you may use.",
       "`list` (`data:read`) — every installed binding's definition (as Security Rules let you read flamingo:bindings);",
       "`get` (`data:read`) — one binding's document, source included;",
-      "`install` (`db:manage`) — install or replace binding `name` (a letter, then letters, digits or '_'; not 'DB') with `binding`: `description`, `source` (one ES module whose default export is a class; its methods, except `_private` ones, are the API; `this.env` holds `DB`, `CALLER` and every other binding), optional `types` (TypeScript declarations shown by code_describe);",
+      "`install` (`db:manage`) — install or replace binding `name` (a letter, then letters, digits or '_'; not 'DB') with `binding`: `description`, `source` (one TypeScript or JavaScript module whose default export is a class; its methods, except `_private` ones, are the API; `this.env` holds `DB`, `CALLER` and every other binding: `declare private env: BindingEnv`, see `code_describe({ name: 'DB' })`). code_describe shows agents the declarations extracted from the source, so annotate parameter and return types; `typeWarnings` in the result lists members whose declarations show as inferred or `unknown`;",
       "`remove` (`db:manage`) — uninstall binding `name`.",
     ].join(" "),
     requiredScopes: [["data:read", "db:manage"]],

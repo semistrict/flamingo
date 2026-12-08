@@ -1,0 +1,15 @@
+{
+  "name": "@flamingo/code-compiler",
+  "version": "0.1.0",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "description": "The TypeScript compiler isolate's modules: turns code_execute code and stored bindings into JavaScript, and extracts bindings' declarations. A package of its own so its TypeScript (5.x, which has a JavaScript API) never shadows the workspace's own tsc.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "typescript": "5.9.3"
+  },
+  "sideEffects": false
+}

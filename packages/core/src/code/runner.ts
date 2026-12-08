@@ -32,6 +32,7 @@ import {
   type CodeRuntime,
   type CodeThrown,
   type DatabaseHost,
+  type InspectedModule,
   type OpenBinding,
 } from "./runtime.ts";
 
@@ -162,7 +163,7 @@ export class CodeRunner {
     }
     const binding = bindings.find((b) => b.name === name);
     if (!binding) throw notInEnv(name);
-    const info = await this.#bindingInfo(binding);
+    const inspected = await this.#env.runtime.inspect(await bindingModule(binding.definition.source));
     // The source, if Security Rules let the caller read the binding's document (as the caller, not a binding).
     const readable = await this.#env
       .database({ ...auth, bindingId: null })
@@ -172,20 +173,14 @@ export class CodeRunner {
         () => false,
       );
     return {
-      ...info,
-      ...(binding.definition.types ? { types: binding.definition.types } : {}),
+      ...bindingInfo(binding, inspected),
+      ...("types" in inspected ? { types: inspected.types } : {}),
       ...(readable ? { source: binding.definition.source } : {}),
     };
   }
 
   async #bindingInfo(binding: StoredBinding): Promise<EnvEntryInfo> {
-    const inspected = await this.#env.runtime.inspect(await bindingModule(binding));
-    return {
-      name: binding.name,
-      kind: "binding",
-      description: binding.definition.description,
-      ...("methods" in inspected ? { methods: inspected.methods } : {}),
-    };
+    return bindingInfo(binding, await this.#env.runtime.inspect(await bindingModule(binding.definition.source)));
   }
 }
 
@@ -235,7 +230,7 @@ class Execution {
     const auth: AuthContext = { ...this.#auth, bindingId: name, scopes: BINDING_SCOPES };
     const host = new BindingRunHost(this, this.#env, auth);
     const started = Date.now();
-    const opened = await this.#env.runtime.open(await bindingModule(stored), host);
+    const opened = await this.#env.runtime.open(await bindingModule(stored.definition.source), host);
     if (!opened.ok) {
       const error = withDetails(codeFailure(name, opened.thrown), { binding: name });
       await record(this.#env, auth, { binding: name, ok: false, durationMs: Date.now() - started, ...logsOf(opened), error: { code: error.code, message: error.message } });
@@ -381,13 +376,20 @@ function logsOf(outcome: CodeLogs | null): CodeLogs {
   return { logs: outcome?.logs ?? [], droppedLogs: outcome?.droppedLogs ?? 0 };
 }
 
-async function bindingModule(binding: StoredBinding): Promise<CodeModule> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify([binding.definition.source, CODE_CPU_LIMIT_MS])),
-  );
+/** A stored binding's module (`source`): keyed by its source and limits, so a runtime reuses what it compiled and loaded. */
+export async function bindingModule(source: string): Promise<CodeModule> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([source, CODE_CPU_LIMIT_MS])));
   const key = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return { key, source: binding.definition.source, cpuMs: CODE_CPU_LIMIT_MS };
+  return { key, source, cpuMs: CODE_CPU_LIMIT_MS };
+}
+
+function bindingInfo(binding: StoredBinding, inspected: InspectedModule | { thrown: CodeThrown }): EnvEntryInfo {
+  return {
+    name: binding.name,
+    kind: "binding",
+    description: binding.definition.description,
+    ...("methods" in inspected ? { methods: inspected.methods } : {}),
+  };
 }
 
 function notInEnv(name: string): FlamingoError {
