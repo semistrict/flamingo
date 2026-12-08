@@ -5,7 +5,6 @@ import {
   exceededScanLimit,
   extractIndexEntries,
   fieldsIndexedThroughout,
-  HASHED_INDEX_VALUE_TYPE,
   indexKeyFor,
   matchesWhere,
   planIndexLookup,
@@ -16,18 +15,16 @@ import {
 
 const collection = (collectionPath: string): QueryScope => ({ kind: "collection", collectionPath });
 const group = (collectionId: string): QueryScope => ({ kind: "group", collectionId });
-/** A readable stand-in for the keyed hash the runtime injects. */
-const hash = (canonical: string) => `h(${canonical})`;
 
 describe("index keys", () => {
   it("maps values that are equal under `where` to the same key", () => {
-    const key = (value: unknown) => indexKeyFor("v", value, hash);
+    const key = (value: unknown) => indexKeyFor(value);
     expect(key({ $ts: "2026-01-01T00:00:00.000Z" })).toEqual(key(Date.parse("2026-01-01T00:00:00.000Z")));
     expect(key({ $ref: "users/u1" })).toEqual(key("users/u1"));
     expect(key({ $dbRef: "db_1" })).toEqual(key("db_1"));
     // An unparseable timestamp compares as its text, so it must index as that text.
     expect(key({ $ts: "not a date" })).toEqual(key("not a date"));
-    expect(key(true)).toEqual({ valType: HASHED_INDEX_VALUE_TYPE, valNum: null, valText: 'h(["v",3,1,null])' });
+    expect(key(true)).toEqual({ valType: 3, valNum: 1, valText: null });
     expect(key(null)).toBeNull();
     expect(key({ a: 1 })).toBeNull();
     // Long strings are keyed by their first 512 characters.
@@ -35,37 +32,16 @@ describe("index keys", () => {
     expect(key("x".repeat(511))).not.toEqual(key("x".repeat(512)));
   });
 
-  it("hashes the field, the value type and the normalised value with an injected hasher", () => {
-    const seen: string[] = [];
-    const hasher = (canonical: string) => {
-      seen.push(canonical);
-      return `h(${canonical})`;
-    };
-    expect(indexKeyFor("status", "open", hasher)).toEqual({ valType: HASHED_INDEX_VALUE_TYPE, valNum: null, valText: 'h(["status",2,null,"open"])' });
-    // Equal values hash alike; the same value in another field, or of another type, does not.
-    expect(indexKeyFor("at", { $ts: "2026-01-01T00:00:00.000Z" }, hasher)).toEqual(indexKeyFor("at", Date.parse("2026-01-01T00:00:00.000Z"), hasher));
-    expect(indexKeyFor("other", "open", hasher)).not.toEqual(indexKeyFor("status", "open", hasher));
-    expect(indexKeyFor("n", 1, hasher)).not.toEqual(indexKeyFor("n", true, hasher));
-    expect(indexKeyFor("n", "1", hasher)).not.toEqual(indexKeyFor("n", 1, hasher));
-    expect(indexKeyFor("x", null, hasher)).toBeNull();
-    // Entries and lookups go through the same conversion.
-    const entries = extractIndexEntries({ tags: ["a", "a", "b"] }, ["tags"], hasher);
-    expect(entries.map((e) => e.valText)).toEqual(['h(["tags",2,null,"a"])', 'h(["tags",2,null,"b"])']);
-    const plan = planIndexLookup(collection("c"), { tags: "b" }, { indexedFields: [{ match: "c/{id}", fields: ["tags"] }], vectorFields: [] }, hasher);
-    expect(plan.lookup).toEqual({ kind: "field", field: "tags", key: { valType: HASHED_INDEX_VALUE_TYPE, valNum: null, valText: entries[1]!.valText } });
-  });
-
   it("indexes only declared fields, through nested maps, each array element once", () => {
     const entries = extractIndexEntries(
       { status: "open", title: "t", address: { city: "Lisbon" }, tags: ["a", "b", "a"], list: [{ city: "x" }] },
       ["status", "address.city", "tags", "list.city", "missing"],
-      hash,
     );
     expect(entries.map(({ field, valText }) => [field, valText])).toEqual([
-      ["status", 'h(["status",2,null,"open"])'],
-      ["address.city", 'h(["address.city",2,null,"Lisbon"])'],
-      ["tags", 'h(["tags",2,null,"a"])'],
-      ["tags", 'h(["tags",2,null,"b"])'],
+      ["status", "open"],
+      ["address.city", "Lisbon"],
+      ["tags", "a"],
+      ["tags", "b"],
     ]);
   });
 });
@@ -154,32 +130,32 @@ describe("index planning", () => {
   });
 
   it("uses a declared field and suggests undeclared ones", () => {
-    const plan = planIndexLookup(collection("tasks"), { owner: "u1", "address.city": "Lisbon" }, settings, hash);
-    expect(plan.lookup).toEqual({ kind: "field", field: "address.city", key: indexKeyFor("address.city", "Lisbon", hash) });
+    const plan = planIndexLookup(collection("tasks"), { owner: "u1", "address.city": "Lisbon" }, settings);
+    expect(plan.lookup).toEqual({ kind: "field", field: "address.city", key: indexKeyFor("Lisbon") });
     expect(plan.indexableFields).toEqual(["address.city", "status"]);
     expect(plan.suggestedIndexedFields).toEqual({ match: "tasks/{tasksId}", fields: ["owner"] });
   });
 
   it("does not use or suggest fields outside the scope's declarations", () => {
-    const plan = planIndexLookup(collection("projects/p1/tasks"), { status: "open", embedding: 1, createdAt: 1 }, settings, hash);
+    const plan = planIndexLookup(collection("projects/p1/tasks"), { status: "open", embedding: 1, createdAt: 1 }, settings);
     expect(plan.lookup).toBeNull();
     expect(plan.suggestedIndexedFields).toEqual({ match: "projects/{projectsId}/tasks/{tasksId}", fields: ["status"] });
   });
 
   it("reads a single collection's document directly on an id equality", () => {
-    expect(planIndexLookup(collection("tasks"), { id: "t1", status: "open" }, settings, hash).lookup).toEqual({
+    expect(planIndexLookup(collection("tasks"), { id: "t1", status: "open" }, settings).lookup).toEqual({
       kind: "documentId",
       id: "t1",
     });
-    expect(planIndexLookup(group("tasks"), { id: "t1" }, settings, hash).lookup).toBeNull();
+    expect(planIndexLookup(group("tasks"), { id: "t1" }, settings).lookup).toBeNull();
   });
 
   it("suggests the whole-database template for collection groups and nothing for subtrees", () => {
-    expect(planIndexLookup(group("tasks"), { owner: "u1" }, settings, hash).suggestedIndexedFields).toEqual({
+    expect(planIndexLookup(group("tasks"), { owner: "u1" }, settings).suggestedIndexedFields).toEqual({
       match: "{document=**}",
       fields: ["owner"],
     });
-    expect(planIndexLookup({ kind: "subtree", prefix: "tasks" }, { owner: "u1" }, settings, hash).suggestedIndexedFields).toBeNull();
+    expect(planIndexLookup({ kind: "subtree", prefix: "tasks" }, { owner: "u1" }, settings).suggestedIndexedFields).toBeNull();
   });
 
   it("only narrows to candidates that include every match", () => {
@@ -189,8 +165,8 @@ describe("index planning", () => {
       const record = { id: "x", path: "c/x", collection: "c", version: 1, createdAt: "", updatedAt: "", ownerId: null, sessionId: null, createdBy: null, updatedBy: null, data };
       for (const value of ["a", "a".repeat(600)]) {
         if (!matchesWhere(record, { v: value })) continue;
-        const keys = extractIndexEntries(data, ["v"], hash).map(({ field: _f, ...key }) => key);
-        expect(keys).toContainEqual(indexKeyFor("v", value, hash));
+        const keys = extractIndexEntries(data, ["v"]).map(({ field: _f, ...key }) => key);
+        expect(keys).toContainEqual(indexKeyFor(value));
       }
     }
   });
@@ -198,7 +174,7 @@ describe("index planning", () => {
 
 describe("scan limit errors", () => {
   it("are self-healing", () => {
-    const plan = planIndexLookup(collection("tasks"), { owner: "u1" }, { indexedFields: [], vectorFields: [] }, hash);
+    const plan = planIndexLookup(collection("tasks"), { owner: "u1" }, { indexedFields: [], vectorFields: [] });
     const err = scanLimitExceeded(collection("tasks"), "collection_scan", plan, "documents");
     expect(err).toBeInstanceOf(FlamingoError);
     expect(err.code).toBe("SCAN_LIMIT_EXCEEDED");
@@ -225,7 +201,7 @@ describe("scan limit errors", () => {
       { scope: { kind: "subtree", prefix: "tasks" } as const, where: undefined, fix: "never index-served" },
     ];
     for (const { scope, where, fix } of cases) {
-      const err = scanLimitExceeded(scope, "collection_scan", planIndexLookup(scope, where, indexed, hash), "bytes");
+      const err = scanLimitExceeded(scope, "collection_scan", planIndexLookup(scope, where, indexed), "bytes");
       expect(err.code).toBe("SCAN_LIMIT_EXCEEDED");
       expect(err.message).toContain(`${MAX_QUERY_SCAN_BYTES / 1024 / 1024} MiB`);
       expect(err.details).toMatchObject({ reason: "bytes", limit: MAX_QUERY_SCAN_DOCUMENTS, limitBytes: MAX_QUERY_SCAN_BYTES });

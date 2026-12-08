@@ -41,21 +41,10 @@ export interface Env {
   /** Seals browser sessions and the Worker-signed URLs every file is uploaded and downloaded through. */
   SESSION_SECRET?: string;
   /**
-   * The deployment's master secret: the platform key provider derives each organization's key
-   * wrapping its databases' data keys from it (needed to create a database), and values sealed
-   * before data keys existed were sealed with keys derived from it.
+   * The deployment's master secret: derives each organization's key wrapping its databases' data
+   * keys (used for R2 asset SSE-C encryption and `$secret` / OAuth / identity key sealing).
    */
   SECRETS_KEY?: string;
-  /**
-   * RS256 private key (PKCS#8 PEM) Flamingo signs workload identity tokens with, published at
-   * `/.well-known/jwks.json`: how it reaches an organization's own KMS key (customer-managed keys).
-   */
-  WORKLOAD_IDENTITY_KEY?: string;
-  /**
-   * End-to-end tests only (declared for the `e2e` build mode, ignored by every other build): the
-   * origin of the fake AWS STS and KMS the `aws-kms` key provider calls instead of AWS. See `aws-endpoint.ts`.
-   */
-  AWS_ENDPOINT_OVERRIDE?: string;
 
   /** Featured public templates: JSON `{ "<slug>": "<orgId>/<databaseId>" }` (docs buttons, template lists). */
   FEATURED_TEMPLATES?: string;

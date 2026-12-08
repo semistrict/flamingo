@@ -4,7 +4,6 @@ import type {
   ActiveRulesBundle,
   AssetIntentResponse,
   DatabaseRulesBundle,
-  OrgEncryptionConfig,
   QueryResponse,
   RulesApplyResult,
   RulesPlanResult,
@@ -276,10 +275,6 @@ export async function changeFieldSettings(
   change: (bundle: DatabaseRulesBundle) => DatabaseRulesBundle,
 ): Promise<RulesApplyResult> {
   return planAndApply(org, databaseId, change(bundleOf(await rulesGet(org, databaseId))));
-}
-
-export function orgEncryption(org: Org): Promise<OrgEncryptionConfig> {
-  return org.mcp.call<OrgEncryptionConfig>("org_inspect", { section: "encryption" });
 }
 
 export function sha256(bytes: Uint8Array): string {

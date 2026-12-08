@@ -34,9 +34,9 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 
 | Scope | Unlocks |
 | :--- | :--- |
-| `org:read` | `org_inspect` (`overview`, `theme`, `encryption`, `templates`, `audit_log`), `database_inspect`, `extensions_manage` (`list`) |
+| `org:read` | `org_inspect` (`overview`, `theme`, `templates`, `audit_log`), `database_inspect`, `extensions_manage` (`list`) |
 | `billing:read` | `org_inspect` (`usage`) |
-| `org:manage` (organization admins) | `org_manage` (`set_theme`, `set_encryption`, `remove_encryption`) |
+| `org:manage` (organization admins) | `org_manage` (`set_theme`) |
 | `db:manage` | `database_manage`, `apis_manage` (`install`, `remove`, `request_secret`), `extensions_manage` (`install`, `remove`) |
 | `rules:read` / `rules:write` | `rules_inspect` / `rules_manage` |
 | `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `apis_manage` (`list`), `extensions_manage` (`list`) |
@@ -52,8 +52,8 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 ### 1. Discover & Manage Organization and Databases
 | Tool | Purpose |
 | :--- | :--- |
-| `org_inspect` | Read organization data by `section` (default `overview`): `overview` (databases, folders, agents, quotas), `theme` (effective `:root` CSS vars & page layout guidelines), `encryption` (key provider `platform`/`aws-kms`, status, IAM `trust`; see [Encryption Keys](/docs/encryption)), `templates` (org + featured public templates), `audit_log`, or `usage` (op counts & remaining quota; requires `billing:read`) |
-| `org_manage` | Organization admins (`org:manage`): `set_theme` (`theme` or `null` to reset), `set_encryption` (switch to your own AWS KMS key after a round-trip check), or `remove_encryption` (return to the platform key) |
+| `org_inspect` | Read organization data by `section` (default `overview`): `overview` (databases, folders, agents, quotas), `theme` (effective `:root` CSS vars & page layout guidelines), `templates` (org + featured public templates), `audit_log`, or `usage` (op counts & remaining quota; requires `billing:read`) |
+| `org_manage` | Organization admins (`org:manage`): `set_theme` (`theme` or `null` to reset) |
 | `database_inspect` | Inspect a database by `section` (default `summary`): `summary` (collections, document counts, page routes, APIs, assets, folder, extensions) or `audit_log` (per-database control-plane audit log) |
 | `database_manage` | Lifecycle operations (`db:manage`) by `action`: `create` (optional `template`, `folderId`, `extensions`, `id`), `clone` (copy rules, docs, files, extensions; see [Templates](/docs/templates#clone-a-database-in-your-organization)), `update` (rename `name`, move single `databaseId` or bulk `databaseIds` via `folderId`, and/or share/unshare `template`), `delete` (`confirmDatabaseId`), `checkpoint`, `rollback`, and `folder_create` / `folder_rename` / `folder_delete` |
 
@@ -68,8 +68,8 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 ### 3. Configure & Verify Permissions
 | Tool | Purpose |
 | :--- | :--- |
-| `rules_inspect` | Read-only rules & role inspection (`rules:read`) by `action` (default `get`): `get` (active rules source, JSON AST, indexes & `fullTextEncryption`), `plan` (validate draft bundle with positioned diagnostics), `test` (simulate `method` + `path` with simulated `auth`/`resource`/`requestData`), `audit` (security audit report), or `roles` (list database-scoped roles) |
-| `rules_manage` | Write rules or roles (`rules:write`) by `action`: `apply` (atomically apply a versioned `{ rules, indexes, indexedFields, fullTextFields, vectorFields }` bundle; every `fullTextFields` entry needs `"unencrypted": true` — see [encryption](/docs/encryption#full-text-search-only-allowlisted-fields)) or `set_roles` (grant/replace database-scoped roles for a `principalId`) |
+| `rules_inspect` | Read-only rules & role inspection (`rules:read`) by `action` (default `get`): `get` (active rules source, JSON AST & indexes), `plan` (validate draft bundle with positioned diagnostics), `test` (simulate `method` + `path` with simulated `auth`/`resource`/`requestData`), `audit` (security audit report), or `roles` (list database-scoped roles) |
+| `rules_manage` | Write rules or roles (`rules:write`) by `action`: `apply` (atomically apply a versioned `{ rules, indexes, indexedFields, fullTextFields, vectorFields }` bundle) or `set_roles` (grant/replace database-scoped roles for a `principalId`) |
 
 ### 4. Ship & Iterate on Hosted Sites, Files & Outside APIs
 | Tool | Purpose |

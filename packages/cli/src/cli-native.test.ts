@@ -625,14 +625,14 @@ describe("flamingo CLI: assets put of a large file in parts", () => {
     const uploads = createFakeUploadServer({ partBytes: PART });
     uploads.failNext(
       (r) => r.url.endsWith("/2") && r.url.startsWith("/part/"),
-      () => Response.json({ error: { code: "ENCRYPTION_KEY_ACCESS_DENIED", message: "revoked", details: {}, hint: "check the key" } }, { status: 403 }),
+      () => Response.json({ error: { code: "RULE_DENIED", message: "denied", details: {}, hint: "check rules" } }, { status: 403 }),
     );
     const put = await flamingo(["assets", "put", filePath, "--db", "db_1"], {
       backend: { assetsUpload: async (_auth, input) => uploads.multipartIntent(input.sizeBytes!, "ast_big") },
       fetch: uploads.fetch,
     });
     expect(put.code).not.toBe(0);
-    expect(put.stderr).toContain("ENCRYPTION_KEY_ACCESS_DENIED");
+    expect(put.stderr).toContain("RULE_DENIED");
     expect(uploads.aborted).toEqual(new Set(["ast_big"]));
     expect(uploads.files.size).toBe(0);
   });

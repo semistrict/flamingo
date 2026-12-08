@@ -397,48 +397,12 @@ export const IndexedFieldsSpecSchema = z.object({
 });
 export type IndexedFieldsSpec = z.infer<typeof IndexedFieldsSpecSchema>;
 
-/**
- * Opt-in full-text indexing of string fields (or arrays of strings) for documents matching `match`.
- *
- * Every database encrypts its data, and a full-text index has to store the text it indexes
- * unencrypted, so each entry must allowlist its fields explicitly with `unencrypted: true`:
- * `rules_plan` / `rules_apply` refuse an entry without it, with a diagnostic saying what to add.
- * (The field stays optional in the schema only so that a missing marker gets that diagnostic.)
- */
+/** Opt-in full-text indexing of string fields (or arrays of strings) for documents matching `match`. */
 export const FullTextFieldsSpecSchema = z.object({
   match: z.string().min(1),
   fields: z.array(z.string().min(1)).min(1),
-  unencrypted: z.boolean().optional(),
 });
 export type FullTextFieldsSpec = z.infer<typeof FullTextFieldsSpecSchema>;
-
-/** A `fullTextFields` entry, by its position in the bundle. */
-export interface FullTextFieldsEntry {
-  /** Position in `fullTextFields`. */
-  index: number;
-  match: string;
-  fields: string[];
-}
-
-/** What a database stores unencrypted for search (absent when the rules have no `fullTextFields`, and nothing changed in them). */
-export interface FullTextEncryptionReport {
-  /** Every entry (each is marked `unencrypted: true`): their fields' text is stored unencrypted in the full-text index. */
-  unencrypted: FullTextFieldsEntry[];
-  /**
-   * Entries Flamingo marked `unencrypted: true` itself when the database started encrypting its
-   * data (rules applied before every database encrypted), so their search kept working as before.
-   * Present until the rules are next applied.
-   */
-  marked?: FullTextFieldsEntry[];
-  /**
-   * Entries without the marker that a database encrypting under its organization's own key ignored
-   * (nothing was indexed for them), which Flamingo removed from its rules. Present until the rules
-   * are next applied.
-   */
-  removed?: FullTextFieldsEntry[];
-  /** The same in a sentence, for people. */
-  notice: string;
-}
 
 /** Opt-in vector indexing of numeric-array fields (field → dimensions/metric) for documents matching `match`. */
 export const VectorFieldsSpecSchema = z.object({
@@ -479,8 +443,6 @@ export interface ActiveRulesBundle {
   indexedFields: IndexedFieldsSpec[];
   fullTextFields: FullTextFieldsSpec[];
   vectorFields: VectorFieldsSpec[];
-  /** The fields the database stores unencrypted for search (absent without `fullTextFields`). */
-  fullTextEncryption?: FullTextEncryptionReport;
 }
 
 /** A rules compile error, positioned in the source when known. */
@@ -565,14 +527,11 @@ export interface RulesPlanResult {
   diagnostics: RulesDiagnostic[];
   indexCount: number;
   indexedFieldCount: number;
-  /** The fields the bundle would store unencrypted for search (absent without `fullTextFields`). */
-  fullTextEncryption?: FullTextEncryptionReport;
 }
 
-/** What `rules_apply` returns: the new version, and what the rules store unencrypted for search. */
+/** What `rules_apply` returns: the new version. */
 export interface RulesApplyResult {
   version: number;
-  fullTextEncryption?: FullTextEncryptionReport;
 }
 
 /** One sub-expression or function call checked while explaining a failing `allow` condition. */
@@ -975,8 +934,6 @@ export const AUDIT_ACTIONS = [
   "folder.delete",
   "org.theme.set",
   "org.theme.reset",
-  "org.encryption.set",
-  "org.encryption.remove",
   "api_key.create",
   "api_key.revoke",
   "agent.register",
@@ -1126,16 +1083,6 @@ export function defaultCloneName(sourceName: string): string {
   return `${sourceName.slice(0, maxLength - CLONE_NAME_SUFFIX.length)}${CLONE_NAME_SUFFIX}`;
 }
 
-/**
- * What sharing a database as a template means for its contents when its data key is wrapped by
- * the organization's own KMS key: copies leave that key's control.
- */
-export const CUSTOMER_KEY_TEMPLATE_NOTICE =
-  "This database's data is encrypted under your organization's own KMS key. Members who copy this template " +
-  "receive its documents and files decrypted: copies in your organization are encrypted again under keys your " +
-  "KMS key wraps, but if the template is made public, copies in other organizations are encrypted under those " +
-  "organizations' keys, out of your key's control, and revoking your key does not reach them.";
-
 export interface DatabaseTemplateInfo {
   orgId: string;
   databaseId: string;
@@ -1143,11 +1090,6 @@ export interface DatabaseTemplateInfo {
   description: string;
   visibility: TemplateVisibility;
   updatedAt: string;
-  /**
-   * Set when sharing a database whose data key the organization's own KMS key wraps: what sharing
-   * it means for its contents ({@link CUSTOMER_KEY_TEMPLATE_NOTICE}).
-   */
-  notice?: string;
 }
 
 /**

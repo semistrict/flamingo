@@ -1,6 +1,5 @@
 import {
   DatabaseTemplateInputSchema,
-  CUSTOMER_KEY_TEMPLATE_NOTICE,
   doNames,
   createId,
   FlamingoError,
@@ -208,11 +207,7 @@ export async function setDatabaseTemplate(
     parsed ? { ...parsed.data, visibility } : null,
     actor ?? null,
   )) as DatabaseTemplateInfo | null;
-  if (!info) return null;
-  // Sharing is an owner's explicit act, and allowed; what it means for contents under the
-  // organization's own key (copies leave that key's control) is said here.
-  const customerKey = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).usesCustomerKey();
-  return customerKey ? { ...info, notice: CUSTOMER_KEY_TEMPLATE_NOTICE } : info;
+  return info;
 }
 
 

@@ -1,4 +1,4 @@
-import { assertCanManageEncryption, type FlamingoBackend } from "@flamingo/commands";
+import { type FlamingoBackend } from "@flamingo/commands";
 import { rollbackDatabase } from "./rollback.ts";
 import {
   createId,
@@ -36,7 +36,6 @@ import {
 import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "./sites/apis.ts";
 import { PreviewBrowserService } from "./sites/browser-session.ts";
 import { previewPage } from "./sites/preview.ts";
-import { workloadIssuer } from "./workload-identity.ts";
 import { secretRequestUrl } from "./sites/secret-requests.ts";
 
 const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
@@ -74,25 +73,6 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         version: number;
       };
       return resolveOrgTheme(record);
-    },
-    orgEncryptionGet: (auth) => orgStub(auth).getEncryption(workloadIssuer(env, origin)),
-    orgEncryptionSet: async (auth, input) => {
-      await assertCanManageEncryption(backend, auth);
-      if (!env.WORKLOAD_IDENTITY_KEY) {
-        throw new FlamingoError("INTERNAL_ERROR", "This deployment cannot reach customer-managed keys.", {
-          retryable: false,
-          hint: "The operator must set the WORKLOAD_IDENTITY_KEY Worker secret before organizations can use their own KMS key.",
-        });
-      }
-      return orgStub(auth).setEncryption({
-        config: input,
-        issuer: workloadIssuer(env, origin),
-        actor: auditActorFromAuth(auth, source),
-      });
-    },
-    orgEncryptionRemove: async (auth) => {
-      await assertCanManageEncryption(backend, auth);
-      return orgStub(auth).removeEncryption({ issuer: workloadIssuer(env, origin), actor: auditActorFromAuth(auth, source) });
     },
     databaseCreate: (auth, input) => createDatabase(env, auth, input, source),
     databaseClone: (auth, input) => cloneDatabase(env, auth, input, source),

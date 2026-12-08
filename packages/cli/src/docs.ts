@@ -210,7 +210,6 @@ You have the \`flamingo\` CLI binary installed. It works against any Flamingo se
   - \`flamingo rules push flamingo.rules [--indexes flamingo.indexes.json] [--checkpoint]\` (applies)
   - \`flamingo rules inspect test --input @test.json\` (simulate any caller/auth/resource)
   - \`flamingo rules inspect audit\` (exits \`1\` if audit fails)
-- Every database is encrypted; a full-text index stores its fields' text unencrypted, so every \`fullTextFields\` entry must say \`"unencrypted": true\`. \`rules push\` and \`sync\` refuse a file with an entry lacking it, naming the entry: add the marker (or remove the entry) and push again.
 
 ## 4. Declarative Database Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps (\`flamingo:pages\`)
 

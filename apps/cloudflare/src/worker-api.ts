@@ -4,6 +4,7 @@ import {
   doNames,
   FLAMINGO_MCP_SCOPES,
   FlamingoError,
+  toFlamingoError,
   MAX_PROXY_ASSET_BYTES,
   OrgThemeInputSchema,
   resolveOrgTheme,
@@ -26,7 +27,6 @@ import {
   resolveAuthContext,
   resolveAuthFromBouncerSession,
 } from "./auth.ts";
-import { handleWorkloadIdentityRequest } from "./workload-identity.ts";
 import {
   createBouncerAgentClient,
   createBouncerOrg,
@@ -106,14 +106,6 @@ const ASSET_UPLOAD_PATTERN = new URLPattern({
   pathname: "/v1/orgs/:orgId/dbs/:databaseId/assets/upload",
 });
 const DOCS_PATTERN = new URLPattern({ pathname: "/docs/:slug" });
-/** `/api/console/org/encryption`: the command and default input each method runs. */
-const CONSOLE_ENCRYPTION_COMMANDS: Partial<
-  Record<string, { command: FlamingoCommand; baseInput: Record<string, unknown> }>
-> = {
-  GET: { command: commandNamed("org_inspect"), baseInput: { section: "encryption" } },
-  PUT: { command: commandNamed("org_manage"), baseInput: { action: "set_encryption" } },
-  DELETE: { command: commandNamed("org_manage"), baseInput: { action: "remove_encryption" } },
-};
 
 const CONSOLE_AGENT_TOKEN_RE = /^\/api\/console\/agents\/([^/]+)\/token$/;
 const CONSOLE_AGENT_DELETE_RE = /^\/api\/console\/agents\/([^/]+)$/;
@@ -159,10 +151,6 @@ export async function handleWorkerApiRequest(
     //     /auth/callback, /auth/logout, /auth/session, /auth/switch-org.
     const bouncerResponse = await handleBouncerRequest(request, env);
     if (bouncerResponse) return bouncerResponse;
-
-    // 0b. Workload identity (customer-managed encryption keys): OpenID discovery and JWKS.
-    const workloadResponse = await handleWorkloadIdentityRequest(request, env);
-    if (workloadResponse) return workloadResponse;
 
     if (url.pathname === "/auth/me" && request.method === "GET") {
       const bearer = bearerTokenFrom(request);
@@ -279,6 +267,7 @@ export async function handleWorkerApiRequest(
     }
     const superadminDbsMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases$/.exec(url.pathname);
     const superadminSqlMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/sql$/.exec(url.pathname);
+    const superadminRewriteMatch = /^\/v1\/superadmin\/orgs\/([^/]+)\/databases\/([^/]+)\/rewrite-plaintext$/.exec(url.pathname);
     if (url.pathname === "/v1/superadmin/me" && request.method === "GET") {
       const { userId } = await requireSuperadmin(request, env, url.origin);
       return Response.json(
@@ -286,11 +275,79 @@ export async function handleWorkerApiRequest(
         { headers: { "Cache-Control": "no-store" } },
       );
     }
+    if (url.pathname === "/v1/superadmin/databases" && request.method === "GET") {
+      await requireSuperadmin(request, env, url.origin);
+      const extraOrgIds = (url.searchParams.get("orgIds") ?? "")
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean);
+      const bouncerOrgs = extraOrgIds.length > 0 && url.searchParams.get("onlyOrgIds") === "true"
+        ? []
+        : await listAllBouncerOrgs(env, url.origin);
+      const seen = new Set<string>();
+      const targets: Array<{ orgId: string; bouncerOrgId: string | null; name: string | null; slug: string | null }> = [];
+      for (const org of bouncerOrgs) {
+        if (seen.has(org.flamingoOrgId)) continue;
+        seen.add(org.flamingoOrgId);
+        targets.push({ orgId: org.flamingoOrgId, bouncerOrgId: org.id, name: org.name, slug: org.slug });
+      }
+      for (const orgId of extraOrgIds) {
+        if (seen.has(orgId)) continue;
+        seen.add(orgId);
+        targets.push({ orgId, bouncerOrgId: null, name: null, slug: null });
+      }
+      const orgs: Array<{
+        orgId: string;
+        bouncerOrgId: string | null;
+        name: string | null;
+        slug: string | null;
+        databases: OrgOverview["databases"];
+        error?: string;
+      }> = [];
+      const databases: Array<
+        OrgOverview["databases"][number] & { orgId: string; orgName: string | null; bouncerOrgId: string | null }
+      > = [];
+      for (let i = 0; i < targets.length; i += 10) {
+        const chunk = targets.slice(i, i + 10);
+        const settled = await Promise.all(
+          chunk.map(async (target) => {
+            try {
+              const overview = (await env.ORG_DO.getByName(doNames.org(target.orgId)).getOverview()) as OrgOverview;
+              return { ...target, name: target.name ?? overview.name, databases: overview.databases };
+            } catch (err) {
+              const fe = toFlamingoError(err);
+              if (fe.code === "NOT_FOUND") {
+                return { ...target, databases: [] as OrgOverview["databases"] };
+              }
+              return { ...target, databases: [] as OrgOverview["databases"], error: fe.message };
+            }
+          }),
+        );
+        for (const entry of settled) {
+          orgs.push(entry);
+          for (const db of entry.databases) {
+            databases.push({ ...db, orgId: entry.orgId, orgName: entry.name, bouncerOrgId: entry.bouncerOrgId });
+          }
+        }
+      }
+      return Response.json({ orgs, databases }, { headers: { "Cache-Control": "no-store" } });
+    }
     if (superadminDbsMatch && request.method === "GET") {
       await requireSuperadmin(request, env, url.origin);
       const orgId = decodeURIComponent(superadminDbsMatch[1]!);
       const { databases } = (await env.ORG_DO.getByName(doNames.org(orgId)).getOverview()) as OrgOverview;
       return Response.json({ orgId, databases }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (superadminRewriteMatch && request.method === "POST") {
+      await requireSuperadmin(request, env, url.origin);
+      const orgId = decodeURIComponent(superadminRewriteMatch[1]!);
+      const databaseId = decodeURIComponent(superadminRewriteMatch[2]!);
+      const body = (await request.json().catch(() => ({}))) as { maxRows?: number; maxIndexBatches?: number };
+      const result = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).superadminRewritePlaintext({
+        ...(typeof body?.maxRows === "number" ? { maxRows: body.maxRows } : {}),
+        ...(typeof body?.maxIndexBatches === "number" ? { maxIndexBatches: body.maxIndexBatches } : {}),
+      });
+      return Response.json({ orgId, databaseId, ...result }, { headers: { "Cache-Control": "no-store" } });
     }
     if (superadminSqlMatch && request.method === "POST") {
       await requireSuperadmin(request, env, url.origin);
@@ -716,22 +773,6 @@ export async function handleWorkerApiRequest(
         auditActorFromSession(session),
       )) as { record: OrgThemeRecord | null; version: number };
       return Response.json(resolveOrgTheme(record), { headers: { "Cache-Control": "no-store" } });
-    }
-
-    // The organization's encryption key: `org_inspect` / `org_manage`, run as the signed-in user.
-    if (url.pathname === "/api/console/org/encryption") {
-      const entry = CONSOLE_ENCRYPTION_COMMANDS[request.method];
-      if (entry) {
-        const session = await requireApiSession(request, env, "manage the organization's encryption key");
-        const auth = await resolveAuthFromBouncerSession(env, session);
-        const body = request.method === "PUT" ? await request.json().catch(() => null) : {};
-        const input =
-          body !== null && typeof body === "object" && !Array.isArray(body)
-            ? { ...(body as Record<string, unknown>), ...entry.baseInput }
-            : entry.baseInput;
-        const config = await runCommand(entry.command, buildFlamingoBackend(env, url.origin, "console"), auth, input);
-        return Response.json(config, { headers: { "Cache-Control": "no-store" } });
-      }
     }
 
     // 0b. Platform Admin Bootstrap (strictly gated on env.PLATFORM_ADMIN_SECRET)

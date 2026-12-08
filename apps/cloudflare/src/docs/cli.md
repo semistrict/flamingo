@@ -265,11 +265,11 @@ flamingo rules inspect roles                         # List database-scoped role
 flamingo rules manage set_roles --principal-id usr_1 --roles '["editor"]'
 ```
 
-`flamingo.indexes.json` holds `indexes`, `indexedFields`, `fullTextFields` and `vectorFields` exactly as `rules_manage({ action: "apply" })` takes them, `"unencrypted": true` markers included. Every `fullTextFields` entry needs the marker: `rules push` and `sync` refuse a file with an entry lacking it before contacting the database, naming the file and the entry and saying what to add (they never rewrite your files). They print `fullTextEncryption`: which fields the rules store unencrypted for search ([encryption](/docs/encryption#full-text-search-only-allowlisted-fields)).
+`flamingo.indexes.json` holds `indexes`, `indexedFields`, `fullTextFields` and `vectorFields` exactly as `rules_manage({ action: "apply" })` takes them.
 
 ## Organization, Databases, Folders & Themes (`flamingo org`, `flamingo database`)
 
-Inspect your organization, manage themes and encryption keys, group databases with shared one-level folders, and query the two-tier control-plane audit log:
+Inspect your organization, manage themes, group databases with shared one-level folders, and query the two-tier control-plane audit log:
 
 ```sh
 flamingo org inspect                                                       # List databases and folders

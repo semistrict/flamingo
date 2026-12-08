@@ -58,16 +58,14 @@ await fetch(multipart.complete.url, { method: multipart.complete.method });
 - Parts can be sent in any order and several at once; sending a part again replaces it, so a part whose request failed is simply retried. A part of the wrong size is refused (`INVALID_QUERY`, `details.reason: "part_size_mismatch"`); a part storage failed to store answers `500` (`INTERNAL_ERROR`, `details.reason: "storage_failed"`): send that part again, the others are kept.
 - Completing checks that every part arrived (otherwise `ASSET_NOT_UPLOADED` with `details.missingParts`). Then attach the file to a record as usual. Once completed, nothing can change the file: more parts or completions answer `NOT_FOUND`.
 - `DELETE` the abort URL to give up; an unfinished upload is also discarded when its URLs expire (15 minutes, plus a minute per part beyond the first).
-- If a database created before every database was encrypted re-encrypts the file while you upload it in parts ([encryption](/docs/encryption#databases-created-before-every-database-was-encrypted)), the upload is discarded and its requests answer `VERSION_CONFLICT` (`details.reason: "upload_target_moved"`): create a new intent and upload again.
 - `@flamingo/client`, hosted pages (`createSiteClient()`) and `flamingo assets put` do all of this for you: 4 parts at a time, a failed part retried up to 3 times, the upload aborted if a part cannot be sent.
 
 ### Files are encrypted
 
-Every database stores its files under its data key ([encryption](/docs/encryption)): each file gets its own key, derived from the database's data key, and object storage cannot return a file's contents without it. This covers every file (uploaded, awaiting commit, or unreferenced), hosted page files, and the console's preview image of the site.
+Every database stores its files in object storage under per-object encryption keys (R2 SSE-C) derived from the database's platform-wrapped data key, so object storage cannot return a file's contents without the key. This covers every file (uploaded, awaiting commit, or unreferenced), hosted page files, and the console's preview image of the site.
 
 - Uploads and downloads go through Flamingo, never straight to object storage (a storage URL would hand out the file's key). Downloads support `Range` (with `If-Range`) and conditional (`If-None-Match`, `If-Match`) requests.
 - Files can be up to **5 GiB**. Since one request through Flamingo is limited by the hosting platform (100 MB on some plans), a file larger than 32 MiB is uploaded [in parts](#uploading-in-parts), each sent with the file's key.
-- Once access to your organization's own KMS key is revoked, downloads, uploads and pages fail with `ENCRYPTION_KEY_ACCESS_DENIED` and serve nothing. Browsers are told to check back on every use (`Cache-Control: private, no-cache`; a page that asks for `no-store` keeps it), so no cached copy outlives the revocation; the `ETag` keeps that check cheap (`304`).
 - File names in storage (which contain the organization, database and file ids), sizes and content types stay readable, and so do the SHA-256 hashes Flamingo computed of files.
 
 ### 2. Automatic Signed Download URLs

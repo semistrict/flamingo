@@ -52,8 +52,6 @@ export default defineConfig((ctx) => {
         ),
         SESSION_SECRET: bindings.secret(),
         SECRETS_KEY: bindings.secret(),
-        // RS256 private key (PKCS#8 PEM) for workload identity tokens (customer-managed encryption keys).
-        WORKLOAD_IDENTITY_KEY: bindings.secret(),
         // ML-DSA-65 origin key seed (`bqs_...`), published in `/.well-known/bouncer.json`.
         BOUNCER_ORIGIN_SEED: bindings.secret(),
         // Production's links use its canonical origin; every other deployment uses the origin it is
@@ -62,9 +60,6 @@ export default defineConfig((ctx) => {
         ...(target === "production"
           ? { PUBLIC_ORIGIN: bindings.text("https://flamingo.semistrict.com") }
           : { PLATFORM_ADMIN_SECRET: bindings.secret() }),
-        // End-to-end tests only: the origin of the fake AWS STS/KMS the `aws-kms` key provider calls
-        // instead of AWS (`src/aws-endpoint.ts`, which every other build mode compiles out).
-        ...(ctx.mode === "e2e" ? { AWS_ENDPOINT_OVERRIDE: bindings.secret() } : {}),
         // An R2 bucket is shared by name: Previews keep their files out of production's bucket.
         ASSETS_BUCKET: bindings.r2({ name: target === "preview" ? "flamingo-assets-preview" : "flamingo-assets" }),
         BROWSER: bindings.browser(),

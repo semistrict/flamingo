@@ -22,44 +22,31 @@ import type { QuerySpan } from "./rules/engine.ts";
 /** Index keys keep this many leading characters of a string (and of `$ref` / `$dbRef` targets). */
 export const MAX_INDEXED_STRING_LENGTH = 512;
 /** Bump when index entries change shape: databases with older entries rebuild them before using them. */
-export const INDEX_FORMAT_VERSION = 3;
+export const INDEX_FORMAT_VERSION = 4;
 
 /** A query value an equality index can look up. */
 export type IndexScalar = string | number | boolean;
 
 /**
- * A value's plain key, before hashing: 1 = number/timestamp, 2 = string/ref, 3 = boolean (0/1 in
- * `valNum`). Never stored: it is what the keyed hash covers.
+ * How one indexed value is stored in plain text:
+ * 1 = number/timestamp (`valNum`), 2 = string/ref (`valText`), 3 = boolean (0/1 in `valNum`).
  */
-interface PlainIndexKey {
+export interface IndexKey {
   valType: 1 | 2 | 3;
   valNum: number | null;
   valText: string | null;
 }
 
-/** `valType` of every stored index entry: a keyed hash of its field and value instead of the value. */
-export const HASHED_INDEX_VALUE_TYPE = 0;
-
-/** How one indexed value is stored: a keyed hash in `valText`, so no value reaches the index. */
-export interface IndexKey {
-  valType: typeof HASHED_INDEX_VALUE_TYPE;
-  valNum: null;
-  valText: string;
-}
-
-/**
- * Turns the canonical form of an index entry (field, value type and normalised value) into the
- * keyed hash the index stores, so no value reaches it. Injected by the runtime (this module stays
- * synchronous and runtime-agnostic); deterministic for one index.
- */
-export type IndexKeyHasher = (canonical: string) => string;
-
 export interface IndexEntry extends IndexKey {
   field: string;
 }
 
-/** The plain key of a value, or `null` when it is not indexable. */
-function plainIndexKey(value: unknown): PlainIndexKey | null {
+/**
+ * The stored key of a value, or `null` when it is not indexable. The single conversion from a
+ * value to index columns, used both to write entries and to look them up, and consistent with
+ * query equality: values equal under `where` always map to the same key.
+ */
+export function indexKeyFor(value: unknown): IndexKey | null {
   const v = normalizeComparable(value);
   if (typeof v === "number") return Number.isFinite(v) ? { valType: 1, valNum: v, valText: null } : null;
   if (typeof v === "string") return { valType: 2, valNum: null, valText: v.slice(0, MAX_INDEXED_STRING_LENGTH) };
@@ -67,38 +54,18 @@ function plainIndexKey(value: unknown): PlainIndexKey | null {
   return null;
 }
 
-/** The canonical form of a field's plain key: what identifies an entry, and what a hasher hashes. */
-function canonicalIndexKey(field: string, key: PlainIndexKey): string {
-  return JSON.stringify([field, key.valType, key.valNum, key.valText]);
-}
-
-/**
- * The stored key of `field`'s value (a keyed hash of the field and the plain key), or `null` when
- * it is not indexable. The single conversion from a value to index columns, used both to write
- * entries and to look them up, and consistent with query equality: values equal under `where`
- * always map to the same key.
- */
-export function indexKeyFor(field: string, value: unknown, hasher: IndexKeyHasher): IndexKey | null {
-  const plain = plainIndexKey(value);
-  if (!plain) return null;
-  return { valType: HASHED_INDEX_VALUE_TYPE, valNum: null, valText: hasher(canonicalIndexKey(field, plain)) };
-}
-
 /** Index entries of a document for its declared fields; an array indexes each scalar element. */
-export function extractIndexEntries(
-  data: Record<string, unknown>,
-  fields: readonly string[],
-  hasher: IndexKeyHasher,
-): IndexEntry[] {
+export function extractIndexEntries(data: Record<string, unknown>, fields: readonly string[]): IndexEntry[] {
   const entries: IndexEntry[] = [];
   const seen = new Set<string>();
   for (const field of new Set(fields)) {
     const value = getDataFieldValue(data, field);
     for (const item of Array.isArray(value) ? value : [value]) {
-      const key = indexKeyFor(field, item, hasher);
+      const key = indexKeyFor(item);
       if (!key) continue;
-      if (seen.has(key.valText)) continue;
-      seen.add(key.valText);
+      const dedupe = `${field}\u0000${key.valType}\u0000${key.valNum ?? ""}\u0000${key.valText ?? ""}`;
+      if (seen.has(dedupe)) continue;
+      seen.add(dedupe);
       entries.push({ field, ...key });
     }
   }
@@ -257,13 +224,11 @@ export interface IndexPlan {
 /**
  * Plan a query's narrowing. Equality on `id` in a single collection is a point read; equality on
  * a field indexed throughout the scope is an index lookup (a superset: `where` still filters).
- * `hasher`: the one the index's entries were written with.
  */
 export function planIndexLookup(
   scope: QueryScope,
   where: QueryWhere | undefined,
   settings: { indexedFields: readonly IndexedFieldsSpec[]; vectorFields: readonly VectorFieldsSpec[] },
-  hasher: IndexKeyHasher,
 ): IndexPlan {
   const equalities = conjunctiveEqualities(where);
   const indexableFields = fieldsIndexedThroughout(settings.indexedFields, scope);
@@ -271,7 +236,7 @@ export function planIndexLookup(
 
   const byId = scope.kind === "collection" ? equalities.find((eq) => eq.field === "id") : undefined;
   const byField = equalities.find((eq) => indexable.has(eq.field));
-  const fieldKey = byField ? indexKeyFor(byField.field, byField.value, hasher) : null;
+  const fieldKey = byField ? indexKeyFor(byField.value) : null;
   const lookup: IndexLookup | null =
     byId && typeof byId.value === "string"
       ? { kind: "documentId", id: byId.value }

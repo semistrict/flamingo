@@ -24,8 +24,6 @@ import {
 import {
   RULE_METHODS,
   type ActiveRulesBundle,
-  type FullTextEncryptionReport,
-  type FullTextFieldsEntry,
   type AllowEvaluation,
   type RuleMethod,
   type RulesDiagnostic,
@@ -217,7 +215,6 @@ export function RulesEditor({ databaseId, initialRules, onPublished }: RulesEdit
         </CardHeader>
 
         <CardContent className="space-y-3">
-          {published.fullTextEncryption && <FullTextEncryptionNotice report={published.fullTextEncryption} />}
           <CodeEditor
             className={cn(view !== "source" && "hidden")}
             value={source}
@@ -267,55 +264,6 @@ export function RulesEditor({ databaseId, initialRules, onPublished }: RulesEdit
         <SecurityAuditPanel key={published.version} databaseId={databaseId} onJump={jumpTo} />
       </div>
     </div>
-  );
-}
-
-/**
- * The fields the database's full-text index stores unencrypted (the deliberate exception to
- * encryption the rules allowlist), and what Flamingo changed in those entries when the database
- * started encrypting its data, until the rules are next applied.
- */
-function FullTextEncryptionNotice({ report }: { report: FullTextEncryptionReport }) {
-  const entries = (list: FullTextFieldsEntry[]) => (
-    <ul className="mt-1 space-y-0.5">
-      {list.map((e) => (
-        <li key={e.index} className="font-mono text-xs break-all">
-          {e.match}: {e.fields.join(", ")}
-        </li>
-      ))}
-    </ul>
-  );
-  const marker = <code className="font-mono text-xs text-foreground">unencrypted: true</code>;
-  return (
-    <Alert>
-      <div className="flex min-w-0 items-start gap-2">
-        <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-300" />
-        <div className="min-w-0 space-y-2 text-muted-foreground">
-          {report.unencrypted.length > 0 && (
-            <div>
-              This database encrypts its data, except these fields&apos; text, which its full-text index stores
-              unencrypted for search ({marker}):
-              {entries(report.unencrypted)}
-            </div>
-          )}
-          {report.marked && report.marked.length > 0 && (
-            <div>
-              Flamingo added {marker} to these entries when this database started encrypting its data, so search keeps
-              working with exactly the text it indexed before. Remove an entry (or some of its fields) to stop storing
-              that text unencrypted:
-              {entries(report.marked)}
-            </div>
-          )}
-          {report.removed && report.removed.length > 0 && (
-            <div>
-              Flamingo removed these entries without {marker}, which this database ignored (nothing was indexed for
-              them). Add them back with {marker} to search those fields, stored unencrypted:
-              {entries(report.removed)}
-            </div>
-          )}
-        </div>
-      </div>
-    </Alert>
   );
 }
 

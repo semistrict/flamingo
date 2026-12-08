@@ -717,52 +717,6 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(JSON.parse(viaManifest.stdout).hasChanges).toBe(false);
   });
 
-  it("refuses a full-text entry without `unencrypted: true` on sync and rules push, saying what to add, and rewrites no file", async () => {
-    const mock = makeMockBackend();
-    const projectDir = join(tmpDir, "search-app");
-    await mkdir(projectDir, { recursive: true });
-    const manifest = `{
-  "schemaVersion": 1,
-  "name": "search-app",
-  "fullTextFields": [
-    { "match": "notes/{noteId}", "fields": ["title"], "unencrypted": true },
-    { "match": "notes/{noteId}", "fields": ["body"] },
-  ],
-}
-`;
-    await writeFile(join(projectDir, "flamingo.jsonc"), manifest);
-
-    const blocked = await run(["sync", projectDir, "--db", "db_live"], { transport: mock.transport, fetch: mock.mockFetch });
-    expect(blocked.code).toBe(1);
-    expect(blocked.stderr).toContain("INVALID_RULES");
-    expect(blocked.stderr).toContain("flamingo.jsonc fullTextFields.1 ('notes/{noteId}')");
-    expect(blocked.stderr).toContain('Add "unencrypted": true to this entry');
-    // Refused before anything reached the database, and the file is left as it was.
-    expect(mock.dbs.get("db_live")!.calls).toEqual([]);
-    expect(mock.dbs.get("db_live")!.checkpoints).toEqual([]);
-    expect(await readFile(join(projectDir, "flamingo.jsonc"), "utf8")).toBe(manifest);
-
-    // `rules push` with an indexes file says the same, naming that file.
-    await writeFile(join(projectDir, "flamingo.rules"), "match /notes/{noteId} {\n  allow read: if true;\n}\n");
-    await writeFile(
-      join(projectDir, "flamingo.indexes.json"),
-      JSON.stringify({ fullTextFields: [{ match: "notes/{noteId}", fields: ["body"] }] }),
-    );
-    const pushed = await run(
-      ["rules", "push", join(projectDir, "flamingo.rules"), "--indexes", join(projectDir, "flamingo.indexes.json"), "--db", "db_live"],
-      { transport: mock.transport, fetch: mock.mockFetch },
-    );
-    expect(pushed.code).toBe(1);
-    expect(pushed.stderr).toContain("flamingo.indexes.json fullTextFields.0 ('notes/{noteId}')");
-    expect(mock.dbs.get("db_live")!.calls).toEqual([]);
-
-    // With the marker, it applies.
-    await writeFile(join(projectDir, "flamingo.jsonc"), manifest.replace('"fields": ["body"] }', '"fields": ["body"], "unencrypted": true }'));
-    const synced = await run(["sync", projectDir, "--db", "db_live"], { transport: mock.transport, fetch: mock.mockFetch });
-    expect(synced.code).toBe(0);
-    expect(mock.dbs.get("db_live")!.calls).toEqual(expect.arrayContaining(["rules_plan", "rules_apply"]));
-  });
-
   it("stops a sync whose rules `rules_plan` finds invalid, before any checkpoint or change", async () => {
     const mock = makeMockBackend();
     const projectDir = join(tmpDir, "invalid-rules-app");

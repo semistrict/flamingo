@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { Globe, LayoutTemplate, Loader2, Save, Trash2, Users } from "lucide-react";
-import { CUSTOMER_KEY_TEMPLATE_NOTICE, MAX_TEMPLATE_RECORDS, type DatabaseTemplateInfo } from "@flamingo/protocol";
+import { MAX_TEMPLATE_RECORDS, type DatabaseTemplateInfo } from "@flamingo/protocol";
 import { saveInspectorTemplate } from "@/server/inspector-fns.ts";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -16,13 +16,11 @@ interface TemplateSettingsProps {
   databaseId: string;
   databaseName: string;
   totalRecords: number;
-  /** The organization's own KMS key wraps the database's data key (sharing it is shown with its consequence). */
-  customerManagedKey: boolean;
   initialTemplate: DatabaseTemplateInfo | null;
 }
 
 /** Share a database as a template: org members can then create copies of it from the console. */
-export function TemplateSettings({ databaseId, databaseName, totalRecords, customerManagedKey, initialTemplate }: TemplateSettingsProps) {
+export function TemplateSettings({ databaseId, databaseName, totalRecords, initialTemplate }: TemplateSettingsProps) {
   const saveTemplateFn = useServerFn(saveInspectorTemplate);
   const [template, setTemplate] = useState(initialTemplate);
   const [title, setTitle] = useState(initialTemplate?.title ?? databaseName);
@@ -95,11 +93,6 @@ export function TemplateSettings({ databaseId, databaseName, totalRecords, custo
               Every signed-in Flamingo user can use this template. Editing the title or description keeps it public;
               stopping sharing removes it for everyone.
             </span>
-          </Alert>
-        )}
-        {customerManagedKey && (
-          <Alert>
-            <span>{CUSTOMER_KEY_TEMPLATE_NOTICE}</span>
           </Alert>
         )}
         {tooLarge && (

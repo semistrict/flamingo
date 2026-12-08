@@ -11,7 +11,6 @@ import dataModelMd from "./docs/data-model.md?raw";
 import assetsMd from "./docs/assets.md?raw";
 import realtimeMd from "./docs/realtime.md?raw";
 import logsMd from "./docs/logs.md?raw";
-import encryptionMd from "./docs/encryption.md?raw";
 import clientSdkMd from "./docs/client-sdk.md?raw";
 import errorsMd from "./docs/errors.md?raw";
 import templatesMd from "./docs/templates.md?raw";
@@ -147,14 +146,6 @@ export const DOC_PAGES: readonly DocPage[] = [
     description:
       "Follow each database's log: hosted page console output and uncaught errors, failed requests (rule denials, invalid queries, conflicts), and outside API failures — via logs_read, flamingo logs -f, and the Inspector.",
     markdown: logsMd,
-  },
-  {
-    slug: "encryption",
-    title: "Encryption",
-    section: "Core Building Blocks",
-    description:
-      "Every database is encrypted with its own data key: what it covers, full-text search, how older databases re-encrypt themselves, and protecting the data keys with your own AWS KMS key (IAM trust and key policies, revocation within 5 minutes, rotation).",
-    markdown: encryptionMd,
   },
   {
     slug: "client-sdk",

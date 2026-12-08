@@ -350,7 +350,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       // written in bulk exactly as indexing each document would have.
       await owner().admin().rulesApply({
         rules: DEFAULT_RULES_SOURCE,
-        fullTextFields: [{ match: "orders/{orderId}", fields: ["status"], unencrypted: true }],
+        fullTextFields: [{ match: "orders/{orderId}", fields: ["status"] }],
       });
       await runInDurableObject(dbStub, (_instance, state) => {
         const now = new Date().toISOString();
@@ -4096,7 +4096,7 @@ match /approvals/{approvalId} {
     && (resource.data.visibility == 'public' || resource.data.owner == request.auth.uid);
   allow write: if request.auth.token.flamingo.org_member == true;
 }`,
-          fullTextFields: [{ match: "articles/{id}", fields: ["title", "body"], unencrypted: true }],
+          fullTextFields: [{ match: "articles/{id}", fields: ["title", "body"] }],
           vectorFields: [{ match: "articles/{id}", fields: { embedding: { dimensions: 4, metric: "cosine" } } }],
         });
 

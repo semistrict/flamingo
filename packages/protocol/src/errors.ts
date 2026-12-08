@@ -24,8 +24,6 @@ export const ERROR_CODES = [
   "STORAGE_LIMIT_EXCEEDED",
   "API_NOT_CONNECTED",
   "UPSTREAM_UNAVAILABLE",
-  "ENCRYPTION_KEY_UNAVAILABLE",
-  "ENCRYPTION_KEY_ACCESS_DENIED",
   "INTERNAL_ERROR",
 ] as const;
 
@@ -112,7 +110,7 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     status: 503,
     retryable: true,
     defaultHint:
-      "The database is rebuilding its indexes after a change to its indexed, full-text or vector fields (or to its encryption), and this query cannot be answered completely until that finishes. Retry with backoff; it usually takes seconds to minutes.",
+      "The database is rebuilding its indexes after a change to its indexed, full-text or vector fields, and this query cannot be answered completely until that finishes. Retry with backoff; it usually takes seconds to minutes.",
   },
   DOCUMENT_TOO_LARGE: {
     status: 413,
@@ -162,18 +160,6 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     status: 502,
     retryable: true,
     defaultHint: "The outside API could not be reached; retry with backoff.",
-  },
-  ENCRYPTION_KEY_UNAVAILABLE: {
-    status: 503,
-    retryable: true,
-    defaultHint:
-      "The organization's encryption key could not be reached, or its provider is throttling requests. Retry with backoff; if it persists, check the key provider's service health for the key's region.",
-  },
-  ENCRYPTION_KEY_ACCESS_DENIED: {
-    status: 403,
-    retryable: false,
-    defaultHint:
-      "The organization's encryption key refused Flamingo. Check that the key is enabled and not pending deletion, that its key policy lets the role encrypt and decrypt with it (kms:Encrypt, kms:Decrypt), and that the role trusts Flamingo's issuer, subject and audience shown in the organization's encryption settings. Then retry.",
   },
   INTERNAL_ERROR: {
     status: 500,
