@@ -19,7 +19,7 @@ import { DEFAULT_RULES_SOURCE, packTarGz } from "@flamingo/core";
 import COMMENTS_EXT_MANIFEST from "../../../extensions/comments/manifest.json?raw";
 import COMMENTS_EXT_RULES from "../../../extensions/comments/rules.flg?raw";
 import COMMENTS_EXT_GUIDE from "../../../extensions/comments/agent-guide.md?raw";
-import { getBouncerClient } from "../src/bouncer.ts";
+import { FLAMINGO_BOUNCER_APPEARANCE, getBouncerClient } from "../src/bouncer.ts";
 import { dueTasks, holdAlarms, runAlarm, statementsDuring } from "./encryption-helpers.ts";
 import { listOrgExtensions } from "../src/extensions.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
@@ -4361,6 +4361,20 @@ match /approvals/{approvalId} {
       expect(post.status).toBe(405);
     } finally {
       restore();
+    }
+  });
+
+  it("configures BouncerClient with Flamingo's light and dark appearance tokens", () => {
+    const client = getBouncerClient(env, APP_ORIGIN);
+    const config = client.toConfig() as { appearance?: typeof FLAMINGO_BOUNCER_APPEARANCE };
+    expect(config.appearance).toEqual(FLAMINGO_BOUNCER_APPEARANCE);
+
+    const hexRe = /^#[0-9a-f]{6}$/;
+    for (const palette of [FLAMINGO_BOUNCER_APPEARANCE.light, FLAMINGO_BOUNCER_APPEARANCE.dark]) {
+      expect(palette).toBeDefined();
+      for (const color of Object.values(palette!)) {
+        expect(color).toMatch(hexRe);
+      }
     }
   });
 
