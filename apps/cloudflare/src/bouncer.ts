@@ -4,6 +4,7 @@ import {
   claimsToUser,
   DEFAULT_BOUNCER_ISSUER,
   type BouncerAccessTokenClaims,
+  type BouncerClientConfig,
   type BouncerIdTokenClaims,
   type BouncerOAuthClient,
   type BouncerUser,
@@ -40,6 +41,63 @@ export interface FlamingoImpersonation {
 const FLAMINGO_BOUNCER_ROLES: Record<string, string[]> = {
   admin: [...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES],
   member: [...FLAMINGO_MCP_SCOPES],
+};
+
+export interface BouncerAppearancePalette {
+  background?: string;
+  card?: string;
+  primary?: string;
+  accent?: string;
+  border?: string;
+}
+
+export interface BouncerAppearanceFonts {
+  display?: string;
+  sans?: string;
+  mono?: string;
+}
+
+export interface BouncerAppearanceConfig {
+  style?: "brutal" | "clean" | "flat";
+  radius?: "none" | "sm" | "md" | "lg" | "full";
+  colorScheme?: "auto" | "light" | "dark";
+  backgroundStyle?: "solid" | "gradient" | "mesh";
+  fonts?: BouncerAppearanceFonts;
+  light?: BouncerAppearancePalette;
+  dark?: BouncerAppearancePalette;
+  iconUrl?: string;
+  backgroundImageUrl?: string;
+}
+
+/**
+ * Bouncer login & consent UI appearance matching Flamingo's brand tokens
+ * (`apps/cloudflare/src/styles.css` and `FLAMINGO_DEFAULT_{DARK,LIGHT}_COLORS` in
+ * `packages/protocol/src/theme.ts`).
+ */
+export const FLAMINGO_BOUNCER_APPEARANCE: BouncerAppearanceConfig = {
+  style: "clean",
+  radius: "lg",
+  colorScheme: "auto",
+  backgroundStyle: "gradient",
+  fonts: {
+    display: "Inter",
+    sans: "Inter",
+    mono: "JetBrains Mono",
+  },
+  light: {
+    background: "#f9fafd",
+    card: "#ffffff",
+    primary: "#d42281",
+    accent: "#ea580c",
+    border: "#d9dce3",
+  },
+  dark: {
+    background: "#070a10",
+    card: "#0f131b",
+    primary: "#f855a2",
+    accent: "#fb923c",
+    border: "#252b38",
+  },
 };
 
 /** Claims shared by verified Bouncer ID tokens and `at+jwt` access tokens. */
@@ -144,12 +202,14 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
   const cacheKey = JSON.stringify([issuer, resolvedOrigin, orgs, waitlist, seed, privateApp, insecureHttp]);
   let client = clientCache.get(cacheKey);
   if (!client) {
-    client = new BouncerClient({
+    const clientConfig: BouncerClientConfig & { appearance: BouncerAppearanceConfig } = {
       origin: resolvedOrigin,
       issuer,
       originKey: { seed },
       name: "Flamingo",
       privacyPolicyUri: `${resolvedOrigin}/privacy`,
+      // Sealed into `/.well-known/bouncer.json` once `@bouncer/client` publishes `appearance` support.
+      appearance: FLAMINGO_BOUNCER_APPEARANCE,
       waitlist,
       orgs,
       defaultRole: "member",
@@ -173,7 +233,8 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
             },
           }
         : {}),
-    });
+    };
+    client = new BouncerClient(clientConfig);
     clientCache.set(cacheKey, client);
   }
   return client;
