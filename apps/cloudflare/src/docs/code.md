@@ -12,7 +12,9 @@ export default async function (env) {
 }
 ```
 
-Bindings are objects, not endpoints. Their methods can return other objects (an `RpcTarget` or a function), and those come back **by reference**: you call their methods directly, and a call on a result you haven't awaited yet is pipelined into the same round trip. Plain values (records, numbers, arrays of them) come back as copies. The return value of your module (JSON) is the result, and `console.*` output comes back as `logs`.
+Bindings are objects, not endpoints. Their methods can return other objects (an `RpcTarget` or a function), and those come back **by reference**: you call their methods directly, pass them back as arguments, and a call on a result you haven't awaited yet is pipelined into the same round trip. Plain values (records, numbers, arrays of them) come back as copies. The run owns every object you get, and lets go of them all when it ends, so you never dispose anything. The return value of your module (JSON) is the result, and `console.*` output comes back as `logs`.
+
+`examples/issue-tracker` is a whole database built this way: its `Tracker` binding hands agents teams, cycles and issues as objects.
 
 ## `env`
 
@@ -82,6 +84,8 @@ Plain `fetch(url)` in a binding reaches the [outside APIs](page-apis.md) install
 | `source` | One ES module (at most 256 KiB) whose default export is a class. It can import `cloudflare:workers` (for `RpcTarget`), nothing else. |
 | `types` | Optional TypeScript declarations of its API, shown by `code_describe({ name })`. |
 
+In a [project directory](cli.md#database-project-format-flamingojsonc), `flamingo.jsonc` names each binding with its description and files (`"bindings": { "Tasks": { "description": "...", "source": "bindings/Tasks.js", "types": "bindings/Tasks.d.ts" } }`); `flamingo sync` installs the ones that changed (`--prune` removes the rest), and `flamingo pull` writes them back.
+
 Each binding you use gets **one instance per run**, started the first time the run touches it, in an isolate of its own, and shared by your code and the other bindings. Its fields last for the run, and nothing outlives it: once the run ends, the instance and every object it handed out stop working.
 
 ## Trust: Bindings Are Server Code
@@ -109,6 +113,7 @@ With these rules, members can't read or edit `polls` at all, but they can vote t
 | :--- | :--- |
 | `code_execute` | Run a module (`export default async function (env) { ... }`) for yourself; returns `{ result, logs }`. Needs `data:read`. |
 | `code_describe` | What `env` holds for you, or one entry in full (`name`): TypeScript declarations, and a binding's source when Security Rules let you read its document. |
+| `bindings_manage` (`action: "list"`) | Every installed binding's definition (what `flamingo pull` writes to `bindings/`). |
 | `bindings_manage` (`action: "get"`) | One binding's document. |
 | `bindings_manage` (`action: "install"`) | Install or replace a binding (`name`, `binding`; `db:manage`). |
 | `bindings_manage` (`action: "remove"`) | Uninstall a binding (`db:manage`). |

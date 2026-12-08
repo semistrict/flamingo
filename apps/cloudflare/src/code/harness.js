@@ -8,8 +8,9 @@
 //
 // `env.NAME` is a binding's live instance, a Workers RPC stub: code calls its methods directly,
 // and whatever objects those return (`RpcTarget`s, functions) stay live, passed by reference, so
-// `env.Tasks.get(id).close()` pipelines into one round trip.
-import { RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+// `env.Tasks.get(id).close()` pipelines into one round trip. The run owns every stub it hands
+// code, and disposes them all when it ends (see `own`).
+import { RpcPromise, RpcProperty, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 // A namespace import: a module without a default export still loads, so the harness can say what is wrong.
 import * as userModule from "./user.js";
 
@@ -17,8 +18,8 @@ const exported = userModule.default;
 const MAX_LOG_LINES = 100;
 const MAX_LOG_LINE_LENGTH = 4000;
 
-/** This isolate's run: its console output, its host, and whether it is a binding. */
-const run = { logs: [], dropped: 0, host: null, binding: false, open: false, instances: [] };
+/** This isolate's run: its console output, its host, whether it is a binding, and the stubs it owns. */
+const run = { logs: [], dropped: 0, host: null, binding: false, open: false, owned: [] };
 
 function format(args) {
   return args
@@ -61,6 +62,89 @@ globalThis.fetch = (input, init) => {
   return run.host.fetch(new Request(input, init));
 };
 
+/*
+ * Workers RPC leaves disposing to the caller: whoever receives a stub (or a promise of one) owns
+ * it, and a stub nobody disposes keeps the isolate behind it working, long after the run. Code
+ * should not have to manage that, so the run is the owner. Code gets each stub through a face, a
+ * proxy that behaves like it (calls, pipelined calls, properties, `await`, `dup()`), and whatever
+ * new stubs and promises code makes through faces go to the run, which disposes them when it ends.
+ * Disposing a promise disposes its result, stubs inside it included, so the promises are enough.
+ */
+
+/** Each face's stub, to pass the stub itself back over RPC (a proxy does not serialize). */
+const stubOfFace = new WeakMap();
+
+function isRpc(value) {
+  return value instanceof RpcStub || value instanceof RpcPromise || value instanceof RpcProperty;
+}
+
+function isPlainObject(value) {
+  if (value === null || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/** Take `stub` (or promise) for the run, which disposes it at the end; code gets its face. */
+function own(stub) {
+  run.owned.push(stub);
+  return face(stub);
+}
+
+/** What code sees of `stub` (a stub, a promise, or a property: the stub it came from owns that). */
+function face(stub) {
+  const then = (onResolved, onRejected) => stub.then(faces, undefined).then(onResolved, onRejected);
+  const proxy = new Proxy(stub, {
+    apply: (target, _self, args) => own(Reflect.apply(target, undefined, stubs(args))),
+    get: (target, prop) => {
+      if (prop === "dup") return () => own(target.dup());
+      if (prop === Symbol.dispose) return () => target[Symbol.dispose]();
+      if (target instanceof RpcStub) {
+        // A stub is not a promise: `await` gives the stub itself.
+        if (prop === "then") return undefined;
+      } else if (prop === "then") {
+        return then;
+      } else if (prop === "catch") {
+        return (onRejected) => then(undefined, onRejected);
+      } else if (prop === "finally") {
+        return (onFinally) => then(
+          (value) => (onFinally?.(), value),
+          (err) => {
+            onFinally?.();
+            throw err;
+          },
+        );
+      }
+      const value = Reflect.get(target, prop);
+      return isRpc(value) ? face(value) : value;
+    },
+  });
+  stubOfFace.set(proxy, stub);
+  return proxy;
+}
+
+/** A result for code: every stub in it (in arrays and plain objects) behind its face. */
+function faces(value, copies = new Map()) {
+  if (isRpc(value)) return face(value);
+  return copyTree(value, copies, faces);
+}
+
+/** Arguments for a call: every face in them back to its stub. */
+function stubs(value, copies = new Map()) {
+  const stub = stubOfFace.get(value);
+  if (stub) return stub;
+  return copyTree(value, copies, stubs);
+}
+
+/** `value` with `map` applied inside its arrays and plain objects (copies; anything else as is). */
+function copyTree(value, copies, map) {
+  if (!Array.isArray(value) && !isPlainObject(value)) return value;
+  if (copies.has(value)) return copies.get(value);
+  const copy = Array.isArray(value) ? [] : {};
+  copies.set(value, copy);
+  for (const [key, item] of Object.entries(value)) copy[key] = map(item, copies);
+  return copy;
+}
+
 /**
  * `env`: `CALLER`, each stored binding's instance (started by the host on first use), and for a
  * binding `DB`. Host failures arrive as errors named `FlamingoError` with `code`, `details` and `hint`.
@@ -81,13 +165,7 @@ function envFor(bindings, caller, host, withDatabase) {
     let instance;
     Object.defineProperty(env, name, {
       enumerable: true,
-      get: () => {
-        if (!instance) {
-          instance = host.binding(name);
-          run.instances.push(instance);
-        }
-        return instance;
-      },
+      get: () => (instance ??= own(host.binding(name))),
     });
   }
   return Object.freeze(env);
@@ -120,15 +198,16 @@ function bindingClass() {
 
 /**
  * What code reaches of a binding's instance: its class's public methods, nothing else (not
- * `this.env`), each working only while the run does.
+ * `this.env`), each working only while the run does. What a method returns from another binding
+ * leaves as that binding's own stub.
  */
 function publicFace(instance, methods) {
   class Binding extends RpcTarget {}
   for (const method of methods) {
     Object.defineProperty(Binding.prototype, method, {
-      value(...args) {
+      async value(...args) {
         if (!run.open) throw new Error("This run already finished: its env no longer works.");
-        return instance[method](...args);
+        return stubs(await instance[method](...args));
       },
     });
   }
@@ -155,10 +234,16 @@ function describeThrown(err) {
   return { name: "Error", message };
 }
 
-/** Let go of the binding instances this run used: holding them would keep their isolates' work open. */
-async function release() {
+/** End the run: dispose every stub and promise it owns, newest first. */
+function release() {
   run.open = false;
-  await Promise.all(run.instances.splice(0).map((instance) => instance.then((stub) => stub[Symbol.dispose](), () => {})));
+  for (const stub of run.owned.splice(0).reverse()) {
+    try {
+      stub[Symbol.dispose]();
+    } catch {
+      // Already disposed (by code), or broken: nothing left to let go of.
+    }
+  }
 }
 
 /** Start this isolate's run. */
@@ -173,8 +258,8 @@ function output() {
 
 /** Ends a binding's run: its methods stop working; returns its console output. */
 class Control extends RpcTarget {
-  async close() {
-    await release();
+  close() {
+    release();
     run.host[Symbol.dispose]();
     return output();
   }
@@ -199,7 +284,7 @@ export default class CodeHarness extends WorkerEntrypoint {
     } catch (err) {
       return { ok: false, thrown: describeThrown(err), ...output() };
     } finally {
-      await release();
+      release();
     }
   }
 

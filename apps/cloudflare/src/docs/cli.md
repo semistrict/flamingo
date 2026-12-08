@@ -83,6 +83,9 @@ my-app/
 │   └── app.js
 ├── apis/               # Optional: one <id>.jsonc file per outside API -> flamingo:apis/<id>
 │   └── github.jsonc
+├── bindings/           # Optional: stored bindings' modules (named in flamingo.jsonc) -> flamingo:bindings/<Name>
+│   ├── Tasks.js
+│   └── Tasks.d.ts
 ├── seed.jsonc          # Optional: initial records (ONLY applied when --seed is passed)
 └── .flamingo.json      # Local target binding ({ server, org, db }) — separate & gitignorable
 ```
@@ -115,6 +118,10 @@ Example `flamingo.jsonc`:
   },
   // Either a directory ("apis") of <id>.jsonc files or an inline { "<id>": { ... } } map
   "apis": "apis",
+  // Stored bindings: env.<Name> in code_execute (see code.md); types are optional
+  "bindings": {
+    "Tasks": { "description": "Tasks, as objects.", "source": "bindings/Tasks.js", "types": "bindings/Tasks.d.ts" },
+  },
   "seed": "seed.jsonc",
 }
 ```
@@ -134,11 +141,11 @@ flamingo sync my-app
 # Create a brand-new database from flamingo.jsonc, bind .flamingo.json, and apply seed data
 flamingo sync my-app --create --seed
 
-# Sync with pruning of removed pages/APIs, watch mode, or section filtering
+# Sync with pruning of removed pages/APIs/bindings, watch mode, or section filtering
 flamingo sync my-app --prune --watch
 flamingo sync my-app --only rules,pages --no-checkpoint
 
-# Pull a live database's rules, indexes, extensions, APIs (secrets redacted), and pages onto disk
+# Pull a live database's rules, indexes, extensions, APIs (secrets redacted), bindings, and pages onto disk
 flamingo pull ./downloaded-app --db db_your_database
 ```
 

@@ -10,6 +10,7 @@ import {
   RESERVED_PAGES_COLLECTION,
   type ActiveRulesBundle,
   type DatabaseTemplateInfo,
+  type InstalledBinding,
   type InstalledExtensionRecord,
   type RecordEnvelope,
   type RulesDiagnostic,
@@ -38,6 +39,7 @@ interface MockDbState {
   rules: ActiveRulesBundle;
   extensions: Map<string, InstalledExtensionRecord>;
   apis: Map<string, Record<string, unknown>>;
+  bindings: Map<string, InstalledBinding>;
   records: Map<string, RecordEnvelope>;
   assets: Map<string, { bytes: Uint8Array; mimeType: string; sha256: string }>;
   template: DatabaseTemplateInfo | null;
@@ -98,6 +100,7 @@ function makeMockBackend() {
       },
       extensions: extMap,
       apis: new Map(),
+      bindings: new Map(),
       records: new Map(),
       assets: new Map(),
       template: null,
@@ -276,6 +279,30 @@ function makeMockBackend() {
       db.calls.push(`apis_remove:${input.id}`);
       db.apis.delete(input.id);
       return { deleted: true, path: `flamingo:apis/${input.id}` };
+    },
+    bindingsList: async (_auth, input) => ({
+      bindings: [...getDb(input.databaseId).bindings.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    }),
+    bindingsInstall: async (_auth, input) => {
+      const db = getDb(input.databaseId);
+      db.calls.push(`bindings_install:${input.name}`);
+      const version = (db.bindings.get(input.name)?.version ?? 0) + 1;
+      const { description, source, types } = input.binding;
+      db.bindings.set(input.name, {
+        name: input.name,
+        description,
+        source,
+        ...(types !== undefined ? { types } : {}),
+        version,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      });
+      return { name: input.name, path: `flamingo:bindings/${input.name}`, version };
+    },
+    bindingsRemove: async (_auth, input) => {
+      const db = getDb(input.databaseId);
+      db.calls.push(`bindings_remove:${input.name}`);
+      db.bindings.delete(input.name);
+      return { deleted: true, path: `flamingo:bindings/${input.name}` };
     },
     templatesList: async () => [...dbs.values()].map((d) => d.template).filter(Boolean) as DatabaseTemplateInfo[],
     databaseTemplateSet: async (_auth, input) => {
@@ -660,6 +687,64 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(pruned.code).toBe(0);
     expect(JSON.parse(pruned.stdout).apis.removed).toEqual(["weather"]);
     expect(mock.dbs.get("db_created_1")!.apis.size).toBe(0);
+  });
+
+  it("syncs, diffs, prunes and pulls stored bindings (modules and declarations in bindings/)", async () => {
+    const mock = makeMockBackend();
+    const projectDir = join(tmpDir, "tasks-app");
+    await mkdir(join(projectDir, "bindings"), { recursive: true });
+    const TASKS = "export default class Tasks { async open() { return []; } }\n";
+    const TASKS_TYPES = "interface Tasks { open(): Promise<string[]> }\n";
+    const NOTES = "export default class Notes { async all() { return []; } }\n";
+    await writeFile(join(projectDir, "bindings", "Tasks.js"), TASKS);
+    await writeFile(join(projectDir, "bindings", "Tasks.d.ts"), TASKS_TYPES);
+    await writeFile(join(projectDir, "bindings", "Notes.js"), NOTES);
+    const manifest = (bindings: Record<string, unknown>) =>
+      writeFile(join(projectDir, "flamingo.jsonc"), JSON.stringify({ schemaVersion: 1, name: "tasks-app", bindings }, null, 2));
+    const tasks = { description: "Tasks, as objects.", source: "bindings/Tasks.js", types: "bindings/Tasks.d.ts" };
+    await manifest({ Tasks: tasks, Notes: { description: "Notes.", source: "bindings/Notes.js" } });
+    const live = mock.dbs.get("db_live")!;
+    const sync = async (...args: string[]) => {
+      const res = await run(["sync", projectDir, "--db", "db_live", ...args], { transport: mock.transport, fetch: mock.mockFetch });
+      expect(res.code, res.stderr).toBe(0);
+      return JSON.parse(res.stdout) as { hasChanges: boolean; bindings: { installed: string[]; unchanged: string[]; removed: string[] } };
+    };
+
+    // `diff` plans both installs without touching the database.
+    const diff = await run(["diff", projectDir, "--db", "db_live", "--exit-code"], { transport: mock.transport, fetch: mock.mockFetch });
+    expect(diff.code).toBe(2);
+    expect(JSON.parse(diff.stdout).bindings).toEqual({ installed: ["Notes", "Tasks"], unchanged: [], removed: [] });
+    expect(live.bindings.size).toBe(0);
+
+    // `sync` installs them with their files' contents; again, nothing changes.
+    expect((await sync()).bindings).toEqual({ installed: ["Notes", "Tasks"], unchanged: [], removed: [] });
+    expect(live.bindings.get("Tasks")).toMatchObject({ description: "Tasks, as objects.", source: TASKS, types: TASKS_TYPES });
+    expect(live.bindings.get("Notes")).not.toHaveProperty("types");
+    expect(await sync()).toMatchObject({ hasChanges: false, bindings: { installed: [], unchanged: ["Notes", "Tasks"] } });
+
+    // Editing a module reinstalls only that binding; `--prune` removes the ones the manifest dropped.
+    await writeFile(join(projectDir, "bindings", "Tasks.js"), TASKS.replace("[]", '["t1"]'));
+    expect((await sync()).bindings).toEqual({ installed: ["Tasks"], unchanged: ["Notes"], removed: [] });
+    await manifest({ Tasks: tasks });
+    expect((await sync("--prune")).bindings).toEqual({ installed: [], unchanged: ["Tasks"], removed: ["Notes"] });
+    expect([...live.bindings.keys()]).toEqual(["Tasks"]);
+
+    // `pull` writes each binding's files and names them in the manifest; the pulled project diffs clean.
+    const pulledDir = join(tmpDir, "pulled-tasks");
+    const pull = await run(["pull", pulledDir, "--db", "db_live"], { transport: mock.transport, fetch: mock.mockFetch });
+    expect(pull.code).toBe(0);
+    expect(JSON.parse(pull.stdout).bindingsPulled).toEqual(["Tasks"]);
+    expect(await readFile(join(pulledDir, "bindings", "Tasks.js"), "utf8")).toBe(TASKS.replace("[]", '["t1"]'));
+    expect(await readFile(join(pulledDir, "bindings", "Tasks.d.ts"), "utf8")).toBe(TASKS_TYPES);
+    expect(parseJsonc<{ bindings: unknown }>(await readFile(join(pulledDir, "flamingo.jsonc"), "utf8")).bindings).toEqual({ Tasks: tasks });
+    const diffPulled = await run(["diff", "--exit-code"], { cwd: pulledDir, transport: mock.transport, fetch: mock.mockFetch });
+    expect(diffPulled.code).toBe(0);
+
+    // A module the manifest names but the directory lacks fails before anything is sent.
+    await manifest({ Tasks: tasks, Gone: { description: "Missing.", source: "bindings/Gone.js" } });
+    const missing = await run(["sync", projectDir, "--db", "db_live"], { transport: mock.transport, fetch: mock.mockFetch });
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain("Binding 'Gone' source file 'bindings/Gone.js' not found");
   });
 
   it("rejects invalid HTML on `sync` and `pages push` by default, and allows `--no-lint` / `pages.lint: false` override", async () => {

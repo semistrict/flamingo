@@ -34,3 +34,9 @@ match /issues/{issueId} {
     allow update, delete: if isOrgMember() && resource.flamingo.owner_id == request.auth.uid;
   }
 }
+
+// Members' agents may use the Tracker binding from code_execute. The binding writes with no
+// Security Rules (it is server code), and decides itself who may close an issue.
+match /flamingo:bindings/{binding} {
+  allow invoke: if isOrgMember() && binding == "Tracker";
+}

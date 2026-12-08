@@ -1497,7 +1497,8 @@ export const FLAMINGO_COMMANDS = [
     name: "bindings_manage",
     title: "Manage Stored Bindings",
     description: [
-      "Manage a database's stored bindings (`flamingo:bindings`), the only way code_execute code reaches the database: each becomes `env.<name>` there (and in other bindings), one live instance per run in an isolate of its own, whose methods code calls directly and whose returned objects (`RpcTarget`s from `cloudflare:workers`, functions) cross by reference. A binding is trusted server code, like a service key: its `this.env.DB` reads and writes with no Security Rules, so it decides from `this.env.CALLER` what callers may do, and `fetch` reaches outside APIs in flamingo:apis. Who may use it from code is `allow invoke` on `/flamingo:bindings/{name}` (by default owners and developers). List them with code_describe.",
+      "Manage a database's stored bindings (`flamingo:bindings`), the only way code_execute code reaches the database: each becomes `env.<name>` there (and in other bindings), one live instance per run in an isolate of its own, whose methods code calls directly and whose returned objects (`RpcTarget`s from `cloudflare:workers`, functions) cross by reference. A binding is trusted server code, like a service key: its `this.env.DB` reads and writes with no Security Rules, so it decides from `this.env.CALLER` what callers may do, and `fetch` reaches outside APIs in flamingo:apis. Who may use it from code is `allow invoke` on `/flamingo:bindings/{name}` (by default owners and developers); code_describe lists the ones you may use.",
+      "`list` (`data:read`) — every installed binding's definition (as Security Rules let you read flamingo:bindings);",
       "`get` (`data:read`) — one binding's document, source included;",
       "`install` (`db:manage`) — install or replace binding `name` (a letter, then letters, digits or '_'; not 'DB') with `binding`: `description`, `source` (one ES module whose default export is a class; its methods, except `_private` ones, are the API; `this.env` holds `DB`, `CALLER` and every other binding), optional `types` (TypeScript declarations shown by code_describe);",
       "`remove` (`db:manage`) — uninstall binding `name`.",
@@ -1505,7 +1506,7 @@ export const FLAMINGO_COMMANDS = [
     requiredScopes: [["data:read", "db:manage"]],
     authorize: async (_backend, auth, rawInput) => {
       const action = peekStringField(rawInput, "action");
-      if (action === "get") {
+      if (action === "list" || action === "get") {
         assertScopes(auth, "bindings_manage", ["data:read"]);
       } else if (action === "install" || action === "remove") {
         assertScopes(auth, "bindings_manage", ["db:manage"]);
@@ -1514,11 +1515,16 @@ export const FLAMINGO_COMMANDS = [
     input: z
       .object({
         databaseId,
-        action: z.enum(["get", "install", "remove"]).describe("Binding operation."),
-        name: BindingNameSchema.describe("The binding's name: its document ID in flamingo:bindings and its name in env."),
+        action: z.enum(["list", "get", "install", "remove"]).describe("Binding operation."),
+        name: BindingNameSchema.optional().describe(
+          "For get/install/remove: the binding's name, its document ID in flamingo:bindings and its name in env.",
+        ),
         binding: BindingDefinitionSchema.optional().describe("For install: the binding's definition."),
       })
       .superRefine((input, ctx) => {
+        if (input.action !== "list" && !input.name) {
+          ctx.addIssue({ code: "custom", path: ["name"], message: `name is required for action='${input.action}'.` });
+        }
         if (input.action === "install" && !input.binding) {
           ctx.addIssue({ code: "custom", path: ["binding"], message: "binding is required for action='install'." });
         }
@@ -1526,12 +1532,14 @@ export const FLAMINGO_COMMANDS = [
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     run: (backend, auth, input): Promise<unknown> => {
       switch (input.action) {
+        case "list":
+          return backend.bindingsList(auth, { databaseId: input.databaseId });
         case "get":
-          return backend.bindingsGet(auth, { databaseId: input.databaseId, name: input.name });
+          return backend.bindingsGet(auth, { databaseId: input.databaseId, name: input.name! });
         case "install":
-          return backend.bindingsInstall(auth, { databaseId: input.databaseId, name: input.name, binding: input.binding! });
+          return backend.bindingsInstall(auth, { databaseId: input.databaseId, name: input.name!, binding: input.binding! });
         case "remove":
-          return backend.bindingsRemove(auth, { databaseId: input.databaseId, name: input.name });
+          return backend.bindingsRemove(auth, { databaseId: input.databaseId, name: input.name! });
       }
     },
   }),

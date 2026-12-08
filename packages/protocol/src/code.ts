@@ -65,6 +65,14 @@ export const BindingDefinitionSchema = z
 export type BindingDefinition = z.output<typeof BindingDefinitionSchema>;
 export type BindingDefinitionInput = z.input<typeof BindingDefinitionSchema>;
 
+/** An installed binding, as `bindings_manage({ action: "list" })` returns it. */
+export type InstalledBinding = BindingDefinition & {
+  /** Its name in `env` and its document ID in `flamingo:bindings`. */
+  name: string;
+  version: number;
+  updatedAt: string;
+};
+
 /** A `flamingo:bindings` document's data as a binding (`INVALID_QUERY` if it is not one). */
 export function parseBindingDefinition(name: string, data: unknown): BindingDefinition {
   const checkedName = BindingNameSchema.safeParse(name);

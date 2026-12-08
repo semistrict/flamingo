@@ -19,7 +19,7 @@
   ],
   // Equality filters on these fields are index-served (nothing is indexed unless declared).
   "indexedFields": [
-    { "match": "issues/{issueId}", "fields": ["teamId", "status", "assignee"] },
+    { "match": "issues/{issueId}", "fields": ["teamId", "status", "assignee", "identifier", "cycleId"] },
   ],
   // Full-text search: every database encrypts its data, and a full-text index stores the text of
   // the fields it indexes unencrypted, so each entry allowlists its fields explicitly.
@@ -30,6 +30,14 @@
     "dir": "pages",
     "spa": true,
     "theme": "inherit",
+  },
+  // Stored bindings: what agents use from code_execute (env.Tracker), as live objects.
+  "bindings": {
+    "Tracker": {
+      "description": "The issue tracker as objects: teams, cycles and issues whose methods you call (file, move, assign, comment, carry over a cycle).",
+      "source": "bindings/Tracker.js",
+      "types": "bindings/Tracker.d.ts",
+    },
   },
   "seed": "seed.jsonc",
 }

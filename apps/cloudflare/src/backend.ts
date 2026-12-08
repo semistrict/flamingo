@@ -339,6 +339,29 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       assertDatabaseGrant(auth, input.databaseId);
       return databaseCodeRunner(env, origin, { orgId: auth.orgId, databaseId: input.databaseId }).describe(auth, input.name);
     },
+    bindingsList: async (auth, input) => {
+      const db = dbStub(auth, input.databaseId);
+      const records: RecordEnvelope[] = [];
+      let cursor: string | null = null;
+      do {
+        // Workers RPC stub types cannot express `Record<string, unknown>` document data.
+        const page = (await db.queryRecords(auth, {
+          collection: RESERVED_BINDINGS_COLLECTION,
+          collectionGroup: false,
+          recursive: false,
+          limit: MAX_QUERY_LIMIT,
+          cursor,
+          explain: false,
+        })) as QueryResponse;
+        records.push(...page.records);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return {
+        bindings: records
+          .map((r) => ({ ...parseBindingDefinition(r.id, r.data), name: r.id, version: r.version, updatedAt: r.updatedAt }))
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      };
+    },
     bindingsGet: async (auth, input) => {
       const record = (await dbStub(auth, input.databaseId).getRecord(
         auth,

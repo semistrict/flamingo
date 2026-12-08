@@ -213,10 +213,10 @@ You have the \`flamingo\` CLI binary installed. It works against any Flamingo se
 
 ## 4. Declarative Database Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps (\`flamingo:pages\`)
 
-You can define all developer-/agent-configured parts of a database in a portable JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`pages/\`, \`apis/*.jsonc\`, optional \`seed.jsonc\`) and sync bidirectionally:
+You can define all developer-/agent-configured parts of a database in a portable JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`pages/\`, \`apis/*.jsonc\`, \`bindings/*.js\`, optional \`seed.jsonc\`) and sync bidirectionally:
 
 - \`flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`pages/\`
-- \`flamingo pull ./my-app --db <dbId>\` — materialize a live DB's rules, indexes, extensions, APIs (secrets redacted to \`null\`), and pages onto disk
+- \`flamingo pull ./my-app --db <dbId>\` — materialize a live DB's rules, indexes, extensions, APIs (secrets redacted to \`null\`), stored bindings, and pages onto disk
 - \`flamingo diff [dir]\` — validate rules & HTML and preview exact planned changes without mutating (\`--exit-code\` exits \`2\` on drift)
 - \`flamingo sync [dir]\` — validate, capture an automatic PITR safety checkpoint (unless \`--no-checkpoint\`), and apply only changed sections (\`--create\`, \`--seed\`, \`--prune\`, \`--watch\`, \`--only rules,pages\`, \`--no-lint\`)
 - In \`apis/*.jsonc\`, set secret fields to \`null\` (preserves the encrypted secret on the live DB) or \`{ "$secretEnv": "ENV_VAR" }\` (reads from local env at sync time).

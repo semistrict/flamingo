@@ -1,67 +1,6 @@
-import { env } from "./env.ts";
 import { describe, expect, it } from "vitest";
-import {
-  createId,
-  ENV_TYPES,
-  doNames,
-  toFlamingoError,
-  type AuthContext,
-  type FlamingoError,
-  type LogsQueryResponse,
-  type RecordEnvelope,
-} from "@flamingo/protocol";
-import { buildFlamingoBackend } from "../src/backend.ts";
-
-const ORIGIN = "https://flamingo.test";
-
-async function setup(label: string) {
-  const orgId = createId("org");
-  const ownerId = createId("user");
-  const memberId = createId("user");
-  const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
-  await orgStub.initOrg({ orgId, name: `Org ${label}`, opsLimit: 100_000 });
-  for (const principalId of [ownerId, memberId]) {
-    await env.MEMBER_DO.getByName(doNames.member(orgId, principalId)).upsertMember({
-      orgId,
-      principalId,
-      principalType: "user",
-      roles: ["member"],
-      dbGrants: ["*"],
-    });
-  }
-  const { id: databaseId } = await orgStub.createDatabase({ name: `code-${label}`, ownerId });
-  const authFor = (uid: string, scopes: string[]): AuthContext => ({
-    orgId,
-    principalType: "user",
-    uid,
-    issuer: null,
-    member: { id: `mem_${orgId}:${uid}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: [],
-    agent: null,
-    session: null,
-    claims: { name: uid === ownerId ? "Owner" : "Member" },
-    scopes,
-  });
-  const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
-  return {
-    databaseId,
-    dbStub,
-    backend: buildFlamingoBackend(env, ORIGIN),
-    owner: authFor(ownerId, ["*"]),
-    member: authFor(memberId, ["data:read", "data:write"]),
-    reader: authFor(memberId, ["data:read"]),
-    readDoc: async (path: string) => (await dbStub.getRecord(authFor(ownerId, ["*"]), path)) as unknown as RecordEnvelope | null,
-  };
-}
-
-async function failure(promise: Promise<unknown>): Promise<FlamingoError> {
-  try {
-    await promise;
-  } catch (err) {
-    return toFlamingoError(err);
-  }
-  throw new Error("expected the call to fail");
-}
+import { ENV_TYPES, type LogsQueryResponse } from "@flamingo/protocol";
+import { failure, setup } from "./code-setup.ts";
 
 const VOTES = `export default class Votes {
   /** Vote once in a poll, as whoever calls. */
@@ -284,7 +223,62 @@ match /polls/{poll} {
     ).toMatchObject({ code: "CODE_ERROR", message: expect.stringContaining("no task zzz") });
   });
 
-  it("describes env entries: DB's types, and a binding's types and source", async () => {
+  it("passes a binding's objects back and on as themselves, and settles calls like promises", async () => {
+    const t = await setup("faces");
+    await t.backend.bindingsInstall(t.owner, {
+      databaseId: t.databaseId,
+      name: "Shelf",
+      binding: {
+        description: "Books, as objects.",
+        source: `import { RpcTarget } from "cloudflare:workers";
+        class Book extends RpcTarget {
+          #title;
+          constructor(title) { super(); this.#title = title; }
+          get title() { return this.#title; }
+          async fail() { throw new Error(this.#title + " is checked out"); }
+        }
+        export default class Shelf {
+          async book(title) { return new Book(title); }
+          async titles(books) { return Promise.all(books.map((book) => book.title)); }
+        }`,
+      },
+    });
+    await t.backend.bindingsInstall(t.owner, {
+      databaseId: t.databaseId,
+      name: "Library",
+      binding: {
+        description: "Lends the shelf's books.",
+        source: `export default class Library {
+          async lend(title) { return this.env.Shelf.book(title); }
+          async lendAll(titles) { return { books: await Promise.all(titles.map((title) => this.env.Shelf.book(title))) }; }
+        }`,
+      },
+    });
+    const res = await t.backend.codeExecute(t.owner, {
+      databaseId: t.databaseId,
+      code: `export default async function (env) {
+        const dune = await env.Shelf.book("Dune");
+        const copy = dune.dup();
+        const { books } = await env.Library.lendAll(["Emma", "Ulysses"]);   // another binding's objects, in a plain object
+        let settled = false;
+        const caught = await env.Shelf.book("Kim").fail().catch((err) => err.message).finally(() => { settled = true; });
+        return {
+          titles: await env.Shelf.titles([dune, copy, ...books]),            // objects back as arguments, in an array
+          lent: await env.Library.lend("Beloved").title,                     // pipelined through two bindings
+          caught,
+          settled,
+        };
+      }`,
+    });
+    expect(res.result).toEqual({
+      titles: ["Dune", "Dune", "Emma", "Ulysses"],
+      lent: "Beloved",
+      caught: expect.stringContaining("Kim is checked out"),
+      settled: true,
+    });
+  });
+
+  it("describes env entries (DB's types, a binding's types and source) and lists installed bindings", async () => {
     const t = await setup("describe");
     await t.backend.bindingsInstall(t.owner, {
       databaseId: t.databaseId,
@@ -308,6 +302,26 @@ match /polls/{poll} {
       source: "export default class { async hello(name) { return 'hello ' + name; } }",
     });
     expect(await failure(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "Nope" }))).toMatchObject({ code: "NOT_FOUND" });
+
+    // bindings_manage({ action: "list" }): every definition, by name (what `flamingo pull` and `sync` compare).
+    await t.backend.bindingsInstall(t.owner, {
+      databaseId: t.databaseId,
+      name: "Admin",
+      binding: { description: "Owners only.", source: "export default class { async reset() {} }" },
+    });
+    await expect(t.backend.bindingsList(t.owner, { databaseId: t.databaseId })).resolves.toEqual({
+      bindings: [
+        { name: "Admin", description: "Owners only.", source: "export default class { async reset() {} }", version: 1, updatedAt: expect.any(String) },
+        {
+          name: "Greeter",
+          description: "Greets people.",
+          source: "export default class { async hello(name) { return 'hello ' + name; } }",
+          types: "interface Greeter { hello(name: string): Promise<string> }",
+          version: 1,
+          updatedAt: expect.any(String),
+        },
+      ],
+    });
   });
 
   it("lets bindings, and only bindings, call installed outside APIs with fetch", async () => {
