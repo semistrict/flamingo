@@ -1,0 +1,20 @@
+name: Code compiler
+description: >-
+  Makes the code compiler's wasm (packages/code-compiler/wasm, built from Rust and not committed)
+  buildable: restores it from the cache when its sources are unchanged, or else installs the Rust
+  toolchain and wasm-pack, and the first step that needs the wasm builds it (packages/code-compiler/build.ts),
+  which the cache then keeps.
+
+runs:
+  using: composite
+  steps:
+    # The key covers build.ts's inputs; a build from the same sources is the same wasm.
+    - id: cache
+      uses: actions/cache@v4
+      with:
+        path: packages/code-compiler/wasm
+        key: code-compiler-wasm-${{ hashFiles('packages/code-compiler/Cargo.toml', 'packages/code-compiler/Cargo.lock', 'packages/code-compiler/rust-toolchain.toml', 'packages/code-compiler/src/**', 'packages/code-compiler/build.ts', 'packages/code-compiler/scripts/install-toolchain.sh') }}
+
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: packages/code-compiler/scripts/install-toolchain.sh

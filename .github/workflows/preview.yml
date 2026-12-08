@@ -50,6 +50,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - uses: ./.github/actions/code-compiler
+
       # The secrets go up as a JSON file (WORKLOAD_IDENTITY_KEY is a multi-line PEM), written to the
       # runner's temporary directory and removed however the step ends.
       - name: Deploy Preview

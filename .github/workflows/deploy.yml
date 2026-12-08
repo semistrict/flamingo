@@ -43,6 +43,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - uses: ./.github/actions/code-compiler
+
       # Worker secrets stay as they are: a deploy without --secrets-file keeps the deployed values.
       # Without --force, a deploy stops if the Worker was changed outside this workflow.
       - name: Deploy

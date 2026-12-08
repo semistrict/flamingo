@@ -301,8 +301,8 @@ export default class Greeter {
       methods: ["hello"],
       types: `/** Greets people. */
 export default class Greeter {
-    /** A greeting for \`name\`. */
-    hello(name: string): Promise<string>;
+\t/** A greeting for \`name\`. */
+\thello(name: string): Promise<string>;
 }
 `,
       source: GREETER,
@@ -315,8 +315,8 @@ export default class Greeter {
       t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "Admin", binding: { description: "Owners only.", source: ADMIN } }),
     ).resolves.toMatchObject({
       typeWarnings: [
-        "1:30: Method must have an explicit return type annotation with --isolatedDeclarations.",
-        "1:36: Parameter must have an explicit type annotation with --isolatedDeclarations.",
+        "1:36: TS9011: Parameter must have an explicit type annotation with --isolatedDeclarations.",
+        "1:30: TS9008: Method must have an explicit return type annotation with --isolatedDeclarations.",
       ],
       hint: expect.stringContaining("annotate"),
     });
@@ -368,10 +368,10 @@ export default class Greeter {
           binding: { description: "Does not compile.", source: "export default class { go(: string) {} }" },
         }),
       ),
-    ).toMatchObject({ code: "INVALID_QUERY", message: expect.stringContaining("does not compile: 1:27: Parameter declaration expected.") });
+    ).toMatchObject({ code: "INVALID_QUERY", message: expect.stringContaining("does not compile: 1:27: Unexpected token") });
     expect(
       await failure(t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: "export default async function (env: {) {}" })),
-    ).toMatchObject({ code: "CODE_ERROR", message: expect.stringContaining("does not compile: 1:38: Property or signature expected.") });
+    ).toMatchObject({ code: "CODE_ERROR", message: expect.stringContaining("does not compile: 1:38: Unexpected token") });
   });
 
   it("lets bindings, and only bindings, call installed outside APIs with fetch", async () => {

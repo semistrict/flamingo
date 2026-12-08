@@ -7,11 +7,18 @@ FROM ${WORKERD_IMAGE} AS workerd-bin
 
 FROM ${NODE_IMAGE} AS builder
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates \
+  && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev \
   && rm -rf /var/lib/apt/lists/* \
   && corepack enable && corepack prepare pnpm@10.34.0 --activate
 
 WORKDIR /src
+
+# The code compiler is Rust, built to wasm during the Worker's build: its toolchain and wasm-pack
+# (gcc links Rust's build scripts).
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+COPY packages/code-compiler/rust-toolchain.toml packages/code-compiler/Cargo.lock packages/code-compiler/
+COPY packages/code-compiler/scripts/install-toolchain.sh packages/code-compiler/scripts/install-toolchain.sh
+RUN packages/code-compiler/scripts/install-toolchain.sh
 
 # Copy manifests first for dependency-layer caching.
 COPY .npmrc package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
@@ -21,6 +28,7 @@ COPY packages/commands/package.json packages/commands/package.json
 COPY packages/mcp/package.json packages/mcp/package.json
 COPY packages/client/package.json packages/client/package.json
 COPY packages/cli/package.json packages/cli/package.json
+COPY packages/code-compiler/package.json packages/code-compiler/package.json
 COPY packages/extension-sdk/package.json packages/extension-sdk/package.json
 COPY extensions/approvals/package.json extensions/approvals/package.json
 COPY extensions/comments/package.json extensions/comments/package.json

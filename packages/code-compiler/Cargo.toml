@@ -1,0 +1,34 @@
+[package]
+name = "flamingo-code-compiler"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Flamingo's code compiler (oxc, for wasm): TypeScript to JavaScript, and a module's declarations."
+license = "BSD-3-Clause"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# oxc-browserslist (through oxc_transformer) links js-sys on wasm32, so the module is a wasm-bindgen one.
+js-sys = "0.3.107"
+oxc_allocator = "0.162.0"
+oxc_codegen = { version = "0.162.0", default-features = false }
+oxc_diagnostics = "0.162.0"
+oxc_isolated_declarations = "0.162.0"
+oxc_parser = "0.162.0"
+oxc_semantic = "0.162.0"
+oxc_span = "0.162.0"
+oxc_transformer = "0.162.0"
+wasm-bindgen = "0.2.130"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# rustc emits these features by default; wasm-opt must be told it may keep them.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals", "--enable-reference-types", "--enable-multivalue"]

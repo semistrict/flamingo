@@ -200,10 +200,10 @@ importers:
         version: 0.13.1
 
   packages/code-compiler:
-    dependencies:
-      typescript:
-        specifier: 5.9.3
-        version: 5.9.3
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.7
 
   packages/commands:
     dependencies:

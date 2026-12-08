@@ -12,7 +12,7 @@ import {
   type InspectedModule,
   type OpenOutcome,
 } from "@flamingo/core";
-import { compilerModules, TYPESCRIPT_VERSION } from "@flamingo/code-compiler";
+import { COMPILER_VERSION, compilerModules, type CompileResult } from "@flamingo/code-compiler";
 import HARNESS_SOURCE from "./harness.js?raw";
 
 /** The compatibility date code isolates run at (the Worker's own). */
@@ -30,19 +30,14 @@ interface CodeHarness {
   inspect(): Promise<{ methods: string[] }>;
 }
 
-/** A module compiled from TypeScript: its JavaScript (and declarations, when asked), or its syntax errors. */
-type Compiled =
-  | { ok: true; js: string; declarations?: string; warnings?: string[] }
-  | { ok: false; errors: string[] };
-
-/** The compiler isolate's entrypoint (see `compiler.js`). */
+/** The compiler isolate's entrypoint (`@flamingo/code-compiler`'s `isolate.js`). */
 interface Compiler {
-  compile(source: string, options: { declarations: boolean }): Promise<Compiled & Partial<Disposable>>;
+  compile(source: string, options: { declarations: boolean }): Promise<CompileResult & Partial<Disposable>>;
 }
 
 /** How many compiled modules (stored bindings, by key) an isolate of the Worker keeps. */
 const MAX_COMPILED_MODULES = 256;
-const compiledByKey = new Map<string, Promise<Compiled>>();
+const compiledByKey = new Map<string, Promise<CompileResult>>();
 
 /**
  * Runs code in Dynamic Worker Loader isolates: the harness plus the user's module, with no
@@ -51,7 +46,7 @@ const compiledByKey = new Map<string, Promise<Compiled>>();
  * run outlives it, and console output belongs to the one run there is. Inspecting a binding
  * reuses an isolate per binding version within one database (`scope`), never across databases.
  *
- * Modules are TypeScript: a compiler isolate (TypeScript itself, `@flamingo/code-compiler`) turns each
+ * Modules are TypeScript: a compiler isolate (oxc as wasm, `@flamingo/code-compiler`) turns each
  * into the JavaScript the harness loads. A stored binding's module (keyed) is compiled once per
  * key, its declarations included; `code_execute` code once per run, JavaScript only.
  *
@@ -106,7 +101,7 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
   }
 
   async inspect(module: CodeModule): Promise<InspectedModule | { thrown: CodeThrown }> {
-    let compiled: Compiled;
+    let compiled: CompileResult;
     try {
       compiled = await this.#compile(module, true);
     } catch (err) {
@@ -127,7 +122,7 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
    * `module` compiled: a stored binding's (keyed) once per key, declarations included, kept for
    * later runs; anything else (`code_execute` code) as JavaScript only, unless `declarations`.
    */
-  #compile(module: CodeModule, declarations = false): Promise<Compiled> {
+  #compile(module: CodeModule, declarations = false): Promise<CompileResult> {
     const compile = (withDeclarations: boolean) =>
       this.#compiler()
         .compile(module.source, { declarations: withDeclarations })
@@ -149,13 +144,13 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
   }
 
   /**
-   * The compiler isolate (`@flamingo/code-compiler`): TypeScript, which only parses what it is
-   * given (it never runs it), so one isolate serves every database. Its source loads lazily, on
-   * the isolate's first start.
+   * The compiler isolate (`@flamingo/code-compiler`: oxc, as wasm), which only parses what it is
+   * given (it never runs it), so one isolate serves every database. Its wasm loads lazily, on the
+   * isolate's first start.
    */
   #compiler(): Compiler {
     return this.#worker()
-      .get(`flamingo-typescript:${TYPESCRIPT_VERSION}`, async () => ({
+      .get(`flamingo-compiler:${COMPILER_VERSION}`, async () => ({
         compatibilityDate: CODE_COMPATIBILITY_DATE,
         ...(await compilerModules()),
         globalOutbound: null,
