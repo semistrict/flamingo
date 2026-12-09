@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  DOC_SLUGS,
   AssetTextEditSchema,
   AuditLogQuerySchema,
   BatchOperationSchema,
@@ -1623,29 +1624,9 @@ export const FLAMINGO_COMMANDS = [
     name: "docs_get",
     title: "Read Flamingo Docs",
     description:
-      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, templates, backing-end-user-agents, mcp, cli, auth-and-permissions, hosted-sites, data-model, assets, realtime, logs, client-sdk, page-apis, code, errors).",
+      `Fetch concise Flamingo developer & agent documentation by slug (${DOC_SLUGS.join(", ")}).`,
     requiredScopes: [],
-    input: z.object({
-      slug: z.enum([
-        "llms",
-        "getting-started",
-        "build-an-agent-board",
-        "templates",
-        "backing-end-user-agents",
-        "mcp",
-        "cli",
-        "auth-and-permissions",
-        "hosted-sites",
-        "data-model",
-        "assets",
-        "realtime",
-        "logs",
-        "client-sdk",
-        "page-apis",
-        "code",
-        "errors",
-      ]),
-    }),
+    input: z.object({ slug: z.enum(DOC_SLUGS) }),
     annotations: READ_ONLY,
     run: (backend, _auth, input) => backend.docsGet(input.slug),
   }),

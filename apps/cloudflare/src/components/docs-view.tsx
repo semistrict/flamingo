@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { DOC_SECTIONS } from "@flamingo/protocol";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -21,14 +22,8 @@ import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { Input } from "@/components/ui/input.tsx";
 
-const SECTION_ORDER: Array<DocPage["section"]> = [
-  "Start Here",
-  "Core Building Blocks",
-  "SDK & Reference",
-];
-
 function groupPages(pages: readonly DocPage[]) {
-  return SECTION_ORDER.map((section) => ({
+  return DOC_SECTIONS.map((section) => ({
     section,
     pages: pages.filter((p) => p.section === section),
   })).filter((g) => g.pages.length > 0);

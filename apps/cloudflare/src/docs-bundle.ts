@@ -1,4 +1,4 @@
-import { FlamingoError } from "@flamingo/protocol";
+import { DOCS, FlamingoError, type DocInfo, type DocSlug } from "@flamingo/protocol";
 import llmsMd from "./docs/llms.md?raw";
 import gettingStartedMd from "./docs/getting-started.md?raw";
 import buildAnAgentBoardMd from "./docs/build-an-agent-board.md?raw";
@@ -18,169 +18,38 @@ import pageApisMd from "./docs/page-apis.md?raw";
 import codeMd from "./docs/code.md?raw";
 import cliMd from "./docs/cli.md?raw";
 import privacyMd from "./docs/privacy.md?raw";
+import securityMd from "./docs/security.md?raw";
 
-export interface DocPage {
-  slug: string;
-  title: string;
-  section: "Start Here" | "Core Building Blocks" | "SDK & Reference";
-  description: string;
+/** A guide (its entry in `DOCS`) with its Markdown. */
+export interface DocPage extends DocInfo {
+  slug: DocSlug;
   markdown: string;
 }
 
-export const DOC_PAGES: readonly DocPage[] = [
-  {
-    slug: "getting-started",
-    title: "Quickstart: Connect an Agent",
-    section: "Start Here",
-    description:
-      "Connect a stock MCP agent in 60 seconds (zero custom code) or wire up a custom runtime agent.",
-    markdown: gettingStartedMd,
-  },
-  {
-    slug: "build-an-agent-board",
-    title: "Build an Agent Task Board",
-    section: "Start Here",
-    description:
-      "Implement a full multi-agent task & thread board (channels, leases, dependencies, live UI) with pure skills and zero custom backend code.",
-    markdown: buildAnAgentBoardMd,
-  },
-  {
-    slug: "templates",
-    title: "Templates & Clones",
-    section: "Start Here",
-    description:
-      "Start a new database from a template — rules, documents, files and live app included — with one click or one MCP call, share your own databases as templates, and clone databases within your organization.",
-    markdown: templatesMd,
-  },
-  {
-    slug: "backing-end-user-agents",
-    title: "Backing an Agent for End Users",
-    section: "Start Here",
-    description:
-      "Isolate per-user data, run AgentSessions (0..N humans), enforce human approvals, and ship white-label live UIs.",
-    markdown: backingEndUserAgentsMd,
-  },
-  {
-    slug: "llms",
-    title: "llms.txt & Agent Index",
-    section: "Start Here",
-    description:
-      "Machine-readable endpoint index and agent operating rules served at /llms.txt.",
-    markdown: llmsMd,
-  },
-  {
-    slug: "mcp",
-    title: "MCP Server & OAuth 2.1",
-    section: "Core Building Blocks",
-    description:
-      "Connect interactive coding agents and headless runtime agents to /mcp with progressive scope disclosure and full tool catalog.",
-    markdown: mcpMd,
-  },
-  {
-    slug: "cli",
-    title: "Flamingo CLI (Native Files, Watch & Offline Docs)",
-    section: "Core Building Blocks",
-    description:
-      "Standalone CLI binary with local directory site push/pull, realtime watch & long-polling, asset upload/download, record import/export, and offline embedded docs & skills.",
-    markdown: cliMd,
-  },
-  {
-    slug: "auth-and-permissions",
-    title: "Permissions, Security Rules & Sessions",
-    section: "Core Building Blocks",
-    description:
-      "Security Rules: org-wide read defaults, global rules, agent and session identity in request.auth, common patterns, and rules_inspect(test).",
-    markdown: authAndPermissionsMd,
-  },
-  {
-    slug: "hosted-sites",
-    title: "Live Apps (flamingo:pages)",
-    section: "Core Building Blocks",
-    description:
-      "Let agents publish org-only apps that run sandboxed as their viewer, use npm packages, and iterate in place with assets_write(edit).",
-    markdown: hostedSitesMd,
-  },
-  {
-    slug: "extensions",
-    title: "Site Extensions (ext:<id>)",
-    section: "Core Building Blocks",
-    description:
-      "Build, pack, and mount sandboxed Cap'n Web site extensions (comments, approvals, custom workflows) with isolated ext:<id> Security Rules.",
-    markdown: extensionsMd,
-  },
-  {
-    slug: "page-apis",
-    title: "Outside APIs for Pages (flamingo:apis)",
-    section: "Core Building Blocks",
-    description:
-      "Let pages call GitHub, Slack, Google or any API with site.fetch(): install keys as write-only $secret values, or let Flamingo run OAuth for each viewer.",
-    markdown: pageApisMd,
-  },
-  {
-    slug: "code",
-    title: "Code & Stored Bindings (code_execute)",
-    section: "Core Building Blocks",
-    description:
-      "Run JavaScript against a database with code_execute, as yourself, through the database's stored bindings (flamingo:bindings): env.NAME objects that are code's only way to data, and that Security Rules can grant more than their callers.",
-    markdown: codeMd,
-  },
-  {
-    slug: "data-model",
-    title: "Data, Nested Collections & Queries",
-    section: "Core Building Blocks",
-    description:
-      "Schemaless nested paths, collection-group queries, filter operators, atomic ops, $ref, $dbRef, and idempotency.",
-    markdown: dataModelMd,
-  },
-  {
-    slug: "assets",
-    title: "Files & Atomic Partial Edits",
-    section: "Core Building Blocks",
-    description:
-      "Upload binary or text files as $asset fields, get signed download URLs, and apply atomic find/replace text patches.",
-    markdown: assetsMd,
-  },
-  {
-    slug: "realtime",
-    title: "Realtime LiveQuery & Presence",
-    section: "Core Building Blocks",
-    description:
-      "5-event LiveQuery WebSocket streams, per-subscriber Security Rules enforcement, seq reconnect catch-up, and live viewer presence.",
-    markdown: realtimeMd,
-  },
-  {
-    slug: "logs",
-    title: "Logs & Errors",
-    section: "Core Building Blocks",
-    description:
-      "Follow each database's log: hosted page console output and uncaught errors, failed requests (rule denials, invalid queries, conflicts), and outside API failures — via logs_read, flamingo logs -f, and the Inspector.",
-    markdown: logsMd,
-  },
-  {
-    slug: "client-sdk",
-    title: "TypeScript SDK (@flamingo/client)",
-    section: "SDK & Reference",
-    description:
-      "API reference for createSiteClient, createClient, Standard Schema typing, batches, Asset helpers, and admin().",
-    markdown: clientSdkMd,
-  },
-  {
-    slug: "errors",
-    title: "Self-Healing Errors & Quotas",
-    section: "SDK & Reference",
-    description:
-      "Canonical error envelope with recovery hints for agents, HTTP status mapping, and operation usage quotas.",
-    markdown: errorsMd,
-  },
-  {
-    slug: "privacy",
-    title: "Privacy Policy",
-    section: "SDK & Reference",
-    description:
-      "Data handling, Bouncer pairwise identity, work-domain organizations, and superadmin access & user impersonation disclosure.",
-    markdown: privacyMd,
-  },
-];
+const MARKDOWN: Record<DocSlug, string> = {
+  "getting-started": gettingStartedMd,
+  "build-an-agent-board": buildAnAgentBoardMd,
+  templates: templatesMd,
+  "backing-end-user-agents": backingEndUserAgentsMd,
+  llms: llmsMd,
+  security: securityMd,
+  mcp: mcpMd,
+  cli: cliMd,
+  "auth-and-permissions": authAndPermissionsMd,
+  "hosted-sites": hostedSitesMd,
+  extensions: extensionsMd,
+  "page-apis": pageApisMd,
+  code: codeMd,
+  "data-model": dataModelMd,
+  assets: assetsMd,
+  realtime: realtimeMd,
+  logs: logsMd,
+  "client-sdk": clientSdkMd,
+  errors: errorsMd,
+  privacy: privacyMd,
+};
+
+export const DOC_PAGES: readonly DocPage[] = DOCS.map((doc) => ({ ...doc, markdown: MARKDOWN[doc.slug] }));
 
 const DOCS_BY_SLUG = new Map<string, DocPage>(DOC_PAGES.map((p) => [p.slug, p]));
 
