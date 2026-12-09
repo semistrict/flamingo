@@ -29,6 +29,7 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 | Spec | What it proves |
 | :--- | :--- |
 | `flamingo.spec.ts` | An agent builds a hosted `flamingo:pages` app over `/mcp`; live updates reach Chromium; the docs site |
+| `bindings.spec.ts` | A hosted page (`db.env()` through its shell), an agent's client (its own WebSocket) and `code_execute` use the same stored binding; the page's `env.DB` enforces Security Rules when viewing as a member |
 | `encrypted-by-default.spec.ts` | A new database is encrypted under the platform key; reads, indexed equality queries and scans work |
 | `scan-limit.spec.ts` | `SCAN_LIMIT_EXCEEDED` with its documented `details`; the suggested `indexedFields` makes the query answer |
 | `full-text-search.spec.ts` | Only `unencrypted: true` entries are accepted and searchable; uncovered searches fail with `INVALID_QUERY` |
