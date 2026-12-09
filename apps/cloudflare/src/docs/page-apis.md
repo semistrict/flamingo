@@ -12,7 +12,7 @@ const repos = await res.json();
 
 ## Installing an API
 
-Each document in `flamingo:apis` describes one API. Only database owners and developers can install, change, or remove APIs; agents use the MCP tool `apis_manage({ action: "install", ... })`.
+Each document in `flamingo:apis` describes one API. Only database owners can install, change, or remove APIs; agents use the MCP tool `apis_manage({ action: "install", ... })`.
 
 ```json
 {
@@ -101,7 +101,7 @@ An agent should not handle secrets it does not already hold. Instead it calls `a
 
 ## Who Can Call an API
 
-By default only database owners and developers can call an installed API. Allow others with the `invoke` method in Security Rules:
+By default only database owners can call an installed API. Allow others with the `invoke` method in Security Rules:
 
 ```rules
 match /flamingo:apis/{api} {
@@ -109,7 +109,7 @@ match /flamingo:apis/{api} {
 }
 ```
 
-`invoke` is separate from `read` and `write`: readers of the database do not automatically get to spend your API credentials. Rules see the API document as `resource` (with secrets as markers), so you can allow some APIs and not others (`if api == "weather"`).
+`invoke` is separate from `read` and `write`: readers of the database do not automatically get to spend your API credentials. To allow some APIs and not others, name each in the path (`match /flamingo:apis/weather { ... }`). Rules see the API document as `resource`, with secrets as markers.
 
 ## Agents and Servers
 

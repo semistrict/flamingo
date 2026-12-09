@@ -98,8 +98,8 @@ export interface CheckpointRecord {
 }
 
 /**
- * Capability granted only to principals holding the database-scoped `owner` or `developer` role
- * (e.g. the user who created the database, or anyone they granted `developer`).
+ * Capability granted only to principals holding the database-scoped `owner` role
+ * (the user who created the database, or anyone they granted `owner`), or the org's admins.
  */
 export interface DatabaseAdminRpcApi {
   rulesGet(): Promise<ActiveRulesBundle>;

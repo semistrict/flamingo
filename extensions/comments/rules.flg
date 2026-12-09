@@ -9,8 +9,8 @@ function isOrgMember() {
   return request.auth != null && request.auth.token.flamingo.org_member == true;
 }
 
-function isDeveloper() {
-  return isOrgMember() && request.auth.token.flamingo.is_developer == true;
+function isOwner() {
+  return isOrgMember() && request.auth.token.flamingo.is_owner == true;
 }
 
 function isNamedAgent() {
@@ -29,7 +29,7 @@ function isAuthorizedWriter() {
 function validAuthor() {
   return request.resource.data.author is map
     && request.resource.data.author.id == request.auth.uid
-    && request.resource.data.author.isOwner == request.auth.token.flamingo.is_developer
+    && request.resource.data.author.isOwner == request.auth.token.flamingo.is_owner
     && (request.auth.token.flamingo.actor_agent == null
         || request.resource.data.author.agentName == request.auth.token.flamingo.actor_agent.name);
 }
@@ -38,13 +38,13 @@ match /ext:comments/{threadId} {
   allow read: if isOrgMember();
   allow create: if isAuthorizedWriter() && validAuthor();
   allow update: if isAuthorizedWriter() && (
-    (isDeveloper() && request.resource.data.author == resource.data.author)
+    (isOwner() && request.resource.data.author == resource.data.author)
     || (resource.flamingo.owner_id == request.auth.uid
         && request.resource.data.author == resource.data.author)
     || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedBy', 'resolvedAt'])
   );
   allow delete: if isAuthorizedWriter() && (
-    isDeveloper() || resource.flamingo.owner_id == request.auth.uid
+    isOwner() || resource.flamingo.owner_id == request.auth.uid
   );
 }
 
@@ -52,12 +52,12 @@ match /ext:comments/{threadId}/replies/{replyId} {
   allow read: if isOrgMember();
   allow create: if isAuthorizedWriter() && validAuthor();
   allow update: if isAuthorizedWriter() && (
-    (isDeveloper() && request.resource.data.author == resource.data.author)
+    (isOwner() && request.resource.data.author == resource.data.author)
     || (resource.flamingo.owner_id == request.auth.uid
         && request.resource.data.author == resource.data.author)
   );
   allow delete: if isAuthorizedWriter() && (
-    isDeveloper() || resource.flamingo.owner_id == request.auth.uid
+    isOwner() || resource.flamingo.owner_id == request.auth.uid
   );
 }
 

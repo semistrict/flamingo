@@ -53,8 +53,8 @@ const RULES = `function isOrgMember() {
 match /flamingo:pages/{pageId} {
   allow read: if isOrgMember();
 }
-match /flamingo:bindings/{binding} {
-  allow invoke: if isOrgMember() && binding == "POLLS";
+match /flamingo:bindings/POLLS {
+  allow invoke: if isOrgMember();
 }
 // Nobody reaches ballots directly: only through POLLS.
 match /ballots/{ballot} {
@@ -142,7 +142,7 @@ test("a page and an agent use the same binding: db.env() through the shell, a cl
   await expect(site.locator("#result")).toHaveText("already voted");
 
   // As themselves (an admin, whom rules never stop), the same env.DB reads the ballots.
-  await page.goto(siteUrl(org, databaseId, "/?viewAs=developer"));
+  await page.goto(siteUrl(org, databaseId, "/?viewAs=owner"));
   await expect(site.locator("#status")).toHaveText("ready");
   await expect(site.locator("#direct")).toHaveText("read");
 

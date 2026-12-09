@@ -7,14 +7,14 @@ match /{document=**} {
   allow read: if isOrgMember();
 }
 
-// Nothing else is written directly by members: no rule here grants a write, so only owners and
-// developers (who bypass rules) write teams, projects, cycles and labels, which they set up.
+// Nothing else is written directly by members: no rule here grants a write, so only owners (who
+// bypass rules) write teams, projects, cycles and labels, which they set up.
 // Issues, comments and teams' issue counters change only through the TRACKER binding below, for
 // people in the page and agents alike: it decides who may close or delete an issue, mints issue
 // numbers, and signs comments with who wrote them.
 
 // Members (and their agents) may use the TRACKER binding: from the page (db.env()) and from
 // code_execute. The binding writes with no Security Rules (it is server code).
-match /flamingo:bindings/{binding} {
-  allow invoke: if isOrgMember() && binding == "TRACKER";
+match /flamingo:bindings/TRACKER {
+  allow invoke: if isOrgMember();
 }

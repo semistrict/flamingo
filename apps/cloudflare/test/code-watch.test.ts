@@ -32,8 +32,8 @@ async function tallyDatabase(label: string) {
   const t = await setup(label);
   await t.dbStub.rulesApply(t.owner, {
     rules: `
-match /flamingo:bindings/{binding} {
-  allow invoke: if request.auth != null && binding == "TALLY";
+match /flamingo:bindings/TALLY {
+  allow invoke: if request.auth != null;
 }
 // Nobody reads votes directly: only their total, through TALLY.
 match /votes/{vote} {

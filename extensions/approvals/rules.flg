@@ -22,7 +22,7 @@ function isAuthorizedWriter() {
 function validSigner() {
   return request.resource.data.signer is map
     && request.resource.data.signer.id == request.auth.uid
-    && request.resource.data.signer.isOwner == request.auth.token.flamingo.is_developer
+    && request.resource.data.signer.isOwner == request.auth.token.flamingo.is_owner
     && (request.auth.token.flamingo.actor_agent == null
         || request.resource.data.signer.agentName == request.auth.token.flamingo.actor_agent.name);
 }

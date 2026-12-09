@@ -555,7 +555,7 @@ async function seedOrgWithMembers() {
     uid: ownerId,
     issuer: null,
     member: { id: `mem_${orgId}:${ownerId}`, roles: ["member"], dbGrants: ["*"] },
-    dbRoles: ["owner", "developer"],
+    dbRoles: ["owner"],
     agent: null,
     session: null,
     claims: { name: "Owner User" },
@@ -648,7 +648,7 @@ describe("Playwright-MCP preview browser tools", () => {
     const nav1 = await service.navigate(ownerAuth, { databaseId, route: "/" });
     expect(nav1.sessionId).toBeTruthy();
     expect(nav1.url).toBe(`https://flamingo.test/sites/${orgId}/${databaseId}/`);
-    expect(nav1.role).toMatchObject({ simulated: false, uid: ownerAuth.uid, isDeveloper: true });
+    expect(nav1.role).toMatchObject({ simulated: false, uid: ownerAuth.uid, isOwner: true });
     expect(nav1.snapshot).toContain('button "Add Task" [ref=e7]');
     expect(fake.state().acquireCount).toBe(1);
     expect(fake.state().disconnectCount).toBe(1);
@@ -841,7 +841,7 @@ describe("Playwright-MCP preview browser tools", () => {
     expect(fake.state().browserCloseCount).toBe(0);
   });
 
-  it("enforces per-database owner/developer role simulation end-to-end and isolates sessions per member", async () => {
+  it("enforces per-database owner role simulation end-to-end and isolates sessions per member", async () => {
     const { orgId, ownerId, databaseId, dbStub, ownerAuth, memberAuth } = await seedOrgWithMembers();
 
     // Apply strict Security Rules: viewers can read tasks, only editors can create tasks.
@@ -850,7 +850,7 @@ describe("Playwright-MCP preview browser tools", () => {
         match /flamingo:pages/{id} { allow read: if request.auth != null; }
         match /tasks/{id} {
           allow read: if request.auth != null;
-          allow create: if "editor" in request.auth.token.flamingo.roles && request.auth.token.flamingo.is_developer == false;
+          allow create: if "editor" in request.auth.token.flamingo.roles && request.auth.token.flamingo.is_owner == false;
         }
       `,
       indexes: [],
@@ -890,7 +890,7 @@ describe("Playwright-MCP preview browser tools", () => {
 
     // Regular member CAN navigate as themselves (default)
     const memberNav = await service.navigate(memberAuth, { databaseId, route: "/" });
-    expect(memberNav.role).toMatchObject({ simulated: false, uid: memberAuth.uid, isDeveloper: false });
+    expect(memberNav.role).toMatchObject({ simulated: false, uid: memberAuth.uid, isOwner: false });
     await expect(service.setRole(memberAuth, { roles: ["editor"] })).rejects.toMatchObject({
       code: "FORBIDDEN_SCOPE",
     });
@@ -900,8 +900,8 @@ describe("Playwright-MCP preview browser tools", () => {
     expect(ownerDefault.role).toMatchObject({
       simulated: false,
       uid: ownerId,
-      isDeveloper: true,
-      roles: expect.arrayContaining(["owner", "developer"]),
+      isOwner: true,
+      roles: expect.arrayContaining(["owner"]),
     });
 
     // Member cannot hijack owner's preview session even if they know its sessionId
@@ -920,7 +920,7 @@ describe("Playwright-MCP preview browser tools", () => {
       displayName: "Viewer Alice",
       principalType: "user",
       roles: ["viewer"],
-      isDeveloper: false,
+      isOwner: false,
     });
 
     // Inspect the actual sealed SITE_PREVIEW_COOKIE minted for the browser and verify DatabaseDO enforces the simulated role!
@@ -959,7 +959,7 @@ describe("Playwright-MCP preview browser tools", () => {
       roles: ["editor"],
       user: { uid: "usr_test_editor", displayName: "Editor Bob" },
     });
-    expect(asEditor.role).toMatchObject({ simulated: true, uid: "usr_test_editor", roles: ["editor"], isDeveloper: false });
+    expect(asEditor.role).toMatchObject({ simulated: true, uid: "usr_test_editor", roles: ["editor"], isOwner: false });
     const editorCookie = String(ownerTab.cookies[ownerTab.cookies.length - 1]!.value);
     const resolvedEditor = await resolveSitePreviewCookie(env, editorCookie, { orgId, databaseId });
     const createdTask = await dbStub.createRecord(resolvedEditor!.auth, "tasks", { title: "Allowed for editor" });
@@ -970,28 +970,28 @@ describe("Playwright-MCP preview browser tools", () => {
     expect(reset.role).toMatchObject({
       simulated: false,
       uid: ownerId,
-      isDeveloper: true,
-      roles: expect.arrayContaining(["owner", "developer"]),
+      isOwner: true,
+      roles: expect.arrayContaining(["owner"]),
     });
 
-    // 6. Granting 'developer' role to memberAuth lets them simulate roles; revoking invalidates their simulated token immediately
-    await dbStub.setPrincipalRoles(ownerAuth, memberAuth.uid!, ["developer"]);
+    // 6. Granting the 'owner' role to memberAuth lets them simulate roles; revoking invalidates their simulated token immediately
+    await dbStub.setPrincipalRoles(ownerAuth, memberAuth.uid!, ["owner"]);
     const devAsViewer = await service.navigate(memberAuth, { databaseId, route: "/", asRoles: ["viewer"] });
-    expect(devAsViewer.role).toMatchObject({ simulated: true, roles: ["viewer"], isDeveloper: false });
+    expect(devAsViewer.role).toMatchObject({ simulated: true, roles: ["viewer"], isOwner: false });
     const memberTab = fake.state().tabs[0]!;
     const devSimulatedCookie = String(memberTab.cookies[memberTab.cookies.length - 1]!.value);
     const decodedDevToken = await readSitePreviewToken(env, devSimulatedCookie, { orgId, databaseId });
     expect(await currentSiteAuth(env, decodedDevToken!.auth, databaseId)).toMatchObject({ dbRoles: ["viewer"] });
 
-    // Revoke developer role -> simulated token immediately rejected!
+    // Revoke the owner role -> simulated token immediately rejected!
     await dbStub.setPrincipalRoles(ownerAuth, memberAuth.uid!, []);
     await expect(currentSiteAuth(env, decodedDevToken!.auth, databaseId)).rejects.toMatchObject({
       code: "FORBIDDEN_SCOPE",
     });
 
-    // Resetting back to real identity still works after developer role was revoked (does not refresh old simulated cookie)
+    // Resetting back to real identity still works after the owner role was revoked (does not refresh old simulated cookie)
     const resetAfterRevoke = await service.setRole(memberAuth, { roles: null });
-    expect(resetAfterRevoke.role).toMatchObject({ simulated: false, uid: memberAuth.uid, isDeveloper: false });
+    expect(resetAfterRevoke.role).toMatchObject({ simulated: false, uid: memberAuth.uid, isOwner: false });
   });
 
   it("enforces OAuth scopes and live revocation on retained SiteDatabaseCapability, records simulatedBy on sealed $identity, and caps preview token expiry", async () => {
@@ -1046,8 +1046,8 @@ describe("Playwright-MCP preview browser tools", () => {
     const readList = await readOnlyCap.query(listTasksReq);
     expect(readList.records).toEqual([]);
 
-    // 2. Retained SiteDatabaseCapability with role simulation immediately fails when authorizer loses developer role
-    await dbStub.setPrincipalRoles(ownerAuth, memberId, ["developer"]);
+    // 2. Retained SiteDatabaseCapability with role simulation immediately fails when authorizer loses the owner role
+    await dbStub.setPrincipalRoles(ownerAuth, memberId, ["owner"]);
     const { auth: devSimAuth } = await resolvePreviewAuth(env, memberAuth, databaseId, {
       asRoles: ["editor"],
       asUser: { uid: "usr_sim_target" },

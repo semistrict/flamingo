@@ -13,7 +13,7 @@ import {
   type DatabaseTemplateInput,
   type TemplateVisibility,
 } from "@flamingo/protocol";
-import { isDatabaseDeveloper } from "@flamingo/core";
+import { isDatabaseOwner } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { assertDatabaseGrant, auditActorFromAuth } from "./auth.ts";
 import { installExtensionFromSource } from "./extensions.ts";
@@ -183,7 +183,7 @@ export async function summarizeDatabase(
 }
 
 /**
- * Set (or clear with `null`) a database's template settings. Database owners/developers share
+ * Set (or clear with `null`) a database's template settings. Database owners share
  * within their organization and leave `visibility` unset, so editing a public template keeps it
  * public; only superadmins (checked by the caller) pass a `visibility` to publish or unpublish.
  */
@@ -212,10 +212,10 @@ export async function setDatabaseTemplate(
 
 
 /**
- * Require the caller to hold a grant for `databaseId` and, right now, its owner/developer role
+ * Require the caller to hold a grant for `databaseId` and, right now, its owner role
  * (roles live in the DatabaseDO; ones captured when the caller authenticated may be stale).
  */
-export async function assertDatabaseDeveloper(
+export async function assertDatabaseOwner(
   env: Env,
   caller: AuthContext,
   databaseId: string,
@@ -225,13 +225,13 @@ export async function assertDatabaseDeveloper(
   const dbRoles = caller.uid
     ? await env.DATABASE_DO.getByName(doNames.database(caller.orgId, databaseId)).getPrincipalRoles(caller.uid)
     : [];
-  if (!isDatabaseDeveloper({ ...caller, dbRoles })) {
+  if (!isDatabaseOwner({ ...caller, dbRoles })) {
     throw new FlamingoError(
       "FORBIDDEN_SCOPE",
-      `Only a database 'owner' or 'developer' can ${action}.`,
+      `Only a database owner can ${action}.`,
       {
-        details: { databaseId, requiredRole: "developer", requiredRoles: ["owner", "developer"] },
-        hint: "Ask a database owner to grant you the 'developer' or 'owner' role with roles_set.",
+        details: { databaseId, requiredRole: "owner" },
+        hint: "Ask a database owner to grant you the 'owner' role with roles_set.",
       },
     );
   }

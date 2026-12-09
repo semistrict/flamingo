@@ -18,3 +18,4 @@ export * from "./scopes.ts";
 export * from "./logs.ts";
 export * from "./asset-upload.ts";
 export * from "./restore-window.ts";
+export * from "./docs.ts";

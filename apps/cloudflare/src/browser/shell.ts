@@ -52,11 +52,11 @@ frame.src = `${frame.dataset.src ?? ""}${location.hash}`;
 const VIEW_AS_MEMBER_KEY = `flamingo:view-as-member:${config.databaseId}`;
 
 function readViewAsMember(): boolean {
-  if (!config.viewerIsDeveloper) return false;
+  if (!config.viewerIsOwner) return false;
   try {
     const param = new URLSearchParams(location.search).get("viewAs");
     if (param === "member") return true;
-    if (param === "developer" || param === "owner") return false;
+    if (param === "owner") return false;
     return localStorage.getItem(VIEW_AS_MEMBER_KEY) === "1";
   } catch {
     return false;
@@ -407,7 +407,7 @@ const chrome: ChromeHandle | null = config.chrome
       databaseName: config.databaseName,
       databaseId: config.databaseId,
       realtimeUrl: config.realtimeUrl,
-      ...(config.viewerIsDeveloper
+      ...(config.viewerIsOwner
         ? {
             viewAsMember,
             onToggleViewAsMember: () => {

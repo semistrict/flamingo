@@ -18,7 +18,7 @@ Paths alternate `collection/docId` segments of arbitrary depth:
 ### Collection Namespaces
 - A collection segment may be `namespace:name` (e.g. `crm:contacts`, nested `crm:contacts/c1/crm:notes/n1`). The namespace matches `^[a-zA-Z][a-zA-Z0-9_-]{0,31}$`; validation lives in `packages/protocol/src/paths.ts`.
 - The same names appear in Security Rules (`match /crm:contacts/{contactId}`, `get(/crm:owners/$(request.auth.uid))`) and in `indexedFields` / `fullTextFields` / `vectorFields` path templates (`flamingo:pages/{pageId}`).
-- `flamingo:` is reserved for built-in **top-level** collections — `flamingo:pages` (the hosted site) and `flamingo:apis` (outside APIs pages may call; owner/developer-only writes, schema-validated, one API per host). Any other `flamingo:` collection, or `flamingo:pages` nested below the root, fails with `INVALID_QUERY`: "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages)."
+- `flamingo:` is reserved for built-in **top-level** collections — `flamingo:pages` (the hosted site) and `flamingo:apis` (outside APIs pages may call; owner-only writes, schema-validated, one API per host). Any other `flamingo:` collection, or `flamingo:pages` nested below the root, fails with `INVALID_QUERY`: "The 'flamingo:' namespace is reserved for built-in top-level collections (flamingo:pages)."
 - Internally, `_records` stores both `collection_path` (e.g. `users/usr_1/posts`) and leaf `collection_name` (`posts`), enabling fast **collection-group queries** across all subcollections sharing a name.
 
 ## Record Envelope

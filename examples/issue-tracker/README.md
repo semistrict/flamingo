@@ -66,9 +66,9 @@ export default async function (env) {
 A lead closing out a cycle is one line: `await env.TRACKER.team("ENG").cycle().carryOver()` moves
 every open issue into the next cycle in one atomic batch.
 
-The binding is server code the database's developers installed: its `this.env.DB` writes with no
+The binding is server code the database's owners installed: its `this.env.DB` writes with no
 Security Rules, and it decides for itself what each caller may do: closing an issue is for its
-assignee or a lead (an owner or developer), deleting one (with its comments) for whoever filed it
+assignee or a lead (an owner), deleting one (with its comments) for whoever filed it
 or a lead, and only issue fields can be set. `flamingo.rules` gives members no direct writes, so
 these rules hold for the page and agents alike; `allow invoke` decides who may use the binding. `code_describe({ databaseId, name: "TRACKER" })` shows agents the declarations Flamingo
 extracts from `tracker.ts` (the classes, their methods' parameter and return types, and their doc

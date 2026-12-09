@@ -107,7 +107,7 @@ export interface InspectorSearch {
   collection?: string;
 }
 
-const DEVELOPER_ONLY_TABS = new Set<InspectorTab>(["rules", "checkpoints", "internals", "template", "logs"]);
+const OWNER_ONLY_TABS = new Set<InspectorTab>(["rules", "checkpoints", "internals", "template", "logs"]);
 
 interface DatabaseInspectorProps {
   overview: InspectorOverviewDto;
@@ -158,7 +158,7 @@ export function DatabaseInspector({
 
   const db = overview.database;
   const activeTab: InspectorTab =
-    search.tab && (overview.isDeveloper || !DEVELOPER_ONLY_TABS.has(search.tab))
+    search.tab && (overview.isOwner || !OWNER_ONLY_TABS.has(search.tab))
       ? search.tab
       : "records";
   const siteBaseUrl = `/sites/${encodeURIComponent(db.orgId)}/${encodeURIComponent(db.id)}`;
@@ -758,7 +758,7 @@ export function DatabaseInspector({
               </span>
             </div>
 
-            {overview.isDeveloper && (
+            {overview.isOwner && (
               <Button
                 variant={installedExtensions.length > 0 ? "secondary" : "outline"}
                 size="sm"
@@ -823,7 +823,7 @@ export function DatabaseInspector({
                 <Database className="size-3.5" />
                 Records
               </TabsTrigger>
-              {overview.isDeveloper && (
+              {overview.isOwner && (
                 <>
                   <TabsTrigger value="rules">
                     <ShieldCheck className="size-3.5" />
@@ -1273,7 +1273,7 @@ export function DatabaseInspector({
           )}
 
           {/* TAB 3: PITR Checkpoints */}
-          {overview.isDeveloper && (
+          {overview.isOwner && (
             <TabsContent value="checkpoints">
               <Card>
                 <CardHeader>
@@ -1370,7 +1370,7 @@ export function DatabaseInspector({
           )}
 
           {/* TAB 4: Assets, Roles, Sessions & Indexes */}
-          {overview.isDeveloper && (
+          {overview.isOwner && (
             <TabsContent value="internals">
               <div className="space-y-4">
                 <div className="grid gap-4 lg:grid-cols-2">
@@ -1626,7 +1626,7 @@ export function DatabaseInspector({
               </div>
             </TabsContent>
           )}
-          {overview.isDeveloper && (
+          {overview.isOwner && (
             <TabsContent value="logs">
               <LogsPanel databaseId={overview.database.id} />
             </TabsContent>

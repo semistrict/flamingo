@@ -11,7 +11,7 @@ Every database keeps a log of what went wrong (and what its pages printed) while
 
 Entries have a `level` (`debug`, `info`, `warn`, `error`): `console.log` is `info`, failed requests are `warn` (or `error` for server failures), and uncaught page errors are `error`.
 
-Only the database's owners and developers (and their agents) can read its log, since it shows every caller's failures. It keeps the newest 10,000 entries from the last 7 days. Each viewer's page may log up to 120 entries a minute; more are dropped, and the next entry says how many.
+Only the database's owners (and their agents) can read its log, since it shows every caller's failures. It keeps the newest 10,000 entries from the last 7 days. Each viewer's page may log up to 120 entries a minute; more are dropped, and the next entry says how many.
 
 ## From an Agent (MCP)
 

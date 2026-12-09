@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  DOC_SLUGS,
   AssetTextEditSchema,
   AuditLogQuerySchema,
   BatchOperationSchema,
@@ -38,10 +39,10 @@ const browserAsRoles = z
   .array(z.string().min(1))
   .optional()
   .describe(
-    "Database owner/developer only: test the site under these exact roles (e.g. ['member'], ['viewer'], ['editor'], or []) with Security Rules enforced. Omit to interact as the logged-in user.",
+    "Database owner only: test the site under these exact roles (e.g. ['member'], ['viewer'], ['editor'], or []) with Security Rules enforced. Omit to interact as the logged-in user.",
   );
 const browserAsUser = PreviewRoleUserInputSchema.optional().describe(
-  "Database owner/developer only: optionally simulate a different viewer UID/displayName/principalType alongside asRoles (defaults roles to ['member'] if asRoles is omitted).",
+  "Database owner only: optionally simulate a different viewer UID/displayName/principalType alongside asRoles (defaults roles to ['member'] if asRoles is omitted).",
 );
 const browserElementRef = z.object({
   sessionId: browserSessionId,
@@ -546,7 +547,7 @@ export const FLAMINGO_COMMANDS = [
     description: [
       "Mutate Security Rules, field index settings, or database-scoped roles (`rules:write`):",
       "`action: 'apply'` — atomically apply a versioned `bundle` (`rules` source or JSON AST, `indexes`, `indexedFields` for equality indexes, `fullTextFields`, `vectorFields`) with optional `idempotencyKey`;",
-      "`action: 'set_roles'` — grant or replace database-scoped `roles` (e.g. `['editor']`, `['developer']`, or `[]` to revoke) for `principalId` (`usr_...` or `agt_...`).",
+      "`action: 'set_roles'` — grant or replace database-scoped `roles` (e.g. `['editor']`, `['owner']`, or `[]` to revoke) for `principalId` (`usr_...` or `agt_...`).",
     ].join(" "),
     requiredScopes: ["rules:write"],
     input: z
@@ -669,7 +670,7 @@ export const FLAMINGO_COMMANDS = [
     name: "logs_read",
     title: "Read / Follow Database Logs",
     description: [
-      "Read or long-poll a database's log (owners/developers; kept 7 days / newest 10,000 entries): hosted page console output and uncaught errors (`source: 'page'`), failed calls (`'request'`: rule denials, invalid queries, quota, version conflicts), and outside API failures (`'api'`).",
+      "Read or long-poll a database's log (owners; kept 7 days / newest 10,000 entries): hosted page console output and uncaught errors (`source: 'page'`), failed calls (`'request'`: rule denials, invalid queries, quota, version conflicts), and outside API failures (`'api'`).",
       "`mode: 'query'` (default) — newest first; filter by `minLevel`, `sources`, `search`, `since`; page backwards with `beforeSeq: previous.nextBeforeSeq`.",
       "`mode: 'watch'` — long-poll (oldest first) for entries after `afterSeq`, waiting up to `timeoutMs` (default 15000, max 30000); pass `afterSeq: previous.lastSeq` on subsequent calls to follow without gaps.",
     ].join(" "),
@@ -956,7 +957,7 @@ export const FLAMINGO_COMMANDS = [
     description: [
       "Open (or reuse) a persistent headless preview browser session and navigate to a Flamingo hosted page ({ databaseId, route }), draft HTML inside a database sandbox ({ databaseId, html }), standalone inline HTML ({ html }), or a Flamingo site URL ({ url }).",
       "Returns a structured ARIA accessibility snapshot with [ref=eN] element references for subsequent browser_* calls.",
-      "By default interacts as the logged-in user; database owners/developers can pass asRoles (and optional asUser) to test the site as another role.",
+      "By default interacts as the logged-in user; database owners can pass asRoles (and optional asUser) to test the site as another role.",
     ].join(" "),
     requiredScopes: ["data:read"],
     input: z.object({
@@ -1358,7 +1359,7 @@ export const FLAMINGO_COMMANDS = [
     name: "browser_set_role",
     title: "Switch Preview Role (Test As User/Role)",
     description: [
-      "Database owner/developer only: switch the active preview tab to interact as another role (e.g. roles: ['member'], ['viewer'], ['editor'], or []) and optional simulated user identity, reloading the page with Security Rules enforced.",
+      "Database owner only: switch the active preview tab to interact as another role (e.g. roles: ['member'], ['viewer'], ['editor'], or []) and optional simulated user identity, reloading the page with Security Rules enforced.",
       "Pass roles: null to reset back to the real logged-in user's identity and roles.",
     ].join(" "),
     requiredScopes: ["data:read"],
@@ -1499,7 +1500,7 @@ export const FLAMINGO_COMMANDS = [
     name: "bindings_manage",
     title: "Manage Stored Bindings",
     description: [
-      "Manage a database's stored bindings (`flamingo:bindings`), the only way code_execute code reaches the database: each becomes `env.<NAME>` there (and in other bindings, and in pages' and clients' `db.env()`), one live instance per run (or connection) in an isolate of its own, whose methods code calls directly and whose returned objects (`RpcTarget`s from `cloudflare:workers`, functions) cross by reference. A binding is trusted server code, like a service key: its `this.env.DB` reads and writes with no Security Rules, so it decides from `this.env.CALLER` what callers may do, and `fetch` reaches outside APIs in flamingo:apis. Who may use it is `allow invoke` on `/flamingo:bindings/{name}` (by default owners and developers); code_describe lists the ones you may use.",
+      "Manage a database's stored bindings (`flamingo:bindings`), the only way code_execute code reaches the database: each becomes `env.<NAME>` there (and in other bindings, and in pages' and clients' `db.env()`), one live instance per run (or connection) in an isolate of its own, whose methods code calls directly and whose returned objects (`RpcTarget`s from `cloudflare:workers`, functions) cross by reference. A binding is trusted server code, like a service key: its `this.env.DB` reads and writes with no Security Rules, so it decides from `this.env.CALLER` what callers may do, and `fetch` reaches outside APIs in flamingo:apis. Who may use it is `allow invoke` on `/flamingo:bindings/{name}` (by default owners); code_describe lists the ones you may use.",
       "`list` (`data:read`) — every installed binding's definition (as Security Rules let you read flamingo:bindings);",
       "`get` (`data:read`) — one binding's document, source included;",
       "`install` (`db:manage`) — install or replace binding `name` (upper snake case, like TRACKER or ISSUE_QUEUE; not DB or CALLER) with `binding`: `description`, `source` (one TypeScript or JavaScript module whose default export is a class; its methods, except `_private` ones, are the API; `this.env` holds `DB`, `CALLER` and every other binding: `declare private env: BindingEnv`, see `code_describe({ name: 'DB' })`). code_describe shows agents the declarations extracted from the source, so annotate parameter and return types; `typeWarnings` in the result lists members whose declarations show as inferred or `unknown`;",
@@ -1625,29 +1626,9 @@ export const FLAMINGO_COMMANDS = [
     name: "docs_get",
     title: "Read Flamingo Docs",
     description:
-      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, templates, backing-end-user-agents, mcp, cli, auth-and-permissions, hosted-sites, data-model, assets, realtime, logs, client-sdk, page-apis, code, errors).",
+      `Fetch concise Flamingo developer & agent documentation by slug (${DOC_SLUGS.join(", ")}).`,
     requiredScopes: [],
-    input: z.object({
-      slug: z.enum([
-        "llms",
-        "getting-started",
-        "build-an-agent-board",
-        "templates",
-        "backing-end-user-agents",
-        "mcp",
-        "cli",
-        "auth-and-permissions",
-        "hosted-sites",
-        "data-model",
-        "assets",
-        "realtime",
-        "logs",
-        "client-sdk",
-        "page-apis",
-        "code",
-        "errors",
-      ]),
-    }),
+    input: z.object({ slug: z.enum(DOC_SLUGS) }),
     annotations: READ_ONLY,
     run: (backend, _auth, input) => backend.docsGet(input.slug),
   }),

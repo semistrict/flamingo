@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { PreviewDevicePreset } from "./site.ts";
 import type { PrincipalType } from "./types.ts";
 
-/** Optional simulated user identity when a database owner/developer tests a site as another role. */
+/** Optional simulated user identity when a database owner tests a site as another role. */
 export const PreviewRoleUserInputSchema = z.object({
   uid: z
     .string()
@@ -25,13 +25,13 @@ export type PreviewRoleUserInput = z.infer<typeof PreviewRoleUserInputSchema>;
 
 /** Effective viewer identity and roles active in a preview browser tab or render. */
 export interface BrowserRoleInfo {
-  /** True when simulating roles/user as a database owner or developer; false when acting as the real logged-in caller. */
+  /** True when simulating roles/user as a database owner; false when acting as the real logged-in caller. */
   simulated: boolean;
   uid: string | null;
   displayName: string | null;
   principalType: PrincipalType;
   roles: string[];
-  isDeveloper: boolean;
+  isOwner: boolean;
 }
 
 export interface BrowserTabSummary {
@@ -171,9 +171,9 @@ export interface BrowserNavigateInput extends BrowserSessionInput {
   userAgent?: string;
   colorScheme?: "dark" | "light";
   hideChrome?: boolean;
-  /** Database owner/developer only: test the page as these exact roles (e.g. `["member"]`, `["viewer"]`, `["editor"]`). */
+  /** Database owner only: test the page as these exact roles (e.g. `["member"]`, `["viewer"]`, `["editor"]`). */
   asRoles?: string[];
-  /** Database owner/developer only: optionally override the simulated viewer UID/displayName/principalType. */
+  /** Database owner only: optionally override the simulated viewer UID/displayName/principalType. */
   asUser?: PreviewRoleUserInput;
 }
 

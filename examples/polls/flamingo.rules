@@ -18,6 +18,6 @@ match /ballots/{ballot} {
 }
 
 // Members (and their agents) may use POLLS: the page through db.env(), agents in code_execute.
-match /flamingo:bindings/{binding} {
-  allow invoke: if isOrgMember() && binding == "POLLS";
+match /flamingo:bindings/POLLS {
+  allow invoke: if isOrgMember();
 }

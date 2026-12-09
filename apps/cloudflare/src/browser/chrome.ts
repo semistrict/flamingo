@@ -349,8 +349,8 @@ export function mountChrome(opts: {
     memberBtn.type = "button";
     memberBtn.textContent = opts.viewAsMember ? "Viewing as member" : "View as member";
     memberBtn.title = opts.viewAsMember
-      ? "Security Rules are enforced for you on this page (click to return to owner/developer bypass)"
-      : "Enforce Security Rules for you on this page instead of bypassing as owner/developer";
+      ? "Security Rules are enforced for you on this page (click to return to owner bypass)"
+      : "Enforce Security Rules for you on this page instead of bypassing as owner";
     memberBtn.setAttribute("aria-pressed", opts.viewAsMember ? "true" : "false");
     memberBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();

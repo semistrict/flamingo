@@ -444,7 +444,7 @@ match /tasks/{taskId} {
           url: "https://flamingo.test/sites/org_1/db_other/",
           title: "Other",
           mode: "saved",
-          role: { simulated: false, uid: "u1", displayName: null, principalType: "user", roles: [], isDeveloper: true },
+          role: { simulated: false, uid: "u1", displayName: null, principalType: "user", roles: [], isOwner: true },
           snapshot: "- document: (empty)",
           consoleSummary: { total: 0, errors: 0, warnings: 0 },
         };

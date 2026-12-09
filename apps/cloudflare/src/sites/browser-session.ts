@@ -189,7 +189,7 @@ function defaultRoleInfo(auth: AuthContext): BrowserRoleInfo {
       null,
     principalType: auth.principalType,
     roles: [...new Set([...(auth.member?.roles ?? []), ...(auth.dbRoles ?? [])])],
-    isDeveloper: false,
+    isOwner: false,
   };
 }
 

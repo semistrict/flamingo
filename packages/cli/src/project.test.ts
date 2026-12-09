@@ -26,7 +26,7 @@ const AUTH = {
   uid: "usr_owner",
   issuer: null,
   member: { id: "mem_1", roles: ["admin"], dbGrants: ["*"] },
-  dbRoles: ["owner", "developer"],
+  dbRoles: ["owner"],
   agent: null,
   session: null,
   claims: {},
