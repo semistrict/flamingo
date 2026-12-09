@@ -1,6 +1,8 @@
-// flamingo:bindings/TRACKER: the issue tracker as objects, for agents (`env.TRACKER` in code_execute).
+// flamingo:bindings/TRACKER: the issue tracker as objects, for people and agents alike. The page
+// writes through it (`(await db.env()).TRACKER`), and so does agents' code (`env.TRACKER` in
+// code_execute): the same rules (who may close or delete an issue, how numbers are minted) for both.
 //
-// Teams, cycles and issues come back as live objects, so agent code calls methods on what it got:
+// Teams, cycles and issues come back as live objects, so callers call methods on what they got:
 //
 //   const cycle = env.TRACKER.team("ENG").cycle();   // pipelined: nothing awaited yet
 //   for (const issue of await cycle.issues()) ...
@@ -20,7 +22,7 @@ interface IssueSummary {
   identifier: string;
   title: string;
   status: Status;
-  /** 1 (urgent) to 4 (low). */
+  /** 1 (urgent) to 4 (low); 0: none. */
   priority: number;
   assignee: string | null;
   estimate: number;
@@ -45,16 +47,28 @@ interface CycleProgress {
 interface NewIssue {
   description?: string;
   status?: Status;
-  priority?: 1 | 2 | 3 | 4;
+  /** 1 (urgent) to 4 (low); 0: none. */
+  priority?: 0 | 1 | 2 | 3 | 4;
+  /** Who it is for, by name ("": nobody); you, if left out. */
   assignee?: string;
-  estimate?: number;
+  /** Points; `null`: not estimated. */
+  estimate?: number | null;
+  /** Label IDs. */
   labels?: string[];
+  /** Project and cycle IDs ("": none). */
   projectId?: string;
   cycleId?: string;
 }
 
+/** What `Issue.edit()` changes: any of these. A new status follows `move()`'s rule. */
+interface IssueChanges extends NewIssue {
+  title?: string;
+}
+
 const OPEN: Status[] = ["backlog", "todo", "in_progress", "in_review"];
 const CLOSED: Status[] = ["done", "canceled"];
+/** Most comments `Issue.delete()` removes with its issue (one batch holds 100 operations). */
+const MAX_DELETED_COMMENTS = 99;
 
 /** Owners and developers lead: they may close anyone's issue. */
 function isLead(caller: FlamingoCaller): boolean {
@@ -69,6 +83,58 @@ function nameOf(caller: FlamingoCaller): string {
 /** An agent's comments name the agent and the person it works for. */
 function authorOf(caller: FlamingoCaller): string {
   return caller.agent ? `${caller.agent.name ?? "Agent"} for ${nameOf(caller)}` : nameOf(caller);
+}
+
+/**
+ * `changes` as fields of an issue, checked: callers are people's pages and agents' code, so
+ * nothing but these fields, with these types, gets written.
+ */
+function issueFields(changes: IssueChanges): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  const text = (key: string, value: unknown, { required = false } = {}) => {
+    if (typeof value !== "string" || (required && !value.trim())) throw new Error(`${key} must be ${required ? "non-empty " : ""}text`);
+    fields[key] = required ? value.trim() : value;
+  };
+  for (const [key, value] of Object.entries(changes ?? {})) {
+    if (value === undefined) continue;
+    switch (key) {
+      case "title":
+        text(key, value, { required: true });
+        break;
+      case "description":
+      case "projectId":
+      case "cycleId":
+        text(key, value);
+        break;
+      case "assignee":
+        if (value !== null) text(key, value);
+        fields.assignee = typeof value === "string" ? value.trim() : "";
+        break;
+      case "status":
+        if (!OPEN.includes(value as Status) && !CLOSED.includes(value as Status)) {
+          throw new Error(`unknown status '${value}' (one of ${[...OPEN, ...CLOSED].join(", ")})`);
+        }
+        fields.status = value;
+        break;
+      case "priority":
+        if (![0, 1, 2, 3, 4].includes(value as number)) throw new Error("priority is 1 (urgent) to 4 (low), or 0 (none)");
+        fields.priority = value;
+        break;
+      case "estimate":
+        if (value !== null && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) {
+          throw new Error("estimate is a number of points, or null");
+        }
+        fields.estimate = value;
+        break;
+      case "labels":
+        if (!Array.isArray(value) || value.some((l) => typeof l !== "string")) throw new Error("labels is a list of label IDs");
+        fields.labels = [...new Set(value)];
+        break;
+      default:
+        throw new Error(`an issue has no field '${key}' you can set`);
+    }
+  }
+  return fields;
 }
 
 /** Every record a query matches, page by page. */
@@ -93,10 +159,12 @@ class Issue extends RpcTarget {
     this.#record = record;
   }
 
+  /** Its document ID (`issues/<id>`). */
+  get id(): string { return this.#record.id; }
   get identifier(): string { return this.#data.identifier; }
   get title(): string { return this.#data.title; }
   get status(): Status { return this.#data.status; }
-  /** 1 (urgent) to 4 (low). */
+  /** 1 (urgent) to 4 (low); 0: none. */
   get priority(): number { return this.#data.priority; }
   get assignee(): string | null { return this.#data.assignee || null; }
   get estimate(): number { return this.#data.estimate ?? 0; }
@@ -109,22 +177,44 @@ class Issue extends RpcTarget {
 
   /** Move to another status. Closing (`done`, `canceled`) is for its assignee or a lead (owner, developer). */
   async move(status: Status): Promise<void> {
-    if (!OPEN.includes(status) && !CLOSED.includes(status)) {
-      throw new Error(`unknown status '${status}' (one of ${[...OPEN, ...CLOSED].join(", ")})`);
-    }
-    if (CLOSED.includes(status) && !isLead(this.#env.CALLER) && this.assignee !== nameOf(this.#env.CALLER)) {
-      throw new Error(`${this.identifier} is assigned to ${this.assignee ?? "nobody"}: only they or a lead may close it`);
-    }
-    await this.#write({ status });
+    await this.edit({ status });
   }
 
   /** Assign to someone by name, or to nobody (`null`). */
   async assign(name: string | null): Promise<void> {
-    await this.#write({ assignee: name ?? "" });
+    await this.edit({ assignee: name });
   }
 
+  /**
+   * Change any of its fields at once (title, description, status, priority, assignee, estimate,
+   * labels, project, cycle). A new status follows `move()`'s rule.
+   */
+  async edit(changes: IssueChanges): Promise<void> {
+    const fields = issueFields(changes);
+    if (fields.status !== undefined && fields.status !== this.status) this.#mayMoveTo(fields.status as Status);
+    if (Object.keys(fields).length > 0) await this.#write(fields);
+  }
+
+  /** Delete it with its comments, all at once. Deleting is for whoever filed it, or a lead. */
+  async delete(): Promise<void> {
+    const caller = this.#env.CALLER;
+    if (!isLead(caller) && (!caller.uid || this.#record.data.reporterId !== caller.uid)) {
+      throw new Error(`only whoever filed ${this.identifier}, or a lead, may delete it`);
+    }
+    const comments = await all(this.#env.DB, { collection: `${this.#record.path}/comments` });
+    if (comments.length > MAX_DELETED_COMMENTS) {
+      throw new Error(`${this.identifier} has ${comments.length} comments: delete at most ${MAX_DELETED_COMMENTS} with it`);
+    }
+    await this.#env.DB.batch([
+      ...comments.map((c) => ({ op: "delete" as const, path: c.path })),
+      { op: "delete" as const, path: this.#record.path, ifVersion: this.#record.version },
+    ]);
+  }
+
+  /** Comment as yourself (an agent's comments name the agent and the person it works for). */
   async comment(body: string): Promise<void> {
-    await this.#env.DB.create(`${this.#record.path}/comments`, { author: authorOf(this.#env.CALLER), body });
+    if (typeof body !== "string" || !body.trim()) throw new Error("a comment needs text");
+    await this.#env.DB.create(`${this.#record.path}/comments`, { author: authorOf(this.#env.CALLER), body: body.trim() });
   }
 
   /** The comments, oldest first. */
@@ -137,6 +227,13 @@ class Issue extends RpcTarget {
 
   get #data(): IssueSummary & { estimate?: number } {
     return this.#record.data as unknown as IssueSummary;
+  }
+
+  /** Throws unless the caller may move it to `status`: closing is for its assignee or a lead. */
+  #mayMoveTo(status: Status): void {
+    if (CLOSED.includes(status) && !isLead(this.#env.CALLER) && this.assignee !== nameOf(this.#env.CALLER)) {
+      throw new Error(`${this.identifier} is assigned to ${this.assignee ?? "nobody"}: only they or a lead may close it`);
+    }
   }
 
   // Only if nobody (a person in the page, another agent) changed the issue since it was read.
@@ -235,9 +332,13 @@ class Team extends RpcTarget {
     return records.map((r) => new Issue(this.#env, r));
   }
 
-  /** File a new issue ("ENG-110", ...), assigned to you unless `fields.assignee` says otherwise. */
+  /**
+   * File a new issue ("ENG-110", ...), assigned to you unless `fields.assignee` says otherwise.
+   * Its number is minted here, never by the caller: no two issues share an identifier.
+   */
   async file(title: string, fields: NewIssue = {}): Promise<Issue> {
-    // Mint the number atomically, as the page does.
+    const checked = issueFields({ ...fields, title });
+    // An atomic increment: concurrent filers each get a number of their own.
     const team = await this.#env.DB.update(this.#record.path, { nextNumber: { $inc: 1 } });
     const number = Number(team.data.nextNumber) - 1;
     const record = await this.#env.DB.create("issues", {
@@ -249,11 +350,12 @@ class Team extends RpcTarget {
       labels: [],
       estimate: 1,
       description: "",
-      ...fields,
-      title,
+      ...checked,
       teamId: this.#record.id,
       number,
       identifier: `${this.key}-${number}`,
+      reporter: nameOf(this.#env.CALLER),
+      reporterId: this.#env.CALLER.uid ?? "",
     });
     return new Issue(this.#env, record);
   }

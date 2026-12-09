@@ -4,7 +4,7 @@
 {
   "schemaVersion": 1,
   "name": "issue-tracker",
-  "description": "Full-featured keyboard-first issue tracker built with Preact + HTM over Flamingo's multiplexed LiveQuery store with optimistic mutations and shell IndexedDB cache hydration.",
+  "description": "Full-featured keyboard-first issue tracker built with Preact + HTM over Flamingo's multiplexed LiveQuery store with shell IndexedDB cache hydration; every write goes through its TRACKER binding.",
   "rules": "flamingo.rules",
   "indexes": [
     {
@@ -31,10 +31,10 @@
     "spa": true,
     "theme": "inherit",
   },
-  // Stored bindings: what agents use from code_execute (env.TRACKER), as live objects.
+  // Stored bindings: what the page (db.env()) and agents' code_execute use as env.TRACKER, as live objects.
   "bindings": {
     "TRACKER": {
-      "description": "The issue tracker as objects: teams, cycles and issues whose methods you call (file, move, assign, comment, carry over a cycle).",
+      "description": "The issue tracker as objects: teams, cycles and issues whose methods you call (file, edit, move, assign, comment, delete, carry over a cycle).",
       "source": "bindings/tracker.ts",
     },
   },

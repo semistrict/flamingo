@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { MAX_BATCH_OPS, parseJsonc, type BatchOperation, type DatabaseProjectManifest, type ProjectSeedDocument } from "@flamingo/protocol";
+import { newMessagePortRpcSession, type RpcTarget } from "capnweb";
+import { FlamingoClient, type EnvConnection, type FlamingoTransport } from "@flamingo/client";
+import {
+  MAX_BATCH_OPS,
+  parseJsonc,
+  QueryRequestSchema,
+  type AuthContext,
+  type BatchOperation,
+  type DatabaseProjectManifest,
+  type DatabaseRpcApi,
+  type ProjectSeedDocument,
+} from "@flamingo/protocol";
+import { SiteDatabaseCapability } from "../src/rpc-gateway.ts";
+import { env } from "./env.ts";
 import MANIFEST from "../../../examples/issue-tracker/flamingo.jsonc?raw";
 import RULES from "../../../examples/issue-tracker/flamingo.rules?raw";
 import SEED from "../../../examples/issue-tracker/seed.jsonc?raw";
@@ -29,10 +42,21 @@ async function issueTracker() {
   // Every member agents call is annotated, so its declarations say exactly what it does.
   expect(installed).not.toHaveProperty("typeWarnings");
   const run = (auth: typeof t.owner, code: string) => t.backend.codeExecute(auth, { databaseId: t.databaseId, code });
-  return { ...t, run };
+  /** `db.env()` in the hosted page, as `viewer`: the page's capability, served over Cap'n Web as its shell does. */
+  const pageEnv = async (viewer: AuthContext) => {
+    const channel = new MessageChannel();
+    newMessagePortRpcSession(channel.port1, new SiteDatabaseCapability(env, viewer, t.databaseId, "https://flamingo.test") as unknown as RpcTarget);
+    const db = newMessagePortRpcSession<DatabaseRpcApi>(channel.port2);
+    const transport = {
+      withDatabase: () => Promise.reject(new Error("unused")),
+      openDatabase: async (): Promise<EnvConnection> => ({ db: db as unknown as EnvConnection["db"], close: () => db[Symbol.dispose]() }),
+    } as unknown as FlamingoTransport;
+    return new FlamingoClient(transport).env<{ TRACKER: any }>();
+  };
+  return { ...t, run, pageEnv };
 }
 
-describe("examples/issue-tracker: agents work the tracker through env.TRACKER's objects", () => {
+describe("examples/issue-tracker: people (the page) and agents work the tracker through env.TRACKER's objects", () => {
   it("shows members' agents the TRACKER binding, with the declarations its TypeScript makes", async () => {
     const t = await issueTracker();
     await expect(t.backend.codeDescribe(t.member, { databaseId: t.databaseId })).resolves.toEqual(
@@ -44,6 +68,9 @@ describe("examples/issue-tracker: agents work the tracker through env.TRACKER's 
       "team(key: string): Promise<Team>;",
       "declare class Issue extends RpcTarget {",
       "move(status: Status): Promise<void>;",
+      "edit(changes: IssueChanges): Promise<void>;",
+      "delete(): Promise<void>;",
+      "get id(): string;",
       "carryOver(): Promise<string[]>;",
       "/** Full-text search over identifiers, titles and descriptions (at most 25). */",
     ]) {
@@ -88,6 +115,68 @@ describe("examples/issue-tracker: agents work the tracker through env.TRACKER's 
     });
     expect((await t.readDoc("issues/iss_eng_105"))!.data).toMatchObject({ status: "in_progress" });
     expect((await t.readDoc("teams/eng"))!.data).toMatchObject({ nextNumber: 111 });
+  });
+
+  it("has the page write only through TRACKER: members' direct writes are refused, the binding's checked", async () => {
+    const t = await issueTracker();
+    // The rules give members no writes of their own: not issues, comments, or teams' counters.
+    for (const write of [
+      t.dbStub.updateRecord(t.member, "issues/iss_eng_103", { title: "Sneaky" }),
+      t.dbStub.createRecord(t.member, "issues", { title: "ENG-104 again", identifier: "ENG-104", teamId: "eng" }),
+      t.dbStub.updateRecord(t.member, "teams/eng", { nextNumber: 1 }),
+      t.dbStub.createRecord(t.member, "issues/iss_eng_103/comments", { author: "Maya Chen", body: "Not really Maya" }),
+      t.dbStub.deleteRecord(t.member, "issues/iss_eng_102"),
+    ]) {
+      expect(await failure(write)).toMatchObject({ code: "RULE_DENIED" });
+    }
+
+    // The page, as Devon: what pages/app.js does with env.TRACKER.
+    const page = await t.pageEnv(t.member);
+    expect(Object.keys(page)).toEqual(["CALLER", "DB", "TRACKER"]);
+    await page.TRACKER.issue("ENG-103").edit({ title: "Fix flaky WebSocket reconnects", priority: 1, labels: ["lbl_bug", "lbl_bug"], estimate: null });
+    expect((await t.readDoc("issues/iss_eng_103"))!.data).toMatchObject({
+      title: "Fix flaky WebSocket reconnects",
+      priority: 1,
+      labels: ["lbl_bug"],
+      estimate: null,
+    });
+    // The same rules as for agents: Devon closes only his own issues, and sets only issue fields.
+    expect((await failure(page.TRACKER.issue("ENG-102").edit({ status: "done" }))).message).toContain(
+      "ENG-102 is assigned to Maya Chen: only they or a lead may close it",
+    );
+    expect((await failure(page.TRACKER.issue("ENG-103").edit({ identifier: "ENG-1" }))).message).toContain("an issue has no field 'identifier'");
+    expect((await failure(page.TRACKER.issue("ENG-103").edit({ priority: 9 }))).message).toContain("priority is 1 (urgent) to 4 (low)");
+
+    // Filing: the binding mints the number (pipelined: file, then its id and identifier).
+    const filed = page.TRACKER.team("ENG").file("Page-filed issue", { assignee: "", priority: 0, estimate: null, labels: ["lbl_ui"] });
+    const [id, identifier] = await Promise.all([filed.id, filed.identifier]);
+    expect(identifier).toBe("ENG-110");
+    expect((await t.readDoc(`issues/${id}`))!.data).toMatchObject({
+      title: "Page-filed issue",
+      assignee: "",
+      priority: 0,
+      number: 110,
+      reporter: "Devon Patel",
+      reporterId: t.member.uid,
+    });
+    expect((await t.readDoc("teams/eng"))!.data).toMatchObject({ nextNumber: 111 });
+
+    // Comments are signed by the binding with who wrote them.
+    await page.TRACKER.issue("ENG-110").comment("  Filed from the page  ");
+    expect(await page.TRACKER.issue("ENG-110").comments()).toEqual([
+      { author: "Devon Patel", body: "Filed from the page", at: expect.any(String) },
+    ]);
+
+    // Deleting is for whoever filed it (or a lead), and takes its comments along.
+    expect((await failure(page.TRACKER.issue("ENG-102").delete())).message).toContain("only whoever filed ENG-102, or a lead, may delete it");
+    await page.TRACKER.issue("ENG-110").delete();
+    expect(await t.readDoc(`issues/${id}`)).toBeNull();
+    const { records } = await t.backend.recordsQuery(t.owner, {
+      databaseId: t.databaseId,
+      query: QueryRequestSchema.parse({ collection: `issues/${id}/comments` }),
+    });
+    expect(records).toEqual([]);
+    page.close();
   });
 
   it("lets the binding decide who closes an issue: its assignee or a lead", async () => {
