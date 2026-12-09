@@ -1,0 +1,36 @@
+// Initial polls for the Polls example, applied by: flamingo sync examples/polls --create --seed
+// The seed is written by whoever syncs (a database owner or developer, whom rules never stop), so
+// it can fill the locked collections. Its polls start with no votes: counts and ballots must match
+// the ballots collection, which only POLLS writes from then on.
+{
+  "documents": [
+    {
+      "collection": "polls",
+      "id": "offsite",
+      "data": {
+        "question": "Where should the team offsite be?",
+        "choices": ["Lisbon", "Kyoto", "Mexico City"],
+        "counts": [0, 0, 0],
+        "ballots": 0,
+        "openedBy": "seed",
+        "openedByName": "Flamingo",
+        "closesAt": null,
+        "closedAt": null,
+      },
+    },
+    {
+      "collection": "polls",
+      "id": "standup",
+      "data": {
+        "question": "Move standup to 10:00?",
+        "choices": ["Yes", "No", "Don't mind"],
+        "counts": [0, 0, 0],
+        "ballots": 0,
+        "openedBy": "seed",
+        "openedByName": "Flamingo",
+        "closesAt": null,
+        "closedAt": null,
+      },
+    },
+  ],
+}

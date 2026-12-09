@@ -1,0 +1,23 @@
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+// Members open the page.
+match /flamingo:pages/{pageId} {
+  allow read: if isOrgMember();
+}
+
+// Polls and ballots are shut to everyone: not even a poll's own voters read or write them
+// directly. The only way in is the POLLS binding (server code, which Security Rules never
+// judge), so one vote per person and secret ballots hold for pages, apps and agents alike.
+match /polls/{poll} {
+  allow read, write: if false;
+}
+match /ballots/{ballot} {
+  allow read, write: if false;
+}
+
+// Members (and their agents) may use POLLS: the page through db.env(), agents in code_execute.
+match /flamingo:bindings/{binding} {
+  allow invoke: if isOrgMember() && binding == "POLLS";
+}
