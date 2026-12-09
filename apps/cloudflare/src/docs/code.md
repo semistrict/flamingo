@@ -107,7 +107,7 @@ Code reaches the class's methods, except those starting with `_`; of the objects
 
 | Entry | What it is |
 | :--- | :--- |
-| `this.env.DB` | The database, with **no Security Rules**: `get(path)`, `query(query)`, `create(collection, data, { id })`, `update(path, patch, { ifVersion })`, `delete(path, { ifVersion })`, `batch(operations)`. `code_describe({ name: "DB" })` gives its TypeScript declarations. |
+| `this.env.DB` | The database, with **no Security Rules**: `get(path)`, `query(query)`, `create(collection, data, { id })`, `update(path, patch, { ifVersion })`, `delete(path, { ifVersion })`, `batch(operations)`, and `watch(query, onChange)` (see [Pushing Changes](#pushing-changes-no-polling)). `code_describe({ name: "DB" })` gives its TypeScript declarations. |
 | `this.env.CALLER` | Who the run is for, as above. |
 | `this.env.<NAME>` | Every other stored binding (`allow invoke` applies to code, not to bindings). |
 
@@ -121,6 +121,33 @@ Plain `fetch(url)` in a binding reaches the [outside APIs](page-apis.md) install
 In a [project directory](cli.md#database-project-format-flamingojsonc), `flamingo.jsonc` names each binding with its description and module (`"bindings": { "TASKS": { "description": "...", "source": "bindings/tasks.ts" } }`); `flamingo sync` installs the ones that changed (`--prune` removes the rest), and `flamingo pull` writes them back.
 
 Each binding you use gets **one instance per run** (per connection, for pages and clients), started the first time the run touches it, in an isolate of its own, and shared by your code and the other bindings. Its fields last for the run, and nothing outlives it: once the run ends, the instance and every object it handed out stop working.
+
+## Pushing Changes (No Polling)
+
+A page or app never needs to ask a binding again and again whether something changed: the binding tells it. Functions cross by reference, so a caller hands a binding a callback, and the binding calls it whenever something changes. A binding learns of changes with `this.env.DB.watch(query, onChange)`, which follows a live query on the database's own live query engine, with no Security Rules, like the rest of `this.env.DB`:
+
+```ts
+// In the binding
+async follow(onTotal: (total: number) => void): Promise<void> {
+  const votes = new Map<string, FlamingoRecord>();
+  await this.env.DB.watch({ collection: "votes" }, async (event) => {
+    if (event.type === "snapshot") {
+      votes.clear();
+      for (const record of event.records) votes.set(record.path, record);
+    } else if (event.type === "delete" || event.type === "leave") votes.delete(event.record.path);
+    else if (event.type !== "error") votes.set(event.record.path, event.record);
+    await onTotal([...votes.values()].reduce((sum, r) => sum + Number(r.data.n), 0));
+  });
+}
+
+// In the page
+const env = await db.env();
+await env.TALLY.follow((total) => render(total));   // now, and after every change, whoever makes it
+```
+
+- `onChange` gets a `snapshot` (the records matching now), then each change in order (`create`, `update` with its `previous`, `delete`, `enter`, `leave`), one at a time: the next waits until the previous `onChange` settled. When the engine can't catch up, or the connection to it drops for good, the watch starts over with a fresh `snapshot`, or ends with an `error` event.
+- A watch lasts until its `close()`, or until the binding instance stops: when the page goes away or the client's `env.close()` (a connection's instance), or when the run ends (`code_execute`). Callbacks a caller passes in stay usable for as long as the instance does: there is nothing to dispose.
+- Pass on what the caller may see, not the raw records: the binding decides, as for everything else. `examples/polls` pushes each viewer their own poll list, never a ballot.
 
 ## Trust: Bindings Are Server Code
 
@@ -158,4 +185,5 @@ With these rules, members can't read or edit `polls` at all, but they can vote t
 - A run may take 60 s, bindings' work included, and each call into an isolate may use 30 s of CPU time. After that it fails with `CODE_TIMEOUT`, and its `env` stops working. Code that throws fails with `CODE_ERROR` (`details.stack`; `details.binding` when a binding failed to start). A Flamingo error that code lets through (such as `INVALID_QUERY` from `this.env.DB`) reaches you unchanged.
 - The bindings of one run may call outside APIs at most 50 times (a connection's, as many as quota allows: each call counts).
 - Each run counts one `code.execute` operation, and each binding instance it starts one `binding.open`, besides the reads and writes bindings make. A page's or client's `env` counts only its binding instances (`binding.open`) and what they do.
+- A watch counts like any live query: `rt.event` for each event delivered, `rt.conn_sec` while it lasts.
 - Installing and removing bindings is recorded in the audit log (`bindings.install`, `bindings.remove`).

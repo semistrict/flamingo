@@ -1,5 +1,5 @@
 import type { RpcSessionOptions } from "capnweb";
-import { ERROR_CODES, FlamingoError, parseErrorEnvelope, toFlamingoError, type ErrorCode } from "@flamingo/protocol";
+import { FlamingoError, isErrorCode, parseErrorEnvelope, toFlamingoError } from "@flamingo/protocol";
 
 /**
  * `err` as it leaves for an RPC caller: its canonical error envelope serialized into
@@ -41,10 +41,6 @@ export const RPC_SESSION_OPTIONS = {
     );
   },
 } satisfies RpcSessionOptions;
-
-function isErrorCode(code: unknown): code is ErrorCode {
-  return typeof code === "string" && (ERROR_CODES as readonly string[]).includes(code);
-}
 
 function parseEnvelopeMessage(message: string): boolean {
   const trimmed = message.trim();

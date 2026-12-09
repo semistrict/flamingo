@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { FlamingoError } from "./errors.ts";
 import type { LogLevel } from "./logs.ts";
-import type { PrincipalType } from "./types.ts";
+import type { LiveQueryEventType, PrincipalType, RecordEnvelope } from "./types.ts";
 
 /**
  * Code against a database (`code_execute`) and the database's stored bindings
@@ -116,6 +116,12 @@ export interface EnvInfo {
   bindings: string[];
 }
 
+/** What a binding's watch reports (`this.env.DB.watch(query, onChange)`), as `FlamingoWatchEvent` declares. */
+export type WatchEvent =
+  | { type: "snapshot"; seq: number; records: RecordEnvelope[] }
+  | { type: LiveQueryEventType; seq: number; record: RecordEnvelope; previous?: RecordEnvelope }
+  | { type: "error"; code: string; message: string };
+
 /** One entry of `env`, as `code_describe` lists it. */
 export interface EnvEntryInfo {
   name: string;
@@ -166,6 +172,32 @@ interface FlamingoDatabase {
   delete(path: string, options?: { ifVersion?: number }): Promise<{ deleted: true; path: string }>;
   /** Up to 100 operations, applied atomically (all or none). */
   batch(operations: FlamingoBatchOperation[]): Promise<{ results: unknown[] }>;
+  /**
+   * Follow a live query: onChange gets its records now (a "snapshot"), then every change to them as
+   * it commits, whoever made it, until the watch is closed or this instance stops. Pass the events
+   * on to a callback your caller gave you (a page's function) instead of making it poll.
+   */
+  watch(query: FlamingoLiveQuery, onChange: (event: FlamingoWatchEvent) => void | Promise<void>): Promise<FlamingoWatch>;
+}
+
+/** A query to follow: like FlamingoQuery, without cursor, select, search or vector. limit: 1..100 (default 50). */
+type FlamingoLiveQuery = Omit<FlamingoQuery, "cursor" | "select" | "search" | "vector">;
+
+/**
+ * What a watch reports, in order (seq rises):
+ * - "snapshot": the records matching now (first, and again whenever the watch had to start over);
+ * - "create" / "update" / "delete": a matching record changed ("update" carries the previous one);
+ * - "enter" / "leave": a record started or stopped matching;
+ * - "error": the watch could not continue (it stops).
+ */
+type FlamingoWatchEvent =
+  | { type: "snapshot"; seq: number; records: FlamingoRecord[] }
+  | { type: "create" | "update" | "delete" | "enter" | "leave"; seq: number; record: FlamingoRecord; previous?: FlamingoRecord }
+  | { type: "error"; code: string; message: string };
+
+interface FlamingoWatch {
+  /** Stop following (also happens when this instance stops). */
+  close(): void;
 }
 
 interface FlamingoRecord {

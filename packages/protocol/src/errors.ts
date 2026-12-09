@@ -31,6 +31,11 @@ export const ERROR_CODES = [
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
+/** Whether `code` is one of Flamingo's error codes (as one received over the wire may not be). */
+export function isErrorCode(code: unknown): code is ErrorCode {
+  return typeof code === "string" && (ERROR_CODES as readonly string[]).includes(code);
+}
+
 export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean; defaultHint: string }> = {
   UNAUTHENTICATED: {
     status: 401,

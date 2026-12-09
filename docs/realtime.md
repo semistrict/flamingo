@@ -48,6 +48,10 @@ Each `DatabaseDO` hosts its own reactive LiveQuery engine over **Cloudflare WebS
 }
 ```
 
+## Bindings' Watches
+
+A stored binding's `this.env.DB.watch(query, onChange)` is a subscription on this same engine, over a socket the Worker opens to the `DatabaseDO` for the binding. It is the one kind of socket whose caller keeps a `bindingId` (trusted server access: no Security Rules), and only the code runner opens one (`X-Flamingo-Binding-Socket`, which the public route strips). See [Code & Stored Bindings](architecture.md#watches-bindings-push-callers-never-poll).
+
 ## Five-Event Semantics (`before` vs `after`)
 
 On every committed mutation in `DatabaseDO`:

@@ -136,6 +136,13 @@ test("examples/polls: synced by the CLI, its page opens, votes, changes a vote a
     ballots: 1,
     open: true,
   });
+
+  // The agent votes too: the open page shows it at once, pushed by POLLS (no reload, no polling).
+  await org.mcp.call("code_execute", { databaseId, code: `export default (env) => env.POLLS.poll("offsite").vote("Kyoto")` });
+  await expect(offsite.getByRole("button", { name: /Kyoto/ })).toContainText("1 · 50%");
+  await expect(offsite.getByRole("button", { name: /Lisbon/ })).toContainText("1 · 50%");
+  await expect(offsite).toContainText("you voted Lisbon");
+  expect(errors).toEqual([]);
 });
 
 test("examples/issue-tracker: synced by the CLI, its page files, edits, moves, comments on and deletes issues through TRACKER", async ({

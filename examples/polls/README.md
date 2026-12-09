@@ -12,10 +12,14 @@ stored binding is the only way to it, for the page and for agents alike.
   individual ballots for no one, and closing for whoever opened the poll (or an owner or
   developer).
 - **The page uses it as objects:** `pages/app.js` calls
-  `const env = await db.env()` and then `env.POLLS.list()`,
-  `env.POLLS.open(question, choices)`, `env.POLLS.poll(id).vote(choice)` and
-  `env.POLLS.poll(id).close()`. Calls on a result it has not awaited are pipelined, so
-  `poll(id).vote(choice)` is one round trip.
+  `const env = await db.env()` and then `env.POLLS.open(question, choices)`,
+  `env.POLLS.poll(id).vote(choice)` and `env.POLLS.poll(id).close()`. Calls on a result it has
+  not awaited are pipelined, so `poll(id).vote(choice)` is one round trip.
+- **Pushed, never polled:** the page hands `env.POLLS.watch(render)` its render function, and
+  POLLS calls it with the viewer's poll list now and after every change, whoever makes it (another
+  member's vote in their page, an agent's in `code_execute`, a poll opened or closed). The binding
+  follows `polls` and the viewer's ballots with `this.env.DB.watch`, a live query that Security
+  Rules don't judge, and pushes only what the viewer may see: totals, never ballots.
 - **Totals that always match:** a vote writes the ballot and the poll's `counts` in one atomic
   batch, guarded by the poll's version (`ifVersion`), retrying when two votes land at once.
   Results never need to scan ballots.

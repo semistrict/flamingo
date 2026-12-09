@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   parseJsonc,
   type AuthContext,
@@ -87,6 +87,43 @@ describe("examples/polls: a page and agents vote through POLLS, the only way to 
       ballots: 2,
       open: true,
     });
+  });
+
+  it("pushes each viewer's poll list as polls change, whoever changes them: nothing to poll", async () => {
+    const t = await pollsExample();
+    const ben = await openPageEnv<{ POLLS: any }>(t.member, t.databaseId);
+    const ada = await openPageEnv<{ POLLS: any }>(t.owner, t.databaseId);
+    try {
+      type Summary = { id: string; counts: number[]; mine: string | null; open: boolean };
+      const pushed: Summary[][] = [];
+      const offsite = () => pushed.at(-1)?.find((p) => p.id === "offsite");
+      const following = await ben.POLLS.watch((polls: Summary[]) => pushed.push(polls));
+      await vi.waitFor(() => expect(offsite()).toMatchObject({ counts: [0, 0, 0], mine: null }));
+
+      // Ada votes in her page: Ben's list follows, with the new totals.
+      const choices: string[] = (await ada.POLLS.poll("offsite").summary()).choices;
+      await ada.POLLS.poll("offsite").vote(choices[1]);
+      await vi.waitFor(() => expect(offsite()).toMatchObject({ counts: [0, 1, 0], mine: null }));
+      // Ben's own vote shows as his, wherever he cast it.
+      await ben.POLLS.poll("offsite").vote(choices[0]);
+      await vi.waitFor(() => expect(offsite()).toMatchObject({ counts: [1, 1, 0], mine: choices[0] }));
+      // A new poll, and a closed one, reach him too.
+      const opened = await ada.POLLS.open("Lunch?", ["Tacos", "Ramen"]);
+      const lunchId: string = await opened.id;
+      await vi.waitFor(() => expect(pushed.at(-1)?.map((p) => p.id)).toContain(lunchId));
+      await ada.POLLS.poll(lunchId).close();
+      await vi.waitFor(() => expect(pushed.at(-1)?.find((p) => p.id === lunchId)).toMatchObject({ open: false }));
+
+      // Ben stops following: Ada's next vote changes nothing he hears.
+      await following.close();
+      const heard = pushed.length;
+      await ada.POLLS.poll("standup").vote((await ada.POLLS.poll("standup").summary()).choices[0]);
+      expect((await ben.POLLS.poll("standup").results()).ballots).toBe(1);
+      expect(pushed).toHaveLength(heard);
+    } finally {
+      ben.close();
+      ada.close();
+    }
   });
 
   it("lets anyone open a poll, and only its opener or an owner close it", async () => {

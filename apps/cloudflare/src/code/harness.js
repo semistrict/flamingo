@@ -19,7 +19,7 @@ const MAX_LOG_LINES = 100;
 const MAX_LOG_LINE_LENGTH = 4000;
 
 /** This isolate's run: its console output, its host, whether it is a binding, and the stubs it owns. */
-const run = { logs: [], dropped: 0, host: null, binding: false, open: false, owned: [] };
+const run = { logs: [], dropped: 0, host: null, binding: false, open: false, owned: new Set() };
 
 function format(args) {
   return args
@@ -69,6 +69,12 @@ globalThis.fetch = (input, init) => {
  * proxy that behaves like it (calls, pipelined calls, properties, `await`, `dup()`), and whatever
  * new stubs and promises code makes through faces go to the run, which disposes them when it ends.
  * Disposing a promise disposes its result, stubs inside it included, so the promises are enough.
+ *
+ * Two more rules make long-lived instances (a page's binding lives as long as the page) safe:
+ * - A call's promise that settles to plain data has nothing left to keep: the run lets go of it
+ *   then, rather than holding every call made all day (`ownCall`).
+ * - Stubs a binding's method receives (a caller's callback, objects passed back) would be
+ *   released when the call returns: the run takes copies, so the binding may keep them (`adopt`).
  */
 
 /** Each face's stub, to pass the stub itself back over RPC (a proxy does not serialize). */
@@ -86,15 +92,48 @@ function isPlainObject(value) {
 
 /** Take `stub` (or promise) for the run, which disposes it at the end; code gets its face. */
 function own(stub) {
-  run.owned.push(stub);
+  run.owned.add(stub);
   return face(stub);
+}
+
+/** Take a call's promise for the run until it settles to plain data (or fails); code gets its face. */
+function ownCall(promise) {
+  run.owned.add(promise);
+  const letGo = () => {
+    if (run.owned.delete(promise)) {
+      try {
+        promise[Symbol.dispose]();
+      } catch {
+        // Nothing left to let go of.
+      }
+    }
+  };
+  promise.then((value) => {
+    if (!holdsRpc(value)) letGo();
+  }, letGo);
+  return face(promise);
+}
+
+/** Whether `value` holds a stub (in arrays and plain objects): what a settled promise keeps alive. */
+function holdsRpc(value, seen = new Set()) {
+  if (isRpc(value)) return true;
+  if (!Array.isArray(value) && !isPlainObject(value)) return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  return Object.values(value).some((item) => holdsRpc(item, seen));
+}
+
+/** Arguments a binding's method received: a copy of each stub in them, for the run (see above). */
+function adopt(value, copies = new Map()) {
+  if (value instanceof RpcStub) return own(value.dup());
+  return copyTree(value, copies, adopt);
 }
 
 /** What code sees of `stub` (a stub, a promise, or a property: the stub it came from owns that). */
 function face(stub) {
   const then = (onResolved, onRejected) => stub.then(faces, undefined).then(onResolved, onRejected);
   const proxy = new Proxy(stub, {
-    apply: (target, _self, args) => own(Reflect.apply(target, undefined, stubs(args))),
+    apply: (target, _self, args) => ownCall(Reflect.apply(target, undefined, stubs(args))),
     get: (target, prop) => {
       if (prop === "dup") return () => own(target.dup());
       if (prop === Symbol.dispose) return () => target[Symbol.dispose]();
@@ -159,6 +198,7 @@ function envFor(bindings, caller, host, withDatabase) {
       update: (path, patch, options) => host.dbUpdate(path, patch, options),
       delete: (path, options) => host.dbDelete(path, options),
       batch: (operations) => host.dbBatch(operations),
+      watch: (query, onChange) => own(host.dbWatch(query, onChange)),
     });
   }
   for (const name of bindings) {
@@ -207,7 +247,7 @@ function publicFace(instance, methods) {
     Object.defineProperty(Binding.prototype, method, {
       async value(...args) {
         if (!run.open) throw new Error("This run already finished: its env no longer works.");
-        return stubs(await instance[method](...args));
+        return stubs(await instance[method](...adopt(args)));
       },
     });
   }
@@ -237,7 +277,9 @@ function describeThrown(err) {
 /** End the run: dispose every stub and promise it owns, newest first. */
 function release() {
   run.open = false;
-  for (const stub of run.owned.splice(0).reverse()) {
+  const owned = [...run.owned].reverse();
+  run.owned.clear();
+  for (const stub of owned) {
     try {
       stub[Symbol.dispose]();
     } catch {

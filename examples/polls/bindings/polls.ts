@@ -198,6 +198,21 @@ function summaryOf(record: FlamingoRecord, ballot: FlamingoRecord | null, caller
   };
 }
 
+/** Following polls (`Polls.watch`): stop with `close()`, or just go away. */
+class Following extends RpcTarget {
+  #watches: FlamingoWatch[];
+
+  constructor(watches: FlamingoWatch[]) {
+    super();
+    this.#watches = watches;
+  }
+
+  /** Stop following. */
+  close(): void {
+    for (const watch of this.#watches) watch.close();
+  }
+}
+
 /** Polls: open one, vote once each (changing your vote is fine), see the totals. Nobody reads the ballots. */
 export default class Polls {
   declare private env: BindingEnv;
@@ -233,6 +248,32 @@ export default class Polls {
     const record = await this.env.DB.get(`polls/${id}`);
     if (!record) throw new Error(`no poll '${id}'`);
     return new Poll(this.env, record.id);
+  }
+
+  /**
+   * Follow every poll as you see it: `onPolls` gets the list now (as `list()` gives it), and again
+   * whenever a poll opens, closes or gets a vote, or your own vote changes (on any device), until
+   * you `close()` what this returns or go away. Nothing to poll.
+   */
+  async watch(onPolls: (polls: PollSummary[]) => void | Promise<void>): Promise<Following> {
+    // Changes come in bursts (a vote writes a ballot and its poll): one fresh list for each burst.
+    let delivering: Promise<void> = Promise.resolve();
+    let queued = false;
+    const push = (): Promise<void> => {
+      if (queued) return delivering;
+      queued = true;
+      delivering = delivering
+        .then(async () => {
+          queued = false;
+          await onPolls(await this.list());
+        })
+        .catch((err) => console.warn("could not push polls:", err));
+      return delivering;
+    };
+    const watches = [await this.env.DB.watch({ collection: "polls", limit: 100 }, push)];
+    const uid = this.env.CALLER.uid;
+    if (uid) watches.push(await this.env.DB.watch({ collection: "ballots", where: { voter: uid }, limit: 100 }, push));
+    return new Following(watches);
   }
 
   /** Every poll, newest first (open ones first), as you see it. */

@@ -7,6 +7,7 @@ import {
   type AuthContext,
   type BatchOperation,
   type RecordEnvelope,
+  type WatchEvent,
 } from "@flamingo/protocol";
 import { CodeRunner, MAX_CODE_FETCHES, type CodeDatabase, type CodeRunRecord, type StoredBinding } from "./runner.ts";
 import {
@@ -106,11 +107,15 @@ function thrownOf(err: unknown) {
 class FakeDatabase {
   readonly docs = new Map<string, RecordEnvelope>();
   readonly calls: Array<{ bindingId: string | null; scopes: string[]; op: string }> = [];
+  /** Live watches, by collection: each change is delivered to them, as a live query engine would. */
+  readonly watchers = new Set<{ collection: string; onChange: (event: WatchEvent) => unknown }>();
+  #seq = 0;
   readable = (_path: string) => true;
 
   put(path: string, data: Record<string, unknown>): void {
     const { collectionPath, id } = parseDocumentPath(path);
-    const version = (this.docs.get(path)?.version ?? 0) + 1;
+    const previous = this.docs.get(path);
+    const version = (previous?.version ?? 0) + 1;
     this.docs.set(path, {
       id,
       path,
@@ -124,6 +129,12 @@ class FakeDatabase {
       updatedBy: null,
       data,
     });
+    const record = this.docs.get(path)!;
+    this.#notify(collectionPath, previous ? { type: "update", seq: ++this.#seq, record, previous } : { type: "create", seq: ++this.#seq, record });
+  }
+
+  #notify(collection: string, event: WatchEvent): void {
+    for (const watcher of this.watchers) if (watcher.collection === collection) void watcher.onChange(event);
   }
 
   as(auth: AuthContext): CodeDatabase {
@@ -140,6 +151,14 @@ class FakeDatabase {
         call(`query ${request.collection}`);
         const records = [...this.docs.values()].filter((r) => r.collection === request.collection);
         return { records, nextCursor: null, ops: { read: records.length, write: 0, delete: 0, quotaRemaining: 1 } };
+      },
+      watch: async (query, onChange) => {
+        call(`watch ${query.collection}`);
+        const watcher = { collection: query.collection, onChange };
+        this.watchers.add(watcher);
+        const records = [...this.docs.values()].filter((r) => r.collection === query.collection);
+        await onChange({ type: "snapshot", seq: this.#seq, records });
+        return { close: () => void this.watchers.delete(watcher) };
       },
       batch: async (operations: BatchOperation[]) => {
         const results = operations.map((op) => {
@@ -539,6 +558,64 @@ describe("CodeRunner", () => {
       message: "This connection's env is closed: its bindings no longer work.",
       hint: "Get env again (db.env()).",
     });
+  });
+
+  it("lets a binding follow a live query and pass its changes on, until it closes the watch or its run or connection ends", async () => {
+    const { runner, runtime, db } = setup({ POLLS: {} });
+    db.put("polls/p1", { votes: 0 });
+    runtime.classes.set(
+      "POLLS",
+      class {
+        readonly #env: Env;
+        constructor(env: Env) {
+          this.#env = env;
+        }
+        /** Pass each change on to whoever asked (a page's callback, in real life). */
+        async follow(onChange: (change: string) => void) {
+          return this.#env.DB.watch({ collection: "polls" }, (event: WatchEvent) =>
+            onChange(event.type === "snapshot" ? `snapshot ${event.records.length}` : event.type === "error" ? "error" : `${event.type} ${event.record.id}`),
+          );
+        }
+        async badWatch() {
+          return this.#env.DB.watch({ collection: "" }, () => {});
+        }
+      },
+    );
+    const seen: string[] = [];
+    const connection = await runner.connect(CALLER);
+    const polls = (await connection.binding("POLLS")) as { follow(cb: (change: string) => void): Promise<{ close(): void }>; badWatch(): Promise<unknown> };
+
+    // The records now, then each change as it commits, whoever made it.
+    const watch = await polls.follow((change) => seen.push(change));
+    db.put("polls/p2", { votes: 0 });
+    db.put("polls/p1", { votes: 1 });
+    expect(seen).toEqual(["snapshot 1", "create p2", "update p1"]);
+    // Closed: no more changes.
+    watch.close();
+    db.put("polls/p3", { votes: 0 });
+    expect(seen).toHaveLength(3);
+
+    // A watch left open closes with its connection.
+    await polls.follow((change) => seen.push(change));
+    expect(seen.at(-1)).toBe("snapshot 3");
+    await connection.close();
+    db.put("polls/p4", { votes: 0 });
+    expect(seen.at(-1)).toBe("snapshot 3");
+    expect(db.watchers.size).toBe(0);
+
+    // The query is checked, as everywhere.
+    const again = await runner.connect(CALLER);
+    const fresh = (await again.binding("POLLS")) as typeof polls;
+    expect(await failure(fresh.badWatch())).toMatchObject({ code: "INVALID_QUERY", message: expect.stringContaining("env.DB.watch()") });
+    await again.close();
+
+    // In a run, the same: its watches close when it ends.
+    runtime.code.set("watch", async (env) => {
+      await env.POLLS.follow(() => {});
+      return db.watchers.size;
+    });
+    await expect(runner.execute(CALLER, "watch")).resolves.toMatchObject({ result: 1 });
+    expect(db.watchers.size).toBe(0);
   });
 
   it("bounds a connection's outside API calls by quota alone, not a run's budget", async () => {
