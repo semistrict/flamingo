@@ -89,7 +89,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       scopes: ["org:read", "data:read", "data:write", "sessions:write", "assets:write", "billing:read"],
     });
 
-    // Owner creates a database -> automatically becomes database-scoped `owner` + `developer`
+    // Owner creates a database -> automatically becomes the database-scoped `owner`
     const dbMeta = await orgStub.createDatabase({
       name: `app-${label}`,
       ownerId: ownerUserId,
@@ -106,7 +106,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     };
   }
 
-  it("supports Cap'n Web promise pipelining, database-scoped developer roles, Security Rules, AgentSessions (0..N humans), and quota accounting", async () => {
+  it("supports Cap'n Web promise pipelining, database-scoped owner roles, Security Rules, AgentSessions (0..N humans), and quota accounting", async () => {
     const ctx = await bootstrapOrgAndDb("core");
 
     // Override global fetch to route through Cloudflare test SELF worker
@@ -115,7 +115,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       SELF.fetch(input instanceof Request ? input : new Request(String(input), init))) as typeof fetch;
 
     try {
-      // 1. Database creator (owner/developer) applies Security Rules via Cap'n Web pipelining
+      // 1. Database creator (owner) applies Security Rules via Cap'n Web pipelining
       const ownerRoot = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
       const admin = ownerRoot
         .authenticate({ orgId: ctx.orgId, token: ctx.ownerKey })
@@ -128,7 +128,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       });
       expect(applyRes.version).toBe(2);
 
-      // End-user (non-developer) cannot acquire `db.admin()` capability!
+      // End-user (not an owner) cannot acquire `db.admin()` capability!
       const userRoot = newHttpBatchRpcSession<FlamingoRpcRootApi>("https://flamingo.test/rpc");
       const userDb = userRoot
         .authenticate({ orgId: ctx.orgId, token: ctx.endUserKey })
@@ -231,7 +231,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       });
       expect(participantTest.allowed).toBe(true);
       const ownerTest = await adminRpc().rulesTest({ method: "delete", path: created.path });
-      expect(ownerTest).toEqual({ allowed: true, bypass: "developer", evaluations: [], diagnostics: [] });
+      expect(ownerTest).toEqual({ allowed: true, bypass: "owner", evaluations: [], diagnostics: [] });
 
       // 8. Invalid rules: rules_plan reports positioned diagnostics, rules_apply rejects with INVALID_RULES
       const badRules = "match /things/{id} {\n  allow read: if nope;\n}";
@@ -697,8 +697,8 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       large.ws.send(JSON.stringify({ op: "ping" }));
       expect((await large.frameAt(2)).op).toBe("pong");
 
-      // A developer role taken away stops bypassing the rules on an already-open socket.
-      await owner().admin().setRole(ctx.endUserId, ["developer"]);
+      // An owner role taken away stops bypassing the rules on an already-open socket.
+      await owner().admin().setRole(ctx.endUserId, ["owner"]);
       const dev = await connect();
       dev.ws.send(JSON.stringify({ op: "subscribe", subId: "d", collection: "posts", limit: 50 }));
       expect((await dev.frameAt(1)).op).toBe("subscribed");
@@ -712,7 +712,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     }
   });
 
-  it("answers queries from complete candidate sets and literal subtree prefixes; simulations are for developers", async () => {
+  it("answers queries from complete candidate sets and literal subtree prefixes; simulations are for owners", async () => {
     const ctx = await bootstrapOrgAndDb("query-candidates");
     const origFetch = globalThis.fetch;
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
@@ -741,7 +741,7 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       const subtree = await owner().query({ collection: "a_b", collectionGroup: false, recursive: true, limit: 10, explain: false });
       expect(subtree.records.map((r) => r.path)).toEqual(["a_b/x/notes/n1"]);
 
-      // Simulations read real documents as any caller: owners and developers only.
+      // Simulations read real documents as any caller: owners only.
       await expect(
         Promise.resolve(db(ctx.endUserKey).admin().rulesTest({ method: "get", path: "items/i1" })),
       ).rejects.toThrow("FORBIDDEN_SCOPE");
@@ -795,7 +795,7 @@ match /channels/{channelId}/threads/{threadId} {
       );
       await sourceDb().create("flamingo:pages", { route: "/app.js", contentType: "application/javascript", asset: { $asset: assetId } }, { id: "pg_app" });
 
-      // 2. Share it with the organization (owners/developers only).
+      // 2. Share it with the organization (owners only).
       await expect(
         Promise.resolve(
           rpc(source.orgId, source.endUserKey).database(source.databaseId).admin().templateSet({ title: "Agent Board" }),
@@ -893,7 +893,7 @@ match /channels/{channelId}/threads/{threadId} {
       expect((await rpc(other.orgId, other.endUserKey).overview()).databases.length).toBe(countBefore);
       await sourceDb().delete("channels/ops");
 
-      // Developers editing a public template keep it public (only superadmins change visibility).
+      // Owners editing a public template keep it public (only superadmins change visibility).
       const edited = await sourceDb().admin().templateSet({ title: "Agent Board v2", description: "Now with reviews." });
       expect(edited).toMatchObject({ title: "Agent Board v2", visibility: "public" });
       expect(await rpc(source.orgId, source.endUserKey).listTemplates()).toMatchObject([
@@ -988,7 +988,7 @@ match /channels/{channelId}/threads/{threadId} {
       });
       expect(extRes.status).toBe(201);
 
-      await sourceDb().admin().setRole(ctx.endUserId, ["developer"]);
+      await sourceDb().admin().setRole(ctx.endUserId, ["owner"]);
       for (let start = 0; start < 520; start += 100) {
         await sourceDb().batch(
           Array.from({ length: Math.min(100, 520 - start) }, (_, i) => ({
@@ -1002,7 +1002,7 @@ match /channels/{channelId}/threads/{threadId} {
       await sourceDb().admin().setRole(ctx.endUserId, []);
       const sourceRecords = await recordCount(ctx.databaseId);
 
-      // 2. Cloning copies everything, so only the source's owners and developers may.
+      // 2. Cloning copies everything, so only the source's owners may.
       const databasesBefore = (await org(ctx.ownerKey).overview()).databases.length;
       await expect(Promise.resolve(org(ctx.endUserKey).cloneDatabase({ databaseId: ctx.databaseId }))).rejects.toThrow(
         "FORBIDDEN_SCOPE",
@@ -1043,7 +1043,7 @@ match /channels/{channelId}/threads/{threadId} {
       expect([jsRes.status, await jsRes.text()]).toEqual([200, "console.log('cloned');"]);
       expect((await cloneDb().admin().listExtensions()).extensions.map((e) => e.id)).toEqual(["comments"]);
       // Roles are not copied: the caller owns the clone alone.
-      expect(await cloneDb().admin().listRoles()).toEqual([{ principalId: ctx.ownerUserId, roles: ["owner", "developer"] }]);
+      expect(await cloneDb().admin().listRoles()).toEqual([{ principalId: ctx.ownerUserId, roles: ["owner"] }]);
 
       // 4. Both sides are audited; the source is untouched.
       const sourceAudit = await sourceDb().admin().auditLog({ action: "database.clone" });
@@ -1067,7 +1067,7 @@ match /channels/{channelId}/threads/{threadId} {
     }
   });
 
-  it("keeps a database log of page console output, failed requests and outside API failures for its developers", async () => {
+  it("keeps a database log of page console output, failed requests and outside API failures for its owners", async () => {
     const ctx = await bootstrapOrgAndDb("logs", { opsLimit: 20_000 });
     const origFetch = globalThis.fetch;
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
@@ -1145,9 +1145,9 @@ match /channels/{channelId}/threads/{threadId} {
 
       // 4. Followers get new entries as they arrive, and page back through older ones. (Followed at the
       //    database: this harness cannot hold one HTTP batch request open while sending another.)
-      const developer: AuthContext = { ...viewer, uid: ctx.ownerUserId, member: { id: `mem_${ctx.orgId}:${ctx.ownerUserId}`, roles: ["member"], dbGrants: ["*"] } };
+      const owner: AuthContext = { ...viewer, uid: ctx.ownerUserId, member: { id: `mem_${ctx.orgId}:${ctx.ownerUserId}`, roles: ["member"], dbGrants: ["*"] } };
       const { lastSeq } = await db(ctx.ownerKey).admin().logs({ limit: 1 });
-      const following = dbStub.watchLogs(developer, { afterSeq: lastSeq, minLevel: "warn", timeoutMs: 10_000 });
+      const following = dbStub.watchLogs(owner, { afterSeq: lastSeq, minLevel: "warn", timeoutMs: 10_000 });
       await dbStub.recordPageLogs(viewer, [{ level: "info", message: "below the filter" }]).catch(() => undefined);
       await expect(Promise.resolve(db(ctx.endUserKey).update("missing/doc", { text: "x" }))).rejects.toThrow("NOT_FOUND");
       const followed = (await following) as LogsWatchResponse;
@@ -1157,7 +1157,7 @@ match /channels/{channelId}/threads/{threadId} {
       const older = await db(ctx.ownerKey).admin().logs({ limit: 2, beforeSeq: firstPage.nextBeforeSeq! });
       expect(older.entries[0]!.seq).toBeLessThan(firstPage.entries[1]!.seq);
 
-      // 5. Only owners and developers read the log; reading it is not itself logged.
+      // 5. Only owners read the log; reading it is not itself logged.
       const before = (await db(ctx.ownerKey).admin().logs({ limit: 1 })).lastSeq;
       await expect(Promise.resolve(db(ctx.endUserKey).admin().logs())).rejects.toThrow("FORBIDDEN_SCOPE");
       await expect(Promise.resolve(db(ctx.ownerKey).admin().logs({ minLevel: "loud" as never }))).rejects.toThrow("INVALID_QUERY");
@@ -1477,7 +1477,7 @@ match /channels/{channelId}/threads/{threadId} {
         "No secret is stored at 'other'",
       );
 
-      // 2. Only database owners/developers install APIs; documents are validated.
+      // 2. Only database owners install APIs; documents are validated.
       const exampleApi = {
         name: "Example",
         hosts: ["api.example.com"],
@@ -1490,7 +1490,7 @@ match /channels/{channelId}/threads/{threadId} {
         },
       };
       await expect(db(ctx.endUserKey).create("flamingo:apis", exampleApi, { id: "example" })).rejects.toThrow(
-        "Only a database owner/developer can install outside APIs (flamingo:apis).",
+        "Only a database owner can install outside APIs (flamingo:apis).",
       );
       await expect(db(ctx.ownerKey).create("flamingo:apis", { auth: { type: "none" } }, { id: "bad" })).rejects.toThrow(
         "Invalid flamingo:apis document: hosts:",
@@ -1880,7 +1880,7 @@ match /channels/{channelId}/threads/{threadId} {
       expect(anon.headers.get("Location")).toBe(
         `https://flamingo.test/auth/login?return_to=${encodeURIComponent(new URL(pageUrl).pathname)}`,
       );
-      // Non-developers cannot see or fulfil it.
+      // Only owners can see or fulfil it.
       const member = await SELF.fetch(pageUrl, { headers: { Authorization: `Bearer ${ctx.endUserKey}` } });
       expect(member.status).toBe(403);
 
@@ -3101,7 +3101,7 @@ match /approvals/{approvalId} {
       expect(settingsHtml).toContain("cli_pi_console_1");
       expect(settingsHtml).toContain("Mint Token");
 
-      // 7d-2. Database Inspector SSR route renders database metadata & developer tabs for signed-in owner
+      // 7d-2. Database Inspector SSR route renders database metadata & owner tabs for signed-in owner
       const inspectorRes = await SELF.fetch(`${appOrigin}/databases/${createdDb.id}`, {
         headers: { Cookie: sessionCookie },
       });
@@ -5330,7 +5330,7 @@ match /approvals/{approvalId} {
       uid: ownerUserId,
       issuer: null,
       member: { id: `mem_${orgId}:${ownerUserId}`, roles: ["member"], dbGrants: ["*"] },
-      dbRoles: ["owner", "developer"],
+      dbRoles: ["owner"],
       agent: null,
       session: null,
       claims: { name: "Alice" },
@@ -5423,7 +5423,7 @@ match /approvals/{approvalId} {
       kind: "coding",
       scopes: ["*"],
     });
-    await dbStub.setPrincipalRoles(ownerAuth, codingAgent.agentId, ["developer"]);
+    await dbStub.setPrincipalRoles(ownerAuth, codingAgent.agentId, ["owner"]);
     const tokenRes = await SELF.fetch("https://flamingo.test/oauth/token", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -5694,7 +5694,7 @@ match /approvals/{approvalId} {
         kind: "coding",
         scopes: ["*"],
       });
-      await dbStub.setPrincipalRoles(ownerAuth, cliAgent.agentId, ["developer"]);
+      await dbStub.setPrincipalRoles(ownerAuth, cliAgent.agentId, ["owner"]);
       const cliTokenRes = await SELF.fetch("https://flamingo.test/oauth/token", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

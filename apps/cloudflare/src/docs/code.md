@@ -1,6 +1,6 @@
 # Code & Stored Bindings (`code_execute`, `flamingo:bindings`)
 
-Agents work with a database by **writing code** against the database's **stored bindings**. These are live server-side objects its owners and developers write, and they are the only way that code reaches data. `code_execute` runs one TypeScript module (or JavaScript, which is TypeScript too), for you, in an isolate of its own:
+Agents work with a database by **writing code** against the database's **stored bindings**. These are live server-side objects its owners write, and they are the only way that code reaches data. `code_execute` runs one TypeScript module (or JavaScript, which is TypeScript too), for you, in an isolate of its own:
 
 ```ts
 export default async function (env) {
@@ -51,11 +51,11 @@ await env.DB.query({ collection: "notes" });         // the viewer's database: S
 - **One instance per connection.** Each binding is started the first time the connection uses it and shared by every call after, until the page goes away, `env.close()`, or the connection breaks (then call `db.env()` again). There is no run deadline; each call keeps its 30 s of CPU time. An instance can stop whenever its connection does, so keep what matters in the database, not in its fields.
 - **TypeScript:** `db.env<{ TRACKER: Tracker }>()`, with the declarations `code_describe` shows.
 - **Errors:** a failed call on `env` rejects with an `Error`; `toFlamingoError(err)` (from the client) gives its `code`, `message`, `details` and `hint`. A binding's own refusal (`throw new Error("already voted")`) is `CODE_ERROR` with its message unchanged; a Flamingo error it lets through (say `INVALID_QUERY` from its `this.env.DB`) keeps its code.
-- The same `allow invoke` rule decides which bindings are in `env`, with the viewer (or the credential) as `request.auth`; owners and developers get every binding, as they bypass every rule.
+- The same `allow invoke` rule decides which bindings are in `env`, with the viewer (or the credential) as `request.auth`; owners get every binding, as they bypass every rule.
 
 ## Stored Bindings
 
-A stored binding is a document in `flamingo:bindings`, named by its ID, whose source is a TypeScript module exporting a class. Owners and developers install them; the source must compile, load and export a class with at least one method, or Flamingo refuses to save it.
+A stored binding is a document in `flamingo:bindings`, named by its ID, whose source is a TypeScript module exporting a class. Owners install them; the source must compile, load and export a class with at least one method, or Flamingo refuses to save it.
 
 ```ts
 // flamingo:bindings/TASKS, field "source"
@@ -151,9 +151,9 @@ await env.TALLY.follow((total) => render(total));   // now, and after every chan
 
 ## Trust: Bindings Are Server Code
 
-Security Rules govern **direct access from outside**: clients, pages, agents calling `records_*`. A binding is server code the database's developers installed, so, like a service key, its `this.env.DB` reads and writes with no rules at all, whatever its caller's credential allows. The binding is where access is enforced, from `this.env.CALLER`.
+Security Rules govern **direct access from outside**: clients, pages, agents calling `records_*`. A binding is server code the database's owners installed, so, like a service key, its `this.env.DB` reads and writes with no rules at all, whatever its caller's credential allows. The binding is where access is enforced, from `this.env.CALLER`.
 
-Who may **use** a binding is a rule, since that is outside access: `env.<NAME>` is in your `env` only if `allow invoke` admits you, which by default means owners and developers.
+Who may **use** a binding is a rule, since that is outside access: `env.<NAME>` is in your `env` only if `allow invoke` admits you, which by default means owners.
 
 ```rules
 // Name each binding in the path: one match per binding members may use.

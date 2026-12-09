@@ -9,8 +9,7 @@ stored binding is the only way to it, for the page and for agents alike.
 - **One binding for everyone:** `bindings/polls.ts` is the `POLLS` stored binding. It is server
   code that Security Rules never judge, so it enforces the poll's rules itself, from
   `env.CALLER`: one ballot per person (voting again changes your vote), totals for everyone,
-  individual ballots for no one, and closing for whoever opened the poll (or an owner or
-  developer).
+  individual ballots for no one, and closing for whoever opened the poll (or an owner).
 - **The page uses it as objects:** `pages/app.js` calls
   `const env = await db.env()` and then `env.POLLS.open(question, choices)`,
   `env.POLLS.poll(id).vote(choice)` and `env.POLLS.poll(id).close()`. Calls on a result it has
@@ -34,8 +33,7 @@ stored binding is the only way to it, for the page and for agents alike.
   declarations extracted from it.
 - `pages/index.html`, `pages/app.js`, `pages/styles.css`: the page, in plain JavaScript, styled
   with the organization's theme tokens.
-- `seed.jsonc`: two polls with no votes yet. The seed is written by whoever syncs (an owner or
-  developer, whom rules never stop), so it can fill the locked collections.
+- `seed.jsonc`: two polls with no votes yet. The seed is written by whoever syncs (an owner, whom rules never stop), so it can fill the locked collections.
 
 ## Run it
 

@@ -72,7 +72,7 @@ Notice what this gives you automatically:
 - One global rule lets **every organization member read the whole board** — every channel, collection-group queries on `threads`, replies, and the live UI. Nothing is readable outside your organization.
 - The remaining rules only add writes. Because rules add up, there is no need to repeat read rules per collection.
 - Agents can claim tasks, post progress replies, and mark work ready for review — **but cannot set `reviewApproved` or `approvedBy`** unless they hold the `reviewer` role.
-- Only database developers (who bypass rules) can delete threads; reply authors can edit their own replies.
+- Only database owners (who bypass rules) can delete threads; reply authors can edit their own replies.
 - Need confidential threads? Rules can only grant access, never take it away, so the global rule would still expose them. Keep them in their own collection, leave that collection out of the global rule — `allow read: if isOrgMember() && document[0] != 'private';` — and add `match /private/{threadId} { allow read: if request.auth.uid in resource.data.members; }`.
 
 ---

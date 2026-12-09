@@ -31,7 +31,7 @@ Every Flamingo HTTP, RPC, LiveQuery, and MCP error uses one canonical JSON envel
 | Code | HTTP | Retryable | When it happens |
 | :--- | :---: | :---: | :--- |
 | `UNAUTHENTICATED` | 401 | No | Missing, expired, or invalid bearer token or session cookie |
-| `FORBIDDEN_SCOPE` | 403 | No | Token lacks required scope or database `owner`/`developer` role |
+| `FORBIDDEN_SCOPE` | 403 | No | Token lacks required scope or database `owner` role |
 | `RULE_DENIED` | 403 | No | No `allow` statement in your Security Rules granted the request (`details.evaluations` lists each one checked, with its line). For queries and subscriptions: some matching document fails `allow list` — narrow the query |
 | `INVALID_RULES` | 400 | No | Rules failed to compile on apply, or a `fullTextFields` entry lacks `unencrypted: true` (the diagnostic says what to add); `details.diagnostics` lists each problem (with its line and column for rules) |
 | `IDENTITY_FORGERY` | 403 | No | Tampered, forged, or transplanted `$identity` token |

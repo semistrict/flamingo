@@ -34,7 +34,7 @@ Flamingo is operated by its service superadmin (the Bouncer superadmin). **Pleas
 
 ## 5. Retention & Deletion
 
-Your databases, documents, and assets are retained until deleted by an authorized owner, developer, or organization admin—or removed upon request to the operator. A file no document references any longer is kept for 30 days (so rolling back to a checkpoint can bring back a document that names it), then deleted. Point-in-time history keeps earlier versions of a database for 30 days, and a checkpoint keeps the documents it captured until its database is deleted. Deleting a database deletes its documents, checkpoints and files at once.
+Your databases, documents, and assets are retained until deleted by an authorized owner, or organization admin—or removed upon request to the operator. A file no document references any longer is kept for 30 days (so rolling back to a checkpoint can bring back a document that names it), then deleted. Point-in-time history keeps earlier versions of a database for 30 days, and a checkpoint keeps the documents it captured until its database is deleted. Deleting a database deletes its documents, checkpoints and files at once.
 
 ## 6. Updates
 

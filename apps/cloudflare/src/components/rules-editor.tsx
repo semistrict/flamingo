@@ -209,8 +209,8 @@ export function RulesEditor({ databaseId, initialRules, onPublished }: RulesEdit
             />
           </div>
           <CardDescription>
-            Security Rules evaluated on every request. Database <code className="font-mono text-foreground">owner</code> /{" "}
-            <code className="font-mono text-foreground">developer</code> roles bypass rules.
+            Security Rules evaluated on every request. Database <code className="font-mono text-foreground">owner</code>s
+            and organization <code className="font-mono text-foreground">admin</code>s bypass rules.
           </CardDescription>
         </CardHeader>
 

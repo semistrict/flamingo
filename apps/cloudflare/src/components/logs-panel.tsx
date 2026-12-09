@@ -57,7 +57,7 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
 }
 
 /**
- * A database's log for its owners and developers: hosted page console output and errors, failed
+ * A database's log for its owners: hosted page console output and errors, failed
  * requests, and outside API failures, followed live.
  */
 export function LogsPanel({ databaseId }: LogsPanelProps) {

@@ -5,7 +5,7 @@ How Flamingo decides who can do what, from sign-in to the last byte stored. Ever
 ## The Short Version
 
 1. **Nobody outside the organization gets in.** An unauthenticated caller, or one signed in to another organization, is turned away before any rule runs. No rule can open a database to the public.
-2. **Direct access is judged by Security Rules.** Every get, list, query, write, live-query event and page request is checked, unless the caller is an owner, developer, admin or service principal.
+2. **Direct access is judged by Security Rules.** Every get, list, query, write, live-query event and page request is checked, unless the caller is an owner, admin or service principal.
 3. **Bindings are trusted server code.** `allow invoke` decides who may use a binding. Inside it, `this.env.DB` ignores rules, and the binding decides from `this.env.CALLER` what its caller may do.
 4. **Agent code gets bindings and nothing else.** `code_execute` runs in an isolate with no database handle and no network, so everything it does goes through a binding.
 
@@ -48,19 +48,19 @@ Each credential resolves to one identity: the principal (a `user`, an `agent` or
 | API key | `/rpc`, HTTP | `flg_<orgId>_<keyId>_<secret>`. Rejected on `/mcp`. |
 
 - **Scopes cap what a token can do at all**, whatever the rules say: `data:read`, `data:write`, `rules:write`, `db:create`, `assets:write` and so on. A token without `data:write` writes nothing, even where rules allow it.
-- **Roles come from two places.** Organization roles come from the member's record; database roles (`owner`, `developer`, or your own, such as `editor`) are granted per database. Whoever creates a database becomes its `owner` and `developer`.
+- **Roles come from two places.** Organization roles come from the member's record; database roles (`owner`, or your own, such as `editor`) are granted per database. Whoever creates a database becomes its `owner`, and organization admins act as owners of every database in their organization.
 - **Agents are first-class.** Rules see a headless agent as `request.auth.token.flamingo.agent`, and a coding agent acting for a person as `actor_agent`, so they can treat an agent differently from the person behind it.
 
 ## Security Rules
 
-One rules source per database, written as top-level `function` and `match` blocks with database-relative paths, and run by Flamingo's own interpreter (no `eval`). New databases let organization members read everything; only owners, developers, admins and service principals can write.
+One rules source per database, written as top-level `function` and `match` blocks with database-relative paths, and run by Flamingo's own interpreter (no `eval`). New databases let organization members read everything; only owners, admins and service principals can write.
 
 - **Deny by default.** A request passes when any `allow` in any matching block is true. Rules only grant: one rule can't take away what another grants.
 - **Errors deny.** A condition that fails, such as reading a missing field, denies. Evaluation is bounded: 1,000 expressions, 10 document lookups, call depth 20.
 - **Queries are checked whole.** If any matching document fails `allow list`, the query fails with `RULE_DENIED`. Results are never silently filtered.
 - **Live queries re-check every event,** per subscriber. A document that stops passing arrives as `leave`.
 - **`invoke` is its own method.** `read` and `write` never grant it. It gates [outside APIs](page-apis.md) (`flamingo:apis`) and bindings (`flamingo:bindings`).
-- **Who bypasses rules:** owners, developers, organization admins, service principals, and bindings. Each still has to be a signed-in member of the organization.
+- **Who bypasses rules:** owners, organization admins, service principals, and bindings. Each still has to be a signed-in member of the organization.
 
 Test rules before you rely on them: `rules_inspect({ action: "test" })` simulates any caller against any path, and `rules_inspect({ action: "audit" })` flags unconditional writes and rules that allow nothing.
 
@@ -68,8 +68,8 @@ Test rules before you rely on them: `rules_inspect({ action: "test" })` simulate
 
 A binding is a TypeScript class stored in `flamingo:bindings`. Agent code, pages and apps call its methods, and the objects those return, as live objects. Rules don't judge what a binding does; they judge who may use it.
 
-- **Only owners and developers install bindings.** Each is a document, so it is versioned and checkpointed, and installs and removals go in the audit log.
-- **`allow invoke` decides who gets `env.NAME`.** By default that's owners and developers only.
+- **Only owners install bindings.** Each is a document, so it is versioned and checkpointed, and installs and removals go in the audit log.
+- **`allow invoke` decides who gets `env.NAME`.** By default that's owners only.
 - **`this.env.DB` runs with no rules,** but as the caller: the audit log and metering still name them.
 - **A binding acts with its own scopes.** Using one needs only `data:read`, but the binding can write: a caller whose token can't write can still change data through a binding that does.
 - **Callers reach only public methods,** and everything on the prototype of the objects a binding returns. They never reach its fields, `#private` members, methods starting with `_`, or `this.env`.
@@ -99,7 +99,7 @@ Code from agents, owners, pages and extensions never runs in Flamingo's own Work
 | Agent code (`code_execute`) | A fresh isolate per run, with no outbound network, a CPU limit and a 60 s deadline | `env.CALLER` and the bindings `allow invoke` admits | Data, the network, `env.DB` |
 | Binding | An isolate of its own: one instance per run, or per page or client connection | `this.env.DB` (no rules), other bindings, installed APIs (at most 50 calls per run) | Any other network |
 | Hosted page (`flamingo:pages`) | An opaque-origin sandboxed frame, never `allow-same-origin` | Its own database as the viewer, through the shell; the bindings `allow invoke` admits; installed APIs through `site.fetch()` | Cookies, the network, other databases, writes to `flamingo:` collections, administration |
-| Site extension | An opaque-origin sandbox of its own | Its own `ext:<id>/*` collections, plus the reads it declares | The page's DOM; its rules apply even to developers |
+| Site extension | An opaque-origin sandbox of its own | Its own `ext:<id>/*` collections, plus the reads it declares | The page's DOM; its rules apply even to owners |
 
 See [Live Apps](hosted-sites.md) and [Site Extensions](extensions.md) for the sandboxes in detail.
 
@@ -132,6 +132,6 @@ The service's superadmin (Bouncer's superadmin, never an agent token) can list e
 - **Keep `allow invoke` narrow.** Admit each binding and outside API only to the callers who need it.
 - **Check `this.env.CALLER` in every binding method** that reads or changes something a caller shouldn't always reach.
 - **Lock collections that should change only through bindings** with `allow read, write: if false;`.
-- **Test as a member.** As an owner or developer you bypass rules, including on your own pages: use the page shell's **View as member**, and `rules_inspect({ action: "test" })` with a simulated caller.
+- **Test as a member.** As an owner you bypass rules, including on your own pages: use the page shell's **View as member**, and `rules_inspect({ action: "test" })` with a simulated caller.
 - **Put credentials in `$secret` fields,** and never paste them into prompts, page code or documents.
 - **Know what is encrypted.** Files and secrets are; documents are not. Keep data that needs more than that out of documents.

@@ -482,7 +482,7 @@ export async function preparePreview(
       databaseId,
       databaseName: dbMeta.name,
       viewer: { uid: previewAuth.uid!, name: viewerName, principalType: previewAuth.principalType },
-      viewerIsDeveloper: roleInfo.isDeveloper,
+      viewerIsOwner: roleInfo.isOwner,
       chrome: !input.hideChrome,
       ...(cachePartition ? { cachePartition } : {}),
       siteBase,

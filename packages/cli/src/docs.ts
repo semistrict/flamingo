@@ -200,7 +200,7 @@ You have the \`flamingo\` CLI binary installed. It works against any Flamingo se
 
 - Default rule on every new database:
   \`match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }\`
-- Owners & developers bypass rules; everyone else's writes are denied until allowed.
+- Owners bypass rules; everyone else's writes are denied until allowed.
 - Rules are OR-ed and can ONLY grant access. To make one collection more private, narrow the global rule (e.g. \`&& document[0] != 'private'\`) and add a narrower \`match\`.
 - **Rules are not filters:** queries and subscriptions fail with \`RULE_DENIED\` if ANY matching document fails \`allow list\`. Always constrain \`--where\` to match the rule predicate.
 - Local rules workflow:
@@ -356,7 +356,7 @@ description: Author, format, test, apply, and audit Flamingo Security Rules and 
 
 ## Rules Semantics
 - Top-level \`function\` and \`match\` blocks with database-relative paths (\`match /tasks/{taskId}\`, \`match /{document=**}\`).
-- Default rule on new databases: org members read everything; owners/developers write (they bypass rules); everyone else cannot write.
+- Default rule on new databases: org members read everything; owners write (they bypass rules); everyone else cannot write.
 - Rules are OR-ed and can ONLY grant access. Narrow the global rule (\`&& document[0] != 'secret'\`) to restrict a collection.
 - **Rules are not filters:** queries and live subscriptions fail with \`RULE_DENIED\` if ANY matching document fails \`allow list\`.
 - Identity lives at \`request.auth.uid\` and \`request.auth.token.flamingo\` (\`principal_type\`, \`org_member\`, \`roles\`, \`agent\`, \`session\`).

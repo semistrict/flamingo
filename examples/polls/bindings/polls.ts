@@ -8,7 +8,7 @@
 //
 // Anyone `allow invoke` admits may open a poll and vote, once per person: voting again changes
 // your vote (until the poll closes). Totals are public; ballots are never shown to anyone.
-// Whoever opened a poll, or a database owner or developer, may close it.
+// Whoever opened a poll, or a database owner, may close it.
 //
 // A binding is trusted server code: `this.env.DB` reads and writes with no Security Rules, so
 // who may do what is decided here, from `this.env.CALLER`. Flamingo erases the types (it never
@@ -31,7 +31,7 @@ interface PollSummary {
   openedBy: string;
   /** Your current vote, if you voted. */
   mine: string | null;
-  /** Whether you may close it (you opened it, or you are an owner or developer). */
+  /** Whether you may close it (you opened it, or you are an owner). */
   canClose: boolean;
 }
 
@@ -65,7 +65,7 @@ const MAX_CHOICES = 10;
 const MAX_ATTEMPTS = 5;
 
 function isLead(caller: FlamingoCaller): boolean {
-  return caller.roles.includes("owner") || caller.roles.includes("developer");
+  return caller.roles.includes("owner") || caller.roles.includes("admin");
 }
 
 /** Who is voting: one ballot per signed-in principal (a person, or an agent with an identity of its own). */
@@ -141,11 +141,11 @@ class Poll extends RpcTarget {
     }
   }
 
-  /** Stop taking votes. For whoever opened it, or an owner or developer. */
+  /** Stop taking votes. For whoever opened it, or an owner. */
   async close(): Promise<PollSummary> {
     const record = await this.#record();
     const data = this.#data(record);
-    if (!canClose(data, this.#env.CALLER)) throw new Error("only whoever opened this poll, or a database owner or developer, may close it");
+    if (!canClose(data, this.#env.CALLER)) throw new Error("only whoever opened this poll, or a database owner, may close it");
     const closed = data.closedAt ? record : await this.#env.DB.update(record.path, { closedAt: new Date().toISOString() });
     return summaryOf(closed, await this.#myBallot(), this.#env.CALLER);
   }

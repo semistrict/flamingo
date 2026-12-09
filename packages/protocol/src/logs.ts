@@ -3,7 +3,7 @@ import type { AuditActor } from "./types.ts";
 
 /**
  * Database logs: what happened while people and agents used a database, kept by the database
- * for its owners and developers (and their agents) to follow and debug.
+ * for its owners (and their agents) to follow and debug.
  *
  * - `page`: console output, uncaught errors and unhandled rejections of `flamingo:pages` as
  *   viewers use the site.

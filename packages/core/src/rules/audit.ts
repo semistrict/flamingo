@@ -43,7 +43,7 @@ export function runSecurityAudit(source: string): SecurityAuditReport {
       id: "rules.deny_all",
       title: "Rules grant access",
       state: "warn",
-      warning: "No allow statements: every request except those of database owners/developers is denied.",
+      warning: "No allow statements: every request except those of database owners is denied.",
       solution: "Add match blocks with allow statements for the collections your app and agents use.",
     });
   }

@@ -70,9 +70,9 @@ const CLOSED: Status[] = ["done", "canceled"];
 /** Most comments `Issue.delete()` removes with its issue (one batch holds 100 operations). */
 const MAX_DELETED_COMMENTS = 99;
 
-/** Owners and developers lead: they may close anyone's issue. */
+/** Owners lead: they may close anyone's issue. */
 function isLead(caller: FlamingoCaller): boolean {
-  return caller.roles.includes("owner") || caller.roles.includes("developer");
+  return caller.roles.includes("owner") || caller.roles.includes("admin");
 }
 
 /** How the tracker names whoever calls (as the page does: `site.viewer.name`). */
@@ -175,7 +175,7 @@ class Issue extends RpcTarget {
     return { identifier, title, status, priority, assignee: this.assignee, estimate: this.estimate };
   }
 
-  /** Move to another status. Closing (`done`, `canceled`) is for its assignee or a lead (owner, developer). */
+  /** Move to another status. Closing (`done`, `canceled`) is for its assignee or a lead (owner). */
   async move(status: Status): Promise<void> {
     await this.edit({ status });
   }

@@ -17,7 +17,7 @@ interface AuthContext {
     roles: string[];           // from MemberDO merged with mapped OIDC role claims
     dbGrants: string[];        // ["*"] or specific db_... IDs
   } | null;
-  dbRoles: string[];           // database-scoped roles (`owner`, `developer`, custom)
+  dbRoles: string[];           // database-scoped roles (`owner`, custom)
   agent: {
     id: string;                // agt_...
     kind: 'coding' | 'runtime';
@@ -37,7 +37,7 @@ interface AuthContext {
 ### 1. Delegated Human Users (`UserDO` + `MemberDO`)
 - Each `OrgDO` configures one or more OIDC/JWKS providers (`{ issuer, jwksUri, audience, claimMap }`) — compatible with Bouncer or any standards-compliant OIDC issuer / custom JWTs.
 - The Edge Worker verifies JWTs with `jose` (Web Crypto, JWKS cached with `kid` rotation) and maps `(issuer, sub)` to the global `UserDO` (`usr_...`), then fetches org roles/grants from `MemberDO`.
-- Whoever creates a `Database` automatically receives database-scoped `["owner", "developer"]` roles in `_db_roles` inside that `DatabaseDO`.
+- Whoever creates a `Database` automatically receives the database-scoped `owner` role in `_db_roles` inside that `DatabaseDO`. Org `admin`s act as owners of every database in their organization.
 - **Browser sign-in (Bouncer):** `@bouncer/client`'s web layer serves `GET /auth/login` (`return_to`, `organization_id`, `prompt=login`), `/auth/callback`, `GET|POST /auth/logout`, `GET /auth/session`, and `POST /auth/switch-org` (`organization_id`). The session lives in the `__Host-bouncer_session` cookie, sealed with keys derived from `BOUNCER_ORIGIN_SEED` (rotating the seed signs everyone out). Flamingo derives `usr_`/`tnt_` ids from it and provisions the `OrgDO`/`UserDO`/`MemberDO` on first sight. Refresh tokens are single use, so only responses that carry the refreshed cookie (page loads, server functions, `/auth/me`) refresh a session; API calls and `/rpc` read it as is. A failed sign-in lands on `return_to?bouncer_error=<code>`.
 - **Temporary ("burner") workspaces for AI agents:** Flamingo opts into Bouncer's `temporary_accounts` policy (`temporaryAccounts: true`, `deviceReturnUris: ["<origin>/"]`, configurable via `BOUNCER_TEMPORARY_ACCOUNTS` and `BOUNCER_TEMPORARY_ACCOUNT_TTL_SEC`, default 60 minutes). An unauthenticated CLI or coding agent solves a Bouncer SHA-256 Proof-of-Work challenge (`flamingo login --temporary` or `createTemporaryAccount()` from `@bouncer/client/device`) and receives working OAuth 2.1 tokens for a temporary Bouncer organization plus a single-use **Claim URL**. While unclaimed, Flamingo marks the `OrgDO` as temporary (`plan: "temporary"`, capped at 10,000 ops, 50 MiB storage, 5 databases, and no Bouncer org/client management). When a human (new or existing Bouncer user) claims the workspace at the Claim URL, Bouncer adds them as `admin` of that **exact same `org_id`** and clears the `temporary` claim: Flamingo promotes the `OrgDO` in-place (lifting limits and syncing any renamed workspace title with zero data migration). Unclaimed temporary workspaces are verified against Bouncer (`GET /api/v1/orgs/:orgId`) after expiry and purged by `OrgDO.alarm()` only once Bouncer confirms 404.
 
@@ -89,7 +89,7 @@ A query (`records_query`, `query()`, collection-group and recursive subtree quer
 | :--- | :--- |
 | `request.auth` | `{ uid, token }` for the signed-in organization member |
 | `request.auth.token` | Verified IdP / OAuth 2.1 claims, plus `flamingo` (server-controlled; a caller-supplied `flamingo` claim is always overridden) |
-| `request.auth.token.flamingo` | `{ principal_type: 'user' \| 'agent' \| 'service', org_id, org_member: bool, roles: [effective org + database roles], is_developer: bool, display_name: string \| null, extension: string \| null, binding: string \| null, agent: null \| { id, kind, scopes, name, handle, named }, actor_agent: null \| { id, name, handle, kind, named }, session: null \| { id, agent_id, participants, status } }` |
+| `request.auth.token.flamingo` | `{ principal_type: 'user' \| 'agent' \| 'service', org_id, org_member: bool, roles: [effective org + database roles], is_owner: bool, display_name: string \| null, extension: string \| null, binding: string \| null, agent: null \| { id, kind, scopes, name, handle, named }, actor_agent: null \| { id, name, handle, kind, named }, session: null \| { id, agent_id, participants, status } }` |
 | `resource` | Stored document: `{ data, id, __name__ (database-relative path, e.g. /users/usr_1), flamingo: { owner_id, session_id, version, create_time, update_time } }`. `flamingo.*` is server-stamped and unforgeable |
 | `request.resource` | Same shape, for the document **after** a create/update |
 | `request.method` / `request.path` / `request.time` | `get`/`list`/`create`/`update`/`delete`, the database-relative document path (e.g. `/users/usr_1`), server time |
@@ -99,7 +99,7 @@ A query (`records_query`, `query()`, collection-group and recursive subtree quer
 
 ### Privileged Bypass
 
-Callers holding `owner`, `developer`, or `admin` (via org `MemberDO` or database `_db_roles`) and service principals **bypass rules** (trusted server access). Whoever creates a database is its owner/developer, so the creator can always read, write, and edit pages.
+Callers holding `owner` (database `_db_roles`) or `admin` (org `MemberDO`) and service principals **bypass rules** (trusted server access). Whoever creates a database is its owner, so the creator can always read, write, and edit pages.
 
 ### Default Rules
 
@@ -108,7 +108,7 @@ Every new database starts with (`DEFAULT_RULES_SOURCE` in `packages/core/src/rul
 ```rules
 // Every member of this database's organization can read every document,
 // including the hosted site under /flamingo:pages.
-// Writes need no rule: the database owner and developers bypass Security Rules,
+// Writes need no rule: the database's owners bypass Security Rules,
 // and everyone else is denied.
 match /{document=**} {
   allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
@@ -118,9 +118,9 @@ match /{document=**} {
 Good defaults for most apps:
 
 - Every organization member reads every document — all collections at any depth, including the `flamingo:pages` hosted site. Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
-- Writes need no rule: the database owner, anyone they grant `developer`, org `admin`s, and service principals write through the bypass; everyone else is denied until a rule grants them.
+- Writes need no rule: the database's owners, org `admin`s, and service principals write through the bypass; everyone else is denied until a rule grants them.
 - Hosted pages act as their signed-in org-member viewer: unauthenticated visitors are redirected to `/auth/login`, and users signed in to another organization are denied. Hosted pages are always served with private caching (`Cache-Control: private, no-store` by default).
-- Outside APIs (`flamingo:apis`) need the separate `invoke` method: `match /flamingo:apis/{api} { allow invoke: if ...; }`. `read`/`write` never grant it; owners/developers bypass as usual.
+- Outside APIs (`flamingo:apis`) need the separate `invoke` method: `match /flamingo:apis/{api} { allow invoke: if ...; }`. `read`/`write` never grant it; owners bypass as usual.
 
 ### Global Rules: Start Broad, Add What Differs
 
@@ -269,5 +269,5 @@ const { idToken } = await cli.pollDeviceLogin({ deviceCode: device.device_code, 
 Unlike Postgres RLS (which silently returns `[]` on denied access), Flamingo gives explicit diagnostics:
 
 - **`RULE_DENIED` (`403`):** `details: { path, method, evaluations }` — each evaluation is `{ match, methods, line, column, result, error? }` with a database-relative `match` such as `/sessions/{sessionId}/tasks/{taskId}`. Message, e.g. `Operation 'get' on 'things/t1' denied by rules: no 'allow get' condition evaluated to true.`
-- **`rules_inspect({ action: "test" })` (RPC, MCP & Inspector Rules Playground; owners/developers only, since it reads real documents for any simulated caller):** `{ method, path, rules?, auth?, resource?, requestData? }` → `{ allowed, bypass: 'developer' | null, evaluations, diagnostics }`. `rules` tests a draft source instead of the active rules. `{ principalType, uid, roles, claims, session }` simulates a signed-in org member; omitted means the caller. `resource: { data, ownerId?, sessionId? } | null` is the stored document.
+- **`rules_inspect({ action: "test" })` (RPC, MCP & Inspector Rules Playground; owners only, since it reads real documents for any simulated caller):** `{ method, path, rules?, auth?, resource?, requestData? }` → `{ allowed, bypass: 'owner' | null, evaluations, diagnostics }`. `rules` tests a draft source instead of the active rules. `{ principalType, uid, roles, claims, session }` simulates a signed-in org member; omitted means the caller. `resource: { data, ownerId?, sessionId? } | null` is the stored document.
 - **`rules_inspect({ action: "audit" })` (RPC, Inspector & MCP):** Audit of the rules source. Fails on compile errors and unconditional/`true` writes; warns on writes gated only on `request.auth != null` and rulesets with no `allow` statements. Each check carries its `line`.

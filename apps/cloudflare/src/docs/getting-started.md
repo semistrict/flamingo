@@ -1,6 +1,6 @@
 # Getting Started with Flamingo
 
-Flamingo is a backend-as-a-service designed around **agent interactions**. Whether you're wiring a stock coding agent with a Markdown skill (zero custom code) or backing a production agent used by end users who never even hear the word "Flamingo," every database gives you schemaless nested data, Security Rules (good defaults: your org reads, owners and developers write), files with atomic partial edits, realtime LiveQuery, AgentSessions, and optional live UI hosting in one place.
+Flamingo is a backend-as-a-service designed around **agent interactions**. Whether you're wiring a stock coding agent with a Markdown skill (zero custom code) or backing a production agent used by end users who never even hear the word "Flamingo," every database gives you schemaless nested data, Security Rules (good defaults: your org reads, owners write), files with atomic partial edits, realtime LiveQuery, AgentSessions, and optional live UI hosting in one place.
 
 ## Two Ways People Use Flamingo
 

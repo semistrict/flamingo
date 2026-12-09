@@ -641,19 +641,22 @@ describe("rules evaluation", () => {
     expect(allowed(rules, { method: "delete", path, auth: spoof, resource: owned })).toBe(false);
   });
 
-  it("lets database owners, developers, admins, and service principals bypass rules", () => {
+  it("lets database owners, admins, and service principals bypass rules", () => {
     const rules = rulesFor(`match /{document=**} { allow read, write: if false; }`);
     const input = { method: "delete" as const, path: "x/1", resource: null };
-    expect(rules.authorize({ ...input, auth: { ...member("usr_dev"), dbRoles: ["developer"] } })).toEqual({
+    expect(rules.authorize({ ...input, auth: { ...member("usr_owner"), dbRoles: ["owner"] } })).toEqual({
       allowed: true,
-      bypass: "developer",
+      bypass: "owner",
       evaluations: [],
     });
     expect(allowed(rules, { ...input, auth: member("usr_admin", ["admin"]) })).toBe(true);
     expect(allowed(rules, { ...input, auth: { ...unauthenticated, principalType: "service", uid: "key_1" } })).toBe(true);
     expect(allowed(rules, { ...input, auth: member("usr_alice") })).toBe(false);
+    // Any other role is the database's own, which rules judge like everyone else: there is no
+    // 'developer' role.
+    expect(allowed(rules, { ...input, auth: { ...member("usr_dev"), dbRoles: ["developer", "editor"] } })).toBe(false);
     // Even stale dbRoles cannot bypass rules if the caller is not an org member.
-    expect(allowed(rules, { ...input, auth: { ...nonMember, dbRoles: ["owner", "developer"] } })).toBe(false);
+    expect(allowed(rules, { ...input, auth: { ...nonMember, dbRoles: ["owner"] } })).toBe(false);
   });
 
   it("throws self-healing RULE_DENIED errors with a rule trace for org members only", () => {
@@ -866,28 +869,28 @@ describe("default rules", () => {
     }
   });
 
-  it("lets the database owner (and developers) write everything by bypassing rules", () => {
-    const owner: AuthContext = { ...member("usr_owner"), dbRoles: ["owner", "developer"] };
+  it("lets the database owner write everything by bypassing rules", () => {
+    const owner: AuthContext = { ...member("usr_owner"), dbRoles: ["owner"] };
     expect(rules.authorize({ method: "create", path: "tasks/t1", auth: owner, resource: null, requestData: {} })).toEqual({
       allowed: true,
-      bypass: "developer",
+      bypass: "owner",
       evaluations: [],
     });
   });
 
-  it("enforces Security Rules under roleSimulation for owners/developers and service principals", () => {
+  it("enforces Security Rules under roleSimulation for owners and service principals", () => {
     const customRules = rulesFor(`
       match /tasks/{id} {
         allow read: if "viewer" in request.auth.token.flamingo.roles || "editor" in request.auth.token.flamingo.roles;
-        allow create: if "editor" in request.auth.token.flamingo.roles && request.auth.token.flamingo.is_developer == false;
+        allow create: if "editor" in request.auth.token.flamingo.roles && request.auth.token.flamingo.is_owner == false;
         allow delete: if resource.data.ownerId == request.auth.uid;
       }
     `);
 
-    // Owner simulating ["viewer"]: loses developer bypass, can read, cannot create
+    // Owner simulating ["viewer"]: loses the owner bypass, can read, cannot create
     const ownerAsViewer: AuthContext = {
       ...member("usr_owner", ["admin"]),
-      dbRoles: ["owner", "developer"],
+      dbRoles: ["owner"],
       roleSimulation: { roles: ["viewer"], authorizedByUid: "usr_owner" },
     };
     expect(customRules.authorize({ method: "get", path: "tasks/t1", auth: ownerAsViewer, resource: null })).toMatchObject({

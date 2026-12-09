@@ -12,7 +12,7 @@ import {
   type AuthContext,
   type OidcProviderConfig,
 } from "@flamingo/protocol";
-import { sha256Hex } from "@flamingo/core";
+import { holdsOwnerRole, sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import {
   getBouncerIssuerUrl,
@@ -354,11 +354,7 @@ async function buildAuthFromVerified(
     const dbStub = env.DATABASE_DO.getByName(doNames.database(input.orgId, input.databaseId));
     dbRoles = await dbStub.getPrincipalRoles(input.principalId);
     if (input.sessionId) {
-      const isAdmin =
-        input.principalType === "service" ||
-        member.roles.includes("admin") ||
-        dbRoles.includes("owner") ||
-        dbRoles.includes("developer");
+      const isAdmin = input.principalType === "service" || holdsOwnerRole([...member.roles, ...dbRoles]);
       session = await dbStub.resolveSessionForCaller(input.sessionId, input.principalId, isAdmin);
     }
   }

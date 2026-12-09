@@ -12,7 +12,7 @@ Hosted page code and extension code are **mutually distrustful**:
 - **Database namespace isolation (`ext:<id>`):**
   - Page code (`SiteDatabaseCapability`) can **never** write to `ext:*` (or `flamingo:*`).
   - Extension code (`ExtensionDatabaseCapability`) can only write to its own `ext:<id>/*` namespace (plus optional read-only access to app collections if `db:read` is declared), and stamps `request.auth.token.flamingo.extension = "<id>"`.
-- **Strict extension Security Rules (`rules.flg`):** Every top-level `match` block in an extension's `rules.flg` is verified at install time to start with `/ext:<id>/...`. Extension rules evaluate strictly (`bypassDeveloper: false`) so org-wide policies hold even for database developers.
+- **Strict extension Security Rules (`rules.flg`):** Every top-level `match` block in an extension's `rules.flg` is verified at install time to start with `/ext:<id>/...`. Extension rules evaluate strictly (`bypassOwners: false`) so org-wide policies hold even for database owners.
 - **Unforgeable `{ "$actor": "caller" }` stamping:** Any record write containing `{ "$actor": "caller" }` is resolved server-side into `{ id, name, handle, type, isOwner, agentName?, agentHandle? }` before Security Rules run.
 - **Zero-auth Page Bridge:** The shell injects `/__flamingo/page-bridge.js` into hosted pages whenever an installed extension declares `page:*` permissions, mediating text selection actions, diagram hover pins, non-destructive CSS Custom Highlight API highlights, markers, and smooth `scrollTo` over Cap'n Web `MessagePort` — without ever giving the extension direct DOM access to the page or giving the page any extension capability.
 

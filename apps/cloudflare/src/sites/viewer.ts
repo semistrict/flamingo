@@ -7,12 +7,12 @@ import {
   type BrowserRoleInfo,
   type PreviewRoleUserInput,
 } from "@flamingo/protocol";
-import { getEffectiveRoles, isDatabaseDeveloper } from "@flamingo/core";
+import { getEffectiveRoles, holdsOwnerRole, isDatabaseOwner } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { assertDatabaseGrant, resolveAuthContext, resolveAuthFromBouncerSession } from "../auth.ts";
 import { readBouncerSession, type FlamingoSession } from "../bouncer.ts";
 import { bearerTokenFrom, isSameOriginRequest } from "../http.ts";
-import { assertDatabaseDeveloper } from "../templates.ts";
+import { assertDatabaseOwner } from "../templates.ts";
 import { readSitePreviewToken, sitePreviewCookieFrom } from "./preview-token.ts";
 
 export function viewerDisplayNameFromAuth(auth: AuthContext, explicitName?: string | null): string | null {
@@ -138,7 +138,7 @@ export class SiteViewerAuthError extends Error {
  * Re-check a viewer captured earlier (in a sandbox token or preview cookie) against their current
  * membership: someone removed from the organization or from this database loses access immediately.
  * Database roles are left for the DatabaseDO to read fresh, except when a server-verified
- * `roleSimulation` is active (in which case the real authorizing owner/developer is re-verified).
+ * `roleSimulation` is active (in which case the real authorizing owner is re-verified).
  */
 export async function currentSiteAuth(env: Env, snapshot: AuthContext, databaseId: string): Promise<AuthContext> {
   if (!snapshot.uid || (snapshot.principalType as string) === "anonymous") {
@@ -176,11 +176,11 @@ export async function currentSiteAuth(env: Env, snapshot: AuthContext, databaseI
         claims: {},
         scopes: snapshot.scopes,
       };
-      if (!isDatabaseDeveloper(realAuth)) {
+      if (!isDatabaseOwner(realAuth)) {
         throw new FlamingoError(
           "FORBIDDEN_SCOPE",
-          "Role simulation requires the 'owner' or 'developer' role on this database.",
-          { details: { databaseId, requiredRoles: ["owner", "developer"] } },
+          "Role simulation requires the 'owner' role on this database.",
+          { details: { databaseId, requiredRole: "owner" } },
         );
       }
     }
@@ -216,7 +216,7 @@ export async function currentSiteAuth(env: Env, snapshot: AuthContext, databaseI
  * session:
  * - By default (no `asRoles` / `asUser`), acts as the logged-in caller with their real roles.
  * - When `asRoles` or `asUser` is provided, requires the logged-in caller to hold the database's
- *   `owner` or `developer` role (or org `admin` / `service`), and constructs a server-sealed
+ *   `owner` role (or org `admin` / `service`), and constructs a server-sealed
  *   `roleSimulation` auth context so Security Rules, `site.info().viewer`, and `$actor` behave
  *   identically to a real user holding those roles.
  */
@@ -246,7 +246,7 @@ export async function resolvePreviewAuth(
         displayName,
         principalType: hydrated.principalType,
         roles: getEffectiveRoles(hydrated),
-        isDeveloper: isDatabaseDeveloper(hydrated),
+        isOwner: isDatabaseOwner(hydrated),
       },
     };
   }
@@ -262,9 +262,9 @@ export async function resolvePreviewAuth(
     throw new FlamingoError("UNAUTHENTICATED", "Sign in to preview or test a database as other roles.");
   }
 
-  await assertDatabaseDeveloper(env, callerAuth, databaseId, "preview or interact as other roles");
+  await assertDatabaseOwner(env, callerAuth, databaseId, "preview or interact as other roles");
 
-  // Default to ["member"] when simulating another user without explicit roles so owner/developer privileges never leak.
+  // Default to ["member"] when simulating another user without explicit roles so owner privileges never leak.
   const rawRoles = override.asRoles ?? ["member"];
   const cleanRoles = [...new Set(rawRoles.map((r) => r.trim()).filter(Boolean))];
   const simUid = override.asUser?.uid?.trim() || callerAuth.uid;
@@ -324,7 +324,7 @@ export async function resolvePreviewAuth(
       displayName: simDisplayName,
       principalType: simulatedAuth.principalType,
       roles: getEffectiveRoles(simulatedAuth),
-      isDeveloper: isDatabaseDeveloper(simulatedAuth),
+      isOwner: isDatabaseOwner(simulatedAuth),
     },
   };
 }
@@ -344,11 +344,7 @@ async function currentSession(
 ): Promise<AuthContext["session"]> {
   const db = env.DATABASE_DO.getByName(doNames.database(snapshot.orgId, databaseId));
   const dbRoles = await db.getPrincipalRoles(snapshot.uid!);
-  const isAdmin =
-    snapshot.principalType === "service" ||
-    memberRoles.includes("admin") ||
-    dbRoles.includes("owner") ||
-    dbRoles.includes("developer");
+  const isAdmin = snapshot.principalType === "service" || holdsOwnerRole([...memberRoles, ...dbRoles]);
   try {
     return await db.resolveSessionForCaller(snapshot.session!.id, snapshot.uid, isAdmin);
   } catch (err) {
