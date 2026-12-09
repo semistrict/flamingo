@@ -145,7 +145,7 @@ match /mod:notes/{noteId} {
 | Hide sensitive fields | Rules allow or deny whole documents, so move secret fields into a separate collection and leave it out of the global rule. For values nobody should read back (API keys), use a write-only `$secret` field |
 | Keep one collection more private than the organization | Narrow the global rule (`isOrgMember() && document[0] != 'mod:notes'`) and grant access in that collection's own `match` |
 | Let members' pages call an outside API | `match /flamingo:apis/{api} { allow invoke: if request.auth.token.flamingo.org_member == true; }` |
-| Let members use a stored binding in their code | `match /flamingo:bindings/{binding} { allow invoke: if request.auth.token.flamingo.org_member == true && binding == 'VOTES'; }` |
+| Let members use a stored binding in their code | `match /flamingo:bindings/VOTES { allow invoke: if request.auth.token.flamingo.org_member == true; }` |
 | Reach a collection only through bindings | `match /polls/{poll} { allow read, write: if false; }`: [stored bindings](code.md) are trusted server code that rules never judge |
 
 ---

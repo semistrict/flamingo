@@ -53,8 +53,8 @@ const RULES = `function isOrgMember() {
 match /flamingo:pages/{pageId} {
   allow read: if isOrgMember();
 }
-match /flamingo:bindings/{binding} {
-  allow invoke: if isOrgMember() && binding == "POLLS";
+match /flamingo:bindings/POLLS {
+  allow invoke: if isOrgMember();
 }
 // Nobody reaches ballots directly: only through POLLS.
 match /ballots/{ballot} {

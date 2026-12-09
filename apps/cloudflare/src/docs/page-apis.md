@@ -109,7 +109,7 @@ match /flamingo:apis/{api} {
 }
 ```
 
-`invoke` is separate from `read` and `write`: readers of the database do not automatically get to spend your API credentials. Rules see the API document as `resource` (with secrets as markers), so you can allow some APIs and not others (`if api == "weather"`).
+`invoke` is separate from `read` and `write`: readers of the database do not automatically get to spend your API credentials. To allow some APIs and not others, name each in the path (`match /flamingo:apis/weather { ... }`). Rules see the API document as `resource`, with secrets as markers.
 
 ## Agents and Servers
 

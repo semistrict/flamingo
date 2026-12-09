@@ -156,8 +156,12 @@ Security Rules govern **direct access from outside**: clients, pages, agents cal
 Who may **use** a binding is a rule, since that is outside access: `env.<NAME>` is in your `env` only if `allow invoke` admits you, which by default means owners and developers.
 
 ```rules
-match /flamingo:bindings/{binding} {
-  allow invoke: if request.auth != null && binding in ["TASKS", "VOTES"];
+// Name each binding in the path: one match per binding members may use.
+match /flamingo:bindings/TASKS {
+  allow invoke: if request.auth.token.flamingo.org_member == true;
+}
+match /flamingo:bindings/VOTES {
+  allow invoke: if request.auth.token.flamingo.org_member == true;
 }
 
 // Nobody reaches polls directly: only through bindings.

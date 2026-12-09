@@ -53,8 +53,8 @@ async function pollsDatabase(label: string) {
   const t = await setup(label);
   await t.dbStub.rulesApply(t.owner, {
     rules: `
-match /flamingo:bindings/{binding} {
-  allow invoke: if request.auth != null && binding == "POLLS";
+match /flamingo:bindings/POLLS {
+  allow invoke: if request.auth != null;
 }
 match /ballots/{ballot} {
   allow read, write: if false;

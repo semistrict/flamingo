@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Link } from "@tanstack/react-router";
 import { CopyButton } from "@/components/copy-button.tsx";
+import { MermaidDiagram } from "@/components/mermaid-diagram.tsx";
 
 export interface TocHeading {
   id: string;
@@ -203,6 +204,10 @@ export function MarkdownRenderer({ markdown }: { markdown: string }) {
       if (i < lines.length) i++; // skip closing fence
       const code = codeLines.join("\n");
       const key = `b-${blockIdx++}`;
+      if (lang === "mermaid") {
+        blocks.push(<MermaidDiagram key={key} source={code} />);
+        continue;
+      }
       blocks.push(
         <div
           key={key}

@@ -111,8 +111,8 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
     // Polls are locked down: nobody reaches them directly, only through bindings.
     await t.dbStub.rulesApply(t.owner, {
       rules: `
-match /flamingo:bindings/{binding} {
-  allow invoke: if request.auth != null && binding == "VOTES";
+match /flamingo:bindings/VOTES {
+  allow invoke: if request.auth != null;
 }
 match /polls/{poll} {
   allow read, write: if false;

@@ -15,6 +15,6 @@ match /{document=**} {
 
 // Members (and their agents) may use the TRACKER binding: from the page (db.env()) and from
 // code_execute. The binding writes with no Security Rules (it is server code).
-match /flamingo:bindings/{binding} {
-  allow invoke: if isOrgMember() && binding == "TRACKER";
+match /flamingo:bindings/TRACKER {
+  allow invoke: if isOrgMember();
 }

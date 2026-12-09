@@ -13,16 +13,23 @@ How Flamingo decides who can do what, from sign-in to the last byte stored. Ever
 
 Callers reach a database's data either directly, through Security Rules, or through a binding, once `allow invoke` lets them use it. Past the trust boundary, rules no longer run.
 
-```text
-   OUTSIDE: signed-in callers                       │  INSIDE: trusted server code
-                                                    │
-   Agent code ──── env.NAME ───▶ allow invoke ─────────▶ Binding instance
-   (code_execute)                    ▲              │          │
-   no env.DB, no network             │ env.NAME     │          │ this.env.DB
-                                     │              │          │ no rules
-   Pages, apps, ─────────────────────┘              │          ▼
-   MCP tools ───── env.DB, records_* ─▶ Security ──────────▶ Database
-                                        Rules       │
+```mermaid
+flowchart TB
+  subgraph outside["Outside: signed-in callers"]
+    direction LR
+    code["Agent code (code_execute)<br/>no env.DB, no network"]
+    direct["Pages, apps, MCP tools"]
+  end
+  invoke{{"allow invoke"}}
+  rules{{"Security Rules"}}
+  binding["Binding instance<br/>trusted server code"]
+  db[("Database")]
+  code -- "env.NAME" --> invoke
+  direct -- "env.NAME" --> invoke
+  direct -- "env.DB, records_*" --> rules
+  invoke --> binding
+  binding -- "this.env.DB: no rules" --> db
+  rules --> db
 ```
 
 - **Direct access** is anything a caller does with its own credential: MCP's `records_*` tools, `@flamingo/client` queries and writes, a page's `env.DB`, realtime subscriptions. Security Rules check each request ([Permissions & Security Rules](auth-and-permissions.md)).
@@ -71,9 +78,8 @@ A binding is a TypeScript class stored in `flamingo:bindings`. Agent code, pages
 Lock a collection in rules, and bindings become the only way in, for every client, not just agent code:
 
 ```rules
-match /flamingo:bindings/{binding} {
-  allow invoke: if request.auth.token.flamingo.org_member == true
-    && binding in ["POLLS"];
+match /flamingo:bindings/POLLS {
+  allow invoke: if request.auth.token.flamingo.org_member == true;
 }
 
 // Members can't read or write polls directly, only through env.POLLS.
