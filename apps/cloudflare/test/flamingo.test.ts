@@ -3226,14 +3226,14 @@ match /approvals/{approvalId} {
           .sort(),
       );
 
-      // 8. Logout revokes the refresh token, clears the cookie, and ends Bouncer's session too.
+      // 8. Logout revokes the refresh token, clears the cookie, and redirects back to the app root.
       const logoutRes = await SELF.fetch(`${appOrigin}/auth/logout`, {
         method: "POST",
         headers: { Cookie: sessionCookie, Origin: appOrigin },
         redirect: "manual",
       });
       expect(logoutRes.status).toBe(303);
-      expect(new URL(logoutRes.headers.get("Location")!).pathname).toBe("/oauth/logout");
+      expect(new URL(logoutRes.headers.get("Location")!, appOrigin).pathname).toBe("/");
       expect(logoutRes.headers.get("Set-Cookie")).toMatch(new RegExp(`^${SESSION_COOKIE}=;.*Max-Age=0`));
       expect(fakeBouncer.revokedTokens).toEqual(["bnc_refresh_1"]);
       // A sign-out from another site is refused.
@@ -4368,6 +4368,16 @@ match /approvals/{approvalId} {
         device_return_uris: [`${APP_ORIGIN}/`],
         impersonation_supported: true,
         temporary_accounts: true,
+        temporary_token_format: "short",
+        temporary_account_pow: "optional",
+        appearance: {
+          style: FLAMINGO_BOUNCER_APPEARANCE.style,
+          radius: FLAMINGO_BOUNCER_APPEARANCE.radius,
+          background_style: FLAMINGO_BOUNCER_APPEARANCE.backgroundStyle,
+          fonts: FLAMINGO_BOUNCER_APPEARANCE.fonts,
+          light: FLAMINGO_BOUNCER_APPEARANCE.light,
+          dark: FLAMINGO_BOUNCER_APPEARANCE.dark,
+        },
       });
 
       const post = await SELF.fetch(`${APP_ORIGIN}/.well-known/bouncer.json`, { method: "POST" });
@@ -6569,6 +6579,304 @@ match /approvals/{approvalId} {
       };
       expect(errOverview.temporary).toBe(true);
       expect(errOverview.databases).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("exposes all Flamingo commands over pure HTTP JSON at /v1/commands for curl agents", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const futureSec = Math.floor(Date.now() / 1000) + 3600;
+      const bouncerOrgId = `org_cmd_${crypto.randomUUID().slice(0, 8)}`;
+      const token = fakeBouncer.issueOpaqueAccessToken({
+        sub: `usr_tmp_${crypto.randomUUID().slice(0, 8)}`,
+        client_id: APP_ORIGIN,
+        org_id: bouncerOrgId,
+        org_name: "Curl Agent Workspace",
+        role: "admin",
+        roles: ["admin"],
+        temporary: true,
+        temporary_expires_at: futureSec,
+      });
+
+      // 1. Unauthenticated discovery of /v1/commands & /v1/commands/:name
+      const listRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands`);
+      expect(listRes.status).toBe(200);
+      const listBody = (await listRes.json()) as {
+        authenticated: boolean;
+        commands: Array<{ name: string; endpoint: string; inputSchema?: unknown }>;
+      };
+      expect(listBody.authenticated).toBe(false);
+      expect(listBody.commands.some((c) => c.name === "database_manage")).toBe(true);
+      expect(listBody.commands[0]?.inputSchema).toBeUndefined();
+
+      const detailRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/database_manage`);
+      expect(detailRes.status).toBe(200);
+      const detailBody = (await detailRes.json()) as {
+        name: string;
+        endpoint: string;
+        inputSchema: { type: string; properties?: Record<string, unknown> };
+      };
+      expect(detailBody.name).toBe("database_manage");
+      expect(detailBody.endpoint).toBe("/v1/commands/database_manage");
+      expect(detailBody.inputSchema.type).toBe("object");
+
+      const missingRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/no_such_command`);
+      expect(missingRes.status).toBe(404);
+      expect(parseErrorEnvelope(await missingRes.json())?.code).toBe("NOT_FOUND");
+
+      // 2. Unauthenticated POST returns 401 + WWW-Authenticate + hint to /auth/temporary
+      const unauthPost = await SELF.fetch(`${APP_ORIGIN}/v1/commands/org_inspect`, {
+        method: "POST",
+      });
+      expect(unauthPost.status).toBe(401);
+      expect(unauthPost.headers.get("WWW-Authenticate")).toBe("Bearer");
+      const unauthErr = parseErrorEnvelope(await unauthPost.json());
+      expect(unauthErr?.code).toBe("UNAUTHENTICATED");
+      expect(unauthErr?.hint).toContain("/auth/temporary");
+
+      // 3. Authenticated GET /v1/commands reports temporary workspace metadata
+      const authListRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(authListRes.status).toBe(200);
+      const authList = (await authListRes.json()) as {
+        authenticated: boolean;
+        orgId: string;
+        temporary?: boolean;
+        commands: Array<{ name: string }>;
+      };
+      expect(authList.authenticated).toBe(true);
+      expect(authList.temporary).toBe(true);
+      expect(authList.commands.some((c) => c.name === "database_manage")).toBe(true);
+
+      // 4. POST /v1/commands/org_inspect works with an empty body (zero -d needed in curl)
+      const inspectRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/org_inspect`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(inspectRes.status).toBe(200);
+      const overview = (await inspectRes.json()) as { orgId: string; name: string; temporary?: boolean };
+      expect(overview.orgId).toBe(authList.orgId);
+      expect(overview.name).toBe("Curl Agent Workspace");
+      expect(overview.temporary).toBe(true);
+
+      // 5. Create a real database, write records, query records, upload + edit an asset, and inspect audit/usage
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/database_manage`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "X-Flamingo-Agent-Name": "curl-builder",
+        },
+        body: JSON.stringify({ action: "create", name: "tasks-db" }),
+      });
+      expect(createDbRes.status).toBe(200);
+      const createdDb = (await createDbRes.json()) as { id: string; name: string };
+      expect(createdDb.id.startsWith("db_")).toBe(true);
+      expect(createdDb.name).toBe("tasks-db");
+
+      const mutateRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/records_mutate`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "X-Flamingo-Agent-Name": "curl-builder",
+        },
+        body: JSON.stringify({
+          databaseId: createdDb.id,
+          operations: [{ op: "create", collection: "tasks", data: { title: "Ship curl API", status: "open" } }],
+        }),
+      });
+      expect(mutateRes.status).toBe(200);
+
+      const queryRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/records_query`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ databaseId: createdDb.id, collection: "tasks" }),
+      });
+      expect(queryRes.status).toBe(200);
+      const queried = (await queryRes.json()) as { records: Array<{ data: { title: string } }> };
+      expect(queried.records).toHaveLength(1);
+      expect(queried.records[0]?.data.title).toBe("Ship curl API");
+
+      const assetRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/assets_write`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          databaseId: createdDb.id,
+          action: "upload",
+          filename: "index.html",
+          mimeType: "text/html",
+          contentText: "<!doctype html><html><body><h1>Hello from curl</h1></body></html>",
+        }),
+      });
+      expect(assetRes.status).toBe(200);
+      const asset = (await assetRes.json()) as { assetId: string };
+      expect(asset.assetId.startsWith("ast_")).toBe(true);
+
+      const pageBindRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/records_mutate`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          databaseId: createdDb.id,
+          operations: [
+            {
+              op: "create",
+              collection: "flamingo:pages",
+              id: "home",
+              data: { route: "/", contentType: "text/html", asset: { $asset: asset.assetId } },
+            },
+          ],
+        }),
+      });
+      expect(pageBindRes.status).toBe(200);
+
+      const readAssetRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/assets_read`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ databaseId: createdDb.id, path: "flamingo:pages/home" }),
+      });
+      expect(readAssetRes.status).toBe(200);
+      expect((await readAssetRes.json()) as { content?: string }).toMatchObject({
+        content: expect.stringContaining("Hello from curl"),
+      });
+
+      // 6. Audit log records source='api' and agentName='curl-builder'; usage meters api.call
+      const auditRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/org_inspect`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ section: "audit_log", action: "database.create" }),
+      });
+      expect(auditRes.status).toBe(200);
+      const audit = (await auditRes.json()) as {
+        entries: Array<{ actor: { source?: string; agentName?: string } }>;
+      };
+      expect(audit.entries[0]?.actor.source).toBe("api");
+      expect(audit.entries[0]?.actor.agentName).toBe("curl-builder");
+
+      const usageRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/org_inspect`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ section: "usage" }),
+      });
+      expect(usageRes.status).toBe(200);
+      const usage = (await usageRes.json()) as { totals: Record<string, number> };
+      expect(usage.totals["api.call"]).toBeGreaterThanOrEqual(6);
+
+      // 7. Invalid JSON / invalid schema returns canonical INVALID_QUERY envelope
+      const badJsonRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/org_inspect`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: "{not-json",
+      });
+      expect(badJsonRes.status).toBe(400);
+      expect(parseErrorEnvelope(await badJsonRes.json())?.code).toBe("INVALID_QUERY");
+
+      const badSchemaRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/database_manage`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "create" }),
+      });
+      expect(badSchemaRes.status).toBe(400);
+      expect(parseErrorEnvelope(await badSchemaRes.json())?.code).toBe("INVALID_QUERY");
+    } finally {
+      restore();
+    }
+  });
+
+  it("provisions temporary workspaces via POST /auth/temporary with 12-char Crockford Base32 tokens for pure-curl agents", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const getNotAllowed = await SELF.fetch(`${APP_ORIGIN}/auth/temporary`);
+      expect(getNotAllowed.status).toBe(405);
+
+      const provRes = await SELF.fetch(`${APP_ORIGIN}/auth/temporary`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "CF-Connecting-IP": "203.0.113.42",
+        },
+        body: JSON.stringify({ workspace_name: "Pure Curl Demo", agent_name: "curl-agent" }),
+      });
+      expect(provRes.status).toBe(201);
+      const prov = (await provRes.json()) as {
+        access_token: string;
+        token_type: string;
+        expires_in: number;
+        expires_at: string;
+        claim_url: string;
+        org_id: string;
+        temporary: boolean;
+        next: string;
+      };
+      expect(prov.access_token).toMatch(/^[0-9A-HJKMNP-TV-Z]{12}$/);
+      expect(prov.token_type).toBe("Bearer");
+      expect(prov.expires_in).toBe(3600);
+      expect(prov.temporary).toBe(true);
+      expect(prov.org_id.startsWith("tnt_")).toBe(true);
+      expect(new URL(prov.claim_url).searchParams.get("token")).toMatch(/^[0-9A-HJKMNP-TV-Z]{12}$/);
+      expect(prov.next).toContain("/v1/commands/");
+
+      // Verify Bouncer received app-authenticated call with forwarded client IP & short token format
+      expect(fakeBouncer.temporaryRequests).toHaveLength(1);
+      expect(fakeBouncer.temporaryRequests[0]?.bearer.startsWith("bapp_")).toBe(true);
+      expect(fakeBouncer.temporaryRequests[0]?.clientIp).toBe("203.0.113.42");
+      expect(fakeBouncer.temporaryRequests[0]?.body).toMatchObject({
+        client_id: APP_ORIGIN,
+        resource: `${APP_ORIGIN}/mcp`,
+        workspace_name: "Pure Curl Demo",
+        agent_name: "curl-agent",
+        token_format: "short",
+      });
+
+      // Lowercase + hyphenated Crockford Base32 input works seamlessly on /auth/me and /v1/commands/*
+      const formattedToken = `${prov.access_token.slice(0, 4)}-${prov.access_token.slice(4, 8)}-${prov.access_token.slice(8)}`.toLowerCase();
+      const meRes = await SELF.fetch(`${APP_ORIGIN}/auth/me`, {
+        headers: { Authorization: `bearer ${formattedToken}` },
+      });
+      expect(meRes.status).toBe(200);
+      const me = (await meRes.json()) as {
+        authenticated: boolean;
+        user: { temporary?: boolean };
+        org: { orgId: string; name: string; temporary?: boolean };
+      };
+      expect(me.authenticated).toBe(true);
+      expect(me.user.temporary).toBe(true);
+      expect(me.org.orgId).toBe(prov.org_id);
+      expect(me.org.name).toBe("Pure Curl Demo");
+
+      // Create a database, write a record, and read it back using only the 12-char short token
+      const createDbRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/database_manage`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${formattedToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "create", name: "short-token-db" }),
+      });
+      expect(createDbRes.status).toBe(200);
+      const db = (await createDbRes.json()) as { id: string; name: string };
+      expect(db.id.startsWith("db_")).toBe(true);
+
+      const writeRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/records_mutate`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${prov.access_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          databaseId: db.id,
+          operations: [{ op: "create", collection: "notes", data: { body: "12-char token works!" } }],
+        }),
+      });
+      expect(writeRes.status).toBe(200);
+
+      const queryRes = await SELF.fetch(`${APP_ORIGIN}/v1/commands/records_query`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${prov.access_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ databaseId: db.id, collection: "notes" }),
+      });
+      expect(queryRes.status).toBe(200);
+      const queried = (await queryRes.json()) as { records: Array<{ data: { body: string } }> };
+      expect(queried.records[0]?.data.body).toBe("12-char token works!");
     } finally {
       restore();
     }
