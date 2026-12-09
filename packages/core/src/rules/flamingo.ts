@@ -114,12 +114,16 @@ export function authToRulesValue(auth: AuthContext): RulesValue {
           kind: auth.agent.kind,
         }
       : null;
+  const isOwner = isDatabaseOwner(auth);
   const flamingo = RulesMap.of({
     principal_type: auth.principalType,
     org_id: auth.orgId,
     org_member: auth.member !== null,
     roles: getEffectiveRoles(auth),
-    is_owner: isDatabaseOwner(auth),
+    is_owner: isOwner,
+    // Deprecated (undocumented): `is_owner`'s earlier name, kept for rules written before it,
+    // released extensions included.
+    is_developer: isOwner,
     extension: auth.extensionId ?? null,
     display_name: claimName,
     agent: auth.agent

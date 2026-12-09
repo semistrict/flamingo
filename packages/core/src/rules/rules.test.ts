@@ -869,6 +869,25 @@ describe("default rules", () => {
     }
   });
 
+  it("tells rules whether the caller acts as the owner, also under the deprecated is_developer", () => {
+    // Extension rules judge even owners (no bypass), so the claim itself decides here.
+    const compiled = compileRules(`
+      match /notes/{id} {
+        allow create: if request.auth.token.flamingo.is_owner == true;
+        allow update: if request.auth.token.flamingo.is_developer == true;
+      }
+    `);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    const strict = new DatabaseRules(compiled.rules, { get: () => null }, { bypassOwners: false });
+    const owner: AuthContext = { ...member("usr_owner"), dbRoles: ["owner"] };
+    const editor: AuthContext = { ...member("usr_ed"), dbRoles: ["editor"] };
+    for (const method of ["create", "update"] as const) {
+      const input = { method, path: "notes/n1", resource: null, requestData: {} };
+      expect(strict.authorize({ ...input, auth: owner }).allowed).toBe(true);
+      expect(strict.authorize({ ...input, auth: editor }).allowed).toBe(false);
+    }
+  });
+
   it("lets the database owner write everything by bypassing rules", () => {
     const owner: AuthContext = { ...member("usr_owner"), dbRoles: ["owner"] };
     expect(rules.authorize({ method: "create", path: "tasks/t1", auth: owner, resource: null, requestData: {} })).toEqual({
