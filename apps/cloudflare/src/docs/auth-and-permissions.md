@@ -12,7 +12,7 @@ Every request must come from a signed-in member of the database's organization, 
 
 Unauthenticated callers and users outside the organization are always rejected before Security Rules run — nothing in a database (documents, hosted sites, realtime streams, or outside APIs) can be made accessible without a signed-in member of the organization.
 
-Callers may hold **organization roles** and **database-scoped roles** (`owner`, `developer`, or custom roles like `editor`, `moderator`, `viewer`). Whoever creates a database automatically receives `["owner", "developer"]`.
+Callers may hold **organization roles** and **database-scoped roles** (`owner`, or custom roles like `editor`, `moderator`, `viewer`). Whoever creates a database automatically becomes its `owner`; organization `admin`s act as owners of every database in their organization.
 
 ### Agent Sessions (`ses_...`)
 
@@ -27,7 +27,7 @@ Every new database starts with these rules:
 ```rules
 // Every member of this database's organization can read every document,
 // including the hosted site under /flamingo:pages.
-// Writes need no rule: the database owner and developers bypass Security Rules,
+// Writes need no rule: the database's owners bypass Security Rules,
 // and everyone else is denied.
 match /{document=**} {
   allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
@@ -37,7 +37,7 @@ match /{document=**} {
 These are good defaults for most apps:
 
 - **Everyone in your organization can read everything** — every collection at any depth, plus the hosted site (`flamingo:pages`). Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
-- **Only the database owner can write**, along with anyone they make a `developer`, organization admins, and `service` principals. They skip rules entirely (trusted server access), so writes need no rule — and everyone else's writes are denied until you add a rule for them. [Stored bindings](code.md) skip rules too: they are server code the owner and developers installed, and rules govern direct access from outside.
+- **Only the database's owners can write**, along with organization admins and `service` principals. They skip rules entirely (trusted server access), so writes need no rule — and everyone else's writes are denied until you add a rule for them. [Stored bindings](code.md) skip rules too: they are server code the owners installed, and rules govern direct access from outside.
 
 ---
 
@@ -77,7 +77,7 @@ A query is checked as a whole — including collection-group queries, subtree (`
 | `request.auth.token.flamingo.principal_type` | `'user'`, `'agent'`, or `'service'` |
 | `request.auth.token.flamingo.org_member` | `true` when the caller belongs to the database's organization (`org_id`) |
 | `request.auth.token.flamingo.roles` | The caller's organization and database roles, e.g. `['editor']` |
-| `request.auth.token.flamingo.is_developer` | `true` when the caller holds `owner`, `developer`, `admin`, or `service` privileges |
+| `request.auth.token.flamingo.is_owner` | `true` when the caller acts as the database's owner: an `owner`, an organization `admin`, or a `service` principal |
 | `request.auth.token.flamingo.display_name` | Caller's verified display name (`claims.name`, `preferred_username`, or `email`), or `null` |
 | `request.auth.token.flamingo.agent` | `null`, or `{ id, kind, scopes, name, handle, named }` for headless `agent` principals |
 | `request.auth.token.flamingo.actor_agent` | `null` for direct human actions, or `{ id, name, handle, kind, named }` when acting through a coding/MCP agent (`--agent` / `X-Flamingo-Agent-Name`) or headless agent |

@@ -30,7 +30,7 @@ import {
   listEffectiveExtensions,
   parseFeaturedExtensions,
 } from "@/extensions.ts";
-import { assertDatabaseDeveloper, setDatabaseTemplate } from "@/templates.ts";
+import { assertDatabaseOwner, setDatabaseTemplate } from "@/templates.ts";
 import { toPublicSessionUser, type PublicSessionUser } from "./console-fns.ts";
 import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession } from "./session.server.ts";
@@ -57,7 +57,7 @@ export interface InspectorOverviewDto {
     hasSite: boolean;
     siteRoute: string | null;
   };
-  isDeveloper: boolean;
+  isOwner: boolean;
   extensions: InstalledExtensionRecord[];
   featuredExtensions: FeaturedExtensionEntry[];
   agents: DatabaseAgentInfo[];
@@ -76,9 +76,9 @@ export interface InspectorOverviewDto {
     tabs: number;
     joinedAt: number;
   }>;
-  /** Active rules (developers only): source text, JSON AST, and index settings. */
+  /** Active rules (owners only): source text, JSON AST, and index settings. */
   rules?: ActiveRulesBundle;
-  /** Template settings (developers only); `null` when the database is not a template. */
+  /** Template settings (owners only); `null` when the database is not a template. */
   template?: DatabaseTemplateInfo | null;
   roles?: Array<{
     principalId: string;
@@ -199,7 +199,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
       const rawOverview = (await dbStub.inspectOverview(
         auth,
       )) as unknown as DatabaseInspectorOverview;
-      const template = rawOverview.isDeveloper
+      const template = rawOverview.isOwner
         ? ((await env.ORG_DO.getByName(doNames.org(auth.orgId)).getDatabaseTemplate(
             data.databaseId,
           )) as DatabaseTemplateInfo | null)
@@ -239,7 +239,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
         session: toPublicSessionUser(session),
         overview: {
           database: rawOverview.database,
-          isDeveloper: rawOverview.isDeveloper,
+          isOwner: rawOverview.isOwner,
           extensions,
           featuredExtensions,
           agents: rawOverview.agents ?? [],
@@ -426,7 +426,7 @@ export const saveInspectorTemplate = createServerFn({ method: "POST" })
         if (!auth) {
           return { ok: false, error: "Sign in with Bouncer to share this database as a template." };
         }
-        await assertDatabaseDeveloper(env, auth, data.databaseId);
+        await assertDatabaseOwner(env, auth, data.databaseId);
         const template = await setDatabaseTemplate(
           env,
           auth.orgId,

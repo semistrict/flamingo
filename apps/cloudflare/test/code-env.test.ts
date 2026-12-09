@@ -132,7 +132,7 @@ describe("env for pages and clients: CALLER, DB as the caller, and stored bindin
     });
     member.close();
 
-    // Owners and developers bypass `allow invoke`, as they do every rule.
+    // Owners bypass `allow invoke`, as they do every rule.
     const owner = await clientOf(new DatabaseCapability(env, t.owner, t.databaseId, ORIGIN)).client.env<{ ADMIN: any }>();
     expect(Object.keys(owner)).toEqual(["CALLER", "DB", "ADMIN", "POLLS"]);
     expect(await owner.ADMIN.wipe()).toBe("wiped");

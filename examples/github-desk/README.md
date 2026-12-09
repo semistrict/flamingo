@@ -19,5 +19,5 @@ Install the API (an owner; or MCP `apis_manage({ action: "install" })`), with a 
 }
 ```
 
-Only database owners and developers can call it until the rules allow others
+Only database owners can call it until the rules allow others
 (`match /flamingo:apis/{api} { allow invoke: if ...; }`).

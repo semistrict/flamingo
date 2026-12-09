@@ -123,7 +123,7 @@ export interface ApiOAuthStart {
 /**
  * What credentials of an API are bound to: where they may be sent (hosts) and, for OAuth, which
  * client and endpoints issued them. Changing it invalidates stored secrets and connections, so a
- * developer editing an API cannot redirect credentials (theirs or viewers') to a new destination.
+ * owner editing an API cannot redirect credentials (theirs or viewers') to a new destination.
  */
 export function apiBinding(api: PageApi): string {
   const auth = api.auth;

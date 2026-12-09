@@ -32,17 +32,27 @@ import { RulesEvalError, RulesMap, RulesTimestamp, fromJson, type RulesPath, typ
 /**
  * Binds the generic rules engine to Flamingo: `AuthContext` → `request.auth`,
  * `RecordEnvelope` → `resource`, database lookups for `get()`/`exists()`,
- * the owner/developer bypass, and "rules are not filters" query semantics.
+ * the owner bypass, and "rules are not filters" query semantics.
  */
 
-const PRIVILEGED_ROLES = new Set(["admin", "owner", "developer"]);
+/**
+ * Roles that act as the database's owner: its `owner`s, and the organization's `admin`s, who own
+ * every database in it.
+ */
+const OWNER_ROLES = new Set(["admin", "owner"]);
+
+/** Whether any of `roles` acts as the database's owner. */
+export function holdsOwnerRole(roles: Iterable<string>): boolean {
+  for (const role of roles) if (OWNER_ROLES.has(role)) return true;
+  return false;
+}
 
 export function getEffectiveRoles(auth: AuthContext): string[] {
   const combined = auth.roleSimulation
     ? [...new Set(auth.roleSimulation.roles)]
     : [...new Set([...(auth.member?.roles ?? []), ...(auth.dbRoles ?? [])])];
   if (!auth.enforceRules) return combined;
-  const filtered = combined.filter((r) => !PRIVILEGED_ROLES.has(r));
+  const filtered = combined.filter((r) => !OWNER_ROLES.has(r));
   return filtered.length > 0 ? filtered : ["member"];
 }
 
@@ -57,17 +67,17 @@ export function isAuthenticatedOrgMember(auth: AuthContext): boolean {
 }
 
 /**
- * Database owners/developers/admins, service principals and stored bindings bypass rules (trusted
- * server access). A binding is server code the database's developers installed, like a service
- * key: Security Rules govern direct access from outside, never what a binding does for its caller.
+ * Whether the caller acts as the database's owner, and so bypasses Security Rules (trusted server
+ * access): its owners, organization admins, service principals and stored bindings. A binding is
+ * server code the database's owners installed, like a service key: Security Rules govern direct
+ * access from outside, never what a binding does for its caller.
  */
-export function isDatabaseDeveloper(auth: AuthContext): boolean {
+export function isDatabaseOwner(auth: AuthContext): boolean {
   if (!isAuthenticatedOrgMember(auth)) return false;
   if (auth.bindingId) return true;
   if (auth.enforceRules) return false;
   if (!auth.roleSimulation && auth.principalType === "service") return true;
-  const roles = new Set(getEffectiveRoles(auth));
-  return roles.has("admin") || roles.has("owner") || roles.has("developer");
+  return holdsOwnerRole(getEffectiveRoles(auth));
 }
 
 /** The caller's display name from its verified claims (`name`, `preferred_username` or `email`), or `null`. */
@@ -104,12 +114,16 @@ export function authToRulesValue(auth: AuthContext): RulesValue {
           kind: auth.agent.kind,
         }
       : null;
+  const isOwner = isDatabaseOwner(auth);
   const flamingo = RulesMap.of({
     principal_type: auth.principalType,
     org_id: auth.orgId,
     org_member: auth.member !== null,
     roles: getEffectiveRoles(auth),
-    is_developer: isDatabaseDeveloper(auth),
+    is_owner: isOwner,
+    // Deprecated (undocumented): `is_owner`'s earlier name, kept for rules written before it,
+    // released extensions included.
+    is_developer: isOwner,
     extension: auth.extensionId ?? null,
     display_name: claimName,
     agent: auth.agent
@@ -200,7 +214,7 @@ export interface AuthorizeInput {
 
 export interface AuthorizeResult {
   allowed: boolean;
-  bypass: "developer" | null;
+  bypass: "owner" | null;
   evaluations: AllowEvaluation[];
 }
 
@@ -208,20 +222,20 @@ export interface AuthorizeResult {
 export class DatabaseRules {
   readonly compiled: CompiledRules;
   private readonly documents: DocumentSource;
-  private readonly bypassDeveloper: boolean;
+  private readonly bypassOwners: boolean;
 
-  constructor(compiled: CompiledRules, documents: DocumentSource, opts?: { bypassDeveloper?: boolean }) {
+  constructor(compiled: CompiledRules, documents: DocumentSource, opts?: { bypassOwners?: boolean }) {
     this.compiled = compiled;
     this.documents = documents;
-    this.bypassDeveloper = opts?.bypassDeveloper ?? true;
+    this.bypassOwners = opts?.bypassOwners ?? true;
   }
 
   authorize(input: AuthorizeInput): AuthorizeResult {
     if (!isAuthenticatedOrgMember(input.auth)) {
       return { allowed: false, bypass: null, evaluations: [] };
     }
-    if (this.bypassDeveloper && isDatabaseDeveloper(input.auth)) {
-      return { allowed: true, bypass: "developer", evaluations: [] };
+    if (this.bypassOwners && isDatabaseOwner(input.auth)) {
+      return { allowed: true, bypass: "owner", evaluations: [] };
     }
     const decision = this.evaluate(input);
     return { allowed: decision.allowed, bypass: null, evaluations: decision.evaluations };
@@ -253,7 +267,7 @@ export class DatabaseRules {
     if (!isAuthenticatedOrgMember(input.auth)) {
       throw ruleDenied({ method: "list", path: input.scope, auth: input.auth }, []);
     }
-    if (this.bypassDeveloper && isDatabaseDeveloper(input.auth)) return;
+    if (this.bypassOwners && isDatabaseOwner(input.auth)) return;
     // Denials name the queried collection, never the offending document: its ID may be private.
     const denied = (path: string, evaluations: AllowEvaluation[], hint?: string) =>
       ruleDenied(

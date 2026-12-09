@@ -141,7 +141,7 @@ import {
   generateEd25519Keypair,
   getAssetIdAtField,
   isAuthenticatedOrgMember,
-  isDatabaseDeveloper,
+  isDatabaseOwner,
   isEditableTextMime,
   isHtmlPage,
   lintPageHtml,
@@ -230,8 +230,8 @@ export interface SecretRequestInfo {
 
 const SECRET_REQUEST_TTL_MS = 60 * 60 * 1000;
 
-/** Built-in collections only owners and developers write or delete (what each holds, for messages). */
-const DEVELOPER_MANAGED_COLLECTIONS: ReadonlyMap<string, string> = new Map([
+/** Built-in collections only owners write or delete (what each holds, for messages). */
+const OWNER_MANAGED_COLLECTIONS: ReadonlyMap<string, string> = new Map([
   [RESERVED_APIS_COLLECTION, "outside APIs"],
   [RESERVED_BINDINGS_COLLECTION, "bindings"],
 ]);
@@ -366,7 +366,7 @@ export interface DatabaseInspectorOverview {
     hasSite: boolean;
     siteRoute: string | null;
   };
-  isDeveloper: boolean;
+  isOwner: boolean;
   agents: DatabaseAgentInfo[];
   totalRecords: number;
   collections: Array<{
@@ -840,6 +840,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.ctx.storage.sql.exec(UPLOAD_TABLES_SQL);
       // The org this database belongs to was first stored as `tenant_id`.
       this.ctx.storage.sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
+      this.retireDeveloperRoleSync();
 
       // Opt-in FTS5 full-text index table
       try {
@@ -872,6 +873,23 @@ export class DatabaseDO extends FlamingoDurableObject {
    * so every stored hash is forgotten once (a computed one is computed again with the file's next
    * version). Schema setup: runs in the constructor.
    */
+  /**
+   * `owner` is the one database role that manages a database. Earlier versions also had
+   * `developer`, which granted exactly the same and came with it: whoever holds it holds `owner`
+   * instead. Runs at schema setup, and after a checkpoint restore brings older rows back.
+   */
+  private retireDeveloperRoleSync(): void {
+    this.ctx.storage.sql.exec(`
+      UPDATE _db_roles SET roles_json = (
+        SELECT json_group_array(role) FROM (
+          SELECT DISTINCT CASE value WHEN 'developer' THEN 'owner' ELSE value END AS role
+          FROM json_each(_db_roles.roles_json)
+        )
+      )
+      WHERE EXISTS (SELECT 1 FROM json_each(_db_roles.roles_json) WHERE value = 'developer')
+    `);
+  }
+
   private forgetDeclaredHashesSync(): void {
     if (this.getMetaValue(ASSET_HASHES_COMPUTED_META) !== null) return;
     this.ctx.storage.sql.exec("DROP INDEX IF EXISTS idx_assets_sha");
@@ -988,7 +1006,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   /**
-   * Re-resolve an AgentSession binding against `_sessions`: owners, developers and admins keep any
+   * Re-resolve an AgentSession binding against `_sessions`: owners and org admins keep any
    * existing session; everyone else only an active one they are still the agent or a participant
    * of, so rules reading `request.auth.token.flamingo.session` stop admitting removed participants.
    */
@@ -997,7 +1015,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const live = this.getSessionSync(auth.session.id);
     if (!live) return null;
     const member = auth.uid !== null && (auth.uid === live.agentId || live.participants.includes(auth.uid));
-    if (!isDatabaseDeveloper(auth) && !(member && live.status === "active")) return null;
+    if (!isDatabaseOwner(auth) && !(member && live.status === "active")) return null;
     return { id: live.id, agentId: live.agentId, participants: live.participants, status: live.status };
   }
 
@@ -1040,7 +1058,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         this.ctx.storage.sql.exec(
           "INSERT OR REPLACE INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)",
           input.ownerId,
-          JSON.stringify(["owner", "developer"]),
+          JSON.stringify(["owner"]),
           now,
         );
       }
@@ -1223,7 +1241,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     record: InstalledExtensionRecord,
   ): Promise<InstalledExtensionRecord> {
     this.assertOrg(auth);
-    this.assertDeveloper(auth, "install database extensions");
+    this.assertOwner(auth, "install database extensions");
     const normalized: InstalledExtensionRecord = { ...record, scope: "database" };
     if (normalized.rules) {
       compileExtensionRules(normalized.id, normalized.rules);
@@ -1258,7 +1276,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     extensionId: string,
   ): Promise<{ removed: boolean; extensionId: string }> {
     this.assertOrg(auth);
-    this.assertDeveloper(auth, "remove database extensions");
+    this.assertOwner(auth, "remove database extensions");
     const existing = this.ctx.storage.sql
       .exec<{ extension_id: string }>(
         "SELECT extension_id FROM _db_extensions WHERE extension_id = ?",
@@ -1343,7 +1361,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (!ext) {
       // Uninstalled extension namespace: deny all access.
       const empty = compileExtensionRules(extId, "").compiled;
-      return new DatabaseRules(empty, { get: (p) => this.getRecordSync(p) }, { bypassDeveloper: false });
+      return new DatabaseRules(empty, { get: (p) => this.getRecordSync(p) }, { bypassOwners: false });
     }
     if (!ext.rules) {
       // Installed extension without custom rules.flg: fall back to DB rules.
@@ -1354,12 +1372,12 @@ export class DatabaseDO extends FlamingoDurableObject {
       return new DatabaseRules(
         cached.compiled,
         { get: (p) => this.getRecordSync(p) },
-        { bypassDeveloper: false },
+        { bypassOwners: false },
       );
     }
     const compiled = compileExtensionRules(extId, ext.rules).compiled;
     this.cachedExtensionRules.set(extId, { sha256: ext.sha256, compiled });
-    return new DatabaseRules(compiled, { get: (p) => this.getRecordSync(p) }, { bypassDeveloper: false });
+    return new DatabaseRules(compiled, { get: (p) => this.getRecordSync(p) }, { bypassOwners: false });
   }
 
   async getSiteContext(auth: AuthContext): Promise<{
@@ -1371,13 +1389,11 @@ export class DatabaseDO extends FlamingoDurableObject {
       isOwner: boolean;
     };
   }> {
-    const meta = this.assertOrg(auth);
+    this.assertOrg(auth);
     const agents = this.listAgentsSync();
     const hydrated = this.hydrateAuth(auth);
     const displayName = resolveCallerDisplayName(hydrated);
-    const isOwner =
-      isDatabaseDeveloper(hydrated) ||
-      (!hydrated.roleSimulation && !hydrated.enforceRules && Boolean(meta.ownerId) && hydrated.uid === meta.ownerId);
+    const isOwner = isDatabaseOwner(hydrated);
     return {
       agents,
       currentUser: {
@@ -1393,11 +1409,9 @@ export class DatabaseDO extends FlamingoDurableObject {
    * Generic `{ "$actor": "caller" }` inline marker resolution (works in any collection or extension).
    * Stamps a verified caller snapshot `{ id, name, handle, type, isOwner, agentName?, agentHandle? }`.
    */
-  private buildCallerActorStamp(meta: DbMeta, hydrated: AuthContext): Record<string, unknown> {
+  private buildCallerActorStamp(hydrated: AuthContext): Record<string, unknown> {
     const displayName = resolveCallerDisplayName(hydrated) ?? hydrated.uid ?? "Member";
-    const isOwner =
-      isDatabaseDeveloper(hydrated) ||
-      (!hydrated.roleSimulation && !hydrated.enforceRules && Boolean(meta.ownerId) && hydrated.uid === meta.ownerId);
+    const isOwner = isDatabaseOwner(hydrated);
     const resolvedAgentName =
       hydrated.actorAgent?.name ||
       hydrated.agent?.name ||
@@ -1420,12 +1434,11 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   private resolveInlineActorMarkers(
-    meta: DbMeta,
     hydrated: AuthContext,
     data: Record<string, unknown>,
   ): Record<string, unknown> {
     let stamp: Record<string, unknown> | null = null;
-    const getStamp = () => (stamp ??= this.buildCallerActorStamp(meta, hydrated));
+    const getStamp = () => (stamp ??= this.buildCallerActorStamp(hydrated));
     const walk = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(walk);
       if (value && typeof value === "object") {
@@ -1533,14 +1546,20 @@ export class DatabaseDO extends FlamingoDurableObject {
   ): Promise<{ principalId: string; roles: string[] }> {
     this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
-    if (!isDatabaseDeveloper(hydrated)) {
+    if (!isDatabaseOwner(hydrated)) {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
-        "Only a database owner/developer can assign database roles.",
-        { details: { requiredRole: "developer" } },
+        "Only a database owner can assign database roles.",
+        { details: { requiredRole: "owner" } },
       );
     }
     const cleanRoles = [...new Set(roles.map((r) => r.trim()).filter(Boolean))];
+    if (cleanRoles.includes("developer")) {
+      throw new FlamingoError("INVALID_QUERY", "There is no 'developer' role: owners manage a database.", {
+        details: { principalId, roles: cleanRoles },
+        hint: "Grant 'owner' to let them manage this database, or a role of your own (such as 'editor') that your Security Rules check.",
+      });
+    }
     const now = new Date().toISOString();
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
@@ -1567,10 +1586,10 @@ export class DatabaseDO extends FlamingoDurableObject {
   ): Promise<Array<{ principalId: string; roles: string[] }>> {
     this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
-    if (!isDatabaseDeveloper(hydrated)) {
+    if (!isDatabaseOwner(hydrated)) {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
-        "Only a database owner/developer can list database roles.",
+        "Only a database owner can list database roles.",
       );
     }
     return this.ctx.storage.sql
@@ -1723,33 +1742,33 @@ export class DatabaseDO extends FlamingoDurableObject {
     };
   }
 
-  /** Only owners and developers remove outside APIs and bindings (other built-in documents follow Security Rules). */
+  /** Only owners remove outside APIs and bindings (other built-in documents follow Security Rules). */
   private assertReservedDeleteAllowed(hydrated: AuthContext, collectionPath: string): void {
-    const what = DEVELOPER_MANAGED_COLLECTIONS.get(collectionPath);
-    if (what) this.assertDeveloper(hydrated, `remove ${what} (${collectionPath})`);
+    const what = OWNER_MANAGED_COLLECTIONS.get(collectionPath);
+    if (what) this.assertOwner(hydrated, `remove ${what} (${collectionPath})`);
   }
 
-  private assertDeveloper(auth: AuthContext, action: string): AuthContext {
+  private assertOwner(auth: AuthContext, action: string): AuthContext {
     const hydrated = this.hydrateAuth(auth);
-    if (!isDatabaseDeveloper(hydrated)) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", `Only a database owner/developer can ${action}.`);
+    if (!isDatabaseOwner(hydrated)) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", `Only a database owner can ${action}.`);
     }
     return hydrated;
   }
 
   /* ----------------------------- Logs ----------------------------- */
 
-  /** This database's log, newest first (owners and developers: it shows every caller's failures). */
+  /** This database's log, newest first (owners only: it shows every caller's failures). */
   async queryLogs(auth: AuthContext, input: LogsQueryInput): Promise<LogsQueryResponse> {
     this.assertOrg(auth);
-    this.assertDeveloper(auth, "read this database's logs");
+    this.assertOwner(auth, "read this database's logs");
     return this.logs.query(input);
   }
 
   /** Follow this database's log: entries after `afterSeq`, waiting up to `timeoutMs` for one. */
   async watchLogs(auth: AuthContext, input: LogsWatchInput): Promise<LogsWatchResponse> {
     this.assertOrg(auth);
-    this.assertDeveloper(auth, "read this database's logs");
+    this.assertOwner(auth, "read this database's logs");
     return this.logs.watch(input);
   }
 
@@ -1851,14 +1870,14 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /**
    * Manifest for cloning this database into `clone` in the same organization. Cloning copies
-   * everything, so the caller must be this database's owner/developer; it is audited here.
+   * everything, so the caller must be this database's owner; it is audited here.
    */
   async exportCloneManifest(
     auth: AuthContext,
     clone: { databaseId: string; name: string },
   ): Promise<DatabaseCopyManifest> {
     const meta = this.assertOrg(auth);
-    const hydrated = this.assertDeveloper(auth, "clone this database");
+    const hydrated = this.assertOwner(auth, "clone this database");
     this.recordAuditSync({
       action: "database.clone",
       resourceType: "database",
@@ -1898,7 +1917,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * (so documents are indexed under its field settings) and extensions, then read the source page
    * by page, copying each page's files in R2 and writing its documents through the normal write
    * path (indexes, refs, search, provenance, quotas). The caller must be this database's
-   * owner/developer, and the database opens only once the copy holding `importToken` completes.
+   * owner, and the database opens only once the copy holding `importToken` completes.
    */
   async importCopy(
     auth: AuthContext,
@@ -1928,7 +1947,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   private async copyFrom(auth: AuthContext, manifest: DatabaseCopyManifest): Promise<DatabaseCopyResult> {
     const meta = this.assertOrg(auth);
-    this.assertDeveloper(auth, "fill this database with a copy");
+    this.assertOwner(auth, "fill this database with a copy");
     if (this.records.countSync() > 0) {
       throw new FlamingoError("INVALID_QUERY", "Only an empty database can be filled with a copy.");
     }
@@ -2127,7 +2146,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async rulesApply(auth: AuthContext, bundle: unknown, opts?: { idempotencyKey?: string }): Promise<RulesApplyResult> {
     this.assertOrg(auth);
-    this.assertDeveloper(auth, "modify database rules");
+    this.assertOwner(auth, "modify database rules");
     return this.installRules(auth, this.prepareRulesOrThrow(bundle), opts);
   }
 
@@ -2145,7 +2164,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /**
    * Make `prepared` the active rules, then start re-indexing for its field settings. The caller
-   * has checked that `auth` is a developer of this database.
+   * has checked that `auth` is an owner of this database.
    */
   private async installRules(
     auth: AuthContext,
@@ -2247,7 +2266,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const meta = this.assertOrg(auth);
     // Simulations read real documents through get()/exists() for any caller identity, with any
     // draft rules: only those who can already read everything may run them.
-    this.assertDeveloper(auth, "simulate Security Rules");
+    this.assertOwner(auth, "simulate Security Rules");
     const parsed = RulesTestInputSchema.safeParse(rawInput);
     if (!parsed.success) {
       throw new FlamingoError(
@@ -2341,7 +2360,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   async inspectOverview(auth: AuthContext): Promise<DatabaseInspectorOverview> {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
-    const isDev = isDatabaseDeveloper(hydrated);
+    const isOwner = isDatabaseOwner(hydrated);
 
     const collectionRows = this.ctx.storage.sql
       .exec<{ collection_path: string; cnt: number; last_updated: string }>(
@@ -2398,14 +2417,14 @@ export class DatabaseDO extends FlamingoDurableObject {
         hasSite: siteSummary.hasSite,
         siteRoute: siteSummary.siteRoute,
       },
-      isDeveloper: isDev,
+      isOwner,
       agents: this.listAgentsSync(),
       totalRecords,
       collections,
       activePresence,
     };
 
-    if (!isDev) {
+    if (!isOwner) {
       return base;
     }
 
@@ -2641,13 +2660,13 @@ export class DatabaseDO extends FlamingoDurableObject {
           claims: {},
           scopes: raw.scopes,
         };
-        if (!isDatabaseDeveloper(actorAuth)) {
+        if (!isDatabaseOwner(actorAuth)) {
           return {
             ok: false,
             error: new FlamingoError(
               "FORBIDDEN_SCOPE",
-              "Role simulation requires the 'owner' or 'developer' role on this database.",
-              { details: { databaseId, requiredRoles: ["owner", "developer"] } },
+              "Role simulation requires the 'owner' role on this database.",
+              { details: { databaseId, requiredRole: "owner" } },
             ),
           };
         }
@@ -3757,7 +3776,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /**
    * Per-write processing shared by creates and updates, done before the write transaction:
-   * `flamingo:apis` and `flamingo:bindings` documents need a developer and a valid definition (a
+   * `flamingo:apis` and `flamingo:bindings` documents need an owner and a valid definition (a
    * binding's module must load and export a class with methods), and `$secret` plaintexts are
    * replaced by markers and encrypted.
    */
@@ -3771,7 +3790,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   ): Promise<PreparedDocumentWrite> {
     let rebindsApi = false;
     if (collectionPath === RESERVED_APIS_COLLECTION) {
-      this.assertDeveloper(hydrated, `install outside APIs (${RESERVED_APIS_COLLECTION})`);
+      this.assertOwner(hydrated, `install outside APIs (${RESERVED_APIS_COLLECTION})`);
       const api = parsePageApi(data);
       rebindsApi = existing !== null && apiBinding(parsePageApi(existing.data)) !== apiBinding(api);
       if (rebindsApi && collectSecretRefs(data).size > 0) {
@@ -3782,7 +3801,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       }
     }
     if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
-      this.assertDeveloper(hydrated, `install bindings (${RESERVED_BINDINGS_COLLECTION})`);
+      this.assertOwner(hydrated, `install bindings (${RESERVED_BINDINGS_COLLECTION})`);
       await this.assertBindingLoads(parseDocumentPath(docPath).id, data);
     }
     if (isReservedPath(collectionPath)) {
@@ -4046,7 +4065,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     await this.ensureQuota(meta, 1);
 
     const nowIso = new Date().toISOString();
-    const withActors = this.resolveInlineActorMarkers(meta, hydrated, rawData);
+    const withActors = this.resolveInlineActorMarkers(hydrated, rawData);
     const withTimestamps = resolveInlineServerTimestamps(withActors, nowIso);
     const withDbRefs = await this.resolveDbRefsForWrite(meta, withTimestamps, nowIso, opts?._copy ? rawData : undefined);
     const withSecretsData = await processIdentityFieldsForWrite(withDbRefs, {
@@ -4193,7 +4212,6 @@ export class DatabaseDO extends FlamingoDurableObject {
 
     const nowIso = new Date().toISOString();
     const previewPatched = this.resolveInlineActorMarkers(
-      meta,
       hydrated,
       applyAtomicPatch(existingBefore.data, patch, nowIso),
     );
@@ -4909,7 +4927,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           );
         }
 
-        const withActors = this.resolveInlineActorMarkers(meta, hydrated, opItem.data);
+        const withActors = this.resolveInlineActorMarkers(hydrated, opItem.data);
         const withTimestamps = resolveInlineServerTimestamps(withActors, nowIso);
         const withDbRefs = await this.resolveDbRefsForWrite(meta, withTimestamps, nowIso);
         const withSecretsData = await processIdentityFieldsForWrite(withDbRefs, {
@@ -4975,7 +4993,6 @@ export class DatabaseDO extends FlamingoDurableObject {
         }
 
         const previewPatched = this.resolveInlineActorMarkers(
-          meta,
           hydrated,
           applyAtomicPatch(existingBefore.data, opItem.data, nowIso),
         );
@@ -5595,10 +5612,10 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (principal === null) {
       throw new FlamingoError("UNAUTHENTICATED", `Sign in to connect outside API '${installed.id}'.`);
     }
-    if (manage && principal === INSTALLER_PRINCIPAL && !isDatabaseDeveloper(hydrated)) {
+    if (manage && principal === INSTALLER_PRINCIPAL && !isDatabaseOwner(hydrated)) {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
-        `Only a database owner/developer can connect or disconnect the shared account of outside API '${installed.id}'.`,
+        `Only a database owner can connect or disconnect the shared account of outside API '${installed.id}'.`,
       );
     }
     return principal;
@@ -5754,14 +5771,14 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /**
    * Ask a person to type a `$secret` value into a document field through a one-time page, so the
-   * value never passes through an agent. Developer-only; the document must exist.
+   * value never passes through an agent. Owners only; the document must exist.
    */
   async createSecretRequest(
     auth: AuthContext,
     input: { path: string; field: string; label?: string },
   ): Promise<SecretRequestInfo> {
     this.assertOrg(auth);
-    const hydrated = this.assertDeveloper(auth, "request secrets");
+    const hydrated = this.assertOwner(auth, "request secrets");
     const docPath = parseDocumentPath(input.path).documentPath;
     const record = this.getRecordSync(docPath);
     if (!record) {
@@ -5791,13 +5808,13 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async getSecretRequest(auth: AuthContext, id: string): Promise<SecretRequestInfo> {
     this.assertOrg(auth);
-    this.assertDeveloper(auth, "view secret requests");
+    this.assertOwner(auth, "view secret requests");
     return this.secretRequestSync(id);
   }
 
   async fulfillSecretRequest(auth: AuthContext, id: string, value: string): Promise<SecretRequestInfo> {
     this.assertOrg(auth);
-    this.assertDeveloper(auth, "set secrets");
+    this.assertOwner(auth, "set secrets");
     const request = this.secretRequestSync(id);
     if (request.fulfilledAt !== null) {
       throw new FlamingoError("INVALID_QUERY", "This secret request has already been used.");
@@ -6060,10 +6077,10 @@ export class DatabaseDO extends FlamingoDurableObject {
   async createCheckpoint(auth: AuthContext, label?: string): Promise<CheckpointRecord> {
     this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
-    if (!isDatabaseDeveloper(hydrated)) {
+    if (!isDatabaseOwner(hydrated)) {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
-        "Only a database owner/developer can create PITR checkpoints.",
+        "Only a database owner can create PITR checkpoints.",
       );
     }
     let bookmark: string;
@@ -6193,6 +6210,7 @@ export class DatabaseDO extends FlamingoDurableObject {
             rl.updated_at,
           );
         }
+        this.retireDeveloperRoleSync();
         // Checkpoints from before `$secret` fields have no credentials: restore none.
         this.ctx.storage.sql.exec("DELETE FROM _secrets");
         this.ctx.storage.sql.exec("DELETE FROM _api_connections");
@@ -6250,11 +6268,11 @@ export class DatabaseDO extends FlamingoDurableObject {
       .catch(() => {});
   }
 
-  /** `auth` as this database sees it, if it may roll the database back (an owner or developer). */
+  /** `auth` as this database sees it, if it may roll the database back (an owner). */
   private rollbackCallerSync(auth: AuthContext): AuthContext {
     const hydrated = this.hydrateAuth(auth);
-    if (!isDatabaseDeveloper(hydrated)) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", "Only a database owner/developer can rollback a database.");
+    if (!isDatabaseOwner(hydrated)) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "Only a database owner can rollback a database.");
     }
     return hydrated;
   }

@@ -173,7 +173,7 @@ await db.editAsset({
 
 ## Database Admin API
 
-Database `owner` and `developer` callers can manage Security Rules, roles, checkpoints, and audits via `db.admin()`:
+Database owners (and organization admins) can manage Security Rules, roles, checkpoints, and audits via `db.admin()`:
 
 ```ts
 const admin = db.admin();

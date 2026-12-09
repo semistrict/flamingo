@@ -74,7 +74,7 @@ export interface IdentityValue {
   actorId: string | null;
   actorType: PrincipalType;
   participants: string[]; // 0..N human usr_... IDs from the session
-  /** Present when minted under preview role simulation: names the real authorizing owner/developer UID. */
+  /** Present when minted under preview role simulation: names the real authorizing owner UID. */
   simulatedBy?: string;
   issuedAt: string;
 }
@@ -297,7 +297,7 @@ export interface AgentSessionRecord {
 }
 
 export interface AuthRoleSimulation {
-  /** Exact effective roles to test as (replaces org + database roles for Security Rules and developer checks). */
+  /** Exact effective roles to test as (replaces org + database roles for Security Rules and owner checks). */
   roles: string[];
   /** Optional simulated principal UID (defaults to the caller's own UID). */
   uid?: string;
@@ -317,7 +317,7 @@ export interface AuthContext {
   uid: string | null;
   issuer: string | null;
   member: MemberContext | null;
-  /** Database-scoped roles (e.g. 'owner', 'developer', 'editor', 'viewer') within the target DatabaseDO. */
+  /** Database-scoped roles (e.g. 'owner', 'editor', 'viewer') within the target DatabaseDO. */
   dbRoles: string[];
   agent: AgentContext | null;
   /** Optional active agent metadata (populated for both headless agents and interactive MCP coding agents). */
@@ -339,10 +339,10 @@ export interface AuthContext {
   temporary?: boolean;
   /** Unix timestamp in milliseconds when an unclaimed temporary account expires. */
   temporaryExpiresAt?: number | null;
-  /** When true ("View as member"), opt out of owner/developer/admin rule bypass for this request. */
+  /** When true ("View as member"), opt out of owner/admin rule bypass for this request. */
   enforceRules?: boolean;
   /**
-   * Server-verified preview/test role simulation minted only for a database owner or developer.
+   * Server-verified preview/test role simulation minted only for a database owner.
    * Replaces effective roles (and optionally UID/display name) for hosted-site preview and automation.
    */
   roleSimulation?: AuthRoleSimulation | null;
@@ -527,8 +527,8 @@ export type RulesTestInput = z.input<typeof RulesTestInputSchema>;
 
 export interface RulesTestResult {
   allowed: boolean;
-  /** Set when the caller bypasses rules (database owner/developer/admin or service principal). */
-  bypass: "developer" | null;
+  /** Set when the caller bypasses rules (database owner/admin or service principal). */
+  bypass: "owner" | null;
   evaluations: AllowEvaluation[];
   /** Compile errors when a draft `rules` source fails to compile. */
   diagnostics: RulesDiagnostic[];

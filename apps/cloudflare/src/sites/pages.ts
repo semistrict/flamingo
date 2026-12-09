@@ -18,7 +18,7 @@ import {
   type OrgThemeRecord,
   type PageThemeMode,
 } from "@flamingo/protocol";
-import { isDatabaseDeveloper } from "@flamingo/core";
+import { isDatabaseOwner } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import type { ResolvedSitePage } from "../dos/database-do.ts";
@@ -189,7 +189,7 @@ async function serveShell(
   ]);
   const resolvedTheme =
     themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
-  const viewerIsDeveloper = isDatabaseDeveloper({ ...auth, dbRoles: viewerDbRoles });
+  const viewerIsOwner = isDatabaseOwner({ ...auth, dbRoles: viewerDbRoles });
   const cachePartition = shellCachePartition(auth);
   const config: ShellConfig = {
     orgId: site.orgId,
@@ -197,8 +197,7 @@ async function serveShell(
     databaseName: page.databaseName,
     viewer: viewerOf(auth, viewerName),
     viewerHandle: siteCtx?.currentUser?.handle ?? null,
-    viewerIsOwner: Boolean(siteCtx?.currentUser?.isOwner),
-    viewerIsDeveloper,
+    viewerIsOwner,
     chrome: !page.hideChrome && !previewHideChrome,
     ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
     ...(mountedExtensions.length > 0 ? { extensions: mountedExtensions } : {}),

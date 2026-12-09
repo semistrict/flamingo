@@ -36,7 +36,7 @@ Flamingo avoids 1:1 REST wrapping. It exposes **21 cohesive, resource-oriented t
 | `records_query` | `readOnly` | Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree (`default limit: 25`, `max: 100`, optional `explain: true`). `data:read`. |
 | `records_watch` | `readOnly` | Long-poll a collection, collection-group (`collectionGroup: true`), or recursive subtree (`recursive: true`) for up to 30s (`timeoutMs`) with gapless `afterSeq` resume. `data:read`. |
 | `records_mutate` | `destructive: true, idempotent` | Single or atomic batch (`<= 100`) `create` / `update` / `delete` supporting `$inc`, `$addUnique`, `$remove`, `$asset`, `$ref`, `ifVersion`, and `idempotencyKey`. `data:write`. |
-| `logs_read` | `readOnly` | Owners/developers read (`mode: 'query'`, default, newest first) or long-poll (`mode: 'watch'`, oldest first, `afterSeq`, up to 30s) the database's log in `DatabaseDO` `_logs` (`page`, `request`, `api`, `code`; kept 7 days / 10,000 entries). `data:read`. |
+| `logs_read` | `readOnly` | Owners read (`mode: 'query'`, default, newest first) or long-poll (`mode: 'watch'`, oldest first, `afterSeq`, up to 30s) the database's log in `DatabaseDO` `_logs` (`page`, `request`, `api`, `code`; kept 7 days / 10,000 entries). `data:read`. |
 | `sessions_manage` | `destructive: false, idempotent` | Create, inspect, close, or add/remove human participants (`0..N`) on a first-class `AgentSession` (`ses_...`). `sessions:write`. |
 
 ### 4. Assets, Hosted Sites, Outside APIs, Extensions & Docs

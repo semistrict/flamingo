@@ -16,7 +16,7 @@ const TEST_AUTH: AuthContext = {
   uid: "usr_cli",
   issuer: null,
   member: { id: "mem_tnt_cli:usr_cli", roles: ["admin"], dbGrants: ["*"] },
-  dbRoles: ["owner", "developer"],
+  dbRoles: ["owner"],
   agent: null,
   session: null,
   claims: {},

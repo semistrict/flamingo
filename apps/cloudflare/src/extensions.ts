@@ -12,7 +12,7 @@ import {
 } from "@flamingo/protocol";
 import { compileExtensionRules, sha256Hex, unpackTarGz, type TarEntry } from "@flamingo/core";
 import type { Env } from "./env.ts";
-import { assertDatabaseDeveloper } from "./templates.ts";
+import { assertDatabaseOwner } from "./templates.ts";
 
 const dec = new TextDecoder();
 
@@ -255,7 +255,7 @@ export async function installExtensionFromTarball(
     if (!opts.databaseId) {
       throw new FlamingoError("INVALID_QUERY", "databaseId is required when installing a database extension.");
     }
-    await assertDatabaseDeveloper(env, auth, opts.databaseId);
+    await assertDatabaseOwner(env, auth, opts.databaseId);
   }
 
   const bundle = await validateExtensionTarball(opts.tarball, opts.expectedSha256);

@@ -223,7 +223,7 @@ export interface FlamingoBackend {
   bindingsList(auth: AuthContext, input: { databaseId: string }): Promise<{ bindings: InstalledBinding[] }>;
   /** One stored binding's document (as Security Rules let the caller read it). */
   bindingsGet(auth: AuthContext, input: { databaseId: string; name: string }): Promise<unknown>;
-  /** Install or replace a stored binding (owners and developers). */
+  /** Install or replace a stored binding (owners). */
   bindingsInstall(auth: AuthContext, input: { databaseId: string; name: string; binding: BindingDefinitionInput }): Promise<unknown>;
   bindingsRemove(auth: AuthContext, input: { databaseId: string; name: string }): Promise<unknown>;
   secretsRequest(

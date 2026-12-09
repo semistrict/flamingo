@@ -15,10 +15,11 @@ export interface ShellConfig {
   databaseName: string;
   viewer: SiteViewer;
   viewerHandle?: string | null;
-  /** Whether the viewer holds database owner/developer privileges. */
+  /**
+   * Whether the viewer acts as the database's owner (an owner or org admin): they bypass Security
+   * Rules, can toggle "View as member", and extensions see them as an owner.
+   */
   viewerIsOwner?: boolean;
-  /** Whether the viewer bypasses Security Rules (owner/developer/admin) and can toggle "View as member". */
-  viewerIsDeveloper?: boolean;
   /** Show the Flamingo top bar (database link, live presence). */
   chrome: boolean;
   /** Effective page theme appearance mode (`"system"` enables the viewer dark/light toggle). */

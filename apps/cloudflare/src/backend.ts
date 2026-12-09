@@ -19,7 +19,7 @@ import {
 import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
 import {
-  assertDatabaseDeveloper,
+  assertDatabaseOwner,
   createDatabase,
   listVisibleTemplates,
   setDatabaseTemplate,
@@ -130,7 +130,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     },
     templatesList: (auth) => listVisibleTemplates(env, auth.orgId),
     databaseTemplateSet: async (auth, input) => {
-      await assertDatabaseDeveloper(env, auth, input.databaseId);
+      await assertDatabaseOwner(env, auth, input.databaseId);
       return setDatabaseTemplate(
         env,
         auth.orgId,

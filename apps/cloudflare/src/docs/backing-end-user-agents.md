@@ -120,5 +120,5 @@ With `hideChrome: true`, Flamingo does **not** show its top bar — end users on
 When deploying an agent for end users:
 
 1. Register a dedicated runtime agent in the Flamingo Console with only the scopes it needs (e.g. `data:read`, `data:write`, `sessions:write` — omit `rules:write` and `db:delete` so the agent can never weaken its own guardrails!).
-2. Grant it a custom database role (like `agent_worker`) instead of `developer`, so your Security Rules apply to it strictly (owners and developers bypass rules).
+2. Grant it a custom database role (like `agent_worker`) instead of `owner`, so your Security Rules apply to it strictly (owners bypass rules).
 3. Run `rules_inspect(audit)` and `rules_inspect(test)` (simulating both an end user and the runtime agent) before launching.

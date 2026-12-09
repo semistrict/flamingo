@@ -1462,7 +1462,7 @@ export interface InitProjectResult {
 }
 
 const STARTER_RULES = `// Flamingo Security Rules
-// Every org member reads every document (including hosted pages); owners/developers write.
+// Every org member reads every document (including hosted pages); owners write.
 match /{document=**} {
   allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
 }

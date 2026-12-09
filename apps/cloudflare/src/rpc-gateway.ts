@@ -57,9 +57,9 @@ import {
   type PageLogInput,
   type UsageReport,
 } from "@flamingo/protocol";
-import { isDatabaseDeveloper } from "@flamingo/core";
+import { isDatabaseOwner } from "@flamingo/core";
 import {
-  assertDatabaseDeveloper,
+  assertDatabaseOwner,
   createDatabase,
   listVisibleTemplates,
   setDatabaseTemplate,
@@ -119,7 +119,7 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
   templateSet(template: DatabaseTemplateInput | null): Promise<DatabaseTemplateInfo | null> {
     return rpcGuard(async () => {
       // The capability outlives the role check that granted it: re-check before changing sharing.
-      await assertDatabaseDeveloper(this.env, this.auth, this.databaseId);
+      await assertDatabaseOwner(this.env, this.auth, this.databaseId);
       return setDatabaseTemplate(
         this.env,
         this.auth.orgId,
@@ -320,11 +320,11 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
     return rpcGuard(async () => {
       const dbRoles = this.auth.uid ? await this.stub().getPrincipalRoles(this.auth.uid) : [];
       const hydrated: AuthContext = { ...this.auth, dbRoles };
-      if (!isDatabaseDeveloper(hydrated)) {
+      if (!isDatabaseOwner(hydrated)) {
         throw new FlamingoError(
           "FORBIDDEN_SCOPE",
-          "Database admin capability requires the database-scoped 'owner' or 'developer' role.",
-          { details: { databaseId: this.databaseId, requiredRole: "developer" } },
+          "Database admin capability requires the database-scoped 'owner' role.",
+          { details: { databaseId: this.databaseId, requiredRole: "owner" } },
         );
       }
       return new DatabaseAdminCapability(this.#worker, hydrated, this.databaseId);

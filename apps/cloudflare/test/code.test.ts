@@ -20,12 +20,12 @@ const VOTES = `export default class Votes {
 }`;
 
 describe("code_execute and stored bindings (flamingo:bindings)", () => {
-  it("installs only valid bindings whose module loads as a class with methods, and only for owners and developers", async () => {
+  it("installs only valid bindings whose module loads as a class with methods, and only for owners", async () => {
     const t = await setup("install");
     const binding = { description: "Votes in polls.", source: VOTES };
     expect(await failure(t.backend.bindingsInstall(t.member, { databaseId: t.databaseId, name: "VOTES", binding }))).toMatchObject({
       code: "FORBIDDEN_SCOPE",
-      message: "Only a database owner/developer can install bindings (flamingo:bindings).",
+      message: "Only a database owner can install bindings (flamingo:bindings).",
     });
     const notClass = await failure(
       t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "VOTES", binding: { ...binding, source: "export default async () => 1;" } }),
