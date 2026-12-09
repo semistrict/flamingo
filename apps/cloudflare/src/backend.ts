@@ -213,12 +213,25 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     },
     assetsUpload: async (auth, input) => {
       const db = dbStub(auth, input.databaseId);
-      if (input.contentBase64) {
+      if (input.contentBase64 !== undefined && input.contentText !== undefined) {
+        throw new FlamingoError("INVALID_QUERY", "Pass only one of 'contentText' or 'contentBase64', not both.");
+      }
+      if (input.contentText !== undefined) {
+        const binary = new TextEncoder().encode(input.contentText);
+        if (binary.byteLength >= MAX_PROXY_ASSET_BYTES) {
+          throw new FlamingoError(
+            "ASSET_TOO_LARGE",
+            "Inline upload is limited to <1 MiB; omit contentText and pass sizeBytes to get an upload URL.",
+          );
+        }
+        return db.uploadSmallAsset(auth, { filename: input.filename, mimeType: input.mimeType, bytes: binary });
+      }
+      if (input.contentBase64 !== undefined) {
         const binary = Uint8Array.from(atob(input.contentBase64), (c) => c.charCodeAt(0));
         if (binary.byteLength >= MAX_PROXY_ASSET_BYTES) {
           throw new FlamingoError(
             "ASSET_TOO_LARGE",
-            "Inline MCP upload is limited to <1 MiB; omit contentBase64 and pass sizeBytes to get an upload URL.",
+            "Inline upload is limited to <1 MiB; omit contentBase64 and pass sizeBytes to get an upload URL.",
           );
         }
         return db.uploadSmallAsset(auth, { filename: input.filename, mimeType: input.mimeType, bytes: binary });
@@ -226,7 +239,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       if (!input.sizeBytes) {
         throw new FlamingoError(
           "INVALID_QUERY",
-          "Provide either contentBase64 (<1 MiB) or sizeBytes for an upload intent.",
+          "Provide contentText (<1 MiB), contentBase64 (<1 MiB), or sizeBytes for an upload intent.",
         );
       }
       return absolutizeAssetUrls(

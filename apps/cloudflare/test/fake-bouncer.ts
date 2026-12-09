@@ -1,4 +1,5 @@
 import { SELF } from "cloudflare:test";
+import { normalizeShortAccessToken } from "@bouncer/client";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import {
   createMlDsa65TestKey,
@@ -68,6 +69,8 @@ class FakeBouncer {
   private readonly opaqueTokens = new Map<string, Record<string, unknown>>();
   /** Every `/oauth/introspect` call: the token, the resource asked about, and the caller's bearer. */
   readonly introspections: Array<{ token: string; resource: string; bearer: string }> = [];
+  /** Every `/oauth/temporary` call: the parsed body, bearer, and forwarded client IP header. */
+  readonly temporaryRequests: Array<{ body: Record<string, unknown>; bearer: string; clientIp: string | null }> = [];
   private readonly apiHandlers = new Map<string, ApiHandler>();
 
   /** Clear recorded requests, token responses, and management API handlers. */
@@ -76,6 +79,7 @@ class FakeBouncer {
     this.apiCalls.length = 0;
     this.revokedTokens.length = 0;
     this.introspections.length = 0;
+    this.temporaryRequests.length = 0;
     this.userTokens = {};
     this.agentTokens = {};
     this.refuseRefresh = false;
@@ -113,6 +117,26 @@ class FakeBouncer {
       scope: "openid",
       actor_type: "user",
       role: "member",
+      iat: nowSec,
+      exp: nowSec + 3600,
+      ...claims,
+    });
+    return token;
+  }
+
+  /** Mint a 12-char Crockford Base32 short opaque access token carrying `claims`. */
+  issueShortAccessToken(claims: Record<string, unknown>): string {
+    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const bytes = crypto.getRandomValues(new Uint8Array(12));
+    const token = Array.from(bytes, (b) => alphabet[b & 31]!).join("");
+    const nowSec = Math.floor(Date.now() / 1000);
+    this.opaqueTokens.set(token, {
+      iss: BOUNCER_ISSUER,
+      aud: `${APP_ORIGIN}/mcp`,
+      scope: "org:read data:read data:write",
+      actor_type: "user",
+      role: "admin",
+      roles: ["admin"],
       iat: nowSec,
       exp: nowSec + 3600,
       ...claims,
@@ -219,6 +243,7 @@ class FakeBouncer {
       return new Response(null, { status: 200 });
     }
     if (url.pathname === "/oauth/introspect" && request.method === "POST") return this.introspect(request);
+    if (url.pathname === "/oauth/temporary" && request.method === "POST") return this.temporary(request);
     if (url.pathname.startsWith("/api/v1/")) return this.api(request, url);
     return oauthError("not_found", `${request.method} ${url.pathname}`, 404);
   }
@@ -270,11 +295,65 @@ class FakeBouncer {
   private async introspect(request: Request): Promise<Response> {
     const bearer = request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? "";
     const form = new URLSearchParams(await request.text());
-    this.introspections.push({ token: form.get("token") ?? "", resource: form.get("resource") ?? "", bearer });
+    const rawToken = form.get("token") ?? "";
+    this.introspections.push({ token: rawToken, resource: form.get("resource") ?? "", bearer });
     if (!this.appTokens.has(bearer)) return oauthError("invalid_client", "app token required", 401);
-    const claims = this.opaqueTokens.get(form.get("token") ?? "");
+    const canonical = normalizeShortAccessToken(rawToken) ?? rawToken;
+    const claims = this.opaqueTokens.get(canonical);
     if (!claims || claims.aud !== form.get("resource")) return Response.json({ active: false });
     return Response.json({ active: true, token_type: "Bearer", ...claims });
+  }
+
+  /** App-proxied or direct temporary account provisioning (`POST /oauth/temporary`). */
+  private async temporary(request: Request): Promise<Response> {
+    const bearer = request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? "";
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const clientIp = request.headers.get("Bouncer-Client-IP");
+    this.temporaryRequests.push({ body, bearer, clientIp });
+    if (bearer && !this.appTokens.has(bearer)) {
+      return oauthError("invalid_client", "invalid app token", 401);
+    }
+    const clientId = typeof body.client_id === "string" ? body.client_id : APP_ORIGIN;
+    const resource = typeof body.resource === "string" && body.resource ? body.resource : clientId;
+    const scope = typeof body.scope === "string" && body.scope ? body.scope : "org:read data:read data:write";
+    const workspaceName =
+      typeof body.workspace_name === "string" && body.workspace_name.trim()
+        ? body.workspace_name.trim()
+        : "Temporary Workspace";
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expiresAtSec = nowSec + 3600;
+    const bouncerOrgId = `org_tmp_${crypto.randomUUID().slice(0, 8)}`;
+    const sub = `usr_tmp_${crypto.randomUUID().slice(0, 8)}`;
+    const claims = {
+      sub,
+      client_id: clientId,
+      aud: resource,
+      scope,
+      org_id: bouncerOrgId,
+      org_name: workspaceName,
+      actor_type: "user",
+      role: "admin",
+      roles: ["admin"],
+      temporary: true,
+      temporary_expires_at: expiresAtSec,
+      iat: nowSec,
+      exp: expiresAtSec,
+    };
+    const tokenFormat = body.token_format === "default" ? "default" : "short";
+    const accessToken =
+      tokenFormat === "short" ? this.issueShortAccessToken(claims) : this.issueOpaqueAccessToken(claims);
+    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const claimToken = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => alphabet[b & 31]!).join("");
+    return Response.json({
+      access_token: accessToken,
+      token_type: "Bearer",
+      expires_in: 3600,
+      scope,
+      temporary: true,
+      temporary_expires_at: expiresAtSec,
+      claim_url: `${BOUNCER_ISSUER}/claim?token=${claimToken}`,
+      org_id: bouncerOrgId,
+    });
   }
 
   private async api(request: Request, url: URL): Promise<Response> {
