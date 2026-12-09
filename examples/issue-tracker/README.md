@@ -13,15 +13,15 @@ A full-featured, keyboard-first issue tracker hosted directly in `flamingo:pages
 - **Full issue detail drawer:** inline title & description editing, status/priority/assignee/project/cycle/estimate/label editors, and live comments.
 - **Keyboard-first workflow:** `C` (new issue), `⌘K` / `Ctrl+K` (command palette), `/` (search), `B` (toggle list/board), `J`/`K` (select), `Enter` (open), `S` (cycle status), `P` (cycle priority), `Esc` (close).
 - **Atomic issue numbering:** uses `op.inc(1)` on `teams/{teamId}.nextNumber` to mint `ENG-110`, `DES-104`, etc.
-- **An agent-facing stored binding:** `env.Tracker` hands agents' `code_execute` code teams, cycles and issues as live objects whose methods they call (see below).
+- **An agent-facing stored binding:** `env.TRACKER` hands agents' `code_execute` code teams, cycles and issues as live objects whose methods they call (see below).
 
 ## Project Layout
 
 Aligned with the declarative Flamingo project format (`flamingo sync`):
 
 - `flamingo.jsonc` — manifest with composite index, equality-indexed fields, FTS5 full-text fields, SPA fallback, and `pages/` directory.
-- `flamingo.rules` — Security Rules for teams, projects, cycles, labels, issues, and owner-scoped comment edits/deletes, plus `allow invoke` letting members' agents use the `Tracker` binding.
-- `bindings/Tracker.ts` — the `Tracker` stored binding (`flamingo:bindings/Tracker`), in TypeScript: `code_describe` shows agents the declarations extracted from it.
+- `flamingo.rules` — Security Rules for teams, projects, cycles, labels, issues, and owner-scoped comment edits/deletes, plus `allow invoke` letting members' agents use the `TRACKER` binding.
+- `bindings/tracker.ts` — the `TRACKER` stored binding (`flamingo:bindings/TRACKER`), in TypeScript: `code_describe` shows agents the declarations extracted from it.
 - `seed.jsonc` — sample teams, projects, cycles, labels, 12 issues, and nested comments.
 - `pages/index.html`, `pages/styles.css`, `pages/hooks.js`, `pages/app.js` — multi-file hosted SPA.
 
@@ -31,20 +31,20 @@ Aligned with the declarative Flamingo project format (`flamingo sync`):
 flamingo sync examples/issue-tracker --create --seed
 ```
 
-## Agents: `env.Tracker`
+## Agents: `env.TRACKER`
 
-People use the page; agents write code. `code_execute` runs a module whose `env.Tracker` is a live
-instance of [`bindings/Tracker.ts`](bindings/Tracker.ts). What its methods return are objects too
+People use the page; agents write code. `code_execute` runs a module whose `env.TRACKER` is a live
+instance of [`bindings/tracker.ts`](bindings/tracker.ts). What its methods return are objects too
 (`Team`, `Cycle`, `Issue`), so code calls methods on what it got, and calls chained without an
 `await` in between travel together:
 
 ```js
 export default async function (env) {
-  const eng = env.Tracker.team("ENG");
+  const eng = env.TRACKER.team("ENG");
   const progress = await eng.cycle().progress();   // team → cycle → progress: one round trip
 
   // Pick up my most urgent issue, and say so on it.
-  const [top] = await env.Tracker.mine();
+  const [top] = await env.TRACKER.mine();
   await top.move("in_progress");
   await top.comment("On it: picked up by the standup agent");
 
@@ -53,14 +53,14 @@ export default async function (env) {
 }
 ```
 
-A lead closing out a cycle is one line: `await env.Tracker.team("ENG").cycle().carryOver()` moves
+A lead closing out a cycle is one line: `await env.TRACKER.team("ENG").cycle().carryOver()` moves
 every open issue into the next cycle in one atomic batch.
 
 The binding is server code the database's developers installed: its `this.env.DB` writes with no
 Security Rules, and it decides for itself what each caller may do (here, closing an issue is for
 its assignee or a lead, an owner or developer). `allow invoke` in `flamingo.rules` decides who may
-use it. `code_describe({ databaseId, name: "Tracker" })` shows agents the declarations Flamingo
-extracts from `Tracker.ts` (the classes, their methods' parameter and return types, and their doc
+use it. `code_describe({ databaseId, name: "TRACKER" })` shows agents the declarations Flamingo
+extracts from `tracker.ts` (the classes, their methods' parameter and return types, and their doc
 comments), so the source is the binding's only documentation.
 `apps/cloudflare/test/example-issue-tracker.test.ts` runs this example against the real runtime.
 

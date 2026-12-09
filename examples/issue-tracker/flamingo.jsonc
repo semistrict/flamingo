@@ -31,11 +31,11 @@
     "spa": true,
     "theme": "inherit",
   },
-  // Stored bindings: what agents use from code_execute (env.Tracker), as live objects.
+  // Stored bindings: what agents use from code_execute (env.TRACKER), as live objects.
   "bindings": {
-    "Tracker": {
+    "TRACKER": {
       "description": "The issue tracker as objects: teams, cycles and issues whose methods you call (file, move, assign, comment, carry over a cycle).",
-      "source": "bindings/Tracker.ts",
+      "source": "bindings/tracker.ts",
     },
   },
   "seed": "seed.jsonc",

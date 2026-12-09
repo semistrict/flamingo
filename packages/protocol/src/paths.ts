@@ -16,7 +16,7 @@ export const RESERVED_APIS_COLLECTION = `${RESERVED_NAMESPACE}:apis`;
 
 /**
  * Built-in collection of stored bindings: each document is a module whose class becomes
- * `env.<name>` in `code_execute` code (and in other bindings): one instance per run, in an isolate
+ * `env.<NAME>` in `code_execute` code (and in other bindings): one instance per run, in an isolate
  * of its own, trusted to reach the database with no Security Rules.
  */
 export const RESERVED_BINDINGS_COLLECTION = `${RESERVED_NAMESPACE}:bindings`;

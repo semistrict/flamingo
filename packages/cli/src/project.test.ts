@@ -686,14 +686,14 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     const mock = makeMockBackend();
     const projectDir = join(tmpDir, "tasks-app");
     await mkdir(join(projectDir, "bindings"), { recursive: true });
-    const TASKS = "export default class Tasks { async open(): Promise<string[]> { return []; } }\n";
-    const NOTES = "export default class Notes { async all() { return []; } }\n";
-    await writeFile(join(projectDir, "bindings", "Tasks.ts"), TASKS);
-    await writeFile(join(projectDir, "bindings", "Notes.js"), NOTES);
+    const TASK_LIST_SOURCE = "export default class Tasks { async open(): Promise<string[]> { return []; } }\n";
+    const NOTES_SOURCE = "export default class Notes { async all() { return []; } }\n";
+    await writeFile(join(projectDir, "bindings", "tasks.ts"), TASK_LIST_SOURCE);
+    await writeFile(join(projectDir, "bindings", "notes.js"), NOTES_SOURCE);
     const manifest = (bindings: Record<string, unknown>) =>
       writeFile(join(projectDir, "flamingo.jsonc"), JSON.stringify({ schemaVersion: 1, name: "tasks-app", bindings }, null, 2));
-    const tasks = { description: "Tasks, as objects.", source: "bindings/Tasks.ts" };
-    await manifest({ Tasks: tasks, Notes: { description: "Notes.", source: "bindings/Notes.js" } });
+    const tasks = { description: "Tasks, as objects.", source: "bindings/tasks.ts" };
+    await manifest({ TASK_LIST: tasks, NOTES: { description: "Notes.", source: "bindings/notes.js" } });
     const live = mock.dbs.get("db_live")!;
     const sync = async (...args: string[]) => {
       const res = await run(["sync", projectDir, "--db", "db_live", ...args], { transport: mock.transport, fetch: mock.mockFetch });
@@ -704,37 +704,40 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     // `diff` plans both installs without touching the database.
     const diff = await run(["diff", projectDir, "--db", "db_live", "--exit-code"], { transport: mock.transport, fetch: mock.mockFetch });
     expect(diff.code).toBe(2);
-    expect(JSON.parse(diff.stdout).bindings).toEqual({ installed: ["Notes", "Tasks"], unchanged: [], removed: [] });
+    expect(JSON.parse(diff.stdout).bindings).toEqual({ installed: ["NOTES", "TASK_LIST"], unchanged: [], removed: [] });
     expect(live.bindings.size).toBe(0);
 
     // `sync` installs them with their files' contents; again, nothing changes.
-    expect((await sync()).bindings).toEqual({ installed: ["Notes", "Tasks"], unchanged: [], removed: [] });
-    expect(live.bindings.get("Tasks")).toMatchObject({ description: "Tasks, as objects.", source: TASKS });
-    expect(live.bindings.get("Notes")).toMatchObject({ source: NOTES });
-    expect(await sync()).toMatchObject({ hasChanges: false, bindings: { installed: [], unchanged: ["Notes", "Tasks"] } });
+    expect((await sync()).bindings).toEqual({ installed: ["NOTES", "TASK_LIST"], unchanged: [], removed: [] });
+    expect(live.bindings.get("TASK_LIST")).toMatchObject({ description: "Tasks, as objects.", source: TASK_LIST_SOURCE });
+    expect(live.bindings.get("NOTES")).toMatchObject({ source: NOTES_SOURCE });
+    expect(await sync()).toMatchObject({ hasChanges: false, bindings: { installed: [], unchanged: ["NOTES", "TASK_LIST"] } });
 
     // Editing a module reinstalls only that binding; `--prune` removes the ones the manifest dropped.
-    await writeFile(join(projectDir, "bindings", "Tasks.ts"), TASKS.replace("[];", '["t1"];'));
-    expect((await sync()).bindings).toEqual({ installed: ["Tasks"], unchanged: ["Notes"], removed: [] });
-    await manifest({ Tasks: tasks });
-    expect((await sync("--prune")).bindings).toEqual({ installed: [], unchanged: ["Tasks"], removed: ["Notes"] });
-    expect([...live.bindings.keys()]).toEqual(["Tasks"]);
+    await writeFile(join(projectDir, "bindings", "tasks.ts"), TASK_LIST_SOURCE.replace("[];", '["t1"];'));
+    expect((await sync()).bindings).toEqual({ installed: ["TASK_LIST"], unchanged: ["NOTES"], removed: [] });
+    await manifest({ TASK_LIST: tasks });
+    expect((await sync("--prune")).bindings).toEqual({ installed: [], unchanged: ["TASK_LIST"], removed: ["NOTES"] });
+    expect([...live.bindings.keys()]).toEqual(["TASK_LIST"]);
 
-    // `pull` writes each binding's module (as TypeScript) and names it in the manifest; the pulled project diffs clean.
+    // `pull` writes each binding's module (as TypeScript, named like its binding in lowercase: TASK_LIST in task-list.ts) and
+    // names it in the manifest; the pulled project diffs clean.
     const pulledDir = join(tmpDir, "pulled-tasks");
     const pull = await run(["pull", pulledDir, "--db", "db_live"], { transport: mock.transport, fetch: mock.mockFetch });
     expect(pull.code).toBe(0);
-    expect(JSON.parse(pull.stdout).bindingsPulled).toEqual(["Tasks"]);
-    expect(await readFile(join(pulledDir, "bindings", "Tasks.ts"), "utf8")).toBe(TASKS.replace("[];", '["t1"];'));
-    expect(parseJsonc<{ bindings: unknown }>(await readFile(join(pulledDir, "flamingo.jsonc"), "utf8")).bindings).toEqual({ Tasks: tasks });
+    expect(JSON.parse(pull.stdout).bindingsPulled).toEqual(["TASK_LIST"]);
+    expect(await readFile(join(pulledDir, "bindings", "task-list.ts"), "utf8")).toBe(TASK_LIST_SOURCE.replace("[];", '["t1"];'));
+    expect(parseJsonc<{ bindings: unknown }>(await readFile(join(pulledDir, "flamingo.jsonc"), "utf8")).bindings).toEqual({
+      TASK_LIST: { ...tasks, source: "bindings/task-list.ts" },
+    });
     const diffPulled = await run(["diff", "--exit-code"], { cwd: pulledDir, transport: mock.transport, fetch: mock.mockFetch });
     expect(diffPulled.code).toBe(0);
 
     // A module the manifest names but the directory lacks fails before anything is sent.
-    await manifest({ Tasks: tasks, Gone: { description: "Missing.", source: "bindings/Gone.js" } });
+    await manifest({ TASK_LIST: tasks, GONE: { description: "Missing.", source: "bindings/gone.js" } });
     const missing = await run(["sync", projectDir, "--db", "db_live"], { transport: mock.transport, fetch: mock.mockFetch });
     expect(missing.code).toBe(1);
-    expect(missing.stderr).toContain("Binding 'Gone' source file 'bindings/Gone.js' not found");
+    expect(missing.stderr).toContain("Binding 'GONE' source file 'bindings/gone.js' not found");
   });
 
   it("rejects invalid HTML on `sync` and `pages push` by default, and allows `--no-lint` / `pages.lint: false` override", async () => {

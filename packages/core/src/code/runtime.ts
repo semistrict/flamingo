@@ -74,7 +74,7 @@ export interface CodeHost {
   /** The stored bindings in `env`. */
   readonly bindings: readonly string[];
   /**
-   * `env.<name>`: binding `name`'s instance for this run ({@link OpenBinding.instance}), started on
+   * `env.<NAME>`: binding `name`'s instance for this run ({@link OpenBinding.instance}), started on
    * first use and shared by the code and every binding in the run.
    */
   binding(name: string): Promise<unknown>;

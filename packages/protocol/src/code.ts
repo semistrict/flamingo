@@ -19,7 +19,7 @@ import type { PrincipalType } from "./types.ts";
  * `code_describe` shows come from that source (no separate types). `env.NAME` is one
  * instance of it for the run, in an isolate of its own: code calls its methods directly, and the
  * objects they return (`RpcTarget`s, functions) are live too, passed by reference, so
- * `await env.Tasks.get(id).close()` is one pipelined round trip. A binding is trusted server code,
+ * `await env.TASKS.get(id).close()` is one pipelined round trip. A binding is trusted server code,
  * like a service key: its `this.env.DB` reads and writes the database with no Security Rules
  * (rules govern direct access from outside), so the binding decides what its caller
  * (`this.env.CALLER`) may do. Plain `fetch()` in a binding reaches the outside APIs installed in
@@ -33,11 +33,15 @@ export const CALLER_BINDING_NAME = "CALLER";
 /** `env` names no stored binding may take. */
 export const RESERVED_ENV_NAMES: ReadonlySet<string> = new Set([DATABASE_BINDING_NAME, CALLER_BINDING_NAME]);
 
-/** A stored binding's name: its document ID in `flamingo:bindings`, and its name in `env`. */
-export const BINDING_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+/**
+ * A stored binding's name: its document ID in `flamingo:bindings`, and its name in `env`. Upper
+ * snake case, like every name in `env` (`env.CALLER`, `env.DB`, `env.TRACKER`), so an `env`
+ * object's own lowercase members never collide with one.
+ */
+export const BINDING_NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 export const BindingNameSchema = z
   .string()
-  .regex(BINDING_NAME_RE, "Binding names start with a letter and use at most 64 letters, digits or '_'.")
+  .regex(BINDING_NAME_RE, "Binding names are upper snake case (like TRACKER or ISSUE_QUEUE): an uppercase letter, then at most 63 uppercase letters, digits or '_'.")
   .refine((name) => !RESERVED_ENV_NAMES.has(name), { message: `'DB' and 'CALLER' are reserved env names.` });
 
 /** Largest module (`code_execute` code, or a binding's source). */

@@ -4,9 +4,9 @@ Agents work with a database by **writing code** against the database's **stored 
 
 ```ts
 export default async function (env) {
-  const overdue = await env.Tasks.overdue("2026-12-07");   // Task objects, not data to pass back
+  const overdue = await env.TASKS.overdue("2026-12-07");   // Task objects, not data to pass back
   await Promise.all(overdue.map((task) => task.close("overdue")));
-  await env.Tasks.get("t42").assign("ada");                // pipelined: one round trip
+  await env.TASKS.get("t42").assign("ada");                // pipelined: one round trip
   console.log("closed", overdue.length);
   return overdue.length;
 }
@@ -32,7 +32,7 @@ Flamingo erases types and never checks them: a type error is no error, and code 
 A stored binding is a document in `flamingo:bindings`, named by its ID, whose source is a TypeScript module exporting a class. Owners and developers install them; the source must compile, load and export a class with at least one method, or Flamingo refuses to save it.
 
 ```ts
-// flamingo:bindings/Tasks, field "source"
+// flamingo:bindings/TASKS, field "source"
 import { RpcTarget } from "cloudflare:workers";
 
 class Task extends RpcTarget {
@@ -75,7 +75,7 @@ export default class Tasks {
 }
 ```
 
-**Its declarations are its documentation.** `code_describe({ name: "Tasks" })` shows agents the declarations Flamingo extracts from the source: the exported class, the classes and types its methods return, and their doc comments, never private state or helpers. Each module is read on its own, without checking, so annotate the parameter and return types of what agents call: where one is missing, the declaration shows what Flamingo can infer, or `unknown`, and `bindings_manage` install says so in `typeWarnings`. `BindingEnv`, `FlamingoDatabase`, `FlamingoRecord` and `FlamingoCaller` are the declarations `code_describe({ name: "DB" })` gives.
+**Its declarations are its documentation.** `code_describe({ name: "TASKS" })` shows agents the declarations Flamingo extracts from the source: the exported class, the classes and types its methods return, and their doc comments, never private state or helpers. Each module is read on its own, without checking, so annotate the parameter and return types of what agents call: where one is missing, the declaration shows what Flamingo can infer, or `unknown`, and `bindings_manage` install says so in `typeWarnings`. `BindingEnv`, `FlamingoDatabase`, `FlamingoRecord` and `FlamingoCaller` are the declarations `code_describe({ name: "DB" })` gives.
 
 Code reaches the class's methods, except those starting with `_`; of the objects it returns, everything on their prototype (keep helpers in `#private` fields and methods). It never reaches an instance's fields, `this.env` included. Inside a binding, `this.env` (also the constructor's argument) holds:
 
@@ -92,7 +92,7 @@ Plain `fetch(url)` in a binding reaches the [outside APIs](page-apis.md) install
 | `description` | What it offers (shown by `code_describe`). |
 | `source` | One TypeScript (or JavaScript) module, at most 256 KiB, whose default export is a class. It can import `cloudflare:workers` (for `RpcTarget`), nothing else. |
 
-In a [project directory](cli.md#database-project-format-flamingojsonc), `flamingo.jsonc` names each binding with its description and module (`"bindings": { "Tasks": { "description": "...", "source": "bindings/Tasks.ts" } }`); `flamingo sync` installs the ones that changed (`--prune` removes the rest), and `flamingo pull` writes them back.
+In a [project directory](cli.md#database-project-format-flamingojsonc), `flamingo.jsonc` names each binding with its description and module (`"bindings": { "TASKS": { "description": "...", "source": "bindings/tasks.ts" } }`); `flamingo sync` installs the ones that changed (`--prune` removes the rest), and `flamingo pull` writes them back.
 
 Each binding you use gets **one instance per run**, started the first time the run touches it, in an isolate of its own, and shared by your code and the other bindings. Its fields last for the run, and nothing outlives it: once the run ends, the instance and every object it handed out stop working.
 
@@ -104,7 +104,7 @@ Who may **use** a binding is a rule, since that is outside access: `env.<NAME>` 
 
 ```rules
 match /flamingo:bindings/{binding} {
-  allow invoke: if request.auth != null && binding in ["Tasks", "Votes"];
+  allow invoke: if request.auth != null && binding in ["TASKS", "VOTES"];
 }
 
 // Nobody reaches polls directly: only through bindings.
@@ -113,7 +113,7 @@ match /polls/{poll} {
 }
 ```
 
-With these rules, members can't read or edit `polls` at all, but they can vote through `env.Votes`, which decides who may vote and how often. Locking collections down like this makes bindings the only way to them, for every client, not just code.
+With these rules, members can't read or edit `polls` at all, but they can vote through `env.VOTES`, which decides who may vote and how often. Locking collections down like this makes bindings the only way to them, for every client, not just code.
 
 ## MCP Tools
 

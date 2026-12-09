@@ -1,10 +1,10 @@
-// flamingo:bindings/Tracker: the issue tracker as objects, for agents (`env.Tracker` in code_execute).
+// flamingo:bindings/TRACKER: the issue tracker as objects, for agents (`env.TRACKER` in code_execute).
 //
 // Teams, cycles and issues come back as live objects, so agent code calls methods on what it got:
 //
-//   const cycle = env.Tracker.team("ENG").cycle();   // pipelined: nothing awaited yet
+//   const cycle = env.TRACKER.team("ENG").cycle();   // pipelined: nothing awaited yet
 //   for (const issue of await cycle.issues()) ...
-//   await env.Tracker.issue("ENG-104").comment("Picked up by the release agent");
+//   await env.TRACKER.issue("ENG-104").comment("Picked up by the release agent");
 //
 // A binding is trusted server code: `this.env.DB` reads and writes with no Security Rules, so what
 // a caller may do is decided here, from `this.env.CALLER`. Flamingo erases the types (it never

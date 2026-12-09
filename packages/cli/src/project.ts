@@ -13,6 +13,7 @@ import {
   DatabaseProjectManifestSchema,
   DEFAULT_APIS_DIR,
   DEFAULT_BINDINGS_DIR,
+  bindingSourceFile,
   DEFAULT_PAGES_DIR,
   DEFAULT_RULES_FILENAME,
   DEFAULT_SEED_FILENAMES,
@@ -1378,7 +1379,7 @@ export async function pullProject(
   if (dbExts.length > 0) manifestObj.extensions = dbExts;
   if (pagesList.length > 0) manifestObj.pages = inferPagesManifestConfig(pagesList, pagesDirRel);
   if (apisRes.apis.length > 0) manifestObj.apis = DEFAULT_APIS_DIR;
-  const bindingFiles = bindingsRes.bindings.map((b) => ({ binding: b, source: `${DEFAULT_BINDINGS_DIR}/${b.name}.ts` }));
+  const bindingFiles = bindingsRes.bindings.map((b) => ({ binding: b, source: bindingSourceFile(b.name) }));
   if (bindingFiles.length > 0) {
     manifestObj.bindings = Object.fromEntries(
       bindingFiles.map(({ binding, source }) => [binding.name, { description: binding.description, source } satisfies ProjectBindingSpec]),
@@ -1572,8 +1573,8 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
       : []),
     '  // Outside APIs: drop <id>.jsonc files in apis/ or declare inline under "apis": { ... }',
     '  // "apis": "apis",',
-    "  // Stored bindings: live objects agents use from code_execute (env.<Name>)",
-    '  // "bindings": { "Tasks": { "description": "...", "source": "bindings/Tasks.ts" } },',
+    "  // Stored bindings: live objects pages and agents' code use as env.<NAME>",
+    '  // "bindings": { "TASKS": { "description": "...", "source": "bindings/tasks.ts" } },',
     "}",
     "",
   ];

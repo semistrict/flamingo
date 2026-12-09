@@ -218,10 +218,10 @@ async function failure(promise: Promise<unknown>): Promise<FlamingoError> {
 
 describe("CodeRunner", () => {
   it("gives code only the caller and the stored bindings it may use: no database, no network", async () => {
-    const { runner, runtime, db, records } = setup({ Tasks: {}, Audit: {} }, ["Tasks"]);
+    const { runner, runtime, db, records } = setup({ TASKS: {}, AUDIT: {} }, ["TASKS"]);
     db.put("tasks/a", { done: false });
     runtime.classes.set(
-      "Tasks",
+      "TASKS",
       class {
         readonly #env: Env;
         constructor(env: Env) {
@@ -239,27 +239,27 @@ describe("CodeRunner", () => {
       return real(module, h);
     };
     runtime.code.set("count", async (env, log) => {
-      const n = await env.Tasks.count();
+      const n = await env.TASKS.count();
       log(`counted ${n}`);
-      const audit = await host.binding("Audit").then(
+      const audit = await host.binding("AUDIT").then(
         () => "allowed",
         (e: FlamingoError) => e.code,
       );
       return { n, audit, keys: Object.keys(env).sort(), db: "db" in host, fetch: "fetch" in host };
     });
     await expect(runner.execute(CALLER, "count")).resolves.toEqual({
-      result: { n: 1, audit: "NOT_FOUND", keys: ["CALLER", "Tasks"], db: false, fetch: false },
+      result: { n: 1, audit: "NOT_FOUND", keys: ["CALLER", "TASKS"], db: false, fetch: false },
       logs: [{ level: "info", message: "counted 1" }],
     });
-    expect(records.map((r) => r.run.binding)).toEqual(["Tasks", null]);
+    expect(records.map((r) => r.run.binding)).toEqual(["TASKS", null]);
     expect(runtime.loaded[0]!.key).toBeNull();
   });
 
   it("starts one instance per binding per run, on first use, shared by the code and the other bindings", async () => {
-    const { runner, runtime, starts } = setup({ Counter: {}, Twice: {}, Unused: {} });
+    const { runner, runtime, starts } = setup({ COUNTER: {}, TWICE: {}, UNUSED: {} });
     let constructed = 0;
     runtime.classes.set(
-      "Counter",
+      "COUNTER",
       class {
         n = 0;
         constructor() {
@@ -271,29 +271,29 @@ describe("CodeRunner", () => {
       },
     );
     runtime.classes.set(
-      "Twice",
+      "TWICE",
       class {
         readonly #env: Env;
         constructor(env: Env) {
           this.#env = env;
         }
         async bump() {
-          await this.#env.Counter.bump();
-          return this.#env.Counter.bump();
+          await this.#env.COUNTER.bump();
+          return this.#env.COUNTER.bump();
         }
       },
     );
-    runtime.code.set("count", async (env) => [await env.Counter.bump(), await env.Twice.bump(), await env.Counter.bump()]);
+    runtime.code.set("count", async (env) => [await env.COUNTER.bump(), await env.TWICE.bump(), await env.COUNTER.bump()]);
     await expect(runner.execute(CALLER, "count")).resolves.toMatchObject({ result: [1, 3, 4] });
     // A new run, a new instance.
     await expect(runner.execute(CALLER, "count")).resolves.toMatchObject({ result: [1, 3, 4] });
     expect(constructed).toBe(2);
-    expect(starts.map((s) => s.name)).toEqual(["Counter", "Twice", "Counter", "Twice"]);
-    expect(runtime.closed.sort()).toEqual(["Counter", "Counter", "Twice", "Twice"]);
+    expect(starts.map((s) => s.name)).toEqual(["COUNTER", "TWICE", "COUNTER", "TWICE"]);
+    expect(runtime.closed.sort()).toEqual(["COUNTER", "COUNTER", "TWICE", "TWICE"]);
   });
 
   it("hands code a binding's objects as they are: their methods are called directly, not through the runner", async () => {
-    const { runner, runtime, db, starts } = setup({ Tasks: {} });
+    const { runner, runtime, db, starts } = setup({ TASKS: {} });
     db.put("tasks/a", { open: true });
     db.put("tasks/b", { open: true });
     class Task {
@@ -309,7 +309,7 @@ describe("CodeRunner", () => {
       }
     }
     runtime.classes.set(
-      "Tasks",
+      "TASKS",
       class {
         readonly #env: Env;
         constructor(env: Env) {
@@ -321,18 +321,18 @@ describe("CodeRunner", () => {
         }
       },
     );
-    runtime.code.set("close", async (env) => Promise.all((await env.Tasks.open()).map((t: Task) => t.close())));
+    runtime.code.set("close", async (env) => Promise.all((await env.TASKS.open()).map((t: Task) => t.close())));
     await expect(runner.execute(CALLER, "close")).resolves.toMatchObject({ result: ["tasks/a", "tasks/b"] });
     expect([...db.docs.values()].map((d) => d.data.open)).toEqual([false, false]);
-    expect(starts).toEqual([{ bindingId: null, name: "Tasks" }]);
+    expect(starts).toEqual([{ bindingId: null, name: "TASKS" }]);
   });
 
   it("gives bindings every stored binding and the database with no Security Rules, like a service key, for the caller", async () => {
-    const { runner, runtime, db } = setup({ Votes: {}, Ledger: {} }, ["Votes"]);
+    const { runner, runtime, db } = setup({ VOTES: {}, LEDGER: {} }, ["VOTES"]);
     db.put("polls/p", { yes: 0 });
     db.readable = () => false;
     runtime.classes.set(
-      "Ledger",
+      "LEDGER",
       class {
         readonly #env: Env;
         constructor(env: Env) {
@@ -344,7 +344,7 @@ describe("CodeRunner", () => {
       },
     );
     runtime.classes.set(
-      "Votes",
+      "VOTES",
       class {
         readonly #env: Env;
         constructor(env: Env) {
@@ -355,27 +355,27 @@ describe("CodeRunner", () => {
           if (!this.#env.CALLER.uid) throw new Error("sign in to vote");
           const current = await this.#env.DB.get(poll);
           await this.#env.DB.update(poll, { yes: current.data.yes + 1 });
-          await this.#env.Ledger.note(this.#env.CALLER.uid);
+          await this.#env.LEDGER.note(this.#env.CALLER.uid);
           return { caller: this.#env.CALLER, keys: Object.keys(this.#env).sort() };
         }
       },
     );
-    runtime.code.set("vote", async (env) => env.Votes.cast("polls/p"));
+    runtime.code.set("vote", async (env) => env.VOTES.cast("polls/p"));
     // A forged bindingId on the incoming credential means nothing: only the runner names bindings.
-    const { result } = await runner.execute({ ...CALLER, claims: { name: "Ada" }, bindingId: "Votes" }, "vote");
-    expect(result).toMatchObject({ caller: { uid: "usr_1", name: "Ada" }, keys: ["CALLER", "DB", "Ledger", "Votes"] });
+    const { result } = await runner.execute({ ...CALLER, claims: { name: "Ada" }, bindingId: "VOTES" }, "vote");
+    expect(result).toMatchObject({ caller: { uid: "usr_1", name: "Ada" }, keys: ["CALLER", "DB", "LEDGER", "VOTES"] });
     expect(result).not.toHaveProperty("caller.binding");
     // A read-only caller's binding still writes: it is trusted server code, with its own credential.
     expect(db.calls).toEqual([
-      { bindingId: "Votes", scopes: ["data:read", "data:write"], op: "get polls/p" },
-      { bindingId: "Votes", scopes: ["data:read", "data:write"], op: "update" },
-      { bindingId: "Ledger", scopes: ["data:read", "data:write"], op: "create" },
+      { bindingId: "VOTES", scopes: ["data:read", "data:write"], op: "get polls/p" },
+      { bindingId: "VOTES", scopes: ["data:read", "data:write"], op: "update" },
+      { bindingId: "LEDGER", scopes: ["data:read", "data:write"], op: "create" },
     ]);
     expect(db.docs.get("polls/p")!.data).toEqual({ yes: 1 });
   });
 
   it("reports what code throws as CODE_ERROR with its console output, and Flamingo errors from bindings unchanged", async () => {
-    const { runner, runtime } = setup({ Strict: {}, Broken: {} });
+    const { runner, runtime } = setup({ STRICT: {}, BROKEN: {} });
     runtime.code.set("boom", async (_env, log) => {
       log("about to fail");
       throw new Error("boom");
@@ -386,7 +386,7 @@ describe("CodeRunner", () => {
     });
 
     runtime.classes.set(
-      "Strict",
+      "STRICT",
       class {
         readonly #log: Log;
         constructor(_env: Env, log: Log) {
@@ -398,35 +398,35 @@ describe("CodeRunner", () => {
         }
       },
     );
-    runtime.code.set("strict", async (env) => env.Strict.check());
+    runtime.code.set("strict", async (env) => env.STRICT.check());
     const denied = await failure(runner.execute(CALLER, "strict"));
     expect(denied).toMatchObject({ code: "RULE_DENIED", message: "Only reviewers may close polls." });
     // A binding's console output stays in the database log.
     expect(JSON.stringify(denied.details)).not.toContain("binding internals");
 
-    runtime.code.set("caught", async (env) => env.Strict.check().catch((e: FlamingoError) => `caught ${e.message}`));
+    runtime.code.set("caught", async (env) => env.STRICT.check().catch((e: FlamingoError) => `caught ${e.message}`));
     await expect(runner.execute(CALLER, "caught")).resolves.toMatchObject({ result: expect.stringContaining("caught") });
 
     runtime.classes.set(
-      "Broken",
+      "BROKEN",
       class {
         constructor() {
           throw new TypeError("no config");
         }
       },
     );
-    runtime.code.set("broken", async (env) => env.Broken.anything());
+    runtime.code.set("broken", async (env) => env.BROKEN.anything());
     expect(await failure(runner.execute(CALLER, "broken"))).toMatchObject({
       code: "CODE_ERROR",
-      message: "Starting env.Broken threw TypeError: no config",
-      details: { binding: "Broken" },
+      message: "Starting env.BROKEN threw TypeError: no config",
+      details: { binding: "BROKEN" },
     });
   });
 
   it("logs each binding instance's console output when its run ends", async () => {
-    const { runner, runtime, records } = setup({ Chatty: {} });
+    const { runner, runtime, records } = setup({ CHATTY: {} });
     runtime.classes.set(
-      "Chatty",
+      "CHATTY",
       class {
         readonly #log: Log;
         constructor(_env: Env, log: Log) {
@@ -438,20 +438,20 @@ describe("CodeRunner", () => {
       },
     );
     runtime.code.set("chat", async (env) => {
-      await env.Chatty.hi(1);
-      await env.Chatty.hi(2);
+      await env.CHATTY.hi(1);
+      await env.CHATTY.hi(2);
     });
     await runner.execute(CALLER, "chat");
     expect(records.map((r) => [r.auth.bindingId ?? null, r.run.binding, r.run.logs.map((l) => l.message)])).toEqual([
-      ["Chatty", "Chatty", ["hi 1", "hi 2"]],
+      ["CHATTY", "CHATTY", ["hi 1", "hi 2"]],
       [null, null, []],
     ]);
   });
 
   it("lets bindings call outside APIs, at most a set number of times per run", async () => {
-    const { runner, runtime, fetched } = setup({ Weather: {} });
+    const { runner, runtime, fetched } = setup({ WEATHER: {} });
     runtime.classes.set(
-      "Weather",
+      "WEATHER",
       class {
         readonly #host: BindingHost;
         constructor() {
@@ -464,19 +464,19 @@ describe("CodeRunner", () => {
         }
       },
     );
-    runtime.code.set("fetch", async (env) => env.Weather.today());
+    runtime.code.set("fetch", async (env) => env.WEATHER.today());
     await expect(runner.execute(CALLER, "fetch")).resolves.toMatchObject({ result: "pong" });
-    expect(fetched).toEqual([{ bindingId: "Weather", url: "https://api.example.com/x" }]);
-    runtime.code.set("flood", async (env) => env.Weather.today(MAX_CODE_FETCHES + 1));
+    expect(fetched).toEqual([{ bindingId: "WEATHER", url: "https://api.example.com/x" }]);
+    runtime.code.set("flood", async (env) => env.WEATHER.today(MAX_CODE_FETCHES + 1));
     expect((await failure(runner.execute(CALLER, "flood"))).message).toContain(`at most ${MAX_CODE_FETCHES} times`);
   });
 
   it("stops a run's env, and its bindings' database, once the run ends", async () => {
-    const { runner, runtime } = setup({ Tasks: {} });
+    const { runner, runtime } = setup({ TASKS: {} });
     let leakedCode: Env | null = null;
     let leakedBinding: Env | null = null;
     runtime.classes.set(
-      "Tasks",
+      "TASKS",
       class {
         constructor(env: Env) {
           leakedBinding = env;
@@ -488,18 +488,18 @@ describe("CodeRunner", () => {
     );
     runtime.code.set("leak", async (env) => {
       leakedCode = env;
-      return env.Tasks.ping();
+      return env.TASKS.ping();
     });
     await runner.execute(CALLER, "leak");
-    await expect(leakedCode!.Tasks.ping()).rejects.toThrow("already finished");
+    await expect(leakedCode!.TASKS.ping()).rejects.toThrow("already finished");
     await expect(leakedBinding!.DB.get("tasks/a")).rejects.toThrow("already finished");
-    expect(runtime.closed).toEqual(["Tasks"]);
+    expect(runtime.closed).toEqual(["TASKS"]);
   });
 
   it("describes env: the caller and each binding (methods, declarations from its source, source when readable), and DB's types for binding authors", async () => {
-    const { runner, runtime, db } = setup({ Billing: { description: "Charge customers." } });
+    const { runner, runtime, db } = setup({ BILLING: { description: "Charge customers." } });
     runtime.classes.set(
-      "Billing",
+      "BILLING",
       class {
         async charge() {
           return 1;
@@ -511,17 +511,17 @@ describe("CodeRunner", () => {
     );
     await expect(runner.describe(CALLER)).resolves.toEqual([
       expect.objectContaining({ name: "CALLER", kind: "caller" }),
-      { name: "Billing", kind: "binding", description: "Charge customers.", methods: ["charge", "refund"] },
+      { name: "BILLING", kind: "binding", description: "Charge customers.", methods: ["charge", "refund"] },
     ]);
     // DB is not in code_execute's env, but its declarations are there for whoever writes bindings.
     await expect(runner.describe(CALLER, "DB")).resolves.toMatchObject({ types: ENV_TYPES, description: expect.stringContaining("Only inside stored bindings") });
-    await expect(runner.describe(CALLER, "Billing")).resolves.toMatchObject({
+    await expect(runner.describe(CALLER, "BILLING")).resolves.toMatchObject({
       types: "export default class {\n  charge(): Promise<unknown>;\n  refund(): Promise<unknown>;\n}\n",
-      source: "Billing",
+      source: "BILLING",
     });
     // Whether the source shows is the caller's Security Rules' call, never a binding's.
     db.readable = (path) => !path.startsWith("flamingo:bindings/");
-    expect(await runner.describe({ ...CALLER, bindingId: "Billing" }, "Billing")).not.toHaveProperty("source");
-    expect(await failure(runner.describe(CALLER, "Nope"))).toMatchObject({ code: "NOT_FOUND" });
+    expect(await runner.describe({ ...CALLER, bindingId: "BILLING" }, "BILLING")).not.toHaveProperty("source");
+    expect(await failure(runner.describe(CALLER, "NOPE"))).toMatchObject({ code: "NOT_FOUND" });
   });
 });

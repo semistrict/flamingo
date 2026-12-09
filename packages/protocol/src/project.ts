@@ -26,6 +26,10 @@ export const DEFAULT_PAGES_DIR = "pages";
 export const DEFAULT_APIS_DIR = "apis";
 /** Where `flamingo pull` writes stored bindings' modules. */
 export const DEFAULT_BINDINGS_DIR = "bindings";
+/** Where `flamingo pull` writes binding `name`'s module: `ISSUE_QUEUE` → `bindings/issue-queue.ts`. */
+export function bindingSourceFile(name: string): string {
+  return `${DEFAULT_BINDINGS_DIR}/${name.toLowerCase().replaceAll("_", "-")}.ts`;
+}
 export const DEFAULT_SEED_FILENAMES = ["seed.jsonc", "seed.json"] as const;
 
 /* ----------------------------- JSONC Parser ----------------------------- */
@@ -236,7 +240,7 @@ export const ProjectBindingSpecSchema = z
     description: z.string().trim().min(1).max(2_000),
     /**
      * Path of its TypeScript (or JavaScript) module, whose default export is a class (e.g.
-     * `"bindings/Issues.ts"`); `code_describe` shows the declarations extracted from it.
+     * `"bindings/issues.ts"`); `code_describe` shows the declarations extracted from it.
      */
     source: z.string().min(1),
   })
@@ -316,7 +320,7 @@ export const DatabaseProjectManifestSchema = z
      * files (default `"apis"` if present), or an inline map `{ "<id>": { ... } }`.
      */
     apis: z.union([z.string().min(1), z.record(z.string().min(1), ProjectApiSpecSchema)]).optional(),
-    /** Stored bindings (`flamingo:bindings`), by name: `{ "Issues": { description, source } }`. */
+    /** Stored bindings (`flamingo:bindings`), by name: `{ "ISSUES": { description, source } }`. */
     bindings: z.record(BindingNameSchema, ProjectBindingSpecSchema).optional(),
     /** Optional template sharing metadata (set `null` to explicitly unpublish). */
     template: DatabaseTemplateInputSchema.nullable().optional(),

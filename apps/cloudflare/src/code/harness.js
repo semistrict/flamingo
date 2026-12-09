@@ -8,7 +8,7 @@
 //
 // `env.NAME` is a binding's live instance, a Workers RPC stub: code calls its methods directly,
 // and whatever objects those return (`RpcTarget`s, functions) stay live, passed by reference, so
-// `env.Tasks.get(id).close()` pipelines into one round trip. The run owns every stub it hands
+// `env.TASKS.get(id).close()` pipelines into one round trip. The run owns every stub it hands
 // code, and disposes them all when it ends (see `own`).
 import { RpcPromise, RpcProperty, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 // A namespace import: a module without a default export still loads, so the harness can say what is wrong.

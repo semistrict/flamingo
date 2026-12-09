@@ -117,9 +117,9 @@ Example `flamingo.jsonc`:
   },
   // Either a directory ("apis") of <id>.jsonc files or an inline { "<id>": { ... } } map
   "apis": "apis",
-  // Stored bindings: env.<Name> in code_execute (see code.md); agents see the declarations of their TypeScript
+  // Stored bindings: env.<NAME> in code_execute (see code.md); agents see the declarations of their TypeScript
   "bindings": {
-    "Tasks": { "description": "Tasks, as objects.", "source": "bindings/Tasks.ts" },
+    "TASKS": { "description": "Tasks, as objects.", "source": "bindings/tasks.ts" },
   },
   "seed": "seed.jsonc",
 }
