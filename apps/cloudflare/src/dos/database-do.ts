@@ -181,6 +181,7 @@ import { IndexRebuild } from "./index-rebuild.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 import { WorkerLoaderCodeRuntime } from "../code/worker-loader-runtime.ts";
+import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../realtime-headers.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL, type NewLogEntry } from "./database-logs.ts";
 import { DataCodec, STORED_TABLES, type ColumnCodec } from "./data-codec.ts";
@@ -6944,9 +6945,15 @@ export class DatabaseDO extends FlamingoDurableObject {
     } catch (err) {
       return jsonError(err);
     }
-    const preAuthHeader = request.headers.get("X-Flamingo-PreAuth");
-    // Only the code runner names a binding (trusted server access); a realtime socket never is one.
-    const preAuth = preAuthHeader ? ({ ...(JSON.parse(preAuthHeader) as AuthContext), bindingId: null } satisfies AuthContext) : null;
+    const preAuthHeader = request.headers.get(PRE_AUTH_HEADER);
+    // Only the code runner names a binding (trusted server access): a socket is one only when the
+    // code runner opens it for a binding's watch (`this.env.DB.watch`); the public realtime route
+    // strips that header from what clients send.
+    const bindingSocket = request.headers.get(BINDING_SOCKET_HEADER) === "1";
+    const parsedPreAuth = preAuthHeader ? (JSON.parse(preAuthHeader) as AuthContext) : null;
+    const preAuth = parsedPreAuth
+      ? ({ ...parsedPreAuth, bindingId: bindingSocket ? (parsedPreAuth.bindingId ?? null) : null } satisfies AuthContext)
+      : null;
     if (!preAuth || preAuth.orgId !== meta.orgId || !isAuthenticatedOrgMember(preAuth)) {
       return jsonError(
         new FlamingoError(

@@ -795,21 +795,31 @@ export interface PresenceViewer {
   joinedAt: number;
 }
 
+/**
+ * A live query: what a subscription (and a binding's `this.env.DB.watch()`) follows. The same
+ * scope, filter and order as a query, without its cursor or field selection.
+ */
+export const LiveQuerySchema = z.object({
+  collection: z.string().min(1),
+  collectionGroup: z.boolean().default(false),
+  recursive: z.boolean().default(false),
+  where: QueryWhereSchema.optional(),
+  orderBy: z.array(OrderByClauseSchema).max(4).optional(),
+  limit: z.number().int().min(1).max(MAX_QUERY_LIMIT).default(50),
+});
+export type LiveQuery = z.output<typeof LiveQuerySchema>;
+/** A live query as callers write it (defaults filled in by {@link LiveQuerySchema}). */
+export type LiveQueryInput = z.input<typeof LiveQuerySchema>;
+
 export const LiveQueryClientFrameSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("auth"),
     token: z.string().min(1),
     sessionId: z.string().min(1).optional(),
   }),
-  z.object({
+  LiveQuerySchema.extend({
     op: z.literal("subscribe"),
     subId: z.string().min(1),
-    collection: z.string().min(1),
-    collectionGroup: z.boolean().default(false),
-    recursive: z.boolean().default(false),
-    where: QueryWhereSchema.optional(),
-    orderBy: z.array(OrderByClauseSchema).max(4).optional(),
-    limit: z.number().int().min(1).max(MAX_QUERY_LIMIT).default(50),
     includeInitial: z.boolean().default(true),
     afterSeq: z.number().int().nonnegative().optional(),
     maxEventsPerSecond: z.number().int().min(1).max(1000).optional(),

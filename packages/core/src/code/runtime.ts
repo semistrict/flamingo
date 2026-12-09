@@ -1,4 +1,4 @@
-import type { AuthContext, CodeCaller, CodeLogLine, FlamingoErrorBody, QueryResponse, RecordEnvelope } from "@flamingo/protocol";
+import type { AuthContext, CodeCaller, CodeLogLine, FlamingoErrorBody, QueryResponse, RecordEnvelope, WatchEvent } from "@flamingo/protocol";
 import { authDisplayName, getEffectiveRoles } from "../rules/flamingo.ts";
 
 /**
@@ -118,6 +118,17 @@ export interface DatabaseHost {
   update(path: unknown, patch: unknown, options?: unknown): Promise<unknown>;
   delete(path: unknown, options?: unknown): Promise<unknown>;
   batch(operations: unknown): Promise<unknown>;
+  /**
+   * Follow live query `query`: `onChange` gets its records, then every change to them, in order,
+   * until the watch is closed or the run (or connection) ends. Resolves once it is watching.
+   */
+  watch(query: unknown, onChange: (event: WatchEvent) => unknown): Promise<Watch>;
+}
+
+/** A live query being followed. */
+export interface Watch {
+  /** Stop following it. */
+  close(): void;
 }
 
 /** What code threw. */

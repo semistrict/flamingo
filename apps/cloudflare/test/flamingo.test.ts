@@ -25,6 +25,7 @@ import { listOrgExtensions } from "../src/extensions.ts";
 import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-token.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, SESSION_COOKIE, sessionCookieFrom } from "./fake-bouncer.ts";
 import { createMlDsa65TestKey, signMlDsa65TestJwt, toB64Url } from "./ml-dsa-jwt.ts";
+import { BINDING_SOCKET_HEADER } from "../src/realtime-headers.ts";
 
 const SESSION_TASK_RULES = `function inSession(sessionId) {
   return request.auth != null
@@ -300,6 +301,19 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
       ws.send(JSON.stringify({ op: "subscribe", subId: "all", collection: "notes", collectionGroup: false, includeInitial: true }));
       const denied = await frameAt(1);
       expect(denied.op === "error" && [denied.subId, denied.code]).toEqual(["all", "RULE_DENIED"]);
+
+      // Claiming to be a binding's watch socket (trusted: no rules) changes nothing from outside.
+      const claimedRes = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {
+        headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.endUserKey}`, [BINDING_SOCKET_HEADER]: "1" },
+      });
+      const claimed = claimedRes.webSocket!;
+      claimed.accept();
+      const claimedDenied = new Promise<LiveQueryServerFrame>((resolve) =>
+        claimed.addEventListener("message", (evt) => resolve(JSON.parse(String(evt.data)) as LiveQueryServerFrame), { once: true }),
+      );
+      claimed.send(JSON.stringify({ op: "subscribe", subId: "all", collection: "notes", collectionGroup: false, includeInitial: true }));
+      expect(await claimedDenied).toMatchObject({ op: "error", code: "RULE_DENIED" });
+      claimed.close();
 
       // Constrained listener satisfies the rule for every match
       ws.send(

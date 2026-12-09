@@ -28,18 +28,9 @@ async function connect() {
   env = await db.env();
 }
 
-async function refresh() {
-  try {
-    const polls = await env.POLLS.list();
-    render(polls);
-    statusEl.textContent = polls.length ? "" : "No polls yet: ask the first question.";
-  } catch (err) {
-    statusEl.textContent = `Could not load polls: ${messageOf(err)}`;
-  }
-}
-
 function render(polls) {
   pollsEl.replaceChildren(...polls.map(pollCard));
+  statusEl.textContent = polls.length ? "" : "No polls yet: ask the first question.";
 }
 
 function pollCard(poll) {
@@ -47,8 +38,8 @@ function pollCard(poll) {
   const run = (action) => async () => {
     error.textContent = "";
     try {
+      // What changed comes back through the watch, for this viewer as for everyone else.
       await action();
-      await refresh();
     } catch (err) {
       error.textContent = messageOf(err);
     }
@@ -108,7 +99,6 @@ form.addEventListener("submit", async (event) => {
   try {
     await env.POLLS.open(String(data.get("question") ?? ""), choices);
     form.reset();
-    await refresh();
   } catch (err) {
     formError.textContent = messageOf(err);
   }
@@ -116,10 +106,8 @@ form.addEventListener("submit", async (event) => {
 
 try {
   await connect();
-  await refresh();
-  // Others vote too: catch up now and then, and whenever the viewer comes back.
-  setInterval(refresh, 15_000);
-  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && refresh());
+  // POLLS pushes the list now and after every change, whoever makes it: nothing to poll.
+  await env.POLLS.watch(render);
 } catch (err) {
   statusEl.textContent = `Could not connect: ${messageOf(err)}`;
 }

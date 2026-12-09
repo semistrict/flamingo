@@ -5,6 +5,7 @@ import {
   DATABASE_BINDING_NAME,
   ENV_TYPES,
   FlamingoError,
+  LiveQuerySchema,
   parseInput,
   QueryRequestSchema,
   RESERVED_BINDINGS_COLLECTION,
@@ -18,9 +19,11 @@ import {
   type EnvEntryDescription,
   type EnvEntryInfo,
   type ErrorCode,
+  type LiveQuery,
   type QueryRequest,
   type QueryResponse,
   type RecordEnvelope,
+  type WatchEvent,
 } from "@flamingo/protocol";
 import {
   CODE_CPU_LIMIT_MS,
@@ -34,6 +37,7 @@ import {
   type DatabaseHost,
   type InspectedModule,
   type OpenBinding,
+  type Watch,
 } from "./runtime.ts";
 
 /** How a binding reaches its database: trusted, with no Security Rules (its auth carries `bindingId`). */
@@ -42,6 +46,12 @@ export interface CodeDatabase {
   query(request: QueryRequest): Promise<QueryResponse>;
   /** Apply `operations` atomically. */
   batch(operations: BatchOperation[]): Promise<{ results: unknown[]; commitSeq?: number }>;
+  /**
+   * Follow `query` on the database's live query engine: `onChange` gets a snapshot, then each
+   * change, in order and one at a time (each delivered once the previous one's `onChange`
+   * settled). Starts over with a fresh snapshot when it cannot catch up. Resolves once watching.
+   */
+  watch(query: LiveQuery, onChange: (event: WatchEvent) => unknown): Promise<Watch>;
 }
 
 /** A stored binding. */
@@ -268,6 +278,7 @@ class Session {
   readonly #limits: SessionLimits;
   readonly #instances = new Map<string, Promise<unknown>>();
   readonly #started: Started[] = [];
+  readonly #watches = new Set<Watch>();
   #fetches = 0;
   #open = true;
 
@@ -324,9 +335,29 @@ class Session {
     }
   }
 
-  /** End the session: stop every binding instance it started and log each one's console output. */
+  /**
+   * A watch for the session (`start` opens it, delivering to the function it is given): its
+   * changes reach `onChange` only while the session is open, and it closes with the session.
+   */
+  async watch(start: (deliver: (event: WatchEvent) => unknown) => Promise<Watch>, onChange: (event: WatchEvent) => unknown): Promise<Watch> {
+    const watch = await start((event) => (this.#open ? onChange(event) : undefined));
+    if (!this.#open) {
+      watch.close();
+      this.assertOpen();
+    }
+    const owned: Watch = {
+      close: () => {
+        if (this.#watches.delete(owned)) watch.close();
+      },
+    };
+    this.#watches.add(owned);
+    return owned;
+  }
+
+  /** End the session: close its watches, stop every binding instance it started and log each one's console output. */
   async close(): Promise<void> {
     this.#open = false;
+    for (const watch of [...this.#watches]) watch.close();
     await Promise.all(this.#started.splice(0).map((started) => finish(this.#env, started)));
   }
 }
@@ -369,7 +400,7 @@ class BindingRunHost extends CodeRunHost implements BindingHost {
     super(session, session.allBindings);
     this.#env = env;
     this.#auth = auth;
-    this.db = new DatabaseBinding(env.database(auth), () => session.assertOpen());
+    this.db = new DatabaseBinding(env.database(auth), session);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -379,14 +410,18 @@ class BindingRunHost extends CodeRunHost implements BindingHost {
   }
 }
 
-/** `env.DB`: validates what code passes; works only while its run does. */
+/** `env.DB`: validates what code passes; works only while its run (or connection) does. */
 class DatabaseBinding implements DatabaseHost {
   readonly #db: CodeDatabase;
-  readonly #assertOpen: () => void;
+  readonly #session: Session;
 
-  constructor(db: CodeDatabase, assertOpen: () => void) {
+  constructor(db: CodeDatabase, session: Session) {
     this.#db = db;
-    this.#assertOpen = assertOpen;
+    this.#session = session;
+  }
+
+  #assertOpen(): void {
+    this.#session.assertOpen();
   }
 
   async get(path: unknown): Promise<RecordEnvelope | null> {
@@ -420,6 +455,13 @@ class DatabaseBinding implements DatabaseHost {
     const { operations: ops } = parseInput(BatchRequestSchema, { operations }, "env.DB.batch()");
     const { results } = await this.#db.batch(ops);
     return { results };
+  }
+
+  async watch(query: unknown, onChange: (event: WatchEvent) => unknown): Promise<Watch> {
+    this.#assertOpen();
+    if (typeof onChange !== "function") throw new FlamingoError("INVALID_QUERY", "env.DB.watch() takes a query and a function to call with each change.");
+    const live = parseInput(LiveQuerySchema, query, "env.DB.watch()");
+    return this.#session.watch((deliver) => this.#db.watch(live, deliver), onChange);
   }
 
   async #one(raw: Record<string, unknown>, method: string): Promise<unknown> {

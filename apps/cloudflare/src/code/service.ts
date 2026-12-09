@@ -3,6 +3,7 @@ import { CodeRunner, type CodeEnvGrant, type StoredBinding } from "@flamingo/cor
 import type { Env } from "../env.ts";
 import { absolutizeAssetUrls } from "../asset-urls.ts";
 import { callInstalledApi } from "../sites/apis.ts";
+import { watchDatabase } from "./watch.ts";
 import { WorkerLoaderCodeRuntime } from "./worker-loader-runtime.ts";
 
 /**
@@ -23,11 +24,16 @@ export function databaseCodeRunner(env: Env, origin: string | undefined, scope: 
       query: async (request) => absolutizeAssetUrls(await plainResult<QueryResponse>(db.queryRecords(auth, request)), origin),
       batch: async (operations) =>
         absolutizeAssetUrls(await plainResult<{ results: unknown[]; commitSeq?: number }>(db.batch(auth, operations)), origin),
+      // The live query engine expands asset URLs itself, for the origin the socket is opened on.
+      watch: (query, onChange) => watchDatabase(db, origin ?? INTERNAL_ORIGIN, auth, query, onChange),
     }),
     fetch: (auth, request) => callInstalledApi(env, auth, scope, request),
     record: (auth, run) => db.recordCodeRun(auth, run),
   });
 }
+
+/** The origin a watch's socket names when the caller's is unknown (asset URLs are relative to it). */
+const INTERNAL_ORIGIN = "https://flamingo.internal";
 
 /**
  * A Workers RPC result as plain data, the result itself disposed. These results go on to code

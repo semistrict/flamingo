@@ -1,5 +1,5 @@
 import { RpcTarget } from "cloudflare:workers";
-import { FlamingoError, toFlamingoError, type CodeCaller, type CodeLogLine } from "@flamingo/protocol";
+import { FlamingoError, toFlamingoError, type CodeCaller, type CodeLogLine, type WatchEvent } from "@flamingo/protocol";
 import {
   CODE_CPU_LIMIT_MS,
   type BindingHost,
@@ -11,6 +11,7 @@ import {
   type CodeThrown,
   type InspectedModule,
   type OpenOutcome,
+  type Watch,
 } from "@flamingo/core";
 import { COMPILER_VERSION, compilerModules, type CompileResult } from "@flamingo/code-compiler";
 import HARNESS_SOURCE from "./harness.js?raw";
@@ -215,10 +216,46 @@ export class CodeHostTarget extends RpcTarget {
 /** The host object a binding's isolate calls: also `this.env.DB.*` and `fetch`. */
 export class BindingHostTarget extends CodeHostTarget {
   readonly #host: BindingHost;
+  /** The binding's watches still open, each holding the binding's callback. */
+  readonly #watches = new Set<WatchTarget>();
 
   constructor(host: BindingHost) {
     super(host);
     this.#host = host;
+  }
+
+  /**
+   * `this.env.DB.watch(query, onChange)`: changes go to the binding's `onChange` (a function in its
+   * isolate), one at a time. A function received as an argument is released when this call
+   * returns, so the watch keeps a copy of its own, until it is closed or the binding stops.
+   */
+  dbWatch(query: unknown, onChange: unknown) {
+    return hostCall(async () => {
+      if (typeof onChange !== "function") throw new FlamingoError("INVALID_QUERY", "env.DB.watch() takes a query and a function to call with each change.");
+      const callback = (onChange as unknown as { dup(): ((event: WatchEvent) => Promise<unknown> & Partial<Disposable>) & Disposable }).dup();
+      let watch: Watch;
+      try {
+        watch = await this.#host.db.watch(query, async (event) => {
+          const called = callback(event);
+          try {
+            await called;
+          } finally {
+            called[Symbol.dispose]?.();
+          }
+        });
+      } catch (err) {
+        callback[Symbol.dispose]();
+        throw err;
+      }
+      const target = new WatchTarget(watch, callback, () => this.#watches.delete(target));
+      this.#watches.add(target);
+      return target;
+    });
+  }
+
+  /** The binding stopped (its harness let go of this host): its watches and their callbacks go too. */
+  [Symbol.dispose](): void {
+    for (const watch of [...this.#watches]) watch.close();
   }
 
   dbGet(path: unknown) {
@@ -247,6 +284,29 @@ export class BindingHostTarget extends CodeHostTarget {
 
   fetch(request: Request) {
     return hostCall(() => this.#host.fetch(request));
+  }
+}
+
+/** A binding's watch, as its isolate holds it (`close()`), with the callback it delivers to. */
+class WatchTarget extends RpcTarget {
+  readonly #watch: Watch;
+  readonly #callback: Disposable;
+  readonly #closed: () => void;
+  #open = true;
+
+  constructor(watch: Watch, callback: Disposable, closed: () => void) {
+    super();
+    this.#watch = watch;
+    this.#callback = callback;
+    this.#closed = closed;
+  }
+
+  close(): void {
+    if (!this.#open) return;
+    this.#open = false;
+    this.#closed();
+    this.#watch.close();
+    this.#callback[Symbol.dispose]();
   }
 }
 
