@@ -732,7 +732,7 @@ export const FLAMINGO_COMMANDS = [
     title: "Upload or Edit Asset",
     description: [
       "Upload files or partially edit text assets (`assets:write`; `edit` also requires `data:write`):",
-      "`action: 'upload'` — upload `<1 MiB` artifacts inline via `contentBase64` in one step, or pass `sizeBytes` (up to 5 GiB) to mint a 2-phase upload intent (PUT to `uploadUrl` with `uploadHeaders`, or PUT each part and POST `multipart.complete.url`);",
+      "`action: 'upload'` — upload `<1 MiB` artifacts inline via `contentText` (UTF-8 text) or `contentBase64` in one step, or pass `sizeBytes` (up to 5 GiB) to mint a 2-phase upload intent (PUT to `uploadUrl` with `uploadHeaders`, or PUT each part and POST `multipart.complete.url`);",
       "`action: 'edit'` — atomically apply 1..100 exact find/replace `edits` to a text `$asset` field on a record (`path`, `field` default `'asset'`, optional `ifVersion`, `ignoreHtmlErrors`).",
     ].join(" "),
     requiredScopes: ["assets:write"],
@@ -749,6 +749,7 @@ export const FLAMINGO_COMMANDS = [
         mimeType: z.string().min(1).optional().describe("For action='upload': MIME type."),
         sizeBytes: z.number().int().positive().optional().describe("For action='upload': file size in bytes (for 2-phase upload intent)."),
         contentBase64: z.string().optional().describe("For action='upload': inline base64 bytes (<1 MiB)."),
+        contentText: z.string().optional().describe("For action='upload': inline UTF-8 text content (<1 MiB, e.g. HTML/JS/CSS/JSON/Markdown)."),
         path: z.string().min(1).optional().describe("For action='edit': document path containing the $asset field."),
         field: z.string().min(1).optional().describe("For action='edit': field name holding the $asset (default 'asset')."),
         edits: z.array(AssetTextEditSchema).min(1).max(100).optional().describe("For action='edit': exact find/replace edits."),
@@ -776,6 +777,7 @@ export const FLAMINGO_COMMANDS = [
           mimeType: input.mimeType!,
           ...(input.sizeBytes !== undefined ? { sizeBytes: input.sizeBytes } : {}),
           ...(input.contentBase64 !== undefined ? { contentBase64: input.contentBase64 } : {}),
+          ...(input.contentText !== undefined ? { contentText: input.contentText } : {}),
         });
       }
       const res = await backend.assetsEdit(auth, {

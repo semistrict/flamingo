@@ -247,7 +247,13 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
       // CLIs sign in with device login or temporary accounts under Flamingo's origin (docs/auth-and-sessions.md).
       nativeClients: true,
       deviceReturnUris: [`${resolvedOrigin}/`],
-      ...(temporaryAccounts ? { temporaryAccounts: true } : {}),
+      ...(temporaryAccounts
+        ? {
+            temporaryAccounts: true,
+            temporaryTokenFormat: "short" as const,
+            temporaryAccountPow: "optional" as const,
+          }
+        : {}),
       ...(temporaryAccountTtlSec !== undefined ? { temporaryAccountTtlSec } : {}),
       offlineAccess: true,
       ...(privateApp !== undefined ? { privateApp } : {}),
@@ -299,6 +305,11 @@ function toApiError(err: unknown): unknown {
       });
     case 404:
       return new FlamingoError("NOT_FOUND", err.message, options);
+    case 429:
+      return new FlamingoError("RATE_LIMITED", err.message, {
+        ...options,
+        hint: "Too many requests from this IP or origin. Wait a moment and retry.",
+      });
     default:
       return new FlamingoError("INVALID_QUERY", err.message, options);
   }
@@ -1225,4 +1236,72 @@ export async function listBouncerOrgMembersAsApp(
     }),
   );
   return { orgId: bouncerOrgId, flamingoOrgId, members };
+}
+
+export interface TemporaryWorkspaceProvisionResult {
+  accessToken: string;
+  tokenType: string;
+  expiresIn: number;
+  expiresAt: string;
+  claimUrl: string;
+  orgId: string;
+  bouncerOrgId: string | null;
+  temporary: true;
+}
+
+/**
+ * Provision a temporary ("burner") workspace via Bouncer in a single server-proxied call,
+ * returning a short (12-char Crockford Base32) bearer token and short claim URL, and eagerly
+ * initializing Flamingo's OrgDO / UserDO / MemberDO so the caller can immediately invoke
+ * `/v1/commands/*`, `/sites/:orgId/:dbId/*`, and `/mcp` with pure `curl`.
+ */
+export async function provisionBouncerTemporaryAccount(
+  env: Env,
+  origin: string,
+  request: Request,
+  opts?: {
+    workspaceName?: string;
+    agentName?: string;
+  },
+): Promise<TemporaryWorkspaceProvisionResult> {
+  if (env.BOUNCER_TEMPORARY_ACCOUNTS === "false") {
+    throw new FlamingoError("FORBIDDEN_SCOPE", "Temporary workspaces are disabled on this Flamingo deployment.", {
+      hint: "Sign in at /auth/login or use an organization OAuth token.",
+    });
+  }
+  const resolvedOrigin = resolveAppOrigin(env, origin);
+  const client = getBouncerClient(env, resolvedOrigin);
+  const clientIp =
+    request.headers.get("CF-Connecting-IP")?.trim() ||
+    request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
+    undefined;
+  const resource = client.privateApp ? undefined : `${resolvedOrigin}/mcp`;
+  const scope = [...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES].join(" ");
+
+  const provisioned = await bouncerApi(
+    client.provisionTemporaryAccount({
+      ...(clientIp ? { clientIp } : {}),
+      ...(resource ? { resource } : {}),
+      scope,
+      ...(opts?.workspaceName ? { workspaceName: opts.workspaceName } : {}),
+      ...(opts?.agentName ? { agentName: opts.agentName } : {}),
+      returnUri: `${resolvedOrigin}/`,
+      tokenFormat: "short",
+    }),
+  );
+
+  // Verify and eagerly sync the temporary workspace into OrgDO / UserDO / MemberDO.
+  const claims = await verifyBouncerAccessToken(env, provisioned.accessToken, resource ?? resolvedOrigin);
+  const synced = await syncBouncerAccessTokenToDos(env, claims, resolvedOrigin);
+
+  return {
+    accessToken: provisioned.accessToken,
+    tokenType: provisioned.tokenType,
+    expiresIn: provisioned.expiresIn,
+    expiresAt: new Date(provisioned.temporaryExpiresAt * 1000).toISOString(),
+    claimUrl: provisioned.claimUrl,
+    orgId: synced.orgId,
+    bouncerOrgId: provisioned.orgId ?? null,
+    temporary: true,
+  };
 }

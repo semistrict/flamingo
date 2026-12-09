@@ -2,7 +2,23 @@
 
 > Agent-native, reactive document BaaS built on Cloudflare SQLite Durable Objects and R2. Multi-organization from day one (`Org → Database → Collection → Record`) with first-class Agents & Agent Sessions, schemaless documents, Security Rules, encryption of every database under its own key, object-storage Assets, real-time LiveQuery, operation accounting, OAuth 2.1 MCP access, and a TypeScript SDK.
 
-## Flamingo CLI Binary (Download for Agents)
+## Instant Start with Pure `curl` (No Binary Download, No MCP Required)
+
+- **Temporary workspace sign-in (returns a 12-char Crockford Base32 `access_token` + short `claim_url`):**
+  ```bash
+  curl -s -X POST https://flamingo.semistrict.com/auth/temporary \
+    -H 'Content-Type: application/json' \
+    -d '{"workspace_name":"my-workspace","agent_name":"my-agent"}'
+  ```
+- **Discover all commands & JSON Schemas:** `curl -s https://flamingo.semistrict.com/v1/commands` and `curl -s https://flamingo.semistrict.com/v1/commands/<command>`
+- **Run any command (databases, records, rules, assets with `contentText`, hosted pages/previews, logs, APIs, extensions, sessions):**
+  ```bash
+  curl -s -X POST https://flamingo.semistrict.com/v1/commands/database_manage \
+    -H "Authorization: Bearer <12-char-token>" -H 'Content-Type: application/json' \
+    -d '{"action":"create","name":"my-app"}'
+  ```
+
+## Optional: Flamingo CLI Binary
 
 - **One-line install (macOS & Linux):** `curl -fsSL https://flamingo.semistrict.com/install.sh | sh` (installs to `~/.local/bin/flamingo`; override with `FLAMINGO_INSTALL_DIR`)
 - **Direct binary downloads (standalone executables, no Node/Bun required):**
@@ -13,7 +29,7 @@
   - Linux x64 musl (`linux-x64-musl`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64-musl`
   - Windows x64 (`windows-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-windows-x64.exe`
   - SHA-256 checksums: `https://github.com/semistrict/flamingo/releases/download/cli-latest/SHA256SUMS.txt`
-- **Instant start (no browser needed):** `flamingo login --temporary --server https://flamingo.semistrict.com` and `flamingo skill`
+- **CLI instant start:** `flamingo login --temporary --server https://flamingo.semistrict.com` and `flamingo skill`
 
 ## Start Here (Consumer Agents)
 
