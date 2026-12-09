@@ -1,5 +1,6 @@
 import { FlamingoError } from "@flamingo/protocol";
 import llmsMd from "./docs/llms.md?raw";
+import httpApiMd from "./docs/http-api.md?raw";
 import gettingStartedMd from "./docs/getting-started.md?raw";
 import buildAnAgentBoardMd from "./docs/build-an-agent-board.md?raw";
 import backingEndUserAgentsMd from "./docs/backing-end-user-agents.md?raw";
@@ -32,8 +33,16 @@ export const DOC_PAGES: readonly DocPage[] = [
     title: "Quickstart: Connect an Agent",
     section: "Start Here",
     description:
-      "Connect a stock MCP agent in 60 seconds (zero custom code) or wire up a custom runtime agent.",
+      "Start immediately with pure curl (no binary, no MCP) using a 12-char temporary token, or connect a stock MCP agent in 60 seconds.",
     markdown: gettingStartedMd,
+  },
+  {
+    slug: "http-api",
+    title: "Pure-curl HTTP API & Temporary Access",
+    section: "Start Here",
+    description:
+      "Use 100% of Flamingo with pure curl — one-call temporary sign-in with a 12-character Crockford Base32 token and POST /v1/commands/<command>.",
+    markdown: httpApiMd,
   },
   {
     slug: "build-an-agent-board",

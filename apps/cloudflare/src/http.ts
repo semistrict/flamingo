@@ -8,7 +8,9 @@ export function jsonError(err: unknown, headers?: HeadersInit): Response {
 
 export function bearerTokenFrom(request: Request): string | null {
   const h = request.headers.get("Authorization");
-  return h?.startsWith("Bearer ") ? h.slice(7).trim() : null;
+  if (!h) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(h.trim());
+  return match ? match[1]!.trim() || null : null;
 }
 
 /* ----------------------------- Cookies ----------------------------- */

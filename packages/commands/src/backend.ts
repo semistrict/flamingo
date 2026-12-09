@@ -177,6 +177,7 @@ export interface FlamingoBackend {
       mimeType: string;
       sizeBytes?: number;
       contentBase64?: string;
+      contentText?: string;
     },
   ): Promise<StagedAsset | AssetIntentResponse>;
   assetsReadText(
