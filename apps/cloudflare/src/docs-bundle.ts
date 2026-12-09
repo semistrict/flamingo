@@ -1,5 +1,6 @@
 import { DOCS, FlamingoError, type DocInfo, type DocSlug } from "@flamingo/protocol";
 import llmsMd from "./docs/llms.md?raw";
+import httpApiMd from "./docs/http-api.md?raw";
 import gettingStartedMd from "./docs/getting-started.md?raw";
 import buildAnAgentBoardMd from "./docs/build-an-agent-board.md?raw";
 import backingEndUserAgentsMd from "./docs/backing-end-user-agents.md?raw";
@@ -28,6 +29,7 @@ export interface DocPage extends DocInfo {
 
 const MARKDOWN: Record<DocSlug, string> = {
   "getting-started": gettingStartedMd,
+  "http-api": httpApiMd,
   "build-an-agent-board": buildAnAgentBoardMd,
   templates: templatesMd,
   "backing-end-user-agents": backingEndUserAgentsMd,

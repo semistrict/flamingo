@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, errors as joseErrors, jwtVerify } from "jose";
-import { BouncerError, decodeBase64UrlJson, verifyIdToken } from "@bouncer/client";
+import { BouncerError, decodeBase64UrlJson, isOpaqueAccessToken, verifyIdToken } from "@bouncer/client";
 import {
   doNames,
   FlamingoError,
@@ -72,13 +72,31 @@ export async function resolveAuthContext(
     throw new FlamingoError("UNAUTHENTICATED", "Missing bearer credential.");
   }
 
-  // 1a. Bouncer OAuth 2.1 access token (RFC 8707 resource-bound): opaque `bat_...` (introspected)
-  //     or an ML-DSA-65 `at+jwt` (verified offline).
+  // 1a. Bouncer OAuth 2.1 access token (RFC 8707 resource-bound): opaque (`bat_...` or 12-char
+  //     Crockford Base32 short token, introspected) or an ML-DSA-65 `at+jwt` (verified offline).
   const bouncerIssuer = getBouncerIssuerUrl(env);
   if (isBouncerAccessToken(token, bouncerIssuer)) {
     const expectedResource = opts.resource || (opts.origin ? `${opts.origin}/mcp` : "");
     const resolvedOrigin = opts.origin || (expectedResource ? new URL(expectedResource).origin : undefined);
-    const claims = await verifyBouncerAccessToken(env, token, expectedResource);
+    let claims;
+    try {
+      claims = await verifyBouncerAccessToken(env, token, expectedResource);
+    } catch (err) {
+      // Non-/mcp endpoints also accept Bouncer tokens minted directly for Flamingo's origin
+      // audience (e.g. direct `POST /oauth/temporary` without an explicit RFC 8707 `resource`).
+      if (
+        !opts.requireOAuthOnly &&
+        !opts.resource &&
+        resolvedOrigin &&
+        expectedResource !== resolvedOrigin &&
+        err instanceof FlamingoError &&
+        err.code === "UNAUTHENTICATED"
+      ) {
+        claims = await verifyBouncerAccessToken(env, token, resolvedOrigin);
+      } else {
+        throw err;
+      }
+    }
     const synced = await syncBouncerAccessTokenToDos(env, claims, resolvedOrigin);
     if (opts.orgId && opts.orgId !== synced.orgId) {
       throw new FlamingoError(
@@ -534,12 +552,12 @@ function isJwtFromIssuer(jwt: string, issuer: string): boolean {
   return payload.iss.replace(/\/+$/, "") === issuer.replace(/\/+$/, "");
 }
 
-/** Bouncer's opaque access tokens: `bat_` and 43 base64url characters. */
-const OPAQUE_BOUNCER_ACCESS_TOKEN = /^bat_[A-Za-z0-9_-]{43}$/;
-
-/** Whether a bearer token is a Bouncer access token: opaque `bat_...`, or an `at+jwt` from Bouncer's issuer. */
+/**
+ * Whether a bearer token is a Bouncer access token: opaque (`bat_...` or 12-char Crockford Base32
+ * short token), or an `at+jwt` from Bouncer's issuer.
+ */
 export function isBouncerAccessToken(token: string, bouncerIssuer: string): boolean {
-  if (OPAQUE_BOUNCER_ACCESS_TOKEN.test(token)) return true;
+  if (isOpaqueAccessToken(token)) return true;
   return token.split(".").length === 3 && isJwtFromIssuer(token, bouncerIssuer) && isAccessTokenJwt(token);
 }
 

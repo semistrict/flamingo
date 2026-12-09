@@ -17,7 +17,7 @@
     "build:bin": "bun scripts/build-bin.ts"
   },
   "dependencies": {
-    "@bouncer/client": "^0.16.0",
+    "@bouncer/client": "^0.18.0",
     "@flamingo/commands": "workspace:*",
     "@flamingo/core": "workspace:*",
     "@flamingo/protocol": "workspace:*",

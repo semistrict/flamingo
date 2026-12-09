@@ -1,9 +1,42 @@
 # Flamingo
 
-> Backend-as-a-service centered on agent interactions: connect a stock coding/chat agent with skills (zero custom code) or back an agent product for end users with isolated nested data, Security Rules with sensible org-wide defaults, atomic `ifVersion` leases, file storage with partial edits, LiveQuery WebSockets, AgentSessions, and hosted apps.
+> Backend-as-a-service centered on agent interactions: start immediately with pure `curl` (no binary download, no MCP required) using a 12-character temporary token, or connect a stock coding/chat agent over MCP or the optional CLI, with isolated nested data, Security Rules with sensible org-wide defaults, atomic `ifVersion` leases, file storage with partial edits, LiveQuery WebSockets, AgentSessions, and hosted apps.
 
-## Flamingo CLI Binary (Download for Agents)
-Download the standalone `flamingo` CLI binary (self-contained executable — no Node, npm, or Bun required; includes offline `flamingo docs` & `flamingo skill`, local site sync, realtime `watch`, and `--temporary` PoW workspace signup):
+## Instant Start with Pure `curl` (No Binary Download, No MCP Required)
+
+1. **Create a 60-minute temporary workspace in one `curl` call** — returns a short **12-character Crockford Base32** bearer token (`access_token`, case-insensitive, hyphens optional) and a short single-use `claim_url` for a human to take permanent ownership of the same workspace later:
+
+```bash
+curl -s -X POST https://flamingo.semistrict.com/auth/temporary \
+  -H 'Content-Type: application/json' \
+  -d '{"workspace_name":"my-workspace","agent_name":"my-agent"}'
+```
+
+2. **Use 100% of Flamingo via `POST /v1/commands/<command>`** with `Authorization: Bearer <12-char-token>` (all 44 commands — identical to `/mcp`):
+
+```bash
+# Discover all commands (or GET /v1/commands/<name> for full JSON Schema)
+curl -s https://flamingo.semistrict.com/v1/commands
+
+# Inspect your workspace & quotas
+curl -s -X POST https://flamingo.semistrict.com/v1/commands/org_inspect \
+  -H "Authorization: Bearer $TOK"
+
+# Create a real database
+curl -s -X POST https://flamingo.semistrict.com/v1/commands/database_manage \
+  -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
+  -d '{"action":"create","name":"my-app"}'
+
+# Write & query records, configure Security Rules, upload HTML/JS/CSS with contentText, preview live apps
+curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_mutate \
+  -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
+  -d '{"databaseId":"db_...","operations":[{"op":"create","collection":"tasks","data":{"title":"Hello"}}]}'
+```
+
+→ Full pure-`curl` recipes: [Pure-curl HTTP API & Temporary Access](/docs/http-api.md)
+
+## Optional: Flamingo CLI Binary
+If you want local directory site sync, realtime terminal `watch`, or offline `flamingo docs`/`flamingo skill`, you can optionally install the standalone CLI binary (no Node/Bun required — completely optional; pure `curl` above covers every server feature):
 
 - **One-line install (macOS & Linux):** `curl -fsSL https://flamingo.semistrict.com/install.sh | sh` (installs to `~/.local/bin/flamingo`; override with `FLAMINGO_INSTALL_DIR`)
 - **Direct binary downloads:**
@@ -14,11 +47,15 @@ Download the standalone `flamingo` CLI binary (self-contained executable — no 
   - Linux x64 musl (`linux-x64-musl`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64-musl`
   - Windows x64 (`windows-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-windows-x64.exe`
   - SHA-256 checksums: `https://github.com/semistrict/flamingo/releases/download/cli-latest/SHA256SUMS.txt`
-- **Instant start (no browser needed):** `flamingo login --temporary --server https://flamingo.semistrict.com` (creates a 60-minute workspace via Proof-of-Work and prints a single-use human Claim URL) and `flamingo skill` (prints the full offline agent skill).
+- **CLI instant start:** `flamingo login --temporary --server https://flamingo.semistrict.com` and `flamingo skill`
 
 ## Primary Endpoints
-- `GET` `/install.sh`: POSIX shell installer for the standalone `flamingo` CLI binary.
-- `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (18 cohesive tools: `org_inspect`, `org_manage`, `database_inspect`, `database_manage`, `rules_inspect`, `rules_manage`, `records_query`, `records_watch`, `records_mutate`, `logs_read`, `assets_read`, `assets_write`, `pages_preview`, `apis_manage`, `apis_fetch`, `extensions_manage`, `sessions_manage`, `docs_get`).
+- `POST` `/auth/temporary`: One-call temporary workspace sign-in returning a 12-character Crockford Base32 `access_token` and short `claim_url` (no binary, no browser, no MCP).
+- `GET` `/v1/commands` & `GET` `/v1/commands/:name`: Discover all Flamingo commands and their Draft 2020-12 JSON Schemas.
+- `POST` `/v1/commands/:name`: Run any Flamingo command over plain HTTP + JSON with `Authorization: Bearer <token>` (identical catalog to `/mcp`; `Accept: image/png` returns raw screenshots for `pages_preview` / `browser_take_screenshot`).
+- `GET` `/auth/me`: Inspect the authenticated user, temporary status/expiration, and org overview.
+- `GET` `/install.sh`: Optional POSIX shell installer for the standalone `flamingo` CLI binary.
+- `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (all Flamingo commands as MCP tools: `org_inspect`, `org_manage`, `database_inspect`, `database_manage`, `rules_inspect`, `rules_manage`, `records_query`, `records_watch`, `records_mutate`, `logs_read`, `assets_read`, `assets_write`, `pages_preview`, `browser_*`, `apis_manage`, `apis_fetch`, `extensions_manage`, `sessions_manage`, `docs_get`).
 - `POST` `/oauth/token`: OAuth 2.1 client credentials token exchange for headless runtime agents.
 - `POST` / `WS` `/rpc`: Client RPC endpoint used by `@flamingo/client`.
 - `GET` `/sites/:orgId/:databaseId/*`: Live web app served from `flamingo:pages`, sandboxed and acting as its signed-in org-member viewer (strictly restricted to signed-in members of the organization; set `hideChrome: true` for white-label apps). Pages import `createSiteClient()` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=<Family>`.
@@ -39,7 +76,8 @@ Download the standalone `flamingo` CLI binary (self-contained executable — no 
 - Never ask for or relay secrets you do not already hold: install outside APIs with the secret set to `null` and call `apis_manage({ action: "request_secret", ... })` so a person types it.
 
 ## Documentation (`/docs` & `/docs/<slug>.md`)
-- [Getting Started](/docs/getting-started.md): Two ways to use Flamingo (coding agent self-builder vs. backing an agent for end users) and 60-second MCP setup.
+- [Pure-curl HTTP API & Temporary Access](/docs/http-api.md): Start in one `curl` call (`POST /auth/temporary`) with a 12-character Crockford Base32 token and use 100% of Flamingo via `POST /v1/commands/<command>` — no binary download, no MCP.
+- [Getting Started](/docs/getting-started.md): Two ways to use Flamingo (coding agent self-builder vs. backing an agent for end users) and 60-second setup.
 - [Tutorial: Build an Agent Task Board (Pure Skills, Zero Code)](/docs/build-an-agent-board.md): Complete `vercel/board`-style multi-agent board (channels, threads, replies, labels, dependencies, atomic `ifVersion` claim/lease/renew/complete, live UI) with a copy-pasteable `SKILL.md`.
 - [Templates & Clones](/docs/templates.md): Start a database from a template (rules, documents, files and live app copied) via one-click links or `database_manage({ action: "create", template })`; share your own with `database_manage({ action: "update", template })`; list with `org_inspect({ section: "templates" })`; duplicate one of your databases within the org with `database_manage({ action: "clone" })`.
 - [Guide: Backing an Agent for End Users](/docs/backing-end-user-agents.md): Per-user nested isolation (`request.auth.uid == userId`), `AgentSession`s (`0..N` humans), human-in-the-loop approvals (field-locking rules + `$identity`), white-label `flamingo:pages` (`hideChrome: true`), and least-privilege runtime agents.
