@@ -171,6 +171,19 @@ const unsub = tasks.subscribe(
 unsub();
 ```
 
+## Stored Bindings (`db.env()`)
+
+`db.env()` gives you the database's `env`, as you, over one connection (Cap'n Web: a hosted page's shell bridge, or a WebSocket of its own for `createClient()`): `env.CALLER` (who you are), `env.DB` (the database as you, Security Rules enforced) and each stored binding (`flamingo:bindings`) that `allow invoke` admits you to, by name. A binding is a live object: call its methods, and those of the objects they return, directly; calls on a result you have not awaited are pipelined. See [code.md](../apps/cloudflare/src/docs/code.md#pages-and-clients-dbenv).
+
+```ts
+const env = await db.env<{ TRACKER: Tracker }>();     // types: the declarations code_describe shows
+await env.TRACKER.issue('ENG-104').move('done');       // one round trip
+const mine = await env.TRACKER.mine();
+env.close();                                           // stops the connection's binding instances
+```
+
+Each binding has one instance per connection, shared by every call, until `env.close()` or the connection ends; then call `db.env()` again.
+
 ## Agent Sessions API
 
 ```ts

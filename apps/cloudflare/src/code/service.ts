@@ -1,5 +1,5 @@
-import { doNames, type CodeCaller, type QueryResponse, type RecordEnvelope } from "@flamingo/protocol";
-import { CodeRunner, type StoredBinding } from "@flamingo/core";
+import { doNames, type QueryResponse, type RecordEnvelope } from "@flamingo/protocol";
+import { CodeRunner, type CodeEnvGrant, type StoredBinding } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { absolutizeAssetUrls } from "../asset-urls.ts";
 import { callInstalledApi } from "../sites/apis.ts";
@@ -15,7 +15,8 @@ export function databaseCodeRunner(env: Env, origin: string | undefined, scope: 
   return new CodeRunner({
     runtime: databaseCodeRuntime(env, scope),
     listBindings: (auth) => plainResult<StoredBinding[]>(db.listCodeBindings(auth)),
-    prepareExecution: (auth) => plainResult<{ caller: CodeCaller; bindings: string[]; allBindings: string[] }>(db.prepareCodeExecution(auth)),
+    prepareExecution: (auth) => plainResult<CodeEnvGrant>(db.prepareCodeExecution(auth)),
+    prepareConnection: (auth) => plainResult<CodeEnvGrant>(db.prepareCodeConnection(auth)),
     prepareBinding: (auth, name) => plainResult<StoredBinding>(db.prepareBinding(auth, name)),
     database: (auth) => ({
       get: async (path) => absolutizeAssetUrls(await plainResult<RecordEnvelope | null>(db.getRecord(auth, path)), origin),

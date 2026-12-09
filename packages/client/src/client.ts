@@ -1,4 +1,5 @@
-import { HttpTransport, type FlamingoClientConfig, type FlamingoTransport, type RpcHandles } from "./transport.ts";
+import { HttpTransport, normalizeRpcError, type FlamingoClientConfig, type FlamingoTransport, type RpcHandles } from "./transport.ts";
+import { envOf, type FlamingoEnv } from "./env.ts";
 import { createLiveQuery, type LiveQuery, type LiveQueryOptions, type LiveQueryState } from "./live.ts";
 import { MutationLedger, type OptimisticOp } from "./mutations.ts";
 import { canonicalizeQueryKey } from "./query-eval.ts";
@@ -178,6 +179,29 @@ export class FlamingoClient {
   constructor(configOrTransport: FlamingoClientConfig | FlamingoTransport) {
     this.transport =
       "withDatabase" in configOrTransport ? configOrTransport : new HttpTransport(configOrTransport);
+  }
+
+  /**
+   * This database's `env`, held over one connection until `env.close()`: `env.CALLER` (who you
+   * are), `env.DB` (the database as you, Security Rules enforced) and each stored binding `allow
+   * invoke` admits you to, by name (`env.TRACKER`). A binding is a live object, one instance for
+   * this connection: call its methods, and those of the objects they return, directly; calls on
+   * a result you have not awaited are pipelined. Bindings are trusted server code: they decide
+   * what you may do. If the connection breaks, get `env` again.
+   *
+   * ```ts
+   * const env = await db.env<{ TRACKER: Tracker }>();
+   * await env.TRACKER.issue("ENG-104").move("done");   // one round trip
+   * ```
+   */
+  async env<Bindings extends object = {}>(): Promise<FlamingoEnv<Bindings>> {
+    const connection = await this.transport.openDatabase();
+    try {
+      return envOf<Bindings>(connection, await connection.db.env());
+    } catch (err) {
+      connection.close();
+      throw normalizeRpcError(err);
+    }
   }
 
   /** Clear cached live-query snapshots (both in-memory and persistent IndexedDB / shell cache). */

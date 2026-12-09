@@ -107,6 +107,15 @@ export interface CodeCaller {
   session: { id: string; agentId: string; participants: string[] } | null;
 }
 
+/**
+ * What `env` holds for a page's or client's connection (`env()` on its database capability):
+ * `env.CALLER`, and the stored bindings `allow invoke` admits it to, by name (`env.<NAME>`).
+ */
+export interface EnvInfo {
+  caller: CodeCaller;
+  bindings: string[];
+}
+
 /** One entry of `env`, as `code_describe` lists it. */
 export interface EnvEntryInfo {
   name: string;

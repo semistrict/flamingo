@@ -184,6 +184,8 @@ export const QueryRequestSchema = z.object({
   explain: z.boolean().default(false),
 });
 export type QueryRequest = z.infer<typeof QueryRequestSchema>;
+/** A query as callers write it: what {@link QueryRequestSchema} parses (defaults filled in). */
+export type QueryRequestInput = z.input<typeof QueryRequestSchema>;
 
 export interface QueryExplain {
   /** How candidates were found, e.g. `idx_entries_col_field(status)` or `collection_scan`. */

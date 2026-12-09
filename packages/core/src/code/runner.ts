@@ -5,6 +5,7 @@ import {
   DATABASE_BINDING_NAME,
   ENV_TYPES,
   FlamingoError,
+  parseInput,
   QueryRequestSchema,
   RESERVED_BINDINGS_COLLECTION,
   toFlamingoError,
@@ -21,7 +22,6 @@ import {
   type QueryResponse,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import type { z } from "zod";
 import {
   CODE_CPU_LIMIT_MS,
   type BindingHost,
@@ -61,6 +61,13 @@ export interface CodeRunRecord {
   error?: { code: ErrorCode; message: string };
 }
 
+/** Who an `env` is for, the bindings it holds (`allow invoke`), and every binding (what bindings themselves may use). */
+export interface CodeEnvGrant {
+  caller: CodeCaller;
+  bindings: string[];
+  allBindings: string[];
+}
+
 /** What a runtime provides the runner, for one database. */
 export interface CodeEnvironment {
   runtime: CodeRuntime;
@@ -71,7 +78,12 @@ export interface CodeEnvironment {
    * bindings its code may use (`allow invoke`) and every stored binding (what bindings may use:
    * they are trusted).
    */
-  prepareExecution(auth: AuthContext): Promise<{ caller: CodeCaller; bindings: string[]; allBindings: string[] }>;
+  prepareExecution(auth: AuthContext): Promise<CodeEnvGrant>;
+  /**
+   * Authorize a page's or client's connection to `env` (scope), as {@link prepareExecution} does a
+   * run, without counting one: each binding it starts is counted ({@link prepareBinding}).
+   */
+  prepareConnection(auth: AuthContext): Promise<CodeEnvGrant>;
   /** Start binding `name` for a run of `auth`'s (quota) and count it: its definition. */
   prepareBinding(auth: AuthContext, name: string): Promise<StoredBinding>;
   /** The database as `auth`: with a `bindingId` (a binding's), no Security Rules apply. */
@@ -86,16 +98,52 @@ export interface CodeEnvironment {
 export const CODE_TIMEOUT_MS = 60_000;
 /** Most outside API calls the bindings of one `code_execute` run may make. */
 export const MAX_CODE_FETCHES = 50;
+
+/**
+ * `env` held by a page or a client, for as long as its connection lasts, rather than by code:
+ * `env.CALLER` and the bindings it may use (`allow invoke`), each started on first use and shared
+ * by every call for it. `env.DB`, the database as the caller with Security Rules enforced, is the
+ * connection's own database capability, not the runner's.
+ */
+export interface CodeConnection {
+  readonly caller: CodeCaller;
+  /** The bindings `allow invoke` admits the caller to. */
+  readonly bindings: readonly string[];
+  /** `env.<NAME>`: binding `name`'s instance for this connection ({@link OpenBinding.instance}). */
+  binding(name: string): Promise<unknown>;
+  /** End the connection: stop every binding instance it started, and log each one. */
+  close(): Promise<void>;
+}
+
+/** What bounds a session, and what using it after it ends says. */
+interface SessionLimits {
+  /** Outside API calls its bindings may make in all (`null`: only quota bounds them, each call counted). */
+  maxFetches: number | null;
+  ended: { message: string; hint: string };
+}
+
+/** A `code_execute` run: one agent step, so its bindings' outside API calls are bounded too. */
+const RUN_LIMITS: SessionLimits = {
+  maxFetches: MAX_CODE_FETCHES,
+  ended: { message: "This run already finished: its env no longer works.", hint: "Await every env call before the code returns." },
+};
+
+/** A page's or client's connection: it may last hours, so only quota bounds it. */
+const CONNECTION_LIMITS: SessionLimits = {
+  maxFetches: null,
+  ended: { message: "This connection's env is closed: its bindings no longer work.", hint: "Get env again (db.env())." },
+};
 /** A binding's credential: like a service key, it reads and writes whatever its caller's credential allows. */
 const BINDING_SCOPES = ["data:read", "data:write"];
 
 /**
- * Runs `code_execute` code and the stored bindings it uses. Builds each run's `env` (the caller
- * and the bindings it may use), starts each binding's instance on first use (one per run, shared
- * by the code and the other bindings, trusted to reach the database with no Security Rules),
- * enforces the run's time and fetch limits, stops everything once the run ends, and logs. The
- * calls code makes on bindings, and on the objects they return, go straight to the binding's
- * sandbox. Runtime-agnostic: the sandbox and the database are the {@link CodeEnvironment}'s.
+ * Runs `code_execute` code and the stored bindings it uses, and holds the bindings of pages' and
+ * clients' connections ({@link CodeRunner.connect}). Builds each `env` (the caller and the
+ * bindings it may use), starts each binding's instance on first use (one per run or connection,
+ * shared by everything in it, trusted to reach the database with no Security Rules), enforces
+ * limits, stops everything once the run or connection ends, and logs. The calls made on bindings,
+ * and on the objects they return, go straight to the binding's sandbox. Runtime-agnostic: the
+ * sandbox and the database are the {@link CodeEnvironment}'s.
  */
 export class CodeRunner {
   readonly #env: CodeEnvironment;
@@ -109,15 +157,15 @@ export class CodeRunner {
     const { caller, bindings, allBindings } = await this.#env.prepareExecution(auth);
     // Whoever calls is never a binding: only a run's own bindings are.
     const runAuth: AuthContext = { ...auth, bindingId: null };
-    const execution = new Execution(this.#env, runAuth, caller, allBindings);
-    const host = new CodeRunHost(execution, bindings);
+    const session = new Session(this.#env, runAuth, caller, allBindings, RUN_LIMITS);
+    const host = new CodeRunHost(session, bindings);
     const started = Date.now();
     let outcome: CodeOutcome | null = null;
     try {
       try {
         outcome = await withDeadline(this.#env.runtime.execute({ key: null, source, cpuMs: CODE_CPU_LIMIT_MS }, host), CODE_TIMEOUT_MS);
       } finally {
-        await execution.close();
+        await session.close();
       }
       if (!outcome.ok) throw codeFailure(null, outcome.thrown);
       await record(this.#env, runAuth, { binding: null, ok: true, durationMs: Date.now() - started, ...logsOf(outcome) });
@@ -134,6 +182,21 @@ export class CodeRunner {
       // The caller's own code: its console output belongs in the error. Bindings' stay in the log.
       throw withDetails(error, outcome?.logs.length ? { logs: outcome.logs } : {});
     }
+  }
+
+  /**
+   * `env` for `auth`'s connection (a page, or a client over RPC): its bindings live until
+   * {@link CodeConnection.close}, with no run deadline (each call keeps its CPU limit).
+   */
+  async connect(auth: AuthContext): Promise<CodeConnection> {
+    const { caller, bindings, allBindings } = await this.#env.prepareConnection(auth);
+    const session = new Session(this.#env, { ...auth, bindingId: null }, caller, allBindings, CONNECTION_LIMITS);
+    return {
+      caller,
+      bindings,
+      binding: (name) => session.binding(name, bindings),
+      close: () => session.close(),
+    };
   }
 
   /**
@@ -184,7 +247,7 @@ export class CodeRunner {
   }
 }
 
-/** One started binding instance of a run. */
+/** One started binding instance of a session. */
 interface Started {
   name: string;
   auth: AuthContext;
@@ -193,24 +256,27 @@ interface Started {
 }
 
 /**
- * One `code_execute` run and everything it starts: the binding instances (one per binding, started
- * on first use), the fetch budget, and the end, after which nothing of the run works.
+ * One `code_execute` run, or one connection's `env`, and everything it starts: the binding
+ * instances (one per binding, started on first use), the fetch budget, and the end, after which
+ * nothing of it works.
  */
-class Execution {
+class Session {
   readonly caller: CodeCaller;
   readonly allBindings: readonly string[];
   readonly #env: CodeEnvironment;
   readonly #auth: AuthContext;
+  readonly #limits: SessionLimits;
   readonly #instances = new Map<string, Promise<unknown>>();
   readonly #started: Started[] = [];
   #fetches = 0;
   #open = true;
 
-  constructor(env: CodeEnvironment, auth: AuthContext, caller: CodeCaller, allBindings: readonly string[]) {
+  constructor(env: CodeEnvironment, auth: AuthContext, caller: CodeCaller, allBindings: readonly string[], limits: SessionLimits) {
     this.#env = env;
     this.#auth = auth;
     this.caller = caller;
     this.allBindings = allBindings;
+    this.#limits = limits;
   }
 
   /** Binding `name`'s instance, for a host whose `env` holds `available`. */
@@ -237,7 +303,7 @@ class Execution {
       throw error;
     }
     if (!this.#open) {
-      // The run ended while the binding started: nobody will use it.
+      // The session ended while the binding started: nobody will use it.
       await finish(this.#env, { name, auth, started, binding: opened.binding });
       this.assertOpen();
     }
@@ -246,20 +312,19 @@ class Execution {
   }
 
   countFetch(): void {
-    if (++this.#fetches > MAX_CODE_FETCHES) {
-      throw new FlamingoError("INVALID_QUERY", `The bindings of one code_execute run may call outside APIs at most ${MAX_CODE_FETCHES} times.`);
+    const max = this.#limits.maxFetches;
+    if (max !== null && ++this.#fetches > max) {
+      throw new FlamingoError("INVALID_QUERY", `The bindings of one code_execute run may call outside APIs at most ${max} times.`);
     }
   }
 
   assertOpen(): void {
     if (!this.#open) {
-      throw new FlamingoError("INVALID_QUERY", "This run already finished: its env no longer works.", {
-        hint: "Await every env call before the code returns.",
-      });
+      throw new FlamingoError("INVALID_QUERY", this.#limits.ended.message, { hint: this.#limits.ended.hint });
     }
   }
 
-  /** End the run: stop every binding instance it started and log each one's console output. */
+  /** End the session: stop every binding instance it started and log each one's console output. */
   async close(): Promise<void> {
     this.#open = false;
     await Promise.all(this.#started.splice(0).map((started) => finish(this.#env, started)));
@@ -281,16 +346,16 @@ async function finish(env: CodeEnvironment, { name, auth, started, binding }: St
 class CodeRunHost implements CodeHost {
   readonly caller: CodeCaller;
   readonly bindings: readonly string[];
-  protected readonly execution: Execution;
+  protected readonly session: Session;
 
-  constructor(execution: Execution, bindings: readonly string[]) {
-    this.execution = execution;
-    this.caller = execution.caller;
+  constructor(session: Session, bindings: readonly string[]) {
+    this.session = session;
+    this.caller = session.caller;
     this.bindings = bindings;
   }
 
   binding(name: string): Promise<unknown> {
-    return this.execution.binding(name, this.bindings);
+    return this.session.binding(name, this.bindings);
   }
 }
 
@@ -300,16 +365,16 @@ class BindingRunHost extends CodeRunHost implements BindingHost {
   readonly #env: CodeEnvironment;
   readonly #auth: AuthContext;
 
-  constructor(execution: Execution, env: CodeEnvironment, auth: AuthContext) {
-    super(execution, execution.allBindings);
+  constructor(session: Session, env: CodeEnvironment, auth: AuthContext) {
+    super(session, session.allBindings);
     this.#env = env;
     this.#auth = auth;
-    this.db = new DatabaseBinding(env.database(auth), () => execution.assertOpen());
+    this.db = new DatabaseBinding(env.database(auth), () => session.assertOpen());
   }
 
   async fetch(request: Request): Promise<Response> {
-    this.execution.assertOpen();
-    this.execution.countFetch();
+    this.session.assertOpen();
+    this.session.countFetch();
     return this.#env.fetch(this.#auth, request);
   }
 }
@@ -332,7 +397,7 @@ class DatabaseBinding implements DatabaseHost {
 
   async query(request: unknown): Promise<QueryResponse> {
     this.#assertOpen();
-    return this.#db.query(parse(QueryRequestSchema, request, "env.DB.query()"));
+    return this.#db.query(parseInput(QueryRequestSchema, request, "env.DB.query()"));
   }
 
   async create(collection: unknown, data: unknown, options?: unknown): Promise<unknown> {
@@ -352,14 +417,14 @@ class DatabaseBinding implements DatabaseHost {
 
   async batch(operations: unknown): Promise<unknown> {
     this.#assertOpen();
-    const { operations: ops } = parse(BatchRequestSchema, { operations }, "env.DB.batch()");
+    const { operations: ops } = parseInput(BatchRequestSchema, { operations }, "env.DB.batch()");
     const { results } = await this.#db.batch(ops);
     return { results };
   }
 
   async #one(raw: Record<string, unknown>, method: string): Promise<unknown> {
     this.#assertOpen();
-    const { results } = await this.#db.batch([parse(BatchOperationSchema, raw, method)]);
+    const { results } = await this.#db.batch([parseInput(BatchOperationSchema, raw, method)]);
     return results[0];
   }
 }
@@ -397,17 +462,6 @@ function notInEnv(name: string): FlamingoError {
     details: { binding: name },
     hint: "List what env holds with code_describe({ databaseId }); a binding is there only if `allow invoke` admits you.",
   });
-}
-
-function parse<T extends z.ZodType>(schema: T, value: unknown, method: string): z.output<T> {
-  const parsed = schema.safeParse(value);
-  if (parsed.success) return parsed.data;
-  const issue = parsed.error.issues[0];
-  throw new FlamingoError(
-    "INVALID_QUERY",
-    `Invalid arguments to ${method}${issue ? `: ${issue.path.join(".") || "(root)"}: ${issue.message}` : ""}.`,
-    { details: { issues: parsed.error.issues.map((i: z.core.$ZodIssue) => ({ path: i.path.join("."), message: i.message })) } },
-  );
 }
 
 function optionOf(options: unknown, key: string): unknown {

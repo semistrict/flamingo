@@ -182,6 +182,8 @@ function setup(bindings: Record<string, { description?: string }> = {}, allowed?
   const records: Array<{ auth: AuthContext; run: CodeRunRecord }> = [];
   const starts: Array<{ bindingId: string | null; name: string }> = [];
   const fetched: Array<{ bindingId: string | null; url: string }> = [];
+  /** What each authorization was for: a run is counted, a connection is not. */
+  const prepared: Array<"execution" | "connection"> = [];
   const stored: StoredBinding[] = Object.entries(bindings).map(([name, b]) => ({
     name,
     definition: { description: b.description ?? name, source: name },
@@ -190,7 +192,14 @@ function setup(bindings: Record<string, { description?: string }> = {}, allowed?
   const runner = new CodeRunner({
     runtime,
     listBindings: async () => stored.filter((b) => usable.includes(b.name)),
-    prepareExecution: async (auth) => ({ caller: codeCallerOf(auth), bindings: usable, allBindings: stored.map((b) => b.name) }),
+    prepareExecution: async (auth) => {
+      prepared.push("execution");
+      return { caller: codeCallerOf(auth), bindings: usable, allBindings: stored.map((b) => b.name) };
+    },
+    prepareConnection: async (auth) => {
+      prepared.push("connection");
+      return { caller: codeCallerOf(auth), bindings: usable, allBindings: stored.map((b) => b.name) };
+    },
     prepareBinding: async (auth, name) => {
       starts.push({ bindingId: auth.bindingId ?? null, name });
       return stored.find((b) => b.name === name)!;
@@ -204,7 +213,7 @@ function setup(bindings: Record<string, { description?: string }> = {}, allowed?
       records.push({ auth, run });
     },
   });
-  return { runner, runtime, db, records, starts, fetched };
+  return { runner, runtime, db, records, starts, fetched, prepared };
 }
 
 async function failure(promise: Promise<unknown>): Promise<FlamingoError> {
@@ -469,6 +478,89 @@ describe("CodeRunner", () => {
     expect(fetched).toEqual([{ bindingId: "WEATHER", url: "https://api.example.com/x" }]);
     runtime.code.set("flood", async (env) => env.WEATHER.today(MAX_CODE_FETCHES + 1));
     expect((await failure(runner.execute(CALLER, "flood"))).message).toContain(`at most ${MAX_CODE_FETCHES} times`);
+  });
+
+  it("holds a connection's bindings (a page's or client's env) until it closes: one instance each, shared by every call", async () => {
+    const { runner, runtime, starts, records, prepared } = setup({ COUNTER: {}, TWICE: {}, ADMIN: {} }, ["COUNTER", "TWICE"]);
+    runtime.classes.set(
+      "COUNTER",
+      class {
+        n = 0;
+        constructor(_env: Env, log: Log) {
+          log("counter started");
+        }
+        async bump() {
+          return ++this.n;
+        }
+      },
+    );
+    runtime.classes.set(
+      "TWICE",
+      class {
+        readonly #env: Env;
+        constructor(env: Env) {
+          this.#env = env;
+        }
+        async bump() {
+          // A binding reaches the others the connection holds: the same instances.
+          await this.#env.COUNTER.bump();
+          return this.#env.COUNTER.bump();
+        }
+      },
+    );
+    const connection = await runner.connect({ ...CALLER, bindingId: "ADMIN" });
+    expect(connection.caller).toMatchObject({ uid: "usr_1" });
+    // Only what `allow invoke` admits; whoever connects is never a binding.
+    expect(connection.bindings).toEqual(["COUNTER", "TWICE"]);
+    const counter = (await connection.binding("COUNTER")) as { bump(): Promise<number> };
+    expect(await counter.bump()).toBe(1);
+    expect(await ((await connection.binding("TWICE")) as { bump(): Promise<number> }).bump()).toBe(3);
+    expect(await ((await connection.binding("COUNTER")) as { bump(): Promise<number> }).bump()).toBe(4);
+    expect(await failure(connection.binding("ADMIN"))).toMatchObject({ code: "NOT_FOUND" });
+    expect(starts).toEqual([
+      { bindingId: null, name: "COUNTER" },
+      { bindingId: null, name: "TWICE" },
+    ]);
+    // Another connection: instances of its own.
+    const other = await runner.connect(CALLER);
+    expect(await ((await other.binding("COUNTER")) as { bump(): Promise<number> }).bump()).toBe(1);
+    await other.close();
+    // Connecting is not a run: only the bindings it starts are counted (prepareBinding).
+    expect(prepared).toEqual(["connection", "connection"]);
+    expect(runtime.closed).toEqual(["COUNTER"]);
+
+    await connection.close();
+    expect(runtime.closed.sort()).toEqual(["COUNTER", "COUNTER", "TWICE"]);
+    expect(records.filter((r) => r.run.binding === "COUNTER").map((r) => r.run.logs)).toEqual([
+      [{ level: "info", message: "counter started" }],
+      [{ level: "info", message: "counter started" }],
+    ]);
+    expect(await failure(connection.binding("COUNTER"))).toMatchObject({
+      message: "This connection's env is closed: its bindings no longer work.",
+      hint: "Get env again (db.env()).",
+    });
+  });
+
+  it("bounds a connection's outside API calls by quota alone, not a run's budget", async () => {
+    const { runner, runtime, fetched } = setup({ WEATHER: {} });
+    runtime.classes.set(
+      "WEATHER",
+      class {
+        readonly #host: BindingHost;
+        constructor() {
+          this.#host = runtime.bindingHosts.at(-1)!;
+        }
+        async today(times: number) {
+          for (let i = 0; i < times; i++) await this.#host.fetch(new Request("https://api.example.com/x"));
+          return times;
+        }
+      },
+    );
+    const connection = await runner.connect(CALLER);
+    const weather = (await connection.binding("WEATHER")) as { today(times: number): Promise<number> };
+    await expect(weather.today(MAX_CODE_FETCHES + 1)).resolves.toBe(MAX_CODE_FETCHES + 1);
+    expect(fetched).toHaveLength(MAX_CODE_FETCHES + 1);
+    await connection.close();
   });
 
   it("stops a run's env, and its bindings' database, once the run ends", async () => {

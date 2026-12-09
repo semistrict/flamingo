@@ -73,7 +73,6 @@ import {
   type PageThemeMode,
   type QueryRequest,
   type BindingDefinition,
-  type CodeCaller,
   type QueryWhere,
   type QueryResponse,
   type RulesDiagnostic,
@@ -106,6 +105,7 @@ import {
   applyAtomicPatch,
   bindingModule,
   codeCallerOf,
+  type CodeEnvGrant,
   type CodeRunRecord,
   type StoredBinding,
   collectSecretRefs,
@@ -5491,16 +5491,31 @@ export class DatabaseDO extends FlamingoDurableObject {
    * one `code.execute`. Returns who it runs for, the bindings its code may use (`allow invoke`),
    * and every binding (what bindings themselves may use: they are trusted server code).
    */
-  async prepareCodeExecution(auth: AuthContext): Promise<{ caller: CodeCaller; bindings: string[]; allBindings: string[] }> {
+  async prepareCodeExecution(auth: AuthContext): Promise<CodeEnvGrant> {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth({ ...auth, bindingId: null });
+    const grant = this.codeEnvGrantSync(hydrated);
+    await this.ensureQuota(meta, 1);
+    this.chargeUsageSync(hydrated, "code.execute", 1);
+    return grant;
+  }
+
+  /**
+   * Authorize a page's or client's `env` (`env()` on its database capability) as a run is
+   * authorized, without counting one: each binding it starts counts (`prepareBinding`).
+   */
+  async prepareCodeConnection(auth: AuthContext): Promise<CodeEnvGrant> {
+    this.assertOrg(auth);
+    return this.codeEnvGrantSync(this.hydrateAuth({ ...auth, bindingId: null }));
+  }
+
+  /** `env` for `hydrated`, which must read (`data:read`): who it is, its bindings (`allow invoke`), and every binding. */
+  private codeEnvGrantSync(hydrated: AuthContext): CodeEnvGrant {
     if (!hasScope(hydrated, "data:read")) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", "Running code against a database needs the 'data:read' scope.", {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "Using a database's env (code, bindings) needs the 'data:read' scope.", {
         details: { requiredScope: "data:read" },
       });
     }
-    await this.ensureQuota(meta, 1);
-    this.chargeUsageSync(hydrated, "code.execute", 1);
     return {
       caller: codeCallerOf(hydrated),
       bindings: this.listCodeBindingsSync(hydrated).map((b) => b.name),
