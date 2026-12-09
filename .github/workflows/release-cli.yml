@@ -1,0 +1,117 @@
+name: Release CLI Binary
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/cli/**"
+      - "packages/protocol/**"
+      - "packages/commands/**"
+      - "packages/client/**"
+      - "packages/core/**"
+      - "apps/cloudflare/src/docs/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/release-cli.yml"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (defaults to rolling cli-latest)"
+        required: false
+        default: "cli-latest"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-cli-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build standalone CLI binaries for all targets
+        run: |
+          set -euo pipefail
+          pnpm --filter @flamingo/cli build:bin --all
+          (
+            cd packages/cli/dist
+            sha256sum \
+              flamingo-darwin-arm64 \
+              flamingo-darwin-x64 \
+              flamingo-linux-arm64 \
+              flamingo-linux-x64 \
+              flamingo-linux-x64-musl \
+              flamingo-windows-x64.exe > SHA256SUMS.txt
+          )
+          ls -lh packages/cli/dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || 'cli-latest' }}"
+          if [ "$TAG" = "cli-latest" ]; then
+            TITLE="Flamingo CLI (latest)"
+          else
+            TITLE="Flamingo CLI ${TAG#cli-}"
+          fi
+
+          CLI_VERSION="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("packages/cli/package.json","utf8")).version)')"
+          SHA_SHORT="${GITHUB_SHA:0:7}"
+          NOTES=$(cat <<EOF
+          Standalone \`flamingo\` CLI binaries (v${CLI_VERSION}, commit \`${SHA_SHORT}\`).
+
+          ### One-line install (macOS & Linux)
+          \`\`\`sh
+          curl -fsSL https://flamingo.semistrict.com/install.sh | sh
+          \`\`\`
+
+          ### Direct downloads
+          - \`flamingo-darwin-arm64\` — macOS Apple Silicon
+          - \`flamingo-darwin-x64\` — macOS Intel
+          - \`flamingo-linux-arm64\` — Linux ARM64
+          - \`flamingo-linux-x64\` — Linux x64 (glibc)
+          - \`flamingo-linux-x64-musl\` — Linux x64 (musl / Alpine)
+          - \`flamingo-windows-x64.exe\` — Windows x64
+          - \`SHA256SUMS.txt\` — SHA-256 checksums
+          EOF
+          )
+
+          ASSETS=(
+            packages/cli/dist/flamingo-darwin-arm64
+            packages/cli/dist/flamingo-darwin-x64
+            packages/cli/dist/flamingo-linux-arm64
+            packages/cli/dist/flamingo-linux-x64
+            packages/cli/dist/flamingo-linux-x64-musl
+            packages/cli/dist/flamingo-windows-x64.exe
+            packages/cli/dist/SHA256SUMS.txt
+          )
+
+          if [ "$TAG" = "cli-latest" ]; then
+            git tag -f "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/${TAG}" --force
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest=false
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --title "$TITLE" --notes "$NOTES" --latest=false
+          fi

@@ -21,7 +21,7 @@ You are the **agent developer** (building with stock agents + skills, or a custo
 ### 1. Sign In & Create an Organization
 Visit `/` to sign in and create or choose your organization (`org_...`).
 
-If an AI coding agent needs to start building before a human signs in, it can run `flamingo login --temporary --server https://flamingo.semistrict.com` to provision an instant 60-minute temporary workspace via Proof-of-Work and hand the human a single-use **Claim URL** to take permanent ownership of the same workspace later.
+If an AI coding agent needs to start building before a human signs in, it can install the standalone CLI (`curl -fsSL https://flamingo.semistrict.com/install.sh | sh`) and run `flamingo login --temporary --server https://flamingo.semistrict.com` to provision an instant 60-minute temporary workspace via Proof-of-Work and hand the human a single-use **Claim URL** to take permanent ownership of the same workspace later.
 
 ### 2. Add Flamingo's MCP Endpoint to Your Agent
 Point any MCP-compatible agent at:

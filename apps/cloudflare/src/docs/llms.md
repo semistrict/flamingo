@@ -2,7 +2,22 @@
 
 > Backend-as-a-service centered on agent interactions: connect a stock coding/chat agent with skills (zero custom code) or back an agent product for end users with isolated nested data, Security Rules with sensible org-wide defaults, atomic `ifVersion` leases, file storage with partial edits, LiveQuery WebSockets, AgentSessions, and hosted apps.
 
+## Flamingo CLI Binary (Download for Agents)
+Download the standalone `flamingo` CLI binary (self-contained executable — no Node, npm, or Bun required; includes offline `flamingo docs` & `flamingo skill`, local site sync, realtime `watch`, and `--temporary` PoW workspace signup):
+
+- **One-line install (macOS & Linux):** `curl -fsSL https://flamingo.semistrict.com/install.sh | sh` (installs to `~/.local/bin/flamingo`; override with `FLAMINGO_INSTALL_DIR`)
+- **Direct binary downloads:**
+  - macOS Apple Silicon (`darwin-arm64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-arm64`
+  - macOS Intel (`darwin-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-x64`
+  - Linux ARM64 (`linux-arm64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-arm64`
+  - Linux x64 (`linux-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64`
+  - Linux x64 musl (`linux-x64-musl`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64-musl`
+  - Windows x64 (`windows-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-windows-x64.exe`
+  - SHA-256 checksums: `https://github.com/semistrict/flamingo/releases/download/cli-latest/SHA256SUMS.txt`
+- **Instant start (no browser needed):** `flamingo login --temporary --server https://flamingo.semistrict.com` (creates a 60-minute workspace via Proof-of-Work and prints a single-use human Claim URL) and `flamingo skill` (prints the full offline agent skill).
+
 ## Primary Endpoints
+- `GET` `/install.sh`: POSIX shell installer for the standalone `flamingo` CLI binary.
 - `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (18 cohesive tools: `org_inspect`, `org_manage`, `database_inspect`, `database_manage`, `rules_inspect`, `rules_manage`, `records_query`, `records_watch`, `records_mutate`, `logs_read`, `assets_read`, `assets_write`, `pages_preview`, `apis_manage`, `apis_fetch`, `extensions_manage`, `sessions_manage`, `docs_get`).
 - `POST` `/oauth/token`: OAuth 2.1 client credentials token exchange for headless runtime agents.
 - `POST` / `WS` `/rpc`: Client RPC endpoint used by `@flamingo/client`.

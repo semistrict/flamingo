@@ -1987,13 +1987,24 @@ match /channels/{channelId}/threads/{threadId} {
     expect(listText).toContain('"name":"records_query"');
     expect(listText).not.toContain('"name":"database_manage"'); // Agent was NOT granted db:manage!
 
-    // 4. Verify /llms.txt and public /docs routes serve clean user-facing documentation
+    // 4. Verify /llms.txt, /install.sh, and public /docs routes serve clean user-facing documentation
     const llmsRes = await SELF.fetch("https://flamingo.test/llms.txt");
     expect(llmsRes.status).toBe(200);
     expect(llmsRes.headers.get("Content-Type")).toContain("text/markdown");
     const llmsText = await llmsRes.text();
     expect(llmsText).toContain("/docs/auth-and-permissions.md");
+    expect(llmsText).toContain("https://flamingo.semistrict.com/install.sh");
+    expect(llmsText).toContain("https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-arm64");
+    expect(llmsText).toContain("https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64");
     expect(llmsText).not.toContain("DatabaseDO");
+
+    const installRes = await SELF.fetch("https://flamingo.test/install.sh");
+    expect(installRes.status).toBe(200);
+    expect(installRes.headers.get("Content-Type")).toContain("text/x-shellscript");
+    const installText = await installRes.text();
+    expect(installText).toContain("#!/bin/sh");
+    expect(installText).toContain("https://flamingo.test");
+    expect(installText).toContain("releases/download/${TAG}");
 
     const rawDocRes = await SELF.fetch("https://flamingo.test/docs/auth-and-permissions.md");
     expect(rawDocRes.status).toBe(200);

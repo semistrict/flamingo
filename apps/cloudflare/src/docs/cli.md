@@ -10,6 +10,21 @@ The `flamingo` CLI is a standalone native binary that gives both humans and AI a
 - **Project & user defaults:** save your server, organization, and database once with `flamingo use` (or commit `.flamingo.json` per repo).
 - **Consolidated MCP parity:** every consolidated MCP tool is exposed cleanly with positional `action`/`section` dispatch (e.g. `flamingo org inspect theme`, `flamingo database manage create --name app`, `flamingo rules inspect audit`).
 
+## Install
+
+```sh
+# macOS & Linux (auto-detects OS/arch, verifies SHA-256, installs to ~/.local/bin/flamingo)
+curl -fsSL https://flamingo.semistrict.com/install.sh | sh
+
+# Or download a platform binary directly (no Node/Bun required):
+# https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-arm64
+# https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-x64
+# https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-arm64
+# https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64
+# https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64-musl
+# https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-windows-x64.exe
+```
+
 ## Setup & Context
 
 ```sh

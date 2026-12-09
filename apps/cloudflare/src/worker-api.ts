@@ -59,6 +59,7 @@ import { buildFlamingoBackend } from "./backend.ts";
 import { commandNamed, runCommand, type FlamingoCommand } from "@flamingo/commands";
 import { cloneDatabase } from "./copies.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
+import { renderInstallScript } from "./install-script.ts";
 import { handleApiRequest, hasScope } from "./sites/apis.ts";
 import { handleBundleRequest } from "./sites/bundles.ts";
 import { handleFontsRequest } from "./sites/fonts.ts";
@@ -1016,8 +1017,16 @@ export async function handleWorkerApiRequest(
       return await handleMcpRequest(request, env, ctx);
     }
 
-    // 4. Agent-first Markdown Documentation (/llms.txt & /docs/:slug.md)
+    // 4. Agent-first Markdown Documentation (/llms.txt & /docs/:slug.md) + CLI installer (/install.sh)
     // Browser HTML requests to /docs and /docs/:slug fall through to TanStack Start.
+    if (url.pathname === "/install.sh" && request.method === "GET") {
+      return new Response(renderInstallScript(env.PUBLIC_ORIGIN?.trim() || url.origin), {
+        headers: {
+          "Content-Type": "text/x-shellscript; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+        },
+      });
+    }
     if (url.pathname === "/llms.txt" && request.method === "GET") {
       return new Response(getEmbeddedDoc("llms"), {
         headers: { "Content-Type": "text/markdown; charset=utf-8" },

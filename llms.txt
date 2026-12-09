@@ -2,6 +2,19 @@
 
 > Agent-native, reactive document BaaS built on Cloudflare SQLite Durable Objects and R2. Multi-organization from day one (`Org → Database → Collection → Record`) with first-class Agents & Agent Sessions, schemaless documents, Security Rules, encryption of every database under its own key, object-storage Assets, real-time LiveQuery, operation accounting, OAuth 2.1 MCP access, and a TypeScript SDK.
 
+## Flamingo CLI Binary (Download for Agents)
+
+- **One-line install (macOS & Linux):** `curl -fsSL https://flamingo.semistrict.com/install.sh | sh` (installs to `~/.local/bin/flamingo`; override with `FLAMINGO_INSTALL_DIR`)
+- **Direct binary downloads (standalone executables, no Node/Bun required):**
+  - macOS Apple Silicon (`darwin-arm64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-arm64`
+  - macOS Intel (`darwin-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-x64`
+  - Linux ARM64 (`linux-arm64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-arm64`
+  - Linux x64 (`linux-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64`
+  - Linux x64 musl (`linux-x64-musl`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64-musl`
+  - Windows x64 (`windows-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-windows-x64.exe`
+  - SHA-256 checksums: `https://github.com/semistrict/flamingo/releases/download/cli-latest/SHA256SUMS.txt`
+- **Instant start (no browser needed):** `flamingo login --temporary --server https://flamingo.semistrict.com` and `flamingo skill`
+
 ## Start Here (Consumer Agents)
 
 - [MCP Reference](docs/mcp.md): Connect to `/mcp` with OAuth 2.1 and call discovery, schema/rule, data, asset, checkpoint, and billing tools.
