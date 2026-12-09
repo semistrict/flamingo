@@ -172,6 +172,15 @@ export async function handleWorkerApiRequest(
               issuer: auth.issuer,
               roles: auth.member?.roles ?? [],
               claims: auth.claims,
+              ...(auth.temporary
+                ? {
+                    temporary: true,
+                    temporaryExpiresAt:
+                      auth.temporaryExpiresAt !== undefined && auth.temporaryExpiresAt !== null
+                        ? new Date(auth.temporaryExpiresAt).toISOString()
+                        : null,
+                  }
+                : {}),
             },
             org: overview,
           },
@@ -202,6 +211,15 @@ export async function handleWorkerApiRequest(
             superadmin: session.appAdmin,
             sessionId: session.sessionId,
             impersonating: session.impersonating,
+            ...(session.temporary
+              ? {
+                  temporary: true,
+                  temporaryExpiresAt:
+                    session.temporaryExpiresAt !== null
+                      ? new Date(session.temporaryExpiresAt * 1000).toISOString()
+                      : null,
+                }
+              : {}),
           },
           org: overview,
         },

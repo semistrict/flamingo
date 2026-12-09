@@ -43,6 +43,7 @@ import {
 } from "@flamingo/core";
 import type { Env, WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
+import { checkBouncerOrgExists } from "../bouncer.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
@@ -137,6 +138,12 @@ const DEFAULT_OPS_LIMIT = 1_000_000;
 /** How long a copy (template or clone) may run before a retry treats it as stalled and starts over. */
 const COPY_IMPORT_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_STORAGE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
+/** Tight bounds enforced while an organization is an unclaimed temporary ("burner") workspace. */
+const TEMPORARY_OPS_LIMIT = 10_000;
+const TEMPORARY_STORAGE_LIMIT_BYTES = 50 * 1024 * 1024; // 50 MiB
+const TEMPORARY_MAX_DATABASES = 5;
+const TEMPORARY_CLEANUP_GRACE_MS = 5 * 60 * 1000;
+const TEMPORARY_CLEANUP_RETRY_MS = 15 * 60 * 1000;
 
 /**
  * Per-Org SQLite Durable Object (`tnt:<orgId>`).
@@ -165,6 +172,10 @@ export class OrgDO extends FlamingoDurableObject {
             period_start TEXT NOT NULL,
             period_end TEXT NOT NULL,
             billing_webhook_url TEXT,
+            temporary INTEGER NOT NULL DEFAULT 0,
+            temporary_expires_at INTEGER,
+            bouncer_org_id TEXT,
+            app_origin TEXT,
             created_at TEXT NOT NULL
           );
 
@@ -326,6 +337,10 @@ export class OrgDO extends FlamingoDurableObject {
         `);
         // `import_token`: set while a copy fills the database; NULL once it is ready.
         addMissingColumns(this.ctx.storage.sql, [
+          ["_org_meta", "temporary", "INTEGER NOT NULL DEFAULT 0"],
+          ["_org_meta", "temporary_expires_at", "INTEGER"],
+          ["_org_meta", "bouncer_org_id", "TEXT"],
+          ["_org_meta", "app_origin", "TEXT"],
           ["_databases", "import_token", "TEXT"],
           ["_databases", "import_started_at", "INTEGER"],
           ["_databases", "folder_id", "TEXT"],
@@ -363,24 +378,34 @@ export class OrgDO extends FlamingoDurableObject {
     sql.exec("UPDATE _usage_rollups SET database_id = '__org__' WHERE database_id = '__tenant__'");
   }
 
+  private getMetaOrNull() {
+    return (
+      this.ctx.storage.sql
+        .exec<{
+          org_id: string;
+          name: string;
+          plan: string;
+          ops_limit: number;
+          ops_leased: number;
+          ops_used: number;
+          storage_limit_bytes: number;
+          storage_used_bytes: number;
+          hard_limit: number;
+          period_start: string;
+          period_end: string;
+          billing_webhook_url: string | null;
+          temporary: number;
+          temporary_expires_at: number | null;
+          bouncer_org_id: string | null;
+          app_origin: string | null;
+          created_at: string;
+        }>("SELECT * FROM _org_meta LIMIT 1")
+        .toArray()[0] ?? null
+    );
+  }
+
   private getMetaOrThrow() {
-    const row = this.ctx.storage.sql
-      .exec<{
-        org_id: string;
-        name: string;
-        plan: string;
-        ops_limit: number;
-        ops_leased: number;
-        ops_used: number;
-        storage_limit_bytes: number;
-        storage_used_bytes: number;
-        hard_limit: number;
-        period_start: string;
-        period_end: string;
-        billing_webhook_url: string | null;
-        created_at: string;
-      }>("SELECT * FROM _org_meta LIMIT 1")
-      .toArray()[0];
+    const row = this.getMetaOrNull();
     if (!row) {
       throw new FlamingoError("NOT_FOUND", "Organization has not been initialized.");
     }
@@ -395,29 +420,108 @@ export class OrgDO extends FlamingoDurableObject {
     storageLimitBytes?: number;
     hardLimit?: boolean;
     billingWebhookUrl?: string;
-  }): Promise<{ orgId: string; name: string; plan: string }> {
+    temporary?: boolean;
+    temporaryExpiresAt?: number | null;
+    bouncerOrgId?: string | null;
+    appOrigin?: string | null;
+  }): Promise<{ orgId: string; name: string; plan: string; temporary?: boolean }> {
     const now = new Date();
     const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
     const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+    const isTemporary = input.temporary === true;
+    const permanentPlan = input.plan ?? "pro";
+    const permanentOpsLimit = input.opsLimit ?? DEFAULT_OPS_LIMIT;
+    const permanentStorageLimit = input.storageLimitBytes ?? DEFAULT_STORAGE_LIMIT_BYTES;
+    const temporaryExpiresAt =
+      isTemporary && typeof input.temporaryExpiresAt === "number" && Number.isFinite(input.temporaryExpiresAt)
+        ? Math.floor(input.temporaryExpiresAt)
+        : null;
 
-    this.ctx.storage.sql.exec(
-      `INSERT OR IGNORE INTO _org_meta
-       (org_id, name, plan, ops_limit, ops_leased, ops_used, storage_limit_bytes, storage_used_bytes, hard_limit, period_start, period_end, billing_webhook_url, created_at)
-       VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?)`,
-      input.orgId,
-      input.name,
-      input.plan ?? "pro",
-      input.opsLimit ?? DEFAULT_OPS_LIMIT,
-      input.storageLimitBytes ?? DEFAULT_STORAGE_LIMIT_BYTES,
-      input.hardLimit === false ? 0 : 1,
-      periodStart,
-      periodEnd,
-      input.billingWebhookUrl ?? null,
-      now.toISOString(),
-    );
+    let scheduleCleanupAt: number | null = null;
+    this.ctx.storage.transactionSync(() => {
+      const existing = this.getMetaOrNull();
+      if (!existing) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO _org_meta
+           (org_id, name, plan, ops_limit, ops_leased, ops_used, storage_limit_bytes, storage_used_bytes, hard_limit, period_start, period_end, billing_webhook_url, temporary, temporary_expires_at, bouncer_org_id, app_origin, created_at)
+           VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          input.orgId,
+          input.name,
+          isTemporary ? "temporary" : permanentPlan,
+          isTemporary ? Math.min(permanentOpsLimit, TEMPORARY_OPS_LIMIT) : permanentOpsLimit,
+          isTemporary ? Math.min(permanentStorageLimit, TEMPORARY_STORAGE_LIMIT_BYTES) : permanentStorageLimit,
+          input.hardLimit === false ? 0 : 1,
+          periodStart,
+          periodEnd,
+          input.billingWebhookUrl ?? null,
+          isTemporary ? 1 : 0,
+          temporaryExpiresAt,
+          input.bouncerOrgId ?? null,
+          input.appOrigin ?? null,
+          now.toISOString(),
+        );
+        if (isTemporary && temporaryExpiresAt !== null) {
+          scheduleCleanupAt = temporaryExpiresAt + TEMPORARY_CLEANUP_GRACE_MS;
+        }
+        return;
+      }
+
+      // Claim promotion: an unclaimed temporary workspace was claimed on Bouncer and now receives a
+      // permanent (non-temporary) identity. Promote atomically in-place and lift temporary bounds.
+      if (existing.temporary === 1 && !isTemporary) {
+        this.ctx.storage.sql.exec(
+          `UPDATE _org_meta
+           SET temporary = 0,
+               temporary_expires_at = NULL,
+               plan = ?,
+               ops_limit = MAX(ops_limit, ?),
+               storage_limit_bytes = MAX(storage_limit_bytes, ?),
+               name = ?,
+               bouncer_org_id = COALESCE(bouncer_org_id, ?),
+               app_origin = COALESCE(app_origin, ?)
+           WHERE org_id = ?`,
+          permanentPlan,
+          permanentOpsLimit,
+          permanentStorageLimit,
+          input.name || existing.name,
+          input.bouncerOrgId ?? null,
+          input.appOrigin ?? null,
+          existing.org_id,
+        );
+        return;
+      }
+
+      // Keep temporary metadata / cleanup alarm populated while still unclaimed.
+      if (existing.temporary === 1 && isTemporary) {
+        const nextExpiresAt = temporaryExpiresAt ?? existing.temporary_expires_at;
+        this.ctx.storage.sql.exec(
+          `UPDATE _org_meta
+           SET temporary_expires_at = ?,
+               bouncer_org_id = COALESCE(bouncer_org_id, ?),
+               app_origin = COALESCE(app_origin, ?)
+           WHERE org_id = ?`,
+          nextExpiresAt,
+          input.bouncerOrgId ?? null,
+          input.appOrigin ?? null,
+          existing.org_id,
+        );
+        if (nextExpiresAt !== null) {
+          scheduleCleanupAt = nextExpiresAt + TEMPORARY_CLEANUP_GRACE_MS;
+        }
+      }
+    });
+
+    if (scheduleCleanupAt !== null) {
+      await this.scheduleAlarm(scheduleCleanupAt);
+    }
 
     const meta = this.getMetaOrThrow();
-    return { orgId: meta.org_id, name: meta.name, plan: meta.plan };
+    return {
+      orgId: meta.org_id,
+      name: meta.name,
+      plan: meta.plan,
+      ...(meta.temporary === 1 ? { temporary: true } : {}),
+    };
   }
 
   private getOrgThemeVersionSync(): number {
@@ -516,6 +620,13 @@ export class OrgDO extends FlamingoDurableObject {
       orgId: meta.org_id,
       name: meta.name,
       plan: meta.plan,
+      ...(meta.temporary === 1
+        ? {
+            temporary: true,
+            temporaryExpiresAt:
+              meta.temporary_expires_at !== null ? new Date(meta.temporary_expires_at).toISOString() : null,
+          }
+        : {}),
       databases,
       folders,
       agents,
@@ -633,6 +744,21 @@ export class OrgDO extends FlamingoDurableObject {
         database: rowToDatabaseMeta(meta.org_id, existing, this.getOrgThemeVersionSync()),
         created: false,
       };
+    }
+
+    if (meta.temporary === 1) {
+      const dbCount =
+        this.ctx.storage.sql.exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM _databases").toArray()[0]?.cnt ?? 0;
+      if (dbCount >= TEMPORARY_MAX_DATABASES) {
+        throw new FlamingoError(
+          "QUOTA_EXCEEDED",
+          `Temporary workspaces can hold at most ${TEMPORARY_MAX_DATABASES} databases.`,
+          {
+            details: { limit: TEMPORARY_MAX_DATABASES, current: dbCount },
+            hint: "Claim your temporary workspace via your Bouncer claim URL to lift temporary limits, or delete an unused database.",
+          },
+        );
+      }
     }
 
     const folderRow = folderId ? this.assertFolderExistsSync(folderId) : null;
@@ -2441,11 +2567,96 @@ export class OrgDO extends FlamingoDurableObject {
     return { extensions, seededDefaults };
   }
 
+  /** Set the alarm for `at` unless it is already set earlier. */
+  private async scheduleAlarm(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || at < current) await this.ctx.storage.setAlarm(at);
+  }
+
+  /**
+   * Check whether an expired temporary organization was claimed on Bouncer; promote it if claimed,
+   * purge all of its databases and metadata if Bouncer confirms 404, or return a retry timestamp.
+   */
+  private async handleTemporaryExpiry(now: number): Promise<number | null> {
+    const meta = this.getMetaOrNull();
+    if (!meta || meta.temporary !== 1 || meta.temporary_expires_at === null) return null;
+    if (now < meta.temporary_expires_at) {
+      return meta.temporary_expires_at + TEMPORARY_CLEANUP_GRACE_MS;
+    }
+    if (!meta.bouncer_org_id || !meta.app_origin || !this.env.BOUNCER_ORIGIN_SEED) {
+      // Without a Bouncer org reference + origin key we cannot safely verify claim state.
+      return null;
+    }
+
+    const status = await checkBouncerOrgExists(this.env, meta.app_origin, meta.bouncer_org_id);
+    if (status.status === "exists") {
+      // Claimed on Bouncer before expiry: promote in-place and preserve all data!
+      this.ctx.storage.sql.exec(
+        `UPDATE _org_meta
+         SET temporary = 0,
+             temporary_expires_at = NULL,
+             plan = 'pro',
+             ops_limit = MAX(ops_limit, 250000),
+             storage_limit_bytes = MAX(storage_limit_bytes, ?),
+             name = ?
+         WHERE org_id = ? AND temporary = 1`,
+        DEFAULT_STORAGE_LIMIT_BYTES,
+        status.name || meta.name,
+        meta.org_id,
+      );
+      return null;
+    }
+    if (status.status === "error") {
+      // Transient error talking to Bouncer: never delete data, retry later.
+      return Date.now() + TEMPORARY_CLEANUP_RETRY_MS;
+    }
+
+    // Bouncer confirmed 404 (unclaimed & expired): purge every database and clear org state.
+    const dbRows = this.ctx.storage.sql.exec<{ id: string }>("SELECT id FROM _databases").toArray();
+    for (const row of dbRows) {
+      try {
+        await this.deleteDatabase({ databaseId: row.id, confirmDatabaseId: row.id });
+      } catch (err) {
+        if (err instanceof FlamingoError && err.code === "NOT_FOUND") continue;
+        return Date.now() + TEMPORARY_CLEANUP_GRACE_MS;
+      }
+    }
+
+    this.ctx.storage.transactionSync(() => {
+      // Re-check inside the transaction in case the org was promoted concurrently while purging.
+      const current = this.getMetaOrNull();
+      if (!current || current.temporary !== 1) return;
+      for (const table of [
+        "_org_meta",
+        "_databases",
+        "_folders",
+        "_templates",
+        "_agents",
+        "_api_keys",
+        "_oauth_tokens",
+        "_oauth_auth_codes",
+        "_oauth_clients",
+        "_oidc_providers",
+        "_org_theme",
+        "_org_extensions",
+        "_org_default_extensions",
+        "_audit_log",
+        "_usage_events",
+        "_usage_rollups",
+      ]) {
+        this.ctx.storage.sql.exec(`DELETE FROM ${table}`);
+      }
+    });
+    return null;
+  }
+
   async alarm(): Promise<void> {
     // Prune expired OAuth tokens and single-use PKCE authorization codes.
     const now = Date.now();
     this.ctx.storage.sql.exec("DELETE FROM _oauth_tokens WHERE expires_at < ?", now);
     this.ctx.storage.sql.exec("DELETE FROM _oauth_auth_codes WHERE expires_at < ?", now);
+    const nextTemp = await this.handleTemporaryExpiry(now);
+    if (nextTemp !== null) await this.ctx.storage.setAlarm(Math.max(nextTemp, Date.now()));
   }
 }
 

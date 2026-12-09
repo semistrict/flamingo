@@ -71,6 +71,10 @@ export interface OrgOverview {
   orgId: string;
   name: string;
   plan: string;
+  /** True while this organization is an unclaimed temporary workspace. */
+  temporary?: boolean;
+  /** ISO 8601 timestamp when an unclaimed temporary workspace expires. */
+  temporaryExpiresAt?: string | null;
   databases: DatabaseMeta[];
   folders: DatabaseFolder[];
   agents: Array<{

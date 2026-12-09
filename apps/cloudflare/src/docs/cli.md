@@ -16,12 +16,18 @@ The `flamingo` CLI is a standalone native binary that gives both humans and AI a
 # 1. Sign in with OAuth 2.1 in your browser (tokens refresh automatically)
 flamingo login --server https://flamingo.semistrict.com
 
+# Or, for AI coding agents without a browser: provision an instant temporary workspace
+# (solves a Proof-of-Work challenge, lives 60 minutes, prints a single-use Claim URL)
+flamingo login --temporary --server https://flamingo.semistrict.com --workspace-name "Scratch App"
+
 # 2. Save default server and database (user config, or --local for .flamingo.json)
 flamingo use --server https://flamingo.semistrict.com --db db_your_database
 
-# 3. Inspect active context and sign-in status
+# 3. Inspect active context and sign-in status (including temporary Claim URL / expiry)
 flamingo status
 ```
+
+When a human opens the **Claim URL** printed by `flamingo login --temporary` and signs in, the temporary workspace is promoted in-place to a permanent organization with the exact same `orgId` and databases (lifting temporary bounds: 10,000 ops, 50 MiB storage, 5 databases). `flamingo login --temporary` refuses to overwrite an existing login unless `--force` is passed.
 
 Headless runtimes and CI pass an OAuth 2.1 access token via `--token` or `FLAMINGO_TOKEN` instead of running `flamingo login`.
 

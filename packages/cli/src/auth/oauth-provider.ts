@@ -104,7 +104,7 @@ export class CliOAuthProvider implements OAuthClientProvider {
   async redirectToAuthorization(url: URL): Promise<void> {
     if (!this.#interactive) {
       throw new FlamingoError("UNAUTHENTICATED", `Your sign-in to ${this.#server} has expired.`, {
-        hint: "Run 'flamingo login' (or set FLAMINGO_TOKEN).",
+        hint: "Run 'flamingo login' (or 'flamingo login --temporary' for an instant temporary workspace), or set FLAMINGO_TOKEN.",
       });
     }
     await this.#interactive.openAuthorizationUrl(url);

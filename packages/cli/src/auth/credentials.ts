@@ -18,7 +18,7 @@ export async function resolveCredential(options: {
   const provider = await CliOAuthProvider.load(options.store, options.mcpUrl);
   if (!provider.signedIn) {
     throw new FlamingoError("UNAUTHENTICATED", `Not signed in to ${options.mcpUrl}.`, {
-      hint: "Run 'flamingo login', or pass an OAuth access token with --token / FLAMINGO_TOKEN.",
+      hint: "Run 'flamingo login' (or 'flamingo login --temporary' for an instant temporary workspace without a browser), or pass an OAuth access token with --token / FLAMINGO_TOKEN.",
     });
   }
   return provider;
@@ -38,7 +38,7 @@ export async function resolveBearerToken(options: {
   const provider = await CliOAuthProvider.load(options.store, options.mcpUrl);
   if (!provider.signedIn) {
     throw new FlamingoError("UNAUTHENTICATED", `Not signed in to ${options.mcpUrl}.`, {
-      hint: "Run 'flamingo login', or pass an OAuth access token with --token / FLAMINGO_TOKEN.",
+      hint: "Run 'flamingo login' (or 'flamingo login --temporary' for an instant temporary workspace without a browser), or pass an OAuth access token with --token / FLAMINGO_TOKEN.",
     });
   }
   if (options.refresh) {

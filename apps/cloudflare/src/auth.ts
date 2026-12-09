@@ -77,8 +77,9 @@ export async function resolveAuthContext(
   const bouncerIssuer = getBouncerIssuerUrl(env);
   if (isBouncerAccessToken(token, bouncerIssuer)) {
     const expectedResource = opts.resource || (opts.origin ? `${opts.origin}/mcp` : "");
+    const resolvedOrigin = opts.origin || (expectedResource ? new URL(expectedResource).origin : undefined);
     const claims = await verifyBouncerAccessToken(env, token, expectedResource);
-    const synced = await syncBouncerAccessTokenToDos(env, claims);
+    const synced = await syncBouncerAccessTokenToDos(env, claims, resolvedOrigin);
     if (opts.orgId && opts.orgId !== synced.orgId) {
       throw new FlamingoError(
         "ORG_MISMATCH",
@@ -97,6 +98,8 @@ export async function resolveAuthContext(
       sessionId: opts.sessionId,
       claims,
       agentHint: opts.agentHint,
+      temporary: synced.temporary,
+      temporaryExpiresAt: synced.temporaryExpiresAt !== null ? synced.temporaryExpiresAt * 1000 : null,
     });
   }
 
@@ -169,7 +172,7 @@ export async function resolveAuthContext(
       );
     }
     const claims = await verifyBouncerIdToken(env, token, opts.origin);
-    const synced = await syncBouncerIdentityToDos(env, claims);
+    const synced = await syncBouncerIdentityToDos(env, claims, opts.origin);
     if (opts.orgId && opts.orgId !== synced.orgId) {
       throw new FlamingoError(
         "ORG_MISMATCH",
@@ -186,6 +189,8 @@ export async function resolveAuthContext(
       databaseId: opts.databaseId,
       sessionId: opts.sessionId,
       claims,
+      temporary: synced.temporary,
+      temporaryExpiresAt: synced.temporaryExpiresAt !== null ? synced.temporaryExpiresAt * 1000 : null,
     });
   }
 
@@ -314,6 +319,8 @@ async function buildAuthFromVerified(
     sessionId?: string;
     claims: Record<string, unknown>;
     expiresAt?: number | null;
+    temporary?: boolean;
+    temporaryExpiresAt?: number | null;
     agentHint?: { id?: string; name: string; kind?: "coding" | "runtime"; explicit?: boolean } | null;
   },
 ): Promise<AuthContext> {
@@ -428,6 +435,7 @@ async function buildAuthFromVerified(
     claims: input.claims,
     scopes: input.scopes,
     ...(expiresAt !== null ? { expiresAt } : {}),
+    ...(input.temporary ? { temporary: true, temporaryExpiresAt: input.temporaryExpiresAt ?? null } : {}),
   };
 }
 
@@ -496,7 +504,12 @@ export async function resolveAuthFromBouncerSession(
       roles: session.roles,
       permissions: session.permissions,
       ...(session.impersonating ? { act: { sub: session.impersonating.actorSub, app_role: "admin" } } : {}),
+      ...(session.temporary
+        ? { temporary: true, ...(session.temporaryExpiresAt !== null ? { temporary_expires_at: session.temporaryExpiresAt } : {}) }
+        : {}),
     },
+    temporary: session.temporary,
+    temporaryExpiresAt: session.temporaryExpiresAt !== null ? session.temporaryExpiresAt * 1000 : null,
   });
 }
 

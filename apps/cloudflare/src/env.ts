@@ -32,6 +32,10 @@ export interface Env {
   BOUNCER_ORGS?: string;
   /** Invite-only waitlist gate ("false" disables; defaults to enabled). */
   BOUNCER_WAITLIST?: string;
+  /** Set to "false" to disable temporary ("burner") AI agent accounts in `/.well-known/bouncer.json`. */
+  BOUNCER_TEMPORARY_ACCOUNTS?: string;
+  /** Optional temporary account lifetime in seconds (300–86400; Bouncer default 3600). */
+  BOUNCER_TEMPORARY_ACCOUNT_TTL_SEC?: string;
   /** Optional override for `@bouncer/client` `privateApp` ("true" for internal HTTPS on 443 like *.ts.net; omit to auto-detect). */
   BOUNCER_PRIVATE_APP?: string;
   /** Set to "true" to permit plain HTTP off loopback (e.g. LAN http://10.0.0.5:8787) with Bouncer private apps. */

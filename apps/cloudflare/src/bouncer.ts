@@ -127,6 +127,10 @@ export interface FlamingoSession {
   sessionId: string | null;
   /** Active Bouncer-native admin impersonation (`user.act`), or null for ordinary sessions. */
   impersonating: FlamingoImpersonation | null;
+  /** True while this identity is an unclaimed temporary ("burner") account. */
+  temporary: boolean;
+  /** Unix timestamp (seconds) when an unclaimed temporary account expires, or null. */
+  temporaryExpiresAt: number | null;
 }
 
 /** A request's browser session (if any) and the `Set-Cookie` values its response must carry. */
@@ -151,6 +155,7 @@ export function getBouncerIssuerUrl(env: Env): string {
  */
 export function isBouncerAppAdmin(claims: BouncerClaims): boolean {
   if ("actor_type" in claims && claims.actor_type === "agent") return false;
+  if ("temporary" in claims && claims.temporary === true) return false;
   return claims.app_role === "admin";
 }
 
@@ -159,6 +164,14 @@ function parseOptionalBool(raw: string | undefined): boolean | undefined {
   if (v === "true") return true;
   if (v === "false") return false;
   return undefined;
+}
+
+function parseTemporaryAccountTtlSec(raw: string | undefined): number | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n < 300 || n > 86400) return undefined;
+  return n;
 }
 
 function resolveAppOrigin(env: Env, requestOrOrigin: Request | string): string {
@@ -196,10 +209,24 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
   const issuer = getBouncerIssuerUrl(env);
   const orgs = env.BOUNCER_ORGS !== "false";
   const waitlist = env.BOUNCER_WAITLIST?.trim().toLowerCase() !== "false";
+  const temporaryAccounts = env.BOUNCER_TEMPORARY_ACCOUNTS !== "false";
+  const temporaryAccountTtlSec = temporaryAccounts
+    ? parseTemporaryAccountTtlSec(env.BOUNCER_TEMPORARY_ACCOUNT_TTL_SEC)
+    : undefined;
   const privateApp = parseOptionalBool(env.BOUNCER_PRIVATE_APP);
   const insecureHttp = env.BOUNCER_INSECURE_HTTP?.trim().toLowerCase() === "true";
   const effectivePrivate = isPrivateAppOrigin(resolvedOrigin, privateApp);
-  const cacheKey = JSON.stringify([issuer, resolvedOrigin, orgs, waitlist, seed, privateApp, insecureHttp]);
+  const cacheKey = JSON.stringify([
+    issuer,
+    resolvedOrigin,
+    orgs,
+    waitlist,
+    temporaryAccounts,
+    temporaryAccountTtlSec ?? null,
+    seed,
+    privateApp,
+    insecureHttp,
+  ]);
   let client = clientCache.get(cacheKey);
   if (!client) {
     const clientConfig: BouncerClientConfig & { appearance: BouncerAppearanceConfig } = {
@@ -217,8 +244,11 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
       requestName: true,
       requestUsername: true,
       impersonationSupported: true,
-      // CLIs sign in with device login under Flamingo's origin (docs/auth-and-sessions.md).
+      // CLIs sign in with device login or temporary accounts under Flamingo's origin (docs/auth-and-sessions.md).
       nativeClients: true,
+      deviceReturnUris: [`${resolvedOrigin}/`],
+      ...(temporaryAccounts ? { temporaryAccounts: true } : {}),
+      ...(temporaryAccountTtlSec !== undefined ? { temporaryAccountTtlSec } : {}),
       offlineAccess: true,
       ...(privateApp !== undefined ? { privateApp } : {}),
       ...(insecureHttp ? { insecureHttp: true } : {}),
@@ -353,13 +383,14 @@ export async function readBouncerSession(
   env: Env,
   options: { refresh: boolean; expectSessionId?: string },
 ): Promise<BrowserSession> {
+  const origin = resolveAppOrigin(env, request);
   const { user, actor, sessionId, setCookie, sessionMismatch, impersonationEnded } = await bouncerAuth(
     "Bouncer session",
-    getBouncerClient(env, resolveAppOrigin(env, request)).getSession(request, options),
+    getBouncerClient(env, origin).getSession(request, options),
   );
   if (!user) return { session: null, setCookie, sessionMismatch, impersonationEnded };
   const session = await bouncerIdentity(getBouncerIssuerUrl(env), user, { sessionId, actor });
-  await provisionBouncerIdentity(env, session);
+  await provisionBouncerIdentity(env, session, origin);
   return { session, setCookie, sessionMismatch, impersonationEnded };
 }
 
@@ -476,6 +507,11 @@ async function bouncerIdentity(
         roles,
       }
     : null;
+  const temporary = user.temporary === true;
+  const temporaryExpiresAt =
+    temporary && typeof user.temporaryExpiresAt === "number" && Number.isFinite(user.temporaryExpiresAt)
+      ? user.temporaryExpiresAt
+      : null;
   return {
     userId,
     orgId,
@@ -487,9 +523,11 @@ async function bouncerIdentity(
     permissions: user.permissions,
     bouncerOrgId,
     orgName: user.orgName ?? null,
-    appAdmin: user.isAdmin,
+    appAdmin: temporary ? false : user.isAdmin,
     sessionId: extra?.sessionId ?? null,
     impersonating,
+    temporary,
+    temporaryExpiresAt,
   };
 }
 
@@ -501,15 +539,29 @@ const MAX_PROVISIONED_ENTRIES = 10_000;
  * Create or update the user's `OrgDO`, `UserDO` link, and `MemberDO` (idempotent). Skipped when
  * this isolate already provisioned the same identity, so per-request session reads stay cheap.
  */
-async function provisionBouncerIdentity(env: Env, identity: FlamingoSession): Promise<void> {
+async function provisionBouncerIdentity(
+  env: Env,
+  identity: FlamingoSession,
+  appOrigin?: string,
+): Promise<void> {
   const key = `${identity.userId}|${identity.orgId}`;
-  const fingerprint = JSON.stringify([identity.roles, identity.name, identity.orgName]);
+  const fingerprint = JSON.stringify([
+    identity.roles,
+    identity.name,
+    identity.orgName,
+    identity.temporary,
+    identity.temporaryExpiresAt,
+  ]);
   if (provisioned.get(key) === fingerprint) return;
 
   await env.ORG_DO.getByName(doNames.org(identity.orgId)).initOrg({
     orgId: identity.orgId,
     name: identity.orgName ?? (identity.name ? `${identity.name}'s Workspace` : "Personal Workspace"),
     opsLimit: 250_000,
+    temporary: identity.temporary,
+    temporaryExpiresAt: identity.temporaryExpiresAt !== null ? identity.temporaryExpiresAt * 1000 : null,
+    bouncerOrgId: identity.bouncerOrgId,
+    appOrigin: appOrigin ? resolveAppOrigin(env, appOrigin) : env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "") || null,
   });
   const userStub = env.USER_DO.getByName(doNames.user(identity.userId));
   await userStub.upsertUser({
@@ -533,9 +585,13 @@ async function provisionBouncerIdentity(env: Env, identity: FlamingoSession): Pr
 }
 
 /** Provision the user behind verified Bouncer user claims (an ID token or a user `at+jwt`). */
-export async function syncBouncerIdentityToDos(env: Env, claims: BouncerClaims): Promise<FlamingoSession> {
+export async function syncBouncerIdentityToDos(
+  env: Env,
+  claims: BouncerClaims,
+  appOrigin?: string,
+): Promise<FlamingoSession> {
   const identity = await bouncerIdentity(claims.iss.replace(/\/+$/, ""), claimsToUser(claims));
-  await provisionBouncerIdentity(env, identity);
+  await provisionBouncerIdentity(env, identity, appOrigin);
   return identity;
 }
 
@@ -546,6 +602,7 @@ export async function syncBouncerIdentityToDos(env: Env, claims: BouncerClaims):
 export async function syncBouncerAccessTokenToDos(
   env: Env,
   claims: BouncerAccessTokenClaims,
+  appOrigin?: string,
 ): Promise<{
   principalId: string;
   principalType: "user" | "agent";
@@ -553,18 +610,22 @@ export async function syncBouncerAccessTokenToDos(
   orgId: string;
   roles: string[];
   scopes: string[];
+  temporary: boolean;
+  temporaryExpiresAt: number | null;
 }> {
   const actorType: "user" | "agent" = claims.actor_type === "agent" ? "agent" : "user";
   const scopes = resolveMcpScopesFromBouncerClaims(claims, actorType);
 
   if (actorType === "user") {
-    const synced = await syncBouncerIdentityToDos(env, claims);
+    const synced = await syncBouncerIdentityToDos(env, claims, appOrigin);
     return {
       principalId: synced.userId,
       principalType: "user",
       orgId: synced.orgId,
       roles: synced.roles,
       scopes,
+      temporary: synced.temporary,
+      temporaryExpiresAt: synced.temporaryExpiresAt,
     };
   }
 
@@ -609,7 +670,30 @@ export async function syncBouncerAccessTokenToDos(
     orgId,
     roles,
     scopes,
+    temporary: false,
+    temporaryExpiresAt: null,
   };
+}
+
+/**
+ * Ask Bouncer (using Flamingo's own app token) whether a Bouncer org exists as a claimed/permanent org.
+ * Bouncer omits unclaimed temporary orgs from `GET /api/v1/orgs/:orgId` (returning 404), so a 200 OK
+ * means the org was claimed and must be promoted rather than purged on expiry.
+ */
+export async function checkBouncerOrgExists(
+  env: Env,
+  origin: string,
+  bouncerOrgId: string,
+): Promise<{ status: "exists"; name: string } | { status: "not_found" } | { status: "error" }> {
+  try {
+    const org = await getBouncerClient(env, origin).getOrg(bouncerOrgId);
+    return { status: "exists", name: org.name };
+  } catch (err) {
+    if (err instanceof BouncerError && err.status === 404) {
+      return { status: "not_found" };
+    }
+    return { status: "error" };
+  }
 }
 
 /* ----------------------------- Management API (acting for the signed-in user) ----------------------------- */
@@ -620,6 +704,15 @@ export async function syncBouncerAccessTokenToDos(
  * only their own organizations, roles and permissions apply.
  */
 function actingFor(session: FlamingoSession): ManagementRequestOptions {
+  if (session.temporary) {
+    throw new FlamingoError(
+      "FORBIDDEN_SCOPE",
+      "Temporary workspaces cannot manage Bouncer organizations, invitations, or static OAuth clients.",
+      {
+        hint: "Claim your temporary workspace via your Bouncer claim URL first.",
+      },
+    );
+  }
   return { actSub: session.bouncerSub };
 }
 

@@ -120,6 +120,16 @@ class FakeBouncer {
     return token;
   }
 
+  /** Replace stored claims for an issued opaque access token (e.g. simulating live temporary -> claimed promotion). */
+  setOpaqueAccessTokenClaims(token: string, claims: Record<string, unknown> | null): void {
+    if (claims === null) {
+      this.opaqueTokens.delete(token);
+      return;
+    }
+    const existing = this.opaqueTokens.get(token) ?? {};
+    this.opaqueTokens.set(token, { ...existing, ...claims });
+  }
+
   /**
    * Sign in through Flamingo's `/auth/login` and `/auth/callback`, with `tokens` (at least an
    * `id_token`) as Bouncer's token response; returns the session cookie pair.

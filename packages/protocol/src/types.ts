@@ -327,6 +327,10 @@ export interface AuthContext {
   scopes: string[];
   /** Verified credential expiration timestamp in Unix milliseconds (`null`/omitted if non-expiring). */
   expiresAt?: number | null;
+  /** True while the caller is authenticated as an unclaimed temporary ("burner") account. */
+  temporary?: boolean;
+  /** Unix timestamp in milliseconds when an unclaimed temporary account expires. */
+  temporaryExpiresAt?: number | null;
   /** When true ("View as member"), opt out of owner/developer/admin rule bypass for this request. */
   enforceRules?: boolean;
   /**

@@ -66,7 +66,7 @@ function asAuthError(err: unknown): unknown {
     (err instanceof SdkHttpError && err.code === SdkErrorCode.ClientHttpAuthentication);
   if (!rejected) return err;
   return new FlamingoError("UNAUTHENTICATED", "The server rejected this credential.", {
-    hint: "Run 'flamingo login', or pass a valid OAuth access token with --token / FLAMINGO_TOKEN (API keys are not accepted).",
+    hint: "Run 'flamingo login' (or 'flamingo login --temporary' for an instant temporary workspace), or pass a valid OAuth access token with --token / FLAMINGO_TOKEN (API keys are not accepted).",
   });
 }
 

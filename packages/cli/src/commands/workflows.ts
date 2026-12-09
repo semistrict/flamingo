@@ -28,7 +28,7 @@ import {
 } from "@flamingo/protocol";
 import { z } from "zod";
 import { downloadRecordAsset, fetchSingleRecord, putLocalAsset } from "../assets.ts";
-import { login } from "../auth/login.ts";
+import { login, temporaryLogin } from "../auth/login.ts";
 import { printJson, requireDatabaseId, type CliArgs, type CliCommand, type CliContext } from "../cli-command.ts";
 import { PROJECT_CONFIG_FILENAME, updateConfigFile } from "../config.ts";
 import {
@@ -117,10 +117,73 @@ function withProcessSignals(parent?: AbortSignal): { signal: AbortSignal; dispos
 const loginCommand: CliCommand = {
   path: ["login"],
   category: "Setup & Context",
-  summary: "Sign in with OAuth 2.1 in your browser",
+  summary: "Sign in with OAuth 2.1 in your browser (or --temporary without a browser)",
   description:
-    "Discovers the server's authorization server from its MCP endpoint, registers the CLI as an OAuth client, and has you approve in your browser (authorization code + PKCE). The tokens are stored in your config directory and refreshed as needed.",
-  async run(ctx) {
+    "Discovers the server's authorization server from its MCP endpoint, registers the CLI as an OAuth client, and has you approve in your browser (authorization code + PKCE). Pass --temporary to provision an instant temporary workspace via Proof-of-Work without a browser and receive a single-use Claim URL for a human to take permanent ownership later.",
+  options: {
+    temporary: {
+      type: "boolean",
+      description: "Provision an instant temporary workspace without a browser (solves a PoW challenge and prints a Claim URL)",
+    },
+    "workspace-name": {
+      type: "string",
+      valueName: "name",
+      description: "Initial workspace name when using --temporary (1-80 chars)",
+    },
+    force: {
+      type: "boolean",
+      description: "Replace an existing stored sign-in when using --temporary",
+    },
+  },
+  async run(ctx, { options }) {
+    if (options.temporary === true) {
+      const existing = await ctx.store.get(ctx.mcpUrl);
+      if ((ctx.token || existing.tokens) && options.force !== true) {
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Already signed in to ${ctx.serverUrl}; refusing to overwrite credentials with a temporary workspace.`,
+          {
+            hint: "Run 'flamingo logout' first (or pass --force to replace the stored login with a temporary workspace).",
+          },
+        );
+      }
+      const workspaceName = typeof options["workspace-name"] === "string" ? options["workspace-name"].trim() || undefined : undefined;
+      const agentName =
+        (typeof options.agent === "string" && options.agent.trim()) ||
+        ctx.io.env.FLAMINGO_AGENT_NAME?.trim() ||
+        "Flamingo CLI";
+      const result = await temporaryLogin({
+        mcpUrl: ctx.mcpUrl,
+        store: ctx.store,
+        workspaceName,
+        agentName,
+        issuer: ctx.io.env.BOUNCER_ISSUER,
+        fetch: ctx.fetch,
+        signal: ctx.signal,
+        onProgress: (msg) => ctx.io.stderr(msg),
+      });
+      if (ctx.resolvedConfig.server.source === "flag") {
+        await updateConfigFile(ctx.resolvedConfig.userConfigPath, { server: ctx.serverUrl });
+      }
+      ctx.io.stderr(
+        [
+          `Temporary workspace created on ${ctx.serverUrl} (expires ${result.expiresAt}).`,
+          `Claim it permanently in your browser:`,
+          "",
+          `  ${result.claimUrl}`,
+          "",
+        ].join("\n"),
+      );
+      printJson(ctx.io, {
+        server: ctx.serverUrl,
+        temporary: true,
+        claimUrl: result.claimUrl,
+        expiresAt: result.expiresAt,
+        ...(result.bouncerOrgId ? { bouncerOrgId: result.bouncerOrgId } : {}),
+      });
+      return;
+    }
+
     await login({
       mcpUrl: ctx.mcpUrl,
       store: ctx.store,
@@ -200,11 +263,22 @@ const statusCommand: CliCommand = {
   async run(ctx, { options }) {
     const stored = await ctx.store.get(ctx.mcpUrl);
     const authMode = ctx.token ? "token" : stored.tokens ? "oauth" : "none";
+    const authInfo: Record<string, unknown> = {
+      mode: authMode,
+      signedIn: authMode !== "none",
+      ...(stored.temporary && !ctx.token
+        ? {
+            temporary: true,
+            claimUrl: stored.temporary.claimUrl,
+            expiresAt: stored.temporary.expiresAt,
+          }
+        : {}),
+    };
     const summary: Record<string, unknown> = {
       server: ctx.resolvedConfig.server,
       db: ctx.resolvedConfig.db.value ? ctx.resolvedConfig.db : null,
       org: ctx.resolvedConfig.org.value ? ctx.resolvedConfig.org : null,
-      auth: { mode: authMode, signedIn: authMode !== "none" },
+      auth: authInfo,
       configFiles: {
         project: ctx.resolvedConfig.projectConfigPath ?? null,
         user: ctx.resolvedConfig.userConfigPath,
@@ -218,8 +292,21 @@ const statusCommand: CliCommand = {
         summary.connected = true;
         summary.organization = {
           orgId: overview.orgId,
+          ...(overview.temporary === true
+            ? {
+                temporary: true,
+                temporaryExpiresAt: overview.temporaryExpiresAt ?? stored.temporary?.expiresAt ?? null,
+              }
+            : {}),
           databases: overview.databases.map((d) => ({ id: d.id, name: d.name })),
         };
+        if (overview.temporary !== true && stored.temporary && !ctx.token) {
+          // The human claimed the temporary workspace on Bouncer: clear stale local temporary metadata.
+          await ctx.store.update(ctx.mcpUrl, ({ client, tokens }) => ({ client, tokens }));
+          authInfo.temporary = false;
+          delete authInfo.claimUrl;
+          delete authInfo.expiresAt;
+        }
       } catch (err) {
         summary.connected = false;
         summary.connectionError = err instanceof Error ? err.message : String(err);

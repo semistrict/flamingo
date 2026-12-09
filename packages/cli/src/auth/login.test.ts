@@ -14,8 +14,22 @@ import { CliOAuthProvider } from "./oauth-provider.ts";
 /** A protected resource (`/mcp`) and its OAuth 2.1 authorization server, as small as the flow needs. */
 async function startFakeServer() {
   const codes = new Map<string, { challenge: string; redirectUri: string }>();
-  const calls = { register: 0, token: [] as Record<string, string>[] };
+  const challenges = new Map<string, { salt: string; difficulty: number; clientId: string }>();
+  const calls = {
+    register: 0,
+    token: [] as Record<string, string>[],
+    temporaryChallenge: [] as Record<string, unknown>[],
+    temporaryProvision: [] as Record<string, unknown>[],
+  };
   let origin = "";
+
+  const hasLeadingZeroBits = (hash: Buffer, bits: number) => {
+    const fullBytes = Math.floor(bits / 8);
+    for (let i = 0; i < fullBytes; i++) if (hash[i] !== 0) return false;
+    const rem = bits % 8;
+    if (rem > 0 && (hash[fullBytes]! & (0xff << (8 - rem))) !== 0) return false;
+    return true;
+  };
 
   const readBody = async (req: IncomingMessage) => {
     let body = "";
@@ -31,16 +45,59 @@ async function startFakeServer() {
     if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
       return json(200, { resource: `${origin}/mcp`, authorization_servers: [origin], scopes_supported: ["data:read"] });
     }
-    if (url.pathname === "/.well-known/oauth-authorization-server") {
+    if (url.pathname === "/.well-known/oauth-authorization-server" || url.pathname === "/.well-known/openid-configuration") {
       return json(200, {
         issuer: origin,
         authorization_endpoint: `${origin}/authorize`,
         token_endpoint: `${origin}/token`,
         registration_endpoint: `${origin}/register`,
+        temporary_account_challenge_endpoint: `${origin}/oauth/temporary/challenge`,
+        temporary_account_endpoint: `${origin}/oauth/temporary`,
+        jwks_uri: `${origin}/.well-known/jwks.json`,
+        userinfo_endpoint: `${origin}/oauth/userinfo`,
+        revocation_endpoint: `${origin}/oauth/revoke`,
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
+        subject_types_supported: ["pairwise"],
+        id_token_signing_alg_values_supported: ["ML-DSA-65"],
+        scopes_supported: ["openid", "offline_access"],
         code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none"],
+        claims_supported: ["sub", "temporary", "temporary_expires_at"],
+      });
+    }
+    if (url.pathname === "/oauth/temporary/challenge" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+      calls.temporaryChallenge.push(body);
+      const token = `ch_${calls.temporaryChallenge.length}`;
+      const salt = `salt_${calls.temporaryChallenge.length}`;
+      const difficulty = 4;
+      challenges.set(token, { salt, difficulty, clientId: String(body.client_id ?? "") });
+      return json(200, { challenge: token, algorithm: "sha256", salt, difficulty, expires_in: 300 });
+    }
+    if (url.pathname === "/oauth/temporary" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+      calls.temporaryProvision.push(body);
+      const entry = challenges.get(String(body.challenge ?? ""));
+      if (!entry || entry.clientId !== body.client_id) {
+        return json(400, { error: "invalid_challenge", error_description: "Unknown or mismatched challenge." });
+      }
+      challenges.delete(String(body.challenge ?? ""));
+      const digest = createHash("sha256").update(`${entry.salt}:${String(body.solution ?? "")}`).digest();
+      if (!hasLeadingZeroBits(digest, entry.difficulty)) {
+        return json(400, { error: "invalid_pow", error_description: "Proof-of-work solution did not meet difficulty." });
+      }
+      const expiresAtSec = Math.floor(Date.now() / 1000) + 3600;
+      return json(200, {
+        access_token: `bat_temp_${calls.temporaryProvision.length}`,
+        token_type: "Bearer",
+        expires_in: 3600,
+        scope: String(body.scope ?? "openid offline_access"),
+        refresh_token: `brt_temp_${calls.temporaryProvision.length}`,
+        temporary: true,
+        temporary_expires_at: expiresAtSec,
+        claim_url: `${origin}/claim?token=clm_${calls.temporaryProvision.length}`,
+        org_id: `org_temp_${calls.temporaryProvision.length}`,
       });
     }
     if (url.pathname === "/register" && req.method === "POST") {
@@ -179,6 +236,146 @@ describe("flamingo login", () => {
       expect(status.auth.signedIn).toBe(true);
     } finally {
       warnSpy.mockRestore();
+    }
+  });
+
+  it("provisions a temporary workspace with `flamingo login --temporary`, refuses overwrite without --force, and surfaces claim status", async () => {
+    const serverOrigin = new URL(fake.mcpUrl).origin;
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(
+      ["login", "--temporary", "--server", serverOrigin, "--workspace-name", "Scratch App"],
+      {
+        io: {
+          stdout: (m) => out.push(m),
+          stderr: (m) => err.push(m),
+          env: { FLAMINGO_CONFIG_DIR: dir },
+          cwd: dir,
+        },
+      },
+    );
+    expect(code).toBe(0);
+    expect(fake.calls.temporaryChallenge).toEqual([{ client_id: serverOrigin }]);
+    expect(fake.calls.temporaryProvision).toHaveLength(1);
+    expect(fake.calls.temporaryProvision[0]).toMatchObject({
+      client_id: serverOrigin,
+      resource: fake.mcpUrl,
+      workspace_name: "Scratch App",
+      agent_name: "Flamingo CLI",
+      return_uri: `${serverOrigin}/`,
+    });
+
+    const parsedOut = JSON.parse(out.join("\n")) as {
+      server: string;
+      temporary: boolean;
+      claimUrl: string;
+      expiresAt: string;
+      bouncerOrgId: string;
+    };
+    expect(parsedOut.server).toBe(serverOrigin);
+    expect(parsedOut.temporary).toBe(true);
+    expect(parsedOut.claimUrl).toBe(`${serverOrigin}/claim?token=clm_1`);
+    expect(parsedOut.bouncerOrgId).toBe("org_temp_1");
+    expect(err.join("\n")).toContain("Solving proof-of-work challenge");
+    expect(err.join("\n")).toContain(parsedOut.claimUrl);
+
+    const store = new CredentialStore(dir);
+    const stored = await store.get(fake.mcpUrl);
+    expect(stored.tokens).toMatchObject({ access_token: "bat_temp_1", refresh_token: "brt_temp_1" });
+    expect(stored.client).toEqual({ client_id: serverOrigin, redirect_uris: [] });
+    expect(stored.temporary).toMatchObject({
+      claimUrl: parsedOut.claimUrl,
+      bouncerOrgId: "org_temp_1",
+      clientId: serverOrigin,
+    });
+    expect((await stat(store.path)).mode & 0o777).toBe(0o600);
+
+    // Refuses to overwrite existing credentials without --force.
+    const dupErr: string[] = [];
+    const dupCode = await runCli(["login", "--temporary", "--server", serverOrigin], {
+      io: {
+        stdout: () => {},
+        stderr: (m) => dupErr.push(m),
+        env: { FLAMINGO_CONFIG_DIR: dir },
+        cwd: dir,
+      },
+    });
+    expect(dupCode).toBe(1);
+    expect(dupErr.join("\n")).toContain("Already signed in");
+
+    // Offline status reports temporary metadata + claimUrl.
+    const statusOut: string[] = [];
+    const statusCode = await runCli(["status", "--offline"], {
+      io: {
+        stdout: (m) => statusOut.push(m),
+        stderr: () => {},
+        env: { FLAMINGO_CONFIG_DIR: dir },
+        cwd: dir,
+      },
+    });
+    expect(statusCode).toBe(0);
+    const status = JSON.parse(statusOut.join("\n")) as {
+      auth: { signedIn: boolean; temporary?: boolean; claimUrl?: string; expiresAt?: string };
+    };
+    expect(status.auth).toMatchObject({
+      signedIn: true,
+      temporary: true,
+      claimUrl: parsedOut.claimUrl,
+      expiresAt: parsedOut.expiresAt,
+    });
+
+    // Passing --force replaces the temporary workspace with a fresh one.
+    const forceOut: string[] = [];
+    const forceCode = await runCli(["login", "--temporary", "--force", "--server", serverOrigin], {
+      io: {
+        stdout: (m) => forceOut.push(m),
+        stderr: () => {},
+        env: { FLAMINGO_CONFIG_DIR: dir },
+        cwd: dir,
+      },
+    });
+    expect(forceCode).toBe(0);
+    expect(JSON.parse(forceOut.join("\n")).claimUrl).toBe(`${serverOrigin}/claim?token=clm_2`);
+    expect((await store.get(fake.mcpUrl)).tokens?.access_token).toBe("bat_temp_2");
+  });
+
+  it("discovers private-app client_id from /.well-known/bouncer.json when RFC 9728 metadata is absent", async () => {
+    const privatePubKey = Buffer.alloc(1952, 7).toString("base64url");
+    let privateOrigin = "";
+    const privateAppServer: Server = createServer((req, res) => {
+      const url = new URL(req.url!, privateOrigin);
+      if (url.pathname === "/.well-known/bouncer.json") {
+        res.writeHead(200, { "Content-Type": "application/json" }).end(
+          JSON.stringify({
+            origin: privateOrigin,
+            keys: [{ kid: "pq_test", alg: "ML-DSA-65", use: "sig", public_key: privatePubKey }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => privateAppServer.listen(0, "127.0.0.1", resolve));
+    privateOrigin = `http://127.0.0.1:${(privateAppServer.address() as AddressInfo).port}`;
+
+    try {
+      const issuerOrigin = new URL(fake.mcpUrl).origin;
+      const out: string[] = [];
+      const code = await runCli(["login", "--temporary", "--server", privateOrigin], {
+        io: {
+          stdout: (m) => out.push(m),
+          stderr: () => {},
+          env: { FLAMINGO_CONFIG_DIR: dir, BOUNCER_ISSUER: issuerOrigin },
+          cwd: dir,
+        },
+      });
+      expect(code).toBe(0);
+      expect(fake.calls.temporaryProvision).toHaveLength(1);
+      expect(String(fake.calls.temporaryProvision[0]?.client_id)).toMatch(/^urn:bouncer:private:[A-Za-z0-9_-]{43}$/);
+      expect(fake.calls.temporaryProvision[0]?.resource).toBeUndefined();
+      expect(fake.calls.temporaryProvision[0]?.return_uri).toBe(`${privateOrigin}/`);
+    } finally {
+      await new Promise((resolve) => privateAppServer.close(resolve));
     }
   });
 });

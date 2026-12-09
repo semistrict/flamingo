@@ -3,11 +3,22 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { StoredOAuthClientInformation, StoredOAuthTokens } from "@modelcontextprotocol/client";
 
+/** Metadata stored locally for an unclaimed temporary ("burner") workspace created via `flamingo login --temporary`. */
+export interface TemporaryAccountMetadata {
+  claimUrl: string;
+  expiresAt: string;
+  bouncerOrgId?: string;
+  issuer: string;
+  clientId: string;
+}
+
 /** What `flamingo login` keeps for one server. */
 export interface ServerCredentials {
   /** The CLI's OAuth client registration with the server's authorization server. */
   client?: StoredOAuthClientInformation;
   tokens?: StoredOAuthTokens;
+  /** Present when credentials were created via `flamingo login --temporary` and not yet seen as claimed. */
+  temporary?: TemporaryAccountMetadata;
 }
 
 interface CredentialsFile {

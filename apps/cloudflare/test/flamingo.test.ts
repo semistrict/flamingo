@@ -4354,7 +4354,9 @@ match /approvals/{approvalId} {
         request_name: true,
         request_username: true,
         native_clients: true,
+        device_return_uris: [`${APP_ORIGIN}/`],
         impersonation_supported: true,
+        temporary_accounts: true,
       });
 
       const post = await SELF.fetch(`${APP_ORIGIN}/.well-known/bouncer.json`, { method: "POST" });
@@ -6375,6 +6377,189 @@ match /approvals/{approvalId} {
       expect(mcpDbAudit.entries[0]?.action).toBe("database.move");
     } finally {
       globalThis.fetch = origFetch;
+    }
+  });
+
+  it("enforces bounds on Bouncer temporary workspaces, promotes them in-place on claim, and safely verifies claim status before expiry cleanup", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const futureSec = Math.floor(Date.now() / 1000) + 3600;
+      const bouncerOrgId = `org_temp_${crypto.randomUUID().slice(0, 8)}`;
+      const tempToken = fakeBouncer.issueOpaqueAccessToken({
+        sub: `usr_tmp_${crypto.randomUUID().slice(0, 8)}`,
+        client_id: APP_ORIGIN,
+        org_id: bouncerOrgId,
+        org_name: "Scratch App",
+        role: "admin",
+        roles: ["admin"],
+        temporary: true,
+        temporary_expires_at: futureSec,
+      });
+
+      const callMcp = async (id: number, token: string, name: string, args: Record<string, unknown>) => {
+        const res = await SELF.fetch(`${APP_ORIGIN}/mcp`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            method: "tools/call",
+            params: { name, arguments: args },
+          }),
+        });
+        expect(res.status).toBe(200);
+        const body = await res.text();
+        const dataLine = body.split("\n").find((line) => line.startsWith("data: "));
+        const payload = JSON.parse(dataLine ? dataLine.slice(6) : body) as {
+          result: { isError?: boolean; content: Array<{ text: string }> };
+        };
+        return {
+          isError: Boolean(payload.result.isError),
+          data: JSON.parse(payload.result.content[0]!.text) as Record<string, unknown>,
+        };
+      };
+
+      // 1. `/auth/me` and `org_inspect` report temporary status and tight quotas (10k ops, 50 MiB).
+      const meRes = await SELF.fetch(`${APP_ORIGIN}/auth/me`, {
+        headers: { Authorization: `Bearer ${tempToken}` },
+      });
+      expect(meRes.status).toBe(200);
+      const me = (await meRes.json()) as {
+        user: { temporary?: boolean; temporaryExpiresAt?: string };
+        org: { orgId: string; name: string; plan: string; temporary?: boolean; quota: { opsLimit: number; storageBytesLimit: number } };
+      };
+      expect(me.user.temporary).toBe(true);
+      expect(me.user.temporaryExpiresAt).toBe(new Date(futureSec * 1000).toISOString());
+      expect(me.org.plan).toBe("temporary");
+      expect(me.org.temporary).toBe(true);
+      expect(me.org.quota.opsLimit).toBe(10_000);
+      expect(me.org.quota.storageBytesLimit).toBe(50 * 1024 * 1024);
+
+      const tempOrgId = me.org.orgId;
+
+      // 2. Temporary workspaces can create up to 5 databases; the 6th is rejected with QUOTA_EXCEEDED.
+      for (let i = 1; i <= 5; i++) {
+        const created = await callMcp(10 + i, tempToken, "database_manage", {
+          action: "create",
+          name: `temp-db-${i}`,
+        });
+        expect(created.isError).toBe(false);
+      }
+      const sixth = await callMcp(16, tempToken, "database_manage", {
+        action: "create",
+        name: "temp-db-6",
+      });
+      expect(sixth.isError).toBe(true);
+      expect(parseErrorEnvelope(sixth.data)?.code).toBe("QUOTA_EXCEEDED");
+
+      // 4. Simulate human claiming the temporary org on Bouncer (existing Bouncer user becomes admin of the same org_id and renames it).
+      const claimedHumanToken = fakeBouncer.issueOpaqueAccessToken({
+        sub: `usr_human_${crypto.randomUUID().slice(0, 8)}`,
+        client_id: APP_ORIGIN,
+        org_id: bouncerOrgId,
+        org_name: "Claimed Prod Workspace",
+        role: "admin",
+        roles: ["admin"],
+      });
+      const overviewAfterClaim = await callMcp(20, claimedHumanToken, "org_inspect", { section: "overview" });
+      expect(overviewAfterClaim.isError).toBe(false);
+      expect(overviewAfterClaim.data).toMatchObject({
+        orgId: tempOrgId,
+        name: "Claimed Prod Workspace",
+        plan: "pro",
+      });
+      expect(overviewAfterClaim.data.temporary).toBeUndefined();
+      expect((overviewAfterClaim.data.databases as unknown[]).length).toBe(5);
+      expect((overviewAfterClaim.data.quota as { opsLimit: number }).opsLimit).toBe(250_000);
+
+      // 6th database now succeeds after promotion!
+      const sixthAfterClaim = await callMcp(21, claimedHumanToken, "database_manage", {
+        action: "create",
+        name: "temp-db-6",
+      });
+      expect(sixthAfterClaim.isError).toBe(false);
+
+      // 5. Expiry alarm: claimed-on-Bouncer org is promoted (NOT purged); 404 org IS purged; 500 error retries without purging.
+      const pastMs = Date.now() - 60_000;
+
+      // 5a. Claimed on Bouncer before alarm fires -> promoted, DB preserved!
+      const orgClaimedId = createId("org");
+      const bouncerClaimedId = `org_b_claimed_${crypto.randomUUID().slice(0, 6)}`;
+      fakeBouncer.onApi("GET", `/api/v1/orgs/${bouncerClaimedId}`, () =>
+        Response.json({ id: bouncerClaimedId, name: "Saved On Bouncer", slug: "saved" }),
+      );
+      const claimedStub = env.ORG_DO.getByName(doNames.org(orgClaimedId));
+      await claimedStub.initOrg({
+        orgId: orgClaimedId,
+        name: "Ephemeral",
+        temporary: true,
+        temporaryExpiresAt: pastMs,
+        bouncerOrgId: bouncerClaimedId,
+        appOrigin: APP_ORIGIN,
+      });
+      await claimedStub.createDatabase({ name: "kept-db", ownerId: "usr_1" });
+      await runInDurableObject(claimedStub, (instance) => instance.alarm());
+      const savedOverview = (await claimedStub.getOverview()) as unknown as {
+        plan: string;
+        temporary?: boolean;
+        name: string;
+        databases: unknown[];
+      };
+      expect(savedOverview.plan).toBe("pro");
+      expect(savedOverview.temporary).toBeUndefined();
+      expect(savedOverview.name).toBe("Saved On Bouncer");
+      expect(savedOverview.databases).toHaveLength(1);
+
+      // 5b. Unclaimed & expired (Bouncer returns 404) -> purged!
+      const orgExpiredId = createId("org");
+      const bouncerExpiredId = `org_b_expired_${crypto.randomUUID().slice(0, 6)}`;
+      const expiredStub = env.ORG_DO.getByName(doNames.org(orgExpiredId));
+      await expiredStub.initOrg({
+        orgId: orgExpiredId,
+        name: "Ephemeral Expired",
+        temporary: true,
+        temporaryExpiresAt: pastMs,
+        bouncerOrgId: bouncerExpiredId,
+        appOrigin: APP_ORIGIN,
+      });
+      await expiredStub.createDatabase({ name: "doomed-db", ownerId: "usr_1" });
+      await runInDurableObject(expiredStub, (instance) => instance.alarm());
+      const expiredCounts = await runInDurableObject(expiredStub, (_instance, state) => ({
+        orgRows: state.storage.sql.exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM _org_meta").toArray()[0]?.cnt ?? 0,
+        dbRows: state.storage.sql.exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM _databases").toArray()[0]?.cnt ?? 0,
+      }));
+      expect(expiredCounts).toEqual({ orgRows: 0, dbRows: 0 });
+
+      // 5c. Transient Bouncer 500 error -> NOT purged!
+      const orgErrId = createId("org");
+      const bouncerErrId = `org_b_err_${crypto.randomUUID().slice(0, 6)}`;
+      fakeBouncer.onApi("GET", `/api/v1/orgs/${bouncerErrId}`, () =>
+        Response.json({ error: { code: "internal", message: "boom" } }, { status: 500 }),
+      );
+      const errStub = env.ORG_DO.getByName(doNames.org(orgErrId));
+      await errStub.initOrg({
+        orgId: orgErrId,
+        name: "Ephemeral Transient",
+        temporary: true,
+        temporaryExpiresAt: pastMs,
+        bouncerOrgId: bouncerErrId,
+        appOrigin: APP_ORIGIN,
+      });
+      await errStub.createDatabase({ name: "safe-db", ownerId: "usr_1" });
+      await runInDurableObject(errStub, (instance) => instance.alarm());
+      const errOverview = (await errStub.getOverview()) as unknown as {
+        temporary?: boolean;
+        databases: unknown[];
+      };
+      expect(errOverview.temporary).toBe(true);
+      expect(errOverview.databases).toHaveLength(1);
+    } finally {
+      restore();
     }
   });
 });
