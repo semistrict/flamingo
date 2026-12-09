@@ -14,10 +14,18 @@ export const RESERVED_PAGES_COLLECTION = `${RESERVED_NAMESPACE}:pages`;
 /** Built-in collection of outside APIs (host -> credential mappings) that hosted pages may call. */
 export const RESERVED_APIS_COLLECTION = `${RESERVED_NAMESPACE}:apis`;
 
+/**
+ * Built-in collection of stored bindings: each document is a module whose class becomes
+ * `env.<NAME>` in `code_execute` code (and in other bindings): one instance per run, in an isolate
+ * of its own, trusted to reach the database with no Security Rules.
+ */
+export const RESERVED_BINDINGS_COLLECTION = `${RESERVED_NAMESPACE}:bindings`;
+
 /** Built-in collections of the reserved namespace; they only exist at the top level. */
 const RESERVED_COLLECTIONS: ReadonlySet<string> = new Set([
   RESERVED_PAGES_COLLECTION,
   RESERVED_APIS_COLLECTION,
+  RESERVED_BINDINGS_COLLECTION,
 ]);
 
 /** Whether a collection or document path lives in the reserved `flamingo:` namespace. */

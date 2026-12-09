@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { OAUTH_PRESETS, PAGE_API_METHODS, RESERVED_PROXY_HEADERS, type OAuthPreset } from "./apis.ts";
+import { BindingNameSchema } from "./code.ts";
 import { SecretValueSchema } from "./secrets.ts";
 import {
   CompositeIndexSpecSchema,
@@ -14,8 +15,8 @@ import {
  *
  * Captures all developer-/agent-configured aspects of a database in a portable,
  * Git-friendly JSONC manifest alongside plain-text Security Rules (`flamingo.rules`),
- * hosted site files (`pages/`), outside API declarations (`apis/*.jsonc`), and
- * optional bootstrap seed records (`seed.jsonc`).
+ * hosted site files (`pages/`), outside API declarations (`apis/*.jsonc`), stored bindings'
+ * modules (`bindings/*.ts`), and optional bootstrap seed records (`seed.jsonc`).
  */
 
 export const PROJECT_MANIFEST_FILENAME = "flamingo.jsonc";
@@ -23,6 +24,12 @@ export const PROJECT_MANIFEST_FILENAMES = ["flamingo.jsonc", "flamingo.json"] as
 export const DEFAULT_RULES_FILENAME = "flamingo.rules";
 export const DEFAULT_PAGES_DIR = "pages";
 export const DEFAULT_APIS_DIR = "apis";
+/** Where `flamingo pull` writes stored bindings' modules. */
+export const DEFAULT_BINDINGS_DIR = "bindings";
+/** Where `flamingo pull` writes binding `name`'s module: `ISSUE_QUEUE` → `bindings/issue-queue.ts`. */
+export function bindingSourceFile(name: string): string {
+  return `${DEFAULT_BINDINGS_DIR}/${name.toLowerCase().replaceAll("_", "-")}.ts`;
+}
 export const DEFAULT_SEED_FILENAMES = ["seed.jsonc", "seed.json"] as const;
 
 /* ----------------------------- JSONC Parser ----------------------------- */
@@ -223,6 +230,23 @@ export const ProjectApiSpecSchema = z
   .strict();
 export type ProjectApiSpec = z.infer<typeof ProjectApiSpecSchema>;
 
+/**
+ * A stored binding (`flamingo:bindings/<name>`) in the manifest: its description inline, its
+ * module as a file relative to the project directory.
+ */
+export const ProjectBindingSpecSchema = z
+  .object({
+    /** What the binding offers (shown by `code_describe`). */
+    description: z.string().trim().min(1).max(2_000),
+    /**
+     * Path of its TypeScript (or JavaScript) module, whose default export is a class (e.g.
+     * `"bindings/issues.ts"`); `code_describe` shows the declarations extracted from it.
+     */
+    source: z.string().min(1),
+  })
+  .strict();
+export type ProjectBindingSpec = z.infer<typeof ProjectBindingSpecSchema>;
+
 export const PageThemeModeSchema = z.enum(["inherit", "flamingo", "none"]);
 
 export const ProjectPageRouteOverrideSchema = z
@@ -296,6 +320,8 @@ export const DatabaseProjectManifestSchema = z
      * files (default `"apis"` if present), or an inline map `{ "<id>": { ... } }`.
      */
     apis: z.union([z.string().min(1), z.record(z.string().min(1), ProjectApiSpecSchema)]).optional(),
+    /** Stored bindings (`flamingo:bindings`), by name: `{ "ISSUES": { description, source } }`. */
+    bindings: z.record(BindingNameSchema, ProjectBindingSpecSchema).optional(),
     /** Optional template sharing metadata (set `null` to explicitly unpublish). */
     template: DatabaseTemplateInputSchema.nullable().optional(),
     /** Relative path to initial seed records (only applied when `--seed` is passed). */

@@ -24,6 +24,8 @@ export const ERROR_CODES = [
   "STORAGE_LIMIT_EXCEEDED",
   "API_NOT_CONNECTED",
   "UPSTREAM_UNAVAILABLE",
+  "CODE_ERROR",
+  "CODE_TIMEOUT",
   "INTERNAL_ERROR",
 ] as const;
 
@@ -160,6 +162,18 @@ export const ERROR_META: Record<ErrorCode, { status: number; retryable: boolean;
     status: 502,
     retryable: true,
     defaultHint: "The outside API could not be reached; retry with backoff.",
+  },
+  CODE_ERROR: {
+    status: 422,
+    retryable: false,
+    defaultHint:
+      "The code threw (details.binding names a stored binding that failed to start): read details.stack and details.logs (or logs_read({ sources: ['code'] })), fix the code or its arguments, and retry. Check the env API with code_describe first.",
+  },
+  CODE_TIMEOUT: {
+    status: 504,
+    retryable: true,
+    defaultHint:
+      "The code did not finish within details.timeoutMs (or used up its CPU time). Do less per run (narrower queries, fewer calls), or split the work across runs.",
   },
   INTERNAL_ERROR: {
     status: 500,

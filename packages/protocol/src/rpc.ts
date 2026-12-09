@@ -20,6 +20,7 @@ import type {
   EditRecordAssetResult,
   IdentityValue,
   QueryRequest,
+  QueryRequestInput,
   QueryResponse,
   ReadRecordAssetInput,
   ReadRecordAssetResult,
@@ -33,6 +34,7 @@ import type {
 } from "./types.ts";
 import type { SiteDatabaseRpcApi } from "./site.ts";
 import type { LogsQueryInput, LogsQueryResponse, LogsWatchInput, LogsWatchResponse } from "./logs.ts";
+import type { EnvInfo } from "./code.ts";
 import type { ExtensionDatabaseRpcApi, InstalledExtensionRecord } from "./extensions.ts";
 
 export interface DatabaseFolder {
@@ -139,7 +141,7 @@ export interface DatabaseRpcApi {
     path: string,
     opts?: { ifVersion?: number; idempotencyKey?: string; clientMutationId?: string },
   ): Promise<{ deleted: true; path: string; commitSeq?: number }>;
-  query(req: QueryRequest): Promise<QueryResponse>;
+  query(req: QueryRequestInput): Promise<QueryResponse>;
   batch(
     operations: BatchOperation[],
     opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
@@ -172,6 +174,18 @@ export interface DatabaseRpcApi {
     };
   }>;
   admin(): Promise<DatabaseAdminRpcApi>;
+  /**
+   * What this connection's `env` holds: the caller (`env.CALLER`), and the stored bindings
+   * (`flamingo:bindings`) `allow invoke` admits it to (`env.<NAME>`). `env.DB` is this capability.
+   */
+  env(): Promise<EnvInfo>;
+  /**
+   * `env.<NAME>`: binding `name`'s instance for this connection, started on first use and shared
+   * by every call for it, until this capability is released (the connection ends). A capability:
+   * call its methods, and those of the objects they return, directly (pipelined). The binding is
+   * trusted server code: it decides what the caller may do.
+   */
+  binding(name: string): Promise<unknown>;
 }
 
 /** Capability scoped to an OrgDO after authenticating with an OIDC JWT, OAuth 2.1 token, or API key. */

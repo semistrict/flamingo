@@ -1,0 +1,59 @@
+# Polls (a stored binding as the only way in)
+
+Polls with one vote each and secret ballots, where **Security Rules lock the data shut** and a
+stored binding is the only way to it, for the page and for agents alike.
+
+- **Locked collections:** `flamingo.rules` says `allow read, write: if false` for `polls` and
+  `ballots`. No page, app or agent reads or writes them directly, not even through its own
+  `env.DB`.
+- **One binding for everyone:** `bindings/polls.ts` is the `POLLS` stored binding. It is server
+  code that Security Rules never judge, so it enforces the poll's rules itself, from
+  `env.CALLER`: one ballot per person (voting again changes your vote), totals for everyone,
+  individual ballots for no one, and closing for whoever opened the poll (or an owner or
+  developer).
+- **The page uses it as objects:** `pages/app.js` calls
+  `const env = await db.env()` and then `env.POLLS.list()`,
+  `env.POLLS.open(question, choices)`, `env.POLLS.poll(id).vote(choice)` and
+  `env.POLLS.poll(id).close()`. Calls on a result it has not awaited are pipelined, so
+  `poll(id).vote(choice)` is one round trip.
+- **Totals that always match:** a vote writes the ballot and the poll's `counts` in one atomic
+  batch, guarded by the poll's version (`ifVersion`), retrying when two votes land at once.
+  Results never need to scan ballots.
+
+## Files
+
+- `flamingo.jsonc`: the project manifest (pages, the `POLLS` binding, an index on ballots'
+  `voter` and `poll`, the seed).
+- `flamingo.rules`: polls and ballots shut; pages readable by members; `allow invoke` on `POLLS`
+  for members.
+- `bindings/polls.ts`: the `POLLS` binding, in TypeScript. `code_describe` shows agents the
+  declarations extracted from it.
+- `pages/index.html`, `pages/app.js`, `pages/styles.css`: the page, in plain JavaScript, styled
+  with the organization's theme tokens.
+- `seed.jsonc`: two polls with no votes yet. The seed is written by whoever syncs (an owner or
+  developer, whom rules never stop), so it can fill the locked collections.
+
+## Run it
+
+```bash
+flamingo sync examples/polls --create --seed
+```
+
+Open the database's site as a member, ask a question, and vote. Try reading `polls` or `ballots`
+any other way: `records_query`, `db.query()`, or the page's own `env.DB.get("polls/offsite")` are
+all refused with `RULE_DENIED`.
+
+## Agents: `env.POLLS`
+
+Agents use the same binding from `code_execute`, as the same objects:
+
+```ts
+export default async function (env) {
+  const poll = await env.POLLS.open("Ship on Friday?", ["Yes", "No"]);
+  await poll.vote("Yes");
+  return env.POLLS.poll("offsite").results();   // { results: [{ choice, votes }], ballots, open }
+}
+```
+
+`code_describe({ databaseId, name: "POLLS" })` shows the declarations Flamingo extracts from
+`polls.ts`: the `Polls` class, the `Poll` objects it returns, and their doc comments.

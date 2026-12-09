@@ -5,8 +5,10 @@ import {
   extensionCollectionFor,
   extensionIdFromPath,
   FlamingoError,
+  hasScope,
+  parseInput,
+  QueryRequestSchema,
   isExtensionPath,
-  toFlamingoError,
   type ActiveRulesBundle,
   type AgentSessionRecord,
   type AssetIntentRequest,
@@ -29,6 +31,7 @@ import {
   type CreateDatabaseInput,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
+  type EnvInfo,
   type EditRecordAssetInput,
   type EditRecordAssetResult,
   type ExtensionDatabaseRpcApi,
@@ -38,6 +41,7 @@ import {
   type SiteDatabaseRpcApi,
   type IdentityValue,
   type QueryRequest,
+  type QueryRequestInput,
   type QueryResponse,
   type ReadRecordAssetInput,
   type ReadRecordAssetResult,
@@ -67,18 +71,11 @@ import { absolutizeAssetUrls } from "./asset-urls.ts";
 import { auditActorFromAuth, resolveAuthContext, resolveAuthFromBouncerSession } from "./auth.ts";
 import type { FlamingoSession } from "./bouncer.ts";
 import { currentSiteAuth, resolveSitePreviewCookie, siteViewerAuth } from "./sites/viewer.ts";
-import { hasScope } from "./sites/apis.ts";
+import { rpcGuard } from "./rpc-errors.ts";
 import { listEffectiveExtensions } from "./extensions.ts";
+import { ConnectionEnv } from "./code/connection.ts";
+import { databaseCodeRunner } from "./code/service.ts";
 
-/** Serialize FlamingoError into Error.message so Cap'n Web preserves canonical error envelopes across the wire. */
-async function rpcGuard<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (err) {
-    const flg = toFlamingoError(err);
-    throw new Error(JSON.stringify(flg.toEnvelope()));
-  }
-}
 
 export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminRpcApi {
   constructor(
@@ -172,17 +169,25 @@ export class DatabaseAdminCapability extends RpcTarget implements DatabaseAdminR
 }
 
 export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
+  readonly #worker: Env;
+  /** `env` for this capability's connection: its bindings live as long as it does. */
+  readonly #code: ConnectionEnv;
+
   constructor(
-    private readonly env: Env,
+    worker: Env,
     private readonly auth: AuthContext,
     private readonly databaseId: string,
     private readonly origin?: string,
   ) {
     super();
+    this.#worker = worker;
+    this.#code = new ConnectionEnv(() =>
+      databaseCodeRunner(worker, origin, { orgId: auth.orgId, databaseId }).connect(auth),
+    );
   }
 
   private stub() {
-    return this.env.DATABASE_DO.getByName(doNames.database(this.auth.orgId, this.databaseId));
+    return this.#worker.DATABASE_DO.getByName(doNames.database(this.auth.orgId, this.databaseId));
   }
 
   get(path: string): Promise<RecordEnvelope | null> {
@@ -239,8 +244,10 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
     );
   }
 
-  query(req: QueryRequest): Promise<QueryResponse> {
-    return rpcGuard(async () => absolutizeAssetUrls(await this.stub().queryRecords(this.auth, req), this.origin));
+  query(req: QueryRequestInput): Promise<QueryResponse> {
+    return rpcGuard(async () =>
+      absolutizeAssetUrls(await this.stub().queryRecords(this.auth, parseInput(QueryRequestSchema, req, "query()")), this.origin),
+    );
   }
 
   batch(
@@ -320,8 +327,21 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
           { details: { databaseId: this.databaseId, requiredRole: "developer" } },
         );
       }
-      return new DatabaseAdminCapability(this.env, hydrated, this.databaseId);
+      return new DatabaseAdminCapability(this.#worker, hydrated, this.databaseId);
     });
+  }
+
+  env(): Promise<EnvInfo> {
+    return rpcGuard(() => this.#code.info());
+  }
+
+  binding(name: string): Promise<unknown> {
+    return rpcGuard(() => this.#code.binding(name));
+  }
+
+  /** Released (the connection ended, or its holder let go): stop its bindings. */
+  [Symbol.dispose](): void {
+    this.#code.close();
   }
 }
 
@@ -336,6 +356,8 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
   readonly #databaseId: string;
   readonly #origin?: string;
   readonly #db: DatabaseCapability;
+  /** `env` for the page's connection, as its viewer: its bindings live as long as this capability. */
+  readonly #code: ConnectionEnv;
 
   constructor(env: Env, auth: AuthContext, databaseId: string, origin?: string) {
     super();
@@ -344,6 +366,10 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
     this.#databaseId = databaseId;
     this.#origin = origin;
     this.#db = new DatabaseCapability(env, auth, databaseId, origin);
+    this.#code = new ConnectionEnv(async () => {
+      const { auth: viewer } = await this.#liveDb();
+      return databaseCodeRunner(env, origin, { orgId: viewer.orgId, databaseId }).connect(viewer);
+    });
   }
 
   #assertScope(scope: string): void {
@@ -478,6 +504,30 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
         entries,
       );
     });
+  }
+
+  /**
+   * `env.CALLER` (the viewer) and the bindings `allow invoke` admits the viewer to. `env.DB` is
+   * this capability: the database as the viewer, Security Rules enforced.
+   */
+  env(): Promise<EnvInfo> {
+    return rpcGuard(async () => {
+      this.#assertScope("data:read");
+      return this.#code.info();
+    });
+  }
+
+  /** `env.<NAME>`: the binding's instance for this page, as its viewer (trusted server code: it decides what the viewer may do). */
+  binding(name: string): Promise<unknown> {
+    return rpcGuard(async () => {
+      this.#assertScope("data:read");
+      return this.#code.binding(name);
+    });
+  }
+
+  /** The page went away (or let go of this capability): stop its bindings. */
+  [Symbol.dispose](): void {
+    this.#code.close();
   }
 
   /** Not available to pages; answers with a clear error instead of an unknown-method failure. */

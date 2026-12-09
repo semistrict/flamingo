@@ -12,9 +12,9 @@ All `/mcp` clients — both interactive coding agents (Claude Code, Cursor, Code
 - **Scopes:** `org:read`, `org:manage`, `db:manage`, `rules:read`, `rules:write`, `data:read`, `data:write`, `assets:write`, `sessions:write`, `billing:read`.
 - Tool visibility is filtered dynamically per request via `getMcpAuthContext()` so agents only see tools their OAuth scopes permit.
 
-## Progressive-Disclosure Tool Catalog (18 Tools)
+## Progressive-Disclosure Tool Catalog (21 Tools)
 
-Flamingo avoids 1:1 REST wrapping. It exposes **18 cohesive, resource-oriented tools** with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), keeping hot-path data/preview tools dedicated and separating read-only inspection from write/management mutations. Start with `org_inspect` before calling deeper database or rule tools.
+Flamingo avoids 1:1 REST wrapping. It exposes **21 cohesive, resource-oriented tools** with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), keeping hot-path data/preview tools dedicated and separating read-only inspection from write/management mutations. Start with `org_inspect` before calling deeper database or rule tools.
 
 ### 1. Organization & Database Control Plane
 | Tool | Annotations | Purpose |
@@ -36,7 +36,7 @@ Flamingo avoids 1:1 REST wrapping. It exposes **18 cohesive, resource-oriented t
 | `records_query` | `readOnly` | Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree (`default limit: 25`, `max: 100`, optional `explain: true`). `data:read`. |
 | `records_watch` | `readOnly` | Long-poll a collection, collection-group (`collectionGroup: true`), or recursive subtree (`recursive: true`) for up to 30s (`timeoutMs`) with gapless `afterSeq` resume. `data:read`. |
 | `records_mutate` | `destructive: true, idempotent` | Single or atomic batch (`<= 100`) `create` / `update` / `delete` supporting `$inc`, `$addUnique`, `$remove`, `$asset`, `$ref`, `ifVersion`, and `idempotencyKey`. `data:write`. |
-| `logs_read` | `readOnly` | Owners/developers read (`mode: 'query'`, default, newest first) or long-poll (`mode: 'watch'`, oldest first, `afterSeq`, up to 30s) the database's log in `DatabaseDO` `_logs` (`page`, `request`, `api`; kept 7 days / 10,000 entries). `data:read`. |
+| `logs_read` | `readOnly` | Owners/developers read (`mode: 'query'`, default, newest first) or long-poll (`mode: 'watch'`, oldest first, `afterSeq`, up to 30s) the database's log in `DatabaseDO` `_logs` (`page`, `request`, `api`, `code`; kept 7 days / 10,000 entries). `data:read`. |
 | `sessions_manage` | `destructive: false, idempotent` | Create, inspect, close, or add/remove human participants (`0..N`) on a first-class `AgentSession` (`ses_...`). `sessions:write`. |
 
 ### 4. Assets, Hosted Sites, Outside APIs, Extensions & Docs
@@ -49,6 +49,15 @@ Flamingo avoids 1:1 REST wrapping. It exposes **18 cohesive, resource-oriented t
 | `apis_fetch` | `openWorld` | Send an HTTP request to an installed outside API as yourself (Flamingo attaches the credential). `data:write`. |
 | `extensions_manage` | `idempotent` | Manage site extensions (`ext:<id>`) by `action`: `list` (`org:read` or `data:read`), `install` (`db:manage`; org admin for `scope: 'org'`), or `remove` (`db:manage`). |
 | `docs_get` | `readOnly` | Fetch any Flamingo agent Markdown doc by slug directly over MCP when offline from `/llms.txt`. |
+
+### 5. Code & Stored Bindings (`flamingo:bindings`)
+| Tool | Annotations | Purpose |
+| :--- | :--- | :--- |
+| `code_execute` | `destructive: true, openWorld` | Run one ES module (`export default async function (env)`) for the caller through `CodeRunner` (`@flamingo/core`) in a fresh, uncached isolate whose `env` is `CALLER` plus the stored bindings `allow invoke` admits, each one live instance per run whose methods (and returned objects) the code calls directly. No `DB`, no network: bindings do the data access, as trusted server code with no Security Rules. `data:read`. |
+| `code_describe` | `readOnly` | List `env` (`CALLER`, bindings with descriptions and methods), or one entry's TypeScript declarations (`ENV_TYPES` for `DB`/`CALLER`, a binding's own `types`) and a binding's source when Security Rules let the caller read its document. `data:read`. |
+| `bindings_manage` | `destructive: true, idempotent` | `list` / `get` (`data:read`), `install` / `remove` (`db:manage`) stored bindings; the `DatabaseDO` re-validates it and loads its module in an isolate before saving. |
+
+Bindings are not registered as MCP tools of their own: agents reach them from code, the way capabilities are reached through `env`, keeping the tool list constant whatever the databases hold.
 
 ## One Command Catalog, Two Entrypoints
 

@@ -7,6 +7,7 @@ Every database keeps a log of what went wrong (and what its pages printed) while
 | `page` | `console.debug/log/info/warn/error`, uncaught errors and unhandled promise rejections of your hosted pages (`flamingo:pages`), as real viewers use the site. Each entry carries the page route and the viewer. |
 | `request` | Calls against the database that failed — rule denials, invalid queries, version conflicts, quota — from MCP, the CLI, the SDK, HTTP and pages alike, with the error code and the caller. |
 | `api` | Outside API calls (`flamingo:apis`) that were refused (host, path, method, missing secret or connection) or failed upstream (4xx/5xx status, with the start of the response body, or unreachable host). |
+| `code` | Console output (`console.*`, up to 100 lines per run) and failures of [`code_execute` code and stored bindings](code.md), with the binding's name (or `code_execute`) as the entry's `route`. |
 
 Entries have a `level` (`debug`, `info`, `warn`, `error`): `console.log` is `info`, failed requests are `warn` (or `error` for server failures), and uncaught page errors are `error`.
 

@@ -1,10 +1,12 @@
 import { newWorkersRpcResponse } from "capnweb";
+import { RPC_SESSION_OPTIONS } from "./rpc-errors.ts";
 import {
   createId,
   doNames,
   FLAMINGO_MCP_SCOPES,
   FlamingoError,
   toFlamingoError,
+  hasScope,
   MAX_PROXY_ASSET_BYTES,
   OrgThemeInputSchema,
   resolveOrgTheme,
@@ -60,7 +62,7 @@ import { handleCommandApiRequest } from "./command-api.ts";
 import { cloneDatabase } from "./copies.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
 import { renderInstallScript } from "./install-script.ts";
-import { handleApiRequest, hasScope } from "./sites/apis.ts";
+import { handleApiRequest } from "./sites/apis.ts";
 import { handleBundleRequest } from "./sites/bundles.ts";
 import { handleFontsRequest } from "./sites/fonts.ts";
 import { handleNpmRequest } from "./sites/npm.ts";
@@ -907,7 +909,7 @@ export async function handleWorkerApiRequest(
       const sameOrigin = isSameOriginRequest(request, url);
       const session = sameOrigin ? await apiSession(request, env) : null;
       const previewCookie = sameOrigin ? sitePreviewCookieFrom(request) : null;
-      return await newWorkersRpcResponse(request, new FlamingoRpcRoot(env, url.origin, session, previewCookie));
+      return await newWorkersRpcResponse(request, new FlamingoRpcRoot(env, url.origin, session, previewCookie), RPC_SESSION_OPTIONS);
     }
 
     if (url.pathname === "/.well-known/oauth-authorization-server") {

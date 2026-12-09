@@ -1,0 +1,161 @@
+# Code & Stored Bindings (`code_execute`, `flamingo:bindings`)
+
+Agents work with a database by **writing code** against the database's **stored bindings**. These are live server-side objects its owners and developers write, and they are the only way that code reaches data. `code_execute` runs one TypeScript module (or JavaScript, which is TypeScript too), for you, in an isolate of its own:
+
+```ts
+export default async function (env) {
+  const overdue = await env.TASKS.overdue("2026-12-07");   // Task objects, not data to pass back
+  await Promise.all(overdue.map((task) => task.close("overdue")));
+  await env.TASKS.get("t42").assign("ada");                // pipelined: one round trip
+  console.log("closed", overdue.length);
+  return overdue.length;
+}
+```
+
+Bindings are objects, not endpoints. Their methods can return other objects (an `RpcTarget` or a function), and those come back **by reference**: you call their methods directly, pass them back as arguments, and a call on a result you haven't awaited yet is pipelined into the same round trip. Plain values (records, numbers, arrays of them) come back as copies. The run owns every object you get, and lets go of them all when it ends, so you never dispose anything. The return value of your module (JSON) is the result, and `console.*` output comes back as `logs`.
+
+Pages and apps use the same bindings through `db.env()` (see [Pages and Clients](#pages-and-clients-dbenv)). `examples/issue-tracker` is a whole database built this way: its `TRACKER` binding hands agents teams, cycles and issues as objects.
+
+## `env`
+
+| Entry | What it is |
+| :--- | :--- |
+| `env.CALLER` | Who the code runs for (read only): `{ uid, principalType, name, roles, agent, session }`. |
+| `env.<NAME>` | Each stored binding you may use: one live instance of its class for this run. |
+
+That's all. `code_execute` code has **no `env.DB` and no network** (pages and clients, acting as someone signed in, do get `env.DB`): reading, writing and outside API calls happen inside bindings, which decide what callers can do. Call `code_describe({ databaseId })` to see what `env` holds (each binding's description and methods), and `code_describe({ databaseId, name })` for its TypeScript declarations, before writing code. Every member of a binding is reached over RPC, so where a declaration says `get title(): string` or `summary(): IssueSummary`, you `await` it. Errors from `env` are `FlamingoError`s with `code`, `message`, `details` and `hint`.
+
+Flamingo erases types and never checks them: a type error is no error, and code runs as the JavaScript it amounts to. Code that does not parse fails with `CODE_ERROR`, naming the line and column.
+
+## Pages and Clients: `db.env()`
+
+Hosted pages and apps get the same `env`, as whoever is signed in, over the connection they already have (Cap'n Web): bindings are passed to them as the objects they are, so a page calls the same methods an agent's code does, and the calls go straight to the binding.
+
+```js
+// A hosted page (flamingo:pages)
+import { createSiteClient } from "/__flamingo/client.js";
+const { db } = await createSiteClient();
+const env = await db.env();
+await env.TRACKER.issue("ENG-104").move("done");    // pipelined: one round trip
+console.log(env.CALLER.name);                        // the viewer
+await env.DB.query({ collection: "notes" });         // the viewer's database: Security Rules apply
+```
+
+| Entry | What it is |
+| :--- | :--- |
+| `env.CALLER` | The page's viewer, or the client's credential's principal: `{ uid, principalType, name, roles, agent, session }`. |
+| `env.DB` | The database as them, **Security Rules enforced** (`get`, `query`, `create`, `update`, `delete`, `batch`); a page still can't write the `flamingo:` collections. |
+| `env.<NAME>` | Each stored binding `allow invoke` admits them to: the binding's own object, trusted server code like any binding. |
+
+- **Clients:** `createClient({ url, orgId, databaseId, getToken }).env()` opens a WebSocket of its own; `env.close()` closes it. Its credential needs `data:read`.
+- **One instance per connection.** Each binding is started the first time the connection uses it and shared by every call after, until the page goes away, `env.close()`, or the connection breaks (then call `db.env()` again). There is no run deadline; each call keeps its 30 s of CPU time. An instance can stop whenever its connection does, so keep what matters in the database, not in its fields.
+- **TypeScript:** `db.env<{ TRACKER: Tracker }>()`, with the declarations `code_describe` shows.
+- **Errors:** a failed call on `env` rejects with an `Error`; `toFlamingoError(err)` (from the client) gives its `code`, `message`, `details` and `hint`. A binding's own refusal (`throw new Error("already voted")`) is `CODE_ERROR` with its message unchanged; a Flamingo error it lets through (say `INVALID_QUERY` from its `this.env.DB`) keeps its code.
+- The same `allow invoke` rule decides which bindings are in `env`, with the viewer (or the credential) as `request.auth`; owners and developers get every binding, as they bypass every rule.
+
+## Stored Bindings
+
+A stored binding is a document in `flamingo:bindings`, named by its ID, whose source is a TypeScript module exporting a class. Owners and developers install them; the source must compile, load and export a class with at least one method, or Flamingo refuses to save it.
+
+```ts
+// flamingo:bindings/TASKS, field "source"
+import { RpcTarget } from "cloudflare:workers";
+
+class Task extends RpcTarget {
+  #db: FlamingoDatabase;
+  #record: FlamingoRecord;
+  constructor(db: FlamingoDatabase, record: FlamingoRecord) {
+    super();
+    this.#db = db;
+    this.#record = record;
+  }
+  get title(): string {
+    return String(this.#record.data.title);
+  }
+  /** Close it, saying why. */
+  async close(reason: string): Promise<void> {
+    await this.#db.update(this.#record.path, { status: "closed", reason });
+  }
+  async assign(uid: string): Promise<void> {
+    await this.#db.update(this.#record.path, { assignee: uid });
+  }
+}
+
+/** Tasks, as objects. */
+export default class Tasks {
+  declare private env: BindingEnv;
+
+  /** Open tasks due before `today` (YYYY-MM-DD). */
+  async overdue(today: string): Promise<Task[]> {
+    const { records } = await this.env.DB.query({ collection: "tasks", where: { status: "open", due: { $lt: today } } });
+    return records.map((record) => new Task(this.env.DB, record));
+  }
+
+  async get(id: string): Promise<Task> {
+    const record = await this.env.DB.get(`tasks/${id}`);
+    if (!record) throw new Error(`no task ${id}`);
+    // Bindings decide for themselves what their caller may do.
+    if (!this.env.CALLER.roles.includes("editor") && record.data.owner !== this.env.CALLER.uid) throw new Error("not your task");
+    return new Task(this.env.DB, record);
+  }
+}
+```
+
+**Its declarations are its documentation.** `code_describe({ name: "TASKS" })` shows agents the declarations Flamingo extracts from the source: the exported class, the classes and types its methods return, and their doc comments, never private state or helpers. Each module is read on its own, without checking, so annotate the parameter and return types of what agents call: where one is missing, the declaration shows what Flamingo can infer, or `unknown`, and `bindings_manage` install says so in `typeWarnings`. `BindingEnv`, `FlamingoDatabase`, `FlamingoRecord` and `FlamingoCaller` are the declarations `code_describe({ name: "DB" })` gives.
+
+Code reaches the class's methods, except those starting with `_`; of the objects it returns, everything on their prototype (keep helpers in `#private` fields and methods). It never reaches an instance's fields, `this.env` included. Inside a binding, `this.env` (also the constructor's argument) holds:
+
+| Entry | What it is |
+| :--- | :--- |
+| `this.env.DB` | The database, with **no Security Rules**: `get(path)`, `query(query)`, `create(collection, data, { id })`, `update(path, patch, { ifVersion })`, `delete(path, { ifVersion })`, `batch(operations)`. `code_describe({ name: "DB" })` gives its TypeScript declarations. |
+| `this.env.CALLER` | Who the run is for, as above. |
+| `this.env.<NAME>` | Every other stored binding (`allow invoke` applies to code, not to bindings). |
+
+Plain `fetch(url)` in a binding reaches the [outside APIs](page-apis.md) installed in `flamingo:apis`, with Flamingo adding the credential; anything else fails.
+
+| Field | Description |
+| :--- | :--- |
+| `description` | What it offers (shown by `code_describe`). |
+| `source` | One TypeScript (or JavaScript) module, at most 256 KiB, whose default export is a class. It can import `cloudflare:workers` (for `RpcTarget`), nothing else. |
+
+In a [project directory](cli.md#database-project-format-flamingojsonc), `flamingo.jsonc` names each binding with its description and module (`"bindings": { "TASKS": { "description": "...", "source": "bindings/tasks.ts" } }`); `flamingo sync` installs the ones that changed (`--prune` removes the rest), and `flamingo pull` writes them back.
+
+Each binding you use gets **one instance per run** (per connection, for pages and clients), started the first time the run touches it, in an isolate of its own, and shared by your code and the other bindings. Its fields last for the run, and nothing outlives it: once the run ends, the instance and every object it handed out stop working.
+
+## Trust: Bindings Are Server Code
+
+Security Rules govern **direct access from outside**: clients, pages, agents calling `records_*`. A binding is server code the database's developers installed, so, like a service key, its `this.env.DB` reads and writes with no rules at all, whatever its caller's credential allows. The binding is where access is enforced, from `this.env.CALLER`.
+
+Who may **use** a binding is a rule, since that is outside access: `env.<NAME>` is in your `env` only if `allow invoke` admits you, which by default means owners and developers.
+
+```rules
+match /flamingo:bindings/{binding} {
+  allow invoke: if request.auth != null && binding in ["TASKS", "VOTES"];
+}
+
+// Nobody reaches polls directly: only through bindings.
+match /polls/{poll} {
+  allow read, write: if false;
+}
+```
+
+With these rules, members can't read or edit `polls` at all, but they can vote through `env.VOTES`, which decides who may vote and how often. Locking collections down like this makes bindings the only way to them, for every client, not just code.
+
+## MCP Tools
+
+| Tool | Purpose |
+| :--- | :--- |
+| `code_execute` | Run a TypeScript module (`export default async function (env) { ... }`) for yourself; returns `{ result, logs }`. Needs `data:read`. |
+| `code_describe` | What `env` holds for you, or one entry in full (`name`): TypeScript declarations (a binding's, extracted from its source), and a binding's source when Security Rules let you read its document. |
+| `bindings_manage` (`action: "list"`) | Every installed binding's definition (what `flamingo pull` writes to `bindings/`). |
+| `bindings_manage` (`action: "get"`) | One binding's document. |
+| `bindings_manage` (`action: "install"`) | Install or replace a binding (`name`, `binding`; `db:manage`); `typeWarnings` lists what its declarations could not express exactly. |
+| `bindings_manage` (`action: "remove"`) | Uninstall a binding (`db:manage`). |
+
+## Logs, Limits and Accounting
+
+- Console output (up to 100 lines) and failures go to the database log as `source: "code"`: your code's under `route: "code_execute"`, each binding instance's under its name, when the run (or a page's or client's connection) ends (`logs_read({ sources: ["code"] })`). The output of your own code also comes back in the result; a binding's stays in the log.
+- A run may take 60 s, bindings' work included, and each call into an isolate may use 30 s of CPU time. After that it fails with `CODE_TIMEOUT`, and its `env` stops working. Code that throws fails with `CODE_ERROR` (`details.stack`; `details.binding` when a binding failed to start). A Flamingo error that code lets through (such as `INVALID_QUERY` from `this.env.DB`) reaches you unchanged.
+- The bindings of one run may call outside APIs at most 50 times (a connection's, as many as quota allows: each call counts).
+- Each run counts one `code.execute` operation, and each binding instance it starts one `binding.open`, besides the reads and writes bindings make. A page's or client's `env` counts only its binding instances (`binding.open`) and what they do.
+- Installing and removing bindings is recorded in the audit log (`bindings.install`, `bindings.remove`).

@@ -13,6 +13,7 @@ import {
 } from "@flamingo/protocol";
 import { FlamingoClient } from "./client.ts";
 import type { FlamingoCacheStorage } from "./cache.ts";
+import type { EnvConnection } from "./env.ts";
 import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type OrgHandle } from "./transport.ts";
 
 /**
@@ -65,6 +66,12 @@ export class BridgeTransport implements FlamingoTransport {
 
   constructor(private readonly bridge: RpcStub<SiteBridgeApi>) {
     this.cache = new BridgeCacheStorage(bridge);
+  }
+
+  /** The page's database capability, through its shell, until `close()` (or the page goes away). */
+  async openDatabase(): Promise<EnvConnection> {
+    const db = this.bridge.database();
+    return { db: db as unknown as EnvConnection["db"], close: () => db[Symbol.dispose]() };
   }
 
   async withDatabase<T>(fn: (db: DatabaseHandle) => Promise<T>): Promise<T> {

@@ -377,7 +377,7 @@ const syncCommand: CliCommand = {
   category: "Project Sync (flamingo.jsonc)",
   summary: "Sync a flamingo.jsonc project directory (rules, indexes, extensions, APIs, pages) to a live DB",
   description:
-    "Reads flamingo.jsonc (plus flamingo.rules, pages/, apis/*.jsonc) in <dir> (default '.'), validates with rules_plan, captures an automatic safety checkpoint before mutating (unless --no-checkpoint), and applies only changed sections. Pass --create to create a brand-new database and bind .flamingo.json.",
+    "Reads flamingo.jsonc (plus flamingo.rules, pages/, apis/*.jsonc, the bindings' modules) in <dir> (default '.'), validates with rules_plan, captures an automatic safety checkpoint before mutating (unless --no-checkpoint), and applies only changed sections. Pass --create to create a brand-new database and bind .flamingo.json.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     "dry-run": { type: "boolean", description: "Validate and show planned changes without writing" },
@@ -540,7 +540,7 @@ const pullCommand: CliCommand = {
   category: "Project Sync (flamingo.jsonc)",
   summary: "Pull a live database's rules, indexes, extensions, APIs, and pages into a project directory",
   description:
-    "Materializes the live database's developer-configured state into <dir> (default '.') as flamingo.jsonc, flamingo.rules, pages/, and apis/*.jsonc (with secrets redacted to null). Also writes .flamingo.json unless --no-link is passed.",
+    "Materializes the live database's developer-configured state into <dir> (default '.') as flamingo.jsonc, flamingo.rules, pages/, apis/*.jsonc (with secrets redacted to null), and bindings/*.ts. Also writes .flamingo.json unless --no-link is passed.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     clean: { type: "boolean", description: "Delete local files in pages/ that no longer exist on the server" },

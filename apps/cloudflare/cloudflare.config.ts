@@ -63,6 +63,8 @@ export default defineConfig((ctx) => {
         // An R2 bucket is shared by name: Previews keep their files out of production's bucket.
         ASSETS_BUCKET: bindings.r2({ name: target === "preview" ? "flamingo-assets-preview" : "flamingo-assets" }),
         BROWSER: bindings.browser(),
+        // Runs `code_execute` code and each database's stored bindings (`flamingo:bindings`) in isolates of their own.
+        LOADER: bindings.workerLoader(),
       },
       // The Durable Object namespaces are not bound here: code reaches them through `ctx.exports`
       // (`withDurableObjects` in `src/env.ts`), the only way a Preview gets namespaces of its own. A

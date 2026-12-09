@@ -1,0 +1,24 @@
+// Flamingo database project manifest (JSONC — comments and trailing commas are supported).
+// Bootstrap a brand-new Polls database with:
+//   flamingo sync examples/polls --create --seed
+{
+  "schemaVersion": 1,
+  "name": "polls",
+  "description": "Polls whose ballots nobody can read: the polls and ballots collections are locked shut by Security Rules, and a page and agents reach them only through the POLLS stored binding, the same objects for both.",
+  "rules": "flamingo.rules",
+  // POLLS.list() finds the caller's own ballots by voter.
+  "indexedFields": [{ "match": "ballots/{ballot}", "fields": ["voter", "poll"] }],
+  "pages": {
+    "dir": "pages",
+    "spa": true,
+    "theme": "inherit",
+  },
+  // Stored bindings: env.POLLS, for the page (db.env()) and for agents (code_execute).
+  "bindings": {
+    "POLLS": {
+      "description": "Polls as objects: open one, vote once each (voting again changes your vote), see the totals, close your own. Nobody reads the ballots.",
+      "source": "bindings/polls.ts",
+    },
+  },
+  "seed": "seed.jsonc",
+}

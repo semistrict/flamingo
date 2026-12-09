@@ -1,4 +1,4 @@
-import { newHttpBatchRpcSession, type RpcStub } from "capnweb";
+import { newHttpBatchRpcSession, newWebSocketRpcSession, type RpcStub } from "capnweb";
 import {
   errorFromResponse,
   FlamingoError,
@@ -12,6 +12,7 @@ import {
   type OrgRpcApi,
 } from "@flamingo/protocol";
 import { IndexedDBCacheStorage, type FlamingoCacheStorage } from "./cache.ts";
+import type { EnvConnection } from "./env.ts";
 
 /**
  * How a `FlamingoClient` reaches Flamingo. `HttpTransport` talks to the HTTP API directly
@@ -33,6 +34,8 @@ export interface FlamingoTransport {
   withDatabase<T>(fn: (db: DatabaseHandle) => Promise<T>): Promise<T>;
   /** Run calls on the organization capability. */
   withOrg<T>(fn: (org: OrgHandle) => Promise<T>): Promise<T>;
+  /** Hold a database capability open, over one connection, until its `close()`: what `env()` builds on. */
+  openDatabase(): Promise<EnvConnection>;
   /**
    * Upload a file (`< 1 MiB` in one request, larger ones as the upload intent says: one request,
    * or in parts). A `Blob` is read part by part, never as a whole.
@@ -312,6 +315,23 @@ export class HttpTransport implements FlamingoTransport {
 
   withOrg<T>(fn: (org: OrgHandle) => Promise<T>): Promise<T> {
     return this.withRoot((root, token) => fn(this.authenticate(root, token)));
+  }
+
+  /** The database capability over a WebSocket of its own (one Cap'n Web session), until `close()`. */
+  async openDatabase(): Promise<EnvConnection> {
+    const token = (await this.config.getToken?.()) ?? "";
+    const root = newWebSocketRpcSession<FlamingoRpcRootApi>(new this.WsCtor(`${this.baseUrl.replace(/^http/, "ws")}/rpc`));
+    const db =
+      this.config.mode === "site"
+        ? root.site({ orgId: this.config.orgId, databaseId: this.config.databaseId, ...(this.config.enforceRules ? { enforceRules: true } : {}) })
+        : this.authenticate(root, token).database(this.config.databaseId, { sessionId: this.config.sessionId });
+    return {
+      db: db as unknown as EnvConnection["db"],
+      close: () => {
+        db[Symbol.dispose]();
+        root[Symbol.dispose]();
+      },
+    };
   }
 
   /** Pipeline any calls on the root, organization and database capabilities in one HTTP batch. */

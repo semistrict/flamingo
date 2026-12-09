@@ -29,6 +29,9 @@ importers:
       '@flamingo/client':
         specifier: workspace:*
         version: link:../../packages/client
+      '@flamingo/code-compiler':
+        specifier: workspace:*
+        version: link:../../packages/code-compiler
       '@flamingo/commands':
         specifier: workspace:*
         version: link:../../packages/commands
@@ -196,6 +199,12 @@ importers:
         specifier: ^0.13.1
         version: 0.13.1
 
+  packages/code-compiler:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.7
+
   packages/commands:
     dependencies:
       '@flamingo/protocol':
@@ -210,6 +219,9 @@ importers:
       '@flamingo/protocol':
         specifier: workspace:*
         version: link:../protocol
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/extension-sdk:
     dependencies:

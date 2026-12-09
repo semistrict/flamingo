@@ -24,7 +24,7 @@ const rulesBlocks = DOC_DIRS.flatMap((dir) =>
 
 describe("documented rules", () => {
   it("finds the documented rulesets", () => {
-    expect(rulesBlocks.length).toBe(8);
+    expect(rulesBlocks.length).toBe(9);
   });
 
   it.each(rulesBlocks)("$label compiles", ({ source }) => {

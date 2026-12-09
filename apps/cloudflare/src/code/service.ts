@@ -1,0 +1,50 @@
+import { doNames, type QueryResponse, type RecordEnvelope } from "@flamingo/protocol";
+import { CodeRunner, type CodeEnvGrant, type StoredBinding } from "@flamingo/core";
+import type { Env } from "../env.ts";
+import { absolutizeAssetUrls } from "../asset-urls.ts";
+import { callInstalledApi } from "../sites/apis.ts";
+import { WorkerLoaderCodeRuntime } from "./worker-loader-runtime.ts";
+
+/**
+ * The code runner of one database: code and stored bindings run in Worker Loader isolates.
+ * Bindings reach the database through its `DatabaseDO` (with their `bindingId` on the caller's
+ * auth: trusted server access, no Security Rules) and outside APIs through `flamingo:apis`.
+ */
+export function databaseCodeRunner(env: Env, origin: string | undefined, scope: { orgId: string; databaseId: string }): CodeRunner {
+  const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
+  return new CodeRunner({
+    runtime: databaseCodeRuntime(env, scope),
+    listBindings: (auth) => plainResult<StoredBinding[]>(db.listCodeBindings(auth)),
+    prepareExecution: (auth) => plainResult<CodeEnvGrant>(db.prepareCodeExecution(auth)),
+    prepareConnection: (auth) => plainResult<CodeEnvGrant>(db.prepareCodeConnection(auth)),
+    prepareBinding: (auth, name) => plainResult<StoredBinding>(db.prepareBinding(auth, name)),
+    database: (auth) => ({
+      get: async (path) => absolutizeAssetUrls(await plainResult<RecordEnvelope | null>(db.getRecord(auth, path)), origin),
+      query: async (request) => absolutizeAssetUrls(await plainResult<QueryResponse>(db.queryRecords(auth, request)), origin),
+      batch: async (operations) =>
+        absolutizeAssetUrls(await plainResult<{ results: unknown[]; commitSeq?: number }>(db.batch(auth, operations)), origin),
+    }),
+    fetch: (auth, request) => callInstalledApi(env, auth, scope, request),
+    record: (auth, run) => db.recordCodeRun(auth, run),
+  });
+}
+
+/**
+ * A Workers RPC result as plain data, the result itself disposed. These results go on to code
+ * isolates over RPC; passing an RPC result object itself along keeps its call open (the Durable
+ * Object's request never finishes). Also the way to type one: Workers RPC stub types cannot
+ * express `Record<string, unknown>` document data.
+ */
+async function plainResult<T>(call: Promise<unknown>): Promise<T> {
+  const result = await call;
+  try {
+    return structuredClone(result) as T;
+  } finally {
+    (result as Partial<Disposable> | null)?.[Symbol.dispose]?.();
+  }
+}
+
+/** The runtime one database's code and stored bindings run in (isolates it reuses are its own). */
+export function databaseCodeRuntime(env: Env, scope: { orgId: string; databaseId: string }): WorkerLoaderCodeRuntime {
+  return new WorkerLoaderCodeRuntime(env.LOADER, `${scope.orgId}/${scope.databaseId}`);
+}

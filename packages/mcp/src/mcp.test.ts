@@ -61,6 +61,9 @@ describe("@flamingo/mcp", () => {
       "browser_close",
       "apis_manage",
       "apis_fetch",
+      "code_execute",
+      "code_describe",
+      "bindings_manage",
       "extensions_manage",
       "sessions_manage",
       "docs_get",
@@ -70,6 +73,7 @@ describe("@flamingo/mcp", () => {
     expect(dbManager).toEqual([
       "database_manage",
       "apis_manage",
+      "bindings_manage",
       "extensions_manage",
       "docs_get",
     ]);
@@ -114,6 +118,9 @@ describe("@flamingo/mcp", () => {
       "browser_set_role",
       "browser_close",
       "apis_manage",
+      "code_execute",
+      "code_describe",
+      "bindings_manage",
       "extensions_manage",
       "docs_get",
     ]);

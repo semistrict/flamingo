@@ -7,6 +7,7 @@ import {
   doNames,
   extensionIdFromPath,
   FlamingoError,
+  hasScope,
   isExtensionPath,
   MAX_BATCH_OPS,
   MAX_DOCUMENT_BYTES,
@@ -18,7 +19,11 @@ import {
   isGenericAgentDisplayName,
   isReservedPath,
   RESERVED_APIS_COLLECTION,
+  RESERVED_BINDINGS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
+  parseBindingDefinition,
+  BINDING_NAME_RE,
+  RESERVED_ENV_NAMES,
   slugifyMentionHandle,
   toFlamingoError,
   type ActorAgentContext,
@@ -67,6 +72,7 @@ import {
   type PresenceViewer,
   type PageThemeMode,
   type QueryRequest,
+  type BindingDefinition,
   type QueryWhere,
   type QueryResponse,
   type RulesDiagnostic,
@@ -97,6 +103,11 @@ import {
 import {
   applyAssetTextEdits,
   applyAtomicPatch,
+  bindingModule,
+  codeCallerOf,
+  type CodeEnvGrant,
+  type CodeRunRecord,
+  type StoredBinding,
   collectSecretRefs,
   getAtFieldPath,
   planSecretWrites,
@@ -169,8 +180,9 @@ import { DatabaseKeyring, KEY_TABLES_SQL, LEGACY_KEY_ID } from "./database-keyri
 import { IndexRebuild } from "./index-rebuild.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import { addMissingColumns } from "./sql-schema.ts";
+import { WorkerLoaderCodeRuntime } from "../code/worker-loader-runtime.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
-import { DatabaseLogStore, LOG_TABLES_SQL } from "./database-logs.ts";
+import { DatabaseLogStore, LOG_TABLES_SQL, type NewLogEntry } from "./database-logs.ts";
 import { DataCodec, STORED_TABLES, type ColumnCodec } from "./data-codec.ts";
 import {
   DatabaseObjects,
@@ -216,6 +228,12 @@ export interface SecretRequestInfo {
 }
 
 const SECRET_REQUEST_TTL_MS = 60 * 60 * 1000;
+
+/** Built-in collections only owners and developers write or delete (what each holds, for messages). */
+const DEVELOPER_MANAGED_COLLECTIONS: ReadonlyMap<string, string> = new Map([
+  [RESERVED_APIS_COLLECTION, "outside APIs"],
+  [RESERVED_BINDINGS_COLLECTION, "bindings"],
+]);
 
 /** Staging files costs storage: only signed-in org members whose credential carries `assets:write`. */
 function assertCanStageAssets(auth: AuthContext): void {
@@ -1702,6 +1720,12 @@ export class DatabaseDO extends FlamingoDurableObject {
       fullTextFields: bundle.fullTextFields,
       vectorFields: bundle.vectorFields,
     };
+  }
+
+  /** Only owners and developers remove outside APIs and bindings (other built-in documents follow Security Rules). */
+  private assertReservedDeleteAllowed(hydrated: AuthContext, collectionPath: string): void {
+    const what = DEVELOPER_MANAGED_COLLECTIONS.get(collectionPath);
+    if (what) this.assertDeveloper(hydrated, `remove ${what} (${collectionPath})`);
   }
 
   private assertDeveloper(auth: AuthContext, action: string): AuthContext {
@@ -3732,7 +3756,8 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /**
    * Per-write processing shared by creates and updates, done before the write transaction:
-   * `flamingo:apis` documents need a developer and a valid schema, and `$secret` plaintexts are
+   * `flamingo:apis` and `flamingo:bindings` documents need a developer and a valid definition (a
+   * binding's module must load and export a class with methods), and `$secret` plaintexts are
    * replaced by markers and encrypted.
    */
   private async prepareDocumentWrite(
@@ -3754,6 +3779,10 @@ export class DatabaseDO extends FlamingoDurableObject {
           `Changing the hosts or OAuth client of outside API '${existing!.id}' requires entering its secrets again: write { "$secret": "<value>" } (or null) for ${[...collectSecretRefs(data).keys()].join(", ")}.`,
         );
       }
+    }
+    if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
+      this.assertDeveloper(hydrated, `install bindings (${RESERVED_BINDINGS_COLLECTION})`);
+      await this.assertBindingLoads(parseDocumentPath(docPath).id, data);
     }
     if (isReservedPath(collectionPath)) {
       // Deleting another document must never change a built-in one (pages delete data as viewers).
@@ -4379,9 +4408,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
         rules.assertAllowed({ method: "delete", path: docPath, auth: hydrated, resource: existing });
         const parsedTarget = parseDocumentPath(docPath);
-        if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
-          this.assertDeveloper(hydrated, `remove outside APIs (${RESERVED_APIS_COLLECTION})`);
-        }
+        this.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
 
         // Check incoming $ref policies ($onDelete restrict / cascade / nullify)
         const incoming = this.ctx.storage.sql
@@ -5135,9 +5162,7 @@ export class DatabaseDO extends FlamingoDurableObject {
               details: { expectedVersion: item.ifVersion, actualVersion: current.version },
             });
           }
-          if (item.parsedDoc.collectionPath === RESERVED_APIS_COLLECTION) {
-            this.assertDeveloper(hydrated, `remove outside APIs (${RESERVED_APIS_COLLECTION})`);
-          }
+          this.assertReservedDeleteAllowed(hydrated, item.parsedDoc.collectionPath);
           batchAfter.set(item.path, null);
           stagedOps.push({ op: item, before: current, after: null });
         }
@@ -5207,9 +5232,7 @@ export class DatabaseDO extends FlamingoDurableObject {
             batchBefore,
             batchAfter,
           });
-          if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
-            this.assertDeveloper(hydrated, `remove outside APIs (${RESERVED_APIS_COLLECTION})`);
-          }
+          this.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
         }
 
         const incoming = this.ctx.storage.sql
@@ -5412,6 +5435,151 @@ export class DatabaseDO extends FlamingoDurableObject {
     return txOut.out.commitSeq
       ? { results: expandedResults, commitSeq: txOut.out.commitSeq }
       : { results: expandedResults };
+  }
+
+  /* ----------------------------- Code & bindings (`flamingo:bindings`) ----------------------------- */
+
+  /** Refuse (`INVALID_QUERY`) a `flamingo:bindings` document that is not a binding, or whose module does not load as one. */
+  private async assertBindingLoads(name: string, data: Record<string, unknown>): Promise<void> {
+    const definition = parseBindingDefinition(name, data);
+    const meta = this.getMetaOrThrow();
+    const runtime = new WorkerLoaderCodeRuntime(this.env.LOADER, `${meta.orgId}/${meta.databaseId}`);
+    // Keyed like every load of it, so what compiling it produced is there for its runs.
+    const inspected = await runtime.inspect(await bindingModule(definition.source));
+    if ("thrown" in inspected) {
+      throw new FlamingoError("INVALID_QUERY", `Binding '${name}' does not load: ${inspected.thrown.name}: ${inspected.thrown.message}`, {
+        details: { binding: name, ...(inspected.thrown.stack ? { stack: inspected.thrown.stack } : {}) },
+        hint: "A binding's source is one TypeScript (or JavaScript) module whose default export is a class with at least one method; it can import cloudflare:workers, nothing else.",
+      });
+    }
+  }
+
+  /** The binding stored at `record`, or `null` when the document is not a valid binding (written before validation, or by a restore). */
+  private storedBindingSync(record: RecordEnvelope): BindingDefinition | null {
+    try {
+      return parseBindingDefinition(record.id, record.data);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Every valid stored binding, in name order, with its document. */
+  private storedBindingsSync(): Array<{ binding: StoredBinding; record: RecordEnvelope }> {
+    return this.records
+      .whereSync("collection_path = ?", [RESERVED_BINDINGS_COLLECTION], { orderBy: "path" })
+      .flatMap((record) => {
+        const definition = this.storedBindingSync(record);
+        return definition ? [{ binding: { name: record.id, definition }, record }] : [];
+      });
+  }
+
+  /** The stored bindings this caller may use from `code_execute` code (`allow invoke` on `/flamingo:bindings/{name}`), whole. */
+  async listCodeBindings(auth: AuthContext): Promise<StoredBinding[]> {
+    this.assertOrg(auth);
+    return this.listCodeBindingsSync(this.hydrateAuth({ ...auth, bindingId: null }));
+  }
+
+  private listCodeBindingsSync(hydrated: AuthContext): StoredBinding[] {
+    const rules = this.rules();
+    return this.storedBindingsSync()
+      .filter(({ record }) => rules.authorize({ method: "invoke", path: record.path, auth: hydrated, resource: record }).allowed)
+      .map(({ binding }) => binding);
+  }
+
+  /**
+   * Authorize a `code_execute` run: the credential reads (`data:read`) and quota remains. Counts
+   * one `code.execute`. Returns who it runs for, the bindings its code may use (`allow invoke`),
+   * and every binding (what bindings themselves may use: they are trusted server code).
+   */
+  async prepareCodeExecution(auth: AuthContext): Promise<CodeEnvGrant> {
+    const meta = this.assertOrg(auth);
+    const hydrated = this.hydrateAuth({ ...auth, bindingId: null });
+    const grant = this.codeEnvGrantSync(hydrated);
+    await this.ensureQuota(meta, 1);
+    this.chargeUsageSync(hydrated, "code.execute", 1);
+    return grant;
+  }
+
+  /**
+   * Authorize a page's or client's `env` (`env()` on its database capability) as a run is
+   * authorized, without counting one: each binding it starts counts (`prepareBinding`).
+   */
+  async prepareCodeConnection(auth: AuthContext): Promise<CodeEnvGrant> {
+    this.assertOrg(auth);
+    return this.codeEnvGrantSync(this.hydrateAuth({ ...auth, bindingId: null }));
+  }
+
+  /** `env` for `hydrated`, which must read (`data:read`): who it is, its bindings (`allow invoke`), and every binding. */
+  private codeEnvGrantSync(hydrated: AuthContext): CodeEnvGrant {
+    if (!hasScope(hydrated, "data:read")) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "Using a database's env (code, bindings) needs the 'data:read' scope.", {
+        details: { requiredScope: "data:read" },
+      });
+    }
+    return {
+      caller: codeCallerOf(hydrated),
+      bindings: this.listCodeBindingsSync(hydrated).map((b) => b.name),
+      allBindings: this.storedBindingsSync().map(({ binding }) => binding.name),
+    };
+  }
+
+  /**
+   * Start binding `name` for a run of `auth`'s: it exists and quota remains (no rules: who may
+   * use it from code was settled when the run started, and bindings are trusted). Counts one
+   * `binding.open`.
+   */
+  async prepareBinding(auth: AuthContext, name: string): Promise<StoredBinding> {
+    const meta = this.assertOrg(auth);
+    const record =
+      BINDING_NAME_RE.test(name) && !RESERVED_ENV_NAMES.has(name) ? this.getRecordSync(`${RESERVED_BINDINGS_COLLECTION}/${name}`) : null;
+    const definition = record ? this.storedBindingSync(record) : null;
+    if (!record || !definition) {
+      throw new FlamingoError("NOT_FOUND", `This database has no binding '${name}'.`, {
+        details: { binding: name },
+        hint: "List what env holds with code_describe({ databaseId }).",
+      });
+    }
+    await this.ensureQuota(meta, 1);
+    this.chargeUsageSync(this.hydrateAuth(auth), "binding.open", 1);
+    return { name, definition };
+  }
+
+  /** Add a finished run (of `code_execute` code, or of one binding instance) to the log: its console output, and its failure. */
+  async recordCodeRun(auth: AuthContext, run: CodeRunRecord): Promise<void> {
+    this.assertOrg(auth);
+    const actor = this.actorFromAuth(this.hydrateAuth(auth));
+    const route = run.binding ?? "code_execute";
+    const details = { durationMs: run.durationMs };
+    const entries: NewLogEntry[] = run.logs.map((line) => ({
+      level: line.level,
+      source: "code",
+      message: line.message.slice(0, MAX_LOG_MESSAGE_LENGTH),
+      route,
+      actor,
+      details,
+    }));
+    if (run.droppedLogs > 0) {
+      entries.push({
+        level: "warn",
+        source: "code",
+        message: `${run.droppedLogs} more console ${run.droppedLogs === 1 ? "line was" : "lines were"} not kept (a run keeps ${run.logs.length}).`,
+        route,
+        actor,
+        details,
+      });
+    }
+    if (!run.ok && run.error) {
+      entries.push({
+        level: "error",
+        source: "code",
+        message: `${run.binding ? `Starting ${run.binding}` : "code_execute"} failed: ${run.error.message}`.slice(0, MAX_LOG_MESSAGE_LENGTH),
+        code: run.error.code,
+        route,
+        actor,
+        details,
+      });
+    }
+    this.logs.append(entries);
   }
 
   /* ----------------------------- Outside APIs (`flamingo:apis`) ----------------------------- */
@@ -6281,6 +6449,16 @@ export class DatabaseDO extends FlamingoDurableObject {
         },
         nowIso,
       });
+    } else if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
+      this.recordAuditSync({
+        action: "bindings.install",
+        resourceType: "binding",
+        resourceId: id,
+        resourceName: id,
+        actor: this.actorFromAuth(auth),
+        details: { op },
+        nowIso,
+      });
     } else if (collectionPath === RESERVED_APIS_COLLECTION) {
       const name = typeof data.name === "string" ? data.name : id;
       const baseUrl = typeof data.baseUrl === "string" ? data.baseUrl : null;
@@ -6320,6 +6498,15 @@ export class DatabaseDO extends FlamingoDurableObject {
         resourceName: route,
         actor: this.actorFromAuth(auth),
         details: { route },
+      });
+    } else if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
+      this.recordAuditSync({
+        action: "bindings.remove",
+        resourceType: "binding",
+        resourceId: id,
+        resourceName: id,
+        actor: this.actorFromAuth(auth),
+        details: {},
       });
     } else if (collectionPath === RESERVED_APIS_COLLECTION) {
       const name = typeof data.name === "string" ? data.name : id;
@@ -6758,7 +6945,8 @@ export class DatabaseDO extends FlamingoDurableObject {
       return jsonError(err);
     }
     const preAuthHeader = request.headers.get("X-Flamingo-PreAuth");
-    const preAuth = preAuthHeader ? (JSON.parse(preAuthHeader) as AuthContext) : null;
+    // Only the code runner names a binding (trusted server access); a realtime socket never is one.
+    const preAuth = preAuthHeader ? ({ ...(JSON.parse(preAuthHeader) as AuthContext), bindingId: null } satisfies AuthContext) : null;
     if (!preAuth || preAuth.orgId !== meta.orgId || !isAuthenticatedOrgMember(preAuth)) {
       return jsonError(
         new FlamingoError(

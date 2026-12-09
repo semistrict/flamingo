@@ -21,6 +21,9 @@ import {
   RESERVED_PAGES_COLLECTION,
   RESTORE_WINDOW_DAYS,
   RulesTestInputSchema,
+  BindingDefinitionSchema,
+  BindingNameSchema,
+  CodeSourceSchema,
   VectorSearchSchema,
 } from "@flamingo/protocol";
 import { assertScopes, defineCommand } from "./command.ts";
@@ -1461,6 +1464,89 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
+    name: "code_execute",
+    title: "Execute Code Against a Database",
+    description: [
+      "Run one TypeScript (or JavaScript) module against a database, for yourself, in a fresh isolate: `code` is `export default async function (env) { ... }` and its return value (JSON) is the result; `console.*` output comes back as `logs`. Types are erased, never checked.",
+      "The code reaches the database only through its stored bindings (`flamingo:bindings`): `env` holds `CALLER` (who you are) and each binding you may use, a live object for the run. Call its methods directly; objects they return are live too (call their methods, e.g. `for (const t of await env.TASKS.overdue()) await t.close()`), and calls on a result you have not awaited are pipelined (`await env.TASKS.get(id).close()`: one round trip). Bindings are trusted server code that does the reading and writing and decides what you may do. The code has no `env.DB` and no network of its own.",
+      "Use this to do a task in one step (many binding calls) instead of one call each.",
+      "IMPORTANT: `env` entries do NOT implement any API you know. Call code_describe first (and `code_describe({ name })` for an entry's TypeScript declarations: every member is reached over RPC, so await methods and getters alike); do not guess or enumerate them from code.",
+    ].join(" "),
+    requiredScopes: ["data:read"],
+    input: z.object({
+      databaseId,
+      code: CodeSourceSchema.describe("One TypeScript (or JavaScript) module: export default async function (env) { ... }."),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: (backend, auth, input) => backend.codeExecute(auth, input),
+  }),
+
+  defineCommand({
+    name: "code_describe",
+    title: "Describe a Database's env",
+    description:
+      "List what `env` holds for you in code_execute (`CALLER`, and each stored binding `allow invoke` admits you to, with its description and methods), or pass `name` for one entry in full: its TypeScript declarations (a binding's are extracted from its source: the classes and types its methods take and return, with their doc comments; every member is reached over RPC, so await getters too), and a binding's source when you may read it. `name: 'DB'` gives the declarations of `this.env.DB`, which only bindings have (for writing them).",
+    requiredScopes: ["data:read"],
+    input: z.object({
+      databaseId,
+      name: z.string().min(1).optional().describe("One env entry (e.g. 'DB' or a binding's name)."),
+    }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.codeDescribe(auth, input),
+  }),
+
+  defineCommand({
+    name: "bindings_manage",
+    title: "Manage Stored Bindings",
+    description: [
+      "Manage a database's stored bindings (`flamingo:bindings`), the only way code_execute code reaches the database: each becomes `env.<NAME>` there (and in other bindings, and in pages' and clients' `db.env()`), one live instance per run (or connection) in an isolate of its own, whose methods code calls directly and whose returned objects (`RpcTarget`s from `cloudflare:workers`, functions) cross by reference. A binding is trusted server code, like a service key: its `this.env.DB` reads and writes with no Security Rules, so it decides from `this.env.CALLER` what callers may do, and `fetch` reaches outside APIs in flamingo:apis. Who may use it is `allow invoke` on `/flamingo:bindings/{name}` (by default owners and developers); code_describe lists the ones you may use.",
+      "`list` (`data:read`) — every installed binding's definition (as Security Rules let you read flamingo:bindings);",
+      "`get` (`data:read`) — one binding's document, source included;",
+      "`install` (`db:manage`) — install or replace binding `name` (upper snake case, like TRACKER or ISSUE_QUEUE; not DB or CALLER) with `binding`: `description`, `source` (one TypeScript or JavaScript module whose default export is a class; its methods, except `_private` ones, are the API; `this.env` holds `DB`, `CALLER` and every other binding: `declare private env: BindingEnv`, see `code_describe({ name: 'DB' })`). code_describe shows agents the declarations extracted from the source, so annotate parameter and return types; `typeWarnings` in the result lists members whose declarations show as inferred or `unknown`;",
+      "`remove` (`db:manage`) — uninstall binding `name`.",
+    ].join(" "),
+    requiredScopes: [["data:read", "db:manage"]],
+    authorize: async (_backend, auth, rawInput) => {
+      const action = peekStringField(rawInput, "action");
+      if (action === "list" || action === "get") {
+        assertScopes(auth, "bindings_manage", ["data:read"]);
+      } else if (action === "install" || action === "remove") {
+        assertScopes(auth, "bindings_manage", ["db:manage"]);
+      }
+    },
+    input: z
+      .object({
+        databaseId,
+        action: z.enum(["list", "get", "install", "remove"]).describe("Binding operation."),
+        name: BindingNameSchema.optional().describe(
+          "For get/install/remove: the binding's name, its document ID in flamingo:bindings and its name in env.",
+        ),
+        binding: BindingDefinitionSchema.optional().describe("For install: the binding's definition."),
+      })
+      .superRefine((input, ctx) => {
+        if (input.action !== "list" && !input.name) {
+          ctx.addIssue({ code: "custom", path: ["name"], message: `name is required for action='${input.action}'.` });
+        }
+        if (input.action === "install" && !input.binding) {
+          ctx.addIssue({ code: "custom", path: ["binding"], message: "binding is required for action='install'." });
+        }
+      }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    run: (backend, auth, input): Promise<unknown> => {
+      switch (input.action) {
+        case "list":
+          return backend.bindingsList(auth, { databaseId: input.databaseId });
+        case "get":
+          return backend.bindingsGet(auth, { databaseId: input.databaseId, name: input.name! });
+        case "install":
+          return backend.bindingsInstall(auth, { databaseId: input.databaseId, name: input.name!, binding: input.binding! });
+        case "remove":
+          return backend.bindingsRemove(auth, { databaseId: input.databaseId, name: input.name! });
+      }
+    },
+  }),
+
+  defineCommand({
     name: "extensions_manage",
     title: "Manage Site Extensions",
     description: [
@@ -1539,7 +1625,7 @@ export const FLAMINGO_COMMANDS = [
     name: "docs_get",
     title: "Read Flamingo Docs",
     description:
-      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, templates, backing-end-user-agents, mcp, cli, auth-and-permissions, hosted-sites, data-model, assets, realtime, logs, client-sdk, page-apis, errors).",
+      "Fetch concise Flamingo developer & agent documentation by slug (llms, getting-started, build-an-agent-board, templates, backing-end-user-agents, mcp, cli, auth-and-permissions, hosted-sites, data-model, assets, realtime, logs, client-sdk, page-apis, code, errors).",
     requiredScopes: [],
     input: z.object({
       slug: z.enum([
@@ -1558,6 +1644,7 @@ export const FLAMINGO_COMMANDS = [
         "logs",
         "client-sdk",
         "page-apis",
+        "code",
         "errors",
       ]),
     }),

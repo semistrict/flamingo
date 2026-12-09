@@ -68,6 +68,11 @@ import type {
   RulesTestInput,
   RulesTestResult,
   SecurityAuditReport,
+  BindingDefinitionInput,
+  CodeExecuteResult,
+  InstalledBinding,
+  EnvEntryDescription,
+  EnvEntryInfo,
   UsageReport,
 } from "@flamingo/protocol";
 
@@ -211,6 +216,17 @@ export interface FlamingoBackend {
     auth: AuthContext,
     input: { databaseId: string; url: string; method: string; headers?: Record<string, string>; body?: string },
   ): Promise<unknown>;
+  /** Run `code` (`export default async function (env) { ... }`) against the database as the caller. */
+  codeExecute(auth: AuthContext, input: { databaseId: string; code: string }): Promise<CodeExecuteResult>;
+  /** What `env` holds for the caller, or one entry of it in full (TypeScript declarations included). */
+  codeDescribe(auth: AuthContext, input: { databaseId: string; name?: string }): Promise<EnvEntryInfo[] | EnvEntryDescription>;
+  /** Every installed binding's definition (as Security Rules let the caller read flamingo:bindings). */
+  bindingsList(auth: AuthContext, input: { databaseId: string }): Promise<{ bindings: InstalledBinding[] }>;
+  /** One stored binding's document (as Security Rules let the caller read it). */
+  bindingsGet(auth: AuthContext, input: { databaseId: string; name: string }): Promise<unknown>;
+  /** Install or replace a stored binding (owners and developers). */
+  bindingsInstall(auth: AuthContext, input: { databaseId: string; name: string; binding: BindingDefinitionInput }): Promise<unknown>;
+  bindingsRemove(auth: AuthContext, input: { databaseId: string; name: string }): Promise<unknown>;
   secretsRequest(
     auth: AuthContext,
     input: { databaseId: string; path: string; field: string; label?: string },

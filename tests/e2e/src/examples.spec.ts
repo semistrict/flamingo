@@ -1,0 +1,208 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { expect, type FrameLocator, type Page } from "@playwright/test";
+import { test } from "./support/fixtures.ts";
+import { bootstrapOrg, createDatabase, type Org } from "./support/flamingo.ts";
+import { signInToSite, siteUrl } from "./support/site.ts";
+
+/**
+ * The examples as users get them: installed with the real CLI (`flamingo sync <dir> --seed`), then
+ * used through their hosted pages in Chromium. Both pages write only through stored bindings
+ * (`db.env()`), so these are also the bindings' first runs from a real page.
+ */
+
+const REPO = fileURLToPath(new URL("../../../", import.meta.url));
+const CLI = join(REPO, "packages/cli/src/bin.ts");
+
+/** Every file under `dir` with its size and modification time: what the CLI must leave alone. */
+async function snapshot(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+  const files = await Promise.all(
+    entries
+      .filter((e) => e.isFile())
+      .map(async (e) => {
+        const path = join(e.parentPath, e.name);
+        const s = await stat(path);
+        return `${path} ${s.size} ${s.mtimeMs}`;
+      }),
+  );
+  return files.sort();
+}
+
+/** A new database with `example` (a directory under examples/) synced into it by the CLI, seed included. */
+async function installExample(org: Org, example: string): Promise<string> {
+  const dir = join(REPO, "examples", example);
+  const databaseId = await createDatabase(org, example);
+  const before = await snapshot(dir);
+  // A home of its own: nothing of whoever runs the tests (a `flamingo login`, defaults) applies.
+  const home = await mkdtemp(join(tmpdir(), "flamingo-e2e-cli-"));
+  try {
+    const { stdout } = await promisify(execFile)(process.execPath, [CLI, "sync", dir, "--db", databaseId, "--seed"], {
+      env: {
+        ...process.env,
+        HOME: home,
+        XDG_CONFIG_HOME: join(home, ".config"),
+        FLAMINGO_URL: org.baseUrl,
+        FLAMINGO_TOKEN: org.token,
+        FLAMINGO_ORG_ID: org.orgId,
+      },
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    expect(JSON.parse(stdout)).toMatchObject({ databaseId });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+  // Syncing reads the project; it never writes into it.
+  expect(await snapshot(dir)).toEqual(before);
+  return databaseId;
+}
+
+/**
+ * Open the example's site as the organization's admin, viewing as a member (Security Rules apply),
+ * and collect what the page and its shell log as errors (none are expected).
+ */
+async function openSite(page: Page, org: Org, databaseId: string): Promise<{ site: FrameLocator; errors: string[] }> {
+  const errors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  page.on("pageerror", (error) => errors.push(error.message));
+  await signInToSite(page, org, databaseId, 5 * 60_000);
+  await page.goto(siteUrl(org, databaseId, "/?viewAs=member"));
+  return { site: page.frameLocator("#flamingo-site"), errors };
+}
+
+test("examples/polls: synced by the CLI, its page opens, votes, changes a vote and closes polls only through POLLS", async ({
+  page,
+  flamingo,
+}) => {
+  const org = await bootstrapOrg(flamingo.url, "Polls example");
+  const databaseId = await installExample(org, "polls");
+  const { site, errors } = await openSite(page, org, databaseId);
+
+  // The seeded polls, listed by POLLS.list() (the collections themselves are shut).
+  const offsite = site.locator("article", { has: site.getByRole("heading", { name: "Where should the team offsite be?" }) });
+  await expect(offsite).toBeVisible();
+  await expect(site.getByRole("heading", { name: "Move standup to 10:00?" })).toBeVisible();
+  await expect(offsite).toContainText("0 votes");
+
+  // Vote, then change the vote: one ballot each, totals follow.
+  await offsite.getByRole("button", { name: /Kyoto/ }).click();
+  await expect(offsite.getByRole("button", { name: /Kyoto/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(offsite).toContainText("1 vote");
+  await expect(offsite).toContainText("you voted Kyoto");
+  await offsite.getByRole("button", { name: /Lisbon/ }).click();
+  await expect(offsite).toContainText("you voted Lisbon");
+  await expect(offsite).toContainText("1 vote ·");
+  await expect(offsite.getByRole("button", { name: /Lisbon/ })).toContainText("1 · 100%");
+  await expect(offsite.getByRole("button", { name: /Kyoto/ })).toContainText("0 · 0%");
+
+  // Open a poll through the form, vote in it, and close it (whoever opened a poll may).
+  await site.getByLabel("Question").fill("Ship on Friday?");
+  await site.getByLabel("Choices, one per line").fill("Yes\nNo");
+  await site.getByRole("button", { name: "Open poll" }).click();
+  const friday = site.locator("article", { has: site.getByRole("heading", { name: "Ship on Friday?" }) });
+  await expect(friday).toBeVisible();
+  await expect(site.getByLabel("Question")).toHaveValue("");
+  await friday.getByRole("button", { name: /^No/ }).click();
+  await expect(friday).toContainText("you voted No");
+  await friday.getByRole("button", { name: "Close poll" }).click();
+  await expect(friday).toContainText("closed");
+  await expect(friday.getByRole("button", { name: /^Yes/ })).toBeDisabled();
+  await expect(friday.getByRole("button", { name: "Close poll" })).toHaveCount(0);
+
+  // A poll needs two choices: the binding's refusal reaches the form.
+  await site.getByLabel("Question").fill("Only one?");
+  await site.getByLabel("Choices, one per line").fill("Yes");
+  await site.getByRole("button", { name: "Open poll" }).click();
+  await expect(site.locator("#form-error")).toHaveText(/2 to 10 choices/);
+
+  // An agent sees the same totals through the same binding.
+  const run = await org.mcp.call<{ result: unknown }>("code_execute", {
+    databaseId,
+    code: `export default (env) => env.POLLS.poll("offsite").results()`,
+  });
+  expect(errors).toEqual([]);
+  expect(run.result).toMatchObject({
+    results: [
+      { choice: "Lisbon", votes: 1 },
+      { choice: "Kyoto", votes: 0 },
+      { choice: "Mexico City", votes: 0 },
+    ],
+    ballots: 1,
+    open: true,
+  });
+});
+
+test("examples/issue-tracker: synced by the CLI, its page files, edits, moves, comments on and deletes issues through TRACKER", async ({
+  page,
+  flamingo,
+}) => {
+  const org = await bootstrapOrg(flamingo.url, "Issue tracker example");
+  const databaseId = await installExample(org, "issue-tracker");
+  const { site, errors } = await openSite(page, org, databaseId);
+
+  // The seeded issues, live.
+  const row = (identifier: string) => site.locator(".issue-row", { has: site.locator(".issue-id", { hasText: identifier }) });
+  await expect(row("ENG-101")).toBeVisible();
+  await expect(row("ENG-104")).toBeVisible();
+
+  // File an issue: the binding mints its identifier (the team's next number) and opens it.
+  await site.getByRole("button", { name: "+ New Issue" }).click();
+  await site.getByPlaceholder("Issue title").fill("Page files through TRACKER");
+  await site.locator(".modal select").first().selectOption("eng");
+  await site.getByRole("button", { name: "Create Issue" }).click();
+  const drawer = site.getByRole("complementary", { name: "Issue details" });
+  await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
+  await expect(row("ENG-110")).toContainText("Page files through TRACKER");
+
+  // Edit it in the drawer: status and priority go through Issue.edit().
+  await drawer.locator(".prop-select").first().selectOption("in_progress");
+  await expect(drawer.locator(".prop-select").first()).toHaveValue("in_progress");
+  await drawer.locator(".prop-select").nth(1).selectOption("1");
+  await expect(drawer.locator(".prop-select").nth(1)).toHaveValue("1");
+
+  // Comment: the binding signs it with who wrote it.
+  await drawer.getByPlaceholder(/Write a comment/).fill("Filed from the page");
+  await drawer.getByRole("button", { name: "Comment" }).click();
+  const comment = drawer.locator(".comment-card");
+  await expect(comment).toHaveCount(1);
+  await expect(comment).toContainText("Filed from the page");
+  await expect(comment.locator("strong")).toHaveText("Owner");
+
+  // Moving from the row's status button advances it (in progress → in review).
+  await row("ENG-110").locator(".status-btn").click();
+  await expect(drawer.locator(".prop-select").first()).toHaveValue("in_review");
+
+  // Closing someone else's issue is the binding's call: it refuses (the viewer is no lead), and the
+  // page shows why.
+  await row("ENG-102").click();
+  await expect(drawer.locator(".issue-id")).toHaveText("ENG-102");
+  await drawer.locator(".prop-select").first().selectOption("done");
+  await expect(site.locator(".toast.error")).toHaveText("ENG-102 is assigned to Maya Chen: only they or a lead may close it");
+  await row("ENG-110").click();
+  await expect(drawer.locator(".issue-id")).toHaveText("ENG-110");
+
+  // Delete it, its comment with it (it was filed here, so deleting is allowed).
+  await drawer.getByRole("button", { name: "Delete" }).click();
+  await expect(row("ENG-110")).toHaveCount(0);
+  await expect(drawer).toHaveCount(0);
+  const comments = await org.mcp.call<{ records: unknown[] }>("records_query", {
+    databaseId,
+    collection: "comments",
+    collectionGroup: true,
+  });
+  expect(comments.records.filter((c) => JSON.stringify(c).includes("Filed from the page"))).toEqual([]);
+
+  // What the page did, an agent sees through the same binding.
+  const run = await org.mcp.call<{ result: unknown }>("code_execute", {
+    databaseId,
+    code: `export default async (env) => (await env.TRACKER.search("Page files through TRACKER")).length`,
+  });
+  expect(run.result).toBe(0);
+  expect(errors).toEqual([]);
+});

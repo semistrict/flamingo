@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "/npm/htm@3.1.1/preact/standalone/+esm";
-import { createSiteClient, op } from "/__flamingo/client.js";
+import { createSiteClient, toFlamingoError } from "/__flamingo/client.js";
 import { useHotkeys, useLiveQuery } from "./hooks.js";
 
 /* ----------------------------- Domain Metadata ----------------------------- */
@@ -65,6 +65,11 @@ function nextPriorityId(current) {
   return order[(idx + 1) % order.length];
 }
 
+/** What a failed write says: TRACKER's own refusals and Flamingo's errors alike. */
+function messageOf(err, fallback) {
+  return toFlamingoError(err).message || fallback;
+}
+
 /* ----------------------------- Subcomponents ----------------------------- */
 
 function StatusIcon({ statusId, onClick, title }) {
@@ -108,7 +113,7 @@ function PriorityIcon({ priority, onClick }) {
 
 function IssueDetailDrawer({
   db,
-  site,
+  tracker,
   issue,
   projects,
   cycles,
@@ -165,13 +170,11 @@ function IssueDetailDrawer({
     if (!body || posting) return;
     setPosting(true);
     try {
-      await db.collection(`issues/${issue.id}/comments`).create({
-        author: site.viewer.name ?? site.viewer.uid ?? "Anonymous",
-        body,
-      });
+      // The binding signs the comment with who you are.
+      await tracker().issue(issue.data.identifier).comment(body);
       setCommentText("");
     } catch (err) {
-      notify(err.message ?? "Failed to post comment", true);
+      notify(messageOf(err, "Failed to post comment"), true);
     } finally {
       setPosting(false);
     }
@@ -559,9 +562,9 @@ function CommandPalette({ actions, onClose }) {
 
 /* ----------------------------- Main Application ----------------------------- */
 
-function IssueTrackerApp({ db, site }) {
+function IssueTrackerApp({ db, site, env }) {
   // Five live collections, all multiplexed over one WebSocket in the Flamingo shell,
-  // with built-in optimistic mutations and IndexedDB cache hydration.
+  // with IndexedDB cache hydration.
   const teamsQ = useLiveQuery(() => db.collection("teams").live({ limit: 20 }), [db]);
   const projectsQ = useLiveQuery(() => db.collection("projects").live({ limit: 50 }), [db]);
   const cyclesQ = useLiveQuery(() => db.collection("cycles").live({ limit: 50 }), [db]);
@@ -581,7 +584,7 @@ function IssueTrackerApp({ db, site }) {
   const [sortBy, setSortBy] = useState("priority"); // priority | number | updated
   const [collapsed, setCollapsed] = useState({});
 
-  // Selection, modals, and drag-and-drop state (optimistic updates are handled natively by @flamingo/client)
+  // Selection, modals, and drag-and-drop state (writes go through TRACKER; the live queries show them)
   const [selectedId, setSelectedId] = useState(null);
   const [openIssueId, setOpenIssueId] = useState(null);
   const [createModal, setCreateModal] = useState(null); // null | { status }
@@ -644,53 +647,59 @@ function IssueTrackerApp({ db, site }) {
     [allIssues, openIssueId],
   );
 
-  // Direct write: @flamingo/client applies the patch optimistically at 0ms and rolls back on error.
+  // Every write goes through the TRACKER binding, as agents' do: it decides who may close or delete
+  // an issue and mints issue numbers. Calls on what it returns are pipelined (one round trip), and
+  // the live queries above show the result as soon as it is written.
+  const tracker = useCallback(() => {
+    if (!env.TRACKER) throw new Error("You may not change this workspace (the TRACKER binding is not available to you).");
+    return env.TRACKER;
+  }, [env]);
+
   const patchIssue = useCallback(
     async (id, patch) => {
+      const issue = issuesQ.byId.get(id);
+      if (!issue) return;
       try {
-        await db.collection("issues").update(id, patch);
+        await tracker().issue(issue.data.identifier).edit(patch);
       } catch (err) {
-        notify(err.message ?? "Update failed", true);
+        notify(messageOf(err, "Update failed"), true);
       }
     },
-    [db, notify],
+    [tracker, issuesQ.byId, notify],
   );
 
   const createIssue = useCallback(
-    async (input) => {
-      const team = teamsQ.byId.get(input.teamId);
-      const teamKey = team?.data.key ?? "ENG";
-      let number = (team?.data.nextNumber ?? 100);
+    async ({ teamId, title, ...fields }) => {
+      const team = teamsQ.byId.get(teamId);
       try {
-        if (team) {
-          const updatedTeam = await db.collection("teams").update(team.id, { nextNumber: op.inc(1) });
-          number = (updatedTeam.data.nextNumber ?? number + 1) - 1;
-        }
-        const identifier = `${teamKey}-${number}`;
-        const created = await db.collection("issues").create({ ...input, number, identifier });
-        setSelectedId(created.id);
-        setOpenIssueId(created.id);
+        if (!team) throw new Error("Choose a team for the issue.");
+        // The binding mints the number ("ENG-110"): the page never picks one.
+        const created = tracker().team(team.data.key).file(title, fields);
+        const [id, identifier] = await Promise.all([created.id, created.identifier]);
+        setSelectedId(id);
+        setOpenIssueId(id);
         notify(`Created ${identifier}`);
       } catch (err) {
-        notify(err.message ?? "Failed to create issue", true);
+        notify(messageOf(err, "Failed to create issue"), true);
         throw err;
       }
     },
-    [db, teamsQ.byId, notify],
+    [tracker, teamsQ.byId, notify],
   );
 
   const deleteIssue = useCallback(
     async (issue) => {
       try {
-        await db.collection("issues").delete(issue.id);
+        // Its comments go with it.
+        await tracker().issue(issue.data.identifier).delete();
         if (openIssueId === issue.id) setOpenIssueId(null);
         if (selectedId === issue.id) setSelectedId(null);
         notify(`Deleted ${issue.data.identifier}`);
       } catch (err) {
-        notify(err.message ?? "Delete failed", true);
+        notify(messageOf(err, "Delete failed"), true);
       }
     },
-    [db, openIssueId, selectedId, notify],
+    [tracker, openIssueId, selectedId, notify],
   );
 
   // Keyboard shortcuts
@@ -1236,7 +1245,7 @@ function IssueTrackerApp({ db, site }) {
             ? html`
                 <${IssueDetailDrawer}
                   db=${db}
-                  site=${site}
+                  tracker=${tracker}
                   issue=${openIssue}
                   projects=${projectsQ.records}
                   cycles=${cyclesQ.records}
@@ -1280,7 +1289,9 @@ render(html`<div class="empty-state">Connecting to Flamingo…</div>`, rootEl);
 
 try {
   const { db, site } = await createSiteClient();
-  render(html`<${IssueTrackerApp} db=${db} site=${site} />`, rootEl);
+  // CALLER, DB and the TRACKER binding, as this viewer: the page writes through TRACKER.
+  const env = await db.env();
+  render(html`<${IssueTrackerApp} db=${db} site=${site} env=${env} />`, rootEl);
 } catch (err) {
   render(
     html`<div class="empty-state">Could not connect to database: ${err?.message ?? String(err)}</div>`,

@@ -32,7 +32,7 @@ See [Auth, Permissions & Security Rules](auth-and-permissions.md) for the defaul
 
 ### The `flamingo:` Namespace
 
-`flamingo:pages` lives in the reserved `flamingo:` namespace, which holds Flamingo's built-in top-level collections (`flamingo:pages`, and [`flamingo:apis`](page-apis.md) for outside APIs). Writing to any other `flamingo:` collection, or to a nested `flamingo:pages`, fails with `INVALID_QUERY`. Your own collections can use any other namespace (see [Data, Nested Collections & Queries](data-model.md)).
+`flamingo:pages` lives in the reserved `flamingo:` namespace, which holds Flamingo's built-in top-level collections (`flamingo:pages`, [`flamingo:apis`](page-apis.md) for outside APIs, and [`flamingo:bindings`](code.md) for stored bindings). Writing to any other `flamingo:` collection, or to a nested `flamingo:pages`, fails with `INVALID_QUERY`. Your own collections can use any other namespace (see [Data, Nested Collections & Queries](data-model.md)).
 
 ## How an Agent Publishes & Iterates on a Site
 

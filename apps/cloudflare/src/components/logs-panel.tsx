@@ -19,7 +19,7 @@ interface LogsPanelProps {
   databaseId: string;
 }
 
-const SOURCE_LABELS: Record<LogSource, string> = { page: "Page", request: "Request", api: "Outside API" };
+const SOURCE_LABELS: Record<LogSource, string> = { page: "Page", request: "Request", api: "Outside API", code: "Code" };
 
 const LEVEL_TONES: Record<LogLevel, string> = {
   debug: "border-border bg-secondary/50 text-muted-foreground",

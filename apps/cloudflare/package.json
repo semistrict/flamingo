@@ -18,6 +18,7 @@
     "@bouncer/client": "^0.18.0",
     "@cloudflare/puppeteer": "^2.0.1",
     "@flamingo/client": "workspace:*",
+    "@flamingo/code-compiler": "workspace:*",
     "@flamingo/commands": "workspace:*",
     "@flamingo/core": "workspace:*",
     "@flamingo/extension-sdk": "workspace:*",

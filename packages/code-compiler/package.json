@@ -1,0 +1,21 @@
+{
+  "name": "@flamingo/code-compiler",
+  "version": "0.1.0",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "description": "Flamingo's code compiler for a compiler isolate: oxc (Rust, built to wasm) turns code_execute code's and stored bindings' TypeScript into JavaScript, and extracts bindings' declarations.",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./vite": "./vite.ts"
+  },
+  "scripts": {
+    "build": "node build.ts",
+    "typecheck": "node build.ts && tsc --noEmit",
+    "test": "node build.ts && vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0"
+  },
+  "sideEffects": false
+}

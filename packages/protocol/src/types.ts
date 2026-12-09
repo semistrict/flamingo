@@ -184,6 +184,8 @@ export const QueryRequestSchema = z.object({
   explain: z.boolean().default(false),
 });
 export type QueryRequest = z.infer<typeof QueryRequestSchema>;
+/** A query as callers write it: what {@link QueryRequestSchema} parses (defaults filled in). */
+export type QueryRequestInput = z.input<typeof QueryRequestSchema>;
 
 export interface QueryExplain {
   /** How candidates were found, e.g. `idx_entries_col_field(status)` or `collection_scan`. */
@@ -322,6 +324,12 @@ export interface AuthContext {
   actorAgent?: ActorAgentContext | null;
   /** Non-null when this request originates from an attenuated sandboxed extension capability. */
   extensionId?: string | null;
+  /**
+   * Non-null when a stored binding (`flamingo:bindings/<bindingId>`) makes the request for this
+   * caller: trusted server code, like a service key, so Security Rules do not apply (they govern
+   * direct access from outside). Only the code runner sets it; never take it from a request.
+   */
+  bindingId?: string | null;
   session: Pick<AgentSessionRecord, "id" | "agentId" | "participants" | "status"> | null;
   claims: Record<string, unknown>;
   scopes: string[];
@@ -864,6 +872,8 @@ export const USAGE_METRICS = [
   "asset.egress_ops",
   "mcp.tool_call",
   "api.call",
+  "code.execute",
+  "binding.open",
 ] as const;
 
 export type UsageMetric = (typeof USAGE_METRICS)[number];
@@ -951,6 +961,8 @@ export const AUDIT_ACTIONS = [
   "pages.delete",
   "apis.install",
   "apis.remove",
+  "bindings.install",
+  "bindings.remove",
 ] as const;
 
 export const AuditActionSchema = z.enum(AUDIT_ACTIONS);
@@ -968,6 +980,7 @@ export const AUDIT_RESOURCE_TYPES = [
   "checkpoint",
   "page",
   "api",
+  "binding",
 ] as const;
 export const AuditResourceTypeSchema = z.enum(AUDIT_RESOURCE_TYPES);
 export type AuditResourceType = z.infer<typeof AuditResourceTypeSchema>;

@@ -10,13 +10,14 @@ import type { AuditActor } from "./types.ts";
  * - `request`: calls against the database that failed (rule denials, invalid queries, quota,
  *   version conflicts, …), from MCP, RPC, HTTP and pages alike.
  * - `api`: outside API calls (`flamingo:apis`) that were refused or failed upstream.
+ * - `code`: console output and failures of `code_execute` code and of stored bindings (`flamingo:bindings`).
  */
 
 export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export const LogLevelSchema = z.enum(LOG_LEVELS);
 export type LogLevel = z.infer<typeof LogLevelSchema>;
 
-export const LOG_SOURCES = ["page", "request", "api"] as const;
+export const LOG_SOURCES = ["page", "request", "api", "code"] as const;
 export const LogSourceSchema = z.enum(LOG_SOURCES);
 export type LogSource = z.infer<typeof LogSourceSchema>;
 
@@ -41,7 +42,7 @@ export interface LogEntry {
   message: string;
   /** The error code (`RULE_DENIED`, `INVALID_QUERY`, …) or upstream HTTP status of a failure. */
   code: string | null;
-  /** The page route a `page` entry came from. */
+  /** The page route a `page` entry came from, or the binding (or `code_execute`) a `code` entry came from. */
   route: string | null;
   /** Who was acting: the page's viewer, or the caller of the failed request. */
   actor: AuditActor | null;

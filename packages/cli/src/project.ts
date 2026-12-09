@@ -12,6 +12,8 @@ import {
 import {
   DatabaseProjectManifestSchema,
   DEFAULT_APIS_DIR,
+  DEFAULT_BINDINGS_DIR,
+  bindingSourceFile,
   DEFAULT_PAGES_DIR,
   DEFAULT_RULES_FILENAME,
   DEFAULT_SEED_FILENAMES,
@@ -22,6 +24,7 @@ import {
   MAX_BATCH_OPS,
   MAX_DOCUMENT_BYTES,
   PageApiSchema,
+  parseBindingDefinition,
   parseCollectionPath,
   parseDocumentPath,
   parseJsonc,
@@ -31,15 +34,18 @@ import {
   ProjectSeedFileSchema,
   type ActiveRulesBundle,
   type BatchOperation,
+  type BindingDefinition,
   type CompositeIndexSpec,
   type DatabaseProjectManifest,
   type DatabaseTemplateInfo,
   type DatabaseTemplateInput,
   type FullTextFieldsSpec,
+  type InstalledBinding,
   type InstalledExtensionRecord,
   type PageApi,
   type PageThemeMode,
   type ProjectApiSpec,
+  type ProjectBindingSpec,
   type ProjectPageRouteOverride,
   type ProjectPagesConfig,
   type ProjectSeedDocument,
@@ -58,8 +64,8 @@ import {
 } from "./pages.ts";
 import { assertPlanValid } from "./rules.ts";
 
-export type SyncSection = "rules" | "extensions" | "apis" | "pages" | "template" | "seed";
-export const ALL_SYNC_SECTIONS: readonly SyncSection[] = ["rules", "extensions", "apis", "pages", "template", "seed"];
+export type SyncSection = "rules" | "extensions" | "apis" | "bindings" | "pages" | "template" | "seed";
+export const ALL_SYNC_SECTIONS: readonly SyncSection[] = ["rules", "extensions", "apis", "bindings", "pages", "template", "seed"];
 
 export interface LoadedProject {
   dir: string;
@@ -70,6 +76,8 @@ export interface LoadedProject {
   pagesDir?: string;
   apis: Record<string, ProjectApiSpec>;
   apisDir?: string;
+  /** Stored bindings by name, their files read and checked. */
+  bindings: Record<string, BindingDefinition>;
   seedPath?: string;
 }
 
@@ -213,7 +221,17 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
     }
   }
 
-  // 4. Optional seed file path
+  // 4. Stored bindings (inline descriptions, module files)
+  const bindings: Record<string, BindingDefinition> = {};
+  for (const [name, spec] of Object.entries(manifest.bindings ?? {})) {
+    const abs = resolveProjectPath(root, spec.source, `bindings.${name}.source`);
+    if (!(await fileExists(abs))) {
+      throw new FlamingoError("NOT_FOUND", `Binding '${name}' source file '${spec.source}' not found at '${abs}'.`);
+    }
+    bindings[name] = parseBindingDefinition(name, { description: spec.description, source: await readFile(abs, "utf8") });
+  }
+
+  // 5. Optional seed file path
   let seedPath: string | undefined;
   if (manifest.seed !== undefined) {
     seedPath = resolveProjectPath(root, manifest.seed, "seed");
@@ -239,6 +257,7 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
     pagesDir,
     apis,
     apisDir,
+    bindings,
     seedPath,
   };
 }
@@ -294,14 +313,15 @@ export interface OfflineProjectValidationResult {
   rules?: { valid: true; indexesCount: number };
   extensions?: { count: number; items: string[] };
   apis?: { count: number; ids: string[]; unsetSecrets: string[] };
+  bindings?: { count: number; names: string[] };
   pages?: { count: number; routes: string[] };
   template?: { configured: boolean };
   seed?: { total: number };
 }
 
 /**
- * Validate a project directory completely offline (manifest, rules + indexes, APIs, HTML pages,
- * and seed document paths/IDs) before creating a database or during `sync --dry-run` with no DB.
+ * Validate a project directory completely offline (manifest, rules + indexes, APIs, bindings, HTML
+ * pages, and seed document paths/IDs) before creating a database or during `sync --dry-run` with no DB.
  */
 export async function validateProjectOffline(
   dir: string,
@@ -328,6 +348,7 @@ export async function validateProjectOffline(
   const wantApis =
     sectionEnabled(options.only, "apis") &&
     (Object.keys(project.apis).length > 0 || manifest.apis !== undefined || project.apisDir !== undefined);
+  const wantBindings = sectionEnabled(options.only, "bindings") && manifest.bindings !== undefined;
   const wantPages = sectionEnabled(options.only, "pages") && project.pagesDir !== undefined;
   const wantTemplate = sectionEnabled(options.only, "template") && manifest.template !== undefined;
   const wantSeed =
@@ -363,6 +384,11 @@ export async function validateProjectOffline(
     }
     apisOut = { count: ids.length, ids, unsetSecrets };
   }
+
+  // loadProject already read and checked every binding; whether its module loads is the server's call.
+  const bindingsOut: OfflineProjectValidationResult["bindings"] = wantBindings
+    ? { count: Object.keys(project.bindings).length, names: Object.keys(project.bindings).sort() }
+    : undefined;
 
   let pagesOut: OfflineProjectValidationResult["pages"];
   if (wantPages && project.pagesDir) {
@@ -407,6 +433,7 @@ export async function validateProjectOffline(
     rulesOut ||
       (wantExtensions && (manifest.extensions?.length ?? 0) > 0) ||
       (apisOut && apisOut.count > 0) ||
+      (bindingsOut && bindingsOut.count > 0) ||
       (pagesOut && pagesOut.count > 0) ||
       wantTemplate ||
       (seedOut && seedOut.total > 0),
@@ -424,6 +451,7 @@ export async function validateProjectOffline(
     ...(rulesOut ? { rules: rulesOut } : {}),
     ...(wantExtensions ? { extensions: { count: manifest.extensions?.length ?? 0, items: manifest.extensions ?? [] } } : {}),
     ...(apisOut ? { apis: apisOut } : {}),
+    ...(bindingsOut ? { bindings: bindingsOut } : {}),
     ...(pagesOut ? { pages: pagesOut } : {}),
     ...(wantTemplate ? { template: { configured: manifest.template !== null } } : {}),
     ...(seedOut ? { seed: seedOut } : {}),
@@ -629,6 +657,11 @@ function normalizeApiForComparison(api: {
   };
 }
 
+/** Whether an installed binding already is `desired`. */
+function sameBinding(desired: BindingDefinition, live: InstalledBinding): boolean {
+  return desired.description === live.description && desired.source === live.source;
+}
+
 /* ----------------------------- Sync & Diff ----------------------------- */
 
 export interface SyncProjectOptions {
@@ -670,6 +703,11 @@ export interface SyncProjectResult {
     removed: string[];
     preservedSecrets: string[];
     unsetSecrets: string[];
+  };
+  bindings?: {
+    installed: string[];
+    unchanged: string[];
+    removed: string[];
   };
   pages?: PushPagesResult;
   template?: {
@@ -714,12 +752,13 @@ export async function syncProject(
   const wantApis =
     sectionEnabled(options.only, "apis") &&
     (Object.keys(project.apis).length > 0 || manifest.apis !== undefined || project.apisDir !== undefined);
+  const wantBindings = sectionEnabled(options.only, "bindings") && manifest.bindings !== undefined;
   const wantPages = sectionEnabled(options.only, "pages") && project.pagesDir !== undefined;
   const wantTemplate = sectionEnabled(options.only, "template") && manifest.template !== undefined;
   const wantSeed = Boolean(options.seed) && sectionEnabled(options.only, "seed");
 
   // 1. Inspect live state in parallel for all enabled sections
-  const [liveRules, liveExtensionsRes, liveApisRes, liveTemplates] = await Promise.all([
+  const [liveRules, liveExtensionsRes, liveApisRes, liveBindingsRes, liveTemplates] = await Promise.all([
     wantRules
       ? (connection.call("rules_inspect", { databaseId, action: "get" }) as Promise<ActiveRulesBundle>)
       : Promise.resolve(null),
@@ -730,6 +769,9 @@ export async function syncProject(
       : Promise.resolve(null),
     wantApis
       ? (connection.call("apis_manage", { databaseId, action: "list" }) as Promise<{ apis: LiveApiRecord[] }>)
+      : Promise.resolve(null),
+    wantBindings
+      ? (connection.call("bindings_manage", { databaseId, action: "list" }) as Promise<{ bindings: InstalledBinding[] }>)
       : Promise.resolve(null),
     wantTemplate
       ? (connection.call("org_inspect", { section: "templates" }) as Promise<DatabaseTemplateInfo[]>)
@@ -856,7 +898,29 @@ export async function syncProject(
     if (apisToInstall.length > 0 || apisToRemove.length > 0) hasChanges = true;
   }
 
-  // 2d. Pages plan (dry-run check first so we know whether to checkpoint!)
+  // 2d. Bindings plan
+  const bindingsToInstall: string[] = [];
+  const bindingsUnchanged: string[] = [];
+  const bindingsToRemove: string[] = [];
+  if (wantBindings && liveBindingsRes) {
+    const liveByName = new Map(liveBindingsRes.bindings.map((b) => [b.name, b]));
+    for (const [name, desired] of Object.entries(project.bindings).sort(([a], [b]) => a.localeCompare(b))) {
+      const live = liveByName.get(name);
+      if (!force && live && sameBinding(desired, live)) {
+        bindingsUnchanged.push(name);
+      } else {
+        bindingsToInstall.push(name);
+      }
+    }
+    if (prune) {
+      for (const name of [...liveByName.keys()].sort()) {
+        if (!(name in project.bindings)) bindingsToRemove.push(name);
+      }
+    }
+    if (bindingsToInstall.length > 0 || bindingsToRemove.length > 0) hasChanges = true;
+  }
+
+  // 2e. Pages plan (dry-run check first so we know whether to checkpoint!)
   let pagesPreview: PushPagesResult | undefined;
   const pagesOptions = project.pagesDir
     ? {
@@ -882,7 +946,7 @@ export async function syncProject(
     if (pagesPreview.uploaded > 0 || pagesPreview.pruned > 0) hasChanges = true;
   }
 
-  // 2e. Template plan
+  // 2f. Template plan
   let templateChanged = false;
   let currentTemplate: DatabaseTemplateInfo | null = null;
   if (wantTemplate && liveTemplates) {
@@ -900,7 +964,7 @@ export async function syncProject(
     if (templateChanged) hasChanges = true;
   }
 
-  // 2f. Seed plan (only when --seed is explicitly passed)
+  // 2g. Seed plan (only when --seed is explicitly passed)
   let seedDocsToCreate: ProjectSeedDocument[] = [];
   let seedSkipped = 0;
   let seedTotal = 0;
@@ -977,6 +1041,9 @@ export async function syncProject(
               unsetSecrets,
             },
           }
+        : {}),
+      ...(wantBindings
+        ? { bindings: { installed: bindingsToInstall, unchanged: bindingsUnchanged, removed: bindingsToRemove } }
         : {}),
       ...(pagesPreview ? { pages: pagesPreview } : {}),
       ...(wantTemplate
@@ -1056,6 +1123,16 @@ export async function syncProject(
     }
   }
 
+  // Bindings after APIs: a binding's fetch() reaches the outside APIs installed in flamingo:apis.
+  if (wantBindings) {
+    for (const name of bindingsToInstall) {
+      await connection.call("bindings_manage", { databaseId, action: "install", name, binding: project.bindings[name] });
+    }
+    for (const name of bindingsToRemove) {
+      await connection.call("bindings_manage", { databaseId, action: "remove", name });
+    }
+  }
+
   let pagesResult = pagesPreview;
   if (wantPages && project.pagesDir && pagesOptions && pagesPreview && (pagesPreview.uploaded > 0 || pagesPreview.pruned > 0)) {
     pagesResult = await pushPagesDirectory(connection, databaseId, project.pagesDir, {
@@ -1127,6 +1204,9 @@ export async function syncProject(
           },
         }
       : {}),
+    ...(wantBindings
+      ? { bindings: { installed: bindingsToInstall, unchanged: bindingsUnchanged, removed: bindingsToRemove } }
+      : {}),
     ...(pagesResult ? { pages: pagesResult } : {}),
     ...(wantTemplate
       ? {
@@ -1167,6 +1247,8 @@ export interface PullProjectResult {
   pagesRemoved: number;
   apisDir?: string;
   apisPulled: string[];
+  bindingsDir?: string;
+  bindingsPulled: string[];
   dryRun?: boolean;
 }
 
@@ -1268,11 +1350,12 @@ export async function pullProject(
   const root = resolve(dir);
   const pagesDirRel = options.pagesDir ?? DEFAULT_PAGES_DIR;
 
-  const [overview, rulesBundle, extensionsRes, apisRes, pagesList, templatesList] = await Promise.all([
+  const [overview, rulesBundle, extensionsRes, apisRes, bindingsRes, pagesList, templatesList] = await Promise.all([
     connection.call("org_inspect", { section: "overview" }) as Promise<{ databases: Array<{ id: string; name: string }> }>,
     connection.call("rules_inspect", { databaseId, action: "get" }) as Promise<ActiveRulesBundle>,
     connection.call("extensions_manage", { action: "list", databaseId }) as Promise<{ extensions: InstalledExtensionRecord[] }>,
     connection.call("apis_manage", { databaseId, action: "list" }) as Promise<{ apis: LiveApiRecord[] }>,
+    connection.call("bindings_manage", { databaseId, action: "list" }) as Promise<{ bindings: InstalledBinding[] }>,
     listPages(connection, databaseId),
     connection.call("org_inspect", { section: "templates" }) as Promise<DatabaseTemplateInfo[]>,
   ]);
@@ -1296,6 +1379,12 @@ export async function pullProject(
   if (dbExts.length > 0) manifestObj.extensions = dbExts;
   if (pagesList.length > 0) manifestObj.pages = inferPagesManifestConfig(pagesList, pagesDirRel);
   if (apisRes.apis.length > 0) manifestObj.apis = DEFAULT_APIS_DIR;
+  const bindingFiles = bindingsRes.bindings.map((b) => ({ binding: b, source: bindingSourceFile(b.name) }));
+  if (bindingFiles.length > 0) {
+    manifestObj.bindings = Object.fromEntries(
+      bindingFiles.map(({ binding, source }) => [binding.name, { description: binding.description, source } satisfies ProjectBindingSpec]),
+    );
+  }
   if (templateMeta) {
     manifestObj.template = {
       title: templateMeta.title,
@@ -1308,6 +1397,7 @@ export async function pullProject(
   const pagesAbs = pagesList.length > 0 ? join(root, pagesDirRel) : undefined;
   const apisAbs = apisRes.apis.length > 0 ? join(root, DEFAULT_APIS_DIR) : undefined;
   const apisPulled = apisRes.apis.map((a) => a.id).sort();
+  const bindingsAbs = bindingFiles.length > 0 ? join(root, DEFAULT_BINDINGS_DIR) : undefined;
 
   let pagesPulled = 0;
   let pagesRemoved = 0;
@@ -1324,6 +1414,11 @@ export async function pullProject(
         const redacted = redactApiSecretsForDisk(api);
         await writeFile(join(apisAbs, `${api.id}.jsonc`), formatApiJsonc(api.id, redacted), "utf8");
       }
+    }
+
+    if (bindingsAbs) {
+      await mkdir(bindingsAbs, { recursive: true });
+      for (const { binding, source } of bindingFiles) await writeFile(join(root, source), binding.source, "utf8");
     }
   }
 
@@ -1346,6 +1441,8 @@ export async function pullProject(
     pagesRemoved,
     ...(apisAbs ? { apisDir: apisAbs } : {}),
     apisPulled,
+    ...(bindingsAbs ? { bindingsDir: bindingsAbs } : {}),
+    bindingsPulled: bindingFiles.map((f) => f.binding.name),
     ...(options.dryRun ? { dryRun: true } : {}),
   };
 }
@@ -1476,6 +1573,8 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
       : []),
     '  // Outside APIs: drop <id>.jsonc files in apis/ or declare inline under "apis": { ... }',
     '  // "apis": "apis",',
+    "  // Stored bindings: live objects pages and agents' code use as env.<NAME>",
+    '  // "bindings": { "TASKS": { "description": "...", "source": "bindings/tasks.ts" } },',
     "}",
     "",
   ];

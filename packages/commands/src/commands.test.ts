@@ -7,7 +7,7 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(44);
+    expect(names).toHaveLength(47);
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
       expect(command.name).toMatch(/^[a-z]+_[a-z_]+$/);
@@ -180,6 +180,10 @@ describe("@flamingo/commands", () => {
     expect(can("extensions_manage", ["org:read"])).toBe(true);
     expect(can("extensions_manage", ["data:read"])).toBe(true);
     expect(can("extensions_manage", ["db:manage"])).toBe(true);
+    expect(can("code_execute", ["data:read"])).toBe(true);
+    expect(can("code_describe", ["data:read"])).toBe(true);
+    expect(can("bindings_manage", ["data:read"])).toBe(true);
+    expect(can("bindings_manage", ["db:manage"])).toBe(true);
     expect(can("sessions_manage", ["sessions:write"])).toBe(true);
     expect(can("docs_get", [])).toBe(true);
   });

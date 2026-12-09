@@ -56,13 +56,28 @@ export function isAuthenticatedOrgMember(auth: AuthContext): boolean {
   return auth.principalType === "service" || auth.member !== null;
 }
 
-/** Database owners/developers/admins and service principals bypass rules (trusted server access). */
+/**
+ * Database owners/developers/admins, service principals and stored bindings bypass rules (trusted
+ * server access). A binding is server code the database's developers installed, like a service
+ * key: Security Rules govern direct access from outside, never what a binding does for its caller.
+ */
 export function isDatabaseDeveloper(auth: AuthContext): boolean {
-  if (auth.enforceRules) return false;
   if (!isAuthenticatedOrgMember(auth)) return false;
+  if (auth.bindingId) return true;
+  if (auth.enforceRules) return false;
   if (!auth.roleSimulation && auth.principalType === "service") return true;
   const roles = new Set(getEffectiveRoles(auth));
   return roles.has("admin") || roles.has("owner") || roles.has("developer");
+}
+
+/** The caller's display name from its verified claims (`name`, `preferred_username` or `email`), or `null`. */
+export function authDisplayName(auth: Pick<AuthContext, "claims">): string | null {
+  return (
+    (typeof auth.claims.name === "string" && auth.claims.name.trim()) ||
+    (typeof auth.claims.preferred_username === "string" && auth.claims.preferred_username.trim()) ||
+    (typeof auth.claims.email === "string" && auth.claims.email.trim()) ||
+    null
+  );
 }
 
 /**
@@ -72,11 +87,7 @@ export function isDatabaseDeveloper(auth: AuthContext): boolean {
  */
 export function authToRulesValue(auth: AuthContext): RulesValue {
   if (!isAuthenticatedOrgMember(auth)) return null;
-  const claimName =
-    (typeof auth.claims.name === "string" && auth.claims.name.trim()) ||
-    (typeof auth.claims.preferred_username === "string" && auth.claims.preferred_username.trim()) ||
-    (typeof auth.claims.email === "string" && auth.claims.email.trim()) ||
-    null;
+  const claimName = authDisplayName(auth);
   const agentName = auth.agent?.name ?? null;
   const actorAgent = auth.actorAgent
     ? {

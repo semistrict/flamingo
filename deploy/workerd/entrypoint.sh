@@ -132,6 +132,8 @@ ${MODULES}  ],
   # No Durable Object bindings: Flamingo reaches its namespaces through \`ctx.exports\`.
   bindings = [
     (name = "ASSETS_BUCKET", r2Bucket = (name = "assets-r2", props = (json = $(capnp_str "{\"bucket\": \"${ASSETS_BUCKET_NAME}\"}")))),
+    # code_execute code and stored bindings (flamingo:bindings) run in isolates of their own.
+    (name = "LOADER", workerLoader = ()),
 ${CDP_BINDING}
 ${ENV_BINDINGS}  ],
 );

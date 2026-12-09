@@ -4,7 +4,7 @@
 {
   "schemaVersion": 1,
   "name": "issue-tracker",
-  "description": "Full-featured keyboard-first issue tracker built with Preact + HTM over Flamingo's multiplexed LiveQuery store with optimistic mutations and shell IndexedDB cache hydration.",
+  "description": "Full-featured keyboard-first issue tracker built with Preact + HTM over Flamingo's multiplexed LiveQuery store with shell IndexedDB cache hydration; every write goes through its TRACKER binding.",
   "rules": "flamingo.rules",
   "indexes": [
     {
@@ -19,7 +19,7 @@
   ],
   // Equality filters on these fields are index-served (nothing is indexed unless declared).
   "indexedFields": [
-    { "match": "issues/{issueId}", "fields": ["teamId", "status", "assignee"] },
+    { "match": "issues/{issueId}", "fields": ["teamId", "status", "assignee", "identifier", "cycleId"] },
   ],
   // Full-text search: every database encrypts its data, and a full-text index stores the text of
   // the fields it indexes unencrypted, so each entry allowlists its fields explicitly.
@@ -30,6 +30,13 @@
     "dir": "pages",
     "spa": true,
     "theme": "inherit",
+  },
+  // Stored bindings: what the page (db.env()) and agents' code_execute use as env.TRACKER, as live objects.
+  "bindings": {
+    "TRACKER": {
+      "description": "The issue tracker as objects: teams, cycles and issues whose methods you call (file, edit, move, assign, comment, delete, carry over a cycle).",
+      "source": "bindings/tracker.ts",
+    },
   },
   "seed": "seed.jsonc",
 }

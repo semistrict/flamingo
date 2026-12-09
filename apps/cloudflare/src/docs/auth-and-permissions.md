@@ -37,7 +37,7 @@ match /{document=**} {
 These are good defaults for most apps:
 
 - **Everyone in your organization can read everything** — every collection at any depth, plus the hosted site (`flamingo:pages`). Anyone who is not a signed-in member of the organization is denied unconditionally before rules run.
-- **Only the database owner can write**, along with anyone they make a `developer`, organization admins, and `service` principals. They skip rules entirely (trusted server access), so writes need no rule — and everyone else's writes are denied until you add a rule for them.
+- **Only the database owner can write**, along with anyone they make a `developer`, organization admins, and `service` principals. They skip rules entirely (trusted server access), so writes need no rule — and everyone else's writes are denied until you add a rule for them. [Stored bindings](code.md) skip rules too: they are server code the owner and developers installed, and rules govern direct access from outside.
 
 ---
 
@@ -145,6 +145,8 @@ match /mod:notes/{noteId} {
 | Hide sensitive fields | Rules allow or deny whole documents, so move secret fields into a separate collection and leave it out of the global rule. For values nobody should read back (API keys), use a write-only `$secret` field |
 | Keep one collection more private than the organization | Narrow the global rule (`isOrgMember() && document[0] != 'mod:notes'`) and grant access in that collection's own `match` |
 | Let members' pages call an outside API | `match /flamingo:apis/{api} { allow invoke: if request.auth.token.flamingo.org_member == true; }` |
+| Let members use a stored binding in their code | `match /flamingo:bindings/{binding} { allow invoke: if request.auth.token.flamingo.org_member == true && binding == 'Votes'; }` |
+| Reach a collection only through bindings | `match /polls/{poll} { allow read, write: if false; }`: [stored bindings](code.md) are trusted server code that rules never judge |
 
 ---
 
