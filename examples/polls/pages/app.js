@@ -1,21 +1,14 @@
 // The page reads and writes polls only through env.POLLS (db.env()): the rules lock the polls
 // and ballots collections, so the binding is the only way in, for this page as for agents.
-import { createSiteClient } from "/__flamingo/client.js";
+import { createSiteClient, toFlamingoError } from "/__flamingo/client.js";
 
 const statusEl = document.getElementById("status");
 const pollsEl = document.getElementById("polls");
 const form = document.getElementById("new-poll");
 const formError = document.getElementById("form-error");
 
-/** A readable message for a failed call (Flamingo errors arrive as their JSON envelope). */
-function messageOf(err) {
-  const text = err instanceof Error ? err.message : String(err);
-  try {
-    return JSON.parse(text).error?.message ?? text;
-  } catch {
-    return text;
-  }
-}
+/** What a failed call says: POLLS's own refusals and Flamingo's errors alike. */
+const messageOf = (err) => toFlamingoError(err).message;
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);

@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { newMessagePortRpcSession, type RpcStub, type RpcTarget } from "capnweb";
-import { FlamingoClient, type EnvConnection, type FlamingoTransport } from "@flamingo/client";
-import type { DatabaseRpcApi, LogsQueryResponse } from "@flamingo/protocol";
+import type { LogsQueryResponse } from "@flamingo/protocol";
 import { DatabaseCapability, SiteDatabaseCapability } from "../src/rpc-gateway.ts";
 import { env } from "./env.ts";
 import { failure, setup } from "./code-setup.ts";
+import { clientOf } from "./env-client.ts";
 
 const ORIGIN = "https://flamingo.test";
 
@@ -74,21 +73,6 @@ match /notes/{note} {
   return t;
 }
 
-/**
- * Serve `capability` over Cap'n Web on a `MessageChannel`, as the Worker serves it to a client (and
- * a page's shell forwards it to the page): a client of it, using `env` as an app would.
- */
-function clientOf(capability: DatabaseCapability | SiteDatabaseCapability) {
-  const channel = new MessageChannel();
-  newMessagePortRpcSession(channel.port1, capability as unknown as RpcTarget);
-  const db = newMessagePortRpcSession<DatabaseRpcApi>(channel.port2);
-  const transport = {
-    withDatabase: () => Promise.reject(new Error("data goes through env.DB here")),
-    openDatabase: async (): Promise<EnvConnection> => ({ db: db as unknown as EnvConnection["db"], close: () => db[Symbol.dispose]() }),
-  } as unknown as FlamingoTransport;
-  return { client: new FlamingoClient(transport), db: db as RpcStub<DatabaseRpcApi> };
-}
-
 /** What binding instances logged once they stopped (a connection's stop when it ends). */
 async function bindingLogs(t: Awaited<ReturnType<typeof setup>>, binding: string): Promise<string[]> {
   const logs = (await t.backend.logsQuery(t.owner, { databaseId: t.databaseId, sources: ["code"] })) as LogsQueryResponse;
@@ -113,10 +97,13 @@ describe("env for pages and clients: CALLER, DB as the caller, and stored bindin
     // …while the binding, trusted server code, reaches them and decides for itself: one vote each.
     // Calls on objects it returns are pipelined: poll() and vote() in one round trip.
     expect(await page.POLLS.poll("p1").vote("yes")).toEqual({ yes: 1 });
-    expect((await failure(page.POLLS.poll("p1").vote("no"))).message).toContain("already voted");
+    // A binding's own refusal reaches the page as a Flamingo error (CODE_ERROR, its message unchanged)…
+    expect(await failure(page.POLLS.poll("p1").vote("no"))).toMatchObject({ code: "CODE_ERROR", message: "already voted" });
+    // …and a Flamingo error a binding lets through keeps its code (an invalid document ID here).
+    expect(await failure(page.POLLS.poll("not an id").vote("no"))).toMatchObject({ code: "INVALID_QUERY" });
     expect(await page.POLLS.poll("p1").results()).toEqual({ yes: 1 });
     // One instance for the connection, shared by every call.
-    expect(await page.POLLS.opened()).toBe(3);
+    expect(await page.POLLS.opened()).toBe(4);
     // The binding's console output goes to the database log once the instance stops, not before.
     expect(await bindingLogs(t, "POLLS")).toEqual([]);
 

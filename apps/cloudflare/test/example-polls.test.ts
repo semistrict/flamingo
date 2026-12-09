@@ -1,23 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { newMessagePortRpcSession, type RpcTarget } from "capnweb";
-import { FlamingoClient, type EnvConnection, type FlamingoTransport } from "@flamingo/client";
 import {
   parseJsonc,
   type AuthContext,
   type BatchOperation,
   type DatabaseProjectManifest,
-  type DatabaseRpcApi,
   type ProjectSeedDocument,
 } from "@flamingo/protocol";
 import MANIFEST from "../../../examples/polls/flamingo.jsonc?raw";
 import RULES from "../../../examples/polls/flamingo.rules?raw";
 import SEED from "../../../examples/polls/seed.jsonc?raw";
 import POLLS_SOURCE from "../../../examples/polls/bindings/polls.ts?raw";
-import { SiteDatabaseCapability } from "../src/rpc-gateway.ts";
-import { env } from "./env.ts";
+import { pageEnv as openPageEnv } from "./env-client.ts";
 import { failure, setup } from "./code-setup.ts";
-
-const ORIGIN = "https://flamingo.test";
 
 /** examples/polls as `flamingo sync --create --seed` would install it, with Ada as owner and Ben a member. */
 async function pollsExample() {
@@ -37,25 +31,10 @@ async function pollsExample() {
   return t;
 }
 
-/**
- * `env` of the page for `viewer`: the page's database capability served over Cap'n Web on a
- * `MessageChannel` (as the shell forwards it to the page), used through `FlamingoClient.env()`.
- */
-async function pageEnv(t: Awaited<ReturnType<typeof setup>>, viewer: AuthContext) {
-  const channel = new MessageChannel();
-  newMessagePortRpcSession(channel.port1, new SiteDatabaseCapability(env, viewer, t.databaseId, ORIGIN) as unknown as RpcTarget);
-  const db = newMessagePortRpcSession<DatabaseRpcApi>(channel.port2);
-  const transport = {
-    withDatabase: () => Promise.reject(new Error("the page uses env")),
-    openDatabase: async (): Promise<EnvConnection> => ({ db: db as unknown as EnvConnection["db"], close: () => db[Symbol.dispose]() }),
-  } as unknown as FlamingoTransport;
-  return new FlamingoClient(transport).env<{ POLLS: any }>();
-}
-
 describe("examples/polls: a page and agents vote through POLLS, the only way to the locked polls and ballots", () => {
   it("lets members vote once each (changing their vote), keeps ballots secret, and shows agents the same totals", async () => {
     const t = await pollsExample();
-    const ben = await pageEnv(t, t.member);
+    const ben = await openPageEnv<{ POLLS: any }>(t.member, t.databaseId);
     try {
       expect(Object.keys(ben)).toEqual(["CALLER", "DB", "POLLS"]);
       // The seeded polls, newest first, as Ben sees them.
@@ -112,7 +91,7 @@ describe("examples/polls: a page and agents vote through POLLS, the only way to 
 
   it("lets anyone open a poll, and only its opener or an owner close it", async () => {
     const t = await pollsExample();
-    const ben = await pageEnv(t, t.member);
+    const ben = await openPageEnv<{ POLLS: any }>(t.member, t.databaseId);
     try {
       const poll = ben.POLLS.open("Lunch?", ["Tacos", "Ramen"]);
       const id: string = await poll.id;
@@ -121,7 +100,7 @@ describe("examples/polls: a page and agents vote through POLLS, the only way to 
 
       // Ben may not close the seeded polls; Ada (an owner) may close Ben's.
       expect((await failure(ben.POLLS.poll("standup").close())).message).toContain("only whoever opened this poll");
-      const ada = await pageEnv(t, t.owner);
+      const ada = await openPageEnv<{ POLLS: any }>(t.owner, t.databaseId);
       try {
         expect(await ada.POLLS.poll(id).close()).toMatchObject({ open: false });
       } finally {

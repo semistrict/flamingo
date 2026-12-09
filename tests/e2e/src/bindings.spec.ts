@@ -76,13 +76,16 @@ const INDEX_HTML = `<!doctype html>
   </body>
 </html>`;
 
-const APP_JS = `import { createSiteClient } from "/__flamingo/client.js";
+const APP_JS = `import { createSiteClient, toFlamingoError } from "/__flamingo/client.js";
 
 const show = (id, value) => {
   document.getElementById(id).textContent = typeof value === "string" ? value : JSON.stringify(value);
 };
-/** The Flamingo error code an RPC failure carries (or its message). */
-const codeOf = (err) => /"code":"([A-Z_]+)"/.exec(err.message)?.[1] ?? err.message;
+/** A failure as the page shows it: Flamingo's code, or a binding's own message (CODE_ERROR). */
+const codeOf = (err) => {
+  const error = toFlamingoError(err);
+  return error.code === "CODE_ERROR" ? error.message : error.code;
+};
 
 const { db } = await createSiteClient();
 const env = await db.env();

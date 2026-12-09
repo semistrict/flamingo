@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "/npm/htm@3.1.1/preact/standalone/+esm";
-import { createSiteClient } from "/__flamingo/client.js";
+import { createSiteClient, toFlamingoError } from "/__flamingo/client.js";
 import { useHotkeys, useLiveQuery } from "./hooks.js";
 
 /* ----------------------------- Domain Metadata ----------------------------- */
@@ -65,18 +65,9 @@ function nextPriorityId(current) {
   return order[(idx + 1) % order.length];
 }
 
-/**
- * What a failed write says. The TRACKER binding's own refusals arrive as plain messages; Flamingo's
- * errors (from its database) as their JSON envelope.
- */
+/** What a failed write says: TRACKER's own refusals and Flamingo's errors alike. */
 function messageOf(err, fallback) {
-  const raw = err?.message ?? "";
-  try {
-    const envelope = JSON.parse(raw);
-    return envelope?.error?.message ?? envelope?.message ?? fallback;
-  } catch {
-    return raw || fallback;
-  }
+  return toFlamingoError(err).message || fallback;
 }
 
 /* ----------------------------- Subcomponents ----------------------------- */

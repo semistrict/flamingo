@@ -870,5 +870,5 @@ export function createClient(config: FlamingoClientConfig): FlamingoClient {
   return new FlamingoClient(config);
 }
 
-export { createId, FlamingoError, isFlamingoError } from "@flamingo/protocol";
+export { createId, FlamingoError, isFlamingoError, toFlamingoError } from "@flamingo/protocol";
 export type { DatabaseRpcApi };

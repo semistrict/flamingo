@@ -1,4 +1,5 @@
 import { newWorkersRpcResponse } from "capnweb";
+import { RPC_SESSION_OPTIONS } from "./rpc-errors.ts";
 import {
   createId,
   doNames,
@@ -859,7 +860,7 @@ export async function handleWorkerApiRequest(
       const sameOrigin = isSameOriginRequest(request, url);
       const session = sameOrigin ? await apiSession(request, env) : null;
       const previewCookie = sameOrigin ? sitePreviewCookieFrom(request) : null;
-      return await newWorkersRpcResponse(request, new FlamingoRpcRoot(env, url.origin, session, previewCookie));
+      return await newWorkersRpcResponse(request, new FlamingoRpcRoot(env, url.origin, session, previewCookie), RPC_SESSION_OPTIONS);
     }
 
     if (url.pathname === "/.well-known/oauth-authorization-server") {

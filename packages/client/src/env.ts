@@ -28,6 +28,9 @@ export interface EnvBase {
  * have not awaited are pipelined (`await env.TRACKER.issue("ENG-1").move("done")` is one round
  * trip). Type the bindings with their declarations (`code_describe`):
  * `db.env<{ TRACKER: Tracker }>()`.
+ *
+ * Calls on `env` reject with an `Error`: `toFlamingoError(err)` gives its code, message and hint
+ * (a binding's own refusals are `CODE_ERROR`, their message unchanged).
  */
 export type FlamingoEnv<Bindings extends object = {}> = EnvBase & {
   readonly [K in Exclude<keyof Bindings, keyof EnvBase>]: BindingStub<Bindings[K]>;

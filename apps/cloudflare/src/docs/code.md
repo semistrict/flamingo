@@ -50,6 +50,7 @@ await env.DB.query({ collection: "notes" });         // the viewer's database: S
 - **Clients:** `createClient({ url, orgId, databaseId, getToken }).env()` opens a WebSocket of its own; `env.close()` closes it. Its credential needs `data:read`.
 - **One instance per connection.** Each binding is started the first time the connection uses it and shared by every call after, until the page goes away, `env.close()`, or the connection breaks (then call `db.env()` again). There is no run deadline; each call keeps its 30 s of CPU time. An instance can stop whenever its connection does, so keep what matters in the database, not in its fields.
 - **TypeScript:** `db.env<{ TRACKER: Tracker }>()`, with the declarations `code_describe` shows.
+- **Errors:** a failed call on `env` rejects with an `Error`; `toFlamingoError(err)` (from the client) gives its `code`, `message`, `details` and `hint`. A binding's own refusal (`throw new Error("already voted")`) is `CODE_ERROR` with its message unchanged; a Flamingo error it lets through (say `INVALID_QUERY` from its `this.env.DB`) keeps its code.
 - The same `allow invoke` rule decides which bindings are in `env`, with the viewer (or the credential) as `request.auth`; owners and developers get every binding, as they bypass every rule.
 
 ## Stored Bindings

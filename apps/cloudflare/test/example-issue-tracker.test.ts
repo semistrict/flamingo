@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { newMessagePortRpcSession, type RpcTarget } from "capnweb";
-import { FlamingoClient, type EnvConnection, type FlamingoTransport } from "@flamingo/client";
 import {
   MAX_BATCH_OPS,
   parseJsonc,
@@ -8,11 +6,9 @@ import {
   type AuthContext,
   type BatchOperation,
   type DatabaseProjectManifest,
-  type DatabaseRpcApi,
   type ProjectSeedDocument,
 } from "@flamingo/protocol";
-import { SiteDatabaseCapability } from "../src/rpc-gateway.ts";
-import { env } from "./env.ts";
+import { pageEnv as openPageEnv } from "./env-client.ts";
 import MANIFEST from "../../../examples/issue-tracker/flamingo.jsonc?raw";
 import RULES from "../../../examples/issue-tracker/flamingo.rules?raw";
 import SEED from "../../../examples/issue-tracker/seed.jsonc?raw";
@@ -42,17 +38,8 @@ async function issueTracker() {
   // Every member agents call is annotated, so its declarations say exactly what it does.
   expect(installed).not.toHaveProperty("typeWarnings");
   const run = (auth: typeof t.owner, code: string) => t.backend.codeExecute(auth, { databaseId: t.databaseId, code });
-  /** `db.env()` in the hosted page, as `viewer`: the page's capability, served over Cap'n Web as its shell does. */
-  const pageEnv = async (viewer: AuthContext) => {
-    const channel = new MessageChannel();
-    newMessagePortRpcSession(channel.port1, new SiteDatabaseCapability(env, viewer, t.databaseId, "https://flamingo.test") as unknown as RpcTarget);
-    const db = newMessagePortRpcSession<DatabaseRpcApi>(channel.port2);
-    const transport = {
-      withDatabase: () => Promise.reject(new Error("unused")),
-      openDatabase: async (): Promise<EnvConnection> => ({ db: db as unknown as EnvConnection["db"], close: () => db[Symbol.dispose]() }),
-    } as unknown as FlamingoTransport;
-    return new FlamingoClient(transport).env<{ TRACKER: any }>();
-  };
+  /** `db.env()` in the hosted page, as `viewer`. */
+  const pageEnv = (viewer: AuthContext) => openPageEnv<{ TRACKER: any }>(viewer, t.databaseId);
   return { ...t, run, pageEnv };
 }
 
