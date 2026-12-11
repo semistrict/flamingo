@@ -5,7 +5,9 @@
   "license": "BSD-3-Clause",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./ssh": "./src/ssh/index.ts",
+    "./ssh/host-key": "./src/ssh/host-key.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

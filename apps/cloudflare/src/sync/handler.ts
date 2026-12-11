@@ -5,7 +5,7 @@ import {
   runSftpSubsystem,
   serveSshConnection,
   VirtualSyncFs,
-} from "@flamingo/core";
+} from "@flamingo/core/ssh";
 import { hasScope } from "@flamingo/protocol";
 import { assertDatabaseGrant } from "../auth.ts";
 import type { Env } from "../env.ts";

@@ -1,4 +1,4 @@
-import { deriveSshHostKey } from "@flamingo/core";
+import { deriveSshHostKey } from "@flamingo/core/ssh/host-key";
 import { FlamingoError, normalizeScopes, type AuthContext, type PrincipalType } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { sealJson, unsealJson } from "../sealed.ts";

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { deriveSshHostKey, utf8Bytes, VirtualSyncFs } from "@flamingo/core";
+import { utf8Bytes } from "@flamingo/core";
+import { deriveSshHostKey, VirtualSyncFs } from "@flamingo/core/ssh";
 import { commandNamed } from "@flamingo/commands";
 import { env } from "./env.ts";
 import { failure, setup } from "./code-setup.ts";

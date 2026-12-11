@@ -6,10 +6,8 @@ import {
   parseRules,
   printRules,
   sha256Hex,
-  type SyncCommitOptions,
-  type SyncCommitReport,
-  type VirtualFile,
 } from "@flamingo/core";
+import type { SyncCommitOptions, SyncCommitReport, VirtualFile } from "@flamingo/core/ssh";
 import {
   bindingSourceFile,
   DatabaseProjectManifestSchema,

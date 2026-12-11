@@ -5,17 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
+import { utf8Bytes } from "@flamingo/core";
 import {
   deriveSshHostKey,
   runRsyncCommand,
   runScpCommand,
   runSftpSubsystem,
   serveSshConnection,
-  utf8Bytes,
   VirtualSyncFs,
   type SyncCommitOptions,
   type VirtualFile,
-} from "@flamingo/core";
+} from "@flamingo/core/ssh";
 
 function runCmd(
   bin: string,
