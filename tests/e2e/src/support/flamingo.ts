@@ -58,6 +58,8 @@ export interface Org {
   /** OAuth 2.1 access token of the organization's admin agent (all scopes). */
   token: string;
   mcp: McpClient;
+  /** `/mcp` as the same agent with a token narrowed to `scopes` (e.g. `["data:read"]`). */
+  mcpWithScopes(scopes: string[]): Promise<McpClient>;
   /** `@flamingo/client` for one of the organization's databases, as the admin agent. */
   client(databaseId: string): FlamingoClient;
 }
@@ -75,24 +77,29 @@ export async function bootstrapOrg(baseUrl: string, name = "E2E Org"): Promise<O
     ownerUserId: string;
     agent: { agentId: string; clientId: string; clientSecret: string };
   };
-  const tokRes = await fetch(`${baseUrl}/oauth/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      grant_type: "client_credentials",
-      org_id: boot.orgId,
-      client_id: boot.agent.clientId,
-      client_secret: boot.agent.clientSecret,
-    }),
-  });
-  if (tokRes.status !== 200) throw await errorOf(tokRes);
-  const { access_token: token } = (await tokRes.json()) as { access_token: string };
+  const tokenFor = async (scopes?: string[]): Promise<string> => {
+    const tokRes = await fetch(`${baseUrl}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "client_credentials",
+        org_id: boot.orgId,
+        client_id: boot.agent.clientId,
+        client_secret: boot.agent.clientSecret,
+        ...(scopes ? { scope: scopes.join(" ") } : {}),
+      }),
+    });
+    if (tokRes.status !== 200) throw await errorOf(tokRes);
+    return ((await tokRes.json()) as { access_token: string }).access_token;
+  };
+  const token = await tokenFor();
   return {
     baseUrl,
     orgId: boot.orgId,
     ownerUserId: boot.ownerUserId,
     token,
     mcp: new McpClient(baseUrl, token),
+    mcpWithScopes: async (scopes) => new McpClient(baseUrl, await tokenFor(scopes)),
     client: (databaseId) => createClient({ url: baseUrl, orgId: boot.orgId, databaseId, getToken: () => token, cache: false }),
   };
 }
