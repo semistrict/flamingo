@@ -32,6 +32,13 @@ qBvQsvgfTwU0NUfJv80iIkw=
 -----END PRIVATE KEY-----`;
 
 export default defineConfig({
+  test: {
+    // Reuse workerd test workers across files: @cloudflare/vitest-plugin inlines Vitest's
+    // `fetchWarmModules` snapshot into a single WebSocket message, which exceeds workerd's
+    // 1 MiB frame limit (close 1009) once the shared module graph grows past ~1 MiB.
+    // Storage (DO SQLite, R2, KV) stays isolated per test via isolatedStorage (default true).
+    isolate: false,
+  },
   plugins: [
     cloudflareTest({
       config: true,
