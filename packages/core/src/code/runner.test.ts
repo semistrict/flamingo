@@ -28,11 +28,12 @@ type Log = (message: string) => void;
 type FakeClass = new (env: Env, log: Log) => object;
 
 /**
- * Builds `env` from a host the way a real harness does: `CALLER`, `DB` for bindings only, and per
- * binding an object whose methods reach that binding's instance for the run (started on first use).
+ * Builds `env` from a host the way a real harness does: `CALLER`, `DB` (code's: the caller's
+ * database; a binding's: with no rules), and per binding an object whose methods reach that
+ * binding's instance for the run (started on first use).
  */
 function envOf(host: CodeHost | BindingHost): Env {
-  const env: Env = { CALLER: host.caller, ...("db" in host ? { DB: host.db } : {}) };
+  const env: Env = { CALLER: host.caller, DB: host.db };
   for (const name of host.bindings) {
     env[name] = new Proxy(
       {},
@@ -224,6 +225,12 @@ function setup(bindings: Record<string, { description?: string }> = {}, allowed?
       return stored.find((b) => b.name === name)!;
     },
     database: (auth) => db.as(auth),
+    // What a page gets: the database as whoever `current()` says, on each call.
+    callerDatabase: (current) =>
+      new Proxy({} as CodeDatabase, {
+        get: (_target, method: keyof CodeDatabase) => async (...args: unknown[]) =>
+          (db.as(current())[method] as (...a: unknown[]) => unknown)(...args),
+      }),
     fetch: async (auth, request) => {
       fetched.push({ bindingId: auth.bindingId ?? null, url: request.url });
       return new Response("pong");
@@ -245,7 +252,7 @@ async function failure(promise: Promise<unknown>): Promise<FlamingoError> {
 }
 
 describe("CodeRunner", () => {
-  it("gives code only the caller and the stored bindings it may use: no database, no network", async () => {
+  it("gives code the caller, the database as the caller and the stored bindings it may use: no network", async () => {
     const { runner, runtime, db, records } = setup({ TASKS: {}, AUDIT: {} }, ["TASKS"]);
     db.put("tasks/a", { done: false });
     runtime.classes.set(
@@ -273,14 +280,38 @@ describe("CodeRunner", () => {
         () => "allowed",
         (e: FlamingoError) => e.code,
       );
-      return { n, audit, keys: Object.keys(env).sort(), db: "db" in host, fetch: "fetch" in host };
+      return { n, audit, keys: Object.keys(env).sort(), fetch: "fetch" in host };
     });
     await expect(runner.execute(CALLER, "count")).resolves.toEqual({
-      result: { n: 1, audit: "NOT_FOUND", keys: ["CALLER", "TASKS"], db: false, fetch: false },
+      result: { n: 1, audit: "NOT_FOUND", keys: ["CALLER", "DB", "TASKS"], fetch: false },
       logs: [{ level: "info", message: "counted 1" }],
     });
     expect(records.map((r) => r.run.binding)).toEqual(["TASKS", null]);
     expect(runtime.loaded[0]!.key).toBeNull();
+  });
+
+  it("gives code env.DB as its caller, as a page's: Security Rules apply, and it stops working with the run", async () => {
+    const { runner, runtime, db } = setup();
+    db.put("notes/open", { text: "hi" });
+    db.put("notes/secret", { text: "no" });
+    db.readable = (path) => path !== "notes/secret";
+    let leaked: Env | undefined;
+    runtime.code.set("read", async (env) => {
+      leaked = env;
+      const open = await env.DB.get("notes/open");
+      const secret = await env.DB.get("notes/secret").then(
+        () => "read",
+        (e: FlamingoError) => e.code,
+      );
+      return { open: open.data.text, secret };
+    });
+    await expect(runner.execute(CALLER, "read")).resolves.toMatchObject({ result: { open: "hi", secret: "RULE_DENIED" } });
+    // As the caller, never as a binding.
+    expect(db.calls.filter((c) => c.op.startsWith("get"))).toEqual([
+      { bindingId: null, scopes: ["data:read"], op: "get notes/open" },
+      { bindingId: null, scopes: ["data:read"], op: "get notes/secret" },
+    ]);
+    await expect(leaked!.DB.get("notes/open")).rejects.toThrow("already finished");
   });
 
   it("starts one instance per binding per run, on first use, shared by the code and the other bindings", async () => {
@@ -665,7 +696,7 @@ describe("CodeRunner", () => {
     expect(runtime.closed).toEqual(["TASKS"]);
   });
 
-  it("describes env: the caller and each binding (methods, declarations from its source, source when readable), and DB's types for binding authors", async () => {
+  it("describes env: the caller, the database and each binding (methods, declarations from its source, source when readable)", async () => {
     const { runner, runtime, db } = setup({ BILLING: { description: "Charge customers." } });
     runtime.classes.set(
       "BILLING",
@@ -680,10 +711,10 @@ describe("CodeRunner", () => {
     );
     await expect(runner.describe(CALLER)).resolves.toEqual([
       expect.objectContaining({ name: "CALLER", kind: "caller" }),
+      expect.objectContaining({ name: "DB", kind: "database" }),
       { name: "BILLING", kind: "binding", description: "Charge customers.", methods: ["charge", "refund"] },
     ]);
-    // DB is not in code_execute's env, but its declarations are there for whoever writes bindings.
-    await expect(runner.describe(CALLER, "DB")).resolves.toMatchObject({ types: ENV_TYPES, description: expect.stringContaining("Only inside stored bindings") });
+    await expect(runner.describe(CALLER, "DB")).resolves.toMatchObject({ types: ENV_TYPES, description: expect.stringContaining("Security Rules decide") });
     await expect(runner.describe(CALLER, "BILLING")).resolves.toMatchObject({
       types: "export default class {\n  charge(): Promise<unknown>;\n  refund(): Promise<unknown>;\n}\n",
       source: "BILLING",

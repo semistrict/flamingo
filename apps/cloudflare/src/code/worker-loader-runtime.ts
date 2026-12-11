@@ -9,6 +9,7 @@ import {
   type CodeOutcome,
   type CodeRuntime,
   type CodeThrown,
+  type EnvHost,
   type InspectedModule,
   type OpenOutcome,
   type Watch,
@@ -26,7 +27,7 @@ type HarnessOpen =
 
 /** The harness's entrypoint (see `harness.js`). */
 interface CodeHarness {
-  execute(bindings: string[], caller: CodeCaller, host: CodeHostTarget): Promise<CodeOutcome & Partial<Disposable>>;
+  execute(bindings: string[], caller: CodeCaller, host: EnvHostTarget, db: unknown): Promise<CodeOutcome & Partial<Disposable>>;
   open(bindings: string[], caller: CodeCaller, host: BindingHostTarget): Promise<HarnessOpen>;
   inspect(): Promise<{ methods: string[] }>;
 }
@@ -67,7 +68,7 @@ export class WorkerLoaderCodeRuntime implements CodeRuntime {
     try {
       const compiled = await this.#compile(module);
       if (!compiled.ok) return { ok: false, thrown: syntaxErrors(compiled), logs: [], droppedLogs: 0 };
-      return plain(await this.#harness(module, compiled.js, true).execute([...host.bindings], host.caller, new CodeHostTarget(host)));
+      return plain(await this.#harness(module, compiled.js, true).execute([...host.bindings], host.caller, new EnvHostTarget(host), host.db));
     } catch (err) {
       throw sandboxFailure(err);
     }
@@ -194,15 +195,16 @@ function syntaxErrors(compiled: { errors: string[] }): CodeThrown {
 }
 
 /**
- * The host object `code_execute` code's isolate calls: `env.NAME`, nothing else. One per run,
- * delegating to the runner's {@link CodeHost}. Failures cross as `FlamingoError`s (Workers RPC
- * carries their `code`, `details` and `hint`). Real private fields: RPC exposes an `RpcTarget`'s
- * prototype methods, nothing else, so agent code holds no way to the database but the bindings.
+ * The host object `code_execute` code's isolate calls for `env.NAME`, nothing else (its `env.DB`
+ * is the page's capability, passed alongside). One per run, delegating to the runner's
+ * {@link EnvHost}. Failures cross as `FlamingoError`s (Workers RPC carries their `code`, `details`
+ * and `hint`). Real private fields: RPC exposes an `RpcTarget`'s prototype methods, nothing else,
+ * so agent code holds no way past Security Rules but the bindings.
  */
-export class CodeHostTarget extends RpcTarget {
-  readonly #host: CodeHost;
+export class EnvHostTarget extends RpcTarget {
+  readonly #host: EnvHost;
 
-  constructor(host: CodeHost) {
+  constructor(host: EnvHost) {
     super();
     this.#host = host;
   }
@@ -214,7 +216,7 @@ export class CodeHostTarget extends RpcTarget {
 }
 
 /** The host object a binding's isolate calls: also `this.env.DB.*` and `fetch`. */
-export class BindingHostTarget extends CodeHostTarget {
+export class BindingHostTarget extends EnvHostTarget {
   readonly #host: BindingHost;
   /** The binding's watches still open, each holding the binding's callback. */
   readonly #watches = new Set<WatchTarget>();

@@ -33,7 +33,7 @@
 
 ## Start Here (Consumer Agents)
 
-- [MCP Reference](docs/mcp.md): Connect to `/mcp` with OAuth 2.1 and call discovery, schema/rule, data, asset, checkpoint, and billing tools, and run code against a database with `code_execute` (through its stored bindings, `env.NAME`).
+- [MCP Reference](docs/mcp.md): Connect to `/mcp` with OAuth 2.1 and call discovery, schema/rule, data, asset, checkpoint, and billing tools, and run code against a database with `code_execute` (`env.DB` as you, under Security Rules, and its stored bindings, `env.NAME`).
 - [Errors & Self-Healing Recovery](docs/errors.md): Parse `{ code, message, details, hint }` responses and execute the exact recovery action for every error code.
 - [TypeScript Client SDK](docs/client-sdk.md): Connect via Cap'n Web RPC (`createClient` / `createSiteClient`), read/write, subscribe to LiveQuery, upload Assets, and host sandboxed apps in `flamingo:pages` that call outside APIs installed in `flamingo:apis`.
 

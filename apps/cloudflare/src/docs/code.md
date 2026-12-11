@@ -1,13 +1,14 @@
 # Code & Stored Bindings (`code_execute`, `flamingo:bindings`)
 
-Agents work with a database by **writing code** against the database's **stored bindings**. These are live server-side objects its owners write, and they are the only way that code reaches data. `code_execute` runs one TypeScript module (or JavaScript, which is TypeScript too), for you, in an isolate of its own:
+Agents work with a database by **writing code**, as themselves, against the database (`env.DB`, under Security Rules) and its **stored bindings**: live server-side objects its owners write. `code_execute` runs one TypeScript module (or JavaScript, which is TypeScript too), for you, in an isolate of its own:
 
 ```ts
 export default async function (env) {
   const overdue = await env.TASKS.overdue("2026-12-07");   // Task objects, not data to pass back
   await Promise.all(overdue.map((task) => task.close("overdue")));
   await env.TASKS.get("t42").assign("ada");                // pipelined: one round trip
-  console.log("closed", overdue.length);
+  const { records } = await env.DB.query({ collection: "notes" });   // as you: Security Rules apply
+  console.log("closed", overdue.length, "notes", records.length);
   return overdue.length;
 }
 ```
@@ -21,9 +22,10 @@ Pages and apps use the same bindings through `db.env()` (see [Pages and Clients]
 | Entry | What it is |
 | :--- | :--- |
 | `env.CALLER` | Who the code runs for (read only): `{ uid, principalType, name, roles, agent, session }`. |
+| `env.DB` | The database as you, **Security Rules enforced** (`get`, `query`, `create`, `update`, `delete`, `batch`), exactly as a page's `env.DB`: your token's scopes apply, and the `flamingo:` collections are read-only (manage pages, bindings and APIs with their MCP tools). |
 | `env.<NAME>` | Each stored binding you may use: one live instance of its class for this run. |
 
-That's all. `code_execute` code has **no `env.DB` and no network** (pages and clients, acting as someone signed in, do get `env.DB`): reading, writing and outside API calls happen inside bindings, which decide what callers can do. Call `code_describe({ databaseId })` to see what `env` holds (each binding's description and methods), and `code_describe({ databaseId, name })` for its TypeScript declarations, before writing code. Every member of a binding is reached over RPC, so where a declaration says `get title(): string` or `summary(): IssueSummary`, you `await` it. Errors from `env` are `FlamingoError`s with `code`, `message`, `details` and `hint`.
+That's all: `env` is the same one a page gets for the same person ([Pages and Clients](#pages-and-clients-dbenv)). Code has **no network**: outside API calls happen inside bindings, which also read and write past Security Rules and decide what callers can do. Call `code_describe({ databaseId })` to see what `env` holds (each binding's description and methods), and `code_describe({ databaseId, name })` for its TypeScript declarations, before writing code. Every member of a binding is reached over RPC, so where a declaration says `get title(): string` or `summary(): IssueSummary`, you `await` it. Errors from `env` are `FlamingoError`s with `code`, `message`, `details` and `hint`.
 
 Flamingo erases types and never checks them: a type error is no error, and code runs as the JavaScript it amounts to. Code that does not parse fails with `CODE_ERROR`, naming the line and column.
 
@@ -151,7 +153,7 @@ await env.TALLY.follow((total) => render(total));   // now, and after every chan
 
 ## Trust: Bindings Are Server Code
 
-Security Rules govern **direct access from outside**: clients, pages, agents calling `records_*`. A binding is server code the database's owners installed, so, like a service key, its `this.env.DB` reads and writes with no rules at all, whatever its caller's credential allows. The binding is where access is enforced, from `this.env.CALLER`.
+Security Rules govern **direct access from outside**: clients, pages, agents calling `records_*`, and `env.DB` in code and pages. A binding is server code the database's owners installed, so, like a service key, its `this.env.DB` reads and writes with no rules at all, whatever its caller's credential allows. The binding is where access is enforced, from `this.env.CALLER`.
 
 Who may **use** a binding is a rule, since that is outside access: `env.<NAME>` is in your `env` only if `allow invoke` admits you, which by default means owners.
 
@@ -170,7 +172,7 @@ match /polls/{poll} {
 }
 ```
 
-With these rules, members can't read or edit `polls` at all, but they can vote through `env.VOTES`, which decides who may vote and how often. Locking collections down like this makes bindings the only way to them, for every client, not just code.
+With these rules, members can't read or edit `polls` at all, but they can vote through `env.VOTES`, which decides who may vote and how often. Locking collections down like this makes bindings the only way to them, for every client: pages, apps and agent code alike.
 
 ## MCP Tools
 

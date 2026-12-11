@@ -9,11 +9,13 @@ import type { LiveQueryEventType, PrincipalType, RecordEnvelope } from "./types.
  *
  * `code_execute` runs one module, `export default async function (env) { ... }`, in an isolate
  * of its own, for its caller. Modules (code and bindings alike) are TypeScript, or JavaScript:
- * Flamingo erases their types without checking them. It never touches data itself: its `env` holds only
+ * Flamingo erases their types without checking them. Its `env` is a page's, for the same caller:
  *
  * - `env.CALLER`: who the code runs for (read only);
+ * - `env.DB`: the database as the caller, Security Rules enforced (no writes to the `flamingo:`
+ *   collections): the very capability a page's `env.DB` is;
  * - `env.<NAME>`: each stored binding the caller may use (`allow invoke` on
- *   `/flamingo:bindings/{name}`), the database's only door.
+ *   `/flamingo:bindings/{name}`).
  *
  * A binding is a document of `flamingo:bindings` whose source exports a class; the declarations
  * `code_describe` shows come from that source (no separate types). `env.NAME` is one
@@ -153,8 +155,19 @@ export interface CodeExecuteResult {
   droppedLogs?: number;
 }
 
-/** TypeScript declarations of `env.DB` (bindings only) and `env.CALLER`, for writing code and bindings (`code_describe({ name })`). */
-export const ENV_TYPES = `/** A stored binding's this.env (also its constructor's argument): declare it in a TypeScript binding with \`declare private env: BindingEnv;\`. */
+/** TypeScript declarations of `env.DB` (code's and bindings'), and `env.CALLER`, for writing code and bindings (`code_describe({ name })`). */
+export const ENV_TYPES = `/** code_execute code's env, as a page's (db.env()): who you are, the database as you, and each stored binding allow invoke admits you to. */
+interface CodeEnv {
+  DB: CallerDatabase;
+  CALLER: FlamingoCaller;
+  /** Each stored binding you may use, by name. */
+  [binding: string]: unknown;
+}
+
+/** env.DB of code_execute code, pages and clients: this database as you. Security Rules decide what you may read and write, and the flamingo: collections are read-only. Failures throw FlamingoError. */
+type CallerDatabase = Omit<FlamingoDatabase, "watch">;
+
+/** A stored binding's this.env (also its constructor's argument): declare it in a TypeScript binding with \`declare private env: BindingEnv;\`. */
 interface BindingEnv {
   DB: FlamingoDatabase;
   CALLER: FlamingoCaller;
@@ -162,7 +175,7 @@ interface BindingEnv {
   [binding: string]: unknown;
 }
 
-/** this.env.DB, in stored bindings only: this database, with no Security Rules (a binding is trusted server code: it decides what this.env.CALLER may do). Failures throw FlamingoError. */
+/** this.env.DB of a stored binding: this database, with no Security Rules (a binding is trusted server code: it decides what this.env.CALLER may do). Failures throw FlamingoError. */
 interface FlamingoDatabase {
   get(path: string): Promise<FlamingoRecord | null>;
   query(query: FlamingoQuery): Promise<{ records: FlamingoRecord[]; nextCursor: string | null }>;

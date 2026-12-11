@@ -20,7 +20,8 @@ import { authDisplayName, getEffectiveRoles } from "../rules/flamingo.ts";
 export interface CodeRuntime {
   /**
    * Run `module` (`export default async function (env) { ... }`) once, with `env` backed by
-   * `host`: the caller and the stored bindings, nothing else (no database, no network).
+   * `host`: the caller, the database as the caller (Security Rules enforced) and the stored
+   * bindings, nothing else (no network).
    */
   execute(module: CodeModule, host: CodeHost): Promise<CodeOutcome>;
   /**
@@ -62,13 +63,12 @@ export interface InspectedModule {
 export const CODE_CPU_LIMIT_MS = 30_000;
 
 /**
- * What one run of `code_execute` code reaches, for its caller: the caller and the stored bindings,
- * the database's only door (agent code never touches data itself). One object per run, which
- * stops working once the run ends. Arguments come from the code and are untrusted. Its methods
- * reject with `FlamingoError`s; a runtime carries them to the code so that, if the code lets one
- * propagate, {@link CodeThrown.error} brings it back unchanged.
+ * What every `env` holds: the caller and stored bindings. One object per run (or binding
+ * instance), which stops working once the run ends. Arguments come from the code and are
+ * untrusted. Its methods reject with `FlamingoError`s; a runtime carries them to the code so that,
+ * if the code lets one propagate, {@link CodeThrown.error} brings it back unchanged.
  */
-export interface CodeHost {
+export interface EnvHost {
   /** `env.CALLER`. */
   readonly caller: CodeCaller;
   /** The stored bindings in `env`. */
@@ -81,11 +81,24 @@ export interface CodeHost {
 }
 
 /**
- * What a running binding reaches, besides a {@link CodeHost}'s (every stored binding, not only
- * those its caller may use): the database, with no Security Rules (a binding is trusted server
- * code, like a service key), and outside APIs.
+ * What one run of `code_execute` code reaches, for its caller: what a page reaches for its viewer.
+ * The stored bindings `allow invoke` admits the caller to, and the database as the caller.
  */
-export interface BindingHost extends CodeHost {
+export interface CodeHost extends EnvHost {
+  /**
+   * `env.DB`: the database as the caller, Security Rules enforced, with no writes to the
+   * `flamingo:` collections. It is the very capability a page's `env.DB` is (the runtime's own,
+   * opaque to the runner, like a binding's instance), and stops working when the run ends.
+   */
+  readonly db: unknown;
+}
+
+/**
+ * What a running binding reaches: every stored binding (not only those its caller may use), the
+ * database with no Security Rules (a binding is trusted server code, like a service key), and
+ * outside APIs.
+ */
+export interface BindingHost extends EnvHost {
   /** `this.env.DB`. */
   readonly db: DatabaseHost;
   /** `fetch()`: outside APIs installed in `flamingo:apis` only. */

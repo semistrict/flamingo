@@ -3,8 +3,9 @@
 // default-exported function of `env`), or one instance of a stored binding (a default-exported
 // class whose methods are its API) for one run. It builds `env` from the host object the Worker
 // passes, captures the console, and reports what the code returned or threw. The isolate has no
-// network and no bindings: everything goes through the host. `code_execute` code's env holds only
-// `CALLER` and the stored bindings; a binding's also holds `DB`, and only bindings fetch.
+// network and no bindings: everything goes through the host. Both envs hold `CALLER`, `DB` and the
+// stored bindings. `code_execute` code's `DB` is a page's database capability, as the caller with
+// Security Rules enforced; a binding's is the host's, with no rules. Only bindings fetch.
 //
 // `env.NAME` is a binding's live instance, a Workers RPC stub: code calls its methods directly,
 // and whatever objects those return (`RpcTarget`s, functions) stay live, passed by reference, so
@@ -131,7 +132,12 @@ function adopt(value, copies = new Map()) {
 
 /** What code sees of `stub` (a stub, a promise, or a property: the stub it came from owns that). */
 function face(stub) {
-  const then = (onResolved, onRejected) => stub.then(faces, undefined).then(onResolved, onRejected);
+  const then = (onResolved, onRejected) =>
+    stub
+      .then(faces, (err) => {
+        throw fromWire(err);
+      })
+      .then(onResolved, onRejected);
   const proxy = new Proxy(stub, {
     apply: (target, _self, args) => ownCall(Reflect.apply(target, undefined, stubs(args))),
     get: (target, prop) => {
@@ -185,22 +191,45 @@ function copyTree(value, copies, map) {
 }
 
 /**
- * `env`: `CALLER`, each stored binding's instance (started by the host on first use), and for a
- * binding `DB`. Host failures arrive as errors named `FlamingoError` with `code`, `details` and `hint`.
+ * A failure from the host or `env.DB`, as code sees it: an error named `FlamingoError` with `code`,
+ * `details` and `hint`. Flamingo's capabilities (`env.DB` of code) send theirs as a canonical
+ * envelope in the message, which this unpacks; the host's arrive that way already.
  */
-function envFor(bindings, caller, host, withDatabase) {
-  const env = { CALLER: Object.freeze(caller) };
-  if (withDatabase) {
-    env.DB = Object.freeze({
-      get: (path) => host.dbGet(path),
-      query: (query) => host.dbQuery(query),
-      create: (collection, data, options) => host.dbCreate(collection, data, options),
-      update: (path, patch, options) => host.dbUpdate(path, patch, options),
-      delete: (path, options) => host.dbDelete(path, options),
-      batch: (operations) => host.dbBatch(operations),
-      watch: (query, onChange) => own(host.dbWatch(query, onChange)),
-    });
+function fromWire(err) {
+  if (!(err instanceof Error) || isFlamingoError(err)) return err;
+  let envelope;
+  try {
+    envelope = JSON.parse(err.message)?.error;
+  } catch {
+    return err;
   }
+  if (!envelope || typeof envelope.code !== "string" || typeof envelope.message !== "string") return err;
+  const error = new Error(envelope.message);
+  error.name = "FlamingoError";
+  Object.assign(error, { code: envelope.code, details: envelope.details ?? {}, hint: envelope.hint ?? "" });
+  if (typeof envelope.retryable === "boolean") error.retryable = envelope.retryable;
+  return error;
+}
+
+/** A binding's `this.env.DB`: the host's database, with no Security Rules. */
+function bindingDatabase(host) {
+  return Object.freeze({
+    get: (path) => host.dbGet(path),
+    query: (query) => host.dbQuery(query),
+    create: (collection, data, options) => host.dbCreate(collection, data, options),
+    update: (path, patch, options) => host.dbUpdate(path, patch, options),
+    delete: (path, options) => host.dbDelete(path, options),
+    batch: (operations) => host.dbBatch(operations),
+    watch: (query, onChange) => own(host.dbWatch(query, onChange)),
+  });
+}
+
+/**
+ * `env`: `CALLER`, `DB` and each stored binding's instance (started by the host on first use).
+ * Failures arrive as errors named `FlamingoError` with `code`, `details` and `hint`.
+ */
+function envFor(bindings, caller, host, db) {
+  const env = { CALLER: Object.freeze(caller), DB: db };
   for (const name of bindings) {
     let instance;
     Object.defineProperty(env, name, {
@@ -308,14 +337,17 @@ class Control extends RpcTarget {
 }
 
 export default class CodeHarness extends WorkerEntrypoint {
-  /** `code_execute`: call the module's default export with `env`; its result as JSON. */
-  async execute(bindings, caller, host) {
+  /**
+   * `code_execute`: call the module's default export with `env`; its result as JSON. `db` is the
+   * page's database capability, as the caller (its stub lasts as long as this call: the run).
+   */
+  async execute(bindings, caller, host, db) {
     begin(host, false);
     try {
       if (typeof exported !== "function" || isClass(exported)) {
         throw new TypeError("code_execute code must export a function as its default export: export default async function (env) { ... }");
       }
-      const value = await exported(envFor(bindings, caller, host, false));
+      const value = await exported(envFor(bindings, caller, host, face(db)));
       let json;
       try {
         json = value === undefined ? null : JSON.parse(JSON.stringify(value));
@@ -340,7 +372,7 @@ export default class CodeHarness extends WorkerEntrypoint {
     begin(host, true);
     try {
       const { cls, methods } = bindingClass();
-      const env = envFor(bindings, caller, host, true);
+      const env = envFor(bindings, caller, host, bindingDatabase(host));
       const instance = new cls(env);
       if (instance.env === undefined) instance.env = env;
       return { ok: true, instance: publicFace(instance, methods), control: new Control() };
