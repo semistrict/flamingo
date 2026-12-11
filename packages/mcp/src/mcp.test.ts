@@ -131,9 +131,13 @@ describe("@flamingo/mcp", () => {
     expect(await toolNames(testAuth(["assets:write"]))).toEqual(["assets_write", "docs_get"]);
   });
 
-  it("advertises hosted-page theme CSS variables, transparent background layout guidance, and pages_preview in server instructions", async () => {
+  it("advertises project_sync download-edit-sync workflow, hosted-page theme CSS variables, and pages_preview in server instructions", async () => {
     const client = await connect({ backend: stubBackend({}), auth: testAuth(["org:read"]) });
     const instructions = client.getInstructions() ?? "";
+    expect(instructions).toContain("project_sync");
+    expect(instructions).toContain("rsyncPull");
+    expect(instructions).toContain("rsyncPush");
+    expect(instructions).toContain("download → edit → sync");
     expect(instructions).toContain("--background");
     expect(instructions).toContain("transparent");
     expect(instructions).toContain("16px");

@@ -242,7 +242,7 @@ export function buildSyncCommands(params: {
     commands,
     hint:
       scope === "pages"
-        ? "Syncs hosted site files under ./pages/ directly with flamingo:pages (no Flamingo CLI install required; omit -z on rsync)."
-        : "Syncs full Flamingo project layout (flamingo.jsonc, flamingo.rules, pages/, apis/, bindings/) directly over encrypted SSH2 with pre-sync validation and automatic checkpoints (no Flamingo CLI install required; omit -z on rsync).",
+        ? "Workflow (download → edit → sync): run commands.rsyncPull to download ./pages/, edit locally with your filesystem/grep/edit tools, then run commands.rsyncPush (or commands.rsyncDryRun / commands.rsyncPushPrune) to validate, checkpoint, and sync back. Omit -z on rsync."
+        : "Workflow (download → edit → sync): run commands.rsyncPull to download (flamingo.jsonc, flamingo.rules, pages/, apis/, bindings/), edit locally with your filesystem/grep/edit tools, then run commands.rsyncPush (or commands.rsyncDryRun / commands.rsyncPushPrune) to validate, checkpoint, and sync back. Omit -z on rsync.",
   };
 }

@@ -1,5 +1,11 @@
 import { McpServer, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
-import { SITE_PREVIEW_GUIDE, SITE_THEME_GUIDE, toFlamingoError, type AuthContext } from "@flamingo/protocol";
+import {
+  PROJECT_SYNC_GUIDE,
+  SITE_PREVIEW_GUIDE,
+  SITE_THEME_GUIDE,
+  toFlamingoError,
+  type AuthContext,
+} from "@flamingo/protocol";
 import {
   FLAMINGO_COMMANDS,
   isCommandPermitted,
@@ -50,7 +56,7 @@ function listedInputSchema(input: FlamingoCommand["input"]): StandardSchemaWithJ
 export function createFlamingoMcpServer({ backend, auth, recordToolCall }: CreateFlamingoMcpOptions): McpServer {
   const server = new McpServer(
     { name: "flamingo", version: "0.1.0" },
-    { instructions: `${SITE_THEME_GUIDE}\n\n${SITE_PREVIEW_GUIDE}` },
+    { instructions: `${PROJECT_SYNC_GUIDE}\n\n${SITE_THEME_GUIDE}\n\n${SITE_PREVIEW_GUIDE}` },
   );
 
   const register = (command: FlamingoCommand) => {

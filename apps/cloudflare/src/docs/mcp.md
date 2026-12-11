@@ -103,10 +103,11 @@ Include this short checklist in your agent's skill instructions when backing a p
 ```markdown
 When using Flamingo MCP:
 1. Call `org_inspect` first to find or create the target database.
-2. Call `database_manage({ action: "checkpoint", databaseId })` before bulk mutations or structural updates.
-3. Keep the default global read rule (organization members only) and add only the write or narrower read rules you need; non-members are always denied before rules run.
-4. Always run `rules_inspect({ action: "plan", ... })` before `rules_manage({ action: "apply", ... })`, and run `rules_inspect({ action: "audit", databaseId })` after changing permissions.
-5. Before authoring `flamingo:pages`, call `org_inspect({ section: "theme" })`. Leave `html`, `body`, and outer wrappers with a transparent/unset background (no outer card or border) so pages fit the org's theme and custom styles; use `:root` theme CSS variables instead of fixed colors, fluid widths, `16px` padding + `var(--radius)` on inner surface boxes, fixed pixel heights for charts, and content-driven height (avoid `vh` or `height: 100%` on `html`/`body`).
-6. After writing or editing `flamingo:pages`, call `pages_preview` (desktop + `device: "mobile"`) to verify layout and check for console/network errors before sharing.
-7. Never pass `limit > 100`, and always supply an `idempotencyKey` on mutations that might retry.
+2. When editing hosted pages (`flamingo:pages`), Security Rules (`flamingo.rules`), bindings (`bindings/*.ts`), APIs (`apis/*.jsonc`), or `flamingo.jsonc` with shell access, prefer the **download → edit → sync** workflow: call `project_sync({ databaseId })`, run `commands.rsyncPull` to download locally, use your native filesystem/grep/edit tools, and run `commands.rsyncPush` to validate, auto-checkpoint, and apply (no CLI install required). Use direct MCP write tools when you lack shell access or are making a single small targeted edit.
+3. Call `database_manage({ action: "checkpoint", databaseId })` before bulk data mutations or direct structural updates.
+4. Keep the default global read rule (organization members only) and add only the write or narrower read rules you need; non-members are always denied before rules run.
+5. Always run `rules_inspect({ action: "plan", ... })` before `rules_manage({ action: "apply", ... })`, and run `rules_inspect({ action: "audit", databaseId })` after changing permissions.
+6. Before authoring `flamingo:pages`, call `org_inspect({ section: "theme" })`. Leave `html`, `body`, and outer wrappers with a transparent/unset background (no outer card or border) so pages fit the org's theme and custom styles; use `:root` theme CSS variables instead of fixed colors, fluid widths, `16px` padding + `var(--radius)` on inner surface boxes, fixed pixel heights for charts, and content-driven height (avoid `vh` or `height: 100%` on `html`/`body`).
+7. After writing or syncing `flamingo:pages`, call `pages_preview` (desktop + `device: "mobile"`) to verify layout and check for console/network errors before sharing.
+8. Never pass `limit > 100`, and always supply an `idempotencyKey` on mutations that might retry.
 ```

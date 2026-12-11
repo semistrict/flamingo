@@ -76,7 +76,8 @@ CLI authentication is OAuth 2.1 like every other `/mcp` client: `flamingo login`
 ## Agent Workflow Pattern (Recommended Loop)
 
 1. Call `org_inspect` (default `section: "overview"`) → discover target `databaseId` and remaining quota.
-2. Before modifying rules or bulk-writing production data, call `database_manage({ action: "checkpoint", databaseId })` to obtain `chk_...`.
-3. `rules_inspect({ action: "get" })` → draft Security Rules ([auth-and-sessions.md](auth-and-sessions.md)) → validate with `rules_inspect({ action: "plan" })` + `rules_inspect({ action: "test" })` → apply with `rules_manage({ action: "apply" })` → verify with `rules_inspect({ action: "audit" })`.
-4. Read data with `records_query` using `select` and small `limit` values; write with `records_mutate` using deterministic `idempotencyKey` values so retries never duplicate records.
-5. On any error, follow the structured `hint` and [docs/errors.md](errors.md) recovery action rather than retrying blindly.
+2. When editing pages, Security Rules, bindings, APIs, or `flamingo.jsonc` with shell access, call `project_sync({ databaseId })` → run `commands.rsyncPull` to download locally → edit with native filesystem/grep/replace tools → run `commands.rsyncPush` to validate, auto-checkpoint, and sync back (no CLI install required).
+3. Before modifying rules directly or bulk-writing production data, call `database_manage({ action: "checkpoint", databaseId })` to obtain `chk_...`.
+4. `rules_inspect({ action: "get" })` → draft Security Rules ([auth-and-sessions.md](auth-and-sessions.md)) → validate with `rules_inspect({ action: "plan" })` + `rules_inspect({ action: "test" })` → apply with `rules_manage({ action: "apply" })` → verify with `rules_inspect({ action: "audit" })`.
+5. Read data with `records_query` using `select` and small `limit` values; write with `records_mutate` using deterministic `idempotencyKey` values so retries never duplicate records.
+6. On any error, follow the structured `hint` and [docs/errors.md](errors.md) recovery action rather than retrying blindly.

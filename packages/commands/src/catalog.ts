@@ -548,6 +548,7 @@ export const FLAMINGO_COMMANDS = [
       "Mutate Security Rules, field index settings, or database-scoped roles (`rules:write`):",
       "`action: 'apply'` — atomically apply a versioned `bundle` (`rules` source or JSON AST, `indexes`, `indexedFields` for equality indexes, `fullTextFields`, `vectorFields`) with optional `idempotencyKey`;",
       "`action: 'set_roles'` — grant or replace database-scoped `roles` (e.g. `['editor']`, `['owner']`, or `[]` to revoke) for `principalId` (`usr_...` or `agt_...`).",
+      "Tip: with shell access, call `project_sync` to download `flamingo.rules` + `flamingo.jsonc`, edit locally with your normal file/grep tools, and `rsync` back with validation and an automatic checkpoint.",
     ].join(" "),
     requiredScopes: ["rules:write"],
     input: z
@@ -642,7 +643,7 @@ export const FLAMINGO_COMMANDS = [
     name: "records_mutate",
     title: "Mutate Records",
     description:
-      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref and idempotencyKey.",
+      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref and idempotencyKey. For editing hosted pages (flamingo:pages) or multiple project files when you have shell access, prefer `project_sync` (download → edit locally with native file/grep/replace tools → rsync back) instead of inline records_mutate calls.",
     requiredScopes: ["data:write"],
     input: z.object({
       databaseId,
@@ -738,6 +739,7 @@ export const FLAMINGO_COMMANDS = [
       "Upload files or partially edit text assets (`assets:write`; `edit` also requires `data:write`):",
       "`action: 'upload'` — upload `<1 MiB` artifacts inline via `contentText` (UTF-8 text) or `contentBase64` in one step, or pass `sizeBytes` (up to 5 GiB) to mint a 2-phase upload intent (PUT to `uploadUrl` with `uploadHeaders`, or PUT each part and POST `multipart.complete.url`);",
       "`action: 'edit'` — atomically apply 1..100 exact find/replace `edits` to a text `$asset` field on a record (`path`, `field` default `'asset'`, optional `ifVersion`, `ignoreHtmlErrors`).",
+      "For multi-file edits, recursive search, or local builds when you have shell access, prefer `project_sync` (download → edit locally → rsync back).",
     ].join(" "),
     requiredScopes: ["assets:write"],
     authorize: async (_backend, auth, rawInput) => {
@@ -1505,6 +1507,7 @@ export const FLAMINGO_COMMANDS = [
       "`get` (`data:read`) — one binding's document, source included;",
       "`install` (`db:manage`) — install or replace binding `name` (upper snake case, like TRACKER or ISSUE_QUEUE; not DB or CALLER) with `binding`: `description`, `source` (one TypeScript or JavaScript module whose default export is a class; its methods, except `_private` ones, are the API; `this.env` holds `DB`, `CALLER` and every other binding: `declare private env: BindingEnv`, see `code_describe({ name: 'DB' })`). code_describe shows agents the declarations extracted from the source, so annotate parameter and return types; `typeWarnings` in the result lists members whose declarations show as inferred or `unknown`;",
       "`remove` (`db:manage`) — uninstall binding `name`.",
+      "Tip: with shell access, call `project_sync` to download `bindings/*.ts`, edit locally with full TypeScript/grep/replace tools, and `rsync` back.",
     ].join(" "),
     requiredScopes: [["data:read", "db:manage"]],
     authorize: async (_backend, auth, rawInput) => {
@@ -1626,8 +1629,9 @@ export const FLAMINGO_COMMANDS = [
     name: "project_sync",
     title: "Get rsync / scp Sync Commands",
     description: [
-      "Mint a short-lived encrypted SSH2 sync token and return ready-to-run `rsync` and `scp -r` commands to push or pull a local directory directly against this database over Cloudflare inbound TCP—no Flamingo CLI installation required.",
-      "Choose `scope: 'project'` (default: full layout `flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, `bindings/`, with pre-sync validation and automatic checkpoints) or `scope: 'pages'` (hosted site files in `./pages/` only).",
+      "Preferred download → edit → sync workflow for editing a database's pages, Security Rules, bindings, APIs, and manifest when you have shell access (no Flamingo CLI install required): mints a short-lived encrypted SSH2 token and returns ready-to-run `rsync` and `scp -r` commands (`rsyncPull`, `rsyncPush`, `rsyncDryRun`, `rsyncPushPrune`, `scpPull`, `scpPush`).",
+      "Run `commands.rsyncPull` to download into a local directory, use your native filesystem tools (recursive search/grep, line-by-line reads, search-and-replace edits, local builds/Git), then run `commands.rsyncPush` to validate rules/HTML/bindings, take an automatic checkpoint, and apply everything in one step.",
+      "Choose `scope: 'project'` (default: full layout `flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, `bindings/`) or `scope: 'pages'` (hosted site files in `./pages/` only).",
       "Choose `mode: 'readwrite'` (default; requires `db:manage` + database owner) for push + pull commands, or `mode: 'readonly'` (`data:read`) for pull-only commands.",
       "The returned commands pin the server's Ed25519 host key automatically (`BatchMode=yes`, no password prompt, no `~/.ssh/known_hosts` edits).",
     ].join(" "),

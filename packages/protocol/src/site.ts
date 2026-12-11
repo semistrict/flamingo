@@ -143,6 +143,16 @@ export interface PagePreviewFailedRequest {
   status?: number;
 }
 
+/** Concise download-edit-sync guide surfaced via MCP server instructions. */
+export const PROJECT_SYNC_GUIDE = [
+  "When editing a database's hosted pages (`flamingo:pages`), Security Rules (`flamingo.rules`), stored bindings (`bindings/*.ts`), outside APIs (`apis/*.jsonc`), or `flamingo.jsonc` — and you have shell access — prefer the **download → edit → sync** workflow via `project_sync` instead of rewriting whole files over MCP:",
+  "(1) Call `project_sync({ databaseId })` (default `scope: \"project\"`, `mode: \"readwrite\"`; or `scope: \"pages\"` for hosted site files only) to get ready-to-run encrypted `rsync` and `scp -r` commands (no Flamingo CLI install or SSH key setup required).",
+  "(2) Download: run `commands.rsyncPull` to pull the database into a local directory.",
+  "(3) Edit: use your normal filesystem tools (recursive search/grep, line-by-line reads, search-and-replace edits, local linters/bundlers, Git) on the downloaded files.",
+  "(4) Sync: run `commands.rsyncPush` (or `commands.rsyncDryRun` to preview, `commands.rsyncPushPrune` to delete removed files) to validate rules, manifest, bindings, APIs, and HTML, take an automatic safety checkpoint, and apply everything in one step.",
+  "Use direct MCP write tools (`assets_read`, `assets_write`, `records_mutate`, `rules_manage`, `bindings_manage`, `apis_manage`) when you do not have shell access or are making a single small targeted edit.",
+].join(" ");
+
 /** Concise visual-verification guide surfaced via MCP server instructions. */
 export const SITE_PREVIEW_GUIDE = [
   "After creating or editing hosted pages (`flamingo:pages`) — or before saving draft HTML — call `pages_preview` for a quick visual screenshot, or use the stateful `browser_*` tools (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_close`) to interactively test workflows via ARIA snapshots and element refs.",
