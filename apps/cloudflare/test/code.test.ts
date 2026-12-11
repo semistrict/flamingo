@@ -43,6 +43,7 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
     });
     await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId })).resolves.toEqual([
       expect.objectContaining({ name: "CALLER", kind: "caller" }),
+      expect.objectContaining({ name: "DB", kind: "database" }),
       { name: "VOTES", kind: "binding", description: "Votes in polls.", methods: ["cast", "tally"] },
     ]);
     const audit = await t.backend.databaseAuditLog(t.owner, { databaseId: t.databaseId, resourceType: "binding" });
@@ -53,7 +54,7 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
     });
   });
 
-  it("gives code only the caller and the stored bindings: data and outside APIs only through bindings", async () => {
+  it("gives code the caller, the database and the stored bindings: outside APIs only through bindings", async () => {
     const t = await setup("execute");
     await t.backend.recordsMutate(t.owner, {
       databaseId: t.databaseId,
@@ -83,11 +84,11 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
         let blocked;
         try { await fetch("https://example.com/"); } catch (err) { blocked = err.message; }
         console.log("open", open);
-        return { open, blocked, keys: Object.keys(env).sort(), db: typeof env.DB, me: env.CALLER.name };
+        return { open, blocked, keys: Object.keys(env).sort(), me: env.CALLER.name };
       }`,
     });
     expect(res).toEqual({
-      result: { open: 1, blocked: expect.stringContaining("no network"), keys: ["CALLER", "REPORTS"], db: "undefined", me: "Owner" },
+      result: { open: 1, blocked: expect.stringContaining("no network"), keys: ["CALLER", "DB", "REPORTS"], me: "Owner" },
       logs: [{ level: "info", message: "open 1" }],
     });
     expect((await t.readDoc("reports/r1"))!.data).toEqual({ open: 1 });
@@ -104,6 +105,51 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
       ["code_execute", "warn"],
       ["code_execute", "info"],
     ]);
+  });
+
+  it("gives code env.DB as its caller, the same capability a page's env.DB is: Security Rules apply, flamingo: is read-only", async () => {
+    const t = await setup("caller-db");
+    await t.dbStub.rulesApply(t.owner, {
+      rules: `
+match /notes/{note} {
+  allow read, write: if request.auth != null;
+}
+match /secrets/{secret} {
+  allow read, write: if false;
+}
+`,
+    });
+    await t.dbStub.createRecord(t.owner, "secrets", { text: "hidden" }, { id: "s1" });
+    const res = await t.backend.codeExecute(t.member, {
+      databaseId: t.databaseId,
+      code: `export default async function (env) {
+        const created = await env.DB.create("notes", { text: "hi" }, { id: "n1" });
+        await env.DB.update(created.path, { text: "hello" });
+        const { records } = await env.DB.query({ collection: "notes" });
+        const secret = await env.DB.get("secrets/s1").then(() => "read", (err) => [err.name, err.code]);
+        const page = await env.DB.create("flamingo:pages", { html: "x" }).then(() => "wrote", (err) => err.code);
+        return { texts: records.map((r) => r.data.text), secret, page };
+      }`,
+    });
+    expect(res.result).toEqual({ texts: ["hello"], secret: ["FlamingoError", "RULE_DENIED"], page: "FORBIDDEN_SCOPE" });
+    // Written as the member, as anything they write directly.
+    expect((await t.readDoc("notes/n1"))!.createdBy).toMatchObject({ actorId: t.member.uid, actorType: "user" });
+
+    // A Flamingo error code lets through comes back unchanged.
+    expect(
+      await failure(t.backend.codeExecute(t.member, { databaseId: t.databaseId, code: `export default (env) => env.DB.get("secrets/s1")` })),
+    ).toMatchObject({ code: "RULE_DENIED" });
+    // A read-only credential cannot write through it, and an owner cannot write flamingo: either.
+    expect(
+      await failure(t.backend.codeExecute(t.reader, { databaseId: t.databaseId, code: `export default (env) => env.DB.create("notes", { text: "no" })` })),
+    ).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    expect(
+      await failure(t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: `export default (env) => env.DB.delete("flamingo:bindings/X")` })),
+    ).toMatchObject({ code: "FORBIDDEN_SCOPE", message: expect.stringContaining("cannot write to 'flamingo:bindings/X'") });
+    // The owner reads what rules keep from members (owners bypass rules, as on a page).
+    await expect(
+      t.backend.codeExecute(t.owner, { databaseId: t.databaseId, code: `export default async (env) => (await env.DB.get("secrets/s1")).data.text` }),
+    ).resolves.toMatchObject({ result: "hidden" });
   });
 
   it("puts the bindings a caller may use in env; bindings are trusted server code that Security Rules never judge", async () => {
@@ -131,7 +177,7 @@ match /polls/{poll} {
     expect(await failure(t.dbStub.updateRecord(t.member, "polls/p1", { votes: 100 }))).toMatchObject({ code: "RULE_DENIED" });
     expect(await failure(t.dbStub.getRecord(t.member, "polls/p1"))).toMatchObject({ code: "RULE_DENIED" });
     // …and see only the bindings `allow invoke` admits them to…
-    await expect(t.backend.codeDescribe(t.member, { databaseId: t.databaseId })).resolves.toMatchObject([{ name: "CALLER" }, { name: "VOTES" }]);
+    await expect(t.backend.codeDescribe(t.member, { databaseId: t.databaseId })).resolves.toMatchObject([{ name: "CALLER" }, { name: "DB" }, { name: "VOTES" }]);
     // …but vote through the binding, which decides for itself what its caller may do (once each).
     // Code reaches the instance's public methods only, never its this.env.
     const res = await t.backend.codeExecute(t.member, {
@@ -292,7 +338,7 @@ export default class Greeter {
     ).not.toHaveProperty("typeWarnings");
     await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "DB" })).resolves.toMatchObject({
       types: ENV_TYPES,
-      description: expect.stringContaining("Only inside stored bindings"),
+      description: expect.stringContaining("Security Rules decide"),
     });
     await expect(t.backend.codeDescribe(t.owner, { databaseId: t.databaseId, name: "GREETER" })).resolves.toEqual({
       name: "GREETER",

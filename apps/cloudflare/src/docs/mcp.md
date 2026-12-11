@@ -86,7 +86,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 ### 5. Code & Stored Bindings
 | Tool | Purpose |
 | :--- | :--- |
-| `code_execute` | Run JavaScript (`export default async function (env) { ... }`) against the database as yourself, in a fresh isolate. Its `env` holds `CALLER` and the database's [stored bindings](/docs/code) as `env.NAME`, the only way it reaches data: many binding calls in one step |
+| `code_execute` | Run JavaScript (`export default async function (env) { ... }`) against the database as yourself, in a fresh isolate. Its `env` is a page's: `CALLER`, `DB` (the database as you, Security Rules enforced) and the database's [stored bindings](/docs/code) as `env.NAME`: many reads, writes and binding calls in one step |
 | `code_describe` | What `env` holds for you, or one entry's TypeScript declarations (and a binding's source when you may read it). Call it before writing code |
 | `bindings_manage` | `list` / `get` (`data:read`), `install` / `remove` (`db:manage`) the database's stored bindings (`flamingo:bindings`) |
 

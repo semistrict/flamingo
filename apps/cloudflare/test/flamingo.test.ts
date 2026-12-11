@@ -1771,12 +1771,12 @@ match /channels/{channelId}/threads/{threadId} {
       expect((await site().get(settings.path))!.data.apiKey).toEqual(marker);
       expect((await site().create("notes", { text: "from a page" })).data).toEqual({ text: "from a page" });
       await expect(site().create("flamingo:pages", { route: "/evil", body: "x" })).rejects.toThrow(
-        "Hosted pages cannot write to 'flamingo:pages'",
+        "Pages and code_execute code cannot write to 'flamingo:pages'",
       );
       await expect(site().update("flamingo:apis/example", { hosts: ["evil.com"] })).rejects.toThrow("FORBIDDEN_SCOPE");
       // Not in the site capability's type: a page could still try it over the bridge.
       const untypedSite = site() as unknown as { admin(): Promise<unknown> };
-      await expect(untypedSite.admin()).rejects.toThrow("Hosted pages cannot administer their database");
+      await expect(untypedSite.admin()).rejects.toThrow("Pages and code_execute code cannot administer their database");
       const anonUpload = await SELF.fetch(`${base}/assets/upload?filename=a.txt`, { method: "POST", body: "hi" });
       expect(anonUpload.status).toBe(401);
       // References made before that rule (or restored) are never followed into built-in documents.

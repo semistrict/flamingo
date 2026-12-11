@@ -2,14 +2,17 @@ import { doNames, type QueryResponse, type RecordEnvelope } from "@flamingo/prot
 import { CodeRunner, type CodeEnvGrant, type StoredBinding } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { absolutizeAssetUrls } from "../asset-urls.ts";
+import { SiteDatabaseCapability } from "../rpc-gateway.ts";
 import { callInstalledApi } from "../sites/apis.ts";
 import { watchDatabase } from "./watch.ts";
 import { WorkerLoaderCodeRuntime } from "./worker-loader-runtime.ts";
 
 /**
  * The code runner of one database: code and stored bindings run in Worker Loader isolates.
- * Bindings reach the database through its `DatabaseDO` (with their `bindingId` on the caller's
- * auth: trusted server access, no Security Rules) and outside APIs through `flamingo:apis`.
+ * `code_execute` code's `env.DB` is a page's (`SiteDatabaseCapability`, as the caller, Security
+ * Rules enforced). Bindings reach the database through its `DatabaseDO` (with their `bindingId` on
+ * the caller's auth: trusted server access, no Security Rules) and outside APIs through
+ * `flamingo:apis`.
  */
 export function databaseCodeRunner(env: Env, origin: string | undefined, scope: { orgId: string; databaseId: string }): CodeRunner {
   const db = env.DATABASE_DO.getByName(doNames.database(scope.orgId, scope.databaseId));
@@ -27,6 +30,7 @@ export function databaseCodeRunner(env: Env, origin: string | undefined, scope: 
       // The live query engine expands asset URLs itself, for the origin the socket is opened on.
       watch: (query, onChange) => watchDatabase(db, origin ?? INTERNAL_ORIGIN, auth, query, onChange),
     }),
+    callerDatabase: (current) => new SiteDatabaseCapability(env, current(), scope.databaseId, origin, current),
     fetch: (auth, request) => callInstalledApi(env, auth, scope, request),
     record: (auth, run) => db.recordCodeRun(auth, run),
   });

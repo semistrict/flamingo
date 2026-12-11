@@ -346,23 +346,36 @@ export class DatabaseCapability extends RpcTarget implements DatabaseRpcApi {
 }
 
 /**
- * A hosted page's view of its database, acting as the page's viewer: the data plane only.
- * No admin capability, and no writes to the reserved `flamingo:` collections (a page must not
- * rewrite itself or install outside APIs, even when its viewer is the database owner).
+ * Who holds a capability now, asked on every call: it throws once they no longer may use it.
+ */
+export type CurrentAuth = () => AuthContext | Promise<AuthContext>;
+
+/**
+ * A hosted page's view of its database, acting as the page's viewer, and `code_execute` code's
+ * `env.DB`, acting as its caller: the same data plane for both. No admin capability, and no
+ * writes to the reserved `flamingo:` collections (a page must not rewrite itself or install
+ * outside APIs, even when its viewer is the database owner). Security Rules apply as they do to
+ * any direct access.
  */
 export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpcApi {
   readonly #env: Env;
   readonly #auth: AuthContext;
+  readonly #current: CurrentAuth;
   readonly #databaseId: string;
   readonly #origin?: string;
   readonly #db: DatabaseCapability;
   /** `env` for the page's connection, as its viewer: its bindings live as long as this capability. */
   readonly #code: ConnectionEnv;
 
-  constructor(env: Env, auth: AuthContext, databaseId: string, origin?: string) {
+  /**
+   * As `auth`, rechecked with `current` on every call: by default, a page viewer's sign-in
+   * ({@link pageViewer}).
+   */
+  constructor(env: Env, auth: AuthContext, databaseId: string, origin?: string, current: CurrentAuth = pageViewer(env, auth, databaseId)) {
     super();
     this.#env = env;
     this.#auth = auth;
+    this.#current = current;
     this.#databaseId = databaseId;
     this.#origin = origin;
     this.#db = new DatabaseCapability(env, auth, databaseId, origin);
@@ -381,14 +394,10 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
   }
 
   async #liveDb(): Promise<{ db: DatabaseCapability; auth: AuthContext }> {
-    if (this.#auth.expiresAt == null && !this.#auth.roleSimulation) {
-      return { db: this.#db, auth: this.#auth };
-    }
-    const fresh = await currentSiteAuth(this.#env, this.#auth, this.#databaseId);
-    const effective = this.#auth.enforceRules ? { ...fresh, enforceRules: true } : fresh;
+    const auth = await this.#current();
     return {
-      db: new DatabaseCapability(this.#env, effective, this.#databaseId, this.#origin),
-      auth: effective,
+      db: auth === this.#auth ? this.#db : new DatabaseCapability(this.#env, auth, this.#databaseId, this.#origin),
+      auth,
     };
   }
 
@@ -535,23 +544,35 @@ export class SiteDatabaseCapability extends RpcTarget implements SiteDatabaseRpc
     return rpcGuard(async () => {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
-        "Hosted pages cannot administer their database (rules, roles, checkpoints); use MCP or the Inspector.",
+        "Pages and code_execute code cannot administer their database (rules, roles, checkpoints); use MCP or the Inspector.",
       );
     });
   }
+}
+
+/**
+ * Who a page's viewer is now: as they signed in, or, when their sign-in can lapse (it expires, or
+ * simulates roles), checked again on each call (still a member, still granted the database).
+ */
+function pageViewer(env: Env, auth: AuthContext, databaseId: string): CurrentAuth {
+  if (auth.expiresAt == null && !auth.roleSimulation) return () => auth;
+  return async () => {
+    const fresh = await currentSiteAuth(env, auth, databaseId);
+    return auth.enforceRules ? { ...fresh, enforceRules: true } : fresh;
+  };
 }
 
 function assertSiteWritable(path: string): void {
   if (isReservedPath(path)) {
     throw new FlamingoError(
       "FORBIDDEN_SCOPE",
-      `Hosted pages cannot write to '${path}': the flamingo: collections are managed by database owners (MCP, Inspector).`,
+      `Pages and code_execute code cannot write to '${path}': the flamingo: collections are managed by database owners (MCP tools, Inspector).`,
     );
   }
   if (isExtensionPath(path)) {
     throw new FlamingoError(
       "FORBIDDEN_SCOPE",
-      `Hosted pages cannot write to '${path}': extension namespaces (ext:*) are isolated from page scripts.`,
+      `Pages and code_execute code cannot write to '${path}': extension namespaces (ext:*) are isolated from them.`,
     );
   }
 }

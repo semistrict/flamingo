@@ -110,7 +110,7 @@ export const DOCS = [
     title: "Code & Stored Bindings (code_execute)",
     section: "Core Building Blocks",
     description:
-      "Run TypeScript against a database with code_execute through its stored bindings (flamingo:bindings): live env.NAME objects, trusted server code, that are code's only way to data, and that pages and apps use through db.env().",
+      "Run TypeScript against a database with code_execute, with a page's env: env.DB as you under Security Rules, and its stored bindings (flamingo:bindings), live env.NAME objects of trusted server code that pages and apps use through db.env() too.",
   },
   {
     slug: "data-model",

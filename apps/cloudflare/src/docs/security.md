@@ -7,7 +7,7 @@ How Flamingo decides who can do what, from sign-in to the last byte stored. Ever
 1. **Nobody outside the organization gets in.** An unauthenticated caller, or one signed in to another organization, is turned away before any rule runs. No rule can open a database to the public.
 2. **Direct access is judged by Security Rules.** Every get, list, query, write, live-query event and page request is checked, unless the caller is an owner, admin or service principal.
 3. **Bindings are trusted server code.** `allow invoke` decides who may use a binding. Inside it, `this.env.DB` ignores rules, and the binding decides from `this.env.CALLER` what its caller may do.
-4. **Agent code gets bindings and nothing else.** `code_execute` runs in an isolate with no database handle and no network, so everything it does goes through a binding.
+4. **Agent code is a caller like a page.** `code_execute` gets what a page gets: `env.DB` as the caller, judged by Security Rules, and the bindings `allow invoke` admits. It has no network of its own.
 
 ## Two Ways to Reach Data
 
@@ -15,16 +15,11 @@ Callers reach a database's data either directly, through Security Rules, or thro
 
 ```mermaid
 flowchart TB
-  subgraph outside["Outside: signed-in callers"]
-    direction LR
-    code["Agent code (code_execute)<br/>no env.DB, no network"]
-    direct["Pages, apps, MCP tools"]
-  end
+  direct["Signed-in callers<br/>pages, apps, agent code, MCP tools"]
   invoke{{"allow invoke"}}
   rules{{"Security Rules"}}
   binding["Binding instance<br/>trusted server code"]
   db[("Database")]
-  code -- "env.NAME" --> invoke
   direct -- "env.NAME" --> invoke
   direct -- "env.DB, records_*" --> rules
   invoke --> binding
@@ -32,10 +27,8 @@ flowchart TB
   rules --> db
 ```
 
-- **Direct access** is anything a caller does with its own credential: MCP's `records_*` tools, `@flamingo/client` queries and writes, a page's `env.DB`, realtime subscriptions. Security Rules check each request ([Permissions & Security Rules](auth-and-permissions.md)).
+- **Direct access** is anything a caller does with its own credential: MCP's `records_*` tools, `@flamingo/client` queries and writes, `env.DB` in a page or in agent code, realtime subscriptions. Security Rules check each request ([Permissions & Security Rules](auth-and-permissions.md)).
 - **Through a binding**, a caller calls a binding's methods (`env.TRACKER.issue("ENG-104").move("done")`). Rules decide only whether the caller may use the binding at all; what the binding then reads and writes is up to its code ([Code & Stored Bindings](code.md)).
-
-Agent code has only the second way. Pages, apps and MCP tools have both.
 
 ## Who Is Asking
 
@@ -75,7 +68,7 @@ A binding is a TypeScript class stored in `flamingo:bindings`. Agent code, pages
 - **Callers reach only public methods,** and everything on the prototype of the objects a binding returns. They never reach its fields, `#private` members, methods starting with `_`, or `this.env`.
 - **A binding's `fetch()` reaches only installed APIs** in `flamingo:apis`, with Flamingo adding the credential. Anything else fails.
 
-Lock a collection in rules, and bindings become the only way in, for every client, not just agent code:
+Lock a collection in rules, and bindings become the only way in, for every client:
 
 ```rules
 match /flamingo:bindings/POLLS {
@@ -96,7 +89,7 @@ Code from agents, owners, pages and extensions never runs in Flamingo's own Work
 
 | Code | Runs in | Can reach | Can't reach |
 | :--- | :--- | :--- | :--- |
-| Agent code (`code_execute`) | A fresh isolate per run, with no outbound network, a CPU limit and a 60 s deadline | `env.CALLER` and the bindings `allow invoke` admits | Data, the network, `env.DB` |
+| Agent code (`code_execute`) | A fresh isolate per run, with no outbound network, a CPU limit and a 60 s deadline | What a page reaches: its database as the caller (`env.DB`), and the bindings `allow invoke` admits | The network, writes to `flamingo:` collections, administration |
 | Binding | An isolate of its own: one instance per run, or per page or client connection | `this.env.DB` (no rules), other bindings, installed APIs (at most 50 calls per run) | Any other network |
 | Hosted page (`flamingo:pages`) | An opaque-origin sandboxed frame, never `allow-same-origin` | Its own database as the viewer, through the shell; the bindings `allow invoke` admits; installed APIs through `site.fetch()` | Cookies, the network, other databases, writes to `flamingo:` collections, administration |
 | Site extension | An opaque-origin sandbox of its own | Its own `ext:<id>/*` collections, plus the reads it declares | The page's DOM; its rules apply even to owners |

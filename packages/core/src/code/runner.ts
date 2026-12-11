@@ -35,6 +35,7 @@ import {
   type CodeRuntime,
   type CodeThrown,
   type DatabaseHost,
+  type EnvHost,
   type InspectedModule,
   type OpenBinding,
   type Watch,
@@ -98,6 +99,12 @@ export interface CodeEnvironment {
   prepareBinding(auth: AuthContext, name: string): Promise<StoredBinding>;
   /** The database as `auth`: with a `bindingId` (a binding's), no Security Rules apply. */
   database(auth: AuthContext): CodeDatabase;
+  /**
+   * `env.DB` of `code_execute` code: the capability a page's `env.DB` is, for whoever `current()`
+   * says on each call (it throws once the run ended): Security Rules enforced, no writes to the
+   * `flamingo:` collections.
+   */
+  callerDatabase(current: () => AuthContext): unknown;
   /** Call an installed outside API (`flamingo:apis`) for a binding. */
   fetch(auth: AuthContext, request: Request): Promise<Response>;
   /** Add a finished run to the database log (console output, failure). */
@@ -148,8 +155,8 @@ const BINDING_SCOPES = ["data:read", "data:write"];
 
 /**
  * Runs `code_execute` code and the stored bindings it uses, and holds the bindings of pages' and
- * clients' connections ({@link CodeRunner.connect}). Builds each `env` (the caller and the
- * bindings it may use), starts each binding's instance on first use (one per run or connection,
+ * clients' connections ({@link CodeRunner.connect}). Builds each `env` (the caller, the database
+ * as the caller and the bindings it may use), starts each binding's instance on first use (one per run or connection,
  * shared by everything in it, trusted to reach the database with no Security Rules), enforces
  * limits, stops everything once the run or connection ends, and logs. The calls made on bindings,
  * and on the objects they return, go straight to the binding's sandbox. Runtime-agnostic: the
@@ -168,7 +175,11 @@ export class CodeRunner {
     // Whoever calls is never a binding: only a run's own bindings are.
     const runAuth: AuthContext = { ...auth, bindingId: null };
     const session = new Session(this.#env, runAuth, caller, allBindings, RUN_LIMITS);
-    const host = new CodeRunHost(session, bindings);
+    const db = this.#env.callerDatabase(() => {
+      session.assertOpen();
+      return runAuth;
+    });
+    const host = new CodeRunHost(session, bindings, db);
     const started = Date.now();
     let outcome: CodeOutcome | null = null;
     try {
@@ -210,16 +221,15 @@ export class CodeRunner {
   }
 
   /**
-   * What `code_execute` code's `env` holds for `auth` (`CALLER` and the stored bindings), or one
-   * entry in full (TypeScript declarations included). `DB` is not in that `env`, only in bindings'
-   * (`this.env.DB`); describing it gives its declarations, for whoever writes bindings.
+   * What `code_execute` code's `env` holds for `auth` (`CALLER`, `DB` and the stored bindings), or
+   * one entry in full (TypeScript declarations included).
    */
   async describe(auth: AuthContext, name?: string): Promise<EnvEntryInfo[] | EnvEntryDescription> {
     const database: EnvEntryDescription = {
       name: DATABASE_BINDING_NAME,
       kind: "database",
       description:
-        "Only inside stored bindings (this.env.DB): the database with no Security Rules (bindings are trusted server code that decides what this.env.CALLER may do): get, query, create, update, delete and batch. code_execute code reaches data only through bindings.",
+        "The database as you, as a page's env.DB is: Security Rules decide what you may read and write (get, query, create, update, delete, batch), and the flamingo: collections are read-only. Inside a stored binding, this.env.DB has no Security Rules (bindings are trusted server code that decides what this.env.CALLER may do), and adds watch.",
     };
     const caller: EnvEntryDescription = {
       name: CALLER_BINDING_NAME,
@@ -229,7 +239,7 @@ export class CodeRunner {
     const bindings = await this.#env.listBindings(auth);
     if (name === undefined) {
       const entries = await Promise.all(bindings.map((b) => this.#bindingInfo(b)));
-      return [caller, ...entries];
+      return [caller, database, ...entries];
     }
     if (name === DATABASE_BINDING_NAME || name === CALLER_BINDING_NAME) {
       return { ...(name === DATABASE_BINDING_NAME ? database : caller), types: ENV_TYPES };
@@ -373,8 +383,8 @@ async function finish(env: CodeEnvironment, { name, auth, started, binding }: St
   await record(env, auth, { binding: name, ok: true, durationMs: Date.now() - started, ...logs });
 }
 
-/** The {@link CodeHost} of `code_execute` code: the caller, and the bindings it may use. */
-class CodeRunHost implements CodeHost {
+/** An {@link EnvHost} of a session: its caller, and the bindings in `env`. */
+class EnvRunHost implements EnvHost {
   readonly caller: CodeCaller;
   readonly bindings: readonly string[];
   protected readonly session: Session;
@@ -390,8 +400,18 @@ class CodeRunHost implements CodeHost {
   }
 }
 
+/** The {@link CodeHost} of `code_execute` code: the caller, the database as the caller, and the bindings it may use. */
+class CodeRunHost extends EnvRunHost implements CodeHost {
+  readonly db: unknown;
+
+  constructor(session: Session, bindings: readonly string[], db: unknown) {
+    super(session, bindings);
+    this.db = db;
+  }
+}
+
 /** The {@link BindingHost} of a binding instance: every binding, the database with no rules, and outside APIs. */
-class BindingRunHost extends CodeRunHost implements BindingHost {
+class BindingRunHost extends EnvRunHost implements BindingHost {
   readonly db: DatabaseHost;
   readonly #env: CodeEnvironment;
   readonly #auth: AuthContext;
@@ -410,7 +430,7 @@ class BindingRunHost extends CodeRunHost implements BindingHost {
   }
 }
 
-/** `env.DB`: validates what code passes; works only while its run (or connection) does. */
+/** A binding's `this.env.DB`: validates what code passes; works only while its run (or connection) does. */
 class DatabaseBinding implements DatabaseHost {
   readonly #db: CodeDatabase;
   readonly #session: Session;
