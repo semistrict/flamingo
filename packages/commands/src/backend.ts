@@ -231,6 +231,16 @@ export interface FlamingoBackend {
     auth: AuthContext,
     input: { databaseId: string; path: string; field: string; label?: string },
   ): Promise<unknown>;
+  /** Mint short-lived SSH2 `rsync` / `scp` commands to sync a local directory with this database over inbound TCP. */
+  projectSyncCommand(
+    auth: AuthContext,
+    input: {
+      databaseId: string;
+      scope?: "project" | "pages";
+      mode?: "readwrite" | "readonly";
+      ttlSeconds?: number;
+    },
+  ): Promise<unknown>;
   pagesPreview(auth: AuthContext, input: PagePreviewInput): Promise<PagePreviewResult>;
   browserNavigate(auth: AuthContext, input: BrowserNavigateInput): Promise<BrowserSnapshotResult>;
   browserNavigateBack(auth: AuthContext, input: BrowserSessionInput): Promise<BrowserSnapshotResult>;

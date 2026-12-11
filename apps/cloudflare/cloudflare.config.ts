@@ -58,7 +58,11 @@ export default defineConfig((ctx) => {
         // reached at (`resolveAppOrigin`). Org bootstrap without Bouncer (`/_admin/bootstrap`) is for
         // Previews, local development and end-to-end tests only.
         ...(target === "production"
-          ? { PUBLIC_ORIGIN: bindings.text("https://flamingo.semistrict.com") }
+          ? {
+              PUBLIC_ORIGIN: bindings.text("https://flamingo.semistrict.com"),
+              SYNC_SSH_HOST: bindings.text("sync.flamingo.semistrict.com"),
+              SYNC_SSH_PORT: bindings.text("22"),
+            }
           : { PLATFORM_ADMIN_SECRET: bindings.secret() }),
         // An R2 bucket is shared by name: Previews keep their files out of production's bucket.
         ASSETS_BUCKET: bindings.r2({ name: target === "preview" ? "flamingo-assets-preview" : "flamingo-assets" }),

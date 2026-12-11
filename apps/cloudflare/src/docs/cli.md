@@ -72,7 +72,7 @@ flamingo docs --all                      # Dump every guide concatenated
 
 ## Database Project Format (`flamingo.jsonc`)
 
-You can version all developer- and agent-configured parts of a database as a portable, Git-friendly directory and sync it to any live database in one command:
+You can version all developer- and agent-configured parts of a database as a portable, Git-friendly directory and sync it to any live database in one command—either with `flamingo sync` / `flamingo pull`, or **without installing the CLI** by calling the `project_sync` MCP tool to get ready-to-run encrypted `rsync` and `scp -r` commands:
 
 ```text
 my-app/

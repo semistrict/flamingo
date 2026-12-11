@@ -11,4 +11,8 @@ if ! command -v pnpm >/dev/null 2>&1; then
   fi
 fi
 
+if [ "$(uname -s)" = "Linux" ] && ! command -v rsync >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+  sudo apt-get update -qq && sudo apt-get install -y -qq rsync
+fi
+
 pnpm install --frozen-lockfile

@@ -26,6 +26,7 @@ export const OVERRIDDEN_COMMANDS = new Set<FlamingoCommandName>([
 ]);
 
 const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
+  project: "Project Sync (flamingo.jsonc)",
   records: "Records",
   rules: "Security Rules & Indexes",
   assets: "Assets",

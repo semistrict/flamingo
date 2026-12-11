@@ -1623,6 +1623,52 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
+    name: "project_sync",
+    title: "Get rsync / scp Sync Commands",
+    description: [
+      "Mint a short-lived encrypted SSH2 sync token and return ready-to-run `rsync` and `scp -r` commands to push or pull a local directory directly against this database over Cloudflare inbound TCP—no Flamingo CLI installation required.",
+      "Choose `scope: 'project'` (default: full layout `flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, `bindings/`, with pre-sync validation and automatic checkpoints) or `scope: 'pages'` (hosted site files in `./pages/` only).",
+      "Choose `mode: 'readwrite'` (default; requires `db:manage` + database owner) for push + pull commands, or `mode: 'readonly'` (`data:read`) for pull-only commands.",
+      "The returned commands pin the server's Ed25519 host key automatically (`BatchMode=yes`, no password prompt, no `~/.ssh/known_hosts` edits).",
+    ].join(" "),
+    requiredScopes: [["db:manage", "data:read"]],
+    authorize: async (_backend, auth, rawInput) => {
+      const mode = peekStringField(rawInput, "mode") ?? "readwrite";
+      if (mode === "readonly") {
+        assertScopes(auth, "project_sync", ["data:read"]);
+      } else {
+        assertScopes(auth, "project_sync", ["db:manage"]);
+      }
+    },
+    input: z.object({
+      databaseId,
+      scope: z
+        .enum(["project", "pages"])
+        .default("project")
+        .describe("Which files to sync: 'project' (full flamingo.jsonc layout) or 'pages' (flamingo:pages only)."),
+      mode: z
+        .enum(["readwrite", "readonly"])
+        .default("readwrite")
+        .describe("'readwrite' (push & pull, owner + db:manage) or 'readonly' (pull only, data:read)."),
+      ttlSeconds: z
+        .number()
+        .int()
+        .min(60)
+        .max(3600)
+        .default(900)
+        .describe("Token lifetime in seconds (60–3600, default 900)."),
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false },
+    run: (backend, auth, input) =>
+      backend.projectSyncCommand(auth, {
+        databaseId: input.databaseId,
+        scope: input.scope,
+        mode: input.mode,
+        ttlSeconds: input.ttlSeconds,
+      }),
+  }),
+
+  defineCommand({
     name: "docs_get",
     title: "Read Flamingo Docs",
     description:

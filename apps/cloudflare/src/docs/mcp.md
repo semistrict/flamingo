@@ -30,16 +30,16 @@ Tool `records_query` is `flamingo records query`; multi-action tools accept thei
 
 ## Progressive Scope Disclosure
 
-Agents only see the tools their token's scopes authorize — keeping agent context windows small (21 core tools + 26 `browser_*` preview tools) and enforcing least privilege:
+Agents only see the tools their token's scopes authorize — keeping agent context windows small (22 core tools + 26 `browser_*` preview tools) and enforcing least privilege:
 
 | Scope | Unlocks |
 | :--- | :--- |
 | `org:read` | `org_inspect` (`overview`, `theme`, `templates`, `audit_log`), `database_inspect`, `extensions_manage` (`list`) |
 | `billing:read` | `org_inspect` (`usage`) |
 | `org:manage` (organization admins) | `org_manage` (`set_theme`) |
-| `db:manage` | `database_manage`, `apis_manage` (`install`, `remove`, `request_secret`), `bindings_manage` (`install`, `remove`), `extensions_manage` (`install`, `remove`) |
+| `db:manage` | `database_manage`, `project_sync` (`mode: 'readwrite'`), `apis_manage` (`install`, `remove`, `request_secret`), `bindings_manage` (`install`, `remove`), `extensions_manage` (`install`, `remove`) |
 | `rules:read` / `rules:write` | `rules_inspect` / `rules_manage` |
-| `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `apis_manage` (`list`), `code_execute`, `code_describe`, `bindings_manage` (`list`, `get`), `extensions_manage` (`list`) |
+| `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `project_sync` (`mode: 'readonly'`), `apis_manage` (`list`), `code_execute`, `code_describe`, `bindings_manage` (`list`, `get`), `extensions_manage` (`list`) |
 | `data:write` | `records_mutate`, `apis_fetch`, `assets_write` (`edit`, with `assets:write`) |
 | `assets:write` | `assets_write` (`upload`; `edit` also requires `data:write`) |
 | `sessions:write` | `sessions_manage` |
@@ -47,7 +47,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 
 ---
 
-## Tool Catalog (21 Core Tools + 26 `browser_*` Preview Tools)
+## Tool Catalog (22 Core Tools + 26 `browser_*` Preview Tools)
 
 ### 1. Discover & Manage Organization and Databases
 | Tool | Purpose |
@@ -81,6 +81,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `apis_manage` | Manage [outside APIs](/docs/page-apis) in `flamingo:apis` and one-time secret links by `action`: `list` (`data:read`), `install` (`db:manage`), `remove` (`db:manage`), or `request_secret` (`db:manage` — one-time link for a person to type a secret so it never passes through you) |
 | `apis_fetch` | Call an installed outside API as yourself (Flamingo adds the credential), e.g. to verify an installation |
 | `extensions_manage` | `list` (`org:read` or `data:read`), `install`, or `remove` (`db:manage`) site extensions (`ext:<id>`) |
+| `project_sync` | Mint a short-lived encrypted SSH2 token and return ready-to-run `rsync` and `scp -r` commands to sync a local project directory (`flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, `bindings/`) or `pages/` directly over Cloudflare inbound TCP — no Flamingo CLI install required |
 
 ### 5. Code & Stored Bindings
 | Tool | Purpose |

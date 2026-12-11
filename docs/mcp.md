@@ -48,6 +48,7 @@ Flamingo avoids 1:1 REST wrapping. It exposes **21 cohesive, resource-oriented t
 | `apis_manage` | `destructive: true, idempotent` | Manage outside APIs in `flamingo:apis` and one-time secret links by `action`: `list` (`data:read`), `install` (`db:manage`), `remove` (`db:manage`), or `request_secret` (`db:manage` — one-time 1-hour link for a person to enter a `$secret`). |
 | `apis_fetch` | `openWorld` | Send an HTTP request to an installed outside API as yourself (Flamingo attaches the credential). `data:write`. |
 | `extensions_manage` | `idempotent` | Manage site extensions (`ext:<id>`) by `action`: `list` (`org:read` or `data:read`), `install` (`db:manage`; org admin for `scope: 'org'`), or `remove` (`db:manage`). |
+| `project_sync` | `readOnly` | Mint a short-lived encrypted SSH2 sync token and return ready-to-run `rsync` and `scp -r` commands to sync a local directory (`project` or `pages` scope) directly against this database over Cloudflare inbound TCP—no CLI install required (`db:manage` + owner for `readwrite`, `data:read` for `readonly`). |
 | `docs_get` | `readOnly` | Fetch any Flamingo agent Markdown doc by slug directly over MCP when offline from `/llms.txt`. |
 
 ### 5. Code & Stored Bindings (`flamingo:bindings`)

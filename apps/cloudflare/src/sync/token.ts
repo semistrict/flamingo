@@ -1,0 +1,248 @@
+import { deriveSshHostKey } from "@flamingo/core";
+import { FlamingoError, normalizeScopes, type AuthContext, type PrincipalType } from "@flamingo/protocol";
+import type { Env } from "../env.ts";
+import { sealJson, unsealJson } from "../sealed.ts";
+
+/** Default lifetime of a minted SSH/rsync/scp sync token (15 minutes). */
+export const DEFAULT_SYNC_TOKEN_TTL_SECONDS = 900;
+export const MIN_SYNC_TOKEN_TTL_SECONDS = 60;
+export const MAX_SYNC_TOKEN_TTL_SECONDS = 3600;
+
+export type SyncScope = "project" | "pages";
+export type SyncMode = "readwrite" | "readonly";
+
+const TOKEN_PREFIX = "fls1_";
+
+interface SyncTokenPayload {
+  v: 1;
+  org: string;
+  db: string;
+  uid: string | null;
+  pt: PrincipalType;
+  iss: string | null;
+  mid?: string;
+  r: string[];
+  dr: string[];
+  sc: string[];
+  s: SyncScope;
+  m: SyncMode;
+  exp: number;
+  aa?: { id: string; name: string; handle: string; kind: "coding" | "runtime" };
+  dn?: string;
+}
+
+export interface VerifiedSyncToken {
+  databaseId: string;
+  scope: SyncScope;
+  mode: SyncMode;
+  expiresAt: number;
+  auth: AuthContext;
+}
+
+export interface SyncCommandEndpoints {
+  host: string;
+  port: number;
+  hostKey: string;
+  hostKeyFingerprint: string;
+}
+
+export interface MintedSyncSession {
+  databaseId: string;
+  scope: SyncScope;
+  mode: SyncMode;
+  expiresAt: string;
+  host: string;
+  port: number;
+  remotePath: string;
+  hostKey: string;
+  hostKeyFingerprint: string;
+  commands: {
+    rsyncPull: string;
+    scpPull: string;
+    rsyncPush?: string;
+    rsyncPushPrune?: string;
+    rsyncDryRun?: string;
+    scpPush?: string;
+  };
+  hint: string;
+}
+
+/** Resolve the deployment's SSH sync endpoint and deterministic Ed25519 host key. */
+export async function resolveSyncEndpoint(env: Env, origin: string): Promise<SyncCommandEndpoints> {
+  if (!env.SESSION_SECRET) {
+    throw new FlamingoError("INTERNAL_ERROR", "SESSION_SECRET is not configured.", {
+      retryable: false,
+      hint: "Configure SESSION_SECRET before minting sync commands.",
+    });
+  }
+  const hostKey = await deriveSshHostKey(env.SESSION_SECRET);
+  let host = env.SYNC_SSH_HOST?.trim();
+  if (!host) {
+    try {
+      const parsed = new URL(env.PUBLIC_ORIGIN || origin);
+      host = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost"
+        ? parsed.hostname
+        : `sync.${parsed.hostname}`;
+    } catch {
+      host = "127.0.0.1";
+    }
+  }
+  const parsedPort = env.SYNC_SSH_PORT ? Number(env.SYNC_SSH_PORT) : 22;
+  const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 22;
+  return {
+    host,
+    port,
+    hostKey: hostKey.authorizedKey,
+    hostKeyFingerprint: hostKey.fingerprint,
+  };
+}
+
+/** Mint a short-lived AES-256-GCM sealed sync token bound to the caller's identity and database. */
+export async function mintSyncToken(
+  env: Env,
+  auth: AuthContext,
+  options: {
+    databaseId: string;
+    scope: SyncScope;
+    mode: SyncMode;
+    ttlSeconds?: number;
+  },
+): Promise<{ token: string; expiresAt: number }> {
+  const ttl = Math.max(
+    MIN_SYNC_TOKEN_TTL_SECONDS,
+    Math.min(MAX_SYNC_TOKEN_TTL_SECONDS, options.ttlSeconds ?? DEFAULT_SYNC_TOKEN_TTL_SECONDS),
+  );
+  const expiresAt = Date.now() + ttl * 1000;
+  const payload: SyncTokenPayload = {
+    v: 1,
+    org: auth.orgId,
+    db: options.databaseId,
+    uid: auth.uid,
+    pt: auth.principalType,
+    iss: auth.issuer,
+    ...(auth.member?.id ? { mid: auth.member.id } : {}),
+    r: [...(auth.member?.roles ?? [])],
+    dr: [...(auth.dbRoles ?? [])],
+    sc: normalizeScopes(auth.scopes),
+    s: options.scope,
+    m: options.mode,
+    exp: expiresAt,
+    ...(auth.actorAgent
+      ? {
+          aa: {
+            id: auth.actorAgent.id,
+            name: auth.actorAgent.name,
+            handle: auth.actorAgent.handle,
+            kind: auth.actorAgent.kind,
+          },
+        }
+      : {}),
+    ...(typeof auth.claims?.name === "string" ? { dn: auth.claims.name } : {}),
+  };
+  const sealed = await sealJson(env, "sync-token", payload);
+  return { token: `${TOKEN_PREFIX}${sealed}`, expiresAt };
+}
+
+/** Verify and decode a sealed sync token carried as the SSH username. */
+export async function readSyncToken(env: Env, username: string): Promise<VerifiedSyncToken | null> {
+  if (!username.startsWith(TOKEN_PREFIX)) return null;
+  const payload = await unsealJson<SyncTokenPayload>(env, "sync-token", username.slice(TOKEN_PREFIX.length));
+  if (!payload || payload.v !== 1) return null;
+  if (typeof payload.exp !== "number" || Date.now() > payload.exp) return null;
+  if (!payload.org || !payload.db) return null;
+
+  const auth: AuthContext = {
+    orgId: payload.org,
+    uid: payload.uid,
+    principalType: payload.pt,
+    issuer: payload.iss,
+    scopes: normalizeScopes(payload.sc),
+    dbRoles: [...(payload.dr ?? [])],
+    agent: null,
+    session: null,
+    claims: {
+      ...(payload.dn ? { name: payload.dn } : {}),
+      flamingo: {
+        org_id: payload.org,
+        org_member: true,
+        principal_type: payload.pt,
+        roles: payload.r,
+      },
+    },
+    member: {
+      id: payload.mid ?? `mem_${payload.org}:${payload.uid ?? "sync"}`,
+      roles: payload.r,
+      dbGrants: [payload.db],
+    },
+    ...(payload.aa ? { actorAgent: payload.aa } : {}),
+    expiresAt: payload.exp,
+  };
+
+  return {
+    databaseId: payload.db,
+    scope: payload.s,
+    mode: payload.m,
+    expiresAt: payload.exp,
+    auth,
+  };
+}
+
+/** Format copy-pasteable `rsync` and `scp` commands pinned to the Worker's Ed25519 host key. */
+export function buildSyncCommands(params: {
+  endpoint: SyncCommandEndpoints;
+  token: string;
+  scope: SyncScope;
+  mode: SyncMode;
+  databaseId: string;
+  expiresAt: number;
+}): MintedSyncSession {
+  const { endpoint, token, scope, mode, databaseId, expiresAt } = params;
+  const { host, port, hostKey, hostKeyFingerprint } = endpoint;
+  const remotePath = scope === "pages" ? "/pages/" : "/";
+  const localDir = scope === "pages" ? "./pages/" : "./";
+  const hostPattern = port === 22 ? host : `[${host}]:${port}`;
+  const knownHostsOpt = `KnownHostsCommand=/usr/bin/env echo ${hostPattern} ${hostKey}`;
+  const sshPortFlag = port === 22 ? "" : `-p ${port} `;
+  const scpPortFlag = port === 22 ? "" : `-P ${port} `;
+
+  const sshTransport = `ssh ${sshPortFlag}-o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o '${knownHostsOpt}'`;
+  const scpOpts = `${scpPortFlag}-o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o '${knownHostsOpt}'`;
+  const excludes = "--exclude='.git' --exclude='node_modules' --exclude='.DS_Store' --exclude='.flamingo.json'";
+  const remote = `${token}@${host}:${remotePath}`;
+
+  const rsyncPull = `rsync -av -e "${sshTransport}" ${remote} ${localDir}`;
+  const scpPull = `scp -r ${scpOpts} ${remote} ${localDir}`;
+
+  const commands: MintedSyncSession["commands"] = {
+    rsyncPull,
+    scpPull,
+    ...(mode === "readwrite"
+      ? {
+          rsyncPush: `rsync -av ${excludes} -e "${sshTransport}" ${localDir} ${remote}`,
+          rsyncPushPrune: `rsync -av --delete ${excludes} -e "${sshTransport}" ${localDir} ${remote}`,
+          rsyncDryRun: `rsync -avn ${excludes} -e "${sshTransport}" ${localDir} ${remote}`,
+          scpPush:
+            scope === "pages"
+              ? `scp -r ${scpOpts} ./pages/. ${token}@${host}:/pages/`
+              : `scp -r ${scpOpts} flamingo.jsonc flamingo.rules pages apis bindings ${token}@${host}:/`,
+        }
+      : {}),
+  };
+
+  return {
+    databaseId,
+    scope,
+    mode,
+    expiresAt: new Date(expiresAt).toISOString(),
+    host,
+    port,
+    remotePath,
+    hostKey,
+    hostKeyFingerprint,
+    commands,
+    hint:
+      scope === "pages"
+        ? "Syncs hosted site files under ./pages/ directly with flamingo:pages (no Flamingo CLI install required; omit -z on rsync)."
+        : "Syncs full Flamingo project layout (flamingo.jsonc, flamingo.rules, pages/, apis/, bindings/) directly over encrypted SSH2 with pre-sync validation and automatic checkpoints (no Flamingo CLI install required; omit -z on rsync).",
+  };
+}

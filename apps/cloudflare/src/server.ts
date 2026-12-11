@@ -1,5 +1,6 @@
 import startHandler from "@tanstack/react-start/server-entry";
 import { withDurableObjects, type WorkerBindings } from "./env.ts";
+import { handleInboundSyncSocket } from "./sync/handler.ts";
 import { handleWorkerApiRequest } from "./worker-api.ts";
 
 export { OrgDO } from "./dos/org-do.ts";
@@ -15,5 +16,8 @@ export default {
     }
     // Server functions get the Worker's `Env` from `serverFnEnv()` (`server/env.server.ts`).
     return await startHandler.fetch(request);
+  },
+  async connect(socket: Socket, bindings: WorkerBindings, ctx: ExecutionContext): Promise<void> {
+    await handleInboundSyncSocket(socket, withDurableObjects(bindings, ctx.exports), ctx);
   },
 } satisfies ExportedHandler<WorkerBindings>;
