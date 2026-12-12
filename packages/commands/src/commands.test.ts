@@ -7,12 +7,32 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(60);
+    expect(names).toHaveLength(63);
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
       expect(command.name).toMatch(/^[a-z]+_[a-z_]+$/);
       expect(z.toJSONSchema(command.input, { io: "input" })).toMatchObject({ type: "object" });
     }
+  });
+
+  it("pins custom OAuth destinations and requires the reviewed version of each grant", () => {
+    const schema = commandNamed("connections_manage").input;
+    const name = "files";
+    const registration = {
+      kind: "oauth2", host: "files.example.org", clientId: "client",
+      authorizeUrl: "https://files.example.org/authorize", tokenUrl: "https://files.example.org/token",
+    };
+    const valid = (extra: object) => schema.safeParse({ name, action: "create", registration: { ...registration, ...extra } }).success;
+    expect(valid({})).toBe(true);
+    expect(valid({ userInfoUrl: "https://other.example.org/me" })).toBe(false);
+    expect(valid({ tokenUrl: "https://other.example.org/token" })).toBe(false);
+    expect(valid({ authorizeUrl: "http://files.example.org/login" })).toBe(false);
+    expect(valid({ preset: "google" })).toBe(false);
+    const grant = { name, action: "grant", api: "list", databaseId: "db_files", revision: "r" };
+    expect(schema.safeParse(grant).success).toBe(false);
+    expect(schema.safeParse({ ...grant, generation: "g" }).success).toBe(true);
+    expect(schema.safeParse({ ...grant, generation: "g", secret: "unrelated" }).success).toBe(false);
+    expect(isCommandPermitted(testAuth(["*"]), commandNamed("connections_manage"))).toBe(false);
   });
 
   it("keeps org guidelines scoped and returns general styling guidance when the theme is unavailable", async () => {

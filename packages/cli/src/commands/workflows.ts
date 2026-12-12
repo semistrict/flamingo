@@ -125,6 +125,7 @@ const loginCommand: CliCommand = {
   description:
     "Discovers the server's authorization server from its MCP endpoint, registers the CLI as an OAuth client, and has you approve in your browser (authorization code + PKCE). Pass --temporary to provision an instant temporary workspace via Proof-of-Work without a browser and receive a single-use Claim URL for a human to take permanent ownership later.",
   options: {
+    connections: { type: "boolean", description: "Also request permission to manage API connections" },
     temporary: {
       type: "boolean",
       description: "Provision an instant temporary workspace without a browser (solves a PoW challenge and prints a Claim URL)",
@@ -141,6 +142,7 @@ const loginCommand: CliCommand = {
   },
   async run(ctx, { options }) {
     if (options.temporary === true) {
+      if (options.connections) throw new Error("Connection management requires a permanent user login.");
       const existing = await ctx.store.get(ctx.mcpUrl);
       if ((ctx.token || existing.tokens) && options.force !== true) {
         throw new FlamingoError(
@@ -189,6 +191,7 @@ const loginCommand: CliCommand = {
     }
 
     await login({
+      connections: options.connections === true,
       mcpUrl: ctx.mcpUrl,
       store: ctx.store,
       showAuthorizationUrl: (url) => {

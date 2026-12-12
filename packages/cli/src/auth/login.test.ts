@@ -147,6 +147,18 @@ describe("flamingo login", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it("only requests connection management on opt-in, including on re-login", async () => {
+    const store = new CredentialStore(dir);
+    for (const connections of [false, true, false]) {
+      let scopes: string[] = [];
+      await login({ mcpUrl: fake.mcpUrl, store, connections, showAuthorizationUrl(url) {
+        scopes = url.searchParams.get("scope")!.split(" ");
+        approveInBrowser(url);
+      } });
+      expect(scopes.includes("connections:manage")).toBe(connections);
+    }
+  });
+
   it("registers, authorizes with PKCE through a loopback redirect, and stores the tokens privately", async () => {
     const store = new CredentialStore(dir);
     await login({ mcpUrl: fake.mcpUrl, store, showAuthorizationUrl: approveInBrowser });

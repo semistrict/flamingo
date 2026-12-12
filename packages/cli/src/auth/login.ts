@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { BouncerError, createTemporaryAccount, DEFAULT_BOUNCER_ISSUER } from "@bouncer/client/device";
 import { auth } from "@modelcontextprotocol/client";
-import { FlamingoError } from "@flamingo/protocol";
+import { FlamingoError, FLAMINGO_MCP_SCOPES, FLAMINGO_ADMIN_SCOPES } from "@flamingo/protocol";
 import type { CredentialStore, TemporaryAccountMetadata } from "./credential-store.ts";
 import { CliOAuthProvider, registeredRedirectUrl } from "./oauth-provider.ts";
 
@@ -73,6 +73,7 @@ export function openBrowser(url: string): void {
 }
 
 export interface LoginOptions {
+  connections?: boolean;
   /** The server's MCP endpoint (the protected resource). */
   mcpUrl: string;
   store: CredentialStore;
@@ -85,20 +86,23 @@ export interface LoginOptions {
  * the MCP endpoint's protected resource metadata, register the CLI as a client if needed, have
  * the user approve in their browser, and store the tokens.
  */
-export async function login({ mcpUrl, store, showAuthorizationUrl }: LoginOptions): Promise<void> {
+export async function login({ mcpUrl, store, showAuthorizationUrl, connections }: LoginOptions): Promise<void> {
   const stored = await store.get(mcpUrl);
   const registered = registeredRedirectUrl(stored.client);
   const callback = await startLoopbackCallback(registered ? Number(new URL(registered).port) : undefined);
   try {
-    // A registration is bound to its redirect URI: register again when the port changed.
-    if (registered !== callback.redirectUrl) await store.update(mcpUrl, () => ({}));
+    // Re-register if the callback port or explicitly delegated scopes changed.
+    const hadManagement = stored.client && "scope" in stored.client && stored.client.scope?.split(" ").includes("connections:manage");
+    if (registered !== callback.redirectUrl || Boolean(hadManagement) !== Boolean(connections)) await store.update(mcpUrl, () => ({}));
     else await store.update(mcpUrl, ({ client }) => ({ client }));
 
     const provider = await CliOAuthProvider.load(store, mcpUrl, {
       redirectUrl: callback.redirectUrl,
       openAuthorizationUrl: showAuthorizationUrl,
     });
-    if ((await auth(provider, { serverUrl: mcpUrl })) === "AUTHORIZED") return;
+    const scope = ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES,
+      ...(connections ? ["connections:manage"] : [])].join(" ");
+    if ((await auth(provider, { serverUrl: mcpUrl, scope })) === "AUTHORIZED") return;
 
     const params = await callback.received;
     const error = params.get("error");
@@ -109,7 +113,7 @@ export async function login({ mcpUrl, store, showAuthorizationUrl }: LoginOption
     if (!code || params.get("state") !== provider.expectedState) {
       throw new FlamingoError("UNAUTHENTICATED", "Sign-in failed: the authorization response does not match this login.");
     }
-    await auth(provider, { serverUrl: mcpUrl, authorizationCode: code, iss: params.get("iss") ?? undefined });
+    await auth(provider, { serverUrl: mcpUrl, scope, authorizationCode: code, iss: params.get("iss") ?? undefined });
   } finally {
     callback.close();
   }

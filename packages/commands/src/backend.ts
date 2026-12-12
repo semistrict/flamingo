@@ -1,5 +1,6 @@
 import type {
   ActiveRulesBundle,
+  ConnectionChange,
   AgentSessionInfo,
   ViewEdit,
   ViewElement,
@@ -235,6 +236,9 @@ export interface FlamingoBackend {
   ): Promise<unknown>;
   usageReport(auth: AuthContext, input: { databaseId?: string }): Promise<UsageReport>;
   orgConnections(auth: AuthContext): Promise<{ url: string }>;
+  connectionsInspect(auth: AuthContext, section: "overview" | "members"): Promise<unknown>;
+  connectionsManage(auth: AuthContext, input: ConnectionChange): Promise<unknown>;
+  connectionsConnect(auth: AuthContext, input: { databaseId: string; api: string }): Promise<{ url: string }>;
   apisList(auth: AuthContext, input: { databaseId: string }): Promise<unknown>;
   apisInstall(auth: AuthContext, input: { databaseId: string; id: string; api: PageApi }): Promise<unknown>;
   apisRemove(auth: AuthContext, input: { databaseId: string; id: string }): Promise<unknown>;

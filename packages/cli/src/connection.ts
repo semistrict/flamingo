@@ -94,7 +94,7 @@ export async function connectFlamingo(
     if (!command || listed) return err;
     return new FlamingoError("FORBIDDEN_SCOPE", `This credential cannot run '${name}'.`, {
       details: { requiredScopes: command.requiredScopes },
-      hint: `Sign in with a credential granted ${describeScopes(command.requiredScopes)} (npx @semistrict/flamingo login).`,
+      hint: command.requiredScopes.includes("connections:manage") ? "Run flamingo login --connections with your own account." : `Sign in with a credential granted ${describeScopes(command.requiredScopes)} (npx @semistrict/flamingo login).`,
     });
   };
 

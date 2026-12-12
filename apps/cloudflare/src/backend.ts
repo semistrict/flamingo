@@ -36,6 +36,7 @@ import {
   listOrgExtensions,
   parseFeaturedExtensions,
 } from "./extensions.ts";
+import { connectLink, inspectConnections, manageConnection, managerUrl } from "./sites/connections.ts";
 import { API_OAUTH_CALLBACK_PATH, callInstalledApi } from "./sites/apis.ts";
 import { PreviewBrowserService } from "./sites/browser-session.ts";
 import { previewPage } from "./sites/preview.ts";
@@ -62,7 +63,13 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
 
   const backend: FlamingoBackend = {
     assertOrgAdmin: (auth, action) => assertOrgAdmin(env, auth, action),
-    orgConnections: async (auth) => ({ url: new URL(`/v1/orgs/${encodeURIComponent(auth.orgId)}/connections`, origin).href }),
+    orgConnections: async (auth) => ({
+      url: managerUrl(origin, auth).href, callbackUrl: new URL(API_OAUTH_CALLBACK_PATH, origin).href,
+      management: auth.scopes.includes("connections:manage") ? "connections_inspect" : "Sign in with flamingo login --connections or request connections:manage.",
+    }),
+    connectionsInspect: (auth, section) => inspectConnections(env, origin, auth, section),
+    connectionsManage: (auth, input) => manageConnection(env, origin, auth, input, source),
+    connectionsConnect: (auth, input) => connectLink(env, origin, auth, input),
     orgOverview: (auth) => orgStub(auth).getOverview(),
     orgAuditLog: (auth, input) => orgStub(auth).queryAuditLog(input),
     orgThemeGet: async (auth) => {

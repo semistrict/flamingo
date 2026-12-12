@@ -36,11 +36,12 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | :--- | :--- |
 | `org:read` | `org_inspect` (`overview`, `connections`, `theme`, `templates`, `audit_log`), `database_inspect`, `extensions_manage` (`list`) |
 | `billing:read` | `org_inspect` (`usage`) |
+| `connections:manage` (explicit user OAuth scope) | `connections_inspect`, `connections_manage` |
 | `org:manage` (organization admins) | `org_manage` (`set_theme`) |
 | `db:manage` | `database_manage`, `project_sync` (`mode: 'readwrite'`), `apis_manage` (`install`, `remove`, `request_secret`), `bindings_manage` (`install`, `remove`), `extensions_manage` (`install`, `remove`) |
 | `rules:read` / `rules:write` | `rules_inspect` / `rules_manage` |
 | `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `project_sync` (`mode: 'readonly'`), `apis_manage` (`list`), `code_execute`, `code_describe`, `bindings_manage` (`list`, `get`), `extensions_manage` (`list`) |
-| `data:write` | `records_mutate`, `apis_fetch`, `assets_write` (`edit`, with `assets:write`) |
+| `data:write` | `records_mutate`, `apis_fetch`, `connections_connect`, `assets_write` (`edit`, with `assets:write`) |
 | `assets:write` | `assets_write` (`upload`; `edit` also requires `data:write`) |
 | `sessions:write` and `data:read` | `view_open`, `view_ls`, `view_read`, `view_snapshot`, `view_point`, `view_edit` |
 | Also `data:write` and database owner | `view_open` with `control: true`, `view_click`, `view_eval` |
@@ -81,6 +82,9 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `pages_preview` | Render a saved `flamingo:pages` route or inline draft HTML in headless Chromium (`device`: `desktop`/`mobile`/`mobile-landscape`/`tablet`/`tablet-landscape`, `colorScheme`: `dark` default or `light`, optional owner `asRoles`/`asUser`) and return a PNG screenshot, `contentHeight`, console logs, uncaught `pageErrors`, and failed/blocked requests |
 | `browser_*` | Stateful Playwright-MCP-style preview browser tools (`browser_navigate`, `browser_navigate_back`, `browser_navigate_forward`, `browser_reload`, `browser_snapshot`, `browser_click`, `browser_hover`, `browser_drag`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_press_key`, `browser_mouse_move_xy`, `browser_mouse_click_xy`, `browser_mouse_drag_xy`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_wait_for`, `browser_handle_dialog`, `browser_file_upload`, `browser_resize`, `browser_tabs`, `browser_set_role`, `browser_close`): interact via ARIA `[ref=eN]` snapshots; defaults to the logged-in user, and database owners can simulate other roles/users with `asRoles`/`asUser` or `browser_set_role` |
 | `apis_manage` | Manage [outside APIs](/docs/page-apis) in `flamingo:apis` and one-time secret links by `action`: `list` (`data:read`), `install` (`db:manage`), `remove` (`db:manage`), or `request_secret` (`db:manage` — one-time link for a person to type a secret so it never passes through you) |
+| `connections_inspect` | List [shared connections](/docs/page-apis), pending requests with approval inputs, grants, personal account labels or eligible maintainers. |
+| `connections_manage` | Create or rotate a credential, change maintainers, grant, revoke, suspend, resume, disconnect here or disconnect across databases. Omit the secret for a private entry link. |
+| `connections_connect` | Return a browser link for the viewer to authorize their own provider account. |
 | `apis_fetch` | Call an installed outside API as yourself. Choose a local binding with `api` for ambiguous hosts. Shared service grants must explicitly allow automation. Personal organization OAuth requires a browser session. |
 | `extensions_manage` | `list` (`org:read` or `data:read`), `install`, or `remove` (`db:manage`) site extensions (`ext:<id>`) |
 | `project_sync` | Mint a short-lived encrypted SSH2 token and return ready-to-run `rsync` and `scp -r` commands to sync a local project directory (`flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, `bindings/`) or `pages/` directly over Cloudflare inbound TCP — no Flamingo CLI install required |

@@ -31,6 +31,7 @@ const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   rules: "Security Rules & Indexes",
   assets: "Assets",
   apis: "Outside APIs & Secrets",
+  connections: "Outside APIs & Secrets",
   code: "Code & Bindings",
   bindings: "Code & Bindings",
   pages: "Hosted Sites (flamingo:pages)",
@@ -193,7 +194,11 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
       options[f.field] = { ...spec, hidden: true };
     }
   }
-  if (command.name === "view_open") {
+  if (command.name === "connections_manage") {
+    delete options.secret;
+    options["secret-stdin"] = { type: "boolean", description: "Read the write-only credential from piped stdin for create or rotate. Omit for a private setup link." };
+  }
+  if (command.name === "view_open" || command.name === "connections_connect") {
     options.print = { type: "boolean", description: "Print the link without opening the default browser" };
   }
   const hasScreenshotOutput =
@@ -229,10 +234,17 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
     async run(ctx, args) {
       const raw = args.options[INPUT_OPTION];
       const input: Record<string, unknown> = {};
+      if (command.name === "connections_manage" && args.options["secret-stdin"] &&
+          (raw === "-" || args.options.registration === "-")) {
+        throw new Error("Choose a single input for stdin. Pass the registration as JSON or @file.");
+      }
       if (typeof raw === "string") {
         const base = await readJsonArgument(raw, INPUT_OPTION);
         if (base === null || typeof base !== "object" || Array.isArray(base)) {
           throw new Error(`--${INPUT_OPTION} must be a JSON object.`);
+        }
+        if (command.name === "connections_manage" && "secret" in base && raw !== "-" && !raw.startsWith("@")) {
+          throw new Error("Use --secret-stdin, --input @file or a private setup link for credentials.");
         }
         Object.assign(input, base);
       }
@@ -264,7 +276,14 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
           }
         }
       }
+      if (command.name === "connections_manage" && args.options["secret-stdin"]) {
+        if (process.stdin.isTTY || input.secret !== undefined || raw === "-" || !["create", "rotate"].includes(String(input.action))) {
+          throw new Error("Pipe a single credential to --secret-stdin for create or rotate, without --input - or another secret.");
+        }
+        input.secret = (await text(process.stdin)).trim();
+      }
       const skipDefaultDatabaseId =
+        (command.name === "connections_manage" && !["grant", "disconnect_here"].includes(String(input.action))) ||
         ((command.name === "browser_navigate" || command.name === "browser_tabs") &&
           typeof input.url === "string" &&
           /\/sites\/[^/]+\/[^/]+/.test(input.url)) ||
@@ -279,6 +298,14 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
       }
       const connection = await ctx.connect();
       const output = await connection.call(command.name, input as CommandInput<typeof command.name>);
+      if (command.name === "connections_connect" && !args.options.print) {
+        const url = new URL((output as CommandOutput<"connections_connect">).url);
+        if (url.origin !== new URL(ctx.serverUrl).origin || !/^https?:$/.test(url.protocol) ||
+            !/^\/v1\/orgs\/[^/]+\/connections$/.test(url.pathname) || !url.searchParams.has("connect")) {
+          throw new Error("The server returned an invalid account connection URL.");
+        }
+        ctx.io.openUrl?.(url.href);
+      }
       if (command.name === "view_open" && !args.options.print) {
         const url = new URL((output as CommandOutput<"view_open">).url);
         if (url.origin !== new URL(ctx.serverUrl).origin || !/^https?:$/.test(url.protocol) || !url.pathname.startsWith("/sites/")) {

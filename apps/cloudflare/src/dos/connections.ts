@@ -1,4 +1,4 @@
-import { ConnectionNameSchema, FlamingoError, type AuthContext, type PageApi } from "@flamingo/protocol";
+import { ConnectionNameSchema, ConnectionRegistrationSchema, type ConnectionRegistration, FlamingoError, type AuthContext, type PageApi } from "@flamingo/protocol";
 import { DatabaseKeyring, KEY_TABLES_SQL, type SealedValue } from "./database-keyring.ts";
 import type { Env } from "../env.ts";
 
@@ -22,12 +22,19 @@ export function connectionKeys(storage: DurableObjectStorage, env: Env, orgId: s
   });
 }
 
-export interface Registration {
-  host: string;
-  kind: "header" | "query" | "google" | "github";
-  /** Header/query name or OAuth client ID. */
-  field: string;
+export type Registration = ConnectionRegistration;
+
+// Existing registrations predate the distinction between authentication type and preset.
+export function registrationFrom(input: unknown): Registration {
+  if (input && typeof input === "object" && "kind" in input && (input.kind === "google" || input.kind === "github")) {
+    const { field, ...legacy } = input as { kind: string; field?: unknown };
+    input = { ...legacy, kind: "oauth2", preset: legacy.kind, clientId: field };
+  }
+  const result = ConnectionRegistrationSchema.safeParse(input);
+  if (!result.success) throw new FlamingoError("INVALID_QUERY", result.error.issues[0]!.message);
+  return result.data;
 }
+
 export interface Consumer {
   db: string;
   alias: string;
@@ -53,6 +60,15 @@ export function denied(message = "This connection needs a current grant from its
   throw new FlamingoError("FORBIDDEN_SCOPE", message);
 }
 
+export function managementUser(auth: AuthContext): string {
+  if (!auth.uid || !auth.member || auth.principalType !== "user" || auth.agent || auth.bindingId ||
+      auth.roleSimulation || auth.claims?.act || auth.extensionId || auth.session ||
+      (auth.actorAgent && !auth.scopes.includes("connections:manage"))) {
+    return denied("Use a user login authorized to manage connections.");
+  }
+  return auth.uid;
+}
+
 export function personalUser(auth: AuthContext): string {
   if (!auth.uid || !auth.member || auth.principalType !== "user" || auth.agent || auth.actorAgent ||
       auth.bindingId || auth.roleSimulation || auth.claims?.act || auth.session) {
@@ -62,21 +78,7 @@ export function personalUser(auth: AuthContext): string {
 }
 
 export function isOAuth(reg: Registration) {
-  return reg.kind === "google" || reg.kind === "github";
-}
-
-function validateRegistration(name: string, reg: Registration) {
-  const { host, kind, field } = reg;
-  if (!ConnectionNameSchema.safeParse(name).success || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) ||
-      host.length > 253 || !/^[\w.-]{1,512}$/.test(field)) {
-    throw new FlamingoError("INVALID_QUERY", "Check the connection name, hostname and credential field.");
-  }
-  if (kind === "google" && !host.endsWith(".googleapis.com")) denied("Use a Google API hostname.");
-  if (kind === "github" && host !== "api.github.com") denied("Use api.github.com.");
-  if (kind === "header" && !/^(authorization|x-[a-z0-9-]+|api-key|apikey)$/i.test(field)) {
-    denied("Use Authorization, API-Key or an X- header.");
-  }
-  if (!["header", "query", "google", "github"].includes(kind)) denied();
+  return reg.kind === "oauth2";
 }
 
 export function checkConsumer(name: string, registration: Registration, consumer: Consumer) {
@@ -95,14 +97,14 @@ export class ConnectionStore {
     ).toArray()[0];
     if (!row) return null;
     const connection: Connection = {
-      name, registration: JSON.parse(row.registration), maintainers: JSON.parse(row.maintainers),
+      name, registration: registrationFrom(JSON.parse(row.registration)), maintainers: JSON.parse(row.maintainers),
       suspended: !!row.suspended, revision: row.revision,
     };
     return { connection, sealed: JSON.parse(row.credential) as SealedValue };
   }
 
   list(auth: AuthContext) {
-    const uid = personalUser(auth);
+    const uid = managementUser(auth);
     return this.storage.sql.exec<{ name: string }>("SELECT name FROM _connections ORDER BY name").toArray().flatMap(({ name }) => {
       const { connection } = this.read(name)!;
       const manages = connection.maintainers.includes(uid);
@@ -129,16 +131,17 @@ export class ConnectionStore {
   }
 
   async change(auth: AuthContext, name: string, revision: string, change: Change, audit: () => void) {
-    const uid = personalUser(auth);
+    const uid = managementUser(auth);
     const sealed = "secret" in change ? await this.keys.seal("secrets", "connection/" + name, change.secret) : null;
     this.storage.transactionSync(() => {
       const sql = this.storage.sql;
       const current = this.read(name)?.connection;
       const next = crypto.randomUUID();
       if (change.action === "create") {
-        validateRegistration(name, change.registration);
+        if (!ConnectionNameSchema.safeParse(name).success) throw new FlamingoError("INVALID_QUERY", "Invalid connection name.");
+        const registration = registrationFrom(change.registration);
         if (current) denied("Choose another connection name.");
-        sql.exec("INSERT INTO _connections VALUES (?, ?, ?, ?, 0, ?)", name, JSON.stringify(change.registration),
+        sql.exec("INSERT INTO _connections VALUES (?, ?, ?, ?, 0, ?)", name, JSON.stringify(registration),
           JSON.stringify([uid]), JSON.stringify(sealed), next);
       } else {
         if (!current || current.revision !== revision) denied("Connection changed. Reload the manager.");
@@ -158,13 +161,17 @@ export class ConnectionStore {
             break;
           case "grant": {
             const c = change.consumer;
+            if (current.suspended) denied("Resume this connection before granting access.");
             checkConsumer(name, current.registration, c);
+            if (change.automated && isOAuth(current.registration)) denied("OAuth accounts require personal consent.");
             sql.exec("INSERT OR REPLACE INTO _connection_grants VALUES (?, ?, ?, ?, ?, ?, ?)",
               c.db, c.alias, name, c.generation, crypto.randomUUID(), Number(change.automated), JSON.stringify(c.api));
             break;
           }
           case "revoke":
-            sql.exec("DELETE FROM _connection_grants WHERE name = ? AND grant_key = ?", name, change.grant);
+            if (!sql.exec("DELETE FROM _connection_grants WHERE name = ? AND grant_key = ?", name, change.grant).rowsWritten) {
+              denied("Grant no longer exists. Refresh Connections.");
+            }
             break;
         }
         sql.exec("UPDATE _connections SET revision = ? WHERE name = ?", next, name);
@@ -173,20 +180,33 @@ export class ConnectionStore {
     });
   }
 
-  resolve(consumer: Consumer, auth: AuthContext) {
+  private installedGrant(consumer: Consumer) {
     const grant = this.storage.sql.exec<{ name: string; grant_key: string; automated: number; policy: string }>(
       "SELECT name, grant_key, automated, policy FROM _connection_grants WHERE db = ? AND alias = ? AND generation = ?",
       consumer.db, consumer.alias, consumer.generation,
     ).toArray()[0];
     if (!grant || grant.policy !== JSON.stringify(consumer.api)) return null;
     const current = this.read(grant.name);
-    if (!current || current.connection.suspended || auth.roleSimulation || auth.claims?.act) return null;
-    const { registration, name, revision } = current.connection;
+    if (!current || current.connection.suspended) return null;
+    return { grant, connection: current.connection };
+  }
+
+  canConnect(consumer: Consumer) {
+    const match = this.installedGrant(consumer);
+    return !!match && isOAuth(match.connection.registration);
+  }
+
+  resolve(consumer: Consumer, auth: AuthContext) {
+    if (auth.roleSimulation || auth.claims?.act) return null;
+    const match = this.installedGrant(consumer);
+    if (!match) return null;
+    const { grant, connection } = match;
+    const { registration, name, revision } = connection;
     if (isOAuth(registration) || !grant.automated) {
       if (!auth.personalSession) return null;
       personalUser(auth);
     }
-    return { registration, name, revision, key: grant.grant_key, maintainers: current.connection.maintainers };
+    return { registration, name, revision, key: grant.grant_key, maintainers: connection.maintainers };
   }
 
   async credential(consumer: Consumer, auth: AuthContext, key: string, revision: string) {

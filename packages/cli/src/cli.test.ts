@@ -163,6 +163,27 @@ describe("flamingo CLI: server commands", () => {
     expect(seenAgentNames).toEqual(["Codex", "Claude Code"]);
   });
 
+  it("manages connections through MCP and scopes only database actions to --db", async () => {
+    const calls: unknown[] = [];
+    const backend: Partial<FlamingoBackend> = {
+      connectionsManage: async (_, input) => { calls.push(input); return { status: "applied" }; },
+      connectionsInspect: async (_, section) => ({ section }),
+      connectionsConnect: async (_, input) => ({ url: "https://example.test/v1/orgs/org/connections?connect=" + input.api }),
+    };
+    const scopes = ["connections:manage", "data:write"];
+    const run = (...args: string[]) => flamingo(["connections", ...args, "--db", "db_1"], backend, scopes);
+    expect((await run("inspect", "members")).stdout).toContain("members");
+    const registration = { kind: "oauth2", preset: "google", clientId: "client", host: "calendarmcp.googleapis.com" };
+    expect((await run("manage", "create", "--name", "calendar", "--registration", JSON.stringify(registration))).code).toBe(0);
+    expect((await run("manage", "grant", "--name", "calendar", "--api", "agenda", "--revision", "r", "--generation", "g")).code).toBe(0);
+    expect(calls).toEqual([
+      { action: "create", name: "calendar", registration },
+      { action: "grant", name: "calendar", databaseId: "db_1", api: "agenda", revision: "r", generation: "g" },
+    ]);
+    expect((await run("connect", "--api", "agenda", "--print")).stdout).toContain("connect=agenda");
+    expect((await run("manage", "create", "--secret", "unsafe")).code).not.toBe(0);
+  });
+
   it("opens a view in the default browser unless the caller requests a side-panel link", async () => {
     const openUrl = vi.fn();
     const url = "https://example.test/sites/org/db/details#flamingo-view=example";

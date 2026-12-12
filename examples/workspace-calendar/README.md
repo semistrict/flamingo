@@ -22,6 +22,18 @@ Open the connections URL or select **Open Connections** on the site. The site ex
 
 The application asks for a seven-day window. The grant permits the tool's other supported arguments too. Treat the database owners as trusted with event details returned by this tool. Review the page and rules before authorizing.
 
+## Use the CLI or MCP
+
+Sign in with `flamingo login --connections` or request `connections:manage` from your interactive MCP client. Use `connections_inspect` to get the callback URL. Register the Google web client with that redirect URI, then run
+
+```sh
+flamingo connections manage create --name workspace-calendar \
+  --registration '{"kind":"oauth2","preset":"google","host":"calendarmcp.googleapis.com","clientId":"YOUR_CLIENT_ID"}'
+flamingo connections inspect
+```
+
+Follow the private link to supply the secret before inspecting. Review the request for this database. Save the request’s `approval` object as `approval.json` outside the project and run `flamingo connections manage --input @approval.json`, or pass the object directly to `connections_manage`. Run `flamingo connections connect --api agenda --db "$DB"` or open the link from `connections_connect({databaseId,api:"agenda"})`. Each viewer authorizes their own Google account.
+
 ## Try a second database
 
 Sync the example into a second fresh database in the same organization. Approve its request under the same registration. A viewer whose Google authorization is still valid can approve this second database within Flamingo. **Disconnect here** affects just that database. The connection manager can disconnect the account across the organization.

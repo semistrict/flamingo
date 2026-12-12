@@ -1,4 +1,4 @@
-import { personalUser, ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
+import { managementUser, ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
 import type { AuthContext } from "@flamingo/protocol";
 import {
   AuditLogQuerySchema,
@@ -425,12 +425,22 @@ export class OrgDO extends FlamingoDurableObject {
 
   async listConnections(auth: AuthContext) { return this.directory(auth).list(auth); }
 
+  async accountGrant(auth: AuthContext, name: string, databaseId: string, alias: string) {
+    managementUser(auth);
+    if (auth.orgId !== this.getMetaOrThrow().org_id) denied();
+    const grant = this.ctx.storage.sql.exec<{ grant_key: string }>(
+      "SELECT grant_key FROM _connection_grants WHERE name = ? AND db = ? AND alias = ?", name, databaseId, alias,
+    ).toArray()[0];
+    if (!grant) denied("No current database grant.");
+    return grant.grant_key;
+  }
+
   async pendingConnections(auth: AuthContext, consumers: Consumer[]) {
-    personalUser(auth);
+    managementUser(auth);
     return this.directory(auth).pending(consumers);
   }
 
-  async changeConnection(auth: AuthContext, name: string, revision: string, change: Change) {
+  async changeConnection(auth: AuthContext, name: string, revision: string, change: Change, actor?: AuditActor) {
     if (change.action === "maintainers") {
       if (change.members.length > 32) denied();
       for (const uid of change.members) {
@@ -441,7 +451,7 @@ export class OrgDO extends FlamingoDurableObject {
     await this.directory(auth).change(auth, name, revision, change, () => {
       this.recordAuditSync({
         action: "connection.manage", resourceType: "api", resourceId: name,
-        actor: { id: auth.uid, type: "user", source: "console" },
+        actor: actor ?? { id: auth.uid, type: "user", source: "console" },
         details: { action: change.action,
           ...(change.action === "grant" ? { db: change.consumer.db, alias: change.consumer.alias, automated: change.automated } : {}),
           ...(change.action === "maintainers" ? { members: change.members } : {}),
@@ -449,6 +459,10 @@ export class OrgDO extends FlamingoDurableObject {
         },
       });
     });
+  }
+
+  async canConnect(auth: AuthContext, consumer: Consumer) {
+    return this.directory(auth).canConnect(consumer);
   }
 
   async resolveConnection(consumer: Consumer, auth: AuthContext) {

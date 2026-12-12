@@ -31,7 +31,7 @@ export interface FlamingoCommand<
   name: TName;
   title: string;
   description: string;
-  /** Every requirement must hold; a credential with `*` holds them all. */
+  /** Every requirement must hold; connection management requires an explicit scope. */
   requiredScopes: readonly ScopeRequirement[];
   /**
    * Checks of the caller beyond its coarse `requiredScopes` (e.g. an organization role or a

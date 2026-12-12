@@ -60,6 +60,7 @@ describe("@flamingo/mcp", () => {
       "browser_set_role",
       "browser_close",
       "apis_manage",
+      "connections_connect",
       "apis_fetch",
       "code_execute",
       "code_describe",
@@ -82,6 +83,8 @@ describe("@flamingo/mcp", () => {
       "docs_get",
     ]);
 
+    const manager = await toolNames(testAuth(["connections:manage"]));
+    expect(manager).toEqual(["connections_inspect", "connections_manage", "docs_get"]);
     const dbManager = await toolNames(testAuth(["db:manage"]));
     expect(dbManager).toEqual([
       "database_manage",

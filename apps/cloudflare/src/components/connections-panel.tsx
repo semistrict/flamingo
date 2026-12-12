@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { CalendarDays, CircleUserRound, ExternalLink, Loader2, Plug, Plus, RotateCw, Users } from "lucide-react";
+import type { ConnectionChange } from "@flamingo/protocol";
 import type { PublicSessionUser } from "@/server/console-fns";
 import type { ConnectionsDashboard } from "@/sites/connections";
 import { consoleApiError } from "@/lib/api-error";
@@ -16,7 +17,7 @@ import {
 type Connection = ConnectionsDashboard["connections"][number];
 type Members = ConnectionsDashboard["members"];
 type Action =
-  | { action: "create"; request?: AccessRequest }
+  | { action: "create"; request?: AccessRequest; draft?: ConnectionChange }
   | { action: "grant"; connection: Connection; request: AccessRequest }
   | { action: "disconnect"; account: ConnectionsDashboard["accounts"][number] }
   | { action: "revoke"; connection: Connection; grant: Connection["grants"][number] }
@@ -93,9 +94,25 @@ export function ConnectionsPanel({ session, origin }: { session: PublicSessionUs
   }, [session]);
   useEffect(() => {
     const controller = new AbortController();
-    void refresh(controller.signal);
+    const token = new URLSearchParams(location.hash.slice(1)).get("draft");
+    void refresh(controller.signal).then(async fresh => {
+      if (!fresh || !token || controller.signal.aborted) return;
+      try {
+        const draft = await call<ConnectionChange>(session, undefined, "?draft=" + encodeURIComponent(token), controller.signal);
+        if (controller.signal.aborted) return;
+        if (draft.action === "create") setEdit({ action: "create", draft });
+        else {
+          const connection = fresh.connections.find(c => c.name === draft.name && c.manages && c.revision === draft.revision);
+          if (!connection) throw new Error("Connection changed. Request a new link.");
+          setEdit({ action: "rotate", connection });
+        }
+        history.replaceState(history.state, "", location.pathname + location.search);
+      } catch (e) {
+        if (!controller.signal.aborted) setFailure((e as Error).message);
+      }
+    });
     return () => controller.abort();
-  }, [refresh]);
+  }, [refresh, session]);
 
   function open(next?: Action) {
     setError("");
@@ -234,14 +251,14 @@ export function ConnectionsPanel({ session, origin }: { session: PublicSessionUs
                   "Register a service key or an OAuth application for your organization.")}
                 {edit.action === "grant" && requestSummary(edit.request) + " via " + edit.connection.name + " (" + edit.request.alias + ")."}
                 {edit.action === "disconnect" && "Remove " + edit.account.label + " from all databases using " + edit.account.app + " in this organization?"}
-                {edit.action === "rotate" && "Replace the credential for " + edit.connection.name + " across all approved databases."}
+                {edit.action === "rotate" && "Replace the credential for " + edit.connection.name + " on " + edit.connection.registration.host + " across all approved databases."}
                 {edit.action === "maintainers" && "Maintainers can replace the secret, approve databases and change who manages " + edit.connection.name + "."}
                 {edit.action === "suspend" && "Pause access to " + edit.connection.name + " for every database until a maintainer resumes it?"}
                 {edit.action === "resume" && "Restore access to " + edit.connection.name + " for all approved databases?"}
                 {edit.action === "revoke" && "Remove access to " + edit.connection.name + " for " + edit.grant.title + " (" + edit.grant.alias + ")?"}
               </DialogDescription>
             </DialogHeader>
-            {edit.action === "create" && <ConnectionSetup request={edit.request} origin={origin} />}
+            {edit.action === "create" && <ConnectionSetup request={edit.request} draft={edit.draft} origin={origin} />}
             {edit.action === "rotate" && <SecretInput label="New secret" />}
             {edit.action === "maintainers" && data && <Maintainers session={session} members={data.members} connection={edit.connection} />}
             {edit.action === "grant" && <>

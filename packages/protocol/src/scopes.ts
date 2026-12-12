@@ -1,10 +1,12 @@
 import type { AuthContext } from "./types.ts";
 
 /**
- * Whether a caller's credential carries `scope` (`*` carries every scope). Session viewers hold
+ * Whether a caller's credential carries `scope` (`*` carries ordinary scopes). Session viewers hold
  * `*`; a restricted token stays restricted whatever its principal's roles.
  */
 export function hasScope(auth: Pick<AuthContext, "scopes">, scope: string): boolean {
+  // Delegation of connection administration must be explicitly requested during user login.
+  if (scope === "connections:manage") return auth.scopes.includes(scope);
   return auth.scopes.includes("*") || auth.scopes.includes(scope);
 }
 

@@ -324,7 +324,9 @@ async function startConnect(
       const nonce = await member.beginApproval(api.account);
       const ticket = await sealJson(env, "api-consent", { nonce, uid: auth.uid, binding: api.binding });
       const meta = await env.ORG_DO.getByName(doNames.org(scope.orgId)).getDatabaseMeta(scope.databaseId);
-      const provider = api.kind === "google" ? "Google" : "GitHub";
+      if (api.registration.kind !== "oauth2") denied();
+      const provider = api.registration.preset === "google" ? "Google" :
+        api.registration.preset === "github" ? "GitHub" : escapeHtml(api.registration.host);
       const maintainers = await Promise.all(api.maintainers.map(id => memberLabel(env, id)));
       const label = status.label ? escapeHtml(status.label) : "your " + provider + " account";
       return htmlPage({ title: "Approve account access", body: `<main style="overflow-wrap:anywhere">
@@ -332,7 +334,7 @@ async function startConnect(
         <h1>Allow ${escapeHtml(meta?.name ?? "this site")} to use ${label}?</h1>
         ${describeRequest(consumer)}
         <p>${provider} application maintained by ${escapeHtml(maintainers.filter(Boolean).join(", ") || "an organization member")}</p>
-        ${api.kind === "google" ? "<p>Google also provides your account identity and email for account matching.</p>" : ""}
+        ${api.registration.preset === "google" ? "<p>Google also provides your account identity and email for account matching.</p>" : ""}
         <p>${status.reusable ? "Your existing authorization covers this request." : "Continue to " + provider + " to verify your account and permissions."}</p>
         <form method="post"><input type="hidden" name="ticket" value="${escapeHtml(ticket)}">
         <button name="decision" value="${status.reusable ? "approve" : "authorize"}">${status.reusable ? "Allow access" : "Continue to " + provider}</button>
@@ -451,15 +453,26 @@ async function finishConnect(request: Request, env: Env, url: URL): Promise<Resp
       code_verifier: saved.verifier,
     }, shared?.start().scopes);
     if (shared && saved.approval) {
-      const google = shared.kind === "google";
-      const response = await fetch(google ? "https://openidconnect.googleapis.com/v1/userinfo" : "https://api.github.com/user", {
-        headers: { Authorization: "Bearer " + tokens.accessToken, "User-Agent": "Flamingo" }, redirect: "manual",
-      });
-      if (!response.ok) denied("Could not verify your provider identity.");
-      const profile = await response.json<{ sub?: string; id?: number; email?: string; login?: string }>();
-      const subject = google ? profile.sub : profile.id;
-      if (!subject) denied("The provider did not identify the account.");
-      const identity = { subject: String(subject), label: (google ? profile.email : profile.login) ?? String(subject) };
+      const registration = shared.registration;
+      if (registration.kind !== "oauth2") denied();
+      const github = registration.preset === "github";
+      const endpoint = github ? "https://api.github.com/user" : registration.preset === "google"
+        ? "https://openidconnect.googleapis.com/v1/userinfo" : registration.userInfoUrl;
+      // Without an identity endpoint, never carry old consents over to a new authorization.
+      let identity = { subject: crypto.randomUUID() as string, label: registration.host };
+      if (endpoint) {
+        const response = await fetch(endpoint, {
+          headers: { Authorization: "Bearer " + tokens.accessToken, "User-Agent": "Flamingo" }, redirect: "manual",
+        });
+        if (!response.ok) denied("Could not verify your provider identity.");
+        const profile = await response.json<Record<string, unknown>>();
+        const subject = profile[registration.subjectField ?? (github ? "id" : "sub")];
+        const label = profile[registration.labelField ?? (github ? "login" : "email")];
+        if (!(typeof subject === "string" && subject.trim()) && !Number.isSafeInteger(subject)) {
+          denied("The provider did not identify the account.");
+        }
+        identity = { subject: String(subject), label: typeof label === "string" && label ? label : registration.host };
+      }
       await currentApi();
       await accountOwner(env, auth).approveAccount(shared.account, saved.approval, { identity, tokens });
     } else {

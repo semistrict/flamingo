@@ -1,9 +1,9 @@
-import { doNames, FlamingoError, type AuthContext, type OrgOverview } from "@flamingo/protocol";
-import { readBouncerSession, deriveUserId, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
-import { resolveAuthFromBouncerSession } from "../auth.ts";
-import { denied, personalUser, type Change, type Consumer, type Registration } from "../dos/connections.ts";
-import { accountOwner } from "../dos/shared-api.ts";
+import { doNames, ConnectionChangeSchema, FlamingoError, type AuthContext, type OrgOverview, type AuditSource, type ConnectionChange } from "@flamingo/protocol";
+import { readBouncerSession, deriveUserId, getBouncerIssuerUrl, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
+import { assertDatabaseGrant, auditActorFromAuth, resolveAuthFromBouncerSession } from "../auth.ts";
+import { denied, personalUser, managementUser, registrationFrom, type Change, type Consumer } from "../dos/connections.ts";
 import type { Env } from "../env.ts";
+import { sealJson, unsealJson } from "../sealed.ts";
 import { jsonError } from "../http.ts";
 import { escapeHtml as esc } from "./pages.ts";
 
@@ -14,7 +14,7 @@ export async function memberLabel(env: Env, id: string) {
   return profile?.displayName || null;
 }
 
-async function memberOptions(env: Env, origin: string, session: FlamingoSession) {
+async function memberOptions(env: Env, origin: string, session: Pick<FlamingoSession, "bouncerOrgId" | "bouncerSub" | "issuer" | "temporary">) {
   const { members, error } = await listBouncerOrgMembers(env, origin, session);
   if (error) denied("Unable to load members. Check your organization permissions and try again.");
   const options = await Promise.all(members.map(async (m) => {
@@ -29,7 +29,7 @@ async function memberOptions(env: Env, origin: string, session: FlamingoSession)
 async function dashboard(env: Env, auth: AuthContext) {
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const [connections, accounts, { databases }] = await Promise.all([
-    org.listConnections(auth), accountOwner(env, auth).listAccounts(), org.getOverview() as Promise<OrgOverview>,
+    org.listConnections(auth), env.MEMBER_DO.getByName(doNames.member(auth.orgId, managementUser(auth))).listAccounts(), org.getOverview() as Promise<OrgOverview>,
   ]);
   const maintained = connections.filter(c => c.manages).map(c => c.name);
   const allowed = auth.member!.dbGrants;
@@ -85,9 +85,139 @@ async function review(env: Env, auth: AuthContext, db: string, alias: string) {
   if (!/^db_[a-zA-Z0-9_-]+$/.test(db) || !alias) {
     throw new FlamingoError("INVALID_QUERY", "Refresh Connections to review this request.");
   }
+  assertDatabaseGrant(auth, db);
   const meta = await env.ORG_DO.getByName(doNames.org(auth.orgId)).getDatabaseMeta(db);
   if (!meta) throw new FlamingoError("NOT_FOUND", "Database not found.");
   return env.DATABASE_DO.getByName(doNames.database(auth.orgId, db)).connectionRequest(alias, auth.orgId);
+}
+
+type Draft = { orgId: string; uid: string; exp: number; input: ConnectionChange };
+
+async function openDraft(env: Env, auth: AuthContext, token: string) {
+  const draft = await unsealJson<Draft>(env, "connection-draft", token);
+  if (!draft || draft.exp <= Date.now() || draft.orgId !== auth.orgId || draft.uid !== auth.uid) {
+    denied("This setup link expired or belongs to another account. Request a new link.");
+  }
+  return draft.input;
+}
+
+function commandUser(env: Env, auth: AuthContext) {
+  if (auth.issuer !== getBouncerIssuerUrl(env) || auth.temporary || !auth.scopes.includes("connections:manage")) {
+    throw new FlamingoError("FORBIDDEN_SCOPE", "Connection management requires explicit user authorization.", {
+      hint: "Sign in with flamingo login --connections or request connections:manage through OAuth.",
+    });
+  }
+  return managementUser(auth);
+}
+
+export async function inspectConnections(env: Env, origin: string, auth: AuthContext, section: "overview" | "members") {
+  const uid = commandUser(env, auth);
+  if (section === "members") {
+    const options = await memberOptions(env, origin, {
+      bouncerOrgId: typeof auth.claims.org_id === "string" ? auth.claims.org_id : null,
+      bouncerSub: String(auth.claims.sub), issuer: auth.issuer!, temporary: false,
+    });
+    if (!options.some(m => m.id === uid)) options.unshift({ id: uid, label: "You" });
+    return options;
+  }
+  const state = await dashboard(env, auth);
+  const requests = state.requests.map(request => {
+    const current = state.connections.find(c => c.name === request.name && c.manages && !c.suspended);
+    if (!current) return request;
+    return { ...request, approval: {
+      action: "grant", name: current.name, revision: current.revision,
+      databaseId: request.db, api: request.alias, generation: request.generation,
+    } satisfies ConnectionChange };
+  });
+  return { ...state, requests, callbackUrl: new URL("/oauth/apis/callback", origin).href, url: managerUrl(origin, auth).href };
+}
+
+export function managerUrl(origin: string, auth: AuthContext) {
+  return new URL("/v1/orgs/" + encodeURIComponent(auth.orgId) + "/connections", origin);
+}
+
+export async function connectLink(env: Env, origin: string, auth: AuthContext, input: { databaseId: string; api: string }) {
+  assertDatabaseGrant(auth, input.databaseId);
+  const db = env.DATABASE_DO.getByName(doNames.database(auth.orgId, input.databaseId));
+  const consumer = await db.viewerConnection(auth, input.api);
+  if (!consumer || !await env.ORG_DO.getByName(doNames.org(auth.orgId)).canConnect(auth, consumer)) {
+    denied("Choose a shared OAuth API with an active database grant.");
+  }
+  const url = managerUrl(origin, auth);
+  url.searchParams.set("db", input.databaseId);
+  url.searchParams.set("connect", input.api);
+  return { url: url.href };
+}
+
+export async function manageConnection(env: Env, origin: string, auth: AuthContext, input: ConnectionChange, source: AuditSource) {
+  const uid = commandUser(env, auth);
+  return applyChange(env, origin, auth, uid, input, source);
+}
+
+async function applyChange(env: Env, origin: string, auth: AuthContext, uid: string, input: ConnectionChange, source: AuditSource) {
+  const { name, action, revision, secret } = input;
+  const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
+  const member = env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid));
+  if (action === "create" || action === "rotate") {
+    if (!secret) {
+      if (action === "rotate" && !(await org.listConnections(auth)).some(c => c.name === name && c.manages && c.revision === revision)) {
+        denied("Inspect this connection before replacing its secret.");
+      }
+      const exp = Date.now() + 15 * 60_000;
+      const url = managerUrl(origin, auth);
+      url.searchParams.set("draft", await sealJson(env, "connection-draft", { exp, uid, orgId: auth.orgId, input } satisfies Draft));
+      return { action, name, status: "awaiting_secret", url: url.href, expiresAt: new Date(exp).toISOString() };
+    }
+  }
+  if (action === "disconnect" || action === "disconnect_here") {
+    let grant: string | undefined;
+    if (action === "disconnect_here") {
+      assertDatabaseGrant(auth, input.databaseId!);
+      grant = await org.accountGrant(auth, name, input.databaseId!, input.api!);
+    }
+    await member.disconnectAccount(name, grant);
+    return { action, name, status: "disconnected" };
+  }
+  let change: Change;
+  switch (action) {
+    case "create": change = { action, registration: input.registration!, secret: secret! }; break;
+    case "rotate": change = { action, secret: secret! }; break;
+    case "maintainers": change = { action, members: [...new Set(input.members!)] }; break;
+    case "grant": {
+      const consumer = await review(env, auth, input.databaseId!, input.api!);
+      if (consumer.generation !== input.generation) denied("The request changed. Inspect the connection again.");
+      change = { action, consumer, automated: input.automated ?? false };
+      break;
+    }
+    case "revoke": change = { action, grant: input.grant! }; break;
+    case "resume": case "suspend": change = { action }; break;
+  }
+  await org.changeConnection(auth, name, revision ?? "", change, auditActorFromAuth(auth, source));
+  return { action, name, status: "applied" };
+}
+
+function formChange(form: FormData, uid: string) {
+  const value = (name: string) => String(form.get(name) ?? "").trim();
+  if (value("uid") !== uid) denied("Reload this page with your current account.");
+  const action = value("action");
+  const input: Record<string, unknown> = { action, name: value("name") };
+  if (action !== "disconnect" && action !== "create") input.revision = value("revision");
+  if (action === "create" || action === "rotate") input.secret = value("secret");
+  if (action === "create") {
+    input.registration = registrationFrom({
+      host: value("host"), kind: value("kind"), [value("kind") === "oauth2" ? "clientId" : "field"]: value("field"),
+      ...Object.fromEntries(["preset", "authorizeUrl", "tokenUrl", "userInfoUrl", "subjectField", "labelField"]
+        .filter(key => value(key)).map(key => [key, value(key)])),
+    });
+  }
+  if (action === "maintainers") input.members = value("members").split(/[\s,]+/).filter(Boolean);
+  if (action === "grant") Object.assign(input, {
+    databaseId: value("db"), api: value("alias"), generation: value("generation"), automated: value("automated") === "yes",
+  });
+  if (action === "revoke") input.grant = value("grant");
+  const parsed = ConnectionChangeSchema.safeParse(input);
+  if (!parsed.success) throw new FlamingoError("INVALID_QUERY", parsed.error.issues[0]!.message);
+  return parsed.data;
 }
 
 export async function handleConnectionManager(request: Request, env: Env, url: URL) {
@@ -109,45 +239,31 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
     }
     if (!json && request.method === "GET") {
       if (session.orgId !== orgId) settings.searchParams.set("tab", "organization");
+      else if (url.searchParams.has("draft")) {
+        settings.hash = "draft=" + encodeURIComponent(url.searchParams.get("draft")!);
+      } else if (url.searchParams.has("connect")) {
+        const db = url.searchParams.get("db") ?? "";
+        const api = url.searchParams.get("connect")!;
+        if (!/^db_[a-zA-Z0-9_-]+$/.test(db) || !/^[a-zA-Z0-9_-]{1,64}$/.test(api)) denied();
+        const viewer = await resolveAuthFromBouncerSession(env, session, { orgId, databaseId: db });
+        const target = env.DATABASE_DO.getByName(doNames.database(orgId, db));
+        if (!await target.viewerConnection(viewer, api)) denied();
+        return Response.redirect(new URL("/v1/orgs/" + encodeURIComponent(orgId) + "/dbs/" + db + "/apis/" + api + "/connect", url).href, 302);
+      }
       return new Response(null, { status: 302, headers: { ...headers, Location: settings.href } });
     }
     const auth = await resolveAuthFromBouncerSession(env, session, { orgId });
     const uid = personalUser(auth);
-    const org = env.ORG_DO.getByName(doNames.org(orgId));
-    const member = accountOwner(env, auth);
     if (request.method === "POST") {
       if (request.headers.get("Origin") !== url.origin) denied("Use the Flamingo connection manager.");
-      const form = await request.formData();
-      const value = (name: string) => String(form.get(name) ?? "").trim();
-      if (value("uid") !== uid) denied("Reload this page with your current account.");
-      const name = value("name");
-      const action = value("action");
-      if (action === "disconnect") {
-        await member.disconnectAccount(name);
-      } else {
-        let change: Change;
-        if (action === "create" || action === "rotate") {
-          const secret = value("secret");
-          if (!secret || secret.length > 8192 || /[\r\n]/.test(secret)) throw new FlamingoError("INVALID_QUERY", "Enter a single credential value.");
-          change = action === "rotate" ? { action, secret } : { action, secret, registration: {
-            host: value("host"), kind: value("kind") as Registration["kind"], field: value("field"),
-          } };
-        } else if (action === "maintainers") {
-          change = { action, members: [...new Set(value("members").split(/[\s,]+/).filter(Boolean))] };
-        } else if (action === "grant") {
-          const consumer = await review(env, auth, value("db"), value("alias"));
-          if (consumer.generation !== value("generation")) denied("The requested operations changed. Review again.");
-          change = { action, consumer, automated: value("automated") === "yes" };
-        } else if (action === "revoke") {
-          change = { action, grant: value("grant") };
-        } else if (action === "suspend" || action === "resume") {
-          change = { action };
-        } else denied();
-        await org.changeConnection(auth, name, value("revision"), change);
-      }
+      const input = formChange(await request.formData(), uid);
+      await applyChange(env, url.origin, auth, uid, input, "console");
       return json ? Response.json({ ok: true }, { headers }) : Response.redirect(settings.href, 303);
     }
     if (request.method !== "GET") denied();
+    if (url.searchParams.has("draft")) {
+      return Response.json(await openDraft(env, auth, url.searchParams.get("draft")!), { headers });
+    }
     if (url.searchParams.has("members")) {
       return Response.json(await memberOptions(env, url.origin, session), { headers });
     }

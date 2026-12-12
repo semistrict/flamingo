@@ -25,6 +25,7 @@ import {
   PAGE_API_METHODS,
   PageApiSchema,
   ConnectionNameSchema,
+  ConnectionChangeSchema,
   PREVIEW_DEVICE_PRESETS,
   PreviewRoleUserInputSchema,
   QueryWhereSchema,
@@ -1473,6 +1474,34 @@ export const FLAMINGO_COMMANDS = [
           });
       }
     },
+  }),
+
+  defineCommand({
+    name: "connections_inspect",
+    title: "Inspect API Connections",
+    description: "List your organization's connections, pending database requests, existing grants and your linked accounts without credentials. Choose members to find maintainer candidates. Requires a user login with connections:manage.",
+    requiredScopes: ["connections:manage"],
+    input: z.object({ section: z.enum(["overview", "members"]).default("overview") }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.connectionsInspect(auth, input.section),
+  }),
+  defineCommand({
+    name: "connections_manage",
+    title: "Manage API Connections",
+    description: "Register or rotate a service key or OAuth client, manage maintainers, grant/revoke database access, suspend/resume, or disconnect your account. Inspect first for the current revision, request generation and grant key. Omit secret for a private entry link. Never ask users to paste credentials in chat. OAuth always requires separate personal consent.",
+    requiredScopes: ["connections:manage"],
+    input: ConnectionChangeSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    run: (backend, auth, input) => backend.connectionsManage(auth, input),
+  }),
+  defineCommand({
+    name: "connections_connect",
+    title: "Connect Your Provider Account",
+    description: "Return a browser link for a person to review an installed OAuth connection and authorize their own account. This command never approves on their behalf or returns provider tokens.",
+    requiredScopes: ["data:write"],
+    input: z.object({ databaseId, api: ConnectionNameSchema.describe("Local API alias in the chosen database.") }),
+    annotations: READ_ONLY,
+    run: (backend, auth, input) => backend.connectionsConnect(auth, input),
   }),
 
   defineCommand({

@@ -3701,6 +3701,7 @@ match /approvals/{approvalId} {
           "sessions:write",
           "billing:read",
           "org:manage",
+          "connections:manage",
         ],
         bearer_methods_supported: ["header"],
       });
@@ -4428,6 +4429,7 @@ match /approvals/{approvalId} {
             "sessions:write",
             "billing:read",
             "org:manage",
+            "connections:manage",
           ],
           member: [
             "org:read",
@@ -4439,6 +4441,7 @@ match /approvals/{approvalId} {
             "assets:write",
             "sessions:write",
             "billing:read",
+            "connections:manage",
           ],
         },
         request_name: true,

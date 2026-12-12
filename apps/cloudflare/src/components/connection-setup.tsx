@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { ExternalLink } from "lucide-react";
-import type { Registration } from "@/dos/connections";
+import type { ConnectionChange, ConnectionRegistration as Registration } from "@flamingo/protocol";
 import type { ConnectionsDashboard } from "@/sites/connections";
 import { CopyButton } from "./copy-button";
 import { Input } from "./ui/input";
 
 export type AccessRequest = ConnectionsDashboard["requests"][number];
-export const kinds = { google: "Google OAuth", github: "GitHub OAuth", header: "Header", query: "Query parameter" };
-export const oauth = (kind: Registration["kind"]) => kind === "google" || kind === "github";
+export const kinds = { oauth2: "OAuth 2.0", header: "Header", query: "Query parameter" };
+export const oauth = (kind: Registration["kind"]) => kind === "oauth2";
 export const calendarHost = "calendarmcp.googleapis.com";
 
 export function requestSummary(request: AccessRequest) {
@@ -37,27 +37,41 @@ export function SecretInput({ label }: { label: string }) {
   </label>;
 }
 
-export function ConnectionSetup({ request, origin }: { request?: AccessRequest; origin: string }) {
-  const host = request?.api.hosts[0];
+interface SetupProps {
+  request?: AccessRequest;
+  draft?: ConnectionChange;
+  origin: string;
+}
+
+export function ConnectionSetup({ request, draft, origin }: SetupProps) {
+  const registration = draft?.registration;
+  const oauthApp = registration?.kind === "oauth2" ? registration : undefined;
+  const host = registration?.host ?? request?.api.hosts[0];
   const calendar = host === calendarHost;
+  const suggested = host?.endsWith(".googleapis.com") ? "google" : host === "api.github.com" ? "github" : "";
+  const [preset, setPreset] = useState(registration ? oauthApp?.preset ?? "" : suggested);
   const [kind, setKind] = useState<Registration["kind"]>(
-    host?.endsWith(".googleapis.com") ? "google" : host === "api.github.com" ? "github" : "header",
+    registration?.kind ?? (suggested || request?.scopes.length ? "oauth2" : "header"),
   );
   const callback = origin + "/oauth/apis/callback";
-  const provider = kind === "google" ? "Google" : "GitHub";
-  const fixed = request && (calendar || request.scopes.length > 0) && oauth(kind);
+  const provider = preset === "google" ? "Google" : preset === "github" ? "GitHub" : "your provider";
+  const fixed = registration || (request && (calendar || request.scopes.length > 0));
+  const custom = oauth(kind) && !preset;
   return <>
-    {request ? <>
-      <input type="hidden" name="name" value={request.name} />
+    {request || draft ? <>
+      <input type="hidden" name="name" value={draft?.name ?? request?.name} />
       <input type="hidden" name="host" value={host} />
-      <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
-        {request.name} · {host}
+      <p className="text-sm [overflow-wrap:anywhere]">
+        {draft?.name ?? request?.name} · <strong>{host}</strong>
       </p>
     </> : <label className="grid gap-1.5 text-sm font-medium">Connection name
       <Input name="name" required pattern="[a-zA-Z0-9_\-]{1,64}" placeholder="e.g. workspace-calendar" />
     </label>}
-    {fixed ? <input type="hidden" name="kind" value={kind} /> :
-      <fieldset className="grid grid-cols-2 gap-2">
+    {fixed ? <>
+      <input type="hidden" name="kind" value={kind} />
+      {registration && <p className="text-sm">Confirm the destination and {kinds[kind]} settings before entering your secret.</p>}
+    </> :
+      <fieldset className="flex flex-wrap gap-2">
         <legend className="mb-1.5 text-sm font-medium">Authentication</legend>
         {(Object.keys(kinds) as Registration["kind"][]).map(k =>
           <label key={k} className="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm has-checked:border-primary has-checked:bg-primary/10">
@@ -66,29 +80,51 @@ export function ConnectionSetup({ request, origin }: { request?: AccessRequest; 
           </label>
         )}
       </fieldset>}
-    {!request && <label className="grid gap-1.5 text-sm font-medium">API hostname
-      <Input key={kind} name="host" required defaultValue={kind === "github" ? "api.github.com" : ""}
-        placeholder={kind === "google" ? calendarHost : "api.example.com"} readOnly={kind === "github"} />
+    {oauth(kind) && (registration || (request && suggested) ?
+      <input type="hidden" name="preset" value={preset} /> :
+      !request && <label className="grid gap-1.5 text-sm font-medium">OAuth provider
+        <select name="preset" className="h-9 rounded-lg border border-input bg-background px-3" value={preset} onChange={e => setPreset(e.target.value)}>
+          <option value="">Custom</option><option value="google">Google</option><option value="github">GitHub</option>
+        </select>
+      </label>)}
+    {!request && !draft && <label className="grid gap-1.5 text-sm font-medium">API hostname
+      <Input key={kind + preset} name="host" required defaultValue={oauth(kind) && preset === "github" ? "api.github.com" : ""}
+        placeholder={oauth(kind) && preset === "google" ? calendarHost : "api.example.com"} readOnly={oauth(kind) && preset === "github"} />
     </label>}
+    {custom && <>
+      <p className="text-xs text-muted-foreground">Use HTTPS endpoints on the API host. Without user info, disconnect before authorizing another account or adding scopes.</p>
+      {([["authorizeUrl", "Authorization URL"], ["tokenUrl", "Token URL"], ["userInfoUrl", "User info URL (optional)"]] as const).map(([key, label]) =>
+        <label key={key} className="grid gap-1.5 text-sm font-medium">{label}
+          <Input type="url" name={key} required={key !== "userInfoUrl"} defaultValue={oauthApp?.[key]} readOnly={!!registration} />
+        </label>
+      )}
+      <details className="space-y-2 text-sm">
+        <summary className="cursor-pointer">User info fields</summary>
+        <label className="grid gap-1.5">Account identifier<Input name="subjectField" placeholder="sub" defaultValue={oauthApp?.subjectField} readOnly={!!registration} /></label>
+        <label className="grid gap-1.5">Display label<Input name="labelField" placeholder="email" defaultValue={oauthApp?.labelField} readOnly={!!registration} /></label>
+      </details>
+    </>}
     {oauth(kind) && <div className="space-y-3 rounded-lg border bg-muted/30 p-3 text-sm">
-      <p>1. {calendar && "Enable the Calendar API and MCP service. "}Create a {provider} OAuth {kind === "google" ? "web application" : "app"}{calendar && " for an AI-powered agent"}.</p>
-      <a className="inline-flex items-center gap-1 font-medium text-primary hover:underline" target="_blank" rel="noopener noreferrer"
-        href={calendar ? "https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server"
-          : kind === "google" ? "https://console.cloud.google.com/auth/clients" : "https://github.com/settings/applications/new"}>
-        Open {provider} setup <ExternalLink className="size-3.5" />
-      </a>
-      <p>2. Add this {kind === "google" ? "authorized redirect URI" : "callback URL"}.</p>
+      {!custom && <>
+        <p>1. {calendar && "Enable the Calendar API and MCP service. "}Create a {provider} OAuth {preset === "google" ? "web application" : "app"}{calendar && " for an AI-powered agent"}.</p>
+        <a className="inline-flex items-center gap-1 font-medium text-primary hover:underline" target="_blank" rel="noopener noreferrer"
+          href={calendar ? "https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server"
+            : preset === "google" ? "https://console.cloud.google.com/auth/clients" : "https://github.com/settings/applications/new"}>
+          Open {provider} setup <ExternalLink className="size-3.5" />
+        </a>
+      </>}
+      <p>{!custom && "2. "}Add this {preset === "google" ? "authorized redirect URI" : "callback URL"}.</p>
       <div className="flex flex-wrap items-center gap-2 rounded-md border bg-background p-2">
         <code className="min-w-0 flex-1 text-xs [overflow-wrap:anywhere]">{callback}</code>
         <CopyButton value={callback} />
       </div>
-      <p>3. Enter the credentials from {provider} below.</p>
+      {!custom && <p>3. Enter the credentials from {provider} below.</p>}
     </div>}
     <label className="grid gap-1.5 text-sm font-medium">
       {oauth(kind) ? "Client ID" : kind === "header" ? "Header name" : "Query parameter name"}
-      <Input key={kind} name="field" required defaultValue={kind === "header" ? "Authorization" : ""} autoComplete="off" />
+      <Input key={kind + preset} name="field" required defaultValue={registration ? registration.kind === "oauth2" ? registration.clientId : registration.field : kind === "header" ? "Authorization" : ""} readOnly={!!registration} autoComplete="off" />
     </label>
-    <SecretInput key={kind} label={oauth(kind) ? "Client secret" : kind === "header" ? "Header value, including any Bearer prefix" : "API key"} />
+    <SecretInput key={kind + preset} label={oauth(kind) ? "Client secret" : kind === "header" ? "Header value, including any Bearer prefix" : "API key"} />
     <p className="text-xs text-muted-foreground">Only you can manage this connection until you add another maintainer.
       {oauth(kind) && " Each viewer connects their own account."}</p>
   </>;

@@ -230,7 +230,7 @@ npx @semistrict/flamingo sync my-app --only rules,pages --no-checkpoint
 npx @semistrict/flamingo pull ./downloaded-app --db db_your_database
 ```
 
-- **Organization connections** use `auth: { "type": "connection", "name": "reports" }` with exact hosts, paths and methods. Run `flamingo org inspect connections` for the manager URL. A maintainer must approve the synced declaration. See [outside APIs](/docs/page-apis).
+- **Organization connections** use `auth: { "type": "connection", "name": "reports" }` with exact hosts, paths and methods. Run `flamingo login --connections` and `flamingo connections inspect` for pending requests. Use `flamingo connections manage create` or `rotate` with a private entry link or `--secret-stdin`. A maintainer approves the synced declaration with `flamingo connections manage grant`. Each viewer can run `flamingo connections connect --api agenda` in the selected database to open the consent page. See [outside APIs](/docs/page-apis).
 - **Secrets stay out of Git:** In `apis/*.jsonc`, set secret fields to `null` (preserves whatever encrypted secret is already stored on the live DB) or `{ "$secretEnv": "MY_ENV_VAR" }` (reads from the local environment at sync time).
 - **Automatic HTML linting:** Every HTML page in `pages/` (and every server-side write or partial `assets_write(edit)` on `flamingo:pages`) is linted for broken tags, unclosed `<script>`/`<style>`, duplicate attributes, and blocked sandbox external `<script>`/`<link>` URLs. Pass `--no-lint` (or set `"pages": { "lint": false }` in `flamingo.jsonc`) to override and push anyway.
 

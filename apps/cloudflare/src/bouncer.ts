@@ -39,8 +39,8 @@ export interface FlamingoImpersonation {
 
 /** Bouncer role -> permission policy, sealed into `/.well-known/bouncer.json`. */
 const FLAMINGO_BOUNCER_ROLES: Record<string, string[]> = {
-  admin: [...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES],
-  member: [...FLAMINGO_MCP_SCOPES],
+  admin: [...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES, "connections:manage"],
+  member: [...FLAMINGO_MCP_SCOPES, "connections:manage"],
 };
 
 export interface BouncerAppearancePalette {
@@ -264,7 +264,7 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
             web: {
               protectedResource: {
                 resource: `${resolvedOrigin}/mcp`,
-                scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES],
+                scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES, "connections:manage"],
               },
             },
           }
@@ -458,9 +458,13 @@ function resolveMcpScopesFromBouncerClaims(
     typeof claims.scope === "string" ? claims.scope.split(/\s+/).filter(Boolean) : [];
   // Clients registered with Bouncer before a scope rename still request its earlier name.
   const combined = normalizeScopes([...scopeTokens, ...user.permissions]);
-  if (combined.includes("*")) return ["*"];
+  // Connection administration requires an explicit user OAuth scope. Role permissions,
+  // default scopes, wildcard keys and agent credentials do not opt a user in.
+  const manage = actorType === "user" && scopeTokens.includes("connections:manage");
+  if (combined.includes("*")) return manage ? ["*", "connections:manage"] : ["*"];
 
   const flamingoScopes = combined.filter((s) => KNOWN_SCOPE_SET.has(s));
+  if (manage) flamingoScopes.push("connections:manage");
   if (flamingoScopes.length > 0) return flamingoScopes;
 
   // Interactive MCP clients (e.g. Claude Code) often request only `openid offline_access` by default;
@@ -714,7 +718,7 @@ export async function checkBouncerOrgExists(
  * organizations and clients. Every call made for a signed-in user acts for that user instead, so
  * only their own organizations, roles and permissions apply.
  */
-function actingFor(session: FlamingoSession): ManagementRequestOptions {
+function actingFor(session: Pick<FlamingoSession, "temporary" | "bouncerSub">): ManagementRequestOptions {
   if (session.temporary) {
     throw new FlamingoError(
       "FORBIDDEN_SCOPE",
@@ -1156,7 +1160,7 @@ export async function listBouncerOrgs(
 export async function listBouncerOrgMembers(
   env: Env,
   origin: string,
-  session: FlamingoSession,
+  session: Pick<FlamingoSession, "bouncerOrgId" | "temporary" | "bouncerSub">,
 ): Promise<{ members: BouncerOrgMemberItem[]; error?: string }> {
   if (!session.bouncerOrgId) return { members: [] };
   try {

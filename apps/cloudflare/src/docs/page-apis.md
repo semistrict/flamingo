@@ -14,9 +14,9 @@ const repos = await res.json();
 
 For an endpoint that needs no credential, use `auth: { "type": "none" }`. A public provider such as USGS needs no connection, maintainer or sign-in with the provider. The site still requires normal Flamingo access and the database's `allow invoke` rules.
 
-For service keys and personal Google or GitHub OAuth, use **Settings → Connections**. The CLI command `flamingo org inspect connections` and MCP `org_inspect({ section: "connections" })` return the signed-in manager URL. Give the link to the person who will supply the credential.
+For service keys and personal OAuth, use **Settings → Connections** or the [connection commands](#manage-connections-from-mcp-or-the-cli). The CLI command `flamingo org inspect connections` and MCP `org_inspect({ section: "connections" })` return the signed-in manager URL. Give the link to the person who will supply the credential.
 
-1. **A maintainer registers the credential.** Choose a unique connection name and one exact API hostname. For a service key, select Header or Query and enter the field name and full value. For OAuth, select Google or GitHub and enter the client ID and client secret. Register the displayed callback URL with the provider. Use **Maintainers** to search for members by name. Each can approve grants, replace the secret and change maintainers. You can also start from a pending database request. Flamingo fills in the connection name and host for you.
+1. **A maintainer registers the credential.** Choose a unique connection name and one exact API hostname. For a service key, select Header or Query and enter the field name and full value. For OAuth, enter the client ID and client secret with custom endpoints or a provider preset. Register the displayed callback URL with the provider. Use **Maintainers** to search for members by name. Each can approve grants, replace the secret and change maintainers. You can also start from a pending database request. Flamingo fills in the connection name and host for you.
 2. **A database owner declares the request.** Use a project manifest or `apis_manage` to install the local API. For example, this project fragment requests a read-only Calendar MCP tool.
 
 ```json
@@ -62,6 +62,39 @@ Shared connections require **exact paths**. Without a tools list, the caller con
 **Disconnect here** removes the viewer's consent for one grant. **Disconnect from all databases** in the manager forgets the account's tokens and consents in this organization. To remove the provider's own authorization, also revoke the app in the provider's account settings.
 
 Existing database-local API documents keep their original behavior. To migrate, have a designated maintainer register the credential again, replace the local declaration with a connection request, and approve it. Reconnect personal accounts. No secret or installer identity is inferred from database ownership. Historical database backups may still contain legacy credentials. Retire obsolete service keys and OAuth apps at the provider.
+
+### Manage connections from MCP or the CLI
+
+Use a permanent user login with the explicit `connections:manage` OAuth scope. For the CLI, run `flamingo login --connections`. For another MCP client, request that scope alongside your usual scopes and reconnect. The scope lets the client act as you on registrations you manage, including granting service-key access to automation. Only delegate it to a client you trust. Neither a database owner role nor a headless agent credential gives this permission. A normal CLI login omits it.
+
+| MCP tool | CLI | Purpose |
+| --- | --- | --- |
+| `connections_inspect({})` | `flamingo connections inspect` | See registrations, requests, grants, your account labels and the redirect URI. |
+| `connections_inspect({section:"members"})` | `flamingo connections inspect members` | Find members for the maintainer list, subject to organization directory access. |
+| `connections_manage` | `flamingo connections manage <action>` | Change a registration, grant or account. |
+| `connections_connect({databaseId,api})` | `flamingo connections connect --db "$DB" --api agenda` | Open the browser for personal consent. MCP returns a link. CLI users can pass `--print` for the link. Requires `data:write`. |
+
+For example, install the Calendar declaration above with `apis_manage` or project sync. Then register an OAuth application with a non-secret client ID. The following MCP input also works as a JSON file passed to `flamingo connections manage --input @registration.json`.
+
+```json
+{
+  "action": "create",
+  "name": "workspace-calendar",
+  "registration": {
+    "kind": "oauth2",
+    "host": "calendarmcp.googleapis.com",
+    "clientId": "YOUR_CLIENT_ID",
+    "preset": "google"
+  }
+}
+```
+
+1. Omit `secret` from `create` or `rotate` to receive an `awaiting_secret` link valid for 15 minutes. Open it as the requesting user, verify the destination and enter the secret. Nothing changes until you submit. For trusted automation with access to a credential store, use the write-only `secret` field or pipe the value to `--secret-stdin`. Keep secrets out of chat, manifests and command arguments.
+2. Inspect again. Find the request by database name and alias. Review its host, methods, paths, scopes and tools. To approve it, pass that request’s `approval` object to `connections_manage` or save it as JSON and run `flamingo connections manage --input @approval.json`. The registration revision and installation generation protect against intervening edits. If either changes, inspect and review again. Add `automated: true` only to grant automation access to a service key.
+3. For OAuth, call `connections_connect` and have the viewer follow the link. Only the signed-in viewer can approve their account or sign in at the provider. This gives no agent access to the viewer’s OAuth tokens. Each additional database needs its own grant and viewer approval.
+4. For subsequent changes, supply `name` and the latest `revision`. Use `rotate` to replace the secret, `maintainers` with the complete `members` array, `revoke` with `grant` set to the returned `grant_key`, or `suspend` and `resume`. A non-maintaining admin can suspend. To remove your own access, use `disconnect_here` with `name`, `databaseId` and `api`, or `disconnect` with only `name` for all databases.
+
+For service credentials choose `kind: "header"` or `"query"`. Set `field` to the header or query parameter name. For OAuth choose `kind: "oauth2"` and set `clientId` to the OAuth client ID. The optional Google and GitHub presets pin provider endpoints. Custom providers use authorization code with PKCE, a client secret sent in the token form and a bearer access token. Supply `authorizeUrl` and `tokenUrl` on the exact HTTPS API origin without query parameters. You can also supply `userInfoUrl` on that origin and the top-level identity fields `subjectField` and `labelField` (defaults `sub` and `email`). Without user info, disconnect the account before a fresh authorization so previous consents cannot transfer to a different account.
 
 ## Database-local API credentials
 
