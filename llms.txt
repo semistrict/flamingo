@@ -11,12 +11,19 @@
     -d '{"workspace_name":"my-workspace","agent_name":"my-agent"}'
   ```
 - **Discover all commands & JSON Schemas:** `curl -s https://flamingo.semistrict.com/v1/commands` and `curl -s https://flamingo.semistrict.com/v1/commands/<command>`
-- **Run any command (databases, records, rules, assets with `contentText`, hosted pages/previews, logs, APIs, extensions, sessions):**
+- **Run any command (databases, records, rules, `project_sync`, assets with `contentText`, hosted pages/previews, logs, APIs, extensions, sessions):**
   ```bash
   curl -s -X POST https://flamingo.semistrict.com/v1/commands/database_manage \
     -H "Authorization: Bearer <12-char-token>" -H 'Content-Type: application/json' \
     -d '{"action":"create","name":"my-app"}'
   ```
+- **Download → edit locally → sync back via stock `rsync` / `scp` (no CLI install, no SSH keys):**
+  ```bash
+  curl -s -X POST https://flamingo.semistrict.com/v1/commands/project_sync \
+    -H "Authorization: Bearer <12-char-token>" -H 'Content-Type: application/json' \
+    -d '{"databaseId":"db_..."}'
+  ```
+  Run the returned `commands.rsyncPull` to download `flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, and `bindings/`, edit locally with native filesystem/grep/replace tools, and run `commands.rsyncPush` to validate, auto-checkpoint, and sync back.
 
 ## Optional: Flamingo CLI Binary
 

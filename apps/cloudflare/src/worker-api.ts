@@ -1088,6 +1088,21 @@ export async function handleWorkerApiRequest(
         headers: { "Content-Type": "text/markdown; charset=utf-8" },
       });
     }
+    if (url.pathname === "/" && request.method === "GET") {
+      const accept = request.headers.get("Accept") ?? "";
+      const userAgent = request.headers.get("User-Agent") ?? "";
+      const wantsMarkdown =
+        !accept.includes("text/html") &&
+        (accept.includes("text/markdown") || /^(?:curl|wget|httpie)\//i.test(userAgent));
+      if (wantsMarkdown) {
+        return new Response(getEmbeddedDoc("llms"), {
+          headers: {
+            "Content-Type": "text/markdown; charset=utf-8",
+            Vary: "Accept, User-Agent",
+          },
+        });
+      }
+    }
     const docMatch = DOCS_PATTERN.exec(url);
     if (docMatch && request.method === "GET") {
       const slug = docMatch.pathname.groups.slug ?? "";

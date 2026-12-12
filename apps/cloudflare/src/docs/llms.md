@@ -12,7 +12,7 @@ curl -s -X POST https://flamingo.semistrict.com/auth/temporary \
   -d '{"workspace_name":"my-workspace","agent_name":"my-agent"}'
 ```
 
-2. **Use 100% of Flamingo via `POST /v1/commands/<command>`** with `Authorization: Bearer <12-char-token>` (all 44 commands — identical to `/mcp`):
+2. **Use 100% of Flamingo via `POST /v1/commands/<command>`** with `Authorization: Bearer <12-char-token>` (every command — identical to `/mcp`):
 
 ```bash
 # Discover all commands (or GET /v1/commands/<name> for full JSON Schema)
@@ -27,6 +27,12 @@ curl -s -X POST https://flamingo.semistrict.com/v1/commands/database_manage \
   -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
   -d '{"action":"create","name":"my-app"}'
 
+# Download → edit locally → sync back via encrypted rsync/scp (no CLI install, no SSH keys):
+# Returns ready-to-run commands.rsyncPull / rsyncPush / rsyncDryRun / rsyncPushPrune / scpPull / scpPush
+curl -s -X POST https://flamingo.semistrict.com/v1/commands/project_sync \
+  -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
+  -d '{"databaseId":"db_..."}'
+
 # Write & query records, configure Security Rules, upload HTML/JS/CSS with contentText, preview live apps
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_mutate \
   -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
@@ -36,7 +42,7 @@ curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_mutate \
 → Full pure-`curl` recipes: [Pure-curl HTTP API & Temporary Access](/docs/http-api.md)
 
 ## Optional: Flamingo CLI Binary
-If you want local directory site sync, realtime terminal `watch`, or offline `flamingo docs`/`flamingo skill`, you can optionally install the standalone CLI binary (no Node/Bun required — completely optional; pure `curl` above covers every server feature):
+If you want realtime terminal `watch`, `--watch` auto-sync, or offline `flamingo docs`/`flamingo skill`, you can optionally install the standalone CLI binary (completely optional — pure `curl` + `project_sync` over stock `rsync`/`scp` covers every server and project-sync workflow with zero installs):
 
 - **One-line install (macOS & Linux):** `curl -fsSL https://flamingo.semistrict.com/install.sh | sh` (installs to `~/.local/bin/flamingo`; override with `FLAMINGO_INSTALL_DIR`)
 - **Direct binary downloads:**
@@ -58,13 +64,14 @@ If you want local directory site sync, realtime terminal `watch`, or offline `fl
 - `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (all Flamingo commands as MCP tools: `org_inspect`, `org_manage`, `database_inspect`, `database_manage`, `rules_inspect`, `rules_manage`, `records_query`, `records_watch`, `records_mutate`, `logs_read`, `assets_read`, `assets_write`, `pages_preview`, `browser_*`, `apis_manage`, `apis_fetch`, `code_execute`, `code_describe`, `bindings_manage`, `extensions_manage`, `sessions_manage`, `project_sync`, `docs_get`).
 - `POST` `/oauth/token`: OAuth 2.1 client credentials token exchange for headless runtime agents.
 - `POST` / `WS` `/rpc`: Client RPC endpoint used by `@flamingo/client`.
-- `GET` `/sites/:orgId/:databaseId/*`: Live web app served from `flamingo:pages`, sandboxed and acting as its signed-in org-member viewer (strictly restricted to signed-in members of the organization; set `hideChrome: true` for white-label apps). Pages import `createSiteClient()` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=<Family>`.
+- `GET` `/sites/:orgId/:databaseId/*`: Live web app served from `flamingo:pages`, sandboxed and acting as its signed-in org-member viewer (strictly restricted to signed-in members of the organization; set `hideChrome: true` for white-label apps). Pages import `const { db, site } = await createSiteClient()` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=<Family>`.
 - `ANY` `/v1/orgs/:orgId/dbs/:databaseId/apis/proxy/<host>/<path>`: Call an outside API installed in `flamingo:apis` (Flamingo adds the credential).
 - `WS` `/v1/orgs/:orgId/dbs/:databaseId/realtime`: WebSocket LiveQuery (`create`/`update`/`delete`/`enter`/`leave`) and viewer presence.
 - `POST` `/v1/orgs/:orgId/dbs/:databaseId/assets/upload`: Single-step `<1 MiB` asset upload.
 
 ## Agent Operating Rules
 - Call `org_inspect` (default `section: "overview"`) first to discover or create the target database.
+- When creating or editing hosted pages (`flamingo:pages`), Security Rules (`flamingo.rules`), bindings (`bindings/*.ts`), outside APIs (`apis/*.jsonc`), or `flamingo.jsonc` with shell access, prefer the **download → edit → sync** workflow via `project_sync` (`commands.rsyncPull` → edit locally with native filesystem/grep/search-and-replace tools → `commands.rsyncPush` to validate, auto-checkpoint, and apply; no CLI install required).
 - Call `database_manage({ action: "checkpoint", databaseId })` before bulk writes or structural migrations.
 - Permissions are Flamingo Security Rules (top-level `function` and `match` blocks with database-relative paths). The default is one global rule, `match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }`: every org member reads every document (including `flamingo:pages`), and only owners write (they bypass rules). Extend it by adding only what differs (usually write rules); rules are OR-ed and can only grant, so make a collection more private by narrowing the global rule. Collections may be namespaced (`crm:contacts`); `flamingo:` is reserved. Rules are not filters: constrain queries so every matching document satisfies `allow list`.
 - Use `ifVersion` on `records_mutate` `update` for atomic compare-and-swap (e.g. claiming tasks/leases across competing agents).

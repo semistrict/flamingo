@@ -120,6 +120,26 @@ curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_manage \
   -d "{\"databaseId\":\"$DB\",\"action\":\"apply\",\"rules\":\"match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }\\nmatch /tasks/{id} { allow write: if request.auth != null && request.auth.token.flamingo.org_member == true; }\"}"
 ```
 
+### Sync a full project or hosted site with `rsync` / `scp` (no CLI required)
+
+When you have shell access and want normal filesystem editing (recursive grep, line-by-line reads, search-and-replace, local builds, binary assets, Git), call `project_sync` to mint ready-to-run encrypted `rsync` and `scp -r` commands pinned to the server's Ed25519 host key:
+
+```bash
+# Mint short-lived download/sync commands (default scope: "project"; or "pages" for ./pages/ only)
+SYNC=$(curl -s -X POST https://flamingo.semistrict.com/v1/commands/project_sync \
+  -H "Authorization: Bearer $TOK" \
+  -H 'Content-Type: application/json' \
+  -d "{\"databaseId\":\"$DB\"}")
+
+# 1. Download (flamingo.jsonc, flamingo.rules, pages/, apis/, bindings/)
+mkdir -p ./my-app && (cd ./my-app && eval "$(printf '%s' "$SYNC" | jq -r '.commands.rsyncPull')")
+
+# 2. Edit locally with your normal file/grep/replace tools
+
+# 3. Validate, auto-checkpoint, and sync back (use .commands.rsyncDryRun to preview or .commands.rsyncPushPrune to delete removed files)
+(cd ./my-app && eval "$(printf '%s' "$SYNC" | jq -r '.commands.rsyncPush')")
+```
+
 ### Upload text/binary assets & publish a live web app (`flamingo:pages`)
 
 ```bash

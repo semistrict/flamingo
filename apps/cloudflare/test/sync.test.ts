@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SELF } from "cloudflare:test";
 import { utf8Bytes } from "@flamingo/core";
 import { deriveSshHostKey, VirtualSyncFs } from "@flamingo/core/ssh";
 import { commandNamed } from "@flamingo/commands";
@@ -227,5 +228,28 @@ describe("inbound TCP SSH2 / rsync / scp sync", () => {
     await clientToServer.writable.close();
     await reader.cancel();
     await handlerPromise;
+  });
+
+  it("serves llms.txt markdown with project_sync guidance when agents curl / or request text/markdown", async () => {
+    const curlRes = await SELF.fetch("https://flamingo.test/", {
+      headers: { "User-Agent": "curl/8.7.1", Accept: "*/*" },
+    });
+    expect(curlRes.status).toBe(200);
+    expect(curlRes.headers.get("content-type")).toContain("text/markdown");
+    const curlBody = await curlRes.text();
+    expect(curlBody).toContain("/v1/commands/project_sync");
+    expect(curlBody).toContain("download → edit → sync");
+
+    const mdRes = await SELF.fetch("https://flamingo.test/", {
+      headers: { Accept: "text/markdown" },
+    });
+    expect(mdRes.status).toBe(200);
+    expect(mdRes.headers.get("content-type")).toContain("text/markdown");
+
+    // Browser requests (Accept: text/html) still receive the HTML app
+    const browserRes = await SELF.fetch("https://flamingo.test/", {
+      headers: { "User-Agent": "curl/8.7.1", Accept: "text/html,application/xhtml+xml" },
+    });
+    expect(browserRes.headers.get("content-type")).toContain("text/html");
   });
 });
