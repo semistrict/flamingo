@@ -70,9 +70,8 @@ const STYLE = `
     user-select: none;
   }
   .db-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+    display: block;
+    min-width: 0;
     max-width: 260px;
     padding: 4px 9px;
     border-radius: 999px;
@@ -244,6 +243,9 @@ const STYLE = `
     .right { gap: 6px; }
     .presence-btn { padding: 8px; }
   }
+  @media (max-width: 620px) {
+    .theme-text { display: none; }
+  }
   @media (max-width: 520px) {
     .bar {
       padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
@@ -252,7 +254,9 @@ const STYLE = `
     .brand {
       padding: 4px 6px;
     }
-    .db-pill { max-width: 150px; padding: 4px 6px; }
+    .sep, .member-prefix { display: none; }
+    .member-btn { text-transform: capitalize; }
+    .db-pill { padding: 4px 6px; }
     .theme-btn, .member-btn { padding: 4px 6px; }
     .left { flex: 1; container-type: inline-size; }
   }
@@ -331,7 +335,7 @@ export function mountChrome(opts: {
     if (!themeBtn) return;
     const icon = mode === "light" ? "☀" : mode === "dark" ? "☾" : "◐";
     const text = mode === "light" ? "Light" : mode === "dark" ? "Dark" : "Auto";
-    themeBtn.textContent = `${icon} ${text}`;
+    themeBtn.replaceChildren(icon, el("span", "theme-text", text));
     themeBtn.title = `Theme: ${text} (click to switch)`;
     themeBtn.setAttribute("aria-label", `Switch theme (current: ${text})`);
   };
@@ -348,7 +352,9 @@ export function mountChrome(opts: {
   if (opts.onToggleViewAsMember) {
     memberBtn = el("button", opts.viewAsMember ? "member-btn active" : "member-btn");
     memberBtn.type = "button";
-    memberBtn.textContent = opts.viewAsMember ? "Viewing as member" : "View as member";
+    const prefix = opts.viewAsMember ? "Viewing as " : "View as ";
+    memberBtn.setAttribute("aria-label", prefix + "member");
+    memberBtn.append(el("span", "member-prefix", prefix), "member");
     memberBtn.title = opts.viewAsMember
       ? "Security Rules are enforced for you on this page (click to return to owner bypass)"
       : "Enforce Security Rules for you on this page instead of bypassing as owner";

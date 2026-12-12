@@ -256,6 +256,13 @@ export function mountExtensionsHost(opts: {
       background: var(--muted, oklch(0.22 0.018 264));
       color: var(--muted-foreground, oklch(0.68 0.024 264));
     }
+    @media (max-width: 620px) {
+      :host(:not([data-floating])) .btn { padding: 6px 8px; }
+      :host(:not([data-floating])) .btn-label {
+        position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+      }
+      :host(:not([data-floating])) .badge.zero { display: none; }
+    }
   `;
   controlsShadow.append(controlsStyle);
 
@@ -902,6 +909,7 @@ export function mountExtensionsHost(opts: {
       topbarBtn.title = manifest.description || manifest.name;
       topbarBtn.append(svgIcon(manifest.surfaces.topbar.icon, 13));
       const lbl = document.createElement("span");
+      lbl.className = "btn-label";
       lbl.textContent = manifest.surfaces.topbar.label;
       topbarBtn.append(lbl);
       if (manifest.surfaces.topbar.badge) {

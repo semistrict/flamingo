@@ -14,7 +14,7 @@ test("single-use links connect only the intended tab and isolate views until sto
     action: "set_theme",
     theme: { appearance: "dark", guidelines: "Keep the background visible.", colors: { popover: "#152536" } },
   });
-  const databaseId = await createDatabase(org, "Walkthrough");
+  const databaseId = await createDatabase(org, "Shared view walkthrough");
   const body = `<!doctype html><html><head><title>Details</title></head><body>
     <h1>Welcome</h1><div style="height:1700px"></div>
     <h2 id="costs">Costs</h2><p id="line">Projected annual total</p>
@@ -54,6 +54,29 @@ test("single-use links connect only the intended tab and isolate views until sto
   expect(await site.locator("body").evaluate(() => location.hash)).toBe("");
   expect(await cli("view", "ls")).toEqual([{ name: "Left", route: "/details" }]);
   expect(await cli("view", "read")).toMatchObject({ route: "/details", heading: "Welcome", top: 0, selection: null });
+  // The title must stay readable next to the extension controls in a side panel and on mobile.
+  const title = page.getByRole("link", { name: "Shared view walkthrough" });
+  for (const width of [390, 539]) {
+    await page.setViewportSize({ width, height: 857 });
+    await expect(page.getByRole("button", { name: /Comments/ })).toBeVisible();
+    await expect(title).toBeVisible();
+    expect(await title.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  // The selection survives scrolling, but its actions should never cover unrelated text.
+  const line = site.locator("#line");
+  await line.click({ clickCount: 3 });
+  const comment = site.getByRole("button", { name: "Comment", exact: true });
+  await expect(comment).toBeVisible();
+  await line.evaluate(() => window.scrollBy(0, 90));
+  await expect(comment).toBeHidden();
+  expect(await line.evaluate(() => window.getSelection()?.toString().trim())).toBe("Projected annual total");
+  await line.click();
+  await line.click({ clickCount: 3 });
+  await expect(comment).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(comment).toBeHidden();
+  await site.locator("h1").click();
+  await site.locator("body").evaluate(() => window.scrollTo(0, 0));
   // The second view must work even without the Comments extension or any extension bridge.
   const { extensions } = await org.mcp.call<{ extensions: Array<{ id: string }> }>("extensions_manage", { action: "list" });
   for (const extension of extensions) {

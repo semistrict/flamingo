@@ -351,7 +351,7 @@ interface ShellBridgeCallbackApi {
         background: var(--popover, oklch(0.195 0.02 264));
         border: 1px solid var(--border, oklch(0.29 0.024 264));
         box-shadow: 0 8px 24px rgba(0,0,0,0.22), 0 1px 3px rgba(0,0,0,0.12);
-        transform: translate(-50%, -100%);
+        max-width: calc(100vw - 16px); overflow-x: auto;
       }
       .sel-btn {
         all: unset; display: inline-flex; align-items: center; gap: 6px;
@@ -458,6 +458,14 @@ interface ShellBridgeCallbackApi {
     let hoveringVisualBar = false;
     let hideHoverTimer: ReturnType<typeof setTimeout> | null = null;
     let pendingRange: Range | null = null;
+    let selectionFrame = 0;
+
+    // Dismiss the fixed toolbar without clearing text the viewer may still want to copy or share.
+    const dismissSelectionBar = () => {
+      cancelAnimationFrame(selectionFrame);
+      pendingRange = null;
+      selBar.style.display = "none";
+    };
 
     let shellCallbacks: RpcStub<ShellBridgeCallbackApi> | null = null;
 
@@ -493,7 +501,7 @@ interface ShellBridgeCallbackApi {
       activeVisualTarget = next;
       if (activeVisualTarget) {
         activeVisualTarget.el.setAttribute("data-flamingo-visual-target", "1");
-        selBar.style.display = "none";
+        dismissSelectionBar();
       }
       renderVisualControl();
     };
@@ -712,32 +720,19 @@ interface ShellBridgeCallbackApi {
     };
 
     const updateSelectionBar = () => {
+      dismissSelectionBar();
       const actions = allSelectionActions();
-      if (actions.length === 0 || activeVisualTarget) {
-        selBar.style.display = "none";
-        return;
-      }
+      if (actions.length === 0 || activeVisualTarget) return;
       const sel = window.getSelection();
-      if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !sel.toString().trim()) {
-        pendingRange = null;
-        selBar.style.display = "none";
-        return;
-      }
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !sel.toString().trim()) return;
       const range = sel.getRangeAt(0);
       const anc =
         range.commonAncestorContainer instanceof Element
           ? range.commonAncestorContainer
           : range.commonAncestorContainer.parentElement;
-      if (!anc || isOverlayNode(anc) || isEditable(anc)) {
-        pendingRange = null;
-        selBar.style.display = "none";
-        return;
-      }
+      if (!anc || isOverlayNode(anc) || isEditable(anc)) return;
       const rect = range.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) {
-        selBar.style.display = "none";
-        return;
-      }
+      if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= innerHeight) return;
       pendingRange = range.cloneRange();
       selBar.replaceChildren();
       for (const { ownerId, action } of actions) {
@@ -756,8 +751,7 @@ interface ShellBridgeCallbackApi {
           if (!anchor) return;
           const r = pendingRange.getBoundingClientRect();
           window.getSelection()?.removeAllRanges();
-          pendingRange = null;
-          selBar.style.display = "none";
+          dismissSelectionBar();
           void shellCallbacks?.onSelectionAction(ownerId, {
             actionId: action.id,
             anchor,
@@ -767,9 +761,15 @@ interface ShellBridgeCallbackApi {
         });
         selBar.append(btn);
       }
-      selBar.style.left = `${Math.max(60, Math.min(window.innerWidth - 60, rect.left + rect.width / 2))}px`;
-      selBar.style.top = `${Math.max(36, rect.top - 8)}px`;
       selBar.style.display = "inline-flex";
+      selBar.style.left = "0";
+      const { width, height } = selBar.getBoundingClientRect();
+      const above = rect.top - height - 8;
+      const top = above >= 8 ? above : rect.bottom + 8;
+      if (top + height > innerHeight - 8) return dismissSelectionBar();
+      const left = rect.left + (rect.width - width) / 2;
+      selBar.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, left))}px`;
+      selBar.style.top = `${top}px`;
     };
 
     document.addEventListener(
@@ -799,8 +799,19 @@ interface ShellBridgeCallbackApi {
       { passive: true },
     );
 
-    document.addEventListener("mouseup", () => setTimeout(updateSelectionBar, 15));
-    document.addEventListener("keyup", () => setTimeout(updateSelectionBar, 15));
+    const scheduleSelectionBar = () => {
+      cancelAnimationFrame(selectionFrame);
+      selectionFrame = requestAnimationFrame(updateSelectionBar);
+    };
+    document.addEventListener("mouseup", scheduleSelectionBar);
+    document.addEventListener("keyup", (ev) => {
+      if (ev.shiftKey || ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "a")) scheduleSelectionBar();
+    });
+    document.addEventListener("selectionchange", () => {
+      if (window.getSelection()?.isCollapsed) dismissSelectionBar();
+    });
+    window.addEventListener("scroll", dismissSelectionBar, { capture: true, passive: true });
+    window.addEventListener("resize", dismissSelectionBar);
 
     document.addEventListener(
       "click",
@@ -859,8 +870,9 @@ interface ShellBridgeCallbackApi {
     );
 
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && activeVisualTarget) {
-        setActiveVisualTarget(null);
+      if (ev.key === "Escape") {
+        dismissSelectionBar();
+        if (activeVisualTarget) setActiveVisualTarget(null);
       }
     });
 
