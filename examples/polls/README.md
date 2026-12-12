@@ -38,7 +38,7 @@ stored binding is the only way to it, for the page and for agents alike.
 ## Run it
 
 ```bash
-flamingo sync examples/polls --create --seed
+npx @semistrict/flamingo sync examples/polls --create --seed
 ```
 
 Open the database's site as a member, ask a question, and vote. Try reading `polls` or `ballots`

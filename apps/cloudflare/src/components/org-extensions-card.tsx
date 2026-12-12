@@ -325,7 +325,7 @@ export function OrgExtensionsCard({ orgId, orgName, isOrgAdmin }: OrgExtensionsC
             <p className="text-xs text-muted-foreground">
               Or push directly from a local extension checkout:{" "}
               <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
-                flamingo extensions push ./my-extension --org-wide
+                npx @semistrict/flamingo extensions push ./my-extension --org-wide
               </code>
             </p>
           </div>

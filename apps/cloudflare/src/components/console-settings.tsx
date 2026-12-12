@@ -687,19 +687,18 @@ export function ConsoleSettings({
                       Flamingo CLI
                     </CardTitle>
                     <CardDescription>
-                      Sign in with OAuth 2.1 from your terminal to push sites, watch live streams,
-                      and read embedded offline docs.
+                      Run with npx and Node.js 22 or newer to push sites, watch live streams,
+                      and read the bundled guides.
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-3">
                     <pre className="overflow-x-auto rounded-lg border border-border bg-background/85 p-3 font-mono text-xs leading-6 text-foreground/90">
-{`flamingo login --server ${origin}
-flamingo use --server ${origin}
-flamingo skill`}
+{`npx @semistrict/flamingo login --server ${origin}
+npx @semistrict/flamingo skill`}
                     </pre>
                     <div className="flex flex-wrap items-center gap-2">
                       <CopyButton
-                        value={`flamingo login --server ${origin}`}
+                        value={`npx @semistrict/flamingo login --server ${origin}`}
                         label="Copy login command"
                       />
                       <Button variant="outline" size="sm" render={<a href="/llms.txt" />}>

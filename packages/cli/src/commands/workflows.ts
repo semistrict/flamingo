@@ -143,7 +143,7 @@ const loginCommand: CliCommand = {
           "INVALID_QUERY",
           `Already signed in to ${ctx.serverUrl}; refusing to overwrite credentials with a temporary workspace.`,
           {
-            hint: "Run 'flamingo logout' first (or pass --force to replace the stored login with a temporary workspace).",
+            hint: "Run 'npx @semistrict/flamingo logout' first (or pass --force to replace the stored login with a temporary workspace).",
           },
         );
       }
@@ -352,7 +352,7 @@ const initCommand: CliCommand = {
   category: "Project Sync (flamingo.jsonc)",
   summary: "Scaffold a new Flamingo database project directory (flamingo.jsonc + rules + pages/)",
   description:
-    "Creates a portable, Git-friendly Flamingo database project directory with flamingo.jsonc (JSONC manifest), flamingo.rules, and starter pages/. Sync it to a live database with `flamingo sync` or `flamingo sync --create`.",
+    "Creates a portable, Git-friendly Flamingo database project directory with flamingo.jsonc (JSONC manifest), flamingo.rules, and starter pages/. Sync it to a live database with `npx @semistrict/flamingo sync` or `npx @semistrict/flamingo sync --create`.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     name: { type: "string", valueName: "name", description: "Database name in flamingo.jsonc (default: directory name)" },
@@ -506,7 +506,7 @@ const syncCommand: CliCommand = {
 const diffCommand: CliCommand = {
   path: ["diff"],
   category: "Project Sync (flamingo.jsonc)",
-  summary: "Show what `flamingo sync` would change between disk and the live database",
+  summary: "Show what `npx @semistrict/flamingo sync` would change between disk and the live database",
   positionals: [{ name: "dir", optional: true }],
   options: {
     prune: { type: "boolean", description: "Include live pages and APIs that --prune would delete" },
@@ -577,7 +577,7 @@ const docsCommand: CliCommand = {
   category: "Docs & Agent Skills (Offline)",
   summary: "List embedded guides offline, read one by slug, or dump all (--all)",
   description:
-    "Reads Flamingo's complete documentation embedded inside the CLI binary — no network or sign-in required. Run 'flamingo docs' to list guides, 'flamingo docs <slug>' to read one, 'flamingo docs --all [--section <name>]' to print every guide, or 'flamingo docs search <query>' to search.",
+    "Reads Flamingo's complete documentation embedded inside the CLI package — no network or sign-in required. Run 'npx @semistrict/flamingo docs' to list guides, 'npx @semistrict/flamingo docs <slug>' to read one, 'npx @semistrict/flamingo docs --all [--section <name>]' to print every guide, or 'npx @semistrict/flamingo docs search <query>' to search.",
   positionals: [{ name: "slug", optional: true }],
   options: {
     all: { type: "boolean", description: "Print all embedded guides concatenated" },
@@ -636,7 +636,7 @@ const docsSearchCommand: CliCommand = {
       return;
     }
     if (hits.length === 0) {
-      ctx.io.stderr(`No matches for '${query}'. Run 'flamingo docs' to list all guides.`);
+      ctx.io.stderr(`No matches for '${query}'. Run 'npx @semistrict/flamingo docs' to list all guides.`);
       return 1;
     }
     const lines = hits.map((h) => {
@@ -652,7 +652,7 @@ const skillCommand: CliCommand = {
   category: "Docs & Agent Skills (Offline)",
   summary: "Print or install an embedded Flamingo agent SKILL.md (offline)",
   description:
-    "Outputs a self-contained SKILL.md directly from the CLI binary so agents know everything they can do with Flamingo (hosted sites, outside APIs, Security Rules, realtime watch, assets, data model) without visiting the site or cloning source code.",
+    "Outputs a self-contained SKILL.md directly from the CLI package so agents know everything they can do with Flamingo (hosted sites, outside APIs, Security Rules, realtime watch, assets, data model) without visiting the site or cloning source code.",
   positionals: [{ name: "name", optional: true }],
   options: {
     list: { type: "boolean", description: "List all embedded agent skills" },
@@ -767,7 +767,7 @@ const pagesPushCommand: CliCommand = {
     const result = await pushPagesDirectory(connection, databaseId, dir!, pushOpts);
     const next =
       !pushOpts.dryRun && result.uploaded > 0
-        ? "Run 'flamingo pages preview --route / --out preview.png' (and '--device mobile') to visually inspect the rendered site and check for console/network errors."
+        ? "Run 'npx @semistrict/flamingo pages preview --route / --out preview.png' (and '--device mobile') to visually inspect the rendered site and check for console/network errors."
         : undefined;
     printJson(ctx.io, { ...result, ...(url ? { siteUrl: url } : {}), ...(next ? { next } : {}) });
   },
@@ -841,8 +841,8 @@ const watchCommand: CliCommand = {
     const rawTarget = posTarget ?? (typeof options.collection === "string" ? options.collection : undefined);
     const collection = rawTarget ?? (recursive ? "*" : undefined);
     if (!collection) {
-      throw new FlamingoError("INVALID_QUERY", "Specify a collection path (e.g. 'flamingo watch tasks') or pass --recursive.", {
-        hint: "Examples: 'flamingo watch tasks --timeout 10s --once' or 'flamingo watch channels/dev --recursive'.",
+      throw new FlamingoError("INVALID_QUERY", "Specify a collection path (e.g. 'npx @semistrict/flamingo watch tasks') or pass --recursive.", {
+        hint: "Examples: 'npx @semistrict/flamingo watch tasks --timeout 10s --once' or 'npx @semistrict/flamingo watch channels/dev --recursive'.",
       });
     }
 
@@ -1533,7 +1533,7 @@ await ext.subscribe(
       id: extId,
       name: extName,
       files: ["manifest.json", "rules.flg", "agent-guide.md", "dist/sidebar.html", "dist/sidebar.js"],
-      next: `flamingo extensions push ${dir} --db <databaseId>`,
+      next: `npx @semistrict/flamingo extensions push ${dir} --db <databaseId>`,
     });
   },
 };

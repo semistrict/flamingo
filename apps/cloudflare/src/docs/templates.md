@@ -51,7 +51,7 @@ To duplicate one of your own databases (a staging copy, an experiment, a fresh s
 `name` defaults to `<source name> (copy)` and `folderId` to the source's folder (`null` puts it in Unfiled). To retry safely, pass your own `id`: if that database already exists you get it back unchanged.
 
 - **From the SDK:** `const { database, copied } = await client.org.cloneDatabase({ databaseId: "db_..." })`.
-- **From the CLI:** `flamingo database clone --database-id db_... --name "billing (staging)"`.
+- **From the CLI:** `npx @semistrict/flamingo database manage clone --database-id db_... --name "billing (staging)"`.
 
 
 Cloning copies everything, so only the source's owners can clone it, and the source's audit log records each clone (`database.clone`). Clones have no size cap and keep `$dbRef`s to your organization's other databases; a `$dbRef` to the source itself points at the clone. Like templates, clones never copy database roles, agent sessions, checkpoints, history, or `$secret` values (re-enter them with `apis_manage({ action: "request_secret" })`), and `$identity` values are left out (set to `null`, counted in `copied.clearedIdentities`) because they are sealed to the database that created them.

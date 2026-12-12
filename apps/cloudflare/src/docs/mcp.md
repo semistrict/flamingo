@@ -13,20 +13,20 @@ https://flamingo.semistrict.com/mcp
 - **Stock coding & chat agents (interactive):** Connect to `https://flamingo.semistrict.com/mcp`. Your agent discovers OAuth metadata at `/.well-known/oauth-protected-resource/mcp` and completes browser PKCE sign-in on your behalf.
 - **Headless runtime agents:** Register an agent in the Flamingo Console with the exact scopes it needs, then exchange client credentials at `POST /oauth/token`.
 
-## Command Line (`flamingo`)
+## Command Line (`npx @semistrict/flamingo`)
 
-The `flamingo` CLI exposes every MCP capability plus local-file, realtime WebSocket, and offline docs workflows, so scripts and people can do anything an agent can:
+The Flamingo CLI exposes every MCP capability plus local-file, realtime WebSocket, and offline docs workflows, so scripts and people can do anything an agent can:
 
 ```sh
-flamingo login --server https://flamingo.semistrict.com   # OAuth 2.1 sign-in in your browser
+npx @semistrict/flamingo login --server https://flamingo.semistrict.com   # OAuth 2.1 sign-in in your browser
 export FLAMINGO_URL=https://flamingo.semistrict.com FLAMINGO_DATABASE_ID=db_...
-flamingo org inspect
-flamingo records query --collection tasks --limit 5
-flamingo rules inspect test --input @request.json
-flamingo pages push ./site --prune
+npx @semistrict/flamingo org inspect
+npx @semistrict/flamingo records query --collection tasks --limit 5
+npx @semistrict/flamingo rules inspect test --input @request.json
+npx @semistrict/flamingo pages push ./site --prune
 ```
 
-Tool `records_query` is `flamingo records query`; multi-action tools accept their `action` or `section` positionally (`flamingo org inspect theme`, `flamingo database manage create --name app`, `flamingo rules inspect audit`), and every field is an option (`--collection-group`, `--where '<json>'`) or `--input <json|@file|->`. Run `flamingo --help` for every command, and `flamingo <command> --help` for its options. Headless runtimes pass an OAuth access token with `--token` or `FLAMINGO_TOKEN` instead of signing in.
+Tool `records_query` is `npx @semistrict/flamingo records query`; multi-action tools accept their `action` or `section` positionally (`npx @semistrict/flamingo org inspect theme`, `npx @semistrict/flamingo database manage create --name app`, `npx @semistrict/flamingo rules inspect audit`), and every field is an option (`--collection-group`, `--where '<json>'`) or `--input <json|@file|->`. Run `npx @semistrict/flamingo --help` for every command, and `npx @semistrict/flamingo <command> --help` for its options. Headless runtimes pass an OAuth access token with `--token` or `FLAMINGO_TOKEN` instead of signing in.
 
 ## Progressive Scope Disclosure
 

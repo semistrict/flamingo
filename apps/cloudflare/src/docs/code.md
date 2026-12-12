@@ -120,7 +120,7 @@ Plain `fetch(url)` in a binding reaches the [outside APIs](page-apis.md) install
 | `description` | What it offers (shown by `code_describe`). |
 | `source` | One TypeScript (or JavaScript) module, at most 256 KiB, whose default export is a class. It can import `cloudflare:workers` (for `RpcTarget`), nothing else. |
 
-In a [project directory](cli.md#database-project-format-flamingojsonc), `flamingo.jsonc` names each binding with its description and module (`"bindings": { "TASKS": { "description": "...", "source": "bindings/tasks.ts" } }`); `flamingo sync` installs the ones that changed (`--prune` removes the rest), and `flamingo pull` writes them back.
+In a [project directory](cli.md#database-project-format-flamingojsonc), `flamingo.jsonc` names each binding with its description and module (`"bindings": { "TASKS": { "description": "...", "source": "bindings/tasks.ts" } }`); `npx @semistrict/flamingo sync` installs the ones that changed (`--prune` removes the rest), and `npx @semistrict/flamingo pull` writes them back.
 
 Each binding you use gets **one instance per run** (per connection, for pages and clients), started the first time the run touches it, in an isolate of its own, and shared by your code and the other bindings. Its fields last for the run, and nothing outlives it: once the run ends, the instance and every object it handed out stop working.
 
@@ -180,7 +180,7 @@ With these rules, members can't read or edit `polls` at all, but they can vote t
 | :--- | :--- |
 | `code_execute` | Run a TypeScript module (`export default async function (env) { ... }`) for yourself; returns `{ result, logs }`. Needs `data:read`. |
 | `code_describe` | What `env` holds for you, or one entry in full (`name`): TypeScript declarations (a binding's, extracted from its source), and a binding's source when Security Rules let you read its document. |
-| `bindings_manage` (`action: "list"`) | Every installed binding's definition (what `flamingo pull` writes to `bindings/`). |
+| `bindings_manage` (`action: "list"`) | Every installed binding's definition (what `npx @semistrict/flamingo pull` writes to `bindings/`). |
 | `bindings_manage` (`action: "get"`) | One binding's document. |
 | `bindings_manage` (`action: "install"`) | Install or replace a binding (`name`, `binding`; `db:manage`); `typeWarnings` lists what its declarations could not express exactly. |
 | `bindings_manage` (`action: "remove"`) | Uninstall a binding (`db:manage`). |

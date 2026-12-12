@@ -2007,18 +2007,15 @@ match /channels/{channelId}/threads/{threadId} {
     expect(llmsRes.headers.get("Content-Type")).toContain("text/markdown");
     const llmsText = await llmsRes.text();
     expect(llmsText).toContain("/docs/auth-and-permissions.md");
-    expect(llmsText).toContain("https://flamingo.semistrict.com/install.sh");
-    expect(llmsText).toContain("https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-arm64");
-    expect(llmsText).toContain("https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64");
+    expect(llmsText).toContain("npx @semistrict/flamingo login --temporary --server https://flamingo.semistrict.com");
+    expect(llmsText).not.toMatch(/install\.sh|releases\/download\/cli-/);
     expect(llmsText).not.toContain("DatabaseDO");
 
     const installRes = await SELF.fetch("https://flamingo.test/install.sh");
-    expect(installRes.status).toBe(200);
-    expect(installRes.headers.get("Content-Type")).toContain("text/x-shellscript");
-    const installText = await installRes.text();
-    expect(installText).toContain("#!/bin/sh");
-    expect(installText).toContain("https://flamingo.test");
-    expect(installText).toContain("releases/download/${TAG}");
+    expect(installRes.status).toBe(404);
+    expect(await installRes.json()).toMatchObject({
+      error: { code: "NOT_FOUND", hint: expect.stringContaining("npx @semistrict/flamingo") },
+    });
 
     const rawDocRes = await SELF.fetch("https://flamingo.test/docs/auth-and-permissions.md");
     expect(rawDocRes.status).toBe(200);

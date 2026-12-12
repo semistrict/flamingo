@@ -222,7 +222,7 @@ async function discoverTemporaryAuthTarget(
     "UNAUTHENTICATED",
     `Could not discover an OAuth authorization server from ${origin} for temporary login.`,
     {
-      hint: "Verify the --server URL points to a Flamingo deployment with Bouncer enabled (or run 'flamingo login').",
+      hint: "Verify the --server URL points to a Flamingo deployment with Bouncer enabled (or run 'npx @semistrict/flamingo login').",
     },
   );
 }
@@ -260,10 +260,10 @@ export async function temporaryLogin(options: TemporaryLoginOptions): Promise<Te
         err.code === "temporary_accounts_disabled" ||
         err.code === "unsupported_grant_type" ||
         err.code === "unauthorized_client"
-          ? "This Flamingo server does not allow temporary accounts (set temporaryAccounts: true in Bouncer policy). Run 'flamingo login' instead."
+          ? "This Flamingo server does not allow temporary accounts (set temporaryAccounts: true in Bouncer policy). Run 'npx @semistrict/flamingo login' instead."
           : err.status === 429
-            ? "Too many temporary account requests from this network. Wait a bit or run 'flamingo login'."
-            : "Run 'flamingo login' to sign in via your browser instead.";
+            ? "Too many temporary account requests from this network. Wait a bit or run 'npx @semistrict/flamingo login'."
+            : "Run 'npx @semistrict/flamingo login' to sign in via your browser instead.";
       throw new FlamingoError("UNAUTHENTICATED", `Temporary sign-in failed: ${err.message}`, {
         details: { bouncerCode: err.code, status: err.status },
         hint,

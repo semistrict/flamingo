@@ -1,8 +1,20 @@
 # Flamingo
 
-> Backend-as-a-service centered on agent interactions: start immediately with pure `curl` (no binary download, no MCP required) using a 12-character temporary token, or connect a stock coding/chat agent over MCP or the optional CLI, with isolated nested data, Security Rules with sensible org-wide defaults, atomic `ifVersion` leases, file storage with partial edits, LiveQuery WebSockets, AgentSessions, and hosted apps.
+> Backend-as-a-service centered on agent interactions: start immediately with pure `curl` (no CLI, no MCP required) using a 12-character temporary token, or connect a stock coding/chat agent over MCP or the CLI, with isolated nested data, Security Rules with sensible org-wide defaults, atomic `ifVersion` leases, file storage with partial edits, LiveQuery WebSockets, AgentSessions, and hosted apps.
 
-## Instant Start with Pure `curl` (No Binary Download, No MCP Required)
+## Run the Flamingo CLI with npx
+
+Use Node.js 22 or newer. Run `npx @semistrict/flamingo --help` to see all commands. No global install is needed.
+
+```sh
+npx @semistrict/flamingo login --temporary --server https://flamingo.semistrict.com
+npx @semistrict/flamingo skill
+npx @semistrict/flamingo docs cli
+```
+
+For browser sign-in, omit `--temporary`. For unattended runs, use `npx --yes @semistrict/flamingo` to skip the package prompt.
+
+## Instant Start with Pure `curl` (No CLI, No MCP Required)
 
 1. **Create a 60-minute temporary workspace in one `curl` call** — returns a short **12-character Crockford Base32** bearer token (`access_token`, case-insensitive, hyphens optional) and a short single-use `claim_url` for a human to take permanent ownership of the same workspace later:
 
@@ -41,26 +53,11 @@ curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_mutate \
 
 → Full pure-`curl` recipes: [Pure-curl HTTP API & Temporary Access](/docs/http-api.md)
 
-## Optional: Flamingo CLI Binary
-If you want realtime terminal `watch`, `--watch` auto-sync, or offline `flamingo docs`/`flamingo skill`, you can optionally install the standalone CLI binary (completely optional — pure `curl` + `project_sync` over stock `rsync`/`scp` covers every server and project-sync workflow with zero installs):
-
-- **One-line install (macOS & Linux):** `curl -fsSL https://flamingo.semistrict.com/install.sh | sh` (installs to `~/.local/bin/flamingo`; override with `FLAMINGO_INSTALL_DIR`)
-- **Direct binary downloads:**
-  - macOS Apple Silicon (`darwin-arm64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-arm64`
-  - macOS Intel (`darwin-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-x64`
-  - Linux ARM64 (`linux-arm64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-arm64`
-  - Linux x64 (`linux-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64`
-  - Linux x64 musl (`linux-x64-musl`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64-musl`
-  - Windows x64 (`windows-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-windows-x64.exe`
-  - SHA-256 checksums: `https://github.com/semistrict/flamingo/releases/download/cli-latest/SHA256SUMS.txt`
-- **CLI instant start:** `flamingo login --temporary --server https://flamingo.semistrict.com` and `flamingo skill`
-
 ## Primary Endpoints
-- `POST` `/auth/temporary`: One-call temporary workspace sign-in returning a 12-character Crockford Base32 `access_token` and short `claim_url` (no binary, no browser, no MCP).
+- `POST` `/auth/temporary`: One-call temporary workspace sign-in returning a 12-character Crockford Base32 `access_token` and short `claim_url` (no CLI, no browser, no MCP).
 - `GET` `/v1/commands` & `GET` `/v1/commands/:name`: Discover all Flamingo commands and their Draft 2020-12 JSON Schemas.
 - `POST` `/v1/commands/:name`: Run any Flamingo command over plain HTTP + JSON with `Authorization: Bearer <token>` (identical catalog to `/mcp`; `Accept: image/png` returns raw screenshots for `pages_preview` / `browser_take_screenshot`).
 - `GET` `/auth/me`: Inspect the authenticated user, temporary status/expiration, and org overview.
-- `GET` `/install.sh`: Optional POSIX shell installer for the standalone `flamingo` CLI binary.
 - `POST` `/mcp`: OAuth 2.1 Streamable HTTP MCP server (all Flamingo commands as MCP tools: `org_inspect`, `org_manage`, `database_inspect`, `database_manage`, `rules_inspect`, `rules_manage`, `records_query`, `records_watch`, `records_mutate`, `logs_read`, `assets_read`, `assets_write`, `pages_preview`, `browser_*`, `apis_manage`, `apis_fetch`, `code_execute`, `code_describe`, `bindings_manage`, `extensions_manage`, `sessions_manage`, `project_sync`, `docs_get`).
 - `POST` `/oauth/token`: OAuth 2.1 client credentials token exchange for headless runtime agents.
 - `POST` / `WS` `/rpc`: Client RPC endpoint used by `@flamingo/client`.
@@ -83,22 +80,22 @@ If you want realtime terminal `watch`, `--watch` auto-sync, or offline `flamingo
 - Never ask for or relay secrets you do not already hold: install outside APIs with the secret set to `null` and call `apis_manage({ action: "request_secret", ... })` so a person types it.
 
 ## Documentation (`/docs` & `/docs/<slug>.md`)
-- [Pure-curl HTTP API & Temporary Access](/docs/http-api.md): Start in one `curl` call (`POST /auth/temporary`) with a 12-character Crockford Base32 token and use 100% of Flamingo via `POST /v1/commands/<command>` — no binary download, no MCP.
+- [Pure-curl HTTP API & Temporary Access](/docs/http-api.md): Start in one `curl` call (`POST /auth/temporary`) with a 12-character Crockford Base32 token and use 100% of Flamingo via `POST /v1/commands/<command>` — no CLI, no MCP.
 - [Getting Started](/docs/getting-started.md): Two ways to use Flamingo (coding agent self-builder vs. backing an agent for end users) and 60-second setup.
 - [Tutorial: Build an Agent Task Board (Pure Skills, Zero Code)](/docs/build-an-agent-board.md): Complete `vercel/board`-style multi-agent board (channels, threads, replies, labels, dependencies, atomic `ifVersion` claim/lease/renew/complete, live UI) with a copy-pasteable `SKILL.md`.
 - [Templates & Clones](/docs/templates.md): Start a database from a template (rules, documents, files and live app copied) via one-click links or `database_manage({ action: "create", template })`; share your own with `database_manage({ action: "update", template })`; list with `org_inspect({ section: "templates" })`; duplicate one of your databases within the org with `database_manage({ action: "clone" })`.
 - [Guide: Backing an Agent for End Users](/docs/backing-end-user-agents.md): Per-user nested isolation (`request.auth.uid == userId`), `AgentSession`s (`0..N` humans), human-in-the-loop approvals (field-locking rules + `$identity`), white-label `flamingo:pages` (`hideChrome: true`), and least-privilege runtime agents.
 - [Security Model](/docs/security.md): How access works end to end: org-only sign-in and token scopes, Security Rules for direct access (and who bypasses them), stored bindings as trusted server code gated by `allow invoke`, the isolates and sandboxes code runs in, the identity values only Flamingo sets, write-only `$secret`s and per-file encryption, operator access, and a checklist for database owners.
 - [MCP Server & OAuth 2.1](/docs/mcp.md): Connecting interactive & headless agents, progressive scope disclosure, full 21-tool catalog, and skill snippet.
-- [Flamingo CLI (`flamingo`)](/docs/cli.md): Standalone binary with local directory site push/pull, realtime `watch` & long-polling, unified `logs`, asset upload/download, record import/export, and offline embedded docs & skills.
+- [Flamingo CLI](/docs/cli.md): Run with `npx @semistrict/flamingo` for local directory site push/pull, realtime `watch` & long-polling, unified `logs`, asset upload/download, record import/export, and offline embedded docs & skills.
 - [Permissions, Security Rules & Sessions](/docs/auth-and-permissions.md): Security Rules, org-wide default read rule, global rules, `request.auth.token.flamingo` identity, `resource.flamingo` metadata, rules-are-not-filters queries, common patterns, and `rules_inspect(test)`.
 - [Agent-Built Live Apps (`flamingo:pages`)](/docs/hosted-sites.md): Shipping, visually previewing (`pages_preview`), and patching live org-only apps that run sandboxed as their viewer, with `createSiteClient()`, `/npm/` packages, `/fonts/` Google Fonts, and `assets_write(edit)`.
-- [Site Extensions (`ext:<id>`)](/docs/extensions.md): Capability-based Cap'n Web extensions (`.tar.gz` artifacts, opaque-origin sandboxes, isolated `ext:<id>` Security Rules, `@flamingo/extension-sdk`, `extensions_manage`, and `flamingo extensions init/pack/push`).
+- [Site Extensions (`ext:<id>`)](/docs/extensions.md): Capability-based Cap'n Web extensions (`.tar.gz` artifacts, opaque-origin sandboxes, isolated `ext:<id>` Security Rules, `@flamingo/extension-sdk`, `extensions_manage`, and `npx @semistrict/flamingo extensions init/pack/push`).
 - [Outside APIs for Pages (`flamingo:apis`)](/docs/page-apis.md): Let pages call GitHub, Slack, Google or any API with `site.fetch()`; write-only `$secret` keys, Flamingo-run OAuth per viewer, `allow invoke` rules, and `apis_manage(request_secret)`.
 - [Code & Stored Bindings (`code_execute`)](/docs/code.md): Run JavaScript against a database in one step, through the database's stored bindings (`flamingo:bindings`): live `env.NAME` objects whose methods, and the objects they return, you call directly (pipelined), next to `env.DB` (the database as you, Security Rules enforced, as in a page). Bindings are trusted server code (`this.env.DB` with no Security Rules); `allow invoke` decides who uses them; `code_describe` for TypeScript types.
 - [Data, Nested Collections & Queries](/docs/data-model.md): Schemaless nested paths, collection-group & recursive subtree queries, opt-in full-text (`fullTextFields`) & vector similarity (`vectorFields`) search, filter operators, atomic ops, `$ref`, `$dbRef`, `$asset`, and `idempotencyKey`.
 - [Files & Atomic Partial Edits](/docs/assets.md): Uploading `$asset` files, automatic signed download URLs, and atomic find/replace text editing.
 - [Realtime LiveQuery & Presence](/docs/realtime.md): Exact, collection-group, and recursive subtree (`subscribeTree`) streams, per-subscriber Security Rules enforcement, `SUBSCRIPTION_OVERFLOW` skipped-update protection, `afterSeq` reconnects, and live viewer presence.
-- [Logs & Errors](/docs/logs.md): Each database's log of hosted page console output and uncaught errors, failed requests, outside API failures, and code output; read or follow with `logs_read` / `flamingo logs [-f]`.
+- [Logs & Errors](/docs/logs.md): Each database's log of hosted page console output and uncaught errors, failed requests, outside API failures, and code output; read or follow with `logs_read` / `npx @semistrict/flamingo logs [-f]`.
 - [TypeScript SDK (`@flamingo/client`)](/docs/client-sdk.md): `createSiteClient`, `createClient`, Standard Schema typing, batches, `editAsset`, and `admin()`.
 - [Self-Healing Errors & Quotas](/docs/errors.md): Canonical error envelope, recovery hints, and usage accounting.

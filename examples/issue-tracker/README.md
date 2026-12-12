@@ -17,7 +17,7 @@ A full-featured, keyboard-first issue tracker hosted directly in `flamingo:pages
 
 ## Project Layout
 
-Aligned with the declarative Flamingo project format (`flamingo sync`):
+Aligned with the declarative Flamingo project format (`npx @semistrict/flamingo sync`):
 
 - `flamingo.jsonc` — manifest with composite index, equality-indexed fields, FTS5 full-text fields, SPA fallback, and `pages/` directory.
 - `flamingo.rules` — members read everything and write nothing directly; `allow invoke` lets members (and their agents) use the `TRACKER` binding, the only way issues, comments and issue numbers change.
@@ -28,7 +28,7 @@ Aligned with the declarative Flamingo project format (`flamingo sync`):
 ## Deploy
 
 ```bash
-flamingo sync examples/issue-tracker --create --seed
+npx @semistrict/flamingo sync examples/issue-tracker --create --seed
 ```
 
 ## People and agents: `env.TRACKER`

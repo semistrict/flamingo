@@ -101,7 +101,7 @@ export function printJson(io: CliIo, value: unknown): void {
 export function requireDatabaseId(ctx: CliContext): string {
   if (!ctx.defaultDatabaseId) {
     throw new Error(
-      "Missing database: pass --db <databaseId>, set FLAMINGO_DATABASE_ID, or run 'flamingo use --db <databaseId>'.",
+      "Missing database: pass --db <databaseId>, set FLAMINGO_DATABASE_ID, or run 'npx @semistrict/flamingo use --db <databaseId>'.",
     );
   }
   return ctx.defaultDatabaseId;

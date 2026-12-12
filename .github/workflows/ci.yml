@@ -47,3 +47,8 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+      - name: Verify the packaged CLI
+        run: |
+          pnpm build:cli
+          pnpm --filter @flamingo/cli test:package

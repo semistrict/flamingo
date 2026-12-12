@@ -1957,7 +1957,7 @@ export function DatabaseInspector({
               </div>
               <div className="text-[11px] text-muted-foreground">
                 Or push a local extension directly from the CLI:{" "}
-                <code className="font-mono">flamingo extensions push ./extensions/comments --db {db.id}</code>
+                <code className="font-mono">npx @semistrict/flamingo extensions push ./extensions/comments --db {db.id}</code>
               </div>
             </div>
           </div>

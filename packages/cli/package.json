@@ -13,8 +13,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:package": "node scripts/test-package.ts",
     "sync:docs": "node scripts/sync-docs.ts",
-    "build:bin": "bun scripts/build-bin.ts"
+    "build": "node scripts/build.ts && pnpm --dir dist pack --out flamingo.tgz"
   },
   "dependencies": {
     "@bouncer/client": "^0.18.0",
@@ -26,6 +27,7 @@
   },
   "devDependencies": {
     "@flamingo/mcp": "workspace:*",
-    "@types/node": "^22.0.0"
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.2"
   }
 }

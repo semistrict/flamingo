@@ -13,7 +13,7 @@
     "cluster:up": "docker compose -f deploy/workerd/compose.yaml up -d --build",
     "cluster:down": "docker compose -f deploy/workerd/compose.yaml down",
     "cluster:test": "node deploy/workerd/smoke-test.mjs",
-    "build:cli": "pnpm --filter @flamingo/cli build:bin"
+    "build:cli": "pnpm --filter @flamingo/cli build"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

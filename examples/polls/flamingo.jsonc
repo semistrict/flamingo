@@ -1,6 +1,6 @@
 // Flamingo database project manifest (JSONC — comments and trailing commas are supported).
 // Bootstrap a brand-new Polls database with:
-//   flamingo sync examples/polls --create --seed
+//   npx @semistrict/flamingo sync examples/polls --create --seed
 {
   "schemaVersion": 1,
   "name": "polls",

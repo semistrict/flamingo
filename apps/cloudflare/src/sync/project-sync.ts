@@ -506,7 +506,7 @@ export async function loadDatabaseVirtualFiles(
 
   const manifestHeader = [
     "// Flamingo database project manifest (JSONC — comments and trailing commas are supported).",
-    "// Synced via Flamingo SSH/rsync/scp or `flamingo sync`.",
+    "// Synced via Flamingo SSH/rsync/scp or `npx @semistrict/flamingo sync`.",
   ].join("\n");
   files.push({
     path: PROJECT_MANIFEST_FILENAME,

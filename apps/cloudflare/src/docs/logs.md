@@ -34,12 +34,12 @@ In `mode: "watch"`, `logs_read` returns entries after `afterSeq` (oldest first) 
 ## From the CLI
 
 ```sh
-flamingo logs                                       # Recent 50 entries
-flamingo logs --level error --search "TypeError"    # Filter errors matching text
-flamingo logs --json                                # Raw JSON response (with lastSeq & nextBeforeSeq)
-flamingo logs -f                                    # Recent entries, then follow new ones (Ctrl-C to stop)
-flamingo logs -f --level warn --source page,api
-flamingo logs -f -n 0 --timeout 2m --json           # Only new entries, as NDJSON, for two minutes
+npx @semistrict/flamingo logs                                       # Recent 50 entries
+npx @semistrict/flamingo logs --level error --search "TypeError"    # Filter errors matching text
+npx @semistrict/flamingo logs --json                                # Raw JSON response (with lastSeq & nextBeforeSeq)
+npx @semistrict/flamingo logs -f                                    # Recent entries, then follow new ones (Ctrl-C to stop)
+npx @semistrict/flamingo logs -f --level warn --source page,api
+npx @semistrict/flamingo logs -f -n 0 --timeout 2m --json           # Only new entries, as NDJSON, for two minutes
 ```
 
 ## From the Console

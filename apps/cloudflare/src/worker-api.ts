@@ -62,7 +62,6 @@ import { handleMcpRequest } from "./mcp-handler.ts";
 import { handleCommandApiRequest } from "./command-api.ts";
 import { cloneDatabase } from "./copies.ts";
 import { getEmbeddedDoc } from "./docs-bundle.ts";
-import { renderInstallScript } from "./install-script.ts";
 import { handleApiRequest } from "./sites/apis.ts";
 import { handleBundleRequest } from "./sites/bundles.ts";
 import { handleFontsRequest } from "./sites/fonts.ts";
@@ -1073,14 +1072,11 @@ export async function handleWorkerApiRequest(
     const commandApiResponse = await handleCommandApiRequest(request, env, url);
     if (commandApiResponse) return commandApiResponse;
 
-    // 4. Agent-first Markdown Documentation (/llms.txt & /docs/:slug.md) + CLI installer (/install.sh)
+    // 4. Agent-first Markdown documentation (/llms.txt & /docs/:slug.md)
     // Browser HTML requests to /docs and /docs/:slug fall through to TanStack Start.
     if (url.pathname === "/install.sh" && request.method === "GET") {
-      return new Response(renderInstallScript(env.PUBLIC_ORIGIN?.trim() || url.origin), {
-        headers: {
-          "Content-Type": "text/x-shellscript; charset=utf-8",
-          "Cache-Control": "public, max-age=300",
-        },
+      throw new FlamingoError("NOT_FOUND", "The Flamingo shell installer has been retired.", {
+        hint: "Run 'npx @semistrict/flamingo --help' with Node.js 22 or newer.",
       });
     }
     if (url.pathname === "/llms.txt" && request.method === "GET") {
@@ -1188,7 +1184,7 @@ export async function handleWorkerApiRequest(
           });
           return Response.json(installed, { status: 201 });
         }
-        // Raw `.tar.gz` binary upload (used by `flamingo extensions install ./dir`)
+        // Raw `.tar.gz` binary upload (used by `npx @semistrict/flamingo extensions push ./dir`)
         const bytes = new Uint8Array(await request.arrayBuffer());
         const sourceUrl = request.headers.get("X-Flamingo-Extension-Source");
         const expectedSha256 = request.headers.get("X-Flamingo-Extension-Sha256") ?? undefined;

@@ -39,7 +39,7 @@ export function requireEmbeddedDoc(slug: string): EmbeddedDoc {
   if (!doc) {
     throw new FlamingoError("NOT_FOUND", `Documentation slug '${slug}' not found.`, {
       details: { availableSlugs: EMBEDDED_DOCS.map((d) => d.slug) },
-      hint: `Run 'flamingo docs' to list all ${EMBEDDED_DOCS.length} embedded guides, or 'flamingo docs search <query>'.`,
+      hint: `Run 'npx @semistrict/flamingo docs' to list all ${EMBEDDED_DOCS.length} embedded guides, or 'npx @semistrict/flamingo docs search <query>'.`,
     });
   }
   return doc;
@@ -65,9 +65,9 @@ export function formatDocsIndex(docs: readonly EmbeddedDoc[] = EMBEDDED_DOCS): s
     }
     lines.push("");
   }
-  lines.push("Read a guide:  flamingo docs <slug>");
-  lines.push("Search guides: flamingo docs search <query>");
-  lines.push("Agent skill:   flamingo skill [--list | <name>]");
+  lines.push("Read a guide:  npx @semistrict/flamingo docs <slug>");
+  lines.push("Search guides: npx @semistrict/flamingo docs search <query>");
+  lines.push("Agent skill:   npx @semistrict/flamingo skill [--list | <name>]");
   return lines.join("\n");
 }
 
@@ -151,42 +151,42 @@ export function searchEmbeddedDocs(query: string, limit = 15): DocSearchHit[] {
 
 const FLAMINGO_MAIN_SKILL = `---
 name: flamingo
-description: Build and operate databases, Security Rules, live hosted apps (flamingo:pages), outside APIs (flamingo:apis), binary assets, and realtime subscriptions using the native Flamingo CLI.
+description: Build and operate databases, Security Rules, live hosted apps (flamingo:pages), outside APIs (flamingo:apis), binary assets, and realtime subscriptions using npx @semistrict/flamingo.
 ---
 
 # Flamingo Agent Skill
 
-You have the \`flamingo\` CLI binary installed. It works against any Flamingo server over OAuth 2.1 AND includes native local-file workflows, realtime LiveQuery subscriptions, and full offline documentation embedded inside the binary.
+Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in with \`npx @semistrict/flamingo login --server https://flamingo.semistrict.com\` or add \`--temporary\` for a new workspace without a browser. The package includes all guides and agent skills.
 
 ## 0. Discover Context & Embedded Docs (Offline)
 
-- Check current server/database/auth: \`flamingo status\`
-- Save default server & database once: \`flamingo use --server <url> --db <databaseId>\` (pass \`--local\` to write \`.flamingo.json\`)
-- List all embedded guides offline: \`flamingo docs\`
-- Read any guide offline: \`flamingo docs <slug>\` (e.g. \`hosted-sites\`, \`page-apis\`, \`auth-and-permissions\`, \`data-model\`, \`realtime\`, \`assets\`, \`errors\`, \`templates\`, \`cli\`)
-- Search every guide offline: \`flamingo docs search "<query>"\`
-- Print other built-in skills: \`flamingo skill --list\`
+- Check current server/database/auth: \`npx @semistrict/flamingo status\`
+- Save default server & database once: \`npx @semistrict/flamingo use --server <url> --db <databaseId>\` (pass \`--local\` to write \`.flamingo.json\`)
+- List all embedded guides offline: \`npx @semistrict/flamingo docs\`
+- Read any guide offline: \`npx @semistrict/flamingo docs <slug>\` (e.g. \`hosted-sites\`, \`page-apis\`, \`auth-and-permissions\`, \`data-model\`, \`realtime\`, \`assets\`, \`errors\`, \`templates\`, \`cli\`)
+- Search every guide offline: \`npx @semistrict/flamingo docs search "<query>"\`
+- Print other built-in skills: \`npx @semistrict/flamingo skill --list\`
 
 ## 1. Core Operating Checklist
 
-1. Discover or create a database: \`flamingo org inspect\` or \`flamingo database manage create --name <name> [--template agent-board]\`.
-2. Capture a PITR checkpoint before bulk writes or migrations: \`flamingo database manage checkpoint --label pre-migration\`.
+1. Discover or create a database: \`npx @semistrict/flamingo org inspect\` or \`npx @semistrict/flamingo database manage create --name <name> [--template agent-board]\`.
+2. Capture a PITR checkpoint before bulk writes or migrations: \`npx @semistrict/flamingo database manage checkpoint --label pre-migration\`.
 3. Every command prints JSON to stdout (except raw markdown in \`docs\` / \`skill\`, and human text in \`logs\`) and canonical errors \`{ code, message, hint }\` to stderr with exit code \`1\`.
-4. Pass \`--db <id>\` or configure it once with \`flamingo use --db <id>\` / \`FLAMINGO_DATABASE_ID\`.
+4. Pass \`--db <id>\` or configure it once with \`npx @semistrict/flamingo use --db <id>\` / \`FLAMINGO_DATABASE_ID\`.
 
 ## 2. Data Model, Atomic Ops & Optimistic Concurrency
 
 - Nested paths alternate \`collection/docId/subcollection/subDocId\` (e.g. \`channels/dev/threads/t_101/replies/r_1\`).
 - Namespaced collections like \`crm:contacts\` are allowed; \`flamingo:\` is reserved (\`flamingo:pages\`, \`flamingo:apis\`).
 - Ergonomic single-record commands (JSON inline, \`@file\`, or \`-\` for stdin):
-  - \`flamingo records get <path>\`
-  - \`flamingo records create <collection> '<json>' [--id <id>]\`
-  - \`flamingo records update <path> '<json>' [--if-version <n>]\`
-  - \`flamingo records delete <path> [--if-version <n>]\`
-  - \`flamingo records query --collection <path> [--collection-group] [--recursive] [--where '<json>'] [--order-by '<json>'] [--limit <n>]\`
-  - \`flamingo records mutate --operations '<json>' [--idempotency-key <key>]\` (1..100 atomic ops)
-  - \`flamingo records export [file.ndjson] [--tree <prefix> | --collection <path>] [--format ndjson|json]\`
-  - \`flamingo records import <file> [--mode create|upsert] [--checkpoint] [--dry-run]\`
+  - \`npx @semistrict/flamingo records get <path>\`
+  - \`npx @semistrict/flamingo records create <collection> '<json>' [--id <id>]\`
+  - \`npx @semistrict/flamingo records update <path> '<json>' [--if-version <n>]\`
+  - \`npx @semistrict/flamingo records delete <path> [--if-version <n>]\`
+  - \`npx @semistrict/flamingo records query --collection <path> [--collection-group] [--recursive] [--where '<json>'] [--order-by '<json>'] [--limit <n>]\`
+  - \`npx @semistrict/flamingo records mutate --operations '<json>' [--idempotency-key <key>]\` (1..100 atomic ops)
+  - \`npx @semistrict/flamingo records export [file.ndjson] [--tree <prefix> | --collection <path>] [--format ndjson|json]\`
+  - \`npx @semistrict/flamingo records import <file> [--mode create|upsert] [--checkpoint] [--dry-run]\`
 - Special write markers inside record data:
   - \`{ "$inc": 1 }\`, \`{ "$addUnique": ["tag"] }\`, \`{ "$remove": ["tag"] }\`, \`{ "$unset": true }\`
   - \`{ "$serverTimestamp": true }\` (server timestamp, stored as \`{ "$ts": "..." }\`)
@@ -204,34 +204,34 @@ You have the \`flamingo\` CLI binary installed. It works against any Flamingo se
 - Rules are OR-ed and can ONLY grant access. To make one collection more private, narrow the global rule (e.g. \`&& document[0] != 'private'\`) and add a narrower \`match\`.
 - **Rules are not filters:** queries and subscriptions fail with \`RULE_DENIED\` if ANY matching document fails \`allow list\`. Always constrain \`--where\` to match the rule predicate.
 - Local rules workflow:
-  - \`flamingo rules pull\` (writes \`flamingo.rules\` + \`flamingo.indexes.json\`)
-  - \`flamingo rules fmt flamingo.rules [--ast]\` (offline)
-  - \`flamingo rules push flamingo.rules --dry-run\` (validates with \`rules_inspect(plan)\`)
-  - \`flamingo rules push flamingo.rules [--indexes flamingo.indexes.json] [--checkpoint]\` (applies)
-  - \`flamingo rules inspect test --input @test.json\` (simulate any caller/auth/resource)
-  - \`flamingo rules inspect audit\` (exits \`1\` if audit fails)
+  - \`npx @semistrict/flamingo rules pull\` (writes \`flamingo.rules\` + \`flamingo.indexes.json\`)
+  - \`npx @semistrict/flamingo rules fmt flamingo.rules [--ast]\` (offline)
+  - \`npx @semistrict/flamingo rules push flamingo.rules --dry-run\` (validates with \`rules_inspect(plan)\`)
+  - \`npx @semistrict/flamingo rules push flamingo.rules [--indexes flamingo.indexes.json] [--checkpoint]\` (applies)
+  - \`npx @semistrict/flamingo rules inspect test --input @test.json\` (simulate any caller/auth/resource)
+  - \`npx @semistrict/flamingo rules inspect audit\` (exits \`1\` if audit fails)
 
 ## 4. Declarative Database Projects (\`flamingo.jsonc\`) & Hosted Live Web Apps (\`flamingo:pages\`)
 
 You can define all developer-/agent-configured parts of a database in a portable JSONC project directory (\`flamingo.jsonc\`, \`flamingo.rules\`, \`pages/\`, \`apis/*.jsonc\`, \`bindings/*.ts\`, optional \`seed.jsonc\`) and sync bidirectionally:
 
-- \`flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`pages/\`
-- \`flamingo pull ./my-app --db <dbId>\` — materialize a live DB's rules, indexes, extensions, APIs (secrets redacted to \`null\`), stored bindings, and pages onto disk
-- \`flamingo diff [dir]\` — validate rules & HTML and preview exact planned changes without mutating (\`--exit-code\` exits \`2\` on drift)
-- \`flamingo sync [dir]\` — validate, capture an automatic PITR safety checkpoint (unless \`--no-checkpoint\`), and apply only changed sections (\`--create\`, \`--seed\`, \`--prune\`, \`--watch\`, \`--only rules,pages\`, \`--no-lint\`)
+- \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`pages/\`
+- \`npx @semistrict/flamingo pull ./my-app --db <dbId>\` — materialize a live DB's rules, indexes, extensions, APIs (secrets redacted to \`null\`), stored bindings, and pages onto disk
+- \`npx @semistrict/flamingo diff [dir]\` — validate rules & HTML and preview exact planned changes without mutating (\`--exit-code\` exits \`2\` on drift)
+- \`npx @semistrict/flamingo sync [dir]\` — validate, capture an automatic PITR safety checkpoint (unless \`--no-checkpoint\`), and apply only changed sections (\`--create\`, \`--seed\`, \`--prune\`, \`--watch\`, \`--only rules,pages\`, \`--no-lint\`)
 - In \`apis/*.jsonc\`, set secret fields to \`null\` (preserves the encrypted secret on the live DB) or \`{ "$secretEnv": "ENV_VAR" }\` (reads from local env at sync time).
 
 Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
 
 - Direct site directory workflows:
-  - \`flamingo pages push ./dist --spa --prune\` (diffs against remote pages; uploads only changed files; binaries & >64 KiB text files become \`$asset\`s automatically)
-  - \`flamingo pages push ./dist --spa --hide-chrome --watch\` (white-label mode + live republish on save)
-  - \`flamingo pages pull ./site\` (download existing site locally to inspect/edit/build)
-  - \`flamingo pages list\` (list routes, storage types, and live \`siteUrl\`)
-- Visually verify before sharing (\`pages_preview\` / \`flamingo pages preview\`):
-  - \`flamingo pages preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
-  - \`flamingo pages preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
-  - Preview unsaved draft HTML before writing: \`flamingo pages preview --html '<!doctype html>...' --out draft.png\` (with \`--db\` to run inside that database's sandbox, or standalone without \`--db\`)
+  - \`npx @semistrict/flamingo pages push ./dist --spa --prune\` (diffs against remote pages; uploads only changed files; binaries & >64 KiB text files become \`$asset\`s automatically)
+  - \`npx @semistrict/flamingo pages push ./dist --spa --hide-chrome --watch\` (white-label mode + live republish on save)
+  - \`npx @semistrict/flamingo pages pull ./site\` (download existing site locally to inspect/edit/build)
+  - \`npx @semistrict/flamingo pages list\` (list routes, storage types, and live \`siteUrl\`)
+- Visually verify before sharing (\`pages_preview\` / \`npx @semistrict/flamingo pages preview\`):
+  - \`npx @semistrict/flamingo pages preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
+  - \`npx @semistrict/flamingo pages preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
+  - Preview unsaved draft HTML before writing: \`npx @semistrict/flamingo pages preview --html '<!doctype html>...' --out draft.png\` (with \`--db\` to run inside that database's sandbox, or standalone without \`--db\`)
 - **Automatic HTML linting & validation:** Every HTML page write (\`sync\`, \`pages push\`, \`records_mutate\`, and partial \`assets_write(edit)\`) is automatically linted for broken/unclosed tags, unclosed \`<script>\`/\`<style>\`, duplicate attributes, external CDN \`<script>\`/\`<link>\` blocked by CSP, and broken root-relative asset paths (\`/app.js\` instead of \`./app.js\`). Override only when intentional via \`--no-lint\` (CLI), \`"pages": { "lint": false }\` (\`flamingo.jsonc\`), or \`ignoreHtmlErrors: true\` (\`records_mutate\` / \`assets_write(edit)\` / SDK).
 - Inside a hosted page:
   - Sandboxed opaque origin: NO direct \`fetch()\`, NO cookies, NO \`localStorage\`/\`IndexedDB\`.
@@ -240,47 +240,47 @@ Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
     \`const { db, site } = await createSiteClient();\`
   - Prefer \`db.collection("...").live(opts)\` / \`db.collectionGroup("...").live(opts)\` / \`db.liveTree(prefix, opts)\` for reactive UIs: all queries multiplex over 1 WebSocket, hydrate instantly from the shell's scoped IndexedDB cache on reload (\`afterSeq\` delta resume), auto-resync on overflow, and apply 0ms optimistic mutations with automatic rollback.
   - For simple docs/dashboards use vanilla JS + \`collection.live()\` (+ \`/npm/mermaid@11.4.1/+esm\` for diagrams). For rich interactive apps with zero build step, use Preact + \`htm\` (\`/npm/htm@3.1.1/preact/standalone/+esm\`) over a small \`useLiveQuery\` hook.
-  - **Theme & layout:** Flamingo injects the org's \`:root\` CSS variables, any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`flamingo org inspect theme\` first; leave \`html\`, \`body\`, and outer wrappers with a transparent/unset background (no page background color or outer card/border) so pages fit custom org styles. Use \`:root\` theme variables instead of fixed colors, fluid responsive widths (desktop & ~390px mobile), \`16px\` padding + \`var(--radius)\` corners on inner boxes that need a surface (\`var(--card)\`/\`var(--muted)\`), fixed pixel heights for charts, and content-driven height (avoid \`vh\` or \`height: 100%\` on \`html\`/\`body\`).
+  - **Theme & layout:** Flamingo injects the org's \`:root\` CSS variables, any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`npx @semistrict/flamingo org inspect theme\` first; leave \`html\`, \`body\`, and outer wrappers with a transparent/unset background (no page background color or outer card/border) so pages fit custom org styles. Use \`:root\` theme variables instead of fixed colors, fluid responsive widths (desktop & ~390px mobile), \`16px\` padding + \`var(--radius)\` corners on inner boxes that need a surface (\`var(--card)\`/\`var(--muted)\`), fixed pixel heights for charts, and content-driven height (avoid \`vh\` or \`height: 100%\` on \`html\`/\`body\`).
   - Use Google Fonts from Flamingo's own origin: \`<link rel="stylesheet" href="/fonts/css2?family=Inter:wght@400;700&display=swap" />\`
   - Link internal files with relative URLs (\`./app.js\`, \`./styles.css\`). Save files via \`site.download(data, filename)\`.
   - Every database, API, and hosted site requires a signed-in member of the organization (non-members are always denied before Security Rules run).
-  - For small edits to an existing \`$asset\` page without pulling the whole site, use \`flamingo assets read\` + \`flamingo assets edit\`.
+  - For small edits to an existing \`$asset\` page without pulling the whole site, use \`npx @semistrict/flamingo assets read\` + \`npx @semistrict/flamingo assets edit\`.
 
 ## 5. Outside APIs for Pages (\`flamingo:apis\`) & Secrets
 
 - Pages reach external APIs via \`site.fetch("https://api.github.com/...")\` — Flamingo injects credentials server-side; pages never see keys or tokens.
-- Install an API with \`flamingo apis manage install --id github --api '<json>'\` (\`type: "none" | "headers" | "oauth2"\`).
-- **Never ask for or relay secrets you don't hold:** set the secret field to \`null\` during \`apis manage install\`, then call \`flamingo apis manage request-secret --path flamingo:apis/<id> --field <fieldPath>\` and give the one-time URL to a database owner.
+- Install an API with \`npx @semistrict/flamingo apis manage install --id github --api '<json>'\` (\`type: "none" | "headers" | "oauth2"\`).
+- **Never ask for or relay secrets you don't hold:** set the secret field to \`null\` during \`apis manage install\`, then call \`npx @semistrict/flamingo apis manage request-secret --path flamingo:apis/<id> --field <fieldPath>\` and give the one-time URL to a database owner.
 - Allow non-owner viewers to invoke an API with \`match /flamingo:apis/{api} { allow invoke: if ...; }\` (\`read\`/\`write\` never grant \`invoke\`).
-- Test an installed API from the CLI: \`flamingo apis fetch --url https://...\`.
+- Test an installed API from the CLI: \`npx @semistrict/flamingo apis fetch --url https://...\`.
 
-## 6. Realtime Watch & Agent Long-Polling (\`flamingo watch\`)
+## 6. Realtime Watch & Agent Long-Polling (\`npx @semistrict/flamingo watch\`)
 
-Use \`flamingo watch\` for live WebSocket subscriptions (collections, \`--collection-group\`, and \`--recursive\` subtrees):
+Use \`npx @semistrict/flamingo watch\` for live WebSocket subscriptions (collections, \`--collection-group\`, and \`--recursive\` subtrees):
 
-- Stream changes indefinitely (NDJSON): \`flamingo watch tasks --where '{"state":{"$eq":"open"}}'\`
+- Stream changes indefinitely (NDJSON): \`npx @semistrict/flamingo watch tasks --where '{"state":{"$eq":"open"}}'\`
 - Recursive subtree watch (whole channel + threads + replies, or \`*\` for whole DB):
-  \`flamingo watch channels/dev --recursive\`
+  \`npx @semistrict/flamingo watch channels/dev --recursive\`
 - **Long-polling pattern for agents** (block up to 30s, return immediately as soon as data arrives):
-  \`flamingo watch tasks --where '{"state":{"$eq":"open"}}' --timeout 30s --once --collect\`
+  \`npx @semistrict/flamingo watch tasks --where '{"state":{"$eq":"open"}}' --timeout 30s --once --collect\`
 - **Wait for NEW changes only** (skip initial snapshot):
-  \`flamingo watch channels/dev/threads/t_101 --recursive --changes-only --timeout 60s --once --collect\`
+  \`npx @semistrict/flamingo watch channels/dev/threads/t_101 --recursive --changes-only --timeout 60s --once --collect\`
 - **Gapless resume across tool calls** using \`lastSeq\` from the previous result:
-  \`flamingo watch channels/dev --recursive --after-seq 42 --timeout 30s --once --collect\`
+  \`npx @semistrict/flamingo watch channels/dev --recursive --after-seq 42 --timeout 30s --once --collect\`
 - Filter specific transitions with \`--events create,enter\` and stop after N events with \`--count <n>\`.
 - Over MCP, call \`records_watch\` with \`timeoutMs\` (up to 30000), \`returnOnFirst: true\`, \`recursive: true\`, and \`afterSeq\` for server-side long-polling without opening a WebSocket.
 
-## 7. Binary & Text Assets (\`flamingo assets\`)
+## 7. Binary & Text Assets (\`npx @semistrict/flamingo assets\`)
 
 - Upload any local file (auto-handles \`<1 MiB\` single-step AND \`>=1 MiB\` upload intents, in parts above 32 MiB):
-  \`flamingo assets put ./file.png [--attach records/id --field cover]\`
+  \`npx @semistrict/flamingo assets put ./file.png [--attach records/id --field cover]\`
 - Download a record's \`$asset\` field to disk (or \`-\` for stdout):
-  \`flamingo assets download records/id ./out.png [--field cover]\`
-- Inspect or patch text \`$asset\`s in place: \`flamingo assets read\` / \`flamingo assets edit\`.
+  \`npx @semistrict/flamingo assets download records/id ./out.png [--field cover]\`
+- Inspect or patch text \`$asset\`s in place: \`npx @semistrict/flamingo assets read\` / \`npx @semistrict/flamingo assets edit\`.
 
 ## 8. Self-Healing Errors
 
-Every failure prints \`CODE: message\` and \`Hint: ...\` to stderr. Follow the hint (e.g. \`MISSING_INDEX\` gives the exact index spec, \`RULE_DENIED\` lists every evaluated allow statement and line number, \`VERSION_CONFLICT\` tells you to re-read and retry with the new version, \`UNAUTHENTICATED\` tells you to run \`flamingo login\`). Run \`flamingo docs errors\` for the full error catalog.
+Every failure prints \`CODE: message\` and \`Hint: ...\` to stderr. Follow the hint (e.g. \`MISSING_INDEX\` gives the exact index spec, \`RULE_DENIED\` lists every evaluated allow statement and line number, \`VERSION_CONFLICT\` tells you to re-read and retry with the new version, \`UNAUTHENTICATED\` tells you to run \`npx @semistrict/flamingo login\`). Run \`npx @semistrict/flamingo docs errors\` for the full error catalog.
 `;
 
 function extractAgentBoardSkill(): string {
@@ -299,22 +299,22 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
 
 ## Publishing & Iterating Locally
 - Push directory (diffs unchanged files, uploads binaries as \`$asset\`s):
-  \`flamingo pages push ./dist --spa --prune\`
+  \`npx @semistrict/flamingo pages push ./dist --spa --prune\`
 - White-label (hide Flamingo top bar) & watch mode:
-  \`flamingo pages push ./dist --spa --hide-chrome --watch\`
+  \`npx @semistrict/flamingo pages push ./dist --spa --hide-chrome --watch\`
 - Pull existing site to local files:
-  \`flamingo pages pull ./site\`
+  \`npx @semistrict/flamingo pages pull ./site\`
 - List routes & site URL:
-  \`flamingo pages list\`
+  \`npx @semistrict/flamingo pages list\`
 - Visually preview before sharing (desktop & mobile, dark default or light mode):
-  \`flamingo pages preview --route / --out preview.png\`
-  \`flamingo pages preview --route / --device mobile --out mobile.png\`
-  \`flamingo pages preview --route / --color-scheme light --out light.png\`
-  \`flamingo pages preview --html '<!doctype html>...' --out draft.png\` (preview draft HTML before saving)
+  \`npx @semistrict/flamingo pages preview --route / --out preview.png\`
+  \`npx @semistrict/flamingo pages preview --route / --device mobile --out mobile.png\`
+  \`npx @semistrict/flamingo pages preview --route / --color-scheme light --out light.png\`
+  \`npx @semistrict/flamingo pages preview --html '<!doctype html>...' --out draft.png\` (preview draft HTML before saving)
   Inspect the rendered PNG screenshot plus \`contentHeight\`, \`console\`, \`pageErrors\`, and \`failedRequests\` before handing the site URL to the user.
 - Surgical in-place edits on \`$asset\` pages without pulling:
-  \`flamingo assets read --path flamingo:pages/<id> --query "..."\`
-  \`flamingo assets edit flamingo:pages/<id> --edits '[{"target":"...","replacement":"..."}]'\`
+  \`npx @semistrict/flamingo assets read --path flamingo:pages/<id> --query "..."\`
+  \`npx @semistrict/flamingo assets edit flamingo:pages/<id> --edits '[{"target":"...","replacement":"..."}]'\`
 
 ## Sandbox Rules Inside Pages
 - Pages run in an opaque-origin, network-less sandbox (no \`fetch()\`, no cookies, no \`localStorage\`/\`IndexedDB\`).
@@ -332,19 +332,19 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
 - Access is strictly org-members only: unauthenticated callers and users from other organizations are always denied before rules run.
 
 ## Theme & Layout
-- Flamingo automatically injects the org's \`:root\` CSS variables (\`--background\`, \`--foreground\`, \`--card\`, \`--popover\`, \`--primary\`, \`--secondary\`, \`--muted\`, \`--accent\`, \`--destructive\`, \`--warning\`, \`--success\`, \`--info\`, \`--code-background\` + matching \`-foreground\`, \`--border\`, \`--input\`, \`--ring\`, \`--chart-1..6\`, \`--radius\`, \`--font-sans\`, \`--font-mono\`), any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`flamingo org inspect theme\` before building UI.
+- Flamingo automatically injects the org's \`:root\` CSS variables (\`--background\`, \`--foreground\`, \`--card\`, \`--popover\`, \`--primary\`, \`--secondary\`, \`--muted\`, \`--accent\`, \`--destructive\`, \`--warning\`, \`--success\`, \`--info\`, \`--code-background\` + matching \`-foreground\`, \`--border\`, \`--input\`, \`--ring\`, \`--chart-1..6\`, \`--radius\`, \`--font-sans\`, \`--font-mono\`), any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`npx @semistrict/flamingo org inspect theme\` before building UI.
 - Leave \`html\`, \`body\`, and outer page wrappers with a transparent/unset background (no page background color and no unnecessary outer card or border) so pages blend seamlessly with custom org styles (gradients, patterns, textures, light/dark modes).
 - Use fluid responsive widths across desktop and mobile (~390px). Give inner boxes that need their own background semantic tokens (\`var(--card)\`, \`var(--muted)\`, \`var(--popover)\`), \`1px solid var(--border)\`, \`16px\` padding, and \`var(--radius)\` corners.
 - Give charts and diagrams fixed pixel heights and let content set the document height; avoid \`vh\` units or \`height: 100%\` on \`html\` or \`body\` (they clip scrolled content or distort full-page previews and mobile layouts).
 
 ## Outside APIs (\`flamingo:apis\`)
-- Install API: \`flamingo apis manage install --id <id> --api '<json>'\` (\`hosts\`, \`paths\`, \`methods\`, \`auth\`).
-- Never ask users to paste secrets into chat: leave secret fields \`null\` and call \`flamingo apis manage request-secret --path flamingo:apis/<id> --field <field>\`.
+- Install API: \`npx @semistrict/flamingo apis manage install --id <id> --api '<json>'\` (\`hosts\`, \`paths\`, \`methods\`, \`auth\`).
+- Never ask users to paste secrets into chat: leave secret fields \`null\` and call \`npx @semistrict/flamingo apis manage request-secret --path flamingo:apis/<id> --field <field>\`.
 - Allow non-owners to invoke: \`match /flamingo:apis/{api} { allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true; }\`.
 - Call from a page: \`const res = await site.fetch("https://api.example.com/...");\`.
 - For viewer OAuth APIs: check \`await site.apis.list()\` and call \`await site.apis.connect("<id>")\` inside a click handler.
 
-For full reference, run \`flamingo docs hosted-sites\` and \`flamingo docs page-apis\`.
+For full reference, run \`npx @semistrict/flamingo docs hosted-sites\` and \`npx @semistrict/flamingo docs page-apis\`.
 `;
 
 const SECURITY_RULES_SKILL = `---
@@ -365,14 +365,14 @@ description: Author, format, test, apply, and audit Flamingo Security Rules and 
 - Outside API invocation uses a separate \`allow invoke:\` method on \`match /flamingo:apis/{api}\`.
 
 ## Safe CLI Workflow
-1. \`flamingo rules pull\` — saves \`flamingo.rules\` and \`flamingo.indexes.json\`.
-2. \`flamingo rules fmt flamingo.rules\` — canonical formatting (offline; \`--ast\` for JSON AST).
-3. \`flamingo rules push flamingo.rules --dry-run\` — compile & check diagnostics without applying.
-4. \`flamingo rules inspect test --input @case.json\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any organization user, agent, role, or session.
-5. \`flamingo rules push flamingo.rules --checkpoint\` — capture PITR checkpoint and apply atomically.
-6. \`flamingo rules inspect audit\` — verify zero open writes or unsafe rules (exits \`1\` on fail).
+1. \`npx @semistrict/flamingo rules pull\` — saves \`flamingo.rules\` and \`flamingo.indexes.json\`.
+2. \`npx @semistrict/flamingo rules fmt flamingo.rules\` — canonical formatting (offline; \`--ast\` for JSON AST).
+3. \`npx @semistrict/flamingo rules push flamingo.rules --dry-run\` — compile & check diagnostics without applying.
+4. \`npx @semistrict/flamingo rules inspect test --input @case.json\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any organization user, agent, role, or session.
+5. \`npx @semistrict/flamingo rules push flamingo.rules --checkpoint\` — capture PITR checkpoint and apply atomically.
+6. \`npx @semistrict/flamingo rules inspect audit\` — verify zero open writes or unsafe rules (exits \`1\` on fail).
 
-For full reference, run \`flamingo docs auth-and-permissions\`.
+For full reference, run \`npx @semistrict/flamingo docs auth-and-permissions\`.
 `;
 
 const REALTIME_SKILL = `---
@@ -382,19 +382,19 @@ description: Subscribe to Flamingo LiveQuery streams and recursive subtrees from
 
 # Flamingo Realtime & Watch Skill
 
-## CLI Long-Polling & Streaming (\`flamingo watch\`)
+## CLI Long-Polling & Streaming (\`npx @semistrict/flamingo watch\`)
 - **Long-poll until data arrives (or timeout):**
-  \`flamingo watch tasks --where '{"state":{"$eq":"open"}}' --timeout 30s --once --collect\`
+  \`npx @semistrict/flamingo watch tasks --where '{"state":{"$eq":"open"}}' --timeout 30s --once --collect\`
   Returns immediately if matching records already exist in the initial snapshot; otherwise blocks up to 30s and returns on the first matching event.
 - **Wait only for new changes:**
-  \`flamingo watch channels/dev/threads/t_101 --recursive --changes-only --timeout 60s --once --collect\`
+  \`npx @semistrict/flamingo watch channels/dev/threads/t_101 --recursive --changes-only --timeout 60s --once --collect\`
 - **Gapless resume between agent turns (zero missed events):**
   Save \`lastSeq\` from each response and pass \`--after-seq <lastSeq>\` on the next call:
-  \`flamingo watch channels/dev --recursive --after-seq 42 --timeout 30s --once --collect\`
+  \`npx @semistrict/flamingo watch channels/dev --recursive --after-seq 42 --timeout 30s --once --collect\`
 - **Watch an entire database or nested subtree recursively:**
-  \`flamingo watch '*' --recursive --timeout 10s --collect\`
+  \`npx @semistrict/flamingo watch '*' --recursive --timeout 10s --collect\`
 - **Watch across all nested subcollections with the same name:**
-  \`flamingo watch threads --collection-group --events create,enter --timeout 20s\`
+  \`npx @semistrict/flamingo watch threads --collection-group --events create,enter --timeout 20s\`
 - **Stream NDJSON continuously:** omit \`--timeout\`, \`--once\`, \`--count\`, and \`--collect\`.
 
 ## MCP Long-Polling (\`records_watch\`)
@@ -404,7 +404,7 @@ description: Subscribe to Flamingo LiveQuery streams and recursive subtrees from
 - The 5 LiveQuery transitions are \`create\`, \`update\`, \`delete\`, \`enter\`, \`leave\`.
 - If an \`overflow\` frame arrives (\`rate_limit\` or \`backlog_expired\`), resync by querying or re-subscribing with the initial snapshot enabled (without \`--after-seq\`).
 
-For full reference, run \`flamingo docs realtime\`.
+For full reference, run \`npx @semistrict/flamingo docs realtime\`.
 `;
 
 export const EMBEDDED_SKILLS: readonly EmbeddedSkill[] = [
@@ -451,7 +451,7 @@ export function requireEmbeddedSkill(name: string): EmbeddedSkill {
   if (!skill) {
     throw new FlamingoError("NOT_FOUND", `Embedded skill '${name}' not found.`, {
       details: { availableSkills: EMBEDDED_SKILLS.map((s) => s.name) },
-      hint: "Run 'flamingo skill --list' to see available skills, or 'flamingo skill' for the main skill.",
+      hint: "Run 'npx @semistrict/flamingo skill --list' to see available skills, or 'npx @semistrict/flamingo skill' for the main skill.",
     });
   }
   return skill;
@@ -467,7 +467,7 @@ export function formatSkillsIndex(): string {
       `  ${"".padEnd(width)}  ${s.description}`,
     ]),
     "",
-    "Print a skill:  flamingo skill [name]         (default: flamingo)",
-    "Write to file:  flamingo skill [name] --write SKILL.md",
+    "Print a skill:  npx @semistrict/flamingo skill [name]         (default: flamingo)",
+    "Write to file:  npx @semistrict/flamingo skill [name] --write SKILL.md",
   ].join("\n");
 }

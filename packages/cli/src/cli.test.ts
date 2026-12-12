@@ -168,12 +168,12 @@ describe("flamingo CLI: server commands", () => {
   it("reports server errors with their hint", async () => {
     const res = await flamingo(["rules", "inspect", "--db", "db_x"], {
       rulesGet: async () => {
-        throw new FlamingoError("NOT_FOUND", "No database 'db_x'.", { hint: "List databases with flamingo org inspect." });
+        throw new FlamingoError("NOT_FOUND", "No database 'db_x'.", { hint: "List databases with npx @semistrict/flamingo org inspect." });
       },
     });
 
     expect(res.code).toBe(1);
-    expect(res.stderr).toBe("NOT_FOUND: No database 'db_x'.\nHint: List databases with flamingo org inspect.");
+    expect(res.stderr).toBe("NOT_FOUND: No database 'db_x'.\nHint: List databases with npx @semistrict/flamingo org inspect.");
   });
 
   it("explains which scopes a command the credential cannot see needs", async () => {
@@ -247,6 +247,7 @@ describe("flamingo CLI: help and sign-in", () => {
   it("lists every command, a group's commands, and a command's options", async () => {
     const overview = await flamingo(["--help"]);
     expect(overview.code).toBe(0);
+    expect(overview.stdout).toContain("Usage: npx @semistrict/flamingo <command>");
     expect(overview.stdout).toContain("pages push <dir>");
     expect(overview.stdout).toContain("records query");
     expect(overview.stdout).toContain("database manage [action]");
@@ -271,7 +272,7 @@ describe("flamingo CLI: help and sign-in", () => {
 
     expect(code).toBe(1);
     expect(stderr.join("\n")).toContain("UNAUTHENTICATED: Not signed in to http://127.0.0.1:8787/mcp.");
-    expect(stderr.join("\n")).toContain("flamingo login");
+    expect(stderr.join("\n")).toContain("npx @semistrict/flamingo login");
   });
 
   it("explains a credential the server rejects", async () => {
@@ -287,7 +288,7 @@ describe("flamingo CLI: help and sign-in", () => {
 
     expect(code).toBe(1);
     expect(stderr.join("\n")).toContain("UNAUTHENTICATED: The server rejected this credential.");
-    expect(stderr.join("\n")).toContain("flamingo login");
+    expect(stderr.join("\n")).toContain("npx @semistrict/flamingo login");
   });
 });
 
@@ -335,7 +336,7 @@ describe("flamingo CLI: pages push", () => {
         routes: ["/assets/logo.png", "/index.html"],
         prunedRoutes: ["/pg_stale"],
         siteUrl: "http://127.0.0.1:8787/sites/org_1/db_1/",
-        next: "Run 'flamingo pages preview --route / --out preview.png' (and '--device mobile') to visually inspect the rendered site and check for console/network errors.",
+        next: "Run 'npx @semistrict/flamingo pages preview --route / --out preview.png' (and '--device mobile') to visually inspect the rendered site and check for console/network errors.",
       });
       expect(assetsUpload).toHaveBeenCalledWith(expect.anything(), {
         databaseId: "db_1",

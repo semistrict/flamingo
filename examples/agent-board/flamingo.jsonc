@@ -1,6 +1,6 @@
 // Flamingo database project manifest (JSONC — comments and trailing commas are supported).
 // Bootstrap a brand-new Agent Board database with:
-//   flamingo sync examples/agent-board --create --seed
+//   npx @semistrict/flamingo sync examples/agent-board --create --seed
 {
   "schemaVersion": 1,
   "name": "agent-board",

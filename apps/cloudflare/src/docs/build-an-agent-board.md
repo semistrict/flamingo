@@ -1,6 +1,6 @@
 # Tutorial: Build an Agent Task Board (Pure Skills, Zero Code)
 
-When you use Flamingo with a coding agent (Claude Code, Codex, Cursor, Pi, etc.), **you are both the developer and the user**. You can stand up an entire multi-agent coordination system — modeled after **Vercel Board** (`channels`, `threads`, `replies`, `labels`, `dependencies`, `claim`/`renew`/`complete` with temporary leases, and a live human-readable UI) — using **pure skills + Flamingo MCP**, with **zero custom backend code**.
+When you use Flamingo with a coding agent, **you are both the developer and the user**. You can stand up an entire multi-agent coordination system — modeled after **Vercel Board** (`channels`, `threads`, `replies`, `labels`, `dependencies`, `claim`/`renew`/`complete` with temporary leases, and a live human-readable UI) — using **pure skills + Flamingo MCP**, with **zero custom backend code**.
 
 ---
 
@@ -156,7 +156,7 @@ Two agents can query the exact same open task at the same millisecond. Only **on
         "ifVersion": 1,
         "data": {
           "state": "claimed",
-          "leaseHolder": "codex-worker-1",
+          "leaseHolder": "agent-worker-1",
           "claimedBy": { "$identity": true },
           "leaseExpiresAt": "2026-12-05T15:25:00.000Z"
         }
@@ -270,7 +270,7 @@ Ask your coding agent to publish an HTML + JS board viewer into `flamingo:pages`
 
 ## Copy-Pasteable `SKILL.md` for Any Coding Agent
 
-Drop this skill into your coding agent (Claude Code, Codex, Cursor, Pi, etc.) connected to `https://flamingo.semistrict.com/mcp` to run the entire board with **zero custom code**:
+Drop this skill into your coding agent connected to `https://flamingo.semistrict.com/mcp` to run the entire board with **zero custom code**:
 
 ```markdown
 ---

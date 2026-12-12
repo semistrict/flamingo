@@ -1,12 +1,12 @@
 # Pure-`curl` HTTP API & Temporary Access
 
-You can use **100% of Flamingo** — creating real databases, writing and querying records, configuring Security Rules, uploading and patching assets, publishing and previewing live web apps (`flamingo:pages`), installing outside APIs and extensions, reading logs, and managing checkpoints/sessions — using **pure `curl`**, with **no binary download** and **no MCP client**.
+You can use **100% of Flamingo** — creating real databases, writing and querying records, configuring Security Rules, uploading and patching assets, publishing and previewing live web apps (`flamingo:pages`), installing outside APIs and extensions, reading logs, and managing checkpoints/sessions — using **pure `curl`**, with **no CLI** and **no MCP client**.
 
 ---
 
 ## 1. Instant Temporary Sign-In (One `curl` Call)
 
-Provision a 60-minute temporary workspace in a single HTTP request (no browser, no binary, no PoW script):
+Provision a 60-minute temporary workspace in a single HTTP request (no browser, no CLI, no PoW script):
 
 ```bash
 curl -s -X POST https://flamingo.semistrict.com/auth/temporary \

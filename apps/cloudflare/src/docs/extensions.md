@@ -85,16 +85,16 @@ Extension HTML automatically receives the organization's `:root` theme CSS varia
 
 ```sh
 # 1. Scaffold a runnable zero-build extension
-flamingo extensions init ./my-ext --id my-ext --name "My Ext"
+npx @semistrict/flamingo extensions init ./my-ext --id my-ext --name "My Ext"
 
 # 2. Push directly to a database (with live reload on save)
-flamingo extensions push ./my-ext --db <databaseId> --watch
+npx @semistrict/flamingo extensions push ./my-ext --db <databaseId> --watch
 
 # 3. Or install org-wide across every database in the organization (org admin)
-flamingo extensions push ./my-ext --org-wide
+npx @semistrict/flamingo extensions push ./my-ext --org-wide
 
 # 4. Pack a release tarball for GitHub Releases / sharing
-flamingo extensions pack ./my-ext --out my-ext-v1.0.0.tar.gz
+npx @semistrict/flamingo extensions pack ./my-ext --out my-ext-v1.0.0.tar.gz
 ```
 
 Install from a GitHub Release URL or featured slug via MCP (`extensions_manage({ action: "install" })`), `flamingo.jsonc` (`"extensions": ["comments"]`), the Database Inspector's **Extensions** dialog, or **Org Settings → Extensions**.

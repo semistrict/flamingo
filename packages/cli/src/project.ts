@@ -125,7 +125,7 @@ export async function loadProject(dir: string): Promise<LoadedProject> {
     throw new FlamingoError(
       "NOT_FOUND",
       `No ${PROJECT_MANIFEST_FILENAME} (or flamingo.json) found in '${root}'.`,
-      { hint: "Run 'flamingo init' to scaffold a project or 'flamingo pull' to download a live database." },
+      { hint: "Run 'npx @semistrict/flamingo init' to scaffold a project or 'npx @semistrict/flamingo pull' to download a live database." },
     );
   }
 
@@ -1325,8 +1325,8 @@ function redactApiSecretsForDisk(api: LiveApiRecord): Record<string, unknown> {
 function formatManifestJsonc(manifest: Record<string, unknown>): string {
   const header = [
     "// Flamingo database project manifest (JSONC — comments and trailing commas are supported).",
-    "// Sync to a live database with: flamingo sync",
-    "// Preview changes without writing: flamingo diff",
+    "// Sync to a live database with: npx @semistrict/flamingo sync",
+    "// Preview changes without writing: npx @semistrict/flamingo diff",
   ].join("\n");
   return `${header}\n${JSON.stringify(manifest, null, 2)}\n`;
 }
@@ -1335,7 +1335,7 @@ function formatApiJsonc(id: string, data: Record<string, unknown>): string {
   const header = [
     `// Installed outside API: flamingo:apis/${id}`,
     "// Secret fields set to null preserve the encrypted secret already stored on the database.",
-    '// To populate a secret from your environment during `flamingo sync`, use: { "$secretEnv": "MY_SECRET_VAR" }',
+    '// To populate a secret from your environment during `npx @semistrict/flamingo sync`, use: { "$secretEnv": "MY_SECRET_VAR" }',
   ].join("\n");
   return `${header}\n${JSON.stringify(data, null, 2)}\n`;
 }
@@ -1550,7 +1550,7 @@ export async function initProject(dir: string, options: InitProjectOptions = {})
 
   const manifestLines = [
     "// Flamingo database project manifest (JSONC — comments and trailing commas are supported).",
-    "// Sync to a live database: flamingo sync  (or `flamingo sync --create` for a brand-new DB)",
+    "// Sync to a live database: npx @semistrict/flamingo sync  (or `npx @semistrict/flamingo sync --create` for a brand-new DB)",
     "{",
     '  "schemaVersion": 1,',
     `  "name": ${JSON.stringify(name)},`,

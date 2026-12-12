@@ -192,6 +192,9 @@ importers:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.7
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
 
   packages/client:
     dependencies:

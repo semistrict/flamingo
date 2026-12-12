@@ -1,6 +1,6 @@
 /**
  * Syncs all Flamingo user/agent guides from `apps/cloudflare/src/docs/*.md` into
- * `packages/cli/src/docs/embedded.json` so the `flamingo` CLI (and its compiled Bun binary)
+ * `packages/cli/src/docs/embedded.json` so the `flamingo` CLI
  * carries every guide offline with zero runtime filesystem or network dependency.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

@@ -27,6 +27,16 @@ Objects, and R2.
 - **Self-healing errors.** Every HTTP and MCP failure returns `{ code, message, details, hint }`
   (see [docs/errors.md](docs/errors.md)).
 
+## Run the CLI
+
+With Node.js 22 or newer, run these commands from your project directory.
+
+```sh
+npx @semistrict/flamingo --help
+npx @semistrict/flamingo login --server https://flamingo.semistrict.com
+npx @semistrict/flamingo docs cli
+```
+
 ## Layout
 
 | Path | Package | Purpose |
@@ -36,7 +46,7 @@ Objects, and R2.
 | `packages/commands` | `@flamingo/commands` | Every Flamingo command, defined once (input schema, scopes, annotations) |
 | `packages/mcp` | `@flamingo/mcp` | `/mcp` server: one MCP tool per command |
 | `packages/client` | `@flamingo/client` | TypeScript SDK (Cap'n Web RPC, realtime, `createSiteClient()`) |
-| `packages/cli` | `@flamingo/cli` | `flamingo` CLI: an MCP client with one subcommand per command; builds to a standalone binary with Bun |
+| `packages/cli` | `@flamingo/cli` | MCP client and local project tools published as `@semistrict/flamingo` |
 | `apps/cloudflare` | `@flamingo/cloudflare` | Worker, Durable Objects (`OrgDO`, `UserDO`, `MemberDO`, `DatabaseDO`), console UI, `/mcp` |
 | `tests/e2e` | `@flamingo/e2e` | Playwright end-to-end suite |
 | `examples/agent-board` | — | Source of the Agent Board template |

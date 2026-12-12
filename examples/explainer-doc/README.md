@@ -7,7 +7,7 @@ Mermaid diagrams (flowchart, sequence diagram, state diagram) and minimal live i
 
 ## Project Layout
 
-Aligned with the declarative Flamingo project format (`flamingo sync`):
+Aligned with the declarative Flamingo project format (`npx @semistrict/flamingo sync`):
 
 - `flamingo.jsonc` — manifest configuring rules, seed data, and `pages/`. (Optionally install `extensions/comments` for text highlights and diagram pins.)
 - `flamingo.rules` — Security Rules allowing org members to read the doc, toggle checklist items, record their own sign-off, and post questions.
@@ -17,5 +17,5 @@ Aligned with the declarative Flamingo project format (`flamingo sync`):
 ## Deploy
 
 ```bash
-flamingo sync examples/explainer-doc --create --seed
+npx @semistrict/flamingo sync examples/explainer-doc --create --seed
 ```

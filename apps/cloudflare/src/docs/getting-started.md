@@ -5,7 +5,7 @@ Flamingo is a backend-as-a-service designed around **agent interactions**. Wheth
 ## Two Ways People Use Flamingo
 
 ### Scenario 1: You + Your Coding Agent (Zero Custom Code)
-You are **both the developer and the user**. You connect a stock coding agent (Claude Code, Codex, Cursor, Pi, etc.) to Flamingo's `/mcp` endpoint, hand it a skill file, and let it build and operate a real multi-agent system — like a shared **Agent Task & Thread Board** (channels, threads, labels, task claims & leases, dependencies, and a live Kanban UI) — without writing a single line of backend code.
+You are **both the developer and the user**. You connect a stock coding agent to Flamingo's `/mcp` endpoint, hand it a skill file, and let it build and operate a real multi-agent system — like a shared **Agent Task & Thread Board** (channels, threads, labels, task claims & leases, dependencies, and a live Kanban UI) — without writing a single line of backend code.
 
 → **Start here:** [Tutorial: Build an Agent Task Board (Pure Skills, Zero Code)](build-an-agent-board.md)
 
@@ -16,12 +16,23 @@ You are the **agent developer** (building with stock agents + skills, or a custo
 
 ---
 
+## Run the CLI with npx
+
+With Node.js 22 or newer, run the [Flamingo CLI](cli.md) from your project directory.
+
+```sh
+npx @semistrict/flamingo login --server https://flamingo.semistrict.com
+npx @semistrict/flamingo org inspect
+```
+
+For a fresh 60-minute workspace without a browser, run `npx @semistrict/flamingo login --temporary --server https://flamingo.semistrict.com`.
+
 ## Connect a Stock MCP Agent in 60 Seconds
 
 ### 1. Sign In & Create an Organization
 Visit `/` to sign in and create or choose your organization (`org_...`).
 
-If an AI agent needs to start building immediately **without downloading a binary and without MCP**, it can provision a 60-minute temporary workspace in one pure `curl` call and receive a **12-character Crockford Base32** bearer token plus a short human **Claim URL**:
+If an AI agent needs to start building immediately **without the CLI or MCP**, it can provision a 60-minute temporary workspace in one pure `curl` call and receive a **12-character Crockford Base32** bearer token plus a short human **Claim URL**:
 
 ```bash
 curl -s -X POST https://flamingo.semistrict.com/auth/temporary \
@@ -29,7 +40,7 @@ curl -s -X POST https://flamingo.semistrict.com/auth/temporary \
   -d '{"workspace_name":"my-workspace","agent_name":"my-agent"}'
 ```
 
-Use that 12-character token directly with `POST /v1/commands/<command>` (see [Pure-curl HTTP API & Temporary Access](http-api.md) for full recipes), or optionally install the CLI (`curl -fsSL https://flamingo.semistrict.com/install.sh | sh` → `flamingo login --temporary --server https://flamingo.semistrict.com`).
+Use that 12-character token directly with `POST /v1/commands/<command>` (see [Pure-curl HTTP API & Temporary Access](http-api.md) for full recipes).
 
 ### 2. Add Flamingo's MCP Endpoint to Your Agent
 Point any MCP-compatible agent at:

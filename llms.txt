@@ -2,7 +2,19 @@
 
 > Agent-native, reactive document BaaS built on Cloudflare SQLite Durable Objects and R2. Multi-organization from day one (`Org → Database → Collection → Record`) with first-class Agents & Agent Sessions, schemaless documents, Security Rules, encryption of every database under its own key, object-storage Assets, real-time LiveQuery, operation accounting, OAuth 2.1 MCP access, and a TypeScript SDK.
 
-## Instant Start with Pure `curl` (No Binary Download, No MCP Required)
+## Run the Flamingo CLI with npx
+
+Use Node.js 22 or newer. Run `npx @semistrict/flamingo --help` to see all commands. No global install is needed.
+
+```sh
+npx @semistrict/flamingo login --temporary --server https://flamingo.semistrict.com
+npx @semistrict/flamingo skill
+npx @semistrict/flamingo docs cli
+```
+
+For browser sign-in, omit `--temporary`. For unattended runs, use `npx --yes @semistrict/flamingo` to skip the package prompt.
+
+## Instant Start with Pure `curl` (No CLI, No MCP Required)
 
 - **Temporary workspace sign-in (returns a 12-char Crockford Base32 `access_token` + short `claim_url`):**
   ```bash
@@ -24,19 +36,6 @@
     -d '{"databaseId":"db_..."}'
   ```
   Run the returned `commands.rsyncPull` to download `flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, and `bindings/`, edit locally with native filesystem/grep/replace tools, and run `commands.rsyncPush` to validate, auto-checkpoint, and sync back.
-
-## Optional: Flamingo CLI Binary
-
-- **One-line install (macOS & Linux):** `curl -fsSL https://flamingo.semistrict.com/install.sh | sh` (installs to `~/.local/bin/flamingo`; override with `FLAMINGO_INSTALL_DIR`)
-- **Direct binary downloads (standalone executables, no Node/Bun required):**
-  - macOS Apple Silicon (`darwin-arm64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-arm64`
-  - macOS Intel (`darwin-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-darwin-x64`
-  - Linux ARM64 (`linux-arm64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-arm64`
-  - Linux x64 (`linux-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64`
-  - Linux x64 musl (`linux-x64-musl`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-linux-x64-musl`
-  - Windows x64 (`windows-x64`): `https://github.com/semistrict/flamingo/releases/download/cli-latest/flamingo-windows-x64.exe`
-  - SHA-256 checksums: `https://github.com/semistrict/flamingo/releases/download/cli-latest/SHA256SUMS.txt`
-- **CLI instant start:** `flamingo login --temporary --server https://flamingo.semistrict.com` and `flamingo skill`
 
 ## Start Here (Consumer Agents)
 

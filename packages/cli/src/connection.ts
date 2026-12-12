@@ -66,7 +66,7 @@ function asAuthError(err: unknown): unknown {
     (err instanceof SdkHttpError && err.code === SdkErrorCode.ClientHttpAuthentication);
   if (!rejected) return err;
   return new FlamingoError("UNAUTHENTICATED", "The server rejected this credential.", {
-    hint: "Run 'flamingo login' (or 'flamingo login --temporary' for an instant temporary workspace), or pass a valid OAuth access token with --token / FLAMINGO_TOKEN (API keys are not accepted).",
+    hint: "Run 'npx @semistrict/flamingo login' (or 'npx @semistrict/flamingo login --temporary' for an instant temporary workspace), or pass a valid OAuth access token with --token / FLAMINGO_TOKEN (API keys are not accepted).",
   });
 }
 
@@ -94,7 +94,7 @@ export async function connectFlamingo(
     if (!command || listed) return err;
     return new FlamingoError("FORBIDDEN_SCOPE", `This credential cannot run '${name}'.`, {
       details: { requiredScopes: command.requiredScopes },
-      hint: `Sign in with a credential granted ${describeScopes(command.requiredScopes)} (flamingo login).`,
+      hint: `Sign in with a credential granted ${describeScopes(command.requiredScopes)} (npx @semistrict/flamingo login).`,
     });
   };
 
@@ -106,7 +106,7 @@ export async function connectFlamingo(
       const parsed = command.input.safeParse(input);
       if (!parsed.success) {
         throw new FlamingoError("INVALID_QUERY", `Invalid input for ${name}:\n${z.prettifyError(parsed.error)}`, {
-          hint: `See 'flamingo ${name.replace("_", " ")} --help'.`,
+          hint: `See 'npx @semistrict/flamingo ${name.replace("_", " ")} --help'.`,
         });
       }
 

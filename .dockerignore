@@ -18,7 +18,6 @@ test-results
 .env.*
 !.env.example
 .DS_Store
-*.bun-build
 # The code compiler's Rust build and its wasm: the image builds its own.
 packages/code-compiler/target
 packages/code-compiler/wasm

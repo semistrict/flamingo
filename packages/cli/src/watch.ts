@@ -355,7 +355,7 @@ export async function watchRecords(options: WatchOptions): Promise<WatchResult> 
       if (!opened) {
         fail(
           new FlamingoError("UNAUTHENTICATED", `Could not connect to realtime endpoint ${url}: ${detail}`, {
-            hint: "Check your server URL, database ID, org ID, and sign-in ('flamingo status' or 'flamingo login').",
+            hint: "Check your server URL, database ID, org ID, and sign-in ('npx @semistrict/flamingo status' or 'npx @semistrict/flamingo login').",
           }),
         );
       } else {
@@ -369,7 +369,7 @@ export async function watchRecords(options: WatchOptions): Promise<WatchResult> 
         const reason = evt.reason ? ` (${evt.reason})` : "";
         fail(
           new FlamingoError("UNAUTHENTICATED", `Realtime connection closed before opening (code ${evt.code ?? 1006})${reason}.`, {
-            hint: "Verify your sign-in ('flamingo login'), --org, and --db.",
+            hint: "Verify your sign-in ('npx @semistrict/flamingo login'), --org, and --db.",
           }),
         );
         return;

@@ -31,7 +31,7 @@ export const GLOBAL_OPTIONS = {
   token: {
     type: "string",
     valueName: "token",
-    description: "OAuth access token (FLAMINGO_TOKEN); default: your 'flamingo login' sign-in",
+    description: "OAuth access token (FLAMINGO_TOKEN); default: your 'npx @semistrict/flamingo login' sign-in",
   },
   db: {
     type: "string",
@@ -108,9 +108,9 @@ const processIo = (): CliIo => ({
 
 /* ----------------------------- Help ----------------------------- */
 
-function usage(command: CliCommand): string {
+function commandUsage(command: CliCommand): string {
   const positionals = (command.positionals ?? []).map((p) => (p.optional ? `[${p.name}]` : `<${p.name}>`));
-  return ["flamingo", ...command.path, ...positionals].join(" ");
+  return [...command.path, ...positionals].join(" ");
 }
 
 function optionFlag(name: string, spec: CliOptionSpec): string {
@@ -126,7 +126,7 @@ function optionRows(options: Readonly<Record<string, CliOptionSpec>>): string[] 
   return rows.map(([flag, description]) => `  ${flag!.padEnd(width)}  ${description}`.trimEnd());
 }
 
-const commandUsage = (command: CliCommand) => usage(command).slice("flamingo ".length);
+const usage = (command: CliCommand) => `npx @semistrict/flamingo ${commandUsage(command)}`;
 
 /** One row per command, aligned with every other command's row. */
 function commandRows(commands: readonly CliCommand[]): string[] {
@@ -138,9 +138,9 @@ function overviewHelp(): string {
   const sections: string[] = [
     `Flamingo CLI ${pkg.version}`,
     "",
-    "Usage: flamingo <command> [options]",
+    "Usage: npx @semistrict/flamingo <command> [options]",
     "",
-    "Native CLI for Flamingo: local file & site workflows, realtime LiveQuery watch,",
+    "Flamingo CLI: local file & site workflows, realtime LiveQuery watch,",
     "offline embedded docs & agent skills, and every Flamingo MCP tool.",
   ];
 
@@ -163,24 +163,24 @@ function overviewHelp(): string {
     "Global options:",
     ...optionRows(GLOBAL_OPTIONS),
     "",
-    "Agent & quickstart tips (offline docs embedded in this binary):",
-    "  flamingo skill                                        Print full agent SKILL.md (offline)",
-    "  flamingo docs                                         List all embedded guides (offline)",
-    "  flamingo docs search <query>                          Search every guide (offline)",
-    "  flamingo watch <col> --timeout 30s --once --collect   Long-poll for data or live changes",
-    "  flamingo pages push <dir> --spa --prune               Publish a local site to flamingo:pages",
+    "Agent & quickstart tips (offline docs included):",
+    "  npx @semistrict/flamingo skill                                        Print full agent SKILL.md (offline)",
+    "  npx @semistrict/flamingo docs                                         List all embedded guides (offline)",
+    "  npx @semistrict/flamingo docs search <query>                          Search every guide (offline)",
+    "  npx @semistrict/flamingo watch <col> --timeout 30s --once --collect   Long-poll for data or live changes",
+    "  npx @semistrict/flamingo pages push <dir> --spa --prune               Publish a local site to flamingo:pages",
     "",
-    "Run 'flamingo <command> --help' for a command's options.",
+    "Run 'npx @semistrict/flamingo <command> --help' for a command's options.",
   );
   return sections.join("\n");
 }
 
 function groupHelp(group: string, commands: readonly CliCommand[]): string {
   return [
-    `Commands in 'flamingo ${group}':`,
+    `Commands in 'npx @semistrict/flamingo ${group}':`,
     ...commandRows(commands),
     "",
-    "Run 'flamingo <command> --help' for a command's options.",
+    "Run 'npx @semistrict/flamingo <command> --help' for a command's options.",
   ].join("\n");
 }
 
@@ -355,8 +355,8 @@ export async function runCli(
         io.stdout(overviewHelp());
         return 0;
       }
-      io.stderr(`Unknown command: flamingo ${target.join(" ")}`);
-      io.stderr("Run 'flamingo --help' for the list of commands.");
+      io.stderr(`Unknown command: npx @semistrict/flamingo ${target.join(" ")}`);
+      io.stderr("Run 'npx @semistrict/flamingo --help' for the list of commands.");
       return 1;
     }
     if (helpRequested || leading.values.help) {

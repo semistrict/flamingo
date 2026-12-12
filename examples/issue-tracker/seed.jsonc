@@ -1,5 +1,5 @@
 // Initial workspace seed for the Issue Tracker example.
-// Applied when running: flamingo sync examples/issue-tracker --create --seed
+// Applied when running: npx @semistrict/flamingo sync examples/issue-tracker --create --seed
 {
   "documents": [
     // Teams

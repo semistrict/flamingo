@@ -314,7 +314,7 @@ export async function installExtensionFromSource(
     if (!featured) {
       throw new FlamingoError(
         "NOT_FOUND",
-        `Unknown extension '${trimmed}'. Pass an https:// release tarball URL, upload a local extension with 'flamingo extensions install ./path', or choose a featured extension.`,
+        `Unknown extension '${trimmed}'. Pass an https:// release tarball URL, upload a local extension with 'npx @semistrict/flamingo extensions push ./path', or choose a featured extension.`,
         { details: { source: trimmed } },
       );
     }

@@ -20,7 +20,7 @@ export const DOCS = [
     title: "Quickstart: Connect an Agent",
     section: "Start Here",
     description:
-      "Start immediately with pure curl (no binary, no MCP) using a 12-char temporary token, or connect a stock MCP agent in 60 seconds.",
+      "Start immediately with pure curl (no CLI, no MCP) using a 12-char temporary token, or connect a stock MCP agent in 60 seconds.",
   },
   {
     slug: "http-api",
@@ -75,7 +75,7 @@ export const DOCS = [
     title: "Flamingo CLI (Native Files, Watch & Offline Docs)",
     section: "Core Building Blocks",
     description:
-      "Standalone CLI binary with local directory site push/pull, realtime watch & long-polling, asset upload/download, record import/export, and offline embedded docs & skills.",
+      "Run npx @semistrict/flamingo for local directory site push/pull, realtime watch & long-polling, asset upload/download, record import/export, and offline embedded docs & skills.",
   },
   {
     slug: "auth-and-permissions",
@@ -138,7 +138,7 @@ export const DOCS = [
     title: "Logs & Errors",
     section: "Core Building Blocks",
     description:
-      "Follow each database's log: hosted page console output and uncaught errors, failed requests (rule denials, invalid queries, conflicts), and outside API failures — via logs_read, flamingo logs -f, and the Inspector.",
+      "Follow each database's log: hosted page console output and uncaught errors, failed requests (rule denials, invalid queries, conflicts), and outside API failures — via logs_read, npx @semistrict/flamingo logs -f, and the Inspector.",
   },
   {
     slug: "client-sdk",

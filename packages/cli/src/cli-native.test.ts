@@ -198,8 +198,8 @@ describe("flamingo CLI: offline embedded docs & skills", () => {
     const main = await flamingo(["skill"]);
     expect(main.code).toBe(0);
     expect(main.stdout).toContain("name: flamingo");
-    expect(main.stdout).toContain("flamingo watch");
-    expect(main.stdout).toContain("flamingo pages push");
+    expect(main.stdout).toContain("npx @semistrict/flamingo watch");
+    expect(main.stdout).toContain("npx @semistrict/flamingo pages push");
 
     const outPath = join(workDir, "skills", "SKILL.md");
     const written = await flamingo(["skill", "agent-board", "--write", outPath]);
