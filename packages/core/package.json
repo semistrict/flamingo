@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./csv": "./src/csv.ts",
     "./ssh": "./src/ssh/index.ts",
     "./ssh/host-key": "./src/ssh/host-key.ts"
   },
@@ -15,6 +16,7 @@
   },
   "dependencies": {
     "@flamingo/protocol": "workspace:*",
+    "csv-parse": "^7.0.3",
     "zod": "^4.6.7"
   }
 }

@@ -32,6 +32,16 @@ export const THEME_COLOR_TOKENS = {
   successForeground: "--success-foreground",
   info: "--info",
   infoForeground: "--info-foreground",
+  accentSurface: "--accent-surface",
+  accentSurfaceForeground: "--accent-surface-foreground",
+  warningSurface: "--warning-surface",
+  warningSurfaceForeground: "--warning-surface-foreground",
+  destructiveSurface: "--destructive-surface",
+  destructiveSurfaceForeground: "--destructive-surface-foreground",
+  infoSurface: "--info-surface",
+  infoSurfaceForeground: "--info-surface-foreground",
+  successSurface: "--success-surface",
+  successSurfaceForeground: "--success-surface-foreground",
   border: "--border",
   input: "--input",
   ring: "--ring",
@@ -48,8 +58,23 @@ export const THEME_COLOR_TOKENS = {
 export type ThemeColorKey = keyof typeof THEME_COLOR_TOKENS;
 export type ThemeColorOverrides = Partial<Record<ThemeColorKey, string>>;
 
+// Derived colors follow org overrides in both appearances.
+const SURFACE_COLORS = {
+  accentSurface: "var(--accent)",
+  accentSurfaceForeground: "var(--accent-foreground)",
+  warningSurface: "color-mix(in oklch, var(--warning) 13%, var(--background))",
+  warningSurfaceForeground: "var(--foreground)",
+  destructiveSurface: "color-mix(in oklch, var(--destructive) 13%, var(--background))",
+  destructiveSurfaceForeground: "var(--foreground)",
+  infoSurface: "color-mix(in oklch, var(--info) 13%, var(--background))",
+  infoSurfaceForeground: "var(--foreground)",
+  successSurface: "color-mix(in oklch, var(--success) 13%, var(--background))",
+  successSurfaceForeground: "var(--foreground)",
+};
+
 /** Native Flamingo dark palette (matches Flamingo Console `styles.css`). */
 export const FLAMINGO_DEFAULT_DARK_COLORS: Readonly<Record<ThemeColorKey, string>> = {
+  ...SURFACE_COLORS,
   background: "oklch(0.145 0.014 264)",
   foreground: "oklch(0.955 0.008 264)",
   card: "oklch(0.185 0.018 264)",
@@ -87,6 +112,7 @@ export const FLAMINGO_DEFAULT_DARK_COLORS: Readonly<Record<ThemeColorKey, string
 
 /** Native Flamingo light palette (for `appearance: "light"` or `system` light mode). */
 export const FLAMINGO_DEFAULT_LIGHT_COLORS: Readonly<Record<ThemeColorKey, string>> = {
+  ...SURFACE_COLORS,
   background: "oklch(0.985 0.004 264)",
   foreground: "oklch(0.18 0.02 264)",
   card: "oklch(1 0 0)",
@@ -141,6 +167,7 @@ export const SITE_THEME_GUIDE = [
   "Use theme CSS variables on `:root` instead of fixed colors:",
   "--background, --foreground, --card, --popover, --primary, --secondary, --muted, --accent, --destructive, --warning, --success, --info, --code-background",
   "(each has a matching -foreground), --border, --input, --ring, --chart-1 to --chart-6, --radius, --font-sans, --font-mono.",
+  "For tinted panels use --accent-surface, --warning-surface, --destructive-surface, --info-surface or --success-surface with their matching -foreground.",
   "Call `org_inspect({ section: 'theme' })` before building pages to check the org's appearance, custom overrides, and guidelines. Set `theme: 'none'` on a page record only for fully bespoke pages.",
 ].join(" ");
 

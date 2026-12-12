@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -27,10 +27,12 @@ import {
   ShieldCheck,
   Terminal,
   Trash2,
+  Upload,
   Users,
 } from "lucide-react";
 import {
   RESERVED_PAGES_COLLECTION,
+  isReservedPath,
   type LiveQueryServerFrame,
   type PresenceViewer,
 } from "@flamingo/protocol";
@@ -90,6 +92,8 @@ import { CopyableId } from "@/components/copyable-id";
 import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
 import { AuditLogPanel } from "@/components/audit-log-panel";
 import { LogsPanel } from "@/components/logs-panel";
+
+const ImportCsvDialog = lazy(() => import("./import-csv-dialog"));
 
 export const INSPECTOR_TABS = [
   "records",
@@ -168,6 +172,7 @@ export function DatabaseInspector({
   const [extensionBusy, setExtensionBusy] = useState(false);
   const [extensionError, setExtensionError] = useState<string | null>(null);
 
+  const [importOpen, setImportOpen] = useState(false);
   const [selectedCollection, setSelectedCollection] = useState<string | null>(initialCollection);
   const [records, setRecords] = useState<InspectorRecordItem[]>(initialRecords.records);
   // Whether the selected collection has more records than the inspector lists.
@@ -853,10 +858,17 @@ export function DatabaseInspector({
               </TabsTrigger>
             </TabsList>
 
-            <Button size="sm" onClick={() => openCreateDialog()}>
-              <Plus className="size-3.5" />
-              <span>New Record</span>
-            </Button>
+            <div className="flex items-center gap-2">
+              {activeTab === "records" && (
+                <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+                  <Upload /> Import CSV
+                </Button>
+              )}
+              <Button size="sm" onClick={() => openCreateDialog()}>
+                <Plus className="size-3.5" />
+                <span>New Record</span>
+              </Button>
+            </div>
           </div>
 
           {/* TAB 1: Full-Height 3-Pane Studio Records Inspector */}
@@ -1636,6 +1648,22 @@ export function DatabaseInspector({
           </TabsContent>
         </Tabs>
       </main>
+
+      {importOpen && (
+        <Suspense fallback={null}>
+          <ImportCsvDialog
+            databaseId={db.id}
+            initialCollection={selectedCollection && !isReservedPath(selectedCollection) ? selectedCollection : ""}
+            close={() => setImportOpen(false)}
+            onImported={async (collection, count) => {
+              setImportOpen(false);
+              toastManager.add({ title: `Imported ${count} records into ${collection}`, type: "success" });
+              await router.invalidate();
+              await selectCollection(collection);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Create Record Dialog */}
       <Dialog open={createOpen} onOpenChange={(open) => !savingNew && setCreateOpen(open)}>

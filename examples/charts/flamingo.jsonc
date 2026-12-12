@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "name": "charts",
+  "description": "Monthly sales from CSV and a week of earthquakes from the USGS public feed.",
+  "rules": "flamingo.rules",
+  "pages": { "dir": "pages", "theme": "inherit" },
+  "apis": {
+    "usgs": {
+      "name": "USGS earthquake summary",
+      "hosts": ["earthquake.usgs.gov"],
+      "paths": ["/earthquakes/feed/v1.0/summary/2.5_week.geojson"],
+      "methods": ["GET"],
+      "auth": { "type": "none" }
+    }
+  }
+}

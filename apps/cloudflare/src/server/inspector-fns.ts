@@ -1,9 +1,12 @@
+import { z } from "zod";
 import { createServerFn } from "@tanstack/react-start";
 import { rollbackDatabase } from "../rollback.ts";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import {
   doNames,
   isReservedPath,
+  MAX_BATCH_OPS,
+  validateDocumentId,
   parseCollectionPath,
   toFlamingoError,
   type ActiveRulesBundle,
@@ -290,6 +293,35 @@ export const listCollectionRecords = createServerFn({ method: "GET" })
       }
     },
   );
+
+const csvBatch = z.object({
+  databaseId: z.string().min(1),
+  collection: z.string().min(1),
+  key: z.string().min(1).max(128),
+  rows: z.array(z.object({
+    id: z.string().optional(),
+    data: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  })).min(1).max(MAX_BATCH_OPS),
+});
+
+export const importInspectorRows = createServerFn({ method: "POST" })
+  .validator((input: z.input<typeof csvBatch>) => csvBatch.parse(input))
+  .handler(async ({ data }): Promise<{ ok: true } | { ok: false; error: string }> => {
+    try {
+      const { auth, dbStub } = await requireInspectorContext(data.databaseId);
+      if (!auth || !dbStub) return { ok: false, error: "Sign in to import records." };
+      const { collectionPath: collection } = parseCollectionPath(data.collection);
+      if (isReservedPath(collection)) return { ok: false, error: "Choose a user collection." };
+      const operations = data.rows.map((row) => {
+        if (row.id !== undefined) validateDocumentId(row.id);
+        return { op: "create" as const, collection, ...row };
+      });
+      await dbStub.batch(auth, operations, { idempotencyKey: data.key });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatErr(err) };
+    }
+  });
 
 export const createInspectorRecord = createServerFn({ method: "POST" })
   .validator(

@@ -193,8 +193,8 @@ export async function importRecords(
   const existingPaths = new Set<string>();
   if (mode === "upsert") {
     const withIds = entries.filter((e) => e.id !== undefined);
-    if (withIds.length > 0) {
-      const existing = await exportRecords(connection, databaseId, { includeSystem: true });
+    for (const collection of new Set(withIds.map((entry) => entry.collection))) {
+      const existing = await exportRecords(connection, databaseId, { collection, includeSystem: true });
       for (const rec of existing) existingPaths.add(rec.path);
     }
   }

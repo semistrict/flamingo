@@ -335,6 +335,22 @@ npx @semistrict/flamingo records export threads.ndjson --tree channels/dev
 npx @semistrict/flamingo records import backup.ndjson --mode upsert --checkpoint
 ```
 
+### Import CSV
+
+Use **Records → Import CSV** in the Inspector to choose a file, preview the first three rows and create records. For repeatable imports, use the CLI from the project directory.
+
+```sh
+flamingo records import sales.csv --collection sales --id-column month --dry-run
+flamingo records import sales.csv --collection sales --id-column month --mode upsert
+flamingo records import - --format csv --collection contacts --all-text < contacts.csv
+```
+
+The first row must contain unique, nonempty column names. The importer handles quoted commas, newlines and escaped double quotes. It infers a type for each column across the file. Booleans use lowercase `true` and `false`. Decimal numbers become numbers when they round-trip safely. Codes with leading zeros, dates and mixed columns stay strings. Empty cells become null. Use `--all-text` to preserve all strings, including empty ones.
+
+Each row gets a generated key unless you select a unique `--id-column`. The key remains a string field in the record. CSV upserts require a key and read access to the target collection. Use `--dry-run` to see counts, inferred types and sample records. Validation runs before writing. Normal rules apply and each batch of up to 100 writes commits independently. Earlier batches remain if a later one fails. Use `--checkpoint` to capture a recovery point.
+
+The `examples/charts` project includes a sample file, a live sales chart and a second chart backed by the USGS public API.
+
 ## Security Rules, Indexes & Roles (`npx @semistrict/flamingo rules`)
 
 ```sh

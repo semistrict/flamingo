@@ -186,6 +186,7 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
   - \`npx @semistrict/flamingo records query --collection <path> [--collection-group] [--recursive] [--where '<json>'] [--order-by '<json>'] [--limit <n>]\`
   - \`npx @semistrict/flamingo records mutate --operations '<json>' [--idempotency-key <key>]\` (1..100 atomic ops)
   - \`npx @semistrict/flamingo records export [file.ndjson] [--tree <prefix> | --collection <path>] [--format ndjson|json]\`
+  - \`npx @semistrict/flamingo records import sales.csv --collection sales [--id-column month] [--all-text] [--dry-run]\` (use \`--format csv\` for stdin, choose a key for upserts)
   - \`npx @semistrict/flamingo records import <file> [--mode create|upsert] [--checkpoint] [--dry-run]\`
 - Special write markers inside record data:
   - \`{ "$inc": 1 }\`, \`{ "$addUnique": ["tag"] }\`, \`{ "$remove": ["tag"] }\`, \`{ "$unset": true }\`
@@ -332,7 +333,7 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
 - Access is strictly org-members only: unauthenticated callers and users from other organizations are always denied before rules run.
 
 ## Theme & Layout
-- Flamingo automatically injects the org's \`:root\` CSS variables (\`--background\`, \`--foreground\`, \`--card\`, \`--popover\`, \`--primary\`, \`--secondary\`, \`--muted\`, \`--accent\`, \`--destructive\`, \`--warning\`, \`--success\`, \`--info\`, \`--code-background\` + matching \`-foreground\`, \`--border\`, \`--input\`, \`--ring\`, \`--chart-1..6\`, \`--radius\`, \`--font-sans\`, \`--font-mono\`), any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`npx @semistrict/flamingo org inspect theme\` before building UI.
+- Flamingo automatically injects the org's \`:root\` CSS variables (\`--background\`, \`--foreground\`, \`--card\`, \`--popover\`, \`--primary\`, \`--secondary\`, \`--muted\`, \`--accent\`, \`--destructive\`, \`--warning\`, \`--success\`, \`--info\`, \`--code-background\` + matching \`-foreground\`, \`--border\`, \`--input\`, \`--ring\`, \`--accent-surface\`, \`--warning-surface\`, \`--destructive-surface\`, \`--success-surface\`, \`--info-surface\`, \`--chart-1..6\`, \`--radius\`, \`--font-sans\`, \`--font-mono\`), any org \`stylesheets\`/\`customCss\`, and a base sheet setting page background, text, and font. Run \`npx @semistrict/flamingo org inspect theme\` before building UI.
 - Leave \`html\`, \`body\`, and outer page wrappers with a transparent/unset background (no page background color and no unnecessary outer card or border) so pages blend seamlessly with custom org styles (gradients, patterns, textures, light/dark modes).
 - Use fluid responsive widths across desktop and mobile (~390px). Give inner boxes that need their own background semantic tokens (\`var(--card)\`, \`var(--muted)\`, \`var(--popover)\`), \`1px solid var(--border)\`, \`16px\` padding, and \`var(--radius)\` corners.
 - Give charts and diagrams fixed pixel heights and let content set the document height; avoid \`vh\` units or \`height: 100%\` on \`html\` or \`body\` (they clip scrolled content or distort full-page previews and mobile layouts).

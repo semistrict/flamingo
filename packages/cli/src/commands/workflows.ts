@@ -3,6 +3,7 @@ import { watch as fsWatch } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
+import { parseCsvImport } from "@flamingo/core/csv";
 import { packTarGz, parseRules, printRules, sha256Hex, type TarEntry } from "@flamingo/core";
 import {
   AssetTextEditSchema,
@@ -11,6 +12,7 @@ import {
   FlamingoError,
   LOG_LEVELS,
   LOG_SOURCES,
+  MAX_BATCH_OPS,
   LogLevelSchema,
   LogSourceSchema,
   OrderByClauseSchema,
@@ -1147,9 +1149,13 @@ const recordsExportCommand: CliCommand = {
 const recordsImportCommand: CliCommand = {
   path: ["records", "import"],
   category: "Records",
-  summary: "Import records from NDJSON, JSON array, or seed.json (or - for stdin)",
+  summary: "Import records from CSV, NDJSON, JSON array, or seed.json (or - for stdin)",
   positionals: [{ name: "file" }],
   options: {
+    format: { type: "string", valueName: "csv|json|ndjson", description: "Detect CSV by .csv extension, or specify csv for stdin" },
+    collection: { type: "string", description: "Target collection for CSV rows" },
+    "id-column": { type: "string", description: "CSV column containing unique document keys (required for upsert)" },
+    "all-text": { type: "boolean", description: "Keep CSV cells as strings, including empty cells" },
     mode: { type: "string", valueName: "create|upsert", description: "Write mode: create (default) or upsert existing paths" },
     checkpoint: { type: "boolean", description: "Capture a PITR checkpoint before importing" },
     "dry-run": { type: "boolean", description: "Validate and count operations without writing" },
@@ -1160,13 +1166,34 @@ const recordsImportCommand: CliCommand = {
       throw new FlamingoError("INVALID_QUERY", "--mode must be 'create' or 'upsert'.");
     }
     const source = file === "-" ? await text(process.stdin) : await readFile(file!, "utf8");
-    const entries = parseImportPayload(source);
-    const result = await importRecords(await ctx.connect(), requireDatabaseId(ctx), entries, {
-      mode: modeRaw,
-      checkpoint: options.checkpoint === true,
-      dryRun: options["dry-run"] === true,
-    });
-    printJson(ctx.io, result);
+    const format = options.format ?? (file?.toLowerCase().endsWith(".csv") ? "csv" : "json");
+    if (format !== "csv" && format !== "json" && format !== "ndjson") {
+      throw new FlamingoError("INVALID_QUERY", "Expected --format csv, json or ndjson.");
+    }
+    if (format !== "csv" && (options.collection || options["id-column"] || options["all-text"])) {
+      throw new FlamingoError("INVALID_QUERY", "CSV options require a .csv file or --format csv.");
+    }
+    if (format === "csv" && !options.collection) {
+      throw new FlamingoError("INVALID_QUERY", "CSV import requires --collection.");
+    }
+    if (format === "csv" && modeRaw === "upsert" && !options["id-column"]) {
+      throw new FlamingoError("INVALID_QUERY", "CSV upsert requires --id-column.");
+    }
+    const csv = format === "csv" ? parseCsvImport(source, String(options.collection), {
+      ...(typeof options["id-column"] === "string" ? { idColumn: options["id-column"] } : {}),
+      allText: options["all-text"] === true,
+    }) : undefined;
+    const entries = csv?.records ?? parseImportPayload(source);
+    // Counting creates is entirely local. Upsert previews need to read the destination.
+    const dryRun = options["dry-run"] === true;
+    const result = dryRun && modeRaw === "create"
+      ? { total: entries.length, created: entries.length, updated: 0, batches: Math.ceil(entries.length / MAX_BATCH_OPS), dryRun }
+      : await importRecords(await ctx.connect(), requireDatabaseId(ctx), entries, {
+          mode: modeRaw,
+          checkpoint: options.checkpoint === true,
+          dryRun,
+        });
+    printJson(ctx.io, csv && result.dryRun ? { ...result, columns: csv.columns, preview: entries.slice(0, 3) } : result);
   },
 };
 

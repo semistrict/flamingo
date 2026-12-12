@@ -716,6 +716,25 @@ describe("flamingo CLI: records CRUD, export & import", () => {
     ]);
   });
 
+  it("previews CSV locally and imports the same typed rows through records_mutate", async () => {
+    const file = join(workDir, "sales.csv");
+    await writeFile(file, 'key,name,total\n001,"A, B",25.40\n002,C,8\n');
+    const args = ["records", "import", file, "--collection", "sales", "--id-column", "key"];
+    const recordsMutate = vi.fn<FlamingoBackend["recordsMutate"]>(async () => ({ results: [] }));
+    const backend = { recordsMutate };
+    const dry = await flamingo([...args, "--dry-run"], { backend });
+    expect(dry.code, dry.stderr).toBe(0);
+    const rows = [
+      { collection: "sales", id: "001", data: { key: "001", name: "A, B", total: 25.4 } },
+      { collection: "sales", id: "002", data: { key: "002", name: "C", total: 8 } },
+    ];
+    expect(JSON.parse(dry.stdout)).toMatchObject({ total: 2, preview: rows });
+    expect(recordsMutate).not.toHaveBeenCalled();
+    const imported = await flamingo([...args, "--db", "db_1"], { backend });
+    expect(imported.code, imported.stderr).toBe(0);
+    expect(recordsMutate.mock.calls[0]![1].operations).toEqual(rows.map((row) => ({ op: "create", ...row })));
+  });
+
   it("scaffolds and packs a standalone site extension via extensions init and extensions pack", async () => {
     const extDir = join(workDir, "my-notes-ext");
     const initRes = await flamingo(["extensions", "init", extDir, "--id", "notes", "--name", "Quick Notes"]);

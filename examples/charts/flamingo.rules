@@ -1,0 +1,11 @@
+match /flamingo:pages/{page} {
+  allow read: if true;
+}
+
+match /sales/{month} {
+  allow read: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+match /flamingo:apis/usgs {
+  allow invoke: if true;
+}

@@ -142,6 +142,26 @@ describe("@flamingo/protocol", () => {
     });
   });
 
+  it("exposes the HTML preview palette in both site appearances", () => {
+    const tokens = `
+      --accent --accent-foreground --accent-surface --accent-surface-foreground --background --border
+      --card --card-foreground --chart-1 --chart-2 --chart-3 --chart-4
+      --chart-5 --chart-6 --code-background --code-foreground --destructive --destructive-foreground
+      --destructive-surface --font-mono --font-sans --foreground --info --info-foreground
+      --input --muted --muted-foreground --popover --popover-foreground --primary
+      --primary-foreground --radius --ring --secondary --secondary-foreground --success
+      --success-foreground --warning --warning-foreground --warning-surface
+    `.trim().split(/\s+/);
+    const { variables } = resolveOrgTheme(null);
+    const markup = renderSiteThemeHeadMarkup(null);
+    for (const token of tokens) {
+      expect(variables.light[token]).toBeTruthy();
+      expect(variables.dark[token]).toBeTruthy();
+      expect(markup).toContain(token + ":");
+    }
+    expect(variables.dark["--success-surface"]).toContain("var(--success)");
+  });
+
   it("resolves default Flamingo theme, merges org overrides, and validates unsafe CSS", () => {
     const def = resolveOrgTheme(null);
     expect(def.customized).toBe(false);

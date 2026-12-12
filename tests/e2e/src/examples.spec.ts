@@ -11,8 +11,8 @@ import { signInToSite, siteUrl } from "./support/site.ts";
 
 /**
  * The examples as users get them: installed with the real CLI (`flamingo sync <dir> --seed`), then
- * used through their hosted pages in Chromium. Both pages write only through stored bindings
- * (`db.env()`), so these are also the bindings' first runs from a real page.
+ * used through their hosted pages in Chromium. The interactive forms exercise stored bindings and the charts
+ * exercise CSV import, subscriptions and the outside API bridge.
  */
 
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
@@ -34,14 +34,14 @@ async function snapshot(dir: string): Promise<string[]> {
 }
 
 /** A new database with `example` (a directory under examples/) synced into it by the CLI, seed included. */
-async function installExample(org: Org, example: string): Promise<string> {
+async function installExample(org: Org, example: string, seed = true): Promise<string> {
   const dir = join(REPO, "examples", example);
   const databaseId = await createDatabase(org, example);
   const before = await snapshot(dir);
   // A home of its own: nothing of whoever runs the tests (a `flamingo login`, defaults) applies.
   const home = await mkdtemp(join(tmpdir(), "flamingo-e2e-cli-"));
   try {
-    const { stdout } = await promisify(execFile)(process.execPath, [CLI, "sync", dir, "--db", databaseId, "--seed"], {
+    const { stdout } = await promisify(execFile)(process.execPath, [CLI, "sync", dir, "--db", databaseId, ...(seed ? ["--seed"] : [])], {
       env: {
         ...process.env,
         HOME: home,
@@ -211,5 +211,56 @@ test("examples/issue-tracker: synced by the CLI, its page files, edits, moves, c
     code: `export default async (env) => (await env.TRACKER.search("Page files through TRACKER")).length`,
   });
   expect(run.result).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test("examples/charts: CSV import updates the open site and the public feed uses the API bridge", async ({ page, flamingo }) => {
+  const org = await bootstrapOrg(flamingo.url, "Chart examples");
+  const databaseId = await installExample(org, "charts", false);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 390, height: 820 });
+  const { site, errors } = await openSite(page, org, databaseId);
+  await expect(site.getByRole("status")).toContainText("Import sales.csv");
+  const importSales = async () => {
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      CLI, "records", "import", join(REPO, "examples/charts/sales.csv"),
+      "--collection", "sales", "--id-column", "month", "--mode", "upsert", "--db", databaseId,
+    ], {
+      env: { ...process.env, FLAMINGO_URL: org.baseUrl, FLAMINGO_TOKEN: org.token, FLAMINGO_ORG_ID: org.orgId },
+    });
+    return JSON.parse(stdout);
+  };
+  expect(await importSales()).toMatchObject({ created: 12, updated: 0 });
+  const total = site.locator("#total");
+  await expect(total).toHaveText("$585,500");
+  expect(await importSales()).toMatchObject({ created: 0, updated: 12 });
+  await site.getByRole("button", { name: "Retail" }).click();
+  await expect(total).toHaveText("$372,000");
+  await site.getByRole("button", { name: /February 2025/ }).focus();
+  await expect(site.locator("#detail")).toContainText("$20,100");
+  expect(await site.locator("body").evaluate((body) => body.scrollWidth <= body.clientWidth)).toBe(true);
+
+  // The normal suite uses a fixed clock and data. Opt in to exercise the actual provider.
+  const live = process.env.FLAMINGO_LIVE_USGS === "1";
+  if (!live) {
+    const generated = Date.UTC(2026, 5, 30, 12);
+    await page.route("**/apis/proxy/earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_week.geojson", (route) =>
+      route.fulfill({ json: {
+        metadata: { generated },
+        features: [2.5, 3.2, 4, 5, 2, null].map((mag) => ({ properties: { time: generated - 3600000, mag, type: "earthquake" } })),
+      } }),
+    );
+  }
+  await site.getByRole("button", { name: "USGS earthquakes" }).click();
+  await expect(site.locator("#source")).toContainText("USGS · Seven days");
+  await expect(site.locator(".bar")).toHaveCount(8);
+  expect(await site.locator("body").evaluate((body) => body.scrollWidth <= body.clientWidth)).toBe(true);
+  await expect(total).toHaveText(live ? /^[1-9][\d,]*$/ : "4");
+  if (!live) {
+    await site.getByRole("button", { name: "5+", exact: true }).click();
+    await expect(total).toHaveText("3");
+  }
+  await site.getByRole("button", { name: "Sales CSV" }).click();
+  await expect(total).toHaveText("$372,000");
   expect(errors).toEqual([]);
 });

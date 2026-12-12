@@ -2,6 +2,8 @@
 
 Flamingo maps every top-level state boundary to a dedicated **SQLite-backed Cloudflare Durable Object** communicating over **Workers RPC** (zero D1, zero global coordinator DO).
 
+See the [proposal for sharing API connections](api-connections.md) for ownership and consent across databases.
+
 ## Actor Topology (4 Durable Objects)
 
 | Durable Object | Routing Key (`getByName`) | Scope & Responsibility |
