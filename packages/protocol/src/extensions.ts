@@ -222,6 +222,7 @@ export interface PageBridgeListenerApi {
 export interface PageBridgeRpcApi {
   view(request: ViewAction): Promise<ViewResult>;
   clearView(): Promise<void>;
+  followEdits(enabled: boolean): Promise<void>;
   setSelectionActions(ownerId: string, actions: PageSelectionActionSpec[]): Promise<void>;
   setVisualActions(ownerId: string, actions: PageVisualActionSpec[]): Promise<void>;
   setHighlights(ownerId: string, items: PageHighlightRangeSpec[], draft?: PageTextAnchor | null): Promise<void>;

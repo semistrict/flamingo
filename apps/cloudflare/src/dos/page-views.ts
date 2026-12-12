@@ -17,7 +17,7 @@ interface Binding extends ViewInfo {
   live: true; // Older sockets may still have an unaccepted invitation.
 }
 export interface ViewAttachment { view?: Binding }
-type Pending = { socket: WebSocket; resolve(state: ViewState): void; reject(error: Error): void };
+type Pending = { action: ViewAction["action"]; socket: WebSocket; resolve(state: ViewState): void; reject(error: Error): void };
 
 function send(socket: WebSocket, frame: ViewServerFrame) {
   socket.send(JSON.stringify(frame));
@@ -86,7 +86,10 @@ export class PageViews {
     const pending = this.pending.get(frame.nonce);
     if (pending?.socket !== socket) return;
     if ("error" in frame.result) pending.reject(new FlamingoError("INVALID_QUERY", frame.result.error));
-    else pending.resolve(frame.result.state);
+    else if ((pending.action === "snapshot" && frame.result.state.snapshot === undefined) ||
+      (pending.action === "edit" && frame.result.state.editing === undefined)) {
+      pending.reject(new FlamingoError("INVALID_QUERY", "Open a fresh view link to use this feature."));
+    } else pending.resolve(frame.result.state);
   }
 
   async request(sessionId: string, name: string | undefined, request: ViewAction): Promise<ViewState> {
@@ -98,7 +101,7 @@ export class PageViews {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await new Promise<ViewState>((resolve, reject) => {
-        this.pending.set(nonce, { socket, resolve, reject });
+        this.pending.set(nonce, { action: request.action, socket, resolve, reject });
         timer = setTimeout(() => reject(new FlamingoError("NOT_FOUND", "The shared view did not respond.")), 5000);
         send(socket, { op: "view_action", nonce, request });
       });

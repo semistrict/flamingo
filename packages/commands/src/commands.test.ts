@@ -7,7 +7,7 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(56);
+    expect(names).toHaveLength(58);
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
       expect(command.name).toMatch(/^[a-z]+_[a-z_]+$/);
@@ -27,6 +27,20 @@ describe("@flamingo/commands", () => {
       expect(result).toEqual({ ...session, pageAuthoring: { guide: expect.stringContaining("org inspect theme") } });
       expect(reads).toBe(scopes.includes("org:read") ? 1 : 0);
     }
+  });
+
+  it("accepts a target only when starting an edit and requires explicit text for updates", () => {
+    const edit = commandNamed("view_edit").input;
+    const valid = (input: object) => edit.safeParse({ databaseId: "db", ...input }).success;
+    expect(valid({ action: "start", ref: "e7" })).toBe(true);
+    expect(valid({ action: "start", selector: "#title" })).toBe(true);
+    expect(valid({ action: "start", selector: "#title", ref: "e7" })).toBe(false);
+    expect(valid({ action: "start", ref: "other" })).toBe(false);
+    expect(valid({ action: "set", text: "", stream: true })).toBe(true);
+    expect(valid({ action: "set", text: "Hi", ref: "e7" })).toBe(false);
+    expect(valid({ action: "append" })).toBe(false);
+    expect(valid({ action: "finish", text: "Hi" })).toBe(false);
+    expect(valid({ action: "cancel" })).toBe(true);
   });
 
   it("requires a scoped session, a site path and one unambiguous pointing action", () => {

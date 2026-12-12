@@ -1,4 +1,6 @@
 import type { ViewAction, ViewResult, ViewState } from "@flamingo/protocol";
+import { createAriaTree } from "./aria-tree.ts";
+import { viewEditor } from "./view-edit.ts";
 
 const privateFields = "input,textarea,select,option,[contenteditable],flamingo-page-bridge";
 const selectionLimit = 2048;
@@ -33,26 +35,51 @@ function readView(route: string): ViewState {
   };
 }
 
-export function pageView(findText: (quote: string) => Range | null) {
+export function pageView(shadow: ShadowRoot, findText: (quote: string) => Range | null) {
+  const tree = createAriaTree({
+    shared: true,
+    omit: el => !!el.closest(privateFields) || (el instanceof HTMLElement && el.isContentEditable),
+  });
+  const editor = viewEditor(shadow, privateFields);
+  const state = (route: string): ViewState => ({ ...readView(route), editing: editor.target, followingEdits: editor.following });
   let animation: Animation | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const clear = () => {
+  const clearPoint = () => {
     clearTimeout(timer);
     animation?.cancel();
     CSS.highlights?.delete("flamingo-view");
   };
 
   return {
-    clear,
+    clear() {
+      clearPoint();
+      editor.cancel();
+      tree.clear();
+    },
+    follow: editor.follow,
     perform(request: ViewAction, route: string): ViewResult {
-      if (request.action === "read") return { state: readView(route) };
-      clear();
+      if (request.action === "read") return { state: state(route) };
+      if (request.action === "snapshot") {
+        const { yaml } = tree.snapshot();
+        const snapshot = yaml.length <= 48000 ? yaml : yaml.slice(0, Math.max(0, yaml.lastIndexOf("\n", 47950))) + "\n- text: [snapshot truncated]";
+        return { state: { ...state(route), snapshot } };
+      }
+      if (request.action === "edit") {
+        const error = editor.apply(request.edit, tree.resolveRef);
+        if (error) return { error };
+        if (request.edit.action === "start") clearPoint();
+        return { state: state(route) };
+      }
+      clearPoint();
       if (request.top !== undefined) {
         window.scrollTo({ top: request.top, behavior: "instant" });
       } else {
         const range = request.text ? findText(request.text) : null;
         let el: Element | null = range?.startContainer.parentElement ?? null;
-        if (request.selector) {
+        if (request.ref) {
+          el = tree.resolveRef(request.ref);
+          if (!el) return { error: "Unknown or stale element. Take a fresh view snapshot." };
+        } else if (request.selector) {
           try {
             el = document.querySelector(request.selector);
           } catch {
@@ -74,9 +101,9 @@ export function pageView(findText: (quote: string) => Range | null) {
             { outline: "3px solid transparent", outlineOffset: "5px" },
           ], 8000);
         }
-        timer = setTimeout(clear, 8000);
+        timer = setTimeout(clearPoint, 8000);
       }
-      return { state: readView(route) };
+      return { state: state(route) };
     },
   };
 }

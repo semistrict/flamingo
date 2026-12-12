@@ -198,6 +198,9 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
   }
   const hasScreenshotOutput =
     command.name === "pages_preview" || command.name === "browser_take_screenshot";
+  if (command.name === "view_snapshot") {
+    options.tree = { type: "boolean", description: "Print just the accessibility tree with element references" };
+  }
   const hasHtmlFileArg =
     command.name === "pages_preview" || command.name === "browser_navigate" || command.name === "browser_tabs";
   if (hasScreenshotOutput) {
@@ -282,7 +285,11 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
         }
         ctx.io.openUrl?.(url.href);
       }
-      if (hasScreenshotOutput) {
+      if (command.name === "view_snapshot" && args.options.tree) {
+        const { snapshot } = output as CommandOutput<"view_snapshot">;
+        if (!snapshot) throw new Error("Open a fresh view link to inspect this page.");
+        ctx.io.stdout(snapshot.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, ""));
+      } else if (hasScreenshotOutput) {
         const preview = output as { screenshotBase64: string; [key: string]: unknown };
         const { screenshotBase64, ...meta } = preview;
         const bytes = Buffer.from(screenshotBase64, "base64");

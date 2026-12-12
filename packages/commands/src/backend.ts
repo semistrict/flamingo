@@ -1,6 +1,7 @@
 import type {
   ActiveRulesBundle,
   AgentSessionInfo,
+  ViewEdit,
   ViewLink,
   ViewInfo,
   ViewState,
@@ -172,6 +173,8 @@ export interface FlamingoBackend {
     list(): Promise<ViewInfo[]>;
     current(name?: string): {
       read(): Promise<ViewState>;
+      snapshot(): Promise<ViewState>;
+      edit(change: ViewEdit): Promise<ViewState>;
       point(target: ViewTarget): Promise<ViewState>;
     };
   };

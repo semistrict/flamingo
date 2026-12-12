@@ -74,6 +74,8 @@ Each `view_open` in a registered thread creates a single-use link scoped to its 
 
 The database holds the binding on a dedicated hibernatable WebSocket. Reads and pointing actions go to that socket, and replies are correlated on it. The browser samples scroll position and document selection on demand. No selection or scroll history is written to records, presence broadcasts or the change log. The page bridge answers only the trusted shell. Closing the socket or ending the session ends access.
 
+The tab’s page bridge builds an ARIA tree on demand for `view_snapshot` and holds the element references locally. A reference selects an element only within a connected view. The browser remembers the exact node for a `view_edit` operation, so updates need no selector. Navigation invalidates references and cancels the pending edit. A viewer can disable automatic scrolling. Text previews run entirely inside the sandbox and never publish a page or write database records.
+
 ## Authorization Model (Security Rules)
 
 Every database stores one rules source (top-level `function` and `match` blocks). `DatabaseDO` evaluates it synchronously on every get, list, create, update, delete, query, LiveQuery push, and hosted-site page via the in-house lexer, parser, and tree-walking interpreter in `packages/core/src/rules/` (**zero `eval`/`new Function`, zero third-party expression runtime**). Edit rules in the Inspector's **Security Rules** tab, with `npx @semistrict/flamingo rules push`, or with MCP `rules_manage({ action: "apply" })`.

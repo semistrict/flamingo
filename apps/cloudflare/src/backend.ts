@@ -188,6 +188,8 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         list: () => db.listViews(auth),
         current: (name) => ({
           read: () => db.directView(auth, name, { action: "read" }),
+          snapshot: () => db.directView(auth, name, { action: "snapshot" }),
+          edit: (edit) => db.directView(auth, name, { action: "edit", edit }),
           point: (target) => db.directView(auth, name, { ...target, action: "point" }),
         }),
       };

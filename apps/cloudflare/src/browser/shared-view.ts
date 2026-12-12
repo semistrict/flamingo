@@ -14,6 +14,9 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
   const socket = new WebSocket(realtimeUrl);
   let bridge: RpcStub<PageBridgeRpcApi> | null = null;
   let sharing = false;
+  let following = true;
+  let currentRoute = route();
+  let label = "";
   let closed = false;
   const openingRoute = location.pathname.slice(siteBase.length) || "/";
   const host = document.createElement("flamingo-shared-view");
@@ -30,10 +33,16 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
     button { cursor:pointer; white-space:nowrap; font:inherit; font-weight:600; padding:6px 13px; border-radius:8px;
       background:var(--secondary, #ffffff16); color:var(--secondary-foreground, inherit); border:none; }
     button:hover { background:var(--accent, #ffffff29); color:var(--accent-foreground, inherit); }
+    button[aria-pressed="true"] { background:color-mix(in oklch,var(--primary,#ff91b5) 15%,transparent); color:var(--popover-foreground,#fafafa); }
     button:focus-visible { outline:2px solid var(--ring, white); outline-offset:2px; }
     section.live { display:flex; align-items:center; gap:10px; padding:6px 6px 6px 14px; max-width:520px; }
     section.live::before { content:""; background:var(--primary, #ff91b5); border-radius:50%; width:8px; height:8px; flex:none; }
     section.live strong { font-size:12px; font-weight:500; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+    @media (max-width: 580px) {
+      section.live { flex-wrap:wrap; justify-content:center; padding:8px 12px; gap:6px; }
+      section.live strong { max-width:calc(100vw - 80px); }
+      section.live footer { width:100%; justify-content:center; }
+    }
   `;
   const panel = document.createElement("section");
   panel.setAttribute("aria-label", "Page sharing");
@@ -51,6 +60,7 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
     btn.textContent = text;
     btn.onclick = fn;
     buttons.append(btn);
+    return btn;
   }
 
   function stop(message?: string) {
@@ -84,11 +94,20 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
     if (frame.op === "view_live") {
       sharing = true;
       panel.className = "live";
-      title.textContent = "Sharing with " + frame.session + " · " + frame.name;
-      title.title = frame.agent + " can read the route, scroll position, heading and selection, scroll and highlight this tab.";
+      label = frame.session + " · " + frame.name;
+      title.textContent = "Sharing with " + label;
+      title.title = frame.agent + " can read the page tree and selection, scroll, highlight and preview text edits in this tab.";
       if (route() !== openingRoute) socket.send(JSON.stringify({ op: "view_route", route: route() }));
       detail.remove();
       buttons.replaceChildren();
+      const follow = button("Following edits", () => {
+        following = !following;
+        follow.textContent = following ? "Following edits" : "Follow edits";
+        follow.setAttribute("aria-pressed", String(following));
+        void bridge?.followEdits(following).catch(() => {});
+      });
+      follow.setAttribute("aria-pressed", "true");
+      follow.setAttribute("aria-label", "Follow edits");
       button("Stop sharing", () => stop());
     } else if (frame.op === "view_action" && sharing) {
       const current = bridge;
@@ -96,6 +115,9 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
         ? await current.view(frame.request).catch(() => ({ error: "The page changed. Try again." }))
         : { error: "The page is loading. Try again." };
       if (sharing && socket.readyState === WebSocket.OPEN) {
+        if (current === bridge && "state" in result) {
+          title.textContent = (result.state.editing ? "Editing preview · " : "Sharing with ") + label;
+        }
         socket.send(JSON.stringify({ op: "view_reply", nonce: frame.nonce,
           result: bridge === current ? result : { error: "The page changed. Try again." } }));
       }
@@ -106,8 +128,17 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
     get active() { return !closed; },
     close,
     routeChanged() {
-      if (sharing && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ op: "view_route", route: route() }));
+      if (currentRoute === route()) return;
+      currentRoute = route();
+      if (sharing) title.textContent = "Sharing with " + label;
+      void bridge?.clearView().catch(() => {});
+      if (sharing && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ op: "view_route", route: currentRoute }));
     },
-    connect(page: RpcStub<PageBridgeRpcApi> | null) { if (!closed) bridge = page; },
+    connect(page: RpcStub<PageBridgeRpcApi> | null) {
+      if (closed) return;
+      bridge = page;
+      if (sharing) title.textContent = "Sharing with " + label;
+      void bridge?.followEdits(following).catch(() => {});
+    },
   };
 }

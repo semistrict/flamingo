@@ -892,7 +892,7 @@ interface ShellBridgeCallbackApi {
 
     /* ----------------------------- Cap'n Web RPC Target ----------------------------- */
 
-    const view = pageView((exact) => {
+    const view = pageView(shadow, (exact) => {
       const nodes = collectTextNodes();
       return resolveTextRange({ type: "text", exact, prefix: "", suffix: "", selector: "" }, nodes,
         nodes.map(({ node }) => node.nodeValue).join(""));
@@ -900,6 +900,10 @@ interface ShellBridgeCallbackApi {
     class PageBridgeTarget extends RpcTarget implements PageBridgeRpcApi {
       async view(request: ViewAction) {
         return view.perform(request, location.pathname.slice(sandboxBase!.length, sandboxBase!.length + 512) || "/");
+      }
+
+      async followEdits(enabled: boolean) {
+        view.follow(enabled);
       }
 
       async clearView() {
