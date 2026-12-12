@@ -29,6 +29,7 @@ import {
   type ActorAgentContext,
   type AgentSessionRecord,
   type AgentSessionInfo,
+  type ViewAction,
   type AssetIntentRequest,
   type AssetIntentResponse,
   type AuditAction,
@@ -184,6 +185,7 @@ import { addMissingColumns } from "./sql-schema.ts";
 import { WorkerLoaderCodeRuntime } from "../code/worker-loader-runtime.ts";
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../realtime-headers.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
+import { PageViews, VIEW_SQL, type ViewAttachment } from "./page-views.ts";
 import { SessionThreads, SESSION_THREADS_SQL } from "./session-threads.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL, type NewLogEntry } from "./database-logs.ts";
 import { DataCodec, STORED_TABLES, type ColumnCodec } from "./data-codec.ts";
@@ -318,7 +320,7 @@ interface CheckpointSnapshot {
   apiConnections?: Array<Record<string, SqlStorageValue>>;
 }
 
-interface WsAttachment {
+interface WsAttachment extends ViewAttachment {
   socketId: string;
   orgId: string;
   connectedAt: number;
@@ -551,6 +553,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   private dispatchChain: Promise<void> = Promise.resolve();
   /** Callers running a copy into this database, with the copy's token. */
   private readonly importers = new WeakMap<AuthContext, string>();
+  private readonly views: PageViews;
   private readonly threads: SessionThreads;
   private readonly logs: DatabaseLogStore;
   /**
@@ -628,6 +631,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     };
     this.checkpointParts = new CheckpointParts(ctx.storage.sql, column("_checkpoint_parts", "data"));
     this.secretStore = new SecretStore(ctx.storage.sql, this.keyring);
+    this.views = new PageViews(ctx);
     this.threads = new SessionThreads(ctx.storage.sql);
     this.logs = new DatabaseLogStore(ctx.storage.sql, this.codec);
     this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, () =>
@@ -640,6 +644,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
       this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
       this.ctx.storage.sql.exec(SESSION_THREADS_SQL);
+      this.ctx.storage.sql.exec(VIEW_SQL);
       this.ctx.storage.sql.exec(LOG_TABLES_SQL);
       this.ctx.storage.sql.exec(RECORD_TABLES_SQL);
       this.ctx.storage.sql.exec(CHANGE_LOG_TABLES_SQL);
@@ -1137,6 +1142,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       DELETE FROM _vector_entries;
       DELETE FROM _refs;
       DELETE FROM _assets;
+      DELETE FROM _view_invitations;
       DELETE FROM _session_threads;
       DELETE FROM _sessions;
       DELETE FROM _live_subscriptions;
@@ -2575,6 +2581,29 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
   }
 
+  private viewingSession(auth: AuthContext) {
+    this.threadAccess(auth);
+    if (!hasScope(auth, "data:read")) throw new FlamingoError("FORBIDDEN_SCOPE", "Viewing requires data:read.");
+    const session = this.currentSessionSync(auth);
+    if (!session || session.agentId !== auth.uid || !this.threads.registered(session.id)) {
+      throw new FlamingoError("SESSION_FORBIDDEN", "Start an agent session in this database first.");
+    }
+    return session;
+  }
+
+  async inviteView(auth: AuthContext, route: string, name?: string) {
+    const session = this.viewingSession(auth);
+    return this.ctx.storage.transactionSync(() => this.views.invite(session.id, route, name));
+  }
+
+  async listViews(auth: AuthContext) {
+    return this.views.list(this.viewingSession(auth).id);
+  }
+
+  async directView(auth: AuthContext, name: string | undefined, request: ViewAction) {
+    return this.views.request(this.viewingSession(auth).id, name, request);
+  }
+
   async listAgentSessions(auth: AuthContext) {
     return this.threads.list(this.threadAccess(auth));
   }
@@ -3115,6 +3144,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       session.id,
     );
     this.threads.close(session.id);
+    this.views.end(session.id);
     return { ...session, status: "closed", updatedAt: now };
   }
 
@@ -7109,6 +7139,19 @@ export class DatabaseDO extends FlamingoDurableObject {
       return;
     }
 
+    if (attachment.view || String(frame?.op).startsWith("view_")) {
+      try {
+        await this.refreshSocketMemberAuth(attachment, this.getMetaOrThrow().databaseId);
+        // A parallel message may have completed while the grant was being checked.
+        this.views.receive(ws, ws.deserializeAttachment() as WsAttachment, frame);
+      } catch (err) {
+        const flg = toFlamingoError(err);
+        this.sendWsFrame(ws, { op: "error", code: flg.code, message: flg.message, hint: flg.hint });
+        ws.close(1008, "View unavailable");
+      }
+      return;
+    }
+
     if (frame.op === "auth") {
       const meta = this.getMetaOrThrow();
       try {
@@ -7434,6 +7477,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /** Forget a socket's subscriptions and caller; `chargeUsage: false` when its caller cannot be read. */
   private cleanupSocket(ws: WebSocket, chargeUsage = true): void {
+    this.views.disconnected(ws);
     const attachment = ws.deserializeAttachment() as WsAttachment | null;
     if (!attachment) return;
     this.ctx.storage.sql.exec(

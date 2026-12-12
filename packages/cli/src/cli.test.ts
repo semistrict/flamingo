@@ -155,6 +155,35 @@ describe("flamingo CLI: server commands", () => {
     expect(seenAgentNames).toEqual(["Codex", "Claude Code"]);
   });
 
+  it("opens a view in the default browser unless the caller requests a side-panel link", async () => {
+    const openUrl = vi.fn();
+    const url = "https://example.test/sites/org/db/details#flamingo-view=example";
+    const backend = stubBackend({
+      views: () => ({
+        open: async (route, name) => ({ route, name: name!, url, expiresAt: "2026-01-01T00:05:00Z" }),
+        list: async () => [],
+        current: () => { throw new Error("unexpected"); },
+      }),
+    });
+    for (const extra of [[], ["--print"]]) {
+      const output: string[] = [];
+      const code = await runCli(["view", "open", "--name", "Left", "--route", "/details", ...extra], {
+        io: {
+          openUrl, stdout: (msg) => output.push(msg), stderr: (msg) => output.push(msg),
+          env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_DATABASE_ID: "db", FLAMINGO_URL: "https://example.test" },
+        },
+        transport: async () => {
+          const [client, server] = InMemoryTransport.createLinkedPair();
+          await createFlamingoMcpServer({ backend, auth: testAuth() }).connect(server);
+          return client;
+        },
+      });
+      expect(code, output.join("\n")).toBe(0);
+      expect(JSON.parse(output[0]!)).toMatchObject({ name: "Left", route: "/details", url });
+      expect(openUrl).toHaveBeenCalledExactlyOnceWith(url);
+    }
+  });
+
   it("binds commands and collection polls to the host thread and keeps raw thread names local", async () => {
     const targets: Array<string | undefined> = [];
     const info = { id: "ses_a", name: "Invoices", status: "active" as const, agent: "Builder", createdAt: "", updatedAt: "" };

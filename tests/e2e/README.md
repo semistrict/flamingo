@@ -29,6 +29,7 @@ FLAMINGO_E2E_SKIP_BUILD=1 pnpm test:e2e         # reuse the Worker build already
 | Spec | What it proves |
 | :--- | :--- |
 | `flamingo.spec.ts` | An agent builds a hosted `flamingo:pages` app over `/mcp`; live updates reach Chromium; the docs site |
+| `views.spec.ts` | Consent, concurrent shared tabs, scroll and selection reads, transient highlighting, and ending access |
 | `sessions.spec.ts` | CLI session registration and filtered collection polling across a Worker restart |
 | `bindings.spec.ts` | A hosted page (`db.env()` through its shell), an agent's client (its own WebSocket) and `code_execute` use the same stored binding; the page's `env.DB` enforces Security Rules when viewing as a member |
 | `code.spec.ts` | `code_execute` code's `env.DB` is the caller's database, as a page's is: it writes and reads as the agent, `flamingo:` writes are refused as `FlamingoError`s the code can catch (or that fail the run with Flamingo's own code), and a read-only token reads but cannot write |

@@ -1,0 +1,91 @@
+import { execFile } from "node:child_process";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { expect, test } from "./support/fixtures.ts";
+import { bootstrapOrg, createDatabase } from "./support/flamingo.ts";
+import { signInToSite } from "./support/site.ts";
+import { REPO_DIR } from "./support/worker-process.ts";
+
+test("shared views require consent, isolate tabs and threads, and end on stop or session close", async ({
+  page, flamingo, stateRoot,
+}) => {
+  const org = await bootstrapOrg(flamingo.url);
+  const databaseId = await createDatabase(org, "Walkthrough");
+  const body = `<!doctype html><html><head><title>Details</title></head><body>
+    <h1>Welcome</h1><div style="height:1700px"></div>
+    <h2 id="costs">Costs</h2><p id="line">Projected annual total</p>
+    <div contenteditable="true" id="edit">Private draft</div><div style="height:1500px"></div>
+  </body></html>`;
+  await org.mcp.call("records_mutate", {
+    databaseId,
+    operations: [{ op: "create", collection: "flamingo:pages", data: { route: "/details", contentType: "text/html", body } }],
+  });
+  const inThread = (thread: string) => async (...args: string[]) => {
+    const { stdout } = await promisify(execFile)(process.execPath, [join(REPO_DIR, "packages/cli/src/bin.ts"), ...args], {
+      env: { FLAMINGO_CONFIG_DIR: stateRoot, FLAMINGO_TOKEN: org.token, FLAMINGO_URL: org.baseUrl,
+        FLAMINGO_DATABASE_ID: databaseId, T3CODE_THREAD_ID: thread },
+    });
+    return JSON.parse(stdout);
+  };
+  const cli = inThread("review");
+  const other = inThread("other");
+  await cli("session", "start", "--name", "Budget review");
+  const link = await cli("view", "open", "--route", "/details", "--name", "Left", "--print");
+  await signInToSite(page, org, databaseId);
+  await page.goto(link.url);
+  const share = page.getByRole("button", { name: "Share this tab" });
+  await expect(share).toBeVisible();
+  expect(page.url()).not.toContain("flamingo-view");
+  const site = page.frameLocator("#flamingo-site");
+  await expect(site.locator("#costs")).toHaveText("Costs");
+  expect(await site.locator("body").evaluate(() => location.hash)).toBe("");
+  expect(await cli("view", "ls")).toEqual([]);
+  await share.click();
+  await expect(page.getByRole("button", { name: "Stop sharing" })).toBeVisible();
+  expect(await cli("view", "read")).toMatchObject({ route: "/details", heading: "Welcome", top: 0, selection: null });
+  // The second view must work even without the Comments extension or any extension bridge.
+  const { extensions } = await org.mcp.call<{ extensions: Array<{ id: string }> }>("extensions_manage", { action: "list" });
+  for (const extension of extensions) {
+    await org.mcp.call("extensions_manage", { action: "remove", scope: "org", extensionId: extension.id });
+  }
+  const second = await page.context().newPage();
+  await second.goto(link.url);
+  await expect(second.locator("flamingo-ext-controls")).toHaveCount(0);
+  await expect(second.getByText(/already opened/)).toBeVisible();
+  const right = await cli("view", "open", "--route", "/details", "--name", "Right", "--print");
+  await second.goto(right.url);
+  await expect(second.getByRole("button", { name: "Share this tab" })).toBeVisible();
+  await second.getByRole("button", { name: "Share this tab" }).click();
+  await expect(second.getByRole("button", { name: "Stop sharing" })).toBeVisible();
+  expect(await cli("view", "ls")).toHaveLength(2);
+  await expect(cli("view", "read")).rejects.toThrow(/Several views/);
+  await other("session", "start");
+  expect(await other("view", "ls")).toEqual([]);
+  await expect(other("view", "point", "--name", "Left", "--top", "500")).rejects.toThrow(/No matching/);
+  const pointed = await cli("view", "point", "--name", "Left", "--text", "annual total");
+  expect(pointed.top).toBeGreaterThan(500);
+  expect(pointed.heading).toBe("Costs");
+  expect(await site.locator("#line").evaluate(() => CSS.highlights.has("flamingo-view"))).toBe(true);
+  expect((await cli("view", "read", "--name", "Right")).top).toBe(0);
+  await site.locator("#line").evaluate((el) => {
+    window.scrollTo(0, 1420);
+    window.getSelection()!.selectAllChildren(el);
+  });
+  expect(await cli("view", "read", "--name", "Left")).toMatchObject({ top: 1420, selection: "Projected annual total" });
+  await site.locator("#edit").evaluate((el) => window.getSelection()!.selectAllChildren(el));
+  expect((await cli("view", "read", "--name", "Left")).selection).toBeNull();
+  await site.locator("#costs").evaluate(() => history.pushState({}, "", "./totals?draft=1#subtotal"));
+  await expect.poll(async () => (await cli("view", "ls")).find((v: { name: string }) => v.name === "Left")?.route).toBe("/totals");
+  await page.getByRole("button", { name: "Stop sharing" }).click();
+  await expect.poll(() => site.locator("#line").evaluate(() => CSS.highlights.has("flamingo-view"))).toBe(false);
+  await expect.poll(() => cli("view", "ls")).toEqual([{ name: "Right", route: "/details" }]);
+  expect((await cli("view", "point", "--selector", "#costs")).heading).toBe("Costs");
+  expect((await cli("view", "point", "--top", "250")).top).toBe(250);
+  const declined = await cli("view", "open", "--route", "/details", "--print");
+  await page.goto(declined.url);
+  await page.getByRole("button", { name: "Decline" }).click({ timeout: 5000 });
+  expect(await cli("view", "ls")).toEqual([{ name: "Right", route: "/details" }]);
+  await cli("session", "end");
+  await expect(second.getByText("Page sharing ended")).toBeVisible();
+  await second.close();
+});

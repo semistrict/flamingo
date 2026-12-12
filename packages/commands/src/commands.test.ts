@@ -7,12 +7,26 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(52);
+    expect(names).toHaveLength(56);
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
       expect(command.name).toMatch(/^[a-z]+_[a-z_]+$/);
       expect(z.toJSONSchema(command.input, { io: "input" })).toMatchObject({ type: "object" });
     }
+  });
+
+  it("requires a scoped session, a site path and one unambiguous pointing action", () => {
+    const open = commandNamed("view_open");
+    expect(isCommandPermitted(testAuth(["data:read"]), open)).toBe(false);
+    expect(isCommandPermitted(testAuth(["sessions:write"]), open)).toBe(false);
+    expect(isCommandPermitted(testAuth(["sessions:write", "data:read"]), open)).toBe(true);
+    for (const route of ["//example.test", "/../other", "/%2e%2e/other", "/#fragment", "/?token"]) {
+      expect(open.input.safeParse({ databaseId: "db", route }).success).toBe(false);
+    }
+    const point = commandNamed("view_point").input;
+    expect(point.safeParse({ databaseId: "db" }).success).toBe(false);
+    expect(point.safeParse({ databaseId: "db", text: "here", top: 0 }).success).toBe(false);
+    expect(point.safeParse({ databaseId: "db", top: 0 }).success).toBe(true);
   });
 
   it("finds commands by name", () => {

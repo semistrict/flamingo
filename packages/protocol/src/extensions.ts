@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ViewAction, ViewResult } from "./views.ts";
 import type { SiteDatabaseRpcApi, SiteSubscription, SiteViewer, LiveQuerySubscribeFrame } from "./site.ts";
 import type { DatabaseAgentInfo, LiveQueryServerFrame, PresenceViewer } from "./types.ts";
 
@@ -219,6 +220,8 @@ export interface PageBridgeListenerApi {
 
 /** Cap'n Web RPC target hosted inside the sandboxed page by Flamingo's frozen Page Bridge. */
 export interface PageBridgeRpcApi {
+  view(request: ViewAction): Promise<ViewResult>;
+  clearView(): Promise<void>;
   setSelectionActions(ownerId: string, actions: PageSelectionActionSpec[]): Promise<void>;
   setVisualActions(ownerId: string, actions: PageVisualActionSpec[]): Promise<void>;
   setHighlights(ownerId: string, items: PageHighlightRangeSpec[], draft?: PageTextAnchor | null): Promise<void>;

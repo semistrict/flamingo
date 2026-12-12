@@ -193,6 +193,9 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
       options[f.field] = { ...spec, hidden: true };
     }
   }
+  if (command.name === "view_open") {
+    options.print = { type: "boolean", description: "Print the link without opening the default browser" };
+  }
   const hasScreenshotOutput =
     command.name === "pages_preview" || command.name === "browser_take_screenshot";
   const hasHtmlFileArg =
@@ -272,6 +275,13 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
       }
       const connection = await ctx.connect();
       const output = await connection.call(command.name, input as CommandInput<typeof command.name>);
+      if (command.name === "view_open" && !args.options.print) {
+        const url = new URL((output as CommandOutput<"view_open">).url);
+        if (url.origin !== new URL(ctx.serverUrl).origin || !/^https?:$/.test(url.protocol) || !url.pathname.startsWith("/sites/")) {
+          throw new Error("The server returned an invalid view URL.");
+        }
+        ctx.io.openUrl?.(url.href);
+      }
       if (hasScreenshotOutput) {
         const preview = output as { screenshotBase64: string; [key: string]: unknown };
         const { screenshotBase64, ...meta } = preview;

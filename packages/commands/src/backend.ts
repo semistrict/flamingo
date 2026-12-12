@@ -1,6 +1,10 @@
 import type {
   ActiveRulesBundle,
   AgentSessionInfo,
+  ViewLink,
+  ViewInfo,
+  ViewState,
+  ViewTarget,
   AssetIntentResponse,
   AssetTextEdit,
   AuditLogQueryInput,
@@ -163,6 +167,14 @@ export interface FlamingoBackend {
     auth: AuthContext,
     input: { databaseId: string; operations: BatchOperation[]; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
   ): Promise<{ results: unknown[] }>;
+  views(auth: AuthContext, databaseId: string): {
+    open(route: string, name?: string): Promise<ViewLink>;
+    list(): Promise<ViewInfo[]>;
+    current(name?: string): {
+      read(): Promise<ViewState>;
+      point(target: ViewTarget): Promise<ViewState>;
+    };
+  };
   agentSessions(auth: AuthContext, databaseId: string): Promise<AgentSessionInfo[]>;
   thread(auth: AuthContext, databaseId: string): {
     start(name?: string): Promise<AgentSessionInfo>;

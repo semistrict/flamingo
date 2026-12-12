@@ -10,6 +10,7 @@ import {
   SITE_LOCATION_MESSAGE,
   SITE_OPEN_LINK_MESSAGE,
   SITE_READY_MESSAGE,
+  SITE_LOAD_BRIDGE_MESSAGE,
   SITE_LOG_MESSAGE,
   MAX_LOG_MESSAGE_LENGTH,
   SITE_UNLOAD_MESSAGE,
@@ -302,7 +303,7 @@ async function serveSandbox(request: Request, env: Env, token: string, route: st
     inject &&
     effectiveExtensions.some((ext) => ext.manifest.permissions.some((p) => p.startsWith("page:")));
   const etag = inject
-    ? page.etag.replace(/"$/, `-sandbox5-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
+    ? page.etag.replace(/"$/, `-sandbox6-${themeTag}${injectPageBridge ? "-pb1" : ""}"`)
     : page.etag;
   headers.set("ETag", etag);
   headers.set("Cache-Control", page.cacheControl);
@@ -363,11 +364,19 @@ export function injectSandboxBootstrap(
     return;
   }
   const shellOrigin = new URL(location.href).origin;
+  let bridgeLoaded = ${Boolean(bases.pageBridge)};
   const send = (message) => parent.postMessage({ ...message, sandboxBase: SANDBOX_BASE }, shellOrigin);
   addEventListener("message", (event) => {
     if (event.source !== parent || event.origin !== shellOrigin) return;
     const msg = event.data;
-    if (!msg || msg.sandboxBase !== SANDBOX_BASE || msg.type !== ${JSON.stringify(SITE_APPEARANCE_MESSAGE)}) return;
+    if (!msg || msg.sandboxBase !== SANDBOX_BASE) return;
+    if (!bridgeLoaded && msg.type === ${JSON.stringify(SITE_LOAD_BRIDGE_MESSAGE)}) {
+      bridgeLoaded = true;
+      const script = document.createElement("script");
+      script.src = ${JSON.stringify(PAGE_BRIDGE_SCRIPT_URL)};
+      document.head.append(script);
+    }
+    if (msg.type !== ${JSON.stringify(SITE_APPEARANCE_MESSAGE)}) return;
     if (msg.appearance === "dark" || msg.appearance === "light") {
       document.documentElement.dataset.flamingoAppearance = msg.appearance;
     } else {

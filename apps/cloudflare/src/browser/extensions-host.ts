@@ -54,7 +54,7 @@ import { SITE_SANDBOX_FLAGS, type ShellConfig, type ShellExtensionMount } from "
 import type { ShellBridgeCallbackApi } from "./page-bridge.ts";
 
 export interface ExtensionsHostHandle {
-  connectPageBridge(port: MessagePort): void;
+  connectPageBridge(port: MessagePort): RpcStub<PageBridgeRpcApi>;
   handleWindowMessage(event: MessageEvent): boolean;
   routeChanged(route: string): void;
   setAppearance(appearance: ThemeAppearance): void;
@@ -992,13 +992,14 @@ export function mountExtensionsHost(opts: {
   }) as EventListener);
 
   return {
-    connectPageBridge(port: MessagePort): void {
+    connectPageBridge(port: MessagePort): RpcStub<PageBridgeRpcApi> {
       pageBridgePort?.close();
       pageBridgePort = port;
       pageBridge = newMessagePortRpcSession<PageBridgeRpcApi>(port, new ShellBridgeCallbacks());
       for (const state of statesById.values()) {
         replayStateToPageBridge(state);
       }
+      return pageBridge;
     },
 
     handleWindowMessage(event: MessageEvent): boolean {

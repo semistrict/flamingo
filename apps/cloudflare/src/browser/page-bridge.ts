@@ -1,6 +1,6 @@
 /**
  * `/__flamingo/page-bridge.js`: generic, zero-auth Flamingo Page Bridge injected into sandboxed
- * `flamingo:pages` HTML whenever one or more extensions with `page:*` permissions are mounted.
+ * `flamingo:pages` HTML for shared views and extensions with `page:*` permissions.
  *
  * Exposes a Cap'n Web `PageBridgeRpcApi` over a dedicated `MessagePort` to the trusted Shell:
  *  - Unified Notion-style text selection action toolbar (merges actions across extensions)
@@ -11,11 +11,13 @@
  *  - Inherits the org's custom `:root` CSS variables automatically
  */
 
+import { pageView } from "./view-page.ts";
 import { newMessagePortRpcSession, RpcTarget, type RpcStub } from "capnweb";
 import {
   sandboxBaseOf,
   SITE_PAGE_BRIDGE_CONNECT_MESSAGE,
   type ExtensionIconName,
+  type ViewAction,
   type PageAnchor,
   type PageBridgeListenerApi,
   type PageBridgeRpcApi,
@@ -323,6 +325,7 @@ interface ShellBridgeCallbackApi {
     const highlightCss = document.createElement("style");
     highlightCss.setAttribute("data-flamingo-page-bridge", "1");
     highlightCss.textContent = `
+      ::highlight(flamingo-view) { background: #ffdb75; color: #271a0e; }
       ::highlight(flamingo-ext-hl) { background-color: color-mix(in oklch, var(--warning, #fbbf24) 26%, transparent); color: inherit; }
       ::highlight(flamingo-ext-hl-active) { background-color: color-mix(in oklch, var(--primary, #f472b6) 34%, transparent); color: inherit; }
       ::highlight(flamingo-ext-hl-draft) { background-color: color-mix(in oklch, var(--info, #38bdf8) 28%, transparent); color: inherit; }
@@ -877,7 +880,20 @@ interface ShellBridgeCallbackApi {
 
     /* ----------------------------- Cap'n Web RPC Target ----------------------------- */
 
+    const view = pageView((exact) => {
+      const nodes = collectTextNodes();
+      return resolveTextRange({ type: "text", exact, prefix: "", suffix: "", selector: "" }, nodes,
+        nodes.map(({ node }) => node.nodeValue).join(""));
+    });
     class PageBridgeTarget extends RpcTarget implements PageBridgeRpcApi {
+      async view(request: ViewAction) {
+        return view.perform(request, location.pathname.slice(sandboxBase!.length, sandboxBase!.length + 512) || "/");
+      }
+
+      async clearView() {
+        view.clear();
+      }
+
       async setSelectionActions(ownerId: string, actions: PageSelectionActionSpec[]): Promise<void> {
         if (actions.length === 0) selectionActionsByOwner.delete(ownerId);
         else selectionActionsByOwner.set(ownerId, actions);

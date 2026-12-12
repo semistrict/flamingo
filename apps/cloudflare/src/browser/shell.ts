@@ -12,6 +12,8 @@ import {
   SITE_OPEN_LINK_MESSAGE,
   SITE_PAGE_BRIDGE_CONNECT_MESSAGE,
   SITE_READY_MESSAGE,
+  SITE_LOAD_BRIDGE_MESSAGE,
+  type PageBridgeRpcApi,
   SITE_UNLOAD_MESSAGE,
   toFlamingoError,
   type FlamingoRpcRootApi,
@@ -32,6 +34,7 @@ import {
   SITE_REQUEST_HEADER,
   type ShellConfig,
 } from "../sites/shell-config.ts";
+import { shareView, takeViewInvitation } from "./shared-view.ts";
 import { mountChrome, type ChromeHandle } from "./chrome.ts";
 import { mountExtensionsHost, type ExtensionsHostHandle } from "./extensions-host.ts";
 import { createScopedShellCache } from "./cache.ts";
@@ -48,7 +51,27 @@ const config = JSON.parse(document.getElementById(SHELL_CONFIG_ELEMENT_ID)!.text
 const frame = document.getElementById(SITE_FRAME_ELEMENT_ID) as HTMLIFrameElement;
 // Load the page here rather than in the HTML: the URL fragment (`#...`, e.g. a client-side route)
 // never reaches the server, so only the shell can pass it on.
+const invitation = takeViewInvitation();
+let sharedView = invitation ? shareView(config.realtimeUrl, invitation, config.siteBase) : null;
 frame.src = `${frame.dataset.src ?? ""}${location.hash}`;
+let pageBridge: RpcStub<PageBridgeRpcApi> | null = null;
+
+function loadPageBridge() {
+  if (sharedView?.active) frame.contentWindow?.postMessage({
+    type: SITE_LOAD_BRIDGE_MESSAGE, sandboxBase: config.sandboxBase,
+  }, "*");
+}
+
+// Following a second invitation to this same URL can be a fragment-only navigation.
+window.addEventListener("hashchange", () => {
+  const next = takeViewInvitation();
+  if (!next) return;
+  sharedView?.close();
+  sharedView = shareView(config.realtimeUrl, next, config.siteBase);
+  if (pageBridge) sharedView.connect(pageBridge);
+  else loadPageBridge();
+});
+
 const VIEW_AS_MEMBER_KEY = `flamingo:view-as-member:${config.databaseId}`;
 
 function readViewAsMember(): boolean {
@@ -473,6 +496,7 @@ function syncLocation(message: { path?: unknown; search?: unknown; hash?: unknow
   if (next.href !== location.href) {
     history.replaceState(null, "", next);
     chrome?.pageChanged();
+    sharedView?.routeChanged();
     extensionsHost?.routeChanged(path);
   }
   document.title = typeof message.title === "string" && message.title ? message.title.slice(0, 200) : config.databaseName;
@@ -488,13 +512,17 @@ window.addEventListener("message", (event) => {
   if (message?.sandboxBase !== config.sandboxBase) return;
   switch (message.type) {
     case SITE_READY_MESSAGE:
+      loadPageBridge();
       pushFrameAppearance(appearancePref);
       break;
     case SITE_CONNECT_MESSAGE:
       if (event.ports[0]) connectPage(event.ports[0]);
       break;
     case SITE_PAGE_BRIDGE_CONNECT_MESSAGE:
-      if (event.ports[0]) extensionsHost?.connectPageBridge(event.ports[0]);
+      if (event.ports[0]) {
+        pageBridge = extensionsHost?.connectPageBridge(event.ports[0]) ?? newMessagePortRpcSession<PageBridgeRpcApi>(event.ports[0]);
+        sharedView?.connect(pageBridge);
+      }
       break;
     case SITE_LOG_MESSAGE:
       pageLogs.add((message as { entry?: unknown }).entry);
@@ -503,6 +531,8 @@ window.addEventListener("message", (event) => {
       pageLogs.flush();
       for (const { bridge, port } of bridges) bridge.shutdown(port);
       bridges = [];
+      pageBridge = null;
+      sharedView?.connect(null);
       extensionsHost?.pageUnloaded();
       break;
     case SITE_LOCATION_MESSAGE:

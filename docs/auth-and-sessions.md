@@ -68,6 +68,12 @@ An external agent registers its current thread with `pnpm dlx @semistrict/flamin
 
 Database operations use the active session for attribution and Security Rules. Work can live in any collection. The CLI's `pnpm dlx @semistrict/flamingo poll tasks` calls `records_watch` under the caller's normal permissions. Poll with a filter for pending work to recover outstanding records after a disconnect, or pass the previous `lastSeq` as `--after-seq` to follow changes within the change log retention window.
 
+### Page viewing sessions
+
+Each `view_open` in a registered thread creates a single-use invitation scoped to its database and agent session. The shell consumes the URL fragment before framing the page. A signed-in database member can accept or decline the invitation. Until accepted the tab is absent from `view_ls` and cannot be read or directed. Multiple tabs under one login remain independent. The optional view name selects among the current session’s shared tabs.
+
+The database holds the binding on a dedicated hibernatable WebSocket. Reads and pointing actions go to that socket, and replies are correlated on it. The browser samples scroll position and document selection on demand. No selection or scroll history is written to records, presence broadcasts or the change log. The page bridge answers only the trusted shell. Closing the socket or ending the session ends access.
+
 ## Authorization Model (Security Rules)
 
 Every database stores one rules source (top-level `function` and `match` blocks). `DatabaseDO` evaluates it synchronously on every get, list, create, update, delete, query, LiveQuery push, and hosted-site page via the in-house lexer, parser, and tree-walking interpreter in `packages/core/src/rules/` (**zero `eval`/`new Function`, zero third-party expression runtime**). Edit rules in the Inspector's **Security Rules** tab, with `npx @semistrict/flamingo rules push`, or with MCP `rules_manage({ action: "apply" })`.

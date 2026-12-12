@@ -174,6 +174,24 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         }),
         origin,
       ),
+    views: (auth, databaseId) => {
+      if (!thread || !auth.session) throw new FlamingoError("NOT_FOUND", "Start a session in this thread first.");
+      const db = dbStub(auth, databaseId);
+      return {
+        open: async (route, name) => {
+          const { invitation, ...view } = await db.inviteView(auth, route, name);
+          const base = "/sites/" + encodeURIComponent(auth.orgId) + "/" + encodeURIComponent(databaseId);
+          const url = new URL(base + route, origin);
+          url.hash = "flamingo-view=" + invitation;
+          return { ...view, url: url.href };
+        },
+        list: () => db.listViews(auth),
+        current: (name) => ({
+          read: () => db.directView(auth, name, { action: "read" }),
+          point: (target) => db.directView(auth, name, { ...target, action: "point" }),
+        }),
+      };
+    },
     agentSessions: (auth, databaseId) => dbStub(auth, databaseId).listAgentSessions(auth),
     thread: (auth, databaseId) => {
       if (!thread) {
