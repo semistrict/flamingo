@@ -122,8 +122,9 @@ test("single-use links connect only the intended tab and isolate views until sto
   // A pending page result can outlive the ordinary five-second view deadline.
   expect((await control("eval", "await new Promise(r => setTimeout(r, 5200)); return document.title;")).value)
     .toBe("Details");
-  await expect(control("eval", "await Promise.reject(new Error('rejected'))")).rejects.toThrow(/Page eval failed.*rejected/);
-  await expect(control("eval", "await Promise.resolve(")).rejects.toThrow(/Invalid page script/);
+  await expect(control("eval", "await Promise.reject(new Error('rejected'))"))
+    .rejects.toThrow(/Page eval failed.*rejected[\s\S]*Handle rejected promises/);
+  await expect(control("eval", "await Promise.resolve(")).rejects.toThrow(/Invalid page script[\s\S]*Check the JavaScript syntax/);
   await expect(control("eval", "new Promise(() => {})", "--timeout-ms", "100")).rejects.toThrow(/timed out after 100 ms/);
   expect((await control("eval", "location.hash")).value).toBe("");
   await expect(control("eval", "parent.document.title")).rejects.toThrow(/Page eval failed/);

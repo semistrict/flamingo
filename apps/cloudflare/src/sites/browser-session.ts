@@ -1,3 +1,4 @@
+import { PAGE_EVAL_HINT } from "./page-expression.ts";
 import puppeteer, {
   type Browser,
   type BrowserContext,
@@ -884,6 +885,9 @@ function throwIfRuntimeError<T extends { ok: true }>(res: PreviewRuntimeResult<T
     throw new FlamingoError("INTERNAL_ERROR", `Preview runtime returned no result for '${op}'.`);
   }
   if (!res.ok) {
+    if (res.code === "EVAL_ERROR") {
+      throw new FlamingoError("INVALID_QUERY", res.message, { hint: PAGE_EVAL_HINT });
+    }
     const code = res.code === "ELEMENT_NOT_FOUND" ? "NOT_FOUND" : "INVALID_QUERY";
     throw new FlamingoError(code, res.message, {
       ...(res.code === "ELEMENT_NOT_FOUND"

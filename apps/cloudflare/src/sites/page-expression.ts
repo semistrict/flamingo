@@ -1,6 +1,8 @@
 import { parse } from "acorn";
 import { FlamingoError } from "@flamingo/protocol";
 
+export const PAGE_EVAL_HINT = "Check the page script and its inputs. Handle rejected promises and return a JSON value. Check for side effects before retrying.";
+
 const options = { ecmaVersion: "latest", allowAwaitOutsideFunction: true } as const;
 
 /**
@@ -28,6 +30,8 @@ export function preparePageExpression(source: string): string {
     }
     return "async function () {\n" + source + "\n}";
   } catch (error) {
-    throw new FlamingoError("INVALID_QUERY", "Invalid page script. " + (error instanceof Error ? error.message : String(error)));
+    throw new FlamingoError("INVALID_QUERY", "Invalid page script. " + (error instanceof Error ? error.message : String(error)), {
+      hint: "Check the JavaScript syntax. Use top-level await or an async function for asynchronous work.",
+    });
   }
 }

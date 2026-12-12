@@ -1,3 +1,4 @@
+import { PAGE_EVAL_HINT } from "../sites/page-expression.ts";
 import {
   FlamingoError, ViewClientFrameSchema, parseInput,
   type AuthContext, type ViewAction, type ViewInfo, type ViewServerFrame, type ViewState,
@@ -121,7 +122,9 @@ export class PageViews {
     if ("error" in frame.result) {
       pending.reject(frame.result.timedOut && pending.timeoutMs !== undefined
         ? evalTimeout(pending.timeoutMs)
-        : new FlamingoError("INVALID_QUERY", frame.result.error));
+        : new FlamingoError("INVALID_QUERY", frame.result.error, {
+            hint: pending.action === "eval" ? PAGE_EVAL_HINT : "Take a fresh view snapshot and check the target before retrying.",
+          }));
     } else if ((pending.action === "click" && !frame.result.state.clicked) ||
       (pending.action === "eval" && frame.result.state.valueJson === undefined) ||
       (pending.action === "snapshot" && frame.result.state.snapshot === undefined) ||
