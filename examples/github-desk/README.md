@@ -9,6 +9,8 @@ installed in `flamingo:apis` — the page never sees the token.
 - **Pins and notes:** pinned repositories and private notes on pull requests and issues, stored in
   this database's `pins` and `notes` collections and synced live.
 
+This example uses a database-local credential for dynamic repository paths. Only enable it for viewers you trust to act through that credential. For per-viewer sign-in with a reusable OAuth client and exact operations, see [Workspace calendar](../workspace-calendar/README.md).
+
 Install the API (an owner; or MCP `apis_manage({ action: "install" })`), with a token from e.g. `gh auth token`:
 
 ```json

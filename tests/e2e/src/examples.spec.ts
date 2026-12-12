@@ -264,3 +264,31 @@ test("examples/charts: CSV import updates the open site and the public feed uses
   await expect(total).toHaveText("$372,000");
   expect(errors).toEqual([]);
 });
+
+test("examples/workspace-calendar: explains setup and renders a read-only agenda on mobile", async ({ page, flamingo }) => {
+  const org = await bootstrapOrg(flamingo.url, "Calendar example");
+  const databaseId = await installExample(org, "workspace-calendar", false);
+  await page.setViewportSize({ width: 390, height: 820 });
+  const { site, errors } = await openSite(page, org, databaseId);
+  await expect(site.getByText(/A maintainer needs to approve/)).toContainText(databaseId);
+  await expect(site.locator("#week li")).toHaveCount(7);
+  await expect(site.getByRole("button", { name: "Connect Google Calendar" })).toBeHidden();
+  await page.route("**/apis", route => route.fulfill({ json: { apis: [
+    { id: "agenda", auth: "oauth2", tokens: "viewer", connected: true, hosts: ["calendarmcp.googleapis.com"] },
+  ] } }));
+  await page.route("**/apis/proxy/calendarmcp.googleapis.com/mcp/v1", async route => {
+    expect(route.request().headers()["x-flamingo-api"]).toBe("agenda");
+    expect(route.request().postDataJSON()).toMatchObject({ method: "tools/call", params: { name: "list_events" } });
+    await route.fulfill({ json: { id: 1, result: { structuredContent: { events: [
+      { start: { date: "2026-08-25" }, summary: "Planning day" },
+      { start: { dateTime: "2026-08-25T12:00:00" }, summary: "Lunch" },
+    ] } } } });
+  });
+  await site.getByRole("button", { name: "Check again" }).click();
+  await expect(site.locator("article")).toHaveCount(2);
+  await expect(site.locator("article").first()).toContainText("All dayPlanning day");
+  await expect(site.locator("article").last()).toContainText("Lunch");
+  await page.emulateMedia({ colorScheme: "dark" });
+  expect(await site.locator("body").evaluate((body) => body.scrollWidth <= body.clientWidth)).toBe(true);
+  expect(errors).toEqual([]);
+});

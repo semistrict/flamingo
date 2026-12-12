@@ -12,6 +12,7 @@ export type SealPurpose =
   | "sandbox-token"
   | "ext-sandbox-token"
   | "api-oauth-state"
+  | "api-consent"
   | "site-preview"
   | "asset-download"
   | "asset-upload"

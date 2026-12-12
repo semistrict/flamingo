@@ -127,6 +127,11 @@ export interface FlamingoSite {
   /** Outside APIs installed in `flamingo:apis` that this viewer may call. */
   readonly apis: {
     list(): Promise<PageApiStatus[]>;
+    open(name: string): {
+      fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+      connect(): Promise<PageApiStatus>;
+      disconnect(): Promise<void>;
+    };
     /**
      * Sign this viewer in to an OAuth API. Call it from a click handler: Flamingo opens the
      * provider's sign-in in a popup. Resolves with the API's status once the popup closes.
@@ -208,6 +213,11 @@ class SiteHandle implements FlamingoSite {
     this.#apis = apis;
     this.apis = {
       list: () => this.refreshApis(),
+      open: (name) => ({
+        fetch: (input, init) => this.fetch(input, init, name),
+        connect: () => this.connect(name),
+        disconnect: () => this.apis.disconnect(name),
+      }),
       connect: (apiId) => this.connect(apiId),
       disconnect: async (apiId) => {
         try {
@@ -263,9 +273,9 @@ class SiteHandle implements FlamingoSite {
     }
   }
 
-  async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  async fetch(input: RequestInfo | URL, init?: RequestInit, api?: string): Promise<Response> {
     try {
-      return await this.bridge.fetch(new Request(input, init));
+      return await this.bridge.fetch(new Request(input, init), api);
     } catch (err) {
       throw normalizeRpcError(err);
     }

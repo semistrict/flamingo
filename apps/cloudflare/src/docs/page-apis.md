@@ -10,7 +10,60 @@ const res = await site.fetch("https://api.github.com/user/repos?per_page=10");
 const repos = await res.json();
 ```
 
-## Installing an API
+## Reuse credentials across databases
+
+For an endpoint that needs no credential, use `auth: { "type": "none" }`. A public provider such as USGS needs no connection, maintainer or sign-in with the provider. The site still requires normal Flamingo access and the database's `allow invoke` rules.
+
+For service keys and personal Google or GitHub OAuth, use **Settings → Organization → Manage API connections**. The CLI command `flamingo org inspect connections` and MCP `org_inspect({ section: "connections" })` return the signed-in manager URL. Give the link to the person who will supply the credential.
+
+1. **A maintainer registers the credential.** Choose a unique connection name and one exact API hostname. For a service key, select Header or Query and enter the field name and full value. For OAuth, select Google or GitHub and enter the client ID and client secret. Register the displayed callback URL with the provider. Use the manager to add or remove maintainers by Flamingo user ID. Each can approve grants, replace the secret and change maintainers. The form shows your own ID.
+2. **A database owner declares the request.** Use a project manifest or `apis_manage` to install the local API. For example, this project fragment requests a read-only Calendar MCP tool.
+
+```json
+{
+  "apis": {
+    "agenda": {
+      "hosts": ["calendarmcp.googleapis.com"],
+      "paths": ["/mcp/v1"],
+      "methods": ["POST"],
+      "auth": {
+        "type": "connection",
+        "name": "workspace-calendar",
+        "scopes": ["https://www.googleapis.com/auth/calendar.events.readonly"],
+        "tools": ["list_events"]
+      }
+    }
+  }
+}
+```
+
+3. **A maintainer reviews the request** in the manager using the database ID and local API name (`agenda`). Check the database, exact paths, methods, scopes and tools. Each grant applies only to this installation. Changing or reinstalling a declaration requires fresh approval. A copy needs its own grant. Rolling back a database clears its organization connection grants.
+4. **Each OAuth viewer approves the database.** A second database needs separate approval. If the same registration already has a usable authorization covering the requested scopes, the viewer can approve locally. Additional scopes require a provider trip. Each member can connect one provider account per registration. Google sign-in includes OpenID and email for account matching.
+
+```ts
+const agenda = site.apis.open("agenda");
+connectButton.onclick = () => agenda.connect();
+disconnectButton.onclick = () => agenda.disconnect();
+const response = await agenda.fetch("https://calendarmcp.googleapis.com/mcp/v1", {
+  method: "POST",
+  body: JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "list_events", arguments: { pageSize: 10 } }
+  })
+});
+```
+
+Call fetch after approval. Use `site.apis.list()` to check `connected` or `needsGrant`. The latter means the connection is unavailable in this context, including a missing or suspended grant. The manager can revoke one database grant, suspend a connection or rotate a credential. An org admin can suspend access. Database owners have no automatic control over a registration.
+
+For service keys, omit scopes and tools for standard HTTP endpoints. By default only personal browser sessions may use a grant. When approving a service key, a maintainer may also allow automation, including bearer clients, agents and trusted stored bindings. Personal OAuth access requires the viewer's own signed-in browser. Preview and simulated users cannot use it. Database rules and normal owner bypass still apply locally. A grant delegates use to the database's owners, who control its pages, rules and handling of responses.
+
+Shared connections require **exact paths**. Without a tools list, the caller controls the query and body. A nonempty tools list accepts a single JSON-RPC `tools/call` POST without query parameters and restricts tool names. It does not constrain the arguments of an allowed tool. Two shared connections may use one host. Choose explicitly using `site.apis.open(name)`, the `api` field of `apis_fetch`, or the HTTP proxy's `X-Flamingo-Api` header. URL-only calls fail on ambiguity.
+
+**Disconnect here** removes the viewer's consent for one grant. **Disconnect from all databases** in the manager forgets the account's tokens and consents in this organization. To remove the provider's own authorization, also revoke the app in the provider's account settings.
+
+Existing database-local API documents keep their original behavior. To migrate, have a designated maintainer register the credential again, replace the local declaration with a connection request, and approve it. Reconnect personal accounts. No secret or installer identity is inferred from database ownership. Historical database backups may still contain legacy credentials. Retire obsolete service keys and OAuth apps at the provider.
+
+## Database-local API credentials
 
 Each document in `flamingo:apis` describes one API. Only database owners can install, change, or remove APIs; agents use the MCP tool `apis_manage({ action: "install", ... })`.
 
@@ -29,10 +82,10 @@ Each document in `flamingo:apis` describes one API. Only database owners can ins
 
 | Field | Description |
 | :--- | :--- |
-| `hosts` | Exact hostnames requests may go to. Each host belongs to one API. |
+| `hosts` | Exact hostnames requests may go to. Each host belongs to one API for database-local authentication. |
 | `paths` | Allowed path prefixes (default `["/"]`). |
 | `methods` | Allowed HTTP methods (default: GET, HEAD, POST, PUT, PATCH, DELETE). |
-| `auth` | How Flamingo authenticates: `none`, `headers`, or `oauth2` (below). |
+| `auth` | Use `none`, `connection` (above), `headers` or `oauth2` (below). |
 
 Requests outside `hosts`, `paths`, or `methods` fail with `FORBIDDEN_SCOPE`. Flamingo never forwards the viewer's cookies or method-override headers (`X-HTTP-Method-Override` and similar), and passes back only content headers (`Content-Type`, `ETag`, `Location`, `Retry-After`, `Link`, `X-*`, …), never `Set-Cookie`.
 

@@ -1,3 +1,5 @@
+import { sharedApi, accountOwner } from "./shared-api.ts";
+import { denied, type Consumer } from "./connections.ts";
 import {
   AuditLogQuerySchema,
   createId,
@@ -3952,9 +3954,10 @@ export class DatabaseDO extends FlamingoDurableObject {
     nowIso: string,
   ): void {
     if (collectionPath === RESERVED_APIS_COLLECTION) {
-      this.pageApis.validateSync(docPath, prepared.data);
+      const installed = this.pageApis.validateSync(docPath, prepared.data);
       // Connections were authorized for the old destinations: viewers must connect again.
       if (prepared.rebindsApi) this.pageApis.deleteApiSync(parseDocumentPath(docPath).id);
+      if (installed.auth.type === "connection") this.pageApis.newGeneration(parseDocumentPath(docPath).id);
     }
     this.secretStore.storeSync(docPath, prepared.sealedSecrets, prepared.secretFieldPaths, nowIso);
   }
@@ -5742,21 +5745,51 @@ export class DatabaseDO extends FlamingoDurableObject {
     return principal;
   }
 
+  /** Internal grant review sees only a credential-free declaration. */
+  async connectionRequest(alias: string, orgId: string): Promise<Consumer> {
+    if (this.getMetaOrThrow().orgId !== orgId) denied();
+    const installed = this.pageApis.getSync(alias);
+    if (installed.api.auth.type !== "connection") denied("Install a connection declaration first.");
+    return this.consumer(installed);
+  }
+
+  private consumer(installed: InstalledApi): Consumer {
+    return { db: this.getMetaOrThrow().databaseId, alias: installed.id, api: installed.api,
+      generation: this.pageApis.generation(installed.id) };
+  }
+
+  async viewerConnection(auth: AuthContext, alias: string): Promise<Consumer | null> {
+    this.assertOrg(auth);
+    const installed = this.pageApis.getSync(alias);
+    if (installed.api.auth.type !== "connection") return null;
+    this.assertInvokeAllowedSync(this.hydrateAuth(auth), installed);
+    return this.consumer(installed);
+  }
+
   /** APIs this caller may invoke, with whether each OAuth API is connected for them. */
   async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
     this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const rules = this.rules();
-    return this.pageApis
-      .listSync()
-      .filter((a) => rules.authorize({ method: "invoke", path: a.path, auth: hydrated, resource: a.record }).allowed)
-      .map((a) => this.pageApis.status(a, hydrated));
+    const allowed = this.pageApis.listSync()
+      .filter((a) => rules.authorize({ method: "invoke", path: a.path, auth: hydrated, resource: a.record }).allowed);
+    return Promise.all(allowed.map(async (a) => {
+      const status = this.pageApis.status(a, hydrated);
+      if (a.api.auth.type !== "connection") return status;
+      try {
+        const api = await sharedApi(this.env, hydrated, this.consumer(a));
+        return { ...status, ...await api.status() };
+      } catch (err) {
+        if (toFlamingoError(err).code !== "FORBIDDEN_SCOPE") throw err;
+        return { ...status, needsGrant: true };
+      }
+    }));
   }
 
   /** Authorize a request to an installed API and say how to send it (credentials included). */
   async planApiCall(
     auth: AuthContext,
-    input: { host: string; path: string; method: string },
+    input: { host: string; path: string; method: string; api?: string },
   ): Promise<ApiCallPlan> {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
@@ -5765,6 +5798,14 @@ export class DatabaseDO extends FlamingoDurableObject {
       // Authorize against the installation as it is now (again after a lost refresh race).
       const installed = this.authorizeApiCallSync(hydrated, input);
       if (attempt === 0) this.chargeUsageSync(hydrated, "api.call", 1);
+      if (installed.api.auth.type === "connection") {
+        const consumer = this.consumer(installed);
+        const connection = await sharedApi(this.env, hydrated, consumer);
+        const plan = await connection.plan();
+        const current = this.authorizeApiCallSync(this.hydrateAuth(auth), input);
+        if (current.id !== consumer.alias || this.pageApis.generation(current.id) !== consumer.generation) denied();
+        return plan;
+      }
       const step = await this.pageApis.planCall(installed, hydrated);
       if (step.kind === "send") return { apiId: step.apiId, headers: step.headers, query: step.query };
       const refreshed = await this.refreshApiConnection(step);
@@ -5781,9 +5822,10 @@ export class DatabaseDO extends FlamingoDurableObject {
   /** The installed API serving `input.host`, if the caller may send this request to it. */
   private authorizeApiCallSync(
     hydrated: AuthContext,
-    input: { host: string; path: string; method: string },
+    input: { host: string; path: string; method: string; api?: string },
   ): InstalledApi {
-    const installed = this.pageApis.findByHostSync(input.host);
+    const installed = input.api === undefined ? this.pageApis.findByHostSync(input.host) : this.pageApis.getSync(input.api);
+    if (installed && !installed.api.hosts.includes(input.host)) denied("The selected API does not serve this host.");
     if (!installed) {
       throw new FlamingoError("NOT_FOUND", `No outside API is installed for host '${input.host}'.`, {
         details: { host: input.host },
@@ -5796,7 +5838,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         `Outside API '${installed.id}' does not allow ${input.method} requests (allowed: ${installed.api.methods.join(", ")}).`,
       );
     }
-    if (!installed.api.paths.some((prefix) => input.path.startsWith(prefix))) {
+    if (!installed.api.paths.some((prefix) => installed.api.auth.type === "connection" ? input.path === prefix : input.path.startsWith(prefix))) {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
         `Outside API '${installed.id}' does not allow path '${input.path}' (allowed prefixes: ${installed.api.paths.join(", ")}).`,
@@ -5884,7 +5926,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const installed = this.pageApis.getSync(apiId);
-    this.pageApis.deleteConnectionSync(apiId, this.connectionPrincipalSync(hydrated, installed, true));
+    if (installed.api.auth.type === "connection") {
+      const { account } = await sharedApi(this.env, hydrated, this.consumer(installed));
+      await accountOwner(this.env, hydrated).disconnectAccount(account.app, account.grant);
+    } else {
+      this.pageApis.deleteConnectionSync(apiId, this.connectionPrincipalSync(hydrated, installed, true));
+    }
     return { disconnected: true, apiId };
   }
 
@@ -6278,6 +6325,8 @@ export class DatabaseDO extends FlamingoDurableObject {
         this.columns.checkpointSnapshot.decodeJson<CheckpointSnapshot>(checkpointId, stored.snapshot_json),
     };
     const result = { restored: true as const, checkpointId, bookmark: row.bookmark, label: row.label ?? null };
+    // Restored declarations must never revive a detached grant, even on a bookmark restore.
+    await this.env.ORG_DO.getByName(doNames.org(meta.orgId)).clearConnectionGrants(meta.databaseId);
     try {
       await this.ctx.storage.onNextSessionRestoreBookmark(row.bookmark);
       this.restoreArmed = true;

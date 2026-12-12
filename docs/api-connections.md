@@ -1,6 +1,12 @@
 # Sharing outside APIs across databases
 
-Design proposal. The current implementation keeps API declarations, encrypted secrets and OAuth connections in each database. The [existing page API](../apps/cloudflare/src/docs/page-apis.md) and [charts example](../examples/charts/README.md) work today. The object model below describes a migration.
+The [page API guide](../apps/cloudflare/src/docs/page-apis.md) documents the shipped path. See [Workspace calendar](../examples/workspace-calendar/README.md) for OAuth and [charts](../examples/charts/README.md) for a credential-free project.
+
+## Implementation boundary
+
+The current release supports named human maintainers, a single header or query credential, Google and GitHub OAuth registrations, one account per member per registration, and per-installation grants. Grants pin the full declaration and a server-assigned generation. A write to that declaration requires a new grant. A database rollback clears grants before restoring. Existing database-local declarations continue to work separately. Migrate by re-registering credentials and reconnecting viewers.
+
+The remaining design below includes future options. Organization-wide grants, shared provider accounts, automatic member departure handling, provider-side revocation, agent delegation and automatic migration are deferred. Administrators can suspend access. Remove departing maintainers while another maintainer still has access. Revoke superseded credentials with the provider.
 
 ## What is shared?
 
@@ -9,7 +15,7 @@ Suppose a sales dashboard and a support tool both need the same provider. Regist
 | Resource | Controlled by | What a database gets |
 | --- | --- | --- |
 | Public API, e.g. USGS | Anyone can use the published endpoint. A maintainer can publish a reusable description. | An explicit outbound route, with no credential or connection to create. |
-| Service key | The person or team that supplied it | A revocable grant to use specific operations with that key. |
+| Service key | One or more named maintainers | A revocable grant to use specific operations with that key. |
 | OAuth application | A designated maintainer, often an org admin | Permission to offer sign-in through that application. No provider account access yet. |
 | Personal OAuth account | The user who authorized it | Consent scoped to this database, account and operations, effective only while acting as that user. |
 | Shared OAuth account | The account holder who explicitly shares it | A separate grant like a service key, with an audience and permitted operations. Never the default for a personal sign-in. |
@@ -40,7 +46,7 @@ The page receives only the permitted operations on a bound API. Keep `site.fetch
 - Keep the existing network-less page sandbox. The trusted request broker validates the destination and authorization and adds credentials only to the outbound request. No page, agent, binding or management response gets raw credentials. Redact sensitive headers, query values and tokens from logs. Record the real actor, account owner, binding, operation and decision.
 - Show the user the consuming database, account, requested operations and additional scopes. Store consent against the grant and binding generations. Expanding access requires new consent. An OAuth callback must still match the original user, app, binding and policy revisions. Reject stale callbacks. Serialize refresh per account and discard a refresh result if that account changed or was revoked during the exchange.
 - **Disconnect here** removes one consent. **Disconnect account** removes all of that user's consents for the account and revokes the provider token where supported. **Revoke grant** blocks one consumer. **Suspend app** blocks all consumers. Only the credential owner can replace its value. An administrator may suspend access or arrange an audited handover without ever reading the secret.
-- A rotation that preserves the provider, client identity and destinations can keep grants. A change of provider, client identity or credential destination requires a fresh trust decision. Removing a member suspends their personal access and any credentials they solely control pending transfer or replacement. A shared team-owned credential survives a maintainer leaving if another active maintainer remains.
+- A rotation that preserves the provider, client identity and destinations can keep grants. A change of provider, client identity or credential destination requires a fresh trust decision. Removing a member suspends their personal access and any credentials they solely control pending transfer or replacement. A credential survives a maintainer leaving if another active maintainer remains.
 - The broker must consult current authority before dispatch, including after a refresh. Revocation blocks future requests. Already dispatched requests cannot be recalled. Deleting and recreating a binding with the same name never restores consent. A copied project, rollback or restored database must reconcile references against live grants before use.
 
 ## Migration and acceptance tests

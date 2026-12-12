@@ -581,8 +581,8 @@ function resolveApiForInstall(
   const existingAuth = (existing?.auth ?? {}) as Record<string, unknown>;
 
   let resolvedAuth: unknown;
-  if (spec.auth.type === "none") {
-    resolvedAuth = { type: "none" };
+  if (spec.auth.type === "none" || spec.auth.type === "connection") {
+    resolvedAuth = spec.auth;
   } else if (spec.auth.type === "headers") {
     const existingHeaders = (existingAuth.type === "headers" && typeof existingAuth.headers === "object" && existingAuth.headers
       ? existingAuth.headers

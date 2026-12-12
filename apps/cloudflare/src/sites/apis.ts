@@ -1,3 +1,7 @@
+import { handleConnectionManager, describeRequest } from "./connections.ts";
+import { htmlPage } from "../html-page.ts";
+import { accountOwner, sharedApi } from "../dos/shared-api.ts";
+import { denied } from "../dos/connections.ts";
 import {
   API_CONNECTED_MESSAGE,
   doNames,
@@ -94,12 +98,15 @@ interface OAuthState {
   verifier: string;
   state: string;
   exp: number;
+  approval?: string;
 }
 
 export async function handleApiRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (url.pathname === API_OAUTH_CALLBACK_PATH && request.method === "GET") {
     return finishConnect(request, env, url);
   }
+  const manager = await handleConnectionManager(request, env, url);
+  if (manager) return manager;
   const match = APIS_RE.exec(url.pathname);
   if (!match) return null;
   const scope = { orgId: decodeURIComponent(match[1]!), databaseId: decodeURIComponent(match[2]!) };
@@ -110,7 +117,7 @@ export async function handleApiRequest(request: Request, env: Env, url: URL): Pr
     }
     const [apiId, action, ...extra] = rest.split("/").map(decodeURIComponent);
     if (!apiId && request.method === "GET") return await listApis(request, env, url, scope);
-    if (apiId && action === "connect" && extra.length === 0 && request.method === "GET") {
+    if (apiId && action === "connect" && extra.length === 0 && ["GET", "POST"].includes(request.method)) {
       return await startConnect(request, env, url, scope, apiId);
     }
     if (apiId && action === "connection" && extra.length === 0 && request.method === "DELETE") {
@@ -140,13 +147,13 @@ async function apiCaller(
       `Browser calls to this API must come from a hosted site (send the ${SITE_REQUEST_HEADER} header), or use a bearer token.`,
     );
   }
-  const { auth } = await resolveSiteViewer(env, request, scope);
+  const { auth, session } = await resolveSiteViewer(env, request, scope);
   if (!hasScope(auth, requiredScope)) {
     throw new FlamingoError("FORBIDDEN_SCOPE", `This token lacks the '${requiredScope}' scope.`, {
       details: { requiredScope },
     });
   }
-  return auth;
+  return { ...auth, personalSession: !!session && !request.headers.has("X-Flamingo-Shared-View") };
 }
 
 /** Connecting an account stores credentials others may use: it needs `data:write`. */
@@ -190,7 +197,7 @@ async function proxy(
   }
   const target = new URL(`https://${host}${slash === -1 ? "/" : hostAndPath.slice(slash)}${url.search}`);
   const auth = await apiCaller(request, env, scope, "data:write");
-  return callInstalledApi(env, auth, scope, new Request(target, request));
+  return callInstalledApi(env, auth, scope, new Request(target, request), request.headers.get("X-Flamingo-Api") ?? undefined);
 }
 
 /**
@@ -222,13 +229,16 @@ export async function callInstalledApi(
   auth: AuthContext,
   scope: { orgId: string; databaseId: string },
   request: Request,
+  api?: string,
 ): Promise<Response> {
   const target = new URL(request.url);
   if (target.protocol !== "https:" || target.port || target.username || target.password) {
     throw new FlamingoError("INVALID_QUERY", `Outside APIs are called over https:// on the default port (got '${target.origin}').`);
   }
   const db = databaseStub(env, scope);
+  let body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
   const credentials = await db.planApiCall(auth, {
+    ...(api !== undefined ? { api } : {}),
     host: target.hostname,
     path: target.pathname,
     method: request.method,
@@ -237,8 +247,23 @@ export async function callInstalledApi(
   const headers = new Headers();
   for (const [name, value] of request.headers) {
     const lower = name.toLowerCase();
+    if (credentials.shared && !["content-type", "accept", "accept-language", "if-none-match"].includes(lower)) continue;
     if (DROPPED_REQUEST_HEADERS.has(lower) || DROPPED_REQUEST_HEADER_PREFIXES.some((p) => lower.startsWith(p))) continue;
     headers.set(name, value);
+  }
+  if (credentials.tools?.length) {
+    if (!body || target.search) denied("Use an MCP tool call without query parameters.");
+    let call;
+    try { call = JSON.parse(new TextDecoder().decode(body)); } catch { denied("Expected a JSON MCP tool call."); }
+    if (call?.jsonrpc !== "2.0" || call.method !== "tools/call" || !credentials.tools.includes(call.params?.name) ||
+        !["string", "number"].includes(typeof call.id)) denied("This MCP tool is outside the approved grant.");
+    // Forward one canonical call. Extra fields and batches cannot introduce more operations.
+    body = new TextEncoder().encode(JSON.stringify({
+      jsonrpc: "2.0", id: call.id, method: "tools/call",
+      params: { name: call.params.name, arguments: call.params.arguments ?? {} },
+    })).buffer;
+    headers.set("Content-Type", "application/json");
+    headers.set("Accept", "application/json, text/event-stream");
   }
   for (const [name, value] of Object.entries(credentials.headers)) headers.set(name, value);
   for (const [name, value] of Object.entries(credentials.query)) target.searchParams.set(name, value);
@@ -248,26 +273,27 @@ export async function callInstalledApi(
     upstream = await fetch(target, {
       method: request.method,
       headers,
-      body: request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer(),
+      body,
       redirect: "manual",
     });
   } catch (err) {
-    const message = `${target.hostname} could not be reached: ${String(err)}`;
-    await recordApiFailure(db, auth, { apiId: credentials.apiId, method: request.method, url: loggedUrl(target, credentials.query), status: null, message });
+    const message = credentials.shared ? "The provider could not be reached." : `${target.hostname} could not be reached: ${String(err)}`;
+    await recordApiFailure(db, auth, { apiId: credentials.apiId, method: request.method, url: credentials.shared ? target.origin : loggedUrl(target, credentials.query), status: null, message });
     throw new FlamingoError("UPSTREAM_UNAVAILABLE", message);
   }
   if (upstream.status >= 400) {
     await recordApiFailure(db, auth, {
       apiId: credentials.apiId,
       method: request.method,
-      url: loggedUrl(target, credentials.query),
+      url: credentials.shared ? target.origin : loggedUrl(target, credentials.query),
       status: upstream.status,
       message: `${request.method} ${target.hostname}${target.pathname} returned ${upstream.status} ${upstream.statusText}`.trim(),
-      body: (await readBoundedText(upstream.clone(), FAILED_BODY_LOG_BYTES)).text,
+      ...(credentials.shared ? {} : { body: (await readBoundedText(upstream.clone(), FAILED_BODY_LOG_BYTES)).text }),
     });
   }
   const responseHeaders = new Headers({ "Cache-Control": "no-store" });
   for (const [name, value] of upstream.headers) {
+    if (credentials.shared && !["content-type", "etag", "retry-after"].includes(name.toLowerCase())) continue;
     if (forwardedResponseHeader(name)) responseHeaders.set(name, value);
   }
   return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: responseHeaders });
@@ -282,9 +308,50 @@ async function startConnect(
   scope: { orgId: string; databaseId: string },
   apiId: string,
 ): Promise<Response> {
-  const { auth } = await resolveSiteViewer(env, request, scope);
+  const { auth, session } = await resolveSiteViewer(env, request, scope);
   assertConnectScope(auth);
-  const start = await databaseStub(env, scope).apiOAuthStart(auth, apiId);
+  const db = databaseStub(env, scope);
+  const consumer = await db.viewerConnection(auth, apiId);
+  let approval: string | undefined;
+  let start;
+  if (consumer) {
+    if (!session) denied("Connect from a signed-in browser.");
+    const api = await sharedApi(env, { ...auth, personalSession: true }, consumer);
+    start = api.start();
+    const member = accountOwner(env, auth);
+    const status = await member.accountStatus(api.account);
+    if (request.method === "GET") {
+      const nonce = await member.beginApproval(api.account);
+      const ticket = await sealJson(env, "api-consent", { nonce, uid: auth.uid, binding: api.binding });
+      const meta = await env.ORG_DO.getByName(doNames.org(scope.orgId)).getDatabaseMeta(scope.databaseId);
+      const provider = api.kind === "google" ? "Google" : "GitHub";
+      const label = status.label ? escapeHtml(status.label) : "your " + provider + " account";
+      return htmlPage({ title: "Approve account access", body: `<h1>Allow ${escapeHtml(meta?.name ?? scope.databaseId)} to use ${label}?</h1>
+        ${describeRequest(consumer)}
+        <p>${provider} application <code>${escapeHtml(start.clientId)}</code> · Maintained by ${escapeHtml(api.maintainers.join(", "))}</p>
+        ${api.kind === "google" ? "<p>Google also provides your account identity and email for account matching.</p>" : ""}
+        <p>${status.reusable ? "Your existing authorization covers this request." : "Continue to " + provider + " to verify your account and permissions."}</p>
+        <form method="post"><input type="hidden" name="ticket" value="${escapeHtml(ticket)}">
+        <button name="decision" value="${status.reusable ? "approve" : "authorize"}">${status.reusable ? "Allow access" : "Continue to " + provider}</button>
+        <button name="decision" value="cancel">Cancel</button></form>` });
+    }
+    if (request.headers.get("Origin") !== url.origin) denied();
+    const form = await request.formData();
+    const ticket = await unsealJson<{ nonce: string; uid: string; binding: string }>(env, "api-consent", String(form.get("ticket")));
+    if (!ticket || ticket.uid !== auth.uid || ticket.binding !== api.binding) denied("Start the sign-in again.");
+    if (form.get("decision") === "cancel") {
+      await member.cancelApproval(ticket.nonce);
+      return htmlPage({ title: "Cancelled", body: "<p>Access declined. You can close this window.</p>" });
+    }
+    approval = ticket.nonce;
+    if (form.get("decision") === "approve") {
+      await member.approveAccount(api.account, approval);
+      return callbackPage(200, "Connected", "Access approved.", apiId, "", scope.databaseId);
+    }
+  } else {
+    if (request.method !== "GET") denied();
+    start = await db.apiOAuthStart(auth, apiId);
+  }
   const verifier = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
   const state = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
   const challenge = toBase64Url(
@@ -305,6 +372,7 @@ async function startConnect(
     ...scope,
     apiId,
     principal: start.principal,
+    ...(approval ? { approval } : {}),
     binding: await sha256Hex(start.binding),
     verifier,
     state,
@@ -323,7 +391,7 @@ async function startConnect(
         "Cache-Control": "no-store",
         "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'none'`,
         "Referrer-Policy": "no-referrer",
-        "Set-Cookie": buildCookieHeader(OAUTH_STATE_COOKIE, sealed, {
+        "Set-Cookie": buildCookieHeader(approval ? OAUTH_STATE_COOKIE + "_" + state : OAUTH_STATE_COOKIE, sealed, {
           maxAge: OAUTH_STATE_TTL_MS / 1000,
           secure: url.protocol === "https:",
           path: API_OAUTH_CALLBACK_PATH,
@@ -334,9 +402,13 @@ async function startConnect(
 }
 
 async function finishConnect(request: Request, env: Env, url: URL): Promise<Response> {
-  const clearState = clearCookieHeader(OAUTH_STATE_COOKIE, url.protocol === "https:", API_OAUTH_CALLBACK_PATH);
+  const cookies = parseCookies(request);
+  const state = url.searchParams.get("state") ?? "";
+  const scoped = OAUTH_STATE_COOKIE + "_" + state;
+  const cookie = /^[a-zA-Z0-9_-]{22}$/.test(state) && cookies[scoped] ? scoped : OAUTH_STATE_COOKIE;
+  const clearState = clearCookieHeader(cookie, url.protocol === "https:", API_OAUTH_CALLBACK_PATH);
   try {
-    const raw = parseCookies(request)[OAUTH_STATE_COOKIE];
+    const raw = cookies[cookie];
     const saved = raw ? await unsealJson<OAuthState>(env, "api-oauth-state", raw) : null;
     if (!saved || saved.state !== url.searchParams.get("state") || saved.exp <= Date.now()) {
       throw new FlamingoError("UNAUTHENTICATED", "This sign-in expired or was started in another browser. Start it again.");
@@ -352,10 +424,20 @@ async function finishConnect(request: Request, env: Env, url: URL): Promise<Resp
     if (!code) throw new FlamingoError("INVALID_QUERY", "The provider returned no authorization code.");
 
     const scope = { orgId: saved.orgId, databaseId: saved.databaseId };
-    const { auth } = await resolveSiteViewer(env, request, scope);
+    const { auth, session } = await resolveSiteViewer(env, request, scope);
     assertConnectScope(auth);
     const db = databaseStub(env, scope);
-    const client = await db.apiOAuthClient(auth, saved.apiId, saved.principal);
+    const currentApi = async () => {
+      if (!session || !saved || saved.principal !== auth.uid) denied();
+      const consumer = await db.viewerConnection(auth, saved.apiId);
+      if (!consumer) denied();
+      const api = await sharedApi(env, { ...auth, personalSession: true }, consumer);
+      if ((await sha256Hex(api.binding)) !== saved.binding) denied("This approval is stale. Start again.");
+      return api;
+    };
+    const shared = saved.approval ? await currentApi() : null;
+    if (shared && saved.approval) await accountOwner(env, auth).checkApproval(shared.account, saved.approval);
+    const client = shared ? await shared.client() : await db.apiOAuthClient(auth, saved.apiId, saved.principal);
     if ((await sha256Hex(client.binding)) !== saved.binding) {
       throw new FlamingoError("UNAUTHENTICATED", "This API changed while you were signing in. Connect it again.");
     }
@@ -364,21 +446,35 @@ async function finishConnect(request: Request, env: Env, url: URL): Promise<Resp
       code,
       redirect_uri: `${url.origin}${API_OAUTH_CALLBACK_PATH}`,
       code_verifier: saved.verifier,
-    });
-    await db.storeApiConnection(auth, saved.apiId, saved.principal, tokens, client.binding);
-    return callbackPage(200, "Connected", `Your account is connected. You can close this window.`, saved.apiId, clearState);
+    }, shared?.start().scopes);
+    if (shared && saved.approval) {
+      const google = shared.kind === "google";
+      const response = await fetch(google ? "https://openidconnect.googleapis.com/v1/userinfo" : "https://api.github.com/user", {
+        headers: { Authorization: "Bearer " + tokens.accessToken, "User-Agent": "Flamingo" }, redirect: "manual",
+      });
+      if (!response.ok) denied("Could not verify your provider identity.");
+      const profile = await response.json<{ sub?: string; id?: number; email?: string; login?: string }>();
+      const subject = google ? profile.sub : profile.id;
+      if (!subject) denied("The provider did not identify the account.");
+      const identity = { subject: String(subject), label: (google ? profile.email : profile.login) ?? String(subject) };
+      await currentApi();
+      await accountOwner(env, auth).approveAccount(shared.account, saved.approval, { identity, tokens });
+    } else {
+      await db.storeApiConnection(auth, saved.apiId, saved.principal, tokens, client.binding);
+    }
+    return callbackPage(200, "Connected", `Your account is connected. You can close this window.`, saved.apiId, clearState, shared ? scope.databaseId : undefined);
   } catch (err) {
     const flg = toFlamingoError(err);
     return callbackPage(flg.status, "Not connected", `${flg.message} ${flg.hint}`, null, clearState);
   }
 }
 
-function callbackPage(status: number, title: string, message: string, apiId: string | null, setCookie: string): Response {
+function callbackPage(status: number, title: string, message: string, apiId: string | null, setCookie: string, databaseId?: string): Response {
   const nonce = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
   const notify = apiId
     ? `<script nonce="${nonce}">
 // The popup cut its opener (see the connect page): tell the site's shell over a same-origin channel.
-new BroadcastChannel(${JSON.stringify(API_CONNECTED_MESSAGE)}).postMessage(${JSON.stringify({ apiId })});
+new BroadcastChannel(${JSON.stringify(API_CONNECTED_MESSAGE)}).postMessage(${JSON.stringify({ apiId, databaseId }).replaceAll("<", "\\u003c")});
 setTimeout(() => window.close(), 300);
 </script>`
     : "";
@@ -392,7 +488,7 @@ setTimeout(() => window.close(), 300);
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; frame-ancestors 'none'`,
-      "Set-Cookie": setCookie,
+      ...(setCookie ? { "Set-Cookie": setCookie } : {}),
     },
   });
 }

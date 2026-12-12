@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Week ahead · Google Calendar</title>
+  <link rel="stylesheet" href="./agenda.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <p class="eyebrow">Google Calendar</p>
+        <h1>Week ahead</h1>
+        <p id="range"></p>
+      </div>
+      <div class="actions">
+        <button id="refresh" hidden>Refresh</button>
+        <button id="disconnect" hidden>Disconnect here</button>
+      </div>
+    </header>
+    <ol id="week" aria-label="Next seven days"></ol>
+    <section id="setup" hidden>
+      <h2>Connect your calendar</h2>
+      <p id="instructions"></p>
+      <button id="connect" hidden>Connect Google Calendar</button>
+      <button id="check" hidden>Check again</button>
+    </section>
+    <p id="message" role="status">Checking calendar access…</p>
+    <section id="events" aria-label="Events"></section>
+    <button id="more" hidden>Show more events</button>
+    <footer>Read-only · Events stay in this tab. This page saves no calendar data.</footer>
+  </main>
+  <script type="module" src="./agenda.js"></script>
+</body>
+</html>

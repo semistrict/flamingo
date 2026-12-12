@@ -5,7 +5,7 @@ import type { ApiOAuthClient, ApiTokens } from "./dos/page-apis.ts";
 /** OAuth token endpoint requests for outside APIs (`flamingo:apis`). */
 
 /** Exchange a grant at the provider's token endpoint. */
-export async function requestTokens(client: ApiOAuthClient, params: Record<string, string>): Promise<ApiTokens> {
+export async function requestTokens(client: ApiOAuthClient, params: Record<string, string>, requested: string[] = []): Promise<ApiTokens> {
   let res: Response;
   try {
     res = await fetch(client.tokenUrl, {
@@ -39,12 +39,12 @@ export async function requestTokens(client: ApiOAuthClient, params: Record<strin
     accessToken: token.access_token,
     refreshToken: typeof token.refresh_token === "string" ? token.refresh_token : null,
     expiresAt: typeof token.expires_in === "number" ? Date.now() + token.expires_in * 1000 : null,
-    scopes: typeof token.scope === "string" ? token.scope.split(/[\s,]+/).filter(Boolean) : [],
+    scopes: typeof token.scope === "string" ? token.scope.split(/[\s,]+/).filter(Boolean) : requested,
   };
 }
 
-export async function refreshTokens(client: ApiOAuthClient, refreshToken: string): Promise<ApiTokens> {
-  const tokens = await requestTokens(client, { grant_type: "refresh_token", refresh_token: refreshToken });
+export async function refreshTokens(client: ApiOAuthClient, refreshToken: string, scopes: string[] = []): Promise<ApiTokens> {
+  const tokens = await requestTokens(client, { grant_type: "refresh_token", refresh_token: refreshToken }, scopes);
   // Providers that do not rotate refresh tokens omit them from refresh responses.
   return { ...tokens, refreshToken: tokens.refreshToken ?? refreshToken };
 }

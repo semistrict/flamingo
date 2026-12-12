@@ -62,6 +62,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
 
   const backend: FlamingoBackend = {
     assertOrgAdmin: (auth, action) => assertOrgAdmin(env, auth, action),
+    orgConnections: async (auth) => ({ url: new URL(`/v1/orgs/${encodeURIComponent(auth.orgId)}/connections`, origin).href }),
     orgOverview: (auth) => orgStub(auth).getOverview(),
     orgAuditLog: (auth, input) => orgStub(auth).queryAuditLog(input),
     orgThemeGet: async (auth) => {
@@ -381,6 +382,7 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
           headers: input.headers,
           body: input.method === "GET" || input.method === "HEAD" ? undefined : input.body,
         }),
+        input.api,
       );
       const { text, truncated } = await readBoundedText(res, MAX_API_FETCH_BODY_BYTES);
       return { status: res.status, headers: Object.fromEntries(res.headers), body: text, truncated };

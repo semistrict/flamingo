@@ -257,7 +257,7 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
     });
   }
 
-  fetch(request: Request): Promise<Response> {
+  fetch(request: Request, api?: string): Promise<Response> {
     return guard(async () => {
       const target = new URL(request.url);
       if (target.protocol !== "https:" || target.username || target.password || target.port) {
@@ -265,6 +265,8 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
       }
       const headers = new Headers(request.headers);
       headers.set(SITE_REQUEST_HEADER, "1");
+      if (sharedView?.active) headers.set("X-Flamingo-Shared-View", "1");
+      if (api !== undefined) headers.set("X-Flamingo-Api", api);
       const res = await fetch(`${config.apiBase}/apis/proxy/${target.hostname}${target.pathname}${target.search}`, {
         method: request.method,
         headers,
@@ -279,10 +281,11 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
 
   connectApi(apiId: string): Promise<PageApiStatus> {
     return guard(async () => {
+      if (sharedView?.active) throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before connecting an account.");
       // Open first, while the click in the page still counts as user activation for the shell.
       const popup = window.open(
         `${config.apiBase}/apis/${encodeURIComponent(apiId)}/connect`,
-        `flamingo-connect-${apiId}`,
+        `flamingo-connect-${config.databaseId}-${apiId}`,
         "popup,width=560,height=720",
       );
       if (!popup) {
@@ -300,7 +303,8 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
           resolve();
         };
         channel.onmessage = (event: MessageEvent) => {
-          if ((event.data as { apiId?: unknown } | null)?.apiId === apiId) done();
+          const reply = event.data as { apiId?: unknown; databaseId?: unknown } | null;
+          if (reply?.apiId === apiId && (!reply.databaseId || reply.databaseId === config.databaseId)) done();
         };
         const poll = setInterval(() => {
           if (popup.closed) done();
@@ -359,6 +363,7 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
 
   disconnectApi(apiId: string): Promise<void> {
     return guard(async () => {
+      if (sharedView?.active) throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before disconnecting an account.");
       const res = await fetch(`${config.apiBase}/apis/${encodeURIComponent(apiId)}/connection`, {
         method: "DELETE",
         headers: { [SITE_REQUEST_HEADER]: "1" },

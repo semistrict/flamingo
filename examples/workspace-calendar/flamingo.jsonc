@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "name": "Workspace calendar",
+  "description": "A personal seven-day agenda using Google Calendar MCP.",
+  "rules": "flamingo.rules",
+  "pages": { "dir": "pages", "theme": "inherit" },
+  "apis": {
+    "agenda": {
+      "name": "Google Calendar",
+      "hosts": ["calendarmcp.googleapis.com"],
+      "paths": ["/mcp/v1"],
+      "methods": ["POST"],
+      "auth": {
+        "type": "connection",
+        "name": "workspace-calendar",
+        "scopes": ["https://www.googleapis.com/auth/calendar.events.readonly"],
+        "tools": ["list_events"]
+      }
+    }
+  }
+}

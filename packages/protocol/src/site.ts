@@ -109,7 +109,7 @@ export interface SiteBridgeApi {
   /** Installed outside APIs and whether this viewer is connected to each. */
   apis(): Promise<PageApiStatus[]>;
   /** Call an installed outside API; Flamingo adds the credential. */
-  fetch(request: Request): Promise<Response>;
+  fetch(request: Request, api?: string): Promise<Response>;
   /**
    * Sign the viewer in to an OAuth API: the shell opens the provider's sign-in in a popup (call
    * from a click handler). Resolves with the API's status once the popup closes.

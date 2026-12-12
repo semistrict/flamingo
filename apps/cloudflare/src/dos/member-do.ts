@@ -1,3 +1,7 @@
+import { connectionKeys } from "./connections.ts";
+import { KEY_TABLES_SQL } from "./database-keyring.ts";
+import { ACCOUNT_TABLES, ProviderAccounts, type AccountRequest, type ProviderIdentity } from "./provider-accounts.ts";
+import type { ApiOAuthClient, ApiTokens } from "./page-apis.ts";
 import { FlamingoError, type MemberContext, type PrincipalType } from "@flamingo/protocol";
 import type { WorkerBindings } from "../env.ts";
 import type {
@@ -38,6 +42,7 @@ export class MemberDO extends FlamingoDurableObject {
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
     setUpDurableObject(ctx, async () => {
+      ctx.storage.sql.exec(KEY_TABLES_SQL + ACCOUNT_TABLES);
       // The member's org was first stored as `tenant_id`.
       renameColumn(this.ctx.storage.sql, "_member_meta", "tenant_id", "org_id");
       this.ctx.storage.sql.exec(`
@@ -93,6 +98,28 @@ export class MemberDO extends FlamingoDurableObject {
         );
       }
     });
+  }
+
+  private accounts?: ProviderAccounts;
+
+  private async providerAccounts() {
+    const member = await this.getMember();
+    if (!member || member.principalType !== "user") throw new FlamingoError("FORBIDDEN_SCOPE", "A member account is required.");
+    return this.accounts ??= new ProviderAccounts(this.ctx.storage,
+      connectionKeys(this.ctx.storage, this.env, member.orgId, member.principalId));
+  }
+
+  async listAccounts() { return (await this.providerAccounts()).list(); }
+  async accountStatus(req: AccountRequest) { return (await this.providerAccounts()).status(req); }
+  async cancelApproval(nonce: string) { (await this.providerAccounts()).cancel(nonce); }
+  async checkApproval(req: AccountRequest, nonce: string) { (await this.providerAccounts()).check(req, nonce); }
+  async beginApproval(req: AccountRequest) { return (await this.providerAccounts()).begin(req); }
+  async approveAccount(req: AccountRequest, nonce: string, fresh?: { identity: ProviderIdentity; tokens: ApiTokens }) {
+    return (await this.providerAccounts()).approve(req, nonce, fresh);
+  }
+  async disconnectAccount(app: string, grant?: string) { (await this.providerAccounts()).disconnect(app, grant); }
+  async accountAccess(req: AccountRequest, client: ApiOAuthClient) {
+    return (await this.providerAccounts()).access(req, client);
   }
 
   async upsertMember(input: {

@@ -720,6 +720,17 @@ npx @semistrict/flamingo skill`}
               <>
                 <Card>
                   <CardHeader>
+                    <CardTitle>API connections</CardTitle>
+                    <CardDescription>Manage shared service keys, OAuth applications and access to your provider accounts.</CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <Button variant="outline" render={<a href={`/v1/orgs/${encodeURIComponent(initialOverview.orgId)}/connections`} />}>
+                      Manage API connections
+                    </Button>
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardHeader>
                     <CardTitle className="flex items-center gap-2">
                       <Building2 className="size-4 text-primary" />
                       Organizations

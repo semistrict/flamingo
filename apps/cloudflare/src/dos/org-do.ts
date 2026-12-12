@@ -1,3 +1,5 @@
+import { ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
+import type { AuthContext } from "@flamingo/protocol";
 import {
   AuditLogQuerySchema,
   createId,
@@ -154,6 +156,7 @@ export class OrgDO extends FlamingoDurableObject {
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
     setUpDurableObject(ctx, async () => {
+      ctx.storage.sql.exec(CONNECTION_TABLES);
       // One transaction, so the one-time renames and their data rewrite land together.
       this.ctx.storage.transactionSync(() => {
         // Organizations were first called tenants; storage written then is renamed once.
@@ -410,6 +413,49 @@ export class OrgDO extends FlamingoDurableObject {
       throw new FlamingoError("NOT_FOUND", "Organization has not been initialized.");
     }
     return row;
+  }
+
+  private connections?: ConnectionStore;
+
+  private directory(auth: AuthContext) {
+    const { org_id } = this.getMetaOrThrow();
+    if (auth.orgId !== org_id) denied();
+    return this.connections ??= new ConnectionStore(this.ctx.storage, connectionKeys(this.ctx.storage, this.env, org_id));
+  }
+
+  async listConnections(auth: AuthContext) { return this.directory(auth).list(auth); }
+
+  async changeConnection(auth: AuthContext, name: string, revision: string, change: Change) {
+    if (change.action === "maintainers") {
+      if (change.members.length > 32) denied();
+      for (const uid of change.members) {
+        const member = await this.env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid)).getMember();
+        if (member?.principalType !== "user") denied("Choose existing human organization members.");
+      }
+    }
+    await this.directory(auth).change(auth, name, revision, change, () => {
+      this.recordAuditSync({
+        action: "connection.manage", resourceType: "api", resourceId: name,
+        actor: { id: auth.uid, type: "user", source: "console" },
+        details: { action: change.action,
+          ...(change.action === "grant" ? { db: change.consumer.db, alias: change.consumer.alias, automated: change.automated } : {}),
+          ...(change.action === "maintainers" ? { members: change.members } : {}),
+          ...(change.action === "revoke" ? { grant: change.grant } : {}),
+        },
+      });
+    });
+  }
+
+  async resolveConnection(consumer: Consumer, auth: AuthContext) {
+    return this.directory(auth).resolve(consumer, auth);
+  }
+
+  async connectionCredential(consumer: Consumer, auth: AuthContext, key: string, revision: string) {
+    return this.directory(auth).credential(consumer, auth, key, revision);
+  }
+
+  async clearConnectionGrants(databaseId: string) {
+    this.ctx.storage.sql.exec("DELETE FROM _connection_grants WHERE db = ?", databaseId);
   }
 
   async initOrg(input: {

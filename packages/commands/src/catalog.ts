@@ -24,6 +24,7 @@ import {
   OrgThemeInputSchema,
   PAGE_API_METHODS,
   PageApiSchema,
+  ConnectionNameSchema,
   PREVIEW_DEVICE_PRESETS,
   PreviewRoleUserInputSchema,
   QueryWhereSchema,
@@ -136,6 +137,7 @@ export const FLAMINGO_COMMANDS = [
     title: "Inspect Organization",
     description: [
       "Read organization-level information (choose `section`, default `'overview'`):",
+      "`connections` — open the signed-in organization connection manager to register service keys or OAuth apps, manage maintainers and approve database requests;",
       "`overview` — compact summary of accessible databases, shared folders, active quotas, registered agents, and IdPs (call this first to discover database/folder IDs);",
       "`theme` — resolved `:root` CSS variables, appearance, fonts, stylesheets, org design guidelines, and hosted-page layout rules (call before authoring `flamingo:pages`);",
       "`templates` — org and featured public templates you can pass to `database_manage({ action: 'create', template })`;",
@@ -148,6 +150,7 @@ export const FLAMINGO_COMMANDS = [
       if (section === "usage") {
         assertScopes(auth, "org_inspect", ["billing:read"]);
       } else if (
+        section === "connections" ||
         section === "overview" ||
         section === "theme" ||
         section === "templates" ||
@@ -158,7 +161,7 @@ export const FLAMINGO_COMMANDS = [
     },
     input: z.object({
       section: z
-        .enum(["overview", "theme", "templates", "audit_log", "usage"])
+        .enum(["overview", "connections", "theme", "templates", "audit_log", "usage"])
         .default("overview")
         .describe("Which organization section to read (default 'overview')."),
       databaseId: z.string().min(1).optional().describe("Optional database filter when section='usage'."),
@@ -167,6 +170,8 @@ export const FLAMINGO_COMMANDS = [
     annotations: READ_ONLY,
     run: (backend, auth, input): Promise<unknown> => {
       switch (input.section) {
+        case "connections":
+          return backend.orgConnections(auth);
         case "overview":
           return backend.orgOverview(auth);
         case "theme":
@@ -1414,7 +1419,7 @@ export const FLAMINGO_COMMANDS = [
     description: [
       "Manage outside APIs in `flamingo:apis` (for hosted pages' `site.fetch(url)`) and one-time secret collection links:",
       "`list` (`data:read`) — list installed APIs (secrets shown as `{ $secret: true, hint }`) and OAuth connection status;",
-      "`install` (`db:manage`) — install or replace an outside API (`id`, `api`: `hosts`, `paths`/`methods` allowlists, `auth`: `none` | `headers` with `{ $secret }` | `oauth2` preset/URLs; pass `null` for secrets you don't hold then call `request_secret`; allow non-owners via `allow invoke` in Security Rules);",
+      "`install` (`db:manage`) — install or replace an outside API (`id`, `api`: `hosts`, `paths`/`methods` allowlists, `auth`: `none` | `connection` (name, optional scopes and MCP tools, requires a separate maintainer grant) | `headers` with `{ $secret }` | `oauth2` preset/URLs; pass `null` for secrets you don't hold then call `request_secret`; allow non-owners via `allow invoke` in Security Rules);",
       "`remove` (`db:manage`) — uninstall an outside API by `id`, deleting its secrets and OAuth connections;",
       "`request_secret` (`db:manage`) — mint a one-time 1-hour link where a database owner types a secret into a document `path` + `field` (e.g. `path: 'flamingo:apis/github'`, `field: 'auth.clientSecret'`), never passing the value through you.",
     ].join(" "),
@@ -1479,6 +1484,7 @@ export const FLAMINGO_COMMANDS = [
     input: z.object({
       databaseId,
       url: z.string().url(),
+      api: ConnectionNameSchema.optional().describe("Local binding name, required when a host has multiple bindings."),
       method: z.enum(PAGE_API_METHODS).default("GET"),
       headers: z.record(z.string(), z.string()).optional(),
       body: z.string().optional(),

@@ -66,7 +66,18 @@ export const OAUTH_PRESETS = {
 
 export type OAuthPreset = keyof typeof OAUTH_PRESETS;
 
+/** Portable request for a maintainer-approved org connection. No credentials or grant IDs on disk. */
+export const ConnectionNameSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+export const ConnectionAuthSchema = z.object({
+  type: z.literal("connection"),
+  name: ConnectionNameSchema,
+  scopes: z.array(z.string().regex(/^[^\s,]+$/).max(256)).max(32).default([]),
+  /** Restrict a JSON-RPC endpoint to individual MCP tools. */
+  tools: z.array(z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/)).max(32).default([]),
+}).strict();
+
 export const PageApiAuthSchema = z.discriminatedUnion("type", [
+  ConnectionAuthSchema,
   z.object({ type: z.literal("none") }).strict(),
   z
     .object({
@@ -165,4 +176,6 @@ export interface PageApiStatus {
   connected: boolean | null;
   /** OAuth APIs: URL that starts the sign-in (open it in a popup from a click handler). */
   connectUrl: string | null;
+  /** An org connection was requested but is unavailable to this caller. */
+  needsGrant?: boolean;
 }

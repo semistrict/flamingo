@@ -19,6 +19,7 @@ import type { SecretStore } from "./secret-store.ts";
  */
 
 export const PAGE_API_TABLES_SQL = `
+  CREATE TABLE IF NOT EXISTS _api_generations (alias TEXT PRIMARY KEY, generation TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS _api_connections (
     api_id TEXT NOT NULL,
     principal TEXT NOT NULL,
@@ -72,6 +73,8 @@ export interface ApiTokens {
 
 /** How the Worker should send a request to an installed API. */
 export interface ApiCallPlan {
+  shared?: boolean;
+  tools?: string[];
   apiId: string;
   headers: Record<string, string>;
   query: Record<string, string>;
@@ -183,14 +186,16 @@ export class PageApiStore {
   }
 
   findByHostSync(host: string): InstalledApi | null {
-    return this.listSync().find((a) => a.api.hosts.includes(host)) ?? null;
+    const matches = this.listSync().filter((a) => a.api.hosts.includes(host));
+    if (matches.length > 1) throw new FlamingoError("INVALID_QUERY", "Multiple APIs use this host. Select one with site.apis.open(name).");
+    return matches[0] ?? null;
   }
 
   /** Validate an API document about to be written at `path`: schema, and hosts unclaimed by other APIs. */
   validateSync(path: string, data: Record<string, unknown>): PageApi {
     const api = parsePageApi(data);
     for (const other of this.listSync()) {
-      if (other.path === path) continue;
+      if (other.path === path || (api.auth.type === "connection" && other.api.auth.type === "connection")) continue;
       const clash = api.hosts.find((h) => other.api.hosts.includes(h));
       if (clash) {
         throw new FlamingoError(
@@ -330,8 +335,21 @@ export class PageApiStore {
     this.sql.exec("DELETE FROM _api_connections WHERE api_id = ? AND principal = ?", apiId, principal);
   }
 
+  newGeneration(alias: string) {
+    this.sql.exec("INSERT OR REPLACE INTO _api_generations VALUES (?, ?)", alias, crypto.randomUUID());
+  }
+
+  generation(alias: string) {
+    const read = () => this.sql.exec<{ generation: string }>("SELECT generation FROM _api_generations WHERE alias = ?", alias).toArray()[0];
+    const current = read();
+    if (current) return current.generation;
+    this.newGeneration(alias);
+    return read()!.generation;
+  }
+
   /** Forget every connection of an API (when its document is deleted). */
   deleteApiSync(apiId: string): void {
+    this.sql.exec("DELETE FROM _api_generations WHERE alias = ?", apiId);
     this.sql.exec("DELETE FROM _api_connections WHERE api_id = ?", apiId);
   }
 
@@ -340,6 +358,7 @@ export class PageApiStore {
    * Call it in the same synchronous step that read `installed` (state is snapshotted first).
    */
   async planCall(installed: InstalledApi, auth: AuthContext): Promise<ApiCallStep> {
+    if (installed.api.auth.type === "connection") throw new FlamingoError("FORBIDDEN_SCOPE", "A connection grant is required.");
     if (installed.api.auth.type !== "oauth2") {
       return { kind: "send", apiId: installed.id, ...(await this.staticCredentials(installed)) };
     }

@@ -312,6 +312,8 @@ export interface AuthRoleSimulation {
 }
 
 export interface AuthContext {
+  /** Set by the outside API broker only for a real browser session. */
+  personalSession?: boolean;
   orgId: string;
   principalType: PrincipalType;
   uid: string | null;
@@ -969,6 +971,7 @@ export const AUDIT_ACTIONS = [
   "checkpoint.rollback",
   "pages.publish",
   "pages.delete",
+  "connection.manage",
   "apis.install",
   "apis.remove",
   "bindings.install",

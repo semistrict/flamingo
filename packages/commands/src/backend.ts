@@ -234,12 +234,13 @@ export interface FlamingoBackend {
     },
   ): Promise<unknown>;
   usageReport(auth: AuthContext, input: { databaseId?: string }): Promise<UsageReport>;
+  orgConnections(auth: AuthContext): Promise<{ url: string }>;
   apisList(auth: AuthContext, input: { databaseId: string }): Promise<unknown>;
   apisInstall(auth: AuthContext, input: { databaseId: string; id: string; api: PageApi }): Promise<unknown>;
   apisRemove(auth: AuthContext, input: { databaseId: string; id: string }): Promise<unknown>;
   apisFetch(
     auth: AuthContext,
-    input: { databaseId: string; url: string; method: string; headers?: Record<string, string>; body?: string },
+    input: { databaseId: string; api?: string; url: string; method: string; headers?: Record<string, string>; body?: string },
   ): Promise<unknown>;
   /** Run `code` (`export default async function (env) { ... }`) against the database as the caller. */
   codeExecute(auth: AuthContext, input: { databaseId: string; code: string }): Promise<CodeExecuteResult>;

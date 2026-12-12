@@ -1,0 +1,27 @@
+# Week ahead
+
+Show the signed-in viewer's next seven days using the [Google Calendar MCP server](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server). The page calls [list_events](https://developers.google.com/workspace/calendar/api/v3/reference/mcp/tools_list/list_events) through the named `agenda` capability. It displays dates, times and titles in the browser without writing event data to Flamingo records.
+
+## Deploy the project
+
+Use a CLI built from this checkout, sign in and select your organization. From this directory run
+
+```sh
+flamingo sync . --create
+flamingo org inspect connections
+```
+
+Keep the returned database ID and open the connections URL. The site explains setup until its request is approved. The project contains no credentials. An agent can install it without access to anyone's calendar.
+
+## Register once per organization
+
+1. Follow [Google's Calendar MCP setup](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server) for the Calendar API and MCP service. Create a **Web application** OAuth client for the AI-powered agent. Configure the consent screen and add test users when required. Use the redirect URI shown by Flamingo, such as `https://flamingo.semistrict.com/oauth/apis/callback`.
+2. In **Settings → Organization → Manage API connections**, register `workspace-calendar` for `calendarmcp.googleapis.com`. Select **Google OAuth**. Enter the client ID and secret directly into the form. The maintainer can add another maintainer by Flamingo member ID.
+3. Under **Review a database request**, enter the database ID and local API name `agenda`. Verify the exact path `/mcp/v1`, POST method, `list_events` tool and `calendar.events.readonly` scope. Approve the request.
+4. Open the site and select **Check again**, then **Connect Google Calendar**. Each viewer signs in with their own Google account. Flamingo also requests OpenID and email to identify the selected account. Workspace administrators may need to enable MCP or approve the OAuth application.
+
+The application asks for a seven-day window. The grant permits the tool's other supported arguments too. Treat the database owners as trusted with event details returned by this tool. Review the page and rules before authorizing.
+
+## Try a second database
+
+Sync the example into a second fresh database in the same organization. Approve its request under the same registration. A viewer whose Google authorization is still valid can approve this second database within Flamingo. **Disconnect here** affects just that database. The connection manager can disconnect the account across the organization.

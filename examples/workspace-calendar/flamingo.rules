@@ -1,0 +1,7 @@
+match /flamingo:pages/{page} {
+  allow read: if true;
+}
+
+match /flamingo:apis/agenda {
+  allow invoke: if request.auth != null && request.auth.token.flamingo.org_member == true;
+}

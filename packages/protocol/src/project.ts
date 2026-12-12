@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { OAUTH_PRESETS, PAGE_API_METHODS, RESERVED_PROXY_HEADERS, type OAuthPreset } from "./apis.ts";
+import { ConnectionAuthSchema, OAUTH_PRESETS, PAGE_API_METHODS, RESERVED_PROXY_HEADERS, type OAuthPreset } from "./apis.ts";
 import { BindingNameSchema } from "./code.ts";
 import { SecretValueSchema } from "./secrets.ts";
 import {
@@ -179,6 +179,7 @@ const ProjectCredentialValueSchema = z.union([
 ]);
 
 export const ProjectApiAuthSchema = z.discriminatedUnion("type", [
+  ConnectionAuthSchema,
   z.object({ type: z.literal("none") }).strict(),
   z
     .object({
