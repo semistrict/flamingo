@@ -16,7 +16,10 @@ export type ViewEdit =
   | { action: "set"; text: string; stream?: boolean }
   | { action: "append"; text: string }
   | { action: "finish" | "cancel" };
+export type ViewElement = { ref: string } | { selector: string };
 export type ViewAction =
+  | ({ action: "click" } & ViewElement)
+  | { action: "eval"; expression: string; ref?: string }
   | { action: "snapshot" }
   | { action: "edit"; edit: ViewEdit }
   | { action: "read" }
@@ -26,6 +29,9 @@ export type ViewAction =
 const viewRoute = z.string().max(512).regex(/^\/[!-~]*$/);
 export const ViewStateSchema = z.object({
   route: viewRoute,
+  clicked: z.literal(true).optional(),
+  // The page returns data, never objects or capabilities across the page bridge.
+  valueJson: z.string().max(32768).optional(),
   snapshot: z.string().max(48000).optional(),
   editing: z.string().max(256).nullable().optional(),
   followingEdits: z.boolean().optional(),
@@ -39,12 +45,13 @@ export const ViewStateSchema = z.object({
 
 export type ViewState = z.infer<typeof ViewStateSchema>;
 export type ViewResult = { state: ViewState } | { error: string };
-export interface ViewInfo { name: string; route: string }
+export interface ViewInfo { name: string; route: string; control?: boolean }
 export interface ViewLink extends ViewInfo { url: string; expiresAt: string }
 
 // Private to one page's socket. The request nonce only correlates a reply on that same socket.
 export const ViewClientFrameSchema = z.discriminatedUnion("op", [
-  z.object({ op: z.literal("view_join"), invitation: z.string().uuid(), route: viewRoute }),
+  z.object({ op: z.literal("view_join"), invitation: z.string().uuid(), route: viewRoute, supportsControl: z.boolean().optional() }),
+  z.object({ op: z.literal("view_allow_control") }),
   z.object({ op: z.literal("view_route"), route: viewRoute }),
   z.object({
     op: z.literal("view_reply"), nonce: z.string().uuid(),
@@ -52,5 +59,5 @@ export const ViewClientFrameSchema = z.discriminatedUnion("op", [
   }),
 ]);
 export type ViewServerFrame =
-  | { op: "view_live"; session: string; agent: string; name: string }
+  | { op: "view_live"; session: string; agent: string; name: string; control?: boolean; requestControl?: boolean }
   | { op: "view_action"; nonce: string; request: ViewAction };

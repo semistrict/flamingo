@@ -76,6 +76,12 @@ The database holds the binding on a dedicated hibernatable WebSocket. Reads and 
 
 The tab’s page bridge builds an ARIA tree on demand for `view_snapshot` and holds the element references locally. A reference selects an element only within a connected view. The browser remembers the exact node for a `view_edit` operation, so updates need no selector. Navigation invalidates references and cancels the pending edit. A viewer can disable automatic scrolling. Text previews run entirely inside the sandbox and never publish a page or write database records.
 
+### Page control
+
+Control is a separate, opt-in grant at invitation creation. Database ownership and the additional `data:write` scope are checked both at creation and on every click or evaluation. Older links and ordinary shares never grant control. A control link opened by another principal stays pending until the viewer allows it in the trusted shell. Same-account links connect immediately. The Page control indicator and stop button are outside the sandbox.
+
+The controlled tab uses the same socket and page bridge. A click dispatches a DOM event. JavaScript runs in the hosted page's opaque frame with the same powers as the page's own scripts, including access to inputs and operations available through the site client. Only bounded JSON values cross back. The shell and Worker never evaluate the expression. Stopping sharing prevents further requests but cannot cancel page code already running.
+
 ## Authorization Model (Security Rules)
 
 Every database stores one rules source (top-level `function` and `match` blocks). `DatabaseDO` evaluates it synchronously on every get, list, create, update, delete, query, LiveQuery push, and hosted-site page via the in-house lexer, parser, and tree-walking interpreter in `packages/core/src/rules/` (**zero `eval`/`new Function`, zero third-party expression runtime**). Edit rules in the Inspector's **Security Rules** tab, with `npx @semistrict/flamingo rules push`, or with MCP `rules_manage({ action: "apply" })`.

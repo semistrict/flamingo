@@ -1,3 +1,4 @@
+import { evaluatePageExpression } from "./page-expression.ts";
 import { createAriaTree, sanitizeUrl, truncate } from "./aria-tree.ts";
 
 /**
@@ -449,12 +450,7 @@ function createRuntime(): FlamingoPreviewRuntime {
         arg = target;
       }
       try {
-        // Runs inside the headless Chromium opaque-origin sandbox frame (never in the Worker).
-        const fn = (0, eval)(`(${fnSource})`) as unknown;
-        const result =
-          typeof fn === "function"
-            ? await (ref ? fn(arg) : fn())
-            : await fn;
+        const result = await evaluatePageExpression(fnSource, arg);
         let valueJson: string;
         if (result === undefined) {
           valueJson = "undefined";

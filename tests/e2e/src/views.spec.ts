@@ -16,7 +16,10 @@ test("single-use links connect only the intended tab and isolate views until sto
   });
   const databaseId = await createDatabase(org, "Shared view walkthrough");
   const body = `<!doctype html><html><head><title>Details</title></head><body>
-    <h1>Welcome</h1><div style="height:1700px"></div>
+    <h1>Welcome</h1>
+    <button id="add" onclick="this.textContent=Number(this.textContent)+1">0</button>
+    <button disabled>Disabled</button>
+    <div style="height:1700px"></div>
     <h2 id="costs">Costs</h2><p id="line">Projected annual total</p>
     <div contenteditable="true" id="edit">Private draft</div><div style="height:1500px"></div>
   </body></html>`;
@@ -86,14 +89,39 @@ test("single-use links connect only the intended tab and isolate views until sto
   await second.goto(link.url);
   await expect(second.locator("flamingo-ext-controls")).toHaveCount(0);
   await expect(second.getByText(/already opened/)).toBeVisible();
-  const right = await cli("view", "open", "--route", "/details", "--name", "Right", "--print");
+  const right = await cli("view", "open", "--route", "/details", "--name", "Right", "--control", "--print");
   await second.goto(right.url);
+  // The CLI is acting as an independent agent, the viewer as an org member.
+  const allow = second.getByRole("button", { name: "Allow page control" });
+  await expect(allow).toBeVisible();
+  await expect(cli("view", "eval", "--name", "Right", "1")).rejects.toThrow(/No matching/);
+  await allow.click();
   await expect(second.getByRole("button", { name: "Stop sharing" })).toBeVisible();
   expect(await cli("view", "ls")).toHaveLength(2);
   await expect(cli("view", "read")).rejects.toThrow(/Several views/);
+  await expect(second.getByText("Page control · Budget review · Right")).toBeVisible();
+  const control = (...args: string[]) => cli("view", ...args, "--name", "Right");
+  const tree = (await control("snapshot")).snapshot;
+  const button = /button "0" .*?\[ref=(e\d+)\]/.exec(tree)![1]!;
+  await expect(cli("view", "click", "--name", "Left", "--selector", "#add")).rejects.toThrow(/only allows/);
+  await expect(cli("view", "eval", "--name", "Left", "document.title")).rejects.toThrow(/only allows/);
+  await expect(control("click", "--selector", "button")).rejects.toThrow(/exactly one/);
+  await expect(control("click", "--selector", "button:disabled")).rejects.toThrow(/disabled/);
+  expect(await control("click", "--ref", button)).toMatchObject({ clicked: true });
+  expect((await control("eval", "async el => ({ count: Number(el.textContent), title: document.title })", "--ref", button)).value)
+    .toEqual({ count: 1, title: "Details" });
+  expect((await control("eval", "--expression", "window === window.top")).value).toBe(false);
+  expect((await control("eval", "location.hash")).value).toBe("");
+  await expect(control("eval", "parent.document.title")).rejects.toThrow(/Page eval failed/);
+  await expect(control("eval", "'x'.repeat(32769)")).rejects.toThrow(/smaller value/);
+  await expect(control("eval", "null", "--ref", "e99999999")).rejects.toThrow(/stale/);
+  await control("click", "--selector", "#add");
+  await expect(second.frameLocator("#flamingo-site").locator("#add")).toHaveText("2");
+  await expect(site.locator("#add")).toHaveText("0");
   await other("session", "start");
   expect(await other("view", "ls")).toEqual([]);
   await expect(other("view", "point", "--name", "Left", "--top", "500")).rejects.toThrow(/No matching/);
+  await expect(other("view", "eval", "--name", "Right", "document.title")).rejects.toThrow(/No matching/);
   const pointed = await cli("view", "point", "--name", "Left", "--text", "annual total");
   expect(pointed.top).toBeGreaterThan(500);
   expect(pointed.heading).toBe("Costs");
@@ -165,13 +193,13 @@ test("single-use links connect only the intended tab and isolate views until sto
   await expect(line).toHaveText("Updated total");
   await expect(shimmer).toHaveCount(0);
   await expect.poll(() => site.locator("#line").evaluate(() => CSS.highlights.has("flamingo-view"))).toBe(false);
-  await expect.poll(() => cli("view", "ls")).toEqual([{ name: "Right", route: "/details" }]);
+  await expect.poll(() => cli("view", "ls")).toEqual([{ name: "Right", route: "/details", control: true }]);
   expect((await cli("view", "point", "--selector", "#costs")).heading).toBe("Costs");
   expect((await cli("view", "point", "--top", "250")).top).toBe(250);
   await page.goto(link.url.split("#")[0]);
   await expect(page.frameLocator("#flamingo-site").locator("#costs")).toHaveText("Costs");
   await expect(page.locator("flamingo-shared-view")).toHaveCount(0);
-  expect(await cli("view", "ls")).toEqual([{ name: "Right", route: "/details" }]);
+  expect(await cli("view", "ls")).toEqual([{ name: "Right", route: "/details", control: true }]);
   await cli("session", "end");
   await expect(second.getByText("Page sharing ended")).toBeVisible();
   await second.close();

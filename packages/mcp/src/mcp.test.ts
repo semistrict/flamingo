@@ -73,6 +73,8 @@ describe("@flamingo/mcp", () => {
       "view_ls",
       "view_read",
       "view_snapshot",
+      "view_click",
+      "view_eval",
       "view_edit",
       "view_point",
       "sessions_manage",

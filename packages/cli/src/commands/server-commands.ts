@@ -217,12 +217,13 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
   };
 
   const path = commandPath(command.name);
+  const positional = command.name === "records_watch" ? "collection" : command.name === "view_eval" ? "expression" : undefined;
   return {
     path,
     category: CATEGORY_BY_GROUP[path[0]] ?? "Orgs, Databases & Sessions",
     summary: command.title,
     description: `${command.description}\n\nMCP tool: ${command.name}`,
-    ...(command.name === "records_watch" ? { positionals: [{ name: "collection", optional: true }] } : {}),
+    ...(positional ? { positionals: [{ name: positional, optional: true }] } : {}),
     ...(dispatchField ? { positionals: [{ name: dispatchField.field, optional: true }] } : {}),
     options,
     async run(ctx, args) {
@@ -235,8 +236,8 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
         }
         Object.assign(input, base);
       }
-      if (command.name === "records_watch" && args.positionals[0] !== undefined) {
-        input.collection = args.positionals[0];
+      if (positional && args.positionals[0] !== undefined) {
+        input[positional] = args.positionals[0];
       }
       if (dispatchField && args.positionals[0] !== undefined) {
         input[dispatchField.field] = normalizeEnumPositional(

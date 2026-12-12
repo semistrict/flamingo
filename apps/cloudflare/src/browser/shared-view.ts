@@ -14,6 +14,8 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
   const socket = new WebSocket(realtimeUrl);
   let bridge: RpcStub<PageBridgeRpcApi> | null = null;
   let sharing = false;
+  let control = false;
+  const sharingLabel = () => (control ? "Page control · " : "Sharing with ") + label;
   let following = true;
   let currentRoute = route();
   let label = "";
@@ -83,7 +85,7 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
 
   title.textContent = "Connecting to agent…";
   button("Cancel", () => stop());
-  socket.addEventListener("open", () => socket.send(JSON.stringify({ op: "view_join", invitation, route: openingRoute })));
+  socket.addEventListener("open", () => socket.send(JSON.stringify({ op: "view_join", invitation, route: openingRoute, supportsControl: true })));
   socket.addEventListener("close", (event) => stop(event.reason || "Connection closed. Request a fresh link to share again."));
   function close() { stop(); host.remove(); }
   window.addEventListener("pagehide", close, { once: true });
@@ -92,11 +94,24 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
     const frame = JSON.parse(String(event.data)) as ViewServerFrame | { op: "error"; message: string };
     if (frame.op === "error") return stop(frame.message);
     if (frame.op === "view_live") {
+      if (frame.requestControl) {
+        title.textContent = frame.session + " wants page control";
+        detail.textContent = frame.agent + " can read inputs, click and run JavaScript as you in this page. This can change saved data.";
+        panel.insertBefore(detail, buttons);
+        button("Allow page control", () => {
+          buttons.replaceChildren();
+          socket.send(JSON.stringify({ op: "view_allow_control" }));
+        });
+        return;
+      }
       sharing = true;
       panel.className = "live";
+      control = frame.control === true;
       label = frame.session + " · " + frame.name;
-      title.textContent = "Sharing with " + label;
-      title.title = frame.agent + " can read the page tree and selection, scroll, highlight and preview text edits in this tab.";
+      title.textContent = sharingLabel();
+      title.title = control
+        ? frame.agent + " can click, run JavaScript, read inputs and change data as you in this page."
+        : frame.agent + " can read the page tree and selection, scroll, highlight and preview text edits in this tab.";
       if (route() !== openingRoute) socket.send(JSON.stringify({ op: "view_route", route: route() }));
       detail.remove();
       buttons.replaceChildren();
@@ -110,13 +125,14 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
       follow.setAttribute("aria-label", "Follow edits");
       button("Stop sharing", () => stop());
     } else if (frame.op === "view_action" && sharing) {
+      if (!control && (frame.request.action === "eval" || frame.request.action === "click")) return;
       const current = bridge;
       const result = current
         ? await current.view(frame.request).catch(() => ({ error: "The page changed. Try again." }))
         : { error: "The page is loading. Try again." };
       if (sharing && socket.readyState === WebSocket.OPEN) {
         if (current === bridge && "state" in result) {
-          title.textContent = (result.state.editing ? "Editing preview · " : "Sharing with ") + label;
+          title.textContent = result.state.editing ? "Editing preview · " + label : sharingLabel();
         }
         socket.send(JSON.stringify({ op: "view_reply", nonce: frame.nonce,
           result: bridge === current ? result : { error: "The page changed. Try again." } }));
@@ -130,14 +146,14 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
     routeChanged() {
       if (currentRoute === route()) return;
       currentRoute = route();
-      if (sharing) title.textContent = "Sharing with " + label;
+      if (sharing) title.textContent = sharingLabel();
       void bridge?.clearView().catch(() => {});
       if (sharing && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ op: "view_route", route: currentRoute }));
     },
     connect(page: RpcStub<PageBridgeRpcApi> | null) {
       if (closed) return;
       bridge = page;
-      if (sharing) title.textContent = "Sharing with " + label;
+      if (sharing) title.textContent = sharingLabel();
       void bridge?.followEdits(following).catch(() => {});
     },
   };

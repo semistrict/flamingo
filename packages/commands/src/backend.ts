@@ -2,6 +2,7 @@ import type {
   ActiveRulesBundle,
   AgentSessionInfo,
   ViewEdit,
+  ViewElement,
   ViewLink,
   ViewInfo,
   ViewState,
@@ -169,11 +170,13 @@ export interface FlamingoBackend {
     input: { databaseId: string; operations: BatchOperation[]; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
   ): Promise<{ results: unknown[] }>;
   views(auth: AuthContext, databaseId: string): {
-    open(route: string, name?: string): Promise<ViewLink>;
+    open(route: string, name?: string, control?: boolean): Promise<ViewLink>;
     list(): Promise<ViewInfo[]>;
     current(name?: string): {
       read(): Promise<ViewState>;
       snapshot(): Promise<ViewState>;
+      click(target: ViewElement): Promise<ViewState>;
+      evaluate(expression: string, ref?: string): Promise<ViewState>;
       edit(change: ViewEdit): Promise<ViewState>;
       point(target: ViewTarget): Promise<ViewState>;
     };

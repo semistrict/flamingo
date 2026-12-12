@@ -178,10 +178,10 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       if (!thread || !auth.session) throw new FlamingoError("NOT_FOUND", "Start a session in this thread first.");
       const db = dbStub(auth, databaseId);
       return {
-        open: async (route, name) => {
+        open: async (route, name, control) => {
           const base = "/sites/" + encodeURIComponent(auth.orgId) + "/" + encodeURIComponent(databaseId);
           const url = new URL(base + route, origin);
-          const { invitation, ...view } = await db.inviteView(auth, url.pathname.slice(base.length), name);
+          const { invitation, ...view } = await db.inviteView(auth, url.pathname.slice(base.length), name, control);
           url.hash = "flamingo-view=" + invitation;
           return { ...view, url: url.href };
         },
@@ -189,6 +189,8 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         current: (name) => ({
           read: () => db.directView(auth, name, { action: "read" }),
           snapshot: () => db.directView(auth, name, { action: "snapshot" }),
+          click: (target) => db.directView(auth, name, { ...target, action: "click" }),
+          evaluate: (expression, ref) => db.directView(auth, name, { action: "eval", expression, ref }),
           edit: (edit) => db.directView(auth, name, { action: "edit", edit }),
           point: (target) => db.directView(auth, name, { ...target, action: "point" }),
         }),

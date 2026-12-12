@@ -645,6 +645,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
       this.ctx.storage.sql.exec(SESSION_THREADS_SQL);
       this.ctx.storage.sql.exec(VIEW_SQL);
+      addMissingColumns(this.ctx.storage.sql, [["_view_invitations", "control", "INTEGER NOT NULL DEFAULT 0"]]);
       this.ctx.storage.sql.exec(LOG_TABLES_SQL);
       this.ctx.storage.sql.exec(RECORD_TABLES_SQL);
       this.ctx.storage.sql.exec(CHANGE_LOG_TABLES_SQL);
@@ -2581,8 +2582,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
   }
 
-  private viewingSession(auth: AuthContext) {
-    this.threadAccess(auth);
+  private viewingSession(auth: AuthContext, control = false) {
+    const caller = this.threadAccess(auth);
+    if (control) {
+      if (!hasScope(caller, "data:write")) throw new FlamingoError("FORBIDDEN_SCOPE", "Page control requires data:write.");
+      this.assertOwner(caller, "control a hosted page");
+    }
     if (!hasScope(auth, "data:read")) throw new FlamingoError("FORBIDDEN_SCOPE", "Viewing requires data:read.");
     const session = this.currentSessionSync(auth);
     if (!session || session.agentId !== auth.uid || !this.threads.registered(session.id)) {
@@ -2591,9 +2596,9 @@ export class DatabaseDO extends FlamingoDurableObject {
     return session;
   }
 
-  async inviteView(auth: AuthContext, route: string, name?: string) {
-    const session = this.viewingSession(auth);
-    return this.ctx.storage.transactionSync(() => this.views.invite(session.id, route, name));
+  async inviteView(auth: AuthContext, route: string, name?: string, control = false) {
+    const session = this.viewingSession(auth, control);
+    return this.ctx.storage.transactionSync(() => this.views.invite(session.id, route, name, control));
   }
 
   async listViews(auth: AuthContext) {
@@ -2601,7 +2606,8 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   async directView(auth: AuthContext, name: string | undefined, request: ViewAction) {
-    return this.views.request(this.viewingSession(auth).id, name, request);
+    const control = request.action === "click" || request.action === "eval";
+    return this.views.request(this.viewingSession(auth, control).id, name, request);
   }
 
   async listAgentSessions(auth: AuthContext) {
@@ -7141,9 +7147,9 @@ export class DatabaseDO extends FlamingoDurableObject {
 
     if (attachment.view || String(frame?.op).startsWith("view_")) {
       try {
-        await this.refreshSocketMemberAuth(attachment, this.getMetaOrThrow().databaseId);
+        const viewer = await this.refreshSocketMemberAuth(attachment, this.getMetaOrThrow().databaseId);
         // A parallel message may have completed while the grant was being checked.
-        this.views.receive(ws, ws.deserializeAttachment() as WsAttachment, frame);
+        this.views.receive(ws, ws.deserializeAttachment() as WsAttachment, frame, viewer);
       } catch (err) {
         const flg = toFlamingoError(err);
         this.sendWsFrame(ws, { op: "error", code: flg.code, message: flg.message, hint: flg.hint });

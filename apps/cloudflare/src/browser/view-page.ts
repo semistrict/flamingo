@@ -1,5 +1,6 @@
 import type { ViewAction, ViewResult, ViewState } from "@flamingo/protocol";
 import { createAriaTree } from "./aria-tree.ts";
+import { controlPage } from "./view-control.ts";
 import { viewEditor } from "./view-edit.ts";
 
 const privateFields = "input,textarea,select,option,[contenteditable],flamingo-page-bridge";
@@ -57,7 +58,11 @@ export function pageView(shadow: ShadowRoot, findText: (quote: string) => Range 
       tree.clear();
     },
     follow: editor.follow,
-    perform(request: ViewAction, route: string): ViewResult {
+    async perform(request: ViewAction, route: string): Promise<ViewResult> {
+      if (request.action === "click" || request.action === "eval") {
+        clearPoint();
+        return controlPage(request, tree.resolveRef, () => state(route));
+      }
       if (request.action === "read") return { state: state(route) };
       if (request.action === "snapshot") {
         const { yaml } = tree.snapshot();

@@ -7,7 +7,7 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(58);
+    expect(names).toHaveLength(60);
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
       expect(command.name).toMatch(/^[a-z]+_[a-z_]+$/);
@@ -27,6 +27,23 @@ describe("@flamingo/commands", () => {
       expect(result).toEqual({ ...session, pageAuthoring: { guide: expect.stringContaining("org inspect theme") } });
       expect(reads).toBe(scopes.includes("org:read") ? 1 : 0);
     }
+  });
+
+  it("requires write permission for control and a single click target", async () => {
+    const auth = testAuth(["sessions:write", "data:read"]);
+    const click = commandNamed("view_click");
+    const evaluate = commandNamed("view_eval");
+    const base = { databaseId: "db" };
+    expect(isCommandPermitted(auth, click)).toBe(false);
+    expect(isCommandPermitted(auth, evaluate)).toBe(false);
+    await expect(runCommand(commandNamed("view_open"), stubBackend({}), auth, { ...base, control: true }))
+      .rejects.toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    expect(click.input.safeParse(base).success).toBe(false);
+    expect(click.input.safeParse({ ...base, ref: "e1", selector: "#send" }).success).toBe(false);
+    expect(click.input.safeParse({ ...base, ref: "e1" }).success).toBe(true);
+    expect(click.input.safeParse({ ...base, selector: "#send" }).success).toBe(true);
+    expect(evaluate.input.safeParse({ ...base, expression: " " }).success).toBe(false);
+    expect(evaluate.input.safeParse({ ...base, expression: "x".repeat(16385) }).success).toBe(false);
   });
 
   it("accepts a target only when starting an edit and requires explicit text for updates", () => {
