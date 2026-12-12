@@ -1,9 +1,8 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer, type AddressInfo, type Socket as NetSocket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { utf8Bytes } from "@flamingo/core";
 import {
@@ -32,6 +31,66 @@ function runCmd(
   });
 }
 
+function netSocketToWebStreams(sock: NetSocket): {
+  readable: ReadableStream<Uint8Array>;
+  writable: WritableStream<Uint8Array>;
+} {
+  const readable = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let closed = false;
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // ignore if already canceled/closed
+        }
+      };
+      sock.on("data", (chunk: Buffer) => {
+        if (closed) return;
+        try {
+          controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+        } catch {
+          closed = true;
+        }
+      });
+      sock.on("end", finish);
+      sock.on("close", finish);
+      sock.on("error", () => finish());
+    },
+    cancel() {
+      sock.destroy();
+    },
+  });
+
+  const writable = new WritableStream<Uint8Array>({
+    write(chunk) {
+      return new Promise<void>((resolve, reject) => {
+        if (sock.destroyed) {
+          resolve();
+          return;
+        }
+        sock.write(chunk, (err) => (err ? reject(err) : resolve()));
+      });
+    },
+    close() {
+      return new Promise<void>((resolve) => {
+        if (sock.destroyed) {
+          resolve();
+          return;
+        }
+        sock.end(() => resolve());
+      });
+    },
+    abort() {
+      sock.destroy();
+    },
+  });
+
+  return { readable, writable };
+}
+
 async function withSshTestServer(
   options: {
     secret?: string;
@@ -49,8 +108,7 @@ async function withSshTestServer(
   let liveFiles = new Map<string, VirtualFile>((options.initialFiles ?? []).map((f) => [f.path, f]));
 
   const server = createServer((sock) => {
-    const readable = Readable.toWeb(sock) as unknown as ReadableStream<Uint8Array>;
-    const writable = Writable.toWeb(sock) as unknown as WritableStream<Uint8Array>;
+    const { readable, writable } = netSocketToWebStreams(sock);
 
     void serveSshConnection(
       { readable, writable },
