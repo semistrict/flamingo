@@ -1,4 +1,4 @@
-import { handleConnectionManager, describeRequest } from "./connections.ts";
+import { handleConnectionManager, describeRequest, memberLabel } from "./connections.ts";
 import { htmlPage } from "../html-page.ts";
 import { accountOwner, sharedApi } from "../dos/shared-api.ts";
 import { denied } from "../dos/connections.ts";
@@ -325,15 +325,18 @@ async function startConnect(
       const ticket = await sealJson(env, "api-consent", { nonce, uid: auth.uid, binding: api.binding });
       const meta = await env.ORG_DO.getByName(doNames.org(scope.orgId)).getDatabaseMeta(scope.databaseId);
       const provider = api.kind === "google" ? "Google" : "GitHub";
+      const maintainers = await Promise.all(api.maintainers.map(id => memberLabel(env, id)));
       const label = status.label ? escapeHtml(status.label) : "your " + provider + " account";
-      return htmlPage({ title: "Approve account access", body: `<h1>Allow ${escapeHtml(meta?.name ?? scope.databaseId)} to use ${label}?</h1>
+      return htmlPage({ title: "Approve account access", body: `<main style="overflow-wrap:anywhere">
+        <strong style="color:#e5487f">Flamingo · Account access</strong>
+        <h1>Allow ${escapeHtml(meta?.name ?? "this site")} to use ${label}?</h1>
         ${describeRequest(consumer)}
-        <p>${provider} application <code>${escapeHtml(start.clientId)}</code> · Maintained by ${escapeHtml(api.maintainers.join(", "))}</p>
+        <p>${provider} application maintained by ${escapeHtml(maintainers.filter(Boolean).join(", ") || "an organization member")}</p>
         ${api.kind === "google" ? "<p>Google also provides your account identity and email for account matching.</p>" : ""}
         <p>${status.reusable ? "Your existing authorization covers this request." : "Continue to " + provider + " to verify your account and permissions."}</p>
         <form method="post"><input type="hidden" name="ticket" value="${escapeHtml(ticket)}">
         <button name="decision" value="${status.reusable ? "approve" : "authorize"}">${status.reusable ? "Allow access" : "Continue to " + provider}</button>
-        <button name="decision" value="cancel">Cancel</button></form>` });
+        <button name="decision" value="cancel" style="background:transparent;color:inherit;border:1px solid #8886">Cancel</button></form></main>` });
     }
     if (request.headers.get("Origin") !== url.origin) denied();
     const form = await request.formData();

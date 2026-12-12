@@ -107,10 +107,24 @@ export class ConnectionStore {
       const { connection } = this.read(name)!;
       const manages = connection.maintainers.includes(uid);
       if (!manages && !auth.member?.roles.includes("admin")) return [];
-      const grants = this.storage.sql.exec<{ db: string; alias: string; grant_key: string; automated: number; policy: string }>(
-        "SELECT db, alias, grant_key, automated, policy FROM _connection_grants WHERE name = ?", name,
+      const grants = this.storage.sql.exec<{ db: string; alias: string; generation: string; grant_key: string; automated: number; policy: string }>(
+        "SELECT db, alias, generation, grant_key, automated, policy FROM _connection_grants WHERE name = ?", name,
       ).toArray();
       return [{ ...connection, manages, grants }];
+    });
+  }
+
+  // Only report availability for declarations the caller can already see.
+  pending(consumers: Consumer[]) {
+    return consumers.flatMap((consumer) => {
+      const spec = consumer.api.auth;
+      if (spec.type !== "connection") return [];
+      const grant = this.storage.sql.exec<{ policy: string }>(
+        "SELECT policy FROM _connection_grants WHERE name = ? AND db = ? AND alias = ? AND generation = ?",
+        spec.name, consumer.db, consumer.alias, consumer.generation,
+      ).toArray()[0];
+      if (grant?.policy === JSON.stringify(consumer.api)) return [];
+      return [{ ...consumer, name: spec.name, scopes: spec.scopes, tools: spec.tools, registered: !!this.read(spec.name) }];
     });
   }
 

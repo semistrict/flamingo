@@ -478,7 +478,7 @@ function resolveMcpScopesFromBouncerClaims(
  * The `tnt_` prefix dates from when organizations were called tenants; it stays because the
  * id names the org's stored data, so a new prefix would start every organization over empty.
  */
-async function deriveUserId(issuer: string, bouncerSub: string): Promise<string> {
+export async function deriveUserId(issuer: string, bouncerSub: string): Promise<string> {
   return `usr_${(await sha256Hex(`${issuer}|${bouncerSub}`)).slice(0, 24)}`;
 }
 

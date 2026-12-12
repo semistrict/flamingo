@@ -83,7 +83,7 @@ async function check() {
   const connected = ready && status.connected;
   el("setup").hidden = !!connected;
   el("refresh").hidden = el("disconnect").hidden = !connected;
-  el("check").hidden = ready;
+  el("settings").hidden = el("check").hidden = ready;
   el("connect").hidden = !ready;
   el("more").hidden = true;
   el("message").textContent = "";
@@ -91,8 +91,7 @@ async function check() {
   if (connected) return load();
   el("instructions").textContent = ready
     ? "Approve read-only access to show events from your primary Google Calendar."
-    : "A maintainer needs to approve the workspace-calendar connection for the agenda API in " +
-      site.info.databaseId + ". Open Settings → Organization → API connections, then review this database request.";
+    : "A maintainer needs to approve read-only access to Google Calendar in Settings. Once approved, you can connect your own account.";
 }
 
 async function run(task) {
@@ -111,6 +110,7 @@ async function run(task) {
 }
 
 showWeek();
+el("settings").onclick = () => run(() => site.open("/settings?tab=connections"));
 el("connect").onclick = () => run(async () => { await agenda.connect(); await check(); });
 el("disconnect").onclick = () => run(async () => { await agenda.disconnect(); await check(); });
 el("more").onclick = () => run(() => load(nextPage));

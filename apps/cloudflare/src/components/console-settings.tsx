@@ -13,6 +13,7 @@ import {
   LogOut,
   Mail,
   Palette,
+  Plug,
   Plus,
   Puzzle,
   ScrollText,
@@ -34,6 +35,7 @@ import type {
   ConsoleOverview,
   PublicSessionUser,
 } from "@/server/console-fns.ts";
+import { ConnectionsPanel } from "./connections-panel";
 import { ConsoleHeader } from "@/components/console-header";
 import { CopyButton } from "@/components/copy-button";
 import { CopyableId } from "@/components/copyable-id";
@@ -76,6 +78,7 @@ import { formatApiError } from "@/lib/api-error.ts";
 export type SettingsTab =
   | "connect"
   | "organization"
+  | "connections"
   | "appearance"
   | "extensions"
   | "agents"
@@ -90,6 +93,7 @@ export const SETTINGS_TABS: ReadonlyArray<{
 }> = [
   { id: "connect", label: "Connect & MCP", icon: Terminal },
   { id: "organization", label: "Organization", icon: Building2 },
+  { id: "connections", label: "Connections", icon: Plug },
   { id: "appearance", label: "Appearance", icon: Palette },
   { id: "extensions", label: "Extensions", icon: Puzzle },
   { id: "agents", label: "Agents", icon: Bot },
@@ -642,6 +646,9 @@ export function ConsoleSettings({
 
           {/* Active Section */}
           <div className="min-w-0 space-y-5">
+            {activeTab === "connections" && (
+              <ConnectionsPanel key={session.orgId + session.userId} session={session} origin={origin} />
+            )}
             {/* CONNECT & MCP */}
             {activeTab === "connect" && (
               <>
@@ -724,7 +731,7 @@ npx @semistrict/flamingo skill`}
                     <CardDescription>Manage shared service keys, OAuth applications and access to your provider accounts.</CardDescription>
                   </CardHeader>
                   <CardContent>
-                    <Button variant="outline" render={<a href={`/v1/orgs/${encodeURIComponent(initialOverview.orgId)}/connections`} />}>
+                    <Button variant="outline" onClick={() => selectTab("connections")}>
                       Manage API connections
                     </Button>
                   </CardContent>

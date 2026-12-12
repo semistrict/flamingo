@@ -46,7 +46,7 @@ function SettingsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-center gap-2">
-            <Button render={<a href="/auth/login?return_to=%2Fsettings" />}>
+            <Button render={<a href={tab === "connections" ? "/auth/login?return_to=%2Fsettings%3Ftab%3Dconnections" : "/auth/login?return_to=%2Fsettings"} />}>
               Sign in with Bouncer
             </Button>
             <Button variant="outline" render={<Link to="/" />}>

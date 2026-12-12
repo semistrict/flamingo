@@ -5745,6 +5745,14 @@ export class DatabaseDO extends FlamingoDurableObject {
     return principal;
   }
 
+  async connectionRequests(auth: AuthContext, maintained: string[]): Promise<Consumer[]> {
+    this.assertOrg(auth);
+    const owner = isDatabaseOwner(this.hydrateAuth(auth));
+    return this.pageApis.listSync()
+      .filter(({ api }) => api.auth.type === "connection" && (owner || maintained.includes(api.auth.name)))
+      .map((installed) => this.consumer(installed));
+  }
+
   /** Internal grant review sees only a credential-free declaration. */
   async connectionRequest(alias: string, orgId: string): Promise<Consumer> {
     if (this.getMetaOrThrow().orgId !== orgId) denied();

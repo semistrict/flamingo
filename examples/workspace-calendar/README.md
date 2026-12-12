@@ -11,13 +11,13 @@ flamingo sync . --create
 flamingo org inspect connections
 ```
 
-Keep the returned database ID and open the connections URL. The site explains setup until its request is approved. The project contains no credentials. An agent can install it without access to anyone's calendar.
+Open the connections URL or select **Open Connections** on the site. The site explains setup until its request is approved. The project contains no credentials. An agent can install it without access to anyone's calendar.
 
 ## Register once per organization
 
-1. Follow [Google's Calendar MCP setup](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server) for the Calendar API and MCP service. Create a **Web application** OAuth client for the AI-powered agent. Configure the consent screen and add test users when required. Use the redirect URI shown by Flamingo, such as `https://flamingo.semistrict.com/oauth/apis/callback`.
-2. In **Settings → Organization → Manage API connections**, register `workspace-calendar` for `calendarmcp.googleapis.com`. Select **Google OAuth**. Enter the client ID and secret directly into the form. The maintainer can add another maintainer by Flamingo member ID.
-3. Under **Review a database request**, enter the database ID and local API name `agenda`. Verify the exact path `/mcp/v1`, POST method, `list_events` tool and `calendar.events.readonly` scope. Approve the request.
+1. Open **Settings → Connections** and find your database under **Database requests**. Select **Set up Google Calendar**. The example supplies the connection name and API host.
+2. Follow [Google’s Calendar MCP setup](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server) to enable the Calendar API and MCP service. Create a **Web application** OAuth client for the AI-powered agent. Configure the consent screen and add test users when required. Copy the redirect URI from Flamingo. Enter the client ID and secret directly in Settings, then select **Create and review access**.
+3. Verify the exact path `/mcp/v1`, POST method, `list_events` tool and `calendar.events.readonly` scope. Choose **Approve access**. If the registration already exists, its maintainer can skip setup and choose **Review access**. Use **Maintainers** to add another member by name.
 4. Open the site and select **Check again**, then **Connect Google Calendar**. Each viewer signs in with their own Google account. Flamingo also requests OpenID and email to identify the selected account. Workspace administrators may need to enable MCP or approve the OAuth application.
 
 The application asks for a seven-day window. The grant permits the tool's other supported arguments too. Treat the database owners as trusted with event details returned by this tool. Review the page and rules before authorizing.

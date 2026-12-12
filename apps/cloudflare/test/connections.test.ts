@@ -1,3 +1,4 @@
+import type { ConnectionsDashboard } from "../src/sites/connections.ts";
 import { SELF } from "cloudflare:test";
 import { expect, it } from "vitest";
 import { doNames, type AuthContext } from "@flamingo/protocol";
@@ -22,22 +23,30 @@ async function signIn(sub: string) {
   const manage = (fields: Record<string, string>) => SELF.fetch(base + "/connections", {
     headers, method: "POST", body: new URLSearchParams({ uid, ...fields }), redirect: "manual",
   });
+  const dashboard = async () => {
+    const response = await SELF.fetch(base + "/connections", { headers: { ...headers, Accept: "application/json" } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+    return response.json<ConnectionsDashboard>();
+  };
   async function createDatabase(name: string) {
     const { id } = await org.createDatabase({ name, ownerId: uid });
     const db = env.DATABASE_DO.getByName(doNames.database(orgId, id));
     const api = base + "/dbs/" + id + "/apis";
     const grant = async (name: string, alias: string, automated = false) => {
-      const review = await SELF.fetch(base + "/connections?db=" + id + "&alias=" + alias, { headers });
-      const html = await review.text();
-      expect(review.status, html).toBe(200);
-      const generation = /name="generation" value="([^"]+)"/.exec(html)![1]!;
-      const revision = /name="revision" value="([^"]+)"/.exec(html)![1]!;
-      const res = await manage({ name, action: "grant", alias, generation, db: id, revision, automated: automated ? "yes" : "" });
-      expect(res.status, await res.text()).toBe(303);
+      const { requests, connections } = await dashboard();
+      const { generation } = requests.find(r => r.alias === alias && r.db === id)!;
+      const { revision } = connections.find(c => c.name === name)!;
+      const body = new FormData();
+      for (const [key, value] of Object.entries({ uid, name, action: "grant", alias, generation, db: id, revision, automated: automated ? "yes" : "" })) {
+        body.set(key, value);
+      }
+      const res = await SELF.fetch(base + "/connections", { method: "POST", headers: { ...headers, Accept: "application/json" }, body });
+      expect(await res.json()).toEqual({ ok: true });
     };
     return { db, api, grant };
   }
-  return { headers, org, uid, auth, base, manage, createDatabase };
+  return { headers, org, uid, auth, base, manage, dashboard, createDatabase };
 }
 
 it("keeps service keys under named maintainers and pins grants to a single installation", async () => {
@@ -50,8 +59,15 @@ it("keeps service keys under named maintainers and pins grants to a single insta
     const host = "reports.example.com";
     const spec = { hosts: [host], paths: ["/reports"], methods: ["GET"], auth: { type: "connection", name: "finance" } };
     await db.createRecord(alice.auth, "flamingo:apis", spec, { id: "reports" });
+    const legacy = await SELF.fetch(alice.base + "/connections", { headers: alice.headers, redirect: "manual" });
+    expect(legacy.headers.get("Location")).toBe(APP_ORIGIN + "/settings?tab=connections");
+    expect((await alice.dashboard()).requests).toMatchObject([{ name: "finance", title: "dashboard", registered: false }]);
+    expect((await owner.dashboard()).requests).toEqual([]);
     const created = await owner.manage({ action: "create", name: "finance", host, kind: "header", field: "Authorization", secret: "Bearer first" });
     expect(created.status, await created.text()).toBe(303);
+    expect((await owner.dashboard()).requests).toMatchObject([{ name: "finance", title: "dashboard", registered: true }]);
+    expect((await alice.dashboard()).connections).toEqual([]);
+    expect(JSON.stringify(await owner.dashboard())).not.toContain("Bearer first");
     const current = async () => (await owner.org.listConnections(owner.auth))[0]!;
     const plan = async (auth: AuthContext = { ...alice.auth, personalSession: true }, api?: string) =>
       db.planApiCall(auth, { host, path: "/reports", method: "GET", ...(api ? { api } : {}) });
@@ -60,6 +76,8 @@ it("keeps service keys under named maintainers and pins grants to a single insta
     expect((await alice.manage({ action: "rotate", name: "finance", revision, secret: "other" })).status).toBe(403);
     expect((await owner.manage({ action: "maintainers", name: "finance", revision, members: owner.uid + "," + alice.uid })).status).toBe(303);
     await grant("finance", "reports");
+    expect((await owner.dashboard()).requests).toEqual([]);
+    expect((await owner.dashboard()).connections[0]?.grants).toMatchObject([{ title: "dashboard", current: true }]);
     expect((await plan()).headers.Authorization).toBe("Bearer first");
     await expect(plan({ ...alice.auth, bindingId: "SERVER" })).rejects.toThrow("FORBIDDEN_SCOPE");
     expect((await alice.manage({ action: "rotate", name: "finance", revision: (await current()).revision, secret: "Bearer second" })).status).toBe(303);
@@ -77,6 +95,8 @@ it("keeps service keys under named maintainers and pins grants to a single insta
     await db.deleteRecord(alice.auth, "flamingo:apis/reports");
     await db.createRecord(alice.auth, "flamingo:apis", spec, { id: "reports" });
     await expect(plan(undefined, "reports")).rejects.toThrow("FORBIDDEN_SCOPE");
+    expect((await owner.dashboard()).requests.map(r => r.alias)).toContain("reports");
+    expect((await owner.dashboard()).connections[0]?.grants[0]?.current).toBe(false);
   } finally { restore(); }
 });
 

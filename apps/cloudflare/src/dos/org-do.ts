@@ -1,4 +1,4 @@
-import { ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
+import { personalUser, ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
 import type { AuthContext } from "@flamingo/protocol";
 import {
   AuditLogQuerySchema,
@@ -424,6 +424,11 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async listConnections(auth: AuthContext) { return this.directory(auth).list(auth); }
+
+  async pendingConnections(auth: AuthContext, consumers: Consumer[]) {
+    personalUser(auth);
+    return this.directory(auth).pending(consumers);
+  }
 
   async changeConnection(auth: AuthContext, name: string, revision: string, change: Change) {
     if (change.action === "maintainers") {

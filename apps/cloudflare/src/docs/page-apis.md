@@ -14,9 +14,9 @@ const repos = await res.json();
 
 For an endpoint that needs no credential, use `auth: { "type": "none" }`. A public provider such as USGS needs no connection, maintainer or sign-in with the provider. The site still requires normal Flamingo access and the database's `allow invoke` rules.
 
-For service keys and personal Google or GitHub OAuth, use **Settings → Organization → Manage API connections**. The CLI command `flamingo org inspect connections` and MCP `org_inspect({ section: "connections" })` return the signed-in manager URL. Give the link to the person who will supply the credential.
+For service keys and personal Google or GitHub OAuth, use **Settings → Connections**. The CLI command `flamingo org inspect connections` and MCP `org_inspect({ section: "connections" })` return the signed-in manager URL. Give the link to the person who will supply the credential.
 
-1. **A maintainer registers the credential.** Choose a unique connection name and one exact API hostname. For a service key, select Header or Query and enter the field name and full value. For OAuth, select Google or GitHub and enter the client ID and client secret. Register the displayed callback URL with the provider. Use the manager to add or remove maintainers by Flamingo user ID. Each can approve grants, replace the secret and change maintainers. The form shows your own ID.
+1. **A maintainer registers the credential.** Choose a unique connection name and one exact API hostname. For a service key, select Header or Query and enter the field name and full value. For OAuth, select Google or GitHub and enter the client ID and client secret. Register the displayed callback URL with the provider. Use **Maintainers** to search for members by name. Each can approve grants, replace the secret and change maintainers. You can also start from a pending database request. Flamingo fills in the connection name and host for you.
 2. **A database owner declares the request.** Use a project manifest or `apis_manage` to install the local API. For example, this project fragment requests a read-only Calendar MCP tool.
 
 ```json
@@ -37,7 +37,7 @@ For service keys and personal Google or GitHub OAuth, use **Settings → Organiz
 }
 ```
 
-3. **A maintainer reviews the request** in the manager using the database ID and local API name (`agenda`). Check the database, exact paths, methods, scopes and tools. Each grant applies only to this installation. Changing or reinstalling a declaration requires fresh approval. A copy needs its own grant. Rolling back a database clears its organization connection grants.
+3. **A maintainer reviews the request** under **Database requests** by choosing **Review access** next to the database name. Database owners see requests for their own databases. Maintainers see requests for connections they manage. Check the database, exact paths, methods, scopes and tools. Each grant applies only to this installation. Changing or reinstalling a declaration requires fresh approval. A copy needs its own grant. Rolling back a database clears its organization connection grants.
 4. **Each OAuth viewer approves the database.** A second database needs separate approval. If the same registration already has a usable authorization covering the requested scopes, the viewer can approve locally. Additional scopes require a provider trip. Each member can connect one provider account per registration. Google sign-in includes OpenID and email for account matching.
 
 ```ts
