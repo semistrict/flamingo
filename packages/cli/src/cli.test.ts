@@ -6,7 +6,7 @@ import { InMemoryTransport, UnauthorizedError } from "@modelcontextprotocol/clie
 import { FLAMINGO_COMMANDS, type FlamingoBackend } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
-import { FlamingoError, type BatchOperation, type LogEntry, type QueryResponse } from "@flamingo/protocol";
+import { FlamingoError, resolveOrgTheme, type BatchOperation, type LogEntry, type QueryResponse } from "@flamingo/protocol";
 import { CLI_COMMANDS, GLOBAL_OPTIONS, collectSiteFiles, pageIdForRoute, runCli } from "./index.ts";
 import { commandPath, OVERRIDDEN_COMMANDS } from "./commands/server-commands.ts";
 
@@ -44,6 +44,14 @@ describe("flamingo CLI: server commands", () => {
     expect(new Set(paths).size).toBe(paths.length);
     for (const command of CLI_COMMANDS) {
       for (const option of Object.keys(command.options ?? {})) expect(Object.keys(GLOBAL_OPTIONS)).not.toContain(option);
+    }
+  });
+
+  it("surfaces theme guidance before authoring pages through CLI workflows and direct writes", async () => {
+    for (const path of [[], ["init"], ["sync"], ["pages"], ["pages", "push"], ["records", "mutate"]]) {
+      const help = await flamingo([...path, "--help"]);
+      expect(help.stdout).toContain("org inspect theme");
+      expect(help.stdout).toContain("var(--card)");
     }
   });
 
@@ -188,6 +196,10 @@ describe("flamingo CLI: server commands", () => {
     const targets: Array<string | undefined> = [];
     const info = { id: "ses_a", name: "Invoices", status: "active" as const, agent: "Builder", createdAt: "", updatedAt: "" };
     const backend = stubBackend({
+      orgThemeGet: async () => resolveOrgTheme({
+        theme: { appearance: "dark", guidelines: "Use compact typography." },
+        updatedBy: null, updatedAt: "", version: 1,
+      }),
       thread: () => ({
         start: async (name) => ({ ...info, name: name! }),
         status: async () => info,
@@ -220,7 +232,11 @@ describe("flamingo CLI: server commands", () => {
       expect(code, out.join("\n")).toBe(0);
       return JSON.parse(out[0]!);
     };
-    expect(await run(["session", "start", "--name", "Invoices"])).toEqual(info);
+    expect(await run(["session", "start", "--name", "Invoices"])).toEqual({
+      ...info, pageAuthoring: {
+        guide: expect.stringContaining("org inspect theme"), appearance: "dark", guidelines: "Use compact typography.",
+      },
+    });
     const poll = ["poll", "tasks", "--where", '{"status":{"$eq":"pending"}}', "--after-seq", "7", "--timeout-ms", "0"];
     expect(await run(poll)).toMatchObject({ lastSeq: 7 });
     await run(poll, { FLAMINGO_SESSION: "override" });

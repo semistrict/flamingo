@@ -239,6 +239,11 @@ const STYLE = `
     color: var(--muted-foreground, #8b90ad);
     white-space: nowrap;
   }
+  @media (max-width: 720px) {
+    .brand-text, .avatars, .label { display: none; }
+    .right { gap: 6px; }
+    .presence-btn { padding: 8px; }
+  }
   @media (max-width: 520px) {
     .bar {
       padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
@@ -247,17 +252,12 @@ const STYLE = `
     .brand {
       padding: 4px 6px;
     }
-    .brand-text {
-      display: none;
-    }
-    .db-pill {
-      max-width: 150px;
-      padding: 4px 8px;
-    }
-    .presence-btn {
-      gap: 6px;
-      padding: 4px 8px;
-    }
+    .db-pill { max-width: 150px; padding: 4px 6px; }
+    .theme-btn, .member-btn { padding: 4px 6px; }
+    .left { flex: 1; container-type: inline-size; }
+  }
+  @container (max-width: 94px) {
+    .sep, .db-pill { display: none; }
   }
 `;
 
@@ -316,6 +316,7 @@ export function mountChrome(opts: {
   const brand = el("a", "brand");
   brand.href = "/";
   brand.title = "Back to Flamingo Console";
+  brand.setAttribute("aria-label", brand.title);
   brand.append(el("span", "brand-icon", "🦩"), el("span", "brand-text", "Flamingo"));
   const dbPill = el("a", "db-pill", opts.databaseName);
   dbPill.href = `/databases/${encodeURIComponent(opts.databaseId)}`;
@@ -359,11 +360,13 @@ export function mountChrome(opts: {
   }
   const presenceBtn = el("button", "presence-btn");
   presenceBtn.type = "button";
+  presenceBtn.setAttribute("aria-labelledby", "presence-label");
   presenceBtn.setAttribute("aria-haspopup", "true");
   presenceBtn.setAttribute("aria-expanded", "false");
   const dot = el("span", "dot connecting");
   const avatarsEl = el("span", "avatars");
   const labelEl = el("span", "label", "Presence…");
+  labelEl.id = "presence-label";
   presenceBtn.append(dot, avatarsEl, labelEl);
   const popover = el("div", "popover");
   right.append(

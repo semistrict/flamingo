@@ -237,6 +237,11 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
       input: { name: "Board", folderId: "fld_123" },
     });
 
+    expect(JSON.parse(c1.out.join("\n")).pageAuthoring).toMatchObject({
+      appearance: "system", guidelines: "Use Macaw semantic tokens.", guide: expect.stringContaining("org inspect theme"),
+    });
+    calls.length = 0;
+
     // `--html @file` reads the file contents and `--full-page false` passes false instead of failing with Usage
     const htmlFile = join(tmp, "preview.html");
     await writeFile(htmlFile, "<h1>From File</h1>");
@@ -247,7 +252,7 @@ describe("Hotbed Batch 2 CLI fixes (#16582, #16583, #16584, #16585, #16586)", ()
     );
     expect(c2.err).toEqual([]);
     expect(code2).toBe(0);
-    expect(calls[1]).toMatchObject({
+    expect(calls[0]).toMatchObject({
       tool: "pagesPreview",
       input: { databaseId: "db_1", html: "<h1>From File</h1>", fullPage: false },
     });

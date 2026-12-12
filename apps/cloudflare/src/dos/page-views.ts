@@ -14,8 +14,7 @@ export const VIEW_SQL = `
 
 interface Binding extends ViewInfo {
   sessionId: string;
-  expires: number;
-  live: boolean;
+  live: true; // Older sockets may still have an unaccepted invitation.
 }
 export interface ViewAttachment { view?: Binding }
 type Pending = { socket: WebSocket; resolve(state: ViewState): void; reject(error: Error): void };
@@ -31,13 +30,13 @@ export class PageViews {
   private sockets(sessionId: string) {
     return this.ctx.getWebSockets().flatMap((socket) => {
       const view = (socket.deserializeAttachment() as ViewAttachment | null)?.view;
-      return socket.readyState === 1 && view?.sessionId === sessionId && (view.live || view.expires > Date.now())
+      return socket.readyState === 1 && view?.sessionId === sessionId && view.live
         ? [{ socket, view }] : [];
     });
   }
 
   list(sessionId: string): ViewInfo[] {
-    return this.sockets(sessionId).filter(({ view }) => view.live).map(({ view }) => ({
+    return this.sockets(sessionId).map(({ view }) => ({
       name: view.name, route: view.route,
     }));
   }
@@ -62,34 +61,28 @@ export class PageViews {
     const frame = parseInput(ViewClientFrameSchema, raw, "view");
     const sql = this.ctx.storage.sql;
     if (frame.op === "view_join" && !attachment.view) {
-      const offer = sql.exec<{ sessionId: string; name: string; route: string; expires: number; session: string; agent: string }>(
-        `SELECT i.session_id AS sessionId, i.name, i.route, i.expires, t.name AS session, t.agent
+      const grant = sql.exec<{ sessionId: string; name: string; route: string; session: string; agent: string }>(
+        `SELECT i.session_id AS sessionId, i.name, i.route, t.name AS session, t.agent
          FROM _view_invitations i JOIN _session_threads t ON t.session_id = i.session_id
          WHERE i.ticket = ? AND i.expires > ? AND t.thread_key IS NOT NULL`, frame.invitation, Date.now(),
       ).toArray()[0];
-      if (!offer) throw new FlamingoError("NOT_FOUND", "This link has expired or was already opened. Request a new view.");
-      const { session, agent, ...binding } = offer;
+      if (!grant) throw new FlamingoError("NOT_FOUND", "This link has expired or was already opened. Request a new view.");
+      if (grant.route !== frame.route) throw new FlamingoError("INVALID_QUERY", "Open the original view link on its intended page.");
+      const { session, agent, ...binding } = grant;
       sql.exec("DELETE FROM _view_invitations WHERE ticket = ?", frame.invitation);
-      attachment.view = { ...binding, live: false };
+      attachment.view = { ...binding, live: true };
       socket.serializeAttachment(attachment);
-      send(socket, { op: "view_offer", agent, session, name: offer.name });
+      send(socket, { op: "view_live", agent, session, name: binding.name });
       return;
     }
     const view = attachment.view;
-    if (!view || (!view.live && view.expires <= Date.now())) throw new FlamingoError("NOT_FOUND", "This view has expired.");
-    if (frame.op === "view_accept" && !view.live) {
-      view.live = true;
-      view.route = frame.route;
-      socket.serializeAttachment(attachment);
-      send(socket, { op: "view_live" });
-      return;
-    }
-    if (frame.op === "view_route" && view.live) {
+    if (!view?.live) throw new FlamingoError("NOT_FOUND", "This view has expired.");
+    if (frame.op === "view_route") {
       view.route = frame.route;
       socket.serializeAttachment(attachment);
       return;
     }
-    if (frame.op !== "view_reply" || !view.live) return;
+    if (frame.op !== "view_reply") return;
     const pending = this.pending.get(frame.nonce);
     if (pending?.socket !== socket) return;
     if ("error" in frame.result) pending.reject(new FlamingoError("INVALID_QUERY", frame.result.error));
@@ -97,8 +90,8 @@ export class PageViews {
   }
 
   async request(sessionId: string, name: string | undefined, request: ViewAction): Promise<ViewState> {
-    const matches = this.sockets(sessionId).filter(({ view }) => view.live && (name === undefined || view.name === name));
-    if (!matches.length) throw new FlamingoError("NOT_FOUND", "No matching shared view. Open a view and choose Share in the browser.");
+    const matches = this.sockets(sessionId).filter(({ view }) => name === undefined || view.name === name);
+    if (!matches.length) throw new FlamingoError("NOT_FOUND", "No matching shared view. Open a fresh view link in the browser.");
     if (matches.length !== 1) throw new FlamingoError("INVALID_QUERY", "Several views are open. Choose a name from view ls.");
     const { socket } = matches[0]!;
     const nonce = crypto.randomUUID();

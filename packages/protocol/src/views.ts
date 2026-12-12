@@ -31,8 +31,7 @@ export interface ViewLink extends ViewInfo { url: string; expiresAt: string }
 
 // Private to one page's socket. The request nonce only correlates a reply on that same socket.
 export const ViewClientFrameSchema = z.discriminatedUnion("op", [
-  z.object({ op: z.literal("view_join"), invitation: z.string().uuid() }),
-  z.object({ op: z.literal("view_accept"), route: viewRoute }),
+  z.object({ op: z.literal("view_join"), invitation: z.string().uuid(), route: viewRoute }),
   z.object({ op: z.literal("view_route"), route: viewRoute }),
   z.object({
     op: z.literal("view_reply"), nonce: z.string().uuid(),
@@ -40,6 +39,5 @@ export const ViewClientFrameSchema = z.discriminatedUnion("op", [
   }),
 ]);
 export type ViewServerFrame =
-  | { op: "view_offer"; session: string; agent: string; name: string }
-  | { op: "view_live" }
+  | { op: "view_live"; session: string; agent: string; name: string }
   | { op: "view_action"; nonce: string; request: ViewAction };

@@ -70,7 +70,7 @@ Database operations use the active session for attribution and Security Rules. W
 
 ### Page viewing sessions
 
-Each `view_open` in a registered thread creates a single-use invitation scoped to its database and agent session. The shell consumes the URL fragment before framing the page. A signed-in database member can accept or decline the invitation. Until accepted the tab is absent from `view_ls` and cannot be read or directed. Multiple tabs under one login remain independent. The optional view name selects among the current session’s shared tabs.
+Each `view_open` in a registered thread creates a single-use link scoped to its database, opening route and agent session. Keep the link private. Opening it within five minutes with normal site access immediately connects that tab. The shell strips the fragment before framing the page and redeems it on the tab’s socket. The sharing indicator identifies the session and offers **Stop sharing**. Multiple tabs under one login remain independent. The optional view name selects among the current session’s shared tabs.
 
 The database holds the binding on a dedicated hibernatable WebSocket. Reads and pointing actions go to that socket, and replies are correlated on it. The browser samples scroll position and document selection on demand. No selection or scroll history is written to records, presence broadcasts or the change log. The page bridge answers only the trusted shell. Closing the socket or ending the session ends access.
 

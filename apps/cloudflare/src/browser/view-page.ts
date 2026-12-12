@@ -69,8 +69,8 @@ export function pageView(findText: (quote: string) => Range | null) {
           CSS.highlights.set("flamingo-view", new Highlight(range));
         } else {
           animation = el.animate([
-            { outline: "3px solid #ee7e19", outlineOffset: "5px" },
-            { outline: "3px solid #ee7e19", outlineOffset: "5px", offset: 0.85 },
+            { outline: "3px solid var(--warning, #ee7e19)", outlineOffset: "5px" },
+            { outline: "3px solid var(--warning, #ee7e19)", outlineOffset: "5px", offset: 0.85 },
             { outline: "3px solid transparent", outlineOffset: "5px" },
           ], 8000);
         }

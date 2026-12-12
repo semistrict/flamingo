@@ -121,7 +121,9 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     const started = await Promise.all([call("session_start", { name: "Invoices" }), call("session_start", { name: "Invoices" })]);
     expect(started[0]).toMatchObject({ name: "Invoices", status: "active" });
     expect(started[1]).toEqual(started[0]);
-    expect(await call("session_status")).toEqual(started[0]);
+    const { pageAuthoring, ...session } = started[0] as { pageAuthoring: unknown; id: string };
+    expect(pageAuthoring).toMatchObject({ appearance: "system", guide: expect.stringContaining("org inspect theme") });
+    expect(await call("session_status")).toEqual(session);
     expect(await call("session_status", {}, ctx.ownerKey, "thread-b")).toBeNull();
     expect(await call("session_status", {}, ctx.endUserKey)).toBeNull();
     expect(await call("session_ls", {}, ctx.endUserKey)).toEqual([]);
@@ -129,10 +131,10 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     expect(await call("session_status", { databaseId: other.id })).toBeNull();
     await call("records_mutate", { operations: [{ op: "create", collection: "tasks", data: { by: { $identity: true } } }] });
     expect(await call("records_query", { collection: "tasks" })).toMatchObject({
-      records: [{ sessionId: (started[0] as { id: string }).id }],
+      records: [{ sessionId: session.id }],
     });
-    expect(await call("session_ls")).toEqual([started[0]]);
-    const id = (started[0] as { id: string }).id;
+    expect(await call("session_ls")).toEqual([session]);
+    const { id } = session;
     const denied = await SELF.fetch("https://flamingo.test/v1/commands/sessions_manage", {
       method: "POST",
       headers: { Authorization: "Bearer " + ctx.endUserKey, "Content-Type": "application/json" },
@@ -2060,7 +2062,8 @@ match /channels/{channelId}/threads/{threadId} {
       expect(result.isError, text).not.toBe(true);
       return JSON.parse(result.content[0].text);
     };
-    const registration = await asThread("session_start", { name: "Plan" });
+    const { pageAuthoring, ...registration } = await asThread("session_start", { name: "Plan" });
+    expect(pageAuthoring.guide).toContain("org inspect theme");
     expect(registration).toMatchObject({ name: "Plan", status: "active" });
     expect(await asThread("session_status")).toEqual(registration);
     expect(await asThread("records_watch", { collection: "tasks", timeoutMs: 0 })).toMatchObject({ events: [] });

@@ -179,9 +179,9 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       const db = dbStub(auth, databaseId);
       return {
         open: async (route, name) => {
-          const { invitation, ...view } = await db.inviteView(auth, route, name);
           const base = "/sites/" + encodeURIComponent(auth.orgId) + "/" + encodeURIComponent(databaseId);
           const url = new URL(base + route, origin);
+          const { invitation, ...view } = await db.inviteView(auth, url.pathname.slice(base.length), name);
           url.hash = "flamingo-view=" + invitation;
           return { ...view, url: url.href };
         },

@@ -325,7 +325,7 @@ interface ShellBridgeCallbackApi {
     const highlightCss = document.createElement("style");
     highlightCss.setAttribute("data-flamingo-page-bridge", "1");
     highlightCss.textContent = `
-      ::highlight(flamingo-view) { background: #ffdb75; color: #271a0e; }
+      ::highlight(flamingo-view) { background-color: var(--warning, #ffdb75); color: var(--warning-foreground, #271a0e); }
       ::highlight(flamingo-ext-hl) { background-color: color-mix(in oklch, var(--warning, #fbbf24) 26%, transparent); color: inherit; }
       ::highlight(flamingo-ext-hl-active) { background-color: color-mix(in oklch, var(--primary, #f472b6) 34%, transparent); color: inherit; }
       ::highlight(flamingo-ext-hl-draft) { background-color: color-mix(in oklch, var(--info, #38bdf8) 28%, transparent); color: inherit; }

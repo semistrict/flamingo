@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client";
-import { THREAD_HEADER, FlamingoError } from "@flamingo/protocol";
+import { THREAD_HEADER, FlamingoError, SITE_AUTHORING_HINT } from "@flamingo/protocol";
 import { configDir, CredentialStore } from "./auth/credential-store.ts";
 import { resolveBearerToken, resolveCredential } from "./auth/credentials.ts";
 import { openBrowser } from "./auth/login.ts";
@@ -158,7 +158,9 @@ function overviewHelp(): string {
   for (const category of CATEGORY_ORDER) {
     const cmds = grouped.get(category);
     if (!cmds || cmds.length === 0) continue;
-    sections.push("", `${category}:`, ...commandRows(cmds));
+    sections.push("", `${category}:`);
+    if (category === "Hosted Sites (flamingo:pages)") sections.push("  " + SITE_AUTHORING_HINT);
+    sections.push(...commandRows(cmds));
   }
 
   sections.push(
@@ -181,6 +183,7 @@ function overviewHelp(): string {
 function groupHelp(group: string, commands: readonly CliCommand[]): string {
   return [
     `Commands in 'npx @semistrict/flamingo ${group}':`,
+    ...(group === "pages" ? [SITE_AUTHORING_HINT, ""] : []),
     ...commandRows(commands),
     "",
     "Run 'npx @semistrict/flamingo <command> --help' for a command's options.",

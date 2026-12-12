@@ -15,27 +15,24 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
   let bridge: RpcStub<PageBridgeRpcApi> | null = null;
   let sharing = false;
   let closed = false;
-  let label = "";
+  const openingRoute = location.pathname.slice(siteBase.length) || "/";
   const host = document.createElement("flamingo-shared-view");
   const shadow = host.attachShadow({ mode: "open" });
   const style = document.createElement("style");
   style.textContent = `
     :host { position:fixed; z-index:2147483646; bottom:16px; left:50%; transform:translateX(-50%);
       width:max-content; max-width:calc(100vw - 24px); font:13px/1.5 var(--font-sans, system-ui, sans-serif); }
-    section { color:#fafafa; background:#202124; padding:16px; box-shadow:0 5px 30px #0003;
-      border:1px solid #ffffff25; border-radius:14px; max-width:360px; overflow-wrap:anywhere; }
+    section { color:var(--popover-foreground, #fafafa); background:var(--popover, #202124); padding:16px; box-shadow:0 5px 30px #0003;
+      border:1px solid var(--border, #ffffff25); border-radius:var(--radius, 14px); max-width:360px; overflow-wrap:anywhere; }
     strong { font-weight:600; display:block; font-size:14px; }
-    p { margin:6px 0 14px; color:#d1d3d8; }
+    p { margin:6px 0 14px; color:var(--muted-foreground, #d1d3d8); }
     footer { display:flex; gap:8px; justify-content:flex-end; }
     button { cursor:pointer; white-space:nowrap; font:inherit; font-weight:600; padding:6px 13px; border-radius:8px;
-      background:#ffffff16; color:inherit; border:none; }
-    button:hover { background:#ffffff29; }
-    button.primary { background:#ffcedd; color:#391022; }
-    button.primary:hover { background:#ffe1eb; }
-    button:focus-visible { outline:2px solid white; outline-offset:2px; }
-    button:disabled { opacity:0.55; cursor:wait; }
+      background:var(--secondary, #ffffff16); color:var(--secondary-foreground, inherit); border:none; }
+    button:hover { background:var(--accent, #ffffff29); color:var(--accent-foreground, inherit); }
+    button:focus-visible { outline:2px solid var(--ring, white); outline-offset:2px; }
     section.live { display:flex; align-items:center; gap:10px; padding:6px 6px 6px 14px; max-width:520px; }
-    section.live::before { content:""; background:#ff91b5; border-radius:50%; width:8px; height:8px; flex:none; }
+    section.live::before { content:""; background:var(--primary, #ff91b5); border-radius:50%; width:8px; height:8px; flex:none; }
     section.live strong { font-size:12px; font-weight:500; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
   `;
   const panel = document.createElement("section");
@@ -54,7 +51,6 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
     btn.textContent = text;
     btn.onclick = fn;
     buttons.append(btn);
-    return btn;
   }
 
   function stop(message?: string) {
@@ -68,14 +64,16 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
     if (!message) return host.remove();
     panel.className = "";
     title.textContent = "Page sharing ended";
+    title.removeAttribute("title");
     detail.textContent = message;
+    panel.insertBefore(detail, buttons);
     buttons.replaceChildren();
     button("Dismiss", () => host.remove());
   }
 
   title.textContent = "Connecting to agent…";
   button("Cancel", () => stop());
-  socket.addEventListener("open", () => socket.send(JSON.stringify({ op: "view_join", invitation })));
+  socket.addEventListener("open", () => socket.send(JSON.stringify({ op: "view_join", invitation, route: openingRoute })));
   socket.addEventListener("close", (event) => stop(event.reason || "Connection closed. Request a fresh link to share again."));
   function close() { stop(); host.remove(); }
   window.addEventListener("pagehide", close, { once: true });
@@ -83,21 +81,12 @@ export function shareView(realtimeUrl: string, invitation: string, siteBase: str
     if (closed) return;
     const frame = JSON.parse(String(event.data)) as ViewServerFrame | { op: "error"; message: string };
     if (frame.op === "error") return stop(frame.message);
-    if (frame.op === "view_offer") {
-      label = frame.session + " · " + frame.name;
-      title.textContent = "Share this tab with " + frame.session + "?";
-      detail.textContent = frame.agent + " can read this page’s route, scroll position, nearest heading and selected text, and scroll or highlight parts of this page. Only share with an agent you trust.";
-      buttons.replaceChildren();
-      button("Decline", () => stop());
-      const share = button("Share this tab", () => {
-        share.disabled = true;
-        socket.send(JSON.stringify({ op: "view_accept", route: route() }));
-      });
-      share.className = "primary";
-    } else if (frame.op === "view_live") {
+    if (frame.op === "view_live") {
       sharing = true;
       panel.className = "live";
-      title.textContent = "Sharing with " + label;
+      title.textContent = "Sharing with " + frame.session + " · " + frame.name;
+      title.title = frame.agent + " can read the route, scroll position, heading and selection, scroll and highlight this tab.";
+      if (route() !== openingRoute) socket.send(JSON.stringify({ op: "view_route", route: route() }));
       detail.remove();
       buttons.replaceChildren();
       button("Stop sharing", () => stop());

@@ -129,6 +129,9 @@ export const FLAMINGO_DEFAULT_FONTS = {
 
 export const FLAMINGO_DEFAULT_RADIUS = "0.625rem";
 
+export const SITE_AUTHORING_HINT =
+  "Before writing hosted pages, run `flamingo org inspect theme` or call `org_inspect({ section: 'theme' })`. Follow the org guidelines, inherit the page background, text and fonts, keep outer wrappers transparent, and use the injected CSS variables such as var(--card), var(--foreground) and var(--primary).";
+
 /** Concise guide surfaced to agents via MCP instructions, docs, and `org_inspect({ section: 'theme' })`. */
 export const SITE_THEME_GUIDE = [
   "Hosted pages (`flamingo:pages`) automatically receive Flamingo's (or the org's) theme CSS variables on `:root`, any org stylesheets/customCss, and a base sheet setting page background, text, font, and focus ring.",

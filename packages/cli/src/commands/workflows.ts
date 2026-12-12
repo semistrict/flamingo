@@ -6,6 +6,7 @@ import { text } from "node:stream/consumers";
 import { packTarGz, parseRules, printRules, sha256Hex, type TarEntry } from "@flamingo/core";
 import {
   AssetTextEditSchema,
+  SITE_AUTHORING_HINT,
   ExtensionManifestSchema,
   FlamingoError,
   LOG_LEVELS,
@@ -353,7 +354,7 @@ const initCommand: CliCommand = {
   category: "Project Sync (flamingo.jsonc)",
   summary: "Scaffold a new Flamingo database project directory (flamingo.jsonc + rules + pages/)",
   description:
-    "Creates a portable, Git-friendly Flamingo database project directory with flamingo.jsonc (JSONC manifest), flamingo.rules, and starter pages/. Sync it to a live database with `npx @semistrict/flamingo sync` or `npx @semistrict/flamingo sync --create`.",
+    SITE_AUTHORING_HINT + "\n\nCreates a portable, Git-friendly Flamingo database project directory with flamingo.jsonc (JSONC manifest), flamingo.rules, and starter pages/. Sync it to a live database with `npx @semistrict/flamingo sync` or `npx @semistrict/flamingo sync --create`.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     name: { type: "string", valueName: "name", description: "Database name in flamingo.jsonc (default: directory name)" },
@@ -369,7 +370,7 @@ const initCommand: CliCommand = {
       withPages: options["no-pages"] !== true,
       force: options.force === true,
     });
-    printJson(ctx.io, result);
+    printJson(ctx.io, options["no-pages"] ? result : { ...result, pageAuthoring: { guide: SITE_AUTHORING_HINT } });
   },
 };
 
@@ -378,7 +379,7 @@ const syncCommand: CliCommand = {
   category: "Project Sync (flamingo.jsonc)",
   summary: "Sync a flamingo.jsonc project directory (rules, indexes, extensions, APIs, pages) to a live DB",
   description:
-    "Reads flamingo.jsonc (plus flamingo.rules, pages/, apis/*.jsonc, the bindings' modules) in <dir> (default '.'), validates with rules_plan, captures an automatic safety checkpoint before mutating (unless --no-checkpoint), and applies only changed sections. Pass --create to create a brand-new database and bind .flamingo.json.",
+    SITE_AUTHORING_HINT + "\n\nReads flamingo.jsonc (plus flamingo.rules, pages/, apis/*.jsonc, the bindings' modules) in <dir> (default '.'), validates with rules_plan, captures an automatic safety checkpoint before mutating (unless --no-checkpoint), and applies only changed sections. Pass --create to create a brand-new database and bind .flamingo.json.",
   positionals: [{ name: "dir", optional: true }],
   options: {
     "dry-run": { type: "boolean", description: "Validate and show planned changes without writing" },
@@ -708,7 +709,7 @@ const pagesPushCommand: CliCommand = {
   category: "Hosted Sites (flamingo:pages)",
   summary: "Publish a local directory as the database's live site (flamingo:pages)",
   description:
-    "Walks <dir>, skips unchanged files (unless --force), uploads binaries and >64 KiB text files as $assets concurrently, and applies atomic batches. Pass --watch to auto-republish on file edits.",
+    SITE_AUTHORING_HINT + "\n\nWalks <dir>, skips unchanged files (unless --force), uploads binaries and >64 KiB text files as $assets concurrently, and applies atomic batches. Pass --watch to auto-republish on file edits.",
   positionals: [{ name: "dir" }],
   options: {
     spa: { type: "boolean", description: "Serve /index.html for unknown routes" },

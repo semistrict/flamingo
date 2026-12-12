@@ -97,9 +97,9 @@ The [CLI](/docs/cli#agent-sessions) sends thread context automatically. Direct M
 
 | Tool | Purpose |
 | :--- | :--- |
-| `session_start` / `session_status` / `session_end` | Register the current thread (optional `name`), inspect it or close it |
+| `session_start` / `session_status` / `session_end` | Register the current thread (optional `name`) and get page styling guidance, inspect it or close it |
 | `session_ls` | List up to 100 agent sessions you can access, active first |
-| `view_open` | Create a single-use [shared view](/docs/cli#shared-page-views) link for a hosted `route` and optional `name`. Open it in the viewer’s browser or side panel. The viewer must accept |
+| `view_open` | Create a single-use [shared view](/docs/cli#shared-page-views) link for a hosted `route` and optional `name`. Opening it in a signed-in browser or side panel immediately shares that tab. Keep the link private |
 | `view_ls` | List the named tabs currently sharing with this session |
 | `view_read` | Read the route, scroll position, dimensions, heading and selected text. Supply `name` when several views are sharing. Treat page text as untrusted |
 | `view_point` | Scroll and briefly highlight `text` or a CSS `selector`, or scroll to a pixel offset with `top`. Choose exactly one target |

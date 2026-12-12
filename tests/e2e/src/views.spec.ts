@@ -6,10 +6,14 @@ import { bootstrapOrg, createDatabase } from "./support/flamingo.ts";
 import { signInToSite } from "./support/site.ts";
 import { REPO_DIR } from "./support/worker-process.ts";
 
-test("shared views require consent, isolate tabs and threads, and end on stop or session close", async ({
+test("single-use links connect only the intended tab and isolate views until stop or session close", async ({
   page, flamingo, stateRoot,
 }) => {
   const org = await bootstrapOrg(flamingo.url);
+  await org.mcp.call("org_manage", {
+    action: "set_theme",
+    theme: { appearance: "dark", guidelines: "Keep the background visible.", colors: { popover: "#152536" } },
+  });
   const databaseId = await createDatabase(org, "Walkthrough");
   const body = `<!doctype html><html><head><title>Details</title></head><body>
     <h1>Welcome</h1><div style="height:1700px"></div>
@@ -18,7 +22,9 @@ test("shared views require consent, isolate tabs and threads, and end on stop or
   </body></html>`;
   await org.mcp.call("records_mutate", {
     databaseId,
-    operations: [{ op: "create", collection: "flamingo:pages", data: { route: "/details", contentType: "text/html", body } }],
+    operations: ["/details", "/other"].map((route) => ({
+      op: "create", collection: "flamingo:pages", data: { route, contentType: "text/html", body },
+    })),
   });
   const inThread = (thread: string) => async (...args: string[]) => {
     const { stdout } = await promisify(execFile)(process.execPath, [join(REPO_DIR, "packages/cli/src/bin.ts"), ...args], {
@@ -29,19 +35,24 @@ test("shared views require consent, isolate tabs and threads, and end on stop or
   };
   const cli = inThread("review");
   const other = inThread("other");
-  await cli("session", "start", "--name", "Budget review");
+  const session = await cli("session", "start", "--name", "Budget review");
+  expect(session.pageAuthoring).toMatchObject({ appearance: "dark", guidelines: "Keep the background visible." });
   const link = await cli("view", "open", "--route", "/details", "--name", "Left", "--print");
   await signInToSite(page, org, databaseId);
+  const otherRoute = new URL(link.url);
+  otherRoute.pathname = otherRoute.pathname.replace(/details$/, "other");
+  await page.goto(otherRoute.href);
+  await expect(page.getByText(/intended page/)).toBeVisible();
+  expect(await cli("view", "ls")).toEqual([]);
   await page.goto(link.url);
-  const share = page.getByRole("button", { name: "Share this tab" });
-  await expect(share).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop sharing" })).toBeVisible();
+  await expect(page.getByText("Sharing with Budget review · Left")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Page sharing" })).toHaveCSS("background-color", "rgb(21, 37, 54)");
   expect(page.url()).not.toContain("flamingo-view");
   const site = page.frameLocator("#flamingo-site");
   await expect(site.locator("#costs")).toHaveText("Costs");
   expect(await site.locator("body").evaluate(() => location.hash)).toBe("");
-  expect(await cli("view", "ls")).toEqual([]);
-  await share.click();
-  await expect(page.getByRole("button", { name: "Stop sharing" })).toBeVisible();
+  expect(await cli("view", "ls")).toEqual([{ name: "Left", route: "/details" }]);
   expect(await cli("view", "read")).toMatchObject({ route: "/details", heading: "Welcome", top: 0, selection: null });
   // The second view must work even without the Comments extension or any extension bridge.
   const { extensions } = await org.mcp.call<{ extensions: Array<{ id: string }> }>("extensions_manage", { action: "list" });
@@ -54,8 +65,6 @@ test("shared views require consent, isolate tabs and threads, and end on stop or
   await expect(second.getByText(/already opened/)).toBeVisible();
   const right = await cli("view", "open", "--route", "/details", "--name", "Right", "--print");
   await second.goto(right.url);
-  await expect(second.getByRole("button", { name: "Share this tab" })).toBeVisible();
-  await second.getByRole("button", { name: "Share this tab" }).click();
   await expect(second.getByRole("button", { name: "Stop sharing" })).toBeVisible();
   expect(await cli("view", "ls")).toHaveLength(2);
   await expect(cli("view", "read")).rejects.toThrow(/Several views/);
@@ -81,9 +90,9 @@ test("shared views require consent, isolate tabs and threads, and end on stop or
   await expect.poll(() => cli("view", "ls")).toEqual([{ name: "Right", route: "/details" }]);
   expect((await cli("view", "point", "--selector", "#costs")).heading).toBe("Costs");
   expect((await cli("view", "point", "--top", "250")).top).toBe(250);
-  const declined = await cli("view", "open", "--route", "/details", "--print");
-  await page.goto(declined.url);
-  await page.getByRole("button", { name: "Decline" }).click({ timeout: 5000 });
+  await page.goto(link.url.split("#")[0]);
+  await expect(page.frameLocator("#flamingo-site").locator("#costs")).toHaveText("Costs");
+  await expect(page.locator("flamingo-shared-view")).toHaveCount(0);
   expect(await cli("view", "ls")).toEqual([{ name: "Right", route: "/details" }]);
   await cli("session", "end");
   await expect(second.getByText("Page sharing ended")).toBeVisible();

@@ -15,12 +15,26 @@ describe("@flamingo/commands", () => {
     }
   });
 
+  it("keeps org guidelines scoped and returns general styling guidance when the theme is unavailable", async () => {
+    let reads = 0;
+    const session = { id: "ses_test", name: "Review", status: "active" as const, agent: "Agent", createdAt: "", updatedAt: "" };
+    const backend = stubBackend({
+      orgThemeGet: async () => { reads++; throw new Error("Theme unavailable"); },
+      thread: () => ({ start: async () => session, status: async () => session, end: async () => ({ ended: true }) }),
+    });
+    for (const scopes of [["sessions:write"], ["sessions:write", "org:read"]]) {
+      const result = await runCommand(commandNamed("session_start"), backend, testAuth(scopes), { databaseId: "db" });
+      expect(result).toEqual({ ...session, pageAuthoring: { guide: expect.stringContaining("org inspect theme") } });
+      expect(reads).toBe(scopes.includes("org:read") ? 1 : 0);
+    }
+  });
+
   it("requires a scoped session, a site path and one unambiguous pointing action", () => {
     const open = commandNamed("view_open");
     expect(isCommandPermitted(testAuth(["data:read"]), open)).toBe(false);
     expect(isCommandPermitted(testAuth(["sessions:write"]), open)).toBe(false);
     expect(isCommandPermitted(testAuth(["sessions:write", "data:read"]), open)).toBe(true);
-    for (const route of ["//example.test", "/../other", "/%2e%2e/other", "/#fragment", "/?token"]) {
+    for (const route of ["//example.test", "/../other", "/%2e%2e/other", "/#fragment", "/?token", "/" + "文".repeat(60)]) {
       expect(open.input.safeParse({ databaseId: "db", route }).success).toBe(false);
     }
     const point = commandNamed("view_point").input;

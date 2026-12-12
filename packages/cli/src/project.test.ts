@@ -7,6 +7,7 @@ import { lintPageHtml, sha256Hex } from "@flamingo/core";
 import {
   FlamingoError,
   parseJsonc,
+  resolveOrgTheme,
   RESERVED_PAGES_COLLECTION,
   type ActiveRulesBundle,
   type DatabaseTemplateInfo,
@@ -139,6 +140,7 @@ function makeMockBackend() {
   };
 
   const backend: Partial<FlamingoBackend> = {
+    orgThemeGet: async () => resolveOrgTheme(null),
     orgOverview: async () => ({
       orgId: "tnt_proj",
       name: "Project Org",

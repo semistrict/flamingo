@@ -1,6 +1,9 @@
 import { z } from "zod";
 import {
   DOC_SLUGS,
+  SITE_AUTHORING_HINT,
+  hasScope,
+  type AuthContext,
   ViewNameSchema,
   ViewPointSchema,
   AssetTextEditSchema,
@@ -29,7 +32,17 @@ import {
   CodeSourceSchema,
   VectorSearchSchema,
 } from "@flamingo/protocol";
+import type { FlamingoBackend } from "./backend.ts";
 import { assertScopes, defineCommand } from "./command.ts";
+
+// Optional guidance must never turn a successful creation or registration into a failed command.
+async function pageAuthoring(backend: FlamingoBackend, auth: AuthContext) {
+  const theme = hasScope(auth, "org:read") ? await backend.orgThemeGet(auth).catch(() => null) : null;
+  return {
+    guide: SITE_AUTHORING_HINT,
+    ...(theme && { appearance: theme.appearance, guidelines: theme.guidelines }),
+  };
+}
 
 const databaseId = z.string().min(1);
 const browserSessionId = z
@@ -399,14 +412,16 @@ export const FLAMINGO_COMMANDS = [
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     run: async (backend, auth, input): Promise<unknown> => {
       switch (input.action) {
-        case "create":
-          return backend.databaseCreate(auth, {
+        case "create": {
+          const database = await backend.databaseCreate(auth, {
             ...(input.name !== undefined ? { name: input.name } : {}),
             ...(input.id !== undefined ? { id: input.id } : {}),
             ...(typeof input.template === "string" ? { template: input.template } : {}),
             ...(typeof input.folderId === "string" && input.folderId.trim() ? { folderId: input.folderId } : {}),
             ...(input.extensions !== undefined ? { extensions: input.extensions } : {}),
           });
+          return { ...database, pageAuthoring: await pageAuthoring(backend, auth) };
+        }
         case "clone":
           return backend.databaseClone(auth, {
             databaseId: input.databaseId!,
@@ -645,7 +660,7 @@ export const FLAMINGO_COMMANDS = [
     name: "records_mutate",
     title: "Mutate Records",
     description:
-      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref and idempotencyKey. For editing hosted pages (flamingo:pages) or multiple project files when you have shell access, prefer `project_sync` (download → edit locally with native file/grep/replace tools → rsync back) instead of inline records_mutate calls.",
+      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref and idempotencyKey. For editing hosted pages (flamingo:pages) or multiple project files when you have shell access, prefer `project_sync` (download → edit locally with native file/grep/replace tools → rsync back) instead of inline records_mutate calls. " + SITE_AUTHORING_HINT,
     requiredScopes: ["data:write"],
     input: z.object({
       databaseId,
@@ -741,6 +756,7 @@ export const FLAMINGO_COMMANDS = [
       "Upload files or partially edit text assets (`assets:write`; `edit` also requires `data:write`):",
       "`action: 'upload'` — upload `<1 MiB` artifacts inline via `contentText` (UTF-8 text) or `contentBase64` in one step, or pass `sizeBytes` (up to 5 GiB) to mint a 2-phase upload intent (PUT to `uploadUrl` with `uploadHeaders`, or PUT each part and POST `multipart.complete.url`);",
       "`action: 'edit'` — atomically apply 1..100 exact find/replace `edits` to a text `$asset` field on a record (`path`, `field` default `'asset'`, optional `ifVersion`, `ignoreHtmlErrors`).",
+      SITE_AUTHORING_HINT,
       "For multi-file edits, recursive search, or local builds when you have shell access, prefer `project_sync` (download → edit locally → rsync back).",
     ].join(" "),
     requiredScopes: ["assets:write"],
@@ -1616,7 +1632,10 @@ export const FLAMINGO_COMMANDS = [
     requiredScopes: ["sessions:write"],
     input: z.object({ databaseId, name: z.string().trim().min(1).max(160).optional() }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    run: (backend, auth, input) => backend.thread(auth, input.databaseId).start(input.name),
+    run: async (backend, auth, input) => {
+      const session = await backend.thread(auth, input.databaseId).start(input.name);
+      return { ...session, pageAuthoring: await pageAuthoring(backend, auth) };
+    },
   }),
   defineCommand({
     name: "session_status",
@@ -1649,7 +1668,7 @@ export const FLAMINGO_COMMANDS = [
   defineCommand({
     name: "view_open",
     title: "Open a hosted page for shared viewing",
-    description: "Return a single-use link for a signed-in viewer to share scroll position and selected text with this agent session. The link expires in five minutes.",
+    description: "Opening this single-use link in a signed-in browser immediately shares that tab with this agent session, including scroll position and selected text. Keep the link private. It expires in five minutes.",
     requiredScopes: ["sessions:write", "data:read"],
     input: z.object({
       databaseId,
@@ -1657,9 +1676,9 @@ export const FLAMINGO_COMMANDS = [
       route: z.string().max(300).regex(/^\/(?!\/)/).refine((route) => {
         try {
           const url = new URL("https://site.invalid/base" + route);
-          return url.pathname.startsWith("/base/") && !/[?#\\]/.test(route);
+          return url.pathname.startsWith("/base/") && url.pathname.slice("/base".length).length <= 512 && !/[?#\\]/.test(route);
         } catch { return false; }
-      }, "Use a site path without a query or fragment.").default("/"),
+      }, "Use a site path of at most 512 encoded characters without a query or fragment.").default("/"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     run: (backend, auth, { databaseId, route, name }) => backend.views(auth, databaseId).open(route, name),
@@ -1667,7 +1686,7 @@ export const FLAMINGO_COMMANDS = [
   defineCommand({
     name: "view_ls",
     title: "List views sharing with this agent session",
-    description: "List each connected tab or panel by name. Only views whose viewer accepted sharing appear.",
+    description: "List each connected tab or panel by name and current route.",
     requiredScopes: ["sessions:write", "data:read"],
     input: z.object({ databaseId }),
     annotations: READ_ONLY,
@@ -1718,6 +1737,7 @@ export const FLAMINGO_COMMANDS = [
     title: "Get rsync / scp Sync Commands",
     description: [
       "Preferred download → edit → sync workflow for editing a database's pages, Security Rules, bindings, APIs, and manifest when you have shell access (no Flamingo CLI install required): mints a short-lived encrypted SSH2 token and returns ready-to-run `rsync` and `scp -r` commands (`rsyncPull`, `rsyncPush`, `rsyncDryRun`, `rsyncPushPrune`, `scpPull`, `scpPush`).",
+      SITE_AUTHORING_HINT,
       "Run `commands.rsyncPull` to download into a local directory, use your native filesystem tools (recursive search/grep, line-by-line reads, search-and-replace edits, local builds/Git), then run `commands.rsyncPush` to validate rules/HTML/bindings, take an automatic checkpoint, and apply everything in one step.",
       "Choose `scope: 'project'` (default: full layout `flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, `bindings/`) or `scope: 'pages'` (hosted site files in `./pages/` only).",
       "Choose `mode: 'readwrite'` (default; requires `db:manage` + database owner) for push + pull commands, or `mode: 'readonly'` (`data:read`) for pull-only commands.",

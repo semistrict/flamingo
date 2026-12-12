@@ -59,7 +59,7 @@ pnpm dlx @semistrict/flamingo poll invoices --where '{"status":{"$eq":"pending"}
 pnpm dlx @semistrict/flamingo session end
 ```
 
-Repeating `session start` resumes the active session. After `session end`, the next start creates a new one. Database commands, including `watch` and `poll`, automatically use the active session for attribution and Security Rules.
+Repeating `session start` resumes the active session. Both `session start` and `database manage create` return `pageAuthoring` guidance, including the org’s appearance and design guidelines when the caller has `org:read`. After `session end`, the next start creates a new one. Database commands, including `watch` and `poll`, automatically use the active session for attribution and Security Rules.
 
 `pnpm dlx @semistrict/flamingo poll` calls `records_watch` with your normal `data:read` permissions. It works with or without a registered session. By default it returns existing matches or waits up to 15 seconds for a matching change. Use `--timeout-ms 0` to check immediately or up to `--timeout-ms 30000` to wait longer. Use `pnpm dlx @semistrict/flamingo watch` for a continuous stream.
 
@@ -76,7 +76,7 @@ pnpm dlx @semistrict/flamingo session start --name "Budget review"
 pnpm dlx @semistrict/flamingo view open --route /report --name Report
 ```
 
-`view open` opens the default browser. For a side panel, add `--print` and open the returned URL there. Each link works once and expires after five minutes. Choose **Share this tab** in the page to let the agent read and direct that view. Other tabs remain independent.
+`view open` opens the default browser. For a side panel, add `--print` and open the returned URL there. Opening the link immediately lets the agent read and direct that tab. Keep the link private. It works once, expires after five minutes, and requires normal site access. Ordinary page URLs and other tabs stay independent.
 
 ```sh
 pnpm dlx @semistrict/flamingo view ls
@@ -189,7 +189,7 @@ npx @semistrict/flamingo pull ./downloaded-app --db db_your_database
 
 ## Hosted Sites (`flamingo:pages`)
 
-Every database hosts a sandboxed live app at `/sites/<orgId>/<databaseId>/` backed by `flamingo:pages`. Use local files directly:
+Every database hosts a sandboxed live app at `/sites/<orgId>/<databaseId>/` backed by `flamingo:pages`. Before writing any HTML, run `pnpm dlx @semistrict/flamingo org inspect theme` and read the org guidelines. Inherit the page background, text and fonts. Keep outer wrappers transparent and use the injected CSS variables for colors and surfaces.
 
 ```sh
 # Publish a local directory (only uploads changed files; binaries become $assets)
