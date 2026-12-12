@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   FlamingoError,
+  THREAD_HEADER,
   MAX_QUERY_LIMIT,
   type LiveQueryEventType,
   type LiveQueryServerFrame,
@@ -106,6 +107,7 @@ export interface WatchOptions {
   databaseId: string;
   token: string;
   sessionId?: string;
+  thread?: string;
   collection: string;
   collectionGroup?: boolean;
   recursive?: boolean;
@@ -199,6 +201,7 @@ export async function watchRecords(options: WatchOptions): Promise<WatchResult> 
   const url = buildRealtimeUrl(options.serverUrl, options.orgId, options.databaseId);
   const headers: Record<string, string> = {
     Authorization: `Bearer ${options.token}`,
+    ...(options.thread && !options.sessionId ? { [THREAD_HEADER]: options.thread } : {}),
     ...(options.sessionId ? { "X-Flamingo-Session": options.sessionId } : {}),
   };
   const createSocket = options.webSocketFactory ?? defaultWebSocketFactory;

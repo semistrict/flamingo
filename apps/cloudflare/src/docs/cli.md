@@ -47,6 +47,24 @@ Configuration precedence (highest to lowest):
 4. User defaults in `~/.config/flamingo/config.json` (written by `npx @semistrict/flamingo use`)
 5. Fallback server `http://127.0.0.1:8787`
 
+## Agent sessions
+
+An external agent can register the current thread with a database. Session commands require `sessions:write`. The CLI detects `T3CODE_THREAD_ID` before checking nested runtimes. To override detection or use a different host, set `FLAMINGO_SESSION` to a stable value unique to the thread. The CLI hashes the variable name and value locally. Each authenticated principal and database has its own registration.
+
+```sh
+pnpm dlx @semistrict/flamingo session start --name "Invoice review"
+pnpm dlx @semistrict/flamingo session status
+pnpm dlx @semistrict/flamingo session ls
+pnpm dlx @semistrict/flamingo poll invoices --where '{"status":{"$eq":"pending"}}'
+pnpm dlx @semistrict/flamingo session end
+```
+
+Repeating `session start` resumes the active session. After `session end`, the next start creates a new one. Database commands, including `watch` and `poll`, automatically use the active session for attribution and Security Rules.
+
+`pnpm dlx @semistrict/flamingo poll` calls `records_watch` with your normal `data:read` permissions. It works with or without a registered session. By default it returns existing matches or waits up to 15 seconds for a matching change. Use `--timeout-ms 0` to check immediately or up to `--timeout-ms 30000` to wait longer. Use `pnpm dlx @semistrict/flamingo watch` for a continuous stream.
+
+For a work queue, leave records pending until handled. Polling again returns any that still match. Reading a record does not claim it. To follow changes instead, pass the previous `lastSeq` as `--after-seq` with the same query. If the change log has expired, poll again without that flag to get the current state.
+
 ## Offline Docs & Agent Skills
 
 The CLI includes every guide and agent skill. Reading them requires no sign-in or source checkout.

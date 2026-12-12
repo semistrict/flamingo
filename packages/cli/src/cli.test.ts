@@ -155,6 +155,54 @@ describe("flamingo CLI: server commands", () => {
     expect(seenAgentNames).toEqual(["Codex", "Claude Code"]);
   });
 
+  it("binds commands and collection polls to the host thread and keeps raw thread names local", async () => {
+    const targets: Array<string | undefined> = [];
+    const info = { id: "ses_a", name: "Invoices", status: "active" as const, agent: "Builder", createdAt: "", updatedAt: "" };
+    const backend = stubBackend({
+      thread: () => ({
+        start: async (name) => ({ ...info, name: name! }),
+        status: async () => info,
+        end: async () => ({ ended: true }),
+      }),
+      recordsWatch: async (_, { watch }) => {
+        expect(watch).toMatchObject({
+          collection: "tasks", where: { status: { $eq: "pending" } }, afterSeq: 7, timeoutMs: 0,
+        });
+        return {
+          collection: watch.collection, collectionGroup: false, recursive: false,
+          lastSeq: 7, snapshot: null, events: [], overflow: null, timedOut: true, reason: "timeout",
+        };
+      },
+    });
+    const run = async (args: string[], extra: Record<string, string> = {}) => {
+      const out: string[] = [];
+      const code = await runCli(args, {
+        io: {
+          stdout: (s) => out.push(s), stderr: (s) => out.push(s),
+          env: { FLAMINGO_CONFIG_DIR: configDir, T3CODE_THREAD_ID: "private-thread", FLAMINGO_DATABASE_ID: "db_1", ...extra },
+        },
+        transport: async ({ thread }) => {
+          targets.push(thread);
+          const [client, server] = InMemoryTransport.createLinkedPair();
+          await createFlamingoMcpServer({ backend, auth: testAuth() }).connect(server);
+          return client;
+        },
+      });
+      expect(code, out.join("\n")).toBe(0);
+      return JSON.parse(out[0]!);
+    };
+    expect(await run(["session", "start", "--name", "Invoices"])).toEqual(info);
+    const poll = ["poll", "tasks", "--where", '{"status":{"$eq":"pending"}}', "--after-seq", "7", "--timeout-ms", "0"];
+    expect(await run(poll)).toMatchObject({ lastSeq: 7 });
+    await run(poll, { FLAMINGO_SESSION: "override" });
+    await run(poll, { FLAMINGO_SESSION: "override", T3CODE_THREAD_ID: "other" });
+    await run(poll, { T3CODE_THREAD_ID: "other" });
+    expect(targets[0]).toMatch(/^[a-f0-9]{64}$/);
+    expect(targets[0]).toBe(targets[1]);
+    expect(targets[2]).toBe(targets[3]);
+    expect(new Set(targets).size).toBe(3);
+  });
+
   it("validates input locally against the command's schema", async () => {
     const recordsQuery = vi.fn();
     const res = await flamingo(["records", "query", "--db", "db_1", "--limit", "500"], { recordsQuery });

@@ -1608,6 +1608,43 @@ export const FLAMINGO_COMMANDS = [
   }),
 
   defineCommand({
+    name: "session_start",
+    title: "Start or resume this thread's agent session",
+    description: "Register the current harness thread in this database. Set FLAMINGO_SESSION when the CLI cannot detect a thread.",
+    requiredScopes: ["sessions:write"],
+    input: z.object({ databaseId, name: z.string().trim().min(1).max(160).optional() }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.thread(auth, input.databaseId).start(input.name),
+  }),
+  defineCommand({
+    name: "session_status",
+    title: "Show this thread's current agent session",
+    description: "Inspect this thread's active session. Returns null if the thread has no active session.",
+    requiredScopes: ["sessions:write"],
+    input: z.object({ databaseId }),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.thread(auth, input.databaseId).status(),
+  }),
+  defineCommand({
+    name: "session_ls",
+    title: "List agent sessions in this database",
+    description: "List up to 100 accessible agent sessions, active first and most recently updated first.",
+    requiredScopes: ["sessions:write"],
+    input: z.object({ databaseId }),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    run: (backend, auth, input) => backend.agentSessions(auth, input.databaseId),
+  }),
+  defineCommand({
+    name: "session_end",
+    title: "End this thread's current agent session",
+    description: "Close the current session and detach it from this thread.",
+    requiredScopes: ["sessions:write"],
+    input: z.object({ databaseId }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    run: (backend, auth, input) => backend.thread(auth, input.databaseId).end(),
+  }),
+
+  defineCommand({
     name: "sessions_manage",
     title: "Manage Agent Sessions",
     description: "Create, inspect, close, or add/remove 0..N human participants on a first-class AgentSession.",

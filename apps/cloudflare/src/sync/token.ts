@@ -29,6 +29,7 @@ interface SyncTokenPayload {
   exp: number;
   aa?: { id: string; name: string; handle: string; kind: "coding" | "runtime" };
   dn?: string;
+  session?: AuthContext["session"];
 }
 
 export interface VerifiedSyncToken {
@@ -127,6 +128,7 @@ export async function mintSyncToken(
     s: options.scope,
     m: options.mode,
     exp: expiresAt,
+    ...(auth.session ? { session: auth.session } : {}),
     ...(auth.actorAgent
       ? {
           aa: {
@@ -159,7 +161,7 @@ export async function readSyncToken(env: Env, username: string): Promise<Verifie
     scopes: normalizeScopes(payload.sc),
     dbRoles: [...(payload.dr ?? [])],
     agent: null,
-    session: null,
+    session: payload.session ?? null,
     claims: {
       ...(payload.dn ? { name: payload.dn } : {}),
       flamingo: {

@@ -62,6 +62,12 @@ An `AgentSession` represents a stateful execution or collaboration context owned
 
 ---
 
+### External agent threads
+
+An external agent registers its current thread with `pnpm dlx @semistrict/flamingo session start`. The CLI passes a digest of the host variable and its value in `X-Flamingo-Thread` on MCP requests and realtime subscriptions. The database resolves it against the verified principal. Registration reuses the active session for that pair. Closing a session drops the association. Thread context grants no additional permissions.
+
+Database operations use the active session for attribution and Security Rules. Work can live in any collection. The CLI's `pnpm dlx @semistrict/flamingo poll tasks` calls `records_watch` under the caller's normal permissions. Poll with a filter for pending work to recover outstanding records after a disconnect, or pass the previous `lastSeq` as `--after-seq` to follow changes within the change log retention window.
+
 ## Authorization Model (Security Rules)
 
 Every database stores one rules source (top-level `function` and `match` blocks). `DatabaseDO` evaluates it synchronously on every get, list, create, update, delete, query, LiveQuery push, and hosted-site page via the in-house lexer, parser, and tree-walking interpreter in `packages/core/src/rules/` (**zero `eval`/`new Function`, zero third-party expression runtime**). Edit rules in the Inspector's **Security Rules** tab, with `npx @semistrict/flamingo rules push`, or with MCP `rules_manage({ action: "apply" })`.

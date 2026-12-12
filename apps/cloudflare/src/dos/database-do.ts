@@ -28,6 +28,7 @@ import {
   toFlamingoError,
   type ActorAgentContext,
   type AgentSessionRecord,
+  type AgentSessionInfo,
   type AssetIntentRequest,
   type AssetIntentResponse,
   type AuditAction,
@@ -183,6 +184,7 @@ import { addMissingColumns } from "./sql-schema.ts";
 import { WorkerLoaderCodeRuntime } from "../code/worker-loader-runtime.ts";
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "../realtime-headers.ts";
 import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
+import { SessionThreads, SESSION_THREADS_SQL } from "./session-threads.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL, type NewLogEntry } from "./database-logs.ts";
 import { DataCodec, STORED_TABLES, type ColumnCodec } from "./data-codec.ts";
 import {
@@ -549,6 +551,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   private dispatchChain: Promise<void> = Promise.resolve();
   /** Callers running a copy into this database, with the copy's token. */
   private readonly importers = new WeakMap<AuthContext, string>();
+  private readonly threads: SessionThreads;
   private readonly logs: DatabaseLogStore;
   /**
    * A point-in-time restore is armed for this object's next session: this session's storage is
@@ -625,6 +628,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     };
     this.checkpointParts = new CheckpointParts(ctx.storage.sql, column("_checkpoint_parts", "data"));
     this.secretStore = new SecretStore(ctx.storage.sql, this.keyring);
+    this.threads = new SessionThreads(ctx.storage.sql);
     this.logs = new DatabaseLogStore(ctx.storage.sql, this.codec);
     this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, () =>
       this.records
@@ -635,6 +639,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.ctx.storage.sql.exec(KEY_TABLES_SQL);
       this.ctx.storage.sql.exec(SECRET_TABLES_SQL);
       this.ctx.storage.sql.exec(PAGE_API_TABLES_SQL);
+      this.ctx.storage.sql.exec(SESSION_THREADS_SQL);
       this.ctx.storage.sql.exec(LOG_TABLES_SQL);
       this.ctx.storage.sql.exec(RECORD_TABLES_SQL);
       this.ctx.storage.sql.exec(CHANGE_LOG_TABLES_SQL);
@@ -1013,7 +1018,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   private currentSessionSync(auth: AuthContext): AuthContext["session"] {
     if (!auth.session) return null;
     const live = this.getSessionSync(auth.session.id);
-    if (!live) return null;
+    if (!live || (live.status !== "active" && this.threads.registered(live.id))) return null;
     const member = auth.uid !== null && (auth.uid === live.agentId || live.participants.includes(auth.uid));
     if (!isDatabaseOwner(auth) && !(member && live.status === "active")) return null;
     return { id: live.id, agentId: live.agentId, participants: live.participants, status: live.status };
@@ -1132,6 +1137,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       DELETE FROM _vector_entries;
       DELETE FROM _refs;
       DELETE FROM _assets;
+      DELETE FROM _session_threads;
       DELETE FROM _sessions;
       DELETE FROM _live_subscriptions;
       DELETE FROM _live_sub_deps;
@@ -2526,8 +2532,60 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- First-Class Agent Sessions (0..N Humans) ----------------------------- */
 
+  private threadAccess(auth: AuthContext): AuthContext {
+    this.assertOrg(auth);
+    if (this.isAuthExpired(auth)) {
+      throw new FlamingoError("TOKEN_EXPIRED", "Sign in again to access this session.");
+    }
+    if (!hasScope(auth, "sessions:write")) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "Session access requires sessions:write.");
+    }
+    return this.hydrateAuth({ ...auth, session: null });
+  }
+
+  /** Called after a command has resolved its database, including for ordinary record operations. */
+  async threadSession(auth: AuthContext, thread: string): Promise<AuthContext["session"]> {
+    this.assertOrg(auth);
+    return this.threads.current(auth, thread)?.session ?? null;
+  }
+
+  async threadStatus(auth: AuthContext, thread: string): Promise<AgentSessionInfo | null> {
+    this.threadAccess(auth);
+    return this.threads.current(auth, thread)?.info ?? null;
+  }
+
+  async startThread(auth: AuthContext, thread: string, name?: string): Promise<AgentSessionInfo> {
+    this.threadAccess(auth);
+    const existing = this.threads.current(auth, thread);
+    if (existing) return existing.info;
+    const display = auth.actorAgent?.name || auth.agent?.name;
+    const agent = display && !isGenericAgentDisplayName(display) ? display.slice(0, 160) : "Agent";
+    const insert = await this.prepareSession({ agentId: auth.uid!, participants: [], metadata: {} });
+    await this.ensureQuota(this.assertOrg(auth), 1);
+    return this.ctx.storage.transactionSync(() => {
+      // Key generation yields. A concurrent start may have won in the meantime.
+      const winner = this.threads.current(auth, thread);
+      if (winner) return winner.info;
+      const session = insert();
+      const { id, createdAt, updatedAt } = session;
+      const info: AgentSessionInfo = { id, name: name ?? agent, agent, createdAt, updatedAt, status: "active" };
+      this.threads.register(auth, thread, info);
+      this.chargeUsageSync({ ...auth, session }, "op.write", 1);
+      return info;
+    });
+  }
+
+  async listAgentSessions(auth: AuthContext) {
+    return this.threads.list(this.threadAccess(auth));
+  }
+
   async createSession(auth: AuthContext, input: CreateSessionInput): Promise<AgentSessionRecord> {
     this.assertOrg(auth);
+    const insert = await this.prepareSession(input);
+    return insert();
+  }
+
+  private async prepareSession(input: CreateSessionInput): Promise<() => AgentSessionRecord> {
     const id = input.id ?? createId("session");
     const now = new Date().toISOString();
     const participants = [...new Set(input.participants ?? [])];
@@ -2535,28 +2593,30 @@ export class DatabaseDO extends FlamingoDurableObject {
     const keypair = await generateEd25519Keypair();
     const privateKeySealed = await this.keyMaterial.sealSessionKey(id, keypair.privateKeyJwk);
 
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _sessions (id, agent_id, participants_json, status, metadata_json, public_key_jwk, private_key_jwk, private_key_sealed, created_at, updated_at)
-       VALUES (?, ?, ?, 'active', ?, ?, '', ?, ?, ?)`,
-      id,
-      input.agentId,
-      JSON.stringify(participants),
-      this.columns.sessionMetadata.encodeJson(id, metadata),
-      JSON.stringify(keypair.publicKeyJwk),
-      privateKeySealed,
-      now,
-      now,
-    );
+    return () => {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO _sessions (id, agent_id, participants_json, status, metadata_json, public_key_jwk, private_key_jwk, private_key_sealed, created_at, updated_at)
+         VALUES (?, ?, ?, 'active', ?, ?, '', ?, ?, ?)`,
+        id,
+        input.agentId,
+        JSON.stringify(participants),
+        this.columns.sessionMetadata.encodeJson(id, metadata),
+        JSON.stringify(keypair.publicKeyJwk),
+        privateKeySealed,
+        now,
+        now,
+      );
 
-    return {
-      id,
-      agentId: input.agentId,
-      participants,
-      status: "active",
-      metadata,
-      publicKeyJwk: keypair.publicKeyJwk as Record<string, unknown>,
-      createdAt: now,
-      updatedAt: now,
+      return {
+        id,
+        agentId: input.agentId,
+        participants,
+        status: "active",
+        metadata,
+        publicKeyJwk: keypair.publicKeyJwk as Record<string, unknown>,
+        createdAt: now,
+        updatedAt: now,
+      };
     };
   }
 
@@ -2995,6 +3055,18 @@ export class DatabaseDO extends FlamingoDurableObject {
     };
   }
 
+  private managedSession(auth: AuthContext, sessionId: string) {
+    const ses = this.getSessionSync(sessionId);
+    if (ses && this.threads.registered(ses.id)) {
+      const caller = this.threadAccess(auth);
+      if (ses.agentId !== caller.uid && !isDatabaseOwner(caller)) {
+        throw new FlamingoError("SESSION_FORBIDDEN", "Only the agent or a database owner can manage this session.");
+      }
+    }
+    if (!ses) throw new FlamingoError("NOT_FOUND", `AgentSession '${sessionId}' not found.`);
+    return ses;
+  }
+
   async addSessionParticipant(
     auth: AuthContext,
     sessionId: string,
@@ -3003,8 +3075,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.assertOrg(auth);
     const now = new Date().toISOString();
     return this.ctx.storage.transactionSync(() => {
-      const ses = this.getSessionSync(sessionId);
-      if (!ses) throw new FlamingoError("NOT_FOUND", `AgentSession '${sessionId}' not found.`);
+      const ses = this.managedSession(auth, sessionId);
       const next = [...new Set([...ses.participants, participantId])];
       this.ctx.storage.sql.exec(
         "UPDATE _sessions SET participants_json = ?, updated_at = ? WHERE id = ?",
@@ -3024,8 +3095,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.assertOrg(auth);
     const now = new Date().toISOString();
     return this.ctx.storage.transactionSync(() => {
-      const ses = this.getSessionSync(sessionId);
-      if (!ses) throw new FlamingoError("NOT_FOUND", `AgentSession '${sessionId}' not found.`);
+      const ses = this.managedSession(auth, sessionId);
       const next = ses.participants.filter((p) => p !== participantId);
       this.ctx.storage.sql.exec(
         "UPDATE _sessions SET participants_json = ?, updated_at = ? WHERE id = ?",
@@ -3037,19 +3107,34 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
   }
 
+  private closeSessionSync(session: AgentSessionRecord): AgentSessionRecord {
+    const now = new Date().toISOString();
+    this.ctx.storage.sql.exec(
+      "UPDATE _sessions SET status = 'closed', updated_at = ? WHERE id = ?",
+      now,
+      session.id,
+    );
+    this.threads.close(session.id);
+    return { ...session, status: "closed", updatedAt: now };
+  }
+
+  async endThread(auth: AuthContext, thread: string): Promise<{ ended: boolean }> {
+    this.threadAccess(auth);
+    return this.ctx.storage.transactionSync(() => {
+      const current = this.threads.current(auth, thread);
+      if (!current || current.session.id !== auth.session?.id) {
+        throw new FlamingoError("NOT_FOUND", "No active session for this thread.", {
+          hint: "Run 'flamingo session start' in this database.",
+        });
+      }
+      this.closeSessionSync(this.managedSession(auth, current.session.id));
+      return { ended: true };
+    });
+  }
+
   async closeSession(auth: AuthContext, sessionId: string): Promise<AgentSessionRecord> {
     this.assertOrg(auth);
-    const now = new Date().toISOString();
-    return this.ctx.storage.transactionSync(() => {
-      const ses = this.getSessionSync(sessionId);
-      if (!ses) throw new FlamingoError("NOT_FOUND", `AgentSession '${sessionId}' not found.`);
-      this.ctx.storage.sql.exec(
-        "UPDATE _sessions SET status = 'closed', updated_at = ? WHERE id = ?",
-        now,
-        sessionId,
-      );
-      return { ...ses, status: "closed", updatedAt: now };
-    });
+    return this.ctx.storage.transactionSync(() => this.closeSessionSync(this.managedSession(auth, sessionId)));
   }
 
   /* ----------------------------- Assets (objects in asset storage) ----------------------------- */

@@ -106,6 +106,45 @@ describe("Flamingo Cloudflare 4-DO + Cap'n Web + R2 + Pages + MCP", () => {
     };
   }
 
+  it("binds a harness thread to one session per principal and database and attributes ordinary writes", async () => {
+    const ctx = await bootstrapOrgAndDb("thread");
+    const call = async (name: string, input: object = {}, token = ctx.ownerKey, thread = "thread-a") => {
+      const res = await SELF.fetch("https://flamingo.test/v1/commands/" + name, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "X-Flamingo-Thread": thread },
+        body: JSON.stringify({ databaseId: ctx.databaseId, ...input }),
+      });
+      const answer = await res.json();
+      expect(res.status, JSON.stringify(answer)).toBe(200);
+      return answer;
+    };
+    const started = await Promise.all([call("session_start", { name: "Invoices" }), call("session_start", { name: "Invoices" })]);
+    expect(started[0]).toMatchObject({ name: "Invoices", status: "active" });
+    expect(started[1]).toEqual(started[0]);
+    expect(await call("session_status")).toEqual(started[0]);
+    expect(await call("session_status", {}, ctx.ownerKey, "thread-b")).toBeNull();
+    expect(await call("session_status", {}, ctx.endUserKey)).toBeNull();
+    expect(await call("session_ls", {}, ctx.endUserKey)).toEqual([]);
+    const other = await env.ORG_DO.getByName(doNames.org(ctx.orgId)).createDatabase({ name: "Other", ownerId: ctx.ownerUserId });
+    expect(await call("session_status", { databaseId: other.id })).toBeNull();
+    await call("records_mutate", { operations: [{ op: "create", collection: "tasks", data: { by: { $identity: true } } }] });
+    expect(await call("records_query", { collection: "tasks" })).toMatchObject({
+      records: [{ sessionId: (started[0] as { id: string }).id }],
+    });
+    expect(await call("session_ls")).toEqual([started[0]]);
+    const id = (started[0] as { id: string }).id;
+    const denied = await SELF.fetch("https://flamingo.test/v1/commands/sessions_manage", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + ctx.endUserKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ databaseId: ctx.databaseId, action: "add_participant", sessionId: id, participantId: ctx.endUserId }),
+    });
+    expect(await denied.json()).toMatchObject({ error: { code: "SESSION_FORBIDDEN" } });
+    await call("session_end");
+    expect(await call("session_status")).toBeNull();
+    expect(await call("session_ls")).toMatchObject([{ id, status: "closed" }]);
+    expect(await call("session_start")).not.toMatchObject({ id });
+  });
+
   it("supports Cap'n Web promise pipelining, database-scoped owner roles, Security Rules, AgentSessions (0..N humans), and quota accounting", async () => {
     const ctx = await bootstrapOrgAndDb("core");
 
@@ -2001,7 +2040,33 @@ match /channels/{channelId}/threads/{threadId} {
     expect(listText).toContain('"name":"records_query"');
     expect(listText).not.toContain('"name":"database_manage"'); // Agent was NOT granted db:manage!
 
-    // 4. Verify /llms.txt, /install.sh, and public /docs routes serve clean user-facing documentation
+    // The CLI opens a new transport on each invocation. Thread context survives that boundary.
+    const asThread = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await SELF.fetch("https://flamingo.test/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${access_token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "X-Flamingo-Thread": "planning",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { databaseId: ctx.databaseId, ...args } },
+        }),
+      });
+      const text = await res.text();
+      const json = text.startsWith("{") ? text : text.split("\n").find((l) => l.startsWith("data: "))!.slice(6);
+      const { result } = JSON.parse(json);
+      expect(result.isError, text).not.toBe(true);
+      return JSON.parse(result.content[0].text);
+    };
+    const registration = await asThread("session_start", { name: "Plan" });
+    expect(registration).toMatchObject({ name: "Plan", status: "active" });
+    expect(await asThread("session_status")).toEqual(registration);
+    expect(await asThread("records_watch", { collection: "tasks", timeoutMs: 0 })).toMatchObject({ events: [] });
+    expect(await asThread("session_end")).toEqual({ ended: true });
+
+    // 4. Verify /llms.txt and public /docs routes serve clean user-facing documentation
     const llmsRes = await SELF.fetch("https://flamingo.test/llms.txt");
     expect(llmsRes.status).toBe(200);
     expect(llmsRes.headers.get("Content-Type")).toContain("text/markdown");

@@ -3,6 +3,7 @@ import { RPC_SESSION_OPTIONS } from "./rpc-errors.ts";
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "./realtime-headers.ts";
 import {
   createId,
+  THREAD_HEADER,
   doNames,
   FLAMINGO_MCP_SCOPES,
   FlamingoError,
@@ -29,6 +30,7 @@ import {
   isBouncerAccessToken,
   resolveAuthContext,
   resolveAuthFromBouncerSession,
+  threadAuth,
 } from "./auth.ts";
 import {
   createBouncerAgentClient,
@@ -1403,7 +1405,9 @@ export async function handleWorkerApiRequest(
 
       const dbStub = env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
       const headers = new Headers(request.headers);
-      headers.set(PRE_AUTH_HEADER, JSON.stringify(effectiveAuth));
+      const bind = rtToken ? threadAuth(env, effectiveAuth, request.headers.get(THREAD_HEADER)) : undefined;
+      const bound = bind ? await bind(databaseId) : effectiveAuth;
+      headers.set(PRE_AUTH_HEADER, JSON.stringify(bound));
       // Only the code runner opens a binding's socket, never a client.
       headers.delete(BINDING_SOCKET_HEADER);
       return await dbStub.fetch(new Request(request.url, { method: request.method, headers }));

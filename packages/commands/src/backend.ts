@@ -1,5 +1,6 @@
 import type {
   ActiveRulesBundle,
+  AgentSessionInfo,
   AssetIntentResponse,
   AssetTextEdit,
   AuditLogQueryInput,
@@ -162,6 +163,12 @@ export interface FlamingoBackend {
     auth: AuthContext,
     input: { databaseId: string; operations: BatchOperation[]; idempotencyKey?: string; ignoreHtmlErrors?: boolean },
   ): Promise<{ results: unknown[] }>;
+  agentSessions(auth: AuthContext, databaseId: string): Promise<AgentSessionInfo[]>;
+  thread(auth: AuthContext, databaseId: string): {
+    start(name?: string): Promise<AgentSessionInfo>;
+    status(): Promise<AgentSessionInfo | null>;
+    end(): Promise<{ ended: boolean }>;
+  };
   sessionsManage(
     auth: AuthContext,
     input: {

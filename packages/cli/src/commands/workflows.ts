@@ -61,6 +61,7 @@ import {
 } from "../records.ts";
 import { pullRules, pushRules, readRulesFile } from "../rules.ts";
 import { loadOrgThemeDir, writeOrgThemeDir } from "../theme.ts";
+import { threadContext } from "./sessions.ts";
 import { parseDurationMs, parseEventFilter, watchRecords } from "../watch.ts";
 
 /**
@@ -882,6 +883,7 @@ const watchCommand: CliCommand = {
         orgId,
         databaseId,
         token: bearerToken,
+        thread: threadContext(ctx.io.env),
         sessionId: typeof options.session === "string" ? options.session : undefined,
         collection,
         collectionGroup,

@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client";
-import { FlamingoError } from "@flamingo/protocol";
+import { THREAD_HEADER, FlamingoError } from "@flamingo/protocol";
 import { configDir, CredentialStore } from "./auth/credential-store.ts";
 import { resolveBearerToken, resolveCredential } from "./auth/credentials.ts";
 import { openBrowser } from "./auth/login.ts";
@@ -13,6 +13,7 @@ import type {
   CliIo,
   CliOptionSpec,
 } from "./cli-command.ts";
+import { threadContext } from "./commands/sessions.ts";
 import { SERVER_COMMANDS } from "./commands/server-commands.ts";
 import { WORKFLOW_COMMANDS } from "./commands/workflows.ts";
 import { resolveCliConfig } from "./config.ts";
@@ -75,14 +76,16 @@ export type TransportFactory = (target: {
   token: string | undefined;
   store: CredentialStore;
   agentName?: string;
+  thread?: string;
 }) => Promise<Transport>;
 
 const httpTransport: TransportFactory = async (target) =>
   new StreamableHTTPClientTransport(new URL(target.mcpUrl), {
     authProvider: await resolveCredential(target),
-    ...(target.agentName
-      ? { requestInit: { headers: { "X-Flamingo-Agent-Name": target.agentName } } }
-      : {}),
+    requestInit: { headers: {
+      ...(target.agentName ? { "X-Flamingo-Agent-Name": target.agentName } : {}),
+      ...(target.thread ? { [THREAD_HEADER]: target.thread } : {}),
+    } },
   });
 
 export interface RunCliOptions {
@@ -417,13 +420,14 @@ export async function runCli(
     const serverUrl = resolvedConfig.server.value;
     const mcpUrl = new URL("/mcp", serverUrl).toString();
     const token = str(values.token) ?? io.env.FLAMINGO_TOKEN;
-    const agentName = str(values.agent)?.trim() || io.env.FLAMINGO_AGENT_NAME?.trim() || undefined;
+    const agentName = str(values.agent)?.trim() || io.env.FLAMINGO_AGENT_NAME?.trim() ||
+      (io.env.T3CODE_THREAD_ID?.trim() ? "T3 Code" : undefined);
     const store = new CredentialStore(userConfigDir);
     let cachedOrgId = resolvedConfig.org.value;
 
     const connect = async () =>
       (connection ??= await connectFlamingo(
-        await transport({ mcpUrl, token, store, ...(agentName ? { agentName } : {}) }),
+        await transport({ mcpUrl, token, store, thread: threadContext(io.env), ...(agentName ? { agentName } : {}) }),
         { clientName: agentName },
       ));
 

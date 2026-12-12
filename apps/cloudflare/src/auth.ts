@@ -453,6 +453,20 @@ async function buildAuthFromVerified(
   };
 }
 
+/** A thread only correlates calls within this authenticated principal and database. */
+export function threadAuth(env: Env, auth: AuthContext, thread: string | null) {
+  if (!thread) return undefined;
+  return async (databaseId: string): Promise<AuthContext> => {
+    assertDatabaseGrant(auth, databaseId);
+    const db = env.DATABASE_DO.getByName(doNames.database(auth.orgId, databaseId));
+    const session = await db.threadSession(auth, thread);
+    if (auth.session && auth.session.id !== session?.id) {
+      throw new FlamingoError("SESSION_FORBIDDEN", "This credential is bound to another session.");
+    }
+    return session ? { ...auth, session } : auth;
+  };
+}
+
 /** Org members reach a database only through their grants (`*` or its id); others are checked by the caller. */
 export function assertDatabaseGrant(auth: Pick<AuthContext, "uid" | "member">, databaseId: string): void {
   if (auth.member && !auth.member.dbGrants.includes("*") && !auth.member.dbGrants.includes(databaseId)) {

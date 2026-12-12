@@ -17,6 +17,7 @@ import {
 export interface CreateFlamingoMcpOptions {
   backend: FlamingoBackend;
   auth: AuthContext;
+  databaseAuth?(databaseId: string): Promise<AuthContext>;
   /**
    * Meters each tool call, exactly once, whatever its outcome (every `/mcp` invocation counts):
    * with its `databaseId` once its arguments are valid (before the command runs), without one when
@@ -53,7 +54,7 @@ function listedInputSchema(input: FlamingoCommand["input"]): StandardSchemaWithJ
  * The `/mcp` entrypoint to Flamingo's commands: one tool per command the caller's scopes
  * permit (progressive disclosure), each running the command against `backend` as `auth`.
  */
-export function createFlamingoMcpServer({ backend, auth, recordToolCall }: CreateFlamingoMcpOptions): McpServer {
+export function createFlamingoMcpServer({ backend, auth, databaseAuth, recordToolCall }: CreateFlamingoMcpOptions): McpServer {
   const server = new McpServer(
     { name: "flamingo", version: "0.1.0" },
     { instructions: `${PROJECT_SYNC_GUIDE}\n\n${SITE_THEME_GUIDE}\n\n${SITE_PREVIEW_GUIDE}` },
@@ -70,13 +71,14 @@ export function createFlamingoMcpServer({ backend, auth, recordToolCall }: Creat
       },
       async (rawInput: unknown) => {
         let metered = false;
-        const meter = async (databaseId?: string) => {
+        const meter = async (databaseId?: string, caller = auth) => {
           metered = true;
-          await recordToolCall?.(auth, command.name, databaseId);
+          await recordToolCall?.(caller, command.name, databaseId);
         };
         try {
           const output = await runCommand(command, backend, auth, rawInput, {
-            onValidated: (input) => meter(typeof input.databaseId === "string" ? input.databaseId : undefined),
+            databaseAuth,
+            onValidated: (input, caller) => meter(typeof input.databaseId === "string" ? input.databaseId : undefined, caller),
           });
           return command.formatResult ? { content: command.formatResult(output) } : textResult(output);
         } catch (err) {

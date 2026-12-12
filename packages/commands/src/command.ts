@@ -88,7 +88,10 @@ export async function runCommand<TName extends string, TInput extends z.ZodObjec
   backend: FlamingoBackend,
   auth: AuthContext,
   rawInput: unknown,
-  options: { onValidated?(input: z.output<TInput>): Promise<void> } = {},
+  options: {
+    databaseAuth?(databaseId: string): Promise<AuthContext>;
+    onValidated?(input: z.output<TInput>, caller: AuthContext): Promise<void>;
+  } = {},
 ): Promise<TOutput> {
   if (!isCommandPermitted(auth, command)) {
     throw new FlamingoError("FORBIDDEN_SCOPE", `This credential may not run ${command.name}.`, {
@@ -107,6 +110,8 @@ export async function runCommand<TName extends string, TInput extends z.ZodObjec
       hint: `Fix the fields in details.issues and retry. ${command.name}'s description lists every field it takes.`,
     });
   }
-  await options.onValidated?.(parsed.data);
-  return command.run(backend, auth, parsed.data);
+  const databaseId = parsed.data.databaseId;
+  const caller = typeof databaseId === "string" && options.databaseAuth ? await options.databaseAuth(databaseId) : auth;
+  await options.onValidated?.(parsed.data, caller);
+  return command.run(backend, caller, parsed.data);
 }

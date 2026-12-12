@@ -19,3 +19,4 @@ export * from "./logs.ts";
 export * from "./asset-upload.ts";
 export * from "./restore-window.ts";
 export * from "./docs.ts";
+export * from "./sessions.ts";

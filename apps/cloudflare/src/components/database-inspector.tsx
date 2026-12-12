@@ -1608,7 +1608,7 @@ export function DatabaseInspector({
                                   </div>
                                 </TableCell>
                                 <TableCell>
-                                  <Badge variant={s.status === "open" ? "success" : "outline"}>
+                                  <Badge variant={s.status === "active" ? "success" : "outline"}>
                                     {s.status}
                                   </Badge>
                                 </TableCell>

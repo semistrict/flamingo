@@ -4,12 +4,13 @@ import {
   createId,
   doNames,
   FlamingoError,
+  THREAD_HEADER,
   isGenericAgentDisplayName,
   type AuthContext,
 } from "@flamingo/protocol";
 import { sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
-import { resolveAuthContext } from "./auth.ts";
+import { resolveAuthContext, threadAuth } from "./auth.ts";
 import { buildFlamingoBackend } from "./backend.ts";
 
 const mcpClientNameCache = new Map<string, string>();
@@ -153,12 +154,14 @@ export async function handleMcpRequest(
     });
   }
 
-  const backend = buildFlamingoBackend(env, url.origin);
+  const thread = request.headers.get(THREAD_HEADER);
+  const backend = buildFlamingoBackend(env, url.origin, "mcp", thread);
   const handler = createMcpHandler(
     () =>
       createFlamingoMcpServer({
         backend,
         auth,
+        databaseAuth: threadAuth(env, auth, thread),
         recordToolCall: (caller, _toolName, databaseId) => recordToolCall(env, caller, databaseId),
       }),
     { route: "/mcp" },

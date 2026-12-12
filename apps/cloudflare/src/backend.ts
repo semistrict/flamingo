@@ -49,7 +49,7 @@ const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
  * Flamingo's commands (`@flamingo/commands`) run against this Worker's Durable Objects.
  * `source` is the entrypoint the audit log records for each change.
  */
-export function buildFlamingoBackend(env: Env, origin: string, source: AuditSource = "mcp"): FlamingoBackend {
+export function buildFlamingoBackend(env: Env, origin: string, source: AuditSource = "mcp", thread?: string | null): FlamingoBackend {
   const previewBrowser = new PreviewBrowserService(env, origin);
   const orgStub = (auth: AuthContext) =>
     env.ORG_DO.getByName(doNames.org(auth.orgId));
@@ -174,6 +174,20 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         }),
         origin,
       ),
+    agentSessions: (auth, databaseId) => dbStub(auth, databaseId).listAgentSessions(auth),
+    thread: (auth, databaseId) => {
+      if (!thread) {
+        throw new FlamingoError("INVALID_QUERY", "No harness thread detected.", {
+          hint: "Set FLAMINGO_SESSION to a stable, unique name for this thread.",
+        });
+      }
+      const db = dbStub(auth, databaseId);
+      return {
+        start: (name) => db.startThread(auth, thread, name),
+        status: () => db.threadStatus(auth, thread),
+        end: () => db.endThread(auth, thread),
+      };
+    },
     sessionsManage: async (auth, input) => {
       const db = dbStub(auth, input.databaseId);
       switch (input.action) {

@@ -30,7 +30,7 @@ Tool `records_query` is `npx @semistrict/flamingo records query`; multi-action t
 
 ## Progressive Scope Disclosure
 
-Agents only see the tools their token's scopes authorize — keeping agent context windows small (22 core tools + 26 `browser_*` preview tools) and enforcing least privilege:
+Agents only see the tools their token's scopes authorize — keeping agent context windows small (26 core tools + 26 `browser_*` preview tools) and enforcing least privilege:
 
 | Scope | Unlocks |
 | :--- | :--- |
@@ -42,12 +42,12 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `data:read` | `records_query`, `records_watch`, `logs_read`, `assets_read`, `pages_preview`, `browser_*`, `project_sync` (`mode: 'readonly'`), `apis_manage` (`list`), `code_execute`, `code_describe`, `bindings_manage` (`list`, `get`), `extensions_manage` (`list`) |
 | `data:write` | `records_mutate`, `apis_fetch`, `assets_write` (`edit`, with `assets:write`) |
 | `assets:write` | `assets_write` (`upload`; `edit` also requires `data:write`) |
-| `sessions:write` | `sessions_manage` |
+| `sessions:write` | `session_start`, `session_status`, `session_ls`, `session_end`, `sessions_manage` |
 | *(always available)* | `docs_get` |
 
 ---
 
-## Tool Catalog (22 Core Tools + 26 `browser_*` Preview Tools)
+## Tool Catalog (26 Core Tools + 26 `browser_*` Preview Tools)
 
 ### 1. Discover & Manage Organization and Databases
 | Tool | Purpose |
@@ -91,8 +91,13 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `bindings_manage` | `list` / `get` (`data:read`), `install` / `remove` (`db:manage`) the database's stored bindings (`flamingo:bindings`) |
 
 ### 6. Coordinate Sessions & Self-Serve Docs
+
+The [CLI](/docs/cli#agent-sessions) sends thread context automatically. Direct MCP clients can set `X-Flamingo-Thread` to a stable, opaque value per host thread (up to 256 characters) on each request. The authenticated principal and database scope that value. The MCP transport session is independent. Use `records_watch` to wait for work in an ordinary collection.
+
 | Tool | Purpose |
 | :--- | :--- |
+| `session_start` / `session_status` / `session_end` | Register the current thread (optional `name`), inspect it or close it |
+| `session_ls` | List up to 100 agent sessions you can access, active first |
 | `sessions_manage` | Create, inspect, add/remove human participants, or close an `AgentSession` |
 | `docs_get` | Fetch any Flamingo guide as Markdown (`getting-started`, `build-an-agent-board`, `templates`, `backing-end-user-agents`, `mcp`, `cli`, `auth-and-permissions`, `hosted-sites`, `data-model`, `assets`, `realtime`, `logs`, `client-sdk`, `page-apis`, `code`, `errors`, `llms`) |
 

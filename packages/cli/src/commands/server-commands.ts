@@ -20,7 +20,6 @@ import { printJson, type CliCommand, type CliCommandCategory, type CliOptionSpec
 
 export const OVERRIDDEN_COMMANDS = new Set<FlamingoCommandName>([
   "docs_get",
-  "records_watch",
   "logs_read",
   "assets_write",
 ]);
@@ -28,6 +27,7 @@ export const OVERRIDDEN_COMMANDS = new Set<FlamingoCommandName>([
 const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {
   project: "Project Sync (flamingo.jsonc)",
   records: "Records",
+  poll: "Realtime Watch",
   rules: "Security Rules & Indexes",
   assets: "Assets",
   apis: "Outside APIs & Secrets",
@@ -79,7 +79,8 @@ export function optionName(field: string): string {
 }
 
 /** `database_manage` → `["database", "manage"]`. */
-export function commandPath(name: string): [string, string] {
+export function commandPath(name: string): [string] | [string, string] {
+  if (name === "records_watch") return ["poll"];
   const split = name.indexOf("_");
   return [name.slice(0, split), name.slice(split + 1).replaceAll("_", "-")];
 }
@@ -215,6 +216,7 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
     category: CATEGORY_BY_GROUP[path[0]] ?? "Orgs, Databases & Sessions",
     summary: command.title,
     description: `${command.description}\n\nMCP tool: ${command.name}`,
+    ...(command.name === "records_watch" ? { positionals: [{ name: "collection", optional: true }] } : {}),
     ...(dispatchField ? { positionals: [{ name: dispatchField.field, optional: true }] } : {}),
     options,
     async run(ctx, args) {
@@ -226,6 +228,9 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
           throw new Error(`--${INPUT_OPTION} must be a JSON object.`);
         }
         Object.assign(input, base);
+      }
+      if (command.name === "records_watch" && args.positionals[0] !== undefined) {
+        input.collection = args.positionals[0];
       }
       if (dispatchField && args.positionals[0] !== undefined) {
         input[dispatchField.field] = normalizeEnumPositional(

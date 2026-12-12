@@ -9,11 +9,12 @@ import {
   createId,
   doNames,
   FlamingoError,
+  THREAD_HEADER,
   isGenericAgentDisplayName,
   type AuthContext,
 } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
-import { resolveAuthContext } from "./auth.ts";
+import { resolveAuthContext, threadAuth } from "./auth.ts";
 import { buildFlamingoBackend } from "./backend.ts";
 import { bearerTokenFrom, jsonError } from "./http.ts";
 
@@ -277,18 +278,20 @@ export async function handleCommandApiRequest(
   }
 
   const rawInput = await readCommandJsonBody(request, command.name);
-  const backend = buildFlamingoBackend(env, url.origin, "api");
+  const thread = request.headers.get(THREAD_HEADER);
+  const backend = buildFlamingoBackend(env, url.origin, "api", thread);
 
   let metered = false;
-  const meter = async (databaseId?: string) => {
+  const meter = async (databaseId?: string, caller = auth) => {
     metered = true;
-    await recordApiCommandCall(env, auth, databaseId);
+    await recordApiCommandCall(env, caller, databaseId);
   };
 
   let output: unknown;
   try {
     output = await runCommand(command, backend, auth, rawInput, {
-      onValidated: (input) => meter(typeof input.databaseId === "string" ? input.databaseId : undefined),
+      databaseAuth: threadAuth(env, auth, thread),
+      onValidated: (input, caller) => meter(typeof input.databaseId === "string" ? input.databaseId : undefined, caller),
     });
   } catch (err) {
     if (!metered) await meter().catch(() => {});
