@@ -44,6 +44,12 @@ describe("@flamingo/commands", () => {
     expect(click.input.safeParse({ ...base, selector: "#send" }).success).toBe(true);
     expect(evaluate.input.safeParse({ ...base, expression: " " }).success).toBe(false);
     expect(evaluate.input.safeParse({ ...base, expression: "x".repeat(16385) }).success).toBe(false);
+    const script = { ...base, expression: "await Promise.resolve(42)" };
+    expect(evaluate.input.parse(script)).toMatchObject({ timeoutMs: 20_000 });
+    expect(evaluate.input.safeParse({ ...script, timeoutMs: 60_000 }).success).toBe(true);
+    for (const timeoutMs of [0, 1.5, 60_001]) {
+      expect(evaluate.input.safeParse({ ...script, timeoutMs }).success).toBe(false);
+    }
   });
 
   it("accepts a target only when starting an edit and requires explicit text for updates", () => {

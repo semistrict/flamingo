@@ -14,7 +14,7 @@ import {
   type FlamingoCommandName,
   type ScopeRequirement,
 } from "@flamingo/commands";
-import { FlamingoError, parseErrorEnvelope } from "@flamingo/protocol";
+import { FlamingoError, MAX_VIEW_EVAL_TIMEOUT_MS, parseErrorEnvelope } from "@flamingo/protocol";
 import pkg from "../package.json" with { type: "json" };
 
 /** Runs Flamingo commands on a server, as the MCP tools of the same name. */
@@ -112,7 +112,11 @@ export async function connectFlamingo(
 
       let result: Awaited<ReturnType<Client["callTool"]>>;
       try {
-        result = await client.callTool({ name, arguments: input as Record<string, unknown> });
+        // The transport must outlive the page deadline plus the socket round trip.
+        result = await client.callTool(
+          { name, arguments: input as Record<string, unknown> },
+          name === "view_eval" ? { timeout: MAX_VIEW_EVAL_TIMEOUT_MS + 10_000 } : undefined,
+        );
       } catch (err) {
         throw await hiddenToolError(name, asAuthError(err));
       }

@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+export const DEFAULT_VIEW_EVAL_TIMEOUT_MS = 20_000;
+export const MAX_VIEW_EVAL_TIMEOUT_MS = 60_000;
+
 export const ViewNameSchema = z.string().trim().min(1).max(48).regex(/^[^\p{C}]+$/u);
 export const ViewRefSchema = z.string().regex(/^e[1-9][0-9]{0,12}$/).describe("Element reference from this tab’s view_snapshot, e.g. e7.");
 export const ViewPointSchema = z.object({
@@ -19,7 +22,7 @@ export type ViewEdit =
 export type ViewElement = { ref: string } | { selector: string };
 export type ViewAction =
   | ({ action: "click" } & ViewElement)
-  | { action: "eval"; expression: string; ref?: string }
+  | { action: "eval"; expression: string; timeoutMs: number; ref?: string }
   | { action: "snapshot" }
   | { action: "edit"; edit: ViewEdit }
   | { action: "read" }
@@ -44,7 +47,7 @@ export const ViewStateSchema = z.object({
 });
 
 export type ViewState = z.infer<typeof ViewStateSchema>;
-export type ViewResult = { state: ViewState } | { error: string };
+export type ViewResult = { state: ViewState } | { error: string; timedOut?: boolean };
 export interface ViewInfo { name: string; route: string; control?: boolean }
 export interface ViewLink extends ViewInfo { url: string; expiresAt: string }
 
@@ -55,7 +58,7 @@ export const ViewClientFrameSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("view_route"), route: viewRoute }),
   z.object({
     op: z.literal("view_reply"), nonce: z.string().uuid(),
-    result: z.union([z.object({ state: ViewStateSchema }), z.object({ error: z.string().max(256) })]),
+    result: z.union([z.object({ state: ViewStateSchema }), z.object({ error: z.string().max(256), timedOut: z.boolean().optional() })]),
   }),
 ]);
 export type ViewServerFrame =

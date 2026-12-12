@@ -1,4 +1,5 @@
 import { type FlamingoBackend } from "@flamingo/commands";
+import { preparePageExpression } from "./sites/page-expression.ts";
 import { rollbackDatabase } from "./rollback.ts";
 import {
   createId,
@@ -190,7 +191,9 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
           read: () => db.directView(auth, name, { action: "read" }),
           snapshot: () => db.directView(auth, name, { action: "snapshot" }),
           click: (target) => db.directView(auth, name, { ...target, action: "click" }),
-          evaluate: (expression, ref) => db.directView(auth, name, { action: "eval", expression, ref }),
+          evaluate: (expression, timeoutMs, ref) => db.directView(auth, name, {
+            action: "eval", expression: preparePageExpression(expression), timeoutMs, ref,
+          }),
           edit: (edit) => db.directView(auth, name, { action: "edit", edit }),
           point: (target) => db.directView(auth, name, { ...target, action: "point" }),
         }),
@@ -519,7 +522,9 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     browserTakeScreenshot: (auth, input) => previewBrowser.takeScreenshot(auth, input),
     browserConsoleMessages: (auth, input) => previewBrowser.consoleMessages(auth, input),
     browserNetworkRequests: (auth, input) => previewBrowser.networkRequests(auth, input),
-    browserEvaluate: (auth, input) => previewBrowser.evaluate(auth, input),
+    browserEvaluate: (auth, input) => previewBrowser.evaluate(auth, {
+      ...input, function: preparePageExpression(input.function),
+    }),
     browserWaitFor: (auth, input) => previewBrowser.waitFor(auth, input),
     browserHandleDialog: (auth, input) => previewBrowser.handleDialog(auth, input),
     browserFileUpload: (auth, input) => previewBrowser.fileUpload(auth, input),

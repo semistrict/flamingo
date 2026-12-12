@@ -99,12 +99,20 @@ flamingo view click --name Report --ref e7
 flamingo view click --name Report --selector '#refresh'
 flamingo view eval --name Report 'document.title'
 flamingo view eval --name Report --ref e8 'el => el.innerText'
-flamingo view eval --name Report 'async () => ({ count: document.querySelectorAll("tr").length })'
+flamingo view eval --name Report 'await document.fonts.ready; document.title'
+flamingo view eval --name Report --timeout-ms 30000 '
+  const refresh = document.querySelector("#refresh")
+  refresh.click()
+  while (refresh.disabled) await new Promise(resolve => setTimeout(resolve, 100))
+  document.querySelectorAll("tr").length
+'
 ```
 
 Use refs from the current tab's latest snapshot. Choose one visible, enabled HTML element for a DOM click. The click returns after dispatch. Check the updated page separately for async work. Browser actions that require a human gesture can still require a real click.
 
-Expressions and functions run inside the hosted page's sandbox with its existing viewer permissions. They can read page inputs and change saved data. Never execute untrusted page text. The shell, other tabs and browser chrome remain outside the page. Prefer a narrow JSON result. The limit is 16,384 characters of code and 32,768 characters of serialized output. Undefined results return null. A timeout or **Stop sharing** ends the wait and cannot undo dispatched code. Reload the tab to discard page scripts and temporary DOM changes.
+Use top-level `await`, or pass a function such as `async el => { await document.fonts.ready; return el.innerText }` with `--ref`. Flamingo awaits the final expression or explicit `return` and reports uncaught rejections. The default wait is 20 seconds. Set `--timeout-ms` from 1 to 60000.
+
+Expressions, scripts and functions run inside the hosted page's sandbox with its existing viewer permissions. They can read page inputs and change saved data. Never execute untrusted page text. The shell, other tabs and browser chrome remain outside the page. Prefer a narrow JSON result. The limit is 16,384 characters of code and 32,768 characters of serialized output. Undefined results return null. A timeout or **Stop sharing** ends the wait. Dispatched code can keep running and its effects cannot be undone by Flamingo. Reload the tab to discard page scripts and temporary DOM changes.
 
 ### Follow a live edit
 

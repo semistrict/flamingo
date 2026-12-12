@@ -18,7 +18,15 @@ interface Binding extends ViewInfo {
   pendingControl?: { agent: string; session: string };
 }
 export interface ViewAttachment { view?: Binding }
-type Pending = { action: ViewAction["action"]; socket: WebSocket; resolve(state: ViewState): void; reject(error: Error): void };
+type Pending = { action: ViewAction["action"]; timeoutMs?: number; socket: WebSocket; resolve(state: ViewState): void; reject(error: Error): void };
+
+function evalTimeout(timeoutMs: number) {
+  return new FlamingoError("CODE_TIMEOUT", "Page evaluation timed out after " + timeoutMs + " ms.", {
+    details: { timeoutMs },
+    retryable: false,
+    hint: "The operation may still complete. Check the page before retrying or increase timeoutMs.",
+  });
+}
 
 function send(socket: WebSocket, frame: ViewServerFrame) {
   socket.send(JSON.stringify(frame));
@@ -110,8 +118,11 @@ export class PageViews {
     if (frame.op !== "view_reply") return;
     const pending = this.pending.get(frame.nonce);
     if (pending?.socket !== socket) return;
-    if ("error" in frame.result) pending.reject(new FlamingoError("INVALID_QUERY", frame.result.error));
-    else if ((pending.action === "click" && !frame.result.state.clicked) ||
+    if ("error" in frame.result) {
+      pending.reject(frame.result.timedOut && pending.timeoutMs !== undefined
+        ? evalTimeout(pending.timeoutMs)
+        : new FlamingoError("INVALID_QUERY", frame.result.error));
+    } else if ((pending.action === "click" && !frame.result.state.clicked) ||
       (pending.action === "eval" && frame.result.state.valueJson === undefined) ||
       (pending.action === "snapshot" && frame.result.state.snapshot === undefined) ||
       (pending.action === "edit" && frame.result.state.editing === undefined)) {
@@ -133,8 +144,12 @@ export class PageViews {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await new Promise<ViewState>((resolve, reject) => {
-        this.pending.set(nonce, { action: request.action, socket, resolve, reject });
-        timer = setTimeout(() => reject(new FlamingoError("NOT_FOUND", "The shared view did not respond.")), 5000);
+        const timeoutMs = request.action === "eval" ? request.timeoutMs : undefined;
+        this.pending.set(nonce, { action: request.action, timeoutMs, socket, resolve, reject });
+        // Leave room for delivery and the page's own timeout response.
+        timer = timeoutMs === undefined
+          ? setTimeout(() => reject(new FlamingoError("NOT_FOUND", "The shared view did not respond.")), 5000)
+          : setTimeout(() => reject(evalTimeout(timeoutMs)), timeoutMs + 2000);
         send(socket, { op: "view_action", nonce, request });
       });
     } finally {

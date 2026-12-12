@@ -176,7 +176,7 @@ export interface FlamingoBackend {
       read(): Promise<ViewState>;
       snapshot(): Promise<ViewState>;
       click(target: ViewElement): Promise<ViewState>;
-      evaluate(expression: string, ref?: string): Promise<ViewState>;
+      evaluate(expression: string, timeoutMs: number, ref?: string): Promise<ViewState>;
       edit(change: ViewEdit): Promise<ViewState>;
       point(target: ViewTarget): Promise<ViewState>;
     };

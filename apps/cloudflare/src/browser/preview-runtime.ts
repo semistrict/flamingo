@@ -11,7 +11,7 @@ import { createAriaTree, sanitizeUrl, truncate } from "./aria-tree.ts";
  * - In-page console & uncaught error ring buffer so asynchronous logs between tool calls are never lost
  */
 
-export const PREVIEW_RUNTIME_VERSION = 2;
+export const PREVIEW_RUNTIME_VERSION = 3;
 
 export interface PreviewRuntimeConsoleItem {
   seq: number;

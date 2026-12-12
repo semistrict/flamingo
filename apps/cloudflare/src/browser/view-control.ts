@@ -23,6 +23,7 @@ export async function controlPage(
   }
 
   let timer: number | undefined;
+  const timeout = new Error("Page evaluation timed out. The operation may still complete.");
   try {
     if (request.action === "click") {
       if (!(element instanceof HTMLElement) || !element.getClientRects().length ||
@@ -45,7 +46,7 @@ export async function controlPage(
     const value = await Promise.race([
       evaluatePageExpression(request.expression, element),
       new Promise<never>((_, reject) => {
-        timer = window.setTimeout(() => reject(new Error("Page evaluation timed out. The operation may still complete.")), 3500);
+        timer = window.setTimeout(() => reject(timeout), request.timeoutMs);
       }),
     ]);
     const valueJson = JSON.stringify(value ?? null);
@@ -53,6 +54,7 @@ export async function controlPage(
     if (valueJson.length > 32768) return { error: "Result exceeds 32,768 characters. Return a smaller value." };
     return { state: { ...state(), valueJson } };
   } catch (error) {
+    if (error === timeout) return { error: timeout.message, timedOut: true };
     const message = error instanceof Error ? error.message : String(error);
     return { error: ("Page " + request.action + " failed. " + message).slice(0, 256) };
   } finally {

@@ -4,6 +4,8 @@ import {
   SITE_AUTHORING_HINT,
   hasScope,
   type AuthContext,
+  DEFAULT_VIEW_EVAL_TIMEOUT_MS,
+  MAX_VIEW_EVAL_TIMEOUT_MS,
   ViewNameSchema,
   ViewRefSchema,
   ViewPointSchema,
@@ -1277,7 +1279,7 @@ export const FLAMINGO_COMMANDS = [
     name: "browser_evaluate",
     title: "Evaluate JavaScript in Page",
     description:
-      "Evaluate a JavaScript function expression (`() => ...` or `(element) => ...` when ref is provided) strictly inside the sandboxed preview page frame and return its JSON result.",
+      "Evaluate JavaScript with top-level await, multiple statements or a function expression (`() => ...` or `(element) => ...` when ref is provided) strictly inside the sandboxed preview page frame and return its JSON result.",
     requiredScopes: ["data:read"],
     input: z.object({
       sessionId: browserSessionId,
@@ -1733,17 +1735,19 @@ export const FLAMINGO_COMMANDS = [
   defineCommand({
     name: "view_eval",
     title: "Evaluate JavaScript in a controlled page",
-    description: "Run an expression or async function in the shared hosted page sandbox as its viewer. Requires a tab opened with control. Can read page inputs and write data. Only run trusted code. Results are untrusted JSON.",
+    description: "Run JavaScript in the shared page sandbox as its viewer. Supports top-level await, async functions and scripts. Returns the awaited result of the final expression or explicit return. Requires a tab opened with control. Can read page inputs and write data. Only run trusted code. Results are untrusted JSON.",
     requiredScopes: ["sessions:write", "data:read", "data:write"],
     input: z.object({
       databaseId,
       name: ViewNameSchema.optional(),
-      expression: z.string().trim().min(1).max(16384).describe("JavaScript expression or function, e.g. document.title or (el) => el.innerText."),
+      expression: z.string().trim().min(1).max(16384).describe("JavaScript expression, function or script, e.g. await Promise.resolve(document.title) or async el => el.innerText."),
+      timeoutMs: z.int().min(1).max(MAX_VIEW_EVAL_TIMEOUT_MS).default(DEFAULT_VIEW_EVAL_TIMEOUT_MS)
+        .describe("Wait for the page result in milliseconds (default 20000, maximum 60000)."),
       ref: ViewRefSchema.optional(),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    run: async (backend, auth, { databaseId, name, expression, ref }) => {
-      const { valueJson, ...state } = await backend.views(auth, databaseId).current(name).evaluate(expression, ref);
+    run: async (backend, auth, { databaseId, name, expression, ref, timeoutMs }) => {
+      const { valueJson, ...state } = await backend.views(auth, databaseId).current(name).evaluate(expression, timeoutMs, ref);
       if (valueJson === undefined) throw new FlamingoError("INVALID_QUERY", "Open a fresh control link to evaluate JavaScript.");
       try {
         return { ...state, value: JSON.parse(valueJson) as unknown };

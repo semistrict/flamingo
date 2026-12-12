@@ -111,6 +111,20 @@ test("single-use links connect only the intended tab and isolate views until sto
   expect((await control("eval", "async el => ({ count: Number(el.textContent), title: document.title })", "--ref", button)).value)
     .toEqual({ count: 1, title: "Details" });
   expect((await control("eval", "--expression", "window === window.top")).value).toBe(false);
+  expect((await control("eval", "await Promise.resolve(document.title)")).value).toBe("Details");
+  expect((await control("eval", "async el => await Promise.resolve(el.id);", "--ref", button)).value).toBe("add");
+  expect((await control("eval", `
+    const pending = [1, 2].map(async n => n * 2);
+    const values = await Promise.all(pending.map(p => p.then(n => n + 1)));
+    try { await Promise.reject(new Error("caught")); } catch (err) { values.push(err.message); }
+    ({ values, title: document.title }); // implicit result
+  `)).value).toEqual({ values: [3, 5, "caught"], title: "Details" });
+  // A pending page result can outlive the ordinary five-second view deadline.
+  expect((await control("eval", "await new Promise(r => setTimeout(r, 5200)); return document.title;")).value)
+    .toBe("Details");
+  await expect(control("eval", "await Promise.reject(new Error('rejected'))")).rejects.toThrow(/Page eval failed.*rejected/);
+  await expect(control("eval", "await Promise.resolve(")).rejects.toThrow(/Invalid page script/);
+  await expect(control("eval", "new Promise(() => {})", "--timeout-ms", "100")).rejects.toThrow(/timed out after 100 ms/);
   expect((await control("eval", "location.hash")).value).toBe("");
   await expect(control("eval", "parent.document.title")).rejects.toThrow(/Page eval failed/);
   await expect(control("eval", "'x'.repeat(32769)")).rejects.toThrow(/smaller value/);
