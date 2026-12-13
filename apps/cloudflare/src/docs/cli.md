@@ -18,6 +18,22 @@ The CLI exposes the MCP commands and adds local workflows for people and agents.
 - **Project & user defaults:** save your server, organization, and database once with `npx @semistrict/flamingo use` (or commit `.flamingo.json` per repo).
 - **Consolidated MCP parity:** every consolidated MCP tool is exposed cleanly with positional `action`/`section` dispatch (e.g. `npx @semistrict/flamingo org inspect theme`, `npx @semistrict/flamingo database manage create --name app`, `npx @semistrict/flamingo rules inspect audit`).
 
+## How commands stay current
+
+With CLI 0.5.0 or later, deploying a new MCP command, flag, or action makes it available on the next invocation. Set the server once with `flamingo use --server https://flamingo.semistrict.com`, or select it per invocation with `--server`.
+
+```sh
+flamingo --help
+flamingo connections --help
+flamingo connections inspect --help
+```
+
+The CLI reads public JSON schemas from the selected server before parsing server commands. Help works before sign-in and can list commands your account cannot use. Execution still goes through authenticated MCP, where the server checks access and validates the input. The CLI never installs code from a command description.
+
+A tool named `reports_run_daily` would appear as `flamingo reports run-daily`. A field named `maxRows` becomes `--max-rows`. Use inline JSON for complex values or pass the entire input with `--input @file.json` or `--input -`. Local workflows take precedence when names overlap.
+
+If discovery is unavailable, the CLI falls back to the commands bundled with your installation. Use `FLAMINGO_DISCOVERY=0 flamingo --help` to see that snapshot without a network request. The `docs` and `skill` commands always work offline. Changes to local behavior such as file transfers, browser sign-in, or the embedded guides still require a CLI upgrade.
+
 ## Setup & Context
 
 ```sh

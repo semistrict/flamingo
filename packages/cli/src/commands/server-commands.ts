@@ -8,6 +8,7 @@ import {
   type FlamingoCommandName,
   type FlamingoCommandSpec,
 } from "@flamingo/commands";
+import type { DiscoveredCommand } from "./discovery.ts";
 import { printJson, type CliCommand, type CliCommandCategory, type CliOptionSpec } from "../cli-command.ts";
 
 /**
@@ -18,7 +19,7 @@ import { printJson, type CliCommand, type CliCommandCategory, type CliOptionSpec
  * here so every CLI path stays unique and free of duplicate siblings.
  */
 
-export const OVERRIDDEN_COMMANDS = new Set<FlamingoCommandName>([
+export const OVERRIDDEN_COMMANDS: ReadonlySet<string> = new Set<FlamingoCommandName>([
   "docs_get",
   "logs_read",
   "assets_write",
@@ -108,10 +109,12 @@ interface InputField {
   kind: ValueKind;
   required: boolean;
   schema: JsonSchema;
+  fileInput: boolean;
 }
 
-function inputFields(command: FlamingoCommandSpec): InputField[] {
-  const schema = z.toJSONSchema(command.input, { io: "input", unrepresentable: "any" }) as JsonSchema;
+type Command = FlamingoCommandSpec | DiscoveredCommand;
+
+function inputFields(schema: JsonSchema, bundled?: readonly InputField[]): InputField[] {
   const required = new Set(schema.required ?? []);
   return Object.entries(schema.properties ?? {}).map(([field, fieldSchema]) => ({
     field,
@@ -119,6 +122,8 @@ function inputFields(command: FlamingoCommandSpec): InputField[] {
     kind: valueKind(fieldSchema),
     required: required.has(field),
     schema: fieldSchema,
+    // A changed schema cannot turn a literal string argument into a local file read.
+    fileInput: !bundled || bundled.some((f) => f.field === field && f.kind === "json"),
   }));
 }
 
@@ -139,11 +144,11 @@ function normalizeEnumPositional(raw: string, allowed: readonly unknown[]): stri
   return raw;
 }
 
-function describeField({ kind, required, schema, field }: InputField): string {
+function describeField({ kind, required, schema, field, fileInput }: InputField): string {
   const notes = [
     schema.description,
     schema.enum ? `one of ${schema.enum.join(", ")}` : undefined,
-    kind === "json" ? "JSON, @<file>, or - for stdin" : undefined,
+    kind === "json" ? (fileInput ? "JSON, @<file>, or - for stdin" : "inline JSON") : undefined,
     required ? "required" : undefined,
     schema.default !== undefined ? `default ${JSON.stringify(schema.default)}` : undefined,
     field === "databaseId" ? "default --db" : undefined,
@@ -151,7 +156,7 @@ function describeField({ kind, required, schema, field }: InputField): string {
   return notes.filter(Boolean).join("; ");
 }
 
-async function coerce(value: string | boolean, { kind, option }: InputField): Promise<unknown> {
+async function coerce(value: string | boolean, { kind, option, fileInput }: InputField): Promise<unknown> {
   if (typeof value === "boolean") return value;
   switch (kind) {
     case "string":
@@ -164,6 +169,9 @@ async function coerce(value: string | boolean, { kind, option }: InputField): Pr
     case "boolean":
       return value === "true";
     case "json":
+      if (!fileInput && (value === "-" || value.startsWith("@"))) {
+        throw new Error(`Use inline JSON for --${option} or pass the whole input with --input @file or --input -.`);
+      }
       return readJsonArgument(value, option);
   }
 }
@@ -179,8 +187,16 @@ const EXIT_CODES: { [TName in FlamingoCommandName]?: (output: CommandOutput<TNam
       : 0,
 };
 
-function toCliCommand(command: FlamingoCommandSpec): CliCommand {
-  const fields = inputFields(command);
+function toCliCommand(command: Command, fields: InputField[]): CliCommand & { toolName: string } {
+  const hasScreenshotOutput = command.name === "pages_preview" || command.name === "browser_take_screenshot";
+  const opensBrowser = command.name === "connections_connect" || command.name === "view_open";
+  // Keep flags that drive local output and browser behavior out of tool arguments.
+  fields = fields.filter(({ option }) => {
+    if (option === OUT_OPTION) return !hasScreenshotOutput;
+    if (option === "print") return !opensBrowser;
+    if (option === "tree") return command.name !== "view_snapshot";
+    return true;
+  });
   const dispatchField = findDispatchField(fields);
   const options: Record<string, CliOptionSpec> = {};
   for (const f of fields) {
@@ -198,11 +214,9 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
     delete options.secret;
     options["secret-stdin"] = { type: "boolean", description: "Read the write-only credential from piped stdin for create or rotate. Omit for a private setup link." };
   }
-  if (command.name === "view_open" || command.name === "connections_connect") {
+  if (opensBrowser) {
     options.print = { type: "boolean", description: "Print the link without opening the default browser" };
   }
-  const hasScreenshotOutput =
-    command.name === "pages_preview" || command.name === "browser_take_screenshot";
   if (command.name === "view_snapshot") {
     options.tree = { type: "boolean", description: "Print just the accessibility tree with element references" };
   }
@@ -224,6 +238,7 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
   const path = commandPath(command.name);
   const positional = command.name === "records_watch" ? "collection" : command.name === "view_eval" ? "expression" : undefined;
   return {
+    toolName: command.name,
     path,
     category: CATEGORY_BY_GROUP[path[0]] ?? "Orgs, Databases & Sessions",
     summary: command.title,
@@ -233,7 +248,7 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
     options,
     async run(ctx, args) {
       const raw = args.options[INPUT_OPTION];
-      const input: Record<string, unknown> = {};
+      const input: Record<string, unknown> = Object.create(null);
       if (command.name === "connections_manage" && args.options["secret-stdin"] &&
           (raw === "-" || args.options.registration === "-")) {
         throw new Error("Choose a single input for stdin. Pass the registration as JSON or @file.");
@@ -297,7 +312,9 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
         input.databaseId = ctx.defaultDatabaseId;
       }
       const connection = await ctx.connect();
-      const output = await connection.call(command.name, input as CommandInput<typeof command.name>);
+      const output = "inputSchema" in command
+        ? await connection.callDiscovered(command, input)
+        : await connection.call(command.name, input as CommandInput<typeof command.name>);
       if (command.name === "connections_connect" && !args.options.print) {
         const url = new URL((output as CommandOutput<"connections_connect">).url);
         if (url.origin !== new URL(ctx.serverUrl).origin || !/^https?:$/.test(url.protocol) ||
@@ -331,7 +348,7 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
       } else {
         printJson(ctx.io, output);
       }
-      const exitCode = EXIT_CODES[command.name] as
+      const exitCode = EXIT_CODES[command.name as FlamingoCommandName] as
         | ((output: unknown, input: Record<string, unknown>) => number)
         | undefined;
       return exitCode?.(output, input) ?? 0;
@@ -339,6 +356,28 @@ function toCliCommand(command: FlamingoCommandSpec): CliCommand {
   };
 }
 
-export const SERVER_COMMANDS: readonly CliCommand[] = FLAMINGO_COMMANDS.filter(
-  (command) => !OVERRIDDEN_COMMANDS.has(command.name),
-).map(toCliCommand);
+const bundled = FLAMINGO_COMMANDS.filter((command) => !OVERRIDDEN_COMMANDS.has(command.name));
+const bundledFields = new Map<string, InputField[]>(bundled.map((command) => [
+  command.name,
+  inputFields(z.toJSONSchema(command.input, { io: "input", unrepresentable: "any" }) as JsonSchema),
+]));
+export const SERVER_COMMANDS = bundled.map((command) => toCliCommand(command, bundledFields.get(command.name)!));
+
+/** Reserve native workflows, global flags and local I/O switches for the installed CLI. */
+export function discoveredSubcommands(
+  catalog: DiscoveredCommand[],
+  workflows: readonly CliCommand[],
+  globalOptions: Readonly<Record<string, CliOptionSpec>>,
+): CliCommand[] {
+  const reserved = new Set([...Object.keys(globalOptions), INPUT_OPTION, "secret-stdin"]);
+  const commands = new Map<string, CliCommand>();
+  for (const command of catalog) {
+    if (OVERRIDDEN_COMMANDS.has(command.name)) continue;
+    const path = commandPath(command.name);
+    if (path[0] === "help" || path[0] in Object.prototype || workflows.some((c) => c.path.every((word, i) => word === path[i]))) continue;
+    const fields = inputFields(command.inputSchema, bundledFields.get(command.name) ?? []);
+    if (fields.some(({ field, option }) => field in Object.prototype || reserved.has(option))) continue;
+    commands.set(command.name, toCliCommand(command, fields));
+  }
+  return [...commands.values()];
+}

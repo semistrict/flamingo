@@ -8,6 +8,10 @@ npx @semistrict/flamingo login --server https://flamingo.semistrict.com
 npx @semistrict/flamingo org inspect
 ```
 
+The CLI discovers commands, flags, and help from the selected Flamingo server on each invocation.
+Run `flamingo --help --server https://flamingo.semistrict.com` to see the deployed commands.
+Use `FLAMINGO_DISCOVERY=0` for the bundled command definitions. Offline guides and native file workflows ship with the package.
+
 For a temporary workspace without browser sign-in, use
 `npx @semistrict/flamingo login --temporary --server https://flamingo.semistrict.com`.
 

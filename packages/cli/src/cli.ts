@@ -14,9 +14,10 @@ import type {
   CliOptionSpec,
 } from "./cli-command.ts";
 import { threadContext } from "./commands/sessions.ts";
-import { SERVER_COMMANDS } from "./commands/server-commands.ts";
+import { discoverCommands } from "./commands/discovery.ts";
+import { discoveredSubcommands, SERVER_COMMANDS } from "./commands/server-commands.ts";
 import { WORKFLOW_COMMANDS } from "./commands/workflows.ts";
-import { resolveCliConfig } from "./config.ts";
+import { resolveCliConfig, type ResolvedCliConfig } from "./config.ts";
 import { connectFlamingo, type FlamingoConnection } from "./connection.ts";
 import type { WebSocketFactory } from "./watch.ts";
 import pkg from "../package.json" with { type: "json" };
@@ -67,6 +68,7 @@ const CATEGORY_ORDER: readonly CliCommandCategory[] = [
   "Assets",
   "Security Rules & Indexes",
   "Outside APIs & Secrets",
+  "Code & Bindings",
   "Orgs, Databases & Sessions",
 ];
 
@@ -92,6 +94,8 @@ export interface RunCliOptions {
   io?: CliIo;
   /** How to reach the server (default: Streamable HTTP with the resolved credential). */
   transport?: TransportFactory;
+  /** Public command metadata. Custom MCP transports use the bundled catalog unless supplied. */
+  fetchCatalog?: typeof globalThis.fetch;
   /** Custom WebSocket factory for `flamingo watch` (defaults to globalThis.WebSocket). */
   webSocketFactory?: WebSocketFactory;
   /** Custom fetch implementation for asset/page transfers (defaults to globalThis.fetch). */
@@ -132,12 +136,12 @@ function optionRows(options: Readonly<Record<string, CliOptionSpec>>): string[] 
 const usage = (command: CliCommand) => `npx @semistrict/flamingo ${commandUsage(command)}`;
 
 /** One row per command, aligned with every other command's row. */
-function commandRows(commands: readonly CliCommand[]): string[] {
-  const width = Math.max(...CLI_COMMANDS.map((c) => commandUsage(c).length));
+function commandRows(commands: readonly CliCommand[], width = Math.max(...commands.map((c) => commandUsage(c).length))): string[] {
   return commands.map((c) => `  ${commandUsage(c).padEnd(width)}  ${c.summary}`);
 }
 
-function overviewHelp(): string {
+function overviewHelp(commands: readonly CliCommand[]): string {
+  const width = Math.max(...commands.map((c) => commandUsage(c).length));
   const sections: string[] = [
     `Flamingo CLI ${pkg.version}`,
     "",
@@ -148,7 +152,7 @@ function overviewHelp(): string {
   ];
 
   const grouped = new Map<CliCommandCategory, CliCommand[]>();
-  for (const cmd of CLI_COMMANDS) {
+  for (const cmd of commands) {
     const cat = cmd.category ?? "Orgs, Databases & Sessions";
     const list = grouped.get(cat) ?? [];
     list.push(cmd);
@@ -160,7 +164,7 @@ function overviewHelp(): string {
     if (!cmds || cmds.length === 0) continue;
     sections.push("", `${category}:`);
     if (category === "Hosted Sites (flamingo:pages)") sections.push("  " + SITE_AUTHORING_HINT);
-    sections.push(...commandRows(cmds));
+    sections.push(...commandRows(cmds, width));
   }
 
   sections.push(
@@ -190,8 +194,8 @@ function groupHelp(group: string, commands: readonly CliCommand[]): string {
   ].join("\n");
 }
 
-function commandHelp(command: CliCommand): string {
-  const subcommands = CLI_COMMANDS.filter(
+function commandHelp(command: CliCommand, commands: readonly CliCommand[]): string {
+  const subcommands = commands.filter(
     (c) => c.path.length > command.path.length && command.path.every((w, i) => c.path[i] === w),
   );
   return [
@@ -310,9 +314,9 @@ function suggestOption(unknown: string, options: Readonly<Record<string, CliOpti
 }
 
 /** The command whose path is the longest prefix of `words`. */
-function findCliCommand(words: readonly string[]): CliCommand | undefined {
+function findCliCommand(words: readonly string[], commands: readonly CliCommand[]): CliCommand | undefined {
   let best: CliCommand | undefined;
-  for (const command of CLI_COMMANDS) {
+  for (const command of commands) {
     const matches = command.path.every((word, i) => words[i] === word);
     if (matches && command.path.length > (best?.path.length ?? 0)) best = command;
   }
@@ -332,7 +336,14 @@ const str = (value: string | boolean | undefined): string | undefined => (typeof
 
 export async function runCli(
   argv: string[],
-  { io = processIo(), transport = httpTransport, webSocketFactory, fetch: fetchFn, signal }: RunCliOptions = {},
+  {
+    io = processIo(),
+    transport = httpTransport,
+    fetchCatalog = transport === httpTransport ? globalThis.fetch : undefined,
+    webSocketFactory,
+    fetch: fetchFn,
+    signal,
+  }: RunCliOptions = {},
 ): Promise<number> {
   let connection: FlamingoConnection | undefined;
   try {
@@ -350,23 +361,50 @@ export async function runCli(
     }
     const helpRequested = words[0] === "help";
     const target = helpRequested ? words.slice(1) : words;
-    const command = findCliCommand(target);
+    const cwd = io.cwd ?? process.cwd();
+    const userConfigDir = configDir(io.env);
+    const resolveConfig = (values: CliArgs["options"], projectDir?: string) => resolveCliConfig({
+      flags: { server: str(values.server), db: str(values.db), org: str(values.org) },
+      env: io.env,
+      cwd,
+      projectDir,
+      userConfigDir,
+      defaultServerUrl: DEFAULT_SERVER_URL,
+    });
+
+    let commands = CLI_COMMANDS;
+    let discoveredConfig: ResolvedCliConfig | undefined;
+    const local = findCliCommand(target, WORKFLOW_COMMANDS);
+    if (!local && fetchCatalog && io.env.FLAMINGO_DISCOVERY !== "0") {
+      // Only put bundled names in URLs. Unknown words may include positional values.
+      const known = SERVER_COMMANDS.find((c) => c.path.every((word, i) => word === target[i]));
+      discoveredConfig = await resolveConfig(leading.values as CliArgs["options"]);
+      const catalog = await discoverCommands(discoveredConfig.server.value, fetchCatalog, known?.toolName);
+      if (catalog) {
+        const remote = discoveredSubcommands(catalog, WORKFLOW_COMMANDS, GLOBAL_OPTIONS);
+        if (remote.length) commands = [...WORKFLOW_COMMANDS, ...remote];
+      }
+    }
+    const command = local ?? findCliCommand(target, commands);
     if (!command) {
-      const group = CLI_COMMANDS.filter((c) => target.length > 0 && c.path[0] === target[0]);
+      const group = commands.filter((c) => target.length > 0 && c.path[0] === target[0]);
       if (target.length === 1 && group.length > 0) {
         io.stdout(groupHelp(target[0]!, group));
         return 0;
       }
       if (target.length === 0) {
-        io.stdout(overviewHelp());
+        io.stdout(overviewHelp(commands));
         return 0;
       }
-      io.stderr(`Unknown command: npx @semistrict/flamingo ${target.join(" ")}`);
+      io.stderr(`Unknown command: npx @semistrict/flamingo ${target.slice(0, 2).join(" ")}`);
+      if (discoveredConfig && commands === CLI_COMMANDS) {
+        io.stderr("Could not load the server command catalog. Check --server and your network connection.");
+      }
       io.stderr("Run 'npx @semistrict/flamingo --help' for the list of commands.");
       return 1;
     }
     if (helpRequested || leading.values.help) {
-      io.stdout(commandHelp(command));
+      io.stdout(commandHelp(command, commands));
       return 0;
     }
 
@@ -403,23 +441,9 @@ export async function runCli(
       throw new Error(`Usage: ${usage(command)}`);
     }
 
-    const cwd = io.cwd ?? process.cwd();
     const dirPosIndex = expected.findIndex((p) => p.name === "dir");
     const projectDir = dirPosIndex >= 0 && args[dirPosIndex] ? resolve(cwd, args[dirPosIndex]!) : undefined;
-    const userConfigDir = configDir(io.env);
-    const resolvedConfig = await resolveCliConfig({
-      flags: {
-        server: str(values.server),
-        db: str(values.db),
-        org: str(values.org),
-      },
-      env: io.env,
-      cwd,
-      projectDir,
-      userConfigDir,
-      defaultServerUrl: DEFAULT_SERVER_URL,
-    });
-
+    const resolvedConfig = discoveredConfig ?? await resolveConfig(values, projectDir);
     const serverUrl = resolvedConfig.server.value;
     const mcpUrl = new URL("/mcp", serverUrl).toString();
     const token = str(values.token) ?? io.env.FLAMINGO_TOKEN;
