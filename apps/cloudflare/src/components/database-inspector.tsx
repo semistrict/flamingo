@@ -666,7 +666,7 @@ export function DatabaseInspector({
       setCheckpoints((prev) => [res.checkpoint, ...prev]);
       setCheckpointLabel("");
       toastManager.add({
-        title: "Created PITR checkpoint",
+        title: "Created checkpoint",
         description: res.checkpoint.checkpointId,
         type: "success",
       });
@@ -1291,10 +1291,10 @@ export function DatabaseInspector({
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
                     <History className="size-4 text-primary" />
-                    SQLite PITR Checkpoints
+                    Database Checkpoints
                   </CardTitle>
                   <CardDescription>
-                    Capture point-in-time SQLite bookmarks and restore instantly.
+                    Save a checkpoint so you can restore the database later.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
@@ -1328,7 +1328,6 @@ export function DatabaseInspector({
                     <TableHeader>
                       <TableRow>
                         <TableHead>Checkpoint</TableHead>
-                        <TableHead>Bookmark</TableHead>
                         <TableHead>Created</TableHead>
                         <TableHead>Action</TableHead>
                       </TableRow>
@@ -1336,7 +1335,7 @@ export function DatabaseInspector({
                     <TableBody>
                       {checkpoints.length === 0 ? (
                         <TableRow>
-                          <TableCell colSpan={4} className="text-muted-foreground">
+                          <TableCell colSpan={3} className="text-muted-foreground">
                             No checkpoints captured yet.
                           </TableCell>
                         </TableRow>
@@ -1349,11 +1348,6 @@ export function DatabaseInspector({
                               </div>
                               <code className="font-mono text-xs text-muted-foreground">
                                 {chk.checkpointId}
-                              </code>
-                            </TableCell>
-                            <TableCell>
-                              <code className="font-mono text-xs text-muted-foreground">
-                                {shortId(chk.bookmark, 28)}
                               </code>
                             </TableCell>
                             <TableCell>
@@ -1491,12 +1485,12 @@ export function DatabaseInspector({
                   </Card>
                 </div>
 
-                {/* R2 Assets */}
+                {/* Assets */}
                 <Card>
                   <CardHeader>
                     <CardTitle className="flex items-center gap-2">
                       <HardDrive className="size-4 text-primary" />
-                      R2 Assets ({(overview.assets ?? []).length})
+                      Assets ({(overview.assets ?? []).length})
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
@@ -1514,7 +1508,7 @@ export function DatabaseInspector({
                         {(overview.assets ?? []).length === 0 ? (
                           <TableRow>
                             <TableCell colSpan={5} className="text-muted-foreground">
-                              No R2 assets stored in this database.
+                              No assets stored in this database.
                             </TableCell>
                           </TableRow>
                         ) : (
@@ -1793,11 +1787,11 @@ export function DatabaseInspector({
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Rollback to PITR checkpoint?</DialogTitle>
+            <DialogTitle>Restore this checkpoint?</DialogTitle>
             <DialogDescription>
               Restore <strong className="text-foreground">{db.name}</strong> to checkpoint{" "}
               <code className="font-mono text-xs">{rollbackTarget?.checkpointId}</code> (
-              {rollbackTarget?.label || "unnamed"})? Changes made after this bookmark will be
+              {rollbackTarget?.label || "unnamed"})? Changes made after this checkpoint will be
               reverted.
             </DialogDescription>
           </DialogHeader>

@@ -300,7 +300,7 @@ export function toFlamingoError(err: unknown): FlamingoError {
       }
     }
     if (err.message.includes("SQLITE_FULL")) {
-      return new FlamingoError("STORAGE_LIMIT_EXCEEDED", "Database reached its 10 GiB SQLite storage ceiling.", {
+      return new FlamingoError("STORAGE_LIMIT_EXCEEDED", "Database reached its 10 GiB storage limit.", {
         cause: err,
       });
     }

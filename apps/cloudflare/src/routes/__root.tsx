@@ -37,7 +37,7 @@ function RootComponent() {
             </div>
             <footer className="border-t border-border/70 bg-background/80">
               <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4 text-xs text-muted-foreground sm:px-5">
-                <span>Flamingo — Agent-native document BaaS on Cloudflare Durable Objects</span>
+                <span>Flamingo — A shared backend for apps and agents</span>
                 <div className="flex items-center gap-4">
                   <Link to="/docs" className="transition-colors hover:text-foreground">
                     Docs

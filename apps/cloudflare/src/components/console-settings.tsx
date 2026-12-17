@@ -362,7 +362,7 @@ export function ConsoleSettings({
     setKeyStatus({
       kind: "default",
       title: "Minting user API key…",
-      detail: "Generating prefix-routed flg_ credential.",
+      detail: "Generating an API key.",
     });
 
     await trackRequest(async () => {
@@ -1241,7 +1241,7 @@ npx @semistrict/flamingo skill`}
                     User API Keys
                   </CardTitle>
                   <CardDescription>
-                    Mint a prefix-routed API key (<code className="font-mono text-xs">flg_…</code>)
+                    Create an API key (<code className="font-mono text-xs">flg_…</code>)
                     for <code className="font-mono text-xs">@flamingo/client</code>. Note: `/mcp`
                     and the CLI use OAuth 2.1 tokens instead.
                   </CardDescription>

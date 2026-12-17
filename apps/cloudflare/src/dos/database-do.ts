@@ -3686,7 +3686,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       if (!head) {
         throw new FlamingoError(
           "ASSET_NOT_UPLOADED",
-          `Asset '${assetId}' has not been uploaded to R2 yet.`,
+          `Asset '${assetId}' has not been uploaded yet.`,
           { details: { assetId } },
         );
       }
@@ -6256,7 +6256,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (!isDatabaseOwner(hydrated)) {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
-        "Only a database owner can create PITR checkpoints.",
+        "Only a database owner can create checkpoints.",
       );
     }
     let bookmark: string;

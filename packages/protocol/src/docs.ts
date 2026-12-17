@@ -61,7 +61,7 @@ export const DOCS = [
     title: "Security Model",
     section: "Core Building Blocks",
     description:
-      "How access works end to end: sign-in and scopes, Security Rules for direct access, stored bindings as trusted server code, sandboxes and isolates, what callers can't forge, secrets and encryption, and operator access.",
+      "How access works end to end: sign-in and scopes, Security Rules for direct access, stored bindings as trusted server code, sandboxes, what callers can't forge, secrets and encryption, and operator access.",
   },
   {
     slug: "mcp",
@@ -96,7 +96,7 @@ export const DOCS = [
     title: "Site Extensions (ext:<id>)",
     section: "Core Building Blocks",
     description:
-      "Build, pack, and mount sandboxed Cap'n Web site extensions (comments, approvals, custom workflows) with isolated ext:<id> Security Rules.",
+      "Build, pack, and mount sandboxed site extensions (comments, approvals, custom workflows) with isolated ext:<id> Security Rules.",
   },
   {
     slug: "page-apis",

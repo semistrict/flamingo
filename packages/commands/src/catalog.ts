@@ -276,8 +276,8 @@ export const FLAMINGO_COMMANDS = [
       "`create` — provision a new isolated database (optional `name`, client `id` for idempotent retries, `template` slug or `<orgId>/<databaseId>`, `folderId`, `extensions`);",
       "`clone` — copy a database you own/develop (`databaseId`, optional `name`, `id`, `folderId`; omits secrets, `$identity`, roles, sessions, checkpoints, audit log);",
       "`update` — rename (`name`), move to/out of a folder (`folderId` or `null`, supports single `databaseId` or bulk `databaseIds` up to 100), and/or share/unshare as an org template (`template: { title, description? } | null`);",
-      "`delete` — permanently delete a database and schedule R2 cleanup (requires `databaseId` and matching `confirmDatabaseId`);",
-      "`checkpoint` — capture a SQLite PITR bookmark before risky writes or rule updates (`databaseId`, optional `label`);",
+      "`delete` — permanently delete a database and schedule deletion of its files (requires `databaseId` and matching `confirmDatabaseId`);",
+      "`checkpoint` — save a checkpoint before risky writes or rule updates (`databaseId`, optional `label`);",
       `\`rollback\` — restore a database to a checkpoint taken within ${RESTORE_WINDOW_DAYS} days (\`databaseId\`, \`checkpointId\`; files are retained across the ${RESTORE_WINDOW_DAYS}-day window);`,
       "`folder_create` / `folder_rename` / `folder_delete` — create (`name`), rename (`folderId`, `name`), or delete (`folderId`; moves databases back to Unfiled) a shared organization folder.",
     ].join(" "),
@@ -325,7 +325,7 @@ export const FLAMINGO_COMMANDS = [
           .describe("For create: site extensions to mount (e.g. ['comments'] or release tarball URLs)."),
         confirmDatabaseId: z.string().min(1).optional().describe("For delete: must match databaseId."),
         label: z.string().max(128).optional().describe("For checkpoint: optional human-readable label."),
-        checkpointId: z.string().min(1).optional().describe("For rollback: checkpoint bookmark ID (chk_...)."),
+        checkpointId: z.string().min(1).optional().describe("For rollback: checkpoint ID (chk_...)."),
       })
       .superRefine((input, ctx) => {
         switch (input.action) {
@@ -1526,7 +1526,7 @@ export const FLAMINGO_COMMANDS = [
     name: "code_execute",
     title: "Execute Code Against a Database",
     description: [
-      "Run one TypeScript (or JavaScript) module against a database, for yourself, in a fresh isolate: `code` is `export default async function (env) { ... }` and its return value (JSON) is the result; `console.*` output comes back as `logs`. Types are erased, never checked.",
+      "Run one TypeScript (or JavaScript) module against a database, for yourself, in a fresh sandbox: `code` is `export default async function (env) { ... }` and its return value (JSON) is the result; `console.*` output comes back as `logs`. Types are erased, never checked.",
       "The code gets a page's `env`, as you: `CALLER` (who you are), `DB` (the database as you, Security Rules enforced: get, query, create, update, delete, batch; the flamingo: collections are read-only) and each stored binding (`flamingo:bindings`) you may use, a live object for the run. Call its methods directly; objects they return are live too (call their methods, e.g. `for (const t of await env.TASKS.overdue()) await t.close()`), and calls on a result you have not awaited are pipelined (`await env.TASKS.get(id).close()`: one round trip). Bindings are trusted server code that reads and writes past Security Rules and decides what you may do. The code has no network of its own: outside APIs only through bindings.",
       "Use this to do a task in one step (many binding calls) instead of one call each.",
       "IMPORTANT: `env` entries do NOT implement any API you know. Call code_describe first (and `code_describe({ name })` for an entry's TypeScript declarations: every member is reached over RPC, so await methods and getters alike); do not guess or enumerate them from code.",
@@ -1558,7 +1558,7 @@ export const FLAMINGO_COMMANDS = [
     name: "bindings_manage",
     title: "Manage Stored Bindings",
     description: [
-      "Manage a database's stored bindings (`flamingo:bindings`), trusted server objects: each becomes `env.<NAME>` there (and in other bindings, and in pages' and clients' `db.env()`), one live instance per run (or connection) in an isolate of its own, whose methods code calls directly and whose returned objects (`RpcTarget`s from `cloudflare:workers`, functions) cross by reference. A binding is trusted server code, like a service key: its `this.env.DB` reads and writes with no Security Rules, so it decides from `this.env.CALLER` what callers may do, and `fetch` reaches outside APIs in flamingo:apis. Who may use it is `allow invoke` on `/flamingo:bindings/{name}` (by default owners); code_describe lists the ones you may use.",
+      "Manage a database's stored bindings (`flamingo:bindings`), trusted server objects: each becomes `env.<NAME>` there (and in other bindings, and in pages' and clients' `db.env()`), one live instance per run (or connection), whose methods code calls directly and whose returned objects (`RpcTarget`s from `cloudflare:workers`, functions) cross by reference. A binding is trusted server code, like a service key: its `this.env.DB` reads and writes with no Security Rules, so it decides from `this.env.CALLER` what callers may do, and `fetch` reaches outside APIs in flamingo:apis. Who may use it is `allow invoke` on `/flamingo:bindings/{name}` (by default owners); code_describe lists the ones you may use.",
       "`list` (`data:read`) — every installed binding's definition (as Security Rules let you read flamingo:bindings);",
       "`get` (`data:read`) — one binding's document, source included;",
       "`install` (`db:manage`) — install or replace binding `name` (upper snake case, like TRACKER or ISSUE_QUEUE; not DB or CALLER) with `binding`: `description`, `source` (one TypeScript or JavaScript module whose default export is a class; its methods, except `_private` ones, are the API; `this.env` holds `DB`, `CALLER` and every other binding: `declare private env: BindingEnv`, see `code_describe({ name: 'DB' })`). code_describe shows agents the declarations extracted from the source, so annotate parameter and return types; `typeWarnings` in the result lists members whose declarations show as inferred or `unknown`;",

@@ -232,7 +232,7 @@ npx @semistrict/flamingo init my-app
 # Preview exact changes without mutating (pass --exit-code for CI drift checks)
 npx @semistrict/flamingo diff my-app
 
-# Validate rules & HTML, capture an automatic PITR checkpoint, and sync changed sections
+# Validate rules & HTML, capture an automatic checkpoint, and sync changed sections
 npx @semistrict/flamingo sync my-app
 
 # Create a brand-new database from flamingo.jsonc, bind .flamingo.json, and apply seed data
@@ -374,7 +374,7 @@ npx @semistrict/flamingo records query --collection tasks --where '{"state":{"$e
 npx @semistrict/flamingo records export backup.ndjson
 npx @semistrict/flamingo records export threads.ndjson --tree channels/dev
 
-# Import from NDJSON, JSON array, or seed.json ({ documents: [...] }) with optional PITR checkpoint
+# Import from NDJSON, JSON array, or seed.json ({ documents: [...] }) with optional checkpoint
 npx @semistrict/flamingo records import backup.ndjson --mode upsert --checkpoint
 ```
 
