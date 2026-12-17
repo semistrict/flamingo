@@ -61,7 +61,7 @@ function DatabaseInspectorRoute() {
               <span>🦩</span> Sign in to inspect database
             </CardTitle>
             <CardDescription>
-              Sign in with Bouncer to browse collections, records, security rules, and PITR checkpoints
+              Sign in with Bouncer to browse collections, records, security rules, and checkpoints
               for <code className="font-mono text-xs">{databaseId}</code>.
             </CardDescription>
           </CardHeader>

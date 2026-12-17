@@ -62,7 +62,7 @@ await fetch(multipart.complete.url, { method: multipart.complete.method });
 
 ### Files are encrypted
 
-Every database stores its files in object storage under per-object encryption keys (R2 SSE-C) derived from the database's platform-wrapped data key, so object storage cannot return a file's contents without the key. This covers every file (uploaded, awaiting commit, or unreferenced), hosted page files, and the console's preview image of the site.
+Flamingo encrypts each file with a separate key derived from the database's key. This covers every file (uploaded, awaiting commit, or unreferenced), hosted page files, and the console's preview image of the site.
 
 - Uploads and downloads go through Flamingo, never straight to object storage (a storage URL would hand out the file's key). Downloads support `Range` (with `If-Range`) and conditional (`If-None-Match`, `If-Match`) requests.
 - Files can be up to **5 GiB**. Since one request through Flamingo is limited by the hosting platform (100 MB on some plans), a file larger than 32 MiB is uploaded [in parts](#uploading-in-parts), each sent with the file's key.

@@ -259,7 +259,7 @@ function validateDraftHtmlSize(html: string | undefined): void {
     throw new FlamingoError(
       "INVALID_QUERY",
       `Inline HTML (${bytes} bytes) exceeds the ${MAX_PREVIEW_DRAFT_HTML_BYTES}-byte preview limit.`,
-      { hint: "Reduce inline HTML size or save large assets to flamingo:pages / R2." },
+      { hint: "Reduce inline HTML size or save large assets to flamingo:pages." },
     );
   }
 }

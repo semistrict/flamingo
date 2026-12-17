@@ -396,7 +396,7 @@ export class MemberDO extends FlamingoDurableObject {
           throw new FlamingoError(
             "INVALID_QUERY",
             `Draft preview HTML (${bytes} bytes) exceeds the ${MAX_PREVIEW_DRAFT_HTML_BYTES}-byte limit.`,
-            { hint: "Reduce inline HTML size or save large assets to flamingo:pages / R2." },
+            { hint: "Reduce inline HTML size or save large assets to flamingo:pages." },
           );
         }
       }

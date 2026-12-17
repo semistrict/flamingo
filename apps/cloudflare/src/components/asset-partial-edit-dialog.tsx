@@ -199,9 +199,8 @@ export function AssetPartialEditDialog({
             </Badge>
           </DialogTitle>
           <DialogDescription>
-            Apply atomic find/replace edits directly to the R2 text asset — creates a new
-            immutable R2 object and swaps <code className="font-mono text-xs">$asset</code> in one
-            transaction.
+            Find and replace text in this file. Saving creates a new file and updates the record
+            to use it in one step.
           </DialogDescription>
         </DialogHeader>
 

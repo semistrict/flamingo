@@ -170,7 +170,7 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 ## 1. Core Operating Checklist
 
 1. Discover or create a database: \`npx @semistrict/flamingo org inspect\` or \`npx @semistrict/flamingo database manage create --name <name> [--template agent-board]\`.
-2. Capture a PITR checkpoint before bulk writes or migrations: \`npx @semistrict/flamingo database manage checkpoint --label pre-migration\`.
+2. Capture a checkpoint before bulk writes or migrations: \`npx @semistrict/flamingo database manage checkpoint --label pre-migration\`.
 3. Every command prints JSON to stdout (except raw markdown in \`docs\` / \`skill\`, and human text in \`logs\`) and canonical errors \`{ code, message, hint }\` to stderr with exit code \`1\`.
 4. Pass \`--db <id>\` or configure it once with \`npx @semistrict/flamingo use --db <id>\` / \`FLAMINGO_DATABASE_ID\`.
 
@@ -219,7 +219,7 @@ You can define all developer-/agent-configured parts of a database in a portable
 - \`npx @semistrict/flamingo init my-app\` — scaffold \`flamingo.jsonc\`, \`flamingo.rules\`, and starter \`pages/\`
 - \`npx @semistrict/flamingo pull ./my-app --db <dbId>\` — materialize a live DB's rules, indexes, extensions, APIs (secrets redacted to \`null\`), stored bindings, and pages onto disk
 - \`npx @semistrict/flamingo diff [dir]\` — validate rules & HTML and preview exact planned changes without mutating (\`--exit-code\` exits \`2\` on drift)
-- \`npx @semistrict/flamingo sync [dir]\` — validate, capture an automatic PITR safety checkpoint (unless \`--no-checkpoint\`), and apply only changed sections (\`--create\`, \`--seed\`, \`--prune\`, \`--watch\`, \`--only rules,pages\`, \`--no-lint\`)
+- \`npx @semistrict/flamingo sync [dir]\` — validate, capture an automatic checkpoint (unless \`--no-checkpoint\`), and apply only changed sections (\`--create\`, \`--seed\`, \`--prune\`, \`--watch\`, \`--only rules,pages\`, \`--no-lint\`)
 - In \`apis/*.jsonc\`, set secret fields to \`null\` (preserves the encrypted secret on the live DB) or \`{ "$secretEnv": "ENV_VAR" }\` (reads from local env at sync time).
 
 Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
@@ -370,7 +370,7 @@ description: Author, format, test, apply, and audit Flamingo Security Rules and 
 2. \`npx @semistrict/flamingo rules fmt flamingo.rules\` — canonical formatting (offline; \`--ast\` for JSON AST).
 3. \`npx @semistrict/flamingo rules push flamingo.rules --dry-run\` — compile & check diagnostics without applying.
 4. \`npx @semistrict/flamingo rules inspect test --input @case.json\` — simulate \`get\`/\`list\`/\`create\`/\`update\`/\`delete\`/\`invoke\` as any organization user, agent, role, or session.
-5. \`npx @semistrict/flamingo rules push flamingo.rules --checkpoint\` — capture PITR checkpoint and apply atomically.
+5. \`npx @semistrict/flamingo rules push flamingo.rules --checkpoint\` — capture a checkpoint and apply atomically.
 6. \`npx @semistrict/flamingo rules inspect audit\` — verify zero open writes or unsafe rules (exits \`1\` on fail).
 
 For full reference, run \`npx @semistrict/flamingo docs auth-and-permissions\`.

@@ -85,12 +85,12 @@ match /polls/{poll} {
 
 ## Where Code Runs
 
-Code from agents, owners, pages and extensions never runs in Flamingo's own Worker isolate or in a Durable Object.
+Flamingo runs code from agents, owners, pages and extensions separately from the database.
 
 | Code | Runs in | Can reach | Can't reach |
 | :--- | :--- | :--- | :--- |
-| Agent code (`code_execute`) | A fresh isolate per run, with no outbound network, a CPU limit and a 60 s deadline | What a page reaches: its database as the caller (`env.DB`), and the bindings `allow invoke` admits | The network, writes to `flamingo:` collections, administration |
-| Binding | An isolate of its own: one instance per run, or per page or client connection | `this.env.DB` (no rules), other bindings, installed APIs (at most 50 calls per run) | Any other network |
+| Agent code (`code_execute`) | A fresh sandbox per run, with no outbound network, a CPU limit and a 60 s deadline | What a page reaches: its database as the caller (`env.DB`), and the bindings `allow invoke` admits | The network, writes to `flamingo:` collections, administration |
+| Binding | A separate sandbox: one instance per run, or per page or client connection | `this.env.DB` (no rules), other bindings, installed APIs (at most 50 calls per run) | Any other network |
 | Hosted page (`flamingo:pages`) | An opaque-origin sandboxed frame, never `allow-same-origin` | Its own database as the viewer, through the shell; the bindings `allow invoke` admits; installed APIs through `site.fetch()` | Cookies, the network, other databases, writes to `flamingo:` collections, administration |
 | Site extension | An opaque-origin sandbox of its own | Its own `ext:<id>/*` collections, plus the reads it declares | The page's DOM; its rules apply even to owners |
 
@@ -112,8 +112,8 @@ Trust a caller could claim would be no trust at all. These values come from the 
 
 - **`$secret` fields are write-only.** Every read shows a marker. Nobody can read the value back, owners and agents included; Flamingo uses it only to call the API it belongs to. Agents ask an owner for a secret with a one-time link (`apis_manage({ action: "request_secret" })`) instead of handling it.
 - **API credentials are tied to their hosts.** Changing an API's hosts or OAuth client means entering its secrets again, so an edit can't send existing credentials somewhere new. Flamingo never forwards the viewer's cookies and never passes back `Set-Cookie`.
-- **Files are encrypted per object.** Each file in object storage has its own key, derived from the database's platform-wrapped data key. Downloads use short-lived signed URLs, issued only after a rules check ([Files](assets.md)).
-- **Documents are stored in plain text.** Documents, indexes, logs, history and checkpoints live in SQLite Durable Objects with no encryption of Flamingo's own.
+- **Files are encrypted.** Each file has its own key. Downloads use short-lived signed URLs, issued only after a rules check ([Files](assets.md)).
+- **Documents are stored in plain text.** Documents, indexes, logs, history and checkpoints are stored without application-level encryption.
 - **Pages are never cached publicly.** Hosted pages are always served with private caching.
 
 ## Operator Access

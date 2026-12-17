@@ -87,12 +87,12 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `connections_connect` | Return a browser link for the viewer to authorize their own provider account. |
 | `apis_fetch` | Call an installed outside API as yourself. Choose a local binding with `api` for ambiguous hosts. Shared service grants must explicitly allow automation. Personal organization OAuth requires a browser session. |
 | `extensions_manage` | `list` (`org:read` or `data:read`), `install`, or `remove` (`db:manage`) site extensions (`ext:<id>`) |
-| `project_sync` | Mint a short-lived encrypted SSH2 token and return ready-to-run `rsync` and `scp -r` commands to sync a local project directory (`flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, `bindings/`) or `pages/` directly over Cloudflare inbound TCP — no Flamingo CLI install required |
+| `project_sync` | Mint a short-lived encrypted SSH2 token and return ready-to-run `rsync` and `scp -r` commands to sync a local project directory (`flamingo.jsonc`, `flamingo.rules`, `pages/`, `apis/`, `bindings/`) or `pages/` — no Flamingo CLI install required |
 
 ### 5. Code & Stored Bindings
 | Tool | Purpose |
 | :--- | :--- |
-| `code_execute` | Run JavaScript (`export default async function (env) { ... }`) against the database as yourself, in a fresh isolate. Its `env` is a page's: `CALLER`, `DB` (the database as you, Security Rules enforced) and the database's [stored bindings](/docs/code) as `env.NAME`: many reads, writes and binding calls in one step |
+| `code_execute` | Run JavaScript (`export default async function (env) { ... }`) against the database as yourself, in a fresh sandbox. Its `env` is a page's: `CALLER`, `DB` (the database as you, Security Rules enforced) and the database's [stored bindings](/docs/code) as `env.NAME`: many reads, writes and binding calls in one step |
 | `code_describe` | What `env` holds for you, or one entry's TypeScript declarations (and a binding's source when you may read it). Call it before writing code |
 | `bindings_manage` | `list` / `get` (`data:read`), `install` / `remove` (`db:manage`) the database's stored bindings (`flamingo:bindings`) |
 

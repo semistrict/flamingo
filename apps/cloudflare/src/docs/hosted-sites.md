@@ -196,11 +196,11 @@ Every HTML page written to `flamingo:pages` — whether created/updated via `rec
 | `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (database link, live presence) above HTML pages. |
 | `theme` | `"inherit" \| "flamingo" \| "none"` | Optional page theme mode (default `"inherit"` uses the org's theme or native Flamingo styling; `"none"` disables theme injection). |
 
-## Site Extensions (Capability-Isolated, Cap'n Web)
+## Site Extensions
 
-Hosted sites support **capability-isolated site extensions** packaged as deployable `.tar.gz` artifacts (`manifest.json`, optional `rules.flg`, optional `agent-guide.md`, and static `dist/` UI). There is no built-in vs. user-built distinction — Flamingo's own `comments` extension (`extensions/comments/`) uses the exact same SDK, tarball format, R2 storage, sandbox, and Cap'n Web runtime as any org-built or third-party extension.
+Hosted sites support **capability-isolated site extensions** packaged as deployable `.tar.gz` artifacts (`manifest.json`, optional `rules.flg`, optional `agent-guide.md`, and static `dist/` UI). There is no built-in vs. user-built distinction — Flamingo's own `comments` extension (`extensions/comments/`) uses the exact same SDK, package format, and sandbox as any org-built or third-party extension.
 
-- **Mutual distrust via Cap'n Web + opaque sandboxes:** Each extension runs in its own opaque-origin sandbox iframe (`/sandbox-ext/<token>/...`, `connect-src 'none'`), inherits the org's custom `:root` theme CSS variables and Google Fonts, and receives attenuated Cap'n Web capabilities from the shell:
+- **Extension isolation:** Each extension runs in its own opaque-origin sandbox iframe (`/sandbox-ext/<token>/...`, `connect-src 'none'`), inherits the org's custom `:root` theme CSS variables and Google Fonts, and receives limited capabilities from the shell:
   - `ext.database()` scoped strictly to `ext:<id>/*` (stamping `request.auth.token.flamingo.extension = "<id>"`, while hosted pages are blocked from writing to `ext:*`).
   - `ext.page()` mediated through Flamingo's frozen Page Bridge (`page:selection`, `page:visual-pin`, `page:highlights`, `page:markers`, `page:scroll`).
   - `ext.ui()` for topbar badges, docked push-aside desktop sidebars, and anchored floating popovers.

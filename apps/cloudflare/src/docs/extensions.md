@@ -2,7 +2,7 @@
 
 Flamingo's **Site Extension System** lets you mount interactive overlays, sidebars, popovers, and workflows onto any hosted site (`flamingo:pages`) — with **zero distinction between built-in extensions and user-built extensions**.
 
-Every extension (including Flamingo's own `comments` and `approvals` extensions) is packaged as a deployable `.tar.gz` artifact, unpacked into R2 by content SHA-256, served in an **opaque-origin sandbox**, and wired to the database and page via **Cap'n Web** object capabilities.
+Every extension (including Flamingo's own `comments` and `approvals` extensions) is packaged as a deployable `.tar.gz` artifact, served in an **opaque-origin sandbox**, and wired to the database and page through the extension SDK.
 
 ## Mutual-Distrust Security Model
 
@@ -14,7 +14,7 @@ Hosted page code and extension code are **mutually distrustful**:
   - Extension code (`ExtensionDatabaseCapability`) can only write to its own `ext:<id>/*` namespace (plus optional read-only access to app collections if `db:read` is declared), and stamps `request.auth.token.flamingo.extension = "<id>"`.
 - **Strict extension Security Rules (`rules.flg`):** Every top-level `match` block in an extension's `rules.flg` is verified at install time to start with `/ext:<id>/...`. Extension rules evaluate strictly (`bypassOwners: false`) so org-wide policies hold even for database owners.
 - **Unforgeable `{ "$actor": "caller" }` stamping:** Any record write containing `{ "$actor": "caller" }` is resolved server-side into `{ id, name, handle, type, isOwner, agentName?, agentHandle? }` before Security Rules run.
-- **Zero-auth Page Bridge:** The shell injects `/__flamingo/page-bridge.js` into hosted pages whenever an installed extension declares `page:*` permissions, mediating text selection actions, diagram hover pins, non-destructive CSS Custom Highlight API highlights, markers, and smooth `scrollTo` over Cap'n Web `MessagePort` — without ever giving the extension direct DOM access to the page or giving the page any extension capability.
+- **Zero-auth Page Bridge:** The shell injects `/__flamingo/page-bridge.js` into hosted pages whenever an installed extension declares `page:*` permissions, mediating text selection actions, diagram hover pins, non-destructive CSS Custom Highlight API highlights, markers, and smooth `scrollTo` — without ever giving the extension direct DOM access to the page or giving the page any extension capability.
 
 ## Artifact Layout (`.tar.gz`)
 
@@ -59,7 +59,7 @@ Available permissions:
 - `page:markers` — render anchored floating markers on diagrams/visuals
 - `page:scroll` — smooth-scroll to anchors and listen to route changes
 
-## Extension SDK (Cap'n Web)
+## Extension SDK
 
 Import `connectExtensionHost` from `/__flamingo/extension-sdk.js` (zero-build) or `@flamingo/extension-sdk` (bundled):
 

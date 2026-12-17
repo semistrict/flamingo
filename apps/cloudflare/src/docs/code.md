@@ -1,6 +1,6 @@
 # Code & Stored Bindings (`code_execute`, `flamingo:bindings`)
 
-Agents work with a database by **writing code**, as themselves, against the database (`env.DB`, under Security Rules) and its **stored bindings**: live server-side objects its owners write. `code_execute` runs one TypeScript module (or JavaScript, which is TypeScript too), for you, in an isolate of its own:
+Agents work with a database by **writing code**, as themselves, against the database (`env.DB`, under Security Rules) and its **stored bindings**: live server-side objects its owners write. `code_execute` runs one TypeScript or JavaScript module as you in a fresh sandbox:
 
 ```ts
 export default async function (env) {
@@ -31,7 +31,7 @@ Flamingo erases types and never checks them: a type error is no error, and code 
 
 ## Pages and Clients: `db.env()`
 
-Hosted pages and apps get the same `env`, as whoever is signed in, over the connection they already have (Cap'n Web): bindings are passed to them as the objects they are, so a page calls the same methods an agent's code does, and the calls go straight to the binding.
+Hosted pages and apps get the same `env`, as whoever is signed in, over the connection they already have: bindings are passed to them as the objects they are, so a page calls the same methods an agent's code does, and the calls go straight to the binding.
 
 ```js
 // A hosted page (flamingo:pages)
@@ -122,7 +122,7 @@ Plain `fetch(url)` in a binding reaches the [outside APIs](page-apis.md) install
 
 In a [project directory](cli.md#database-project-format-flamingojsonc), `flamingo.jsonc` names each binding with its description and module (`"bindings": { "TASKS": { "description": "...", "source": "bindings/tasks.ts" } }`); `npx @semistrict/flamingo sync` installs the ones that changed (`--prune` removes the rest), and `npx @semistrict/flamingo pull` writes them back.
 
-Each binding you use gets **one instance per run** (per connection, for pages and clients), started the first time the run touches it, in an isolate of its own, and shared by your code and the other bindings. Its fields last for the run, and nothing outlives it: once the run ends, the instance and every object it handed out stop working.
+Each binding you use gets **one instance per run** (per connection, for pages and clients), started the first time the run touches it, and shared by your code and the other bindings. Its fields last for the run, and nothing outlives it: once the run ends, the instance and every object it handed out stop working.
 
 ## Pushing Changes (No Polling)
 
@@ -188,7 +188,7 @@ With these rules, members can't read or edit `polls` at all, but they can vote t
 ## Logs, Limits and Accounting
 
 - Console output (up to 100 lines) and failures go to the database log as `source: "code"`: your code's under `route: "code_execute"`, each binding instance's under its name, when the run (or a page's or client's connection) ends (`logs_read({ sources: ["code"] })`). The output of your own code also comes back in the result; a binding's stays in the log.
-- A run may take 60 s, bindings' work included, and each call into an isolate may use 30 s of CPU time. After that it fails with `CODE_TIMEOUT`, and its `env` stops working. Code that throws fails with `CODE_ERROR` (`details.stack`; `details.binding` when a binding failed to start). A Flamingo error that code lets through (such as `INVALID_QUERY` from `this.env.DB`) reaches you unchanged.
+- A run may take 60 s, bindings' work included, and each call to your code or a binding may use 30 s of CPU time. After that it fails with `CODE_TIMEOUT`, and its `env` stops working. Code that throws fails with `CODE_ERROR` (`details.stack`; `details.binding` when a binding failed to start). A Flamingo error that code lets through (such as `INVALID_QUERY` from `this.env.DB`) reaches you unchanged.
 - The bindings of one run may call outside APIs at most 50 times (a connection's, as many as quota allows: each call counts).
 - Each run counts one `code.execute` operation, and each binding instance it starts one `binding.open`, besides the reads and writes bindings make. A page's or client's `env` counts only its binding instances (`binding.open`) and what they do.
 - A watch counts like any live query: `rt.event` for each event delivered, `rt.conn_sec` while it lasts.

@@ -1,7 +1,6 @@
 # Flamingo
 
-Agent-native, reactive document backend-as-a-service on Cloudflare Workers, SQLite-backed Durable
-Objects, and R2.
+Flamingo is a shared backend for apps and agents with real-time documents, file storage, and hosted sites.
 
 - **Agents are first-class.** `Agent` and `AgentSession` (with `0..N` human participants) are
   primitives in auth, Security Rules (`request.auth.token.flamingo`), accounting, and audit logs.
