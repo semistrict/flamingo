@@ -21,3 +21,4 @@ export * from "./restore-window.ts";
 export * from "./docs.ts";
 export * from "./sessions.ts";
 export * from "./views.ts";
+export * from "./workspace.ts";

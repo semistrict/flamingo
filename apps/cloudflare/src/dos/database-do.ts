@@ -1,4 +1,5 @@
 import { sharedApi, accountOwner } from "./shared-api.ts";
+import { reportDatabaseActivity } from "../activity.ts";
 import { denied, type Consumer } from "./connections.ts";
 import {
   AuditLogQuerySchema,
@@ -54,6 +55,8 @@ import {
   EditRecordAssetInputSchema,
   type ExpandedAsset,
   type IdentityValue,
+  type InboxDetailValue,
+  type InboxEventKind,
   type InstalledExtensionRecord,
   type LiveQueryClientFrame,
   type LiveQueryEventType,
@@ -549,6 +552,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly apiRefreshes = new Map<string, Promise<ApiCallPlan | null>>();
   private readonly pageApis: PageApiStore;
   private readonly subRateState = new Map<string, SubRateState>();
+  private readonly lastActivityReportAt = new Map<string, number>();
   private readonly socketAuthCache = new Map<string, AuthContext>();
   private readonly pendingSnapshots = new Map<string, PendingSnapshot>();
   private readonly longPollWaiters = new Set<LongPollWaiter>();
@@ -1283,6 +1287,15 @@ export class DatabaseDO extends FlamingoDurableObject {
       });
     });
     this.cachedExtensionRules.delete(normalized.id);
+    const meta = this.getMetaSync();
+    if (meta) {
+      await this.emitActivity(meta, this.hydrateAuth(auth), {
+        kind: "extension.install",
+        title: `Installed extension "${normalized.manifest.name}"`,
+        details: { extensionId: normalized.id, version: normalized.version },
+        nowIso: normalized.installedAt,
+      });
+    }
     return normalized;
   }
 
@@ -1313,6 +1326,15 @@ export class DatabaseDO extends FlamingoDurableObject {
       });
     });
     this.cachedExtensionRules.delete(extensionId);
+    const meta = this.getMetaSync();
+    if (meta) {
+      await this.emitActivity(meta, this.hydrateAuth(auth), {
+        kind: "extension.remove",
+        title: `Removed extension "${extensionId}"`,
+        details: { extensionId },
+        nowIso: now,
+      });
+    }
     return { removed: true, extensionId };
   }
 
@@ -1593,6 +1615,21 @@ export class DatabaseDO extends FlamingoDurableObject {
         nowIso: now,
       });
     });
+    const meta = this.getMetaSync();
+    if (meta) {
+      await this.emitActivity(meta, hydrated, {
+        kind: "role.set",
+        title:
+          cleanRoles.length > 0
+            ? `Granted ${cleanRoles.join(", ")} role`
+            : "Removed database roles",
+        body: `Principal: ${principalId}`,
+        href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=internals`,
+        details: { principalId, roles: cleanRoles },
+        forceUnreadForUserIds: [principalId],
+        nowIso: now,
+      });
+    }
     return { principalId, roles: cleanRoles };
   }
 
@@ -2210,6 +2247,16 @@ export class DatabaseDO extends FlamingoDurableObject {
     // The new rules are in force; rebuilding indexes for new field settings is separate work, so
     // it can never hold a rules change back. Until it completes, queries scan instead.
     this.startIndexRebuildSync();
+    const meta = this.getMetaSync();
+    if (meta) {
+      await this.emitActivity(meta, hydrated, {
+        kind: "rules.apply",
+        title: `Applied Security Rules v${result.version}`,
+        href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=rules`,
+        details: { version: result.version },
+        nowIso: now,
+      });
+    }
     return result;
   }
 
@@ -4304,6 +4351,9 @@ export class DatabaseDO extends FlamingoDurableObject {
       if (col.collectionPath === RESERVED_PAGES_COLLECTION && !opts?._deferSiteSync) {
         await this.syncSiteSummaryToOrg(meta);
       }
+      if (!opts?._deferSiteSync) {
+        await this.emitRecordWriteActivity(meta, hydrated, col.collectionPath, "create", record);
+      }
     }
     const expanded = await this.expandRecordAssets(record, hydrated);
     return seq > 0 ? { ...expanded, commitSeq: seq } : expanded;
@@ -4497,6 +4547,9 @@ export class DatabaseDO extends FlamingoDurableObject {
       if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION && !opts?._deferSiteSync) {
         await this.syncSiteSummaryToOrg(meta);
       }
+      if (!opts?._deferSiteSync) {
+        await this.emitRecordWriteActivity(meta, hydrated, parsedDoc.collectionPath, "update", after);
+      }
     }
     const expanded = await this.expandRecordAssets(after, hydrated);
     return seq > 0 ? { ...expanded, commitSeq: seq } : expanded;
@@ -4670,6 +4723,17 @@ export class DatabaseDO extends FlamingoDurableObject {
         liveChanges.some((item) => item.collectionPath === RESERVED_PAGES_COLLECTION)
       ) {
         await this.syncSiteSummaryToOrg(meta);
+      }
+      if (!opts?._deferSiteSync) {
+        const primary = liveChanges[liveChanges.length - 1]!;
+        await this.emitRecordWriteActivity(
+          meta,
+          hydrated,
+          primary.collectionPath,
+          "delete",
+          primary.before,
+          liveChanges.length,
+        );
       }
     }
     return result;
@@ -5563,6 +5627,33 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (touchedPages) {
       await this.syncSiteSummaryToOrg(meta);
     }
+    if (txOut.changes.length > 0) {
+      const grouped = new Map<
+        string,
+        { op: "create" | "update" | "delete"; record: RecordEnvelope | null; count: number }
+      >();
+      for (const ch of txOut.changes) {
+        const op: "create" | "update" | "delete" =
+          ch.before === null ? "create" : ch.after === null ? "delete" : "update";
+        const existing = grouped.get(ch.collectionPath);
+        if (existing) {
+          existing.count += 1;
+          existing.record = ch.after ?? ch.before ?? existing.record;
+        } else {
+          grouped.set(ch.collectionPath, { op, record: ch.after ?? ch.before, count: 1 });
+        }
+      }
+      for (const [colPath, summary] of grouped) {
+        await this.emitRecordWriteActivity(
+          meta,
+          hydrated,
+          colPath,
+          summary.op,
+          summary.record,
+          summary.count,
+        );
+      }
+    }
 
     const expandedResults = await Promise.all(
       txOut.out.results.map(async (item) => {
@@ -6148,6 +6239,131 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.computeSiteSummarySync().siteRoute;
   }
 
+  private listStakeholderUserIdsSync(auth?: AuthContext): string[] {
+    const ids = new Set<string>();
+    const roleRows = this.ctx.storage.sql
+      .exec<{ principal_id: string }>("SELECT principal_id FROM _db_roles")
+      .toArray();
+    for (const row of roleRows) {
+      ids.add(row.principal_id);
+    }
+    for (const p of auth?.session?.participants ?? []) {
+      ids.add(p);
+    }
+    return [...ids];
+  }
+
+  private async emitActivity(
+    meta: DbMeta,
+    auth: AuthContext,
+    input: {
+      kind: InboxEventKind;
+      title: string;
+      body?: string | null;
+      href?: string | null;
+      details?: Record<string, InboxDetailValue>;
+      forceUnreadForUserIds?: string[];
+      dedupeKey?: string | null;
+      throttleKey?: string;
+      throttleMs?: number;
+      nowIso?: string;
+    },
+  ): Promise<void> {
+    if (auth.roleSimulation) return;
+    if (input.throttleKey && input.throttleMs) {
+      const now = Date.now();
+      const prev = this.lastActivityReportAt.get(input.throttleKey);
+      if (prev !== undefined && now - prev < input.throttleMs) {
+        return;
+      }
+      this.lastActivityReportAt.set(input.throttleKey, now);
+      if (this.lastActivityReportAt.size > 200) {
+        this.lastActivityReportAt.clear();
+        this.lastActivityReportAt.set(input.throttleKey, now);
+      }
+    }
+    const actor = this.actorFromAuth(auth);
+    await reportDatabaseActivity(this.env, {
+      orgId: meta.orgId,
+      databaseId: meta.databaseId,
+      databaseName: meta.name,
+      kind: input.kind,
+      title: input.title,
+      body: input.body ?? null,
+      href: input.href ?? `/databases/${encodeURIComponent(meta.databaseId)}`,
+      actor,
+      details: input.details,
+      recipientUserIds: this.listStakeholderUserIdsSync(auth),
+      forceUnreadForUserIds: input.forceUnreadForUserIds,
+      dedupeKey: input.dedupeKey ?? null,
+      nowIso: input.nowIso,
+    });
+  }
+
+  private async emitRecordWriteActivity(
+    meta: DbMeta,
+    hydrated: AuthContext,
+    collectionPath: string,
+    op: "create" | "update" | "delete",
+    record: RecordEnvelope | null,
+    count = 1,
+  ): Promise<void> {
+    if (hydrated.roleSimulation) return;
+    const dbHref = `/databases/${encodeURIComponent(meta.databaseId)}`;
+    if (collectionPath === RESERVED_PAGES_COLLECTION) {
+      const rawRoute = typeof record?.data?.route === "string" ? record.data.route : null;
+      const route = rawRoute
+        ? rawRoute.startsWith("/")
+          ? rawRoute
+          : `/${rawRoute}`
+        : "/";
+      const siteHref = `/sites/${encodeURIComponent(meta.orgId)}/${encodeURIComponent(meta.databaseId)}${route}`;
+      await this.emitActivity(meta, hydrated, {
+        kind: op === "delete" ? "pages.delete" : "pages.publish",
+        title: op === "delete" ? `Deleted page ${route}` : `Published ${route}`,
+        href: op === "delete" ? `${dbHref}?collection=${encodeURIComponent(RESERVED_PAGES_COLLECTION)}` : siteHref,
+        details: { route, op },
+      });
+      return;
+    }
+    if (collectionPath === RESERVED_APIS_COLLECTION) {
+      const apiId = record?.id ?? "api";
+      await this.emitActivity(meta, hydrated, {
+        kind: op === "delete" ? "apis.remove" : "apis.install",
+        title: op === "delete" ? `Removed API "${apiId}"` : `Updated API "${apiId}"`,
+        href: `${dbHref}?collection=${encodeURIComponent(RESERVED_APIS_COLLECTION)}`,
+        details: { apiId, op },
+      });
+      return;
+    }
+    if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
+      const bindingId = record?.id ?? "binding";
+      await this.emitActivity(meta, hydrated, {
+        kind: op === "delete" ? "bindings.remove" : "bindings.install",
+        title: op === "delete" ? `Removed binding "${bindingId}"` : `Updated binding "${bindingId}"`,
+        href: `${dbHref}?collection=${encodeURIComponent(RESERVED_BINDINGS_COLLECTION)}`,
+        details: { bindingId, op },
+      });
+      return;
+    }
+    const actorKey = hydrated.actorAgent?.id ?? hydrated.uid ?? "system";
+    const verb = op === "create" ? "Added" : op === "delete" ? "Deleted" : "Updated";
+    const title =
+      count > 1
+        ? `${verb} ${count} records in ${collectionPath}`
+        : `${verb} ${collectionPath}`;
+    await this.emitActivity(meta, hydrated, {
+      kind: "records.write",
+      title,
+      body: record ? `Document ${record.id}` : null,
+      href: `${dbHref}?collection=${encodeURIComponent(collectionPath)}`,
+      details: { collection: collectionPath, op, count },
+      dedupeKey: `records:${meta.databaseId}:${actorKey}:${collectionPath}`,
+      throttleKey: `${actorKey}:${collectionPath}`,
+      throttleMs: 15_000,
+    });
+  }
+
   private async syncSiteSummaryToOrg(meta: DbMeta): Promise<void> {
     const summary = this.siteSummaryForOrgSync();
     try {
@@ -6251,7 +6467,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- PITR Checkpoints & Rollback ----------------------------- */
 
   async createCheckpoint(auth: AuthContext, label?: string): Promise<CheckpointRecord> {
-    this.assertOrg(auth);
+    const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     if (!isDatabaseOwner(hydrated)) {
       throw new FlamingoError(
@@ -6293,6 +6509,13 @@ export class DatabaseDO extends FlamingoDurableObject {
         details: { bookmark, ...(label ? { label } : {}) },
         nowIso: createdAt,
       });
+    });
+    await this.emitActivity(meta, hydrated, {
+      kind: "checkpoint.create",
+      title: label ? `Saved checkpoint "${label}"` : "Saved database checkpoint",
+      href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=checkpoints`,
+      details: { checkpointId, ...(label ? { label } : {}) },
+      nowIso: createdAt,
     });
     return { checkpointId, bookmark, label, createdAt };
   }
@@ -6427,6 +6650,14 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.startIndexRebuildSync();
       this.recordRollbackSync(hydrated, result);
       await this.syncSiteSummaryToOrg(meta);
+      await this.emitActivity(meta, hydrated, {
+        kind: "checkpoint.rollback",
+        title: result.label
+          ? `Rolled back to "${result.label}"`
+          : `Rolled back to checkpoint ${result.checkpointId}`,
+        href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=checkpoints`,
+        details: { checkpointId: result.checkpointId, ...(result.label ? { label: result.label } : {}) },
+      });
       this.closeSocketsForRollback();
       return { ...result, restart: false };
     }
@@ -6439,11 +6670,20 @@ export class DatabaseDO extends FlamingoDurableObject {
   async recordRestoredRollback(auth: AuthContext, rollback: Omit<RollbackResult, "restart">): Promise<void> {
     const meta = this.assertOrg(auth);
     // Only someone who may roll the database back may record a rollback in its audit log.
-    this.recordRollbackSync(this.rollbackCallerSync(auth), rollback);
+    const hydrated = this.rollbackCallerSync(auth);
+    this.recordRollbackSync(hydrated, rollback);
     // Clear cached site metadata so OrgDO lazily refreshes it from the restored database.
     await this.env.ORG_DO.getByName(doNames.org(meta.orgId))
       .resetDatabaseSiteInfo(meta.databaseId)
       .catch(() => {});
+    await this.emitActivity(meta, hydrated, {
+      kind: "checkpoint.rollback",
+      title: rollback.label
+        ? `Rolled back to "${rollback.label}"`
+        : `Rolled back to checkpoint ${rollback.checkpointId}`,
+      href: `/databases/${encodeURIComponent(meta.databaseId)}?tab=checkpoints`,
+      details: { checkpointId: rollback.checkpointId, ...(rollback.label ? { label: rollback.label } : {}) },
+    });
   }
 
   /** `auth` as this database sees it, if it may roll the database back (an owner). */

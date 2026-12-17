@@ -1,8 +1,22 @@
 import { connectionKeys } from "./connections.ts";
 import { KEY_TABLES_SQL } from "./database-keyring.ts";
 import { ACCOUNT_TABLES, ProviderAccounts, type AccountRequest, type ProviderIdentity } from "./provider-accounts.ts";
+import { MemberWorkspaceStore, WORKSPACE_TABLES_SQL } from "./member-workspace.ts";
 import type { ApiOAuthClient, ApiTokens } from "./page-apis.ts";
-import { FlamingoError, type MemberContext, type PrincipalType } from "@flamingo/protocol";
+import {
+  FlamingoError,
+  type AppendInboxEventInput,
+  type DatabaseSurface,
+  type InboxEvent,
+  type InboxQueryInput,
+  type InboxQueryResponse,
+  type InboxWatchInput,
+  type InboxWatchResponse,
+  type MemberContext,
+  type MemberDatabaseState,
+  type MemberWorkspaceState,
+  type PrincipalType,
+} from "@flamingo/protocol";
 import type { WorkerBindings } from "../env.ts";
 import type {
   PreviewBrowserDisposableHandle,
@@ -41,8 +55,9 @@ export interface MemberRecord {
 export class MemberDO extends FlamingoDurableObject {
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
+    this.workspace = new MemberWorkspaceStore(ctx.storage);
     setUpDurableObject(ctx, async () => {
-      ctx.storage.sql.exec(KEY_TABLES_SQL + ACCOUNT_TABLES);
+      ctx.storage.sql.exec(KEY_TABLES_SQL + ACCOUNT_TABLES + WORKSPACE_TABLES_SQL);
       // The member's org was first stored as `tenant_id`.
       renameColumn(this.ctx.storage.sql, "_member_meta", "tenant_id", "org_id");
       this.ctx.storage.sql.exec(`
@@ -101,6 +116,74 @@ export class MemberDO extends FlamingoDurableObject {
   }
 
   private accounts?: ProviderAccounts;
+  private readonly workspace: MemberWorkspaceStore;
+
+  /* ----------------------------- Workspace & Inbox ----------------------------- */
+
+  async getWorkspaceState(): Promise<MemberWorkspaceState> {
+    return this.workspace.getWorkspaceState();
+  }
+
+  async getDatabaseWorkspaceState(databaseId: string): Promise<MemberDatabaseState | null> {
+    return this.workspace.getDatabaseState(databaseId);
+  }
+
+  async setDatabaseStarred(databaseId: string, starred: boolean): Promise<MemberDatabaseState> {
+    return this.workspace.setDatabaseStarred(databaseId, starred);
+  }
+
+  async setDatabaseMuted(databaseId: string, muted: boolean): Promise<MemberDatabaseState> {
+    return this.workspace.setDatabaseMuted(databaseId, muted);
+  }
+
+  async recordDatabaseOpen(input: {
+    databaseId: string;
+    surface: DatabaseSurface;
+    openedAt?: string;
+  }): Promise<MemberDatabaseState> {
+    return this.workspace.recordDatabaseOpen(input);
+  }
+
+  async recordDatabaseEdit(input: {
+    databaseId: string;
+    summary?: string | null;
+    editedAt?: string;
+  }): Promise<MemberDatabaseState> {
+    return this.workspace.recordDatabaseEdit(input);
+  }
+
+  async removeDatabaseState(databaseId: string): Promise<void> {
+    this.workspace.removeDatabaseState(databaseId);
+  }
+
+  async appendInboxEvent(input: AppendInboxEventInput): Promise<InboxEvent> {
+    return this.workspace.appendInboxEvent(input);
+  }
+
+  async queryInbox(input: InboxQueryInput = {}): Promise<InboxQueryResponse> {
+    return this.workspace.queryInbox(input);
+  }
+
+  async watchInbox(input: InboxWatchInput = {}): Promise<InboxWatchResponse> {
+    return this.workspace.watchInbox(input);
+  }
+
+  async markInboxRead(input: {
+    eventId?: string;
+    upToSeq?: number;
+    all?: boolean;
+    unread?: boolean;
+  }): Promise<{ updated: number; unreadCount: number }> {
+    return this.workspace.markInboxRead(input);
+  }
+
+  async archiveInbox(input: {
+    eventId?: string;
+    archived?: boolean;
+    allRead?: boolean;
+  }): Promise<{ updated: number; unreadCount: number }> {
+    return this.workspace.archiveInbox(input);
+  }
 
   private async providerAccounts() {
     const member = await this.getMember();

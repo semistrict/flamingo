@@ -13,6 +13,7 @@ import {
   resolveOrgTheme,
   type AuditSource,
   type AuthContext,
+  type OrgOverview,
   type OrgThemeRecord,
   type QueryResponse,
   type RecordEnvelope,
@@ -55,6 +56,13 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
   const previewBrowser = new PreviewBrowserService(env, origin);
   const orgStub = (auth: AuthContext) =>
     env.ORG_DO.getByName(doNames.org(auth.orgId));
+  const memberStub = (auth: AuthContext, userId?: string) => {
+    const uid = userId ?? auth.uid;
+    if (!uid) {
+      throw new FlamingoError("UNAUTHENTICATED", "A signed-in user identity is required to access workspace state and inbox.");
+    }
+    return env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid));
+  };
   const dbStub = (auth: AuthContext, databaseId: string) => {
     // MCP authenticates once per request, without a database: check the grant per call.
     assertDatabaseGrant(auth, databaseId);
@@ -71,6 +79,98 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     connectionsManage: (auth, input) => manageConnection(env, origin, auth, input, source),
     connectionsConnect: (auth, input) => connectLink(env, origin, auth, input),
     orgOverview: (auth) => orgStub(auth).getOverview(),
+    orgWorkspace: async (auth) => {
+      const [rawOverview, ws] = await Promise.all([
+        orgStub(auth).getOverview(),
+        memberStub(auth).getWorkspaceState(),
+      ]);
+      const overview = rawOverview as unknown as OrgOverview;
+      const byDbId = new Map(ws.databases.map((entry) => [entry.databaseId, entry]));
+      const starred = overview.databases
+        .filter((db) => byDbId.get(db.id)?.starred)
+        .map((db) => {
+          const m = byDbId.get(db.id)!;
+          return {
+            databaseId: db.id,
+            name: db.name,
+            hasSite: Boolean(db.hasSite),
+            starredAt: m.starredAt,
+            lastOpenedAt: m.lastOpenedAt,
+            updatedAt: db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt,
+          };
+        })
+        .sort((a, b) => (b.starredAt ?? "").localeCompare(a.starredAt ?? ""));
+      const recentlyOpened = overview.databases
+        .filter((db) => Boolean(byDbId.get(db.id)?.lastOpenedAt))
+        .map((db) => {
+          const m = byDbId.get(db.id)!;
+          return {
+            databaseId: db.id,
+            name: db.name,
+            hasSite: Boolean(db.hasSite),
+            lastOpenedAt: m.lastOpenedAt!,
+            lastOpenedSurface: m.lastOpenedSurface,
+            openCount: m.openCount,
+          };
+        })
+        .sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt))
+        .slice(0, 25);
+      const recentlyEdited = overview.databases
+        .map((db) => {
+          const m = byDbId.get(db.id);
+          return {
+            databaseId: db.id,
+            name: db.name,
+            hasSite: Boolean(db.hasSite),
+            updatedAt: db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt,
+            lastEditSummary: db.lastEditSummary ?? null,
+            lastEditedBy: db.lastEditedBy ?? null,
+            editedByMeAt: m?.lastEditedAt ?? null,
+          };
+        })
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 25);
+      return {
+        orgId: auth.orgId,
+        unreadCount: ws.unreadCount,
+        starred,
+        recentlyOpened,
+        recentlyEdited,
+      };
+    },
+    inboxQuery: (auth, input) => memberStub(auth).queryInbox(input),
+    inboxWatch: (auth, input) => memberStub(auth).watchInbox(input),
+    inboxNotify: async (auth, input) => {
+      const targetUserId = input.recipientUserId ?? auth.uid;
+      if (!targetUserId) {
+        throw new FlamingoError("UNAUTHENTICATED", "Provide recipientUserId or authenticate as a user.");
+      }
+      if (input.recipientUserId && input.recipientUserId !== auth.uid) {
+        await assertOrgAdmin(env, auth, "send inbox notifications to other organization members");
+      }
+      const dbMeta = input.databaseId
+        ? await orgStub(auth).getDatabaseMeta(input.databaseId).catch(() => null)
+        : null;
+      return memberStub(auth, targetUserId).appendInboxEvent({
+        kind: "notification",
+        databaseId: input.databaseId ?? null,
+        databaseName: dbMeta?.name ?? null,
+        title: input.title,
+        body: input.body ?? null,
+        href:
+          input.href ??
+          (input.databaseId ? `/databases/${encodeURIComponent(input.databaseId)}` : null),
+        actor: auditActorFromAuth(auth, source),
+        dedupeKey: input.dedupeKey ?? null,
+        markRead: false,
+      });
+    },
+    inboxMarkRead: (auth, input) => memberStub(auth).markInboxRead(input),
+    inboxArchive: (auth, input) => memberStub(auth).archiveInbox(input),
+    workspaceSetStarred: (auth, input) =>
+      memberStub(auth).setDatabaseStarred(input.databaseId, input.starred),
+    workspaceSetMuted: (auth, input) =>
+      memberStub(auth).setDatabaseMuted(input.databaseId, input.muted),
     orgAuditLog: (auth, input) => orgStub(auth).queryAuditLog(input),
     orgThemeGet: async (auth) => {
       const record = (await orgStub(auth).getOrgTheme()) as OrgThemeRecord | null;

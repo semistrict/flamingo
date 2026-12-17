@@ -3,15 +3,19 @@ import { RPC_SESSION_OPTIONS } from "./rpc-errors.ts";
 import { BINDING_SOCKET_HEADER, PRE_AUTH_HEADER } from "./realtime-headers.ts";
 import {
   createId,
+  DatabaseSurfaceSchema,
   THREAD_HEADER,
   doNames,
   FLAMINGO_MCP_SCOPES,
   FlamingoError,
+  InboxNotifySchema,
   toFlamingoError,
   hasScope,
   MAX_PROXY_ASSET_BYTES,
   OrgThemeInputSchema,
   resolveOrgTheme,
+  type InboxEventKind,
+  type InboxFilter,
   type LogLevel,
   type LogSource,
   type OrgThemeInput,
@@ -122,6 +126,9 @@ const CONSOLE_FOLDER_RE = /^\/api\/console\/folders\/([^/]+)$/;
 const CONSOLE_DATABASE_RE = /^\/api\/console\/databases\/([^/]+)$/;
 const CONSOLE_DATABASE_FOLDER_RE = /^\/api\/console\/databases\/([^/]+)\/folder$/;
 const CONSOLE_DATABASE_CLONE_RE = /^\/api\/console\/databases\/([^/]+)\/clone$/;
+const CONSOLE_DATABASE_STAR_RE = /^\/api\/console\/databases\/([^/]+)\/star$/;
+const CONSOLE_DATABASE_MUTE_RE = /^\/api\/console\/databases\/([^/]+)\/mute$/;
+const CONSOLE_DATABASE_OPEN_RE = /^\/api\/console\/databases\/([^/]+)\/open$/;
 const CONSOLE_DATABASE_AUDIT_RE = /^\/api\/console\/databases\/([^/]+)\/audit-log$/;
 const CONSOLE_DATABASE_LOGS_RE = /^\/api\/console\/databases\/([^/]+)\/logs(\/watch)?$/;
 const CONSOLE_DATABASE_SITE_PREVIEW_RE = /^\/api\/console\/databases\/([^/]+)\/site-preview$/;
@@ -533,6 +540,157 @@ export async function handleWorkerApiRequest(
         actor: auditActorFromSession(session),
       });
       return Response.json(updated, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    const dbStarMatch = CONSOLE_DATABASE_STAR_RE.exec(url.pathname);
+    if (dbStarMatch && request.method === "POST") {
+      const session = await requireApiSession(request, env, "star a database");
+      const databaseId = decodeURIComponent(dbStarMatch[1]!);
+      const body = (await request.json().catch(() => null)) as { starred?: unknown } | null;
+      if (!body || typeof body.starred !== "boolean") {
+        throw new FlamingoError("INVALID_QUERY", "Request body must include boolean 'starred'.");
+      }
+      const state = await env.MEMBER_DO.getByName(
+        doNames.member(session.orgId, session.userId),
+      ).setDatabaseStarred(databaseId, body.starred);
+      return Response.json(state, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    const dbMuteMatch = CONSOLE_DATABASE_MUTE_RE.exec(url.pathname);
+    if (dbMuteMatch && request.method === "POST") {
+      const session = await requireApiSession(request, env, "mute database notifications");
+      const databaseId = decodeURIComponent(dbMuteMatch[1]!);
+      const body = (await request.json().catch(() => null)) as { muted?: unknown } | null;
+      if (!body || typeof body.muted !== "boolean") {
+        throw new FlamingoError("INVALID_QUERY", "Request body must include boolean 'muted'.");
+      }
+      const state = await env.MEMBER_DO.getByName(
+        doNames.member(session.orgId, session.userId),
+      ).setDatabaseMuted(databaseId, body.muted);
+      return Response.json(state, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    const dbOpenMatch = CONSOLE_DATABASE_OPEN_RE.exec(url.pathname);
+    if (dbOpenMatch && request.method === "POST") {
+      const session = await requireApiSession(request, env, "record database open");
+      const databaseId = decodeURIComponent(dbOpenMatch[1]!);
+      const body = ((await request.json().catch(() => null)) ?? {}) as { surface?: unknown };
+      const parsedSurface = DatabaseSurfaceSchema.safeParse(body.surface ?? "inspector");
+      if (!parsedSurface.success) {
+        throw new FlamingoError("INVALID_QUERY", "'surface' must be 'inspector' or 'site'.");
+      }
+      if (session.impersonating) {
+        return Response.json({ skipped: true }, { headers: { "Cache-Control": "no-store" } });
+      }
+      const state = await env.MEMBER_DO.getByName(
+        doNames.member(session.orgId, session.userId),
+      ).recordDatabaseOpen({ databaseId, surface: parsedSurface.data });
+      return Response.json(state, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (url.pathname === "/api/console/inbox" && request.method === "GET") {
+      const session = await requireApiSession(request, env, "view inbox");
+      const limitParam = url.searchParams.get("limit");
+      const beforeSeqParam = url.searchParams.get("beforeSeq");
+      const filterParam = url.searchParams.get("filter") as InboxFilter | null;
+      const kindParam = url.searchParams.get("kind") as InboxEventKind | null;
+      const result = await env.MEMBER_DO.getByName(
+        doNames.member(session.orgId, session.userId),
+      ).queryInbox({
+        ...(filterParam ? { filter: filterParam } : {}),
+        ...(url.searchParams.get("databaseId") ? { databaseId: url.searchParams.get("databaseId")! } : {}),
+        ...(kindParam ? { kind: kindParam } : {}),
+        ...(beforeSeqParam ? { beforeSeq: Number(beforeSeqParam) } : {}),
+        ...(limitParam ? { limit: Number(limitParam) } : {}),
+      });
+      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (url.pathname === "/api/console/inbox/watch" && request.method === "GET") {
+      const session = await requireApiSession(request, env, "watch inbox");
+      const afterSeqParam = url.searchParams.get("afterSeq");
+      const timeoutParam = url.searchParams.get("timeoutMs");
+      const maxEventsParam = url.searchParams.get("maxEvents");
+      const result = await env.MEMBER_DO.getByName(
+        doNames.member(session.orgId, session.userId),
+      ).watchInbox({
+        ...(afterSeqParam !== null ? { afterSeq: Number(afterSeqParam) } : {}),
+        ...(url.searchParams.get("databaseId") ? { databaseId: url.searchParams.get("databaseId")! } : {}),
+        unreadOnly: url.searchParams.get("unreadOnly") === "1" || url.searchParams.get("unreadOnly") === "true",
+        ...(timeoutParam !== null ? { timeoutMs: Number(timeoutParam) } : {}),
+        ...(maxEventsParam !== null ? { maxEvents: Number(maxEventsParam) } : {}),
+      });
+      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (url.pathname === "/api/console/inbox/read" && request.method === "POST") {
+      const session = await requireApiSession(request, env, "mark inbox read");
+      const body = ((await request.json().catch(() => null)) ?? {}) as {
+        eventId?: string;
+        upToSeq?: number;
+        all?: boolean;
+        unread?: boolean;
+      };
+      const result = await env.MEMBER_DO.getByName(
+        doNames.member(session.orgId, session.userId),
+      ).markInboxRead({
+        ...(typeof body.eventId === "string" ? { eventId: body.eventId } : {}),
+        ...(typeof body.upToSeq === "number" ? { upToSeq: body.upToSeq } : {}),
+        ...(body.all === true ? { all: true } : {}),
+        ...(body.unread === true ? { unread: true } : {}),
+      });
+      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (url.pathname === "/api/console/inbox/archive" && request.method === "POST") {
+      const session = await requireApiSession(request, env, "archive inbox events");
+      const body = ((await request.json().catch(() => null)) ?? {}) as {
+        eventId?: string;
+        archived?: boolean;
+        allRead?: boolean;
+      };
+      const result = await env.MEMBER_DO.getByName(
+        doNames.member(session.orgId, session.userId),
+      ).archiveInbox({
+        ...(typeof body.eventId === "string" ? { eventId: body.eventId } : {}),
+        ...(typeof body.archived === "boolean" ? { archived: body.archived } : {}),
+        ...(body.allRead === true ? { allRead: true } : {}),
+      });
+      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    if (url.pathname === "/api/console/inbox/events" && request.method === "POST") {
+      const session = await requireApiSession(request, env, "send inbox event");
+      const raw = await request.json().catch(() => null);
+      const parsed = InboxNotifySchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new FlamingoError("INVALID_QUERY", "Invalid inbox notification payload.");
+      }
+      const input = parsed.data;
+      const targetUserId = input.recipientUserId ?? session.userId;
+      if (targetUserId !== session.userId) {
+        const auth = await resolveAuthFromBouncerSession(env, session);
+        await assertOrgAdmin(env, auth, "send inbox notifications to other organization members");
+      }
+      const dbMeta = input.databaseId
+        ? await env.ORG_DO.getByName(doNames.org(session.orgId)).getDatabaseMeta(input.databaseId).catch(() => null)
+        : null;
+      const event = await env.MEMBER_DO.getByName(
+        doNames.member(session.orgId, targetUserId),
+      ).appendInboxEvent({
+        kind: "notification",
+        databaseId: input.databaseId ?? null,
+        databaseName: dbMeta?.name ?? null,
+        title: input.title,
+        body: input.body ?? null,
+        href:
+          input.href ??
+          (input.databaseId ? `/databases/${encodeURIComponent(input.databaseId)}` : null),
+        actor: auditActorFromSession(session),
+        dedupeKey: input.dedupeKey ?? null,
+        markRead: false,
+      });
+      return Response.json(event, { status: 201, headers: { "Cache-Control": "no-store" } });
     }
 
     const dbLogsMatch = CONSOLE_DATABASE_LOGS_RE.exec(url.pathname);

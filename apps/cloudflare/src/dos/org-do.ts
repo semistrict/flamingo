@@ -45,6 +45,7 @@ import {
 } from "@flamingo/core";
 import type { Env, WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
+import { reportDatabaseActivity } from "../activity.ts";
 import { checkBouncerOrgExists } from "../bouncer.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
@@ -88,6 +89,9 @@ type DatabaseCatalogRow = {
   owner_id: string | null;
   folder_id: string | null;
   created_at: string;
+  updated_at: string | null;
+  last_edited_by: string | null;
+  last_edit_summary: string | null;
   has_site: number | null;
   site_route: string | null;
   site_updated_at: string | null;
@@ -99,7 +103,16 @@ type DatabaseCatalogRow = {
 };
 
 const DATABASE_CATALOG_SELECT =
-  "id, name, owner_id, folder_id, created_at, has_site, site_route, site_updated_at, site_revision, site_preview_key, site_preview_key_id, site_preview_version, site_preview_updated_at";
+  "id, name, owner_id, folder_id, created_at, updated_at, last_edited_by, last_edit_summary, has_site, site_route, site_updated_at, site_revision, site_preview_key, site_preview_key_id, site_preview_version, site_preview_updated_at";
+
+function parseStoredActor(raw: string | null): AuditActor | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as AuditActor;
+  } catch {
+    return null;
+  }
+}
 
 function computeExpectedPreviewVersion(siteRevision: string | null, orgThemeVersion: number): string | null {
   if (!siteRevision) return null;
@@ -128,6 +141,9 @@ function rowToDatabaseMeta(
     ownerId: row.owner_id,
     folderId: row.folder_id,
     createdAt: row.created_at,
+    updatedAt: row.updated_at ?? (hasSite ? row.site_updated_at : null) ?? row.created_at,
+    lastEditedBy: parseStoredActor(row.last_edited_by),
+    lastEditSummary: row.last_edit_summary ?? null,
     hasSite,
     siteRoute: hasSite ? row.site_route : null,
     siteUpdatedAt: hasSite ? row.site_updated_at : null,
@@ -188,6 +204,9 @@ export class OrgDO extends FlamingoDurableObject {
             owner_id TEXT,
             folder_id TEXT,
             created_at TEXT NOT NULL,
+            updated_at TEXT,
+            last_edited_by TEXT,
+            last_edit_summary TEXT,
             has_site INTEGER,
             site_route TEXT,
             site_updated_at TEXT,
@@ -347,6 +366,9 @@ export class OrgDO extends FlamingoDurableObject {
           ["_databases", "import_token", "TEXT"],
           ["_databases", "import_started_at", "INTEGER"],
           ["_databases", "folder_id", "TEXT"],
+          ["_databases", "updated_at", "TEXT"],
+          ["_databases", "last_edited_by", "TEXT"],
+          ["_databases", "last_edit_summary", "TEXT"],
           ["_databases", "has_site", "INTEGER"],
           ["_databases", "site_route", "TEXT"],
           ["_databases", "site_updated_at", "TEXT"],
@@ -852,14 +874,24 @@ export class OrgDO extends FlamingoDurableObject {
       : undefined;
     const finalFolderId = finalFolderRow ? finalFolderRow.id : null;
 
+    const createSummary =
+      input.copiedFrom?.kind === "clone"
+        ? "Cloned database"
+        : input.copiedFrom?.kind === "template"
+          ? "Created from template"
+          : "Created database";
+
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
-        "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, import_token, import_started_at, has_site) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, updated_at, last_edited_by, last_edit_summary, import_token, import_started_at, has_site) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         dbId,
         input.name,
         input.ownerId,
         finalFolderId,
         now,
+        now,
+        JSON.stringify(resolvedActor),
+        createSummary,
         input.importToken ?? null,
         input.importToken ? Date.now() : null,
         input.importToken ? null : 0,
@@ -869,13 +901,27 @@ export class OrgDO extends FlamingoDurableObject {
         resourceType: "database",
         resourceId: dbId,
         resourceName: input.name,
-        actor: input.actor ?? this.fallbackActor(input.ownerId, input.actorAgent),
+        actor: resolvedActor,
         details: {
           ...(finalFolderId ? { folderId: finalFolderId, folderName: finalFolderRow?.name ?? null } : {}),
           ...databaseCopyAuditDetails(input.copiedFrom),
         },
         nowIso: now,
       });
+    });
+
+    await reportDatabaseActivity(this.env, {
+      orgId: meta.org_id,
+      databaseId: dbId,
+      databaseName: input.name,
+      kind: input.copiedFrom?.kind === "clone" ? "database.clone" : "database.create",
+      title: `${createSummary} "${input.name}"`,
+      body: finalFolderRow ? `Folder: ${finalFolderRow.name}` : null,
+      href: `/databases/${encodeURIComponent(dbId)}`,
+      actor: resolvedActor,
+      recipientUserIds: [input.ownerId],
+      touchOrg: false,
+      nowIso: now,
     });
 
     return {
@@ -886,6 +932,9 @@ export class OrgDO extends FlamingoDurableObject {
         ownerId: input.ownerId,
         folderId: finalFolderId,
         createdAt: now,
+        updatedAt: now,
+        lastEditedBy: resolvedActor,
+        lastEditSummary: createSummary,
         hasSite: false,
         siteRoute: null,
         siteUpdatedAt: null,
@@ -894,6 +943,31 @@ export class OrgDO extends FlamingoDurableObject {
       },
       created: true,
     };
+  }
+
+  /** Record a database edit timestamp and summary for org-wide "Recently edited" views. */
+  async touchDatabaseActivity(input: {
+    databaseId: string;
+    updatedAt?: string;
+    actor?: AuditActor | null;
+    summary?: string | null;
+  }): Promise<void> {
+    if (!this.getMetaOrNull()) return;
+    const updatedAt = input.updatedAt ?? new Date().toISOString();
+    const actorJson = input.actor ? JSON.stringify(input.actor) : null;
+    const summary = input.summary ? input.summary.slice(0, 160) : null;
+    this.ctx.storage.sql.exec(
+      `UPDATE _databases
+       SET updated_at = CASE WHEN updated_at IS NULL OR updated_at < ? THEN ? ELSE updated_at END,
+           last_edited_by = COALESCE(?, last_edited_by),
+           last_edit_summary = COALESCE(?, last_edit_summary)
+       WHERE id = ?`,
+      updatedAt,
+      updatedAt,
+      actorJson,
+      summary,
+      input.databaseId,
+    );
   }
 
   async getDatabaseMeta(databaseId: string): Promise<DatabaseMeta | null> {
@@ -1105,8 +1179,14 @@ export class OrgDO extends FlamingoDurableObject {
       );
     }
     const existing = this.ctx.storage.sql
-      .exec<{ id: string; name: string; folder_id: string | null; site_preview_key: string | null }>(
-        "SELECT id, name, folder_id, site_preview_key FROM _databases WHERE id = ?",
+      .exec<{
+        id: string;
+        name: string;
+        owner_id: string | null;
+        folder_id: string | null;
+        site_preview_key: string | null;
+      }>(
+        "SELECT id, name, owner_id, folder_id, site_preview_key FROM _databases WHERE id = ?",
         input.databaseId,
       )
       .toArray()[0];
@@ -1120,6 +1200,8 @@ export class OrgDO extends FlamingoDurableObject {
     const purged = await dbStub.purgeAllData();
     if (existing.site_preview_key) await this.deleteSitePreviewObject(existing.site_preview_key);
 
+    const resolvedDeleteActor = input.actor ?? this.fallbackActor(null);
+    const deleteNow = new Date().toISOString();
     this.ctx.storage.transactionSync(() => {
       // Operations still leased to the database come back to the organization (this period's only).
       const currentMeta = this.getMetaOrThrow();
@@ -1146,13 +1228,27 @@ export class OrgDO extends FlamingoDurableObject {
         resourceType: "database",
         resourceId: existing.id,
         resourceName: existing.name,
-        actor: input.actor ?? this.fallbackActor(null),
+        actor: resolvedDeleteActor,
         details: {
           ...(existing.folder_id
             ? { previousFolderId: existing.folder_id, previousFolderName: prevFolder?.name ?? null }
             : {}),
         },
+        nowIso: deleteNow,
       });
+    });
+    await reportDatabaseActivity(this.env, {
+      orgId: meta.org_id,
+      databaseId: existing.id,
+      databaseName: existing.name,
+      kind: "database.delete",
+      title: `Deleted database "${existing.name}"`,
+      href: "/?view=all",
+      actor: resolvedDeleteActor,
+      recipientUserIds: [existing.owner_id],
+      touchOrg: false,
+      recordMemberEdit: false,
+      nowIso: deleteNow,
     });
     return { deleted: true, databaseId: input.databaseId };
   }
@@ -1171,8 +1267,10 @@ export class OrgDO extends FlamingoDurableObject {
       );
     }
     const nextName = parsed.data;
+    const resolvedActor = input.actor ?? this.fallbackActor(null);
+    const nowIso = new Date().toISOString();
 
-    const updated = this.ctx.storage.transactionSync(() => {
+    const { updated, previousName, ownerId, changed } = this.ctx.storage.transactionSync(() => {
       const db = this.ctx.storage.sql
         .exec<DatabaseCatalogRow>(
           `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
@@ -1182,27 +1280,64 @@ export class OrgDO extends FlamingoDurableObject {
       if (!db) {
         throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
       }
-      if (db.name !== nextName) {
-        this.ctx.storage.sql.exec("UPDATE _databases SET name = ? WHERE id = ?", nextName, db.id);
+      const didChange = db.name !== nextName;
+      const summary = `Renamed to "${nextName}"`;
+      if (didChange) {
+        this.ctx.storage.sql.exec(
+          "UPDATE _databases SET name = ?, updated_at = ?, last_edited_by = ?, last_edit_summary = ? WHERE id = ?",
+          nextName,
+          nowIso,
+          JSON.stringify(resolvedActor),
+          summary,
+          db.id,
+        );
         this.recordAuditSync({
           action: "database.rename",
           resourceType: "database",
           resourceId: db.id,
           resourceName: nextName,
-          actor: input.actor ?? this.fallbackActor(null),
+          actor: resolvedActor,
           details: { previousName: db.name, name: nextName },
+          nowIso,
         });
       }
-      return rowToDatabaseMeta(
-        meta.org_id,
-        { ...db, name: nextName },
-        this.getOrgThemeVersionSync(),
-      );
+      return {
+        updated: rowToDatabaseMeta(
+          meta.org_id,
+          didChange
+            ? {
+                ...db,
+                name: nextName,
+                updated_at: nowIso,
+                last_edited_by: JSON.stringify(resolvedActor),
+                last_edit_summary: summary,
+              }
+            : db,
+          this.getOrgThemeVersionSync(),
+        ),
+        previousName: db.name,
+        ownerId: db.owner_id,
+        changed: didChange,
+      };
     });
 
     // Keep DatabaseDO's internal display name and per-DB audit log in sync (outside transactionSync).
     const dbStub = this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, updated.id));
-    await dbStub.setName(nextName, input.actor ?? this.fallbackActor(null));
+    await dbStub.setName(nextName, resolvedActor);
+    if (changed) {
+      await reportDatabaseActivity(this.env, {
+        orgId: meta.org_id,
+        databaseId: updated.id,
+        databaseName: nextName,
+        kind: "database.rename",
+        title: `Renamed "${previousName}" to "${nextName}"`,
+        href: `/databases/${encodeURIComponent(updated.id)}`,
+        actor: resolvedActor,
+        recipientUserIds: [ownerId],
+        touchOrg: false,
+        nowIso,
+      });
+    }
     return updated;
   }
 
@@ -1465,15 +1600,22 @@ export class OrgDO extends FlamingoDurableObject {
       const mirrors: Array<{
         databaseId: string;
         databaseName: string;
+        ownerId: string | null;
+        summary: string;
         details: Record<string, unknown>;
       }> = [];
 
       for (const db of dbs) {
         const prevFolderId = db.folder_id ?? null;
         if (prevFolderId !== nextFolderId) {
+          const destName = targetFolder?.name ?? "Unfiled";
+          const moveSummary = `Moved to ${destName}`;
           this.ctx.storage.sql.exec(
-            "UPDATE _databases SET folder_id = ? WHERE id = ?",
+            "UPDATE _databases SET folder_id = ?, updated_at = ?, last_edited_by = ?, last_edit_summary = ? WHERE id = ?",
             nextFolderId,
+            nowIso,
+            JSON.stringify(resolvedActor),
+            moveSummary,
             db.id,
           );
           const details = {
@@ -1491,10 +1633,28 @@ export class OrgDO extends FlamingoDurableObject {
             details,
             nowIso,
           });
-          mirrors.push({ databaseId: db.id, databaseName: db.name, details });
+          mirrors.push({
+            databaseId: db.id,
+            databaseName: db.name,
+            ownerId: db.owner_id,
+            summary: moveSummary,
+            details,
+          });
         }
         movedList.push(
-          rowToDatabaseMeta(meta.org_id, { ...db, folder_id: nextFolderId }, themeVersion),
+          rowToDatabaseMeta(
+            meta.org_id,
+            prevFolderId !== nextFolderId
+              ? {
+                  ...db,
+                  folder_id: nextFolderId,
+                  updated_at: nowIso,
+                  last_edited_by: JSON.stringify(resolvedActor),
+                  last_edit_summary: `Moved to ${targetFolder?.name ?? "Unfiled"}`,
+                }
+              : db,
+            themeVersion,
+          ),
         );
       }
 
@@ -1503,7 +1663,7 @@ export class OrgDO extends FlamingoDurableObject {
 
     if (mirrorEvents.mirrors.length > 0) {
       await Promise.all(
-        mirrorEvents.mirrors.map((m) =>
+        mirrorEvents.mirrors.flatMap((m) => [
           this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, m.databaseId))
             .recordExternalAudit({
               action: "database.move",
@@ -1515,7 +1675,19 @@ export class OrgDO extends FlamingoDurableObject {
               nowIso: mirrorEvents.nowIso,
             })
             .catch(() => {}),
-        ),
+          reportDatabaseActivity(this.env, {
+            orgId: meta.org_id,
+            databaseId: m.databaseId,
+            databaseName: m.databaseName,
+            kind: "database.move",
+            title: m.summary,
+            href: `/databases/${encodeURIComponent(m.databaseId)}`,
+            actor: resolvedActor,
+            recipientUserIds: [m.ownerId],
+            touchOrg: false,
+            nowIso: mirrorEvents.nowIso,
+          }),
+        ]),
       );
     }
 

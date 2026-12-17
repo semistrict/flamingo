@@ -7,7 +7,7 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(63);
+    expect(names).toHaveLength(65);
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
       expect(command.name).toMatch(/^[a-z]+_[a-z_]+$/);
@@ -243,6 +243,10 @@ describe("@flamingo/commands", () => {
     expect(can("org_inspect", ["org:read"])).toBe(true);
     expect(can("org_inspect", ["billing:read"])).toBe(true);
     expect(can("org_inspect", ["data:read"])).toBe(false);
+    expect(can("inbox_read", ["org:read"])).toBe(true);
+    expect(can("inbox_read", ["data:read"])).toBe(false);
+    expect(can("inbox_manage", ["org:read"])).toBe(true);
+    expect(can("inbox_manage", ["data:read"])).toBe(false);
     expect(can("org_manage", ["org:read"])).toBe(false);
     expect(can("org_manage", ["org:manage"])).toBe(true);
     expect(can("org_manage", ["*"])).toBe(true);
@@ -271,5 +275,20 @@ describe("@flamingo/commands", () => {
     expect(can("bindings_manage", ["db:manage"])).toBe(true);
     expect(can("sessions_manage", ["sessions:write"])).toBe(true);
     expect(can("docs_get", [])).toBe(true);
+  });
+
+  it("validates inbox_manage action payloads and href safety", () => {
+    const manage = commandNamed("inbox_manage").input;
+    expect(manage.safeParse({ action: "notify", title: "Review PR" }).success).toBe(true);
+    expect(manage.safeParse({ action: "notify", title: "Bad link", href: "https://evil.example" }).success).toBe(false);
+    expect(manage.safeParse({ action: "notify", title: "Bad link", href: "//evil.example" }).success).toBe(false);
+    expect(manage.safeParse({ action: "notify", title: "Good link", href: "/databases/db_1?tab=rules" }).success).toBe(true);
+    expect(manage.safeParse({ action: "notify" }).success).toBe(false);
+    expect(manage.safeParse({ action: "star" }).success).toBe(false);
+    expect(manage.safeParse({ action: "star", databaseId: "db_1" }).success).toBe(true);
+    expect(manage.safeParse({ action: "mark_read" }).success).toBe(false);
+    expect(manage.safeParse({ action: "mark_read", all: true }).success).toBe(true);
+    expect(manage.safeParse({ action: "archive" }).success).toBe(false);
+    expect(manage.safeParse({ action: "archive", allRead: true }).success).toBe(true);
   });
 });

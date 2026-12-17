@@ -1,16 +1,22 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { BookOpen, Building2, Loader2, LogOut, Settings, ShieldAlert } from "lucide-react";
+import { BookOpen, Building2, Inbox, Loader2, LogOut, Settings, ShieldAlert } from "lucide-react";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
 import { Button } from "@/components/ui/button";
 
 interface ConsoleHeaderProps {
   orgName: string;
-  active: "databases" | "settings";
+  active: "databases" | "inbox" | "settings";
+  unreadInboxCount?: number;
   impersonating?: FlamingoImpersonation | null;
 }
 
-export function ConsoleHeader({ orgName, active, impersonating }: ConsoleHeaderProps) {
+export function ConsoleHeader({
+  orgName,
+  active,
+  unreadInboxCount = 0,
+  impersonating,
+}: ConsoleHeaderProps) {
   const [exiting, setExiting] = useState(false);
 
   return (
@@ -92,6 +98,20 @@ export function ConsoleHeader({ orgName, active, impersonating }: ConsoleHeaderP
         </div>
 
         <nav className="flex shrink-0 items-center gap-1.5" aria-label="Console navigation">
+          <Button
+            variant={active === "inbox" ? "secondary" : "ghost"}
+            size="sm"
+            render={<Link to="/" search={{ view: "inbox" }} />}
+            title={unreadInboxCount > 0 ? `Inbox (${unreadInboxCount} unread)` : "Inbox"}
+          >
+            <Inbox className="size-4 sm:size-3.5" />
+            <span className="hidden sm:inline">Inbox</span>
+            {unreadInboxCount > 0 && (
+              <span className="rounded-full bg-primary px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-primary-foreground">
+                {unreadInboxCount > 99 ? "99+" : unreadInboxCount}
+              </span>
+            )}
+          </Button>
           <Button variant="ghost" size="sm" render={<Link to="/docs" />}>
             <BookOpen className="size-4 sm:size-3.5" />
             <span className="hidden sm:inline">Docs</span>

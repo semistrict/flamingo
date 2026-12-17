@@ -61,6 +61,11 @@ export interface InspectorOverviewDto {
     siteRoute: string | null;
   };
   isOwner: boolean;
+  /** Current user's workspace flags for this database (star / mute). */
+  workspace: {
+    starred: boolean;
+    muted: boolean;
+  };
   extensions: InstalledExtensionRecord[];
   featuredExtensions: FeaturedExtensionEntry[];
   agents: DatabaseAgentInfo[];
@@ -199,9 +204,15 @@ export const getInspectorState = createServerFn({ method: "GET" })
         };
       }
 
-      const rawOverview = (await dbStub.inspectOverview(
-        auth,
-      )) as unknown as DatabaseInspectorOverview;
+      const memberStub = env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId));
+      const [rawOverview, memberDbState] = await Promise.all([
+        dbStub.inspectOverview(auth) as unknown as Promise<DatabaseInspectorOverview>,
+        session.impersonating
+          ? memberStub.getDatabaseWorkspaceState(data.databaseId).catch(() => null)
+          : memberStub
+              .recordDatabaseOpen({ databaseId: data.databaseId, surface: "inspector" })
+              .catch(() => null),
+      ]);
       const template = rawOverview.isOwner
         ? ((await env.ORG_DO.getByName(doNames.org(auth.orgId)).getDatabaseTemplate(
             data.databaseId,
@@ -243,6 +254,10 @@ export const getInspectorState = createServerFn({ method: "GET" })
         overview: {
           database: rawOverview.database,
           isOwner: rawOverview.isOwner,
+          workspace: {
+            starred: Boolean(memberDbState?.starred),
+            muted: Boolean(memberDbState?.muted),
+          },
           extensions,
           featuredExtensions,
           agents: rawOverview.agents ?? [],

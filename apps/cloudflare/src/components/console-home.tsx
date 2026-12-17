@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, type DragEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type DragEvent, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowRight,
+  Bot,
   Clock,
   Copy,
   CopyPlus,
@@ -11,22 +12,34 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  History,
   Inbox,
   LayoutTemplate,
   Loader2,
   Pencil,
+  PenLine,
   Plus,
   ScrollText,
   Search,
   Sparkles,
+  Star,
   Trash2,
   User,
 } from "lucide-react";
-import { defaultCloneName, type ClonedDatabase, type DatabaseFolder, type DatabaseMeta, type DatabaseTemplateInfo } from "@flamingo/protocol";
+import {
+  defaultCloneName,
+  type ClonedDatabase,
+  type DatabaseFolder,
+  type DatabaseMeta,
+  type DatabaseTemplateInfo,
+  type InboxWatchResponse,
+} from "@flamingo/protocol";
 import type { ConsoleDatabaseItem, ConsoleOverview } from "@/server/console-fns.ts";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
+import { formatActorLabel, formatRelativeTime } from "@/lib/relative-time.ts";
 import { ConsoleHeader } from "@/components/console-header";
 import { CopyableId } from "@/components/copyable-id";
+import { InboxView } from "@/components/inbox-view";
 import { SitePreviewThumbnail } from "@/components/site-preview-thumbnail";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -43,7 +56,18 @@ import {
 import { Input } from "@/components/ui/input";
 import { toastManager } from "@/components/ui/toast";
 
-export const HOME_MAGIC_VIEWS = ["sites", "all", "mine", "recent", "templates", "unfiled"] as const;
+export const HOME_MAGIC_VIEWS = [
+  "inbox",
+  "sites",
+  "starred",
+  "opened",
+  "edited",
+  "all",
+  "mine",
+  "recent",
+  "templates",
+  "unfiled",
+] as const;
 export type MagicView = (typeof HOME_MAGIC_VIEWS)[number];
 
 export interface HomeSearch {
@@ -111,11 +135,21 @@ function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
     ownerId: meta.ownerId,
     folderId: meta.folderId ?? null,
     createdAt: meta.createdAt,
+    updatedAt: meta.updatedAt ?? meta.siteUpdatedAt ?? meta.createdAt,
+    lastEditedBy: meta.lastEditedBy ?? null,
+    lastEditSummary: meta.lastEditSummary ?? null,
     hasSite: Boolean(meta.hasSite),
     siteRoute: meta.siteRoute ?? null,
     siteUpdatedAt: meta.siteUpdatedAt ?? null,
     sitePreviewVersion: meta.sitePreviewVersion ?? null,
     sitePreviewCached: Boolean(meta.sitePreviewCached),
+    starred: false,
+    starredAt: null,
+    lastOpenedAt: null,
+    lastOpenedSurface: null,
+    openCount: 0,
+    lastEditedByMeAt: meta.createdAt,
+    muted: false,
   };
 }
 
@@ -135,11 +169,50 @@ export function ConsoleHome({
   const [referenceNowMs, setReferenceNowMs] = useState(initialOverview.loadedAt);
   const [newDbIds, setNewDbIds] = useState<Set<string>>(() => new Set());
   const [movingDbIds, setMovingDbIds] = useState<Set<string>>(() => new Set());
+  const [starringDbIds, setStarringDbIds] = useState<Set<string>>(() => new Set());
+  const [unreadInboxCount, setUnreadInboxCount] = useState(initialOverview.unreadInboxCount);
+  const [inboxLiveConnected, setInboxLiveConnected] = useState(false);
+  const [inboxLiveVersion, setInboxLiveVersion] = useState(0);
+  const [editedScope, setEditedScope] = useState<"all" | "mine">("all");
   const [filter, setFilter] = useState(search.q ?? "");
 
   useEffect(() => {
     setFilter(search.q ?? "");
   }, [search.q]);
+
+  // Background live watcher for the current user's inbox stream.
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      let afterSeq = initialOverview.inboxLastSeq;
+      while (!controller.signal.aborted) {
+        try {
+          setInboxLiveConnected(true);
+          const res = await fetch(
+            `/api/console/inbox/watch?afterSeq=${afterSeq}&timeoutMs=25000`,
+            { signal: controller.signal, headers: { Accept: "application/json" } },
+          );
+          if (!res.ok) {
+            setInboxLiveConnected(false);
+            await new Promise((r) => setTimeout(r, 5_000));
+            continue;
+          }
+          const data = (await res.json()) as InboxWatchResponse;
+          afterSeq = data.lastSeq;
+          setUnreadInboxCount(data.unreadCount);
+          if (data.events.length > 0) {
+            setReferenceNowMs(Date.now());
+            setInboxLiveVersion((v) => v + 1);
+          }
+        } catch {
+          if (controller.signal.aborted) return;
+          setInboxLiveConnected(false);
+          await new Promise((r) => setTimeout(r, 5_000));
+        }
+      }
+    })();
+    return () => controller.abort();
+  }, [initialOverview.inboxLastSeq]);
 
   // Drag-and-drop state for moving databases onto folders / Unfiled
   const [draggedDbId, setDraggedDbId] = useState<string | null>(null);
@@ -234,12 +307,20 @@ export function ConsoleHome({
   const counts = useMemo(() => {
     const byFolder = new Map<string, number>();
     let sites = 0;
+    let starred = 0;
+    let opened = 0;
+    let edited = 0;
+    let editedMine = 0;
     let mine = 0;
     let recent = 0;
     let ownTemplates = 0;
     let unfiled = 0;
     for (const db of databases) {
       if (db.hasSite) sites++;
+      if (db.starred) starred++;
+      if (db.lastOpenedAt) opened++;
+      if (db.updatedAt || db.siteUpdatedAt || db.createdAt) edited++;
+      if (db.lastEditedByMeAt) editedMine++;
       if (db.ownerId === currentUserId) mine++;
       if (isCreatedWithin24h(db.createdAt, referenceNowMs)) recent++;
       if (ownTemplatesByDbId.has(db.id)) ownTemplates++;
@@ -250,7 +331,12 @@ export function ConsoleHome({
       }
     }
     return {
+      inbox: unreadInboxCount,
       sites,
+      starred,
+      opened,
+      edited,
+      editedMine,
       all: databases.length,
       mine,
       recent,
@@ -258,7 +344,24 @@ export function ConsoleHome({
       unfiled,
       byFolder,
     };
-  }, [databases, currentUserId, referenceNowMs, ownTemplatesByDbId, featuredTemplates.length, folderById]);
+  }, [
+    databases,
+    currentUserId,
+    referenceNowMs,
+    ownTemplatesByDbId,
+    featuredTemplates.length,
+    folderById,
+    unreadInboxCount,
+  ]);
+
+  const starredSidebarItems = useMemo(
+    () =>
+      databases
+        .filter((db) => db.starred)
+        .sort((a, b) => (b.starredAt ?? "").localeCompare(a.starredAt ?? "") || a.name.localeCompare(b.name))
+        .slice(0, 8),
+    [databases],
+  );
 
   const activeFolder =
     selection.kind === "folder" ? (folderById.get(selection.folderId) ?? null) : null;
@@ -268,8 +371,37 @@ export function ConsoleHome({
       return databases.filter((db) => db.folderId === selection.folderId);
     }
     switch (selection.view) {
+      case "inbox":
+        return [];
       case "sites":
         return databases.filter((db) => db.hasSite);
+      case "starred":
+        return [...databases.filter((db) => db.starred)].sort(
+          (a, b) =>
+            (b.starredAt ?? "").localeCompare(a.starredAt ?? "") ||
+            a.name.localeCompare(b.name),
+        );
+      case "opened":
+        return [...databases.filter((db) => Boolean(db.lastOpenedAt))].sort((a, b) =>
+          (b.lastOpenedAt ?? "").localeCompare(a.lastOpenedAt ?? ""),
+        );
+      case "edited": {
+        const list =
+          editedScope === "mine"
+            ? databases.filter((db) => Boolean(db.lastEditedByMeAt))
+            : [...databases];
+        return list.sort((a, b) => {
+          const aTs =
+            editedScope === "mine"
+              ? (a.lastEditedByMeAt ?? "")
+              : (a.updatedAt ?? a.siteUpdatedAt ?? a.createdAt);
+          const bTs =
+            editedScope === "mine"
+              ? (b.lastEditedByMeAt ?? "")
+              : (b.updatedAt ?? b.siteUpdatedAt ?? b.createdAt);
+          return bTs.localeCompare(aTs);
+        });
+      }
       case "all":
         return databases;
       case "mine":
@@ -281,7 +413,7 @@ export function ConsoleHome({
       case "unfiled":
         return databases.filter((db) => !db.folderId || !folderById.has(db.folderId));
     }
-  }, [databases, selection, currentUserId, referenceNowMs, ownTemplatesByDbId, folderById]);
+  }, [databases, selection, currentUserId, referenceNowMs, ownTemplatesByDbId, folderById, editedScope]);
 
   const filteredFeaturedTemplates = useMemo(() => {
     if (!(selection.kind === "magic" && selection.view === "templates")) return [];
@@ -320,6 +452,9 @@ export function ConsoleHome({
       icon: typeof Database;
     }> = [
       { view: "sites", label: "Sites", shortLabel: "Sites", count: counts.sites, icon: Globe },
+      { view: "starred", label: "Starred", shortLabel: "Starred", count: counts.starred, icon: Star },
+      { view: "opened", label: "Recently opened", shortLabel: "Opened", count: counts.opened, icon: History },
+      { view: "edited", label: "Recently edited", shortLabel: "Edited", count: counts.edited, icon: PenLine },
       { view: "all", label: "All databases", shortLabel: "All", count: counts.all, icon: Database },
       { view: "mine", label: "Created by me", shortLabel: "Mine", count: counts.mine, icon: User },
       { view: "recent", label: "New (24h)", shortLabel: "24h", count: counts.recent, icon: Clock },
@@ -339,7 +474,7 @@ export function ConsoleHome({
         label: "Unfiled",
         shortLabel: "Unfiled",
         count: counts.unfiled,
-        icon: Inbox,
+        icon: Folder,
       });
     }
     return items;
@@ -357,6 +492,14 @@ export function ConsoleHome({
       };
     }
     switch (selection.view) {
+      case "inbox":
+        return {
+          title: "Inbox",
+          subtitle:
+            unreadInboxCount > 0
+              ? `${unreadInboxCount} unread ${unreadInboxCount === 1 ? "update" : "updates"} across ${initialOverview.name}`
+              : `Live activity and notifications for you in ${initialOverview.name}`,
+        };
       case "sites":
         return {
           title: "Sites",
@@ -364,6 +507,34 @@ export function ConsoleHome({
             viewDatabases.length === 0
               ? "No databases with a hosted site yet."
               : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} with a hosted site in ${initialOverview.name}`,
+        };
+      case "starred":
+        return {
+          title: "Starred",
+          subtitle:
+            viewDatabases.length === 0
+              ? "Star databases you return to often for quick access from the sidebar."
+              : `${viewDatabases.length} starred ${viewDatabases.length === 1 ? "database" : "databases"}`,
+        };
+      case "opened":
+        return {
+          title: "Recently opened",
+          subtitle:
+            viewDatabases.length === 0
+              ? "Databases and hosted sites you open will appear here in order."
+              : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} opened by you`,
+        };
+      case "edited":
+        return {
+          title: "Recently edited",
+          subtitle:
+            editedScope === "mine"
+              ? viewDatabases.length === 0
+                ? "Databases you edit will appear here."
+                : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} edited by you, newest first`
+              : viewDatabases.length === 0
+                ? "No databases in this organization yet."
+                : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} sorted by latest edit`,
         };
       case "all":
         return {
@@ -405,7 +576,16 @@ export function ConsoleHome({
               : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} not in any folder`,
         };
     }
-  }, [selection, activeFolder, viewDatabases.length, databases.length, initialOverview.name]);
+  }, [
+    selection,
+    activeFolder,
+    viewDatabases.length,
+    databases.length,
+    initialOverview.name,
+    unreadInboxCount,
+    editedScope,
+    featuredTemplates.length,
+  ]);
 
   function openCreateModal(presetTemplate = "") {
     setDbName("");
@@ -705,6 +885,122 @@ export function ConsoleHome({
     }
   }
 
+  async function handleToggleStar(db: ConsoleDatabaseItem) {
+    if (starringDbIds.has(db.id)) return;
+    const nextStarred = !db.starred;
+    const nowIso = new Date().toISOString();
+    const prevStarred = db.starred;
+    const prevStarredAt = db.starredAt;
+
+    setStarringDbIds((prev) => new Set(prev).add(db.id));
+    setDatabases((prev) =>
+      prev.map((item) =>
+        item.id === db.id
+          ? { ...item, starred: nextStarred, starredAt: nextStarred ? nowIso : null }
+          : item,
+      ),
+    );
+    try {
+      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/star`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...sessionHeaders },
+        body: JSON.stringify({ starred: nextStarred }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setDatabases((prev) =>
+          prev.map((item) =>
+            item.id === db.id
+              ? { ...item, starred: prevStarred, starredAt: prevStarredAt }
+              : item,
+          ),
+        );
+        toastManager.add({
+          title: "Could not update star",
+          description: formatApiError(data, res.status),
+          type: "error",
+        });
+      }
+    } catch (err) {
+      setDatabases((prev) =>
+        prev.map((item) =>
+          item.id === db.id
+            ? { ...item, starred: prevStarred, starredAt: prevStarredAt }
+            : item,
+        ),
+      );
+      toastManager.add({
+        title: "Network error",
+        description: err instanceof Error ? err.message : "Network error",
+        type: "error",
+      });
+    } finally {
+      setStarringDbIds((prev) => {
+        const next = new Set(prev);
+        next.delete(db.id);
+        return next;
+      });
+    }
+  }
+
+  const handleToggleMute = useCallback(
+    async (databaseId: string, muted: boolean) => {
+      const target = databases.find((item) => item.id === databaseId);
+      const prevMuted = target?.muted ?? false;
+      setDatabases((prev) =>
+        prev.map((item) => (item.id === databaseId ? { ...item, muted } : item)),
+      );
+      try {
+        const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/mute`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
+          body: JSON.stringify({ muted }),
+        });
+        if (!res.ok) {
+          setDatabases((prev) =>
+            prev.map((item) => (item.id === databaseId ? { ...item, muted: prevMuted } : item)),
+          );
+          toastManager.add({ title: "Could not update mute setting", type: "error" });
+          return;
+        }
+        toastManager.add({
+          title: muted
+            ? `Muted inbox alerts for "${target?.name ?? databaseId}"`
+            : `Unmuted inbox alerts for "${target?.name ?? databaseId}"`,
+          type: "success",
+        });
+      } catch {
+        setDatabases((prev) =>
+          prev.map((item) => (item.id === databaseId ? { ...item, muted: prevMuted } : item)),
+        );
+      }
+    },
+    [databases, sessionId],
+  );
+
+  function handleRecordSiteOpen(db: ConsoleDatabaseItem) {
+    const nowIso = new Date().toISOString();
+    setReferenceNowMs(Date.now());
+    setDatabases((prev) =>
+      prev.map((item) =>
+        item.id === db.id
+          ? {
+              ...item,
+              lastOpenedAt: nowIso,
+              lastOpenedSurface: "site",
+              openCount: item.openCount + 1,
+            }
+          : item,
+      ),
+    );
+    void fetch(`/api/console/databases/${encodeURIComponent(db.id)}/open`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...sessionHeaders },
+      body: JSON.stringify({ surface: "site" }),
+      keepalive: true,
+    }).catch(() => {});
+  }
+
   function handleCardDragStart(e: DragEvent, dbId: string) {
     e.dataTransfer.setData("text/plain", dbId);
     e.dataTransfer.effectAllowed = "move";
@@ -747,13 +1043,31 @@ export function ConsoleHome({
 
       <ConsoleHeader
         orgName={initialOverview.name}
-        active="databases"
+        active={isSelectedMagic("inbox") ? "inbox" : "databases"}
+        unreadInboxCount={unreadInboxCount}
         impersonating={impersonating}
       />
 
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 pt-6 pb-16 sm:px-5 sm:pt-8">
         {/* Mobile views & folders bar */}
         <div className="mb-5 flex items-center gap-1.5 overflow-x-auto pb-1 md:hidden">
+          <Link
+            to="/"
+            search={buildSelectionSearch({ kind: "magic", view: "inbox" })}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              isSelectedMagic("inbox")
+                ? "border-primary/50 bg-primary/15 text-foreground"
+                : "border-border/70 bg-card/60 text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Inbox className="size-3.5" />
+            <span>Inbox</span>
+            {unreadInboxCount > 0 && (
+              <span className="rounded-full bg-primary px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-primary-foreground">
+                {unreadInboxCount}
+              </span>
+            )}
+          </Link>
           {magicItems.map((item) => {
             const Icon = item.icon;
             const active = isSelectedMagic(item.view);
@@ -808,8 +1122,37 @@ export function ConsoleHome({
           {/* Desktop Sidebar */}
           <aside className="hidden md:block">
             <nav aria-label="Database organization" className="sticky top-20 space-y-6">
-              {/* Smart / Magic Folders */}
+              {/* Inbox */}
               <div className="space-y-1">
+                <Link
+                  to="/"
+                  search={buildSelectionSearch({ kind: "magic", view: "inbox" })}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
+                    isSelectedMagic("inbox")
+                      ? "bg-accent font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-card/80 hover:text-foreground"
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Inbox
+                      className={`size-4 shrink-0 ${
+                        isSelectedMagic("inbox") || unreadInboxCount > 0
+                          ? "text-primary"
+                          : "text-muted-foreground"
+                      }`}
+                    />
+                    <span className="truncate">Inbox</span>
+                  </span>
+                  {unreadInboxCount > 0 && (
+                    <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-primary-foreground">
+                      {unreadInboxCount > 99 ? "99+" : unreadInboxCount}
+                    </span>
+                  )}
+                </Link>
+              </div>
+
+              {/* Smart / Magic Views */}
+              <div className="space-y-1 border-t border-border/60 pt-5">
                 <p className="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                   Views
                 </p>
@@ -844,7 +1187,13 @@ export function ConsoleHome({
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <Icon
-                          className={`size-4 shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`}
+                          className={`size-4 shrink-0 ${
+                            active
+                              ? "text-primary"
+                              : item.view === "starred" && item.count > 0
+                                ? "text-amber-400"
+                                : "text-muted-foreground"
+                          }`}
                         />
                         <span className="truncate">{item.label}</span>
                       </span>
@@ -855,6 +1204,50 @@ export function ConsoleHome({
                   );
                 })}
               </div>
+
+              {/* Starred Quick-Jump (Favorites) */}
+              {starredSidebarItems.length > 0 && (
+                <div className="space-y-1 border-t border-border/60 pt-5">
+                  <p className="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    Starred
+                  </p>
+                  <div className="space-y-0.5">
+                    {starredSidebarItems.map((db) => {
+                      const siteHref = db.hasSite
+                        ? databaseSitePath(initialOverview.orgId, db.id, db.siteRoute)
+                        : null;
+                      return (
+                        <div
+                          key={db.id}
+                          className="group flex items-center rounded-lg text-muted-foreground transition-colors hover:bg-card/80 hover:text-foreground"
+                        >
+                          <Link
+                            to="/databases/$databaseId"
+                            params={{ databaseId: db.id }}
+                            className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-sm"
+                          >
+                            <Star className="size-3.5 shrink-0 fill-amber-400 text-amber-400" />
+                            <span className="truncate">{db.name}</span>
+                          </Link>
+                          {siteHref && (
+                            <a
+                              href={siteHref}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={() => handleRecordSiteOpen(db)}
+                              title={`Open ${db.name} live site`}
+                              aria-label={`Open ${db.name} live site`}
+                              className="mr-1.5 hidden size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-background/70 hover:text-primary group-focus-within:inline-flex group-hover:inline-flex"
+                            >
+                              <ExternalLink className="size-3" />
+                            </a>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Shared Custom Folders */}
               <div className="space-y-1 border-t border-border/60 pt-5">
@@ -1007,26 +1400,69 @@ export function ConsoleHome({
               </Button>
             </div>
 
-            {/* Search (shown when helpful) */}
-            {(databases.length > 5 || filter.length > 0) && (
-              <div className="relative mb-5 max-w-sm">
-                <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
-                <Input
-                  value={filter}
-                  onChange={(e) => handleFilterChange(e.target.value)}
-                  placeholder={
-                    selection.kind === "folder" && activeFolder
-                      ? `Filter in ${activeFolder.name}…`
-                      : "Filter databases…"
-                  }
-                  aria-label="Filter databases"
-                  className="pl-9"
-                />
-              </div>
-            )}
+            {/* Inbox Event Stream or Database Views */}
+            {isSelectedMagic("inbox") ? (
+              <InboxView
+                currentUserId={currentUserId}
+                databases={databases}
+                referenceNowMs={referenceNowMs}
+                unreadCount={unreadInboxCount}
+                liveConnected={inboxLiveConnected}
+                liveVersion={inboxLiveVersion}
+                onUnreadCountChange={setUnreadInboxCount}
+                onToggleMute={handleToggleMute}
+              />
+            ) : (
+              <>
+                {/* Scope toggle for Recently Edited */}
+                {isSelectedMagic("edited") && (
+                  <div className="mb-4 flex items-center gap-1.5">
+                    {(
+                      [
+                        { id: "all", label: "All edits", count: counts.edited },
+                        { id: "mine", label: "Edited by me", count: counts.editedMine },
+                      ] as const
+                    ).map((opt) => {
+                      const active = editedScope === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setEditedScope(opt.id)}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                            active
+                              ? "border-primary/50 bg-primary/15 text-foreground"
+                              : "border-border/75 bg-card/60 text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          <span className="font-mono text-[11px] opacity-75">{opt.count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
-            {/* Database Cards or Empty States */}
-            {databases.length === 0 ? (
+                {/* Search (shown when helpful) */}
+                {(databases.length > 5 || filter.length > 0) && (
+                  <div className="relative mb-5 max-w-sm">
+                    <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
+                    <Input
+                      value={filter}
+                      onChange={(e) => handleFilterChange(e.target.value)}
+                      placeholder={
+                        selection.kind === "folder" && activeFolder
+                          ? `Filter in ${activeFolder.name}…`
+                          : "Filter databases…"
+                      }
+                      aria-label="Filter databases"
+                      className="pl-9"
+                    />
+                  </div>
+                )}
+
+                {/* Database Cards or Empty States */}
+                {databases.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/40 px-6 py-14 text-center">
                 <div className="mb-3 flex size-11 items-center justify-center rounded-xl border border-border bg-card text-primary">
                   <Database className="size-5" />
@@ -1115,12 +1551,23 @@ export function ConsoleHome({
                     {filteredDatabases.map((db) => {
                       const isNew = newDbIds.has(db.id);
                       const isMoving = movingDbIds.has(db.id);
+                      const isStarring = starringDbIds.has(db.id);
                       const dbFolder = db.folderId ? (folderById.get(db.folderId) ?? null) : null;
                       const ownTemplate = ownTemplatesByDbId.get(db.id) ?? null;
                       const inTemplatesView = isSelectedMagic("templates");
+                      const inOpenedView = isSelectedMagic("opened");
+                      const inEditedView = isSelectedMagic("edited");
                       const siteHref = db.hasSite
                         ? databaseSitePath(initialOverview.orgId, db.id, db.siteRoute)
                         : null;
+                      const editActor = formatActorLabel(db.lastEditedBy, currentUserId);
+                      const editedTime = formatRelativeTime(
+                        inEditedView && editedScope === "mine"
+                          ? db.lastEditedByMeAt
+                          : (db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt),
+                        referenceNowMs,
+                      );
+                      const openedTime = formatRelativeTime(db.lastOpenedAt, referenceNowMs);
                       return (
                         <div
                           key={db.id}
@@ -1148,42 +1595,59 @@ export function ConsoleHome({
 
                           <div className="flex min-w-0 flex-1 flex-col justify-between gap-4 p-4 sm:p-5">
                             <div className="min-w-0 space-y-1.5">
-                              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                <Link
-                                  to="/databases/$databaseId"
-                                  params={{ databaseId: db.id }}
-                                  className="truncate text-base font-semibold text-foreground transition-colors hover:text-primary"
-                                >
-                                  {db.name}
-                                </Link>
+                              <div className="flex min-w-0 items-start justify-between gap-2">
+                                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                  <Link
+                                    to="/databases/$databaseId"
+                                    params={{ databaseId: db.id }}
+                                    className="truncate text-base font-semibold text-foreground transition-colors hover:text-primary"
+                                  >
+                                    {db.name}
+                                  </Link>
+                                  <button
+                                    type="button"
+                                    onClick={() => openRenameDbModal(db)}
+                                    title={`Rename ${db.name}`}
+                                    aria-label={`Rename database ${db.name}`}
+                                    className="inline-flex size-5 items-center justify-center rounded text-muted-foreground/70 opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-focus-within:opacity-100 group-hover:opacity-100"
+                                  >
+                                    <Pencil className="size-3" />
+                                  </button>
+                                  {ownTemplate && (
+                                    <Badge variant="secondary" className="text-[11px]">
+                                      <LayoutTemplate className="size-3" />
+                                      Template
+                                    </Badge>
+                                  )}
+                                  {selection.kind === "magic" && dbFolder && (
+                                    <Link
+                                      to="/"
+                                      search={buildSelectionSearch({
+                                        kind: "folder",
+                                        folderId: dbFolder.id,
+                                      })}
+                                      className="inline-flex max-w-[140px] items-center gap-1 rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+                                    >
+                                      <Folder className="size-3 shrink-0" />
+                                      <span className="truncate">{dbFolder.name}</span>
+                                    </Link>
+                                  )}
+                                </div>
                                 <button
                                   type="button"
-                                  onClick={() => openRenameDbModal(db)}
-                                  title={`Rename ${db.name}`}
-                                  aria-label={`Rename database ${db.name}`}
-                                  className="inline-flex size-5 items-center justify-center rounded text-muted-foreground/70 opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-focus-within:opacity-100 group-hover:opacity-100"
+                                  disabled={isStarring}
+                                  onClick={() => void handleToggleStar(db)}
+                                  title={db.starred ? `Unstar ${db.name}` : `Star ${db.name}`}
+                                  aria-label={db.starred ? `Unstar database ${db.name}` : `Star database ${db.name}`}
+                                  aria-pressed={db.starred}
+                                  className={`inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-all hover:bg-accent ${
+                                    db.starred
+                                      ? "text-amber-400 opacity-100"
+                                      : "text-muted-foreground/70 opacity-100 hover:text-amber-300 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
+                                  }`}
                                 >
-                                  <Pencil className="size-3" />
+                                  <Star className={`size-4 ${db.starred ? "fill-amber-400" : ""}`} />
                                 </button>
-                                {ownTemplate && (
-                                  <Badge variant="secondary" className="text-[11px]">
-                                    <LayoutTemplate className="size-3" />
-                                    Template
-                                  </Badge>
-                                )}
-                                {selection.kind === "magic" && dbFolder && (
-                                  <Link
-                                    to="/"
-                                    search={buildSelectionSearch({
-                                      kind: "folder",
-                                      folderId: dbFolder.id,
-                                    })}
-                                    className="inline-flex max-w-[140px] items-center gap-1 rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-                                  >
-                                    <Folder className="size-3 shrink-0" />
-                                    <span className="truncate">{dbFolder.name}</span>
-                                  </Link>
-                                )}
                               </div>
 
                               {inTemplatesView && ownTemplate?.description && (
@@ -1192,8 +1656,44 @@ export function ConsoleHome({
                                 </p>
                               )}
 
-                              <div className="flex min-w-0 items-center">
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
                                 <CopyableId value={db.id} label="database ID" />
+                                {inOpenedView && openedTime ? (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="inline-flex items-center gap-1">
+                                      <History className="size-3 shrink-0" />
+                                      <span>
+                                        Opened
+                                        {db.lastOpenedSurface === "site"
+                                          ? " in site"
+                                          : db.lastOpenedSurface === "inspector"
+                                            ? " in inspector"
+                                            : ""}{" "}
+                                        {openedTime}
+                                      </span>
+                                    </span>
+                                  </>
+                                ) : editedTime ? (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="inline-flex min-w-0 items-center gap-1">
+                                      {editActor?.isAgent ? (
+                                        <Bot className="size-3 shrink-0 text-primary/80" />
+                                      ) : (
+                                        <PenLine className="size-3 shrink-0" />
+                                      )}
+                                      <span className="truncate">
+                                        {db.lastEditSummary
+                                          ? `${db.lastEditSummary} · ${editedTime}`
+                                          : `Edited ${editedTime}`}
+                                        {inEditedView && editActor && editedScope === "all"
+                                          ? ` by ${editActor.label}`
+                                          : ""}
+                                      </span>
+                                    </span>
+                                  </>
+                                ) : null}
                               </div>
                             </div>
 
@@ -1256,6 +1756,7 @@ export function ConsoleHome({
                                   href={siteHref}
                                   target="_blank"
                                   rel="noreferrer"
+                                  onClick={() => handleRecordSiteOpen(db)}
                                   className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-primary"
                                 >
                                   <span>Live site</span>
@@ -1321,6 +1822,8 @@ export function ConsoleHome({
                   </div>
                 )}
               </div>
+            )}
+              </>
             )}
 
             {/* Quiet pointer to Settings */}

@@ -22,6 +22,8 @@ describe("@flamingo/mcp", () => {
     expect(all).toEqual([
       "org_inspect",
       "org_manage",
+      "inbox_read",
+      "inbox_manage",
       "database_inspect",
       "database_manage",
       "rules_inspect",
@@ -97,6 +99,8 @@ describe("@flamingo/mcp", () => {
 
     const memberOrg = await toolNames(testAuth(["org:read", "data:read"]));
     expect(memberOrg).toContain("org_inspect");
+    expect(memberOrg).toContain("inbox_read");
+    expect(memberOrg).toContain("inbox_manage");
     expect(memberOrg).toContain("database_inspect");
     expect(memberOrg).not.toContain("org_manage");
     expect(memberOrg).not.toContain("database_manage");

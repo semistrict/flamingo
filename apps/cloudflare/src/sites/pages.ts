@@ -156,7 +156,20 @@ async function serveShell(
   const effectiveExtensions = previewHideChrome
     ? []
     : await listEffectiveExtensions(env, site.orgId, site.databaseId).catch(() => []);
-  const [siteCtx, mountedExtensions, viewerName, viewerDbRoles] = await Promise.all([
+  const trackMemberOpen =
+    request.method === "GET" &&
+    !previewHideChrome &&
+    !auth.roleSimulation &&
+    !session?.impersonating &&
+    auth.principalType === "user" &&
+    Boolean(auth.uid);
+  const canStar =
+    !previewHideChrome &&
+    !auth.roleSimulation &&
+    auth.principalType === "user" &&
+    Boolean(auth.uid) &&
+    Boolean(session);
+  const [siteCtx, mountedExtensions, viewerName, viewerDbRoles, memberDbState] = await Promise.all([
     effectiveExtensions.length > 0
       ? databaseStub(env, site.orgId, site.databaseId)
           .getSiteContext(auth)
@@ -187,6 +200,15 @@ async function serveShell(
       : databaseStub(env, site.orgId, site.databaseId)
           .getPrincipalRoles(auth.uid)
           .catch(() => []),
+    trackMemberOpen
+      ? env.MEMBER_DO.getByName(doNames.member(site.orgId, auth.uid!))
+          .recordDatabaseOpen({ databaseId: site.databaseId, surface: "site" })
+          .catch(() => null)
+      : canStar
+        ? env.MEMBER_DO.getByName(doNames.member(site.orgId, auth.uid!))
+            .getDatabaseWorkspaceState(site.databaseId)
+            .catch(() => null)
+        : Promise.resolve(null),
   ]);
   const resolvedTheme =
     themeMode === "none" ? null : resolveOrgTheme(themeMode === "flamingo" ? null : themeState.record);
@@ -200,6 +222,7 @@ async function serveShell(
     viewerHandle: siteCtx?.currentUser?.handle ?? null,
     viewerIsOwner,
     chrome: !page.hideChrome && !previewHideChrome,
+    ...(canStar ? { starred: Boolean(memberDbState?.starred) } : {}),
     ...(resolvedTheme ? { appearance: resolvedTheme.appearance } : {}),
     ...(mountedExtensions.length > 0 ? { extensions: mountedExtensions } : {}),
     ...(cachePartition ? { cachePartition } : {}),

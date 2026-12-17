@@ -56,11 +56,18 @@ import type {
   DatabaseSummary,
   DatabaseTemplateInfo,
   FeaturedExtensionEntry,
+  InboxEvent,
+  InboxNotifyInput,
+  InboxQueryInput,
+  InboxQueryResponse,
+  InboxWatchInput,
+  InboxWatchResponse,
   InstalledExtensionRecord,
   LogsQueryInput,
   LogsQueryResponse,
   LogsWatchInput,
   LogsWatchResponse,
+  MemberDatabaseState,
   OrgOverview,
   OrgThemeInput,
   PageApi,
@@ -82,6 +89,7 @@ import type {
   EnvEntryDescription,
   EnvEntryInfo,
   UsageReport,
+  WorkspaceSummary,
 } from "@flamingo/protocol";
 
 /** An asset stored in one step from inline bytes (`assets_write({ action: "upload", contentBase64 })`). */
@@ -101,6 +109,26 @@ export interface FlamingoBackend {
   /** Refuse (`FORBIDDEN_SCOPE`) unless the caller has the organization `admin` role; `action` says what for. */
   assertOrgAdmin(auth: AuthContext, action: string): Promise<void>;
   orgOverview(auth: AuthContext): Promise<OrgOverview>;
+  orgWorkspace(auth: AuthContext): Promise<WorkspaceSummary>;
+  inboxQuery(auth: AuthContext, input: InboxQueryInput): Promise<InboxQueryResponse>;
+  inboxWatch(auth: AuthContext, input: InboxWatchInput): Promise<InboxWatchResponse>;
+  inboxNotify(auth: AuthContext, input: InboxNotifyInput): Promise<InboxEvent>;
+  inboxMarkRead(
+    auth: AuthContext,
+    input: { eventId?: string; upToSeq?: number; all?: boolean; unread?: boolean },
+  ): Promise<{ updated: number; unreadCount: number }>;
+  inboxArchive(
+    auth: AuthContext,
+    input: { eventId?: string; archived?: boolean; allRead?: boolean },
+  ): Promise<{ updated: number; unreadCount: number }>;
+  workspaceSetStarred(
+    auth: AuthContext,
+    input: { databaseId: string; starred: boolean },
+  ): Promise<MemberDatabaseState>;
+  workspaceSetMuted(
+    auth: AuthContext,
+    input: { databaseId: string; muted: boolean },
+  ): Promise<MemberDatabaseState>;
   orgAuditLog(auth: AuthContext, input: AuditLogQueryInput): Promise<AuditLogQueryResponse>;
   orgThemeGet(auth: AuthContext): Promise<ResolvedOrgTheme>;
   orgThemeSet(auth: AuthContext, input: { theme: OrgThemeInput | null }): Promise<ResolvedOrgTheme>;

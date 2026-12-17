@@ -90,6 +90,28 @@ const STYLE = `
     background: color-mix(in oklch, var(--primary, #ff6b9d) 24%, transparent);
     border-color: color-mix(in oklch, var(--primary, #ff6b9d) 55%, transparent);
   }
+  .star-btn {
+    all: unset;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    color: var(--muted-foreground, #8b90ad);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .star-btn:hover {
+    background: color-mix(in oklch, var(--foreground, #ffffff) 8%, transparent);
+    color: #fbbf24;
+  }
+  .star-btn.starred {
+    color: #fbbf24;
+  }
   .right {
     position: relative;
     display: flex;
@@ -301,6 +323,8 @@ export function mountChrome(opts: {
   databaseName: string;
   databaseId: string;
   realtimeUrl: string;
+  starred?: boolean;
+  onToggleStar?: (nextStarred: boolean) => Promise<boolean> | boolean;
   appearancePreference?: ThemeAppearance;
   onToggleAppearance?: () => void;
   viewAsMember?: boolean;
@@ -326,6 +350,43 @@ export function mountChrome(opts: {
   dbPill.href = `/databases/${encodeURIComponent(opts.databaseId)}`;
   dbPill.title = `Inspect database: ${opts.databaseName} (${opts.databaseId})`;
   left.append(brand, el("span", "sep", "/"), dbPill);
+  if (opts.onToggleStar) {
+    let isStarred = Boolean(opts.starred);
+    let pending = false;
+    const starBtn = el("button", isStarred ? "star-btn starred" : "star-btn", isStarred ? "★" : "☆");
+    starBtn.type = "button";
+    const syncStar = () => {
+      starBtn.textContent = isStarred ? "★" : "☆";
+      starBtn.className = isStarred ? "star-btn starred" : "star-btn";
+      starBtn.title = isStarred ? `Unstar ${opts.databaseName}` : `Star ${opts.databaseName}`;
+      starBtn.setAttribute("aria-label", starBtn.title);
+      starBtn.setAttribute("aria-pressed", isStarred ? "true" : "false");
+    };
+    syncStar();
+    starBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (pending) return;
+      const next = !isStarred;
+      isStarred = next;
+      pending = true;
+      syncStar();
+      Promise.resolve(opts.onToggleStar!(next))
+        .then((ok) => {
+          if (!ok) {
+            isStarred = !next;
+            syncStar();
+          }
+        })
+        .catch(() => {
+          isStarred = !next;
+          syncStar();
+        })
+        .finally(() => {
+          pending = false;
+        });
+    });
+    left.append(starBtn);
+  }
 
   const right = el("div", "right");
   const actionsSlot = document.createElement("slot");

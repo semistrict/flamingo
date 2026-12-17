@@ -3,6 +3,8 @@ import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
   Braces,
   Clock,
   Database,
@@ -25,6 +27,7 @@ import {
   ScrollText,
   Search,
   ShieldCheck,
+  Star,
   Terminal,
   Trash2,
   Upload,
@@ -185,6 +188,63 @@ export function DatabaseInspector({
   const [loadingRecords, setLoadingRecords] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [starred, setStarred] = useState(overview.workspace.starred);
+  const [togglingStar, setTogglingStar] = useState(false);
+  const [muted, setMuted] = useState(overview.workspace.muted);
+  const [togglingMute, setTogglingMute] = useState(false);
+
+  async function handleToggleStar() {
+    if (togglingStar) return;
+    const next = !starred;
+    setTogglingStar(true);
+    setStarred(next);
+    try {
+      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/star`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ starred: next }),
+      });
+      if (!res.ok) {
+        setStarred(!next);
+        toastManager.add({ title: "Could not update star", type: "error" });
+      }
+    } catch {
+      setStarred(!next);
+      toastManager.add({ title: "Network error", type: "error" });
+    } finally {
+      setTogglingStar(false);
+    }
+  }
+
+  async function handleToggleMute() {
+    if (togglingMute) return;
+    const next = !muted;
+    setTogglingMute(true);
+    setMuted(next);
+    try {
+      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/mute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ muted: next }),
+      });
+      if (!res.ok) {
+        setMuted(!next);
+        toastManager.add({ title: "Could not update inbox alert preference", type: "error" });
+        return;
+      }
+      toastManager.add({
+        title: next
+          ? `Muted inbox alerts for "${db.name}"`
+          : `Unmuted inbox alerts for "${db.name}"`,
+        type: "success",
+      });
+    } catch {
+      setMuted(!next);
+      toastManager.add({ title: "Network error", type: "error" });
+    } finally {
+      setTogglingMute(false);
+    }
+  }
 
   // Unsaved JSON edit, tied to the record it edits so it never carries over to another record.
   const [editDraft, setEditDraft] = useState<{ path: string; json: string } | null>(null);
@@ -719,6 +779,40 @@ export function DatabaseInspector({
                 🦩
               </span>
               <h1 className="truncate text-base font-bold tracking-tight">{db.name}</h1>
+              <button
+                type="button"
+                disabled={togglingStar}
+                onClick={() => void handleToggleStar()}
+                title={starred ? `Unstar ${db.name}` : `Star ${db.name}`}
+                aria-label={starred ? `Unstar ${db.name}` : `Star ${db.name}`}
+                aria-pressed={starred}
+                className={`inline-flex size-7 items-center justify-center rounded-md transition-colors hover:bg-accent ${
+                  starred ? "text-amber-400" : "text-muted-foreground hover:text-amber-300"
+                }`}
+              >
+                <Star className={`size-4 ${starred ? "fill-amber-400" : ""}`} />
+              </button>
+              <button
+                type="button"
+                disabled={togglingMute}
+                onClick={() => void handleToggleMute()}
+                title={
+                  muted
+                    ? `Unmute inbox alerts for ${db.name}`
+                    : `Mute inbox alerts for ${db.name}`
+                }
+                aria-label={
+                  muted
+                    ? `Unmute inbox alerts for ${db.name}`
+                    : `Mute inbox alerts for ${db.name}`
+                }
+                aria-pressed={muted}
+                className={`inline-flex size-7 items-center justify-center rounded-md transition-colors hover:bg-accent ${
+                  muted ? "text-amber-300" : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {muted ? <BellOff className="size-3.5" /> : <Bell className="size-3.5" />}
+              </button>
               <CopyableId
                 value={db.id}
                 label="database ID"

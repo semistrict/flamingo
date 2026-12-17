@@ -22,6 +22,8 @@ export interface ShellConfig {
   viewerIsOwner?: boolean;
   /** Show the Flamingo top bar (database link, live presence). */
   chrome: boolean;
+  /** Whether the signed-in viewer has starred this database (omitted for anonymous/simulated viewers). */
+  starred?: boolean;
   /** Effective page theme appearance mode (`"system"` enables the viewer dark/light toggle). */
   appearance?: ThemeAppearance;
   /** Mounted site extensions (org-wide + database-scoped), with zero built-in vs. user-built distinction. */

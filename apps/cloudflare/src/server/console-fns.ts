@@ -3,8 +3,12 @@ import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import {
   doNames,
   resolveOrgTheme,
+  type AuditActor,
   type DatabaseFolder,
+  type DatabaseSurface,
   type DatabaseTemplateInfo,
+  type MemberDatabaseState,
+  type MemberWorkspaceState,
   type OrgOverview,
   type OrgThemeRecord,
   type ResolvedOrgTheme,
@@ -66,11 +70,21 @@ export interface ConsoleDatabaseItem {
   ownerId: string | null;
   folderId: string | null;
   createdAt: string;
+  updatedAt: string | null;
+  lastEditedBy: AuditActor | null;
+  lastEditSummary: string | null;
   hasSite: boolean;
   siteRoute: string | null;
   siteUpdatedAt: string | null;
   sitePreviewVersion: string | null;
   sitePreviewCached: boolean;
+  starred: boolean;
+  starredAt: string | null;
+  lastOpenedAt: string | null;
+  lastOpenedSurface: DatabaseSurface | null;
+  openCount: number;
+  lastEditedByMeAt: string | null;
+  muted: boolean;
 }
 
 export interface ConsoleOverview {
@@ -84,8 +98,61 @@ export interface ConsoleOverview {
   folders: DatabaseFolder[];
   /** Templates new databases can start from: the org's own plus featured public ones. */
   templates: DatabaseTemplateInfo[];
+  /** Current user's unread inbox event count in this org. */
+  unreadInboxCount: number;
+  /** Latest inbox sequence number for live watching. */
+  inboxLastSeq: number;
   /** Server timestamp (ms) when the overview was loaded, keeping relative views hydration-safe. */
   loadedAt: number;
+}
+
+function buildConsoleOverview(
+  rawOverview: OrgOverview | null,
+  templates: DatabaseTemplateInfo[],
+  workspace: MemberWorkspaceState | null,
+): ConsoleOverview | null {
+  if (!rawOverview) return null;
+  const byDbId = new Map<string, MemberDatabaseState>(
+    (workspace?.databases ?? []).map((entry) => [entry.databaseId, entry]),
+  );
+  return {
+    orgId: rawOverview.orgId,
+    name: rawOverview.name,
+    quota: {
+      opsUsed: rawOverview.quota.opsUsed,
+      opsLimit: rawOverview.quota.opsLimit,
+    },
+    databases: rawOverview.databases.map((db) => {
+      const m = byDbId.get(db.id);
+      return {
+        id: db.id,
+        name: db.name,
+        ownerId: db.ownerId,
+        folderId: db.folderId ?? null,
+        createdAt: db.createdAt,
+        updatedAt: db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt,
+        lastEditedBy: db.lastEditedBy ?? null,
+        lastEditSummary: db.lastEditSummary ?? null,
+        hasSite: Boolean(db.hasSite),
+        siteRoute: db.siteRoute ?? null,
+        siteUpdatedAt: db.siteUpdatedAt ?? null,
+        sitePreviewVersion: db.sitePreviewVersion ?? null,
+        sitePreviewCached: Boolean(db.sitePreviewCached),
+        starred: Boolean(m?.starred),
+        starredAt: m?.starredAt ?? null,
+        lastOpenedAt: m?.lastOpenedAt ?? null,
+        lastOpenedSurface: m?.lastOpenedSurface ?? null,
+        openCount: m?.openCount ?? 0,
+        lastEditedByMeAt: m?.lastEditedAt ?? null,
+        muted: Boolean(m?.muted),
+      };
+    }),
+    folders: rawOverview.folders ?? [],
+    templates,
+    unreadInboxCount: workspace?.unreadCount ?? 0,
+    inboxLastSeq: workspace?.inboxLastSeq ?? 0,
+    loadedAt: Date.now(),
+  };
 }
 
 export interface ConsoleBouncerClient {
@@ -125,37 +192,15 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
       };
     }
 
-    const [rawOverviewResult, templates] = await Promise.all([
+    const [rawOverviewResult, templates, workspace] = await Promise.all([
       env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(),
       listVisibleTemplates(env, session.orgId),
+      env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId))
+        .getWorkspaceState()
+        .catch(() => null),
     ]);
-    const rawOverview = rawOverviewResult as unknown as OrgOverview;
-
-    const overview: ConsoleOverview | null = rawOverview
-      ? {
-          orgId: rawOverview.orgId,
-          name: rawOverview.name,
-          quota: {
-            opsUsed: rawOverview.quota.opsUsed,
-            opsLimit: rawOverview.quota.opsLimit,
-          },
-          databases: rawOverview.databases.map((db) => ({
-            id: db.id,
-            name: db.name,
-            ownerId: db.ownerId,
-            folderId: db.folderId ?? null,
-            createdAt: db.createdAt,
-            hasSite: Boolean(db.hasSite),
-            siteRoute: db.siteRoute ?? null,
-            siteUpdatedAt: db.siteUpdatedAt ?? null,
-            sitePreviewVersion: db.sitePreviewVersion ?? null,
-            sitePreviewCached: Boolean(db.sitePreviewCached),
-          })),
-          folders: rawOverview.folders ?? [],
-          templates,
-          loadedAt: Date.now(),
-        }
-      : null;
+    const rawOverview = rawOverviewResult as unknown as OrgOverview | null;
+    const overview = buildConsoleOverview(rawOverview, templates, workspace);
 
     return {
       origin: url.origin,
@@ -207,6 +252,7 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
       rawOverviewResult,
       rawOrgTheme,
       templates,
+      workspace,
       bouncerClientsRes,
       bouncerOrgsRes,
       orgMembersRes,
@@ -215,38 +261,16 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
       orgStub.getOverview(),
       orgStub.getOrgTheme() as Promise<OrgThemeRecord | null>,
       listVisibleTemplates(env, session.orgId),
+      env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId))
+        .getWorkspaceState()
+        .catch(() => null),
       listBouncerClients(env, url.origin, session),
       listBouncerOrgs(env, url.origin, session),
       listBouncerOrgMembers(env, url.origin, session),
       listBouncerOrgInvitations(env, url.origin, session),
     ]);
-    const rawOverview = rawOverviewResult as unknown as OrgOverview;
-
-    const overview: ConsoleOverview | null = rawOverview
-      ? {
-          orgId: rawOverview.orgId,
-          name: rawOverview.name,
-          quota: {
-            opsUsed: rawOverview.quota.opsUsed,
-            opsLimit: rawOverview.quota.opsLimit,
-          },
-          databases: rawOverview.databases.map((db) => ({
-            id: db.id,
-            name: db.name,
-            ownerId: db.ownerId,
-            folderId: db.folderId ?? null,
-            createdAt: db.createdAt,
-            hasSite: Boolean(db.hasSite),
-            siteRoute: db.siteRoute ?? null,
-            siteUpdatedAt: db.siteUpdatedAt ?? null,
-            sitePreviewVersion: db.sitePreviewVersion ?? null,
-            sitePreviewCached: Boolean(db.sitePreviewCached),
-          })),
-          folders: rawOverview.folders ?? [],
-          templates,
-          loadedAt: Date.now(),
-        }
-      : null;
+    const rawOverview = rawOverviewResult as unknown as OrgOverview | null;
+    const overview = buildConsoleOverview(rawOverview, templates, workspace);
 
     return {
       origin: url.origin,

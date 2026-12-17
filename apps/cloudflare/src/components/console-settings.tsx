@@ -601,6 +601,7 @@ export function ConsoleSettings({
       <ConsoleHeader
         orgName={initialOverview.name}
         active="settings"
+        unreadInboxCount={initialOverview.unreadInboxCount}
         impersonating={session.impersonating}
       />
 

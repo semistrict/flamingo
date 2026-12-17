@@ -435,6 +435,19 @@ const chrome: ChromeHandle | null = config.chrome
       databaseName: config.databaseName,
       databaseId: config.databaseId,
       realtimeUrl: config.realtimeUrl,
+      ...(typeof config.starred === "boolean"
+        ? {
+            starred: config.starred,
+            onToggleStar: async (nextStarred) => {
+              const res = await fetch(`/api/console/databases/${encodeURIComponent(config.databaseId)}/star`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ starred: nextStarred }),
+              });
+              return res.ok;
+            },
+          }
+        : {}),
       ...(config.viewerIsOwner
         ? {
             viewAsMember,

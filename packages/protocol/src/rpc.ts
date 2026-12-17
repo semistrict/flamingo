@@ -1,5 +1,6 @@
 import type {
   ActiveRulesBundle,
+  AuditActor,
   AuditLogQueryInput,
   AuditLogQueryResponse,
   DatabaseSummary,
@@ -51,6 +52,12 @@ export interface DatabaseMeta {
   ownerId: string | null;
   folderId?: string | null;
   createdAt: string;
+  /** ISO timestamp of the latest recorded edit to this database (records, pages, rules, rename, etc.). */
+  updatedAt?: string | null;
+  /** Actor who most recently edited this database, when known. */
+  lastEditedBy?: AuditActor | null;
+  /** Short human-readable summary of the latest edit (e.g. "Published /", "Updated tasks"). */
+  lastEditSummary?: string | null;
   /** Whether this database currently publishes at least one HTML page in `flamingo:pages`. */
   hasSite?: boolean;
   /** Primary entry route for the hosted site (typically `"/"`), or `null` when `hasSite` is false. */
