@@ -15,6 +15,8 @@ import {
   X,
 } from "lucide-react";
 import { DOC_PAGES, type DocPage } from "@/docs-bundle.ts";
+import { STARTER_SUMMARIES } from "virtual:flamingo-starters-meta";
+import { DocsStartersStrip } from "@/components/docs-starters-strip.tsx";
 import { extractTocHeadings, MarkdownRenderer } from "@/components/markdown-renderer.tsx";
 import { CopyButton } from "@/components/copy-button.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
@@ -145,18 +147,32 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
           </div>
 
           <nav className="space-y-5">
-            <div>
+            <div className="space-y-0.5">
               <Link
                 to="/docs"
                 onClick={() => setMobileNavOpen(false)}
                 className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   activeSlug === null
-                    ? "bg-primary/15 text-pink-100 ring-1 ring-primary/35"
+                    ? "bg-primary/15 text-primary ring-1 ring-primary/35 dark:text-pink-100"
                     : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                 }`}
               >
                 <BookOpen className="size-3.5 shrink-0" />
                 <span>Documentation Home</span>
+              </Link>
+              <Link
+                to="/docs"
+                hash="interactive-starters"
+                onClick={() => setMobileNavOpen(false)}
+                className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <Sparkles className="size-3.5 shrink-0 text-primary" />
+                  <span className="truncate">Interactive Starters</span>
+                </span>
+                <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                  {STARTER_SUMMARIES.length}
+                </span>
               </Link>
             </div>
 
@@ -176,7 +192,7 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
                         onClick={() => setMobileNavOpen(false)}
                         className={`rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
                           active
-                            ? "bg-primary/15 font-medium text-pink-100 ring-1 ring-primary/35"
+                            ? "bg-primary/15 font-medium text-primary ring-1 ring-primary/35 dark:text-pink-100"
                             : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                         }`}
                       >
@@ -323,6 +339,9 @@ export function DocsIndexView({ origin }: { origin?: string } = {}) {
           </div>
         </section>
 
+        {/* Interactive 1-Click Starter Gallery Showcase */}
+        <DocsStartersStrip />
+
         {sections.map(({ section, pages }) => (
           <section key={section} className="space-y-3">
             <h2 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
@@ -397,6 +416,10 @@ export function DocsArticleView({ page }: { page: DocPage }) {
       </div>
 
       <MarkdownRenderer markdown={page.markdown} />
+
+      {page.slug === "getting-started" && (
+        <DocsStartersStrip compact className="mt-10 border-t border-border/80 pt-8" />
+      )}
 
       {/* Prev / Next navigation */}
       <div className="mt-12 grid gap-3 border-t border-border/80 pt-6 sm:grid-cols-2">
