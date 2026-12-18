@@ -4,17 +4,17 @@
 {
   "schemaVersion": 1,
   "name": "github-repo-pulse",
-  "description": "Track open pull requests, triage issues, and releases for a single approved GitHub repository with server-enforced /repos/<owner>/<repo>/* isolation.",
+  "description": "Track open pull requests, triage issues, and releases for any GitHub repository using direct GitHub OAuth and live API calls.",
   "starter": {
     "slug": "github-repo-pulse",
     "title": "GitHub Repo Pulse",
-    "summary": "Track open PRs, issues, and releases for a single approved GitHub repository — Flamingo enforces repo-level isolation.",
+    "summary": "Track open PRs, issues, and releases for any GitHub repository with direct GitHub OAuth and live API sync.",
     "category": "ops",
     "order": 25,
     "highlights": [
-      "Single-repo capability picker",
-      "Server-enforced /repos/<owner>/<repo>/* boundary",
-      "Day-1 sample snapshot + live GitHub sync",
+      "Direct GitHub OAuth via flamingo:apis",
+      "Live open PRs, issues & releases",
+      "Day-1 sample snapshot + repo switcher",
     ],
     "requiresConnections": ["github"],
   },
@@ -27,22 +27,8 @@
   "apis": {
     "github": {
       "name": "GitHub",
-      "description": "Read-only GitHub pull requests, issues, and releases scoped to a single approved repository.",
       "hosts": ["api.github.com"],
-      "paths": ["/repos/*/*"],
-      "methods": ["GET"],
-      "auth": {
-        "type": "connection",
-        "name": "github",
-      },
-      "gatekeeperBinding": "GITHUB",
-    },
-  },
-  // Stored Gatekeeper binding: lists approved repositories and hands out scoped RepoHandle capabilities.
-  "bindings": {
-    "GITHUB": {
-      "description": "Repo-scoped GitHub Gatekeeper: list approved repositories and open single-repo RepoHandle capabilities for live metadata and pull requests.",
-      "source": "bindings/GITHUB.ts",
+      "auth": { "type": "connection", "name": "github", "scopes": ["repo", "read:user"] },
     },
   },
   "seed": "seed.jsonc",

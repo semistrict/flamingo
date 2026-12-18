@@ -9,17 +9,15 @@ function isOperator() {
   );
 }
 
-// Cached `cf_*` snapshot collections store the org-approved Cloudflare resource ceiling written
-// by `CLOUDFLARE.sync()` and are readable by org members so live dashboards render via LiveQuery.
-// Per-caller grant enforcement happens in `CLOUDFLARE.status()`, `summary()`, `openWorker()`,
-// and `openZone()` (and their `WorkerHandle` / `ZoneHandle` capabilities), not on direct `cf_*` reads.
+// All organization members can read cached Cloudflare inventory snapshots via LiveQuery;
+// database owners and organization admins can write snapshots.
 match /{document=**} {
   allow read: if isOrgMember();
   allow write: if isOperator();
 }
 
 // Organization members (and their agents) may invoke the CLOUDFLARE binding;
-// the binding itself enforces owner/admin authorization on sync writes.
+// CLOUDFLARE.sync() restricts live sync writes to database owners and org admins.
 match /flamingo:bindings/CLOUDFLARE {
   allow invoke: if isOrgMember();
 }

@@ -90,31 +90,6 @@
         margin: 0;
         line-height: 1.45;
       }
-      .ops-dl {
-        margin: 0;
-        display: grid;
-        grid-template-columns: minmax(120px, auto) 1fr;
-        gap: 10px 14px;
-        font-size: 0.85rem;
-      }
-      .ops-dl dt {
-        color: var(--muted-foreground);
-        font-weight: 500;
-      }
-      .ops-dl dd {
-        margin: 0;
-        color: var(--foreground);
-        word-break: break-word;
-      }
-      .ops-chips {
-        display: inline-flex;
-        flex-wrap: wrap;
-        gap: 6px;
-      }
-      .ops-actions-cell {
-        text-align: right;
-        white-space: nowrap;
-      }
       .fl-card,
       .fl-card-body,
       fl-tabs,
@@ -140,7 +115,6 @@
           <div class="fl-row fl-row-sm">
             <h1 class="ops-title">Cloudflare Ops</h1>
             <span id="connection-badge" class="fl-badge">Checking…</span>
-            <span id="scope-chip" class="fl-badge fl-badge-info ops-hidden"></span>
           </div>
           <p id="sync-meta" class="ops-subtitle">
             Live Cloudflare inventory cached via the server-side CLOUDFLARE binding.
@@ -154,9 +128,6 @@
             placeholder="Select account"
             aria-label="Cloudflare account"
           ></fl-select>
-          <button id="scope-btn" type="button" class="fl-btn fl-btn-secondary fl-btn-sm ops-hidden">
-            Scope account / zone
-          </button>
           <button id="sync-btn" type="button" class="fl-btn fl-btn-primary fl-btn-sm">
             Sync from Cloudflare
           </button>
@@ -170,7 +141,7 @@
             <div>
               <h2 class="fl-card-title">Connect Cloudflare for Live Snapshots</h2>
               <p class="fl-card-description">
-                Showing a sample snapshot right now. Connect your Cloudflare API token or OAuth app and pick the allowed Cloudflare Account right here — zero tokens in browser pages.
+                Showing a sample snapshot right now. Connect your Cloudflare API token or OAuth app right here — zero tokens in browser pages.
               </p>
             </div>
             <span class="fl-badge fl-badge-warning">Sample data</span>
@@ -179,10 +150,7 @@
         <div class="fl-card-body fl-stack fl-stack-sm">
           <ol class="ops-steps">
             <li>
-              Click <strong>Connect Cloudflare</strong> below to launch Flamingo&rsquo;s trusted access modal for the <code class="ops-mono">cloudflare</code> connection using a scoped Account API Token (<code class="ops-mono">cfat_…</code>) or Cloudflare OAuth.
-            </li>
-            <li>
-              Approve this database&rsquo;s least-privilege Cloudflare bundles (<code class="ops-mono">accounts-zones-read</code>, <code class="ops-mono">workers-read</code>, <code class="ops-mono">workers-observability</code>, <code class="ops-mono">d1-read</code>, <code class="ops-mono">r2-read</code>, <code class="ops-mono">analytics-graphql</code>) and choose which <strong>Cloudflare Account</strong> this dashboard may access.
+              Click <strong>Connect Cloudflare</strong> below to open Flamingo&rsquo;s access modal for the <code class="ops-mono">cloudflare</code> connection (with automation enabled for server bindings).
             </li>
             <li>
               Click <strong>Sync from Cloudflare</strong> to replace the sample data with live snapshots across your team.
@@ -273,21 +241,6 @@
         </div>
       </section>
     </main>
-
-    <fl-dialog id="inspector-dialog">
-      <span id="inspector-title" slot="title">Inspect Capability</span>
-      <p id="inspector-subtitle" slot="description"></p>
-      <div id="inspector-body" class="fl-stack fl-stack-sm" aria-live="polite"></div>
-      <button id="inspector-request-btn" type="button" slot="footer" class="fl-btn fl-btn-primary fl-btn-sm ops-hidden">
-        Request access
-      </button>
-      <button id="inspector-retry-btn" type="button" slot="footer" class="fl-btn fl-btn-primary fl-btn-sm ops-hidden">
-        Retry
-      </button>
-      <button id="inspector-close-btn" type="button" slot="footer" class="fl-btn fl-btn-secondary fl-btn-sm">
-        Close
-      </button>
-    </fl-dialog>
 
     <script type="module" src="./app.js"></script>
   </body>

@@ -11,7 +11,7 @@ const date = format({ month: "short", day: "numeric" });
 const weekday = format({ weekday: "short" });
 const day = format({ weekday: "long", month: "short", day: "numeric" });
 const time = format({ timeStyle: "short" });
-let site, agenda, nextPage, lastDay, start, end, grantedCalendar;
+let site, agenda, nextPage, lastDay, start, end;
 
 function showWeek() {
   start = new Date();
@@ -60,7 +60,6 @@ async function load(pageToken) {
         arguments: {
           startTime: localStamp(start), endTime: localStamp(end),
           timeZone: time.resolvedOptions().timeZone, orderBy: "startTime", pageSize: 50, pageToken,
-          ...(grantedCalendar ? { calendarId: grantedCalendar.id } : {}),
         },
       },
     }),
@@ -80,7 +79,6 @@ async function load(pageToken) {
 
 const ACCESS_REQUEST = {
   reason: "Display your upcoming 7-day read-only agenda",
-  resource: { kind: "calendar", label: "Calendar" },
 };
 
 async function requestCalendarAccess() {
@@ -96,13 +94,8 @@ async function check() {
   const status = (await site.apis.list()).find(api => api.id === "agenda");
   const ready = (status?.auth === "oauth2" || status?.auth === "connection") && !status.needsGrant;
   const connected = ready && status.connected;
-  grantedCalendar = Array.isArray(status?.resources)
-    ? status.resources.find(resource => resource.kind === "calendar") ?? null
-    : null;
   el("setup").hidden = !!connected;
   el("refresh").hidden = el("disconnect").hidden = !connected;
-  el("calendar-scope").hidden = el("switch-calendar").hidden = !(connected && grantedCalendar);
-  el("calendar-scope").textContent = grantedCalendar ? grantedCalendar.label || grantedCalendar.id : "";
   el("setup-access").hidden = el("check").hidden = ready;
   el("connect").hidden = !ready;
   el("more").hidden = true;
@@ -110,7 +103,7 @@ async function check() {
   el("events").replaceChildren();
   if (connected) return load();
   el("instructions").textContent = ready
-    ? "Approve read-only access to show events from your selected Google Calendar."
+    ? "Approve read-only access to show events from your Google Calendar."
     : "A maintainer needs to approve read-only access to Google Calendar. Select Set up Google Calendar to request approval and connect your account right here.";
 }
 
@@ -136,7 +129,6 @@ async function run(task) {
 showWeek();
 el("setup-access").onclick = () => run(requestCalendarAccess);
 el("connect").onclick = () => run(requestCalendarAccess);
-el("switch-calendar").onclick = () => run(requestCalendarAccess);
 el("disconnect").onclick = () => run(async () => { await agenda.disconnect(); await check(); });
 el("more").onclick = () => run(() => load(nextPage));
 el("refresh").onclick = el("check").onclick = () => run(check);

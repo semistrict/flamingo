@@ -9,7 +9,6 @@ const state = {
   instances: [],
   buckets: [],
   region: "us-east-1",
-  grantedResources: [],
   filter: "",
   needsConnection: true,
   syncing: false,
@@ -18,12 +17,8 @@ const state = {
 
 const els = {
   badge: document.getElementById("connection-badge"),
-  regionScopeChip: document.getElementById("region-scope-chip"),
-  s3ScopeChip: document.getElementById("s3-scope-chip"),
   syncMeta: document.getElementById("sync-meta"),
   regionSelect: document.getElementById("region-select"),
-  scopeRegionBtn: document.getElementById("scope-region-btn"),
-  scopeS3Btn: document.getElementById("scope-s3-btn"),
   syncBtn: document.getElementById("sync-btn"),
   setupCard: document.getElementById("setup-card"),
   openConnectionsBtn: document.getElementById("open-connections-btn"),
@@ -75,16 +70,13 @@ function fmtDate(iso) {
 
 function filterRecords(records) {
   const q = state.filter.trim().toLowerCase();
-  if (!q) return records;
-  return records.filter((rec) => JSON.stringify(rec.data).toLowerCase().includes(q));
-}
-
-function renderEmpty(title, desc) {
-  return `<div class="fl-empty"><strong>${esc(title)}</strong><p>${esc(desc)}</p></div>`;
+  return q ? records.filter((rec) => JSON.stringify(rec.data).toLowerCase().includes(q)) : records;
 }
 
 function renderTable(headers, rows, emptyTitle, emptyDesc) {
-  if (rows.length === 0) return renderEmpty(emptyTitle, emptyDesc);
+  if (rows.length === 0) {
+    return `<div class="fl-empty"><strong>${esc(emptyTitle)}</strong><p>${esc(emptyDesc)}</p></div>`;
+  }
   const headHtml = headers.map((h) => `<th>${esc(h)}</th>`).join("");
   const bodyHtml = rows.map((cols) => `<tr>${cols.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("");
   return `<table class="fl-table"><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table>`;
@@ -93,48 +85,18 @@ function renderTable(headers, rows, emptyTitle, emptyDesc) {
 function render() {
   const services = filterRecords(state.services);
   const lambdas = filterRecords(state.lambdas);
-  const costs = filterRecords(state.costs).sort(
-    (a, b) => Number(b.data.currentUsd ?? 0) - Number(a.data.currentUsd ?? 0),
-  );
+  const costs = filterRecords(state.costs).sort((a, b) => Number(b.data.currentUsd ?? 0) - Number(a.data.currentUsd ?? 0));
   const instances = filterRecords(state.instances);
   const buckets = filterRecords(state.buckets);
 
   const connected = Boolean(state.meta?.connected) && !state.needsConnection;
   els.badge.className = `fl-badge ${connected ? "fl-badge-success" : "fl-badge-warning"}`;
   els.badge.textContent = connected ? "OIDC Connected" : "Sample Snapshot";
-
-  const grantedRegions = state.grantedResources.filter((r) => r.kind === "region");
-  const grantedBuckets = state.grantedResources.filter((r) => r.kind === "s3_bucket");
-
-  if (grantedRegions.length > 0) {
-    els.regionScopeChip.textContent =
-      grantedRegions.length === 1
-        ? `Region: ${grantedRegions[0].id}`
-        : `Regions: ${grantedRegions.map((r) => r.id).join(", ")}`;
-    els.regionScopeChip.classList.remove("ops-hidden");
-  } else {
-    els.regionScopeChip.classList.add("ops-hidden");
-  }
-
-  if (grantedBuckets.length > 0) {
-    els.s3ScopeChip.textContent =
-      grantedBuckets.length === 1
-        ? `S3: ${grantedBuckets[0].label || grantedBuckets[0].id}`
-        : `S3: ${grantedBuckets.length} buckets`;
-    els.s3ScopeChip.classList.remove("ops-hidden");
-  } else {
-    els.s3ScopeChip.classList.add("ops-hidden");
-  }
-
-  els.scopeRegionBtn.classList.toggle("ops-hidden", !connected);
-  els.scopeS3Btn.classList.toggle("ops-hidden", !connected);
   els.setupCard.classList.toggle("ops-hidden", connected);
 
-  if (state.meta?.lastSyncedAt) {
-    els.syncMeta.textContent = `${state.meta.accountLabel ?? state.region} · Updated ${fmtDate(state.meta.lastSyncedAt)} (${state.meta.lastSyncedBy ?? "Sample"})`;
-  } else {
-    els.syncMeta.textContent = "Connect a keyless AWS IAM Role (OIDC) and pick an AWS Region to sync live snapshots.";
-  }
+  els.syncMeta.textContent = state.meta?.lastSyncedAt
+    ? `${state.meta.accountLabel ?? state.region} · Updated ${fmtDate(state.meta.lastSyncedAt)} (${state.meta.lastSyncedBy ?? "Sample"})`
+    : "Connect a keyless AWS IAM Role (OIDC) to sync live snapshots.";
 
   if (state.meta?.lastError) {
     els.warningBanner.textContent = `Partial sync notes: ${state.meta.lastError}`;
@@ -147,7 +109,6 @@ function render() {
   els.syncBtn.textContent = state.syncing ? "Syncing…" : "Sync from AWS";
   els.setupSyncBtn.disabled = state.syncing || !state.canSync;
 
-  // KPI strip
   const totalSpend = costs.reduce((acc, c) => acc + Number(c.data.currentUsd ?? 0), 0);
   const spend = state.meta?.monthlySpendUsd ?? totalSpend;
   const budget = state.meta?.budgetUsd ?? 6500;
@@ -172,7 +133,6 @@ function render() {
   els.kpiS3.textContent = fmtNum(state.buckets.length);
   els.kpiS3Sub.textContent = totalGb > 0 ? `${fmtNum(totalGb)} GB stored` : "S3 buckets";
 
-  // Panels
   els.panelHealth.innerHTML = renderTable(
     ["Service", "Component", "Status", "Alarms", "p95 Latency", "Availability"],
     services.map((s) => {
@@ -281,14 +241,6 @@ async function boot() {
     els.regionSelect.value = regionId;
   }
 
-  function applyGrantedResources(resources, preferGrantedRegion = true) {
-    state.grantedResources = Array.isArray(resources) ? resources : [];
-    const grantedRegion = state.grantedResources.find((r) => r.kind === "region");
-    if (preferGrantedRegion && grantedRegion?.id) {
-      setSelectedRegion(grantedRegion.id);
-    }
-  }
-
   async function refreshConnectionStatus() {
     try {
       const [apis, status] = await Promise.all([
@@ -296,13 +248,9 @@ async function boot() {
         env.AWS_OPS.status(),
       ]);
       const awsApi = apis.find((a) => a.id === "aws");
-      applyGrantedResources(awsApi?.resources, true);
       state.canSync = Boolean(status.canSync);
       state.needsConnection = Boolean(awsApi?.needsGrant) || !status.connected;
-      const hasGrantedRegion = state.grantedResources.some((r) => r.kind === "region");
-      if (!hasGrantedRegion && status.region) {
-        setSelectedRegion(status.region);
-      }
+      if (status.region) setSelectedRegion(status.region);
       render();
     } catch (err) {
       flToast({
@@ -313,50 +261,16 @@ async function boot() {
     }
   }
 
-  async function requestAwsRegionAccess() {
+  async function requestAwsAccess() {
     try {
-      if (typeof awsApiHandle.requestAccess === "function") {
-        const updated = await awsApiHandle.requestAccess({
-          reason: "Monitor CloudWatch alarms, Cost Explorer spend, Lambda, EC2, and S3 in this region",
-          resource: { kind: "region", label: "AWS Region" },
-        });
-        if (updated?.resources) applyGrantedResources(updated.resources, true);
-      } else {
-        await site.open("/settings/connections?setup=aws");
-      }
+      await awsApiHandle.requestAccess({
+        reason: "Sync AWS Lambda, EC2, and S3 inventory via keyless OIDC.",
+      });
       await refreshConnectionStatus();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!/cancel/i.test(msg)) {
-        flToast({
-          title: "Unable to configure AWS access",
-          description: msg,
-          variant: "warning",
-        });
-      }
-    }
-  }
-
-  async function requestAwsS3Access() {
-    try {
-      if (typeof awsApiHandle.requestAccess === "function") {
-        const updated = await awsApiHandle.requestAccess({
-          reason: "Restrict S3 inventory and inspection to specific approved buckets",
-          resource: { kind: "s3_bucket", label: "S3 Buckets", multiple: true },
-        });
-        if (updated?.resources) applyGrantedResources(updated.resources, false);
-      } else {
-        await site.open("/settings/connections?setup=aws");
-      }
-      await refreshConnectionStatus();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!/cancel/i.test(msg)) {
-        flToast({
-          title: "Unable to scope S3 buckets",
-          description: msg,
-          variant: "warning",
-        });
+        flToast({ title: "Unable to configure AWS access", description: msg, variant: "warning" });
       }
     }
   }
@@ -376,11 +290,7 @@ async function boot() {
         });
       } else {
         state.needsConnection = false;
-        flToast({
-          title: "AWS snapshot synced",
-          description: result.message,
-          variant: "success",
-        });
+        flToast({ title: "AWS snapshot synced", description: result.message, variant: "success" });
       }
     } catch (err) {
       flToast({
@@ -400,26 +310,11 @@ async function boot() {
     if (state.meta?.connected) state.needsConnection = false;
     render();
   });
-  db.collection("aws_services").live({ limit: 100 }).subscribe(({ records }) => {
-    state.services = records;
-    render();
-  });
-  db.collection("aws_lambdas").live({ limit: 200 }).subscribe(({ records }) => {
-    state.lambdas = records;
-    render();
-  });
-  db.collection("aws_costs").live({ limit: 100 }).subscribe(({ records }) => {
-    state.costs = records;
-    render();
-  });
-  db.collection("aws_instances").live({ limit: 200 }).subscribe(({ records }) => {
-    state.instances = records;
-    render();
-  });
-  db.collection("aws_buckets").live({ limit: 200 }).subscribe(({ records }) => {
-    state.buckets = records;
-    render();
-  });
+  db.collection("aws_services").live({ limit: 100 }).subscribe(({ records }) => { state.services = records; render(); });
+  db.collection("aws_lambdas").live({ limit: 200 }).subscribe(({ records }) => { state.lambdas = records; render(); });
+  db.collection("aws_costs").live({ limit: 100 }).subscribe(({ records }) => { state.costs = records; render(); });
+  db.collection("aws_instances").live({ limit: 200 }).subscribe(({ records }) => { state.instances = records; render(); });
+  db.collection("aws_buckets").live({ limit: 200 }).subscribe(({ records }) => { state.buckets = records; render(); });
 
   els.regionSelect.addEventListener("change", (event) => {
     state.region = event.target.value || "us-east-1";
@@ -430,9 +325,7 @@ async function boot() {
     render();
   });
   els.syncBtn.addEventListener("click", () => void runSync());
-  els.scopeRegionBtn.addEventListener("click", () => void requestAwsRegionAccess());
-  els.scopeS3Btn.addEventListener("click", () => void requestAwsS3Access());
-  els.openConnectionsBtn.addEventListener("click", () => void requestAwsRegionAccess());
+  els.openConnectionsBtn.addEventListener("click", () => void requestAwsAccess());
   els.setupSyncBtn.addEventListener("click", () => void runSync());
   els.setupRecheckBtn.addEventListener("click", () => void refreshConnectionStatus());
 

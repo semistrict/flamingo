@@ -11,7 +11,11 @@
     "summary": "Monitor AWS service health, CloudWatch alarms, Lambda metrics, S3 buckets, EC2 instances, and Cost Explorer spend via keyless OIDC — zero static IAM keys.",
     "category": "ops",
     "order": 35,
-    "highlights": ["Keyless AWS OIDC (zero static keys)", "CloudWatch, Cost Explorer, Lambda, S3 & EC2", "Stored binding (AWS_OPS) + live snapshots"],
+    "highlights": [
+      "Keyless AWS OIDC (zero static keys)",
+      "CloudWatch, Cost Explorer, Lambda, S3 & EC2",
+      "Stored binding (AWS_OPS) + live snapshots",
+    ],
     "requiresConnections": ["aws"],
   },
   "rules": "flamingo.rules",
@@ -27,28 +31,21 @@
     "spa": true,
     "theme": "inherit",
   },
-  // Keyless AWS OIDC connection request: Flamingo exchanges a short-lived workload OIDC JWT via STS
-  // and signs read-only AWS API requests with SigV4 — zero static access keys anywhere.
+  // Keyless AWS OIDC connection: Flamingo exchanges a short-lived workload OIDC JWT via STS
+  // and signs AWS API requests with SigV4 — zero static access keys anywhere.
   "apis": {
     "aws": {
       "name": "AWS Read-Only Ops",
-      "description": "Keyless OIDC read-only access to CloudWatch Metrics, Cost Explorer, S3, Lambda, and EC2.",
-      "preset": "aws",
-      "bundles": [
-        "cloudwatch-metrics-read",
-        "cost-explorer-read",
-        "s3-read",
-        "lambda-read",
-        "ec2-read",
+      "hosts": [
+        "lambda.us-east-1.amazonaws.com",
+        "ec2.us-east-1.amazonaws.com",
+        "s3.us-east-1.amazonaws.com",
+        "monitoring.us-east-1.amazonaws.com",
+        "ce.us-east-1.amazonaws.com",
       ],
-      "auth": {
-        "type": "connection",
-        "name": "aws",
-        "kind": "aws_oidc",
-      },
+      "auth": { "type": "connection", "name": "aws" },
     },
   },
-  // Stored binding: calls SigV4-signed AWS endpoints server-side and caches snapshots in Flamingo.
   "bindings": {
     "AWS_OPS": {
       "description": "Keyless AWS Ops controller: inspect OIDC status, summarize cached AWS health & spend, and sync live CloudWatch, Cost Explorer, Lambda, S3, and EC2 snapshots.",

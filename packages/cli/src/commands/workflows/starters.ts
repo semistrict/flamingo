@@ -62,16 +62,16 @@ export const BUILTIN_STARTER_CATALOG: readonly BuiltinStarterCatalogEntry[] = [
     slug: "github-repo-pulse",
     title: "GitHub Repo Pulse",
     summary:
-      "Track open PRs, issues, and releases for a single approved GitHub repository — Flamingo enforces repo-level isolation.",
+      "Track open PRs, issues, and releases for any GitHub repository with direct GitHub OAuth and live API sync.",
     category: "ops",
     order: 25,
     highlights: [
-      "Single-repo capability picker",
-      "Server-enforced /repos/<owner>/<repo>/* boundary",
-      "Day-1 sample snapshot + live GitHub sync",
+      "Direct GitHub OAuth via flamingo:apis",
+      "Live open PRs, issues & releases",
+      "Day-1 sample snapshot + repo switcher",
     ],
     requiresConnections: ["github"],
-    hasBindings: true,
+    hasBindings: false,
     hasSite: true,
   },
   {
@@ -106,12 +106,12 @@ export const BUILTIN_STARTER_CATALOG: readonly BuiltinStarterCatalogEntry[] = [
     slug: "cloudflare-ops",
     title: "Cloudflare Ops Dashboard",
     summary:
-      "Live inventory and 24h observability across Cloudflare zones, Workers, D1 databases, and R2 buckets via a least-privilege org connection.",
+      "Live inventory and 24h observability across Cloudflare zones, Workers, D1 databases, and R2 buckets via the CLOUDFLARE binding.",
     category: "ops",
     order: 40,
     highlights: [
-      "Cloudflare API + CLOUDFLARE binding",
-      "Zones, Workers, D1, R2 & telemetry",
+      "Direct Cloudflare API + CLOUDFLARE binding",
+      "Zones, Workers, D1, R2 & 24h telemetry",
       "Ready with sample snapshot on Day 1",
     ],
     requiresConnections: ["cloudflare"],

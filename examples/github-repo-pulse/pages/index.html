@@ -38,6 +38,17 @@
         align-items: center;
         gap: 8px;
       }
+      .pulse-repo-form {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .pulse-repo-input {
+        width: 220px;
+        font-family: var(--font-mono);
+        font-size: 0.82rem;
+      }
       .pulse-kpis {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
@@ -63,11 +74,6 @@
         display: inline-flex;
         flex-wrap: wrap;
         gap: 4px;
-      }
-      .pulse-lock {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
       }
       .pulse-link-btn {
         background: transparent;
@@ -123,47 +129,51 @@
           <div class="fl-row fl-row-sm">
             <h1 class="pulse-title">GitHub Repo Pulse</h1>
             <span id="status-badge" class="fl-badge fl-badge-warning">Sample Snapshot</span>
-            <span id="repo-lock-badge" class="fl-badge fl-badge-success pulse-lock pulse-hidden"></span>
+            <span id="repo-badge" class="fl-badge fl-badge-info pulse-hidden"></span>
           </div>
           <p id="sync-meta" class="pulse-subtitle">
-            Single-repository pull requests, triage issues, and releases — server-enforced by Flamingo.
+            Live pull requests, triage issues, and releases directly via GitHub OAuth.
           </p>
         </div>
 
         <div class="pulse-controls">
-          <fl-select
-            id="repo-select"
-            size="sm"
-            placeholder="Select repository"
-            aria-label="Approved GitHub repository"
-            class="pulse-hidden"
-          ></fl-select>
-          <button id="pick-repo-btn" type="button" class="fl-btn fl-btn-primary fl-btn-sm">
-            Pick GitHub Repository
-          </button>
-          <button id="refresh-live-btn" type="button" class="fl-btn fl-btn-secondary fl-btn-sm" disabled>
-            Refresh live from GitHub
+          <form id="repo-form" class="pulse-repo-form">
+            <fl-select
+              id="repo-select"
+              size="sm"
+              placeholder="Quick switch repo"
+              aria-label="Repository presets"
+            ></fl-select>
+            <input
+              id="repo-input"
+              type="text"
+              class="fl-input fl-input-sm pulse-repo-input"
+              placeholder="owner/repo"
+              aria-label="GitHub repository (owner/repo)"
+              spellcheck="false"
+            />
+            <button id="refresh-live-btn" type="submit" class="fl-btn fl-btn-secondary fl-btn-sm" disabled>
+              Load repo
+            </button>
+          </form>
+          <button id="connect-btn" type="button" class="fl-btn fl-btn-primary fl-btn-sm">
+            Connect GitHub
           </button>
         </div>
       </header>
 
-      <!-- Explanation banner shown before a live repository capability is picked -->
-      <section id="scope-banner" class="fl-card" aria-live="polite">
+      <!-- Setup banner shown while displaying the Day-1 sample snapshot -->
+      <section id="connect-banner" class="fl-card" aria-live="polite">
         <div class="fl-card-header">
           <div class="fl-row fl-row-between">
             <div>
-              <h2 class="fl-card-title">Scope Access to One GitHub Repository</h2>
+              <h2 class="fl-card-title">Connect GitHub for Live Repository Pulse</h2>
               <p class="fl-card-description">
-                Showing a sample snapshot for <code class="pulse-mono">acme/edge-runtime</code> right now. Click <strong>Pick GitHub Repository</strong> to select a single repository in Flamingo&rsquo;s trusted Shell picker — this page never sees your other repositories or credentials.
+                Showing a Day-1 sample snapshot for <code class="pulse-mono">acme/edge-runtime</code> right now. Click <strong>Connect GitHub</strong> to sign in with GitHub OAuth — Flamingo adds your token server-side so browser pages never see credentials.
               </p>
             </div>
-            <span class="fl-badge fl-badge-info">Gatekeeper binding</span>
+            <span class="fl-badge fl-badge-info">Direct API</span>
           </div>
-        </div>
-        <div class="fl-card-body fl-stack fl-stack-sm">
-          <p class="pulse-subtitle">
-            Once approved, this dashboard reads live data exclusively through the server-side <code class="pulse-mono">env.GITHUB.openRepo(&quot;owner/repo&quot;)</code> Gatekeeper capability, which enforces fail-closed repo grants before every GitHub request.
-          </p>
         </div>
       </section>
 
@@ -187,9 +197,9 @@
           <span id="kpi-release-sub" class="fl-kpi-delta">Published tag</span>
         </div>
         <div class="fl-kpi">
-          <span class="fl-kpi-label">Capability Scope</span>
-          <span id="kpi-scope" class="fl-kpi-value">Sample</span>
-          <span id="kpi-scope-sub" class="fl-kpi-delta">Pick a repo to go live</span>
+          <span class="fl-kpi-label">Active Repo</span>
+          <span id="kpi-repo" class="fl-kpi-value">Sample</span>
+          <span id="kpi-repo-sub" class="fl-kpi-delta">Connect GitHub to go live</span>
         </div>
       </section>
 

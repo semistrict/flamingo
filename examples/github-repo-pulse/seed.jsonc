@@ -1,5 +1,5 @@
 // Realistic Day-1 sample snapshot so GitHub Repo Pulse renders immediately on install
-// before picking a live GitHub repository through Flamingo's trusted Shell modal.
+// before connecting GitHub via Flamingo's in-place OAuth flow.
 {
   "documents": [
     {

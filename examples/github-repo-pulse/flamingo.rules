@@ -16,15 +16,8 @@ match /{document=**} {
   allow write: if isOperator();
 }
 
-// Organization members (and their agents) may invoke the GITHUB Gatekeeper binding;
-// the binding enforces the caller's approved repo grants before issuing RepoHandle capabilities.
-match /flamingo:bindings/GITHUB {
-  allow invoke: if isOrgMember();
-}
-
-// Only database owners and organization admins (or the GITHUB Gatekeeper binding with an
-// automated grant) may invoke flamingo:apis/github directly. Regular org members go through
-// flamingo:bindings/GITHUB so every live read uses a fail-closed RepoHandle capability.
+// Signed-in organization members may call GitHub directly through flamingo:apis/github
+// using their own GitHub OAuth connection.
 match /flamingo:apis/github {
-  allow invoke: if isOperator();
+  allow invoke: if isOrgMember();
 }

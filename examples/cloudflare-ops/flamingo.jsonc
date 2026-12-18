@@ -1,17 +1,21 @@
 // Flamingo database project manifest (JSONC — comments and trailing commas are supported).
 // Bootstrap a Cloudflare Ops Dashboard in one command:
-//   npx @semistrict/flamingo sync examples/cloudflare-ops --create
+//   npx @semistrict/flamingo sync examples/cloudflare-ops --create --seed
 {
   "schemaVersion": 1,
   "name": "cloudflare-ops",
-  "description": "Cloudflare Ops Dashboard summarizing accounts, zones, Workers, Observability telemetry, D1 databases, R2 buckets, and Analytics GraphQL through a least-privilege org connection and stored binding.",
+  "description": "Cloudflare Ops Dashboard summarizing accounts, zones, Workers, Observability telemetry, D1 databases, R2 buckets, and 24h Analytics GraphQL via the CLOUDFLARE binding.",
   "starter": {
     "slug": "cloudflare-ops",
     "title": "Cloudflare Ops Dashboard",
-    "summary": "Live inventory and 24h observability across Cloudflare zones, Workers, D1 databases, and R2 buckets via a least-privilege org connection.",
+    "summary": "Live inventory and 24h observability across Cloudflare zones, Workers, D1 databases, and R2 buckets via the CLOUDFLARE binding.",
     "category": "ops",
     "order": 40,
-    "highlights": ["Cloudflare API + CLOUDFLARE binding", "Zones, Workers, D1, R2 & telemetry", "Ready with sample snapshot on Day 1"],
+    "highlights": [
+      "Direct Cloudflare API + CLOUDFLARE binding",
+      "Zones, Workers, D1, R2 & 24h telemetry",
+      "Ready with sample snapshot on Day 1",
+    ],
     "requiresConnections": ["cloudflare"],
   },
   "rules": "flamingo.rules",
@@ -27,32 +31,16 @@
     "spa": true,
     "theme": "inherit",
   },
-  // Least-privilege Cloudflare connection request. No credentials live on disk or in browser pages.
   "apis": {
     "cloudflare": {
       "name": "Cloudflare API",
-      "description": "Read-only Cloudflare accounts, zones, Workers, Observability, D1, R2, and Analytics GraphQL.",
-      "preset": "cloudflare",
-      "bundles": [
-        "accounts-zones-read",
-        "workers-read",
-        "workers-observability",
-        "d1-read",
-        "r2-read",
-        "analytics-graphql",
-      ],
-      "auth": {
-        "type": "connection",
-        "name": "cloudflare",
-        "kind": "header",
-      },
-      "gatekeeperBinding": "CLOUDFLARE",
+      "hosts": ["api.cloudflare.com"],
+      "auth": { "type": "connection", "name": "cloudflare" },
     },
   },
-  // Stored binding: calls api.cloudflare.com server-side, caches snapshots, and enforces grant-scoped Worker/Zone capabilities.
   "bindings": {
     "CLOUDFLARE": {
-      "description": "Cloudflare Ops Gatekeeper: inspect caller-scoped status and summaries, open scoped WorkerHandle and ZoneHandle capabilities, and sync org-approved accounts, zones, Workers, Observability, D1, R2, and 24h Analytics snapshots.",
+      "description": "Cloudflare Ops controller: inspect cached status and account summaries, and sync live accounts, zones, Workers, D1, R2, and 24h Analytics snapshots.",
       "source": "bindings/CLOUDFLARE.ts",
     },
   },

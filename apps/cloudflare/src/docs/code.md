@@ -21,7 +21,7 @@ Pages and apps use the same bindings through `db.env()` (see [Pages and Clients]
 
 | Entry | What it is |
 | :--- | :--- |
-| `env.CALLER` | Who the code runs for (read only): `{ uid, principalType, name, roles, agent, session }`. |
+| `env.CALLER` | Who the code runs for (read only): `{ uid, principalType, name, roles, teams, team_leads, is_guest, agent, session }`. |
 | `env.DB` | The database as you, **Security Rules enforced** (`get`, `query`, `create`, `update`, `delete`, `batch`), exactly as a page's `env.DB`: your token's scopes apply, and the `flamingo:` collections are read-only (manage pages, bindings and APIs with their MCP tools). |
 | `env.<NAME>` | Each stored binding you may use: one live instance of its class for this run. |
 
@@ -45,7 +45,7 @@ await env.DB.query({ collection: "notes" });         // the viewer's database: S
 
 | Entry | What it is |
 | :--- | :--- |
-| `env.CALLER` | The page's viewer, or the client's credential's principal: `{ uid, principalType, name, roles, agent, session }`. |
+| `env.CALLER` | The page's viewer, or the client's credential's principal: `{ uid, principalType, name, roles, teams, team_leads, is_guest, agent, session }`. |
 | `env.DB` | The database as them, **Security Rules enforced** (`get`, `query`, `create`, `update`, `delete`, `batch`); a page still can't write the `flamingo:` collections. |
 | `env.<NAME>` | Each stored binding `allow invoke` admits them to: the binding's own object, trusted server code like any binding. |
 
@@ -111,10 +111,9 @@ Code reaches the class's methods, except those starting with `_`; of the objects
 | :--- | :--- |
 | `this.env.DB` | The database, with **no Security Rules**: `get(path)`, `query(query)`, `create(collection, data, { id })`, `update(path, patch, { ifVersion })`, `delete(path, { ifVersion })`, `batch(operations)`, and `watch(query, onChange)` (see [Pushing Changes](#pushing-changes-no-polling)). `code_describe({ name: "DB" })` gives its TypeScript declarations. |
 | `this.env.CALLER` | Who the run is for, as above. |
-| `this.env.APIS` | Trusted binding helper for installed outside APIs (`flamingo:apis`, bindings only — never in `code_execute` code): `this.env.APIS.open(apiId)` returns a capability handle with `state()`, `grants(kindOrOptions?)`, `require(kind, id)`, `assertAllowed(kind, id)`, and `fetch(url, init?)` (pre-setting `X-Flamingo-Api`). |
 | `this.env.<NAME>` | Every other stored binding (`allow invoke` applies to code, not to bindings). |
 
-Plain `fetch(url)` in a binding reaches the [outside APIs](page-apis.md) installed in `flamingo:apis`, with Flamingo adding the credential; anything else fails.
+Plain `fetch(url, init)` in a binding reaches the [outside APIs](page-apis.md) installed in `flamingo:apis`, with Flamingo adding the credential; anything else fails. Pass `{ headers: { "X-Flamingo-Api": "<apiId>" } }` to target a specific installed API explicitly (see `examples/cloudflare-ops/bindings/CLOUDFLARE.ts` and `examples/aws-ops/bindings/AWS_OPS.ts`).
 
 | Field | Description |
 | :--- | :--- |
@@ -174,84 +173,6 @@ match /polls/{poll} {
 ```
 
 With these rules, members can't read or edit `polls` at all, but they can vote through `env.VOTES`, which decides who may vote and how often. Locking collections down like this makes bindings the only way to them, for every client: pages, apps and agent code alike.
-
-## Gatekeeper Bindings (Pluggable Resource Discovery & Scoped Capabilities)
-
-A stored binding can act as a **Gatekeeper** for any outside API in `flamingo:apis`—supplying domain-specific sub-account resource pickers and typed, scoped `RpcTarget` capabilities with zero provider-specific code in Flamingo's core:
-
-1. **Declare `gatekeeperBinding` and `resourceTypes` on the `flamingo:apis` document:**
-
-```json
-{
-  "name": "AWS Read-Only Ops",
-  "hosts": ["lambda.us-east-1.amazonaws.com", "ec2.us-east-1.amazonaws.com"],
-  "auth": { "type": "connection", "name": "aws" },
-  "gatekeeperBinding": "AWS_OPS",
-  "resourceTypes": [
-    {
-      "kind": "lambda_function",
-      "label": "Lambda Function",
-      "pluralLabel": "Lambda Functions",
-      "description": "Functions visible to this app.",
-      "idPattern": "^[a-zA-Z0-9_-]{1,64}$"
-    }
-  ]
-}
-```
-
-2. **Expose `listResources(kind)` and scoped capability methods on the binding:**
-
-```ts
-import { RpcTarget } from "cloudflare:workers";
-
-export class ScopedFunction extends RpcTarget {
-  #name: string;
-  constructor(name: string) {
-    super();
-    this.#name = name;
-  }
-  async metrics(): Promise<{ name: string; invocations: number }> {
-    return { name: this.#name, invocations: 0 };
-  }
-}
-
-export default class AwsOps {
-  declare private env: BindingEnv;
-
-  async listResources(kind: string): Promise<Array<{ id: string; label: string; subtitle?: string }>> {
-    if (kind !== "lambda_function") return [];
-    const { records } = await this.env.DB.query({ collection: "aws_lambdas", limit: 100 });
-    return records.map((r) => ({
-      id: String(r.data.functionName ?? r.id),
-      label: String(r.data.functionName ?? r.id),
-      subtitle: `${String(r.data.runtime ?? "unknown")} · ${Number(r.data.memoryMb ?? 0)} MB`,
-    }));
-  }
-
-  /** Hand out a scoped capability only for an approved function. */
-  async openFunction(name: string): Promise<ScopedFunction> {
-    await this.env.APIS.open("aws").assertAllowed("lambda_function", name);
-    return new ScopedFunction(name);
-  }
-}
-```
-
-3. **Enforce custom `resourceTypes` inside your binding via `this.env.APIS.open(apiId)`:**
-
-Stored bindings (never `code_execute` code) receive `this.env.APIS`, a trusted binding helper that opens a handle for any installed API in `flamingo:apis`. Bindings themselves are trusted server code that can also call `fetch()` directly; `this.env.APIS.open(apiId)` inspects the installed API as the binding (so Gatekeeper bindings still work even when `flamingo:apis/<id>` restricts direct member `allow invoke`), while evaluating connection grant state, org ceiling, viewer narrowing, and `canResolve` strictly for `this.env.CALLER`. Each `open(apiId)` handle caches its grant snapshot for the handle's lifetime so multiple checks share one host round trip:
-
-| Method | Behavior |
-| :--- | :--- |
-| `api.state()` | Returns the caller's grant resolution state: `"ready"`, `"needs_grant"`, `"suspended"`, `"not_connection"`, or `"cannot_resolve"`. |
-| `api.grants(kindOrOptions?)` | Accepts an optional `kind` string or `{ kind?: string; scope?: "caller" \| "org" }`. With default `scope: "caller"`, returns the caller's effective granted resources (org ceiling intersected with any viewer narrowing) when `state === "ready"`, or `[]` otherwise. With `{ scope: "org" }`, returns the org grant ceiling (useful for shared background syncs so one operator's personal narrowing never shrinks shared inventory). |
-| `api.require(kind, id)` | **Strict fail-closed check:** requires `state === "ready"` AND `(kind, id)` explicitly present in the caller's grants, returning the granted resource; throws `FlamingoError("FORBIDDEN_SCOPE")` whenever `state !== "ready"` or `(kind, id)` is not granted. |
-| `api.assertAllowed(kind, id)` | **Ceiling-aware fail-closed check:** requires `state === "ready"` (always throws `FlamingoError("FORBIDDEN_SCOPE")` when `suspended`, `needs_grant`, `cannot_resolve`, or `not_connection`); when `state === "ready"`, allows if no grants exist for `kind` (unscoped) or if `id` is in the caller's grants for `kind`, otherwise throws `FlamingoError("FORBIDDEN_SCOPE")`. |
-| `api.fetch(url, init?)` | Calls the installed API with `X-Flamingo-Api` pre-set to its ID so Flamingo routes and attaches credentials cleanly. |
-
-- **Resource picker & enforcement semantics:** `GET /v1/orgs/:t/dbs/:d/apis/:apiId/access` (and `GET /apis` `availableResourceTypes`) merges custom `resourceTypes` alongside any built-in provider catalog resource types (deduplicated by `kind`, with catalog types taking precedence). Built-in catalog `resourceTypes` with `enforced: true` are strictly enforced by the Flamingo HTTP proxy on every proxied request, whereas custom `resourceTypes` have `enforced: false` at the HTTP proxy layer—enforce them inside your Gatekeeper binding with `this.env.APIS.open(apiId).assertAllowed(kind, id)` or `.require(kind, id)` before handing out scoped `RpcTarget` capabilities or calling `api.fetch(...)`.
-- **Sandboxed discovery:** `GET /v1/orgs/:t/dbs/:d/apis/:apiId/resources?kind=<kind>` requires non-catalog `kind`s to be declared in `resourceTypes` and invokes `binding.listResources(kind)` directly over a bounded binding connection (`15 s` timeout) as the signed-in caller (`allow invoke` applies; `X-Flamingo-Shared-View` is always blocked). Returned entries are sanitized (max 200 items, valid IDs without `..` or control characters, labels/subtitles capped at 256 characters).
-- **Validation & persistence:** `PUT /v1/orgs/:t/dbs/:d/apis/:apiId/resources` validates custom resource IDs against `idPattern` (max 128 characters, rejecting catastrophic-backtracking patterns and backreferences) and ID safety checks (rejecting `..`, control characters, and IDs over 256 characters), persists the selection on the connection grant, and surfaces it in `GET /apis` (`PageApiStatus.resources` and `PageApiStatus.availableResourceTypes`).
-- See `examples/aws-ops/bindings/AWS_OPS.ts` for a complete reference Gatekeeper binding supporting `"lambda_function"` and `"ec2_instance"` with `openLambda(functionName)` scoped capabilities.
 
 ## MCP Tools
 
