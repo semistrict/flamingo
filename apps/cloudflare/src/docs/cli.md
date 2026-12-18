@@ -11,7 +11,7 @@ For unattended runs, use `npx --yes @semistrict/flamingo` to skip the package pr
 The CLI exposes the MCP commands and adds local workflows for people and agents.
 
 - **Declarative database projects (`flamingo.jsonc`):** define rules, indexes, add-ons, outside APIs, and hosted pages in a Git-friendly JSONC directory and sync bidirectionally (`npx @semistrict/flamingo init`, `npx @semistrict/flamingo sync`, `npx @semistrict/flamingo diff`, `npx @semistrict/flamingo pull`) with automatic safety checkpoints and HTML validation.
-- **Local files & directories:** push or pull an entire hosted site (`pages push` / `pages pull`), upload or download arbitrary binary assets (`assets put` / `assets download`), and import or export database records (`records import` / `records export`).
+- **Local files & directories:** push or pull an entire hosted site (`pages push` / `pages pull`), verify live site health in one command (`sites check`), upload or download arbitrary binary assets (`assets put` / `assets download`), and import or export database records (`records import` / `records export`).
 - **Realtime LiveQuery & long-polling:** subscribe to collections, collection-groups, or recursive subtrees (`npx @semistrict/flamingo watch`), with bounded `--timeout`, return-on-first-data `--once` long-polling, and gapless `--after-seq` resume.
 - **Unified logs:** query recent logs (`npx @semistrict/flamingo logs`) or follow live (`npx @semistrict/flamingo logs -f`).
 - **Offline embedded docs & skills:** every Flamingo guide and agent skill ships with the CLI (`npx @semistrict/flamingo docs`, `npx @semistrict/flamingo docs search`, `npx @semistrict/flamingo skill`) — zero network calls or source downloads required.
@@ -62,6 +62,20 @@ Configuration precedence (highest to lowest):
 3. Nearest `.flamingo.json` walking upward from the current directory
 4. User defaults in `~/.config/flamingo/config.json` (written by `npx @semistrict/flamingo use`)
 5. Fallback server `http://127.0.0.1:8787`
+
+### Machine-Readable Errors (`--json-errors`)
+
+By default, failures write `CODE: message`, concise actionable `Details:` (such as `suggestedIndexedFields`, validation paths, `expectedVersion` / `actualVersion`, or `cliVersion`), `Retryable: true` when retryable, and `Hint: ...` to stderr.
+
+For scripts, CI, and AI agents, pass the global `--json-errors` flag to emit the full canonical JSON error envelope on stderr so callers never have to parse prose:
+
+```sh
+npx @semistrict/flamingo records query --collection tasks --json-errors
+# stderr:
+# {"error":{"code":"SCAN_LIMIT_EXCEEDED","message":"...","retryable":false,"details":{"suggestedIndexedFields":[...]},"hint":"..."}}
+```
+
+`--json-errors` covers server errors, unknown commands, invalid flags, and local validation failures with the same `{ error: { code, message, retryable, details, hint } }` structure.
 
 ## Agent sessions
 
@@ -245,7 +259,7 @@ npx @semistrict/flamingo sync my-app --only rules,pages --no-checkpoint
 npx @semistrict/flamingo pull ./downloaded-app --db db_your_database
 ```
 
-- **Organization connections** use `auth: { "type": "connection", "name": "reports" }` with exact hosts, paths and methods. Run `flamingo login --connections` and `flamingo connections inspect` for pending requests. Use `flamingo connections manage create` or `rotate` with a private entry link or `--secret-stdin`. A maintainer approves the synced declaration with `flamingo connections manage grant`. Each viewer can run `flamingo connections connect --api agenda` in the selected database to open the consent page. See [outside APIs](/docs/page-apis).
+- **Organization connections & 11-provider catalog:** Run `flamingo connections catalog` to inspect built-in presets (GitHub, Google Workspace, Notion, Slack, Linear, Stripe, Discord, Jira, Figma, OpenAI, Anthropic) and scope bundles, then install with `flamingo apis manage install --id github --preset github --bundles '["repos-read"]'` (or declare `auth: { "type": "connection", "name": "reports" }` with exact or wildcard paths like `/repos/*`). Run `flamingo login --connections` and `flamingo connections inspect` to review pending requests, `flamingo connections manage test --name <name>` to verify credentials, `flamingo connections manage grant` to approve, or `flamingo connections manage delete --name <name> --revision <rev>` to retire a connection. Each viewer can run `flamingo connections connect --api agenda` to open the personal OAuth consent page. See [outside APIs](/docs/page-apis).
 - **Secrets stay out of Git:** In `apis/*.jsonc`, set secret fields to `null` (preserves whatever encrypted secret is already stored on the live DB) or `{ "$secretEnv": "MY_ENV_VAR" }` (reads from the local environment at sync time).
 - **Automatic HTML linting:** Every HTML page in `pages/` (and every server-side write or partial `assets_write(edit)` on `flamingo:pages`) is linted for broken tags, unclosed `<script>`/`<style>`, duplicate attributes, and blocked sandbox external `<script>`/`<link>` URLs. Pass `--no-lint` (or set `"pages": { "lint": false }` in `flamingo.jsonc`) to override and push anyway.
 
@@ -276,7 +290,14 @@ npx @semistrict/flamingo pages preview --route / --color-scheme light --out ligh
 
 # Preview unsaved draft HTML inside the database's live sandbox before pushing
 npx @semistrict/flamingo pages preview --html '<!doctype html><h1>Draft</h1>' --out draft.png
+
+# Verify live site health (preview runtime errors + error-level logs) for one DB or all org sites
+npx @semistrict/flamingo sites check --db db_your_database
+npx @semistrict/flamingo sites check --all --device mobile
+npx @semistrict/flamingo pages check --db db_your_database --route /dashboard --since 2026-12-18T00:00:00Z
 ```
+
+`sites check` (also aliased as `pages check`) runs `pages_preview` (route `/` or `--route`) and `logs_read` (recent `error`-level entries) against a single database (`--db`) or every database with hosted pages in the current organization (`--all`). It prints a structured JSON report `{ ok, checked, failures: [{ databaseId, name, siteUrl, pageErrors, consoleErrors, failedRequests, recentLogErrors }] }` and exits `1` if any site has runtime errors — ideal for agent self-verification and CI gates.
 
 Whenever `pages push` (or `pages push --watch`) publishes changes (uploads or prunes), it prints a `next` verification hint: open the live `siteUrl` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors, alongside `npx @semistrict/flamingo pages preview --route / --out preview.png` (and `--device mobile`) for desktop/mobile visual checks. If the live URL is unavailable (e.g. a token without `org:read`), pass `--org <orgId>` or save it with `npx @semistrict/flamingo use --org <orgId>`.
 

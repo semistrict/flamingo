@@ -1,0 +1,114 @@
+# Flamingo Codebase Map
+
+A concise guide to the monorepo layout and recently decomposed modules so new humans and agents can locate the right seam on the first try.
+
+## Monorepo Packages
+
+| Package | Role | Key Entrypoints |
+| :--- | :--- | :--- |
+| `packages/protocol` | Zero-runtime-dependency wire schemas, query AST, error envelopes, limits, provider catalog, and RPC types | `src/types.ts`, `src/errors.ts`, `src/provider-catalog.ts`, `src/apis.ts`, `src/site.ts`, `src/rpc.ts`, `src/docs.ts` |
+| `packages/core` | Runtime-agnostic engine: Security Rules parser/evaluator/audit, query matcher, index planner, HTML linter, CSV/tar/SSH sync, and `CodeRuntime` seam | `src/rules/`, `src/query.ts`, `src/indexing.ts`, `src/html-lint.ts`, `src/code/runner.ts`, `src/ssh/` |
+| `packages/code-compiler` | Rust/WASM oxc TypeScript stripper & `isolatedDeclarations` extractor running in its own isolate (rebuilt by `build.ts` / Vite plugin) | `src/`, `build.ts`, `vite` plugin |
+| `packages/commands` | Single source of truth for every Flamingo command (name, Zod schema, scopes, annotations, handler) | `src/catalog/` |
+| `packages/mcp` | `/mcp` Streamable HTTP MCP server registering scope-permitted commands with progressive disclosure | `src/` |
+| `packages/client` | Zero-dependency universal TypeScript SDK (`FlamingoClient`, `live()`, `liveTree()`, Cap'n Web RPC) | `src/` |
+| `packages/cli` | `npx @semistrict/flamingo` CLI: MCP client, dynamic command discovery, offline embedded docs/skills, and local file/site workflows | `src/cli.ts`, `src/commands/workflows/`, `src/auth/` |
+| `apps/cloudflare` | Cloudflare Worker entrypoint, 4 SQLite Durable Objects, R2 asset store, Dynamic Worker Loader runtime, and Console UI | `src/server.ts`, `src/api/`, `src/dos/`, `src/sites/`, `src/components/`, `src/browser/` |
+| `extensions/` & `examples/` | First-party deployable site extensions (`comments`) and sample `flamingo.jsonc` apps (`agent-board`, `charts`, `issue-tracker`, `workspace-calendar`, …) | `extensions/comments/`, `examples/` |
+
+## Cloudflare Worker & Durable Objects (`apps/cloudflare/src/`)
+
+### 4-DO Actor Topology & Extracted Storage Modules (`apps/cloudflare/src/dos/`)
+
+Flamingo uses **4 SQLite-backed Durable Objects** (`OrgDO`, `UserDO`, `MemberDO`, `DatabaseDO`), routed deterministically via `doNames.*` and bound through `ctx.exports` (`src/env.ts`) — zero global registries and zero D1 bindings.
+
+| Module | Responsibility |
+| :--- | :--- |
+| `durable-object.ts`, `sql-schema.ts`, `entry-points.ts`, `shared-api.ts` | Base `FlamingoDurableObject` setup (`setUpDurableObject` one-time schema bootstrap in `blockConcurrencyWhile`), shared SQLite helpers, and RPC entrypoints |
+| `audit-log.ts` | Shared append-only control-plane audit log store used by both `OrgDO` and `DatabaseDO` |
+| `org-do.ts` | Organization metadata, database/folder catalog, quotas/accounting, OIDC IdPs, org theme, templates, extensions, and org audit log |
+| `connections.ts` | Organization-level **Connections Hub** registrations, sealed credentials, maintainer lists, grant policies, safe probes (`test`), and retirement (`delete`) inside `OrgDO` |
+| `user-do.ts` | Global user identity and cross-org membership index |
+| `member-do.ts`, `member-workspace.ts`, `provider-accounts.ts`, `session-threads.ts` | Per-org member state: personal inbox & starred/recent workspace state, encrypted personal OAuth provider accounts & consents, and active agent thread sessions |
+| `database-do.ts` | Core per-database actor orchestrating records, Security Rules, LiveQuery WebSocket hibernation, assets, checkpoints, and usage |
+| `database-query.ts` | Extracted query execution planner: collection/group/subtree scoping, index candidate selection, FTS5 full-text & vector scoring, and scan-budget enforcement |
+| `database-indexes.ts`, `index-rebuild.ts` | Extracted opt-in equality/composite/full-text/vector index maintenance, reference integrity tracking, and background index rebuild state machine |
+| `record-store.ts`, `data-codec.ts`, `record-cipher.ts` | Plain-text SQLite `_records` storage and column codec (with legacy envelope opening support) |
+| `database-keyring.ts`, `database-key-material.ts`, `secret-store.ts` | Platform-wrapped database data keys and write-only `$secret` sealing/redaction |
+| `database-objects.ts`, `asset-uploads.ts` | R2 `$asset` lifecycle, ref-counting, per-object SSE-C key derivation, and single/multipart upload coordination |
+| `database-logs.ts`, `change-log.ts`, `checkpoint-parts.ts`, `database-copy.ts` | Unified database log (`page`, `request`, `api`, `code`), LiveQuery sequence log, PITR checkpoint snapshots, and database cloning |
+| `page-apis.ts`, `page-views.ts`, `scheduled-tasks.ts` | Per-database `flamingo:apis` declarations, shared live page views, and DO alarm/scheduled tasks |
+
+### Ordered Worker HTTP Domain Handlers (`apps/cloudflare/src/api/`)
+
+`src/worker-api.ts` dispatches incoming HTTP requests through focused, cleanly ordered domain handlers instead of a monolithic router:
+
+| Module | Routes & Domain |
+| :--- | :--- |
+| `shared.ts` | Shared HTTP helpers, CORS/header guards, and auth extraction |
+| `auth-api.ts` | Bouncer OIDC/PKCE browser login, logout, session refresh, and temporary workspace PoW provisioning/claiming |
+| `oauth-api.ts` | OAuth 2.1 authorization server metadata, token issuance, dynamic client registration, and external provider OAuth callbacks |
+| `assets-api.ts` | Worker-signed single/multipart R2 asset upload/download endpoints and `<1 MiB` proxy uploads |
+| `realtime-api.ts` | LiveQuery WebSocket upgrade handshakes and hibernation routing |
+| `extensions-api.ts` | Deployable site extension `.tar.gz` bundle uploads, sandbox serving (`/sandbox-ext/`), and asset delivery |
+| `docs-api.ts` | Markdown docs (`/docs/*`), `/llms.txt`, and public command catalog endpoints (`/v1/commands/*`) |
+| `console-databases-api.ts`, `console-identity-api.ts`, `console-inbox-api.ts` | Console data APIs for databases/folders/Inspector, org/member identity & themes, and personal inbox/workspace state |
+| `superadmin-api.ts` | Superadmin org administration endpoints |
+
+Alongside `src/api/`, top-level Worker adapters live in `src/command-api.ts` (HTTP command dispatch), `src/mcp-handler.ts` (`/mcp` Streamable HTTP), `src/rpc-gateway.ts` (Cap'n Web RPC), `src/backend.ts` (`FlamingoBackend` implementation), `src/code/` (Dynamic Worker Loader isolate runner & bindings harness), `src/sync/` (SSH/rsync/SFTP project sync), and `src/sites/` (hosted site shell/sandbox, `flamingo:apis` Connections Hub broker, `/npm/` & `/fonts/` proxies, and headless Chromium `pages_preview` / `browser_*`).
+
+### Console UI (`apps/cloudflare/src/components/`) & Hosted-Page UI Kit (`apps/cloudflare/src/browser/`)
+
+- **`components/ui/`:** Reusable Base UI React primitives (`alert.tsx`, `alert-dialog.tsx`, `badge.tsx`, `button.tsx`, `card.tsx`, `checkbox.tsx`, `dialog.tsx`, `input.tsx`, `menu.tsx`, `popover.tsx`, `select.tsx`, `separator.tsx`, `switch.tsx`, `table.tsx`, `tabs.tsx`, `textarea.tsx`, `toast.tsx`, `tooltip.tsx`) sharing unified dark/light tokens.
+- **Feature views:** Modularized Console surfaces including `provider-picker.tsx` / `connections-panel.tsx` / `connection-setup.tsx` (11-provider Connections Hub), `command-palette.tsx` (`Cmd+K` switcher), `inbox-view.tsx`, `console-home.tsx` + `home/`, `database-inspector.tsx` + `inspector/`, and `console-settings.tsx` + `settings/`.
+- **`browser/` & `browser/ui-kit/`:** Client scripts bundled into the Worker for hosted sites:
+  - `shell.ts`, `chrome.ts`, `client.ts` (`/__flamingo/client.js`), `cache.ts` (scoped IndexedDB cache), `extensions-host.ts`, `page-bridge.ts`, `view-page.ts`, `view-edit.ts`, `view-control.ts`.
+  - `ui-kit.css` (`/__flamingo/ui.css`) and `ui-kit.ts` (`/__flamingo/ui.js`), composed from modular Top Layer custom elements in `browser/ui-kit/` (`dialog.ts`, `menu.ts`, `popover.ts`, `select.ts`, `tabs.ts`, `toast.ts`, `toggle.ts`, `tooltip.ts`, `shared.ts`).
+
+## Command Registry (`packages/commands/src/catalog/`)
+
+Every Flamingo operation is defined **once** in `packages/commands/src/catalog/` (consumed automatically by `/mcp`, the HTTP command API, and the CLI):
+
+| Module | Commands |
+| :--- | :--- |
+| `index.ts`, `shared.ts` | Aggregated `FLAMINGO_COMMANDS` list, shared Zod field shapes (`databaseId`, `AuditFilterShape`), and read-only annotations |
+| `org-inbox.ts` | `org_inspect`, `org_manage`, `inbox_read`, `inbox_manage` |
+| `database.ts` | `database_inspect`, `database_manage` |
+| `data-rules-assets.ts` | `records_query`, `records_mutate`, `records_watch`, `rules_inspect`, `rules_manage`, `assets_read`, `assets_write`, `logs_read` |
+| `integrations-code.ts` | `connections_catalog`, `connections_inspect`, `connections_manage`, `connections_connect`, `apis_manage`, `apis_fetch`, `code_execute`, `code_describe`, `bindings_manage`, `extensions_manage` |
+| `pages-browser.ts` | `pages_preview` and the full `browser_*` headless preview automation suite |
+| `sessions-views.ts` | `session_*` and `view_*` shared live page viewing/editing/control tools |
+| `project-docs.ts` | `project_sync`, `docs_get` |
+
+## CLI Architecture (`packages/cli/src/`)
+
+- **`cli.ts`:** Global flag parsing (including `--json-errors` canonical stderr envelopes and concise human `Details:` formatting), dynamic command discovery, and command dispatch.
+- **`commands/server-commands.ts` & `commands/discovery.ts`:** Auto-generates CLI subcommands from `FLAMINGO_COMMANDS` and live `/v1/commands` discovery schemas.
+- **`auth/`:** Serialized credential storage (`credential-store.ts`), token refresh (`credentials.ts`), OAuth 2.1 + temporary workspace login (`login.ts`, `oauth-provider.ts`).
+- **`commands/workflows/`:** Rich local & composite CLI workflows that extend or override raw server tools:
+  - `setup.ts` (`login`, `logout`, `use`, `status`)
+  - `project.ts` (`init`, `sync`, `diff`, `pull` for `flamingo.jsonc`)
+  - `docs.ts` (`docs`, `docs search`, `skill` — offline embedded guides from `src/docs/embedded.json`)
+  - `pages.ts` (`pages push`, `pages pull`, `pages list`)
+  - `sites.ts` (`sites check` and alias `pages check` — live site health verifier combining `pages_preview` + `logs_read`)
+  - `extensions.ts` (`extensions pack`, `extensions push`)
+  - `watch.ts` (`watch` — LiveQuery WebSocket streaming & `--once` long-polling)
+  - `logs.ts` (`logs` — query & `-f` live follow)
+  - `assets.ts` (`assets put`, `assets download`, `assets edit`)
+  - `records.ts` (`records get/create/update/delete/import/export`)
+  - `rules.ts` (`rules pull/push/fmt`)
+  - `theme.ts` (`org theme pull/push`)
+  - `shared.ts` (shared integer/signal helpers)
+
+## Quick "Where Do I Edit?" Lookup
+
+| Task | Start Here |
+| :--- | :--- |
+| Add or change an MCP tool / server command | `packages/commands/src/catalog/<domain>.ts` + `packages/commands/src/backend.ts` + `apps/cloudflare/src/backend.ts` |
+| Add or update a provider preset or scope bundle | `packages/protocol/src/provider-catalog.ts` + `apps/cloudflare/src/components/provider-picker.tsx` |
+| Change query execution, scan caps, or indexes | `apps/cloudflare/src/dos/database-query.ts` & `database-indexes.ts` |
+| Change Security Rules syntax or evaluation | `packages/core/src/rules/` |
+| Add a local CLI workflow or global CLI flag | `packages/cli/src/commands/workflows/` & `packages/cli/src/cli.ts` |
+| Add a hosted-page UI component (`<fl-*>`) | `apps/cloudflare/src/browser/ui-kit/` + `ui-kit.css` |
+| Update Console UI primitives or views | `apps/cloudflare/src/components/ui/` & `components/` |
+| Update user/agent guides (and CLI offline docs) | Edit `apps/cloudflare/src/docs/*.md`, then run `pnpm --filter @flamingo/cli sync:docs` |

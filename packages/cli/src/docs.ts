@@ -229,6 +229,7 @@ Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
   - \`npx @semistrict/flamingo pages push ./dist --spa --hide-chrome --watch\` (white-label mode + live republish on save)
   - \`npx @semistrict/flamingo pages pull ./site\` (download existing site locally to inspect/edit/build)
   - \`npx @semistrict/flamingo pages list\` (list routes, storage types, and live \`siteUrl\`)
+  - \`npx @semistrict/flamingo sites check --db <dbId>\` / \`--all\` (alias \`pages check\`; runs \`pages_preview\` + error-level \`logs_read\`, exits \`1\` on runtime errors)
 - Verify before sharing (real signed-in browser + \`pages_preview\` / \`npx @semistrict/flamingo pages preview\`):
   - After \`pages push\` publishes changes, open the printed \`siteUrl\` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors (if \`siteUrl\` is omitted because the token lacks \`org:read\`, pass \`--org <orgId>\` or run \`npx @semistrict/flamingo use --org <orgId>\`).
   - \`npx @semistrict/flamingo pages preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
@@ -282,7 +283,7 @@ Use \`npx @semistrict/flamingo watch\` for live WebSocket subscriptions (collect
 
 ## 8. Self-Healing Errors
 
-Every failure prints \`CODE: message\` and \`Hint: ...\` to stderr. Follow the hint (e.g. \`SCAN_LIMIT_EXCEEDED\` gives \`details.suggestedIndexedFields\` for \`indexedFields\`, \`INDEX_REQUIRED\` is reserved for composite indexes, \`RULE_DENIED\` lists every evaluated allow statement and line number, \`VERSION_CONFLICT\` tells you to re-read and retry with the new version, \`UNAUTHENTICATED\` tells you to run \`npx @semistrict/flamingo login\`). Run \`npx @semistrict/flamingo docs errors\` for the full error catalog.
+Every failure prints \`CODE: message\`, concise \`Details:\` (when present), and \`Hint: ...\` to stderr — or pass \`--json-errors\` to emit the full canonical \`{ error: { code, message, retryable, details, hint } }\` JSON envelope on stderr. Follow the hint (e.g. \`SCAN_LIMIT_EXCEEDED\` gives \`details.suggestedIndexedFields\` for \`indexedFields\`, \`INDEX_REQUIRED\` is reserved for composite indexes, \`RULE_DENIED\` lists every evaluated allow statement and line number, \`VERSION_CONFLICT\` tells you to re-read and retry with the new version, \`UNAUTHENTICATED\` tells you to run \`npx @semistrict/flamingo login\`). Run \`npx @semistrict/flamingo docs errors\` for the full error catalog.
 `;
 
 function extractAgentBoardSkill(): string {

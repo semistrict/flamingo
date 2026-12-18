@@ -1,6 +1,6 @@
-# Outside APIs for Pages (`flamingo:apis`)
+# Outside APIs & Connections Hub (`flamingo:apis`)
 
-Hosted pages ([`flamingo:pages`](hosted-sites.md)) cannot reach the network themselves. To let a page call GitHub, Slack, Google, Stripe, or your own service, a database owner **installs** the API in the database's `flamingo:apis` collection. Pages then call it with `site.fetch()`, and Flamingo forwards each request with the credential added. **Pages never see API keys, client secrets, or tokens.**
+Hosted pages ([`flamingo:pages`](hosted-sites.md)) cannot reach the network themselves. To let a page call GitHub, Google Workspace, Notion, Slack, Linear, Stripe, Discord, Jira, Figma, OpenAI, Anthropic, or your own HTTPS service, a database owner **installs** the API in the database's `flamingo:apis` collection. Pages then call it with `site.fetch()`, and Flamingo forwards each request with the credential added. **Pages never see API keys, client secrets, or tokens.**
 
 ```ts
 import { createSiteClient } from "/__flamingo/client.js";
@@ -10,14 +10,77 @@ const res = await site.fetch("https://api.github.com/user/repos?per_page=10");
 const repos = await res.json();
 ```
 
-## Reuse credentials across databases
+## 11-Provider Connections Hub
 
-For an endpoint that needs no credential, use `auth: { "type": "none" }`. A public provider such as USGS needs no connection, maintainer or sign-in with the provider. The site still requires normal Flamingo access and the database's `allow invoke` rules.
+Flamingo ships a built-in **Connections Hub** covering 11 popular providers plus **Custom API** for any HTTPS host. Organization maintainers register a service key or OAuth app once in **Settings → Connections** (or via `connections_manage`), and databases request scoped access via preset + bundle declarations without ever touching raw credentials.
 
-For service keys and personal OAuth, use **Settings → Connections** or the [connection commands](#manage-connections-from-mcp-or-the-cli). The CLI command `flamingo org inspect connections` and MCP `org_inspect({ section: "connections" })` return the signed-in manager URL. Give the link to the person who will supply the credential.
+| Provider (`preset`) | Hosts | Auth Modes | Built-in Bundles |
+| :--- | :--- | :--- | :--- |
+| **GitHub** (`github`) | `api.github.com` | OAuth, API Key (PAT) | `profile`, `repos-read`, `issues-prs`, `graphql` |
+| **Google Workspace** (`google-workspace` / `google`) | `www.googleapis.com`, `gmail.googleapis.com`, `docs.googleapis.com`, `sheets.googleapis.com`, `people.googleapis.com`, `calendarmcp.googleapis.com` | OAuth | `calendar-read`, `calendar-write`, `calendar-mcp`, `gmail-read`, `gmail-send`, `drive-read`, `drive-file`, `docs-read`, `docs-write`, `sheets-read`, `sheets-write` |
+| **Notion** (`notion`) | `api.notion.com` | OAuth, API Key (Internal token) | `pages-read`, `pages-write`, `databases` |
+| **Slack** (`slack`) | `slack.com` | OAuth, API Key (Bot/user token) | `channels-read`, `messages-write`, `users-read`, `search` |
+| **Linear** (`linear`) | `api.linear.app` | OAuth, API Key | `read`, `write`, `issues-create` |
+| **Stripe** (`stripe`) | `api.stripe.com` | OAuth, API Key | `customers-read`, `billing-read`, `checkout-write` |
+| **Discord** (`discord`) | `discord.com` | OAuth, API Key (Bot token) | `identity`, `guilds`, `channels-bot` |
+| **Jira / Atlassian** (`jira`) | `api.atlassian.com` | OAuth, API Key (Basic `email:token`) | `jira-read`, `jira-write` |
+| **Figma** (`figma`) | `api.figma.com` | OAuth, API Key (`X-Figma-Token`) | `files-read`, `comments-write` |
+| **OpenAI** (`openai`) | `api.openai.com` | API Key | `responses-chat`, `embeddings`, `models-read` |
+| **Anthropic** (`anthropic`) | `api.anthropic.com` | API Key (`x-api-key`) | `messages`, `models-read` |
+| **Custom API** (`custom`) | Any exact HTTPS host(s) | OAuth, Header, Query | Custom `hosts`, `paths`, `methods`, `scopes` |
 
-1. **A maintainer registers the credential.** Choose a unique connection name and one exact API hostname. For a service key, select Header or Query and enter the field name and full value. For OAuth, enter the client ID and client secret with custom endpoints or a provider preset. Register the displayed callback URL with the provider. Use **Maintainers** to search for members by name. Each can approve grants, replace the secret and change maintainers. You can also start from a pending database request. Flamingo fills in the connection name and host for you.
-2. **A database owner declares the request.** Use a project manifest or `apis_manage` to install the local API. For example, this project fragment requests a read-only Calendar MCP tool.
+Provider presets automatically supply standard API headers (such as GitHub's `X-GitHub-Api-Version`, Notion's `Notion-Version`, and Anthropic's `anthropic-version`), credential prefixes (`Bearer `, `Bot `, `Basic `), OAuth endpoints (with PKCE and identity probes where supported), and safe connectivity probe endpoints.
+
+### Discover Providers & Bundles (`connections_catalog`)
+
+Inspect the full catalog of presets, hosts, auth modes, scope bundles, and provider developer-portal setup URLs at any time (requires only `org:read`):
+
+```sh
+npx @semistrict/flamingo connections catalog
+```
+
+Or over MCP:
+
+```json
+{ "tool": "connections_catalog", "arguments": {} }
+```
+
+### Guided Console Provider Picker (`Settings → Connections`)
+
+In the Flamingo Console, **Settings → Connections** provides a guided **Provider Picker** for registering and managing shared credentials:
+
+- **Search & category tabs:** Filter the 11 providers (and Custom API) by keyword or category (**All**, **Productivity**, **Developer**, **AI**, **Payments**, **Custom**) with **OAuth** and **API Key** badges on every card.
+- **Step-by-step provider setup:** Selecting a provider shows tailored setup steps, a direct link to the provider's developer portal (e.g. GitHub OAuth Apps, Google Cloud OAuth Clients, Stripe API Keys), and one-click copy of Flamingo's OAuth redirect URI.
+- **Human-readable request review:** Pending **Database requests** translate preset bundles into plain-language capability summaries alongside exact hosts, wildcard paths, HTTP methods, OAuth scopes, and MCP tools before a maintainer clicks **Approve**.
+- **Self-service testing & retirement:** Maintainers can run a safe provider **Test** probe, **Rotate** secrets, manage **Maintainers**, **Suspend/Resume**, **Revoke** individual database grants, or **Delete** retired connections directly in the hub.
+
+Use `npx @semistrict/flamingo org inspect connections` (or MCP `org_inspect({ section: "connections" })`) to get the direct signed-in URL to **Settings → Connections** for the person supplying credentials.
+
+## Reuse Credentials Across Databases
+
+For an endpoint that needs no credential (such as a public dataset like USGS), use `auth: { "type": "none" }`. No organization connection, maintainer, or sign-in with the provider is required — normal Flamingo access and the database's `allow invoke` rules still apply.
+
+For shared service keys and personal OAuth across databases:
+
+1. **A maintainer registers the credential** in **Settings → Connections** (using the guided Provider Picker) or via `connections_manage`. Choose a preset (or `custom`), auth mode (`oauth2` or `service`), and connection name. For OAuth, register the displayed redirect URI with the provider and supply the Client ID and Client Secret. Use **Maintainers** to delegate approval and rotation to other org members. You can also start directly from a pending database request so Flamingo pre-fills the connection name and host(s).
+2. **A database owner installs a preset + bundle request** via `apis_manage` (or declares it in `flamingo.jsonc` / `apis/*.jsonc`):
+
+```json
+{
+  "tool": "apis_manage",
+  "arguments": {
+    "databaseId": "db_your_database",
+    "action": "install",
+    "id": "github",
+    "preset": "github",
+    "bundles": ["repos-read"]
+  }
+}
+```
+
+Pass optional `connectionName` (defaults to the preset ID, e.g. `"github"`) and `authMode` (`"service"` or `"oauth2"`) when a provider supports both modes. Flamingo expands the preset and bundles into a portable `auth: { "type": "connection", ... }` declaration with exact hosts, scoped wildcard path patterns, allowed HTTP methods, and (for OAuth) minimum scopes. Service-key bundles never request OAuth scopes.
+
+You can also declare a connection explicitly in `flamingo.jsonc` or `apis/*.jsonc` (for example, a read-only Calendar MCP tool):
 
 ```json
 {
@@ -37,8 +100,8 @@ For service keys and personal OAuth, use **Settings → Connections** or the [co
 }
 ```
 
-3. **A maintainer reviews the request** under **Database requests** by choosing **Review access** next to the database name. Database owners see requests for their own databases. Maintainers see requests for connections they manage. Check the database, exact paths, methods, scopes and tools. Each grant applies only to this installation. Changing or reinstalling a declaration requires fresh approval. A copy needs its own grant. Rolling back a database clears its organization connection grants.
-4. **Each OAuth viewer approves the database.** A second database needs separate approval. If the same registration already has a usable authorization covering the requested scopes, the viewer can approve locally. Additional scopes require a provider trip. Each member can connect one provider account per registration. Google sign-in includes OpenID and email for account matching.
+3. **A maintainer reviews and grants the request** under **Database requests** (or via `connections_manage({ action: "grant", ... })`). Database owners see requests for their own databases; maintainers see requests for connections they manage. Review the database, hosts, path patterns, methods, scopes, and tools. Each grant pins the exact declaration and server-assigned generation: editing or reinstalling a declaration requires a fresh grant, clones need their own grant, and rolling back a database clears its organization connection grants.
+4. **Each OAuth viewer approves the database.** A second database using the same OAuth connection still requires separate user approval. If the viewer already connected their account to that registration with sufficient scopes, they can approve inside Flamingo without repeating the provider's sign-in; additional scopes trigger a provider consent trip. Each member links one provider account per registration.
 
 ```ts
 const agenda = site.apis.open("agenda");
@@ -53,58 +116,113 @@ const response = await agenda.fetch("https://calendarmcp.googleapis.com/mcp/v1",
 });
 ```
 
-Call fetch after approval. Use `site.apis.list()` to check `connected` or `needsGrant`. The latter means the connection is unavailable in this context, including a missing or suspended grant. The manager can revoke one database grant, suspend a connection or rotate a credential. An org admin can suspend access. Database owners have no automatic control over a registration.
+Check `site.apis.list()` to inspect `provider`, `connected`, and `needsGrant` (indicating a missing, revoked, or suspended grant). For service keys, only signed-in human browser sessions may use a grant by default; a maintainer may opt in with `automated: true` when approving a service key to allow bearer clients, agents, and trusted stored bindings. Personal OAuth access always requires the viewer's own signed-in browser (previews and simulated users cannot use it).
 
-For service keys, omit scopes and tools for standard HTTP endpoints. By default only personal browser sessions may use a grant. When approving a service key, a maintainer may also allow automation, including bearer clients, agents and trusted stored bindings. Personal OAuth access requires the viewer's own signed-in browser. Preview and simulated users cannot use it. Database rules and normal owner bypass still apply locally. A grant delegates use to the database's owners, who control its pages, rules and handling of responses.
+### Wildcard Path Patterns
 
-Shared connections require **exact paths**. Without a tools list, the caller controls the query and body. A nonempty tools list accepts a single JSON-RPC `tools/call` POST without query parameters and restricts tool names. It does not constrain the arguments of an allowed tool. Two shared connections may use one host. Choose explicitly using `site.apis.open(name)`, the `api` field of `apis_fetch`, or the HTTP proxy's `X-Flamingo-Api` header. URL-only calls fail on ambiguity.
+Shared connections enforce strict path allowlists using segment-aware wildcards:
 
-**Disconnect here** removes the viewer's consent for one grant. **Disconnect from all databases** in the manager forgets the account's tokens and consents in this organization. To remove the provider's own authorization, also revoke the app in the provider's account settings.
+- **Exact path:** `/user` or `/mcp/v1` matches only that exact path.
+- **Terminal prefix wildcard (`/*`):** `/repos/*` matches `/repos` and any deeper path underneath it (`/repos/octocat/hello-world/issues`).
+- **Interior single-segment wildcard (`*`):** `/orgs/*/repos`, `/repos/*/*/issues/*`, `/v1/files/*/comments`, or `/ex/jira/*/rest/api/3/*` matches exactly one non-empty path segment per interior `*`.
+- **Traversal protection:** Both allowed patterns and incoming request paths are validated before matching — `..`, `//`, `\`, query/fragment characters, control bytes, and percent-encoded slashes/dots (`%2f`, `%5c`, `%2e`, `%25`) are rejected unconditionally.
 
-Existing database-local API documents keep their original behavior. To migrate, have a designated maintainer register the credential again, replace the local declaration with a connection request, and approve it. Reconnect personal accounts. No secret or installer identity is inferred from database ownership. Historical database backups may still contain legacy credentials. Retire obsolete service keys and OAuth apps at the provider.
+Without a `tools` list, callers control query parameters and body on allowed paths/methods. A non-empty `tools` list restricts a JSON-RPC endpoint to single `POST` `tools/call` requests without query parameters whose tool name is in `tools`. When two shared connections share a host, select one explicitly with `site.apis.open(name)`, `apis_fetch({ api })`, or `X-Flamingo-Api` — ambiguous URL-only calls fail cleanly.
 
-### Manage connections from MCP or the CLI
+**Disconnect here** removes the viewer's consent for one database grant. **Disconnect from all databases** forgets the user's tokens and consents for that registration across the organization (also revoke the app in the provider's account settings to sever provider-side authorization).
 
-Use a permanent user login with the explicit `connections:manage` OAuth scope. For the CLI, run `flamingo login --connections`. For another MCP client, request that scope alongside your usual scopes and reconnect. The scope lets the client act as you on registrations you manage, including granting service-key access to automation. Only delegate it to a client you trust. Neither a database owner role nor a headless agent credential gives this permission. A normal CLI login omits it.
+### Manage Connections from MCP or the CLI
 
-| MCP tool | CLI | Purpose |
-| --- | --- | --- |
-| `connections_inspect({})` | `flamingo connections inspect` | See registrations, requests, grants, your account labels and the redirect URI. |
-| `connections_inspect({section:"members"})` | `flamingo connections inspect members` | Find members for the maintainer list, subject to organization directory access. |
-| `connections_manage` | `flamingo connections manage <action>` | Change a registration, grant or account. |
-| `connections_connect({databaseId,api})` | `flamingo connections connect --db "$DB" --api agenda` | Open the browser for personal consent. MCP returns a link. CLI users can pass `--print` for the link. Requires `data:write`. |
+Managing organization connections requires a permanent user login with the explicit `connections:manage` OAuth scope:
 
-For example, install the Calendar declaration above with `apis_manage` or project sync. Then register an OAuth application with a non-secret client ID. The following MCP input also works as a JSON file passed to `flamingo connections manage --input @registration.json`.
-
-```json
-{
-  "action": "create",
-  "name": "workspace-calendar",
-  "registration": {
-    "kind": "oauth2",
-    "host": "calendarmcp.googleapis.com",
-    "clientId": "YOUR_CLIENT_ID",
-    "preset": "google"
-  }
-}
+```sh
+npx @semistrict/flamingo login --connections
 ```
 
-1. Omit `secret` from `create` or `rotate` to receive an `awaiting_secret` link valid for 15 minutes. Open it as the requesting user, verify the destination and enter the secret. Nothing changes until you submit. For trusted automation with access to a credential store, use the write-only `secret` field or pipe the value to `--secret-stdin`. Keep secrets out of chat, manifests and command arguments.
-2. Inspect again. Find the request by database name and alias. Review its host, methods, paths, scopes and tools. To approve it, pass that request’s `approval` object to `connections_manage` or save it as JSON and run `flamingo connections manage --input @approval.json`. The registration revision and installation generation protect against intervening edits. If either changes, inspect and review again. Add `automated: true` only to grant automation access to a service key.
-3. For OAuth, call `connections_connect` and have the viewer follow the link. Only the signed-in viewer can approve their account or sign in at the provider. This gives no agent access to the viewer’s OAuth tokens. Each additional database needs its own grant and viewer approval.
-4. For subsequent changes, supply `name` and the latest `revision`. Use `rotate` to replace the secret, `maintainers` with the complete `members` array, `revoke` with `grant` set to the returned `grant_key`, or `suspend` and `resume`. A non-maintaining admin can suspend. To remove your own access, use `disconnect_here` with `name`, `databaseId` and `api`, or `disconnect` with only `name` for all databases.
+Regular CLI logins, database owner roles, and headless agent credentials do not carry `connections:manage`.
 
-For service credentials choose `kind: "header"` or `"query"`. Set `field` to the header or query parameter name. For OAuth choose `kind: "oauth2"` and set `clientId` to the OAuth client ID. The optional Google and GitHub presets pin provider endpoints. Custom providers use authorization code with PKCE, a client secret sent in the token form and a bearer access token. Supply `authorizeUrl` and `tokenUrl` on the exact HTTPS API origin without query parameters. You can also supply `userInfoUrl` on that origin and the top-level identity fields `subjectField` and `labelField` (defaults `sub` and `email`). Without user info, disconnect the account before a fresh authorization so previous consents cannot transfer to a different account.
+| MCP tool | CLI | Purpose |
+| :--- | :--- | :--- |
+| `connections_catalog({})` | `flamingo connections catalog` | Browse the 11 provider presets, hosts, auth modes, scope bundles, and setup links (`org:read`). |
+| `connections_inspect({})` | `flamingo connections inspect` | List registrations, pending database requests, active grants, linked account labels, and the OAuth redirect URI. |
+| `connections_inspect({ section: "members" })` | `flamingo connections inspect members` | Find organization members for maintainer lists. |
+| `connections_manage` | `flamingo connections manage <action>` | Create, test, rotate, delete, grant, revoke, suspend, resume, update maintainers, or disconnect accounts. |
+| `connections_connect({ databaseId, api })` | `flamingo connections connect --db "$DB" --api github` | Open the browser for personal OAuth consent (`--print` prints the URL without opening; requires `data:write`). |
 
-## Database-local API credentials
+#### Quickstart: Register with a Preset, Test, Install Bundles, Grant & Delete
 
-Each document in `flamingo:apis` describes one API. Only database owners can install, change, or remove APIs; agents use the MCP tool `apis_manage({ action: "install", ... })`.
+1. **Create a connection using a preset** (omit `secret` to get a private 15-minute `awaiting_secret` entry link, or pipe a secret to `--secret-stdin` from a credential store — never paste secrets into chat or command arguments):
+
+```sh
+# OAuth connection using the GitHub preset (opens private secret-entry link)
+npx @semistrict/flamingo connections manage create \
+  --name github \
+  --preset github \
+  --auth-mode oauth2 \
+  --client-id "Iv1.0123456789abcdef"
+
+# Service-key connection using the OpenAI preset (piped from a secret manager)
+secret-tool get openai-key | npx @semistrict/flamingo connections manage create \
+  --name openai \
+  --preset openai \
+  --auth-mode service \
+  --secret-stdin
+```
+
+2. **Test the connection** with its built-in safe provider probe (for example, `GET https://api.github.com/user`, `POST https://slack.com/api/auth.test`, or `GET https://api.openai.com/v1/models`):
+
+```sh
+npx @semistrict/flamingo connections manage test --name github
+```
+
+3. **Install a preset + bundle declaration** on a database:
+
+```sh
+npx @semistrict/flamingo apis manage install \
+  --db "$DB" \
+  --id github \
+  --preset github \
+  --bundles '["repos-read","issues-prs"]'
+```
+
+4. **Inspect and approve the pending grant** (each request in `connections inspect` includes a ready-to-review `approval` payload pinned to the current `revision` and `generation`; add `--automated` only when granting service-key access to agents or stored bindings):
+
+```sh
+npx @semistrict/flamingo connections inspect
+npx @semistrict/flamingo connections manage grant \
+  --name github \
+  --revision "$REV" \
+  --database-id "$DB" \
+  --api github \
+  --generation "$GEN"
+```
+
+5. **Connect personal OAuth accounts** (for OAuth connections):
+
+```sh
+npx @semistrict/flamingo connections connect --db "$DB" --api github
+```
+
+6. **Full lifecycle actions** (all mutating operations take `--name` and the latest `--revision` from `connections inspect`):
+   - `test`: run the provider's safe read-only connectivity probe against the stored credential.
+   - `rotate`: replace the secret via a private link or `--secret-stdin` (preserving compatible grants).
+   - `maintainers`: update the complete `members` list of maintainers.
+   - `grant` / `revoke`: approve a pending database request or revoke an active `grant_key`.
+   - `suspend` / `resume`: immediately halt or restore all traffic through a connection (any org admin can suspend).
+   - `disconnect_here` / `disconnect`: remove your personal OAuth consent for one database or across all databases.
+   - `delete`: permanently delete a retired connection (`connections_manage({ action: "delete", name, revision })`), revoking its remaining grants and clearing stored credentials.
+
+For **Custom API** registrations (`preset: "custom"` or omitted), pass `--registration` with `kind: "header"` or `"query"` (with `field` and optional `valuePrefix`), or `kind: "oauth2"` with `clientId`, `authorizeUrl`, and `tokenUrl` on the exact HTTPS API origin (plus optional `userInfoUrl`, `subjectField`, and `labelField`).
+
+## Database-Local API Credentials
+
+Existing database-local API documents continue to work for single-database setups. Only database owners can install, change, or remove APIs; agents use `apis_manage({ action: "install", ... })`.
 
 ```json
 {
   "name": "Stripe",
   "hosts": ["api.stripe.com"],
-  "paths": ["/v1/customers", "/v1/charges"],
+  "paths": ["/v1/customers/*", "/v1/charges/*"],
   "methods": ["GET", "POST"],
   "auth": {
     "type": "headers",
@@ -116,13 +234,13 @@ Each document in `flamingo:apis` describes one API. Only database owners can ins
 | Field | Description |
 | :--- | :--- |
 | `hosts` | Exact hostnames requests may go to. Each host belongs to one API for database-local authentication. |
-| `paths` | Allowed path prefixes (default `["/"]`). |
+| `paths` | Allowed path patterns (default `["/"]`). Supports exact paths, terminal `/*`, and interior `*` segments. |
 | `methods` | Allowed HTTP methods (default: GET, HEAD, POST, PUT, PATCH, DELETE). |
-| `auth` | Use `none`, `connection` (above), `headers` or `oauth2` (below). |
+| `auth` | Use `none`, `connection` (recommended for shared credentials), `headers`, or `oauth2`. |
 
-Requests outside `hosts`, `paths`, or `methods` fail with `FORBIDDEN_SCOPE`. Flamingo never forwards the viewer's cookies or method-override headers (`X-HTTP-Method-Override` and similar), and passes back only content headers (`Content-Type`, `ETag`, `Location`, `Retry-After`, `Link`, `X-*`, …), never `Set-Cookie`.
+Requests outside `hosts`, `paths`, or `methods` fail with `FORBIDDEN_SCOPE`. Flamingo never forwards the viewer's cookies or method-override headers (`X-HTTP-Method-Override` and similar), and passes back only safe content headers (`Content-Type`, `ETag`, `Location`, `Retry-After`, `Link`, `X-*`, …), never `Set-Cookie`.
 
-Credentials are bound to the API's `hosts` and OAuth client: changing those requires entering its secrets again, and drops every OAuth connection, so editing an API can never send existing credentials somewhere new.
+Credentials are bound to the API's `hosts` and OAuth client: changing those requires entering secrets again and drops existing OAuth connections, so editing an API can never redirect credentials to a new host.
 
 ### Static Keys (`type: "headers"`)
 
@@ -132,9 +250,9 @@ Credentials are bound to the API's `hosts` and OAuth client: changing those requ
 "auth": { "type": "headers", "headers": {}, "query": { "appid": { "$secret": "…" } } }
 ```
 
-### OAuth (`type: "oauth2"`)
+### Database-Local OAuth (`type: "oauth2"`)
 
-Flamingo runs the whole OAuth sign-in and keeps the tokens (refreshing them before they expire). Pages only learn whether a viewer is connected.
+Flamingo runs the OAuth sign-in and refreshes tokens server-side. Pages only learn whether a viewer is connected.
 
 ```json
 "auth": {
@@ -147,7 +265,7 @@ Flamingo runs the whole OAuth sign-in and keeps the tokens (refreshing them befo
 }
 ```
 
-- `preset`: `github`, `google`, or `slack` fills in the provider's URLs and parameters. For other providers, set `authorizeUrl` and `tokenUrl` (and, if needed, `scopeParam`, `scopeSeparator`, `authorizeParams`, `tokenResponsePath`).
+- `preset`: any OAuth provider preset from `connections_catalog` (`github`, `google-workspace` / `google`, `notion`, `slack`, `linear`, `stripe`, `discord`, `jira`, `figma`) fills in the provider's URLs and parameters. For other providers, set `authorizeUrl` and `tokenUrl`.
 - `tokens: "viewer"`: every signed-in viewer connects their own account. `tokens: "installer"`: a database owner connects one shared account that every allowed viewer uses.
 - Register Flamingo's callback URL with the provider's OAuth app: `https://flamingo.semistrict.com/oauth/apis/callback` (`apis_manage` `install` and `list` return it).
 
@@ -201,14 +319,18 @@ match /flamingo:apis/{api} {
 
 Agents and servers can call installed APIs too, as themselves:
 
-- MCP: `apis_fetch({ databaseId, url, method, headers, body })`.
-- HTTP: `ANY /v1/orgs/:orgId/dbs/:databaseId/apis/proxy/<host>/<path>` with `Authorization: Bearer <token>` (the token needs the `data:write` scope).
+- MCP: `apis_fetch({ databaseId, url, api, method, headers, body })`.
+- HTTP: `ANY /v1/orgs/:orgId/dbs/:databaseId/apis/proxy/<host>/<path>` with `Authorization: Bearer <token>` (the token needs the `data:write` scope; pass `X-Flamingo-Api` when multiple bindings share a host).
 
 ## MCP Tools
 
 | Tool | Purpose |
 | :--- | :--- |
-| `apis_manage` (`action: "install"`) | Install or replace an API (`id`, `api`). Returns unset secret fields and the OAuth callback URL. |
+| `connections_catalog` | Browse the 11 provider presets, hosts, auth modes, scope bundles, and setup links. |
+| `connections_inspect` | List org connections, pending database requests, grants, linked accounts, and members. |
+| `connections_manage` | `create`, `test`, `rotate`, `delete`, `maintainers`, `grant`, `revoke`, `suspend`, `resume`, `disconnect`, `disconnect_here`. |
+| `connections_connect` | Mint a browser link for personal OAuth consent on an installed connection. |
+| `apis_manage` (`action: "install"`) | Install or replace an API via `preset` + `bundles` or an explicit `api` object. |
 | `apis_manage` (`action: "list"`) | Installed APIs (secrets as markers) and whether each OAuth API is connected for you. |
 | `apis_manage` (`action: "remove"`) | Uninstall an API, deleting its secrets and every OAuth connection. |
 | `apis_fetch` | Call an installed API as yourself. |

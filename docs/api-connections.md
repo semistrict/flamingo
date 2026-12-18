@@ -1,59 +1,52 @@
-# Sharing outside APIs across databases
+# Sharing Outside APIs Across Databases (Connections Hub)
 
-The [page API guide](../apps/cloudflare/src/docs/page-apis.md) documents the shipped path. See [Workspace calendar](../examples/workspace-calendar/README.md) for OAuth and [charts](../examples/charts/README.md) for a credential-free project.
+The [Outside APIs & Connections Hub guide](../apps/cloudflare/src/docs/page-apis.md) documents the user- and agent-facing workflow. See [Workspace calendar](../examples/workspace-calendar/README.md) for OAuth and [charts](../examples/charts/README.md) for a credential-free project.
 
-## Implementation boundary
+## Shipped Implementation Boundary
 
-The current release supports named human maintainers, a single header or query credential, Google and GitHub OAuth registrations, one account per member per registration, and per-installation grants. Grants pin the full declaration and a server-assigned generation. A write to that declaration requires a new grant. A database rollback clears grants before restoring. Existing database-local declarations continue to work separately. Migrate by re-registering credentials and reconnecting viewers.
+The **11-Provider Connections Hub** (`packages/protocol/src/provider-catalog.ts`, `apps/cloudflare/src/sites/connections.ts`, `apps/cloudflare/src/dos/connections.ts`, `apps/cloudflare/src/dos/provider-accounts.ts`, and `apps/cloudflare/src/components/provider-picker.tsx`) ships:
 
-The remaining design below includes future options. Organization-wide grants, shared provider accounts, automatic member departure handling, provider-side revocation, agent delegation and automatic migration are deferred. Administrators can suspend access. Remove departing maintainers while another maintainer still has access. Revoke superseded credentials with the provider.
+- **11 curated provider presets + Custom API:** GitHub, Google Workspace (multi-host: Calendar, Gmail, Drive, Docs, Sheets, Calendar MCP), Notion, Slack, Linear, Stripe, Discord, Jira / Atlassian, Figma, OpenAI, and Anthropic, plus Custom API (`custom`) for any HTTPS host.
+- **Discovery (`connections_catalog`):** Exposes every provider's hosts, supported auth modes (`oauth2` / `service`), scope bundles, default headers, and developer-portal setup links.
+- **Preset + bundle declarations (`apis_manage`):** Database owners can install a shared API with `{ action: "install", id, preset, bundles, connectionName?, authMode? }` (`expandPresetBundles`), expanding cleanly to portable `auth: { type: "connection", name, scopes, tools }` declarations with zero secrets on disk.
+- **Segment-aware wildcard path matching (`matchApiPath`):** Supports exact paths (`/user`, `/mcp/v1`), terminal prefix wildcards (`/repos/*` including `/repos`), and interior single-segment wildcards (`/repos/*/*/issues/*`, `/orgs/*/repos`, `/ex/jira/*/rest/api/3/*`), while rejecting path traversal (`..`, `//`, `\`, encoded slashes/dots).
+- **Full connection lifecycle (`connections_manage`):** `create` (supporting `preset` + `authMode` + `clientId` or explicit `registration`), `test` (safe built-in provider probes), `rotate`, `delete`, `maintainers`, `grant` (with optional `automated: true` for service keys), `revoke`, `suspend`, `resume`, `disconnect`, and `disconnect_here`.
+- **Guided Console Provider Picker (`Settings → Connections`):** Searchable category-filtered provider cards, OAuth/API Key badges, provider-specific setup checklists, redirect URI copy, human-readable bundle labels during grant review, and one-click connection testing and deletion.
+- **Per-installation pinned grants & personal accounts:** Named human maintainers, one account per member per registration, and per-installation grants pinned to the full declaration and server-assigned generation. Any edit to a declaration requires a new grant; database rollback clears grants before restoring. Existing database-local declarations (`headers` / `oauth2`) continue to work independently.
 
-## What is shared?
+Deferred items remain: organization-wide auto-grants, shared OAuth accounts, automatic member departure transfers, provider-side token revocation, and delegated user-OAuth agent sessions. Org admins can always suspend access; remove departing maintainers while another maintainer remains active, and revoke superseded credentials at the provider.
 
-Suppose a sales dashboard and a support tool both need the same provider. Register the OAuth application once. If Alice connects her account to the dashboard, opening the support tool should still show a request for Alice's approval. If the provider needs no additional scopes, she can approve inside Flamingo without repeating the provider's sign-in. The support tool cannot borrow her authorization just because the same person owns both databases.
+## What Is Shared?
+
+Suppose a sales dashboard and a support tool both need the same provider. Register the OAuth application once in the Connections Hub. If Alice connects her account to the dashboard, opening the support tool still asks for Alice's approval. If the provider needs no additional scopes, she can approve inside Flamingo without repeating the provider's sign-in. The support tool cannot borrow her authorization just because the same person owns both databases.
 
 | Resource | Controlled by | What a database gets |
-| --- | --- | --- |
-| Public API, e.g. USGS | Anyone can use the published endpoint. A maintainer can publish a reusable description. | An explicit outbound route, with no credential or connection to create. |
-| Service key | One or more named maintainers | A revocable grant to use specific operations with that key. |
-| OAuth application | A designated maintainer, often an org admin | Permission to offer sign-in through that application. No provider account access yet. |
-| Personal OAuth account | The user who authorized it | Consent scoped to this database, account and operations, effective only while acting as that user. |
-| Shared OAuth account | The account holder who explicitly shares it | A separate grant like a service key, with an audience and permitted operations. Never the default for a personal sign-in. |
+| :--- | :--- | :--- |
+| Public API (e.g. USGS) | Anyone using the endpoint | An explicit outbound route (`auth.type = "none"`), with no credential or connection to create. |
+| Service key | One or more named maintainers | A revocable grant to call allowed hosts, wildcard path patterns, and HTTP methods with that key (and optional `automated: true` for agents/bindings). |
+| OAuth application | Designated maintainers (often org admins) | Permission to offer viewer sign-in through that application. No provider account access yet. |
+| Personal OAuth account | The user who authorized it | Consent scoped to this database, account, scopes, and paths — effective only while acting as that signed-in user. |
+| Shared OAuth account *(deferred)* | The account holder who explicitly shares it | Would require a separate explicit grant with an audience and permitted operations; never the default for a personal sign-in. |
 
-The organization provides discovery, storage and administrative suspension. The creator of a database has no automatic claim on any of these credentials. An org can require approval before publishing a connection or allowing public endpoints. Keep the database's ability to make outbound requests separate from whether a provider requires authentication.
+The organization provides discovery, encrypted storage, connectivity probing, and administrative suspension. The creator of a database has no automatic claim on any shared credential.
 
-## Grants and local rules
+## Grants, Wildcards, and Local Rules
 
-1. A maintainer publishes the allowed destinations and operations. Secret-bearing connections start private. A grant can target a specific database or, by explicit choice, all databases in the org. Show the maintainer that a database grant delegates use to its owners, who control page code and rules. For sensitive connections, also cap the audience independently of database roles.
-2. A database owner binds the grant to a local name and can narrow it further. A project declares the required operations. Sync can show a missing grant and request access, but cannot grant itself access. A public route needs no grant from a credential owner.
-3. On every call, intersect the provider policy, current grant, local binding, database Security Rules and caller's consent. An owner bypass of local rules never bypasses the provider policy, grant or consent. Keep charging the calling database. For a public API, the endpoint can be available to every viewer while the page itself still requires sign-in.
-4. Use the actual authenticated actor for personal accounts. An agent, a session participant, a simulated viewer or a binding cannot assume a person's account. An explicit delegation would need its own audience, expiry, operations and revocation. Show which account will be used before the first request.
+1. **Private by default:** Maintainers register credentials in `OrgDO` (`connections.ts`). A database owner declares required preset bundles (or explicit `hosts`, `paths`, `methods`, `scopes`, `tools`) in `flamingo:apis`. Syncing a project can surface a pending request, never grant itself access.
+2. **Intersection on every call:** Every outbound call intersects the provider registration policy, active maintainer grant, local `flamingo:apis` declaration (hosts, `matchApiPath` wildcards, methods, and optional JSON-RPC `tools`), database Security Rules (`allow invoke`), and (for OAuth) the viewer's consent. Database owner bypass of local rules never bypasses a registration, grant, suspension, or user consent. Usage (`api.call`) is always charged to the calling database.
+3. **Real actor enforcement:** Personal OAuth tokens are usable only by the signed-in human browser session that consented. Agents, preview browsers, simulated roles (`asRoles`), and stored bindings cannot assume a person's OAuth account.
+4. **Explicit disambiguation:** Two shared connections may target the same host. Pages select explicitly with `site.apis.open(name)` (or `apis_fetch({ api })` / `X-Flamingo-Api`); ambiguous URL-only calls fail cleanly rather than picking an arbitrary credential.
 
-Local applications should receive a bound capability. A name resolves within an authorized directory. It never proves authority. For example, a proposed management flow could look like this:
+## Lifetime and Storage
 
-```ts
-const app = await org.connections.open("analytics");
-const grant = await app.grantTo(dashboard, { operations: ["reports.read"] });
-const reports = await dashboard.apis.bind("reports", grant);
-await reports.disconnect(); // Detach only this local binding.
-```
-
-The page receives only the permitted operations on a bound API. Keep `site.fetch(url)` for unambiguous destinations. Two accounts for the same host require explicit selection through the named binding. Never silently pick one or fall back to a more privileged account. A named operation can constrain a path, query fields and request body when a method and path prefix alone are too broad.
-
-## Lifetime and storage
-
-- **OrgDO** holds connection metadata, encrypted client and service credentials, ownership, grant policy and revisions. **MemberDO** holds a user's encrypted account tokens, provider identity and consent per binding. Keep these isolated per org, including when the same person belongs to several orgs. **DatabaseDO** holds local declarations, rules, usage and opaque references. A database backup contains no shared authority.
-- Keep the existing network-less page sandbox. The trusted request broker validates the destination and authorization and adds credentials only to the outbound request. No page, agent, binding or management response gets raw credentials. Redact sensitive headers, query values and tokens from logs. Record the real actor, account owner, binding, operation and decision.
-- Show the user the consuming database, account, requested operations and additional scopes. Store consent against the grant and binding generations. Expanding access requires new consent. An OAuth callback must still match the original user, app, binding and policy revisions. Reject stale callbacks. Serialize refresh per account and discard a refresh result if that account changed or was revoked during the exchange.
-- **Disconnect here** removes one consent. **Disconnect account** removes all of that user's consents for the account and revokes the provider token where supported. **Revoke grant** blocks one consumer. **Suspend app** blocks all consumers. Only the credential owner can replace its value. An administrator may suspend access or arrange an audited handover without ever reading the secret.
-- A rotation that preserves the provider, client identity and destinations can keep grants. A change of provider, client identity or credential destination requires a fresh trust decision. Removing a member suspends their personal access and any credentials they solely control pending transfer or replacement. A credential survives a maintainer leaving if another active maintainer remains.
-- The broker must consult current authority before dispatch, including after a refresh. Revocation blocks future requests. Already dispatched requests cannot be recalled. Deleting and recreating a binding with the same name never restores consent. A copied project, rollback or restored database must reconcile references against live grants before use.
-
-## Migration and acceptance tests
-
-1. Keep credential-free declarations portable and usable as they are. A shared catalog can supply reusable endpoint descriptions without putting every request through an org-wide credential service.
-2. Introduce owner-managed service credentials first. Migrate an existing secret only when a designated owner claims it. Start with one grant to the original database. Do not infer an owner from whoever happens to own the database today.
-3. Move OAuth client registrations separately. Keep existing account authorizations limited to their original database. Require fresh consent before another consumer can use an account. Never merge accounts by provider hostname, display name or email.
-4. Test two databases, two users and a delegated agent. Verify separate consent, denial after revocation during refresh, stale callbacks, independent disconnection, owner departure, rotation, copy and restore. Verify that adding a second binding to the same host cannot silently change which account pays for or authorizes a request.
-
-The first release should treat a database as the unit of trust because its owners can edit every hosted page. A narrower per-page grant would require an independently approved code revision. A mutable route alone cannot provide that boundary.
+- **`OrgDO` (`apps/cloudflare/src/dos/connections.ts`):** Holds connection metadata, sealed client/service credentials, maintainer lists, grant policies, and monotonic revisions. Supports safe connectivity probes (`test`) and clean retirement (`delete`).
+- **`MemberDO` (`apps/cloudflare/src/dos/provider-accounts.ts`):** Holds each user's encrypted provider account tokens, probed provider identity (`subjectPath` / `labelPath`), and per-database consent records — strictly isolated per organization.
+- **`DatabaseDO` (`apps/cloudflare/src/dos/page-apis.ts`):** Holds local `flamingo:apis` declarations, `allow invoke` Security Rules, usage accounting, and generation-pinned grant references. A database backup or clone never contains shared org credentials or grants.
+- **Broker isolation (`apps/cloudflare/src/sites/connections.ts` & `apps/cloudflare/src/sites/apis.ts`):** Hosted pages remain in an opaque-origin, network-less sandbox. The broker validates host, wildcard path (`matchApiPath`), method, grant revision, and consent, injects provider default headers and credentials only on the outbound Worker fetch, and redacts sensitive headers/tokens from logs.
+- **Lifecycle controls:**
+  - `test` runs the provider's safe read-only probe endpoint (e.g. `GET https://api.github.com/user`, `POST https://slack.com/api/auth.test`) without exposing credentials.
+  - `rotate` replaces the secret while preserving compatible grants when host/client identity is unchanged.
+  - `revoke` blocks one database grant; `suspend` / `resume` halts or restores all consumers (org admins may always suspend).
+  - `disconnect_here` removes a viewer's consent for one database; `disconnect` clears all consents and stored tokens for that registration.
+  - `delete` retires the connection registration, clearing stored secrets and invalidating all grants.
+  - Token refreshes serialize per account and discard results if consent or grants were revoked mid-exchange.
