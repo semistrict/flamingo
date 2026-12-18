@@ -89,7 +89,7 @@ export function awsOidcDerivedHosts(region: string, services: readonly AwsOidcSe
   return hosts;
 }
 
-function isValidAwsS3Bucket(name: string): boolean {
+export function isValidAwsS3Bucket(name: string): boolean {
   return (
     AWS_S3_BUCKET_RE.test(name) &&
     !name.includes("..") &&
@@ -786,6 +786,39 @@ export function resolveOAuthConfig(
   };
 }
 
+export const GrantedResourceSchema = z.object({
+  kind: z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/),
+  id: z.string().min(1).max(256),
+  label: z.string().min(1).max(256),
+  subtitle: z.string().max(256).optional(),
+  meta: z.record(z.string(), z.string().max(256)).optional(),
+});
+export type GrantedResource = z.infer<typeof GrantedResourceSchema>;
+
+export const ApiResourceRequestSchema = z.object({
+  kind: z.string().min(1).max(64),
+  multiple: z.boolean().optional(),
+  label: z.string().max(80).optional(),
+  required: z.boolean().optional(),
+});
+export type ApiResourceRequest = z.infer<typeof ApiResourceRequestSchema>;
+
+export const ApiAccessRequestOptionsSchema = z.object({
+  reason: z.string().max(240).optional(),
+  resource: ApiResourceRequestSchema.optional(),
+});
+export type ApiAccessRequestOptions = z.infer<typeof ApiAccessRequestOptionsSchema>;
+
+export const PAGE_API_GRANT_STATES = [
+  "ready",
+  "needs_setup",
+  "needs_grant",
+  "needs_connect",
+  "needs_resource",
+] as const;
+export type PageApiGrantState = (typeof PAGE_API_GRANT_STATES)[number];
+export const PageApiGrantStateSchema = z.enum(PAGE_API_GRANT_STATES);
+
 /** What a page sees about an installed API. */
 export interface PageApiStatus {
   id: string;
@@ -802,4 +835,12 @@ export interface PageApiStatus {
   connectUrl: string | null;
   /** An org connection was requested but is unavailable to this caller. */
   needsGrant?: boolean;
+  /** Org connection name when backed by a connection. */
+  connectionName?: string | null;
+  /** High-level readiness/action state for this API. */
+  grantState?: PageApiGrantState;
+  /** Sub-account resources approved for this database/viewer. */
+  resources?: GrantedResource[];
+  /** Resource kinds supported by the matched provider catalog entry. */
+  availableResourceTypes?: string[];
 }
