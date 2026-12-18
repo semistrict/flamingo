@@ -48,10 +48,10 @@
       },
     },
   },
-  // Stored binding: calls api.cloudflare.com server-side and caches snapshots in Flamingo collections.
+  // Stored binding: calls api.cloudflare.com server-side, caches snapshots, and enforces grant-scoped Worker/Zone capabilities.
   "bindings": {
     "CLOUDFLARE": {
-      "description": "Cloudflare Ops control plane: inspect status, sync accounts, zones, Workers, Observability, D1, R2, and 24h Analytics snapshots into Flamingo collections.",
+      "description": "Cloudflare Ops Gatekeeper: inspect caller-scoped status and summaries, open scoped WorkerHandle and ZoneHandle capabilities, and sync org-approved accounts, zones, Workers, Observability, D1, R2, and 24h Analytics snapshots.",
       "source": "bindings/CLOUDFLARE.ts",
     },
   },

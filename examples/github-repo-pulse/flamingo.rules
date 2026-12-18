@@ -16,6 +16,12 @@ match /{document=**} {
   allow write: if isOperator();
 }
 
+// Organization members (and their agents) may invoke the GITHUB Gatekeeper binding;
+// the binding enforces the caller's approved repo grants before issuing RepoHandle capabilities.
+match /flamingo:bindings/GITHUB {
+  allow invoke: if isOrgMember();
+}
+
 // Organization members may invoke the repo-scoped GitHub API from the hosted site;
 // Flamingo's connection broker enforces the approved /repos/<owner>/<repo>/* boundary server-side.
 match /flamingo:apis/github {

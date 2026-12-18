@@ -25,5 +25,12 @@
     "theme": "inherit",
   },
   "apis": "apis",
+  // Stored Gatekeeper binding: lists approved repositories and hands out scoped RepoHandle capabilities.
+  "bindings": {
+    "GITHUB": {
+      "description": "Repo-scoped GitHub Gatekeeper: list approved repositories and open single-repo RepoHandle capabilities for live metadata and pull requests.",
+      "source": "bindings/GITHUB.ts",
+    },
+  },
   "seed": "seed.jsonc",
 }

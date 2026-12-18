@@ -10,6 +10,9 @@ function isOperator() {
 }
 
 // All organization members can view the dashboard and cached Cloudflare snapshots.
+// The `cloudflare` connection is org-scoped: `CLOUDFLARE.sync()` persists only the org-approved
+// resource ceiling into shared snapshot collections, while `CLOUDFLARE` read methods (`status`,
+// `summary`, `openWorker`, `openZone`, `WorkerHandle`, `ZoneHandle`) enforce caller grants.
 match /{document=**} {
   allow read: if isOrgMember();
   allow write: if isOperator();

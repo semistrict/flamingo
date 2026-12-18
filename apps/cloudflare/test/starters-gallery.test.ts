@@ -1,3 +1,4 @@
+import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { compileRules, isHtmlPage, lintPageHtml } from "@flamingo/core";
 import {
@@ -6,11 +7,14 @@ import {
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
   RESERVED_PAGES_COLLECTION,
+  toFlamingoError,
   type AuthContext,
   type QueryResponse,
 } from "@flamingo/protocol";
 import { env } from "./env.ts";
+import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { buildFlamingoBackend } from "../src/backend.ts";
+import { databaseCodeRunner, databaseCodeRuntime } from "../src/code/service.ts";
 import {
   BUILTIN_STARTER_ORG_ID,
   BUILTIN_STARTERS,
@@ -24,7 +28,47 @@ import {
   resolveTemplateRef,
 } from "../src/templates.ts";
 
-const ORIGIN = "https://flamingo.test";
+const ORIGIN = APP_ORIGIN;
+
+async function signInTestUser(sub: string, bouncerOrgId: string, roles: string[] = ["member"]) {
+  const id_token = fakeBouncer.signIdToken({
+    sub,
+    name: sub,
+    org_id: bouncerOrgId,
+    org_name: "Starter Gatekeeper Org",
+    roles,
+    permissions: ["db:manage"],
+  });
+  const cookie = await fakeBouncer.signIn({ id_token });
+  const headers = { Cookie: cookie, Origin: APP_ORIGIN, "X-Flamingo-Site": "1" };
+  const me = await (
+    await SELF.fetch(APP_ORIGIN + "/auth/me", { headers })
+  ).json<{ user: { id: string }; org: { orgId: string } }>();
+  const uid = me.user.id;
+  const orgId = me.org.orgId;
+  const auth: AuthContext = {
+    uid,
+    orgId,
+    member: { id: "mem_" + orgId + ":" + uid, roles, dbGrants: ["*"] },
+    dbRoles: [],
+    principalType: "user",
+    claims: { name: sub },
+    session: null,
+    agent: null,
+    scopes: ["*"],
+    issuer: null,
+    personalSession: true,
+  };
+  const base = APP_ORIGIN + "/v1/orgs/" + orgId;
+  const manage = (fields: Record<string, string>) =>
+    SELF.fetch(base + "/connections", {
+      headers,
+      method: "POST",
+      body: new URLSearchParams({ uid, ...fields }),
+      redirect: "manual",
+    });
+  return { headers, uid, orgId, auth, base, manage };
+}
 
 async function createTestOrg(label: string) {
   const orgId = createId("org");
@@ -63,6 +107,7 @@ describe("Built-in Day-1 Starter Gallery", () => {
         "agent-board",
         "aws-ops",
         "cloudflare-ops",
+        "github-repo-pulse",
         "charts",
         "explainer-doc",
         "workspace-calendar",
@@ -356,5 +401,425 @@ describe("Built-in Day-1 Starter Gallery", () => {
       orgId: BUILTIN_STARTER_ORG_ID,
       databaseId: "agent-board",
     });
+  });
+
+  it("compiles AWS_OPS.ts, CLOUDFLARE.ts, and GITHUB.ts cleanly via oxc isolatedDeclarations with zero warnings", async () => {
+    const runtime = databaseCodeRuntime(env, { orgId: "org_compile", databaseId: "db_compile" });
+    const expectations: Array<{
+      slug: string;
+      bindingName: string;
+      expectedMethods: string[];
+      expectedTypes: string[];
+    }> = [
+      {
+        slug: "aws-ops",
+        bindingName: "AWS_OPS",
+        expectedMethods: ["listResources", "openLambda", "status", "summary", "sync"],
+        expectedTypes: ["class LambdaHandle"],
+      },
+      {
+        slug: "cloudflare-ops",
+        bindingName: "CLOUDFLARE",
+        expectedMethods: ["openWorker", "openZone", "status", "summary", "sync"],
+        expectedTypes: ["class WorkerHandle", "class ZoneHandle"],
+      },
+      {
+        slug: "github-repo-pulse",
+        bindingName: "GITHUB",
+        expectedMethods: ["listApprovedRepos", "openRepo"],
+        expectedTypes: ["class RepoHandle"],
+      },
+    ];
+
+    for (const item of expectations) {
+      const starter = findBuiltinStarter(item.slug);
+      expect(starter, `missing starter ${item.slug}`).not.toBeNull();
+      const binding = starter!.bindings.find((b) => b.name === item.bindingName);
+      expect(binding, `missing binding ${item.bindingName} in ${item.slug}`).toBeDefined();
+
+      const inspected = await runtime.inspect({ key: null, source: binding!.source, cpuMs: 5_000 });
+      expect(inspected, `${item.bindingName} failed oxc compile`).not.toHaveProperty("thrown");
+      if ("thrown" in inspected) throw new Error(inspected.thrown.message);
+      expect(inspected.typeWarnings, `${item.bindingName} isolatedDeclarations warnings`).toEqual([]);
+      expect(inspected.methods).toEqual(item.expectedMethods);
+      for (const snippet of item.expectedTypes) {
+        expect(inspected.types).toContain(snippet);
+      }
+    }
+  });
+
+  it("enforces Cloudflare Gatekeeper capabilities in CLOUDFLARE.openWorker(), openZone(), status(), and summary()", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signInTestUser("cf-gk-admin", "org_cf_gk_starter", ["admin"]);
+      const member = await signInTestUser("cf-gk-member", "org_cf_gk_starter", ["member"]);
+      const envWithoutFeatured = { ...env, FEATURED_TEMPLATES: undefined };
+      const created = await createDatabase(envWithoutFeatured, admin.auth, { template: "cloudflare-ops" });
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(admin.orgId, created.id));
+      const runner = databaseCodeRunner(env, ORIGIN, { orgId: admin.orgId, databaseId: created.id });
+
+      const ACCOUNT_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const ACCOUNT_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+      const ZONE_A = "11111111111111111111111111111111";
+      const ZONE_B = "22222222222222222222222222222222";
+
+      // Before the org Cloudflare connection is ready, openWorker/openZone/sync fail closed with FORBIDDEN_SCOPE.
+      for (const snippet of [
+        `export default async (env) => env.CLOUDFLARE.openWorker("${ACCOUNT_A}", "edge-api").summary()`,
+        `export default async (env) => env.CLOUDFLARE.openZone("${ZONE_A}").summary()`,
+        `export default async (env) => env.CLOUDFLARE.sync()`,
+      ]) {
+        let err: unknown;
+        try {
+          await runner.execute(admin.auth, snippet);
+        } catch (caught) {
+          err = caught;
+        }
+        expect(toFlamingoError(err)).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+      }
+
+      // Seed multi-account inventory records with valid 32-hex Cloudflare IDs.
+      await dbStub.batch(admin.auth, [
+        {
+          op: "update",
+          path: "cf_meta/latest",
+          data: {
+            connected: true,
+            demoMode: false,
+            activeAccountId: ACCOUNT_A,
+            activeAccountName: "Prod Account A",
+            lastSyncedAt: "2026-12-18T12:00:00.000Z",
+            lastSyncedBy: "admin",
+          },
+        },
+        {
+          op: "create",
+          collection: "cf_accounts",
+          id: `acc_${ACCOUNT_A}`,
+          data: { accountId: ACCOUNT_A, name: "Prod Account A", type: "enterprise" },
+        },
+        {
+          op: "create",
+          collection: "cf_accounts",
+          id: `acc_${ACCOUNT_B}`,
+          data: { accountId: ACCOUNT_B, name: "Staging Account B", type: "standard" },
+        },
+        {
+          op: "create",
+          collection: "cf_zones",
+          id: `zone_${ZONE_A}`,
+          data: {
+            accountId: ACCOUNT_A,
+            zoneId: ZONE_A,
+            name: "acme.dev",
+            status: "active",
+            paused: false,
+            plan: "Enterprise",
+            nameServers: ["ns1.cloudflare.com"],
+          },
+        },
+        {
+          op: "create",
+          collection: "cf_zones",
+          id: `zone_${ZONE_B}`,
+          data: {
+            accountId: ACCOUNT_A,
+            zoneId: ZONE_B,
+            name: "internal.acme.dev",
+            status: "active",
+            paused: false,
+            plan: "Pro",
+            nameServers: ["ns1.cloudflare.com"],
+          },
+        },
+        {
+          op: "create",
+          collection: "cf_workers",
+          id: `wrk_${ACCOUNT_A}_edge-api`,
+          data: {
+            accountId: ACCOUNT_A,
+            scriptName: "edge-api",
+            compatibilityDate: "2026-11-01",
+            usageModel: "standard",
+            handlers: ["fetch"],
+          },
+        },
+        {
+          op: "create",
+          collection: "cf_workers",
+          id: `wrk_${ACCOUNT_A}_billing-cron`,
+          data: {
+            accountId: ACCOUNT_A,
+            scriptName: "billing-cron",
+            compatibilityDate: "2026-11-01",
+            usageModel: "standard",
+            handlers: ["scheduled"],
+          },
+        },
+      ]);
+
+      // Create org Cloudflare connection and approve with scoped account, zone, and worker grants.
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "cloudflare",
+            kind: "bearer",
+            preset: "cloudflare",
+            host: "api.cloudflare.com",
+            secret: "cfat_starter_test_secret",
+          })
+        ).status,
+      ).toBe(303);
+
+      expect(
+        (
+          await SELF.fetch(`${admin.base}/dbs/${created.id}/apis/cloudflare/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              automation: true,
+              resources: [
+                { kind: "account", id: ACCOUNT_A, label: "Prod Account A" },
+                { kind: "zone", id: ZONE_A, label: "acme.dev" },
+                { kind: "worker", id: `${ACCOUNT_A}/edge-api`, label: "edge-api" },
+              ],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      // Non-operator org member gets caller-scoped counts and succeeds on granted worker + zone handles.
+      const allowedRun = await runner.execute(
+        member.auth,
+        `export default async function (env) {
+          const status = await env.CLOUDFLARE.status();
+          const summaryA = await env.CLOUDFLARE.summary();
+          const summaryB = await env.CLOUDFLARE.summary("${ACCOUNT_B}");
+          const worker = await env.CLOUDFLARE.openWorker("${ACCOUNT_A}", "edge-api").summary();
+          const zone = await env.CLOUDFLARE.openZone("${ZONE_A}").summary();
+          return { status, summaryA, summaryB, worker, zone };
+        }`,
+      );
+      expect(allowedRun.result).toMatchObject({
+        status: {
+          connected: true,
+          canSync: false,
+          activeAccountId: ACCOUNT_A,
+          counts: { accounts: 1, zones: 1, workers: 1, d1: 0, r2: 0 },
+        },
+        summaryA: {
+          accountId: ACCOUNT_A,
+          name: "Prod Account A",
+          zones: 1,
+          workers: 1,
+          d1: 0,
+          r2: 0,
+        },
+        summaryB: null,
+        worker: {
+          accountId: ACCOUNT_A,
+          scriptName: "edge-api",
+          usageModel: "standard",
+        },
+        zone: {
+          accountId: ACCOUNT_A,
+          zoneId: ZONE_A,
+          name: "acme.dev",
+          status: "active",
+        },
+      });
+
+      // Ungranted worker, ungranted account, and ungranted zone all fail closed with FORBIDDEN_SCOPE.
+      for (const snippet of [
+        `export default async (env) => env.CLOUDFLARE.openWorker("${ACCOUNT_A}", "billing-cron").summary()`,
+        `export default async (env) => env.CLOUDFLARE.openWorker("${ACCOUNT_B}", "edge-api").summary()`,
+        `export default async (env) => env.CLOUDFLARE.openZone("${ZONE_B}").summary()`,
+      ]) {
+        let deniedErr: unknown;
+        try {
+          await runner.execute(member.auth, snippet);
+        } catch (caught) {
+          deniedErr = caught;
+        }
+        expect(toFlamingoError(deniedErr)).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("enforces GitHub Gatekeeper capabilities in GITHUB.listApprovedRepos() and GITHUB.openRepo()", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const fallback = globalThis.fetch;
+    try {
+      const admin = await signInTestUser("gh-gk-admin", "org_gh_gk_starter", ["admin"]);
+      const member = await signInTestUser("gh-gk-member", "org_gh_gk_starter", ["member"]);
+      const envWithoutFeatured = { ...env, FEATURED_TEMPLATES: undefined };
+      const created = await createDatabase(envWithoutFeatured, admin.auth, { template: "github-repo-pulse" });
+      const runner = databaseCodeRunner(env, ORIGIN, { orgId: admin.orgId, databaseId: created.id });
+
+      // Before connection approval, listApprovedRepos() fails closed to [] and openRepo() throws FORBIDDEN_SCOPE.
+      const beforeRun = await runner.execute(
+        member.auth,
+        `export default async (env) => env.GITHUB.listApprovedRepos()`,
+      );
+      expect(beforeRun.result).toEqual([]);
+
+      let unreadyErr: unknown;
+      try {
+        await runner.execute(
+          member.auth,
+          `export default async (env) => env.GITHUB.openRepo("semistrict/flamingo").info()`,
+        );
+      } catch (caught) {
+        unreadyErr = caught;
+      }
+      expect(toFlamingoError(unreadyErr)).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+
+      // Create org GitHub bearer connection and approve scoped to a single repository.
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "github",
+            kind: "bearer",
+            preset: "github",
+            host: "api.github.com",
+            secret: "ghp_starter_test_secret",
+          })
+        ).status,
+      ).toBe(303);
+
+      expect(
+        (
+          await SELF.fetch(`${admin.base}/dbs/${created.id}/apis/github/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              automation: true,
+              resources: [{ kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" }],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      const upstreamHits: Array<{ url: string; auth: string | null }> = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const parsed = new URL(req.url);
+        if (parsed.hostname === "api.github.com") {
+          upstreamHits.push({ url: req.url, auth: req.headers.get("Authorization") });
+          if (parsed.pathname === "/repos/semistrict/flamingo") {
+            return Response.json({
+              full_name: "semistrict/flamingo",
+              description: "Agent-native reactive document BaaS",
+              default_branch: "main",
+              private: true,
+              stargazers_count: 42,
+              forks_count: 5,
+              open_issues_count: 3,
+              html_url: "https://github.com/semistrict/flamingo",
+              updated_at: "2026-12-18T11:00:00.000Z",
+            });
+          }
+          if (parsed.pathname === "/repos/semistrict/flamingo/pulls") {
+            return Response.json([
+              {
+                number: 101,
+                title: "feat: gatekeeper capabilities",
+                state: "open",
+                user: { login: "ada" },
+                draft: false,
+                labels: [{ name: "security" }],
+                updated_at: "2026-12-18T11:30:00.000Z",
+                html_url: "https://github.com/semistrict/flamingo/pull/101",
+              },
+            ]);
+          }
+          return new Response("Not Found", { status: 404 });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      // Granted repo succeeds for listApprovedRepos(), info(), and pullRequests().
+      const grantedRun = await runner.execute(
+        member.auth,
+        `export default async function (env) {
+          const approved = await env.GITHUB.listApprovedRepos();
+          const repo = await env.GITHUB.openRepo("semistrict/flamingo");
+          const [info, pulls] = await Promise.all([repo.info(), repo.pullRequests("open")]);
+          return { approved, info, pulls };
+        }`,
+      );
+      expect(grantedRun.result).toEqual({
+        approved: [{ id: "semistrict/flamingo", label: "semistrict/flamingo" }],
+        info: {
+          fullName: "semistrict/flamingo",
+          description: "Agent-native reactive document BaaS",
+          defaultBranch: "main",
+          private: true,
+          stars: 42,
+          forks: 5,
+          openIssues: 3,
+          url: "https://github.com/semistrict/flamingo",
+          updatedAt: "2026-12-18T11:00:00.000Z",
+        },
+        pulls: [
+          {
+            number: 101,
+            title: "feat: gatekeeper capabilities",
+            state: "open",
+            author: "ada",
+            draft: false,
+            labels: ["security"],
+            updatedAt: "2026-12-18T11:30:00.000Z",
+            url: "https://github.com/semistrict/flamingo/pull/101",
+          },
+        ],
+      });
+      expect(upstreamHits).toEqual([
+        {
+          url: "https://api.github.com/repos/semistrict/flamingo",
+          auth: "Bearer ghp_starter_test_secret",
+        },
+        {
+          url: "https://api.github.com/repos/semistrict/flamingo/pulls?state=open&per_page=30",
+          auth: "Bearer ghp_starter_test_secret",
+        },
+      ]);
+      upstreamHits.length = 0;
+
+      // Accessing any repository outside the approved repo grant fails closed with FORBIDDEN_SCOPE.
+      let deniedRepoErr: unknown;
+      try {
+        await runner.execute(
+          member.auth,
+          `export default async (env) => env.GITHUB.openRepo("semistrict/other-repo").info()`,
+        );
+      } catch (caught) {
+        deniedRepoErr = caught;
+      }
+      expect(toFlamingoError(deniedRepoErr)).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+      expect(upstreamHits).toEqual([]);
+
+      // Invalid repo format (path traversal) is rejected before any grant/fetch call.
+      let invalidRepoErr: unknown;
+      try {
+        await runner.execute(
+          member.auth,
+          `export default async (env) => env.GITHUB.openRepo("../escape").info()`,
+        );
+      } catch (caught) {
+        invalidRepoErr = caught;
+      }
+      expect(toFlamingoError(invalidRepoErr)).toMatchObject({ code: "CODE_ERROR" });
+      expect(upstreamHits).toEqual([]);
+    } finally {
+      globalThis.fetch = fallback;
+      restore();
+    }
   });
 });
