@@ -31,7 +31,7 @@ export function databaseCodeRunner(env: Env, origin: string | undefined, scope: 
       watch: (query, onChange) => watchDatabase(db, origin ?? INTERNAL_ORIGIN, auth, query, onChange),
     }),
     callerDatabase: (current) => new SiteDatabaseCapability(env, current(), scope.databaseId, origin, current),
-    fetch: (auth, request) => callInstalledApi(env, auth, scope, request),
+    fetch: (auth, request) => callInstalledApi(env, auth, scope, request, request.headers.get("X-Flamingo-Api") ?? undefined),
     record: (auth, run) => db.recordCodeRun(auth, run),
   });
 }

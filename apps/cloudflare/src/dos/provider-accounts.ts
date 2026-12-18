@@ -1,4 +1,4 @@
-import { FlamingoError } from "@flamingo/protocol";
+import { FlamingoError, type ResolvedOAuthConfig } from "@flamingo/protocol";
 import type { DatabaseKeyring, SealedValue } from "./database-keyring.ts";
 import type { ApiOAuthClient, ApiTokens } from "./page-apis.ts";
 import { refreshTokens } from "../oauth-tokens.ts";
@@ -15,7 +15,10 @@ export const ACCOUNT_TABLES = `
    nonce TEXT PRIMARY KEY, app TEXT NOT NULL, grant_key TEXT NOT NULL, revision TEXT, expires INTEGER NOT NULL
  );`;
 
-export interface AccountRequest {
+export interface AccountRequest extends Pick<ResolvedOAuthConfig, "scopeImplications" | "scopesHandledByProvider"> {
+  instance?: string;
+  /** Only the Worker may request a maintainer's own account for a fixed provider probe. */
+  probe?: boolean;
   app: string;
   grant: string;
   scopes: string[];
@@ -26,8 +29,18 @@ export interface ProviderIdentity {
 }
 type AccountRow = { subject: string; label: string; tokens: string; revision: string };
 
-function covers(tokens: ApiTokens, scopes: string[]) {
-  return scopes.every((scope) => tokens.scopes.includes(scope));
+type AccountTokens = ApiTokens & { instance?: string };
+
+function covers(tokens: AccountTokens, req: AccountRequest) {
+  if (tokens.instance !== req.instance) return false;
+  if (req.scopesHandledByProvider) return true;
+  const granted = new Set(tokens.scopes);
+  for (const scope of tokens.scopes) {
+    if (req.scopeImplications && Object.hasOwn(req.scopeImplications, scope)) {
+      for (const implied of req.scopeImplications[scope]!) granted.add(implied);
+    }
+  }
+  return req.scopes.every(scope => granted.has(scope));
 }
 
 export class ProviderAccounts {
@@ -40,7 +53,7 @@ export class ProviderAccounts {
 
   private open(app: string, row: AccountRow) {
     return this.keys.open("secrets", "account/" + app, JSON.parse(row.tokens) as SealedValue)
-      .then((data) => JSON.parse(data) as ApiTokens);
+      .then((data) => JSON.parse(data) as AccountTokens);
   }
 
   list() {
@@ -69,9 +82,9 @@ export class ProviderAccounts {
   async status(req: AccountRequest) {
     const row = this.read(req.app);
     const tokens = row && await this.open(req.app, row);
-    const usable = tokens && covers(tokens, req.scopes) &&
+    const usable = tokens && covers(tokens, req) &&
       (tokens.expiresAt === null || tokens.expiresAt > Date.now() + 60000 || !!tokens.refreshToken);
-    return { label: row?.label, reusable: !!usable, connected: !!usable && this.approved(req) };
+    return { label: tokens?.instance === req.instance ? row?.label : undefined, reusable: !!usable, connected: !!usable && this.approved(req) };
   }
 
   begin(req: AccountRequest) {
@@ -101,12 +114,13 @@ export class ProviderAccounts {
   async approve(req: AccountRequest, nonce: string, fresh?: { identity: ProviderIdentity; tokens: ApiTokens }) {
     const { app, grant, scopes } = req;
     const row = this.read(app);
-    if (fresh && row && fresh.identity.subject !== row.subject) {
+    if (fresh && row && fresh.identity.subject !== row.subject && (await this.open(app, row)).instance === req.instance) {
       denied("This is a different provider account. Disconnect the existing account in Connections first.");
     }
-    if (fresh && !covers(fresh.tokens, scopes)) denied("The provider did not grant all requested scopes.");
+    const tokens = fresh && { ...fresh.tokens, instance: req.instance };
+    if (tokens && !covers(tokens, req)) denied("The provider did not grant all requested scopes.");
     if (!fresh && !(await this.status(req)).reusable) denied("Authorize this account with the provider first.");
-    const sealed = fresh && await this.keys.seal("secrets", "account/" + app, JSON.stringify(fresh.tokens));
+    const sealed = fresh && await this.keys.seal("secrets", "account/" + app, JSON.stringify(tokens));
     const sql = this.storage.sql;
     this.storage.transactionSync(() => {
       this.check(req, nonce);
@@ -120,11 +134,12 @@ export class ProviderAccounts {
   }
 
   async access(req: AccountRequest, client: ApiOAuthClient) {
+    const authorized = () => req.probe || this.approved(req);
     for (let attempt = 0; attempt < 2; attempt++) {
       const row = this.read(req.app);
-      if (!row || !this.approved(req)) break;
+      if (!row || !authorized()) break;
       const tokens = await this.open(req.app, row);
-      if (!covers(tokens, req.scopes) || row.revision !== this.read(req.app)?.revision || !this.approved(req)) continue;
+      if (!covers(tokens, req) || row.revision !== this.read(req.app)?.revision || !authorized()) continue;
       if (tokens.expiresAt === null || tokens.expiresAt > Date.now() + 60000) return tokens.accessToken;
       if (!tokens.refreshToken || attempt > 0) break;
       let pending = this.refreshing.get(row.revision);
@@ -138,9 +153,9 @@ export class ProviderAccounts {
     throw new FlamingoError("API_NOT_CONNECTED", "Connect your account to this database first.");
   }
 
-  private async refresh(app: string, row: AccountRow, client: ApiOAuthClient, tokens: ApiTokens) {
+  private async refresh(app: string, row: AccountRow, client: ApiOAuthClient, tokens: AccountTokens) {
     const updated = await refreshTokens(client, tokens.refreshToken!, tokens.scopes);
-    const sealed = await this.keys.seal("secrets", "account/" + app, JSON.stringify(updated));
+    const sealed = await this.keys.seal("secrets", "account/" + app, JSON.stringify({ ...updated, instance: tokens.instance }));
     this.storage.sql.exec("UPDATE _provider_accounts SET tokens = ?, revision = ? WHERE app = ? AND revision = ?",
       JSON.stringify(sealed), crypto.randomUUID(), app, row.revision);
   }

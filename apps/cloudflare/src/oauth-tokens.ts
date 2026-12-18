@@ -1,50 +1,57 @@
-import { FlamingoError } from "@flamingo/protocol";
+import { FlamingoError, PROVIDER_CATALOG, type ResolvedOAuthConfig } from "@flamingo/protocol";
 import { getAtFieldPath } from "@flamingo/core";
 import type { ApiOAuthClient, ApiTokens } from "./dos/page-apis.ts";
 
-/** OAuth token endpoint requests for outside APIs (`flamingo:apis`). */
+type TokenClient = ApiOAuthClient & Pick<ResolvedOAuthConfig, "tokenAuthMethod" | "tokenBodyFormat" | "refreshUrl" | "pkce">;
 
-/** Exchange a grant at the provider's token endpoint. */
-export async function requestTokens(client: ApiOAuthClient, params: Record<string, string>, requested: string[] = []): Promise<ApiTokens> {
+/** Database-local clients carry only their endpoint. Shared clients also carry the resolved wire options. */
+export function usesPkce(start: { authorizeUrl: string; pkce?: boolean }) {
+  return (start.pkce ?? PROVIDER_CATALOG.find(p => p.oauth?.authorizeUrl === start.authorizeUrl)?.oauth?.pkce) !== false;
+}
+
+/** Keep the original response local to the exchange for providers that embed account identity. */
+export async function requestTokens(client: TokenClient, params: Record<string, string>, requested: string[] = []) {
+  const preset = PROVIDER_CATALOG.find(p => p.oauth?.tokenUrl === client.tokenUrl)?.oauth;
+  const basic = (client.tokenAuthMethod ?? preset?.tokenAuthMethod) === "basic";
+  const json = (client.tokenBodyFormat ?? preset?.tokenBodyFormat) === "json";
+  const url = params.grant_type === "refresh_token" ? client.refreshUrl ?? preset?.refreshUrl ?? client.tokenUrl : client.tokenUrl;
+  const fields = { ...params };
+  if ((client.pkce ?? preset?.pkce) === false) delete fields.code_verifier;
+  const headers = new Headers({
+    Accept: "application/json",
+    "Content-Type": json ? "application/json" : "application/x-www-form-urlencoded",
+  });
   let res: Response;
   try {
-    res = await fetch(client.tokenUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-      body: new URLSearchParams({ client_id: client.clientId, client_secret: client.clientSecret, ...params }),
-      // The body carries the client secret and the grant: never resend it somewhere else.
-      redirect: "manual",
+    if (basic) headers.set("Authorization", "Basic " + btoa(client.clientId + ":" + client.clientSecret));
+    else Object.assign(fields, { client_id: client.clientId, client_secret: client.clientSecret });
+    res = await fetch(url, {
+      method: "POST", headers, redirect: "manual",
+      body: json ? JSON.stringify(fields) : new URLSearchParams(fields),
     });
-  } catch (err) {
-    throw new FlamingoError("UPSTREAM_UNAVAILABLE", `The OAuth token endpoint could not be reached: ${String(err)}`);
+  } catch {
+    throw new FlamingoError("UPSTREAM_UNAVAILABLE", "The OAuth token endpoint could not be reached.");
   }
-  if (res.status >= 300 && res.status < 400) {
-    throw new FlamingoError("UNAUTHENTICATED", `The OAuth token endpoint redirected (HTTP ${res.status}); Flamingo does not follow token redirects.`);
+  const response = await res.json<Record<string, unknown>>().catch(() => null);
+  if (!res.ok || !response || response.error || response.ok === false) {
+    throw new FlamingoError("UNAUTHENTICATED", `The provider rejected the token request (HTTP ${res.status}).`);
   }
-  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-  const providerError =
-    !res.ok || !body || typeof body.error === "string" || body.ok === false
-      ? String(body?.error_description ?? body?.error ?? `HTTP ${res.status}`)
-      : null;
-  if (providerError) {
-    throw new FlamingoError("UNAUTHENTICATED", `The provider rejected the token request: ${providerError}`);
-  }
-  const token = (client.tokenResponsePath ? getAtFieldPath(body, client.tokenResponsePath) : body) as
+  const token = (client.tokenResponsePath ? getAtFieldPath(response, client.tokenResponsePath) : response) as
     | Record<string, unknown>
     | undefined;
-  if (!token || typeof token.access_token !== "string") {
+  if (!token || typeof token.access_token !== "string" || !token.access_token) {
     throw new FlamingoError("UNAUTHENTICATED", "The provider's token response has no access_token.");
   }
-  return {
+  const tokens: ApiTokens = {
     accessToken: token.access_token,
     refreshToken: typeof token.refresh_token === "string" ? token.refresh_token : null,
     expiresAt: typeof token.expires_in === "number" ? Date.now() + token.expires_in * 1000 : null,
-    scopes: typeof token.scope === "string" ? token.scope.split(/[\s,]+/).filter(Boolean) : requested,
+    scopes: typeof token.scope === "string" && token.scope.trim() ? token.scope.split(/[\s,]+/).filter(Boolean) : requested,
   };
+  return { tokens, response };
 }
 
-export async function refreshTokens(client: ApiOAuthClient, refreshToken: string, scopes: string[] = []): Promise<ApiTokens> {
-  const tokens = await requestTokens(client, { grant_type: "refresh_token", refresh_token: refreshToken }, scopes);
-  // Providers that do not rotate refresh tokens omit them from refresh responses.
+export async function refreshTokens(client: TokenClient, refreshToken: string, scopes: string[] = []): Promise<ApiTokens> {
+  const { tokens } = await requestTokens(client, { grant_type: "refresh_token", refresh_token: refreshToken }, scopes);
   return { ...tokens, refreshToken: tokens.refreshToken ?? refreshToken };
 }

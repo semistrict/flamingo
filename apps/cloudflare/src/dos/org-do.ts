@@ -489,6 +489,10 @@ export class OrgDO extends FlamingoDurableObject {
     return this.directory(auth).resolve(consumer, auth);
   }
 
+  async testConnectionCredential(auth: AuthContext, name: string, revision?: string) {
+    return this.directory(auth).testCredential(auth, name, revision);
+  }
+
   async connectionCredential(consumer: Consumer, auth: AuthContext, key: string, revision: string) {
     return this.directory(auth).credential(consumer, auth, key, revision);
   }

@@ -1,18 +1,19 @@
 import { handleConnectionManager, describeRequest, memberLabel } from "./connections.ts";
 import { htmlPage } from "../html-page.ts";
-import { accountOwner, sharedApi } from "../dos/shared-api.ts";
-import { denied } from "../dos/connections.ts";
+import { accountOwner, probeProvider, providerFor, sharedApi } from "../dos/shared-api.ts";
+import { denied, type Registration } from "../dos/connections.ts";
 import {
   API_CONNECTED_MESSAGE,
   doNames,
   FlamingoError,
   hasScope,
+  matchProviderByHosts,
   toFlamingoError,
   type AuthContext,
   type PageApiStatus,
 } from "@flamingo/protocol";
-import { sha256Hex, toBase64Url } from "@flamingo/core";
-import { requestTokens } from "../oauth-tokens.ts";
+import { getAtFieldPath, sha256Hex, toBase64Url } from "@flamingo/core";
+import { requestTokens, usesPkce } from "../oauth-tokens.ts";
 import type { Env } from "../env.ts";
 
 import { bearerTokenFrom, buildCookieHeader, clearCookieHeader, jsonError, parseCookies, readBoundedText } from "../http.ts";
@@ -81,6 +82,8 @@ const FORWARDED_RESPONSE_HEADERS = new Set([
   "expires",
   "vary",
 ]);
+const SHARED_REQUEST_HEADERS = new Set(["content-type", "accept", "accept-language", "if-none-match"]);
+const SHARED_RESPONSE_HEADERS = new Set(["content-type", "etag", "retry-after"]);
 const BLOCKED_X_RESPONSE_HEADERS = new Set(["x-frame-options", "x-xss-protection", "x-content-type-options", "x-dns-prefetch-control"]);
 
 function forwardedResponseHeader(name: string): boolean {
@@ -244,10 +247,11 @@ export async function callInstalledApi(
     method: request.method,
   });
 
-  const headers = new Headers();
+  const provider = matchProviderByHosts([target.hostname]);
+  const headers = new Headers(provider?.defaultHeaders);
   for (const [name, value] of request.headers) {
     const lower = name.toLowerCase();
-    if (credentials.shared && !["content-type", "accept", "accept-language", "if-none-match"].includes(lower)) continue;
+    if (credentials.shared && !SHARED_REQUEST_HEADERS.has(lower) && !provider?.allowedRequestHeaders?.includes(lower)) continue;
     if (DROPPED_REQUEST_HEADERS.has(lower) || DROPPED_REQUEST_HEADER_PREFIXES.some((p) => lower.startsWith(p))) continue;
     headers.set(name, value);
   }
@@ -293,7 +297,10 @@ export async function callInstalledApi(
   }
   const responseHeaders = new Headers({ "Cache-Control": "no-store" });
   for (const [name, value] of upstream.headers) {
-    if (credentials.shared && !["content-type", "etag", "retry-after"].includes(name.toLowerCase())) continue;
+    const lower = name.toLowerCase();
+    if (credentials.shared && !SHARED_RESPONSE_HEADERS.has(lower) && !provider?.allowedResponseHeaders?.includes(lower)) continue;
+    // Pagination URLs may repeat a query credential.
+    if (credentials.shared && lower === "link" && Object.keys(credentials.query).length) continue;
     if (forwardedResponseHeader(name)) responseHeaders.set(name, value);
   }
   return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: responseHeaders });
@@ -325,8 +332,8 @@ async function startConnect(
       const ticket = await sealJson(env, "api-consent", { nonce, uid: auth.uid, binding: api.binding });
       const meta = await env.ORG_DO.getByName(doNames.org(scope.orgId)).getDatabaseMeta(scope.databaseId);
       if (api.registration.kind !== "oauth2") denied();
-      const provider = api.registration.preset === "google" ? "Google" :
-        api.registration.preset === "github" ? "GitHub" : escapeHtml(api.registration.host);
+      const preset = providerFor(api.registration);
+      const provider = escapeHtml(preset?.name ?? api.registration.host);
       const maintainers = await Promise.all(api.maintainers.map(id => memberLabel(env, id)));
       const label = status.label ? escapeHtml(status.label) : "your " + provider + " account";
       return htmlPage({ title: "Approve account access", body: `<main style="overflow-wrap:anywhere">
@@ -334,7 +341,7 @@ async function startConnect(
         <h1>Allow ${escapeHtml(meta?.name ?? "this site")} to use ${label}?</h1>
         ${describeRequest(consumer)}
         <p>${provider} application maintained by ${escapeHtml(maintainers.filter(Boolean).join(", ") || "an organization member")}</p>
-        ${api.registration.preset === "google" ? "<p>Google also provides your account identity and email for account matching.</p>" : ""}
+        ${preset?.id === "google-workspace" ? "<p>Google also provides your account identity and email for account matching.</p>" : ""}
         <p>${status.reusable ? "Your existing authorization covers this request." : "Continue to " + provider + " to verify your account and permissions."}</p>
         <form method="post"><input type="hidden" name="ticket" value="${escapeHtml(ticket)}">
         <button name="decision" value="${status.reusable ? "approve" : "authorize"}">${status.reusable ? "Allow access" : "Continue to " + provider}</button>
@@ -357,21 +364,22 @@ async function startConnect(
     if (request.method !== "GET") denied();
     start = await db.apiOAuthStart(auth, apiId);
   }
-  const verifier = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const verifier = usesPkce(start) ? toBase64Url(crypto.getRandomValues(new Uint8Array(32))) : "";
   const state = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
-  const challenge = toBase64Url(
-    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))),
-  );
-
   const authorize = new URL(start.authorizeUrl);
   authorize.searchParams.set("response_type", "code");
   authorize.searchParams.set("client_id", start.clientId);
   authorize.searchParams.set("redirect_uri", `${url.origin}${API_OAUTH_CALLBACK_PATH}`);
   authorize.searchParams.set("state", state);
-  authorize.searchParams.set("code_challenge", challenge);
-  authorize.searchParams.set("code_challenge_method", "S256");
+  if (verifier) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+    authorize.searchParams.set("code_challenge", toBase64Url(new Uint8Array(digest)));
+    authorize.searchParams.set("code_challenge_method", "S256");
+  }
   if (start.scopes.length > 0) authorize.searchParams.set(start.scopeParam, start.scopes.join(start.scopeSeparator));
-  for (const [name, value] of Object.entries(start.authorizeParams)) authorize.searchParams.set(name, value);
+  for (const [name, value] of Object.entries(start.authorizeParams)) {
+    if (name !== "code_challenge" && name !== "code_challenge_method") authorize.searchParams.set(name, value);
+  }
 
   const sealed = await sealJson(env, "api-oauth-state", {
     ...scope,
@@ -406,6 +414,28 @@ async function startConnect(
   );
 }
 
+async function providerIdentity(registration: Registration, accessToken: string, response: Record<string, unknown>) {
+  if (registration.kind !== "oauth2") denied();
+  const provider = providerFor(registration);
+  const identity = provider?.oauth?.identity;
+  let profile = response;
+  if (identity?.source !== "token_response") {
+    const endpoint = provider?.probe ?? (registration.userInfoUrl && { url: registration.userInfoUrl, method: "GET" as const });
+    // Without a stable identity never carry old consents over to a new authorization.
+    if (!endpoint) return { subject: crypto.randomUUID(), label: registration.host };
+    const result = await probeProvider(endpoint, registration, accessToken).catch(() => null);
+    if (!result?.ok || !result.data) denied("Could not verify your provider identity.");
+    profile = result.data;
+  }
+  const subject = getAtFieldPath(profile, identity?.subjectPath ?? registration.subjectField ?? "sub");
+  const labelPath = identity ? identity.labelPath : registration.labelField ?? "email";
+  const label = labelPath && getAtFieldPath(profile, labelPath);
+  if (!(typeof subject === "string" && subject.trim()) && !Number.isSafeInteger(subject)) {
+    denied("The provider did not identify the account.");
+  }
+  return { subject: String(subject), label: typeof label === "string" && label.trim() ? label : registration.host };
+}
+
 async function finishConnect(request: Request, env: Env, url: URL): Promise<Response> {
   const cookies = parseCookies(request);
   const state = url.searchParams.get("state") ?? "";
@@ -418,12 +448,8 @@ async function finishConnect(request: Request, env: Env, url: URL): Promise<Resp
     if (!saved || saved.state !== url.searchParams.get("state") || saved.exp <= Date.now()) {
       throw new FlamingoError("UNAUTHENTICATED", "This sign-in expired or was started in another browser. Start it again.");
     }
-    const providerError = url.searchParams.get("error");
-    if (providerError) {
-      throw new FlamingoError(
-        "UNAUTHENTICATED",
-        `The provider did not connect the account: ${url.searchParams.get("error_description") ?? providerError}`,
-      );
+    if (url.searchParams.has("error")) {
+      throw new FlamingoError("UNAUTHENTICATED", "The provider did not connect the account.");
     }
     const code = url.searchParams.get("code");
     if (!code) throw new FlamingoError("INVALID_QUERY", "The provider returned no authorization code.");
@@ -446,33 +472,14 @@ async function finishConnect(request: Request, env: Env, url: URL): Promise<Resp
     if ((await sha256Hex(client.binding)) !== saved.binding) {
       throw new FlamingoError("UNAUTHENTICATED", "This API changed while you were signing in. Connect it again.");
     }
-    const tokens = await requestTokens(client, {
+    const { tokens, response } = await requestTokens(client, {
       grant_type: "authorization_code",
       code,
       redirect_uri: `${url.origin}${API_OAUTH_CALLBACK_PATH}`,
-      code_verifier: saved.verifier,
+      ...(saved.verifier && { code_verifier: saved.verifier }),
     }, shared?.start().scopes);
     if (shared && saved.approval) {
-      const registration = shared.registration;
-      if (registration.kind !== "oauth2") denied();
-      const github = registration.preset === "github";
-      const endpoint = github ? "https://api.github.com/user" : registration.preset === "google"
-        ? "https://openidconnect.googleapis.com/v1/userinfo" : registration.userInfoUrl;
-      // Without an identity endpoint, never carry old consents over to a new authorization.
-      let identity = { subject: crypto.randomUUID() as string, label: registration.host };
-      if (endpoint) {
-        const response = await fetch(endpoint, {
-          headers: { Authorization: "Bearer " + tokens.accessToken, "User-Agent": "Flamingo" }, redirect: "manual",
-        });
-        if (!response.ok) denied("Could not verify your provider identity.");
-        const profile = await response.json<Record<string, unknown>>();
-        const subject = profile[registration.subjectField ?? (github ? "id" : "sub")];
-        const label = profile[registration.labelField ?? (github ? "login" : "email")];
-        if (!(typeof subject === "string" && subject.trim()) && !Number.isSafeInteger(subject)) {
-          denied("The provider did not identify the account.");
-        }
-        identity = { subject: String(subject), label: typeof label === "string" && label ? label : registration.host };
-      }
+      const identity = await providerIdentity(shared.registration, tokens.accessToken, response);
       await currentApi();
       await accountOwner(env, auth).approveAccount(shared.account, saved.approval, { identity, tokens });
     } else {

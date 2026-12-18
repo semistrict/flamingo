@@ -1,6 +1,9 @@
 import { z } from "zod";
 import {
   PAGE_API_METHODS,
+  ProviderPresetSchema,
+  expandPresetBundles,
+  findProviderById,
   PageApiSchema,
   ConnectionNameSchema,
   ConnectionChangeSchema,
@@ -13,7 +16,43 @@ import { databaseId, READ_ONLY, peekStringField } from "./shared.ts";
 
 const API_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
+const authMode = z.enum(["oauth2", "oauth", "service", "header"]);
+const credentialKind = (mode: z.infer<typeof authMode>) =>
+  mode === "service" || mode === "header" ? "header" : "oauth2";
+
+const connectionInput = z.strictObject({
+  ...ConnectionChangeSchema.shape,
+  preset: ProviderPresetSchema.optional(),
+  authMode: authMode.optional(),
+  clientId: z.string().trim().min(1).max(512).optional(),
+});
+
+// Validate the expanded registration with the same strict action schema used by Settings.
+function expandConnection(input: z.infer<typeof connectionInput>) {
+  const { preset, authMode, clientId, ...change } = input;
+  if (change.action !== "create" || !preset || change.registration) return input;
+  const provider = findProviderById(preset);
+  if (!provider || provider.id === "custom") return input;
+  const kind = authMode ? credentialKind(authMode) : provider.oauth ? "oauth2" : "header";
+  if (kind === "header" && (clientId || !provider.service)) return input;
+  const registration = {
+    preset: provider.id, hosts: provider.hosts, kind,
+    ...(kind === "oauth2" ? { clientId } : { field: provider.service!.field, valuePrefix: provider.service!.valuePrefix }),
+  };
+  return { ...change, registration };
+}
+
 export const INTEGRATIONS_CODE_COMMANDS = [
+  defineCommand({
+    name: "connections_catalog",
+    title: "Browse API Providers",
+    description: "List provider presets, hosts, auth modes, scope bundles and setup links for connections_manage and apis_manage.",
+    requiredScopes: ["org:read"],
+    input: z.object({}),
+    annotations: READ_ONLY,
+    run: (backend, auth) => backend.connectionsCatalog(auth),
+  }),
+
   defineCommand({
     name: "apis_manage",
     title: "Manage Outside APIs & Secrets",
@@ -21,6 +60,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
       "Manage outside APIs in `flamingo:apis` (for hosted pages' `site.fetch(url)`) and one-time secret collection links:",
       "`list` (`data:read`) — list installed APIs (secrets shown as `{ $secret: true, hint }`) and OAuth connection status;",
       "`install` (`db:manage`) — install or replace an outside API (`id`, `api`: `hosts`, `paths`/`methods` allowlists, `auth`: `none` | `connection` (name, optional scopes and MCP tools, requires a separate maintainer grant) | `headers` with `{ $secret }` | `oauth2` preset/URLs; pass `null` for secrets you don't hold then call `request_secret`; allow non-owners via `allow invoke` in Security Rules);",
+      "For a shared API, replace `api` with `preset` and `bundles` from connections_catalog. Optionally set connectionName and authMode (service or oauth2).",
       "`remove` (`db:manage`) — uninstall an outside API by `id`, deleting its secrets and OAuth connections;",
       "`request_secret` (`db:manage`) — mint a one-time 1-hour link where a database owner types a secret into a document `path` + `field` (e.g. `path: 'flamingo:apis/github'`, `field: 'auth.clientSecret'`), never passing the value through you.",
     ].join(" "),
@@ -38,6 +78,10 @@ export const INTEGRATIONS_CODE_COMMANDS = [
         databaseId,
         action: z.enum(["list", "install", "remove", "request_secret"]).describe("Outside API or secret operation."),
         id: z.string().min(1).optional().describe("For install/remove: document ID in flamingo:apis (e.g. 'github')."),
+        preset: ProviderPresetSchema.optional(),
+        bundles: z.array(z.string().min(1)).min(1).optional(),
+        connectionName: ConnectionNameSchema.optional(),
+        authMode: authMode.optional(),
         api: PageApiSchema.optional().describe("For install: outside API configuration."),
         path: z.string().min(1).optional().describe("For request_secret: target document path (e.g. 'flamingo:apis/github')."),
         field: z.string().min(1).optional().describe("For request_secret: target field path (e.g. 'auth.clientSecret')."),
@@ -48,7 +92,9 @@ export const INTEGRATIONS_CODE_COMMANDS = [
           if (!input.id || !API_ID_RE.test(input.id)) {
             ctx.addIssue({ code: "custom", path: ["id"], message: "id must match /^[a-zA-Z0-9_-]{1,64}$/ for action='install'." });
           }
-          if (!input.api) ctx.addIssue({ code: "custom", path: ["api"], message: "api is required for action='install'." });
+          if (input.api ? input.preset || input.bundles || input.connectionName || input.authMode : !input.preset || !input.bundles) {
+            ctx.addIssue({ code: "custom", path: ["api"], message: "Provide either api or a preset with bundles." });
+          }
         } else if (input.action === "remove") {
           if (!input.id) ctx.addIssue({ code: "custom", path: ["id"], message: "id is required for action='remove'." });
         } else if (input.action === "request_secret") {
@@ -62,7 +108,12 @@ export const INTEGRATIONS_CODE_COMMANDS = [
         case "list":
           return backend.apisList(auth, { databaseId: input.databaseId });
         case "install":
-          return backend.apisInstall(auth, { databaseId: input.databaseId, id: input.id!, api: input.api! });
+          return backend.apisInstall(auth, {
+            databaseId: input.databaseId, id: input.id!,
+            api: input.api ?? expandPresetBundles(input.preset!, input.bundles!, {
+              connectionName: input.connectionName, kind: input.authMode && credentialKind(input.authMode),
+            }),
+          });
         case "remove":
           return backend.apisRemove(auth, { databaseId: input.databaseId, id: input.id! });
         case "request_secret":
@@ -88,11 +139,16 @@ export const INTEGRATIONS_CODE_COMMANDS = [
   defineCommand({
     name: "connections_manage",
     title: "Manage API Connections",
-    description: "Register or rotate a service key or OAuth client, manage maintainers, grant/revoke database access, suspend/resume, or disconnect your account. Inspect first for the current revision, request generation and grant key. Omit secret for a private entry link. Never ask users to paste credentials in chat. OAuth always requires separate personal consent.",
+    description: "Register, test, rotate or delete a service key or OAuth client (create accepts registration or preset plus authMode and OAuth clientId), manage maintainers, grant/revoke database access, suspend/resume, or disconnect your account. Inspect first for the current revision, request generation and grant key. Omit secret for a private entry link. Never ask users to paste credentials in chat. OAuth always requires separate personal consent.",
     requiredScopes: ["connections:manage"],
-    input: ConnectionChangeSchema,
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
-    run: (backend, auth, input) => backend.connectionsManage(auth, input),
+    input: connectionInput.superRefine((input, ctx) => {
+      const parsed = ConnectionChangeSchema.safeParse(expandConnection(input));
+      if (!parsed.success) for (const issue of parsed.error.issues) {
+        ctx.addIssue({ code: "custom", path: issue.path, message: issue.message });
+      }
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: (backend, auth, input) => backend.connectionsManage(auth, ConnectionChangeSchema.parse(expandConnection(input))),
   }),
   defineCommand({
     name: "connections_connect",

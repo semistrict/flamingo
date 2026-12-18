@@ -1,4 +1,8 @@
-import { doNames, ConnectionChangeSchema, FlamingoError, type AuthContext, type OrgOverview, type AuditSource, type ConnectionChange } from "@flamingo/protocol";
+import { oauthSettings, probeProvider, providerFor } from "../dos/shared-api.ts";
+import {
+  ConnectionChangeSchema, doNames, findProviderById, FlamingoError, matchProviderByHosts, toFlamingoError,
+  type AuthContext, type OrgOverview, type AuditSource, type ConnectionChange,
+} from "@flamingo/protocol";
 import { readBouncerSession, deriveUserId, getBouncerIssuerUrl, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
 import { assertDatabaseGrant, auditActorFromAuth, resolveAuthFromBouncerSession } from "../auth.ts";
 import { denied, personalUser, managementUser, registrationFrom, type Change, type Consumer } from "../dos/connections.ts";
@@ -72,10 +76,12 @@ export type ConnectionsDashboard = Awaited<ReturnType<typeof dashboard>>;
 export function describeRequest(c: Consumer) {
   const { auth, hosts, paths, methods } = c.api;
   if (auth.type !== "connection") denied();
+  const provider = matchProviderByHosts(hosts);
   return `<section style="border:1px solid #8885;border-radius:12px;padding:0 1rem;overflow-wrap:anywhere">
-  <p><strong>${esc(auth.name)}</strong></p>
-  <p>${esc(methods.join(", "))} on ${esc(hosts[0]!)} at these exact paths</p>
+  <p><strong>${esc(auth.name)}</strong>${provider ? " · " + esc(provider.name) : ""}</p>
+  <p>${esc(methods.join(", "))} on ${esc(hosts.join(", "))} at these paths</p>
   <ul>${paths.map((p) => `<li><code>${esc(p)}</code></li>`).join("")}</ul>
+  ${paths.some(path => path.includes("*")) ? "<p>* matches one segment. A final /* includes the parent and all descendants.</p>" : ""}
   <p>${auth.tools.length ? "MCP tools limited to " + esc(auth.tools.join(", ")) : "Allows arbitrary query parameters and request bodies for these methods."}</p>
   ${auth.scopes.length ? "<p>Requested scopes</p><code>" + esc(auth.scopes.join(" ")) + "</code>" : ""}
   </section><p>Database owners can change their pages and rules and store returned data.</p>`;
@@ -154,8 +160,49 @@ export async function manageConnection(env: Env, origin: string, auth: AuthConte
   return applyChange(env, origin, auth, uid, input, source);
 }
 
+async function testConnection(env: Env, auth: AuthContext, uid: string, name: string, revision?: string) {
+  const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
+  const plan = await org.testConnectionCredential(auth, name, revision);
+  const { registration, instance } = plan;
+  const probe = providerFor(registration)?.probe;
+  const started = Date.now();
+  const failed = (status: number, error: string) => ({ ok: false, status, latencyMs: Date.now() - started, error });
+  let credential = plan.secret;
+  let identity: string | undefined;
+  if (registration.kind === "oauth2") {
+    const settings = oauthSettings(registration);
+    const member = env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid));
+    const account = { app: name, instance, probe: true, grant: "", scopes: [] };
+    identity = (await member.accountStatus(account)).label;
+    if (!identity) return {
+      ok: true, status: 200, needsUserSignIn: true,
+      message: "OAuth app saved — connect an account from any granted site to test live calls.",
+    };
+    const client = { ...settings, apiId: name, principal: uid, binding: plan.revision, clientSecret: plan.secret };
+    try {
+      credential = await member.accountAccess(account, client);
+    } catch (err) {
+      const failure = toFlamingoError(err);
+      if (failure.code === "UPSTREAM_UNAVAILABLE") return failed(0, "The provider could not be reached.");
+      if (failure.code === "UNAUTHENTICATED" || failure.code === "API_NOT_CONNECTED") {
+        return failed(401, "Reconnect your account from a granted site.");
+      }
+      throw err;
+    }
+  }
+  const hosts = registration.hosts ?? [registration.host];
+  if (!probe || (registration.kind !== "oauth2" && !hosts.includes(new URL(probe.url).hostname))) {
+    return failed(400, "No safe test endpoint is available for this connection.");
+  }
+  const result = await probeProvider(probe, registration, credential).catch(() => null);
+  if (!result) return failed(0, "The provider could not be reached.");
+  if (!result.ok) return failed(result.status, "The provider rejected the test request.");
+  return { ok: true, status: result.status, latencyMs: Date.now() - started, ...(identity && { identity }) };
+}
+
 async function applyChange(env: Env, origin: string, auth: AuthContext, uid: string, input: ConnectionChange, source: AuditSource) {
   const { name, action, revision, secret } = input;
+  if (action === "test") return testConnection(env, auth, uid, name, revision);
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const member = env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid));
   if (action === "create" || action === "rotate") {
@@ -190,7 +237,7 @@ async function applyChange(env: Env, origin: string, auth: AuthContext, uid: str
       break;
     }
     case "revoke": change = { action, grant: input.grant! }; break;
-    case "resume": case "suspend": change = { action }; break;
+    case "delete": case "resume": case "suspend": change = { action }; break;
   }
   await org.changeConnection(auth, name, revision ?? "", change, auditActorFromAuth(auth, source));
   return { action, name, status: "applied" };
@@ -201,12 +248,25 @@ function formChange(form: FormData, uid: string) {
   if (value("uid") !== uid) denied("Reload this page with your current account.");
   const action = value("action");
   const input: Record<string, unknown> = { action, name: value("name") };
-  if (action !== "disconnect" && action !== "create") input.revision = value("revision");
+  if (value("revision")) input.revision = value("revision");
   if (action === "create" || action === "rotate") input.secret = value("secret");
   if (action === "create") {
+    // Older forms used the OAuth preset itself as the credential kind.
+    const legacy = findProviderById(value("kind"));
+    const preset = value("preset") || (legacy && value("kind"));
+    const provider = preset ? findProviderById(preset) : undefined;
+    const mode = (!legacy && value("kind")) || value("authMode") || (provider?.oauth ? "oauth2" : "header");
+    const kind = mode === "service" ? "header" : mode === "oauth" ? "oauth2" : mode;
+    const service = kind === "header" ? provider?.service : undefined;
+    const hosts = [...form.getAll("host"), ...form.getAll("hosts")]
+      .flatMap(item => String(item).split(/[\s,]+/)).filter(Boolean);
     input.registration = registrationFrom({
-      host: value("host"), kind: value("kind"), [value("kind") === "oauth2" ? "clientId" : "field"]: value("field"),
-      ...Object.fromEntries(["preset", "authorizeUrl", "tokenUrl", "userInfoUrl", "subjectField", "labelField"]
+      hosts: hosts.length ? hosts : provider?.hosts, kind, ...(preset && { preset }),
+      ...(kind === "oauth2" ? { clientId: value("clientId") || value("field") } : {
+        field: value("field") || service?.field,
+        valuePrefix: form.has("valuePrefix") ? String(form.get("valuePrefix")) : service?.valuePrefix,
+      }),
+      ...Object.fromEntries(["authorizeUrl", "tokenUrl", "userInfoUrl", "subjectField", "labelField"]
         .filter(key => value(key)).map(key => [key, value(key)])),
     });
   }
@@ -257,7 +317,8 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
     if (request.method === "POST") {
       if (request.headers.get("Origin") !== url.origin) denied("Use the Flamingo connection manager.");
       const input = formChange(await request.formData(), uid);
-      await applyChange(env, url.origin, auth, uid, input, "console");
+      const result = await applyChange(env, url.origin, auth, uid, input, "console");
+      if (input.action === "test") return Response.json(result, { headers });
       return json ? Response.json({ ok: true }, { headers }) : Response.redirect(settings.href, 303);
     }
     if (request.method !== "GET") denied();

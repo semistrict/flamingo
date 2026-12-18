@@ -66,6 +66,9 @@ import {
   type MemberContext,
   type OperationCounts,
   type OrderByClause,
+  matchApiPath,
+  matchProviderByHosts,
+  type ProviderId,
   type PageApiStatus,
   type PageLogInput,
   type LogsQueryInput,
@@ -5427,14 +5430,15 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   /** APIs this caller may invoke, with whether each OAuth API is connected for them. */
-  async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
+  async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl"> & { provider?: ProviderId }>> {
     this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const rules = this.rules();
     const allowed = this.pageApis.listSync()
       .filter((a) => rules.authorize({ method: "invoke", path: a.path, auth: hydrated, resource: a.record }).allowed);
     return Promise.all(allowed.map(async (a) => {
-      const status = this.pageApis.status(a, hydrated);
+      const provider = matchProviderByHosts(a.api.hosts)?.id;
+      const status = { ...this.pageApis.status(a, hydrated), ...(provider && { provider }) };
       if (a.api.auth.type !== "connection") return status;
       try {
         const api = await sharedApi(this.env, hydrated, this.consumer(a));
@@ -5498,7 +5502,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         `Outside API '${installed.id}' does not allow ${input.method} requests (allowed: ${installed.api.methods.join(", ")}).`,
       );
     }
-    if (!installed.api.paths.some((prefix) => installed.api.auth.type === "connection" ? input.path === prefix : input.path.startsWith(prefix))) {
+    if (!installed.api.paths.some((prefix) => installed.api.auth.type === "connection" ? matchApiPath(prefix, input.path) : input.path.startsWith(prefix))) {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
         `Outside API '${installed.id}' does not allow path '${input.path}' (allowed prefixes: ${installed.api.paths.join(", ")}).`,

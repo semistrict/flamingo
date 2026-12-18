@@ -264,6 +264,7 @@ export interface FlamingoBackend {
   ): Promise<unknown>;
   usageReport(auth: AuthContext, input: { databaseId?: string }): Promise<UsageReport>;
   orgConnections(auth: AuthContext): Promise<{ url: string }>;
+  connectionsCatalog(auth: AuthContext): Promise<unknown>;
   connectionsInspect(auth: AuthContext, section: "overview" | "members"): Promise<unknown>;
   connectionsManage(auth: AuthContext, input: ConnectionChange): Promise<unknown>;
   connectionsConnect(auth: AuthContext, input: { databaseId: string; api: string }): Promise<{ url: string }>;

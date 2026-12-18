@@ -7,6 +7,8 @@ import {
   FlamingoError,
   MAX_PROXY_ASSET_BYTES,
   MAX_QUERY_LIMIT,
+  PROVIDER_CATALOG,
+  type ProviderId,
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
   parseBindingDefinition,
@@ -48,6 +50,13 @@ import { buildSyncCommands, mintSyncToken, resolveSyncEndpoint } from "./sync/to
 
 const MAX_API_FETCH_BODY_BYTES = 64 * 1024;
 
+const providerCategories: Record<ProviderId, string> = {
+  github: "Development", "google-workspace": "Productivity", notion: "Productivity",
+  slack: "Communication", linear: "Project management", stripe: "Payments",
+  discord: "Communication", jira: "Project management", figma: "Design",
+  openai: "AI", anthropic: "AI", custom: "Custom",
+};
+
 /**
  * Flamingo's commands (`@flamingo/commands`) run against this Worker's Durable Objects.
  * `source` is the entrypoint the audit log records for each change.
@@ -74,6 +83,14 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     orgConnections: async (auth) => ({
       url: managerUrl(origin, auth).href, callbackUrl: new URL(API_OAUTH_CALLBACK_PATH, origin).href,
       management: auth.scopes.includes("connections:manage") ? "connections_inspect" : "Sign in with flamingo login --connections or request connections:manage.",
+    }),
+    connectionsCatalog: async () => ({
+      providers: PROVIDER_CATALOG.map(({ id, name, hosts, oauth, service, bundles, setup }) => ({
+        id, name, category: providerCategories[id], hosts, bundles, docsUrls: setup,
+        authModes: id === "custom" ? ["oauth2", "header", "query"] : [
+          ...(oauth ? ["oauth2"] : []), ...(service ? ["service"] : []),
+        ],
+      })),
     }),
     connectionsInspect: (auth, section) => inspectConnections(env, origin, auth, section),
     connectionsManage: (auth, input) => manageConnection(env, origin, auth, input, source),
@@ -471,6 +488,10 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
         ...(unsetSecrets.length > 0
           ? { next: `Call apis_manage({ action: 'request_secret', ... }) for each unset secret field (path '${record.path}').` }
           : {}),
+        ...(auth2.type === "connection" ? {
+          settingsUrl: `${origin}/settings?tab=connections`,
+          next: `Ask a maintainer to review and grant '${auth2.name}' at ${origin}/settings?tab=connections.`,
+        } : {}),
         ...(auth2.type === "oauth2" ? { callbackUrl: `${origin}${API_OAUTH_CALLBACK_PATH}` } : {}),
       };
     },

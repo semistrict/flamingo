@@ -1,7 +1,7 @@
 import type { ConnectionsDashboard } from "../src/sites/connections.ts";
 import { SELF } from "cloudflare:test";
 import { expect, it } from "vitest";
-import { doNames, type AuthContext } from "@flamingo/protocol";
+import { doNames, expandPresetBundles, findProviderById, type AuthContext } from "@flamingo/protocol";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { env } from "./env.ts";
 
@@ -145,7 +145,7 @@ it.each(["google", "custom"])("reuses %s OAuth only after separate consent and p
         return Response.json({ access_token: "test-access", refresh_token: "test-refresh", expires_in: 3600 });
       }
       if (custom && req.url === settings.userInfoUrl) return Response.json({ account: "123", username: "custom-user" });
-      if (req.url === "https://openidconnect.googleapis.com/v1/userinfo") return Response.json({ sub: "account1", email: "alice@example.org" });
+      if (req.url === "https://www.googleapis.com/oauth2/v3/userinfo") return Response.json({ sub: "account1", email: "alice@example.org" });
       if (req.url === "https://" + host + "/mcp/v1") {
         expect(req.headers.get("Authorization")).toBe("Bearer test-access");
         calls++;
@@ -304,5 +304,252 @@ it("manages connections through scoped user MCP calls without delegating persona
     await change("maintainers", { members: [owner.uid, other.uid] });
     await change("revoke", { grant: (await snapshot()).grants[0]!.grant_key });
     expect((await inspect()).requests).toHaveLength(1);
+  } finally { restore(); }
+});
+
+it("discovers and installs GitHub through MCP, probes only as maintainer, and deletes grants with the key", async () => {
+  fakeBouncer.reset();
+  const restore = fakeBouncer.install();
+  try {
+    const owner = await signIn("github-owner");
+    const other = await signIn("github-other");
+    const token = fakeBouncer.signAccessToken({
+      client_id: "flamingo-cli", jti: "github", sub: "github-owner", org_id: "org_connections",
+      roles: ["member"], scope: "org:read connections:manage db:manage data:read data:write",
+    });
+    const { db, api, grant } = await owner.createDatabase("Projects");
+    const databaseId = api.split("/").at(-2)!;
+    const manage = (action: string, fields: object = {}) =>
+      connectionTool(token, "connections_manage", { name: "repos", action, ...fields });
+    const { providers } = await connectionTool(token, "connections_catalog");
+    expect(providers).toContainEqual(expect.objectContaining({
+      id: "github", hosts: ["api.github.com"], authModes: expect.arrayContaining(["service", "oauth2"]),
+      bundles: expect.arrayContaining([expect.objectContaining({ id: "repos-read" })]),
+    }));
+    const create = () => manage("create", { preset: "github", authMode: "service", secret: "private-pat" });
+    expect(await create()).toMatchObject({ status: "applied" });
+    const installed = await connectionTool(token, "apis_manage", {
+      action: "install", databaseId, id: "projects", preset: "github", authMode: "service",
+      connectionName: "repos", bundles: ["repos-read"],
+    });
+    expect(installed).toMatchObject({
+      settingsUrl: APP_ORIGIN + "/settings?tab=connections", next: expect.stringContaining("/settings?tab=connections"),
+      api: { hosts: ["api.github.com"], paths: expect.arrayContaining(["/repos/*/*"]), auth: { name: "repos", scopes: [] } },
+    });
+    await grant("repos", "projects");
+    const revision = (await owner.dashboard()).connections[0]!.revision;
+    const calls: Request[] = [];
+    const fallback = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).host !== "api.github.com") return fallback(input, init);
+      calls.push(request);
+      if (calls.length === 2) return Response.json({ error: "private-pat" }, { status: 401 });
+      return Response.json({ login: "owner" }, { headers: { Link: "next", "X-RateLimit-Remaining": "10", "X-Private": "hidden" } });
+    }) as typeof fetch;
+    expect((await other.manage({ action: "test", name: "repos" })).status).toBe(403);
+    expect((await other.manage({ action: "delete", name: "repos", revision })).status).toBe(403);
+    expect(await manage("test")).toMatchObject({ ok: true, status: 200, latencyMs: expect.any(Number) });
+    const failure = await (await owner.manage({ action: "test", name: "repos" })).json();
+    expect(failure).toMatchObject({ ok: false, status: 401 });
+    expect(JSON.stringify(failure)).not.toContain("private-pat");
+    expect(calls[0]!.url).toBe("https://api.github.com/user");
+    expect(calls[0]!.redirect).toBe("manual");
+    const response = await SELF.fetch(api + "/proxy/api.github.com/repos/acme/app", {
+      headers: { ...owner.headers, "X-Private": "filtered" },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Link")).toBe("next");
+    expect(response.headers.get("X-RateLimit-Remaining")).toBe("10");
+    expect(response.headers.has("X-Private")).toBe(false);
+    expect(calls).toHaveLength(3);
+    for (const call of calls) {
+      expect(call.headers.get("Authorization")).toBe("Bearer private-pat");
+      expect(call.headers.get("User-Agent")).toBe("Flamingo");
+      expect(call.headers.get("Accept")).toBe("application/vnd.github+json");
+      expect(call.headers.has("X-Private")).toBe(false);
+    }
+    const plan = (path: string) => db.planApiCall({ ...owner.auth, personalSession: true }, { host: "api.github.com", path, method: "GET" });
+    for (const path of ["/repos/acme/../admin", "/repos/acme/%2Fadmin", "/repos//admin", "/repos/acme/%252e", "/user"]) {
+      await expect(Promise.resolve(plan(path))).rejects.toThrow("FORBIDDEN_SCOPE");
+    }
+    expect(await manage("delete", { revision })).toMatchObject({ status: "applied" });
+    expect((await owner.dashboard()).connections).toEqual([]);
+    expect(await create()).toMatchObject({ status: "applied" });
+    expect((await owner.dashboard()).connections[0]!.grants).toEqual([]);
+    await expect(Promise.resolve(plan("/repos/acme/app"))).rejects.toThrow("FORBIDDEN_SCOPE");
+  } finally { restore(); }
+});
+
+async function authorizeAccount(url: string, headers: Awaited<ReturnType<typeof signIn>>["headers"]) {
+  const form = await (await SELF.fetch(url, { headers })).text();
+  const ticket = /name="ticket" value="([^"]+)"/.exec(form)?.[1];
+  expect(ticket, form).toBeTruthy();
+  const start = await SELF.fetch(url, { method: "POST", headers, body: new URLSearchParams({ ticket: ticket!, decision: "authorize" }) });
+  const html = await start.text();
+  const authorize = new URL(JSON.parse(/location\.replace\((".*?")\);/.exec(html)![1]!));
+  const callback = await SELF.fetch(APP_ORIGIN + "/oauth/apis/callback?code=test&state=" + authorize.searchParams.get("state"), {
+    headers: { Cookie: headers.Cookie + "; " + start.headers.get("Set-Cookie")!.split(";")[0] },
+  });
+  expect(callback.status, await callback.text()).toBe(200);
+  return authorize.searchParams;
+}
+
+it.each([
+  {
+    preset: "notion", bundles: ["pages-read"], label: "Workspace",
+    token: { owner: { user: { id: "viewer" } }, workspace_name: "Workspace", scope: "irrelevant" },
+    profile: {}, pkce: false,
+  },
+  {
+    preset: "github", bundles: ["profile"], label: "developer",
+    token: { scope: "user,repo" }, profile: { id: 123, login: "developer" }, pkce: true,
+  },
+  {
+    preset: "linear", bundles: ["read"], label: "linear@example.org",
+    token: { scope: "  " }, profile: { data: { viewer: { id: "account", email: "linear@example.org" } } }, pkce: true,
+  },
+  {
+    preset: "slack", bundles: ["channels-read"], label: "someone",
+    token: { access_token: "bot", authed_user: { access_token: "personal", scope: "channels:read" } },
+    profile: { ok: true, user_id: "U123", user: "someone" }, pkce: false,
+  },
+  {
+    preset: "figma", bundles: ["files-read"], label: "design@example.org",
+    token: { refresh_token: "once", expires_in: 10 }, profile: { id: "design", email: "design@example.org" }, pkce: true,
+  },
+  {
+    preset: "google-workspace", bundles: ["calendar-read", "gmail-read"], label: "mail@example.org",
+    token: {}, profile: { sub: "id", email: "mail@example.org" }, pkce: true,
+  },
+])("connects and tests $preset with provider-specific OAuth and identity", async ({ preset, bundles, label, token, profile, pkce }) => {
+  fakeBouncer.reset();
+  const restore = fakeBouncer.install();
+  try {
+    const owner = await signIn("provider-owner");
+    const { db, api, grant } = await owner.createDatabase("Shared");
+    const provider = findProviderById(preset)!;
+    const create = () => owner.manage({ action: "create", name: preset, kind: "oauth2", preset, field: "client", secret: "secret" });
+    const test = async () => (await owner.manage({ action: "test", name: preset })).json();
+    expect((await create()).status).toBe(303);
+    expect(await test()).toMatchObject({ ok: true, status: 200, needsUserSignIn: true });
+    const declaration = expandPresetBundles(preset, bundles);
+    if (preset === "github") declaration.auth.scopes.push("public_repo");
+    if (preset === "notion") declaration.auth.scopes.push("pages");
+    await db.createRecord(owner.auth, "flamingo:apis", declaration, { id: "outside" });
+    await grant(preset, "outside");
+    type SentRequest = Pick<Request, "headers" | "method" | "redirect"> & { text: string };
+    const exchanges: SentRequest[] = [];
+    const probes: SentRequest[] = [];
+    const refreshes: SentRequest[] = [];
+    const fallback = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const capture = async (): Promise<SentRequest> => ({
+        headers: request.headers, method: request.method, redirect: request.redirect, text: await request.text(),
+      });
+      if (request.url === provider.oauth!.tokenUrl) {
+        exchanges.push(await capture());
+        return Response.json({ access_token: "personal", ...token });
+      }
+      if (request.url === "https://api.figma.com/v1/oauth/refresh") {
+        refreshes.push(await capture());
+        return Response.json({ access_token: "refreshed", expires_in: 3600, scope: "" });
+      }
+      if (request.url === provider.probe!.url) {
+        probes.push(await capture());
+        return Response.json(profile);
+      }
+      return fallback(input, init);
+    }) as typeof fetch;
+    const params = await authorizeAccount(api + "/outside/connect", owner.headers);
+    expect(params.has("code_challenge")).toBe(pkce);
+    expect(params.has("code_challenge_method")).toBe(pkce);
+    expect(exchanges).toHaveLength(1);
+    const exchange = exchanges[0]!;
+    expect(exchange.redirect).toBe("manual");
+    if (preset === "notion") {
+      expect(exchange.headers.get("Authorization")).toBe("Basic " + btoa("client:secret"));
+      expect(exchange.headers.get("Content-Type")).toBe("application/json");
+      expect(JSON.parse(exchange.text)).toEqual({ grant_type: "authorization_code", code: "test", redirect_uri: APP_ORIGIN + "/oauth/apis/callback" });
+      expect(params.has("scope")).toBe(false);
+      expect(probes).toHaveLength(0);
+    } else {
+      const fields = new URLSearchParams(exchange.text);
+      if (preset === "figma") {
+        expect(exchange.headers.get("Authorization")).toBe("Basic " + btoa("client:secret"));
+        expect(fields.has("client_secret")).toBe(false);
+      } else expect(fields.get("client_secret")).toBe("secret");
+      expect(fields.has("code_verifier")).toBe(pkce);
+      expect(probes).toHaveLength(1);
+    }
+    if (preset === "slack") expect(params.get("user_scope")).toBe("channels:read");
+    if (preset === "linear") expect(JSON.parse(probes[0]!.text)).toEqual({ query: "{ viewer { id email name } }" });
+    expect((await owner.dashboard()).accounts).toEqual([{ app: preset, label }]);
+    expect(await test()).toMatchObject({ ok: true, status: 200, identity: label, latencyMs: expect.any(Number) });
+    if (preset === "figma") {
+      expect(refreshes).toHaveLength(1);
+      expect(refreshes[0]!.headers.get("Authorization")).toBe("Basic " + btoa("client:secret"));
+      expect(new URLSearchParams(refreshes[0]!.text).get("refresh_token")).toBe("once");
+      expect(probes.at(-1)!.headers.get("Authorization")).toBe("Bearer refreshed");
+    }
+    for (const probe of probes) {
+      expect(probe.method).toBe(provider.probe!.method);
+      expect(probe.redirect).toBe("manual");
+      if (probe === probes[0] || preset !== "figma") expect(probe.headers.get("Authorization")).toBe("Bearer personal");
+      if (preset === "notion") expect(probe.headers.get("Notion-Version")).toBe("2022-06-28");
+    }
+    const auth = { ...owner.auth, personalSession: true };
+    expect(await db.listPageApis(auth)).toMatchObject([{ connected: true, provider: preset }]);
+    if (preset === "google-workspace") {
+      for (const [host, path] of [["www.googleapis.com", "/calendar/v3/calendars"], ["gmail.googleapis.com", "/gmail/v1/users/me/messages"]] as const) {
+        expect((await db.planApiCall(auth, { host, path, method: "GET" })).headers.Authorization).toBe("Bearer personal");
+      }
+      expect(exchanges).toHaveLength(1);
+    }
+    const revision = (await owner.dashboard()).connections[0]!.revision;
+    expect((await owner.manage({ action: "delete", name: preset, revision })).status).toBe(303);
+    expect((await create()).status).toBe(303);
+    expect(await test()).toMatchObject({ needsUserSignIn: true });
+  } finally { restore(); }
+});
+
+it.each([
+  { preset: "stripe", bundle: "checkout-write", path: "/v1/checkout/sessions", field: "Authorization", value: "Bearer key",
+    allowed: { "Idempotency-Key": "unique", "Stripe-Version": "v1" } },
+  { preset: "anthropic", bundle: "messages", path: "/v1/messages", field: "x-api-key", value: "key",
+    allowed: { "anthropic-beta": "feature" } },
+])("forwards only approved $preset headers and refuses probe redirects", async ({ preset, bundle, path, field, value, allowed }) => {
+  fakeBouncer.reset();
+  const restore = fakeBouncer.install();
+  try {
+    const owner = await signIn("service-owner");
+    const { api, db, grant } = await owner.createDatabase("Service");
+    const created = await owner.manage({ action: "create", name: preset, preset, kind: "header", secret: value });
+    expect(created.status).toBe(303);
+    const spec = expandPresetBundles(preset, [bundle], { kind: "header" });
+    await db.createRecord(owner.auth, "flamingo:apis", spec, { id: "service" });
+    await grant(preset, "service");
+    const calls: Request[] = [];
+    const fallback = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).hostname !== spec.hosts[0]) return fallback(input, init);
+      calls.push(request);
+      return calls.length === 1 ? Response.redirect("https://example.com/", 302) : Response.json({});
+    }) as typeof fetch;
+    const probe = await owner.manage({ action: "test", name: preset });
+    expect(await probe.json()).toMatchObject({ ok: false, status: 302 });
+    const response = await SELF.fetch(api + "/proxy/" + spec.hosts[0] + path, {
+      method: "POST", headers: { ...owner.headers, ...Object.fromEntries(Object.entries(allowed)), "X-Private": "secret", "X-HTTP-Method-Override": "DELETE" },
+    });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(2);
+    const headers = calls[1]!.headers;
+    expect(headers.get(field)).toBe(value);
+    expect(headers.has("X-Private")).toBe(false);
+    expect(headers.has("X-HTTP-Method-Override")).toBe(false);
+    if (preset === "anthropic") expect(headers.get("anthropic-version")).toBe("2023-06-01");
+    for (const [name, expected] of Object.entries(allowed)) expect(headers.get(name)).toBe(expected);
   } finally { restore(); }
 });

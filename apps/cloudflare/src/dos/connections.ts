@@ -32,7 +32,7 @@ export function registrationFrom(input: unknown): Registration {
   }
   const result = ConnectionRegistrationSchema.safeParse(input);
   if (!result.success) throw new FlamingoError("INVALID_QUERY", result.error.issues[0]!.message);
-  return result.data;
+  return { ...result.data, hosts: result.data.hosts ?? [result.data.host] };
 }
 
 export interface Consumer {
@@ -54,7 +54,7 @@ export type Change =
   | { action: "maintainers"; members: string[] }
   | { action: "grant"; consumer: Consumer; automated: boolean }
   | { action: "revoke"; grant: string }
-  | { action: "suspend" | "resume" };
+  | { action: "suspend" | "resume" | "delete" };
 
 export function denied(message = "This connection needs a current grant from its maintainer."): never {
   throw new FlamingoError("FORBIDDEN_SCOPE", message);
@@ -83,7 +83,8 @@ export function isOAuth(reg: Registration) {
 
 export function checkConsumer(name: string, registration: Registration, consumer: Consumer) {
   const { hosts, auth, methods } = consumer.api;
-  if (hosts.length !== 1 || hosts[0] !== registration.host || auth.type !== "connection" || auth.name !== name) denied();
+  const allowed = registration.hosts ?? [registration.host];
+  if (!hosts.length || !hosts.every(host => allowed.includes(host)) || auth.type !== "connection" || auth.name !== name) denied();
   if (!isOAuth(registration) && auth.scopes.length) denied("Only OAuth connections accept scopes.");
   if (auth.tools.length && (methods.length !== 1 || methods[0] !== "POST")) denied("MCP tools require POST only.");
 }
@@ -96,11 +97,15 @@ export class ConnectionStore {
       "SELECT * FROM _connections WHERE name = ?", name,
     ).toArray()[0];
     if (!row) return null;
+    // Legacy rows stored the registration directly. New instances fence off personal
+    // accounts from earlier connections that used the same name.
+    const stored = JSON.parse(row.registration);
+    const instance: string | undefined = stored.instance;
     const connection: Connection = {
-      name, registration: registrationFrom(JSON.parse(row.registration)), maintainers: JSON.parse(row.maintainers),
+      name, registration: registrationFrom(stored.registration ?? stored), maintainers: JSON.parse(row.maintainers),
       suspended: !!row.suspended, revision: row.revision,
     };
-    return { connection, sealed: JSON.parse(row.credential) as SealedValue };
+    return { connection, instance, sealed: JSON.parse(row.credential) as SealedValue };
   }
 
   list(auth: AuthContext) {
@@ -141,13 +146,17 @@ export class ConnectionStore {
         if (!ConnectionNameSchema.safeParse(name).success) throw new FlamingoError("INVALID_QUERY", "Invalid connection name.");
         const registration = registrationFrom(change.registration);
         if (current) denied("Choose another connection name.");
-        sql.exec("INSERT INTO _connections VALUES (?, ?, ?, ?, 0, ?)", name, JSON.stringify(registration),
+        sql.exec("INSERT INTO _connections VALUES (?, ?, ?, ?, 0, ?)", name, JSON.stringify({ registration, instance: next }),
           JSON.stringify([uid]), JSON.stringify(sealed), next);
       } else {
         if (!current || current.revision !== revision) denied("Connection changed. Reload the manager.");
         const adminSuspend = change.action === "suspend" && auth.member?.roles.includes("admin");
         if (!adminSuspend && !current.maintainers.includes(uid)) denied("Only a named maintainer may do that.");
         switch (change.action) {
+          case "delete":
+            sql.exec("DELETE FROM _connection_grants WHERE name = ?", name);
+            sql.exec("DELETE FROM _connections WHERE name = ?", name);
+            return audit();
           case "rotate":
             sql.exec("UPDATE _connections SET credential = ? WHERE name = ?", JSON.stringify(sealed), name);
             break;
@@ -188,7 +197,7 @@ export class ConnectionStore {
     if (!grant || grant.policy !== JSON.stringify(consumer.api)) return null;
     const current = this.read(grant.name);
     if (!current || current.connection.suspended) return null;
-    return { grant, connection: current.connection };
+    return { grant, connection: current.connection, instance: current.instance };
   }
 
   canConnect(consumer: Consumer) {
@@ -206,7 +215,19 @@ export class ConnectionStore {
       if (!auth.personalSession) return null;
       personalUser(auth);
     }
-    return { registration, name, revision, key: grant.grant_key, maintainers: connection.maintainers };
+    return { registration, name, revision, instance: match.instance, key: grant.grant_key, maintainers: connection.maintainers };
+  }
+
+  async testCredential(auth: AuthContext, name: string, revision?: string) {
+    const uid = managementUser(auth);
+    const current = this.read(name);
+    if (!current?.connection.maintainers.includes(uid)) denied("Only a named maintainer may test this connection.");
+    const { connection, sealed, instance } = current;
+    if (connection.suspended) denied("Resume this connection before testing it.");
+    if (revision && revision !== connection.revision) denied("Connection changed. Reload the manager.");
+    const secret = await this.keys.open("secrets", "connection/" + name, sealed);
+    if (this.read(name)?.connection.revision !== connection.revision) denied();
+    return { registration: connection.registration, revision: connection.revision, instance, secret };
   }
 
   async credential(consumer: Consumer, auth: AuthContext, key: string, revision: string) {
