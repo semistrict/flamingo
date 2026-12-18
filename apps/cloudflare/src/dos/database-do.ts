@@ -42,20 +42,16 @@ import {
   type AuthContext,
   type BatchOperation,
   type CheckpointRecord,
-  type CompositeIndexSpec,
   type CreateSessionInput,
   type ActiveRulesBundle,
   type DatabaseAgentInfo,
   type DatabaseRulesBundle,
   type DatabaseSummary,
-  type DbRefMarker,
   type EditRecordAssetInput,
   type EditRecordAssetResult,
-  type FullTextFieldsSpec,
   type IdentityValue,
   type InboxDetailValue,
   type InboxEventKind,
-  type IndexedFieldsSpec,
   type InstalledExtensionRecord,
   type OperationCounts,
   matchApiPath,
@@ -74,7 +70,6 @@ import {
   type StoredObjectRef,
   type PresenceViewer,
   type PageThemeMode,
-  type ProjectSeedDocument,
   type QueryRequest,
   type BindingDefinition,
   type QueryResponse,
@@ -85,7 +80,6 @@ import {
   type RecordsWatchResponse,
   type RulesApplyResult,
   type RulesPlanResult,
-  type DatabaseCopyKind,
   type DatabaseCopyManifest,
   type DatabaseCopyOrigin,
   type DatabaseCopyPage,
@@ -97,7 +91,6 @@ import {
   stripSandboxUrls,
   type UsageEvent,
   type UsageMetric,
-  type VectorFieldsSpec,
 } from "@flamingo/protocol";
 import {
   applyAtomicPatch,
@@ -110,7 +103,6 @@ import {
   getAtFieldPath,
   planSecretWrites,
   setAtFieldPath,
-  mapDbRefs,
   compileExtensionRules,
   DatabaseRules,
   type CompiledRules,
@@ -161,7 +153,7 @@ import { DatabaseQuery, queryScopeOf } from "./database-query.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 import { WorkerLoaderCodeRuntime } from "../code/worker-loader-runtime.ts";
-import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
+import { DatabaseCopyStore, type StarterImportPayload } from "./database-copy.ts";
 import { PageViews, VIEW_SQL } from "./page-views.ts";
 import {
   DatabaseLiveQuery,
@@ -252,11 +244,6 @@ interface DbMeta {
   quotaHardLimit: boolean;
   quotaResetsAt: string;
   rulesVersion: number;
-}
-
-/** The `import_token` value of a database whose copy was cancelled (closed for good). */
-function cancelledImport(token: string): string {
-  return `cancelled:${token}`;
 }
 
 /** A query's authorized page, before asset expansion. */
@@ -391,30 +378,7 @@ const USAGE_FLUSH_BATCH = 500;
 const UNLOGGED_METHODS = new Set(["queryLogs", "watchLogs", "recordPageLogs", "recordApiFailure"]);
 /** Methods serving outside API calls (`flamingo:apis`): their failures are logged as `api`. */
 const API_METHODS = new Set(["planApiCall", "apiOAuthStart", "apiOAuthClient", "storeApiConnection", "disconnectApi"]);
-export type { RollbackResult };
-
-/** Everything a built-in starter materializes into a fresh DatabaseDO under an `importToken`. */
-export interface StarterImportPayload {
-  rules: {
-    rules: string;
-    indexes: CompositeIndexSpec[];
-    indexedFields: IndexedFieldsSpec[];
-    fullTextFields: FullTextFieldsSpec[];
-    vectorFields: VectorFieldsSpec[];
-  };
-  seed: ProjectSeedDocument[];
-  apis: Array<{ id: string; api: PageApi }>;
-  bindings: Array<{ name: string; description: string; source: string }>;
-  pages: Array<{
-    route: string;
-    contentType: string;
-    body: string;
-    spaFallback?: boolean;
-    hideChrome?: boolean;
-    theme?: PageThemeMode;
-    cacheControl?: string;
-  }>;
-}
+export type { RollbackResult, StarterImportPayload };
 
 /** The kinds of scheduled task (what each does: `DatabaseDO.TASK_KINDS`). */
 type TaskKind = "role_sync" | "usage_flush" | "idempotency_gc" | "asset_gc" | "reindex";
@@ -469,8 +433,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly apiRefreshes = new Map<string, Promise<ApiCallPlan | null>>();
   private readonly pageApis: PageApiStore;
   private readonly lastActivityReportAt = new Map<string, number>();
-  /** Callers running a copy into this database, with the copy's token. */
-  private readonly importers = new WeakMap<AuthContext, string>();
+  private readonly copyStore: DatabaseCopyStore;
   private readonly views: PageViews;
   private readonly liveQuery: DatabaseLiveQuery;
   private readonly sessions: DatabaseSessionsStore;
@@ -641,6 +604,30 @@ export class DatabaseDO extends FlamingoDurableObject {
           .resetDatabaseSiteInfo(dbMeta.databaseId)
           .catch(() => {}),
       emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
+    });
+    this.copyStore = new DatabaseCopyStore({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      meta,
+      records: this.records,
+      assetsStore: this.assetsStore,
+      audit: this.audit,
+      getMetaOrThrow: () => this.getMetaOrThrow(),
+      assertOrg: (auth) => this.assertOrg(auth),
+      assertOwner: (auth, action) => this.assertOwner(auth, action),
+      actorFromAuth: (auth) => this.actorFromAuth(auth),
+      loadRulesBundleSync: () => JSON.parse(serializeRulesBundle(this.loadRulesSync().bundle)) as DatabaseRulesBundle,
+      listInstalledExtensionsSync: () => this.listInstalledExtensionsInternal(),
+      installRulesBundle: (auth, bundle) => this.installRules(auth, this.prepareRulesOrThrow(bundle)),
+      rulesApply: (auth, bundle) => this.rulesApply(auth, bundle),
+      installExtension: (auth, record) => this.installExtension(auth, record),
+      openCopySource: (orgId, databaseId) => {
+        const source = this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
+        return { exportCopyPage: (cursor) => source.exportCopyPage(cursor) };
+      },
+      createRecord: (auth, rawCollection, rawData, opts) => this.createRecord(auth, rawCollection, rawData, opts),
+      batch: (auth, operations) => this.batch(auth, operations),
+      syncSiteSummaryToOrg: (dbMeta) => this.syncSiteSummaryToOrg(dbMeta),
     });
     this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, () =>
       this.records
@@ -831,12 +818,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * written now could be lost if the copy fails and the database is removed again.
    */
   private assertNotImportingSync(auth: AuthContext | null): void {
-    const token = this.getMetaValue("import_token");
-    if (token && (auth === null || this.importers.get(auth) !== token)) {
-      throw new FlamingoError("VERSION_CONFLICT", "This database is still being filled with a copy.", {
-        hint: "Wait a moment and retry: it opens as soon as the copy is complete.",
-      });
-    }
+    this.copyStore.assertNotImportingSync(auth);
   }
 
   /**
@@ -844,11 +826,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * recorded it), `cancelled`, or `unknown` (no record of it here).
    */
   async importState(token: string): Promise<"pending" | "completed" | "cancelled" | "unknown"> {
-    const current = this.getMetaValue("import_token");
-    if (current === token) return "pending";
-    if (current === cancelledImport(token)) return "cancelled";
-    if (this.getMetaValue("import_completed") === token) return "completed";
-    return "unknown";
+    return this.copyStore.importState(token);
   }
 
   /**
@@ -858,11 +836,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * belongs to another copy.
    */
   async cancelImport(token: string): Promise<boolean> {
-    const current = this.getMetaValue("import_token");
-    if (current === cancelledImport(token)) return true;
-    if (current !== token) return false;
-    this.setMetaValue("import_token", cancelledImport(token));
-    return true;
+    return this.copyStore.cancelImport(token);
   }
 
   /**
@@ -1730,10 +1704,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /** Manifest for copying this database as a template (the Worker checks template visibility). */
   async exportTemplateManifest(): Promise<DatabaseCopyManifest> {
-    const meta = this.getMetaOrThrow();
-    this.assertNotImportingSync(null);
-    assertTemplateCopyable(this.records, meta.databaseId);
-    return this.copyManifestSync(meta, "template");
+    return this.copyStore.exportTemplateManifest();
   }
 
   /**
@@ -1744,36 +1715,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     auth: AuthContext,
     clone: { databaseId: string; name: string },
   ): Promise<DatabaseCopyManifest> {
-    const meta = this.assertOrg(auth);
-    const hydrated = this.assertOwner(auth, "clone this database");
-    this.audit.recordSync({
-      action: "database.clone",
-      resourceType: "database",
-      resourceId: meta.databaseId,
-      resourceName: meta.name,
-      actor: this.actorFromAuth(hydrated),
-      details: { cloneId: clone.databaseId, cloneName: clone.name },
-    });
-    return this.copyManifestSync(meta, "clone");
-  }
-
-  private copyManifestSync(meta: DbMeta, kind: DatabaseCopyKind): DatabaseCopyManifest {
-    const records = this.records.countSync();
-    const { bundle } = this.loadRulesSync();
-    return {
-      kind,
-      sourceOrgId: meta.orgId,
-      sourceDatabaseId: meta.databaseId,
-      bundle: JSON.parse(serializeRulesBundle(bundle)) as DatabaseRulesBundle,
-      extensions: kind === "clone" ? this.listInstalledExtensionsInternal() : [],
-      records,
-    };
+    return this.copyStore.exportCloneManifest(auth, clone);
   }
 
   /** The page after `cursor` of this database's documents, read by a copy being filled from it. */
   async exportCopyPage(cursor: string | null): Promise<DatabaseCopyPage> {
-    this.getMetaOrThrow();
-    return readCopyPage(this.records, this.assetsStore.copySource(), cursor);
+    return this.copyStore.exportCopyPage(cursor);
   }
 
   /**
@@ -1788,66 +1735,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     manifest: DatabaseCopyManifest,
     importToken: string,
   ): Promise<DatabaseCopyResult> {
-    if (this.getMetaValue("import_token") !== importToken) {
-      throw new FlamingoError("VERSION_CONFLICT", "This database is not waiting for this copy.");
-    }
-    // This caller (this exact object) is the copy the database is waiting for.
-    this.importers.set(auth, importToken);
-    try {
-      const result = await this.copyFrom(auth, manifest);
-      // Open the database, recording the completion, unless the copy was cancelled meanwhile.
-      this.ctx.storage.transactionSync(() => {
-        if (this.getMetaValue("import_token") !== importToken) {
-          throw new FlamingoError("VERSION_CONFLICT", "This copy was cancelled.");
-        }
-        this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'import_token'");
-        this.setMetaValue("import_completed", importToken);
-      });
-      return result;
-    } finally {
-      this.importers.delete(auth);
-    }
-  }
-
-  private async copyFrom(auth: AuthContext, manifest: DatabaseCopyManifest): Promise<DatabaseCopyResult> {
-    const meta = this.assertOrg(auth);
-    this.assertOwner(auth, "fill this database with a copy");
-    if (this.records.countSync() > 0) {
-      throw new FlamingoError("INVALID_QUERY", "Only an empty database can be filled with a copy.");
-    }
-    await this.installRules(auth, this.prepareRulesOrThrow(manifest.bundle));
-    for (const extension of manifest.extensions) {
-      await this.installExtension(auth, extension);
-    }
-
-    const source = this.env.DATABASE_DO.getByName(doNames.database(manifest.sourceOrgId, manifest.sourceDatabaseId));
-    // References to the source itself now mean this copy (re-enriched on write).
-    const toThisCopy = (ref: DbRefMarker): DbRefMarker =>
-      ref.$dbRef === manifest.sourceDatabaseId ? { $dbRef: meta.databaseId, ...(ref.path ? { path: ref.path } : {}) } : ref;
-    const copiedAssets = new Set<string>();
-    const result: DatabaseCopyResult = { records: 0, assets: 0, extensions: manifest.extensions.length, clearedIdentities: 0 };
-    let cursor: string | null = null;
-    do {
-      const page: DatabaseCopyPage = await source.exportCopyPage(cursor);
-      for (const asset of page.assets) {
-        if (copiedAssets.has(asset.id)) continue;
-        await this.assetsStore.copyAsset(asset);
-        copiedAssets.add(asset.id);
-      }
-      for (const record of page.records) {
-        await this.createRecord(auth, record.collection, mapDbRefs(record.data, toThisCopy), {
-          id: record.id,
-          _copy: true,
-          _deferSiteSync: true,
-        });
-      }
-      result.records += page.records.length;
-      result.clearedIdentities += page.clearedIdentities;
-      cursor = page.nextCursor;
-    } while (cursor !== null);
-    result.assets = copiedAssets.size;
-    await this.syncSiteSummaryToOrg(meta);
-    return result;
+    return this.copyStore.importCopy(auth, manifest, importToken);
   }
 
   /**
@@ -1862,87 +1750,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     payload: StarterImportPayload,
     importToken: string,
   ): Promise<void> {
-    if (this.getMetaValue("import_token") !== importToken) {
-      throw new FlamingoError("VERSION_CONFLICT", "This database is not waiting for this starter.");
-    }
-    // This caller (this exact object) is the import the database is waiting for.
-    this.importers.set(auth, importToken);
-    try {
-      await this.fillStarter(auth, payload);
-      // Open the database, recording the completion, unless the import was cancelled meanwhile.
-      this.ctx.storage.transactionSync(() => {
-        if (this.getMetaValue("import_token") !== importToken) {
-          throw new FlamingoError("VERSION_CONFLICT", "This starter import was cancelled.");
-        }
-        this.ctx.storage.sql.exec("DELETE FROM _meta WHERE k = 'import_token'");
-        this.setMetaValue("import_completed", importToken);
-      });
-    } finally {
-      this.importers.delete(auth);
-    }
-  }
-
-  private async fillStarter(auth: AuthContext, payload: StarterImportPayload): Promise<void> {
-    const meta = this.assertOrg(auth);
-    this.assertOwner(auth, "fill this database with a starter");
-    if (this.records.countSync() > 0) {
-      throw new FlamingoError("INVALID_QUERY", "Only an empty database can be filled with a starter.");
-    }
-
-    // 1. Apply Security Rules & index specs first so seeded documents are indexed on insert.
-    await this.rulesApply(auth, payload.rules);
-
-    // 2. Seed initial documents in MAX_BATCH_OPS chunks.
-    if (payload.seed.length > 0) {
-      const operations: BatchOperation[] = payload.seed.map((doc) => ({
-        op: "create",
-        collection: doc.collection,
-        ...(doc.id ? { id: doc.id } : {}),
-        data: doc.data,
-      }));
-      for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
-        await this.batch(auth, operations.slice(i, i + MAX_BATCH_OPS));
-      }
-    }
-
-    // 3. Install outside API declarations (`flamingo:apis`).
-    for (const { id, api } of payload.apis) {
-      await this.createRecord(auth, RESERVED_APIS_COLLECTION, api as unknown as Record<string, unknown>, {
-        id,
-        _deferSiteSync: true,
-      });
-    }
-
-    // 4. Install stored bindings (`flamingo:bindings`).
-    for (const binding of payload.bindings) {
-      const data: Record<string, unknown> = parseBindingDefinition(binding.name, {
-        description: binding.description,
-        source: binding.source,
-      });
-      await this.createRecord(auth, RESERVED_BINDINGS_COLLECTION, data, {
-        id: binding.name,
-        _deferSiteSync: true,
-      });
-    }
-
-    // 5. Write hosted site files (`flamingo:pages`); sync `hasSite` & `siteRoute` to OrgDO once.
-    for (const page of payload.pages) {
-      const pageId = `pg_${(await sha256Hex(page.route)).slice(0, 20)}`;
-      const data: Record<string, unknown> = {
-        route: page.route,
-        contentType: page.contentType,
-        body: page.body,
-        ...(page.spaFallback ? { spaFallback: true } : {}),
-        ...(page.hideChrome !== undefined ? { hideChrome: page.hideChrome } : {}),
-        ...(page.theme !== undefined ? { theme: page.theme } : {}),
-        ...(page.cacheControl !== undefined ? { cacheControl: page.cacheControl } : {}),
-      };
-      await this.createRecord(auth, RESERVED_PAGES_COLLECTION, data, {
-        id: pageId,
-        _deferSiteSync: true,
-      });
-    }
-    await this.syncSiteSummaryToOrg(meta);
+    return this.copyStore.importStarter(auth, payload, importToken);
   }
 
   /**
