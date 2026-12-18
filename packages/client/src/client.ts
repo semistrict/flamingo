@@ -2,10 +2,10 @@ import { HttpTransport, normalizeRpcError, type FlamingoClientConfig, type Flami
 import { envOf, type FlamingoEnv } from "./env.ts";
 import { createLiveQuery, type LiveQuery, type LiveQueryOptions, type LiveQueryState } from "./live.ts";
 import { MutationLedger, type OptimisticOp } from "./mutations.ts";
-import { canonicalizeQueryKey } from "./query-eval.ts";
+import { canonicalizeQueryKey, validateQueryOptions } from "./query-eval.ts";
 import {
   createId,
-  DEFAULT_QUERY_LIMIT,
+  DEFAULT_LIVE_QUERY_LIMIT,
   FlamingoError,
   type ActiveRulesBundle,
   type AgentSessionRecord,
@@ -381,6 +381,7 @@ export class FlamingoClient {
       },
 
       query: async (q: QueryOptions = {}): Promise<QueryResponse<TData>> => {
+        const limit = validateQueryOptions(q);
         const res = await this.transport.withDatabase((db) =>
           db.query({
             collection: cleanPath,
@@ -390,7 +391,7 @@ export class FlamingoClient {
             search: q.search,
             vector: q.vector,
             orderBy: q.orderBy,
-            limit: q.limit ?? DEFAULT_QUERY_LIMIT,
+            limit,
             cursor: q.cursor ?? null,
             select: q.select,
             explain: q.explain ?? false,
@@ -452,6 +453,7 @@ export class FlamingoClient {
   ) {
     return {
       query: async (q: QueryOptions = {}): Promise<QueryResponse<TData>> => {
+        const limit = validateQueryOptions(q);
         const res = await this.transport.withDatabase((db) =>
           db.query({
             collection: collectionName,
@@ -461,7 +463,7 @@ export class FlamingoClient {
             search: q.search,
             vector: q.vector,
             orderBy: q.orderBy,
-            limit: q.limit ?? DEFAULT_QUERY_LIMIT,
+            limit,
             cursor: q.cursor ?? null,
             select: q.select,
             explain: q.explain ?? false,
@@ -497,6 +499,7 @@ export class FlamingoClient {
     prefix: string,
     q: QueryOptions = {},
   ): Promise<QueryResponse<TData>> {
+    const limit = validateQueryOptions(q);
     const cleanPrefix = prefix.replace(/^\/+|\/+$/g, "") || "*";
     const res = await this.transport.withDatabase((db) =>
       db.query({
@@ -507,7 +510,7 @@ export class FlamingoClient {
         search: q.search,
         vector: q.vector,
         orderBy: q.orderBy,
-        limit: q.limit ?? DEFAULT_QUERY_LIMIT,
+        limit,
         cursor: q.cursor ?? null,
         select: q.select,
         explain: q.explain ?? false,
@@ -694,13 +697,14 @@ export class FlamingoClient {
     options: LiveQueryOptions;
     validateData?: (data: unknown) => TData;
   }): LiveQuery<TData> {
+    const limit = validateQueryOptions(params.options, DEFAULT_LIVE_QUERY_LIMIT);
     const key = canonicalizeQueryKey({
       collection: params.collection,
       collectionGroup: params.collectionGroup,
       recursive: params.recursive,
       where: params.options.where,
       orderBy: params.options.orderBy,
-      limit: params.options.limit,
+      limit,
     });
 
     // Queries with custom Standard Schema validators keep an isolated instance so each schema runs.
@@ -795,6 +799,7 @@ export class FlamingoClient {
     subOpts: SubscribeOptions,
     callbacks: SubscribeCallbacks<TData>,
   ): () => void {
+    const limit = validateQueryOptions(subOpts, DEFAULT_LIVE_QUERY_LIMIT);
     const subId = `sub_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     return this.transport.subscribe(
       {
@@ -805,7 +810,7 @@ export class FlamingoClient {
         recursive,
         where: subOpts.where,
         orderBy: subOpts.orderBy,
-        limit: subOpts.limit ?? 50,
+        limit,
         includeInitial: subOpts.includeInitial ?? true,
         afterSeq: subOpts.afterSeq,
         maxEventsPerSecond: subOpts.maxEventsPerSecond,

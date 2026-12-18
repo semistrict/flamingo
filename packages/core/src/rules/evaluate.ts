@@ -15,6 +15,7 @@ import {
   rulesEquals,
   typeOf,
   type RulesValue,
+  type WorkBudget,
 } from "./values.ts";
 
 /** Limits: expressions per evaluation, function call depth, and distinct documents read per request. */
@@ -87,10 +88,27 @@ export class Scope {
   }
 }
 
-/** Mutable per-evaluation budget shared by every expression of one `allow` evaluation. */
+/** Collection visits, materialized elements and regex VM steps across one request. */
+export const MAX_RULES_WORK = 2_000_000;
+
+class RequestWork implements WorkBudget {
+  private remaining = MAX_RULES_WORK;
+
+  charge(units: number): void {
+    this.remaining -= units;
+    if (this.remaining < 0) throw new RulesLimitError(`Exceeded the request limit of ${MAX_RULES_WORK} work units`);
+  }
+}
+
+/** Expression and stack limits reset per document. Work is shared across a query. */
 export class EvalBudget {
   expressions = 0;
   callDepth = 0;
+  readonly work: WorkBudget;
+
+  constructor(work: WorkBudget = new RequestWork()) {
+    this.work = work;
+  }
 }
 
 /**
@@ -99,6 +117,7 @@ export class EvalBudget {
  * evaluations of all the documents it matches.
  */
 export class DocumentAccess {
+  readonly work = new RequestWork();
   private readonly cache = new Map<string, RulesValue>();
 
   read(reader: DocumentReader, path: RulesPath, after: boolean, pos: RulesSourcePos | undefined): RulesValue {
@@ -407,6 +426,7 @@ export class Evaluator {
     }
     if (Array.isArray(object) || typeof object === "string" || object instanceof RulesPath) {
       if (typeof index !== "bigint") throw new RulesEvalError(`Index must be an int, got ${typeOf(index)}`, pos);
+      if (typeof object === "string") this.budget.work.charge(object.length);
       const items = Array.isArray(object)
         ? object
         : typeof object === "string"
@@ -428,13 +448,16 @@ export class Evaluator {
       return Number(v);
     };
     if (Array.isArray(object) || typeof object === "string") {
-      const len = typeof object === "string" ? [...object].length : object.length;
+      if (typeof object === "string") this.budget.work.charge(object.length);
+      const items = typeof object === "string" ? [...object] : object;
+      const len = items.length;
       const start = bound(expr.start, 0);
       const end = bound(expr.end, len);
       if (start < 0 || end > len || start > end) {
         throw new RulesEvalError(`Range [${start}:${end}] out of bounds`, expr.pos);
       }
-      return typeof object === "string" ? [...object].slice(start, end).join("") : object.slice(start, end);
+      this.budget.work.charge(end - start);
+      return typeof object === "string" ? items.slice(start, end).join("") : object.slice(start, end);
     }
     throw new RulesEvalError(`Cannot take a range of ${typeOf(object)}`, expr.pos);
   }
@@ -449,17 +472,17 @@ export class Evaluator {
       if (callee.name === "get" || callee.name === "exists" || callee.name === "getAfter" || callee.name === "existsAfter") {
         return this.documentAccess(callee.name, args(), pos);
       }
-      if (GLOBAL_FUNCTIONS.has(callee.name)) return callGlobal(callee.name, args(), pos);
+      if (GLOBAL_FUNCTIONS.has(callee.name)) return callGlobal(callee.name, args(), pos, this.budget.work);
       throw new RulesEvalError(`Unknown function '${callee.name}'`, callee.pos);
     }
 
     if (callee.kind === "member") {
       const ns = callee.object;
       if (ns.kind === "ident" && NAMESPACES.has(ns.name) && !scope.lookupVar(ns.name).found) {
-        return callGlobal(`${ns.name}.${callee.name}`, args(), pos);
+        return callGlobal(`${ns.name}.${callee.name}`, args(), pos, this.budget.work);
       }
       const receiver = this.evaluate(callee.object, scope);
-      return callMethod(receiver, callee.name, args(), pos);
+      return callMethod(receiver, callee.name, args(), pos, this.budget.work);
     }
 
     throw new RulesEvalError("Expression is not callable", pos);
@@ -507,21 +530,21 @@ export class Evaluator {
     const right = this.evaluate(expr.right, scope);
     switch (op) {
       case "==":
-        return rulesEquals(left, right);
+        return rulesEquals(left, right, this.budget.work);
       case "!=":
-        return !rulesEquals(left, right);
+        return !rulesEquals(left, right, this.budget.work);
       case "<":
-        return rulesCompare(left, right, pos) < 0;
+        return rulesCompare(left, right, pos, this.budget.work) < 0;
       case "<=":
-        return rulesCompare(left, right, pos) <= 0;
+        return rulesCompare(left, right, pos, this.budget.work) <= 0;
       case ">":
-        return rulesCompare(left, right, pos) > 0;
+        return rulesCompare(left, right, pos, this.budget.work) > 0;
       case ">=":
-        return rulesCompare(left, right, pos) >= 0;
+        return rulesCompare(left, right, pos, this.budget.work) >= 0;
       case "in":
         return this.contains(right, left, pos);
       default:
-        return arithmetic(op, left, right, pos);
+        return arithmetic(op, left, right, pos, this.budget.work);
     }
   }
 
@@ -535,6 +558,7 @@ export class Evaluator {
         }
         return v;
       } catch (err) {
+        if (err instanceof RulesLimitError) throw err;
         if (err instanceof RulesEvalError) return err;
         throw err;
       }
@@ -553,13 +577,13 @@ export class Evaluator {
       if (typeof item !== "string") throw new RulesEvalError("Map membership requires a string key", pos);
       return container.has(item);
     }
-    if (Array.isArray(container)) return container.some((v) => rulesEquals(v, item));
-    if (container instanceof RulesSet) return container.has(item);
+    if (Array.isArray(container)) return container.some((v) => rulesEquals(v, item, this.budget.work));
+    if (container instanceof RulesSet) return container.has(item, this.budget.work);
     throw new RulesEvalError(`Operator 'in' is not supported on ${typeOf(container)}`, pos);
   }
 }
 
-function arithmetic(op: string, left: RulesValue, right: RulesValue, pos: RulesSourcePos | undefined): RulesValue {
+function arithmetic(op: string, left: RulesValue, right: RulesValue, pos: RulesSourcePos | undefined, work: WorkBudget): RulesValue {
   if (typeof left === "bigint" && typeof right === "bigint") {
     switch (op) {
       case "+":
@@ -593,8 +617,14 @@ function arithmetic(op: string, left: RulesValue, right: RulesValue, pos: RulesS
     }
   }
   if (op === "+") {
-    if (typeof left === "string" && typeof right === "string") return left + right;
-    if (Array.isArray(left) && Array.isArray(right)) return [...left, ...right];
+    if (typeof left === "string" && typeof right === "string") {
+      work.charge(left.length + right.length);
+      return left + right;
+    }
+    if (Array.isArray(left) && Array.isArray(right)) {
+      work.charge(left.length + right.length);
+      return left.concat(right);
+    }
     if (left instanceof RulesTimestamp && right instanceof RulesDuration) {
       return new RulesTimestamp(left.epochNanos + right.nanos);
     }

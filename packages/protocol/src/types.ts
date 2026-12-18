@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { RuleMethodSchema, RulesetAstSchema, type AllowMethod } from "./rules-ast.ts";
 
-import { DEFAULT_QUERY_LIMIT, MAX_ASSET_BYTES, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_OR_BRANCHES, MAX_QUERY_LIMIT } from "./limits.ts";
+import { queryWhereIssue } from "./query-where.ts";
+import { DEFAULT_LIVE_QUERY_LIMIT, DEFAULT_QUERY_LIMIT, MAX_ASSET_BYTES, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_QUERY_LIMIT } from "./limits.ts";
 import type { InstalledExtensionRecord } from "./extensions.ts";
 
 /* ----------------------------- Records ----------------------------- */
@@ -108,7 +109,7 @@ export type AtomicOp =
 
 /* ----------------------------- Query AST ----------------------------- */
 
-export const FilterOperatorSchema = z.object({
+export const FilterOperatorSchema = z.strictObject({
   $eq: z.unknown().optional(),
   $ne: z.unknown().optional(),
   $gt: z.union([z.number(), z.string()]).optional(),
@@ -116,6 +117,7 @@ export const FilterOperatorSchema = z.object({
   $lt: z.union([z.number(), z.string()]).optional(),
   $lte: z.union([z.number(), z.string()]).optional(),
   $in: z.array(z.unknown()).max(MAX_IN_ITEMS).optional(),
+  $notIn: z.array(z.unknown()).max(MAX_IN_ITEMS).optional(),
   $nin: z.array(z.unknown()).max(MAX_IN_ITEMS).optional(),
   $contains: z.unknown().optional(),
   $containsAny: z.array(z.unknown()).max(MAX_IN_ITEMS).optional(),
@@ -130,26 +132,10 @@ export interface QueryWhere {
   [field: string]: unknown;
 }
 
-export const QueryWhereSchema: z.ZodType<QueryWhere> = z.lazy(() =>
-  z.record(z.string(), z.unknown()).superRefine((obj, ctx) => {
-    if ("$or" in obj) {
-      if (!Array.isArray(obj.$or) || obj.$or.length === 0 || obj.$or.length > MAX_OR_BRANCHES) {
-        ctx.addIssue({
-          code: "custom",
-          message: `$or must be an array of 1..${MAX_OR_BRANCHES} clauses`,
-        });
-      }
-    }
-    if ("$and" in obj) {
-      if (!Array.isArray(obj.$and) || obj.$and.length === 0 || obj.$and.length > MAX_OR_BRANCHES) {
-        ctx.addIssue({
-          code: "custom",
-          message: `$and must be an array of 1..${MAX_OR_BRANCHES} clauses`,
-        });
-      }
-    }
-  }),
-);
+export const QueryWhereSchema: z.ZodType<QueryWhere> = z.record(z.string(), z.unknown()).superRefine((obj, ctx) => {
+  const issue = queryWhereIssue(obj);
+  if (issue) ctx.addIssue({ code: "custom", message: issue });
+});
 
 export const OrderByClauseSchema = z.object({
   field: z.string().min(1),
@@ -354,7 +340,7 @@ export const OidcProviderConfigSchema = z.object({
   id: z.string().min(1),
   issuer: z.string().url(),
   jwksUri: z.string().url(),
-  audience: z.union([z.string(), z.array(z.string())]).optional(),
+  audience: z.string().min(1).regex(/\S/),
   claimMap: z
     .object({
       uid: z.string().default("sub"),
@@ -807,7 +793,7 @@ export const LiveQuerySchema = z.object({
   recursive: z.boolean().default(false),
   where: QueryWhereSchema.optional(),
   orderBy: z.array(OrderByClauseSchema).max(4).optional(),
-  limit: z.number().int().min(1).max(MAX_QUERY_LIMIT).default(50),
+  limit: z.number().int().min(1).max(MAX_QUERY_LIMIT).default(DEFAULT_LIVE_QUERY_LIMIT),
 });
 export type LiveQuery = z.output<typeof LiveQuerySchema>;
 /** A live query as callers write it (defaults filled in by {@link LiveQuerySchema}). */

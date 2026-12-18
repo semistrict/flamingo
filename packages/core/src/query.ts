@@ -1,5 +1,5 @@
 import {
-  FlamingoError,
+  validateQueryWhere,
   type LiveQueryEventType,
   type OrderByClause,
   type QueryWhere,
@@ -7,7 +7,7 @@ import {
 } from "@flamingo/protocol";
 import { isDbRefMarker, isRefMarker, isTimestampMarker } from "./markers.ts";
 
-const ORDER_INSENSITIVE_OPS = new Set(["$and", "$or", "$in", "$nin", "$containsAny"]);
+const ORDER_INSENSITIVE_OPS = new Set(["$and", "$or", "$in", "$nin", "$notIn", "$containsAny"]);
 
 /**
  * Canonically serialize a query `where` clause
@@ -45,6 +45,7 @@ export function computeQueryHash(
   where?: QueryWhere,
   recursive = false,
 ): string {
+  validateQueryWhere(where);
   const prefix = recursive
     ? `tree:${collection}`
     : collectionGroup
@@ -121,21 +122,6 @@ function compareScalars(a: unknown, b: unknown): number {
   return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
-const KNOWN_OPERATORS = new Set([
-  "$eq",
-  "$ne",
-  "$gt",
-  "$gte",
-  "$lt",
-  "$lte",
-  "$in",
-  "$nin",
-  "$contains",
-  "$containsAny",
-  "$exists",
-  "$startsWith",
-]);
-
 function isOperatorObject(v: unknown): v is Record<string, unknown> {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const keys = Object.keys(v as Record<string, unknown>);
@@ -147,9 +133,6 @@ function matchesCondition(actual: unknown, condition: unknown): boolean {
     return deepEquals(actual, condition);
   }
   for (const [op, expected] of Object.entries(condition)) {
-    if (!KNOWN_OPERATORS.has(op)) {
-      throw new FlamingoError("INVALID_QUERY", `Unsupported query operator '${op}'.`);
-    }
     switch (op) {
       case "$eq":
         if (!deepEquals(actual, expected)) return false;
@@ -172,6 +155,7 @@ function matchesCondition(actual: unknown, condition: unknown): boolean {
       case "$in":
         if (!Array.isArray(expected) || !expected.some((item) => deepEquals(actual, item))) return false;
         break;
+      case "$notIn":
       case "$nin":
         if (!Array.isArray(expected) || expected.some((item) => deepEquals(actual, item))) return false;
         break;
@@ -202,16 +186,20 @@ function matchesCondition(actual: unknown, condition: unknown): boolean {
 
 /** Evaluate a QueryWhere AST against a RecordEnvelope. */
 export function matchesWhere(record: RecordEnvelope, where?: QueryWhere): boolean {
-  if (!where) return true;
+  validateQueryWhere(where);
+  return where === undefined || matchesValidatedWhere(record, where);
+}
+
+function matchesValidatedWhere(record: RecordEnvelope, where: QueryWhere): boolean {
   for (const [key, val] of Object.entries(where)) {
     if (key === "$and") {
-      if (!Array.isArray(val) || !val.every((clause) => matchesWhere(record, clause as QueryWhere))) {
+      if (!Array.isArray(val) || !val.every((clause) => matchesValidatedWhere(record, clause as QueryWhere))) {
         return false;
       }
       continue;
     }
     if (key === "$or") {
-      if (!Array.isArray(val) || !val.some((clause) => matchesWhere(record, clause as QueryWhere))) {
+      if (!Array.isArray(val) || !val.some((clause) => matchesValidatedWhere(record, clause as QueryWhere))) {
         return false;
       }
       continue;

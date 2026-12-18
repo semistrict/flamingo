@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { newHttpBatchRpcResponse, RpcTarget } from "capnweb";
 import { FlamingoError, type BatchOperation, type RecordEnvelope } from "@flamingo/protocol";
-import { createClient, InMemoryCacheStorage, op } from "./index.ts";
+import { createClient, createLiveQuery, HttpTransport, InMemoryCacheStorage, op } from "./index.ts";
 
 class MockWebSocket {
   static instances: MockWebSocket[] = [];
@@ -82,6 +82,245 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
   afterEach(() => {
     MockWebSocket.instances = [];
     vi.useRealTimers();
+  });
+
+  const config = {
+    url: "https://api.flamingo.dev", orgId: "org_1", databaseId: "db_1",
+    WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
+  };
+
+  it.each([0, -2, 1.5, 101, NaN, Infinity, null, "5", {}, [1]])("rejects limit %j before cache or socket access", (bad) => {
+    const cache = new InMemoryCacheStorage();
+    const get = vi.spyOn(cache, "get");
+    const db = createClient({ ...config, cache });
+    const transport = new HttpTransport(config);
+    const options = { limit: bad as number };
+    const expected = expect.objectContaining({ code: "INVALID_QUERY", hint: expect.stringContaining("100") });
+    for (const open of [
+      () => db.collection("tasks").live(options),
+      () => db.collectionGroup("tasks").live(options),
+      () => db.liveTree("*", options),
+      () => db.collection("tasks").subscribe(options, {}),
+      () => db.collectionGroup("tasks").subscribe(options, {}),
+      () => db.subscribeTree("*", options, {}),
+      () => createLiveQuery({ transport, cache, collection: "tasks", collectionGroup: false, recursive: false, options }),
+      () => transport.subscribe({ op: "subscribe", subId: "s", collection: "tasks", collectionGroup: false, recursive: false, includeInitial: true, ...options }, () => {}),
+    ]) expect(open).toThrow(expected);
+    expect(get).not.toHaveBeenCalled();
+    expect(MockWebSocket.instances).toHaveLength(0);
+  });
+
+  it("validates one-shot queries before requesting credentials", async () => {
+    const getToken = vi.fn(() => "token");
+    const db = createClient({ ...config, getToken });
+    for (const input of [{ limit: 0 }, { limit: null as unknown as number }, { where: { x: { $bad: true } } }]) {
+      const error = { code: "INVALID_QUERY" };
+      await expect(db.collection("tasks").query(input)).rejects.toMatchObject(error);
+      await expect(db.collectionGroup("tasks").query(input)).rejects.toMatchObject(error);
+      await expect(db.queryTree("*", input)).rejects.toMatchObject(error);
+    }
+    expect(getToken).not.toHaveBeenCalled();
+  });
+
+  it("uses the live default and accepts the maximum limit", async () => {
+    const db = createClient(config);
+    const live = db.collection("tasks").live();
+    const close = db.subscribeTree("*", { limit: 100 }, {});
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    expect(ws.sent.map((frame) => JSON.parse(frame).limit)).toEqual([50, 100]);
+    live.close();
+    close();
+  });
+
+  it("rejects nested filter errors before hydrating a subscription", () => {
+    const db = createClient(config);
+    for (const condition of [{ $in: Array(31).fill(1) }, { $unsupported: true }]) {
+      const where = { $or: [{}, { $and: [{ x: condition }] }] };
+      expect(() => db.collection("tasks").live({ where })).toThrow(FlamingoError);
+      expect(() => db.subscribeTree("*", { where }, {})).toThrow(FlamingoError);
+    }
+    expect(MockWebSocket.instances).toHaveLength(0);
+  });
+
+  const expired = { op: "error", code: "TOKEN_EXPIRED", message: "Token expired" };
+  const authenticated = (ttl: number | null) => ({
+    op: "auth_ok", principalId: "usr_1", expiresAt: ttl === null ? null : Date.now() + ttl,
+  });
+
+  it("refreshes one minute early, handles short lifetimes and cancels the timer on last close", async () => {
+    vi.useFakeTimers();
+    let rotation = 0;
+    const getToken = vi.fn(() => `token_${++rotation}`);
+    const db = createClient({ ...config, getToken, sessionId: "ses_1" });
+    const a = db.collection("issues").live();
+    const b = db.collection("projects").live();
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    ws.deliver(authenticated(180_000));
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(getToken).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(JSON.parse(ws.sent[3]!)).toEqual({ op: "auth", token: "token_2", sessionId: "ses_1" });
+    ws.deliver(authenticated(10_000));
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(getToken).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(JSON.parse(ws.sent[4]!)).toEqual({ op: "auth", token: "token_3", sessionId: "ses_1" });
+    ws.deliver(authenticated(180_000));
+    a.close();
+    expect(vi.getTimerCount()).toBe(1);
+    b.close();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(getToken).toHaveBeenCalledTimes(3);
+  });
+
+  it("coalesces expiry signals and resumes each active subscription only after authentication", async () => {
+    vi.useFakeTimers();
+    let release!: (token: string) => void;
+    const rotating = new Promise<string>((resolve) => { release = resolve; });
+    const getToken = vi.fn<() => string | Promise<string>>(() => rotating).mockReturnValueOnce("initial");
+    const db = createClient({ ...config, getToken });
+    const a = db.collection("issues").live();
+    const b = db.collectionGroup("projects").live();
+    const old = db.liveTree("archive");
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    const [aId, bId] = ws.sent.slice(1).map((s) => JSON.parse(s).subId);
+    ws.deliver(authenticated(120_000));
+    ws.deliver({ op: "snapshot", subId: aId, seq: 0, records: [] });
+    ws.deliver({ op: "event", subId: aId, seq: 7, event: "create", record: rec("issues", "a", {}) });
+    ws.deliver({ op: "snapshot", subId: bId, seq: 0, records: [] });
+    ws.deliver(expired);
+    ws.deliver({ ...expired, subId: aId });
+    old.close();
+    const late = db.collection("notes").live();
+    expect(getToken).toHaveBeenCalledTimes(2);
+    expect(a.getSnapshot().error).toBeNull();
+    release("fresh");
+    await flushMicrotasks();
+    ws.deliver({ ...expired, subId: bId });
+    expect(getToken).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(ws.sent.at(-1)!)).toEqual({ op: "auth", token: "fresh" });
+    const before = ws.sent.length;
+    ws.deliver(authenticated(null));
+    expect(ws.sent.slice(before).map((s) => JSON.parse(s))).toMatchObject([
+      { op: "subscribe", subId: aId, includeInitial: false, afterSeq: 7 },
+      { op: "subscribe", subId: bId, includeInitial: false, afterSeq: 0 },
+      { op: "subscribe", collection: "notes", includeInitial: true },
+    ]);
+    // A delivery from the prior registration must not jump past the replay cursor.
+    ws.deliver({ op: "event", subId: aId, seq: 9, event: "create", record: rec("issues", "b", {}) });
+    expect(a.getSnapshot().seq).toBe(7);
+    ws.deliver({ op: "subscribed", subId: aId, queryHash: "h" });
+    ws.deliver({ op: "event", subId: aId, seq: 8, event: "update", record: rec("issues", "a", { edited: true }) });
+    ws.deliver({ op: "event", subId: aId, seq: 9, event: "create", record: rec("issues", "b", {}) });
+    ws.deliver({ op: "synced", subId: aId, seq: 9 });
+    expect(a.getSnapshot().records.map((r) => r.id)).toEqual(["a", "b"]);
+    expect(a.getSnapshot().byId.get("a")?.data.edited).toBe(true);
+    expect(a.getSnapshot()).toMatchObject({ status: "live", seq: 9, error: null });
+    expect(b.getSnapshot().error).toBeNull();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(getToken).toHaveBeenCalledTimes(2);
+    a.close();
+    b.close();
+    late.close();
+  });
+
+  it("joins a proactive refresh when delivery pauses before auth_ok", async () => {
+    vi.useFakeTimers();
+    const getToken = vi.fn(() => "fresh").mockReturnValueOnce("initial");
+    const live = createClient({ ...config, getToken }).collection("tasks").live();
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    const { subId } = JSON.parse(ws.sent[1]!);
+    ws.deliver(authenticated(4_000));
+    ws.deliver({ op: "snapshot", subId, seq: 12, records: [] });
+    await vi.advanceTimersByTimeAsync(4_000);
+    ws.deliver(expired);
+    ws.deliver(authenticated(120_000));
+    expect(getToken).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(ws.sent.at(-1)!)).toMatchObject({ op: "subscribe", subId, afterSeq: 12 });
+    expect(live.getSnapshot().error).toBeNull();
+    live.close();
+  });
+
+  it("bounds the wait for an unacknowledged refresh", async () => {
+    vi.useFakeTimers();
+    const getToken = vi.fn(() => "fresh").mockReturnValueOnce("initial");
+    const live = createClient({ ...config, getToken }).collection("tasks").live();
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    ws.deliver(expired);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(live.getSnapshot().error?.code).toBe("TOKEN_EXPIRED");
+    expect(ws.closed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    live.close();
+  });
+
+  it("ignores stale refresh results and cancels expiry on disconnect", async () => {
+    vi.useFakeTimers();
+    let release!: (token: string) => void;
+    const rotating = new Promise<string>((resolve) => { release = resolve; });
+    const getToken = vi.fn<() => string | Promise<string>>(() => "reconnected")
+      .mockReturnValueOnce("initial").mockReturnValueOnce(rotating);
+    const db = createClient({ ...config, getToken });
+    const live = db.collection("tasks").live();
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    ws.deliver(authenticated(2_000));
+    await vi.advanceTimersByTimeAsync(1_000);
+    ws.drop();
+    await vi.advanceTimersByTimeAsync(250);
+    const second = MockWebSocket.instances[1]!;
+    second.open();
+    await flushMicrotasks();
+    second.deliver(authenticated(2_000));
+    release("stale");
+    await flushMicrotasks();
+    expect(ws.sent).toHaveLength(2);
+    expect(second.sent).toHaveLength(2);
+    second.drop();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(getToken).toHaveBeenCalledTimes(3);
+    live.close();
+  });
+
+  it.each(["missing", "rejected", "server", "account"])("surfaces failed refresh once per subscriber (%s)", async (kind) => {
+    vi.useFakeTimers();
+    const getToken = vi.fn<() => Promise<string | null>>(async () => {
+      if (kind === "rejected") throw new Error("Private getter failure");
+      return kind === "missing" ? null : "next";
+    }).mockResolvedValueOnce("initial");
+    const db = createClient({ ...config, getToken });
+    const onError = vi.fn();
+    const close = db.collection("tasks").subscribe({}, { onError });
+    const live = db.collection("issues").live();
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    ws.deliver(authenticated(120_000));
+    ws.deliver(expired);
+    expect(onError).not.toHaveBeenCalled();
+    await flushMicrotasks();
+    if (kind === "server") ws.deliver(expired);
+    if (kind === "account") ws.deliver({ ...authenticated(120_000), principalId: "usr_2" });
+    const code = kind === "account" ? "UNAUTHENTICATED" : "TOKEN_EXPIRED";
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code }));
+    expect(live.getSnapshot()).toMatchObject({ status: "error", error: { code } });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(ws.closed).toBe(true);
+    close();
+    live.close();
   });
 
   it("materializes snapshot + 5-event transitions in orderBy order and exposes getSnapshot/subscribe", async () => {

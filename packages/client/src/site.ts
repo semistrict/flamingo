@@ -1,5 +1,6 @@
 import { newMessagePortRpcSession, type RpcStub } from "capnweb";
 import {
+  DEFAULT_LIVE_QUERY_LIMIT,
   FlamingoError,
   sandboxBaseOf,
   SITE_CONNECT_MESSAGE,
@@ -13,6 +14,7 @@ import {
 } from "@flamingo/protocol";
 import { FlamingoClient } from "./client.ts";
 import type { FlamingoCacheStorage } from "./cache.ts";
+import { validateQueryOptions } from "./query-eval.ts";
 import type { EnvConnection } from "./env.ts";
 import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type OrgHandle } from "./transport.ts";
 
@@ -104,6 +106,7 @@ export class BridgeTransport implements FlamingoTransport {
   }
 
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
+    validateQueryOptions(frame, DEFAULT_LIVE_QUERY_LIMIT);
     const subscription = this.bridge.subscribe(frame, onFrame);
     subscription.catch((err: unknown) => {
       const flg = normalizeRpcError(err);

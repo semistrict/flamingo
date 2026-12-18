@@ -198,17 +198,17 @@ export async function expandAssetsInData(
   return (await walk(data)) as Record<string, unknown>;
 }
 
-/** Nullify any `$ref` pointing to `targetPath` inside a document (used for `$onDelete: 'nullify'`). */
+/** Clear only references that explicitly opt into nullification for this target. */
 export function nullifyRefsToTarget(
   data: Record<string, unknown>,
   targetPath: string,
 ): Record<string, unknown> {
   const walk = (node: unknown): unknown => {
     if (Array.isArray(node)) {
-      return node.map((item) => (isRefMarker(item) && item.$ref === targetPath ? null : walk(item)));
+      return node.map(walk);
     }
     if (!isPlainObject(node)) return node;
-    if (isRefMarker(node) && node.$ref === targetPath) {
+    if (isRefMarker(node) && node.$ref === targetPath && node.$onDelete === "nullify") {
       return null;
     }
     const out: Record<string, unknown> = {};

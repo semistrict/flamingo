@@ -1,6 +1,24 @@
-import type { OrderByClause, QueryWhere, RecordEnvelope } from "@flamingo/protocol";
+import {
+  DEFAULT_LIVE_QUERY_LIMIT,
+  DEFAULT_QUERY_LIMIT,
+  validateQueryLimit,
+  validateQueryWhere,
+  type OrderByClause,
+  type QueryWhere,
+  type RecordEnvelope,
+} from "@flamingo/protocol";
 
-const ORDER_INSENSITIVE_OPS = new Set(["$and", "$or", "$in", "$nin", "$containsAny"]);
+/** Check caller input before looking up shared state or contacting the transport. */
+export function validateQueryOptions(
+  options: { where?: QueryWhere; limit?: number },
+  defaultLimit = DEFAULT_QUERY_LIMIT,
+): number {
+  const limit = validateQueryLimit(options.limit, defaultLimit);
+  validateQueryWhere(options.where);
+  return limit;
+}
+
+const ORDER_INSENSITIVE_OPS = new Set(["$and", "$or", "$in", "$nin", "$notIn", "$containsAny"]);
 const SYSTEM_FIELDS = new Set([
   "id",
   "path",
@@ -40,7 +58,7 @@ export function canonicalizeQueryKey(params: {
   return `${mode}:${params.collection}:${canonicalizeValue({
     where: params.where ?? {},
     orderBy: params.orderBy ?? [],
-    limit: params.limit ?? 50,
+    limit: params.limit ?? DEFAULT_LIVE_QUERY_LIMIT,
   })}`;
 }
 
@@ -166,6 +184,7 @@ function matchesCondition(actual: unknown, condition: unknown): boolean {
       case "$in":
         if (!Array.isArray(expected) || !expected.some((item) => deepEquals(actual, item))) return false;
         break;
+      case "$notIn":
       case "$nin":
         if (!Array.isArray(expected) || expected.some((item) => deepEquals(actual, item))) return false;
         break;

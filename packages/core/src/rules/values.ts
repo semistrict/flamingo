@@ -66,17 +66,46 @@ export class RulesMap {
   }
 }
 
+/** Shared by nested value operations, including composite equality checks. */
+export interface WorkBudget {
+  charge(units: number): void;
+}
+
+type Primitive = null | boolean | string | bigint | number;
+
 export class RulesSet {
-  readonly items: RulesValue[];
-  constructor(items: Iterable<RulesValue>) {
-    const unique: RulesValue[] = [];
+  readonly items: RulesValue[] = [];
+  // Map keys carry their own type tags. Keep exact integers, plus their rounded
+  // numeric keys for float lookups. Two distinct int64s may round to the same
+  // float but must never match each other.
+  private readonly primitives = new Map<Primitive, "exact" | "rounded">();
+  private readonly composites: RulesValue[] = [];
+
+  constructor(items: Iterable<RulesValue>, work?: WorkBudget) {
     for (const item of items) {
-      if (!unique.some((u) => rulesEquals(u, item))) unique.push(item);
+      if (this.has(item, work)) continue;
+      this.items.push(item);
+      if (item !== null && typeof item === "object") {
+        this.composites.push(item);
+      } else if (!Number.isNaN(item)) {
+        if (typeof item === "bigint") {
+          const numeric = Number(item);
+          if (!Number.isSafeInteger(numeric)) this.primitives.set(item, "exact");
+          this.primitives.set(numeric, Number.isSafeInteger(numeric) ? "exact" : "rounded");
+        } else {
+          this.primitives.set(item, "exact");
+        }
+      }
     }
-    this.items = unique;
   }
-  has(value: RulesValue): boolean {
-    return this.items.some((item) => rulesEquals(item, value));
+
+  has(value: RulesValue, work?: WorkBudget): boolean {
+    work?.charge(1);
+    if (value !== null && typeof value === "object") {
+      return this.composites.some((item) => rulesEquals(item, value, work));
+    }
+    return this.primitives.has(value) ||
+      (typeof value === "bigint" && this.primitives.get(Number(value)) === "exact");
   }
 }
 
@@ -128,32 +157,52 @@ export class RulesDuration {
 export class RulesMapDiff {
   readonly left: RulesMap;
   readonly right: RulesMap;
-  constructor(left: RulesMap, right: RulesMap) {
+  private readonly work?: WorkBudget;
+  constructor(left: RulesMap, right: RulesMap, work?: WorkBudget) {
+    this.work = work;
     this.left = left;
     this.right = right;
   }
+
+  private select(map: RulesMap, include: (key: string, value: RulesValue) => boolean): RulesSet {
+    this.work?.charge(map.size);
+    const keys: string[] = [];
+    for (const [key, value] of map.entries) {
+      if (include(key, value)) keys.push(key);
+    }
+    return new RulesSet(keys, this.work);
+  }
+
   addedKeys(): RulesSet {
-    return new RulesSet(this.left.keys().filter((k) => !this.right.has(k)));
+    return this.select(this.left, (key) => !this.right.has(key));
   }
   removedKeys(): RulesSet {
-    return new RulesSet(this.right.keys().filter((k) => !this.left.has(k)));
+    return this.select(this.right, (key) => !this.left.has(key));
   }
   changedKeys(): RulesSet {
-    return new RulesSet(
-      this.left.keys().filter((k) => this.right.has(k) && !rulesEquals(this.left.get(k)!, this.right.get(k)!)),
-    );
+    return this.commonKeys(false);
   }
   unchangedKeys(): RulesSet {
-    return new RulesSet(
-      this.left.keys().filter((k) => this.right.has(k) && rulesEquals(this.left.get(k)!, this.right.get(k)!)),
+    return this.commonKeys(true);
+  }
+  private commonKeys(equal: boolean): RulesSet {
+    return this.select(this.left, (key, value) =>
+      this.right.has(key) && rulesEquals(value, this.right.get(key)!, this.work) === equal,
     );
   }
   affectedKeys(): RulesSet {
-    return new RulesSet([
-      ...this.addedKeys().items,
-      ...this.removedKeys().items,
-      ...this.changedKeys().items,
-    ]);
+    // Preserve added, removed, changed order without constructing three intermediate sets.
+    this.work?.charge(this.left.size + this.right.size);
+    const keys: string[] = [];
+    const changed: string[] = [];
+    for (const [key, value] of this.left.entries) {
+      if (!this.right.has(key)) keys.push(key);
+      else if (!rulesEquals(value, this.right.get(key)!, this.work)) changed.push(key);
+    }
+    for (const key of this.right.entries.keys()) {
+      if (!this.left.has(key)) keys.push(key);
+    }
+    return new RulesSet(keys.concat(changed), this.work);
   }
 }
 
@@ -188,7 +237,8 @@ function isNumeric(v: RulesValue): v is bigint | number {
   return typeof v === "bigint" || typeof v === "number";
 }
 
-export function rulesEquals(a: RulesValue, b: RulesValue): boolean {
+export function rulesEquals(a: RulesValue, b: RulesValue, work?: WorkBudget): boolean {
+  work?.charge(1);
   if (isNumeric(a) && isNumeric(b)) {
     return typeof a === typeof b ? a === b : Number(a) === Number(b);
   }
@@ -196,19 +246,20 @@ export function rulesEquals(a: RulesValue, b: RulesValue): boolean {
     return a === b;
   }
   if (Array.isArray(a)) {
-    return Array.isArray(b) && a.length === b.length && a.every((item, i) => rulesEquals(item, b[i]!));
+    return Array.isArray(b) && a.length === b.length && a.every((item, i) => rulesEquals(item, b[i]!, work));
   }
   if (a instanceof RulesMap) {
-    return (
-      b instanceof RulesMap &&
-      a.size === b.size &&
-      a.keys().every((k) => b.has(k) && rulesEquals(a.get(k)!, b.get(k)!))
-    );
+    if (!(b instanceof RulesMap) || a.size !== b.size) return false;
+    for (const [key, value] of a.entries) {
+      if (!b.has(key) || !rulesEquals(value, b.get(key)!, work)) return false;
+    }
+    return true;
   }
   if (a instanceof RulesSet) {
-    return b instanceof RulesSet && a.items.length === b.items.length && a.items.every((i) => b.has(i));
+    return b instanceof RulesSet && a.items.length === b.items.length && a.items.every((i) => b.has(i, work));
   }
   if (a instanceof RulesPath) {
+    work?.charge(a.segments.length);
     return (
       b instanceof RulesPath &&
       a.segments.length === b.segments.length &&
@@ -221,7 +272,8 @@ export function rulesEquals(a: RulesValue, b: RulesValue): boolean {
 }
 
 /** Three-way comparison for `<`, `<=`, `>`, `>=`. Throws for incomparable operands. */
-export function rulesCompare(a: RulesValue, b: RulesValue, pos: RulesSourcePos | undefined): number {
+export function rulesCompare(a: RulesValue, b: RulesValue, pos: RulesSourcePos | undefined, work?: WorkBudget): number {
+  work?.charge(1);
   if (isNumeric(a) && isNumeric(b)) {
     if (typeof a === "bigint" && typeof b === "bigint") return a < b ? -1 : a > b ? 1 : 0;
     const x = Number(a);
@@ -239,7 +291,7 @@ export function rulesCompare(a: RulesValue, b: RulesValue, pos: RulesSourcePos |
   }
   if (Array.isArray(a) && Array.isArray(b)) {
     for (let i = 0; i < Math.min(a.length, b.length); i++) {
-      const c = rulesCompare(a[i]!, b[i]!, pos);
+      const c = rulesCompare(a[i]!, b[i]!, pos, work);
       if (c !== 0) return c;
     }
     return a.length - b.length;
@@ -269,31 +321,33 @@ export function fromJson(value: unknown): RulesValue {
 }
 
 /** Convert a rules value back into plain JSON (used for traces and debug output). */
-export function toJson(value: RulesValue): unknown {
+export function toJson(value: RulesValue, work?: WorkBudget): unknown {
+  work?.charge(typeof value === "string" ? value.length + 1 : 1);
   if (typeof value === "bigint") return Number(value);
   if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(toJson);
+  if (Array.isArray(value)) return value.map((v) => toJson(v, work));
   if (value instanceof RulesMap) {
-    return Object.fromEntries(value.keys().map((k) => [k, toJson(value.get(k)!)]));
+    work?.charge(value.size);
+    return Object.fromEntries(value.keys().map((k) => [k, toJson(value.get(k)!, work)]));
   }
-  if (value instanceof RulesSet) return value.items.map(toJson);
+  if (value instanceof RulesSet) return value.items.map((v) => toJson(v, work));
   if (value instanceof RulesPath) return value.toString();
   if (value instanceof RulesTimestamp) return { $ts: value.toDate().toISOString() };
   if (value instanceof RulesDuration) return { seconds: Number(value.nanos / 1_000_000_000n), nanos: Number(value.nanos % 1_000_000_000n) };
   return {
-    addedKeys: toJson(value.addedKeys()),
-    removedKeys: toJson(value.removedKeys()),
-    changedKeys: toJson(value.changedKeys()),
+    addedKeys: toJson(value.addedKeys(), work),
+    removedKeys: toJson(value.removedKeys(), work),
+    changedKeys: toJson(value.changedKeys(), work),
   };
 }
 
 /** `string(value)` conversion. */
-export function stringify(value: RulesValue): string {
+export function stringify(value: RulesValue, work?: WorkBudget): string {
   if (typeof value === "string") return value;
   if (value === null) return "null";
   if (typeof value === "boolean" || typeof value === "bigint") return String(value);
   if (typeof value === "number") return Number.isInteger(value) ? value.toFixed(1) : String(value);
   if (value instanceof RulesPath) return value.toString();
   if (value instanceof RulesTimestamp) return value.toDate().toISOString();
-  return JSON.stringify(toJson(value));
+  return JSON.stringify(toJson(value, work));
 }

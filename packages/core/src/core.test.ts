@@ -25,6 +25,8 @@ import {
   matchesSubtreePrefix,
   matchesWhere,
   mintSealedIdentity,
+  nullifyRefsToTarget,
+  planIndexLookup,
   processDbRefsForWrite,
   processIdentityFieldsForWrite,
   readAssetTextSlice,
@@ -57,6 +59,42 @@ const makeRecord = (overrides: Partial<RecordEnvelope> = {}): RecordEnvelope => 
 
 
 describe("@flamingo/core", () => {
+  it("nullifies only matching references with the nullify policy, including in arrays", () => {
+    const target = "goals/g1";
+    const clear = { $ref: target, $onDelete: "nullify" };
+    const keep = [
+      { $ref: target }, { $ref: target, $onDelete: "none" }, { $ref: target, $onDelete: "cascade" },
+      { $ref: target, $onDelete: "restrict" }, { $ref: "goals/g2", $onDelete: "nullify" },
+    ];
+    const data = { clear, nested: { refs: [clear, ...keep, [{ clear, keep }]] } };
+    expect(nullifyRefsToTarget(data, target)).toEqual({
+      clear: null, nested: { refs: [null, ...keep, [{ clear: null, keep }]] },
+    });
+    expect(data.nested.refs[0]).toBe(clear);
+  });
+
+  it("rejects invalid filters before scanning any records or short-circuiting a match", () => {
+    for (const clause of [{ $unknown: true }, { x: { $unknown: 1 } }, { x: { $in: Array(31).fill(0) } }, { $or: [] }]) {
+      const where = { $or: [{}, { $and: [clause] }] };
+      const invalid = expect.objectContaining({ code: "INVALID_QUERY" });
+      expect(() => planIndexLookup({ kind: "collection", collectionPath: "tasks" }, where, {
+        indexedFields: [], vectorFields: [],
+      })).toThrow(invalid);
+      expect(() => computeQueryHash("tasks", false, where)).toThrow(invalid);
+      expect(() => matchesWhere(makeRecord(), where)).toThrow(invalid);
+    }
+  });
+
+  it("matches literal objects and both negative membership spellings", () => {
+    const record = makeRecord({ data: { profile: { name: "Ada" }, n: 2 } });
+    expect(matchesWhere(record, { profile: { name: "Ada" } })).toBe(true);
+    expect(matchesWhere(record, { profile: { name: "Lin" } })).toBe(false);
+    for (const op of ["$nin", "$notIn"]) {
+      expect(matchesWhere(record, { n: { [op]: [1] } })).toBe(true);
+      expect(matchesWhere(record, { n: { [op]: [1, 2] } })).toBe(false);
+    }
+  });
+
   it("extracts and expands $asset / $ref markers and applies atomic operators", async () => {
     const doc = {
       title: "Report",

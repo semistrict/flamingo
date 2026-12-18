@@ -288,7 +288,7 @@ export function evaluateRules(
     };
   }
 
-  return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(), access), opts?.trace === true);
+  return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(access.work), access), opts?.trace === true);
 }
 
 /** What a query that matched no documents could have matched: a collection group or a subtree. */
@@ -321,7 +321,7 @@ export function evaluateListForSpan(
     if (!(err instanceof MatchLimitExceeded)) throw err;
     return { allowed: false, evaluations: [{ match: "/", methods: [], result: false, error: err.message }], exhausted: true };
   }
-  return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(), access));
+  return evaluateCandidates(candidates, new Evaluator(reader, new EvalBudget(access.work), access));
 }
 
 /** Longest chain of path-pattern segments through nested match blocks. */
@@ -373,7 +373,6 @@ function evaluateCandidates(
   trace = false,
 ): RulesDecision {
   const evaluations: AllowEvaluation[] = [];
-  let exhausted = false;
   for (const candidate of candidates) {
     const { allow } = candidate;
     const outcome: {
@@ -385,7 +384,6 @@ function evaluateCandidates(
         ? evaluator.evaluateConditionWithTrace(allow.condition, candidate.scope)
         : evaluator.evaluateCondition(allow.condition, candidate.scope)
       : { result: true };
-    if (outcome.error instanceof RulesLimitError) exhausted = true;
     evaluations.push({
       match: candidate.match,
       methods: allow.methods,
@@ -395,9 +393,10 @@ function evaluateCandidates(
       ...(trace && allow.condition ? { condition: printExpr(allow.condition) } : {}),
       ...(outcome.checks ? { checks: outcome.checks } : {}),
     });
+    if (outcome.error instanceof RulesLimitError) return { allowed: false, evaluations, exhausted: true };
     if (outcome.result) return { allowed: true, evaluations };
   }
-  return { allowed: false, evaluations, ...(exhausted ? { exhausted } : {}) };
+  return { allowed: false, evaluations };
 }
 
 /**

@@ -1,3 +1,5 @@
+import type { WorkBudget } from "./values.ts";
+
 /**
  * Linear-time regular expressions for Security Rules (`matches`, `split`, `replace`).
  *
@@ -504,9 +506,11 @@ class Matcher {
   private readonly prog: readonly Inst[];
   private readonly input: string;
   private readonly slotCount: number;
+  private readonly work?: WorkBudget;
 
   /** `slotCount` limits which capture slots are tracked (0 when only a yes/no answer is needed). */
-  constructor(prog: readonly Inst[], input: string, slotCount: number) {
+  constructor(prog: readonly Inst[], input: string, slotCount: number, work?: WorkBudget) {
+    this.work = work;
     this.prog = prog;
     this.input = input;
     this.slotCount = slotCount;
@@ -517,6 +521,7 @@ class Matcher {
 
   /** Count `steps` units of work against the call's budget (matching, and replacement expansion). */
   charge(steps: number): void {
+    this.work?.charge(steps);
     this.steps += steps;
     if (this.steps > MAX_REGEX_STEPS) throw new RegexLimitError();
   }
@@ -720,16 +725,16 @@ export class Regex {
   }
 
   /** Whether the pattern matches the entire input. */
-  test(input: string): boolean {
-    return new Matcher(this.prog, input, 0).find(0, true) !== null;
+  test(input: string, work?: WorkBudget): boolean {
+    return new Matcher(this.prog, input, 0, work).find(0, true) !== null;
   }
 
   /**
    * Split around every match, like a global split in JavaScript: an empty match never splits at
    * the start of the input or right after the previous split, and capture groups are not included.
    */
-  split(input: string): string[] {
-    const matcher = new Matcher(this.prog, input, 2);
+  split(input: string, work?: WorkBudget): string[] {
+    const matcher = new Matcher(this.prog, input, 2, work);
     if (input.length === 0) return matcher.find(0) ? [] : [input];
     const parts: string[] = [];
     let p = 0;
@@ -752,11 +757,12 @@ export class Regex {
    * Replace every non-overlapping leftmost-first match, scanning on one code point past an empty
    * match. `replacement` supports `$$`, `$&`, `` $` ``, `$'`, and `$1`..`$99`.
    */
-  replace(input: string, replacement: string): string {
+  replace(input: string, replacement: string, work?: WorkBudget): string {
+    work?.charge(replacement.length);
     const pieces = parseReplacement(replacement, this.groupCount);
     let maxGroup = 0;
     for (const piece of pieces) if (piece.kind === "group" && piece.index > maxGroup) maxGroup = piece.index;
-    const matcher = new Matcher(this.prog, input, (maxGroup + 1) * 2);
+    const matcher = new Matcher(this.prog, input, (maxGroup + 1) * 2, work);
     let out = "";
     let last = 0;
     for (let from = 0; from <= input.length; ) {
