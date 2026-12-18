@@ -187,7 +187,7 @@ const EXIT_CODES: { [TName in FlamingoCommandName]?: (output: CommandOutput<TNam
       : 0,
 };
 
-function toCliCommand(command: Command, fields: InputField[]): CliCommand & { toolName: string } {
+function toCliCommand(command: Command, fields: InputField[]): CliCommand & { toolName: string; dispatchValues: string[] } {
   const hasScreenshotOutput = command.name === "pages_preview" || command.name === "browser_take_screenshot";
   const opensBrowser = command.name === "connections_connect" || command.name === "view_open";
   // Keep flags that drive local output and browser behavior out of tool arguments.
@@ -239,10 +239,19 @@ function toCliCommand(command: Command, fields: InputField[]): CliCommand & { to
   const positional = command.name === "records_watch" ? "collection" : command.name === "view_eval" ? "expression" : undefined;
   return {
     toolName: command.name,
+    dispatchValues: (dispatchField?.schema.enum ?? [])
+      .filter((value): value is string => typeof value === "string" && /^[a-z][a-z0-9_-]*$/.test(value))
+      .map(value => value.replaceAll("_", "-")),
     path,
     category: CATEGORY_BY_GROUP[path[0]] ?? "Orgs, Databases & Sessions",
     summary: command.title,
-    description: `${command.description}\n\nMCP tool: ${command.name}`,
+    description: [
+      command.description,
+      ...(command.name === "records_mutate"
+        ? [`Example: --operations '[{"op":"create","collection":"tasks","data":{"title":"..."}}]'`]
+        : []),
+      `MCP tool: ${command.name}`,
+    ].join("\n\n"),
     ...(positional ? { positionals: [{ name: positional, optional: true }] } : {}),
     ...(dispatchField ? { positionals: [{ name: dispatchField.field, optional: true }] } : {}),
     options,

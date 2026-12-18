@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  ConnectionChangeSchema,
+  ConnectionRegistrationSchema,
+  expandPresetBundles,
+  findProviderById,
+  matchApiPath,
+  matchProviderByHosts,
+  OAUTH_PRESETS,
+  PageApiSchema,
+  ProjectApiSpecSchema,
+  PROVIDER_CATALOG,
+  resolveOAuthConfig,
   createId,
   DatabaseNameSchema,
   defaultCloneName,
@@ -310,4 +321,180 @@ describe("@flamingo/protocol", () => {
     const rebuilt = new RegExp(JSON.parse(JSON.stringify(SANDBOX_URL_IN_TEXT.source)) as string, "g");
     expect(stack.replace(rebuilt, (_match, slash: string) => slash || "/")).toBe(stripped);
   });
+});
+
+describe("connection providers", () => {
+  const curated = [
+    ["github", "api.github.com", "/user", "profile repos-read issues-prs graphql"],
+    ["google-workspace", "www.googleapis.com", "/oauth2/v3/userinfo",
+      "calendar-read calendar-write calendar-mcp gmail-read gmail-send drive-read drive-file docs-read docs-write sheets-read sheets-write"],
+    ["notion", "api.notion.com", "/v1/users/me", "pages-read pages-write databases"],
+    ["slack", "slack.com", "/api/auth.test", "channels-read messages-write users-read search"],
+    ["linear", "api.linear.app", "/graphql", "read write issues-create"],
+    ["stripe", "api.stripe.com", "/v1/account", "customers-read billing-read checkout-write"],
+    ["discord", "discord.com", "/api/v10/users/@me", "identity guilds channels-bot"],
+    ["jira", "api.atlassian.com", "/me", "jira-read jira-write"],
+    ["figma", "api.figma.com", "/v1/me", "files-read comments-write"],
+    ["openai", "api.openai.com", "/v1/models", "responses-chat embeddings models-read"],
+    ["anthropic", "api.anthropic.com", "/v1/models", "messages models-read"],
+  ] as const;
+
+  it.each(curated)("expands every %s bundle to a valid connection", (id, host, path, bundles) => {
+    const provider = findProviderById(id)!;
+    expect(matchProviderByHosts([host])).toBe(provider);
+    expect(provider.probe?.url).toBe("https://" + host + path);
+    expect(provider.bundles.map(b => b.id)).toEqual(bundles.split(" "));
+    for (const bundle of provider.bundles) {
+      const expanded = expandPresetBundles(id, [bundle.id]);
+      expect(PageApiSchema.parse(expanded)).toEqual(expanded);
+      expect(matchProviderByHosts(expanded.hosts)).toBe(provider);
+      expect(ProjectApiSpecSchema.parse({ preset: id, bundles: [bundle.id] })).toEqual(expanded);
+    }
+    if (provider.oauth) {
+      expect(provider.setup.oauth).toMatch(/^https:\/\//);
+      const app = { kind: "oauth2", preset: id, hosts: provider.hosts, clientId: "app" };
+      expect(ConnectionRegistrationSchema.parse(app)).toMatchObject({ ...app, host });
+      expect(ConnectionRegistrationSchema.safeParse({ ...app, hosts: [host, "other.example.org"] }).success).toBe(false);
+    }
+    if (provider.service) {
+      expect(provider.setup.service).toMatch(/^https:\/\//);
+      const { field, valuePrefix } = provider.service;
+      const key = { kind: "header", preset: id, host, field, valuePrefix, defaultHeaders: provider.defaultHeaders };
+      expect(ConnectionRegistrationSchema.parse(key)).toEqual(key);
+      expect(expandPresetBundles(id, [provider.bundles[0]!.id], { kind: "header" }).auth.scopes).toEqual([]);
+    }
+  });
+
+  it("requires a complete host match and keeps custom destinations explicit", () => {
+    expect(PROVIDER_CATALOG).toHaveLength(curated.length + 1);
+    expect(findProviderById("custom")?.name).toBe("Custom API");
+    expect(findProviderById("constructor")).toBeUndefined();
+    expect(matchProviderByHosts([])).toBeUndefined();
+    expect(matchProviderByHosts(["api.github.com.example.org"])).toBeUndefined();
+    expect(matchProviderByHosts(["api.github.com", "api.stripe.com"])).toBeUndefined();
+    expect(matchProviderByHosts(["gmail.googleapis.com", "DOCS.GOOGLEAPIS.COM"])?.id).toBe("google-workspace");
+  });
+
+  it("retains the legacy Google host and preset while limiting new registrations to the catalog", () => {
+    const app = { kind: "oauth2", host: "storage.googleapis.com", preset: "google", clientId: "app" };
+    expect(ConnectionRegistrationSchema.parse(app)).toEqual(app);
+    expect(ConnectionRegistrationSchema.safeParse({ ...app, preset: "google-workspace" }).success).toBe(false);
+    expect(findProviderById("google")).toBe(findProviderById("google-workspace"));
+    expect(OAUTH_PRESETS.google).toBe(OAUTH_PRESETS["google-workspace"]);
+    expect(OAUTH_PRESETS.google).toMatchObject({
+      pkce: true, extraIdentityScopes: ["openid", "email"],
+      authorizeParams: { access_type: "offline", prompt: "consent", include_granted_scopes: "true" },
+    });
+    expect(expandPresetBundles("google", ["calendar-mcp"], { connectionName: "agenda" })).toEqual({
+      hosts: ["calendarmcp.googleapis.com"], paths: ["/mcp/v1"], methods: ["POST"],
+      auth: { type: "connection", name: "agenda", scopes: ["https://www.googleapis.com/auth/calendar.events.readonly"], tools: ["list_events"] },
+    });
+  });
+
+  it("keeps provider-specific identity, exchange and refresh settings when resolving OAuth", () => {
+    expect(resolveOAuthConfig({ preset: "github" }).scopeImplications).toEqual({ repo: ["public_repo"], user: ["read:user", "user:email"] });
+    expect(resolveOAuthConfig({ preset: "notion" })).toMatchObject({
+      pkce: false, tokenAuthMethod: "basic", tokenBodyFormat: "json", authorizeParams: { owner: "user" },
+      scopesHandledByProvider: true, identity: { source: "token_response", subjectPath: "owner.user.id", labelPath: "workspace_name" },
+    });
+    expect(resolveOAuthConfig({ preset: "slack" })).toMatchObject({
+      pkce: false, scopeParam: "user_scope", scopeSeparator: ",", tokenResponsePath: "authed_user",
+    });
+    expect(resolveOAuthConfig({ preset: "linear" })).toMatchObject({ pkce: true, authorizeParams: { actor: "user" } });
+    expect(findProviderById("linear")?.probe).toMatchObject({ method: "POST", body: { query: "{ viewer { id email name } }" } });
+    expect(resolveOAuthConfig({ preset: "stripe" })).toMatchObject({ pkce: false, identity: { source: "token_response", subjectPath: "stripe_user_id" } });
+    expect(resolveOAuthConfig({ preset: "discord" }).pkce).toBe(true);
+    expect(resolveOAuthConfig({ preset: "jira" })).toMatchObject({
+      tokenBodyFormat: "json", pkce: false, authorizeParams: { audience: "api.atlassian.com", prompt: "consent" },
+    });
+    expect(resolveOAuthConfig({ preset: "figma" })).toMatchObject({
+      tokenAuthMethod: "basic", pkce: true, refreshUrl: "https://api.figma.com/v1/oauth/refresh",
+    });
+    expect(resolveOAuthConfig({ preset: "slack", tokenResponsePath: null }).tokenResponsePath).toBeNull();
+  });
+
+  it("distinguishes raw credentials, authorization schemes and provider headers", () => {
+    expect(findProviderById("linear")?.service?.valuePrefix).toBeUndefined();
+    expect(findProviderById("discord")?.service?.valuePrefix).toBe("Bot ");
+    expect(findProviderById("figma")?.service?.field).toBe("X-Figma-Token");
+    expect(findProviderById("github")).toMatchObject({
+      service: { field: "Authorization", valuePrefix: "Bearer " },
+      defaultHeaders: { "User-Agent": "Flamingo", Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+      allowedResponseHeaders: ["link", "x-ratelimit-remaining", "x-ratelimit-reset"],
+    });
+    expect(findProviderById("notion")?.defaultHeaders).toEqual({ "Notion-Version": "2022-06-28" });
+    expect(findProviderById("stripe")?.allowedRequestHeaders).toEqual(["idempotency-key", "stripe-version"]);
+    expect(findProviderById("openai")?.allowedRequestHeaders).toEqual(["openai-organization", "openai-project"]);
+    expect(findProviderById("anthropic")).toMatchObject({
+      service: { field: "x-api-key" }, defaultHeaders: { "anthropic-version": "2023-06-01" }, allowedRequestHeaders: ["anthropic-beta"],
+    });
+  });
+
+  it("deduplicates permissions and rejects unknown bundles or ambiguous overrides", () => {
+    const request = expandPresetBundles("linear", ["read", "write", "read"]);
+    expect(request.paths).toEqual(["/graphql"]);
+    expect(request.methods).toEqual(["POST"]);
+    expect(request.auth.scopes).toEqual(["read", "write"]);
+    expect(expandPresetBundles("google", ["docs-read", "gmail-read"]).hosts).toEqual(["docs.googleapis.com", "gmail.googleapis.com"]);
+    expect(() => expandPresetBundles("unknown", ["read"])).toThrow(FlamingoError);
+    expect(() => expandPresetBundles("google", ["calendar-mcp", "gmail-send"])).toThrow(FlamingoError);
+    for (const bundles of [[], ["unknown"]]) {
+      expect(ProjectApiSpecSchema.safeParse({ preset: "github", bundles }).success).toBe(false);
+    }
+    const spec = { preset: "github", bundles: ["profile"], auth: { type: "connection", name: "work", kind: "header" } };
+    expect(ProjectApiSpecSchema.parse(spec).auth).toEqual({ type: "connection", name: "work", scopes: [], tools: [] });
+    expect(ProjectApiSpecSchema.safeParse({ ...spec, hosts: ["other.example.org"] }).success).toBe(false);
+  });
+
+  it("normalizes primary hosts and rejects unsafe header defaults and mismatched endpoints", () => {
+    const key = { kind: "header", field: "X-Key", host: "one.example.org" };
+    expect(ConnectionRegistrationSchema.parse({ ...key, hosts: ["two.example.org", key.host] }).hosts)
+      .toEqual([key.host, "two.example.org"]);
+    for (const extra of [
+      { host: undefined }, { defaultHeaders: { Host: "other" } }, { defaultHeaders: { "X-KEY": "other" } },
+      { defaultHeaders: { "X-Note": "a\nb" } }, { valuePrefix: "a\rb" }, { preset: "github" },
+    ]) expect(ConnectionRegistrationSchema.safeParse({ ...key, ...extra }).success).toBe(false);
+    const app = { kind: "oauth2", host: key.host, clientId: "app", preset: "custom",
+      authorizeUrl: "https://one.example.org/start", tokenUrl: "https://one.example.org/token" };
+    expect(ConnectionRegistrationSchema.parse(app)).toEqual(app);
+    expect(ConnectionRegistrationSchema.safeParse({ ...app, hosts: ["two.example.org"] }).success).toBe(false);
+  });
+
+  it("requires a revision for deletion and keeps probe input free of credentials", () => {
+    const change = { name: "work", action: "delete" };
+    expect(ConnectionChangeSchema.safeParse(change).success).toBe(false);
+    expect(ConnectionChangeSchema.parse({ ...change, revision: "r" }).action).toBe("delete");
+    expect(ConnectionChangeSchema.parse({ name: "work", action: "test" }).action).toBe("test");
+    expect(ConnectionChangeSchema.safeParse({ name: "work", action: "test", secret: "value" }).success).toBe(false);
+  });
+});
+
+describe("API path permissions", () => {
+  it("matches literal paths exactly and terminal wildcards at a segment boundary", () => {
+    expect(matchApiPath("/v1/pages", "/v1/pages")).toBe(true);
+    expect(matchApiPath("/v1/pages", "/v1/pages/1")).toBe(false);
+    expect(matchApiPath("/", "/other")).toBe(false);
+    for (const path of ["/v1/pages", "/v1/pages/", "/v1/pages/123", "/v1/pages/123/props"]) {
+      expect(matchApiPath("/v1/pages/*", path)).toBe(true);
+    }
+    expect(matchApiPath("/v1/pages/*", "/v1/pagesOther")).toBe(false);
+    expect(matchApiPath("/v1/pages*", "/v1/pages")).toBe(false);
+  });
+
+  it("uses exactly one segment per interior wildcard", () => {
+    const pattern = "/repos/*/*/issues";
+    expect(matchApiPath(pattern, "/repos/alice/demo/issues")).toBe(true);
+    expect(matchApiPath(pattern + "/*", "/repos/alice/demo/issues/12/comments")).toBe(true);
+    for (const path of ["/repos/demo/issues", "/repos/org/extra/demo/issues", "/repos/org/demo/issues/1"]) {
+      expect(matchApiPath(pattern, path)).toBe(false);
+    }
+  });
+
+  it.each(["..", ".", "a//b", "a\\b", "%2f", "%5C", "%2E%2e", "%252f", "%255c", "%252e", "a?b", "a#b", "a\nb"])(
+    "rejects unsafe segments in either operand (%s)", segment => {
+      const path = "/pages/" + segment + "/item";
+      expect(matchApiPath("/*", path)).toBe(false);
+      expect(matchApiPath(path, path)).toBe(false);
+    },
+  );
 });

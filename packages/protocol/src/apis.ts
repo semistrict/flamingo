@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { findProviderById, PROVIDER_CATALOG, type OAuthProviderId, type ProviderOAuth } from "./provider-catalog.ts";
 import { SecretValueSchema } from "./secrets.ts";
 
 /**
@@ -35,51 +36,37 @@ const httpsUrl = z
 /** A header or query parameter value: plain text, a `$secret`, or `null` until set (e.g. after copying a template). */
 const CredentialValueSchema = z.union([z.string().max(8192), SecretValueSchema, z.null()]);
 
-export const OAUTH_PRESETS = {
-  github: {
-    authorizeUrl: "https://github.com/login/oauth/authorize",
-    tokenUrl: "https://github.com/login/oauth/access_token",
-    scopeParam: "scope",
-    scopeSeparator: " ",
-    authorizeParams: {},
-    tokenResponsePath: null,
-  },
-  google: {
-    authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-    tokenUrl: "https://oauth2.googleapis.com/token",
-    scopeParam: "scope",
-    scopeSeparator: " ",
-    // Ask for a refresh token every time so connections survive the 1-hour access token.
-    authorizeParams: { access_type: "offline", prompt: "consent" },
-    tokenResponsePath: null,
-  },
-  slack: {
-    authorizeUrl: "https://slack.com/oauth/v2/authorize",
-    tokenUrl: "https://slack.com/api/oauth.v2.access",
-    // User tokens: act as the person who connected, not as a bot.
-    scopeParam: "user_scope",
-    scopeSeparator: ",",
-    authorizeParams: {},
-    tokenResponsePath: "authed_user",
-  },
-} as const satisfies Record<string, ResolvedOAuthConfig>;
-
+const oauthProviders = Object.fromEntries(
+  PROVIDER_CATALOG.flatMap(provider => provider.oauth ? [[provider.id, provider.oauth]] : []),
+) as Record<OAuthProviderId, ProviderOAuth>;
+export const OAUTH_PRESETS = { ...oauthProviders, google: oauthProviders["google-workspace"] };
 export type OAuthPreset = keyof typeof OAUTH_PRESETS;
+export const OAuthPresetSchema = z.enum(Object.keys(OAUTH_PRESETS) as OAuthPreset[]);
+export const ProviderPresetSchema = z.enum([...PROVIDER_CATALOG.map(provider => provider.id), "google"] as const);
 
 /** Portable request for a maintainer-approved org connection. No credentials or grant IDs on disk. */
 export const ConnectionNameSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
-/** A maintainer chooses the destination and OAuth endpoints. Database declarations cannot override them. */
+const hostname = z.string().regex(HOST_RE);
+const headerValue = z.string().max(8192).regex(/^[^\r\n\0]*$/);
+const destination = {
+  host: hostname.optional(),
+  hosts: z.array(hostname).min(1).max(16).optional(),
+  defaultHeaders: z.record(z.string().regex(HEADER_NAME_RE), headerValue).optional(),
+};
+
 const serviceRegistration = z.object({
+  ...destination,
   kind: z.enum(["header", "query"]),
-  host: z.string().regex(HOST_RE),
+  preset: ProviderPresetSchema.optional(),
   field: z.string().min(1).max(512).regex(/^[\w.-]+$/).describe("Header or query parameter name."),
+  valuePrefix: headerValue.optional(),
 }).strict();
 
 const oauthRegistration = z.object({
+  ...destination,
   kind: z.literal("oauth2"),
-  host: z.string().regex(HOST_RE),
   clientId: z.string().trim().min(1).max(512),
-  preset: z.enum(["google", "github"]).optional(),
+  preset: z.enum([...OAuthPresetSchema.options, "custom"] as const).optional(),
   authorizeUrl: httpsUrl.optional(),
   tokenUrl: httpsUrl.optional(),
   userInfoUrl: httpsUrl.optional(),
@@ -89,19 +76,42 @@ const oauthRegistration = z.object({
 
 export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
   serviceRegistration, oauthRegistration,
-]).superRefine((r, ctx) => {
+]).transform((input, ctx) => {
+  // Preserve single-host documents verbatim. Older consumers still use the primary host.
+  const host = input.host ?? input.hosts?.[0];
+  if (!host) {
+    ctx.addIssue({ code: "custom", message: "Supply host or hosts." });
+    return z.NEVER;
+  }
+  const hosts = input.hosts && [...new Set([host, ...input.hosts])];
+  return { ...input, host, ...(hosts && { hosts }) };
+}).superRefine((r, ctx) => {
   const error = (message: string) => ctx.addIssue({ code: "custom", message });
+  const hosts = r.hosts ?? [r.host];
+  if (hosts.length > 16) error("Supply at most 16 hosts.");
+  const provider = r.preset && r.preset !== "custom" ? findProviderById(r.preset) : undefined;
+  if (provider && hosts.some(host => !provider.hosts.includes(host) &&
+      !(r.preset === "google" && host.endsWith(".googleapis.com")))) {
+    error("Use an API hostname for " + provider.name + ".");
+  }
+  const credential = r.kind === "oauth2" ? "authorization" : r.kind === "header" ? r.field.toLowerCase() : null;
+  for (const header of Object.keys(r.defaultHeaders ?? {})) {
+    const key = header.toLowerCase();
+    if (RESERVED_PROXY_HEADERS.has(key) || key === credential || key === "authorization") {
+      error("Default headers cannot override proxy or credential headers.");
+    }
+  }
   if (r.kind !== "oauth2") {
+    if (provider && !provider.service) error("This provider requires OAuth.");
     if (r.kind === "header" && !/^(authorization|x-[a-z0-9-]+|api-key|apikey)$/i.test(r.field)) {
       error("Use Authorization, API-Key or an X- header.");
     }
     return;
   }
-  if (r.preset) {
+  if (provider) {
     if (r.authorizeUrl || r.tokenUrl || r.userInfoUrl || r.subjectField || r.labelField) error("A provider preset fixes its endpoints and identity fields.");
-    if (r.preset === "google" && !r.host.endsWith(".googleapis.com")) error("Use a Google API hostname.");
-    if (r.preset === "github" && r.host !== "api.github.com") error("Use api.github.com.");
   } else {
+    if (hosts.length !== 1) error("Custom OAuth endpoints must use a single API origin.");
     if (!r.authorizeUrl || !r.tokenUrl) error("Supply both OAuth authorization and token URLs.");
     if (!r.userInfoUrl && (r.subjectField || r.labelField)) error("Supply the user info URL for identity lookup.");
     for (const endpoint of [r.authorizeUrl, r.tokenUrl, r.userInfoUrl]) {
@@ -118,9 +128,9 @@ export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
 export type ConnectionRegistration = z.infer<typeof ConnectionRegistrationSchema>;
 
 export const ConnectionChangeSchema = z.object({
-  action: z.enum(["create", "rotate", "maintainers", "grant", "revoke", "suspend", "resume", "disconnect", "disconnect_here"]),
+  action: z.enum(["create", "rotate", "maintainers", "grant", "revoke", "suspend", "resume", "delete", "test", "disconnect", "disconnect_here"]),
   name: ConnectionNameSchema,
-  registration: ConnectionRegistrationSchema.optional().describe("For create. Set kind, host and either a service field or an OAuth clientId with preset or custom endpoints."),
+  registration: ConnectionRegistrationSchema.optional().describe("For create. Set kind, host or hosts, and either a service field or an OAuth clientId with preset or custom endpoints."),
   secret: z.string().trim().min(1).max(8192).regex(/^[^\r\n]+$/).optional().describe("Write-only. Omit to enter privately in Settings. CLI supports --secret-stdin."),
   revision: z.string().min(1).optional().describe("Current revision from connections_inspect for an existing registration."),
   members: z.array(z.string().min(1)).min(1).max(32).optional().describe("Complete maintainer list, using member IDs from connections_inspect members."),
@@ -134,7 +144,7 @@ export const ConnectionChangeSchema = z.object({
   const required: Record<typeof action, string[]> = {
     create: ["registration"], rotate: ["revision"], maintainers: ["revision", "members"],
     grant: ["revision", "databaseId", "api", "generation"], revoke: ["revision", "grant"],
-    suspend: ["revision"], resume: ["revision"], disconnect: [], disconnect_here: ["databaseId", "api"],
+    suspend: ["revision"], resume: ["revision"], delete: ["revision"], test: [], disconnect: [], disconnect_here: ["databaseId", "api"],
   };
   const fields = required[action];
   for (const field of fields) {
@@ -144,6 +154,7 @@ export const ConnectionChangeSchema = z.object({
   }
   const allowed = new Set(["action", "name", ...fields]);
   if (action === "create" || action === "rotate") allowed.add("secret");
+  if (action === "test") allowed.add("revision");
   if (action === "grant") allowed.add("automated");
   for (const field of Object.keys(input)) {
     if (!allowed.has(field)) ctx.addIssue({ code: "custom", path: [field], message: "Unexpected for " + action });
@@ -179,7 +190,7 @@ export const PageApiAuthSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("oauth2"),
       /** Fills in the provider URLs and parameters; any field below overrides it. */
-      preset: z.enum(Object.keys(OAUTH_PRESETS) as [OAuthPreset, ...OAuthPreset[]]).optional(),
+      preset: OAuthPresetSchema.optional(),
       authorizeUrl: httpsUrl.optional(),
       tokenUrl: httpsUrl.optional(),
       scopes: z.array(z.string().min(1).max(256)).max(64).default([]),
@@ -226,17 +237,30 @@ export interface ResolvedOAuthConfig {
   scopeSeparator: string;
   authorizeParams: Readonly<Record<string, string>>;
   tokenResponsePath: string | null;
+  pkce?: boolean;
+  tokenAuthMethod?: "body" | "basic";
+  tokenBodyFormat?: "form" | "json";
+  refreshUrl?: string;
+  scopesHandledByProvider?: boolean;
+  scopeImplications?: Record<string, string[]>;
+  extraIdentityScopes?: string[];
+  identity?: ProviderOAuth["identity"];
 }
 
 /** The provider endpoints and parameters an OAuth API uses, after applying its preset. */
-export function resolveOAuthConfig(auth: Omit<PageApiOAuth, "clientId" | "clientSecret" | "tokens" | "type" | "scopes">): ResolvedOAuthConfig {
-  const preset = auth.preset ? OAUTH_PRESETS[auth.preset] : null;
+export function resolveOAuthConfig(
+  auth: Omit<PageApiOAuth, "clientId" | "clientSecret" | "tokens" | "type" | "scopes" | "preset"> & {
+    preset?: OAuthPreset | "custom";
+  },
+): ResolvedOAuthConfig {
+  const preset = auth.preset && auth.preset !== "custom" ? OAUTH_PRESETS[auth.preset] : null;
   const authorizeUrl = auth.authorizeUrl ?? preset?.authorizeUrl;
   const tokenUrl = auth.tokenUrl ?? preset?.tokenUrl;
   if (!authorizeUrl || !tokenUrl) {
     throw new Error("OAuth API needs a preset or both authorizeUrl and tokenUrl.");
   }
   return {
+    ...preset,
     authorizeUrl,
     tokenUrl,
     scopeParam: auth.scopeParam ?? preset?.scopeParam ?? "scope",

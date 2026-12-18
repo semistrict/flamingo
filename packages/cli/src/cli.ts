@@ -3,7 +3,8 @@ import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client";
 import { THREAD_HEADER, FlamingoError, SITE_AUTHORING_HINT } from "@flamingo/protocol";
 import { configDir, CredentialStore } from "./auth/credential-store.ts";
-import { resolveBearerToken, resolveCredential } from "./auth/credentials.ts";
+import { nativeTokenResolver, resolveCredential } from "./auth.ts";
+import { resolveBearerToken } from "./auth/credentials.ts";
 import { openBrowser } from "./auth/login.ts";
 import type {
   CliArgs,
@@ -313,6 +314,44 @@ function suggestOption(unknown: string, options: Readonly<Record<string, CliOpti
   return undefined;
 }
 
+function editDistance(left: string, right: string): number {
+  let row = Array.from({ length: right.length + 1 }, (_, i) => i);
+  for (const a of left) {
+    const next = [row[0]! + 1];
+    for (let i = 0; i < right.length; i++) {
+      next.push(Math.min(next[i]! + 1, row[i + 1]! + 1, row[i]! + Number(a !== right[i])));
+    }
+    row = next;
+  }
+  return row[right.length]!;
+}
+
+/** Prefer inserting a missing command word over replacing a valid action. */
+function suggestCommand(words: readonly string[], commands: readonly CliCommand[]): string | undefined {
+  // Unknown command flags can leave their values in parseArgs' positional list.
+  const input = words.slice(0, 2).join(" ").toLowerCase();
+  if (input.length > 128) return;
+  let best: string | undefined;
+  let score = Math.min(4, Math.ceil(input.length / 4));
+  function consider(path: readonly string[]) {
+    const candidate = path.join(" ");
+    const missingVerb = path.length === 3 && path[0] === words[0] && path[2] === words[1];
+    if (!missingVerb && Math.abs(input.length - candidate.length) > score) return;
+    const distance = missingVerb ? 1 : editDistance(input, candidate);
+    if (distance <= score) {
+      best = candidate;
+      score = distance - 1;
+    }
+  }
+  for (const command of commands) {
+    consider(command.path);
+    if ("dispatchValues" in command && Array.isArray(command.dispatchValues)) {
+      for (const value of command.dispatchValues) consider([...command.path, value]);
+    }
+  }
+  return best;
+}
+
 /** The command whose path is the longest prefix of `words`. */
 function findCliCommand(words: readonly string[], commands: readonly CliCommand[]): CliCommand | undefined {
   let best: CliCommand | undefined;
@@ -397,6 +436,8 @@ export async function runCli(
         return 0;
       }
       io.stderr(`Unknown command: npx @semistrict/flamingo ${target.slice(0, 2).join(" ")}`);
+      const suggestion = suggestCommand(target, commands);
+      if (suggestion) io.stderr(`Did you mean: flamingo ${suggestion}?`);
       if (discoveredConfig && commands === CLI_COMMANDS) {
         io.stderr("Could not load the server command catalog. Check --server and your network connection.");
       }
@@ -486,7 +527,7 @@ export async function runCli(
       token,
       store,
       connect,
-      resolveToken: (opts) => resolveBearerToken({ mcpUrl, token, store, refresh: opts?.refresh }),
+      resolveToken: nativeTokenResolver({ mcpUrl, token, store }),
       resolveOrgId: async () => {
         if (cachedOrgId) return cachedOrgId;
         const overview = (await (await connect()).call("org_inspect", { section: "overview" })) as { orgId: string };
