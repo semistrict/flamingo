@@ -1,45 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type DragEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import {
-  ArrowRight,
-  Clock,
-  Database,
-  ExternalLink,
-  Folder,
-  FolderOpen,
-  FolderPlus,
-  Globe,
-  History,
-  Inbox,
-  LayoutTemplate,
-  Pencil,
-  PenLine,
-  Plus,
-  ScrollText,
-  Search,
-  Sparkles,
-  Star,
-  Trash2,
-  User,
-} from "lucide-react";
-import {
-  defaultCloneName,
-  type ClonedDatabase,
-  type DatabaseFolder,
-  type DatabaseMeta,
-  type DatabaseTemplateInfo,
-  type InboxWatchResponse,
-} from "@flamingo/protocol";
+import { ArrowRight, Pencil, Plus, Trash2 } from "lucide-react";
+import type { DatabaseFolder } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem, ConsoleOverview } from "@/server/console-fns.ts";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
 import { ConsoleHeader } from "@/components/console-header";
-import { PENDING_CONSOLE_ACTION_KEY } from "@/components/command-palette";
-import {
-  WORKSPACE_VIEW_PATHS,
-  type WorkspaceSearch,
-} from "@/components/console-ux-helpers.ts";
-import { DatabaseCard, FeaturedTemplateCard } from "@/components/home/database-card";
-import { StarterEmptyStateStrip } from "@/components/home/starter-gallery";
+import { WORKSPACE_VIEW_PATHS } from "@/components/console-ux-helpers.ts";
+import { DatabaseList } from "@/components/home/database-list";
 import {
   CloneDatabaseDialog,
   CreateDatabaseDialog,
@@ -48,30 +15,35 @@ import {
   FolderDialog,
   RenameDatabaseDialog,
 } from "@/components/home/home-dialogs";
+import {
+  buildFilterSearch,
+  computeHomeCounts,
+  countMatchingDatabases,
+  filterDatabasesByQuery,
+  filterFeaturedTemplates,
+  getStarredSidebarItems,
+  getViewHeader,
+  HOME_MAGIC_VIEWS,
+  selectViewDatabases,
+  sortFolders,
+  toConsoleItem,
+  type ActiveSelection,
+  type HomeSearch,
+  type MagicView,
+} from "@/components/home/home-helpers";
+import {
+  buildMagicNavItems,
+  HomeMobileNav,
+  HomeSidebar,
+} from "@/components/home/home-sidebar";
+import { useDatabaseActions } from "@/components/home/use-database-actions";
+import { useHomeDialogs } from "@/components/home/use-home-dialogs";
+import { useInboxWatcher } from "@/components/home/use-inbox-watcher";
 import { InboxView } from "@/components/inbox-view";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { toastManager } from "@/components/ui/toast";
 
-export const HOME_MAGIC_VIEWS = [
-  "inbox",
-  "sites",
-  "starred",
-  "opened",
-  "edited",
-  "all",
-  "mine",
-  "recent",
-  "templates",
-  "unfiled",
-] as const;
-export type MagicView = (typeof HOME_MAGIC_VIEWS)[number];
-
-export type HomeSearch = WorkspaceSearch;
-
-export type ActiveSelection =
-  | { kind: "magic"; view: MagicView }
-  | { kind: "folder"; folderId: string };
+export { HOME_MAGIC_VIEWS };
+export type { ActiveSelection, HomeSearch, MagicView };
 
 interface ConsoleHomeProps {
   initialOverview: ConsoleOverview;
@@ -82,73 +54,6 @@ interface ConsoleHomeProps {
   searchQuery?: string;
 }
 
-const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-function templateId(t: DatabaseTemplateInfo): string {
-  return `${t.orgId}/${t.databaseId}`;
-}
-
-function sortFolders(list: DatabaseFolder[]): DatabaseFolder[] {
-  return [...list].sort(
-    (a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
-      a.createdAt.localeCompare(b.createdAt),
-  );
-}
-
-function isCreatedWithin24h(createdAt: string, referenceNowMs: number): boolean {
-  const ts = Date.parse(createdAt);
-  if (Number.isNaN(ts)) return false;
-  return referenceNowMs - ts <= RECENT_WINDOW_MS;
-}
-
-function databaseSitePath(orgId: string, databaseId: string, siteRoute?: string | null): string {
-  const base = `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}`;
-  const normalized =
-    !siteRoute || siteRoute === "/"
-      ? "/"
-      : siteRoute.startsWith("/")
-        ? siteRoute
-        : `/${siteRoute}`;
-  return `${base}${normalized}`;
-}
-
-function formatApiError(data: unknown, status: number): string {
-  if (data && typeof data === "object" && "error" in data) {
-    const err = (data as { error?: { message?: string; hint?: string } }).error;
-    if (err?.message) {
-      return err.hint ? `${err.message} (${err.hint})` : err.message;
-    }
-  }
-  return `Request failed (HTTP ${status})`;
-}
-
-/** A database the API just created (`DatabaseMeta`) as a console list item. */
-function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
-  return {
-    id: meta.id,
-    name: meta.name,
-    ownerId: meta.ownerId,
-    folderId: meta.folderId ?? null,
-    createdAt: meta.createdAt,
-    updatedAt: meta.updatedAt ?? meta.siteUpdatedAt ?? meta.createdAt,
-    lastEditedBy: meta.lastEditedBy ?? null,
-    lastEditSummary: meta.lastEditSummary ?? null,
-    hasSite: Boolean(meta.hasSite),
-    siteRoute: meta.siteRoute ?? null,
-    siteUpdatedAt: meta.siteUpdatedAt ?? null,
-    sitePreviewVersion: meta.sitePreviewVersion ?? null,
-    sitePreviewCached: Boolean(meta.sitePreviewCached),
-    starred: false,
-    starredAt: null,
-    lastOpenedAt: null,
-    lastOpenedSurface: null,
-    openCount: 0,
-    lastEditedByMeAt: meta.createdAt,
-    muted: false,
-  };
-}
-
 export function ConsoleHome({
   initialOverview,
   currentUserId,
@@ -157,19 +62,13 @@ export function ConsoleHome({
   selection: routeSelection,
   searchQuery = "",
 }: ConsoleHomeProps) {
-  const sessionHeaders: Record<string, string> = sessionId
-    ? { "X-Flamingo-Session-Id": sessionId }
-    : {};
   const navigate = useNavigate();
   const [databases, setDatabases] = useState<ConsoleDatabaseItem[]>(initialOverview.databases);
-  const [folders, setFolders] = useState<DatabaseFolder[]>(() => sortFolders(initialOverview.folders));
+  const [folders, setFolders] = useState<DatabaseFolder[]>(() =>
+    sortFolders(initialOverview.folders),
+  );
   const [referenceNowMs, setReferenceNowMs] = useState(initialOverview.loadedAt);
   const [newDbIds, setNewDbIds] = useState<Set<string>>(() => new Set());
-  const [movingDbIds, setMovingDbIds] = useState<Set<string>>(() => new Set());
-  const [starringDbIds, setStarringDbIds] = useState<Set<string>>(() => new Set());
-  const [unreadInboxCount, setUnreadInboxCount] = useState(initialOverview.unreadInboxCount);
-  const [inboxLiveConnected, setInboxLiveConnected] = useState(false);
-  const [inboxLiveVersion, setInboxLiveVersion] = useState(0);
   const [editedScope, setEditedScope] = useState<"all" | "mine">("all");
   const [filter, setFilter] = useState(searchQuery);
 
@@ -177,106 +76,16 @@ export function ConsoleHome({
     setFilter(searchQuery);
   }, [searchQuery]);
 
-  // Background live watcher for the current user's inbox stream.
-  useEffect(() => {
-    const controller = new AbortController();
-    const waitRetry = () =>
-      new Promise<void>((resolve) => {
-        if (controller.signal.aborted) {
-          resolve();
-          return;
-        }
-        const timer = setTimeout(resolve, 5_000);
-        controller.signal.addEventListener(
-          "abort",
-          () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          { once: true },
-        );
-      });
+  const handleInboxEvents = useCallback(() => {
+    setReferenceNowMs(Date.now());
+  }, []);
 
-    setInboxLiveConnected(false);
-    void (async () => {
-      let afterSeq = initialOverview.inboxLastSeq;
-      let connected = false;
-      while (!controller.signal.aborted) {
-        try {
-          const timeoutMs = connected ? 25000 : 0;
-          const res = await fetch(
-            `/api/console/inbox/watch?afterSeq=${afterSeq}&timeoutMs=${timeoutMs}`,
-            { signal: controller.signal, headers: { Accept: "application/json" } },
-          );
-          if (!res.ok) {
-            connected = false;
-            setInboxLiveConnected(false);
-            await waitRetry();
-            continue;
-          }
-          const data = (await res.json()) as InboxWatchResponse;
-          if (controller.signal.aborted) return;
-          if (!connected) {
-            connected = true;
-            setInboxLiveConnected(true);
-          }
-          afterSeq = data.lastSeq;
-          setUnreadInboxCount(data.unreadCount);
-          if (data.events.length > 0) {
-            setReferenceNowMs(Date.now());
-            setInboxLiveVersion((v) => v + 1);
-          }
-        } catch {
-          if (controller.signal.aborted) return;
-          connected = false;
-          setInboxLiveConnected(false);
-          await waitRetry();
-        }
-      }
-    })();
-    return () => controller.abort();
-  }, [initialOverview.inboxLastSeq]);
-
-  // Drag-and-drop state for moving databases onto folders / Unfiled
-  const [draggedDbId, setDraggedDbId] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
-
-  // Create Database modal state
-  const [createOpen, setCreateOpen] = useState(false);
-  const [dbName, setDbName] = useState("");
-  const [dbTemplate, setDbTemplate] = useState("");
-  const [dbFolderId, setDbFolderId] = useState("");
-  const [creatingDb, setCreatingDb] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
-
-  // Create / Rename Folder modal state
-  const [folderDialogMode, setFolderDialogMode] = useState<"create" | "rename" | null>(null);
-  const [editingFolder, setEditingFolder] = useState<DatabaseFolder | null>(null);
-  const [folderNameInput, setFolderNameInput] = useState("");
-  const [savingFolder, setSavingFolder] = useState(false);
-  const [folderError, setFolderError] = useState<string | null>(null);
-
-  // Delete Folder confirmation state
-  const [deletingFolder, setDeletingFolder] = useState<DatabaseFolder | null>(null);
-  const [confirmingDeleteFolder, setConfirmingDeleteFolder] = useState(false);
-
-  // Rename Database modal state
-  const [renamingDb, setRenamingDb] = useState<ConsoleDatabaseItem | null>(null);
-  const [renameDbInput, setRenameDbInput] = useState("");
-  const [savingDbRename, setSavingDbRename] = useState(false);
-  const [renameDbError, setRenameDbError] = useState<string | null>(null);
-
-  // Clone Database modal state
-  const [cloningDb, setCloningDb] = useState<ConsoleDatabaseItem | null>(null);
-  const [cloneDbInput, setCloneDbInput] = useState("");
-  const [savingDbClone, setSavingDbClone] = useState(false);
-  const [cloneDbError, setCloneDbError] = useState<string | null>(null);
-
-  // Delete Database confirmation state
-  const [deletingDb, setDeletingDb] = useState<ConsoleDatabaseItem | null>(null);
-  const [deleteDbConfirmInput, setDeleteDbConfirmInput] = useState("");
-  const [deletingDatabase, setDeletingDatabase] = useState(false);
-  const [deleteDbError, setDeleteDbError] = useState<string | null>(null);
+  const { unreadInboxCount, setUnreadInboxCount, inboxLiveConnected, inboxLiveVersion } =
+    useInboxWatcher({
+      initialUnreadCount: initialOverview.unreadInboxCount,
+      initialLastSeq: initialOverview.inboxLastSeq,
+      onEventsReceived: handleInboxEvents,
+    });
 
   const templates = initialOverview.templates;
   const ownTemplatesByDbId = useMemo(
@@ -292,7 +101,6 @@ export function ConsoleHome({
     () => templates.filter((t) => t.orgId !== initialOverview.orgId),
     [templates, initialOverview.orgId],
   );
-  const selectedTemplate = templates.find((t) => templateId(t) === dbTemplate) ?? null;
 
   const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
@@ -305,9 +113,7 @@ export function ConsoleHome({
     return routeSelection;
   }, [routeSelection, folderById]);
 
-  function buildFilterSearch(nextFilter = filter): WorkspaceSearch {
-    return nextFilter.trim() ? { q: nextFilter } : {};
-  }
+  const filterSearch = useMemo(() => buildFilterSearch(filter), [filter]);
 
   function navigateToSelection(
     next: ActiveSelection,
@@ -340,793 +146,112 @@ export function ConsoleHome({
     navigateToSelection(selection, { replace: true, nextFilter });
   }
 
-  const counts = useMemo(() => {
-    const byFolder = new Map<string, number>();
-    let sites = 0;
-    let starred = 0;
-    let opened = 0;
-    let edited = 0;
-    let editedMine = 0;
-    let mine = 0;
-    let recent = 0;
-    let ownTemplates = 0;
-    let unfiled = 0;
-    for (const db of databases) {
-      if (db.hasSite) sites++;
-      if (db.starred) starred++;
-      if (db.lastOpenedAt) opened++;
-      if (db.updatedAt || db.siteUpdatedAt || db.createdAt) edited++;
-      if (db.lastEditedByMeAt) editedMine++;
-      if (db.ownerId === currentUserId) mine++;
-      if (isCreatedWithin24h(db.createdAt, referenceNowMs)) recent++;
-      if (ownTemplatesByDbId.has(db.id)) ownTemplates++;
-      if (db.folderId && folderById.has(db.folderId)) {
-        byFolder.set(db.folderId, (byFolder.get(db.folderId) ?? 0) + 1);
-      } else {
-        unfiled++;
-      }
-    }
-    return {
-      inbox: unreadInboxCount,
-      sites,
-      starred,
-      opened,
-      edited,
-      editedMine,
-      all: databases.length,
-      mine,
-      recent,
-      templates: ownTemplates + featuredTemplates.length,
-      unfiled,
-      byFolder,
-    };
-  }, [
-    databases,
-    currentUserId,
-    referenceNowMs,
-    ownTemplatesByDbId,
-    featuredTemplates.length,
-    folderById,
-    unreadInboxCount,
-  ]);
-
-  const starredSidebarItems = useMemo(
-    () =>
-      databases
-        .filter((db) => db.starred)
-        .sort((a, b) => (b.starredAt ?? "").localeCompare(a.starredAt ?? "") || a.name.localeCompare(b.name))
-        .slice(0, 8),
-    [databases],
-  );
-
   const activeFolder =
     selection.kind === "folder" ? (folderById.get(selection.folderId) ?? null) : null;
 
-  const viewDatabases = useMemo(() => {
-    if (selection.kind === "folder") {
-      return databases.filter((db) => db.folderId === selection.folderId);
-    }
-    switch (selection.view) {
-      case "inbox":
-        return [];
-      case "sites":
-        return databases.filter((db) => db.hasSite);
-      case "starred":
-        return [...databases.filter((db) => db.starred)].sort(
-          (a, b) =>
-            (b.starredAt ?? "").localeCompare(a.starredAt ?? "") ||
-            a.name.localeCompare(b.name),
-        );
-      case "opened":
-        return [...databases.filter((db) => Boolean(db.lastOpenedAt))].sort((a, b) =>
-          (b.lastOpenedAt ?? "").localeCompare(a.lastOpenedAt ?? ""),
-        );
-      case "edited": {
-        const list =
-          editedScope === "mine"
-            ? databases.filter((db) => Boolean(db.lastEditedByMeAt))
-            : [...databases];
-        return list.sort((a, b) => {
-          const aTs =
-            editedScope === "mine"
-              ? (a.lastEditedByMeAt ?? "")
-              : (a.updatedAt ?? a.siteUpdatedAt ?? a.createdAt);
-          const bTs =
-            editedScope === "mine"
-              ? (b.lastEditedByMeAt ?? "")
-              : (b.updatedAt ?? b.siteUpdatedAt ?? b.createdAt);
-          return bTs.localeCompare(aTs);
-        });
-      }
-      case "all":
-        return databases;
-      case "mine":
-        return databases.filter((db) => db.ownerId === currentUserId);
-      case "recent":
-        return databases.filter((db) => isCreatedWithin24h(db.createdAt, referenceNowMs));
-      case "templates":
-        return databases.filter((db) => ownTemplatesByDbId.has(db.id));
-      case "unfiled":
-        return databases.filter((db) => !db.folderId || !folderById.has(db.folderId));
-    }
-  }, [databases, selection, currentUserId, referenceNowMs, ownTemplatesByDbId, folderById, editedScope]);
-
-  const filteredFeaturedTemplates = useMemo(() => {
-    if (!(selection.kind === "magic" && selection.view === "templates")) return [];
-    const q = filter.trim().toLowerCase();
-    if (!q) return featuredTemplates;
-    return featuredTemplates.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        templateId(t).toLowerCase().includes(q),
-    );
-  }, [selection, featuredTemplates, filter]);
-
-  const filteredDatabases = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return viewDatabases;
-    return viewDatabases.filter(
-      (db) => db.name.toLowerCase().includes(q) || db.id.toLowerCase().includes(q),
-    );
-  }, [viewDatabases, filter]);
-
-  const totalMatchesAcrossAll = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return databases.length;
-    return databases.filter(
-      (db) => db.name.toLowerCase().includes(q) || db.id.toLowerCase().includes(q),
-    ).length;
-  }, [databases, filter]);
-
-  const magicItems = useMemo(() => {
-    const items: Array<{
-      view: MagicView;
-      label: string;
-      shortLabel: string;
-      count: number;
-      icon: typeof Database;
-    }> = [
-      { view: "sites", label: "Sites", shortLabel: "Sites", count: counts.sites, icon: Globe },
-      { view: "starred", label: "Starred", shortLabel: "Starred", count: counts.starred, icon: Star },
-      { view: "opened", label: "Recently opened", shortLabel: "Opened", count: counts.opened, icon: History },
-      { view: "edited", label: "Recently edited", shortLabel: "Edited", count: counts.edited, icon: PenLine },
-      { view: "all", label: "All databases", shortLabel: "All", count: counts.all, icon: Database },
-      { view: "mine", label: "Created by me", shortLabel: "Mine", count: counts.mine, icon: User },
-      { view: "recent", label: "New (24h)", shortLabel: "24h", count: counts.recent, icon: Clock },
-    ];
-    if (counts.templates > 0 || (selection.kind === "magic" && selection.view === "templates")) {
-      items.push({
-        view: "templates",
-        label: "Templates",
-        shortLabel: "Templates",
-        count: counts.templates,
-        icon: LayoutTemplate,
-      });
-    }
-    if (folders.length > 0 || (selection.kind === "magic" && selection.view === "unfiled")) {
-      items.push({
-        view: "unfiled",
-        label: "Unfiled",
-        shortLabel: "Unfiled",
-        count: counts.unfiled,
-        icon: Folder,
-      });
-    }
-    return items;
-  }, [counts, folders.length, selection]);
-
-  const viewHeader = useMemo(() => {
-    if (selection.kind === "folder") {
-      const name = activeFolder?.name ?? "Folder";
-      return {
-        title: name,
-        subtitle:
-          viewDatabases.length === 0
-            ? `No databases in ${name} yet.`
-            : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} in ${name}`,
-      };
-    }
-    switch (selection.view) {
-      case "inbox":
-        return {
-          title: "Inbox",
-          subtitle:
-            unreadInboxCount > 0
-              ? `${unreadInboxCount} unread ${unreadInboxCount === 1 ? "update" : "updates"} across ${initialOverview.name}`
-              : `Live activity and notifications for you in ${initialOverview.name}`,
-        };
-      case "sites":
-        return {
-          title: "Sites",
-          subtitle:
-            viewDatabases.length === 0
-              ? "No databases with a hosted site yet."
-              : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} with a hosted site in ${initialOverview.name}`,
-        };
-      case "starred":
-        return {
-          title: "Starred",
-          subtitle:
-            viewDatabases.length === 0
-              ? "Star databases you return to often for quick access from the sidebar."
-              : `${viewDatabases.length} starred ${viewDatabases.length === 1 ? "database" : "databases"}`,
-        };
-      case "opened":
-        return {
-          title: "Recently opened",
-          subtitle:
-            viewDatabases.length === 0
-              ? "Databases and hosted sites you open will appear here in order."
-              : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} opened by you`,
-        };
-      case "edited":
-        return {
-          title: "Recently edited",
-          subtitle:
-            editedScope === "mine"
-              ? viewDatabases.length === 0
-                ? "Databases you edit will appear here."
-                : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} edited by you, newest first`
-              : viewDatabases.length === 0
-                ? "No databases in this organization yet."
-                : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} sorted by latest edit`,
-        };
-      case "all":
-        return {
-          title: "Databases",
-          subtitle:
-            databases.length === 0
-              ? `No databases in ${initialOverview.name} yet.`
-              : `${databases.length} ${databases.length === 1 ? "database" : "databases"} in ${initialOverview.name}`,
-        };
-      case "mine":
-        return {
-          title: "Created by me",
-          subtitle:
-            viewDatabases.length === 0
-              ? "You haven't created any databases in this organization yet."
-              : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} created by you`,
-        };
-      case "recent":
-        return {
-          title: "New in last 24 hours",
-          subtitle:
-            viewDatabases.length === 0
-              ? "No databases created in the last 24 hours."
-              : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} created in the last 24 hours`,
-        };
-      case "templates": {
-        const total = viewDatabases.length + featuredTemplates.length;
-        return {
-          title: "Templates",
-          subtitle: `${total} reusable ${total === 1 ? "template" : "templates"} available in ${initialOverview.name}`,
-        };
-      }
-      case "unfiled":
-        return {
-          title: "Unfiled",
-          subtitle:
-            viewDatabases.length === 0
-              ? "Every database is organized into a folder."
-              : `${viewDatabases.length} ${viewDatabases.length === 1 ? "database" : "databases"} not in any folder`,
-        };
-    }
-  }, [
-    selection,
-    activeFolder,
-    viewDatabases.length,
-    databases.length,
-    initialOverview.name,
-    unreadInboxCount,
-    editedScope,
-    featuredTemplates.length,
-  ]);
-
-  function openCreateModal(presetTemplate = "") {
-    setDbName("");
-    setDbTemplate(presetTemplate);
-    setDbFolderId(selection.kind === "folder" && activeFolder ? activeFolder.id : "");
-    setCreateError(null);
-    setCreateOpen(true);
-  }
-
-  useEffect(() => {
-    try {
-      if (window.sessionStorage.getItem(PENDING_CONSOLE_ACTION_KEY) === "create-database") {
-        window.sessionStorage.removeItem(PENDING_CONSOLE_ACTION_KEY);
-        setDbName("");
-        setDbTemplate("");
-        setDbFolderId("");
-        setCreateError(null);
-        setCreateOpen(true);
-      }
-    } catch {
-      // Ignore storage failures.
-    }
-  }, []);
-
-  function openCreateFolderModal() {
-    setEditingFolder(null);
-    setFolderNameInput("");
-    setFolderError(null);
-    setFolderDialogMode("create");
-  }
-
-  function openRenameFolderModal(folder: DatabaseFolder) {
-    setEditingFolder(folder);
-    setFolderNameInput(folder.name);
-    setFolderError(null);
-    setFolderDialogMode("rename");
-  }
-
-  function openRenameDbModal(db: ConsoleDatabaseItem) {
-    setRenamingDb(db);
-    setRenameDbInput(db.name);
-    setRenameDbError(null);
-  }
-
-  async function handleSaveDbRename(e: FormEvent) {
-    e.preventDefault();
-    const trimmed = renameDbInput.trim();
-    if (!renamingDb || !trimmed || savingDbRename) return;
-    if (trimmed === renamingDb.name) {
-      setRenamingDb(null);
-      return;
-    }
-
-    setSavingDbRename(true);
-    setRenameDbError(null);
-    try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(renamingDb.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ name: trimmed }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setRenameDbError(formatApiError(data, res.status));
-        return;
-      }
-      const updated = data as { id: string; name: string };
-      setDatabases((prev) =>
-        prev.map((d) => (d.id === updated.id ? { ...d, name: updated.name } : d)),
-      );
-      setRenamingDb(null);
-      toastManager.add({ title: `Renamed database to "${updated.name}"`, type: "success" });
-    } catch (err) {
-      setRenameDbError(err instanceof Error ? err.message : "Network error");
-    } finally {
-      setSavingDbRename(false);
-    }
-  }
-
-  function openCloneDbModal(db: ConsoleDatabaseItem) {
-    setCloningDb(db);
-    setCloneDbInput(defaultCloneName(db.name));
-    setCloneDbError(null);
-  }
-
-  function openDeleteDbDialog(db: ConsoleDatabaseItem) {
-    setDeletingDb(db);
-    setDeleteDbConfirmInput("");
-    setDeleteDbError(null);
-  }
-
-  async function handleConfirmDeleteDatabase() {
-    if (!deletingDb || deletingDatabase) return;
-    if (deleteDbConfirmInput !== deletingDb.name) return;
-    const target = deletingDb;
-    setDeletingDatabase(true);
-    setDeleteDbError(null);
-    try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(target.id)}`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ confirmDatabaseId: target.id }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
-        setDeleteDbError(msg);
-        toastManager.add({ title: "Could not delete database", description: msg, type: "error" });
-        return;
-      }
-      setDatabases((prev) => prev.filter((item) => item.id !== target.id));
-      setDeletingDb(null);
-      setDeleteDbConfirmInput("");
-      toastManager.add({
-        title: `Deleted database "${target.name}"`,
-        description: target.id,
-        type: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setDeleteDbError(msg);
-      toastManager.add({ title: "Network error", description: msg, type: "error" });
-    } finally {
-      setDeletingDatabase(false);
-    }
-  }
-
-  async function handleCloneDatabase(e: FormEvent) {
-    e.preventDefault();
-    const trimmed = cloneDbInput.trim();
-    if (!cloningDb || !trimmed || savingDbClone) return;
-
-    setSavingDbClone(true);
-    setCloneDbError(null);
-    try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(cloningDb.id)}/clone`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ name: trimmed }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setCloneDbError(formatApiError(data, res.status));
-        return;
-      }
-      const { database, copied } = data as ClonedDatabase;
-      setReferenceNowMs(Date.now());
-      setDatabases((prev) => [toConsoleItem(database), ...prev]);
-      setNewDbIds((prev) => new Set(prev).add(database.id));
-      setCloningDb(null);
-      toastManager.add({
-        title: `Cloned "${cloningDb.name}" into "${database.name}"`,
-        description: copied
-          ? [
-              `${copied.records} ${copied.records === 1 ? "document" : "documents"}, ${copied.assets} ${copied.assets === 1 ? "file" : "files"}`,
-              copied.clearedIdentities > 0
-                ? `${copied.clearedIdentities} signed $identity ${copied.clearedIdentities === 1 ? "value" : "values"} left out`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")
-          : database.id,
-        type: "success",
-      });
-    } catch (err) {
-      setCloneDbError(err instanceof Error ? err.message : "Network error");
-    } finally {
-      setSavingDbClone(false);
-    }
-  }
-
-  async function handleCreateDatabase(e: FormEvent) {
-    e.preventDefault();
-    const template = templates.find((t) => templateId(t) === dbTemplate) ?? null;
-    const trimmed = dbName.trim() || template?.title || "";
-    if (!trimmed || creatingDb) return;
-
-    setCreatingDb(true);
-    setCreateError(null);
-    try {
-      const res = await fetch("/api/console/databases", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({
-          name: trimmed,
-          ...(template ? { template: templateId(template) } : {}),
-          ...(dbFolderId ? { folderId: dbFolderId } : {}),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
-        setCreateError(msg);
-        toastManager.add({ title: "Database creation failed", description: msg, type: "error" });
-        return;
-      }
-      const created = data as DatabaseMeta;
-      setReferenceNowMs(Date.now());
-      setDatabases((prev) => [toConsoleItem(created), ...prev]);
-      setNewDbIds((prev) => new Set(prev).add(created.id));
-      if (selection.kind === "magic") {
-        if (selection.view === "templates") {
-          setSelection({ kind: "magic", view: created.hasSite ? "sites" : "all" });
-        } else if (!created.hasSite && selection.view === "sites") {
-          setSelection({ kind: "magic", view: "all" });
-        }
-      }
-      setCreateOpen(false);
-      toastManager.add({
-        title: `Created "${created.name}"`,
-        description: created.id,
-        type: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setCreateError(msg);
-      toastManager.add({ title: "Network error", description: msg, type: "error" });
-    } finally {
-      setCreatingDb(false);
-    }
-  }
-
-  async function handleSaveFolder(e: FormEvent) {
-    e.preventDefault();
-    const trimmed = folderNameInput.trim();
-    if (!trimmed || savingFolder || !folderDialogMode) return;
-
-    setSavingFolder(true);
-    setFolderError(null);
-    try {
-      const isRename = folderDialogMode === "rename" && editingFolder;
-      const url = isRename
-        ? `/api/console/folders/${encodeURIComponent(editingFolder.id)}`
-        : "/api/console/folders";
-      const res = await fetch(url, {
-        method: isRename ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: trimmed }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatApiError(data, res.status);
-        setFolderError(msg);
-        return;
-      }
-      const saved = data as DatabaseFolder;
-      setFolders((prev) =>
-        sortFolders(isRename ? prev.map((f) => (f.id === saved.id ? saved : f)) : [...prev, saved]),
-      );
-      setFolderDialogMode(null);
-      setEditingFolder(null);
-      toastManager.add({
-        title: isRename ? `Renamed folder to "${saved.name}"` : `Created folder "${saved.name}"`,
-        type: "success",
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      setFolderError(msg);
-    } finally {
-      setSavingFolder(false);
-    }
-  }
-
-  async function handleConfirmDeleteFolder() {
-    if (!deletingFolder || confirmingDeleteFolder) return;
-    const target = deletingFolder;
-    setConfirmingDeleteFolder(true);
-    try {
-      const res = await fetch(`/api/console/folders/${encodeURIComponent(target.id)}`, {
-        method: "DELETE",
-        headers: sessionHeaders,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toastManager.add({
-          title: "Could not delete folder",
-          description: formatApiError(data, res.status),
-          type: "error",
-        });
-        return;
-      }
-      setFolders((prev) => prev.filter((f) => f.id !== target.id));
-      setDatabases((prev) =>
-        prev.map((db) => (db.folderId === target.id ? { ...db, folderId: null } : db)),
-      );
-      if (selection.kind === "folder" && selection.folderId === target.id) {
-        setSelection({ kind: "magic", view: "all" });
-      }
-      setDeletingFolder(null);
-      toastManager.add({
-        title: `Deleted folder "${target.name}"`,
-        description: "Databases inside were moved to Unfiled.",
-        type: "success",
-      });
-    } catch (err) {
-      toastManager.add({
-        title: "Network error",
-        description: err instanceof Error ? err.message : "Network error",
-        type: "error",
-      });
-    } finally {
-      setConfirmingDeleteFolder(false);
-    }
-  }
-
-  async function handleMoveDatabase(db: ConsoleDatabaseItem, nextFolderId: string | null) {
-    const normalized = nextFolderId || null;
-    if ((db.folderId ?? null) === normalized || movingDbIds.has(db.id)) return;
-
-    const previousFolderId = db.folderId;
-    setMovingDbIds((prev) => new Set(prev).add(db.id));
-    setDatabases((prev) =>
-      prev.map((item) => (item.id === db.id ? { ...item, folderId: normalized } : item)),
-    );
-
-    try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/folder`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ folderId: normalized }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setDatabases((prev) =>
-          prev.map((item) => (item.id === db.id ? { ...item, folderId: previousFolderId } : item)),
-        );
-        toastManager.add({
-          title: "Could not move database",
-          description: formatApiError(data, res.status),
-          type: "error",
-        });
-        return;
-      }
-      const destName = normalized ? (folderById.get(normalized)?.name ?? "folder") : "Unfiled";
-      toastManager.add({
-        title: `Moved "${db.name}" to ${destName}`,
-        type: "success",
-      });
-    } catch (err) {
-      setDatabases((prev) =>
-        prev.map((item) => (item.id === db.id ? { ...item, folderId: previousFolderId } : item)),
-      );
-      toastManager.add({
-        title: "Network error",
-        description: err instanceof Error ? err.message : "Network error",
-        type: "error",
-      });
-    } finally {
-      setMovingDbIds((prev) => {
-        const next = new Set(prev);
-        next.delete(db.id);
-        return next;
-      });
-    }
-  }
-
-  async function handleToggleStar(db: ConsoleDatabaseItem) {
-    if (starringDbIds.has(db.id)) return;
-    const nextStarred = !db.starred;
-    const nowIso = new Date().toISOString();
-    const prevStarred = db.starred;
-    const prevStarredAt = db.starredAt;
-
-    setStarringDbIds((prev) => new Set(prev).add(db.id));
-    setDatabases((prev) =>
-      prev.map((item) =>
-        item.id === db.id
-          ? { ...item, starred: nextStarred, starredAt: nextStarred ? nowIso : null }
-          : item,
-      ),
-    );
-    try {
-      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}/star`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...sessionHeaders },
-        body: JSON.stringify({ starred: nextStarred }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setDatabases((prev) =>
-          prev.map((item) =>
-            item.id === db.id
-              ? { ...item, starred: prevStarred, starredAt: prevStarredAt }
-              : item,
-          ),
-        );
-        toastManager.add({
-          title: "Could not update star",
-          description: formatApiError(data, res.status),
-          type: "error",
-        });
-      }
-    } catch (err) {
-      setDatabases((prev) =>
-        prev.map((item) =>
-          item.id === db.id
-            ? { ...item, starred: prevStarred, starredAt: prevStarredAt }
-            : item,
-        ),
-      );
-      toastManager.add({
-        title: "Network error",
-        description: err instanceof Error ? err.message : "Network error",
-        type: "error",
-      });
-    } finally {
-      setStarringDbIds((prev) => {
-        const next = new Set(prev);
-        next.delete(db.id);
-        return next;
-      });
-    }
-  }
-
-  const handleToggleMute = useCallback(
-    async (databaseId: string, muted: boolean) => {
-      const target = databases.find((item) => item.id === databaseId);
-      const prevMuted = target?.muted ?? false;
-      setDatabases((prev) =>
-        prev.map((item) => (item.id === databaseId ? { ...item, muted } : item)),
-      );
-      try {
-        const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/mute`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...sessionHeaders },
-          body: JSON.stringify({ muted }),
-        });
-        if (!res.ok) {
-          setDatabases((prev) =>
-            prev.map((item) => (item.id === databaseId ? { ...item, muted: prevMuted } : item)),
-          );
-          toastManager.add({ title: "Could not update mute setting", type: "error" });
-          return;
-        }
-        toastManager.add({
-          title: muted
-            ? `Muted inbox alerts for "${target?.name ?? databaseId}"`
-            : `Unmuted inbox alerts for "${target?.name ?? databaseId}"`,
-          type: "success",
-        });
-      } catch {
-        setDatabases((prev) =>
-          prev.map((item) => (item.id === databaseId ? { ...item, muted: prevMuted } : item)),
-        );
-      }
-    },
-    [databases, sessionId],
+  const counts = useMemo(
+    () =>
+      computeHomeCounts({
+        databases,
+        currentUserId,
+        referenceNowMs,
+        ownTemplatesByDbId,
+        featuredTemplateCount: featuredTemplates.length,
+        folderById,
+        unreadInboxCount,
+      }),
+    [
+      databases,
+      currentUserId,
+      referenceNowMs,
+      ownTemplatesByDbId,
+      featuredTemplates.length,
+      folderById,
+      unreadInboxCount,
+    ],
   );
 
-  function handleRecordSiteOpen(db: ConsoleDatabaseItem) {
-    const nowIso = new Date().toISOString();
-    setReferenceNowMs(Date.now());
-    setDatabases((prev) =>
-      prev.map((item) =>
-        item.id === db.id
-          ? {
-              ...item,
-              lastOpenedAt: nowIso,
-              lastOpenedSurface: "site",
-              openCount: item.openCount + 1,
-            }
-          : item,
-      ),
-    );
-    void fetch(`/api/console/databases/${encodeURIComponent(db.id)}/open`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...sessionHeaders },
-      body: JSON.stringify({ surface: "site" }),
-      keepalive: true,
-    }).catch(() => {});
-  }
+  const starredSidebarItems = useMemo(() => getStarredSidebarItems(databases), [databases]);
 
-  function handleCardDragStart(e: DragEvent, dbId: string) {
-    e.dataTransfer.setData("text/plain", dbId);
-    e.dataTransfer.effectAllowed = "move";
-    setDraggedDbId(dbId);
-  }
+  const viewDatabases = useMemo(
+    () =>
+      selectViewDatabases({
+        databases,
+        selection,
+        currentUserId,
+        referenceNowMs,
+        ownTemplatesByDbId,
+        folderById,
+        editedScope,
+      }),
+    [databases, selection, currentUserId, referenceNowMs, ownTemplatesByDbId, folderById, editedScope],
+  );
 
-  function handleCardDragEnd() {
-    setDraggedDbId(null);
-    setDropTarget(null);
-  }
+  const filteredFeaturedTemplates = useMemo(
+    () => filterFeaturedTemplates(selection, featuredTemplates, filter),
+    [selection, featuredTemplates, filter],
+  );
 
-  function handleTargetDragOver(e: DragEvent, targetKey: string) {
-    if (!draggedDbId) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    if (dropTarget !== targetKey) setDropTarget(targetKey);
-  }
+  const filteredDatabases = useMemo(
+    () => filterDatabasesByQuery(viewDatabases, filter),
+    [viewDatabases, filter],
+  );
 
-  function handleTargetDrop(e: DragEvent, targetFolderId: string | null) {
-    e.preventDefault();
-    const dbId = draggedDbId ?? e.dataTransfer.getData("text/plain");
-    setDraggedDbId(null);
-    setDropTarget(null);
-    if (!dbId) return;
-    const db = databases.find((item) => item.id === dbId);
-    if (db) {
-      void handleMoveDatabase(db, targetFolderId);
-    }
-  }
+  const totalMatchesAcrossAll = useMemo(
+    () => countMatchingDatabases(databases, filter),
+    [databases, filter],
+  );
+
+  const magicItems = useMemo(
+    () => buildMagicNavItems(counts, folders.length, selection),
+    [counts, folders.length, selection],
+  );
+
+  const viewHeader = useMemo(
+    () =>
+      getViewHeader({
+        selection,
+        activeFolder,
+        viewDatabaseCount: viewDatabases.length,
+        totalDatabaseCount: databases.length,
+        orgName: initialOverview.name,
+        unreadInboxCount,
+        editedScope,
+        featuredTemplateCount: featuredTemplates.length,
+      }),
+    [
+      selection,
+      activeFolder,
+      viewDatabases.length,
+      databases.length,
+      initialOverview.name,
+      unreadInboxCount,
+      editedScope,
+      featuredTemplates.length,
+    ],
+  );
+
+  const actions = useDatabaseActions({
+    databases,
+    setDatabases,
+    folderById,
+    sessionId,
+    setReferenceNowMs,
+  });
+
+  const dialogs = useHomeDialogs({
+    templates,
+    selection,
+    activeFolder,
+    sessionId,
+    setDatabases,
+    setFolders,
+    setNewDbIds,
+    setReferenceNowMs,
+    onSelect: setSelection,
+  });
 
   const isSelectedMagic = (view: MagicView) => selection.kind === "magic" && selection.view === view;
-  const isSelectedFolder = (folderId: string) =>
-    selection.kind === "folder" && selection.folderId === folderId;
 
   // `/templates` is rendered directly by the `_console.templates.tsx` child route (`StarterGallery`).
   if (isSelectedMagic("templates")) {
@@ -1135,7 +260,7 @@ export function ConsoleHome({
 
   return (
     <div className="flex min-h-screen flex-col">
-      {(creatingDb || savingFolder || confirmingDeleteFolder || savingDbRename || deletingDatabase) && (
+      {dialogs.isBusy && (
         <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
       )}
 
@@ -1146,320 +271,39 @@ export function ConsoleHome({
         unreadInboxCount={unreadInboxCount}
         impersonating={impersonating}
         databases={databases}
-        onCreateDatabase={() => openCreateModal()}
+        onCreateDatabase={() => dialogs.openCreateModal()}
       />
 
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 pt-6 pb-16 sm:px-5 sm:pt-8">
-        {/* Mobile views & folders bar */}
-        <div className="mb-5 flex items-center gap-1.5 overflow-x-auto pb-1 md:hidden">
-          <Link
-            to="/inbox"
-            search={buildFilterSearch()}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-              isSelectedMagic("inbox")
-                ? "border-primary/50 bg-primary/15 text-foreground"
-                : "border-border/70 bg-card/60 text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <Inbox className="size-3.5" />
-            <span>Inbox</span>
-            {unreadInboxCount > 0 && (
-              <span className="rounded-full bg-primary px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-primary-foreground">
-                {unreadInboxCount}
-              </span>
-            )}
-          </Link>
-          {magicItems.map((item) => {
-            const Icon = item.icon;
-            const active = isSelectedMagic(item.view);
-            return (
-              <Link
-                key={item.view}
-                to={WORKSPACE_VIEW_PATHS[item.view]}
-                search={buildFilterSearch()}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                  active
-                    ? "border-primary/50 bg-primary/15 text-foreground"
-                    : "border-border/70 bg-card/60 text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <Icon className="size-3.5" />
-                <span>{item.shortLabel}</span>
-                <span className="font-mono text-[11px] opacity-75">{item.count}</span>
-              </Link>
-            );
-          })}
-          {folders.map((folder) => {
-            const active = isSelectedFolder(folder.id);
-            const count = counts.byFolder.get(folder.id) ?? 0;
-            return (
-              <Link
-                key={folder.id}
-                to="/folders/$folderId"
-                params={{ folderId: folder.id }}
-                search={buildFilterSearch()}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                  active
-                    ? "border-primary/50 bg-primary/15 text-foreground"
-                    : "border-border/70 bg-card/60 text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {active ? <FolderOpen className="size-3.5" /> : <Folder className="size-3.5" />}
-                <span className="max-w-[120px] truncate">{folder.name}</span>
-                <span className="font-mono text-[11px] opacity-75">{count}</span>
-              </Link>
-            );
-          })}
-          <button
-            type="button"
-            onClick={openCreateFolderModal}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-dashed border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-          >
-            <FolderPlus className="size-3.5" />
-            <span>Folder</span>
-          </button>
-        </div>
+        <HomeMobileNav
+          selection={selection}
+          magicItems={magicItems}
+          folders={folders}
+          counts={counts}
+          unreadInboxCount={unreadInboxCount}
+          filterSearch={filterSearch}
+          onCreateFolder={dialogs.openCreateFolderModal}
+        />
 
         <div className="grid flex-1 gap-8 md:grid-cols-[224px_minmax(0,1fr)]">
-          {/* Desktop Sidebar */}
-          <aside className="hidden md:block">
-            <nav aria-label="Database organization" className="sticky top-20 space-y-6">
-              {/* Inbox */}
-              <div className="space-y-1">
-                <Link
-                  to="/inbox"
-                  search={buildFilterSearch()}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
-                    isSelectedMagic("inbox")
-                      ? "bg-accent font-medium text-foreground"
-                      : "text-muted-foreground hover:bg-card/80 hover:text-foreground"
-                  }`}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Inbox
-                      className={`size-4 shrink-0 ${
-                        isSelectedMagic("inbox") || unreadInboxCount > 0
-                          ? "text-primary"
-                          : "text-muted-foreground"
-                      }`}
-                    />
-                    <span className="truncate">Inbox</span>
-                  </span>
-                  {unreadInboxCount > 0 && (
-                    <span className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-primary-foreground">
-                      {unreadInboxCount > 99 ? "99+" : unreadInboxCount}
-                    </span>
-                  )}
-                </Link>
-              </div>
-
-              {/* Smart / Magic Views */}
-              <div className="space-y-1 border-t border-border/60 pt-5">
-                <p className="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  Views
-                </p>
-                {magicItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = isSelectedMagic(item.view);
-                  const isUnfiledDrop = item.view === "unfiled";
-                  const highlighted = isUnfiledDrop && dropTarget === "__unfiled__";
-                  return (
-                    <Link
-                      key={item.view}
-                      to={WORKSPACE_VIEW_PATHS[item.view]}
-                      search={buildFilterSearch()}
-                      onDragOver={
-                        isUnfiledDrop ? (e) => handleTargetDragOver(e, "__unfiled__") : undefined
-                      }
-                      onDragLeave={
-                        isUnfiledDrop
-                          ? () => {
-                              if (dropTarget === "__unfiled__") setDropTarget(null);
-                            }
-                          : undefined
-                      }
-                      onDrop={isUnfiledDrop ? (e) => handleTargetDrop(e, null) : undefined}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
-                        highlighted
-                          ? "bg-primary/20 text-foreground ring-1 ring-primary"
-                          : active
-                            ? "bg-accent font-medium text-foreground"
-                            : "text-muted-foreground hover:bg-card/80 hover:text-foreground"
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <Icon
-                          className={`size-4 shrink-0 ${
-                            active
-                              ? "text-primary"
-                              : item.view === "starred" && item.count > 0
-                                ? "text-amber-500 dark:text-amber-400"
-                                : "text-muted-foreground"
-                          }`}
-                        />
-                        <span className="truncate">{item.label}</span>
-                      </span>
-                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                        {item.count}
-                      </span>
-                    </Link>
-                  );
-                })}
-              </div>
-
-              {/* Starred Quick-Jump (Favorites) */}
-              {starredSidebarItems.length > 0 && (
-                <div className="space-y-1 border-t border-border/60 pt-5">
-                  <p className="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    Starred
-                  </p>
-                  <div className="space-y-0.5">
-                    {starredSidebarItems.map((db) => {
-                      const siteHref = db.hasSite
-                        ? databaseSitePath(initialOverview.orgId, db.id, db.siteRoute)
-                        : null;
-                      return (
-                        <div
-                          key={db.id}
-                          className="group flex items-center rounded-lg text-muted-foreground transition-colors hover:bg-card/80 hover:text-foreground"
-                        >
-                          <Link
-                            to="/databases/$databaseId"
-                            params={{ databaseId: db.id }}
-                            className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-sm"
-                          >
-                            <Star className="size-3.5 shrink-0 fill-amber-500 text-amber-500 dark:fill-amber-400 dark:text-amber-400" />
-                            <span className="truncate">{db.name}</span>
-                          </Link>
-                          {siteHref && (
-                            <a
-                              href={siteHref}
-                              target="_blank"
-                              rel="noreferrer"
-                              onClick={() => handleRecordSiteOpen(db)}
-                              title={`Open ${db.name} live site`}
-                              aria-label={`Open ${db.name} live site`}
-                              className="mr-1.5 hidden size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-background/70 hover:text-primary group-focus-within:inline-flex group-hover:inline-flex"
-                            >
-                              <ExternalLink className="size-3" />
-                            </a>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Shared Custom Folders */}
-              <div className="space-y-1 border-t border-border/60 pt-5">
-                <div className="flex items-center justify-between px-2.5 pb-1">
-                  <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    Folders
-                  </p>
-                  <button
-                    type="button"
-                    onClick={openCreateFolderModal}
-                    title="New folder"
-                    aria-label="New folder"
-                    className="inline-flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  >
-                    <Plus className="size-3.5" />
-                  </button>
-                </div>
-
-                {folders.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={openCreateFolderModal}
-                    className="flex w-full items-center gap-2 rounded-lg border border-dashed border-border/80 px-2.5 py-2 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-card/60 hover:text-foreground"
-                  >
-                    <FolderPlus className="size-3.5 shrink-0" />
-                    <span>New shared folder</span>
-                  </button>
-                ) : (
-                  <div className="space-y-0.5">
-                    {folders.map((folder) => {
-                      const active = isSelectedFolder(folder.id);
-                      const count = counts.byFolder.get(folder.id) ?? 0;
-                      const highlighted = dropTarget === folder.id;
-                      return (
-                        <div
-                          key={folder.id}
-                          onDragOver={(e) => handleTargetDragOver(e, folder.id)}
-                          onDragLeave={() => {
-                            if (dropTarget === folder.id) setDropTarget(null);
-                          }}
-                          onDrop={(e) => handleTargetDrop(e, folder.id)}
-                          className={`group flex items-center rounded-lg transition-colors ${
-                            highlighted
-                              ? "bg-primary/20 text-foreground ring-1 ring-primary"
-                              : active
-                                ? "bg-accent text-foreground"
-                                : "text-muted-foreground hover:bg-card/80 hover:text-foreground"
-                          }`}
-                        >
-                          <Link
-                            to="/folders/$folderId"
-                            params={{ folderId: folder.id }}
-                            search={buildFilterSearch()}
-                            className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left text-sm"
-                          >
-                            {active ? (
-                              <FolderOpen className="size-4 shrink-0 text-primary" />
-                            ) : (
-                              <Folder className="size-4 shrink-0 text-muted-foreground" />
-                            )}
-                            <span className={`truncate ${active ? "font-medium" : ""}`}>
-                              {folder.name}
-                            </span>
-                          </Link>
-
-                          <div className="flex shrink-0 items-center pr-1.5">
-                            <span className="px-1 font-mono text-[11px] text-muted-foreground group-focus-within:hidden group-hover:hidden">
-                              {count}
-                            </span>
-                            <div className="hidden items-center gap-0.5 group-focus-within:flex group-hover:flex">
-                              <button
-                                type="button"
-                                onClick={() => openRenameFolderModal(folder)}
-                                title={`Rename ${folder.name}`}
-                                aria-label={`Rename folder ${folder.name}`}
-                                className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-background/70 hover:text-foreground"
-                              >
-                                <Pencil className="size-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeletingFolder(folder)}
-                                title={`Delete ${folder.name}`}
-                                aria-label={`Delete folder ${folder.name}`}
-                                className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
-                              >
-                                <Trash2 className="size-3" />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Activity / Audit Log Link */}
-              <div className="border-t border-border/60 pt-4">
-                <Link
-                  to="/settings/$section"
-                  params={{ section: "audit" }}
-                  className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-card/80 hover:text-foreground"
-                >
-                  <ScrollText className="size-4 shrink-0" />
-                  <span>Audit log</span>
-                </Link>
-              </div>
-            </nav>
-          </aside>
+          <HomeSidebar
+            orgId={initialOverview.orgId}
+            selection={selection}
+            magicItems={magicItems}
+            starredSidebarItems={starredSidebarItems}
+            folders={folders}
+            counts={counts}
+            unreadInboxCount={unreadInboxCount}
+            filterSearch={filterSearch}
+            dropTarget={actions.dropTarget}
+            onClearDropTarget={() => actions.setDropTarget(null)}
+            onTargetDragOver={actions.handleTargetDragOver}
+            onTargetDrop={actions.handleTargetDrop}
+            onRecordSiteOpen={actions.handleRecordSiteOpen}
+            onCreateFolder={dialogs.openCreateFolderModal}
+            onRenameFolder={dialogs.openRenameFolderModal}
+            onDeleteFolder={dialogs.setDeletingFolder}
+          />
 
           {/* Main Content Pane */}
           <div className="flex min-w-0 flex-col">
@@ -1475,7 +319,7 @@ export function ConsoleHome({
                       <Button
                         size="xs"
                         variant="ghost"
-                        onClick={() => openRenameFolderModal(activeFolder)}
+                        onClick={() => dialogs.openRenameFolderModal(activeFolder)}
                         title="Rename folder"
                         aria-label={`Rename folder ${activeFolder.name}`}
                         className="size-7 px-0 text-muted-foreground hover:text-foreground"
@@ -1485,7 +329,7 @@ export function ConsoleHome({
                       <Button
                         size="xs"
                         variant="ghost"
-                        onClick={() => setDeletingFolder(activeFolder)}
+                        onClick={() => dialogs.setDeletingFolder(activeFolder)}
                         title="Delete folder"
                         aria-label={`Delete folder ${activeFolder.name}`}
                         className="size-7 px-0 text-muted-foreground hover:text-destructive"
@@ -1497,7 +341,7 @@ export function ConsoleHome({
                 </div>
                 <p className="text-sm text-muted-foreground">{viewHeader.subtitle}</p>
               </div>
-              <Button onClick={() => openCreateModal()}>
+              <Button onClick={() => dialogs.openCreateModal()}>
                 <Plus className="size-4" />
                 <span>New database</span>
               </Button>
@@ -1513,198 +357,53 @@ export function ConsoleHome({
                 liveConnected={inboxLiveConnected}
                 liveVersion={inboxLiveVersion}
                 onUnreadCountChange={setUnreadInboxCount}
-                onToggleMute={handleToggleMute}
+                onToggleMute={actions.handleToggleMute}
               />
             ) : (
-              <>
-                {/* Scope toggle for Recently Edited */}
-                {isSelectedMagic("edited") && (
-                  <div className="mb-4 flex items-center gap-1.5">
-                    {(
-                      [
-                        { id: "all", label: "All edits", count: counts.edited },
-                        { id: "mine", label: "Edited by me", count: counts.editedMine },
-                      ] as const
-                    ).map((opt) => {
-                      const active = editedScope === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setEditedScope(opt.id)}
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            active
-                              ? "border-primary/50 bg-primary/15 text-foreground"
-                              : "border-border/75 bg-card/60 text-muted-foreground hover:text-foreground"
-                          }`}
-                        >
-                          <span>{opt.label}</span>
-                          <span className="font-mono text-[11px] opacity-75">{opt.count}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Search (shown when helpful) */}
-                {(databases.length > 5 || filter.length > 0) && (
-                  <div className="relative mb-5 max-w-sm">
-                    <Search className="pointer-events-none absolute top-2.5 left-3 size-4 text-muted-foreground" />
-                    <Input
-                      value={filter}
-                      onChange={(e) => handleFilterChange(e.target.value)}
-                      placeholder={
-                        selection.kind === "folder" && activeFolder
-                          ? `Filter in ${activeFolder.name}…`
-                          : "Filter databases…"
-                      }
-                      aria-label="Filter databases"
-                      className="pl-9"
-                    />
-                  </div>
-                )}
-
-                {/* Database Cards or Empty States */}
-                {databases.length === 0 ? (
-              <StarterEmptyStateStrip
+              <DatabaseList
                 orgId={initialOverview.orgId}
+                currentUserId={currentUserId}
+                isOrgAdmin={initialOverview.isOrgAdmin}
+                isGuest={initialOverview.isGuest}
                 sessionId={sessionId}
-                onCreateBlank={() => openCreateModal()}
-                onInstalled={(created) => {
+                referenceNowMs={referenceNowMs}
+                selection={selection}
+                activeFolder={activeFolder}
+                viewHeader={viewHeader}
+                counts={counts}
+                databases={databases}
+                viewDatabases={viewDatabases}
+                filteredDatabases={filteredDatabases}
+                filteredFeaturedTemplates={filteredFeaturedTemplates}
+                totalMatchesAcrossAll={totalMatchesAcrossAll}
+                folders={folders}
+                folderById={folderById}
+                ownTemplatesByDbId={ownTemplatesByDbId}
+                editedScope={editedScope}
+                filter={filter}
+                filterSearch={filterSearch}
+                newDbIds={newDbIds}
+                movingDbIds={actions.movingDbIds}
+                starringDbIds={actions.starringDbIds}
+                draggedDbId={actions.draggedDbId}
+                onEditedScopeChange={setEditedScope}
+                onFilterChange={handleFilterChange}
+                onSelect={setSelection}
+                onCreateDatabase={dialogs.openCreateModal}
+                onStarterInstalled={(created) => {
                   setReferenceNowMs(Date.now());
                   setDatabases((prev) => [toConsoleItem(created), ...prev]);
                   setNewDbIds((prev) => new Set(prev).add(created.id));
                 }}
+                onDragStart={actions.handleCardDragStart}
+                onDragEnd={actions.handleCardDragEnd}
+                onOpenSite={actions.handleRecordSiteOpen}
+                onRename={dialogs.openRenameDbModal}
+                onToggleStar={(target) => void actions.handleToggleStar(target)}
+                onClone={dialogs.openCloneDbModal}
+                onDelete={dialogs.openDeleteDbDialog}
+                onMoveFolder={(target, folderId) => void actions.handleMoveDatabase(target, folderId)}
               />
-            ) : viewDatabases.length === 0 && filteredFeaturedTemplates.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/40 px-6 py-12 text-center">
-                <p className="text-sm font-medium text-foreground">{viewHeader.subtitle}</p>
-                {selection.kind === "folder" && activeFolder ? (
-                  <>
-                    <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-                      Create a database here, or move an existing one from All databases into{" "}
-                      {activeFolder.name}.
-                    </p>
-                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                      <Button size="sm" onClick={() => openCreateModal()}>
-                        <Plus className="size-3.5" />
-                        <span>New database in {activeFolder.name}</span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setSelection({ kind: "magic", view: "all" })}
-                      >
-                        Browse all databases
-                      </Button>
-                    </div>
-                  </>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="mt-4"
-                    onClick={() => setSelection({ kind: "magic", view: "all" })}
-                  >
-                    View all databases
-                  </Button>
-                )}
-              </div>
-            ) : filteredDatabases.length === 0 && filteredFeaturedTemplates.length === 0 ? (
-              <div className="rounded-xl border border-border bg-card/50 px-5 py-10 text-center text-sm text-muted-foreground">
-                <p>
-                  No databases in <strong className="text-foreground">{viewHeader.title}</strong>{" "}
-                  match &ldquo;{filter}&rdquo;.
-                </p>
-                {!(selection.kind === "magic" && selection.view === "all") &&
-                  totalMatchesAcrossAll > 0 && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="mt-3"
-                      onClick={() => setSelection({ kind: "magic", view: "all" })}
-                    >
-                      Show {totalMatchesAcrossAll}{" "}
-                      {totalMatchesAcrossAll === 1 ? "match" : "matches"} in All databases
-                    </Button>
-                  )}
-              </div>
-            ) : (
-              <div className="space-y-8">
-                {filteredDatabases.length > 0 && (
-                  <div className="grid items-start gap-4 lg:grid-cols-2">
-                    {filteredDatabases.map((db) => (
-                      <DatabaseCard
-                        key={db.id}
-                        db={db}
-                        currentUserId={currentUserId}
-                        canManage={
-                          !initialOverview.isGuest &&
-                          (db.ownerId === currentUserId || initialOverview.isOrgAdmin)
-                        }
-                        isOrgAdmin={initialOverview.isOrgAdmin}
-                        isGuest={initialOverview.isGuest}
-                        sessionId={sessionId}
-                        referenceNowMs={referenceNowMs}
-                        folders={folders}
-                        dbFolder={db.folderId ? (folderById.get(db.folderId) ?? null) : null}
-                        ownTemplate={ownTemplatesByDbId.get(db.id) ?? null}
-                        siteHref={
-                          db.hasSite
-                            ? databaseSitePath(initialOverview.orgId, db.id, db.siteRoute)
-                            : null
-                        }
-                        showFolderBadge={selection.kind === "magic"}
-                        inTemplatesView={isSelectedMagic("templates")}
-                        inOpenedView={isSelectedMagic("opened")}
-                        inEditedView={isSelectedMagic("edited")}
-                        editedScope={editedScope}
-                        isNew={newDbIds.has(db.id)}
-                        isMoving={movingDbIds.has(db.id)}
-                        isStarring={starringDbIds.has(db.id)}
-                        isDragged={draggedDbId === db.id}
-                        folderSearch={buildFilterSearch()}
-                        onDragStart={handleCardDragStart}
-                        onDragEnd={handleCardDragEnd}
-                        onOpenSite={handleRecordSiteOpen}
-                        onRename={openRenameDbModal}
-                        onToggleStar={(target) => void handleToggleStar(target)}
-                        onUseTemplate={(ref) => openCreateModal(ref)}
-                        onClone={openCloneDbModal}
-                        onDelete={openDeleteDbDialog}
-                        onMoveFolder={(target, folderId) =>
-                          void handleMoveDatabase(target, folderId)
-                        }
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {filteredFeaturedTemplates.length > 0 && (
-                  <div className="space-y-3">
-                    {filteredDatabases.length > 0 && (
-                      <h2 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-                        Featured templates
-                      </h2>
-                    )}
-                    <div className="grid items-start gap-4 lg:grid-cols-2">
-                      {filteredFeaturedTemplates.map((tmpl) => {
-                        const ref = templateId(tmpl);
-                        return (
-                          <FeaturedTemplateCard
-                            key={ref}
-                            template={tmpl}
-                            templateRef={ref}
-                            onUseTemplate={(templateRef) => openCreateModal(templateRef)}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-              </>
             )}
 
             {/* Quiet pointer to Settings */}
@@ -1725,81 +424,28 @@ export function ConsoleHome({
       </main>
 
       <CreateDatabaseDialog
-        open={createOpen}
         orgName={initialOverview.name}
-        dbName={dbName}
-        dbFolderId={dbFolderId}
-        dbTemplate={dbTemplate}
         folders={folders}
         templates={templates}
-        selectedTemplate={selectedTemplate}
-        creating={creatingDb}
-        error={createError}
-        onOpenChange={(open) => {
-          if (!open && !creatingDb) setCreateOpen(false);
-        }}
-        onDbNameChange={setDbName}
-        onDbFolderIdChange={setDbFolderId}
-        onDbTemplateChange={setDbTemplate}
-        onSubmit={handleCreateDatabase}
+        {...dialogs.createDialog}
       />
 
-      <FolderDialog
-        mode={folderDialogMode}
-        orgName={initialOverview.name}
-        editingFolder={editingFolder}
-        folderNameInput={folderNameInput}
-        saving={savingFolder}
-        error={folderError}
-        onClose={() => {
-          setFolderDialogMode(null);
-          setEditingFolder(null);
-        }}
-        onFolderNameChange={setFolderNameInput}
-        onSubmit={handleSaveFolder}
-      />
+      <FolderDialog orgName={initialOverview.name} {...dialogs.folderDialog} />
 
-      <RenameDatabaseDialog
-        renamingDb={renamingDb}
-        renameInput={renameDbInput}
-        saving={savingDbRename}
-        error={renameDbError}
-        onClose={() => setRenamingDb(null)}
-        onRenameInputChange={setRenameDbInput}
-        onSubmit={handleSaveDbRename}
-      />
+      <RenameDatabaseDialog {...dialogs.renameDialog} />
 
-      <CloneDatabaseDialog
-        cloningDb={cloningDb}
-        cloneInput={cloneDbInput}
-        saving={savingDbClone}
-        error={cloneDbError}
-        onClose={() => setCloningDb(null)}
-        onCloneInputChange={setCloneDbInput}
-        onSubmit={handleCloneDatabase}
-      />
+      <CloneDatabaseDialog {...dialogs.cloneDialog} />
 
       <DeleteFolderDialog
-        deletingFolder={deletingFolder}
-        databaseCount={deletingFolder ? (counts.byFolder.get(deletingFolder.id) ?? 0) : 0}
-        confirming={confirmingDeleteFolder}
-        onClose={() => setDeletingFolder(null)}
-        onConfirm={() => void handleConfirmDeleteFolder()}
+        databaseCount={
+          dialogs.deleteFolderDialog.deletingFolder
+            ? (counts.byFolder.get(dialogs.deleteFolderDialog.deletingFolder.id) ?? 0)
+            : 0
+        }
+        {...dialogs.deleteFolderDialog}
       />
 
-      <DeleteDatabaseDialog
-        deletingDb={deletingDb}
-        confirmInput={deleteDbConfirmInput}
-        deleting={deletingDatabase}
-        error={deleteDbError}
-        onClose={() => {
-          setDeletingDb(null);
-          setDeleteDbConfirmInput("");
-          setDeleteDbError(null);
-        }}
-        onConfirmInputChange={setDeleteDbConfirmInput}
-        onConfirm={() => void handleConfirmDeleteDatabase()}
-      />
+      <DeleteDatabaseDialog {...dialogs.deleteDbDialog} />
     </div>
   );
 }
