@@ -255,13 +255,20 @@ describe("Built-in Day-1 Starter Gallery", () => {
 
     expect(await orgStub.getDatabaseMeta(failedId)).toBeNull();
     const failedDb = env.DATABASE_DO.getByName(doNames.database(orgId, failedId));
-    await expect(failedDb.rulesGet(owner)).rejects.toThrow("Database has not been initialized.");
+    let rulesErr: unknown = null;
+    try {
+      await failedDb.rulesGet(owner);
+    } catch (err) {
+      rulesErr = err;
+    }
+    expect(String(rulesErr)).toContain("Database has not been initialized.");
 
     // Direct importStarter calls without a matching pending importToken are rejected.
     const openDb = await createDatabase(env, owner, { name: "Already Open" });
     const openStub = env.DATABASE_DO.getByName(doNames.database(orgId, openDb.id));
-    await expect(
-      openStub.importStarter(
+    let importErr: unknown = null;
+    try {
+      await openStub.importStarter(
         owner,
         {
           rules: {
@@ -277,8 +284,11 @@ describe("Built-in Day-1 Starter Gallery", () => {
           pages: [],
         },
         "tok_invalid",
-      ),
-    ).rejects.toThrow("not waiting for this starter");
+      );
+    } catch (err) {
+      importErr = err;
+    }
+    expect(String(importErr)).toContain("not waiting for this starter");
   });
 
   it("gives FEATURED_TEMPLATES precedence over built-in starters with the same slug and avoids duplicates", async () => {
