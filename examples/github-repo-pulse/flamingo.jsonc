@@ -1,0 +1,29 @@
+// Flamingo database project manifest (JSONC — comments and trailing commas are supported).
+// Bootstrap GitHub Repo Pulse in one command:
+//   npx @semistrict/flamingo sync examples/github-repo-pulse --create --seed
+{
+  "schemaVersion": 1,
+  "name": "github-repo-pulse",
+  "description": "Track open pull requests, triage issues, and releases for a single approved GitHub repository with server-enforced /repos/<owner>/<repo>/* isolation.",
+  "starter": {
+    "slug": "github-repo-pulse",
+    "title": "GitHub Repo Pulse",
+    "summary": "Track open PRs, issues, and releases for a single approved GitHub repository — Flamingo enforces repo-level isolation.",
+    "category": "ops",
+    "order": 25,
+    "highlights": [
+      "Single-repo capability picker",
+      "Server-enforced /repos/<owner>/<repo>/* boundary",
+      "Day-1 sample snapshot + live GitHub sync",
+    ],
+    "requiresConnections": ["github"],
+  },
+  "rules": "flamingo.rules",
+  "pages": {
+    "dir": "pages",
+    "spa": true,
+    "theme": "inherit",
+  },
+  "apis": "apis",
+  "seed": "seed.jsonc",
+}

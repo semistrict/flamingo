@@ -10,6 +10,7 @@ const state = {
   telemetry: [],
   meta: null,
   selectedAccountId: "",
+  grantedResources: [],
   filter: "",
   needsConnection: false,
   syncing: false,
@@ -18,8 +19,10 @@ const state = {
 
 const els = {
   badge: document.getElementById("connection-badge"),
+  scopeChip: document.getElementById("scope-chip"),
   syncMeta: document.getElementById("sync-meta"),
   accountSelect: document.getElementById("account-select"),
+  scopeBtn: document.getElementById("scope-btn"),
   syncBtn: document.getElementById("sync-btn"),
   setupCard: document.getElementById("setup-card"),
   openConnectionsBtn: document.getElementById("open-connections-btn"),
@@ -130,6 +133,25 @@ function render() {
   els.badge.className = `fl-badge ${connected ? "fl-badge-success" : "fl-badge-warning"}`;
   els.badge.textContent = connected ? "Connected" : "Connect Cloudflare";
 
+  const scopedAccount = state.grantedResources.find((r) => r.kind === "account");
+  const scopedZones = state.grantedResources.filter((r) => r.kind === "zone");
+  if (scopedAccount || scopedZones.length > 0) {
+    const parts = [];
+    if (scopedAccount) parts.push(`Account: ${scopedAccount.label || scopedAccount.id}`);
+    if (scopedZones.length > 0) {
+      parts.push(
+        scopedZones.length === 1
+          ? `Zone: ${scopedZones[0].label || scopedZones[0].id}`
+          : `${scopedZones.length} zones`,
+      );
+    }
+    els.scopeChip.textContent = `Scoped · ${parts.join(" · ")}`;
+    els.scopeChip.classList.remove("ops-hidden");
+  } else {
+    els.scopeChip.classList.add("ops-hidden");
+  }
+
+  els.scopeBtn.classList.toggle("ops-hidden", !connected);
   els.setupCard.classList.toggle("ops-hidden", !state.needsConnection && Boolean(state.meta?.connected));
 
   if (state.meta?.lastSyncedAt) {
@@ -232,8 +254,17 @@ function render() {
 async function boot() {
   const { db, site } = await createSiteClient();
   const env = await db.env();
+  const cfApiHandle = site.apis.open("cloudflare");
 
   els.viewerPill.textContent = `Signed in as ${site.viewer?.name ?? site.viewer?.uid ?? "Member"}`;
+
+  function applyGrantedResources(resources) {
+    state.grantedResources = Array.isArray(resources) ? resources : [];
+    const scopedAccount = state.grantedResources.find((r) => r.kind === "account");
+    if (scopedAccount?.id && (!state.selectedAccountId || state.selectedAccountId === "acc_demo_prod")) {
+      state.selectedAccountId = scopedAccount.id;
+    }
+  }
 
   async function refreshConnectionStatus() {
     try {
@@ -242,6 +273,7 @@ async function boot() {
         env.CLOUDFLARE.status(),
       ]);
       const cfApi = apis.find((a) => a.id === "cloudflare");
+      applyGrantedResources(cfApi?.resources);
       state.canSync = Boolean(status.canSync);
       state.needsConnection = Boolean(cfApi?.needsGrant) || (!status.connected && !state.meta?.connected);
       if (status.activeAccountId && !state.selectedAccountId) {
@@ -254,6 +286,34 @@ async function boot() {
         description: err instanceof Error ? err.message : String(err),
         variant: "error",
       });
+    }
+  }
+
+  async function requestCloudflareAccess() {
+    try {
+      if (typeof cfApiHandle.requestAccess === "function") {
+        const updated = await cfApiHandle.requestAccess({
+          reason: "Monitor Workers, D1, R2, and DNS zones for this Cloudflare account",
+          resource: { kind: "account", label: "Cloudflare Account" },
+        });
+        if (updated?.resources) {
+          applyGrantedResources(updated.resources);
+          const scopedAccount = updated.resources.find((r) => r.kind === "account");
+          if (scopedAccount?.id) state.selectedAccountId = scopedAccount.id;
+        }
+      } else {
+        await site.open("/settings/connections?setup=cloudflare");
+      }
+      await refreshConnectionStatus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/cancel/i.test(msg)) {
+        flToast({
+          title: "Unable to configure Cloudflare access",
+          description: msg,
+          variant: "warning",
+        });
+      }
     }
   }
 
@@ -332,7 +392,8 @@ async function boot() {
     render();
   });
   els.syncBtn.addEventListener("click", () => void runSync());
-  els.openConnectionsBtn?.addEventListener("click", () => void site.open("/settings/connections?setup=cloudflare"));
+  els.scopeBtn.addEventListener("click", () => void requestCloudflareAccess());
+  els.openConnectionsBtn?.addEventListener("click", () => void requestCloudflareAccess());
   els.setupSyncBtn.addEventListener("click", () => void runSync());
   els.setupRecheckBtn.addEventListener("click", () => void refreshConnectionStatus());
 

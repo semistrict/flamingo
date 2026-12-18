@@ -10,16 +10,12 @@ A self-contained Flamingo app that inspects your Cloudflare accounts, DNS zones,
    npx @semistrict/flamingo sync examples/cloudflare-ops --create
    ```
 
-2. **Register your Cloudflare connection:**
-   - Open **Settings → Connections** in the Flamingo Console and click **New connection → Cloudflare**.
-   - Name it `cloudflare` and paste a least-privilege Account API Token (`cfat_…`) with read access for Accounts, Zones, Workers Scripts, Workers Observability, D1, R2, and Analytics (or configure Cloudflare OAuth 2.0).
-   - Click **Test** to verify access against Cloudflare.
+2. **Connect and scope your Cloudflare Account in-place:**
+   - Open the live site and click **Connect Cloudflare** to open Flamingo's trusted Shell access modal (`site.apis.open("cloudflare").requestAccess(...)`).
+   - Connect a least-privilege Account API Token (`cfat_…`) or Cloudflare OAuth registration named `cloudflare`, approve this database's least-privilege bundles (`accounts-zones-read`, `workers-read`, `workers-observability`, `d1-read`, `r2-read`, `analytics-graphql`), and pick the specific **Cloudflare Account** this dashboard is allowed to access.
+   - Once connected, the scoped account badge appears in the header alongside a **Scope account / zone** button so operators can switch the approved account at any time without leaving the dashboard.
 
-3. **Approve database access:**
-   - Under **Database requests**, click **Review access** for `cloudflare-ops`.
-   - Enable **Also allow agents, service callers and trusted server bindings to use this key** so the `CLOUDFLARE` stored binding can refresh snapshots on demand, then click **Approve access**.
-
-4. **Open the live site and click Sync from Cloudflare:**
+3. **Click Sync from Cloudflare:**
    - Every member of your organization can view cached snapshots in real time (powered by Flamingo LiveQuery), while database owners and org admins can trigger fresh syncs from the UI or via `code_execute`:
 
    ```ts

@@ -271,9 +271,10 @@ test("examples/workspace-calendar: explains setup and renders a read-only agenda
   await page.setViewportSize({ width: 390, height: 820 });
   const { site, errors } = await openSite(page, org, databaseId);
   await expect(site.getByText(/A maintainer needs to approve/)).not.toContainText(databaseId);
-  await site.getByRole("button", { name: "Open Connections" }).click();
-  await expect(page.locator("flamingo-link-prompt .url")).toContainText("/settings?tab=connections");
+  await site.getByRole("button", { name: "Set up Google Calendar" }).click();
+  await expect(page.locator("flamingo-access-modal")).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator("flamingo-access-modal")).toBeHidden();
   await expect(site.locator("#week li")).toHaveCount(7);
   await expect(site.getByRole("button", { name: "Connect Google Calendar" })).toBeHidden();
   await page.route("**/apis", route => route.fulfill({ json: { apis: [

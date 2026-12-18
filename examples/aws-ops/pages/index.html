@@ -102,6 +102,8 @@
           <div class="fl-row fl-row-sm">
             <h1 class="ops-title">Keyless AWS Ops</h1>
             <span id="connection-badge" class="fl-badge">Checking…</span>
+            <span id="region-scope-chip" class="fl-badge fl-badge-info ops-hidden"></span>
+            <span id="s3-scope-chip" class="fl-badge fl-badge-info ops-hidden"></span>
           </div>
           <p id="sync-meta" class="ops-subtitle">
             SigV4-signed AWS inventory &amp; cost snapshots via keyless IAM OIDC — zero static access keys.
@@ -116,11 +118,20 @@
             aria-label="AWS region"
           >
             <fl-option value="us-east-1">us-east-1</fl-option>
+            <fl-option value="us-east-2">us-east-2</fl-option>
             <fl-option value="us-west-2">us-west-2</fl-option>
             <fl-option value="eu-west-1">eu-west-1</fl-option>
             <fl-option value="eu-central-1">eu-central-1</fl-option>
+            <fl-option value="af-south-1">af-south-1</fl-option>
             <fl-option value="ap-southeast-1">ap-southeast-1</fl-option>
+            <fl-option value="ap-northeast-1">ap-northeast-1</fl-option>
           </fl-select>
+          <button id="scope-region-btn" type="button" class="fl-btn fl-btn-secondary fl-btn-sm ops-hidden">
+            Scope region
+          </button>
+          <button id="scope-s3-btn" type="button" class="fl-btn fl-btn-secondary fl-btn-sm ops-hidden">
+            Scope S3 buckets
+          </button>
           <button id="sync-btn" type="button" class="fl-btn fl-btn-primary fl-btn-sm">
             Sync from AWS
           </button>
@@ -134,7 +145,7 @@
             <div>
               <h2 class="fl-card-title">Connect Keyless AWS Role (OIDC)</h2>
               <p class="fl-card-description">
-                Showing a live sample snapshot right now. Connect an AWS IAM Role via OIDC trust — Flamingo exchanges short-lived tokens with STS so zero static AWS keys ever exist.
+                Showing a live sample snapshot right now. Connect an AWS IAM Role via OIDC trust and scope this dashboard to an AWS Region right here — Flamingo exchanges short-lived tokens with STS so zero static AWS keys ever exist.
               </p>
             </div>
             <span class="fl-badge fl-badge-warning">Sample data</span>
@@ -143,13 +154,13 @@
         <div class="fl-card-body fl-stack fl-stack-sm">
           <ol class="ops-steps">
             <li>
-              Click <strong>Connect Keyless AWS Role (OIDC)</strong> to open <strong>Settings → Connections</strong>, choose <strong>AWS (Keyless OIDC)</strong>, and register a read-only IAM Role named <code class="ops-mono">aws</code>.
+              Click <strong>Connect Keyless AWS Role (OIDC)</strong> below to open Flamingo&rsquo;s trusted access modal for the <code class="ops-mono">aws</code> connection and pick the allowed <strong>AWS Region</strong>.
             </li>
             <li>
-              Under <strong>Database requests</strong>, approve this database&rsquo;s least-privilege AWS bundles (<code class="ops-mono">cloudwatch-metrics-read</code>, <code class="ops-mono">cost-explorer-read</code>, <code class="ops-mono">s3-read</code>, <code class="ops-mono">lambda-read</code>, <code class="ops-mono">ec2-read</code>) with automation enabled.
+              Approve this database&rsquo;s least-privilege AWS bundles (<code class="ops-mono">cloudwatch-metrics-read</code>, <code class="ops-mono">cost-explorer-read</code>, <code class="ops-mono">s3-read</code>, <code class="ops-mono">lambda-read</code>, <code class="ops-mono">ec2-read</code>) with automation enabled for server bindings.
             </li>
             <li>
-              Return here and click <strong>Sync from AWS</strong> to replace sample records with your live AWS environment.
+              Click <strong>Sync from AWS</strong> to replace sample records with your live AWS environment, and optionally use <strong>Scope S3 buckets</strong> to restrict S3 access to specific buckets.
             </li>
           </ol>
         </div>

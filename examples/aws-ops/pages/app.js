@@ -9,6 +9,7 @@ const state = {
   instances: [],
   buckets: [],
   region: "us-east-1",
+  grantedResources: [],
   filter: "",
   needsConnection: true,
   syncing: false,
@@ -17,8 +18,12 @@ const state = {
 
 const els = {
   badge: document.getElementById("connection-badge"),
+  regionScopeChip: document.getElementById("region-scope-chip"),
+  s3ScopeChip: document.getElementById("s3-scope-chip"),
   syncMeta: document.getElementById("sync-meta"),
   regionSelect: document.getElementById("region-select"),
+  scopeRegionBtn: document.getElementById("scope-region-btn"),
+  scopeS3Btn: document.getElementById("scope-s3-btn"),
   syncBtn: document.getElementById("sync-btn"),
   setupCard: document.getElementById("setup-card"),
   openConnectionsBtn: document.getElementById("open-connections-btn"),
@@ -98,12 +103,37 @@ function render() {
   els.badge.className = `fl-badge ${connected ? "fl-badge-success" : "fl-badge-warning"}`;
   els.badge.textContent = connected ? "OIDC Connected" : "Sample Snapshot";
 
+  const grantedRegions = state.grantedResources.filter((r) => r.kind === "region");
+  const grantedBuckets = state.grantedResources.filter((r) => r.kind === "s3_bucket");
+
+  if (grantedRegions.length > 0) {
+    els.regionScopeChip.textContent =
+      grantedRegions.length === 1
+        ? `Region: ${grantedRegions[0].id}`
+        : `Regions: ${grantedRegions.map((r) => r.id).join(", ")}`;
+    els.regionScopeChip.classList.remove("ops-hidden");
+  } else {
+    els.regionScopeChip.classList.add("ops-hidden");
+  }
+
+  if (grantedBuckets.length > 0) {
+    els.s3ScopeChip.textContent =
+      grantedBuckets.length === 1
+        ? `S3: ${grantedBuckets[0].label || grantedBuckets[0].id}`
+        : `S3: ${grantedBuckets.length} buckets`;
+    els.s3ScopeChip.classList.remove("ops-hidden");
+  } else {
+    els.s3ScopeChip.classList.add("ops-hidden");
+  }
+
+  els.scopeRegionBtn.classList.toggle("ops-hidden", !connected);
+  els.scopeS3Btn.classList.toggle("ops-hidden", !connected);
   els.setupCard.classList.toggle("ops-hidden", connected);
 
   if (state.meta?.lastSyncedAt) {
     els.syncMeta.textContent = `${state.meta.accountLabel ?? state.region} · Updated ${fmtDate(state.meta.lastSyncedAt)} (${state.meta.lastSyncedBy ?? "Sample"})`;
   } else {
-    els.syncMeta.textContent = "Connect a keyless AWS IAM Role (OIDC) in Settings → Connections to sync live snapshots.";
+    els.syncMeta.textContent = "Connect a keyless AWS IAM Role (OIDC) and pick an AWS Region to sync live snapshots.";
   }
 
   if (state.meta?.lastError) {
@@ -232,8 +262,32 @@ function render() {
 async function boot() {
   const { db, site } = await createSiteClient();
   const env = await db.env();
+  const awsApiHandle = site.apis.open("aws");
 
   els.viewerPill.textContent = `Signed in as ${site.viewer?.name ?? site.viewer?.uid ?? "Member"}`;
+
+  function setSelectedRegion(regionId) {
+    if (!regionId) return;
+    state.region = regionId;
+    const hasOption = [...els.regionSelect.querySelectorAll("fl-option")].some(
+      (opt) => opt.getAttribute("value") === regionId,
+    );
+    if (!hasOption) {
+      const opt = document.createElement("fl-option");
+      opt.setAttribute("value", regionId);
+      opt.textContent = regionId;
+      els.regionSelect.appendChild(opt);
+    }
+    els.regionSelect.value = regionId;
+  }
+
+  function applyGrantedResources(resources, preferGrantedRegion = true) {
+    state.grantedResources = Array.isArray(resources) ? resources : [];
+    const grantedRegion = state.grantedResources.find((r) => r.kind === "region");
+    if (preferGrantedRegion && grantedRegion?.id) {
+      setSelectedRegion(grantedRegion.id);
+    }
+  }
 
   async function refreshConnectionStatus() {
     try {
@@ -242,11 +296,12 @@ async function boot() {
         env.AWS_OPS.status(),
       ]);
       const awsApi = apis.find((a) => a.id === "aws");
+      applyGrantedResources(awsApi?.resources, true);
       state.canSync = Boolean(status.canSync);
       state.needsConnection = Boolean(awsApi?.needsGrant) || !status.connected;
-      if (status.region) {
-        state.region = status.region;
-        els.regionSelect.value = status.region;
+      const hasGrantedRegion = state.grantedResources.some((r) => r.kind === "region");
+      if (!hasGrantedRegion && status.region) {
+        setSelectedRegion(status.region);
       }
       render();
     } catch (err) {
@@ -255,6 +310,54 @@ async function boot() {
         description: err instanceof Error ? err.message : String(err),
         variant: "error",
       });
+    }
+  }
+
+  async function requestAwsRegionAccess() {
+    try {
+      if (typeof awsApiHandle.requestAccess === "function") {
+        const updated = await awsApiHandle.requestAccess({
+          reason: "Monitor CloudWatch alarms, Cost Explorer spend, Lambda, EC2, and S3 in this region",
+          resource: { kind: "region", label: "AWS Region" },
+        });
+        if (updated?.resources) applyGrantedResources(updated.resources, true);
+      } else {
+        await site.open("/settings/connections?setup=aws");
+      }
+      await refreshConnectionStatus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/cancel/i.test(msg)) {
+        flToast({
+          title: "Unable to configure AWS access",
+          description: msg,
+          variant: "warning",
+        });
+      }
+    }
+  }
+
+  async function requestAwsS3Access() {
+    try {
+      if (typeof awsApiHandle.requestAccess === "function") {
+        const updated = await awsApiHandle.requestAccess({
+          reason: "Restrict S3 inventory and inspection to specific approved buckets",
+          resource: { kind: "s3_bucket", label: "S3 Buckets", multiple: true },
+        });
+        if (updated?.resources) applyGrantedResources(updated.resources, false);
+      } else {
+        await site.open("/settings/connections?setup=aws");
+      }
+      await refreshConnectionStatus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/cancel/i.test(msg)) {
+        flToast({
+          title: "Unable to scope S3 buckets",
+          description: msg,
+          variant: "warning",
+        });
+      }
     }
   }
 
@@ -327,7 +430,9 @@ async function boot() {
     render();
   });
   els.syncBtn.addEventListener("click", () => void runSync());
-  els.openConnectionsBtn.addEventListener("click", () => void site.open("/settings/connections?setup=aws"));
+  els.scopeRegionBtn.addEventListener("click", () => void requestAwsRegionAccess());
+  els.scopeS3Btn.addEventListener("click", () => void requestAwsS3Access());
+  els.openConnectionsBtn.addEventListener("click", () => void requestAwsRegionAccess());
   els.setupSyncBtn.addEventListener("click", () => void runSync());
   els.setupRecheckBtn.addEventListener("click", () => void refreshConnectionStatus());
 

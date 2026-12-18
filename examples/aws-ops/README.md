@@ -10,6 +10,6 @@ npx @semistrict/flamingo sync examples/aws-ops --create --seed
 
 Out of the box, the dashboard opens with a realistic sample snapshot so your team can explore the UI immediately. To connect your real AWS environment:
 
-1. Open **Settings → Connections** in Flamingo and add an **AWS (Keyless OIDC)** connection named `aws` pointing to a read-only IAM Role.
-2. Approve this database's least-privilege AWS request (`cloudwatch-metrics-read`, `cost-explorer-read`, `s3-read`, `lambda-read`, `ec2-read`) with automation enabled for server bindings.
+1. Open the live site and click **Connect Keyless AWS Role (OIDC)** to launch Flamingo's trusted Shell access modal (`site.apis.open("aws").requestAccess(...)`). Connect an **AWS (Keyless OIDC)** IAM Role named `aws`, approve this database's least-privilege bundles (`cloudwatch-metrics-read`, `cost-explorer-read`, `s3-read`, `lambda-read`, `ec2-read`) with automation enabled, and choose the allowed **AWS Region**.
+2. Once connected, the granted region becomes the default sync region and appears as a badge in the header. You can also click **Scope S3 buckets** right in the header to restrict S3 reads to specific approved buckets (`kind: "s3_bucket"`, `multiple: true`).
 3. Click **Sync from AWS** (or run `env.AWS_OPS.sync("us-east-1")` from an agent).

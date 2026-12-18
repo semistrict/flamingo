@@ -1,0 +1,23 @@
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+function isOperator() {
+  return isOrgMember() && (
+    request.auth.token.flamingo.org_role == "admin" ||
+    "owner" in request.auth.token.flamingo.db_roles
+  );
+}
+
+// All organization members can view the dashboard and cached repository snapshots;
+// database owners and organization admins may update cached snapshots.
+match /{document=**} {
+  allow read: if isOrgMember();
+  allow write: if isOperator();
+}
+
+// Organization members may invoke the repo-scoped GitHub API from the hosted site;
+// Flamingo's connection broker enforces the approved /repos/<owner>/<repo>/* boundary server-side.
+match /flamingo:apis/github {
+  allow invoke: if isOrgMember();
+}

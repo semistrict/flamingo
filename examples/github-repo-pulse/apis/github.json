@@ -1,0 +1,11 @@
+{
+  "name": "GitHub",
+  "description": "Read-only GitHub pull requests, issues, and releases scoped to a single approved repository.",
+  "hosts": ["api.github.com"],
+  "paths": ["/repos/*/*"],
+  "methods": ["GET"],
+  "auth": {
+    "type": "connection",
+    "name": "github"
+  }
+}

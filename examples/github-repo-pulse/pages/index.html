@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GitHub Repo Pulse · Flamingo</title>
+    <link rel="stylesheet" href="/__flamingo/ui.css" />
+    <script type="module" src="/__flamingo/ui.js"></script>
+    <style>
+      /* Keep outer wrappers transparent so org themes & Dark/Light modes shine through. */
+      .pulse-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .pulse-title-group {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+      }
+      .pulse-title {
+        margin: 0;
+        font-size: 1.35rem;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+      }
+      .pulse-subtitle {
+        margin: 0;
+        font-size: 0.85rem;
+        color: var(--muted-foreground);
+      }
+      .pulse-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .pulse-kpis {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        gap: 12px;
+      }
+      .pulse-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .pulse-search {
+        min-width: 200px;
+        max-width: 340px;
+        flex: 1;
+      }
+      .pulse-mono {
+        font-family: var(--font-mono);
+        font-size: 0.8rem;
+      }
+      .pulse-labels {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .pulse-lock {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .pulse-link-btn {
+        background: transparent;
+        border: 0;
+        padding: 0;
+        text-align: left;
+        font: inherit;
+        font-weight: 500;
+        color: var(--foreground);
+        cursor: pointer;
+      }
+      .pulse-link-btn:hover {
+        color: var(--primary);
+        text-decoration: underline;
+      }
+      .pulse-hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="fl-page fl-stack fl-stack-lg">
+      <header class="pulse-header">
+        <div class="pulse-title-group">
+          <div class="fl-row fl-row-sm">
+            <h1 class="pulse-title">GitHub Repo Pulse</h1>
+            <span id="status-badge" class="fl-badge fl-badge-warning">Sample Snapshot</span>
+            <span id="repo-lock-badge" class="fl-badge fl-badge-success pulse-lock pulse-hidden"></span>
+          </div>
+          <p id="sync-meta" class="pulse-subtitle">
+            Single-repository pull requests, triage issues, and releases — server-enforced by Flamingo.
+          </p>
+        </div>
+
+        <div class="pulse-controls">
+          <button id="pick-repo-btn" type="button" class="fl-btn fl-btn-primary fl-btn-sm">
+            Pick GitHub Repository
+          </button>
+          <button id="refresh-live-btn" type="button" class="fl-btn fl-btn-secondary fl-btn-sm" disabled>
+            Refresh live from GitHub
+          </button>
+        </div>
+      </header>
+
+      <!-- Explanation banner shown before a live repository capability is picked -->
+      <section id="scope-banner" class="fl-card" aria-live="polite">
+        <div class="fl-card-header">
+          <div class="fl-row fl-row-between">
+            <div>
+              <h2 class="fl-card-title">Scope Access to One GitHub Repository</h2>
+              <p class="fl-card-description">
+                Showing a sample snapshot for <code class="pulse-mono">acme/edge-runtime</code> right now. Click <strong>Pick GitHub Repository</strong> to select a single repository in Flamingo&rsquo;s trusted Shell picker — this page never sees your other repositories or credentials.
+              </p>
+            </div>
+            <span class="fl-badge fl-badge-info">Repo-level isolation</span>
+          </div>
+        </div>
+        <div class="fl-card-body fl-stack fl-stack-sm">
+          <p class="pulse-subtitle">
+            Once you pick a repository, Flamingo pins every outbound request from this page to <code class="pulse-mono">/repos/&lt;owner&gt;/&lt;repo&gt;/*</code> server-side. Calls to any other repository or account-wide listing are rejected automatically.
+          </p>
+        </div>
+      </section>
+
+      <!-- KPI Summary Strip -->
+      <section class="pulse-kpis" aria-label="Repository summary">
+        <div class="fl-kpi">
+          <span class="fl-kpi-label">Open PRs</span>
+          <span id="kpi-prs" class="fl-kpi-value">—</span>
+          <span id="kpi-prs-sub" class="fl-kpi-delta">Ready &amp; draft</span>
+        </div>
+        <div class="fl-kpi">
+          <span class="fl-kpi-label">Triage Issues</span>
+          <span id="kpi-issues" class="fl-kpi-value">—</span>
+          <span id="kpi-issues-sub" class="fl-kpi-delta">Open issues</span>
+        </div>
+        <div class="fl-kpi">
+          <span class="fl-kpi-label">Latest Release</span>
+          <span id="kpi-release" class="fl-kpi-value">—</span>
+          <span id="kpi-release-sub" class="fl-kpi-delta">Published tag</span>
+        </div>
+        <div class="fl-kpi">
+          <span class="fl-kpi-label">Capability Scope</span>
+          <span id="kpi-scope" class="fl-kpi-value">Sample</span>
+          <span id="kpi-scope-sub" class="fl-kpi-delta">Pick a repo to go live</span>
+        </div>
+      </section>
+
+      <!-- Tabbed Live Inventory -->
+      <section class="fl-card">
+        <div class="fl-card-body fl-stack">
+          <fl-tabs id="pulse-tabs" value="pulls">
+            <fl-tab value="pulls">Open PRs</fl-tab>
+            <fl-tab value="issues">Triage Issues</fl-tab>
+            <fl-tab value="releases">Releases</fl-tab>
+
+            <fl-tab-panel value="pulls">
+              <div id="panel-pulls" class="fl-table-wrap"></div>
+            </fl-tab-panel>
+            <fl-tab-panel value="issues">
+              <div id="panel-issues" class="fl-table-wrap"></div>
+            </fl-tab-panel>
+            <fl-tab-panel value="releases">
+              <div id="panel-releases" class="fl-table-wrap"></div>
+            </fl-tab-panel>
+          </fl-tabs>
+
+          <div class="pulse-toolbar">
+            <input
+              id="filter-input"
+              type="search"
+              class="fl-input fl-input-sm pulse-search"
+              placeholder="Filter PRs, issues, labels, or releases…"
+              aria-label="Filter repository items"
+            />
+            <span id="viewer-pill" class="pulse-subtitle"></span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
