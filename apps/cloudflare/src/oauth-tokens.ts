@@ -32,6 +32,9 @@ export async function requestTokens(client: TokenClient, params: Record<string, 
   } catch {
     throw new FlamingoError("UPSTREAM_UNAVAILABLE", "The OAuth token endpoint could not be reached.");
   }
+  if (res.status >= 300 && res.status < 400) {
+    throw new FlamingoError("UNAUTHENTICATED", `The OAuth token endpoint redirected (HTTP ${res.status}); Flamingo does not follow token redirects.`);
+  }
   const response = await res.json<Record<string, unknown>>().catch(() => null);
   if (!res.ok || !response || response.error || response.ok === false) {
     throw new FlamingoError("UNAUTHENTICATED", `The provider rejected the token request (HTTP ${res.status}).`);
