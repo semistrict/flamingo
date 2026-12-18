@@ -1,6 +1,7 @@
 export const INSPECTOR_TABS = [
   "records",
   "rules",
+  "bindings",
   "checkpoints",
   "internals",
   "template",
@@ -16,6 +17,7 @@ export interface InspectorSearch {
 
 export const OWNER_ONLY_TABS = new Set<InspectorTab>([
   "rules",
+  "bindings",
   "checkpoints",
   "internals",
   "template",

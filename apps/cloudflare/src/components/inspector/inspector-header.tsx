@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Bell,
   BellOff,
+  Blocks,
   Database,
   ExternalLink,
   Globe,
@@ -336,6 +337,10 @@ export function InspectorTabBar({
             <TabsTrigger value="rules">
               <ShieldCheck className="size-3.5" />
               Security Rules
+            </TabsTrigger>
+            <TabsTrigger value="bindings">
+              <Blocks className="size-3.5" />
+              Bindings
             </TabsTrigger>
             <TabsTrigger value="checkpoints">
               <History className="size-3.5" />

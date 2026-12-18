@@ -2,14 +2,21 @@ import {
   DatabaseSurfaceSchema,
   doNames,
   FlamingoError,
+  MAX_QUERY_LIMIT,
+  RESERVED_APIS_COLLECTION,
+  type EnvEntryDescription,
+  type EnvEntryInfo,
   type LogLevel,
   type LogSource,
+  type PageApiStatus,
+  type QueryResponse,
   type Team,
   type TeamDetails,
   type TeamInput,
   type TeamMember,
   type TeamRole,
 } from "@flamingo/protocol";
+import { bindingModule } from "@flamingo/core";
 import type { Env } from "../env.ts";
 import { isSameOriginRequest } from "../http.ts";
 import {
@@ -20,6 +27,7 @@ import {
   resolveAuthFromBouncerSession,
 } from "../auth.ts";
 import { deriveUserId, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
+import { databaseCodeRunner, databaseCodeRuntime } from "../code/service.ts";
 import { assertDatabaseOwner, authorizedCatalog, createDatabase } from "../templates.ts";
 import { cloneDatabase } from "../copies.ts";
 import { validateSlugInput } from "../dos/org-slugs.ts";
@@ -64,12 +72,32 @@ export interface DatabaseShareState {
   teams: Team[];
 }
 
+export interface ConsoleBindingInfo {
+  name: string;
+  description: string;
+  methods: string[];
+  types: string;
+  typeWarnings: string[];
+  source?: string;
+  inspectError?: string;
+}
+
+export interface ConsoleBindingApiStatus extends PageApiStatus {
+  gatekeeperBinding?: string;
+}
+
+export interface ConsoleDatabaseBindingsResponse {
+  bindings: ConsoleBindingInfo[];
+  apis: ConsoleBindingApiStatus[];
+}
+
 const CONSOLE_FOLDER_RE = /^\/api\/console\/folders\/([^/]+)$/;
 const CONSOLE_DATABASE_RE = /^\/api\/console\/databases\/([^/]+)$/;
 const CONSOLE_DATABASE_FOLDER_RE = /^\/api\/console\/databases\/([^/]+)\/folder$/;
 const CONSOLE_DATABASE_CLONE_RE = /^\/api\/console\/databases\/([^/]+)\/clone$/;
 const CONSOLE_DATABASE_ROLES_RE = /^\/api\/console\/databases\/([^/]+)\/roles$/;
 const CONSOLE_DATABASE_ROLE_PRINCIPAL_RE = /^\/api\/console\/databases\/([^/]+)\/roles\/([^/]+)$/;
+const CONSOLE_DATABASE_BINDINGS_RE = /^\/api\/console\/databases\/([^/]+)\/bindings$/;
 const CONSOLE_DATABASE_STAR_RE = /^\/api\/console\/databases\/([^/]+)\/star$/;
 const CONSOLE_DATABASE_MUTE_RE = /^\/api\/console\/databases\/([^/]+)\/mute$/;
 const CONSOLE_DATABASE_OPEN_RE = /^\/api\/console\/databases\/([^/]+)\/open$/;
@@ -246,17 +274,26 @@ async function requireConsoleTeamAdmin(request: Request, env: Env) {
   return { session, auth, org: env.ORG_DO.getByName(doNames.org(session.orgId)) };
 }
 
-async function requireConsoleDbRoleOwner(request: Request, env: Env, databaseId: string) {
-  const session = await requireApiSession(request, env, "manage database access");
+async function requireConsoleDbOwner(
+  request: Request,
+  env: Env,
+  databaseId: string,
+  action = "manage database access",
+) {
+  const session = await requireApiSession(request, env, action);
   const auth = await resolveAuthFromBouncerSession(env, session, { databaseId });
   const caller = orgMemberOnly(await currentMembership(env, auth));
-  await assertDatabaseOwner(env, caller, databaseId, "manage database access");
+  await assertDatabaseOwner(env, caller, databaseId, action);
   return {
     session,
     auth: caller,
     org: env.ORG_DO.getByName(doNames.org(session.orgId)),
     db: env.DATABASE_DO.getByName(doNames.database(session.orgId, databaseId)),
   };
+}
+
+function requireConsoleDbRoleOwner(request: Request, env: Env, databaseId: string) {
+  return requireConsoleDbOwner(request, env, databaseId, "manage database access");
 }
 
 export async function handleConsoleDatabasesRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
@@ -374,6 +411,75 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
       actor: auditActorFromSession(session),
     });
     return Response.json(deleted, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  const dbBindingsMatch = CONSOLE_DATABASE_BINDINGS_RE.exec(url.pathname);
+  if (dbBindingsMatch && request.method === "GET") {
+    const databaseId = decodeURIComponent(dbBindingsMatch[1]!);
+    const { session, auth, db } = await requireConsoleDbOwner(
+      request,
+      env,
+      databaseId,
+      "inspect database bindings",
+    );
+    const scope = { orgId: session.orgId, databaseId };
+    const runner = databaseCodeRunner(env, url.origin, scope);
+    const runtime = databaseCodeRuntime(env, scope);
+
+    const [entries, apiStatuses, apiDocs] = await Promise.all([
+      runner.describe(auth) as Promise<EnvEntryInfo[]>,
+      db.listPageApis(auth),
+      db.queryRecords(auth, {
+        collection: RESERVED_APIS_COLLECTION,
+        collectionGroup: false,
+        recursive: false,
+        limit: MAX_QUERY_LIMIT,
+        explain: false,
+      }) as Promise<QueryResponse>,
+    ]);
+
+    const bindingEntries = entries
+      .filter((entry) => entry.kind === "binding")
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const bindings: ConsoleBindingInfo[] = await Promise.all(
+      bindingEntries.map(async (entry) => {
+        const described = (await runner.describe(auth, entry.name)) as EnvEntryDescription;
+        const inspected = described.source
+          ? await runtime.inspect(await bindingModule(described.source))
+          : null;
+        const typeWarnings = inspected && "typeWarnings" in inspected ? inspected.typeWarnings : [];
+        const inspectError = inspected && "thrown" in inspected ? inspected.thrown.message : undefined;
+        return {
+          name: described.name,
+          description: described.description,
+          methods: described.methods ?? [],
+          types: described.types ?? "",
+          typeWarnings,
+          ...(described.source !== undefined ? { source: described.source } : {}),
+          ...(inspectError ? { inspectError } : {}),
+        };
+      }),
+    );
+
+    const apiBase = `${url.origin}/v1/orgs/${encodeURIComponent(session.orgId)}/dbs/${encodeURIComponent(databaseId)}/apis`;
+    const gatekeeperByApiId = new Map<string, string>();
+    for (const record of apiDocs.records) {
+      const gatekeeper = record.data?.gatekeeperBinding;
+      if (typeof gatekeeper === "string" && gatekeeper.trim()) {
+        gatekeeperByApiId.set(record.id, gatekeeper.trim());
+      }
+    }
+    const apis: ConsoleBindingApiStatus[] = apiStatuses.map((status) => ({
+      ...status,
+      connectUrl: status.auth === "oauth2" ? `${apiBase}/${encodeURIComponent(status.id)}/connect` : null,
+      ...(gatekeeperByApiId.has(status.id)
+        ? { gatekeeperBinding: gatekeeperByApiId.get(status.id)! }
+        : {}),
+    }));
+
+    const payload: ConsoleDatabaseBindingsResponse = { bindings, apis };
+    return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
   }
 
   const dbRolesMatch = CONSOLE_DATABASE_ROLES_RE.exec(url.pathname);

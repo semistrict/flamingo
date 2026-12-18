@@ -5,6 +5,7 @@ import { isReservedPath } from "@flamingo/protocol";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
 import { AssetPartialEditDialog } from "@/components/asset-partial-edit-dialog";
 import { AuditLogPanel } from "@/components/audit-log-panel";
+import { BindingsPanel } from "@/components/inspector/bindings-panel";
 import { CheckpointsPanel, type InspectorCheckpoint } from "@/components/inspector/checkpoints-panel";
 import { ExtensionsDialog } from "@/components/inspector/extensions-dialog";
 import {
@@ -379,6 +380,13 @@ export function DatabaseInspector({
                 initialRules={overview.rules}
                 onPublished={() => router.invalidate()}
               />
+            </TabsContent>
+          )}
+
+          {/* Stored Bindings & Installed APIs */}
+          {overview.isOwner && (
+            <TabsContent value="bindings">
+              <BindingsPanel databaseId={overview.database.id} />
             </TabsContent>
           )}
 
