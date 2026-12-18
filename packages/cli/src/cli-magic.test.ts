@@ -325,12 +325,33 @@ describe("universal --dry-run & destructive guard", () => {
       "Destructive action requires --force in non-interactive mode (or preview with --dry-run).",
     );
 
-    // Non-dispatch destructiveHint command (`code execute`) also requires --force
-    const codeBlocked = await runTestCli(["code", "execute", "--db", "db_1", "--code", "return 1"], {
-      failOnConnect: true,
+    // Non-dispatch execution commands (`code execute`, `view eval`) do NOT require --force
+    const codeExecute = vi.fn<FlamingoBackend["codeExecute"]>(async () => ({
+      result: 1,
+      logs: [],
+      ops: { read: 0, write: 0, delete: 0, quotaRemaining: 10 },
+    }));
+    const codeAllowed = await runTestCli(["code", "execute", "--db", "db_1", "--code", "export default () => 1"], {
+      backend: { codeExecute },
     });
-    expect(codeBlocked.code).toBe(1);
-    expect(codeBlocked.stderr).toContain("Destructive action requires --force in non-interactive mode");
+    expect(codeAllowed.code, codeAllowed.stderr).toBe(0);
+    expect(codeExecute).toHaveBeenCalledTimes(1);
+
+    const evaluate = vi.fn(async () => ({
+      name: "default",
+      url: "https://example.test/sites/org_1/db_1/",
+      title: "Flamingo",
+      valueJson: JSON.stringify("Flamingo"),
+    }));
+    const viewEvalAllowed = await runTestCli(["view", "eval", "document.title", "--db", "db_1"], {
+      backend: {
+        views: (() => ({
+          current: () => ({ evaluate }),
+        })) as unknown as FlamingoBackend["views"],
+      },
+    });
+    expect(viewEvalAllowed.code, viewEvalAllowed.stderr).toBe(0);
+    expect(evaluate).toHaveBeenCalledTimes(1);
 
     // `records mutate` blocks delete ops without --force, but allows create ops without --force
     const delBlocked = await runTestCli(
@@ -468,7 +489,7 @@ describe("universal --dry-run & destructive guard", () => {
     });
   });
 
-  it("guards destructive connections_manage, rules_manage, sessions_manage, and non-dispatch destructiveHint actions", async () => {
+  it("guards destructive connections_manage, rules_manage, sessions_manage, and destructive non-dispatch commands without blocking view_eval or code_execute", async () => {
     const blockedServerCalls: Array<{ argv: string[]; expectedCommand: string }> = [
       {
         argv: ["connections", "manage", "rotate", "--name", "github", "--revision", "rev_1"],
@@ -498,14 +519,6 @@ describe("universal --dry-run & destructive guard", () => {
         argv: ["sessions", "manage", "close", "--db", "db_1", "--session-id", "ses_1"],
         expectedCommand: "sessions manage close",
       },
-      {
-        argv: ["view", "click", "--db", "db_1", "--ref", "e1"],
-        expectedCommand: "view click",
-      },
-      {
-        argv: ["view", "eval", "document.title", "--db", "db_1"],
-        expectedCommand: "view eval",
-      },
     ];
 
     for (const { argv, expectedCommand } of blockedServerCalls) {
@@ -518,11 +531,23 @@ describe("universal --dry-run & destructive guard", () => {
       expect(envelope.error.hint).toContain("--force");
     }
 
-    // Session cancel and discovered destructiveHint commands are also detected by isDestructiveInvocation.
+    // Session cancel/close, database delete, records_mutate delete, and destructive non-dispatch names are guarded;
+    // view_eval and code_execute are NOT blocked just because MCP sets destructiveHint: true.
     const sessionsSpec = findCommand("sessions_manage")!;
     expect(isDestructiveInvocation(sessionsSpec, { action: "cancel" }, true)).toBe(true);
     expect(isDestructiveInvocation(sessionsSpec, { action: "close" }, true)).toBe(true);
     expect(isDestructiveInvocation(sessionsSpec, { action: "get" }, true)).toBe(false);
+
+    const dbSpec = findCommand("database_manage")!;
+    expect(isDestructiveInvocation(dbSpec, { action: "delete" }, true)).toBe(true);
+    expect(isDestructiveInvocation(dbSpec, { action: "create" }, true)).toBe(false);
+
+    const mutateSpec = findCommand("records_mutate")!;
+    expect(isDestructiveInvocation(mutateSpec, { operations: [{ op: "delete", path: "tasks/t1" }] }, false)).toBe(true);
+    expect(isDestructiveInvocation(mutateSpec, { operations: [{ op: "create", collection: "tasks", data: {} }] }, false)).toBe(false);
+
+    expect(isDestructiveInvocation(findCommand("view_eval")!, { databaseId: "db_1", expression: "document.title" }, false)).toBe(false);
+    expect(isDestructiveInvocation(findCommand("code_execute")!, { databaseId: "db_1", code: "export default () => 1" }, false)).toBe(false);
     expect(
       isDestructiveInvocation(
         {
@@ -533,6 +558,19 @@ describe("universal --dry-run & destructive guard", () => {
           inputSchema: { type: "object", properties: {} },
         },
         { databaseId: "db_1", code: "export default () => 1" },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isDestructiveInvocation(
+        {
+          name: "browser_close",
+          title: "Close Browser",
+          description: "",
+          requiredScopes: ["data:read"],
+          inputSchema: { type: "object", properties: {} },
+        },
+        {},
         false,
       ),
     ).toBe(true);

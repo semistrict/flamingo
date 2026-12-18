@@ -3,7 +3,6 @@ import { text } from "node:stream/consumers";
 import { z } from "zod";
 import {
   FLAMINGO_COMMANDS,
-  findCommand,
   type CommandInput,
   type CommandOutput,
   type FlamingoCommandName,
@@ -238,9 +237,20 @@ function isDestructiveActionValue(commandName: string, value: unknown): boolean 
   return DESTRUCTIVE_COMMAND_ACTIONS[commandName]?.has(normalized) === true;
 }
 
-function hasDestructiveHint(command: Command): boolean {
-  if ("annotations" in command) return command.annotations.destructiveHint === true;
-  return findCommand(command.name)?.annotations.destructiveHint === true;
+const DESTRUCTIVE_COMMAND_NAME_PARTS = new Set([
+  "delete",
+  "remove",
+  "revoke",
+  "purge",
+  "close",
+  "stop",
+  "clear",
+  "reset",
+]);
+
+function hasDestructiveCommandName(commandName: string): boolean {
+  const normalized = commandName.trim().toLowerCase().replaceAll("-", "_");
+  return normalized.split("_").some((part) => DESTRUCTIVE_COMMAND_NAME_PARTS.has(part));
 }
 
 /**
@@ -263,7 +273,7 @@ export function isDestructiveInvocation(
     );
   }
   if (isDestructiveActionValue(command.name, input.action)) return true;
-  return hasDestructiveHint(command);
+  return hasDestructiveCommandName(command.name);
 }
 
 function validateDryRunInput(
