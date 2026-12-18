@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { findProviderById, PROVIDER_CATALOG, type OAuthProviderId, type ProviderOAuth } from "./provider-catalog.ts";
+import { findProviderById, PROVIDER_CATALOG, type OAuthProviderId, type ProviderId, type ProviderOAuth } from "./provider-catalog.ts";
 import { SecretValueSchema } from "./secrets.ts";
 
 /**
@@ -274,6 +274,8 @@ export function resolveOAuthConfig(
 /** What a page sees about an installed API. */
 export interface PageApiStatus {
   id: string;
+  /** Provider preset matching the installed hosts, when known. */
+  provider?: ProviderId;
   name: string | null;
   hosts: string[];
   auth: PageApi["auth"]["type"];

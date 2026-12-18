@@ -128,7 +128,7 @@ Prefer `.live()` (on `collection` / `collectionGroup`) or `db.liveTree(prefix)` 
 const openTasks = tasks.live({
   where: { status: { $eq: "open" } },
   orderBy: [{ field: "votes", dir: "desc" }],
-  limit: 50, // default 50, max 100 (passing > 100 fails with INVALID_QUERY)
+  limit: 50, // default 50, max 1000
 });
 
 // Standard external-store contract ({ getSnapshot, subscribe, resync, close })
@@ -146,7 +146,9 @@ unsub();
 openTasks.close();
 ```
 
-**LiveQuery limit & pagination:** `live()`, `liveTree()`, `subscribe()`, and `subscribeTree()` cap `limit` at **100** (default `50`). When more matching documents exist than `limit`, the initial snapshot returns the first `limit` records and sets `truncated: true` (`state.truncated` on `.live()` / `liveTree()`, or `meta?.truncated` on `onSnapshot`). LiveQuery does not paginate past `limit` — narrow `where` / `orderBy` to stay under the cap, or page through the full result set with `tasks.query({ limit: 100, cursor: page.nextCursor })` until `nextCursor === null`.
+**LiveQuery and pagination.** `live()`, `liveTree()`, `subscribe()`, and `subscribeTree()` accept an integer `limit` in `1..1000` (default `50`). Invalid limits fail with `INVALID_QUERY`. If more records match, the initial snapshot contains the first `limit` records. Check `state.truncated` on the live store or `meta?.truncated` in `onSnapshot(records, seq, meta)`.
+
+To read the rest, narrow `where` or use paginated `query()`, which accepts `1..100` records per page (default `25`). Pass `{ limit: 100, cursor: page.nextCursor }` until `nextCursor === null`.
 
 ## Assets & Partial Text Editing
 

@@ -1,5 +1,4 @@
 import {
-  DEFAULT_LIVE_QUERY_LIMIT,
   FlamingoError,
   sortRecords,
   type LiveQueryServerFrame,
@@ -20,7 +19,7 @@ import {
   collectionPathOf,
   matchesQueryScope,
   matchesWhere,
-  validateQueryOptions,
+  validateLiveQueryOptions,
 } from "./query-eval.ts";
 import type { FlamingoTransport } from "./transport.ts";
 
@@ -134,7 +133,7 @@ export function createLiveQuery<TData extends Record<string, unknown> = Record<s
   params: CreateLiveQueryParams<TData>,
 ): LiveQuery<TData> {
   const { transport, collection, collectionGroup, recursive, options, validateData, ledger, cache } = params;
-  const limit = validateQueryOptions(options, DEFAULT_LIVE_QUERY_LIMIT);
+  const limit = validateLiveQueryOptions(options);
   const scope = { collection, collectionGroup, recursive };
   const queryKey = canonicalizeQueryKey({
     collection,

@@ -1,7 +1,6 @@
 import { newHttpBatchRpcSession, newWebSocketRpcSession, type RpcStub } from "capnweb";
 import {
   errorFromResponse,
-  DEFAULT_LIVE_QUERY_LIMIT,
   FlamingoError,
   toFlamingoError,
   uploadIntentBody,
@@ -13,7 +12,7 @@ import {
   type OrgRpcApi,
 } from "@flamingo/protocol";
 import { IndexedDBCacheStorage, type FlamingoCacheStorage } from "./cache.ts";
-import { validateQueryOptions } from "./query-eval.ts";
+import { validateLiveQueryOptions } from "./query-eval.ts";
 import type { EnvConnection } from "./env.ts";
 
 /**
@@ -502,7 +501,7 @@ export class HttpTransport implements FlamingoTransport {
   }
 
   subscribe(frame: LiveQuerySubscribeFrame, onFrame: (frame: LiveQueryServerFrame) => void): () => void {
-    validateQueryOptions(frame, DEFAULT_LIVE_QUERY_LIMIT);
+    validateLiveQueryOptions(frame);
     if (!this.realtime) {
       const rtUrl = this.dbUrl(this.config.enforceRules ? "/realtime?enforceRules=1" : "/realtime").replace(
         /^http/,

@@ -89,13 +89,13 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     WebSocket: MockWebSocket as unknown as typeof globalThis.WebSocket,
   };
 
-  it.each([0, -2, 1.5, 101, NaN, Infinity, null, "5", {}, [1]])("rejects limit %j before cache or socket access", (bad) => {
+  it.each([0, -1, 1.5, 1001, NaN, Infinity, null, "5", {}, [1]])("rejects limit %j before cache or socket access", (bad) => {
     const cache = new InMemoryCacheStorage();
     const get = vi.spyOn(cache, "get");
     const db = createClient({ ...config, cache });
     const transport = new HttpTransport(config);
     const options = { limit: bad as number };
-    const expected = expect.objectContaining({ code: "INVALID_QUERY", hint: expect.stringContaining("100") });
+    const expected = expect.objectContaining({ code: "INVALID_QUERY", hint: expect.stringContaining("1000") });
     for (const open of [
       () => db.collection("tasks").live(options),
       () => db.collectionGroup("tasks").live(options),
@@ -113,7 +113,7 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
   it("validates one-shot queries before requesting credentials", async () => {
     const getToken = vi.fn(() => "token");
     const db = createClient({ ...config, getToken });
-    for (const input of [{ limit: 0 }, { limit: null as unknown as number }, { where: { x: { $bad: true } } }]) {
+    for (const input of [{ limit: 0 }, { limit: 101 }, { limit: null as unknown as number }, { where: { x: { $bad: true } } }]) {
       const error = { code: "INVALID_QUERY" };
       await expect(db.collection("tasks").query(input)).rejects.toMatchObject(error);
       await expect(db.collectionGroup("tasks").query(input)).rejects.toMatchObject(error);
@@ -125,11 +125,13 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
   it("uses the live default and accepts the maximum limit", async () => {
     const db = createClient(config);
     const live = db.collection("tasks").live();
-    const close = db.subscribeTree("*", { limit: 100 }, {});
+    const large = db.collection("tasks").live({ limit: 1000 });
+    const close = db.subscribeTree("*", { limit: 1000 }, {});
     const ws = MockWebSocket.instances[0]!;
     ws.open();
     await flushMicrotasks();
-    expect(ws.sent.map((frame) => JSON.parse(frame).limit)).toEqual([50, 100]);
+    expect(ws.sent.map((frame) => JSON.parse(frame).limit)).toEqual([50, 1000, 1000]);
+    large.close();
     live.close();
     close();
   });

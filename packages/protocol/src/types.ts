@@ -2,7 +2,7 @@ import { z } from "zod";
 import { RuleMethodSchema, RulesetAstSchema, type AllowMethod } from "./rules-ast.ts";
 
 import { queryWhereIssue } from "./query-where.ts";
-import { DEFAULT_LIVE_QUERY_LIMIT, DEFAULT_QUERY_LIMIT, MAX_ASSET_BYTES, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_QUERY_LIMIT } from "./limits.ts";
+import { DEFAULT_LIVE_QUERY_LIMIT, DEFAULT_QUERY_LIMIT, MAX_ASSET_BYTES, MAX_BATCH_OPS, MAX_IN_ITEMS, MAX_LIVE_QUERY_LIMIT, MAX_QUERY_LIMIT } from "./limits.ts";
 import type { InstalledExtensionRecord } from "./extensions.ts";
 
 /* ----------------------------- Records ----------------------------- */
@@ -796,7 +796,7 @@ export const LiveQuerySchema = z.object({
   recursive: z.boolean().default(false),
   where: QueryWhereSchema.optional(),
   orderBy: z.array(OrderByClauseSchema).max(4).optional(),
-  limit: z.number().int().min(1).max(MAX_QUERY_LIMIT).default(DEFAULT_LIVE_QUERY_LIMIT),
+  limit: z.number().int().min(1).max(MAX_LIVE_QUERY_LIMIT).default(DEFAULT_LIVE_QUERY_LIMIT),
 });
 export type LiveQuery = z.output<typeof LiveQuerySchema>;
 /** A live query as callers write it (defaults filled in by {@link LiveQuerySchema}). */

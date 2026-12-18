@@ -5,14 +5,14 @@ import {
   createId,
   monotonicIdFactory,
   databaseCopyAuditDetails,
-  DEFAULT_QUERY_LIMIT,
+  DEFAULT_LIVE_QUERY_LIMIT,
   doNames,
   extensionIdFromPath,
   FlamingoError,
   hasScope,
   MAX_BATCH_OPS,
   MAX_DOCUMENT_BYTES,
-  MAX_QUERY_LIMIT,
+  MAX_LIVE_QUERY_LIMIT,
   MAX_QUERY_SCAN_BYTES,
   MAX_QUERY_SCAN_DOCUMENTS,
   orderedRecords,
@@ -31,6 +31,8 @@ import {
   RESERVED_ENV_NAMES,
   slugifyMentionHandle,
   toFlamingoError,
+  validateLiveQueryLimit,
+  validateQueryLimit,
   type ActorAgentContext,
   type AgentSessionRecord,
   type AgentSessionInfo,
@@ -68,7 +70,6 @@ import {
   type OrderByClause,
   matchApiPath,
   matchProviderByHosts,
-  type ProviderId,
   type PageApiStatus,
   type PageLogInput,
   type LogsQueryInput,
@@ -4515,9 +4516,10 @@ export class DatabaseDO extends FlamingoDurableObject {
   async queryRecords(auth: AuthContext, req: QueryRequest): Promise<QueryResponse> {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
+    const query = { ...req, limit: validateQueryLimit(req.limit) };
     await this.ensureExtensionLoaded(meta, req.collection);
     await this.ensureQuota(meta, 1);
-    return this.finishQueryPage(hydrated, req, this.queryPageSync(hydrated, req));
+    return this.finishQueryPage(hydrated, query, this.queryPageSync(hydrated, query));
   }
 
   /** Authorize a query and pick its page, synchronously (one consistent view of the database). */
@@ -4526,7 +4528,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     req: QueryRequest,
     onRead?: (docPath: string) => void,
   ): QueryPage {
-    const limit = clampQueryLimit(req.limit);
+    const { limit } = req;
     const order = queryOrder(req);
     const boundary = req.cursor == null ? null : decodeQueryCursor(req.cursor, order);
     const { matched, scoreByPath, rowsScanned, bytesScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(
@@ -4608,7 +4610,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       collectionPath,
       ...(scope.kind === "collection" ? {} : { span: scope }),
       documents: matched,
-      query: { limit: clampQueryLimit(req.limit), orderBy: req.orderBy },
+      query: { limit: req.limit, orderBy: req.orderBy },
       ...(onRead ? { onRead } : {}),
     });
     return { matched, scoreByPath, rowsScanned: candidates.length, bytesScanned, indexUsed };
@@ -5430,7 +5432,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   /** APIs this caller may invoke, with whether each OAuth API is connected for them. */
-  async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl"> & { provider?: ProviderId }>> {
+  async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
     this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const rules = this.rules();
@@ -6537,7 +6539,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       throw new FlamingoError("INVALID_QUERY", "Provide a collection path (or '*' with recursive: true).");
     }
 
-    const limit = Math.min(Math.max(req.limit ?? 50, 1), MAX_QUERY_LIMIT);
+    const limit = validateLiveQueryLimit(req.limit);
     const timeoutMs = Math.min(Math.max(req.timeoutMs ?? 15_000, 0), 30_000);
     const returnOnFirst = req.returnOnFirst ?? true;
     const maxEvents = Math.min(Math.max(req.maxEvents ?? 50, 1), 100);
@@ -6605,7 +6607,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const changes = this.changeLog.rangeSync(req.afterSeq, snapshotSeq);
 
       const rules = this.rules();
-      const ruleQuery = { limit: clampQueryLimit(limit), orderBy: req.orderBy };
+      const ruleQuery = { limit, orderBy: req.orderBy };
       const readable = (rec: RecordEnvelope) =>
         rules.authorize({ method: "list", path: rec.path, auth: hydrated, resource: rec, query: ruleQuery }).allowed;
 
@@ -6987,7 +6989,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         ...frame,
         includeInitial: frame.includeInitial === undefined ? false : frame.includeInitial,
       });
-      const range = `1..${MAX_QUERY_LIMIT}`;
+      const range = `1..${MAX_LIVE_QUERY_LIMIT}`;
       const invalid = (message: string, hint: string) => {
         const error = new FlamingoError("INVALID_QUERY", message, {
           details: { limitRange: range }, hint,
@@ -6999,7 +7001,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         const field = issue?.path.join(".") || "subscription";
         invalid(
           field === "limit" ? `Subscription limit must be an integer in ${range}.` : `Invalid ${field}: ${issue?.message}`,
-          `Correct ${field} and subscribe again. Use an integer limit in ${range}, or omit it for 50.`,
+          `Correct ${field} and subscribe again. Use an integer limit in ${range}, or omit it for ${DEFAULT_LIVE_QUERY_LIMIT}.`,
         );
         return;
       }
@@ -7635,7 +7637,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         // A document belongs to a listener only while it matches the filter AND satisfies `allow list`
         // for that subscriber (with its own `request.query`); losing either makes it `leave`
         // without revealing the new contents.
-        const query = { limit: clampQueryLimit(parsed.limit ?? 50), orderBy: parsed.orderBy };
+        const query = { limit: validateLiveQueryLimit(parsed.limit), orderBy: parsed.orderBy };
         const depPaths = new Set<string>();
         const onRead = (depPath: string) => {
           depPaths.add(depPath);
@@ -7719,7 +7721,7 @@ export class DatabaseDO extends FlamingoDurableObject {
               orderBy?: OrderByClause[];
               limit?: number;
             }>([depSub.socket_id, depSub.sub_id], depSub.filter_json) ?? {};
-          const query = { limit: clampQueryLimit(parsed.limit ?? 50), orderBy: parsed.orderBy };
+          const query = { limit: validateLiveQueryLimit(parsed.limit), orderBy: parsed.orderBy };
           const newDeps = new Set<string>();
           const onRead = (depPath: string) => {
             newDeps.add(depPath);
@@ -7909,7 +7911,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         const matchedAfter = after !== null && matchesWhere(after, waiter.where);
         if (!matchedBefore && !matchedAfter) continue;
 
-        const ruleQuery = { limit: clampQueryLimit(waiter.limit), orderBy: waiter.orderBy };
+        const ruleQuery = { limit: waiter.limit, orderBy: waiter.orderBy };
         const readable = (rec: RecordEnvelope) =>
           this.rulesForPath(rec.path).authorize({
             method: "list",
@@ -8189,10 +8191,6 @@ function decodeQueryCursor(cursor: string, order: QueryOrder): QueryKey {
   throw new FlamingoError("INVALID_QUERY", "Invalid cursor for this query order.", {
     hint: "Use nextCursor from the previous page of this query, or omit cursor to start over.",
   });
-}
-
-function clampQueryLimit(limit: number | undefined): number {
-  return Math.min(Math.max(limit ?? DEFAULT_QUERY_LIMIT, 1), MAX_QUERY_LIMIT);
 }
 
 /** Ensure hosted page responses are never cached by shared/public caches. */

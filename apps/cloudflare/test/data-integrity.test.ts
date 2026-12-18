@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { fromBase64Url, toBase64Url, utf8Bytes } from "@flamingo/core";
-import { createId, type QueryRequest, type QueryResponse, type RecordEnvelope, type UsageEvent } from "@flamingo/protocol";
+import { createId, type QueryRequest, type QueryResponse, type RecordEnvelope, type RecordsWatchResponse, type UsageEvent } from "@flamingo/protocol";
 import { resolveAuthContext } from "../src/auth.ts";
 import type { DatabaseDO } from "../src/dos/database-do.ts";
 import { env } from "./env.ts";
@@ -100,6 +100,32 @@ describe("write preparation", () => {
       expect(await dbStub.getRecord(org.owner, "docs/remove")).toBeNull();
     });
   }
+});
+
+it("truncates live snapshots at 1000 and keeps ordinary pages at 100", async () => {
+  const org = await setupOrg("live-limit");
+  const { dbStub } = await org.createDatabase("dashboard");
+  const watch = (limit: number) => dbStub.watchRecords(org.owner, { collection: "docs", limit, timeoutMs: 0 });
+  for (const limit of [0, -1, 1.5, 1001]) {
+    expect(await rejection(watch(limit))).toMatchObject({ code: "INVALID_QUERY" });
+  }
+  await runInDurableObject(dbStub, (_, state) => {
+    const now = new Date().toISOString();
+    state.storage.sql.exec(
+      `WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM ids WHERE i < 1001)
+       INSERT INTO _records (collection_path, collection_name, id, path, data_json, owner_id, created_at, updated_at)
+       SELECT 'docs', 'docs', 'd' || i, 'docs/d' || i, '{}', ?, ?, ? FROM ids`,
+      org.ownerId, now, now,
+    );
+  });
+  const { snapshot } = await watch(1000) as RecordsWatchResponse;
+  expect(snapshot?.records).toHaveLength(1000);
+  expect(snapshot?.truncated).toBe(true);
+  const query = (limit: number) => dbStub.queryRecords(org.owner, {
+    collection: "docs", collectionGroup: false, recursive: false, limit, explain: false,
+  });
+  expect((await query(100) as QueryResponse).records).toHaveLength(100);
+  expect(await rejection(query(101))).toMatchObject({ code: "INVALID_QUERY" });
 });
 
 it("resumes a group query from the ordered values and full path after deletion or mutation", async () => {

@@ -258,6 +258,15 @@ describe("flamingo CLI: watch (LiveQuery & long-polling)", () => {
     expect(() => parseDurationMs("nope")).toThrow();
   });
 
+  it.each([0, -1, 1.5, 1001])("rejects --limit=%s before connecting", async (limit) => {
+    const res = await flamingo(
+      ["watch", "tasks", `--limit=${limit}`, "--db", "db_1", "--org", "org_1", "--token", "tok_1"],
+      { webSocketFactory: () => { throw new Error("unexpected connection"); } },
+    );
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("INVALID_QUERY");
+  });
+
   it("long-polls with --once: returns immediately when initial snapshot has data", async () => {
     let capturedUrl = "";
     let capturedHeaders: Record<string, string> = {};
@@ -283,7 +292,7 @@ describe("flamingo CLI: watch (LiveQuery & long-polling)", () => {
     };
 
     const res = await flamingo(
-      ["watch", "tasks", "--where", '{"state":{"$eq":"open"}}', "--once", "--collect", "--db", "db_1", "--token", "tok_1", "--session", "ses_9"],
+      ["watch", "tasks", "--limit", "1000", "--where", '{"state":{"$eq":"open"}}', "--once", "--collect", "--db", "db_1", "--token", "tok_1", "--session", "ses_9"],
       {
         backend: {
           orgOverview: async () =>
@@ -294,6 +303,7 @@ describe("flamingo CLI: watch (LiveQuery & long-polling)", () => {
     );
 
     expect(res.code).toBe(0);
+    expect(socket.sent[0]).toMatchObject({ op: "subscribe", limit: 1000 });
     expect(capturedUrl).toBe("ws://127.0.0.1:8787/v1/orgs/org_42/dbs/db_1/realtime");
     expect(capturedHeaders).toEqual({ Authorization: "Bearer tok_1", "X-Flamingo-Session": "ses_9" });
     const out = JSON.parse(res.stdout) as {

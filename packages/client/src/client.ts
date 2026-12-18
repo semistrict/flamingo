@@ -2,10 +2,9 @@ import { HttpTransport, normalizeRpcError, type FlamingoClientConfig, type Flami
 import { envOf, type FlamingoEnv } from "./env.ts";
 import { createLiveQuery, type LiveQuery, type LiveQueryOptions, type LiveQueryState } from "./live.ts";
 import { MutationLedger, type OptimisticOp } from "./mutations.ts";
-import { canonicalizeQueryKey, validateQueryOptions } from "./query-eval.ts";
+import { canonicalizeQueryKey, validateLiveQueryOptions, validateQueryOptions } from "./query-eval.ts";
 import {
   createId,
-  DEFAULT_LIVE_QUERY_LIMIT,
   FlamingoError,
   type ActiveRulesBundle,
   type AgentSessionRecord,
@@ -697,7 +696,7 @@ export class FlamingoClient {
     options: LiveQueryOptions;
     validateData?: (data: unknown) => TData;
   }): LiveQuery<TData> {
-    const limit = validateQueryOptions(params.options, DEFAULT_LIVE_QUERY_LIMIT);
+    const limit = validateLiveQueryOptions(params.options);
     const key = canonicalizeQueryKey({
       collection: params.collection,
       collectionGroup: params.collectionGroup,
@@ -799,7 +798,7 @@ export class FlamingoClient {
     subOpts: SubscribeOptions,
     callbacks: SubscribeCallbacks<TData>,
   ): () => void {
-    const limit = validateQueryOptions(subOpts, DEFAULT_LIVE_QUERY_LIMIT);
+    const limit = validateLiveQueryOptions(subOpts);
     const subId = `sub_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     return this.transport.subscribe(
       {

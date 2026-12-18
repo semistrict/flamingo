@@ -685,19 +685,48 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     try {
       const before = await counts();
       for (const options of [
-        { limit: 0 }, { limit: -1 }, { limit: 101 }, { limit: 1.1 }, { limit: "2" },
+        { limit: 0 }, { limit: -1 }, { limit: 1001 }, { limit: 1.1 }, { limit: "2" },
         { where: { $or: [null] } }, { where: { status: { $in: 1 } } },
         { orderBy: [{ field: "status", dir: "down" }] },
       ]) {
         ws.send(JSON.stringify({ op: "subscribe", subId: "bad", collection: "docs", includeInitial: true, ...options }));
         const frame = await reader.next();
         expect(frame).toMatchObject({
-          op: "error", code: "INVALID_QUERY", subId: "bad", details: { limitRange: "1..100" },
+          op: "error", code: "INVALID_QUERY", subId: "bad", details: { limitRange: "1..1000" },
           message: expect.any(String), hint: expect.any(String),
         });
-        if ("limit" in options && frame.op === "error") expect(frame.message).toContain("1..100");
+        if ("limit" in options && frame.op === "error") expect(frame.message).toContain("1..1000");
       }
       expect(await counts()).toEqual(before);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it("uses the full live limit for snapshot and event authorization", async () => {
+    const ctx = await bootstrapOrg("live-limit");
+    await ctx.dbStub.rulesApply(ctx.ownerAuth, {
+      rules: "match /docs/{id} { allow list: if request.query.limit == 1000; }",
+    });
+    await ctx.dbStub.batch(ctx.ownerAuth, Array.from({ length: 100 }, (_, i) => ({
+      op: "create" as const, collection: "docs", id: `item${i}`, data: { i },
+    })));
+    await ctx.dbStub.createRecord(ctx.ownerAuth, "docs", { i: 100 }, { id: "last" });
+    const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {
+      headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.memberKey}` },
+    });
+    const ws = res.webSocket!;
+    ws.accept();
+    const reader = createWsReader(ws);
+    try {
+      ws.send(JSON.stringify({ op: "subscribe", subId: "wide", collection: "docs", limit: 1000, includeInitial: true }));
+      expect(await reader.next()).toMatchObject({ op: "subscribed", subId: "wide" });
+      const snapshot = await reader.next();
+      if (snapshot.op !== "snapshot") throw new Error(`Expected a snapshot, got ${snapshot.op}`);
+      expect(snapshot.records).toHaveLength(101);
+      expect(snapshot.truncated).toBeFalsy();
+      await ctx.dbStub.updateRecord(ctx.ownerAuth, "docs/last", { i: 101 });
+      expect(await reader.next()).toMatchObject({ op: "event", event: "update", record: { id: "last" } });
     } finally {
       ws.close();
     }

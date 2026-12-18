@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   FlamingoError,
   THREAD_HEADER,
-  MAX_QUERY_LIMIT,
+  validateLiveQueryLimit,
   type LiveQueryEventType,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
@@ -163,10 +163,7 @@ export async function watchRecords(options: WatchOptions): Promise<WatchResult> 
     throw new FlamingoError("INVALID_QUERY", "Specify a collection path (or '*' with --recursive).");
   }
 
-  const limit = options.limit ?? 50;
-  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_QUERY_LIMIT) {
-    throw new FlamingoError("INVALID_QUERY", `--limit must be an integer between 1 and ${MAX_QUERY_LIMIT}.`);
-  }
+  const limit = validateLiveQueryLimit(options.limit);
   if (options.count !== undefined && (!Number.isInteger(options.count) || options.count < 1)) {
     throw new FlamingoError("INVALID_QUERY", "--count must be a positive integer.");
   }

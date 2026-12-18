@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { FlamingoError } from "./errors.ts";
+import { DEFAULT_LIVE_QUERY_LIMIT, DEFAULT_QUERY_LIMIT, MAX_LIVE_QUERY_LIMIT, MAX_QUERY_LIMIT } from "./limits.ts";
 import type { LogLevel } from "./logs.ts";
 import type { LiveQueryEventType, PrincipalType, RecordEnvelope } from "./types.ts";
 
@@ -193,8 +194,11 @@ interface FlamingoDatabase {
   watch(query: FlamingoLiveQuery, onChange: (event: FlamingoWatchEvent) => void | Promise<void>): Promise<FlamingoWatch>;
 }
 
-/** A query to follow: like FlamingoQuery, without cursor, select, search or vector. limit: 1..100 (default 50). */
-type FlamingoLiveQuery = Omit<FlamingoQuery, "cursor" | "select" | "search" | "vector">;
+/** A query to follow without a cursor, field selection, search or vector. */
+type FlamingoLiveQuery = Omit<FlamingoQuery, "cursor" | "select" | "search" | "vector" | "limit"> & {
+  /** 1..${MAX_LIVE_QUERY_LIMIT} (default ${DEFAULT_LIVE_QUERY_LIMIT}). */
+  limit?: number;
+};
 
 /**
  * What a watch reports, in order (seq rises):
@@ -233,7 +237,7 @@ interface FlamingoQuery {
   /** { field: value } or { field: { $eq, $ne, $gt, $gte, $lt, $lte, $in, $nin, $contains, $containsAny, $exists, $startsWith } }, with $and / $or. */
   where?: Record<string, unknown>;
   orderBy?: Array<{ field: string; dir?: "asc" | "desc" }>;
-  /** 1..100 (default 25). */
+  /** 1..${MAX_QUERY_LIMIT} (default ${DEFAULT_QUERY_LIMIT}). */
   limit?: number;
   /** The previous page's nextCursor. */
   cursor?: string | null;

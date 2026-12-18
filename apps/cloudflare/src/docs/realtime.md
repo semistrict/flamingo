@@ -14,7 +14,7 @@ Prefer `.live()` on a `collection` or `collectionGroup`, or `db.liveTree(prefix)
 const openTasks = db.collection("tasks").live({
   where: { status: { $eq: "open" } },
   orderBy: [{ field: "priority", dir: "asc" }],
-  limit: 50, // default 50, max 100
+  limit: 50, // default 50, max 1000
 });
 
 // Works directly in vanilla JS or via a ~20-line React/Preact/Solid hook
@@ -28,12 +28,12 @@ unsub();
 openTasks.close();
 ```
 
-### LiveQuery Limit (Max 100), `truncated` & Cursor Pagination
+### LiveQuery limits and cursor pagination
 
-Every LiveQuery subscription (`live`, `liveTree`, `subscribe`, `subscribeTree`, `records_watch`, and raw WebSocket `subscribe`) caps `limit` at **100** (default `50`; passing `limit > 100` fails with `INVALID_QUERY`):
+`live()`, `liveTree()`, `subscribe()`, `subscribeTree()`, `records_watch`, and raw WebSocket subscriptions accept an integer `limit` in `1..1000` (default `50`). Invalid limits fail with `INVALID_QUERY`. The scan budget remains 5000 candidate documents and 16 MiB per query.
 
 - When more matching records exist than `limit`, the initial `snapshot` returns the first `limit` records and sets **`truncated: true`** (`state.truncated` on `.live()` / `liveTree()`, `meta?.truncated` in `onSnapshot(records, seq, meta)`, and `truncated` on the WebSocket `snapshot` frame).
-- LiveQuery does not cursor-paginate past `limit`. When `truncated` is `true` (or you need more than 100 records), either narrow the subscription with `where` / `orderBy`, or paginate through the full set with `collection.query({ limit: 100, cursor: page.nextCursor })` (or `records_query`) until `nextCursor === null`.
+- When `truncated` is `true`, narrow `where` or paginate with `collection.query({ limit: 100, cursor: page.nextCursor })` or `records_query` until `nextCursor === null`. Paginated queries accept `1..100` records per page (default `25`).
 
 ### Low-Level Event Stream (`subscribe`)
 
@@ -44,7 +44,7 @@ const unsubscribe = db.collection("tasks").subscribe(
   {
     where: { status: { $eq: "open" } },
     orderBy: [{ field: "priority", dir: "asc" }],
-    limit: 50, // default 50, max 100
+    limit: 50, // default 50, max 1000
     includeInitial: true,
   },
   {

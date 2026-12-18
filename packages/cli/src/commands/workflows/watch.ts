@@ -1,6 +1,9 @@
 import {
+  DEFAULT_LIVE_QUERY_LIMIT,
   FlamingoError,
+  MAX_LIVE_QUERY_LIMIT,
   OrderByClauseSchema,
+  parseLiveQueryLimit,
   QueryWhereSchema,
   type OrderByClause,
   type QueryWhere,
@@ -28,7 +31,10 @@ const watchCommand: CliCommand = {
     "collection-group": { type: "boolean", description: "Watch all nested subcollections with this name" },
     where: { type: "string", valueName: "json", description: "Filter predicate (JSON, @<file>, or -)" },
     "order-by": { type: "string", valueName: "json", description: "Sort order array (JSON, @<file>, or -)" },
-    limit: { type: "string", valueName: "number", description: "Max records in initial snapshot (default 50, max 100)" },
+    limit: {
+      type: "string", valueName: "number",
+      description: `Max records in initial snapshot (default ${DEFAULT_LIVE_QUERY_LIMIT}, max ${MAX_LIVE_QUERY_LIMIT})`,
+    },
     "changes-only": { type: "boolean", description: "Skip the initial snapshot and only watch new live events" },
     "after-seq": { type: "string", valueName: "seq", description: "Resume gaplessly after sequence number (replays missed changes)" },
     events: { type: "string", valueName: "list", description: "Comma-separated transitions to match (create,update,delete,enter,leave)" },
@@ -69,7 +75,7 @@ const watchCommand: CliCommand = {
       orderBy = parsed.data;
     }
 
-    const limit = parsePositiveInt(options.limit, "limit");
+    const limit = parseLiveQueryLimit(typeof options.limit === "string" ? options.limit : undefined);
     const afterSeq = parseNonNegInt(options["after-seq"], "after-seq");
     const count = parsePositiveInt(options.count, "count");
     const maxEventsPerSecond = parsePositiveInt(options["max-events-per-sec"], "max-events-per-sec");

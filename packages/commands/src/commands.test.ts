@@ -7,11 +7,24 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(65);
+    expect(names).toHaveLength(66);
+    expect(names).toContain("connections_catalog");
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
       expect(command.name).toMatch(/^[a-z]+_[a-z_]+$/);
       expect(z.toJSONSchema(command.input, { io: "input" })).toMatchObject({ type: "object" });
+    }
+  });
+
+  it("allows larger watch snapshots without raising page or event limits", async () => {
+    const watch = commandNamed("records_watch");
+    const input = { databaseId: "db", collection: "tasks", limit: 1000 };
+    expect(watch.input.parse(input)).toMatchObject(input);
+    expect(watch.input.safeParse({ ...input, maxEvents: 101 }).success).toBe(false);
+    expect(commandNamed("records_query").input.safeParse({ ...input, limit: 101 }).success).toBe(false);
+    for (const limit of [0, -1, 1.5, 1001]) {
+      await expect(runCommand(watch, stubBackend({}), testAuth(), { ...input, limit }))
+        .rejects.toMatchObject({ code: "INVALID_QUERY" });
     }
   });
 

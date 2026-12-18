@@ -30,11 +30,11 @@ Tool `records_query` is `npx @semistrict/flamingo records query`; multi-action t
 
 ## Progressive Scope Disclosure
 
-Agents only see the tools their token's scopes authorize — keeping agent context windows small (39 core tools + 26 `browser_*` preview tools, 65 total) and enforcing least privilege:
+Agents only see the tools their token's scopes authorize — keeping agent context windows small (40 core tools + 26 `browser_*` preview tools, 66 total) and enforcing least privilege:
 
 | Scope | Unlocks |
 | :--- | :--- |
-| `org:read` | `org_inspect` (`overview`, `workspace`, `connections`, `theme`, `templates`, `audit_log`), `inbox_read`, `inbox_manage`, `database_inspect`, `extensions_manage` (`list`) |
+| `org:read` | `org_inspect` (`overview`, `workspace`, `connections`, `theme`, `templates`, `audit_log`), `inbox_read`, `inbox_manage`, `connections_catalog`, `database_inspect`, `extensions_manage` (`list`) |
 | `billing:read` | `org_inspect` (`usage`) |
 | `connections:manage` (explicit user OAuth scope) | `connections_inspect`, `connections_manage` |
 | `org:manage` (organization admins) | `org_manage` (`set_theme`) |
@@ -84,6 +84,7 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | `pages_preview` | Render a saved `flamingo:pages` route or inline draft HTML in headless Chromium (`device`: `desktop`/`mobile`/`mobile-landscape`/`tablet`/`tablet-landscape`, `colorScheme`: `dark` default or `light`, optional owner `asRoles`/`asUser`) and return a PNG screenshot, `contentHeight`, console logs, uncaught `pageErrors`, and failed/blocked requests |
 | `browser_*` | Stateful Playwright-MCP-style preview browser tools (`browser_navigate`, `browser_navigate_back`, `browser_navigate_forward`, `browser_reload`, `browser_snapshot`, `browser_click`, `browser_hover`, `browser_drag`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_press_key`, `browser_mouse_move_xy`, `browser_mouse_click_xy`, `browser_mouse_drag_xy`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_wait_for`, `browser_handle_dialog`, `browser_file_upload`, `browser_resize`, `browser_tabs`, `browser_set_role`, `browser_close`): interact via ARIA `[ref=eN]` snapshots; defaults to the logged-in user, and database owners can simulate other roles/users with `asRoles`/`asUser` or `browser_set_role` |
 | `apis_manage` | Manage [outside APIs](/docs/page-apis) in `flamingo:apis` and one-time secret links by `action`: `list` (`data:read`), `install` (`db:manage`), `remove` (`db:manage`), or `request_secret` (`db:manage` — one-time link for a person to type a secret so it never passes through you) |
+| `connections_catalog` | Browse provider presets, supported hosts, authorization methods, scope bundles, and setup links. |
 | `connections_inspect` | List [shared connections](/docs/page-apis), pending requests with approval inputs, grants, personal account labels or eligible maintainers. |
 | `connections_manage` | Create or rotate a credential, change maintainers, grant, revoke, suspend, resume, disconnect here or disconnect across databases. Omit the secret for a private entry link. |
 | `connections_connect` | Return a browser link for the viewer to authorize their own provider account. |
@@ -130,5 +131,5 @@ When using Flamingo MCP:
 5. Always run `rules_inspect({ action: "plan", ... })` before `rules_manage({ action: "apply", ... })`, and run `rules_inspect({ action: "audit", databaseId })` after changing permissions.
 6. Before authoring `flamingo:pages`, call `org_inspect({ section: "theme" })`. Leave `html`, `body`, and outer wrappers with a transparent/unset background (no outer card or border) so pages fit the org's theme and custom styles; use `:root` theme CSS variables instead of fixed colors, fluid widths, `16px` padding + `var(--radius)` on inner surface boxes, fixed pixel heights for charts, and content-driven height (avoid `vh` or `height: 100%` on `html`/`body`).
 7. After writing or syncing `flamingo:pages`, call `pages_preview` (desktop + `device: "mobile"`) to verify layout and check for console/network errors before sharing.
-8. Never pass `limit > 100`, and always supply an `idempotencyKey` on mutations that might retry.
+8. Use an integer `limit` in `1..100` for `records_query` or `1..1000` for `records_watch`. Always supply an `idempotencyKey` on mutations that might retry.
 ```

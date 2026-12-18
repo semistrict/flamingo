@@ -147,7 +147,9 @@ openTasks.close();
 
 In hosted pages (`createSiteClient()`), `live()` also hydrates cached snapshots automatically from the shell's scoped IndexedDB over the Cap'n Web `MessagePort` and catches up with `afterSeq` deltas. For direct browser apps (`createClient()`), pass `cacheScope: viewerUid` to opt into viewer-isolated IndexedDB caching.
 
-**LiveQuery `limit` cap (max 100), `truncated`, and cursor pagination:** `live()`, `liveTree()`, `subscribe()`, and `subscribeTree()` enforce a `limit` of **1..100** (default `50`; `limit > 100` fails with `INVALID_QUERY`). When more matching documents exist than `limit`, the initial snapshot returns the first `limit` records and sets `truncated: true` (`state.truncated` on `.live()` / `liveTree()`, or `meta?.truncated` in `onSnapshot(records, seq, meta)`). LiveQuery does not paginate past `limit`; narrow `where` / `orderBy`, or paginate through the full set using `query({ limit: 100, cursor: page.nextCursor })` until `nextCursor === null`.
+**LiveQuery and pagination.** `live()`, `liveTree()`, `subscribe()`, and `subscribeTree()` accept an integer `limit` in `1..1000` (default `50`). Invalid limits fail with `INVALID_QUERY`. If more records match, the initial snapshot contains the first `limit` records. Check `state.truncated` on the live store or `meta?.truncated` in `onSnapshot(records, seq, meta)`.
+
+To read the rest, narrow `where` or use paginated `query()`, which accepts `1..100` records per page (default `25`). Pass `{ limit: 100, cursor: page.nextCursor }` until `nextCursor === null`.
 
 ### Low-Level Event Stream (`subscribe`)
 
@@ -157,7 +159,7 @@ If you want raw 5-event transitions without a managed store:
 const unsub = tasks.subscribe(
   {
     where: { status: { $eq: 'open' } },
-    limit: 50, // default 50, max 100
+    limit: 50, // default 50, max 1000
     includeInitial: true,
   },
   {

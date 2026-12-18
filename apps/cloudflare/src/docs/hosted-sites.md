@@ -106,7 +106,7 @@ site.viewer; // { uid, name, principalType } — signed-in member of this organi
 const openTasks = db.collection("tasks").live({
   where: { status: { $eq: "open" } },
   orderBy: [{ field: "createdAt", dir: "desc" }],
-  limit: 50, // default 50, max 100; check state.truncated if more matches exist
+  limit: 50, // default 50, max 1000. Check state.truncated if more matches exist
 });
 
 openTasks.subscribe(({ records, status, truncated, hasPending }) => render(records, status, truncated, hasPending));
@@ -115,7 +115,7 @@ openTasks.subscribe(({ records, status, truncated, hasPending }) => render(recor
 await db.collection("tasks").create({ title: "Review PR", status: "open" });
 ```
 
-`db` is a regular `FlamingoClient` (queries, writes, batches, `live()` / `liveTree()`, assets) scoped to this database. Organization-level calls (`db.org.*`) and `db.admin.*` are not available to pages. LiveQuery subscriptions cap `limit` at `100` (default `50`) and set `state.truncated = true` when more matching records exist; for datasets larger than 100 records, narrow `where` or paginate with `collection.query({ limit: 100, cursor: page.nextCursor })`.
+`db` is a regular `FlamingoClient` (queries, writes, batches, `live()` / `liveTree()`, assets) scoped to this database. Organization-level calls (`db.org.*`) and `db.admin.*` are not available to pages. LiveQuery subscriptions accept an integer `limit` in `1..1000` (default `50`). When `state.truncated` is true, narrow `where` or paginate with `collection.query({ limit: 100, cursor: page.nextCursor })`. Paginated queries accept `1..100` records per page (default `25`).
 
 - **Simple docs & dashboards:** Vanilla JS + `collection.live()` + `/npm/mermaid@11.4.1/+esm` needs zero frontend framework (see `examples/explainer-doc`).
 - **Rich interactive apps (zero build step):** Pair `collection.live()` with Preact + `htm` (`/npm/htm@3.1.1/preact/standalone/+esm`) via a ~20-line `useLiveQuery` hook (see `examples/issue-tracker`).

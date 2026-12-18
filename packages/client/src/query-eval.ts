@@ -1,8 +1,8 @@
 import {
   DEFAULT_LIVE_QUERY_LIMIT,
-  DEFAULT_QUERY_LIMIT,
   getFieldValue,
   normalizeComparable,
+  validateLiveQueryLimit,
   validateQueryLimit,
   validateQueryWhere,
   type OrderByClause,
@@ -11,11 +11,14 @@ import {
 } from "@flamingo/protocol";
 
 /** Check caller input before looking up shared state or contacting the transport. */
-export function validateQueryOptions(
-  options: { where?: QueryWhere; limit?: number },
-  defaultLimit = DEFAULT_QUERY_LIMIT,
-): number {
-  const limit = validateQueryLimit(options.limit, defaultLimit);
+export function validateQueryOptions(options: { where?: QueryWhere; limit?: number }): number {
+  const limit = validateQueryLimit(options.limit);
+  validateQueryWhere(options.where);
+  return limit;
+}
+
+export function validateLiveQueryOptions(options: { where?: QueryWhere; limit?: number }): number {
+  const limit = validateLiveQueryLimit(options.limit);
   validateQueryWhere(options.where);
   return limit;
 }

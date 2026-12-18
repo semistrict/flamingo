@@ -10,15 +10,29 @@ export const MAX_PROXY_ASSET_BYTES = 1_048_576; // 1 MiB
 export const MAX_ASSET_BYTES = 5 * 1024 * 1024 * 1024;
 export const MAX_QUERY_LIMIT = 100;
 export const DEFAULT_QUERY_LIMIT = 25;
+export const MAX_LIVE_QUERY_LIMIT = 1000;
 export const DEFAULT_LIVE_QUERY_LIMIT = 50;
 
-/** Only omission selects the default. In particular, null is not a valid wire limit. */
 export function validateQueryLimit(limit?: unknown, defaultLimit = DEFAULT_QUERY_LIMIT): number {
+  return validateLimit(limit, defaultLimit, MAX_QUERY_LIMIT);
+}
+
+export function validateLiveQueryLimit(limit?: unknown): number {
+  return validateLimit(limit, DEFAULT_LIVE_QUERY_LIMIT, MAX_LIVE_QUERY_LIMIT);
+}
+
+/** Parse a text option at the CLI boundary. Wire inputs must already be numbers. */
+export function parseLiveQueryLimit(raw?: string): number {
+  return validateLiveQueryLimit(raw === undefined ? undefined : Number(raw));
+}
+
+/** Only omission selects the default. In particular, null is not a valid wire limit. */
+function validateLimit(limit: unknown, defaultLimit: number, max: number): number {
   const value = limit === undefined ? defaultLimit : limit;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > MAX_QUERY_LIMIT) {
-    throw new FlamingoError("INVALID_QUERY", `Query limit must be an integer in 1..${MAX_QUERY_LIMIT}.`, {
-      details: { min: 1, max: MAX_QUERY_LIMIT },
-      hint: `Omit limit or choose a whole number between 1 and ${MAX_QUERY_LIMIT}.`,
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) {
+    throw new FlamingoError("INVALID_QUERY", `Query limit must be an integer in 1..${max}.`, {
+      details: { min: 1, max },
+      hint: `Omit limit or choose a whole number between 1 and ${max}.`,
     });
   }
   return value;

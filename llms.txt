@@ -39,16 +39,16 @@ For browser sign-in, omit `--temporary`. For unattended runs, use `npx --yes @se
 
 ## Start Here (Consumer Agents)
 
-- [MCP Reference](docs/mcp.md): Connect to `/mcp` with OAuth 2.1 and call discovery (`org_inspect` including `workspace`, `inbox_read`, `inbox_manage`), schema/rule, data, asset, preview/browser, checkpoint, and billing tools (65 tools: 39 core + 26 `browser_*`), and run code against a database with `code_execute` (`env.DB` as you, under Security Rules, and its stored bindings, `env.NAME`).
+- [MCP Reference](docs/mcp.md): Connect to `/mcp` with OAuth 2.1 and call discovery (`org_inspect` including `workspace`, `inbox_read`, `inbox_manage`), schema/rule, data, asset, preview/browser, checkpoint, and billing tools (66 tools: 40 core + 26 `browser_*`), and run code against a database with `code_execute` (`env.DB` as you, under Security Rules, and its stored bindings, `env.NAME`).
 - [Errors & Self-Healing Recovery](docs/errors.md): Parse `{ code, message, details, hint }` responses and execute the exact recovery action for every error code.
-- [TypeScript Client SDK](docs/client-sdk.md): Connect via RPC (`createClient` / `createSiteClient`), read/write, subscribe to LiveQuery (max `limit: 100`, `truncated` flag, cursor pagination for larger sets), upload Assets, and host sandboxed apps in `flamingo:pages` that call outside APIs installed in `flamingo:apis` or stored bindings in `flamingo:bindings`.
+- [TypeScript Client SDK](docs/client-sdk.md): Connect via RPC (`createClient` / `createSiteClient`), read/write, subscribe to LiveQuery (max `limit: 1000`, `truncated` flag, cursor pagination for larger sets), upload Assets, and host sandboxed apps in `flamingo:pages` that call outside APIs installed in `flamingo:apis` or stored bindings in `flamingo:bindings`.
 
 ## Data, Auth & Realtime Contracts
 
 - [Data Model & Queries](docs/data-model.md): Construct nested collection/document paths, built-in `flamingo:pages` / `flamingo:apis` / `flamingo:bindings` collections, tagged `$asset`/`$ref`/`$ts` values, atomic write operators, filters, collection-group queries, opt-in `indexedFields` equality indexes, the query scan limits of 5000 documents and 16 MiB (`SCAN_LIMIT_EXCEEDED`), and idempotent writes.
 - [Auth, Agents, Sessions & Rules](docs/auth-and-sessions.md): Authenticate via delegated OIDC/JWKS or agent OAuth 2.1, manage `AgentSession`s (`0..N` human participants), and write Security Rules (default: every org member reads everything; owners write) using `request.auth.token.flamingo` identity and `resource.flamingo` metadata.
 - [Assets](docs/assets.md): Upload files up to 5 GiB, attach them to records with `$asset`, and get download URLs.
-- [Realtime LiveQuery](docs/realtime.md): Subscribe over WebSockets for `create`, `update`, `delete`, `enter`, and `leave` events with initial snapshots (default `limit: 50`, max `100`, `truncated` indicator) and token refresh.
+- [Realtime LiveQuery](docs/realtime.md): Subscribe over WebSockets for `create`, `update`, `delete`, `enter`, and `leave` events with initial snapshots (default `limit: 50`, max `1000`, `truncated` indicator) and token refresh.
 
 ## Platform & Metering
 

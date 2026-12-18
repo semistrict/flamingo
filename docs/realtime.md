@@ -37,7 +37,7 @@ Each `DatabaseDO` hosts its own reactive LiveQuery engine over **Cloudflare WebS
 // Registration acknowledgement
 { "op": "subscribed", "subId": "sub_1", "queryHash": "col:sessions/ses_1/tasks:{\"status\":{\"$eq\":\"open\"}}", "seq": 1042 }
 
-// Initial snapshot (when includeInitial: true; limit defaults to 50, max 100)
+// Initial snapshot (when includeInitial: true; limit defaults to 50, max 1000)
 { "op": "snapshot", "subId": "sub_1", "seq": 1042, "records": [ /* expanded & filtered */ ], "truncated": false }
 
 // Live mutation event
@@ -76,4 +76,4 @@ On every committed mutation in `DatabaseDO`:
    - `webSocketClose` and `webSocketError` delete the socket's rows from `_live_subscriptions` and record `rt.conn_sec` accounting.
 3. **Per-Subscriber Security Re-Evaluation:** Subscribing runs the query through the database's Security Rules like any query — rules are not filters, so a subscription whose `where` matches a document failing `allow list` is rejected with `RULE_DENIED`. Before sending any event frame, `DatabaseDO` re-checks `allow list` for the document against that socket's `AuthContext`, expands `$asset` GET URLs, and bills `1 rt.event`. A document that stops satisfying the rules is delivered as `leave`; documents the subscriber may not read are withheld.
 4. **Reconnect Catch-Up (Optional `afterSeq`):** When a client reconnects within the `_change_log` retention window, it may pass `afterSeq` on `subscribe` to replay missed events sequentially; if `afterSeq` has been evicted, `DatabaseDO` emits an `overflow` frame (`reason: "backlog_expired"`, `resyncRequired: true`) so the client can resync from a fresh snapshot.
-5. **Snapshot `limit` Cap (Max 100) & `truncated`:** `subscribe` accepts `limit` from `1` to `100` (default `50`; `limit > 100` fails with `INVALID_QUERY`). When more matching documents exist than `limit`, the `snapshot` frame returns the first `limit` records and sets `truncated: true`. LiveQuery does not cursor-paginate past `limit` — narrow `where` / `orderBy` or paginate with `records_query` / `collection.query({ limit: 100, cursor: page.nextCursor })` until `nextCursor === null`.
+5. **Snapshot limits and truncation.** `subscribe` and `records_watch` accept an integer `limit` in `1..1000` (default `50`). Invalid limits fail with `INVALID_QUERY`. If more records match, the initial snapshot returns the first `limit` records with `truncated: true`. To read all results, use `records_query` or `collection.query({ limit: 100, cursor: page.nextCursor })` until `nextCursor === null`. Paginated queries accept `1..100` records per page (default `25`). Both paths scan at most 5000 candidate documents and 16 MiB per query.

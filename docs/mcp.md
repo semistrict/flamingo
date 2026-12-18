@@ -14,7 +14,7 @@ All `/mcp` clients — both interactive coding agents (Claude Code, Cursor, Code
 
 ## Progressive-Disclosure Tool Catalog (65 Tools: 39 Core + 26 `browser_*`)
 
-Flamingo avoids 1:1 REST wrapping. It exposes **65 cohesive, resource-oriented tools** (39 core tools + 26 `browser_*` interactive preview tools) with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), keeping hot-path data/preview tools dedicated and separating read-only inspection from write/management mutations. Start with `org_inspect` before calling deeper database or rule tools.
+Flamingo avoids 1:1 REST wrapping. It exposes **66 cohesive, resource-oriented tools** (40 core tools + 26 `browser_*` interactive preview tools) with explicit MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), keeping hot-path data/preview tools dedicated and separating read-only inspection from write/management mutations. Start with `org_inspect` before calling deeper database or rule tools.
 
 ### 1. Organization, Workspace, Inbox & Database Control Plane
 | Tool | Annotations | Purpose |
@@ -36,7 +36,7 @@ Flamingo avoids 1:1 REST wrapping. It exposes **65 cohesive, resource-oriented t
 | Tool | Annotations | Purpose |
 | :--- | :--- | :--- |
 | `records_query` | `readOnly` | Filter, full-text search, vector similarity search, sort, and cursor-paginate a collection, collection-group, or recursive subtree (`default limit: 25`, `max: 100`, optional `explain: true`). `data:read`. |
-| `records_watch` | `readOnly` | Long-poll a collection, collection-group (`collectionGroup: true`), or recursive subtree (`recursive: true`) for up to 30s (`timeoutMs`, `limit` default 50, max 100) with gapless `afterSeq` resume. `data:read`. |
+| `records_watch` | `readOnly` | Long-poll a collection, collection-group (`collectionGroup: true`), or recursive subtree (`recursive: true`) for up to 30s (`timeoutMs`, `limit` default 50, max 1000) with gapless `afterSeq` resume. `data:read`. |
 | `records_mutate` | `destructive: true` | Single or atomic batch (`<= 100`) `create` / `update` / `delete` supporting `$inc`, `$addUnique`, `$remove`, `$asset`, `$ref`, and `ifVersion`. Not idempotent by default: pass and reuse a stable `idempotencyKey` for safe retries. `data:write`. |
 | `logs_read` | `readOnly` | Owners read (`mode: 'query'`, default, newest first) or long-poll (`mode: 'watch'`, oldest first, `afterSeq`, up to 30s) the database's log in `DatabaseDO` `_logs` (`page`, `request`, `api`, `code`; kept 7 days / 10,000 entries). `data:read`. |
 | `session_start` / `session_status` / `session_ls` / `session_end` | `session_start`: `idempotent`; `status`/`ls`: `readOnly`; `end`: `readOnly: false` | Register/resume, inspect, list, or end the current host thread's agent session (`sessions:write`). |
@@ -51,6 +51,7 @@ Flamingo avoids 1:1 REST wrapping. It exposes **65 cohesive, resource-oriented t
 | `pages_preview` | `readOnly` | Render a saved `flamingo:pages` route or inline HTML in headless Chromium (Cloudflare Browser Rendering) with device presets, viewport/touch/UA overrides, and `colorScheme`, returning a PNG screenshot (MCP `image` block), `contentHeight`, console output, uncaught `pageErrors`, and `failedRequests`. `data:read`. |
 | `browser_*` (26 tools) | read tools `readOnly`; interactive actions `readOnly: false`; `resize`/`set_role`/`close` `idempotent` | Stateful Playwright-MCP-style headless preview browser tools (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_set_role`, etc.). `data:read`. |
 | `apis_manage` | `destructive: true` | Manage outside APIs in `flamingo:apis` and one-time secret links by `action`: `list` (`data:read`), `install` (`db:manage`), `remove` (`db:manage`), or `request_secret` (`db:manage` — one-time 1-hour link for a person to enter a `$secret`). |
+| `connections_catalog` | `readOnly` | Browse provider presets, supported hosts, authorization methods, scope bundles, and setup links. `org:read`. |
 | `connections_inspect` / `connections_manage` / `connections_connect` | `inspect`/`connect`: `readOnly`; `manage`: `destructive: true` | Inspect and manage shared organization API connections (`connections:manage`), and mint personal OAuth viewer consent links (`connections_connect`, `data:write`). |
 | `apis_fetch` | `openWorld` | Send an HTTP request to an installed outside API as yourself (Flamingo attaches the credential). `data:write`. |
 | `extensions_manage` | `idempotent` | Manage site extensions (`ext:<id>`) by `action`: `list` (`org:read` or `data:read`), `install` (`db:manage`; org admin for `scope: 'org'`), or `remove` (`db:manage`). |

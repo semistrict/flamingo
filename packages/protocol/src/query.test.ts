@@ -6,6 +6,8 @@ import {
   LiveQuerySchema,
   OidcProviderConfigSchema,
   QueryRequestSchema,
+  parseLiveQueryLimit,
+  validateLiveQueryLimit,
   validateQueryLimit,
 } from "./index.ts";
 
@@ -14,17 +16,30 @@ const schemas = [QueryRequestSchema, LiveQuerySchema, LiveQueryClientFrameSchema
 
 describe("query and subscription inputs", () => {
   it("only defaults omitted limits and accepts both endpoints", () => {
+    expect(validateLiveQueryLimit(undefined)).toBe(50);
+    expect(parseLiveQueryLimit()).toBe(50);
     expect(validateQueryLimit(undefined)).toBe(DEFAULT_QUERY_LIMIT);
     expect(QueryRequestSchema.parse(request).limit).toBe(25);
     expect(LiveQuerySchema.parse(request).limit).toBe(DEFAULT_LIVE_QUERY_LIMIT);
     expect(LiveQueryClientFrameSchema.parse(request)).toMatchObject({ limit: 50 });
     for (const limit of [1, 100]) {
+      expect(validateLiveQueryLimit(limit)).toBe(limit);
       expect(validateQueryLimit(limit)).toBe(limit);
       for (const schema of schemas) expect(schema.safeParse({ ...request, limit }).success).toBe(true);
     }
   });
 
-  it.each([0, -1, 1.25, 101, NaN, Infinity, "5", null, false, {}, [1]])("rejects limit %j", (limit) => {
+  it.each([101, 1000])("accepts %i only for live queries", (limit) => {
+    expect(validateLiveQueryLimit(limit)).toBe(limit);
+    expect(parseLiveQueryLimit(String(limit))).toBe(limit);
+    expect(LiveQuerySchema.parse({ ...request, limit }).limit).toBe(limit);
+    expect(LiveQueryClientFrameSchema.parse({ ...request, limit })).toMatchObject({ limit });
+    expect(() => validateQueryLimit(limit)).toThrow(expect.objectContaining({ code: "INVALID_QUERY" }));
+    expect(QueryRequestSchema.safeParse({ ...request, limit }).success).toBe(false);
+  });
+
+  it.each([0, -1, 1.25, 1001, NaN, Infinity, "5", null, false, {}, [1]])("rejects limit %j", (limit) => {
+    expect(() => validateLiveQueryLimit(limit)).toThrow(expect.objectContaining({ code: "INVALID_QUERY", details: { min: 1, max: 1000 } }));
     expect(() => validateQueryLimit(limit)).toThrow(expect.objectContaining({ code: "INVALID_QUERY", hint: expect.stringContaining("100") }));
     for (const schema of schemas) expect(schema.safeParse({ ...request, limit }).success).toBe(false);
   });

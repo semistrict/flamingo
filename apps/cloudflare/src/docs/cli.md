@@ -324,7 +324,7 @@ Key flags:
 | `--events <list>` | Comma-separated event filter (`create,update,delete,enter,leave`). |
 | `--collect` | Print one aggregated JSON summary `{ lastSeq, snapshot, events, overflow, timedOut, reason }` at exit instead of NDJSON lines. |
 
-LiveQuery subscriptions (`watch` and `poll`) cap `limit` at `100` (default `50`); when more matching records exist, the initial snapshot reports `truncated: true`. To read beyond 100 records, narrow `--where` or paginate with `records query --limit 100 --cursor <nextCursor>`.
+`watch` and `poll` accept an integer `--limit` in `1..1000` (default `50`). If more records match, the initial snapshot reports `truncated: true`. Narrow `--where` or paginate with `records query --limit 100 --cursor <nextCursor>`. Paginated queries accept `1..100` records per page (default `25`).
 
 ## Logs (`npx @semistrict/flamingo logs`)
 
