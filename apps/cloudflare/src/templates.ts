@@ -29,11 +29,10 @@ import {
 /**
  * Template databases: any database can be marked as a template; instantiating one copies its
  * rules, index settings, documents and assets into a new database owned by the caller.
- * Built-in starters bundled from `examples/` resolve first with zero DO lookups and zero
- * superadmin dependency, working identically on hosted and self-hosted deployments.
  * `org` templates are visible inside their organization; `public` ones (set by superadmins) to
  * every signed-in user. A deployment may also promote public templates under short slugs via
- * `FEATURED_TEMPLATES`: `{ "<slug>": "<orgId>/<databaseId>" }`.
+ * `FEATURED_TEMPLATES`: `{ "<slug>": "<orgId>/<databaseId>" }`, which take precedence over
+ * built-in starters bundled from `examples/` when a featured template shares the same slug.
  */
 
 export interface TemplateRef {
@@ -54,14 +53,15 @@ function parseTemplateId(ref: string): TemplateRef {
   return { orgId, databaseId };
 }
 
-/** A built-in starter slug (`issue-tracker`), featured slug, or explicit `<orgId>/<databaseId>`. */
+/** A featured slug, built-in starter slug (`issue-tracker`), or explicit `<orgId>/<databaseId>`. */
 export function resolveTemplateRef(env: Env, ref: string): TemplateRef {
-  const builtin = findBuiltinStarter(ref);
+  const trimmed = ref.trim();
+  if (trimmed.includes("/")) return parseTemplateId(trimmed);
+  const featured = featuredTemplates(env).get(trimmed);
+  if (featured) return featured;
+  const builtin = findBuiltinStarter(trimmed);
   if (builtin) return { orgId: BUILTIN_STARTER_ORG_ID, databaseId: builtin.slug };
-  if (ref.includes("/")) return parseTemplateId(ref);
-  const featured = featuredTemplates(env).get(ref);
-  if (!featured) throw new FlamingoError("NOT_FOUND", `Template '${ref}' not found.`);
-  return featured;
+  throw new FlamingoError("NOT_FOUND", `Template '${ref}' not found.`);
 }
 
 async function templateInfo(env: Env, ref: TemplateRef): Promise<DatabaseTemplateInfo | null> {
@@ -71,23 +71,39 @@ async function templateInfo(env: Env, ref: TemplateRef): Promise<DatabaseTemplat
 /** The template behind `ref`, if the caller may instantiate it. */
 export async function getVisibleTemplate(env: Env, caller: AuthContext, ref: string): Promise<DatabaseTemplateInfo> {
   orgMemberOnly(caller);
-  const builtin = findBuiltinStarter(ref);
-  if (builtin) return starterToTemplateInfo(builtin);
-  const info = await templateInfo(env, resolveTemplateRef(env, ref));
-  if (!info || (info.visibility !== "public" && info.orgId !== caller.orgId)) {
-    throw new FlamingoError("NOT_FOUND", `Template '${ref}' not found.`, {
-      hint: "List the templates you can use with org_inspect({ section: 'templates' }) (or org listTemplates()).",
-    });
+  const trimmed = ref.trim();
+  const resolved = resolveTemplateRef(env, trimmed);
+  if (resolved.orgId === BUILTIN_STARTER_ORG_ID) {
+    const builtin = findBuiltinStarter(resolved.databaseId);
+    if (builtin) return starterToTemplateInfo(builtin);
   }
-  return info;
+  const info = await templateInfo(env, resolved);
+  if (info && (info.visibility === "public" || info.orgId === caller.orgId)) {
+    return info;
+  }
+  if (!trimmed.includes("/")) {
+    const builtin = findBuiltinStarter(trimmed);
+    if (builtin) return starterToTemplateInfo(builtin);
+  }
+  throw new FlamingoError("NOT_FOUND", `Template '${ref}' not found.`, {
+    hint: "List the templates you can use with org_inspect({ section: 'templates' }) (or org listTemplates()).",
+  });
 }
 
 /** An organization's own templates, any featured public templates, plus all built-in starters. */
 export async function listVisibleTemplates(env: Env, orgId: string): Promise<DatabaseTemplateInfo[]> {
-  const refs = new Map([...featuredTemplates(env).values()].map((ref) => [`${ref.orgId}/${ref.databaseId}`, ref]));
+  const uniqueRefs = new Map<string, TemplateRef>();
+  const slugsByKey = new Map<string, string[]>();
+  for (const [slug, ref] of featuredTemplates(env).entries()) {
+    const key = `${ref.orgId}/${ref.databaseId}`;
+    if (!uniqueRefs.has(key)) uniqueRefs.set(key, ref);
+    const list = slugsByKey.get(key) ?? [];
+    list.push(slug);
+    slugsByKey.set(key, list);
+  }
   const [own, featured] = await Promise.all([
     env.ORG_DO.getByName(doNames.org(orgId)).listTemplates() as Promise<DatabaseTemplateInfo[]>,
-    Promise.all([...refs.values()].map((ref) => templateInfo(env, ref))),
+    Promise.all([...uniqueRefs.values()].map((ref) => templateInfo(env, ref))),
   ]);
   const seen = new Set(own.map((t) => `${t.orgId}/${t.databaseId}`));
   const publicFeatured = featured.filter(
@@ -96,7 +112,15 @@ export async function listVisibleTemplates(env: Env, orgId: string): Promise<Dat
   for (const t of publicFeatured) {
     seen.add(`${t.orgId}/${t.databaseId}`);
   }
-  const builtins = BUILTIN_STARTER_TEMPLATES.filter((t) => !seen.has(`${t.orgId}/${t.databaseId}`));
+  const seenSlugs = new Set<string>();
+  for (const [key, slugs] of slugsByKey) {
+    if (seen.has(key)) {
+      for (const slug of slugs) seenSlugs.add(slug);
+    }
+  }
+  const builtins = BUILTIN_STARTER_TEMPLATES.filter(
+    (t) => !seen.has(`${t.orgId}/${t.databaseId}`) && !seenSlugs.has(t.databaseId),
+  );
   return [...own, ...publicFeatured, ...builtins];
 }
 
@@ -157,12 +181,14 @@ async function createDatabaseFromTemplate(
   input: { template: string; name?: string; id?: string; folderId?: string | null },
   source: AuditSource,
 ): Promise<DatabaseMeta> {
-  const builtin = findBuiltinStarter(input.template);
-  if (builtin) {
-    return materializeBuiltinStarter(env, caller, builtin, input, source);
-  }
   assertCanOwnCopy(caller, "create a database from a template");
   const template = await getVisibleTemplate(env, caller, input.template);
+  if (template.orgId === BUILTIN_STARTER_ORG_ID) {
+    const builtin = findBuiltinStarter(template.databaseId);
+    if (builtin) {
+      return materializeBuiltinStarter(env, caller, builtin, input, source);
+    }
+  }
   const folderId = await resolveCopyFolder(env, caller, input.folderId);
   // Validate the template (size, self-containment) before creating anything.
   const manifest = await env.DATABASE_DO.getByName(

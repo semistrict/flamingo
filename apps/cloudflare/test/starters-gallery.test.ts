@@ -15,6 +15,7 @@ import {
   BUILTIN_STARTER_ORG_ID,
   BUILTIN_STARTERS,
   findBuiltinStarter,
+  materializeBuiltinStarter,
 } from "../src/starters.ts";
 import {
   createDatabase,
@@ -224,5 +225,96 @@ describe("Built-in Day-1 Starter Gallery", () => {
       },
     });
     expect(orgId).toBeTruthy();
+  });
+
+  it("cleans up the partially populated database when starter materialization fails mid-way", async () => {
+    const { owner, orgStub } = await createTestOrg("rollback");
+    const baseStarter = findBuiltinStarter("polls");
+    expect(baseStarter).not.toBeNull();
+
+    const failedId = createId("database");
+    const brokenStarter = {
+      ...baseStarter!,
+      bindings: [
+        {
+          name: "invalid-binding-name",
+          description: "Intentionally invalid binding to trigger mid-materialization failure",
+          source: "",
+        },
+      ],
+    };
+
+    await expect(
+      materializeBuiltinStarter(env, owner, brokenStarter, { id: failedId }),
+    ).rejects.toThrow();
+
+    expect(await orgStub.getDatabaseMeta(failedId)).toBeNull();
+  });
+
+  it("gives FEATURED_TEMPLATES precedence over built-in starters with the same slug and avoids duplicates", async () => {
+    const featuredOrg = await createTestOrg("featured-source");
+    const consumerOrg = await createTestOrg("featured-consumer");
+
+    const sourceDb = await createDatabase(
+      { ...env, FEATURED_TEMPLATES: undefined },
+      featuredOrg.owner,
+      { name: "Operator Agent Board" },
+    );
+    await env.DATABASE_DO.getByName(doNames.database(featuredOrg.orgId, sourceDb.id)).createRecord(
+      featuredOrg.owner,
+      "meta",
+      { marker: "from-featured-template" },
+      { id: "origin" },
+    );
+    await featuredOrg.orgStub.setDatabaseTemplate(sourceDb.id, {
+      title: "Operator Agent Board",
+      description: "Deployment-configured featured template overriding agent-board.",
+      visibility: "public",
+    });
+
+    const featuredRef = `${featuredOrg.orgId}/${sourceDb.id}`;
+    const envWithFeatured = {
+      ...env,
+      FEATURED_TEMPLATES: JSON.stringify({ "agent-board": featuredRef }),
+    };
+
+    // Featured slug wins in resolveTemplateRef and getVisibleTemplate.
+    expect(resolveTemplateRef(envWithFeatured, "agent-board")).toEqual({
+      orgId: featuredOrg.orgId,
+      databaseId: sourceDb.id,
+    });
+    const visibleInfo = await getVisibleTemplate(envWithFeatured, consumerOrg.owner, "agent-board");
+    expect(visibleInfo).toMatchObject({
+      orgId: featuredOrg.orgId,
+      databaseId: sourceDb.id,
+      title: "Operator Agent Board",
+      visibility: "public",
+    });
+
+    // listVisibleTemplates includes the featured template and omits built-in flamingo/agent-board.
+    const listed = await listVisibleTemplates(envWithFeatured, consumerOrg.orgId);
+    expect(listed.some((t) => t.orgId === featuredOrg.orgId && t.databaseId === sourceDb.id)).toBe(true);
+    expect(listed.some((t) => t.orgId === BUILTIN_STARTER_ORG_ID && t.databaseId === "agent-board")).toBe(false);
+
+    // Instantiating bare "agent-board" copies the featured template, not the built-in starter.
+    const copied = await createDatabase(envWithFeatured, consumerOrg.owner, {
+      template: "agent-board",
+      name: "My Operator Board",
+    });
+    const copiedMarker = (await env.DATABASE_DO.getByName(
+      doNames.database(consumerOrg.orgId, copied.id),
+    ).getRecord(consumerOrg.owner, "meta/origin")) as unknown as { data?: Record<string, unknown> } | null;
+    expect(copiedMarker?.data).toMatchObject({ marker: "from-featured-template" });
+
+    // Explicit qualified built-in ref still resolves to the built-in starter.
+    const explicitBuiltin = await getVisibleTemplate(
+      envWithFeatured,
+      consumerOrg.owner,
+      `${BUILTIN_STARTER_ORG_ID}/agent-board`,
+    );
+    expect(explicitBuiltin).toMatchObject({
+      orgId: BUILTIN_STARTER_ORG_ID,
+      databaseId: "agent-board",
+    });
   });
 });

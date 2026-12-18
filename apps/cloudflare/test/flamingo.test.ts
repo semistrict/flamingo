@@ -26,6 +26,7 @@ import { mintSitePreviewToken, SITE_PREVIEW_COOKIE } from "../src/sites/preview-
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer, SESSION_COOKIE, sessionCookieFrom } from "./fake-bouncer.ts";
 import { createMlDsa65TestKey, signMlDsa65TestJwt, toB64Url } from "./ml-dsa-jwt.ts";
 import { BINDING_SOCKET_HEADER } from "../src/realtime-headers.ts";
+import { BUILTIN_STARTER_TEMPLATES } from "../src/starters.ts";
 
 const SESSION_TASK_RULES = `function inSession(sessionId) {
   return request.auth != null
@@ -888,7 +889,10 @@ match /channels/{channelId}/threads/{threadId} {
       const shared = await sourceDb().admin().templateSet({ title: "Agent Board", description: "Channels, threads and a live UI." });
       expect(shared).toMatchObject({ orgId: source.orgId, databaseId: source.databaseId, visibility: "org" });
       const templateRef = `${source.orgId}/${source.databaseId}`;
-      expect((await rpc(source.orgId, source.endUserKey).listTemplates()).map((t) => t.title)).toEqual(["Agent Board"]);
+      expect((await rpc(source.orgId, source.endUserKey).listTemplates()).map((t) => t.title)).toEqual([
+        "Agent Board",
+        ...BUILTIN_STARTER_TEMPLATES.map((t) => t.title),
+      ]);
 
       // 3. Org templates are invisible to other organizations.
       await expect(
@@ -982,6 +986,7 @@ match /channels/{channelId}/threads/{threadId} {
       expect(edited).toMatchObject({ title: "Agent Board v2", visibility: "public" });
       expect(await rpc(source.orgId, source.endUserKey).listTemplates()).toMatchObject([
         { title: "Agent Board v2", visibility: "public" },
+        ...BUILTIN_STARTER_TEMPLATES,
       ]);
 
       // 5. One-click links send signed-out visitors through sign-in first.

@@ -138,9 +138,9 @@ export default class AwsOps {
   async summary(): Promise<AwsOpsSummary> {
     const [st, lambdas, buckets, instances] = await Promise.all([
       this.status(),
-      this.env.DB.query({ collection: "aws_lambdas", limit: 200 }),
-      this.env.DB.query({ collection: "aws_buckets", limit: 200 }),
-      this.env.DB.query({ collection: "aws_instances", limit: 200 }),
+      this.env.DB.query({ collection: "aws_lambdas", limit: 100 }),
+      this.env.DB.query({ collection: "aws_buckets", limit: 100 }),
+      this.env.DB.query({ collection: "aws_instances", limit: 100 }),
     ]);
     return {
       region: st.region,
@@ -479,7 +479,7 @@ export default class AwsOps {
     collection: string,
     nextItems: Array<{ id: string; data: Record<string, unknown> }>,
   ): Promise<void> {
-    const existing = await this.env.DB.query({ collection, limit: 500 });
+    const existing = await this.env.DB.query({ collection, limit: 100 });
     const existingIds = new Set(existing.records.map((r) => r.id));
     const nextIds = new Set(nextItems.map((item) => item.id));
 

@@ -18,13 +18,12 @@ import {
   Users,
 } from "lucide-react";
 import {
-  DatabaseProjectManifestSchema,
-  parseJsonc,
   STARTER_CATEGORIES,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
   type StarterCategory,
 } from "@flamingo/protocol";
+import { STARTER_SUMMARIES, type BundledStarterSummary } from "virtual:flamingo-starters-meta";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
 import type { ConsoleOverview } from "@/server/console-fns.ts";
 import { ConsoleHeader } from "@/components/console-header";
@@ -34,48 +33,11 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastManager } from "@/components/ui/toast";
 
-export interface StarterCatalogEntry {
-  slug: string;
-  title: string;
-  summary: string;
-  category: StarterCategory;
-  order: number;
-  highlights: string[];
-  requiresConnections: string[];
-  hasBindings: boolean;
-  hasSite: boolean;
-}
+export type StarterCatalogEntry = BundledStarterSummary;
 
 const BUILTIN_STARTER_ORG_ID = "flamingo";
 
-const RAW_STARTER_MANIFESTS = import.meta.glob<string>("../../../../../examples/*/flamingo.jsonc", {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
-
-function loadStarterCatalog(): StarterCatalogEntry[] {
-  const items: StarterCatalogEntry[] = [];
-  for (const [path, raw] of Object.entries(RAW_STARTER_MANIFESTS)) {
-    const manifest = DatabaseProjectManifestSchema.parse(parseJsonc(raw, path));
-    if (!manifest.starter) continue;
-    items.push({
-      slug: manifest.starter.slug,
-      title: manifest.starter.title,
-      summary: manifest.starter.summary,
-      category: manifest.starter.category,
-      order: manifest.starter.order ?? 100,
-      highlights: manifest.starter.highlights ?? [],
-      requiresConnections: manifest.starter.requiresConnections ?? [],
-      hasBindings: Boolean(manifest.bindings && Object.keys(manifest.bindings).length > 0),
-      hasSite: Boolean(manifest.pages),
-    });
-  }
-  items.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
-  return items;
-}
-
-export const STARTER_CATALOG: readonly StarterCatalogEntry[] = loadStarterCatalog();
+export const STARTER_CATALOG: readonly StarterCatalogEntry[] = STARTER_SUMMARIES;
 
 const CATEGORY_META: Record<
   StarterCategory,

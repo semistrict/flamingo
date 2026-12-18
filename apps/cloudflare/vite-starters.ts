@@ -29,6 +29,21 @@ import {
 export const VIRTUAL_STARTERS_ID = "virtual:flamingo-starters";
 const RESOLVED_VIRTUAL_STARTERS_ID = `\0${VIRTUAL_STARTERS_ID}`;
 
+export const VIRTUAL_STARTERS_META_ID = "virtual:flamingo-starters-meta";
+const RESOLVED_VIRTUAL_STARTERS_META_ID = `\0${VIRTUAL_STARTERS_META_ID}`;
+
+export interface BundledStarterSummary {
+  slug: string;
+  title: string;
+  summary: string;
+  category: StarterCategory;
+  order: number;
+  highlights: string[];
+  requiresConnections: string[];
+  hasBindings: boolean;
+  hasSite: boolean;
+}
+
 export interface BundledStarterPage {
   route: string;
   contentType: string;
@@ -294,9 +309,25 @@ export function collectStartersFromDisk(examplesDir = DEFAULT_EXAMPLES_DIR): {
   return { starters, watchFiles };
 }
 
+export function toStarterSummary(starter: BundledStarter): BundledStarterSummary {
+  return {
+    slug: starter.slug,
+    title: starter.title,
+    summary: starter.summary,
+    category: starter.category,
+    order: starter.order,
+    highlights: starter.highlights,
+    requiresConnections: starter.requiresConnections,
+    hasBindings: starter.bindings.length > 0,
+    hasSite: starter.pages.length > 0,
+  };
+}
+
 /**
  * Vite plugin mirroring `codeCompiler()`: validates every built-in starter under `examples/`
- * at build time, exposes `virtual:flamingo-starters`, and watches starter files during dev.
+ * at build time, exposes `virtual:flamingo-starters` (full bundles) and
+ * `virtual:flamingo-starters-meta` (client-safe metadata summaries), and watches starter files
+ * during dev.
  */
 export function startersBundle(options: { examplesDir?: string } = {}): {
   name: string;
@@ -323,12 +354,26 @@ export function startersBundle(options: { examplesDir?: string } = {}): {
       ensureLoaded(this);
     },
     resolveId(id: string) {
-      return id === VIRTUAL_STARTERS_ID ? RESOLVED_VIRTUAL_STARTERS_ID : null;
+      if (id === VIRTUAL_STARTERS_ID) return RESOLVED_VIRTUAL_STARTERS_ID;
+      if (id === VIRTUAL_STARTERS_META_ID) return RESOLVED_VIRTUAL_STARTERS_META_ID;
+      return null;
     },
     load(id: string) {
-      if (id !== RESOLVED_VIRTUAL_STARTERS_ID) return null;
-      const { starters } = ensureLoaded(this);
-      return `export const BUILTIN_STARTERS = ${JSON.stringify(starters)};\n`;
+      if (id === RESOLVED_VIRTUAL_STARTERS_ID) {
+        const { starters } = ensureLoaded(this);
+        const summaries = starters.map(toStarterSummary);
+        return [
+          `export const STARTERS = ${JSON.stringify(starters)};`,
+          `export const STARTER_SUMMARIES = ${JSON.stringify(summaries)};`,
+          "",
+        ].join("\n");
+      }
+      if (id === RESOLVED_VIRTUAL_STARTERS_META_ID) {
+        const { starters } = ensureLoaded(this);
+        const summaries = starters.map(toStarterSummary);
+        return `export const STARTER_SUMMARIES = ${JSON.stringify(summaries)};\n`;
+      }
+      return null;
     },
   };
 }
