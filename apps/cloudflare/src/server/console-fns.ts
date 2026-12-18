@@ -12,8 +12,13 @@ import {
   type OrgOverview,
   type OrgThemeRecord,
   type ResolvedOrgTheme,
+  type Team,
 } from "@flamingo/protocol";
 import { resolveAuthFromBouncerSession } from "@/auth.ts";
+import {
+  resolveOrgMembersForSession,
+  type ResolvedOrgMember,
+} from "@/api/console-databases-api.ts";
 import { listVisibleTemplates } from "@/templates.ts";
 import {
   getBouncerIssuerUrl,
@@ -28,12 +33,29 @@ import {
   type FlamingoSession,
 } from "@/bouncer.ts";
 import {
+  isCanonicalSettingsSection,
   resolveSettingsSection,
   settingsSectionLoaderPlan,
   type SettingsSection,
 } from "@/components/console-ux-helpers.ts";
 import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession } from "./session.server.ts";
+
+export type ConsoleSettingsSection = SettingsSection | "teams";
+export type { ResolvedOrgMember };
+
+export function isCanonicalConsoleSettingsSection(
+  raw: string | undefined | null,
+): raw is ConsoleSettingsSection {
+  return raw === "teams" || isCanonicalSettingsSection(raw);
+}
+
+export function resolveConsoleSettingsSection(
+  raw: string | undefined | null,
+): ConsoleSettingsSection | null {
+  if (raw?.trim() === "teams") return "teams";
+  return resolveSettingsSection(raw);
+}
 
 export interface PublicSessionUser {
   userId: string;
@@ -110,12 +132,17 @@ export interface ConsoleOverview {
   inboxLastSeq: number;
   /** Server timestamp (ms) when the overview was loaded, keeping relative views hydration-safe. */
   loadedAt: number;
+  /** Whether the signed-in user holds the organization admin role. */
+  isOrgAdmin: boolean;
+  /** Whether the signed-in user is a guest in this organization. */
+  isGuest: boolean;
 }
 
 function buildConsoleOverview(
   rawOverview: OrgOverview | null,
   templates: DatabaseTemplateInfo[],
   workspace: MemberWorkspaceState | null,
+  access?: { isOrgAdmin: boolean; isGuest: boolean },
 ): ConsoleOverview | null {
   if (!rawOverview) return null;
   const byDbId = new Map<string, MemberDatabaseState>(
@@ -158,6 +185,8 @@ function buildConsoleOverview(
     unreadInboxCount: workspace?.unreadCount ?? 0,
     inboxLastSeq: workspace?.inboxLastSeq ?? 0,
     loadedAt: Date.now(),
+    isOrgAdmin: Boolean(access?.isOrgAdmin),
+    isGuest: Boolean(access?.isGuest),
   };
 }
 
@@ -199,15 +228,19 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
     }
 
     const auth = resolveAuthFromBouncerSession(env, session);
-    const [rawOverviewResult, templates, workspace] = await Promise.all([
-      auth.then((caller) => env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(caller)),
-      auth.then((caller) => caller.isGuest ? [] : listVisibleTemplates(env, session.orgId)),
+    const [caller, rawOverviewResult, templates, workspace] = await Promise.all([
+      auth,
+      auth.then((c) => env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(c)),
+      auth.then((c) => c.isGuest ? [] : listVisibleTemplates(env, session.orgId)),
       env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId))
         .getWorkspaceState()
         .catch(() => null),
     ]);
     const rawOverview = rawOverviewResult as unknown as OrgOverview | null;
-    const overview = buildConsoleOverview(rawOverview, templates, workspace);
+    const overview = buildConsoleOverview(rawOverview, templates, workspace, {
+      isOrgAdmin: Boolean(!caller.isGuest && caller.member?.roles.includes("admin")),
+      isGuest: Boolean(caller.isGuest),
+    });
 
     return {
       origin: url.origin,
@@ -248,14 +281,18 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
     }
 
     const auth = resolveAuthFromBouncerSession(env, session);
-    const [rawOverviewResult, workspace] = await Promise.all([
-      auth.then((caller) => env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(caller)),
+    const [caller, rawOverviewResult, workspace] = await Promise.all([
+      auth,
+      auth.then((c) => env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(c)),
       env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId))
         .getWorkspaceState()
         .catch(() => null),
     ]);
     const rawOverview = rawOverviewResult as unknown as OrgOverview | null;
-    const overview = buildConsoleOverview(rawOverview, [], workspace);
+    const overview = buildConsoleOverview(rawOverview, [], workspace, {
+      isOrgAdmin: Boolean(!caller.isGuest && caller.member?.roles.includes("admin")),
+      isGuest: Boolean(caller.isGuest),
+    });
 
     return {
       origin: url.origin,
@@ -267,16 +304,19 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
 );
 
 export interface SettingsSectionState {
-  section: SettingsSection;
+  section: ConsoleSettingsSection;
   bouncerClients: ConsoleBouncerClient[];
   bouncerClientsError?: string;
   bouncerOrgs: BouncerOrgItem[];
   orgMembers: BouncerOrgMemberItem[];
   orgInvitations: BouncerOrgInvitationItem[];
   orgTheme: ResolvedOrgTheme | null;
+  teams: Team[];
+  resolvedMembers: ResolvedOrgMember[];
+  isGuest?: boolean;
 }
 
-export function emptySettingsSectionState(section: SettingsSection): SettingsSectionState {
+export function emptySettingsSectionState(section: ConsoleSettingsSection): SettingsSectionState {
   return {
     section,
     bouncerClients: [],
@@ -284,6 +324,8 @@ export function emptySettingsSectionState(section: SettingsSection): SettingsSec
     orgMembers: [],
     orgInvitations: [],
     orgTheme: null,
+    teams: [],
+    resolvedMembers: [],
   };
 }
 
@@ -293,14 +335,39 @@ export function emptySettingsSectionState(section: SettingsSection): SettingsSec
  * `/settings/appearance` avoid unrelated Bouncer management calls.
  */
 export const getSettingsSectionState = createServerFn({ method: "GET" })
-  .validator((input: { section: SettingsSection }) => {
-    const resolved = resolveSettingsSection(input?.section) ?? "general";
+  .validator((input: { section: ConsoleSettingsSection }) => {
+    const resolved = resolveConsoleSettingsSection(input?.section) ?? "general";
     return { section: resolved };
   })
   .handler(async ({ data }): Promise<SettingsSectionState> => {
     const section = data.section;
-    const plan = settingsSectionLoaderPlan(section);
     setResponseHeader("Cache-Control", "no-store");
+
+    if (section === "teams") {
+      const env = serverFnEnv();
+      const request = getRequest();
+      const url = new URL(request.url);
+      const session = await readServerFnSession(request, env);
+      if (!session) {
+        return emptySettingsSectionState(section);
+      }
+      const auth = await resolveAuthFromBouncerSession(env, session);
+      if (auth.isGuest) {
+        return { ...emptySettingsSectionState(section), isGuest: true };
+      }
+      const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
+      const [teams, resolvedMembers] = await Promise.all([
+        orgStub.listTeams(),
+        resolveOrgMembersForSession(env, url.origin, session),
+      ]);
+      return {
+        ...emptySettingsSectionState(section),
+        teams,
+        resolvedMembers,
+      };
+    }
+
+    const plan = settingsSectionLoaderPlan(section);
 
     if (
       !plan.fetchBouncerOrgs &&
@@ -321,7 +388,7 @@ export const getSettingsSectionState = createServerFn({ method: "GET" })
     }
 
     const auth = await resolveAuthFromBouncerSession(env, session);
-    if (auth.isGuest) return emptySettingsSectionState(section);
+    if (auth.isGuest) return { ...emptySettingsSectionState(section), isGuest: true };
     const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
 
     const [rawOrgTheme, bouncerClientsRes, bouncerOrgsRes, orgMembersRes, orgInvitesRes] =
@@ -360,6 +427,8 @@ export const getSettingsSectionState = createServerFn({ method: "GET" })
       orgMembers: orgMembersRes?.members ?? [],
       orgInvitations: orgInvitesRes?.invitations ?? [],
       orgTheme: plan.fetchOrgTheme ? resolveOrgTheme(rawOrgTheme) : null,
+      teams: [],
+      resolvedMembers: [],
     };
   });
 

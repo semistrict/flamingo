@@ -9,24 +9,38 @@ import {
   Folder,
   History,
   LayoutTemplate,
+  MoreHorizontal,
   Pencil,
   PenLine,
   Sparkles,
   Star,
+  Trash2,
 } from "lucide-react";
 import type { DatabaseFolder, DatabaseTemplateInfo } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import type { WorkspaceSearch } from "@/components/console-ux-helpers.ts";
 import { CopyableId } from "@/components/copyable-id";
+import { ShareDatabasePopover } from "@/components/home/share-database-popover";
 import { SitePreviewThumbnail } from "@/components/site-preview-thumbnail";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "@/components/ui/menu";
 import { SelectField } from "@/components/ui/select";
 import { formatActorLabel, formatRelativeTime } from "@/lib/relative-time.ts";
 
 export interface DatabaseCardProps {
   db: ConsoleDatabaseItem;
   currentUserId: string;
+  canManage: boolean;
+  isOrgAdmin: boolean;
+  isGuest?: boolean;
+  sessionId?: string | null;
   referenceNowMs: number;
   folders: DatabaseFolder[];
   dbFolder: DatabaseFolder | null;
@@ -49,12 +63,17 @@ export interface DatabaseCardProps {
   onToggleStar: (db: ConsoleDatabaseItem) => void;
   onUseTemplate: (templateRef: string) => void;
   onClone: (db: ConsoleDatabaseItem) => void;
+  onDelete: (db: ConsoleDatabaseItem) => void;
   onMoveFolder: (db: ConsoleDatabaseItem, folderId: string | null) => void;
 }
 
 export function DatabaseCard({
   db,
   currentUserId,
+  canManage,
+  isOrgAdmin,
+  isGuest = false,
+  sessionId,
   referenceNowMs,
   folders,
   dbFolder,
@@ -77,6 +96,7 @@ export function DatabaseCard({
   onToggleStar,
   onUseTemplate,
   onClone,
+  onDelete,
   onMoveFolder,
 }: DatabaseCardProps) {
   const editActor = formatActorLabel(db.lastEditedBy, currentUserId);
@@ -151,23 +171,62 @@ export function DatabaseCard({
                 </Link>
               )}
             </div>
-            <button
-              type="button"
-              disabled={isStarring}
-              onClick={() => onToggleStar(db)}
-              title={db.starred ? `Unstar ${db.name}` : `Star ${db.name}`}
-              aria-label={db.starred ? `Unstar database ${db.name}` : `Star database ${db.name}`}
-              aria-pressed={db.starred}
-              className={`inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-all hover:bg-accent ${
-                db.starred
-                  ? "text-amber-500 opacity-100 dark:text-amber-400"
-                  : "text-muted-foreground/70 opacity-100 hover:text-amber-500 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100 dark:hover:text-amber-300"
-              }`}
-            >
-              <Star
-                className={`size-4 ${db.starred ? "fill-amber-500 dark:fill-amber-400" : ""}`}
-              />
-            </button>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                disabled={isStarring}
+                onClick={() => onToggleStar(db)}
+                title={db.starred ? `Unstar ${db.name}` : `Star ${db.name}`}
+                aria-label={db.starred ? `Unstar database ${db.name}` : `Star database ${db.name}`}
+                aria-pressed={db.starred}
+                className={`inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-all hover:bg-accent ${
+                  db.starred
+                    ? "text-amber-500 opacity-100 dark:text-amber-400"
+                    : "text-muted-foreground/70 opacity-100 hover:text-amber-500 sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100 dark:hover:text-amber-300"
+                }`}
+              >
+                <Star
+                  className={`size-4 ${db.starred ? "fill-amber-500 dark:fill-amber-400" : ""}`}
+                />
+              </button>
+              {!isGuest && (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={`More actions for ${db.name}`}
+                        title={`More actions for ${db.name}`}
+                        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground"
+                      />
+                    }
+                  >
+                    <MoreHorizontal className="size-4" />
+                  </MenuTrigger>
+                  <MenuContent align="end">
+                    {canManage && (
+                      <MenuItem onClick={() => onRename(db)}>
+                        <Pencil className="size-3.5" />
+                        <span>Rename database…</span>
+                      </MenuItem>
+                    )}
+                    <MenuItem onClick={() => onClone(db)}>
+                      <Copy className="size-3.5" />
+                      <span>Clone database…</span>
+                    </MenuItem>
+                    {canManage && (
+                      <>
+                        <MenuSeparator />
+                        <MenuItem variant="destructive" onClick={() => onDelete(db)}>
+                          <Trash2 className="size-3.5" />
+                          <span>Delete database…</span>
+                        </MenuItem>
+                      </>
+                    )}
+                  </MenuContent>
+                </Menu>
+              )}
+            </div>
           </div>
 
           {inTemplatesView && ownTemplate?.description && (
@@ -237,6 +296,17 @@ export function DatabaseCard({
               <span>Open</span>
               <ArrowRight className="size-3.5" />
             </Button>
+            {canManage && (
+              <ShareDatabasePopover
+                databaseId={db.id}
+                databaseName={db.name}
+                currentUserId={currentUserId}
+                isOrgAdmin={isOrgAdmin}
+                sessionId={sessionId}
+                triggerVariant="ghost"
+                triggerSize="sm"
+              />
+            )}
             <Button
               size="sm"
               variant="ghost"

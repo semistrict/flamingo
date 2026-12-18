@@ -42,6 +42,7 @@ import { DatabaseCard, FeaturedTemplateCard } from "@/components/home/database-c
 import {
   CloneDatabaseDialog,
   CreateDatabaseDialog,
+  DeleteDatabaseDialog,
   DeleteFolderDialog,
   FolderDialog,
   RenameDatabaseDialog,
@@ -269,6 +270,12 @@ export function ConsoleHome({
   const [cloneDbInput, setCloneDbInput] = useState("");
   const [savingDbClone, setSavingDbClone] = useState(false);
   const [cloneDbError, setCloneDbError] = useState<string | null>(null);
+
+  // Delete Database confirmation state
+  const [deletingDb, setDeletingDb] = useState<ConsoleDatabaseItem | null>(null);
+  const [deleteDbConfirmInput, setDeleteDbConfirmInput] = useState("");
+  const [deletingDatabase, setDeletingDatabase] = useState(false);
+  const [deleteDbError, setDeleteDbError] = useState<string | null>(null);
 
   const templates = initialOverview.templates;
   const ownTemplatesByDbId = useMemo(
@@ -699,6 +706,48 @@ export function ConsoleHome({
     setCloneDbError(null);
   }
 
+  function openDeleteDbDialog(db: ConsoleDatabaseItem) {
+    setDeletingDb(db);
+    setDeleteDbConfirmInput("");
+    setDeleteDbError(null);
+  }
+
+  async function handleConfirmDeleteDatabase() {
+    if (!deletingDb || deletingDatabase) return;
+    if (deleteDbConfirmInput !== deletingDb.name) return;
+    const target = deletingDb;
+    setDeletingDatabase(true);
+    setDeleteDbError(null);
+    try {
+      const res = await fetch(`/api/console/databases/${encodeURIComponent(target.id)}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", ...sessionHeaders },
+        body: JSON.stringify({ confirmDatabaseId: target.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = formatApiError(data, res.status);
+        setDeleteDbError(msg);
+        toastManager.add({ title: "Could not delete database", description: msg, type: "error" });
+        return;
+      }
+      setDatabases((prev) => prev.filter((item) => item.id !== target.id));
+      setDeletingDb(null);
+      setDeleteDbConfirmInput("");
+      toastManager.add({
+        title: `Deleted database "${target.name}"`,
+        description: target.id,
+        type: "success",
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Network error";
+      setDeleteDbError(msg);
+      toastManager.add({ title: "Network error", description: msg, type: "error" });
+    } finally {
+      setDeletingDatabase(false);
+    }
+  }
+
   async function handleCloneDatabase(e: FormEvent) {
     e.preventDefault();
     const trimmed = cloneDbInput.trim();
@@ -1080,7 +1129,7 @@ export function ConsoleHome({
 
   return (
     <div className="flex min-h-screen flex-col">
-      {(creatingDb || savingFolder || confirmingDeleteFolder || savingDbRename) && (
+      {(creatingDb || savingFolder || confirmingDeleteFolder || savingDbRename || deletingDatabase) && (
         <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
       )}
 
@@ -1601,6 +1650,13 @@ export function ConsoleHome({
                         key={db.id}
                         db={db}
                         currentUserId={currentUserId}
+                        canManage={
+                          !initialOverview.isGuest &&
+                          (db.ownerId === currentUserId || initialOverview.isOrgAdmin)
+                        }
+                        isOrgAdmin={initialOverview.isOrgAdmin}
+                        isGuest={initialOverview.isGuest}
+                        sessionId={sessionId}
                         referenceNowMs={referenceNowMs}
                         folders={folders}
                         dbFolder={db.folderId ? (folderById.get(db.folderId) ?? null) : null}
@@ -1627,6 +1683,7 @@ export function ConsoleHome({
                         onToggleStar={(target) => void handleToggleStar(target)}
                         onUseTemplate={(ref) => openCreateModal(ref)}
                         onClone={openCloneDbModal}
+                        onDelete={openDeleteDbDialog}
                         onMoveFolder={(target, folderId) =>
                           void handleMoveDatabase(target, folderId)
                         }
@@ -1740,6 +1797,20 @@ export function ConsoleHome({
         confirming={confirmingDeleteFolder}
         onClose={() => setDeletingFolder(null)}
         onConfirm={() => void handleConfirmDeleteFolder()}
+      />
+
+      <DeleteDatabaseDialog
+        deletingDb={deletingDb}
+        confirmInput={deleteDbConfirmInput}
+        deleting={deletingDatabase}
+        error={deleteDbError}
+        onClose={() => {
+          setDeletingDb(null);
+          setDeleteDbConfirmInput("");
+          setDeleteDbError(null);
+        }}
+        onConfirmInputChange={setDeleteDbConfirmInput}
+        onConfirm={() => void handleConfirmDeleteDatabase()}
       />
     </div>
   );

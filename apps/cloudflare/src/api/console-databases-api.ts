@@ -1,22 +1,261 @@
-import { DatabaseSurfaceSchema, doNames, FlamingoError, type LogLevel, type LogSource } from "@flamingo/protocol";
+import {
+  DatabaseSurfaceSchema,
+  doNames,
+  FlamingoError,
+  type LogLevel,
+  type LogSource,
+  type Team,
+  type TeamDetails,
+  type TeamInput,
+  type TeamMember,
+  type TeamRole,
+} from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import { isSameOriginRequest } from "../http.ts";
-import { orgMemberOnly, auditActorFromSession, resolveAuthFromBouncerSession } from "../auth.ts";
-import { authorizedCatalog, createDatabase } from "../templates.ts";
+import {
+  assertOrgAdmin,
+  auditActorFromSession,
+  currentMembership,
+  orgMemberOnly,
+  resolveAuthFromBouncerSession,
+} from "../auth.ts";
+import { deriveUserId, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
+import { assertDatabaseOwner, authorizedCatalog, createDatabase } from "../templates.ts";
 import { cloneDatabase } from "../copies.ts";
 import { renderOrServeSitePreview } from "../sites/site-preview.ts";
 import { requireApiSession } from "./shared.ts";
+
+export interface ResolvedOrgMember {
+  userId: string;
+  displayName: string | null;
+  email: string | null;
+  userSub: string | null;
+  roles: string[];
+  status: string;
+}
+
+export interface ResolvedTeamMember extends TeamMember {
+  displayName: string | null;
+  email: string | null;
+}
+
+export interface ResolvedTeamDetails extends Omit<TeamDetails, "members"> {
+  members: ResolvedTeamMember[];
+}
+
+export interface ResolvedRoleGrant {
+  principalId: string;
+  principalType: "user" | "team" | "agent" | "unknown";
+  displayName: string;
+  secondaryLabel: string | null;
+  teamSlug?: string;
+  teamColor?: string | null;
+  teamExternal?: boolean;
+  teamMemberCount?: number;
+  roles: string[];
+}
+
+export interface DatabaseShareState {
+  databaseId: string;
+  grants: ResolvedRoleGrant[];
+  members: ResolvedOrgMember[];
+  teams: Team[];
+}
 
 const CONSOLE_FOLDER_RE = /^\/api\/console\/folders\/([^/]+)$/;
 const CONSOLE_DATABASE_RE = /^\/api\/console\/databases\/([^/]+)$/;
 const CONSOLE_DATABASE_FOLDER_RE = /^\/api\/console\/databases\/([^/]+)\/folder$/;
 const CONSOLE_DATABASE_CLONE_RE = /^\/api\/console\/databases\/([^/]+)\/clone$/;
+const CONSOLE_DATABASE_ROLES_RE = /^\/api\/console\/databases\/([^/]+)\/roles$/;
+const CONSOLE_DATABASE_ROLE_PRINCIPAL_RE = /^\/api\/console\/databases\/([^/]+)\/roles\/([^/]+)$/;
 const CONSOLE_DATABASE_STAR_RE = /^\/api\/console\/databases\/([^/]+)\/star$/;
 const CONSOLE_DATABASE_MUTE_RE = /^\/api\/console\/databases\/([^/]+)\/mute$/;
 const CONSOLE_DATABASE_OPEN_RE = /^\/api\/console\/databases\/([^/]+)\/open$/;
 const CONSOLE_DATABASE_AUDIT_RE = /^\/api\/console\/databases\/([^/]+)\/audit-log$/;
 const CONSOLE_DATABASE_LOGS_RE = /^\/api\/console\/databases\/([^/]+)\/logs(\/watch)?$/;
 const CONSOLE_DATABASE_SITE_PREVIEW_RE = /^\/api\/console\/databases\/([^/]+)\/site-preview$/;
+const CONSOLE_TEAM_RE = /^\/api\/console\/teams\/([^/]+)$/;
+const CONSOLE_TEAM_MEMBERS_RE = /^\/api\/console\/teams\/([^/]+)\/members$/;
+const CONSOLE_TEAM_MEMBER_RE = /^\/api\/console\/teams\/([^/]+)\/members\/([^/]+)$/;
+
+/** Resolve organization members from Bouncer + Flamingo UserDO profiles in parallel. */
+export async function resolveOrgMembersForSession(
+  env: Env,
+  origin: string,
+  session: FlamingoSession,
+): Promise<ResolvedOrgMember[]> {
+  const { members: rawMembers } = await listBouncerOrgMembers(env, origin, session);
+  const resolved = await Promise.all(
+    rawMembers.map(async (m): Promise<ResolvedOrgMember | null> => {
+      if (!m.user_sub) return null;
+      const userId = await deriveUserId(session.issuer, m.user_sub);
+      const profile = await env.USER_DO.getByName(doNames.user(userId))
+        .getUser()
+        .catch(() => null);
+      return {
+        userId,
+        displayName: profile?.displayName ?? (userId === session.userId ? session.name : null),
+        email: profile?.email ?? null,
+        userSub: m.user_sub,
+        roles: m.roles,
+        status: m.status,
+      };
+    }),
+  );
+
+  const byUserId = new Map<string, ResolvedOrgMember>();
+  for (const item of resolved) {
+    if (item) byUserId.set(item.userId, item);
+  }
+  if (!byUserId.has(session.userId)) {
+    const selfProfile = await env.USER_DO.getByName(doNames.user(session.userId))
+      .getUser()
+      .catch(() => null);
+    byUserId.set(session.userId, {
+      userId: session.userId,
+      displayName: selfProfile?.displayName ?? session.name,
+      email: selfProfile?.email ?? null,
+      userSub: session.bouncerSub,
+      roles: session.roles,
+      status: "active",
+    });
+  }
+
+  return [...byUserId.values()].sort((a, b) => {
+    const aLabel = a.displayName || a.email || a.userSub || a.userId;
+    const bLabel = b.displayName || b.email || b.userSub || b.userId;
+    return aLabel.localeCompare(bLabel, undefined, { sensitivity: "base" });
+  });
+}
+
+async function resolveUserProfilesMap(
+  env: Env,
+  userIds: Iterable<string>,
+): Promise<Map<string, { displayName: string | null; email: string | null }>> {
+  const unique = [...new Set([...userIds].filter((id) => id.startsWith("usr_")))];
+  const entries = await Promise.all(
+    unique.map(async (userId) => {
+      const profile = await env.USER_DO.getByName(doNames.user(userId))
+        .getUser()
+        .catch(() => null);
+      return [
+        userId,
+        { displayName: profile?.displayName ?? null, email: profile?.email ?? null },
+      ] as const;
+    }),
+  );
+  return new Map(entries);
+}
+
+function normalizeRolePrincipalId(raw: string): string {
+  const trimmed = raw.trim();
+  // Support `team:<teamId>` (e.g. `team:tm_...`) alongside `tm_...` and `team:<slug>`.
+  if (trimmed.startsWith("team:tm_")) {
+    return trimmed.slice(5);
+  }
+  return trimmed;
+}
+
+function buildResolvedRoleGrant(
+  principalId: string,
+  roles: string[],
+  teamById: Map<string, Team>,
+  memberById: Map<string, ResolvedOrgMember>,
+  extraProfiles: Map<string, { displayName: string | null; email: string | null }>,
+): ResolvedRoleGrant {
+  if (principalId.startsWith("tm_")) {
+    const team = teamById.get(principalId);
+    return {
+      principalId,
+      principalType: "team",
+      displayName: team?.name ?? principalId,
+      secondaryLabel: team ? `@${team.slug}` : null,
+      teamSlug: team?.slug,
+      teamColor: team?.color ?? null,
+      teamExternal: team?.external ?? false,
+      teamMemberCount: team?.memberCount,
+      roles,
+    };
+  }
+  if (principalId.startsWith("usr_")) {
+    const member = memberById.get(principalId);
+    const profile = extraProfiles.get(principalId);
+    const name = member?.displayName ?? profile?.displayName ?? null;
+    const email = member?.email ?? profile?.email ?? null;
+    return {
+      principalId,
+      principalType: "user",
+      displayName: name || email || principalId,
+      secondaryLabel: name && email ? email : null,
+      roles,
+    };
+  }
+  if (principalId.startsWith("agt_")) {
+    return {
+      principalId,
+      principalType: "agent",
+      displayName: principalId,
+      secondaryLabel: "Agent",
+      roles,
+    };
+  }
+  return {
+    principalId,
+    principalType: "unknown",
+    displayName: principalId,
+    secondaryLabel: null,
+    roles,
+  };
+}
+
+async function resolveRoleGrants(
+  env: Env,
+  rawRoles: Array<{ principalId: string; roles: string[] }>,
+  teams: Team[],
+  members: ResolvedOrgMember[],
+): Promise<ResolvedRoleGrant[]> {
+  const active = rawRoles.filter((entry) => entry.roles.length > 0);
+  const teamById = new Map(teams.map((t) => [t.id, t]));
+  const memberById = new Map(members.map((m) => [m.userId, m]));
+  const missingUserIds = active
+    .map((entry) => entry.principalId)
+    .filter((id) => id.startsWith("usr_") && !memberById.has(id));
+  const extraProfiles = await resolveUserProfilesMap(env, missingUserIds);
+
+  return active
+    .map((entry) =>
+      buildResolvedRoleGrant(entry.principalId, entry.roles, teamById, memberById, extraProfiles),
+    )
+    .sort((a, b) => {
+      const aOwner = a.roles.includes("owner") ? 0 : 1;
+      const bOwner = b.roles.includes("owner") ? 0 : 1;
+      if (aOwner !== bOwner) return aOwner - bOwner;
+      if (a.principalType !== b.principalType) {
+        return a.principalType === "team" ? 1 : b.principalType === "team" ? -1 : 0;
+      }
+      return a.displayName.localeCompare(b.displayName, undefined, { sensitivity: "base" });
+    });
+}
+
+async function requireConsoleTeamAdmin(request: Request, env: Env) {
+  const session = await requireApiSession(request, env, "manage organization teams");
+  const auth = await resolveAuthFromBouncerSession(env, session);
+  await assertOrgAdmin(env, auth, "manage organization teams");
+  return { session, auth, org: env.ORG_DO.getByName(doNames.org(session.orgId)) };
+}
+
+async function requireConsoleDbRoleOwner(request: Request, env: Env, databaseId: string) {
+  const session = await requireApiSession(request, env, "manage database access");
+  const auth = await resolveAuthFromBouncerSession(env, session, { databaseId });
+  const caller = orgMemberOnly(await currentMembership(env, auth));
+  await assertDatabaseOwner(env, caller, databaseId, "manage database access");
+  return {
+    session,
+    auth: caller,
+    org: env.ORG_DO.getByName(doNames.org(session.orgId)),
+    db: env.DATABASE_DO.getByName(doNames.database(session.orgId, databaseId)),
+  };
+}
 
 export async function handleConsoleDatabasesRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (url.pathname === "/api/console/databases" && request.method === "POST") {
@@ -78,6 +317,81 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
       actor: auditActorFromSession(session),
     });
     return Response.json(updated, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (dbRenameMatch && request.method === "DELETE") {
+    const session = await requireApiSession(request, env, "delete a database");
+    const databaseId = decodeURIComponent(dbRenameMatch[1]!);
+    const body = (await request.json().catch(() => null)) as { confirmDatabaseId?: unknown } | null;
+    if (body && body.confirmDatabaseId !== undefined && body.confirmDatabaseId !== databaseId) {
+      throw new FlamingoError("INVALID_QUERY", "confirmDatabaseId must match databaseId.");
+    }
+    const auth = await resolveAuthFromBouncerSession(env, session);
+    const org = await authorizedCatalog(env, auth, "db:manage", [databaseId]);
+    const deleted = await org.deleteDatabase({
+      databaseId,
+      confirmDatabaseId: databaseId,
+      actor: auditActorFromSession(session),
+    });
+    return Response.json(deleted, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  const dbRolesMatch = CONSOLE_DATABASE_ROLES_RE.exec(url.pathname);
+  if (dbRolesMatch && request.method === "GET") {
+    const databaseId = decodeURIComponent(dbRolesMatch[1]!);
+    const { session, auth, org, db } = await requireConsoleDbRoleOwner(request, env, databaseId);
+    const [rawRoles, teams, members] = await Promise.all([
+      db.listPrincipalRoles(auth),
+      org.listTeams(),
+      resolveOrgMembersForSession(env, url.origin, session),
+    ]);
+    const grants = await resolveRoleGrants(env, rawRoles, teams, members);
+    const payload: DatabaseShareState = { databaseId, grants, members, teams };
+    return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (dbRolesMatch && (request.method === "PUT" || request.method === "POST")) {
+    const databaseId = decodeURIComponent(dbRolesMatch[1]!);
+    const body = (await request.json().catch(() => null)) as {
+      principalId?: unknown;
+      roles?: unknown;
+    } | null;
+    if (!body || typeof body.principalId !== "string" || !body.principalId.trim()) {
+      throw new FlamingoError("INVALID_QUERY", "Request body must include non-empty 'principalId'.");
+    }
+    if (!Array.isArray(body.roles) || body.roles.some((r) => typeof r !== "string")) {
+      throw new FlamingoError("INVALID_QUERY", "Request body must include string array 'roles'.");
+    }
+    const { session, auth, org, db } = await requireConsoleDbRoleOwner(request, env, databaseId);
+    const normalizedPrincipalId = normalizeRolePrincipalId(body.principalId);
+    const result = await db.setPrincipalRoles(auth, normalizedPrincipalId, body.roles as string[]);
+    const [teams, members] = await Promise.all([
+      result.principalId.startsWith("tm_") ? org.listTeams() : Promise.resolve([] as Team[]),
+      result.principalId.startsWith("usr_")
+        ? resolveOrgMembersForSession(env, url.origin, session)
+        : Promise.resolve([] as ResolvedOrgMember[]),
+    ]);
+    const [grant] =
+      result.roles.length > 0
+        ? await resolveRoleGrants(env, [result], teams, members)
+        : [null];
+    return Response.json(
+      { principalId: result.principalId, roles: result.roles, grant },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  const dbRolePrincipalMatch = CONSOLE_DATABASE_ROLE_PRINCIPAL_RE.exec(url.pathname);
+  if (dbRolePrincipalMatch && request.method === "DELETE") {
+    const databaseId = decodeURIComponent(dbRolePrincipalMatch[1]!);
+    const rawPrincipalId = decodeURIComponent(dbRolePrincipalMatch[2]!);
+    const { auth, db } = await requireConsoleDbRoleOwner(request, env, databaseId);
+    const normalizedPrincipalId = normalizeRolePrincipalId(rawPrincipalId);
+    const result = await db.setPrincipalRoles(auth, normalizedPrincipalId, []);
+    return Response.json(
+      { revoked: true, principalId: result.principalId, roles: result.roles },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   }
 
   const dbCloneMatch = CONSOLE_DATABASE_CLONE_RE.exec(url.pathname);
@@ -160,6 +474,149 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
     ).recordDatabaseOpen({ databaseId, surface: parsedSurface.data });
     return Response.json(state, { headers: { "Cache-Control": "no-store" } });
   }
+
+  // Organization Teams management (non-guest members can view; org admins can mutate)
+  if (url.pathname === "/api/console/teams" && request.method === "GET") {
+    const session = await requireApiSession(request, env, "view organization teams");
+    const auth = orgMemberOnly(
+      await currentMembership(env, await resolveAuthFromBouncerSession(env, session)),
+    );
+    const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
+    const [teams, members] = await Promise.all([
+      org.listTeams(),
+      resolveOrgMembersForSession(env, url.origin, session),
+    ]);
+    return Response.json({ teams, members }, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (url.pathname === "/api/console/teams" && request.method === "POST") {
+    const { org } = await requireConsoleTeamAdmin(request, env);
+    const body = (await request.json().catch(() => null)) as Partial<TeamInput> | null;
+    if (!body || typeof body !== "object") {
+      throw new FlamingoError("INVALID_QUERY", "Team JSON body is required.");
+    }
+    const created = await org.createTeam({
+      name: typeof body.name === "string" ? body.name : "",
+      slug: typeof body.slug === "string" ? body.slug : "",
+      description: body.description ?? null,
+      color: body.color ?? null,
+      external: Boolean(body.external),
+    });
+    return Response.json(created, { status: 201, headers: { "Cache-Control": "no-store" } });
+  }
+
+  const teamMemberMatch = CONSOLE_TEAM_MEMBER_RE.exec(url.pathname);
+  if (teamMemberMatch && request.method === "PATCH") {
+    const teamId = decodeURIComponent(teamMemberMatch[1]!);
+    const userId = decodeURIComponent(teamMemberMatch[2]!);
+    const { org } = await requireConsoleTeamAdmin(request, env);
+    const body = (await request.json().catch(() => null)) as { role?: unknown } | null;
+    if (!body || (body.role !== "member" && body.role !== "lead")) {
+      throw new FlamingoError("INVALID_QUERY", "Request body must include 'role' ('member' or 'lead').");
+    }
+    const updated = await org.setTeamMemberRole({
+      teamId,
+      userId,
+      role: body.role as TeamRole,
+    });
+    const profiles = await resolveUserProfilesMap(env, [updated.userId]);
+    const profile = profiles.get(updated.userId);
+    const resolvedMember: ResolvedTeamMember = {
+      ...updated,
+      displayName: profile?.displayName ?? null,
+      email: profile?.email ?? null,
+    };
+    return Response.json(resolvedMember, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (teamMemberMatch && request.method === "DELETE") {
+    const teamId = decodeURIComponent(teamMemberMatch[1]!);
+    const userId = decodeURIComponent(teamMemberMatch[2]!);
+    const { org } = await requireConsoleTeamAdmin(request, env);
+    const removed = await org.removeTeamMember({ teamId, userId });
+    return Response.json(removed, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  const teamMembersMatch = CONSOLE_TEAM_MEMBERS_RE.exec(url.pathname);
+  if (teamMembersMatch && request.method === "POST") {
+    const teamId = decodeURIComponent(teamMembersMatch[1]!);
+    const { org } = await requireConsoleTeamAdmin(request, env);
+    const body = (await request.json().catch(() => null)) as {
+      userId?: unknown;
+      role?: unknown;
+    } | null;
+    if (!body || typeof body.userId !== "string" || !body.userId.trim()) {
+      throw new FlamingoError("INVALID_QUERY", "Request body must include 'userId'.");
+    }
+    if (body.role !== undefined && body.role !== "member" && body.role !== "lead") {
+      throw new FlamingoError("INVALID_QUERY", "'role' must be 'member' or 'lead'.");
+    }
+    const added = await org.addTeamMember({
+      teamId,
+      userId: body.userId.trim(),
+      role: (body.role as TeamRole | undefined) ?? "member",
+    });
+    const profiles = await resolveUserProfilesMap(env, [added.userId]);
+    const profile = profiles.get(added.userId);
+    const resolvedMember: ResolvedTeamMember = {
+      ...added,
+      displayName: profile?.displayName ?? null,
+      email: profile?.email ?? null,
+    };
+    return Response.json(resolvedMember, { status: 201, headers: { "Cache-Control": "no-store" } });
+  }
+
+  const teamMatch = CONSOLE_TEAM_RE.exec(url.pathname);
+  if (teamMatch && request.method === "GET") {
+    const session = await requireApiSession(request, env, "view organization teams");
+    const auth = orgMemberOnly(
+      await currentMembership(env, await resolveAuthFromBouncerSession(env, session)),
+    );
+    const teamId = decodeURIComponent(teamMatch[1]!);
+    const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
+    const details = await org.getTeam(teamId);
+    const profiles = await resolveUserProfilesMap(
+      env,
+      details.members.map((m) => m.userId),
+    );
+    const resolved: ResolvedTeamDetails = {
+      ...details,
+      members: details.members.map((m) => {
+        const profile = profiles.get(m.userId);
+        return {
+          ...m,
+          displayName: profile?.displayName ?? null,
+          email: profile?.email ?? null,
+        };
+      }),
+    };
+    return Response.json({ team: resolved }, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (teamMatch && request.method === "PATCH") {
+    const teamId = decodeURIComponent(teamMatch[1]!);
+    const { org } = await requireConsoleTeamAdmin(request, env);
+    const body = (await request.json().catch(() => null)) as Partial<TeamInput> | null;
+    if (!body || typeof body !== "object") {
+      throw new FlamingoError("INVALID_QUERY", "Team update JSON body is required.");
+    }
+    const patch: Partial<TeamInput> = {};
+    if (body.name !== undefined) patch.name = body.name;
+    if (body.slug !== undefined) patch.slug = body.slug;
+    if (body.description !== undefined) patch.description = body.description;
+    if (body.color !== undefined) patch.color = body.color;
+    if (body.external !== undefined) patch.external = Boolean(body.external);
+    const updated = await org.updateTeam({ teamId, ...patch });
+    return Response.json(updated, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (teamMatch && request.method === "DELETE") {
+    const teamId = decodeURIComponent(teamMatch[1]!);
+    const { org } = await requireConsoleTeamAdmin(request, env);
+    const deleted = await org.deleteTeam(teamId);
+    return Response.json(deleted, { headers: { "Cache-Control": "no-store" } });
+  }
+
   return null;
 }
 

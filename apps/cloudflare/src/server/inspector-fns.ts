@@ -18,6 +18,7 @@ import {
   type EditRecordAssetResult,
   type FeaturedExtensionEntry,
   type InstalledExtensionRecord,
+  type QueryExplain,
   type QueryResponse,
   type ReadRecordAssetResult,
   type RecordEnvelope,
@@ -40,13 +41,30 @@ import { readServerFnSession } from "./session.server.ts";
 import { buildCollectionIndex } from "@/lib/collection-tree.ts";
 import { toInspectorRecordItem, type InspectorRecordItem } from "@/lib/inspector-records.ts";
 
-/** How many records of a collection the inspector lists. */
+/** How many records of a collection the inspector lists per page. */
 const INSPECTOR_PAGE_SIZE = 100;
+/** Upper bound on pages scanned per server-side search call so large collections stay responsive. */
+const MAX_INSPECTOR_SEARCH_PAGES = 10;
 
-/** The first page of a collection's records; `truncated` when more records exist beyond it. */
+export interface InspectorQueryExplain {
+  mode: "indexed" | "scan";
+  indexUsed: string;
+  rowsScanned: number;
+  scanLimit?: number;
+}
+
+/** A page of a collection's records; `nextCursor` is non-null when more records exist beyond it. */
 export interface InspectorRecordsPage {
   records: InspectorRecordItem[];
   truncated: boolean;
+  nextCursor: string | null;
+  explain: InspectorQueryExplain | null;
+}
+
+export interface InspectorQueryOptions {
+  cursor?: string | null;
+  search?: string | null;
+  limit?: number;
 }
 
 export interface InspectorOverviewDto {
@@ -61,6 +79,9 @@ export interface InspectorOverviewDto {
     siteRoute: string | null;
   };
   isOwner: boolean;
+  currentUserId?: string;
+  isOrgAdmin?: boolean;
+  sessionId?: string | null;
   /** Current user's workspace flags for this database (star / mute). */
   workspace: {
     starred: boolean;
@@ -134,7 +155,12 @@ export interface InspectorPageData {
   error: string | null;
 }
 
-const EMPTY_RECORDS_PAGE: InspectorRecordsPage = { records: [], truncated: false };
+const EMPTY_RECORDS_PAGE: InspectorRecordsPage = {
+  records: [],
+  truncated: false,
+  nextCursor: null,
+  explain: null,
+};
 
 /** Whether `raw` names a collection (top-level or nested), with or without records of its own. */
 function isCollectionPath(raw: string): boolean {
@@ -146,19 +172,151 @@ function isCollectionPath(raw: string): boolean {
   }
 }
 
-async function queryRecordsPage(
+function classifyExplainMode(indexUsed: string): "indexed" | "scan" {
+  if (indexUsed === "collection_scan" || indexUsed.startsWith("subtree_scan")) {
+    return "scan";
+  }
+  return "indexed";
+}
+
+function toInspectorExplain(
+  explain: QueryExplain | undefined,
+  rowsScannedOverride?: number,
+): InspectorQueryExplain | null {
+  if (!explain) return null;
+  return {
+    mode: classifyExplainMode(explain.indexUsed),
+    indexUsed: explain.indexUsed,
+    rowsScanned: rowsScannedOverride ?? explain.rowsScanned,
+    scanLimit: explain.scanLimit,
+  };
+}
+
+function parseFieldEqualitySearch(raw: string): { field: string; value: unknown } | null {
+  const match = /^([a-zA-Z_][a-zA-Z0-9_.]*)\s*==\s*(.+)$/.exec(raw);
+  if (!match) return null;
+  const field = match[1]!;
+  const rawValue = match[2]!.trim();
+  if (!rawValue) return null;
+  if (
+    (rawValue.startsWith('"') && rawValue.endsWith('"')) ||
+    (rawValue.startsWith("'") && rawValue.endsWith("'"))
+  ) {
+    return { field, value: rawValue.slice(1, -1) };
+  }
+  if (rawValue === "true") return { field, value: true };
+  if (rawValue === "false") return { field, value: false };
+  if (rawValue === "null") return { field, value: null };
+  if (/^-?\d+(?:\.\d+)?$/.test(rawValue)) {
+    const num = Number(rawValue);
+    if (Number.isFinite(num)) return { field, value: num };
+  }
+  return { field, value: rawValue };
+}
+
+function matchesInspectorSearch(item: InspectorRecordItem, needle: string): boolean {
+  return (
+    item.id.toLowerCase().includes(needle) ||
+    item.path.toLowerCase().includes(needle) ||
+    item.preview.toLowerCase().includes(needle) ||
+    item.dataJson.toLowerCase().includes(needle)
+  );
+}
+
+/**
+ * Query a page of authorized records for the Inspector with cursor pagination and optional
+ * server-side search (`field==value` uses indexes when declared; free-text scans authorized
+ * record pages so unindexed fields and record IDs past the first 100 remain searchable).
+ */
+export async function queryInspectorRecordsPage(
   auth: AuthContext,
   dbStub: DurableObjectStub<DatabaseDO>,
   collection: string,
+  opts?: InspectorQueryOptions,
 ): Promise<InspectorRecordsPage> {
-  const res = (await dbStub.queryRecords(auth, {
-    collection,
-    collectionGroup: false,
-    recursive: false,
-    limit: INSPECTOR_PAGE_SIZE,
-    explain: false,
-  })) as unknown as QueryResponse;
-  return { records: res.records.map(toInspectorRecordItem), truncated: res.nextCursor !== null };
+  const limit = Math.min(
+    Math.max(1, Math.floor(opts?.limit ?? INSPECTOR_PAGE_SIZE)),
+    INSPECTOR_PAGE_SIZE,
+  );
+  const cursor = opts?.cursor?.trim() || null;
+  const rawSearch = opts?.search?.trim() ?? "";
+
+  if (!rawSearch) {
+    const res = (await dbStub.queryRecords(auth, {
+      collection,
+      collectionGroup: false,
+      recursive: false,
+      limit,
+      ...(cursor ? { cursor } : {}),
+      explain: true,
+    })) as unknown as QueryResponse;
+    return {
+      records: res.records.map(toInspectorRecordItem),
+      truncated: res.nextCursor !== null,
+      nextCursor: res.nextCursor,
+      explain: toInspectorExplain(res.explain),
+    };
+  }
+
+  const equality = parseFieldEqualitySearch(rawSearch);
+  if (equality) {
+    const res = (await dbStub.queryRecords(auth, {
+      collection,
+      collectionGroup: false,
+      recursive: false,
+      where: { [equality.field]: { $eq: equality.value } },
+      limit,
+      ...(cursor ? { cursor } : {}),
+      explain: true,
+    })) as unknown as QueryResponse;
+    return {
+      records: res.records.map(toInspectorRecordItem),
+      truncated: res.nextCursor !== null,
+      nextCursor: res.nextCursor,
+      explain: toInspectorExplain(res.explain),
+    };
+  }
+
+  const needle = rawSearch.toLowerCase();
+  const matched: InspectorRecordItem[] = [];
+  let pageCursor: string | null = cursor;
+  let pagesRead = 0;
+  let lastExplain: QueryExplain | undefined;
+  let maxRowsScanned = 0;
+  const maxPages = Math.min(20, Math.max(MAX_INSPECTOR_SEARCH_PAGES, Math.ceil(1000 / limit)));
+
+  while (pagesRead < maxPages) {
+    const res = (await dbStub.queryRecords(auth, {
+      collection,
+      collectionGroup: false,
+      recursive: false,
+      limit,
+      ...(pageCursor ? { cursor: pageCursor } : {}),
+      explain: true,
+    })) as unknown as QueryResponse;
+    pagesRead += 1;
+    if (res.explain) {
+      lastExplain = res.explain;
+      maxRowsScanned = Math.max(maxRowsScanned, res.explain.rowsScanned);
+    }
+    for (const rawRecord of res.records) {
+      const item = toInspectorRecordItem(rawRecord);
+      if (matchesInspectorSearch(item, needle)) {
+        matched.push(item);
+      }
+    }
+    pageCursor = res.nextCursor;
+    if (pageCursor === null || matched.length >= limit) {
+      break;
+    }
+  }
+
+  return {
+    records: matched,
+    truncated: pageCursor !== null,
+    nextCursor: pageCursor,
+    explain: toInspectorExplain(lastExplain, maxRowsScanned),
+  };
 }
 
 function formatErr(err: unknown): string {
@@ -223,7 +381,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
         }
         if (!selectedCollection) return { selectedCollection: null, records: EMPTY_RECORDS_PAGE, recordsError: null };
         try {
-          const records = await queryRecordsPage(auth, dbStub, selectedCollection);
+          const records = await queryInspectorRecordsPage(auth, dbStub, selectedCollection);
           return { selectedCollection, records, recordsError: null };
         } catch (err) {
           return { selectedCollection, records: EMPTY_RECORDS_PAGE, recordsError: formatErr(err) };
@@ -254,6 +412,9 @@ export const getInspectorState = createServerFn({ method: "GET" })
         overview: {
           database: rawOverview.database,
           isOwner: rawOverview.isOwner,
+          currentUserId: session.userId,
+          isOrgAdmin: Boolean(!auth.isGuest && auth.member?.roles.includes("admin")),
+          sessionId: session.sessionId,
           workspace: {
             starred: Boolean(memberDbState?.starred),
             muted: Boolean(memberDbState?.muted),
@@ -292,7 +453,15 @@ export const getInspectorState = createServerFn({ method: "GET" })
   });
 
 export const listCollectionRecords = createServerFn({ method: "GET" })
-  .validator((input: { databaseId: string; collection: string }) => input)
+  .validator(
+    (input: {
+      databaseId: string;
+      collection: string;
+      cursor?: string | null;
+      search?: string | null;
+      limit?: number;
+    }) => input,
+  )
   .handler(
     async ({
       data,
@@ -302,7 +471,14 @@ export const listCollectionRecords = createServerFn({ method: "GET" })
         if (!auth || !dbStub) {
           return { ok: false, error: "Sign in with Bouncer to query records." };
         }
-        return { ok: true, ...(await queryRecordsPage(auth, dbStub, data.collection)) };
+        return {
+          ok: true,
+          ...(await queryInspectorRecordsPage(auth, dbStub, data.collection, {
+            cursor: data.cursor,
+            search: data.search,
+            limit: data.limit,
+          })),
+        };
       } catch (err) {
         return { ok: false, error: formatErr(err) };
       }

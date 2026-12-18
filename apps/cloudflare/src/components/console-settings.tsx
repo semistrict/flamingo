@@ -9,7 +9,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -35,11 +35,12 @@ import type { BouncerOrgInvitationItem } from "@/bouncer.ts";
 import type {
   ConsoleBouncerClient,
   ConsoleOverview,
+  ConsoleSettingsSection as ConsoleSettingsSectionId,
   PublicSessionUser,
   SettingsSectionState,
 } from "@/server/console-fns.ts";
-import type { SettingsSection } from "@/components/console-ux-helpers.ts";
 import { ConnectionsPanel } from "./connections-panel";
+import { TeamsPanel } from "@/components/settings/teams-panel";
 import { ConsoleHeader } from "@/components/console-header";
 import { CopyButton } from "@/components/copy-button";
 import { CopyableId } from "@/components/copyable-id";
@@ -81,7 +82,7 @@ import {
 import { toastManager } from "@/components/ui/toast";
 import { formatApiError } from "@/lib/api-error.ts";
 
-export type SettingsTab = SettingsSection;
+export type SettingsTab = ConsoleSettingsSectionId;
 
 export const SETTINGS_TABS: ReadonlyArray<{
   id: SettingsTab;
@@ -89,6 +90,7 @@ export const SETTINGS_TABS: ReadonlyArray<{
   icon: typeof Sparkles;
 }> = [
   { id: "general", label: "General", icon: Building2 },
+  { id: "teams", label: "Teams", icon: Users },
   { id: "connect", label: "Connect & MCP", icon: Terminal },
   { id: "connections", label: "Connections", icon: Plug },
   { id: "appearance", label: "Appearance", icon: Palette },
@@ -136,6 +138,8 @@ export function ConsoleSettingsShell({
   initialOverview,
   children,
 }: ConsoleSettingsShellProps) {
+  const routeParams = useParams({ strict: false }) as { section?: string };
+  const effectiveTab: SettingsTab = routeParams.section === "teams" ? "teams" : activeTab;
   const [activeRequests, setActiveRequests] = useState(0);
   const [signingOut, setSigningOut] = useState(false);
 
@@ -195,7 +199,7 @@ export function ConsoleSettingsShell({
               className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-col md:overflow-visible md:px-0 md:pb-0"
             >
               {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
-                const isActive = activeTab === id;
+                const isActive = effectiveTab === id;
                 return (
                   <Link
                     key={id}
@@ -704,6 +708,18 @@ export function ConsoleSettingsSection({
     <>
       {activeTab === "connections" && (
         <ConnectionsPanel key={session.orgId + session.userId} session={session} origin={origin} />
+      )}
+      {activeTab === "teams" && (
+        <TeamsPanel
+          orgName={session.orgName ?? initialOverview.name}
+          currentUserId={session.userId}
+          isOrgAdmin={initialOverview.isOrgAdmin || session.roles.includes("admin")}
+          isGuest={Boolean(sectionData.isGuest || initialOverview.isGuest)}
+          sessionId={session.sessionId}
+          initialTeams={sectionData.teams}
+          initialMembers={sectionData.resolvedMembers}
+          trackRequest={trackRequest}
+        />
       )}
       {/* CONNECT & MCP */}
       {activeTab === "connect" && (

@@ -1,8 +1,15 @@
 import { HardDrive, KeyRound, Users } from "lucide-react";
 import type { PresenceViewer } from "@flamingo/protocol";
 import type { InspectorOverviewDto } from "@/server/inspector-fns.ts";
+import { DatabaseRolesManager } from "@/components/home/share-database-popover";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import {
   Table,
   TableBody,
@@ -22,10 +29,12 @@ export function InternalsPanel({
   overview,
   livePresence,
   siteBaseUrl,
+  onRolesChanged,
 }: {
   overview: InspectorOverviewDto;
   livePresence: PresenceViewer[];
   siteBaseUrl: string;
+  onRolesChanged?: () => void;
 }) {
   return (
     <div className="space-y-4">
@@ -37,46 +46,19 @@ export function InternalsPanel({
               <KeyRound className="size-4 text-primary" />
               Database-Scoped Roles
             </CardTitle>
+            <CardDescription>
+              Grant or revoke database roles for organization members and teams.
+            </CardDescription>
           </CardHeader>
           <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Principal</TableHead>
-                  <TableHead>Roles</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {(overview.roles ?? []).length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={2} className="text-muted-foreground">
-                      No database-scoped roles assigned.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  (overview.roles ?? []).map((r) => (
-                    <TableRow key={r.principalId}>
-                      <TableCell>
-                        <code className="font-mono text-xs">{r.principalId}</code>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1">
-                          {r.roles.map((role) => (
-                            <Badge
-                              key={role}
-                              variant="secondary"
-                              className="font-mono text-[10px]"
-                            >
-                              {role}
-                            </Badge>
-                          ))}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
+            <DatabaseRolesManager
+              databaseId={overview.database.id}
+              databaseName={overview.database.name}
+              currentUserId={overview.currentUserId}
+              isOrgAdmin={overview.isOrgAdmin}
+              sessionId={overview.sessionId}
+              onRolesChanged={onRolesChanged}
+            />
           </CardContent>
         </Card>
 

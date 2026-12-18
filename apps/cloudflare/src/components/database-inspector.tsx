@@ -17,6 +17,7 @@ import {
   ListTree,
   Loader2,
   MessageSquare,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Save,
@@ -27,6 +28,7 @@ import {
   Terminal,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import {
   RESERVED_PAGES_COLLECTION,
@@ -38,6 +40,8 @@ import type { FlamingoImpersonation } from "@/bouncer.ts";
 import { AppearanceToggle } from "@/components/appearance-toggle";
 import { CommandPalette } from "@/components/command-palette";
 import { ImpersonationBanner } from "@/components/console-header";
+import { DeleteDatabaseDialog } from "@/components/home/home-dialogs";
+import { ShareDatabasePopover } from "@/components/home/share-database-popover";
 import { CheckpointsPanel } from "@/components/inspector/checkpoints-panel";
 import { InternalsPanel } from "@/components/inspector/internals-panel";
 import { DocumentRow, FieldValueRenderer } from "@/components/inspector/record-views";
@@ -53,8 +57,10 @@ import {
   removeInspectorExtension,
   updateInspectorRecord,
   type InspectorOverviewDto,
+  type InspectorQueryExplain,
   type InspectorRecordsPage,
 } from "@/server/inspector-fns.ts";
+import { formatApiError } from "@/lib/api-error.ts";
 import { toInspectorRecordItem, type InspectorRecordItem } from "@/lib/inspector-records.ts";
 import { buildCollectionIndex, documentLeadingTo } from "@/lib/collection-tree.ts";
 import {
@@ -84,6 +90,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuTrigger,
+} from "@/components/ui/menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
@@ -171,20 +183,65 @@ export function DatabaseInspector({
   const [importOpen, setImportOpen] = useState(false);
   const [selectedCollection, setSelectedCollection] = useState<string | null>(initialCollection);
   const [records, setRecords] = useState<InspectorRecordItem[]>(initialRecords.records);
-  // Whether the selected collection has more records than the inspector lists.
+  // Whether the selected collection has more records than currently loaded.
   const [recordsTruncated, setRecordsTruncated] = useState(initialRecords.truncated);
+  const [nextCursor, setNextCursor] = useState<string | null>(initialRecords.nextCursor);
+  const [queryExplain, setQueryExplain] = useState<InspectorQueryExplain | null>(initialRecords.explain);
+  const [loadingMore, setLoadingMore] = useState(false);
   // Why the selected collection could not be listed (e.g. SCAN_LIMIT_EXCEEDED: message and hint).
   const [recordsError, setRecordsError] = useState<string | null>(initialRecordsError);
   // The selected document: a listed record, or a document that only holds subcollections.
   const [selectedPath, setSelectedPath] = useState<string | null>(initialRecords.records[0]?.path ?? null);
   const [detailMode, setDetailMode] = useState<"fields" | "json">("fields");
   const [loadingRecords, setLoadingRecords] = useState(false);
+  const [searchingServer, setSearchingServer] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [activeServerSearch, setActiveServerSearch] = useState("");
+  const recordsReqSeqRef = useRef(0);
   const [starred, setStarred] = useState(overview.workspace.starred);
   const [togglingStar, setTogglingStar] = useState(false);
   const [muted, setMuted] = useState(overview.workspace.muted);
   const [togglingMute, setTogglingMute] = useState(false);
+
+  // Delete Database confirmation dialog state
+  const [deleteDbOpen, setDeleteDbOpen] = useState(false);
+  const [deleteDbConfirmInput, setDeleteDbConfirmInput] = useState("");
+  const [deletingDb, setDeletingDb] = useState(false);
+  const [deleteDbError, setDeleteDbError] = useState<string | null>(null);
+
+  const sessionHeaders: Record<string, string> = overview.sessionId
+    ? { "X-Flamingo-Session-Id": overview.sessionId }
+    : {};
+
+  async function handleConfirmDeleteDatabase() {
+    if (deletingDb || deleteDbConfirmInput !== db.name) return;
+    setDeletingDb(true);
+    setDeleteDbError(null);
+    try {
+      const res = await fetch(`/api/console/databases/${encodeURIComponent(db.id)}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", ...sessionHeaders },
+        body: JSON.stringify({ confirmDatabaseId: db.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = formatApiError(data, res.status);
+        setDeleteDbError(msg);
+        toastManager.add({ title: "Could not delete database", description: msg, type: "error" });
+        return;
+      }
+      setDeleteDbOpen(false);
+      toastManager.add({ title: `Deleted database "${db.name}"`, type: "success" });
+      void navigate({ to: "/" });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Network error";
+      setDeleteDbError(msg);
+      toastManager.add({ title: "Network error", description: msg, type: "error" });
+    } finally {
+      setDeletingDb(false);
+    }
+  }
 
   async function handleToggleStar() {
     if (togglingStar) return;
@@ -320,9 +377,14 @@ export function DatabaseInspector({
     return counts;
   }, [collectionIndex, selectedCollection]);
 
-  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const trimmedSearch = searchQuery.trim();
+  const normalizedSearch = trimmedSearch.toLowerCase();
+  // Once the debounced server search matches `trimmedSearch`, `records` already reflects that query.
+  // While mid-keystroke (before debounce settles), apply instant local filtering on plain text.
   const filteredRecords = useMemo(() => {
-    if (!normalizedSearch) return records;
+    if (!normalizedSearch || trimmedSearch === activeServerSearch || trimmedSearch.includes("==")) {
+      return records;
+    }
     return records.filter(
       (r) =>
         r.id.toLowerCase().includes(normalizedSearch) ||
@@ -330,7 +392,7 @@ export function DatabaseInspector({
         r.preview.toLowerCase().includes(normalizedSearch) ||
         r.dataJson.toLowerCase().includes(normalizedSearch),
     );
-  }, [records, normalizedSearch]);
+  }, [records, normalizedSearch, trimmedSearch, activeServerSearch]);
   const filteredDataLessIds = useMemo(
     () =>
       normalizedSearch
@@ -585,24 +647,105 @@ export function DatabaseInspector({
   }, [selectedCollection]);
 
   async function loadCollection(colPath: string, preferPath?: string) {
+    const seq = ++recordsReqSeqRef.current;
     setSelectedCollection(colPath);
+    setSearchQuery("");
+    setActiveServerSearch("");
+    setSearchingServer(false);
     setLoadingRecords(true);
     try {
       const res = await listRecordsFn({ data: { databaseId: db.id, collection: colPath } });
+      if (seq !== recordsReqSeqRef.current) return;
       if (!res.ok) {
         setRecordsError(res.error);
         setRecords([]);
         setRecordsTruncated(false);
+        setNextCursor(null);
+        setQueryExplain(null);
         setSelectedPath(null);
         return;
       }
       setRecordsError(null);
       setRecords(res.records);
       setRecordsTruncated(res.truncated);
+      setNextCursor(res.nextCursor);
+      setQueryExplain(res.explain);
       // An unknown preferred path falls back to the first document (see selectedDocumentPath).
       setSelectedPath(preferPath ?? null);
     } finally {
-      setLoadingRecords(false);
+      if (seq === recordsReqSeqRef.current) setLoadingRecords(false);
+    }
+  }
+
+  // Debounced server-side search so records past the first page and unindexed fields stay searchable.
+  useEffect(() => {
+    if (!selectedCollection) return;
+    if (trimmedSearch === activeServerSearch) return;
+    const colPath = selectedCollection;
+    const query = trimmedSearch;
+    const timer = setTimeout(() => {
+      const seq = ++recordsReqSeqRef.current;
+      setSearchingServer(true);
+      void (async () => {
+        try {
+          const res = await listRecordsFn({
+            data: {
+              databaseId: db.id,
+              collection: colPath,
+              search: query || undefined,
+            },
+          });
+          if (seq !== recordsReqSeqRef.current) return;
+          setActiveServerSearch(query);
+          if (!res.ok) {
+            setRecordsError(res.error);
+            setRecords([]);
+            setRecordsTruncated(false);
+            setNextCursor(null);
+            setQueryExplain(null);
+            return;
+          }
+          setRecordsError(null);
+          setRecords(res.records);
+          setRecordsTruncated(res.truncated);
+          setNextCursor(res.nextCursor);
+          setQueryExplain(res.explain);
+        } finally {
+          if (seq === recordsReqSeqRef.current) setSearchingServer(false);
+        }
+      })();
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [trimmedSearch, activeServerSearch, selectedCollection, db.id, listRecordsFn]);
+
+  async function handleLoadMore() {
+    if (!selectedCollection || !nextCursor || loadingMore) return;
+    const seq = recordsReqSeqRef.current;
+    setLoadingMore(true);
+    try {
+      const res = await listRecordsFn({
+        data: {
+          databaseId: db.id,
+          collection: selectedCollection,
+          cursor: nextCursor,
+          search: activeServerSearch || undefined,
+        },
+      });
+      if (seq !== recordsReqSeqRef.current) return;
+      if (!res.ok) {
+        toastManager.add({ title: "Could not load more records", description: res.error, type: "error" });
+        return;
+      }
+      setRecords((prev) => {
+        const seen = new Set(prev.map((r) => r.path));
+        const appended = res.records.filter((r) => !seen.has(r.path));
+        return appended.length > 0 ? [...prev, ...appended] : prev;
+      });
+      setNextCursor(res.nextCursor);
+      setRecordsTruncated(res.truncated);
+      if (res.explain) setQueryExplain(res.explain);
+    } finally {
+      setLoadingMore(false);
     }
   }
 
@@ -640,17 +783,25 @@ export function DatabaseInspector({
   }, [collection]);
 
   async function refreshAll() {
+    const seq = ++recordsReqSeqRef.current;
     setRefreshing(true);
     try {
       await router.invalidate();
       if (selectedCollection) {
         const res = await listRecordsFn({
-          data: { databaseId: db.id, collection: selectedCollection },
+          data: {
+            databaseId: db.id,
+            collection: selectedCollection,
+            search: activeServerSearch || undefined,
+          },
         });
+        if (seq !== recordsReqSeqRef.current) return;
         setRecordsError(res.ok ? null : res.error);
         if (res.ok) {
           setRecords(res.records);
           setRecordsTruncated(res.truncated);
+          setNextCursor(res.nextCursor);
+          setQueryExplain(res.explain);
         }
       }
     } finally {
@@ -803,7 +954,8 @@ export function DatabaseInspector({
     }
   }
 
-  const busyBar = refreshing || loadingRecords || savingNew || savingEdit || deleting;
+  const busyBar =
+    refreshing || loadingRecords || searchingServer || loadingMore || savingNew || savingEdit || deleting || deletingDb;
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -911,6 +1063,19 @@ export function DatabaseInspector({
             </div>
 
             {overview.isOwner && (
+              <ShareDatabasePopover
+                databaseId={db.id}
+                databaseName={db.name}
+                currentUserId={overview.currentUserId}
+                isOrgAdmin={overview.isOrgAdmin}
+                sessionId={overview.sessionId}
+                triggerVariant="outline"
+                triggerSize="sm"
+                onRolesChanged={() => void router.invalidate()}
+              />
+            )}
+
+            {overview.isOwner && (
               <Button
                 variant={installedExtensions.length > 0 ? "secondary" : "outline"}
                 size="sm"
@@ -946,6 +1111,37 @@ export function DatabaseInspector({
                 <span>Open Site</span>
                 <ExternalLink className="size-3" />
               </Button>
+            )}
+            {overview.isOwner && (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label={`More actions for ${db.name}`}
+                      title={`More actions for ${db.name}`}
+                      className="px-2"
+                    />
+                  }
+                >
+                  <MoreHorizontal className="size-4" />
+                </MenuTrigger>
+                <MenuContent align="end">
+                  <MenuItem
+                    variant="destructive"
+                    onClick={() => {
+                      setDeleteDbConfirmInput("");
+                      setDeleteDbError(null);
+                      setDeleteDbOpen(true);
+                    }}
+                  >
+                    <Trash2 className="size-3.5" />
+                    <span>Delete database…</span>
+                  </MenuItem>
+                </MenuContent>
+              </Menu>
             )}
             <CommandPalette orgId={db.orgId} compactTrigger />
             <AppearanceToggle />
@@ -1073,14 +1269,44 @@ export function DatabaseInspector({
                     </span>
                   </div>
                   <div className="relative">
-                    <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
+                    {searchingServer ? (
+                      <Loader2 className="pointer-events-none absolute top-2 left-2.5 size-3.5 animate-spin text-primary" />
+                    ) : (
+                      <Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
+                    )}
                     <Input
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Filter documents…"
-                      className="h-9 pl-8 sm:h-7.5 sm:text-xs"
+                      placeholder="Search records or field==value…"
+                      aria-label="Search collection records"
+                      className="h-9 pr-7 pl-8 sm:h-7.5 sm:text-xs"
                     />
+                    {searchQuery.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        aria-label="Clear search"
+                        title="Clear search"
+                        className="absolute top-1.5 right-1.5 inline-flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      >
+                        <X className="size-3" />
+                      </button>
+                    )}
                   </div>
+                  {queryExplain && !recordsError && (
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                      <Badge
+                        variant={queryExplain.mode === "indexed" ? "success" : "outline"}
+                        className="px-1.5 py-0 text-[10px] font-medium"
+                        title={`Query plan: ${queryExplain.indexUsed}`}
+                      >
+                        {queryExplain.mode === "indexed" ? "Indexed" : "Scan"}
+                      </Badge>
+                      <span className="truncate font-mono" title={queryExplain.indexUsed}>
+                        {queryExplain.rowsScanned} scanned
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex-1 divide-y divide-border/60 overflow-y-auto">
@@ -1095,10 +1321,31 @@ export function DatabaseInspector({
                       <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{recordsError}</p>
                     </div>
                   ) : filteredRecords.length === 0 && filteredDataLessIds.length === 0 ? (
-                    <div className="px-4 py-10 text-center text-xs text-muted-foreground">
-                      {records.length === 0 && dataLessDocumentIds.length === 0
-                        ? "No documents in this collection."
-                        : "No documents match your filter."}
+                    <div className="space-y-2 px-4 py-10 text-center text-xs text-muted-foreground">
+                      <div>
+                        {activeServerSearch
+                          ? `No documents match "${activeServerSearch}".`
+                          : records.length === 0 && dataLessDocumentIds.length === 0
+                            ? "No documents in this collection."
+                            : "No documents match your filter."}
+                      </div>
+                      {nextCursor !== null && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={loadingMore}
+                          onClick={() => void handleLoadMore()}
+                        >
+                          {loadingMore ? (
+                            <>
+                              <Loader2 className="size-3 animate-spin" />
+                              <span>Searching more…</span>
+                            </>
+                          ) : (
+                            <span>Load more</span>
+                          )}
+                        </Button>
+                      )}
                     </div>
                   ) : (
                     <>
@@ -1136,6 +1383,26 @@ export function DatabaseInspector({
                           </DocumentRow>
                         );
                       })}
+                      {nextCursor !== null && (
+                        <div className="p-2.5 text-center">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            className="w-full"
+                            disabled={loadingMore}
+                            onClick={() => void handleLoadMore()}
+                          >
+                            {loadingMore ? (
+                              <>
+                                <Loader2 className="size-3 animate-spin" />
+                                <span>Loading more…</span>
+                              </>
+                            ) : (
+                              <span>Load more</span>
+                            )}
+                          </Button>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -1451,6 +1718,7 @@ export function DatabaseInspector({
                 overview={overview}
                 livePresence={livePresence}
                 siteBaseUrl={siteBaseUrl}
+                onRolesChanged={() => void router.invalidate()}
               />
             </TabsContent>
           )}
@@ -1807,6 +2075,19 @@ export function DatabaseInspector({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <DeleteDatabaseDialog
+        deletingDb={deleteDbOpen ? { id: db.id, name: db.name } : null}
+        confirmInput={deleteDbConfirmInput}
+        deleting={deletingDb}
+        error={deleteDbError}
+        onClose={() => {
+          setDeleteDbOpen(false);
+          setDeleteDbConfirmInput("");
+          setDeleteDbError(null);
+        }}
+        onConfirmInputChange={setDeleteDbConfirmInput}
+        onConfirm={() => void handleConfirmDeleteDatabase()}
+      />
     </div>
   );
 }
