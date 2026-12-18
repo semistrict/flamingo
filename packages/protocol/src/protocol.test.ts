@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  checkAllowedApiOperation,
   ConnectionChangeSchema,
   ConnectionRegistrationSchema,
-  expandPresetBundles,
   findProviderById,
-  matchApiPath,
   matchProviderByHosts,
   OAUTH_PRESETS,
   PageApiSchema,
@@ -313,7 +310,7 @@ describe("@flamingo/protocol", () => {
     expect(() => parseJsonc("{ /* unterminated", "bad.jsonc")).toThrow(/bad\.jsonc.*Unterminated/);
   });
 
-  it("validates optional starter metadata and aws_oidc bundled APIs in flamingo.jsonc manifests", () => {
+  it("validates optional starter metadata and explicit aws_oidc connection APIs in flamingo.jsonc manifests", () => {
     const manifest = DatabaseProjectManifestSchema.parse(
       parseJsonc(`{
         "schemaVersion": 1,
@@ -329,9 +326,14 @@ describe("@flamingo/protocol", () => {
         },
         "apis": {
           "aws": {
-            "preset": "aws",
-            "bundles": ["cloudwatch-metrics-read", "cost-explorer-read", "s3-read", "lambda-read", "ec2-read"],
-            "auth": { "type": "connection", "name": "aws", "kind": "aws_oidc" },
+            "hosts": [
+              "monitoring.us-east-1.amazonaws.com",
+              "ce.us-east-1.amazonaws.com",
+              "s3.us-east-1.amazonaws.com",
+              "lambda.us-east-1.amazonaws.com",
+              "ec2.us-east-1.amazonaws.com",
+            ],
+            "auth": { "type": "connection", "name": "aws" },
           },
         },
       }`),
@@ -378,23 +380,21 @@ describe("@flamingo/protocol", () => {
 
 describe("connection providers", () => {
   const curated = [
-    ["github", "api.github.com", "/user", "profile repos-read issues-prs graphql"],
-    ["google-workspace", "www.googleapis.com", "/oauth2/v3/userinfo",
-      "calendar-read calendar-write calendar-mcp gmail-read gmail-send drive-read drive-file docs-read docs-write sheets-read sheets-write"],
-    ["notion", "api.notion.com", "/v1/users/me", "pages-read pages-write databases"],
-    ["slack", "slack.com", "/api/auth.test", "channels-read messages-write users-read search"],
-    ["linear", "api.linear.app", "/graphql", "read write issues-create"],
-    ["stripe", "api.stripe.com", "/v1/account", "customers-read billing-read checkout-write"],
-    ["discord", "discord.com", "/api/v10/users/@me", "identity guilds channels-bot"],
-    ["jira", "api.atlassian.com", "/me", "jira-read jira-write"],
-    ["figma", "api.figma.com", "/v1/me", "files-read comments-write"],
-    ["openai", "api.openai.com", "/v1/models", "responses-chat embeddings models-read"],
-    ["anthropic", "api.anthropic.com", "/v1/models", "messages models-read"],
-    ["cloudflare", "api.cloudflare.com", "/client/v4/user",
-      "accounts-zones-read dns-read dns-write workers-read workers-observability d1-read d1-query r2-read kv-read pages-read analytics-graphql"],
+    ["github", "api.github.com", "/user"],
+    ["google-workspace", "www.googleapis.com", "/oauth2/v3/userinfo"],
+    ["notion", "api.notion.com", "/v1/users/me"],
+    ["slack", "slack.com", "/api/auth.test"],
+    ["linear", "api.linear.app", "/graphql"],
+    ["stripe", "api.stripe.com", "/v1/account"],
+    ["discord", "discord.com", "/api/v10/users/@me"],
+    ["jira", "api.atlassian.com", "/me"],
+    ["figma", "api.figma.com", "/v1/me"],
+    ["openai", "api.openai.com", "/v1/models"],
+    ["anthropic", "api.anthropic.com", "/v1/models"],
+    ["cloudflare", "api.cloudflare.com", "/client/v4/user"],
   ] as const;
 
-  it.each(curated)("expands every %s bundle to a valid connection", (id, host, path, bundles) => {
+  it.each(curated)("validates %s preset metadata, probes, and registrations", (id, host, path) => {
     const provider = findProviderById(id)!;
     expect(matchProviderByHosts([host])).toBe(provider);
     expect(provider.probe?.url).toBe("https://" + host + path);
@@ -403,13 +403,12 @@ describe("connection providers", () => {
       expect(probeUrl.protocol).toBe("https:");
       expect(provider.hosts).toContain(probeUrl.hostname);
     }
-    expect(provider.bundles.map(b => b.id)).toEqual(bundles.split(" "));
-    for (const bundle of provider.bundles) {
-      const expanded = expandPresetBundles(id, [bundle.id]);
-      expect(PageApiSchema.parse(expanded)).toEqual(expanded);
-      expect(matchProviderByHosts(expanded.hosts)).toBe(provider);
-      expect(ProjectApiSpecSchema.parse({ preset: id, bundles: [bundle.id] })).toEqual(expanded);
-    }
+    const explicitApi = {
+      hosts: [host],
+      auth: { type: "connection" as const, name: id },
+    };
+    expect(PageApiSchema.parse(explicitApi)).toMatchObject({ hosts: [host], auth: { type: "connection", name: id, scopes: [], tools: [] } });
+    expect(ProjectApiSpecSchema.parse(explicitApi)).toMatchObject({ hosts: [host], auth: { type: "connection", name: id, scopes: [], tools: [] } });
     if (provider.oauth) {
       expect(provider.setup.oauth).toMatch(/^https:\/\//);
       const app = { kind: "oauth2", preset: id, hosts: provider.hosts, clientId: "app" };
@@ -421,7 +420,6 @@ describe("connection providers", () => {
       const { field, valuePrefix } = provider.service;
       const key = { kind: "header", preset: id, host, field, valuePrefix, defaultHeaders: provider.defaultHeaders };
       expect(ConnectionRegistrationSchema.parse(key)).toEqual(key);
-      expect(expandPresetBundles(id, [provider.bundles[0]!.id], { kind: "header" }).auth.scopes).toEqual([]);
     }
   });
 
@@ -448,10 +446,6 @@ describe("connection providers", () => {
     expect(OAUTH_PRESETS.google).toMatchObject({
       pkce: true, extraIdentityScopes: ["openid", "email"],
       authorizeParams: { access_type: "offline", prompt: "consent", include_granted_scopes: "true" },
-    });
-    expect(expandPresetBundles("google", ["calendar-mcp"], { connectionName: "agenda" })).toEqual({
-      hosts: ["calendarmcp.googleapis.com"], paths: ["/mcp/v1"], methods: ["POST"],
-      auth: { type: "connection", name: "agenda", scopes: ["https://www.googleapis.com/auth/calendar.events.readonly"], tools: ["list_events"] },
     });
   });
 
@@ -494,22 +488,6 @@ describe("connection providers", () => {
     });
   });
 
-  it("deduplicates permissions and rejects unknown bundles or ambiguous overrides", () => {
-    const request = expandPresetBundles("linear", ["read", "write", "read"]);
-    expect(request.paths).toEqual(["/graphql"]);
-    expect(request.methods).toEqual(["POST"]);
-    expect(request.auth.scopes).toEqual(["read", "write"]);
-    expect(expandPresetBundles("google", ["docs-read", "gmail-read"]).hosts).toEqual(["docs.googleapis.com", "gmail.googleapis.com"]);
-    expect(() => expandPresetBundles("unknown", ["read"])).toThrow(FlamingoError);
-    expect(() => expandPresetBundles("google", ["calendar-mcp", "gmail-send"])).toThrow(FlamingoError);
-    for (const bundles of [[], ["unknown"]]) {
-      expect(ProjectApiSpecSchema.safeParse({ preset: "github", bundles }).success).toBe(false);
-    }
-    const spec = { preset: "github", bundles: ["profile"], auth: { type: "connection", name: "work", kind: "header" } };
-    expect(ProjectApiSpecSchema.parse(spec).auth).toEqual({ type: "connection", name: "work", scopes: [], tools: [] });
-    expect(ProjectApiSpecSchema.safeParse({ ...spec, hosts: ["other.example.org"] }).success).toBe(false);
-  });
-
   it("normalizes primary hosts and rejects unsafe header defaults and mismatched endpoints", () => {
     const key = { kind: "header", field: "X-Key", host: "one.example.org" };
     expect(ConnectionRegistrationSchema.parse({ ...key, hosts: ["two.example.org", key.host] }).hosts)
@@ -538,7 +516,7 @@ describe("connection providers", () => {
     expect(ConnectionChangeSchema.safeParse({ action: "discover", issuer: "https://auth.example.org", name: "x" }).success).toBe(false);
   });
 
-  it("configures Cloudflare dual-mode auth, serviceProbe, and least-privilege ops bundles", () => {
+  it("configures Cloudflare dual-mode auth and serviceProbe", () => {
     const cf = findProviderById("cloudflare")!;
     expect(cf.category).toBe("developer");
     expect(cf.hosts).toEqual(["api.cloudflare.com"]);
@@ -552,21 +530,6 @@ describe("connection providers", () => {
       extraIdentityScopes: ["user:read", "offline_access"],
       identity: { source: "probe", subjectPath: "result.id", labelPath: "result.email" },
     });
-
-    const workers = expandPresetBundles("cloudflare", ["workers-read"], { kind: "header" });
-    expect(workers.auth.scopes).toEqual([]);
-    expect(workers.paths.some((p) => matchApiPath(p, "/client/v4/accounts/acc_1/workers/workers"))).toBe(true);
-    expect(workers.paths.some((p) => matchApiPath(p, "/client/v4/accounts/acc_1/workers/workers/my-worker"))).toBe(true);
-    expect(workers.paths.some((p) => matchApiPath(p, "/client/v4/accounts/acc_1/d1/database"))).toBe(false);
-
-    const accountsZones = expandPresetBundles("cloudflare", ["accounts-zones-read"]);
-    expect(accountsZones.paths.some((p) => matchApiPath(p, "/client/v4/accounts"))).toBe(true);
-    expect(accountsZones.paths.some((p) => matchApiPath(p, "/client/v4/zones"))).toBe(true);
-    expect(accountsZones.paths.some((p) => matchApiPath(p, "/client/v4/accounts/acc_1/r2/buckets"))).toBe(false);
-
-    const d1Query = expandPresetBundles("cloudflare", ["d1-query"]);
-    expect(d1Query.methods).toEqual(["POST"]);
-    expect(d1Query.paths.some((p) => matchApiPath(p, "/client/v4/accounts/acc_1/d1/database/db_1/query"))).toBe(true);
   });
 
   it("validates open-standards bearer, basic, multi-header, client_credentials OAuth, and host-pinned probePath", () => {
@@ -649,174 +612,11 @@ describe("connection providers", () => {
     }
   });
 
-  it("validates keyless aws_oidc connections, derives AWS hosts, and expands AWS catalog bundles", () => {
+  it("validates keyless aws_oidc connections and derives AWS hosts", () => {
     const aws = findProviderById("aws")!;
     expect(aws.category).toBe("developer");
     expect(aws.awsOidc).toMatchObject({ defaultRegion: "us-east-1", defaultAudience: "sts.amazonaws.com" });
     expect(aws.setup.awsOidc).toMatch(/^https:\/\//);
-
-    for (const bundle of aws.bundles) {
-      const expanded = expandPresetBundles("aws", [bundle.id]);
-      expect(PageApiSchema.parse(expanded)).toEqual(expanded);
-      expect(expanded.auth).toMatchObject({ type: "connection", name: "aws", scopes: [], tools: [] });
-      if (bundle.allowedOperations) {
-        expect(expanded.auth.allowedOperations).toHaveLength(1);
-        expect(expanded.auth.allowedOperations![0]).toEqual({
-          hosts: expanded.hosts,
-          ...bundle.allowedOperations,
-        });
-      } else {
-        expect(expanded.auth.allowedOperations).toBeUndefined();
-      }
-      expect(matchProviderByHosts(expanded.hosts)).toBe(aws);
-      expect(ProjectApiSpecSchema.parse({ preset: "aws", bundles: [bundle.id] })).toEqual(expanded);
-    }
-
-    const regional = expandPresetBundles("aws", ["s3-read", "cost-explorer-read", "lambda-read"], {
-      connectionName: "aws-prod",
-      region: "eu-west-1",
-    });
-    expect(regional.hosts).toEqual([
-      "s3.eu-west-1.amazonaws.com",
-      "ce.us-east-1.amazonaws.com",
-      "lambda.eu-west-1.amazonaws.com",
-    ]);
-    expect(regional.auth).toMatchObject({ type: "connection", name: "aws-prod", scopes: [], tools: [] });
-    expect(regional.auth.allowedOperations).toEqual([
-      expect.objectContaining({
-        hosts: ["ce.us-east-1.amazonaws.com"],
-        header: "X-Amz-Target",
-        values: expect.arrayContaining(["AWSInsightsIndexService.GetCostAndUsage"]),
-      }),
-    ]);
-    // S3 host is not restricted by Cost Explorer's rule, while CE enforces read-only targets
-    expect(
-      checkAllowedApiOperation(regional.auth.allowedOperations, {
-        host: "s3.eu-west-1.amazonaws.com",
-        headers: new Headers(),
-        searchParams: new URLSearchParams(),
-      }),
-    ).toEqual({ allowed: true });
-    expect(
-      checkAllowedApiOperation(regional.auth.allowedOperations, {
-        host: "ce.us-east-1.amazonaws.com",
-        headers: new Headers({ "X-Amz-Target": "AWSInsightsIndexService.GetCostAndUsage" }),
-        searchParams: new URLSearchParams(),
-      }),
-    ).toEqual({ allowed: true });
-    expect(
-      checkAllowedApiOperation(regional.auth.allowedOperations, {
-        host: "ce.us-east-1.amazonaws.com",
-        headers: new Headers({ "X-Amz-Target": "AWSInsightsIndexService.DeleteAnomalyMonitor" }),
-        searchParams: new URLSearchParams(),
-      }).allowed,
-    ).toBe(false);
-
-    // Every AWS POST / -read bundle enforces read-only operations and blocks mutating ops
-    const dynamo = expandPresetBundles("aws", ["dynamodb-read"]);
-    expect(
-      checkAllowedApiOperation(dynamo.auth.allowedOperations, {
-        host: "dynamodb.us-east-1.amazonaws.com",
-        headers: new Headers({ "X-Amz-Target": "DynamoDB_20120810.GetItem" }),
-        searchParams: new URLSearchParams(),
-      }),
-    ).toEqual({ allowed: true });
-    for (const forbidden of ["DynamoDB_20120810.DeleteTable", "DynamoDB_20120810.PutItem", ""]) {
-      expect(
-        checkAllowedApiOperation(dynamo.auth.allowedOperations, {
-          host: "dynamodb.us-east-1.amazonaws.com",
-          headers: forbidden ? new Headers({ "X-Amz-Target": forbidden }) : new Headers(),
-          searchParams: new URLSearchParams(),
-        }).allowed,
-      ).toBe(false);
-    }
-
-    const ec2 = expandPresetBundles("aws", ["ec2-read"]);
-    expect(
-      checkAllowedApiOperation(ec2.auth.allowedOperations, {
-        host: "ec2.us-east-1.amazonaws.com",
-        headers: new Headers({ "Content-Type": "application/x-www-form-urlencoded" }),
-        searchParams: new URLSearchParams(),
-        bodyText: "Action=DescribeInstances&Version=2016-11-15",
-      }),
-    ).toEqual({ allowed: true });
-    expect(
-      checkAllowedApiOperation(ec2.auth.allowedOperations, {
-        host: "ec2.us-east-1.amazonaws.com",
-        headers: new Headers({ "Content-Type": "application/x-www-form-urlencoded" }),
-        searchParams: new URLSearchParams(),
-        bodyText: "Action=TerminateInstances&InstanceId.1=i-123",
-      }).allowed,
-    ).toBe(false);
-    // Reject duplicate Action parameter smuggling and protocol-switching headers
-    expect(
-      checkAllowedApiOperation(ec2.auth.allowedOperations, {
-        host: "ec2.us-east-1.amazonaws.com",
-        headers: new Headers({ "Content-Type": "application/x-www-form-urlencoded" }),
-        searchParams: new URLSearchParams("Action=TerminateInstances"),
-        bodyText: "Action=DescribeInstances",
-      }).allowed,
-    ).toBe(false);
-    expect(
-      checkAllowedApiOperation(ec2.auth.allowedOperations, {
-        host: "ec2.us-east-1.amazonaws.com",
-        headers: new Headers({ "X-Amz-Target": "DescribeInstances" }),
-        searchParams: new URLSearchParams(),
-        bodyText: "Action=DescribeInstances",
-      }).allowed,
-    ).toBe(false);
-
-    const ecs = expandPresetBundles("aws", ["ecs-read"]);
-    expect(
-      checkAllowedApiOperation(ecs.auth.allowedOperations, {
-        host: "ecs.us-east-1.amazonaws.com",
-        headers: new Headers({ "X-Amz-Target": "AmazonEC2ContainerServiceV20141113.ListClusters" }),
-        searchParams: new URLSearchParams(),
-      }),
-    ).toEqual({ allowed: true });
-    expect(
-      checkAllowedApiOperation(ecs.auth.allowedOperations, {
-        host: "ecs.us-east-1.amazonaws.com",
-        headers: new Headers({ "X-Amz-Target": "AmazonEC2ContainerServiceV20141113.DeleteCluster" }),
-        searchParams: new URLSearchParams(),
-      }).allowed,
-    ).toBe(false);
-
-    const cwLogs = expandPresetBundles("aws", ["cloudwatch-logs-read"]);
-    expect(
-      checkAllowedApiOperation(cwLogs.auth.allowedOperations, {
-        host: "logs.us-east-1.amazonaws.com",
-        headers: new Headers({ "X-Amz-Target": "Logs_20140328.DescribeLogGroups" }),
-        searchParams: new URLSearchParams(),
-      }),
-    ).toEqual({ allowed: true });
-    expect(
-      checkAllowedApiOperation(cwLogs.auth.allowedOperations, {
-        host: "logs.us-east-1.amazonaws.com",
-        headers: new Headers({ "X-Amz-Target": "Logs_20140328.DeleteLogGroup" }),
-        searchParams: new URLSearchParams(),
-      }).allowed,
-    ).toBe(false);
-
-    const cwMetrics = expandPresetBundles("aws", ["cloudwatch-metrics-read"]);
-    expect(
-      checkAllowedApiOperation(cwMetrics.auth.allowedOperations, {
-        host: "monitoring.us-east-1.amazonaws.com",
-        headers: new Headers({ "Content-Type": "application/x-www-form-urlencoded" }),
-        searchParams: new URLSearchParams(),
-        bodyText: "Action=GetMetricData&Version=2010-08-01",
-      }),
-    ).toEqual({ allowed: true });
-    expect(
-      checkAllowedApiOperation(cwMetrics.auth.allowedOperations, {
-        host: "monitoring.us-east-1.amazonaws.com",
-        headers: new Headers({ "Content-Type": "application/x-www-form-urlencoded" }),
-        searchParams: new URLSearchParams(),
-        bodyText: "Action=DeleteAlarms&Version=2010-08-01",
-      }).allowed,
-    ).toBe(false);
-    expect(() => expandPresetBundles("aws", ["s3-read"], { kind: "oauth2" })).toThrow(FlamingoError);
-    expect(() => expandPresetBundles("aws", ["cost-explorer-read"], { region: "us-gov-west-1" })).toThrow(FlamingoError);
 
     // Derive hosts automatically with default audience & durationSeconds
     const parsed = ConnectionRegistrationSchema.parse({
@@ -883,122 +683,4 @@ describe("connection providers", () => {
     expect(ConnectionChangeSchema.safeParse({ action: "create", name: "aws-prod", registration: validAwsReg }).success).toBe(true);
     expect(ConnectionChangeSchema.safeParse({ action: "create", name: "aws-prod", registration: validAwsReg, secret: "AKIA_STATIC" }).success).toBe(false);
   });
-});
-
-describe("API path permissions", () => {
-  it("matches literal paths exactly and terminal wildcards at a segment boundary", () => {
-    expect(matchApiPath("/v1/pages", "/v1/pages")).toBe(true);
-    expect(matchApiPath("/v1/pages", "/v1/pages/1")).toBe(false);
-    expect(matchApiPath("/", "/other")).toBe(false);
-    for (const path of ["/v1/pages", "/v1/pages/", "/v1/pages/123", "/v1/pages/123/props"]) {
-      expect(matchApiPath("/v1/pages/*", path)).toBe(true);
-    }
-    expect(matchApiPath("/v1/pages/*", "/v1/pagesOther")).toBe(false);
-    expect(matchApiPath("/v1/pages*", "/v1/pages")).toBe(false);
-  });
-
-  it("uses exactly one segment per interior wildcard", () => {
-    const pattern = "/repos/*/*/issues";
-    expect(matchApiPath(pattern, "/repos/alice/demo/issues")).toBe(true);
-    expect(matchApiPath(pattern + "/*", "/repos/alice/demo/issues/12/comments")).toBe(true);
-    for (const path of ["/repos/demo/issues", "/repos/org/extra/demo/issues", "/repos/org/demo/issues/1"]) {
-      expect(matchApiPath(pattern, path)).toBe(false);
-    }
-  });
-
-  it.each(["..", ".", "a//b", "a\\b", "%2f", "%5C", "%2E%2e", "%252f", "%255c", "%252e", "a?b", "a#b", "a\nb"])(
-    "rejects unsafe segments in either operand (%s)", segment => {
-      const path = "/pages/" + segment + "/item";
-      expect(matchApiPath("/*", path)).toBe(false);
-      expect(matchApiPath(path, path)).toBe(false);
-    },
-  );
-});
-
-describe("DatabaseProjectManifestSchema APIs gatekeeperBinding & resourceTypes", () => {
-  it("accepts gatekeeperBinding and resourceTypes on inline explicit and bundled apis", () => {
-    const parsed = DatabaseProjectManifestSchema.parse({
-      schemaVersion: 1,
-      name: "ops-app",
-      apis: {
-        github: {
-          name: "GitHub",
-          hosts: ["api.github.com"],
-          paths: ["/repos/*/*"],
-          methods: ["GET"],
-          auth: { type: "connection", name: "github" },
-          gatekeeperBinding: "GITHUB",
-          resourceTypes: [
-            {
-              kind: "repo",
-              label: "Repository",
-              pluralLabel: "Repositories",
-              description: "Approved GitHub repository",
-              idPattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
-            },
-          ],
-        },
-        cloudflare: {
-          name: "Cloudflare",
-          preset: "cloudflare",
-          bundles: ["accounts-zones-read"],
-          auth: { type: "connection", name: "cloudflare", kind: "header" },
-          gatekeeperBinding: "CLOUDFLARE",
-          resourceTypes: [{ kind: "zone", label: "Zone" }],
-        },
-      },
-    });
-
-    expect(typeof parsed.apis).toBe("object");
-    if (typeof parsed.apis === "object" && parsed.apis !== null) {
-      expect(parsed.apis.github?.gatekeeperBinding).toBe("GITHUB");
-      expect(parsed.apis.github?.resourceTypes).toEqual([
-        {
-          kind: "repo",
-          label: "Repository",
-          pluralLabel: "Repositories",
-          description: "Approved GitHub repository",
-          idPattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
-        },
-      ]);
-      expect(parsed.apis.cloudflare?.gatekeeperBinding).toBe("CLOUDFLARE");
-      expect(parsed.apis.cloudflare?.resourceTypes).toEqual([{ kind: "zone", label: "Zone" }]);
-    }
-  });
-
-  it.each(["DB", "CALLER", "APIS", "github", "1BAD", "BAD-NAME", ""])(
-    "rejects invalid gatekeeperBinding '%s' on explicit, bundled, and PageApi schemas",
-    (badName) => {
-      const explicitRes = DatabaseProjectManifestSchema.safeParse({
-        schemaVersion: 1,
-        apis: {
-          github: {
-            hosts: ["api.github.com"],
-            auth: { type: "connection", name: "github" },
-            gatekeeperBinding: badName,
-          },
-        },
-      });
-      expect(explicitRes.success).toBe(false);
-
-      const bundledRes = DatabaseProjectManifestSchema.safeParse({
-        schemaVersion: 1,
-        apis: {
-          cloudflare: {
-            preset: "cloudflare",
-            bundles: ["accounts-zones-read"],
-            gatekeeperBinding: badName,
-          },
-        },
-      });
-      expect(bundledRes.success).toBe(false);
-
-      const pageApiRes = PageApiSchema.safeParse({
-        hosts: ["api.github.com"],
-        auth: { type: "connection", name: "github" },
-        gatekeeperBinding: badName,
-      });
-      expect(pageApiRes.success).toBe(false);
-    },
-  );
 });

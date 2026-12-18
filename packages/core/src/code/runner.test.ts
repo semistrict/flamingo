@@ -12,7 +12,6 @@ import {
 import { CodeRunner, MAX_CODE_FETCHES, type CodeDatabase, type CodeRunRecord, type StoredBinding } from "./runner.ts";
 import {
   codeCallerOf,
-  type ApiGrantSnapshot,
   type BindingHost,
   type CodeHost,
   type CodeLogs,
@@ -200,7 +199,6 @@ const CALLER: AuthContext = {
 function setup(
   bindings: Record<string, { description?: string }> = {},
   allowed?: string[],
-  options?: { apiGrants?: (auth: AuthContext, apiId: string) => Promise<ApiGrantSnapshot> },
 ) {
   const runtime = new FakeRuntime();
   const db = new FakeDatabase();
@@ -240,7 +238,6 @@ function setup(
       fetched.push({ bindingId: auth.bindingId ?? null, url: request.url });
       return new Response("pong");
     },
-    ...(options?.apiGrants ? { apiGrants: options.apiGrants } : {}),
     record: async (auth, run) => {
       records.push({ auth, run });
     },
@@ -729,90 +726,5 @@ describe("CodeRunner", () => {
     db.readable = (path) => !path.startsWith("flamingo:bindings/");
     expect(await runner.describe({ ...CALLER, bindingId: "BILLING" }, "BILLING")).not.toHaveProperty("source");
     expect(await failure(runner.describe(CALLER, "NOPE"))).toMatchObject({ code: "NOT_FOUND" });
-  });
-
-  it("forwards binding apiGrants with the binding's auth (matching fetch), validates apiId, and enforces the closed-session guard", async () => {
-    const calls: Array<{ uid: string | null; bindingId: string | null | undefined; scopes: string[]; apiId: string }> = [];
-    const sampleSnapshot: ApiGrantSnapshot = {
-      state: "ready",
-      resources: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
-      orgResources: [
-        { kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" },
-        { kind: "lambda_fn", id: "fn-search", label: "Search Indexer" },
-      ],
-    };
-    const { runner, runtime } = setup({ GATEKEEPER: {} }, undefined, {
-      apiGrants: async (auth, apiId) => {
-        calls.push({ uid: auth.uid, bindingId: auth.bindingId, scopes: auth.scopes, apiId });
-        return sampleSnapshot;
-      },
-    });
-    let leakedHost: BindingHost | null = null;
-    runtime.classes.set(
-      "GATEKEEPER",
-      class {
-        readonly #host: BindingHost;
-        constructor() {
-          this.#host = runtime.bindingHosts.at(-1)!;
-          leakedHost = this.#host;
-        }
-        async check(apiId: unknown) {
-          return this.#host.apiGrants!(apiId as string);
-        }
-      },
-    );
-    let codeHost!: CodeHost;
-    const realExecute = runtime.execute.bind(runtime);
-    runtime.execute = async (module, host) => {
-      codeHost = host;
-      return realExecute(module, host);
-    };
-    runtime.code.set("grants", async (env) => ({
-      hasCodeApiGrants: "apiGrants" in codeHost,
-      grants: await env.GATEKEEPER.check("  aws_ops  "),
-    }));
-
-    // Even with a forged bindingId on the incoming auth, apiGrants receives the running binding's real bindingId (matching fetch).
-    await expect(runner.execute({ ...CALLER, bindingId: "FORGED" }, "grants")).resolves.toMatchObject({
-      result: {
-        hasCodeApiGrants: false,
-        grants: sampleSnapshot,
-      },
-    });
-    expect(calls).toEqual([{ uid: "usr_1", bindingId: "GATEKEEPER", scopes: ["data:read", "data:write"], apiId: "aws_ops" }]);
-
-    // Closed-session guard: calling apiGrants after the run ended fails cleanly.
-    expect(await failure(leakedHost!.apiGrants!("aws_ops"))).toMatchObject({
-      code: "INVALID_QUERY",
-      message: expect.stringContaining("already finished"),
-    });
-
-    // Invalid apiId (empty, whitespace-only, non-string) fails with INVALID_QUERY.
-    for (const badId of ["", "   ", null, 42]) {
-      runtime.code.set("bad", async (env) => env.GATEKEEPER.check(badId));
-      expect(await failure(runner.execute(CALLER, "bad"))).toMatchObject({
-        code: "INVALID_QUERY",
-        message: expect.stringContaining("non-empty API id"),
-      });
-    }
-
-    // When CodeEnvironment.apiGrants is omitted, BindingHost.apiGrants resolves to a not_connection snapshot.
-    const withoutProvider = setup({ EMPTY: {} });
-    withoutProvider.runtime.classes.set(
-      "EMPTY",
-      class {
-        readonly #host: BindingHost;
-        constructor() {
-          this.#host = withoutProvider.runtime.bindingHosts.at(-1)!;
-        }
-        async grants() {
-          return this.#host.apiGrants!("ops");
-        }
-      },
-    );
-    withoutProvider.runtime.code.set("empty", async (env) => env.EMPTY.grants());
-    await expect(withoutProvider.runner.execute(CALLER, "empty")).resolves.toMatchObject({
-      result: { state: "not_connection", resources: [], orgResources: [] },
-    });
   });
 });

@@ -90,8 +90,6 @@ function redactApiSecretsForDisk(api: LiveApiRecord): Record<string, unknown> {
   } else {
     out.auth = auth;
   }
-  if (api.gatekeeperBinding !== undefined) out.gatekeeperBinding = api.gatekeeperBinding;
-  if (api.resourceTypes !== undefined) out.resourceTypes = api.resourceTypes;
   return out;
 }
 

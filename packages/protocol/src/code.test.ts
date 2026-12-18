@@ -22,28 +22,25 @@ describe("stored bindings", () => {
     expect(refusal(() => parseBindingDefinition("GREETER", { ...binding, source: "x".repeat(256 * 1024 + 1) })).message).toContain("256 KiB");
   });
 
-  it("names bindings like env entries (upper snake case), never DB, CALLER or APIS", () => {
-    for (const name of ["BILLING", "ISSUE_QUEUE", "STOCK_2", "X"]) expect(BindingNameSchema.safeParse(name).success).toBe(true);
-    for (const name of ["Billing", "votes", "DB", "CALLER", "APIS", "_X", "2FAST", "MY-BINDING", "A.B", ""]) {
+  it("names bindings like env entries (upper snake case), never DB or CALLER", () => {
+    for (const name of ["BILLING", "ISSUE_QUEUE", "STOCK_2", "APIS", "X"]) expect(BindingNameSchema.safeParse(name).success).toBe(true);
+    for (const name of ["Billing", "votes", "DB", "CALLER", "_X", "2FAST", "MY-BINDING", "A.B", ""]) {
       expect(BindingNameSchema.safeParse(name).success).toBe(false);
     }
     expect(refusal(() => parseBindingDefinition("Tracker", { description: "x", source: "y" })).message).toContain("upper snake case");
     expect(refusal(() => parseBindingDefinition("DB", { description: "x", source: "y" })).message).toContain("reserved");
-    expect(refusal(() => parseBindingDefinition("APIS", { description: "x", source: "y" })).message).toContain("reserved");
+    expect(refusal(() => parseBindingDefinition("CALLER", { description: "x", source: "y" })).message).toContain("reserved");
   });
 
-  it("declares readonly APIS: FlamingoApis on BindingEnv only (never on CodeEnv)", () => {
+  it("declares DB and CALLER on CodeEnv and BindingEnv without APIS", () => {
     const codeEnvMatch = /interface CodeEnv \{([\s\S]*?)\n\}/.exec(ENV_TYPES);
     const bindingEnvMatch = /interface BindingEnv \{([\s\S]*?)\n\}/.exec(ENV_TYPES);
     expect(codeEnvMatch).not.toBeNull();
     expect(bindingEnvMatch).not.toBeNull();
     expect(codeEnvMatch![1]).not.toContain("APIS");
-    expect(bindingEnvMatch![1]).toContain("readonly APIS: FlamingoApis;");
-    expect(ENV_TYPES).toContain("interface FlamingoGrantedResource");
-    expect(ENV_TYPES).toContain("type FlamingoApiGrantState");
-    expect(ENV_TYPES).toContain("interface FlamingoApiGrantsOptions");
-    expect(ENV_TYPES).toContain("interface FlamingoApiCapability");
-    expect(ENV_TYPES).toContain("interface FlamingoApis");
+    expect(bindingEnvMatch![1]).not.toContain("APIS");
+    expect(ENV_TYPES).not.toContain("FlamingoApis");
+    expect(ENV_TYPES).not.toContain("FlamingoGrantedResource");
   });
 
   it("reserves flamingo:bindings", () => {

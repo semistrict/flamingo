@@ -5,9 +5,7 @@ import {
   type OAuthProviderId,
   type ProviderId,
   type ProviderOAuth,
-  type ProviderResourceOption,
 } from "./provider-catalog.ts";
-import { BindingNameSchema } from "./code.ts";
 import { SecretValueSchema } from "./secrets.ts";
 
 /**
@@ -97,7 +95,7 @@ export function awsOidcDerivedHosts(region: string, services: readonly AwsOidcSe
   return hosts;
 }
 
-export function isValidAwsS3Bucket(name: string): boolean {
+function isS3BucketHostLabel(name: string): boolean {
   return (
     AWS_S3_BUCKET_RE.test(name) &&
     !name.includes("..") &&
@@ -132,7 +130,7 @@ export function isAllowedAwsOidcHost(
       for (const base of bases) {
         if (normalized === base) return true;
         const dotBase = `.${base}`;
-        if (normalized.endsWith(dotBase) && isValidAwsS3Bucket(normalized.slice(0, -dotBase.length))) {
+        if (normalized.endsWith(dotBase) && isS3BucketHostLabel(normalized.slice(0, -dotBase.length))) {
           return true;
         }
       }
@@ -154,7 +152,7 @@ export function isAwsServiceEndpointHost(host: string): boolean {
   if (!HOST_RE.test(normalized)) return false;
   if (normalized === "s3.amazonaws.com" || normalized === "sts.amazonaws.com") return true;
   if (normalized.endsWith(".s3.amazonaws.com")) {
-    return isValidAwsS3Bucket(normalized.slice(0, -".s3.amazonaws.com".length));
+    return isS3BucketHostLabel(normalized.slice(0, -".s3.amazonaws.com".length));
   }
   const suffix = normalized.endsWith(".amazonaws.com.cn")
     ? "amazonaws.com.cn"
@@ -545,142 +543,12 @@ export const ConnectionChangeSchema = z.object({
 });
 export type ConnectionChange = z.infer<typeof ConnectionChangeSchema>;
 
-export const AllowedOperationRuleSchema = z.object({
-  /** Optional hostnames this rule applies to; when omitted, applies to all hosts in the API. */
-  hosts: z.array(hostname).min(1).max(16).optional(),
-  /** Request header carrying the RPC operation name (e.g. `X-Amz-Target`). */
-  header: z.string().regex(HEADER_NAME_RE).optional(),
-  /** Form-encoded body parameter carrying the RPC operation name (e.g. `Action`). */
-  bodyFormParam: z.string().regex(/^[a-zA-Z0-9_.-]{1,64}$/).optional(),
-  /** Exact operation names allowed when matched by `header` or `bodyFormParam`. */
-  values: z.array(z.string().regex(/^[a-zA-Z0-9_.:-]{1,128}$/)).min(1).max(128),
-}).strict().refine(
-  (rule) => Boolean(rule.header || rule.bodyFormParam),
-  "Specify at least one of header or bodyFormParam.",
-);
-export type AllowedOperationRule = z.infer<typeof AllowedOperationRuleSchema>;
-
-function collectCaseInsensitiveParams(params: URLSearchParams, name: string): string[] {
-  const targetLower = name.toLowerCase();
-  const values: string[] = [];
-  for (const [key, value] of params.entries()) {
-    if (key.toLowerCase() === targetLower) values.push(value);
-  }
-  return values;
-}
-
-/**
- * Enforce RPC operation allowlists (such as AWS `X-Amz-Target` JSON RPC headers or Query RPC
- * `Action=` parameters) on an outgoing proxied request.
- */
-export function checkAllowedApiOperation(
-  rules: readonly AllowedOperationRule[] | undefined,
-  req: {
-    host: string;
-    headers: Headers;
-    searchParams: URLSearchParams;
-    bodyText?: string;
-  },
-): { allowed: true } | { allowed: false; reason: string } {
-  if (!rules || rules.length === 0) return { allowed: true };
-  const hostLower = req.host.toLowerCase();
-  const matching = rules.filter(
-    (rule) => !rule.hosts || rule.hosts.some((h) => h.toLowerCase() === hostLower),
-  );
-  if (matching.length === 0) return { allowed: true };
-
-  let lastReason = "This operation is outside the approved API grant.";
-  for (const rule of matching) {
-    const headerVal = rule.header ? req.headers.get(rule.header)?.trim() ?? "" : "";
-    const hasHeader = Boolean(rule.header && headerVal);
-
-    let paramValues: string[] = [];
-    let bodyContentTypeError: string | null = null;
-    if (rule.bodyFormParam) {
-      const queryValues = collectCaseInsensitiveParams(req.searchParams, rule.bodyFormParam);
-      let bodyValues: string[] = [];
-      if (req.bodyText) {
-        const contentType = req.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-        if (contentType && contentType !== "application/x-www-form-urlencoded") {
-          bodyContentTypeError = `Expected application/x-www-form-urlencoded body for '${rule.bodyFormParam}' operation.`;
-        } else {
-          bodyValues = collectCaseInsensitiveParams(new URLSearchParams(req.bodyText), rule.bodyFormParam);
-        }
-      }
-      paramValues = [...queryValues, ...bodyValues];
-    }
-    const hasParam = Boolean(rule.bodyFormParam && paramValues.length > 0);
-
-    if (rule.header && rule.bodyFormParam) {
-      if (hasHeader && hasParam) {
-        lastReason = `Ambiguous request: specify only one of '${rule.header}' or '${rule.bodyFormParam}'.`;
-        continue;
-      }
-      if (hasHeader) {
-        if (rule.values.includes(headerVal)) return { allowed: true };
-        lastReason = `Operation '${headerVal}' is not allowed by this API grant.`;
-        continue;
-      }
-      if (bodyContentTypeError) {
-        lastReason = bodyContentTypeError;
-        continue;
-      }
-      if (paramValues.length > 1) {
-        lastReason = `Multiple '${rule.bodyFormParam}' parameters are not allowed.`;
-        continue;
-      }
-      if (paramValues.length === 1) {
-        if (rule.values.includes(paramValues[0]!)) return { allowed: true };
-        lastReason = `Operation '${paramValues[0]}' is not allowed by this API grant.`;
-        continue;
-      }
-      lastReason = `Missing required '${rule.header}' header or '${rule.bodyFormParam}' parameter.`;
-      continue;
-    }
-
-    if (rule.header) {
-      if (!hasHeader) {
-        lastReason = `Missing required '${rule.header}' header.`;
-        continue;
-      }
-      if (rule.values.includes(headerVal)) return { allowed: true };
-      lastReason = `Operation '${headerVal}' is not allowed by this API grant.`;
-      continue;
-    }
-
-    if (rule.bodyFormParam) {
-      // Prevent protocol-switching from Query RPC to JSON RPC on Action-restricted endpoints.
-      if (req.headers.has("x-amz-target")) {
-        lastReason = `Unexpected 'X-Amz-Target' header on a '${rule.bodyFormParam}' operation grant.`;
-        continue;
-      }
-      if (bodyContentTypeError) {
-        lastReason = bodyContentTypeError;
-        continue;
-      }
-      if (paramValues.length === 0) {
-        lastReason = `Missing required '${rule.bodyFormParam}' parameter.`;
-        continue;
-      }
-      if (paramValues.length > 1) {
-        lastReason = `Multiple '${rule.bodyFormParam}' parameters are not allowed.`;
-        continue;
-      }
-      if (rule.values.includes(paramValues[0]!)) return { allowed: true };
-      lastReason = `Operation '${paramValues[0]}' is not allowed by this API grant.`;
-    }
-  }
-  return { allowed: false, reason: lastReason };
-}
-
 export const ConnectionAuthSchema = z.object({
   type: z.literal("connection"),
   name: ConnectionNameSchema,
   scopes: z.array(z.string().regex(/^[^\s,]+$/).max(256)).max(32).default([]),
   /** Restrict a JSON-RPC endpoint to individual MCP tools. */
   tools: z.array(z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/)).max(32).default([]),
-  /** Optional RPC operation allowlists (e.g. AWS X-Amz-Target or Action= read-only operations). */
-  allowedOperations: z.array(AllowedOperationRuleSchema).min(1).max(32).optional(),
 }).strict();
 
 export const PageApiAuthSchema = z.discriminatedUnion("type", [
@@ -726,132 +594,6 @@ export const PageApiAuthSchema = z.discriminatedUnion("type", [
 export type PageApiAuth = z.infer<typeof PageApiAuthSchema>;
 export type PageApiOAuth = Extract<PageApiAuth, { type: "oauth2" }>;
 
-const MAX_CUSTOM_RESOURCE_ID_PATTERN_LENGTH = 128;
-
-function parseRegexQuantifier(pattern: string, index: number): { end: number; repeating: boolean } | null {
-  const ch = pattern[index];
-  if (ch === "*" || ch === "+") {
-    const end = pattern[index + 1] === "?" ? index + 2 : index + 1;
-    return { end, repeating: true };
-  }
-  if (ch === "?") {
-    const end = pattern[index + 1] === "?" ? index + 2 : index + 1;
-    return { end, repeating: false };
-  }
-  if (ch === "{") {
-    const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(index));
-    if (!match) return null;
-    const min = Number(match[1]);
-    const hasComma = match[0].includes(",");
-    const max = hasComma ? (match[2] ? Number(match[2]) : Infinity) : min;
-    const after = index + match[0].length;
-    const end = pattern[after] === "?" ? after + 1 : after;
-    return { end, repeating: max > 1 };
-  }
-  return null;
-}
-
-/**
- * Reject invalid regexes, backreferences, and catastrophic-backtracking patterns (nested
- * quantifiers, repeated quantified groups, and quantified alternations) on user-supplied
- * custom resource `idPattern` values.
- */
-export function isSafeCustomResourceIdPattern(pattern: string): boolean {
-  if (pattern.length > MAX_CUSTOM_RESOURCE_ID_PATTERN_LENGTH) return false;
-  try {
-    new RegExp(pattern);
-  } catch {
-    return false;
-  }
-
-  let inCharClass = false;
-  const groupStack: Array<{ hasQuantifier: boolean; hasAlternation: boolean }> = [];
-
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i]!;
-    if (ch === "\\") {
-      const next = pattern[i + 1];
-      if (!inCharClass && next !== undefined && ((next >= "1" && next <= "9") || next === "k")) {
-        return false;
-      }
-      i++;
-      continue;
-    }
-    if (inCharClass) {
-      if (ch === "]") inCharClass = false;
-      continue;
-    }
-    if (ch === "[") {
-      inCharClass = true;
-      continue;
-    }
-    if (ch === "(") {
-      groupStack.push({ hasQuantifier: false, hasAlternation: false });
-      if (pattern[i + 1] === "?") {
-        i++;
-        if (pattern[i + 1] === "<") {
-          i++;
-          if (pattern[i + 1] === "=" || pattern[i + 1] === "!") {
-            i++;
-          } else {
-            const close = pattern.indexOf(">", i + 1);
-            if (close !== -1) i = close;
-          }
-        }
-      }
-      continue;
-    }
-    if (ch === "|") {
-      const top = groupStack.at(-1);
-      if (top) top.hasAlternation = true;
-      continue;
-    }
-    if (ch === ")") {
-      const closed = groupStack.pop();
-      const quant = parseRegexQuantifier(pattern, i + 1);
-      if (closed && quant) {
-        if (quant.repeating && (closed.hasQuantifier || closed.hasAlternation)) {
-          return false;
-        }
-        i = quant.end - 1;
-        if (parseRegexQuantifier(pattern, i + 1)) return false;
-      }
-      const parent = groupStack.at(-1);
-      if (parent && (closed?.hasQuantifier || quant)) {
-        parent.hasQuantifier = true;
-      }
-      continue;
-    }
-    const quant = parseRegexQuantifier(pattern, i);
-    if (quant) {
-      const top = groupStack.at(-1);
-      if (top) top.hasQuantifier = true;
-      i = quant.end - 1;
-      if (parseRegexQuantifier(pattern, i + 1)) return false;
-    }
-  }
-  return true;
-}
-
-export const CustomResourceTypeSchema = z
-  .object({
-    kind: z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/),
-    label: z.string().min(1).max(64),
-    pluralLabel: z.string().min(1).max(64).optional(),
-    description: z.string().max(240).optional(),
-    /** Optional regex to validate selected resource IDs before storing. */
-    idPattern: z
-      .string()
-      .max(MAX_CUSTOM_RESOURCE_ID_PATTERN_LENGTH)
-      .refine(
-        isSafeCustomResourceIdPattern,
-        "Must be a valid regular expression without nested quantifiers, quantified alternations, or backreferences.",
-      )
-      .optional(),
-  })
-  .strict();
-export type CustomResourceType = z.infer<typeof CustomResourceTypeSchema>;
-
 export const PageApiSchema = z
   .object({
     name: z.string().min(1).max(120).optional(),
@@ -865,10 +607,6 @@ export const PageApiSchema = z
     paths: z.array(z.string().startsWith("/").max(512)).min(1).max(64).default(["/"]),
     methods: z.array(z.enum(PAGE_API_METHODS)).min(1).default([...PAGE_API_METHODS]),
     auth: PageApiAuthSchema,
-    /** Optional stored binding (`flamingo:bindings`) implementing `listResources(kind)` for custom resource discovery. */
-    gatekeeperBinding: BindingNameSchema.optional(),
-    /** Optional custom selectable resource kinds advertised by this API / Gatekeeper binding. */
-    resourceTypes: z.array(CustomResourceTypeSchema).max(16).optional(),
   })
   .strict();
 export type PageApi = z.infer<typeof PageApiSchema>;
@@ -929,26 +667,8 @@ export function resolveOAuthConfig(
   };
 }
 
-export const GrantedResourceSchema = z.object({
-  kind: z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/),
-  id: z.string().min(1).max(256),
-  label: z.string().min(1).max(256),
-  subtitle: z.string().max(256).optional(),
-  meta: z.record(z.string(), z.string().max(256)).optional(),
-});
-export type GrantedResource = z.infer<typeof GrantedResourceSchema>;
-
-export const ApiResourceRequestSchema = z.object({
-  kind: z.string().min(1).max(64),
-  multiple: z.boolean().optional(),
-  label: z.string().max(80).optional(),
-  required: z.boolean().optional(),
-});
-export type ApiResourceRequest = z.infer<typeof ApiResourceRequestSchema>;
-
 export const ApiAccessRequestOptionsSchema = z.object({
   reason: z.string().max(240).optional(),
-  resource: ApiResourceRequestSchema.optional(),
 });
 export type ApiAccessRequestOptions = z.infer<typeof ApiAccessRequestOptionsSchema>;
 
@@ -957,7 +677,6 @@ export const PAGE_API_GRANT_STATES = [
   "needs_setup",
   "needs_grant",
   "needs_connect",
-  "needs_resource",
 ] as const;
 export type PageApiGrantState = (typeof PAGE_API_GRANT_STATES)[number];
 export const PageApiGrantStateSchema = z.enum(PAGE_API_GRANT_STATES);
@@ -965,32 +684,9 @@ export const PageApiGrantStateSchema = z.enum(PAGE_API_GRANT_STATES);
 export const ApiApproveBodySchema = z
   .object({
     automation: z.boolean().optional(),
-    resources: z.array(GrantedResourceSchema).max(50).optional(),
   })
   .strict();
 export type ApiApproveBody = z.infer<typeof ApiApproveBodySchema>;
-
-export const ApiResourcesPutBodySchema = z.union([
-  z
-    .object({
-      kind: z.string().min(1).max(64).optional(),
-      resources: z.array(GrantedResourceSchema).min(1).max(50),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.string().min(1).max(64),
-      clear: z.literal(true),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.string().trim().min(1).max(64),
-      removeId: z.string().trim().min(1).max(256),
-    })
-    .strict(),
-]);
-export type ApiResourcesPutBody = z.infer<typeof ApiResourcesPutBodySchema>;
 
 export const ApiRequestAdminBodySchema = z
   .object({
@@ -998,14 +694,6 @@ export const ApiRequestAdminBodySchema = z
   })
   .strict();
 export type ApiRequestAdminBody = z.infer<typeof ApiRequestAdminBodySchema>;
-
-export interface ApiAccessResourceTypeInfo {
-  kind: string;
-  label: string;
-  pluralLabel: string;
-  description: string;
-  enforced: boolean;
-}
 
 export interface ApiAccessContext {
   apiId: string;
@@ -1021,23 +709,10 @@ export interface ApiAccessContext {
   connectUrl: string | null;
   canSetup: boolean;
   canApprove: boolean;
-  canEditResources: boolean;
   setupUrl: string;
   databaseTitle: string;
   requestedScopes: string[];
   requestedAutomation: boolean;
-  availableResourceTypes: ApiAccessResourceTypeInfo[];
-  resources: GrantedResource[];
-}
-
-export interface ApiResourcesDiscoveryResponse {
-  kind: string;
-  label: string;
-  pluralLabel: string;
-  enforced: boolean;
-  items: ProviderResourceOption[];
-  selected: GrantedResource[];
-  error?: string;
 }
 
 /** What a page sees about an installed API. */
@@ -1058,12 +733,6 @@ export interface PageApiStatus {
   needsGrant?: boolean;
   /** Org connection name when backed by a connection. */
   connectionName?: string | null;
-  /** Optional stored binding (`flamingo:bindings`) linked as Gatekeeper for this API. */
-  gatekeeperBinding?: string;
   /** High-level readiness/action state for this API. */
   grantState?: PageApiGrantState;
-  /** Sub-account resources approved for this database/viewer. */
-  resources?: GrantedResource[];
-  /** Resource kinds supported by the matched provider catalog entry. */
-  availableResourceTypes?: string[];
 }

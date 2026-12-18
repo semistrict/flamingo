@@ -70,7 +70,6 @@ class FakeShellBridge extends RpcTarget {
       connected: true,
       connectUrl: null,
       grantState: "ready",
-      resources: [],
     }),
   );
 
@@ -275,8 +274,6 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
       connected: true,
       connectUrl: null,
       grantState: "ready",
-      resources: [{ kind: "repo", id: "acme/app", label: "acme/app" }],
-      availableResourceTypes: ["repo"],
     };
     shell.discover.mockReturnValueOnce(initialList.promise).mockResolvedValue([githubStatus]);
     shell.requestAccessSpy.mockResolvedValue(githubStatus);
@@ -288,13 +285,11 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
       const github = site.apis.open("github");
       // Initial prefetch is still pending when requestAccess runs.
       const res1 = await github.requestAccess({
-        resource: { kind: "repo" },
-        reason: "Show open pull requests for your chosen repo.",
+        reason: "Show open pull requests for your repos.",
       });
       expect(res1).toEqual(githubStatus);
       expect(shell.requestAccessSpy).toHaveBeenCalledWith("github", {
-        resource: { kind: "repo" },
-        reason: "Show open pull requests for your chosen repo.",
+        reason: "Show open pull requests for your repos.",
       });
 
       // Cached pending discovery was cleared, so list() issues a fresh bridge.apis() call.
@@ -302,14 +297,12 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
       expect(freshList).toEqual([githubStatus]);
       expect(shell.discover).toHaveBeenCalledTimes(2);
 
-      // Multi-select resource options forward cleanly through the capability.
+      // Optional reason forwards cleanly through the capability.
       const res2 = await github.requestAccess({
-        resource: { kind: "repo", multiple: true },
         reason: "Monitor releases.",
       });
       expect(res2).toEqual(githubStatus);
       expect(shell.requestAccessSpy).toHaveBeenLastCalledWith("github", {
-        resource: { kind: "repo", multiple: true },
         reason: "Monitor releases.",
       });
 
@@ -332,7 +325,6 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
       connected: false,
       connectUrl: null,
       grantState: "needs_connect",
-      resources: [],
     };
     shell.discover.mockResolvedValueOnce([]).mockResolvedValueOnce([githubStatus]).mockResolvedValueOnce([githubStatus]);
     shell.requestAccessSpy.mockRejectedValueOnce(

@@ -830,28 +830,24 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     }
   });
 
-  it("syncs, diffs idempotently, and pulls API gatekeeperBinding and resourceTypes", async () => {
+  it("syncs, diffs idempotently, and pulls connection-backed APIs", async () => {
     const mock = makeMockBackend();
-    const projectDir = join(tmpDir, "gk-app");
-    const pullDir = join(tmpDir, "gk-pulled");
+    const projectDir = join(tmpDir, "conn-app");
+    const pullDir = join(tmpDir, "conn-pulled");
     await mkdir(projectDir, { recursive: true });
     await writeFile(
       join(projectDir, "flamingo.jsonc"),
       JSON.stringify(
         {
           schemaVersion: 1,
-          name: "gk-app",
+          name: "conn-app",
           apis: {
             github: {
               name: "GitHub",
               hosts: ["api.github.com"],
-              paths: ["/repos/*/*"],
+              paths: ["/"],
               methods: ["GET"],
-              auth: { type: "connection", name: "github" },
-              gatekeeperBinding: "GITHUB",
-              resourceTypes: [
-                { kind: "repo", label: "Repository", pluralLabel: "Repositories" },
-              ],
+              auth: { type: "connection", name: "github", scopes: ["repo"] },
             },
           },
         },
@@ -868,8 +864,8 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(JSON.parse(sync1.stdout).apis.installed).toEqual(["github"]);
 
     const stored = mock.dbs.get("db_live")!.apis.get("github") as Record<string, unknown>;
-    expect(stored.gatekeeperBinding).toBe("GITHUB");
-    expect(stored.resourceTypes).toEqual([{ kind: "repo", label: "Repository", pluralLabel: "Repositories" }]);
+    expect(stored.hosts).toEqual(["api.github.com"]);
+    expect(stored.auth).toEqual({ type: "connection", name: "github", scopes: ["repo"], tools: [] });
 
     // Second diff should report zero changes
     const diff = await run(["diff", projectDir, "--db", "db_live"], {
@@ -879,15 +875,15 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
     expect(diff.code).toBe(0);
     expect(JSON.parse(diff.stdout).hasChanges).toBe(false);
 
-    // Pull should preserve gatekeeperBinding and resourceTypes on disk
+    // Pull should reproduce the connection-backed API on disk
     const pull = await run(["pull", pullDir, "--db", "db_live"], {
       transport: mock.transport,
       fetch: mock.mockFetch,
     });
     expect(pull.code).toBe(0);
     const pulledApiRaw = await readFile(join(pullDir, "apis", "github.jsonc"), "utf8");
-    expect(pulledApiRaw).toContain('"gatekeeperBinding": "GITHUB"');
-    expect(pulledApiRaw).toContain('"kind": "repo"');
+    expect(pulledApiRaw).toContain('"type": "connection"');
+    expect(pulledApiRaw).toContain('"name": "github"');
 
     // Re-diffing the pulled project should also report zero changes
     const pulledDiff = await run(["diff", pullDir, "--db", "db_live", "--only", "apis"], {

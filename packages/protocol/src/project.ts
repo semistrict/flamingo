@@ -1,13 +1,9 @@
 import { z } from "zod";
-import { FlamingoError } from "./errors.ts";
-import { expandPresetBundles } from "./provider-catalog.ts";
 import {
   ConnectionAuthSchema,
   ConnectionNameSchema,
-  CustomResourceTypeSchema,
   OAuthPresetSchema,
   PAGE_API_METHODS,
-  ProviderPresetSchema,
   RESERVED_PROXY_HEADERS,
 } from "./apis.ts";
 import { BindingNameSchema } from "./code.ts";
@@ -226,7 +222,7 @@ export const ProjectApiAuthSchema = z.discriminatedUnion("type", [
 ]);
 export type ProjectApiAuth = z.infer<typeof ProjectApiAuthSchema>;
 
-const explicitApiSpec = z
+export const ProjectApiSpecSchema = z
   .object({
     name: z.string().min(1).max(120).optional(),
     description: z.string().max(2000).optional(),
@@ -237,35 +233,8 @@ const explicitApiSpec = z
     paths: z.array(z.string().startsWith("/").max(512)).min(1).max(64).default(["/"]),
     methods: z.array(z.enum(PAGE_API_METHODS)).min(1).default([...PAGE_API_METHODS]),
     auth: ProjectApiAuthSchema,
-    gatekeeperBinding: BindingNameSchema.optional(),
-    resourceTypes: z.array(CustomResourceTypeSchema).max(16).optional(),
   })
   .strict();
-
-/** Shorthand always resolves to the same reviewed request as an explicit declaration. */
-const bundledApiSpec = z.object({
-  name: explicitApiSpec.shape.name,
-  description: explicitApiSpec.shape.description,
-  preset: ProviderPresetSchema,
-  bundles: z.array(z.string().min(1)).min(1).max(64),
-  auth: z.object({
-    type: z.literal("connection"),
-    name: ConnectionNameSchema,
-    kind: z.enum(["header", "query", "bearer", "basic", "headers", "oauth2", "aws_oidc"]).optional(),
-  }).strict().optional(),
-  gatekeeperBinding: explicitApiSpec.shape.gatekeeperBinding,
-  resourceTypes: explicitApiSpec.shape.resourceTypes,
-}).strict().transform(({ preset, bundles, auth, ...metadata }, ctx): z.input<typeof explicitApiSpec> => {
-  try {
-    return { ...metadata, ...expandPresetBundles(preset, bundles, { connectionName: auth?.name, kind: auth?.kind }) };
-  } catch (error) {
-    if (!(error instanceof FlamingoError)) throw error;
-    ctx.addIssue({ code: "custom", path: ["bundles"], message: error.message });
-    return z.NEVER;
-  }
-});
-
-export const ProjectApiSpecSchema = z.union([explicitApiSpec, bundledApiSpec.pipe(explicitApiSpec)]);
 export type ProjectApiSpec = z.infer<typeof ProjectApiSpecSchema>;
 
 /**

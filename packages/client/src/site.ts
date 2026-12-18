@@ -4,7 +4,6 @@ import {
   sandboxBaseOf,
   SITE_CONNECT_MESSAGE,
   type ApiAccessRequestOptions,
-  type GrantedResource,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
   type PageApiGrantState,
@@ -20,7 +19,7 @@ import { validateLiveQueryOptions } from "./query-eval.ts";
 import type { EnvConnection } from "./env.ts";
 import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type OrgHandle } from "./transport.ts";
 
-export type { ApiAccessRequestOptions, GrantedResource, PageApiGrantState, PageApiStatus };
+export type { ApiAccessRequestOptions, PageApiGrantState, PageApiStatus };
 
 /** Cap'n Web bridge interface exposed by the trusted Flamingo shell to sandboxed pages. */
 export type SiteBridgeRpc = SiteBridgeApi & {
@@ -143,8 +142,8 @@ export interface FlamingoSite {
       fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
       status(): Promise<PageApiStatus | null>;
       /**
-       * Open Flamingo's trusted Shell Connection & Resource Access modal for this API.
-       * Resolves with the latest `PageApiStatus` (including `grantState` and `resources`).
+       * Open Flamingo's trusted Shell Connection Access modal for this API.
+       * Resolves with the latest `PageApiStatus` (including `grantState`).
        */
       requestAccess(options?: ApiAccessRequestOptions): Promise<PageApiStatus>;
       connect(): Promise<PageApiStatus>;

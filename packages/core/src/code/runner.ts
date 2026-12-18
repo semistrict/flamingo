@@ -27,7 +27,6 @@ import {
 } from "@flamingo/protocol";
 import {
   CODE_CPU_LIMIT_MS,
-  type ApiGrantSnapshot,
   type BindingHost,
   type CodeHost,
   type CodeLogs,
@@ -108,8 +107,6 @@ export interface CodeEnvironment {
   callerDatabase(current: () => AuthContext): unknown;
   /** Call an installed outside API (`flamingo:apis`) for a binding. */
   fetch(auth: AuthContext, request: Request): Promise<Response>;
-  /** Grant state and approved sub-account resources on installed API `apiId` for a binding (invoked with the binding's auth; org grant inspection uses the caller). */
-  apiGrants?: (auth: AuthContext, apiId: string) => Promise<ApiGrantSnapshot>;
   /** Add a finished run to the database log (console output, failure). */
   record(auth: AuthContext, run: CodeRunRecord): Promise<void>;
 }
@@ -348,18 +345,6 @@ class Session {
     }
   }
 
-  /** Grant state and approved sub-account resources on installed API `apiId` for a binding. */
-  async apiGrants(auth: AuthContext, apiId: unknown): Promise<ApiGrantSnapshot> {
-    this.assertOpen();
-    if (typeof apiId !== "string" || apiId.trim().length === 0) {
-      throw new FlamingoError("INVALID_QUERY", "env.APIS.open() takes a non-empty API id.");
-    }
-    if (!this.#env.apiGrants) {
-      return { state: "not_connection", resources: [], orgResources: [] };
-    }
-    return this.#env.apiGrants(auth, apiId.trim());
-  }
-
   /**
    * A watch for the session (`start` opens it, delivering to the function it is given): its
    * changes reach `onChange` only while the session is open, and it closes with the session.
@@ -442,10 +427,6 @@ class BindingRunHost extends EnvRunHost implements BindingHost {
     this.session.assertOpen();
     this.session.countFetch();
     return this.#env.fetch(this.#auth, request);
-  }
-
-  apiGrants(apiId: string): Promise<ApiGrantSnapshot> {
-    return this.session.apiGrants(this.#auth, apiId);
   }
 }
 

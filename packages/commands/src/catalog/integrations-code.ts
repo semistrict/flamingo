@@ -2,7 +2,6 @@ import { z } from "zod";
 import {
   PAGE_API_METHODS,
   ProviderPresetSchema,
-  expandPresetBundles,
   findProviderById,
   PageApiSchema,
   ConnectionNameSchema,
@@ -46,7 +45,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
   defineCommand({
     name: "connections_catalog",
     title: "Browse API Providers",
-    description: "List provider presets, hosts, auth modes, scope bundles and setup links for connections_manage and apis_manage.",
+    description: "List provider presets, hosts, auth modes and setup links for connections_manage.",
     requiredScopes: ["org:read"],
     input: z.object({}),
     annotations: READ_ONLY,
@@ -59,8 +58,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
     description: [
       "Manage outside APIs in `flamingo:apis` (for hosted pages' `site.fetch(url)`) and one-time secret collection links:",
       "`list` (`data:read`) — list installed APIs (secrets shown as `{ $secret: true, hint }`) and OAuth connection status;",
-      "`install` (`db:manage`) — install or replace an outside API (`id`, `api`: `hosts`, `paths`/`methods` allowlists, `auth`: `none` | `connection` (name, optional scopes and MCP tools, requires a separate maintainer grant) | `headers` with `{ $secret }` | `oauth2` preset/URLs; pass `null` for secrets you don't hold then call `request_secret`; allow non-owners via `allow invoke` in Security Rules);",
-      "For a shared API, replace `api` with `preset` and `bundles` from connections_catalog. Optionally set connectionName and authMode (service or oauth2).",
+      "`install` (`db:manage`) — install or replace an outside API (`id`, `api`: `hosts`, optional `paths`/`methods` allowlists, `auth`: `none` | `connection` (name, optional scopes and MCP tools, requires a separate maintainer grant) | `headers` with `{ $secret }` | `oauth2` preset/URLs; pass `null` for secrets you don't hold then call `request_secret`; allow non-owners via `allow invoke` in Security Rules);",
       "`remove` (`db:manage`) — uninstall an outside API by `id`, deleting its secrets and OAuth connections;",
       "`request_secret` (`db:manage`) — mint a one-time 1-hour link where a database owner types a secret into a document `path` + `field` (e.g. `path: 'flamingo:apis/github'`, `field: 'auth.clientSecret'`), never passing the value through you.",
     ].join(" "),
@@ -78,10 +76,6 @@ export const INTEGRATIONS_CODE_COMMANDS = [
         databaseId,
         action: z.enum(["list", "install", "remove", "request_secret"]).describe("Outside API or secret operation."),
         id: z.string().min(1).optional().describe("For install/remove: document ID in flamingo:apis (e.g. 'github')."),
-        preset: ProviderPresetSchema.optional(),
-        bundles: z.array(z.string().min(1)).min(1).optional(),
-        connectionName: ConnectionNameSchema.optional(),
-        authMode: authMode.optional(),
         api: PageApiSchema.optional().describe("For install: outside API configuration."),
         path: z.string().min(1).optional().describe("For request_secret: target document path (e.g. 'flamingo:apis/github')."),
         field: z.string().min(1).optional().describe("For request_secret: target field path (e.g. 'auth.clientSecret')."),
@@ -92,8 +86,8 @@ export const INTEGRATIONS_CODE_COMMANDS = [
           if (!input.id || !API_ID_RE.test(input.id)) {
             ctx.addIssue({ code: "custom", path: ["id"], message: "id must match /^[a-zA-Z0-9_-]{1,64}$/ for action='install'." });
           }
-          if (input.api ? input.preset || input.bundles || input.connectionName || input.authMode : !input.preset || !input.bundles) {
-            ctx.addIssue({ code: "custom", path: ["api"], message: "Provide either api or a preset with bundles." });
+          if (!input.api) {
+            ctx.addIssue({ code: "custom", path: ["api"], message: "api is required for action='install'." });
           }
         } else if (input.action === "remove") {
           if (!input.id) ctx.addIssue({ code: "custom", path: ["id"], message: "id is required for action='remove'." });
@@ -109,10 +103,9 @@ export const INTEGRATIONS_CODE_COMMANDS = [
           return backend.apisList(auth, { databaseId: input.databaseId });
         case "install":
           return backend.apisInstall(auth, {
-            databaseId: input.databaseId, id: input.id!,
-            api: input.api ?? expandPresetBundles(input.preset!, input.bundles!, {
-              connectionName: input.connectionName, kind: input.authMode && credentialKind(input.authMode),
-            }),
+            databaseId: input.databaseId,
+            id: input.id!,
+            api: input.api!,
           });
         case "remove":
           return backend.apisRemove(auth, { databaseId: input.databaseId, id: input.id! });
@@ -217,7 +210,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
       "Manage a database's stored bindings (`flamingo:bindings`), trusted server objects: each becomes `env.<NAME>` there (and in other bindings, and in pages' and clients' `db.env()`), one live instance per run (or connection), whose methods code calls directly and whose returned objects (`RpcTarget`s from `cloudflare:workers`, functions) cross by reference. A binding is trusted server code, like a service key: its `this.env.DB` reads and writes with no Security Rules, so it decides from `this.env.CALLER` what callers may do, and `fetch` reaches outside APIs in flamingo:apis. Who may use it is `allow invoke` on `/flamingo:bindings/{name}` (by default owners); code_describe lists the ones you may use.",
       "`list` (`data:read`) — every installed binding's definition (as Security Rules let you read flamingo:bindings);",
       "`get` (`data:read`) — one binding's document, source included;",
-      "`install` (`db:manage`) — install or replace binding `name` (upper snake case, like TRACKER or ISSUE_QUEUE; not DB, CALLER or APIS) with `binding`: `description`, `source` (one TypeScript or JavaScript module whose default export is a class; its methods, except `_private` ones, are the API; `this.env` holds `DB`, `CALLER`, `APIS` and every other binding: `declare private env: BindingEnv`, see `code_describe({ name: 'DB' })`). code_describe shows agents the declarations extracted from the source, so annotate parameter and return types; `typeWarnings` in the result lists members whose declarations show as inferred or `unknown`;",
+      "`install` (`db:manage`) — install or replace binding `name` (upper snake case, like TRACKER or ISSUE_QUEUE; not DB or CALLER) with `binding`: `description`, `source` (one TypeScript or JavaScript module whose default export is a class; its methods, except `_private` ones, are the API; `this.env` holds `DB`, `CALLER` and every other binding: `declare private env: BindingEnv`, see `code_describe({ name: 'DB' })`). code_describe shows agents the declarations extracted from the source, so annotate parameter and return types; `typeWarnings` in the result lists members whose declarations show as inferred or `unknown`;",
       "`remove` (`db:manage`) — uninstall binding `name`.",
       "Tip: with shell access, call `project_sync` to download `bindings/*.ts`, edit locally with full TypeScript/grep/replace tools, and `rsync` back.",
     ].join(" "),
