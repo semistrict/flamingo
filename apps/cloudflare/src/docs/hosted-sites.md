@@ -3,10 +3,34 @@
 Every Flamingo database doubles as a live web app host through its built-in `flamingo:pages` collection:
 
 ```text
-https://flamingo.semistrict.com/sites/<orgId>/<databaseId>/
+https://<org>.<base>/<app>/               # Org subdomain (when SITE_SUBDOMAIN_BASE is set)
+https://<host>/s/<org>/<app>/             # Zero-config short path (automatic fallback)
+https://<host>/sites/<orgId>/<databaseId>/ # Immutable canonical URL (never breaks)
 ```
 
 This lets a **stock agent with zero external hosting setup** ship an interactive dashboard, approval queue, internal tool, or customer portal right next to the data it operates on.
+
+## Site URLs, Editable Slugs & Built-in Starters
+
+Flamingo resolves every hosted app across a **3-tier URL hierarchy** so links stay short for people and permanent for scripts:
+
+1. **Org subdomain (`https://<org>.<base>/<app>/`):** Used automatically whenever the deployment sets `SITE_SUBDOMAIN_BASE` (for example `https://acme.flamingo.semistrict.com/issue-tracker/`) and both the organization and database have valid slugs.
+2. **Short path fallback (`https://<host>/s/<org>/<app>/`):** Works out of the box with zero wildcard DNS/TLS setup (including `localhost` and self-hosted `workerd` instances where `SITE_SUBDOMAIN_BASE` is unset).
+3. **Immutable canonical URL (`https://<host>/sites/<orgId>/<databaseId>/`):** Always reachable by opaque IDs, even if an organization or database slug is later renamed.
+
+- **Editable app slugs:** Every database receives a DNS-safe URL slug (lowercase letters, digits, hyphens) automatically and owners can change it anytime in the **Database Inspector** (Console), via MCP (`database_manage({ action: "update", databaseId, slug: "my-app" })`), or from the CLI:
+
+  ```sh
+  npx @semistrict/flamingo database manage update --db <databaseId> --slug my-app
+  ```
+
+- **Launch Day-1 starters from the terminal:** Browse all built-in interactive starter apps offline (zero network or credentials required) and launch any of them into a live database and hosted site in one command:
+
+  ```sh
+  npx @semistrict/flamingo starters list [--category team|ops|data|agents] [--json]
+  npx @semistrict/flamingo starters launch issue-tracker --name "Team Tracker"
+  npx @semistrict/flamingo starters launch aws-ops --dry-run
+  ```
 
 ## How a Site Runs
 

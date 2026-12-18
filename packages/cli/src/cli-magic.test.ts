@@ -449,6 +449,7 @@ describe("universal --dry-run & destructive guard", () => {
     const expectedDryRunWorkflows = new Set([
       "sync",
       "pull",
+      "starters launch",
       "pages push",
       "pages pull",
       "rules push",

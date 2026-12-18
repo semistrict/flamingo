@@ -2,6 +2,7 @@ import type { CliCommand } from "../cli-command.ts";
 import { SETUP_COMMANDS } from "./workflows/setup.ts";
 import { COMPLETE_COMMANDS } from "./workflows/complete.ts";
 import { PROJECT_COMMANDS } from "./workflows/project.ts";
+import { STARTERS_COMMANDS } from "./workflows/starters.ts";
 import { CLI_META_COMMANDS } from "./workflows/cli-meta.ts";
 import { DOCS_COMMANDS } from "./workflows/docs.ts";
 import { PAGES_COMMANDS } from "./workflows/pages.ts";
@@ -32,6 +33,13 @@ export {
 } from "./workflows/cli-meta.ts";
 export { completeWords, generateCompletionScript, type CompletionShell } from "./workflows/complete.ts";
 
+export {
+  BUILTIN_STARTER_CATALOG,
+  findBuiltinStarterEntry,
+  formatStartersGallery,
+  type BuiltinStarterCatalogEntry,
+} from "./workflows/starters.ts";
+
 /**
  * Native CLI workflows: local files & directories, offline embedded documentation & skills,
  * realtime LiveQuery subscriptions & long-polling, and local project/user configuration.
@@ -40,6 +48,7 @@ export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...SETUP_COMMANDS,
   ...COMPLETE_COMMANDS,
   ...PROJECT_COMMANDS,
+  ...STARTERS_COMMANDS,
   ...CLI_META_COMMANDS,
   ...DOCS_COMMANDS,
   ...PAGES_COMMANDS,

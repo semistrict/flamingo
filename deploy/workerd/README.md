@@ -59,6 +59,43 @@ trust, with `BOUNCER_INSECURE_HTTP=true`.
 `PUBLIC_ORIGIN` and `BOUNCER_ORIGIN_SEED` together are the instance's identity to Bouncer: choose
 the origin before your team starts using it.
 
+### Short App URLs & Wildcard Org Subdomains (`SITE_SUBDOMAIN_BASE`)
+
+By default, every hosted site is reachable at `/s/<org>/<app>/` (with permanent fallback at
+`/sites/<orgId>/<databaseId>/`) — zero DNS or TLS setup required. To also serve clean
+organization subdomains at `https://<org>.flamingo.example.com/<app>/`:
+
+1. **Add a wildcard DNS record** pointing `*.flamingo.example.com` at your HTTPS reverse proxy
+   (`A`/`AAAA` to your server's IP, or a `CNAME` to `flamingo.example.com`).
+2. **Set `SITE_SUBDOMAIN_BASE` in `.env`** (alongside `PUBLIC_ORIGIN`) and restart with
+   `docker compose up -d`:
+
+   ```bash
+   PUBLIC_ORIGIN=https://flamingo.example.com
+   SITE_SUBDOMAIN_BASE=flamingo.example.com
+   ```
+
+   On HTTPS, Flamingo automatically sets the shared session cookie domain to `SITE_SUBDOMAIN_BASE`
+   (or override with `SESSION_COOKIE_DOMAIN`), so signing in at `https://flamingo.example.com`
+   carries across every `https://<org>.flamingo.example.com/<app>/` app. Use a domain you own (not
+   `localhost`, an IP address, or a shared public suffix such as `workers.dev` or `ts.net`).
+   Reserved infrastructure labels (`www`, `api`, `auth`, `admin`, etc.) are never routed as org
+   subdomains.
+3. **Terminate wildcard TLS in Caddy** using a DNS-01 challenge plugin (for example, Caddy built
+   with [`github.com/caddy-dns/cloudflare`](https://github.com/caddy-dns/cloudflare)):
+
+   ```caddyfile
+   flamingo.example.com, *.flamingo.example.com {
+   	tls {
+   		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+   	}
+   	reverse_proxy 127.0.0.1:8787
+   }
+   ```
+
+   Leave `SITE_SUBDOMAIN_BASE` unset if you do not configure wildcard DNS/TLS — Flamingo
+   automatically falls back to `https://flamingo.example.com/s/<org>/<app>/` everywhere.
+
 ## Configuration
 
 [`.env.example`](.env.example) documents every variable. `./init.sh` copies it to `.env` (readable
