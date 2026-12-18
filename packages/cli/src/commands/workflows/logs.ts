@@ -73,7 +73,7 @@ const logsCommand: CliCommand = {
     json: { type: "boolean", description: "Print JSON (response object in query mode, NDJSON lines with --follow)" },
   },
   async run(ctx, { options }) {
-    const databaseId = requireDatabaseId(ctx);
+    const databaseId = await requireDatabaseId(ctx);
     const filter = parseLogFilter(options);
     const follow = options.follow === true;
     const defaultLines = follow ? 20 : 50;

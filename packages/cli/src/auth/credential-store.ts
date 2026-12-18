@@ -24,10 +24,27 @@ export interface ServerCredentials {
   temporary?: TemporaryAccountMetadata;
 }
 
+export const DEFAULT_PROFILE = "default";
+const PROFILE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+export function validateProfileName(raw: string): string {
+  const name = raw.trim();
+  if (!PROFILE_NAME_RE.test(name)) {
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Invalid profile name '${raw}'. Profile names must start with a letter or digit and use only letters, digits, '.', '_' or '-'.`,
+      { hint: "Example: --profile staging or --profile default" },
+    );
+  }
+  return name;
+}
+
 interface CredentialsFile {
   version: 1;
-  /** Keyed by MCP endpoint URL. */
+  /** Keyed by MCP endpoint URL (used for the `"default"` profile; backwards-compatible). */
   servers: Record<string, ServerCredentials>;
+  /** Named profiles other than `"default"`: profileName -> mcpUrl -> ServerCredentials. */
+  profiles?: Record<string, Record<string, ServerCredentials>>;
 }
 
 /** Where the CLI keeps its files: `$FLAMINGO_CONFIG_DIR`, else `$XDG_CONFIG_HOME/flamingo`, else `~/.config/flamingo`. */
@@ -91,13 +108,15 @@ async function acquireLock(path: string) {
   }
 }
 
-/** OAuth credentials per server in `credentials.json` (owner read/write only). */
+/** OAuth credentials per server (and optional named profile) in `credentials.json` (owner read/write only). */
 export class CredentialStore {
   readonly path: string;
+  readonly profile: string;
   #locked = false;
 
-  constructor(dir: string) {
+  constructor(dir: string, profile = DEFAULT_PROFILE) {
     this.path = join(dir, "credentials.json");
+    this.profile = validateProfileName(profile);
   }
 
   /** Serialize the whole file, including SDK callbacks that write during login or rotation. */
@@ -105,7 +124,7 @@ export class CredentialStore {
     if (this.#locked) return run(this);
     const release = await acquireLock(this.path);
     // Only this callback's store can reuse the lock. Concurrent users of the original still wait.
-    const scoped = new CredentialStore(dirname(this.path));
+    const scoped = new CredentialStore(dirname(this.path), this.profile);
     scoped.#locked = true;
     try {
       return await run(scoped);
@@ -124,21 +143,58 @@ export class CredentialStore {
       throw err;
     }
     const file = JSON.parse(text) as Partial<CredentialsFile>;
-    return { version: 1, servers: file.servers ?? {} };
+    const profiles =
+      file.profiles && typeof file.profiles === "object" && !Array.isArray(file.profiles)
+        ? file.profiles
+        : undefined;
+    return { version: 1, servers: file.servers ?? {}, ...(profiles ? { profiles } : {}) };
+  }
+
+  private bucketFor(file: CredentialsFile): Record<string, ServerCredentials> {
+    if (this.profile === DEFAULT_PROFILE) return file.servers;
+    return file.profiles?.[this.profile] ?? {};
   }
 
   async get(server: string): Promise<ServerCredentials> {
-    return (await this.load()).servers[server] ?? {};
+    return this.bucketFor(await this.load())[server] ?? {};
   }
 
-  /** Apply `change` to one server's credentials and write the file atomically. */
+  /** List all profile names currently stored in `credentials.json`. */
+  async listProfiles(): Promise<string[]> {
+    const file = await this.load();
+    const names: string[] = [];
+    if (Object.keys(file.servers).length > 0) names.push(DEFAULT_PROFILE);
+    if (file.profiles) {
+      for (const [name, servers] of Object.entries(file.profiles)) {
+        if (name !== DEFAULT_PROFILE && servers && Object.keys(servers).length > 0) names.push(name);
+      }
+    }
+    return names.sort();
+  }
+
+  /** Apply `change` to one server's credentials (for this profile) and write the file atomically. */
   async update(server: string, change: (current: ServerCredentials) => ServerCredentials): Promise<void> {
     if (!this.#locked) return this.withLock((store) => store.update(server, change));
     const file = await this.load();
-    const next = change(file.servers[server] ?? {});
-    if (next.client || next.tokens) file.servers[server] = next;
-    else delete file.servers[server];
-    const tmp = `${this.path}.${process.pid}.tmp`;
+    const current = this.bucketFor(file)[server] ?? {};
+    const next = change(current);
+    if (this.profile === DEFAULT_PROFILE) {
+      if (next.client || next.tokens) file.servers[server] = next;
+      else delete file.servers[server];
+    } else {
+      const profiles = file.profiles ?? {};
+      const bucket = { ...(profiles[this.profile] ?? {}) };
+      if (next.client || next.tokens) bucket[server] = next;
+      else delete bucket[server];
+      if (Object.keys(bucket).length > 0) {
+        profiles[this.profile] = bucket;
+      } else {
+        delete profiles[this.profile];
+      }
+      if (Object.keys(profiles).length > 0) file.profiles = profiles;
+      else delete file.profiles;
+    }
+    const tmp = `${this.path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
     await writeFile(tmp, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
     await rename(tmp, this.path);
   }

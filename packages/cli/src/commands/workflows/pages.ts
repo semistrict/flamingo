@@ -57,14 +57,12 @@ const pagesPushCommand: CliCommand = {
     "always-asset": { type: "boolean", description: "Store text files as assets too" },
     "cache-control": { type: "string", valueName: "value", description: 'Cache-Control (default "private, no-store")' },
     "hide-chrome": { type: "boolean", description: "Hide the Flamingo top bar on HTML pages (white-label mode)" },
-    "dry-run": { type: "boolean", description: "Show what would be uploaded/pruned without writing" },
-    force: { type: "boolean", description: "Re-upload all files even when unchanged" },
     "no-lint": { type: "boolean", description: "Override HTML lint/validation errors and push anyway" },
     ignore: { type: "string", valueName: "patterns", description: "Comma-separated extra file/dir names or *.ext patterns to skip" },
     watch: { type: "boolean", description: "Watch <dir> and automatically re-push when files change" },
   },
   async run(ctx, { positionals: [dir], options }) {
-    const databaseId = requireDatabaseId(ctx);
+    const databaseId = await requireDatabaseId(ctx);
     const ignore =
       typeof options.ignore === "string"
         ? options.ignore
@@ -118,10 +116,9 @@ const pagesPullCommand: CliCommand = {
   positionals: [{ name: "dir" }],
   options: {
     clean: { type: "boolean", description: "Remove local files in <dir> that do not exist in flamingo:pages" },
-    "dry-run": { type: "boolean", description: "List files that would be downloaded without writing" },
   },
   async run(ctx, { positionals: [dir], options }) {
-    const databaseId = requireDatabaseId(ctx);
+    const databaseId = await requireDatabaseId(ctx);
     const result = await pullPagesDirectory(await ctx.connect(), databaseId, dir!, {
       clean: options.clean === true,
       dryRun: options["dry-run"] === true,
@@ -136,7 +133,7 @@ const pagesListCommand: CliCommand = {
   category: "Hosted Sites (flamingo:pages)",
   summary: "List all routes published in flamingo:pages and the live site URL",
   async run(ctx) {
-    const databaseId = requireDatabaseId(ctx);
+    const databaseId = await requireDatabaseId(ctx);
     const connection = await ctx.connect();
     const [pages, url] = await Promise.all([listPages(connection, databaseId), siteUrl(ctx, databaseId)]);
     printJson(ctx.io, { databaseId, ...(url ? { siteUrl: url } : {}), pages });

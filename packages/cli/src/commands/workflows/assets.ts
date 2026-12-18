@@ -20,7 +20,7 @@ const assetsPutCommand: CliCommand = {
     "if-version": { type: "string", valueName: "number", description: "Optimistic concurrency version for --attach" },
   },
   async run(ctx, { positionals: [file], options }) {
-    const databaseId = requireDatabaseId(ctx);
+    const databaseId = await requireDatabaseId(ctx);
     const result = await putLocalAsset(await ctx.connect(), databaseId, {
       file: file!,
       filename: typeof options.filename === "string" ? options.filename : undefined,
@@ -43,7 +43,7 @@ const assetsDownloadCommand: CliCommand = {
     field: { type: "string", valueName: "name", description: "Field path containing the $asset (default 'asset')" },
   },
   async run(ctx, { positionals: [docPath, outFile], options }) {
-    const databaseId = requireDatabaseId(ctx);
+    const databaseId = await requireDatabaseId(ctx);
     const { result, bytes } = await downloadRecordAsset(await ctx.connect(), databaseId, {
       docPath: docPath!,
       field: typeof options.field === "string" ? options.field : undefined,
@@ -91,7 +91,10 @@ const assetsEditCommand: CliCommand = {
     const ifVersion = parsePositiveInt(options["if-version"], "if-version");
     if (ifVersion !== undefined) input.ifVersion = ifVersion;
     if (options["ignore-html-errors"] === true) input.ignoreHtmlErrors = true;
-    if (input.databaseId === undefined) input.databaseId = requireDatabaseId(ctx);
+    if (input.databaseId === undefined) input.databaseId = await requireDatabaseId(ctx);
+    else if (typeof input.databaseId === "string" && !input.databaseId.startsWith("db_")) {
+      input.databaseId = await ctx.resolveDatabaseId(input.databaseId);
+    }
     const res = await (await ctx.connect()).call("assets_write", input as never);
     printJson(ctx.io, res);
   },

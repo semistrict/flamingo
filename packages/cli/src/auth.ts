@@ -11,13 +11,14 @@ interface Target {
 
 async function refresh(target: Target, rejected: string, options: Partial<AuthOptions> = {}): Promise<string> {
   return target.store.withLock(async (store) => {
+    const lockedTarget = { ...target, store };
     const provider = await CliOAuthProvider.load(store, target.mcpUrl);
     const current = provider.tokens()?.access_token;
-    if (!current) return await readBearer(target);
+    if (!current) return await readBearer(lockedTarget);
     if (current !== rejected) return current;
     // The SDK saves the rotated pair through CredentialStore's atomic rename before returning.
     await auth(provider, { ...options, serverUrl: target.mcpUrl });
-    return await readBearer(target);
+    return await readBearer(lockedTarget);
   });
 }
 

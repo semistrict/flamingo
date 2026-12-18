@@ -427,9 +427,12 @@ export async function checkSites(ctx: CliContext, options: CheckSitesOptions): P
 }
 
 async function runSiteCheck(ctx: CliContext, { options }: CliArgs): Promise<number> {
+  const all = options.all === true;
+  const databaseId =
+    !all && ctx.defaultDatabaseId ? await ctx.resolveDatabaseId(ctx.defaultDatabaseId) : ctx.defaultDatabaseId;
   const report = await checkSites(ctx, {
-    all: options.all === true,
-    databaseId: ctx.defaultDatabaseId,
+    all,
+    databaseId,
     ...(typeof options.route === "string" ? { route: options.route } : {}),
     device: parseDevice(options.device),
     colorScheme: parseColorScheme(options["color-scheme"]),

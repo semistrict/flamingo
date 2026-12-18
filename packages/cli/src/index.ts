@@ -1,3 +1,4 @@
+export * from "./agent-context.ts";
 export * from "./assets.ts";
 export * from "./cli.ts";
 export * from "./cli-command.ts";

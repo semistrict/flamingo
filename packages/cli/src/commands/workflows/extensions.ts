@@ -303,7 +303,7 @@ const extensionsPushCommand: CliCommand = {
     if (watchMode && !st.isDirectory()) {
       throw new FlamingoError("INVALID_QUERY", "--watch requires an extension directory, not a tarball file.");
     }
-    const databaseId = orgWide ? undefined : requireDatabaseId(ctx);
+    const databaseId = orgWide ? undefined : await requireDatabaseId(ctx);
     const orgId = await ctx.resolveOrgId();
     const endpoint = orgWide
       ? new URL(`/v1/orgs/${encodeURIComponent(orgId)}/extensions`, ctx.serverUrl)

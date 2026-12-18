@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseJsonc } from "@flamingo/protocol";
+import { DEFAULT_PROFILE, validateProfileName } from "./auth/credential-store.ts";
 
 export const PROJECT_CONFIG_FILENAME = ".flamingo.json";
 export const PROJECT_CONFIG_FILENAMES = [".flamingo.jsonc", ".flamingo.json"] as const;
@@ -9,6 +10,7 @@ export interface CliConfigValues {
   server?: string;
   db?: string;
   org?: string;
+  profile?: string;
 }
 
 export type ConfigSource = "flag" | "env" | "project" | "user" | "default";
@@ -17,6 +19,7 @@ export interface ResolvedCliConfig {
   server: { value: string; source: ConfigSource };
   db: { value: string | undefined; source: ConfigSource | undefined };
   org: { value: string | undefined; source: ConfigSource | undefined };
+  profile: { value: string; source: ConfigSource };
   projectConfigPath: string | undefined;
   userConfigPath: string;
 }
@@ -30,6 +33,7 @@ function normalizeConfig(raw: unknown): CliConfigValues {
   else if (typeof obj.databaseId === "string" && obj.databaseId.trim()) out.db = obj.databaseId.trim();
   if (typeof obj.org === "string" && obj.org.trim()) out.org = obj.org.trim();
   else if (typeof obj.orgId === "string" && obj.orgId.trim()) out.org = obj.orgId.trim();
+  if (typeof obj.profile === "string" && obj.profile.trim()) out.profile = obj.profile.trim();
   return out;
 }
 
@@ -67,6 +71,7 @@ export async function writeConfigFile(filePath: string, values: CliConfigValues)
   if (values.server) clean.server = values.server;
   if (values.db) clean.db = values.db;
   if (values.org) clean.org = values.org;
+  if (values.profile) clean.profile = validateProfileName(values.profile);
   await mkdir(dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.tmp`;
   await writeFile(tmp, `${JSON.stringify(clean, null, 2)}\n`, "utf8");
@@ -79,10 +84,10 @@ export async function updateConfigFile(
 ): Promise<CliConfigValues> {
   const current = (await readConfigFile(filePath)) ?? {};
   const next: CliConfigValues = { ...current };
-  for (const key of ["server", "db", "org"] as const) {
+  for (const key of ["server", "db", "org", "profile"] as const) {
     const value = patch[key];
     if (value === null) delete next[key];
-    else if (typeof value === "string") next[key] = value;
+    else if (typeof value === "string") next[key] = key === "profile" ? validateProfileName(value) : value;
   }
   await writeConfigFile(filePath, next);
   return next;
@@ -131,6 +136,13 @@ export async function resolveCliConfig(options: {
     project?.values.org,
     user.org,
   );
+  const profilePicked = pick(
+    options.flags.profile?.trim() || undefined,
+    options.env.FLAMINGO_PROFILE?.trim() || undefined,
+    project?.values.profile,
+    user.profile,
+  );
+  const profileValue = profilePicked.value ? validateProfileName(profilePicked.value) : DEFAULT_PROFILE;
 
   return {
     server: serverPicked.value
@@ -138,6 +150,9 @@ export async function resolveCliConfig(options: {
       : { value: options.defaultServerUrl, source: "default" },
     db: dbPicked,
     org: orgPicked,
+    profile: profilePicked.value
+      ? { value: profileValue, source: profilePicked.source! }
+      : { value: DEFAULT_PROFILE, source: "default" },
     projectConfigPath: project?.path,
     userConfigPath,
   };

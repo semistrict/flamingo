@@ -1,6 +1,8 @@
 import type { CliCommand } from "../cli-command.ts";
 import { SETUP_COMMANDS } from "./workflows/setup.ts";
+import { COMPLETE_COMMANDS } from "./workflows/complete.ts";
 import { PROJECT_COMMANDS } from "./workflows/project.ts";
+import { CLI_META_COMMANDS } from "./workflows/cli-meta.ts";
 import { DOCS_COMMANDS } from "./workflows/docs.ts";
 import { PAGES_COMMANDS } from "./workflows/pages.ts";
 import { SITES_COMMANDS } from "./workflows/sites.ts";
@@ -21,6 +23,14 @@ export {
   type SiteCheckReport,
 } from "./workflows/sites.ts";
 export { formatLogEntry } from "./workflows/logs.ts";
+export {
+  buildCommandSchema,
+  searchCliCommands,
+  type CommandSchemaOutput,
+  type SchemaOptionMetadata,
+  type SearchResultItem,
+} from "./workflows/cli-meta.ts";
+export { completeWords, generateCompletionScript, type CompletionShell } from "./workflows/complete.ts";
 
 /**
  * Native CLI workflows: local files & directories, offline embedded documentation & skills,
@@ -28,7 +38,9 @@ export { formatLogEntry } from "./workflows/logs.ts";
  */
 export const WORKFLOW_COMMANDS: readonly CliCommand[] = [
   ...SETUP_COMMANDS,
+  ...COMPLETE_COMMANDS,
   ...PROJECT_COMMANDS,
+  ...CLI_META_COMMANDS,
   ...DOCS_COMMANDS,
   ...PAGES_COMMANDS,
   ...SITES_COMMANDS,

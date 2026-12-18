@@ -13,7 +13,8 @@ const recordsGetCommand: CliCommand = {
   summary: "Fetch a single record by document path",
   positionals: [{ name: "path" }],
   async run(ctx, { positionals: [docPath] }) {
-    const record = await fetchSingleRecord(await ctx.connect(), requireDatabaseId(ctx), docPath!);
+    const databaseId = await requireDatabaseId(ctx);
+    const record = await fetchSingleRecord(await ctx.connect(), databaseId, docPath!);
     printJson(ctx.io, record);
   },
 };
@@ -35,8 +36,9 @@ const recordsCreateCommand: CliCommand = {
     }
     const cleanCollection = parseCollectionPath(collection!).collectionPath;
     const data = await readJsonObject(rawData, "record data");
+    const databaseId = await requireDatabaseId(ctx);
     const res = await (await ctx.connect()).call("records_mutate", {
-      databaseId: requireDatabaseId(ctx),
+      databaseId,
       ...(typeof options["idempotency-key"] === "string" ? { idempotencyKey: options["idempotency-key"] } : {}),
       operations: [
         {
@@ -69,8 +71,9 @@ const recordsUpdateCommand: CliCommand = {
     const { documentPath } = parseDocumentPath(docPath!);
     const data = await readJsonObject(rawData, "patch data");
     const ifVersion = parsePositiveInt(options["if-version"], "if-version");
+    const databaseId = await requireDatabaseId(ctx);
     const res = await (await ctx.connect()).call("records_mutate", {
-      databaseId: requireDatabaseId(ctx),
+      databaseId,
       ...(typeof options["idempotency-key"] === "string" ? { idempotencyKey: options["idempotency-key"] } : {}),
       operations: [{ op: "update", path: documentPath, ...(ifVersion !== undefined ? { ifVersion } : {}), data }],
     });
@@ -90,8 +93,9 @@ const recordsDeleteCommand: CliCommand = {
   async run(ctx, { positionals: [docPath], options }) {
     const { documentPath } = parseDocumentPath(docPath!);
     const ifVersion = parsePositiveInt(options["if-version"], "if-version");
+    const databaseId = await requireDatabaseId(ctx);
     const res = await (await ctx.connect()).call("records_mutate", {
-      databaseId: requireDatabaseId(ctx),
+      databaseId,
       ...(typeof options["idempotency-key"] === "string" ? { idempotencyKey: options["idempotency-key"] } : {}),
       operations: [{ op: "delete", path: documentPath, ...(ifVersion !== undefined ? { ifVersion } : {}) }],
     });
@@ -116,7 +120,8 @@ const recordsExportCommand: CliCommand = {
     if (formatRaw !== "ndjson" && formatRaw !== "json") {
       throw new FlamingoError("INVALID_QUERY", "--format must be 'ndjson' or 'json'.");
     }
-    const records = await exportRecords(await ctx.connect(), requireDatabaseId(ctx), {
+    const databaseId = await requireDatabaseId(ctx);
+    const records = await exportRecords(await ctx.connect(), databaseId, {
       collection: typeof options.collection === "string" ? options.collection : undefined,
       collectionGroup: options["collection-group"] === true,
       tree: typeof options.tree === "string" ? options.tree : undefined,
@@ -143,7 +148,6 @@ const recordsImportCommand: CliCommand = {
     "all-text": { type: "boolean", description: "Keep CSV cells as strings, including empty cells" },
     mode: { type: "string", valueName: "create|upsert", description: "Write mode: create (default) or upsert existing paths" },
     checkpoint: { type: "boolean", description: "Capture a PITR checkpoint before importing" },
-    "dry-run": { type: "boolean", description: "Validate and count operations without writing" },
   },
   async run(ctx, { positionals: [file], options }) {
     const modeRaw = typeof options.mode === "string" ? options.mode.toLowerCase() : "create";
@@ -173,7 +177,7 @@ const recordsImportCommand: CliCommand = {
     const dryRun = options["dry-run"] === true;
     const result = dryRun && modeRaw === "create"
       ? { total: entries.length, created: entries.length, updated: 0, batches: Math.ceil(entries.length / MAX_BATCH_OPS), dryRun }
-      : await importRecords(await ctx.connect(), requireDatabaseId(ctx), entries, {
+      : await importRecords(await ctx.connect(), await requireDatabaseId(ctx), entries, {
           mode: modeRaw,
           checkpoint: options.checkpoint === true,
           dryRun,

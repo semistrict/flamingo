@@ -134,7 +134,7 @@ it("reports CLI/server mismatch instead of FORBIDDEN_SCOPE when the server retur
     ),
   );
   const result = await run(
-    ["records", "mutate", "--db", "db_test", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
+    ["records", "mutate", "--db", "db_test", "--force", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
     fetchCatalog,
   );
   expect(result.code).toBe(1);
@@ -149,7 +149,7 @@ it("reports CLI/server mismatch instead of FORBIDDEN_SCOPE when the server retur
 
 it("prints only the configured origin when a command is missing", async () => {
   const result = await run(
-    ["records", "mutate", "--db", "db_test", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
+    ["records", "mutate", "--db", "db_test", "--force", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
     async () => new Response(null, { status: 404 }),
     undefined,
     { FLAMINGO_URL: "https://user:secret@custom.test:8443/private?key=sensitive#fragment" },

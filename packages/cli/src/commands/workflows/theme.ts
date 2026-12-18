@@ -16,7 +16,6 @@ const orgThemePushCommand: CliCommand = {
   ].join("\n\n"),
   positionals: [{ name: "dir", optional: true }],
   options: {
-    "dry-run": { type: "boolean", description: "Validate the theme directory offline without applying it" },
     reset: { type: "boolean", description: "Reset the organization theme back to Flamingo defaults" },
   },
   async run(ctx, { positionals: [dir], options }) {

@@ -46,7 +46,7 @@ const watchCommand: CliCommand = {
     session: { type: "string", valueName: "id", description: "Bind the subscription to an AgentSession ID" },
   },
   async run(ctx, { positionals: [posTarget], options }) {
-    const databaseId = requireDatabaseId(ctx);
+    const databaseId = await requireDatabaseId(ctx);
     const recursive = options.recursive === true;
     const collectionGroup = options["collection-group"] === true;
     const rawTarget = posTarget ?? (typeof options.collection === "string" ? options.collection : undefined);

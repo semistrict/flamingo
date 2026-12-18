@@ -42,7 +42,6 @@ const initCommand: CliCommand = {
     name: { type: "string", valueName: "name", description: "Database name in flamingo.jsonc (default: directory name)" },
     comments: { type: "boolean", description: "Enable the comments add-on in flamingo.jsonc" },
     "no-pages": { type: "boolean", description: "Skip scaffolding the starter pages/ directory" },
-    force: { type: "boolean", description: "Overwrite existing manifest/starter files" },
   },
   async run(ctx, { positionals: [dir], options }) {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
@@ -64,9 +63,7 @@ const syncCommand: CliCommand = {
     SITE_AUTHORING_HINT + "\n\nReads flamingo.jsonc (plus flamingo.rules, pages/, apis/*.jsonc, the bindings' modules) in <dir> (default '.'), validates with rules_plan, captures an automatic safety checkpoint before mutating (unless --no-checkpoint), and applies only changed sections. Pass --create to create a brand-new database and bind .flamingo.json.",
   positionals: [{ name: "dir", optional: true }],
   options: {
-    "dry-run": { type: "boolean", description: "Validate and show planned changes without writing" },
     prune: { type: "boolean", description: "Delete live pages and APIs not present on disk" },
-    force: { type: "boolean", description: "Re-apply all sections even when unchanged" },
     create: { type: "boolean", description: "Create a new database from the manifest name and write .flamingo.json" },
     name: { type: "string", valueName: "name", description: "Override database name when using --create" },
     seed: { type: "boolean", description: "Also insert missing records from seed.jsonc / seed.json" },
@@ -129,7 +126,7 @@ const syncCommand: CliCommand = {
         ...(orgId ? { org: orgId } : {}),
       });
     } else {
-      databaseId = requireDatabaseId(ctx);
+      databaseId = await requireDatabaseId(ctx);
       connection = await ctx.connect();
     }
 
@@ -205,7 +202,8 @@ const diffCommand: CliCommand = {
   },
   async run(ctx, { positionals: [dir], options }) {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
-    const res = await syncProject(await ctx.connect(), requireDatabaseId(ctx), targetDir, {
+    const databaseId = await requireDatabaseId(ctx);
+    const res = await syncProject(await ctx.connect(), databaseId, targetDir, {
       dryRun: true,
       prune: options.prune === true,
       seed: options.seed === true,
@@ -228,13 +226,12 @@ const pullCommand: CliCommand = {
   positionals: [{ name: "dir", optional: true }],
   options: {
     clean: { type: "boolean", description: "Delete local files in pages/ that no longer exist on the server" },
-    "dry-run": { type: "boolean", description: "Preview what would be pulled without writing files" },
     "pages-dir": { type: "string", valueName: "dir", description: "Subdirectory for pulled pages (default: pages)" },
     "no-link": { type: "boolean", description: "Do not write .flamingo.json binding this directory to the database" },
   },
   async run(ctx, { positionals: [dir], options }) {
     const targetDir = dir ? resolve(ctx.cwd, dir) : ctx.cwd;
-    const databaseId = requireDatabaseId(ctx);
+    const databaseId = await requireDatabaseId(ctx);
     const connection = await ctx.connect();
     const res = await pullProject(connection, databaseId, targetDir, {
       clean: options.clean === true,

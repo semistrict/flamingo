@@ -1,18 +1,123 @@
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { FlamingoError, type OrgOverview } from "@flamingo/protocol";
+import { FLAMINGO_COMMANDS, isCommandPermitted, type ScopeRequirement } from "@flamingo/commands";
+import { FlamingoError, normalizeScopes, type OrgOverview } from "@flamingo/protocol";
+import { resolveAgentName } from "../../agent-context.ts";
+import type { ServerCredentials } from "../../auth/credential-store.ts";
 import { login, temporaryLogin } from "../../auth/login.ts";
 import { printJson, type CliCommand } from "../../cli-command.ts";
 import { PROJECT_CONFIG_FILENAME, updateConfigFile } from "../../config.ts";
+import { commandPath } from "../server-commands.ts";
+
+/** Decode scopes locally (zero network) from stored OAuth tokens or an explicit JWT bearer token. */
+export function extractStoredScopes(
+  stored: ServerCredentials,
+  explicitToken?: string,
+): { scopes: string[] | null; source: "oauth" | "jwt" | "opaque" | "none" } {
+  if (explicitToken) {
+    const parts = explicitToken.split(".");
+    if (parts.length === 3) {
+      try {
+        const payload = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8")) as {
+          scope?: unknown;
+          scopes?: unknown;
+        };
+        if (typeof payload.scope === "string" && payload.scope.trim()) {
+          return { scopes: normalizeScopes(payload.scope.trim().split(/\s+/)), source: "jwt" };
+        }
+        if (Array.isArray(payload.scopes) && payload.scopes.every((s) => typeof s === "string")) {
+          return { scopes: normalizeScopes(payload.scopes as string[]), source: "jwt" };
+        }
+      } catch {
+        // Fall through to opaque token.
+      }
+    }
+    return { scopes: null, source: "opaque" };
+  }
+  if (!stored.tokens) return { scopes: [], source: "none" };
+  const rawScope =
+    (typeof stored.tokens.scope === "string" && stored.tokens.scope.trim()) ||
+    (stored.client && "scope" in stored.client && typeof stored.client.scope === "string"
+      ? stored.client.scope.trim()
+      : "");
+  if (!rawScope) return { scopes: [], source: "oauth" };
+  return { scopes: normalizeScopes(rawScope.split(/\s+/)), source: "oauth" };
+}
+
+function formatRequirement(req: ScopeRequirement): string {
+  return typeof req === "string" ? req : req.join(" | ");
+}
+
+function summarizeGroupPermissions(scopes: readonly string[]) {
+  const byGroup = new Map<
+    string,
+    { permitted: string[]; blocked: string[]; missingScopes: Set<string>; needsConnections: boolean }
+  >();
+
+  for (const cmd of FLAMINGO_COMMANDS) {
+    const path = commandPath(cmd.name);
+    const group = path[0];
+    let entry = byGroup.get(group);
+    if (!entry) {
+      entry = { permitted: [], blocked: [], missingScopes: new Set(), needsConnections: false };
+      byGroup.set(group, entry);
+    }
+    const label = path.join(" ");
+    if (isCommandPermitted({ scopes: [...scopes] }, cmd)) {
+      entry.permitted.push(label);
+    } else {
+      entry.blocked.push(label);
+      for (const req of cmd.requiredScopes) {
+        const satisfied = typeof req === "string" ? scopes.includes(req) || (req !== "connections:manage" && scopes.includes("*")) : req.some((s) => scopes.includes(s) || (s !== "connections:manage" && scopes.includes("*")));
+        if (!satisfied) {
+          entry.missingScopes.add(formatRequirement(req));
+          if (req === "connections:manage" || (Array.isArray(req) && req.includes("connections:manage"))) {
+            entry.needsConnections = true;
+          }
+        }
+      }
+    }
+  }
+
+  const permittedGroups: Array<{ group: string; commands: string[] }> = [];
+  const requiresRelogin: Array<{
+    group: string;
+    blockedCommands: string[];
+    missingScopes: string[];
+    reloginCommand: string;
+  }> = [];
+
+  for (const [group, entry] of [...byGroup.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    if (entry.permitted.length > 0) {
+      permittedGroups.push({ group, commands: entry.permitted });
+    }
+    if (entry.blocked.length > 0) {
+      requiresRelogin.push({
+        group,
+        blockedCommands: entry.blocked,
+        missingScopes: [...entry.missingScopes],
+        reloginCommand: entry.needsConnections
+          ? "npx @semistrict/flamingo login --connections"
+          : "npx @semistrict/flamingo login",
+      });
+    }
+  }
+
+  return { permittedGroups, requiresRelogin };
+}
 
 const loginCommand: CliCommand = {
   path: ["login"],
   category: "Setup & Context",
-  summary: "Sign in with OAuth 2.1 in your browser (or --temporary without a browser)",
+  summary: "Sign in with OAuth 2.1 in your browser (or --temporary / --no-browser)",
   description:
-    "Discovers the server's authorization server from its MCP endpoint, registers the CLI as an OAuth client, and has you approve in your browser (authorization code + PKCE). Pass --temporary to provision an instant temporary workspace via Proof-of-Work without a browser and receive a single-use Claim URL for a human to take permanent ownership later.",
+    "Discovers the server's authorization server from its MCP endpoint, registers the CLI as an OAuth client, and has you approve in your browser (authorization code + PKCE). Pass --no-browser to print the sign-in URL without launching a local browser (ideal over SSH). Pass --temporary to provision an instant temporary workspace via Proof-of-Work without a browser and receive a single-use Claim URL for a human to take permanent ownership later.",
   options: {
     connections: { type: "boolean", description: "Also request permission to manage API connections" },
+    "no-browser": {
+      type: "boolean",
+      description: "Print the authorize URL to stderr without launching a local browser (ideal for SSH/remote hosts)",
+    },
     temporary: {
       type: "boolean",
       description: "Provision an instant temporary workspace without a browser (solves a PoW challenge and prints a Claim URL)",
@@ -21,10 +126,6 @@ const loginCommand: CliCommand = {
       type: "string",
       valueName: "name",
       description: "Initial workspace name when using --temporary (1-80 chars)",
-    },
-    force: {
-      type: "boolean",
-      description: "Replace an existing stored sign-in when using --temporary",
     },
   },
   async run(ctx, { options }) {
@@ -42,8 +143,7 @@ const loginCommand: CliCommand = {
       }
       const workspaceName = typeof options["workspace-name"] === "string" ? options["workspace-name"].trim() || undefined : undefined;
       const agentName =
-        (typeof options.agent === "string" && options.agent.trim()) ||
-        ctx.io.env.FLAMINGO_AGENT_NAME?.trim() ||
+        resolveAgentName(typeof options.agent === "string" ? options.agent : undefined, ctx.io.env) ??
         "Flamingo CLI";
       const result = await temporaryLogin({
         mcpUrl: ctx.mcpUrl,
@@ -69,6 +169,7 @@ const loginCommand: CliCommand = {
       );
       printJson(ctx.io, {
         server: ctx.serverUrl,
+        profile: ctx.profile,
         temporary: true,
         claimUrl: result.claimUrl,
         expiresAt: result.expiresAt,
@@ -77,20 +178,27 @@ const loginCommand: CliCommand = {
       return;
     }
 
+    const noBrowser = options["no-browser"] === true;
     await login({
       connections: options.connections === true,
+      noBrowser,
       mcpUrl: ctx.mcpUrl,
       store: ctx.store,
       showAuthorizationUrl: (url) => {
-        ctx.io.stderr(`Opening your browser to sign in. If it does not open, visit:\n\n  ${url}\n`);
-        ctx.io.openUrl?.(url.toString());
+        if (noBrowser) {
+          ctx.io.stderr(`Open this URL in your browser to sign in:\n\n  ${url}\n`);
+        } else {
+          ctx.io.stderr(`Opening your browser to sign in. If it does not open, visit:\n\n  ${url}\n`);
+          ctx.io.openUrl?.(url.toString());
+        }
       },
     });
+    const profileNote = ctx.profile !== "default" ? ` (profile '${ctx.profile}')` : "";
     if (ctx.resolvedConfig.server.source === "flag") {
       await updateConfigFile(ctx.resolvedConfig.userConfigPath, { server: ctx.serverUrl });
-      ctx.io.stderr(`Signed in to ${ctx.serverUrl} (saved as default server).`);
+      ctx.io.stderr(`Signed in to ${ctx.serverUrl}${profileNote} (saved as default server).`);
     } else {
-      ctx.io.stderr(`Signed in to ${ctx.serverUrl}.`);
+      ctx.io.stderr(`Signed in to ${ctx.serverUrl}${profileNote}.`);
     }
   },
 };
@@ -101,16 +209,69 @@ const logoutCommand: CliCommand = {
   summary: "Forget the stored sign-in for the server",
   async run(ctx) {
     await ctx.store.remove(ctx.mcpUrl);
-    ctx.io.stderr(`Signed out of ${ctx.serverUrl}.`);
+    const profileNote = ctx.profile !== "default" ? ` (profile '${ctx.profile}')` : "";
+    ctx.io.stderr(`Signed out of ${ctx.serverUrl}${profileNote}.`);
+  },
+};
+
+const authScopesCommand: CliCommand = {
+  path: ["auth", "scopes"],
+  category: "Setup & Context",
+  summary: "Inspect locally stored OAuth scopes and permitted command groups (offline)",
+  description:
+    "Inspects the stored credential's granted scopes locally without contacting the server, reporting which command groups are permitted and which require re-login (e.g. 'flamingo login --connections').",
+  async run(ctx) {
+    const stored = await ctx.store.get(ctx.mcpUrl);
+    const authMode = ctx.token ? "token" : stored.tokens ? "oauth" : "none";
+    const extracted = extractStoredScopes(stored, ctx.token);
+
+    if (authMode === "none") {
+      printJson(ctx.io, {
+        server: ctx.serverUrl,
+        profile: ctx.profile,
+        signedIn: false,
+        mode: "none",
+        scopes: [],
+        permittedGroups: [],
+        requiresRelogin: [],
+        hint: "Run 'npx @semistrict/flamingo login' to sign in.",
+      });
+      return;
+    }
+
+    if (extracted.scopes === null) {
+      printJson(ctx.io, {
+        server: ctx.serverUrl,
+        profile: ctx.profile,
+        signedIn: true,
+        mode: authMode,
+        scopeSource: extracted.source,
+        scopes: null,
+        hint: "Opaque bearer token supplied via --token / FLAMINGO_TOKEN; scopes cannot be inspected offline.",
+      });
+      return;
+    }
+
+    const { permittedGroups, requiresRelogin } = summarizeGroupPermissions(extracted.scopes);
+    printJson(ctx.io, {
+      server: ctx.serverUrl,
+      profile: ctx.profile,
+      signedIn: true,
+      mode: authMode,
+      scopeSource: extracted.source,
+      scopes: extracted.scopes,
+      permittedGroups,
+      requiresRelogin,
+    });
   },
 };
 
 const useCommand: CliCommand = {
   path: ["use"],
   category: "Setup & Context",
-  summary: "Save default --server, --db, and --org (user config or .flamingo.json)",
+  summary: "Save default --server, --db, --org, and --profile (user config or .flamingo.json)",
   description:
-    "Pass global flags (--server, --db, --org) to save defaults so you do not have to repeat them on every command. Pass an empty string (e.g. --db '') to clear one field, or --clear to reset the config file. Use --local to write .flamingo.json in the current directory.",
+    "Pass global flags (--server, --db, --org, --profile) to save defaults so you do not have to repeat them on every command. Pass an empty string (e.g. --db '') to clear one field, or --clear to reset the config file. Use --local to write .flamingo.json in the current directory.",
   options: {
     local: { type: "boolean", description: `Write ${PROJECT_CONFIG_FILENAME} in the current directory instead of user config` },
     clear: { type: "boolean", description: "Clear all saved defaults in the target config file" },
@@ -121,21 +282,23 @@ const useCommand: CliCommand = {
       : ctx.resolvedConfig.userConfigPath;
 
     if (options.clear === true) {
-      const updated = await updateConfigFile(targetPath, { server: null, db: null, org: null });
+      const updated = await updateConfigFile(targetPath, { server: null, db: null, org: null, profile: null });
       printJson(ctx.io, { path: targetPath, config: updated });
       return;
     }
 
-    const patch: { server?: string | null; db?: string | null; org?: string | null } = {};
+    const patch: { server?: string | null; db?: string | null; org?: string | null; profile?: string | null } = {};
     if (typeof options.server === "string") patch.server = options.server.trim() || null;
     if (typeof options.db === "string") patch.db = options.db.trim() || null;
     if (typeof options.org === "string") patch.org = options.org.trim() || null;
+    if (typeof options.profile === "string") patch.profile = options.profile.trim() || null;
 
     if (Object.keys(patch).length === 0) {
       printJson(ctx.io, {
         server: ctx.resolvedConfig.server,
         db: ctx.resolvedConfig.db,
         org: ctx.resolvedConfig.org,
+        profile: ctx.resolvedConfig.profile,
         projectConfigPath: ctx.resolvedConfig.projectConfigPath ?? null,
         userConfigPath: ctx.resolvedConfig.userConfigPath,
       });
@@ -150,16 +313,19 @@ const useCommand: CliCommand = {
 const statusCommand: CliCommand = {
   path: ["status"],
   category: "Setup & Context",
-  summary: "Show active server, database, config sources, and sign-in status",
+  summary: "Show active server, database, profile, scopes, config sources, and sign-in status",
   options: {
     offline: { type: "boolean", description: "Skip contacting the server (only show local config and credentials)" },
   },
   async run(ctx, { options }) {
     const stored = await ctx.store.get(ctx.mcpUrl);
     const authMode = ctx.token ? "token" : stored.tokens ? "oauth" : "none";
+    const extracted = extractStoredScopes(stored, ctx.token);
     const authInfo: Record<string, unknown> = {
       mode: authMode,
       signedIn: authMode !== "none",
+      profile: ctx.profile,
+      scopes: extracted.scopes,
       ...(stored.temporary && !ctx.token
         ? {
             temporary: true,
@@ -172,6 +338,7 @@ const statusCommand: CliCommand = {
       server: ctx.resolvedConfig.server,
       db: ctx.resolvedConfig.db.value ? ctx.resolvedConfig.db : null,
       org: ctx.resolvedConfig.org.value ? ctx.resolvedConfig.org : null,
+      profile: ctx.resolvedConfig.profile,
       auth: authInfo,
       configFiles: {
         project: ctx.resolvedConfig.projectConfigPath ?? null,
@@ -222,4 +389,11 @@ const devCommand: CliCommand = {
     }),
 };
 
-export const SETUP_COMMANDS = [loginCommand, logoutCommand, useCommand, statusCommand, devCommand] as const;
+export const SETUP_COMMANDS = [
+  loginCommand,
+  logoutCommand,
+  authScopesCommand,
+  useCommand,
+  statusCommand,
+  devCommand,
+] as const;

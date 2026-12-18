@@ -8,6 +8,8 @@ import {
   type FlamingoCommandName,
   type FlamingoCommandSpec,
 } from "@flamingo/commands";
+import { FlamingoError } from "@flamingo/protocol";
+import { isNonInteractive, promptConfirm } from "../agent-context.ts";
 import type { DiscoveredCommand } from "./discovery.ts";
 import { printJson, type CliCommand, type CliCommandCategory, type CliOptionSpec } from "../cli-command.ts";
 
@@ -176,6 +178,99 @@ async function coerce(value: string | boolean, { kind, option, fileInput }: Inpu
   }
 }
 
+const SENSITIVE_KEYS = new Set([
+  "$secret",
+  "secret",
+  "clientsecret",
+  "password",
+  "token",
+  "accesstoken",
+  "refreshtoken",
+]);
+
+function isSensitiveKey(key: string): boolean {
+  if (key === "$secret") return true;
+  const normalized = key.toLowerCase().replaceAll("_", "").replaceAll("-", "");
+  return SENSITIVE_KEYS.has(normalized);
+}
+
+/** Recursively scrub sensitive fields (`secret`, `clientSecret`, `password`, `token`, `$secret` leaves) to `"<redacted>"`. */
+export function redactSensitiveFields(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => redactSensitiveFields(item));
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = isSensitiveKey(key) ? "<redacted>" : redactSensitiveFields(val);
+    }
+    return out;
+  }
+  return value;
+}
+
+const DESTRUCTIVE_ACTION_VERBS = new Set(["delete", "remove", "revoke", "rollback", "purge"]);
+
+function isDestructiveActionValue(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const normalized = value.trim().toLowerCase().replaceAll("-", "_");
+  if (DESTRUCTIVE_ACTION_VERBS.has(normalized)) return true;
+  return normalized.split("_").some((part) => DESTRUCTIVE_ACTION_VERBS.has(part));
+}
+
+/**
+ * Determine whether a concrete server-command invocation is destructive and must be gated by
+ * `--force` (non-interactive) or an interactive confirmation prompt.
+ */
+export function isDestructiveInvocation(
+  command: Command,
+  input: Record<string, unknown>,
+  hasActionDispatch: boolean,
+): boolean {
+  if (hasActionDispatch) {
+    return isDestructiveActionValue(input.action);
+  }
+  if (command.name === "records_mutate") {
+    const ops = input.operations;
+    return (
+      Array.isArray(ops) &&
+      ops.some((op) => op !== null && typeof op === "object" && (op as { op?: unknown }).op === "delete")
+    );
+  }
+  if (isDestructiveActionValue(input.action)) return true;
+  return "annotations" in command && command.annotations.destructiveHint === true;
+}
+
+function validateDryRunInput(
+  command: Command,
+  input: Record<string, unknown>,
+  path: readonly string[],
+): Record<string, unknown> {
+  if ("input" in command) {
+    const parsed = command.input.safeParse(input);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
+      throw new FlamingoError("INVALID_QUERY", `Invalid input for ${command.name}: ${issues.join("; ")}`, {
+        details: {
+          command: command.name,
+          issues: parsed.error.issues.map((issue) => ({ path: issue.path.map(String), message: issue.message })),
+        },
+        hint: `Fix the fields in details.issues and retry. Run 'npx @semistrict/flamingo schema ${path.join(" ")}' for exact input schema.`,
+      });
+    }
+    return parsed.data as Record<string, unknown>;
+  }
+  const missing = (command.inputSchema.required ?? []).filter((field) => input[field] === undefined);
+  if (missing.length > 0) {
+    throw new FlamingoError("INVALID_QUERY", `Invalid input for ${command.name}: missing required field(s): ${missing.join(", ")}`, {
+      details: {
+        command: command.name,
+        issues: missing.map((field) => ({ path: [field], message: "Required" })),
+      },
+      hint: `Provide the missing field(s) and retry.`,
+    });
+  }
+  return { ...input };
+}
+
 /** Commands whose output decides the exit code, so scripts and CI can act on it. */
 const EXIT_CODES: { [TName in FlamingoCommandName]?: (output: CommandOutput<TName>, input: Record<string, unknown>) => number } = {
   rules_inspect: (report, input) =>
@@ -320,6 +415,50 @@ function toCliCommand(command: Command, fields: InputField[]): CliCommand & { to
       ) {
         input.databaseId = ctx.defaultDatabaseId;
       }
+
+      if (args.options["dry-run"] === true) {
+        const validated = validateDryRunInput(command, input, path);
+        printJson(ctx.io, {
+          command: path.join(" "),
+          toolName: command.name,
+          dryRun: true,
+          validated: true,
+          input: redactSensitiveFields(validated),
+        });
+        return 0;
+      }
+
+      const hasActionDispatch = dispatchField?.field === "action";
+      if (isDestructiveInvocation(command, input, hasActionDispatch) && args.options.force !== true) {
+        const label =
+          hasActionDispatch && typeof input.action === "string"
+            ? `${path.join(" ")} ${input.action.replaceAll("_", "-")}`
+            : path.join(" ");
+        if (isNonInteractive(ctx.io)) {
+          throw new FlamingoError(
+            "INVALID_QUERY",
+            `Refusing to run destructive command '${label}' without --force in non-interactive mode.`,
+            {
+              details: { command: label, toolName: command.name, destructive: true },
+              hint: "Destructive action requires --force in non-interactive mode (or preview with --dry-run).",
+            },
+          );
+        }
+        const confirmed = await promptConfirm(ctx.io, `Confirm ${label}? [y/N]`);
+        if (!confirmed) {
+          ctx.io.stderr("Aborted.");
+          return 1;
+        }
+      }
+
+      if (
+        fields.some((f) => f.field === "databaseId") &&
+        typeof input.databaseId === "string" &&
+        !input.databaseId.startsWith("db_")
+      ) {
+        input.databaseId = await ctx.resolveDatabaseId(input.databaseId);
+      }
+
       const connection = await ctx.connect();
       const output = "inputSchema" in command
         ? await connection.callDiscovered(command, input)

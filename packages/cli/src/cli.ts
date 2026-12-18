@@ -7,7 +7,9 @@ import {
   SITE_AUTHORING_HINT,
   toFlamingoError,
   type FlamingoErrorEnvelope,
+  type OrgOverview,
 } from "@flamingo/protocol";
+import { resolveAgentName } from "./agent-context.ts";
 import { configDir, CredentialStore } from "./auth/credential-store.ts";
 import { nativeTokenResolver, resolveCredential } from "./auth.ts";
 import { resolveBearerToken } from "./auth/credentials.ts";
@@ -44,18 +46,36 @@ export const GLOBAL_OPTIONS = {
   },
   db: {
     type: "string",
-    valueName: "id",
-    description: "Database for commands that take one (FLAMINGO_DATABASE_ID / config)",
+    valueName: "name-or-id",
+    description: "Database name or ID for commands that take one (FLAMINGO_DATABASE_ID / config)",
   },
   org: {
     type: "string",
     valueName: "id",
     description: "Organization ID for watch/site URLs (FLAMINGO_ORG_ID / config; auto-detected if omitted)",
   },
+  profile: {
+    type: "string",
+    valueName: "name",
+    description: "Named auth profile (FLAMINGO_PROFILE / config; default 'default')",
+  },
   agent: {
     type: "string",
     valueName: "name",
-    description: "Agent display name (FLAMINGO_AGENT_NAME; required when posting comments via CLI)",
+    description: "Agent display name (FLAMINGO_AGENT_NAME; auto-detected in coding agents/CI)",
+  },
+  "dry-run": {
+    type: "boolean",
+    description: "Validate and preview inputs locally without contacting the server or writing changes",
+  },
+  force: {
+    type: "boolean",
+    description: "Bypass destructive-action confirmation prompts or overwrite existing state",
+  },
+  quiet: {
+    type: "boolean",
+    short: "q",
+    description: "Suppress non-error status messages on stderr",
   },
   "json-errors": {
     type: "boolean",
@@ -120,6 +140,12 @@ const processIo = (): CliIo => ({
   stderr: (m) => process.stderr.write(`${m}\n`),
   stdoutBytes: (b) => process.stdout.write(b),
   openUrl: openBrowser,
+  get isTTY() {
+    return Boolean(process.stdout.isTTY);
+  },
+  get isInteractive() {
+    return Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  },
   env: process.env,
   cwd: process.cwd(),
 });
@@ -127,7 +153,10 @@ const processIo = (): CliIo => ({
 /* ----------------------------- Help ----------------------------- */
 
 function commandUsage(command: CliCommand): string {
-  const positionals = (command.positionals ?? []).map((p) => (p.optional ? `[${p.name}]` : `<${p.name}>`));
+  const positionals = (command.positionals ?? []).map((p) => {
+    const label = p.variadic ? `${p.name}...` : p.name;
+    return p.optional ? `[${label}]` : `<${label}>`;
+  });
   return [...command.path, ...positionals].join(" ");
 }
 
@@ -219,6 +248,8 @@ function commandHelp(command: CliCommand, commands: readonly CliCommand[]): stri
     "",
     "Global options:",
     ...optionRows(GLOBAL_OPTIONS),
+    "",
+    `Run 'npx @semistrict/flamingo schema ${command.path.join(" ")}' for exact input schema.`,
   ].join("\n");
 }
 
@@ -540,7 +571,12 @@ export async function runCli(
     const cwd = io.cwd ?? process.cwd();
     const userConfigDir = configDir(io.env);
     const resolveConfig = (values: CliArgs["options"], projectDir?: string) => resolveCliConfig({
-      flags: { server: str(values.server), db: str(values.db), org: str(values.org) },
+      flags: {
+        server: str(values.server),
+        db: str(values.db),
+        org: str(values.org),
+        profile: str(values.profile),
+      },
       env: io.env,
       cwd,
       projectDir,
@@ -551,11 +587,12 @@ export async function runCli(
     let commands = CLI_COMMANDS;
     let discoveredConfig: ResolvedCliConfig | undefined;
     const local = findCliCommand(target, WORKFLOW_COMMANDS);
-    if (!local && fetchCatalog && io.env.FLAMINGO_DISCOVERY !== "0") {
+    const knownBundledServer = SERVER_COMMANDS.find((c) => c.path.every((word, i) => word === target[i]));
+    const isDryRunLeading = leading.values["dry-run"] === true;
+    if (!local && !(isDryRunLeading && knownBundledServer) && fetchCatalog && io.env.FLAMINGO_DISCOVERY !== "0") {
       // Only put bundled names in URLs. Unknown words may include positional values.
-      const known = SERVER_COMMANDS.find((c) => c.path.every((word, i) => word === target[i]));
       discoveredConfig = await resolveConfig(leading.values as CliArgs["options"]);
-      const catalog = await discoverCommands(discoveredConfig.server.value, fetchCatalog, known?.toolName);
+      const catalog = await discoverCommands(discoveredConfig.server.value, fetchCatalog, knownBundledServer?.toolName);
       if (catalog) {
         const remote = discoveredSubcommands(catalog, WORKFLOW_COMMANDS, GLOBAL_OPTIONS);
         if (remote.length) commands = [...WORKFLOW_COMMANDS, ...remote];
@@ -633,11 +670,15 @@ export async function runCli(
       ...normalized.boolOverrides,
     };
     jsonErrors = values["json-errors"] === true;
+    const quiet = values.quiet === true;
+    const ddIndex = argv.indexOf("--");
+    const afterDoubleDash = ddIndex >= 0 ? argv.slice(ddIndex + 1) : undefined;
     const positionals = parsed.positionals;
     const args = positionals.slice(command.path.length);
     const expected = command.positionals ?? [];
     const required = expected.filter((p) => !p.optional).length;
-    if (args.length < required || args.length > expected.length) {
+    const hasVariadic = expected.some((p) => p.variadic);
+    if (args.length < required || (!hasVariadic && args.length > expected.length)) {
       throw new Error(`Usage: ${usage(command)}`);
     }
 
@@ -647,10 +688,13 @@ export async function runCli(
     const serverUrl = resolvedConfig.server.value;
     const mcpUrl = new URL("/mcp", serverUrl).toString();
     const token = str(values.token) ?? io.env.FLAMINGO_TOKEN;
-    const agentName = str(values.agent)?.trim() || io.env.FLAMINGO_AGENT_NAME?.trim() ||
-      (io.env.T3CODE_THREAD_ID?.trim() ? "T3 Code" : undefined);
-    const store = new CredentialStore(userConfigDir);
+    const agentName = resolveAgentName(str(values.agent), io.env);
+    const profile = resolvedConfig.profile.value;
+    const store = new CredentialStore(userConfigDir, profile);
+    const commandIo: CliIo = quiet ? { ...io, stderr: () => {} } : io;
     let cachedOrgId = resolvedConfig.org.value;
+    let cachedOverview: OrgOverview | undefined;
+    const resolvedDatabases = new Map<string, string>();
 
     const connect = async () =>
       (connection ??= await connectFlamingo(
@@ -674,8 +718,56 @@ export async function runCli(
         },
       ));
 
+    const fetchOverview = async (): Promise<OrgOverview> => {
+      if (!cachedOverview) {
+        cachedOverview = (await (await connect()).call("org_inspect", { section: "overview" })) as OrgOverview;
+        if (!cachedOrgId && cachedOverview.orgId) cachedOrgId = cachedOverview.orgId;
+      }
+      return cachedOverview;
+    };
+
+    const resolveDatabaseId = async (raw?: string): Promise<string> => {
+      const value = (raw ?? resolvedConfig.db.value)?.trim();
+      if (!value) {
+        throw new Error(
+          "Missing database: pass --db <name-or-id>, set FLAMINGO_DATABASE_ID, or run 'npx @semistrict/flamingo use --db <databaseId>'.",
+        );
+      }
+      if (value.startsWith("db_")) return value;
+      const cacheKey = value.toLowerCase();
+      const cached = resolvedDatabases.get(cacheKey);
+      if (cached) return cached;
+
+      const overview = await fetchOverview();
+      const matches = overview.databases.filter((d) => d.name.trim().toLowerCase() === cacheKey);
+      if (matches.length === 1) {
+        const match = matches[0]!;
+        resolvedDatabases.set(cacheKey, match.id);
+        commandIo.stderr(`Using database: ${match.name} (${match.id})`);
+        return match.id;
+      }
+      if (matches.length > 1) {
+        const list = matches.map((d) => `${d.name} (${d.id})`).join(", ");
+        throw new FlamingoError(
+          "INVALID_QUERY",
+          `Database name '${value}' is ambiguous (${matches.length} matches): ${list}.`,
+          {
+            details: { query: value, matches: matches.map((d) => ({ id: d.id, name: d.name })) },
+            hint: `Pass an explicit database ID with --db <id> (for example, --db ${matches[0]!.id}).`,
+          },
+        );
+      }
+      const available = overview.databases.map((d) => `${d.name} (${d.id})`).join(", ");
+      throw new FlamingoError("NOT_FOUND", `No database named '${value}' found in this organization.`, {
+        details: { query: value, availableDatabases: overview.databases.map((d) => ({ id: d.id, name: d.name })) },
+        hint: available
+          ? `Available databases: ${available}. Pass --db <name-or-id> or run 'npx @semistrict/flamingo org inspect'.`
+          : "Run 'npx @semistrict/flamingo database manage create --name <name>' to create a database, or 'npx @semistrict/flamingo org inspect' to list databases.",
+      });
+    };
+
     const ctx: CliContext = {
-      io,
+      io: commandIo,
       cwd,
       configDir: userConfigDir,
       resolvedConfig,
@@ -683,21 +775,24 @@ export async function runCli(
       mcpUrl,
       defaultDatabaseId: resolvedConfig.db.value,
       defaultOrgId: resolvedConfig.org.value,
+      profile,
+      quiet,
       token,
       store,
       connect,
       resolveToken: nativeTokenResolver({ mcpUrl, token, store }),
       resolveOrgId: async () => {
         if (cachedOrgId) return cachedOrgId;
-        const overview = (await (await connect()).call("org_inspect", { section: "overview" })) as { orgId: string };
+        const overview = await fetchOverview();
         cachedOrgId = overview.orgId;
         return cachedOrgId;
       },
+      resolveDatabaseId,
       webSocketFactory,
       fetch: fetchFn,
       signal,
     };
-    return (await command.run(ctx, { positionals: args, options: values })) ?? 0;
+    return (await command.run(ctx, { positionals: args, options: values, afterDoubleDash })) ?? 0;
   } catch (err) {
     reportError(io, err, jsonErrors);
     return 1;

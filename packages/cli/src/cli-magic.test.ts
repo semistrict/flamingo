@@ -1,0 +1,865 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { InMemoryTransport } from "@modelcontextprotocol/client";
+import { type FlamingoBackend } from "@flamingo/commands";
+import { stubBackend, testAuth } from "@flamingo/commands/testing";
+import { createFlamingoMcpServer } from "@flamingo/mcp";
+import { FLAMINGO_MCP_SCOPES, type OrgOverview, type QueryResponse } from "@flamingo/protocol";
+import { AGENT_ENV_VARS, detectAgentEnvironment, resolveAgentName } from "./agent-context.ts";
+import { CredentialStore } from "./auth/credential-store.ts";
+import { highlightJson, printJson, type CliIo } from "./cli-command.ts";
+import { runCli } from "./cli.ts";
+import { redactSensitiveFields } from "./commands/server-commands.ts";
+
+let configDir: string;
+let workDir: string;
+
+beforeEach(async () => {
+  configDir = await mkdtemp(join(tmpdir(), "flamingo-magic-cfg-"));
+  workDir = await mkdtemp(join(tmpdir(), "flamingo-magic-work-"));
+});
+
+afterEach(async () => {
+  await rm(configDir, { recursive: true, force: true });
+  await rm(workDir, { recursive: true, force: true });
+});
+
+const emptyPage: QueryResponse = {
+  records: [],
+  nextCursor: null,
+  ops: { read: 0, write: 0, delete: 0, quotaRemaining: 10 },
+};
+
+async function runTestCli(
+  argv: string[],
+  opts: {
+    backend?: Partial<FlamingoBackend>;
+    scopes?: string[];
+    env?: Record<string, string | undefined>;
+    cwd?: string;
+    isTTY?: boolean;
+    isInteractive?: boolean;
+    confirm?: (prompt: string) => Promise<boolean>;
+    openUrl?: (url: string) => void;
+    fetchCatalog?: typeof globalThis.fetch;
+    failOnConnect?: boolean;
+    onTransport?: (target: { agentName?: string; mcpUrl: string; profile: string }) => void;
+  } = {},
+) {
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const transport = vi.fn(async (target: { mcpUrl: string; store: CredentialStore; agentName?: string }) => {
+    if (opts.failOnConnect) {
+      throw new Error("Transport should not have been called for offline command");
+    }
+    opts.onTransport?.({ agentName: target.agentName, mcpUrl: target.mcpUrl, profile: target.store.profile });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await createFlamingoMcpServer({
+      backend: stubBackend(opts.backend ?? {}),
+      auth: testAuth(opts.scopes),
+    }).connect(serverSide);
+    return clientSide;
+  });
+
+  const code = await runCli(argv, {
+    io: {
+      stdout: (m) => stdout.push(m),
+      stderr: (m) => stderr.push(m),
+      env: { FLAMINGO_CONFIG_DIR: configDir, ...opts.env },
+      cwd: opts.cwd ?? workDir,
+      isTTY: opts.isTTY,
+      isInteractive: opts.isInteractive,
+      confirm: opts.confirm,
+      openUrl: opts.openUrl,
+    },
+    transport,
+    fetchCatalog: opts.fetchCatalog,
+  });
+
+  return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n"), transport };
+}
+
+/* ------------------------------------------------------------------ */
+/* 1. Offline Intent Command Search & Machine-Readable Schema          */
+/* ------------------------------------------------------------------ */
+
+describe("flamingo search & schema (offline)", () => {
+  it("ranks commands offline with zero network/credentials using BM25, prefix, typo tolerance, and intent synonyms", async () => {
+    const fetchCatalog = vi.fn(async () => {
+      throw new Error("should never fetch catalog");
+    });
+
+    const synonymCases: Array<[string, string[]]> = [
+      ["logs", ["logs"]],
+      ["tables", ["records query", "records mutate", "records get"]],
+      ["deploy", ["pages push", "sync"]],
+      ["theme", ["org theme push", "org theme pull", "org inspect"]],
+      ["team", ["teams manage"]],
+      ["oauth", ["login", "auth scopes", "connections connect"]],
+      ["secret", ["apis manage", "connections manage"]],
+      ["backup", ["database manage", "records export"]],
+    ];
+
+    for (const [query, expectedAny] of synonymCases) {
+      const res = await runTestCli(["search", query], { failOnConnect: true, fetchCatalog });
+      expect(res.code, `query=${query} stderr=${res.stderr}`).toBe(0);
+      expect(res.transport).not.toHaveBeenCalled();
+      expect(fetchCatalog).not.toHaveBeenCalled();
+      const items = JSON.parse(res.stdout) as Array<{
+        command: string;
+        summary: string;
+        category: string;
+        mcpTool?: string;
+        requiredScopes?: unknown[];
+      }>;
+      expect(items.length).toBeGreaterThan(0);
+      expect(items.length).toBeLessThanOrEqual(5);
+      const names = items.map((i) => i.command);
+      expect(
+        expectedAny.some((exp) => names.includes(exp)),
+        `Expected query '${query}' to include one of ${expectedAny.join(", ")}, got: ${names.join(", ")}`,
+      ).toBe(true);
+    }
+
+    // Typo tolerance & multi-word unquoted query & --limit
+    const typo = await runTestCli(["search", "recrods", "qurey", "--limit", "3"], { failOnConnect: true });
+    expect(typo.code).toBe(0);
+    const typoResults = JSON.parse(typo.stdout) as Array<{
+      command: string;
+      mcpTool?: string;
+      requiredScopes?: unknown[];
+    }>;
+    expect(typoResults).toHaveLength(3);
+    expect(typoResults[0]).toMatchObject({
+      command: "records query",
+      mcpTool: "records_query",
+      requiredScopes: ["data:read"],
+    });
+
+    // Prefix matching
+    const prefix = await runTestCli(["search", "sch"], { failOnConnect: true });
+    expect(prefix.code).toBe(0);
+    expect((JSON.parse(prefix.stdout) as Array<{ command: string }>).map((r) => r.command)).toContain("schema");
+  });
+
+  it("emits exact offline JSON Schema for server commands, workflow metadata, --list, and help pointer", async () => {
+    const serverSchema = await runTestCli(["schema", "records", "query"], { failOnConnect: true });
+    expect(serverSchema.code).toBe(0);
+    const parsed = JSON.parse(serverSchema.stdout) as {
+      command: string;
+      kind: string;
+      mcpTool: string;
+      requiredScopes: unknown[];
+      annotations: { readOnlyHint: boolean };
+      inputSchema: { type: string; properties: Record<string, unknown> };
+    };
+    expect(parsed.command).toBe("records query");
+    expect(parsed.kind).toBe("server");
+    expect(parsed.mcpTool).toBe("records_query");
+    expect(parsed.requiredScopes).toEqual(["data:read"]);
+    expect(parsed.annotations.readOnlyHint).toBe(true);
+    expect(parsed.inputSchema.type).toBe("object");
+    expect(parsed.inputSchema.properties).toHaveProperty("databaseId");
+    expect(parsed.inputSchema.properties).toHaveProperty("collection");
+
+    // Accepts MCP tool name directly too
+    const byTool = await runTestCli(["schema", "database_manage"], { failOnConnect: true });
+    expect(byTool.code).toBe(0);
+    const dbSchema = JSON.parse(byTool.stdout) as { command: string; dispatchValues: string[] };
+    expect(dbSchema.command).toBe("database manage");
+    expect(dbSchema.dispatchValues).toContain("create");
+    expect(dbSchema.dispatchValues).toContain("delete");
+
+    // Workflow command metadata
+    const wfSchema = await runTestCli(["schema", "pages", "push"], { failOnConnect: true });
+    expect(wfSchema.code).toBe(0);
+    const wf = JSON.parse(wfSchema.stdout) as {
+      command: string;
+      kind: string;
+      positionals: Array<{ name: string }>;
+      options: Array<{ name: string }>;
+    };
+    expect(wf.command).toBe("pages push");
+    expect(wf.kind).toBe("workflow");
+    expect(wf.positionals).toEqual([{ name: "dir" }]);
+    expect(wf.options.map((o) => o.name)).toContain("spa");
+
+    // --list prints compact summary of all commands
+    const listRes = await runTestCli(["schema", "--list"], { failOnConnect: true });
+    expect(listRes.code).toBe(0);
+    const list = JSON.parse(listRes.stdout) as { commands: Array<{ command: string }> };
+    expect(list.commands.length).toBeGreaterThan(30);
+    expect(list.commands.map((c) => c.command)).toContain("search");
+    expect(list.commands.map((c) => c.command)).toContain("schema");
+    expect(list.commands.map((c) => c.command)).toContain("records query");
+
+    // Unknown command returns NOT_FOUND
+    const missing = await runTestCli(["schema", "does", "not", "exist"], { failOnConnect: true });
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain("NOT_FOUND:");
+
+    // --help appends schema pointer
+    const help = await runTestCli(["records", "query", "--help"], { failOnConnect: true });
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("Run 'npx @semistrict/flamingo schema records query' for exact input schema.");
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 2. Universal Credential-Free --dry-run & Destructive Guard          */
+/* ------------------------------------------------------------------ */
+
+describe("universal --dry-run & destructive guard", () => {
+  it("validates locally with zero credentials/network and redacts sensitive fields on --dry-run", async () => {
+    const fetchCatalog = vi.fn(async () => {
+      throw new Error("should not fetch catalog on --dry-run");
+    });
+
+    const dry = await runTestCli(
+      ["records", "query", "--db", "db_1", "--collection", "tasks", "--limit", "10", "--dry-run"],
+      { failOnConnect: true, fetchCatalog },
+    );
+    expect(dry.code).toBe(0);
+    expect(dry.transport).not.toHaveBeenCalled();
+    expect(fetchCatalog).not.toHaveBeenCalled();
+    expect(JSON.parse(dry.stdout)).toMatchObject({
+      command: "records query",
+      toolName: "records_query",
+      dryRun: true,
+      validated: true,
+      input: { databaseId: "db_1", collection: "tasks", limit: 10 },
+    });
+
+    // Local Zod validation failure on invalid input (still zero network)
+    const bad = await runTestCli(["database", "manage", "not-a-real-action", "--dry-run"], {
+      failOnConnect: true,
+    });
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain("INVALID_QUERY:");
+
+    // Sensitive field scrubbing (secret, clientSecret, password, token, $secret leaves)
+    const ops = JSON.stringify([
+      {
+        op: "create",
+        collection: "configs",
+        data: {
+          name: "stripe",
+          secret: "sk_live_123",
+          clientSecret: "cs_456",
+          password: "hunter2",
+          token: "tok_abc",
+          nested: { auth: { $secret: "super-secret-leaf" }, public: "visible" },
+        },
+      },
+    ]);
+    const redactedRes = await runTestCli(
+      ["records", "mutate", "--db", "My Friendly App", "--operations", ops, "--dry-run"],
+      { failOnConnect: true },
+    );
+    expect(redactedRes.code).toBe(0);
+    const parsed = JSON.parse(redactedRes.stdout) as {
+      dryRun: boolean;
+      validated: boolean;
+      input: { databaseId: string; operations: Array<{ data: Record<string, unknown> }> };
+    };
+    expect(parsed.dryRun).toBe(true);
+    expect(parsed.validated).toBe(true);
+    expect(parsed.input.databaseId).toBe("My Friendly App");
+    expect(parsed.input.operations[0]!.data).toEqual({
+      name: "stripe",
+      secret: "<redacted>",
+      clientSecret: "<redacted>",
+      password: "<redacted>",
+      token: "<redacted>",
+      nested: { auth: { $secret: "<redacted>" }, public: "visible" },
+    });
+
+    // Direct helper check for arrays & snake_case variants
+    expect(
+      redactSensitiveFields({
+        client_secret: "a",
+        access_token: "b",
+        list: [{ $secret: "c" }, { ok: 1 }],
+      }),
+    ).toEqual({
+      client_secret: "<redacted>",
+      access_token: "<redacted>",
+      list: [{ $secret: "<redacted>" }, { ok: 1 }],
+    });
+  });
+
+  it("blocks destructive server commands without --force in non-interactive/agent mode and allows --force / --dry-run", async () => {
+    const databaseDelete = vi.fn<FlamingoBackend["databaseDelete"]>(async () => ({
+      deleted: true as const,
+      databaseId: "db_1",
+    }));
+
+    // Non-interactive without --force -> fails fast with exit 1 & canonical hint
+    const blocked = await runTestCli(
+      ["database", "manage", "delete", "--db", "db_1", "--json-errors"],
+      { failOnConnect: true },
+    );
+    expect(blocked.code).toBe(1);
+    expect(blocked.transport).not.toHaveBeenCalled();
+    const envelope = JSON.parse(blocked.stderr) as { error: { code: string; hint: string; details: Record<string, unknown> } };
+    expect(envelope.error.code).toBe("INVALID_QUERY");
+    expect(envelope.error.hint).toBe(
+      "Destructive action requires --force in non-interactive mode (or preview with --dry-run).",
+    );
+    expect(envelope.error.details).toMatchObject({ command: "database manage delete", destructive: true });
+
+    // Agent environment forces non-interactive refusal even when isInteractive is true
+    const agentBlocked = await runTestCli(["database", "manage", "rollback", "--db", "db_1", "--checkpoint-id", "cp_1"], {
+      failOnConnect: true,
+      isInteractive: true,
+      env: { CLAUDECODE: "1" },
+    });
+    expect(agentBlocked.code).toBe(1);
+    expect(agentBlocked.stderr).toContain(
+      "Destructive action requires --force in non-interactive mode (or preview with --dry-run).",
+    );
+
+    // Non-dispatch destructiveHint command (`code execute`) also requires --force
+    const codeBlocked = await runTestCli(["code", "execute", "--db", "db_1", "--code", "return 1"], {
+      failOnConnect: true,
+    });
+    expect(codeBlocked.code).toBe(1);
+    expect(codeBlocked.stderr).toContain("Destructive action requires --force in non-interactive mode");
+
+    // `records mutate` blocks delete ops without --force, but allows create ops without --force
+    const delBlocked = await runTestCli(
+      ["records", "mutate", "--db", "db_1", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
+      { failOnConnect: true },
+    );
+    expect(delBlocked.code).toBe(1);
+    expect(delBlocked.stderr).toContain("Destructive action requires --force");
+
+    const createAllowed = await runTestCli(
+      ["records", "mutate", "--db", "db_1", "--operations", JSON.stringify([{ op: "create", collection: "tasks", data: { title: "Hi" } }])],
+      {
+        backend: {
+          recordsMutate: async () => ({
+            results: [{ op: "create", path: "tasks/t1", id: "t1", version: 1 }],
+            ops: { read: 0, write: 1, delete: 0, quotaRemaining: 10 },
+          }),
+        },
+      },
+    );
+    expect(createAllowed.code, createAllowed.stderr).toBe(0);
+
+    // Non-destructive dispatch action (`create`) does NOT require --force
+    const created = await runTestCli(["database", "manage", "create", "--name", "Notes"], {
+      backend: {
+        databaseCreate: async () => ({
+          id: "db_new",
+          orgId: "org_1",
+          name: "Notes",
+          ownerId: null,
+          createdAt: "2026-01-01T00:00:00Z",
+        }),
+      },
+    });
+    expect(created.code).toBe(0);
+
+    // Destructive action WITH --force succeeds
+    const forced = await runTestCli(
+      ["database", "manage", "delete", "--db", "db_1", "--confirm-database-id", "db_1", "--force"],
+      { backend: { databaseDelete } },
+    );
+    expect(forced.code, forced.stderr).toBe(0);
+    expect(databaseDelete).toHaveBeenCalledTimes(1);
+
+    // Destructive action WITH --dry-run succeeds offline without --force
+    const preview = await runTestCli(
+      ["database", "manage", "delete", "--db", "db_1", "--confirm-database-id", "db_1", "--dry-run"],
+      { failOnConnect: true },
+    );
+    expect(preview.code).toBe(0);
+    expect(JSON.parse(preview.stdout)).toMatchObject({ dryRun: true, validated: true });
+  });
+
+  it("prompts Confirm <command>? [y/N] on an interactive human TTY without --force", async () => {
+    const prompts: string[] = [];
+    const databaseDelete = vi.fn<FlamingoBackend["databaseDelete"]>(async () => ({
+      deleted: true as const,
+      databaseId: "db_1",
+    }));
+
+    // Declined -> exit 1, zero network
+    const declined = await runTestCli(
+      ["database", "manage", "delete", "--db", "db_1", "--confirm-database-id", "db_1"],
+      {
+        failOnConnect: true,
+        isInteractive: true,
+        confirm: async (prompt) => {
+          prompts.push(prompt);
+          return false;
+        },
+      },
+    );
+    expect(declined.code).toBe(1);
+    expect(prompts).toEqual(["Confirm database manage delete? [y/N]"]);
+    expect(declined.stderr).toContain("Aborted.");
+
+    // Confirmed -> proceeds
+    const confirmed = await runTestCli(
+      ["database", "manage", "delete", "--db", "db_1", "--confirm-database-id", "db_1"],
+      {
+        backend: { databaseDelete },
+        isInteractive: true,
+        confirm: async (prompt) => {
+          prompts.push(prompt);
+          return true;
+        },
+      },
+    );
+    expect(confirmed.code, confirmed.stderr).toBe(0);
+    expect(databaseDelete).toHaveBeenCalledTimes(1);
+    expect(prompts).toEqual(["Confirm database manage delete? [y/N]", "Confirm database manage delete? [y/N]"]);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 3. --db Name Resolution, Agent Detection, Adaptive JSON & --quiet   */
+/* ------------------------------------------------------------------ */
+
+describe("--db resolution, agent detection, adaptive JSON, and --quiet", () => {
+  const overview: OrgOverview = {
+    orgId: "org_1",
+    name: "Acme",
+    plan: "pro",
+    databases: [
+      { id: "db_tasks_1", orgId: "org_1", ownerId: null, name: "Tasks App", folderId: null, createdAt: "2026-01-01T00:00:00Z" },
+      { id: "db_dup_1", orgId: "org_1", ownerId: null, name: "Sandbox", folderId: null, createdAt: "2026-01-01T00:00:00Z" },
+      { id: "db_dup_2", orgId: "org_1", ownerId: null, name: "sandbox", folderId: null, createdAt: "2026-01-02T00:00:00Z" },
+    ],
+    folders: [],
+    agents: [],
+    oidcProviders: [],
+    quota: {
+      opsLimit: 100_000,
+      opsUsed: 0,
+      opsRemaining: 100_000,
+      storageBytesUsed: 0,
+      storageBytesLimit: 1_000_000_000,
+      resetsAt: "2027-01-01T00:00:00.000Z",
+    },
+  };
+
+  it("resolves friendly --db names case-insensitively, caches per invocation, prints to stderr, and respects -q/--quiet", async () => {
+    const orgOverview = vi.fn(async () => overview);
+    const recordsQuery = vi.fn(async () => emptyPage);
+
+    const res = await runTestCli(["records", "query", "--db", "tasks app", "--collection", "items"], {
+      backend: { orgOverview, recordsQuery },
+    });
+    expect(res.code).toBe(0);
+    expect(res.stderr).toContain("Using database: Tasks App (db_tasks_1)");
+    expect(orgOverview).toHaveBeenCalledTimes(1);
+    expect(recordsQuery).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_tasks_1" }));
+
+    // Quiet mode suppresses stderr status chatter while still emitting JSON stdout
+    const quietRes = await runTestCli(["records", "query", "--db", "Tasks App", "--collection", "items", "-q"], {
+      backend: { orgOverview, recordsQuery },
+    });
+    expect(quietRes.code).toBe(0);
+    expect(quietRes.stderr).toBe("");
+    expect(JSON.parse(quietRes.stdout)).toEqual(emptyPage);
+
+    // Works in workflows too (and shares overview cache across resolveDatabaseId + resolveOrgId)
+    const overviewForPages = vi.fn(async () => overview);
+    const wfRes = await runTestCli(["pages", "list", "--db", "Tasks App"], {
+      backend: { orgOverview: overviewForPages, recordsQuery },
+    });
+    expect(wfRes.code).toBe(0);
+    expect(wfRes.stderr).toContain("Using database: Tasks App (db_tasks_1)");
+    expect(JSON.parse(wfRes.stdout)).toMatchObject({ databaseId: "db_tasks_1" });
+
+    // Ambiguous name lists all matches
+    const ambiguous = await runTestCli(["records", "query", "--db", "Sandbox", "--collection", "items"], {
+      backend: { orgOverview },
+    });
+    expect(ambiguous.code).toBe(1);
+    expect(ambiguous.stderr).toContain("ambiguous");
+    expect(ambiguous.stderr).toContain("db_dup_1");
+    expect(ambiguous.stderr).toContain("db_dup_2");
+
+    // Missing name prints helpful hint listing available databases (even when -q is set, errors still print)
+    const missing = await runTestCli(["records", "query", "--db", "Ghost DB", "--collection", "items", "-q"], {
+      backend: { orgOverview },
+    });
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain("NOT_FOUND:");
+    expect(missing.stderr).toContain("Tasks App (db_tasks_1)");
+  });
+
+  it("detects all 13 coding-agent and CI environments and sets X-Flamingo-Agent-Name cleanly", async () => {
+    expect(AGENT_ENV_VARS).toHaveLength(13);
+    for (const envVar of AGENT_ENV_VARS) {
+      const detected = detectAgentEnvironment({ [envVar]: "1" });
+      expect(detected, `envVar=${envVar}`).toBeDefined();
+      expect(detected!.envVar).toBe(envVar);
+      expect(detected!.name.length).toBeGreaterThan(0);
+      // Falsy values are ignored
+      expect(detectAgentEnvironment({ [envVar]: "0" })).toBeUndefined();
+      expect(detectAgentEnvironment({ [envVar]: "false" })).toBeUndefined();
+    }
+
+    // Precedence: explicit --agent > FLAMINGO_AGENT_NAME > detected harness
+    expect(resolveAgentName("Custom", { FLAMINGO_AGENT_NAME: "EnvName", CLAUDECODE: "1" })).toBe("Custom");
+    expect(resolveAgentName(undefined, { FLAMINGO_AGENT_NAME: "EnvName", CLAUDECODE: "1" })).toBe("EnvName");
+    expect(resolveAgentName(undefined, { CURSOR_AGENT: "true" })).toBe("Cursor");
+
+    // Passed through to transport as agentName (which sets X-Flamingo-Agent-Name)
+    let seenAgent: string | undefined;
+    const res = await runTestCli(["records", "query", "--db", "db_1", "--collection", "tasks"], {
+      backend: { recordsQuery: async () => emptyPage },
+      env: { GEMINI_CLI: "1" },
+      onTransport: ({ agentName }) => {
+        seenAgent = agentName;
+      },
+    });
+    expect(res.code).toBe(0);
+    expect(seenAgent).toBe("Gemini CLI");
+  });
+
+  it("syntax-highlights JSON on TTY < 50 KB, disables on NO_COLOR / piped / >= 50 KB", () => {
+    const sample = { key: "value", num: 42, ok: true, off: false, empty: null };
+
+    const capture = (ioOverrides: Partial<CliIo>) => {
+      const lines: string[] = [];
+      const io: CliIo = { stdout: (m) => lines.push(m), stderr: () => {}, env: {}, ...ioOverrides };
+      printJson(io, sample);
+      return lines.join("\n");
+    };
+
+    // TTY without NO_COLOR -> highlighted
+    const colored = capture({ isTTY: true, env: {} });
+    expect(colored).toContain("\x1b[36m"); // key cyan
+    expect(colored).toContain("\x1b[32m"); // string green
+    expect(colored).toContain("\x1b[33m"); // number yellow
+    expect(colored).toContain("\x1b[35m"); // boolean magenta
+    expect(colored).toContain("\x1b[2m");  // null dim
+    const stripped = colored.replace(/\x1b\[[0-9;]*m/g, "");
+    expect(JSON.parse(stripped)).toEqual(sample);
+
+    // Piped / non-TTY -> raw JSON
+    const piped = capture({ isTTY: false, env: {} });
+    expect(piped).not.toContain("\x1b[");
+    expect(JSON.parse(piped)).toEqual(sample);
+
+    // NO_COLOR=1 on TTY -> raw JSON
+    const noColor = capture({ isTTY: true, env: { NO_COLOR: "1" } });
+    expect(noColor).not.toContain("\x1b[");
+    expect(JSON.parse(noColor)).toEqual(sample);
+
+    // >= 50 KB on TTY -> raw JSON
+    const bigLines: string[] = [];
+    printJson(
+      { stdout: (m) => bigLines.push(m), stderr: () => {}, env: {}, isTTY: true },
+      { blob: "x".repeat(52 * 1024) },
+    );
+    expect(bigLines.join("\n")).not.toContain("\x1b[");
+
+    // Highlight preserves special JSON string content cleanly
+    const special = JSON.stringify({ "a:b": "true 123 null" }, null, 2);
+    expect(highlightJson(special).replace(/\x1b\[[0-9;]*m/g, "")).toBe(special);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 4. Multi-Profile Auth, --no-browser Login, and `flamingo auth scopes` */
+/* ------------------------------------------------------------------ */
+
+describe("multi-profile auth, --no-browser login, and auth scopes", () => {
+  it("isolates named profiles in credentials.json while keeping 'default' 100% backwards-compatible and lock-safe", async () => {
+    const mcpUrl = "https://flamingo.test/mcp";
+    const defaultStore = new CredentialStore(configDir);
+    const stagingStore = new CredentialStore(configDir, "staging");
+    const prodStore = new CredentialStore(configDir, "prod");
+
+    // Concurrent updates across profiles serialize through the shared file lock cleanly.
+    await Promise.all([
+      defaultStore.update(mcpUrl, () => ({
+        tokens: { access_token: "tok_default", token_type: "Bearer", scope: "openid data:read" },
+      })),
+      stagingStore.update(mcpUrl, () => ({
+        tokens: { access_token: "tok_staging", token_type: "Bearer", scope: "openid data:read data:write" },
+      })),
+      prodStore.update(mcpUrl, () => ({
+        tokens: { access_token: "tok_prod", token_type: "Bearer", scope: "openid org:read" },
+      })),
+    ]);
+
+    const rawFile = JSON.parse(await readFile(defaultStore.path, "utf8")) as {
+      version: number;
+      servers: Record<string, { tokens?: { access_token: string } }>;
+      profiles?: Record<string, Record<string, { tokens?: { access_token: string } }>>;
+    };
+    expect(rawFile.version).toBe(1);
+    expect(rawFile.servers[mcpUrl]?.tokens?.access_token).toBe("tok_default");
+    expect(rawFile.profiles?.staging?.[mcpUrl]?.tokens?.access_token).toBe("tok_staging");
+    expect(rawFile.profiles?.prod?.[mcpUrl]?.tokens?.access_token).toBe("tok_prod");
+    expect(await defaultStore.listProfiles()).toEqual(["default", "prod", "staging"]);
+
+    // Precedence: --profile > FLAMINGO_PROFILE > .flamingo.json > default
+    await writeFile(join(workDir, ".flamingo.json"), JSON.stringify({ server: "https://flamingo.test", profile: "prod" }));
+
+    const fromProj = await runTestCli(["status", "--offline"], { failOnConnect: true });
+    expect(fromProj.code).toBe(0);
+    expect(JSON.parse(fromProj.stdout)).toMatchObject({
+      profile: { value: "prod", source: "project" },
+      auth: { signedIn: true, profile: "prod", scopes: ["openid", "org:read"] },
+    });
+
+    const fromEnv = await runTestCli(["status", "--offline"], {
+      failOnConnect: true,
+      env: { FLAMINGO_PROFILE: "staging" },
+    });
+    expect(JSON.parse(fromEnv.stdout)).toMatchObject({
+      profile: { value: "staging", source: "env" },
+      auth: { signedIn: true, profile: "staging", scopes: ["openid", "data:read", "data:write"] },
+    });
+
+    const fromFlag = await runTestCli(["status", "--offline", "--profile", "default"], {
+      failOnConnect: true,
+      env: { FLAMINGO_PROFILE: "staging" },
+    });
+    expect(JSON.parse(fromFlag.stdout)).toMatchObject({
+      profile: { value: "default", source: "flag" },
+      auth: { signedIn: true, profile: "default", scopes: ["openid", "data:read"] },
+    });
+
+    // Removing a named profile does not affect default or other profiles
+    await stagingStore.remove(mcpUrl);
+    expect((await stagingStore.get(mcpUrl)).tokens).toBeUndefined();
+    expect((await defaultStore.get(mcpUrl)).tokens?.access_token).toBe("tok_default");
+    expect((await prodStore.get(mcpUrl)).tokens?.access_token).toBe("tok_prod");
+
+    // Invalid profile name fails cleanly
+    const invalidProfile = await runTestCli(["status", "--offline", "--profile", "../bad"], { failOnConnect: true });
+    expect(invalidProfile.code).toBe(1);
+    expect(invalidProfile.stderr).toContain("Invalid profile name");
+  });
+
+  it("supports `flamingo login --no-browser` without calling openUrl", async () => {
+    const codes = new Map<string, { challenge: string; redirectUri: string }>();
+    let origin = "";
+    const readBody = async (req: IncomingMessage) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      return body;
+    };
+    const server: Server = createServer(async (req, res) => {
+      const url = new URL(req.url!, origin);
+      const json = (status: number, body: unknown) =>
+        res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+      if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        return json(200, { resource: `${origin}/mcp`, authorization_servers: [origin] });
+      }
+      if (url.pathname === "/.well-known/oauth-authorization-server") {
+        return json(200, {
+          issuer: origin,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/token`,
+          registration_endpoint: `${origin}/register`,
+          response_types_supported: ["code"],
+          grant_types_supported: ["authorization_code", "refresh_token"],
+          code_challenge_methods_supported: ["S256"],
+          token_endpoint_auth_methods_supported: ["none"],
+        });
+      }
+      if (url.pathname === "/register" && req.method === "POST") {
+        return json(201, { ...JSON.parse(await readBody(req)), client_id: "cli_nobrowser" });
+      }
+      if (url.pathname === "/authorize") {
+        const code = "code_nb";
+        const redirectUri = url.searchParams.get("redirect_uri")!;
+        codes.set(code, { challenge: url.searchParams.get("code_challenge")!, redirectUri });
+        const back = new URL(redirectUri);
+        back.searchParams.set("code", code);
+        back.searchParams.set("state", url.searchParams.get("state")!);
+        return res.writeHead(302, { Location: back.toString() }).end();
+      }
+      if (url.pathname === "/token" && req.method === "POST") {
+        const params = Object.fromEntries(new URLSearchParams(await readBody(req)));
+        const grant = codes.get(params.code ?? "");
+        const challenge = createHash("sha256").update(params.code_verifier ?? "").digest("base64url");
+        if (!grant || grant.challenge !== challenge) return json(400, { error: "invalid_grant" });
+        return json(200, {
+          access_token: "tok_nb",
+          token_type: "Bearer",
+          expires_in: 3600,
+          scope: [...FLAMINGO_MCP_SCOPES].join(" "),
+        });
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const openUrl = vi.fn();
+      const stderrLines: string[] = [];
+      const code = await runCli(["login", "--no-browser", "--profile", "remote", "--server", origin], {
+        io: {
+          stdout: () => {},
+          stderr: (m) => {
+            stderrLines.push(m);
+            const urlMatch = /(http:\/\/127\.0\.0\.1:\d+\/authorize\S+)/.exec(m);
+            if (urlMatch) void fetch(urlMatch[1]!);
+          },
+          openUrl,
+          env: { FLAMINGO_CONFIG_DIR: configDir },
+          cwd: workDir,
+        },
+      });
+      expect(code).toBe(0);
+      expect(openUrl).not.toHaveBeenCalled();
+      expect(stderrLines.join("\n")).toContain("Open this URL in your browser to sign in:");
+
+      // Stored under profile 'remote'
+      const remoteStore = new CredentialStore(configDir, "remote");
+      expect((await remoteStore.get(`${origin}/mcp`)).tokens?.access_token).toBe("tok_nb");
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("inspects stored scopes offline via `flamingo auth scopes` and highlights missing re-login scopes", async () => {
+    const server = "https://flamingo.test";
+    const store = new CredentialStore(configDir);
+    await store.update(`${server}/mcp`, () => ({
+      tokens: {
+        access_token: "tok_std",
+        token_type: "Bearer",
+        scope: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES].join(" "),
+      },
+    }));
+
+    const res = await runTestCli(["auth", "scopes", "--server", server], { failOnConnect: true });
+    expect(res.code).toBe(0);
+    const body = JSON.parse(res.stdout) as {
+      signedIn: boolean;
+      profile: string;
+      scopes: string[];
+      permittedGroups: Array<{ group: string }>;
+      requiresRelogin: Array<{ group: string; missingScopes: string[]; reloginCommand: string }>;
+    };
+    expect(body.signedIn).toBe(true);
+    expect(body.profile).toBe("default");
+    expect(body.scopes).toContain("data:read");
+    expect(body.permittedGroups.map((g) => g.group)).toContain("records");
+    const connBlocked = body.requiresRelogin.find((g) => g.group === "connections");
+    expect(connBlocked).toBeDefined();
+    expect(connBlocked!.missingScopes).toContain("connections:manage");
+    expect(connBlocked!.reloginCommand).toBe("npx @semistrict/flamingo login --connections");
+
+    // When connections:manage IS granted, connections is no longer in requiresRelogin
+    await store.update(`${server}/mcp`, () => ({
+      tokens: {
+        access_token: "tok_conn",
+        token_type: "Bearer",
+        scope: ["openid", ...FLAMINGO_MCP_SCOPES, "connections:manage"].join(" "),
+      },
+    }));
+    const withConn = await runTestCli(["auth", "scopes", "--server", server], { failOnConnect: true });
+    const withConnBody = JSON.parse(withConn.stdout) as {
+      requiresRelogin: Array<{ group: string }>;
+    };
+    expect(withConnBody.requiresRelogin.find((g) => g.group === "connections")).toBeUndefined();
+
+    // JWT --token decodes scopes offline; unsigned-in profile reports signedIn: false
+    const jwtPayload = Buffer.from(JSON.stringify({ scope: "data:read org:read" })).toString("base64url");
+    const jwtRes = await runTestCli(["auth", "scopes", "--server", server, "--token", `hdr.${jwtPayload}.sig`], {
+      failOnConnect: true,
+    });
+    expect(jwtRes.code).toBe(0);
+    expect(JSON.parse(jwtRes.stdout)).toMatchObject({
+      signedIn: true,
+      scopeSource: "jwt",
+      scopes: ["data:read", "org:read"],
+    });
+
+    const signedOut = await runTestCli(["auth", "scopes", "--server", server, "--profile", "empty"], {
+      failOnConnect: true,
+    });
+    expect(signedOut.code).toBe(0);
+    expect(JSON.parse(signedOut.stdout)).toMatchObject({ signedIn: false, profile: "empty", scopes: [] });
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 5. Dynamic Shell Completions (`flamingo complete`)                  */
+/* ------------------------------------------------------------------ */
+
+describe("flamingo complete (bash, zsh, fish & offline -- handler)", () => {
+  it("generates completion scripts for bash, zsh, and fish", async () => {
+    for (const [shell, expectedSnippet] of [
+      ["bash", "complete -F _flamingo_completions flamingo"],
+      ["zsh", "#compdef flamingo"],
+      ["fish", "complete -c flamingo"],
+    ] as const) {
+      const res = await runTestCli(["complete", shell], { failOnConnect: true });
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain(expectedSnippet);
+      expect(res.stdout).toContain("flamingo complete --");
+    }
+
+    const invalid = await runTestCli(["complete", "tcsh"], { failOnConnect: true });
+    expect(invalid.code).toBe(1);
+    expect(invalid.stderr).toContain("Unsupported shell");
+  });
+
+  it("completes subcommands, nested paths, dispatch enum values, and flags offline via `complete --`", async () => {
+    const complete = async (...words: string[]) => {
+      const res = await runTestCli(["complete", "--", ...words], { failOnConnect: true });
+      expect(res.code).toBe(0);
+      expect(res.transport).not.toHaveBeenCalled();
+      return res.stdout ? res.stdout.split("\n") : [];
+    };
+
+    // Top-level commands
+    const top = await complete("");
+    expect(top).toContain("records");
+    expect(top).toContain("search");
+    expect(top).toContain("schema");
+    expect(top).toContain("complete");
+
+    // Prefix top-level
+    expect(await complete("rec")).toEqual(["records"]);
+
+    // Second-level subcommands
+    const recSub = await complete("records", "");
+    expect(recSub).toContain("query");
+    expect(recSub).toContain("mutate");
+    expect(recSub).toContain("get");
+
+    // Nested 3-level subcommands (`org theme pull|push`)
+    expect(await complete("org", "theme", "")).toEqual(["pull", "push"]);
+
+    // Dispatch enum values
+    const dbActions = await complete("database", "manage", "");
+    expect(dbActions).toContain("create");
+    expect(dbActions).toContain("delete");
+    expect(dbActions).toContain("rollback");
+    expect(await complete("database", "manage", "del")).toEqual(["delete"]);
+
+    // Flags (including `--help` after `--` without triggering help output!)
+    const queryFlags = await complete("records", "query", "--l");
+    expect(queryFlags).toContain("--limit");
+    const globalFlags = await complete("--d");
+    expect(globalFlags).toContain("--db");
+    expect(globalFlags).toContain("--dry-run");
+    expect(await complete("--h")).toContain("--help");
+
+    // Completing a string flag value does not emit unrelated flags; enum --action suggests dispatch values
+    expect(await complete("records", "query", "--db", "")).toEqual([]);
+    expect(await complete("database", "manage", "--action", "del")).toEqual(["delete"]);
+  });
+});

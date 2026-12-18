@@ -13,7 +13,8 @@ const rulesPullCommand: CliCommand = {
       rules: typeof options.out === "string" ? options.out : "flamingo.rules",
       indexes: typeof options.indexes === "string" ? options.indexes : "flamingo.indexes.json",
     };
-    const { version } = await pullRules(await ctx.connect(), requireDatabaseId(ctx), paths);
+    const databaseId = await requireDatabaseId(ctx);
+    const { version } = await pullRules(await ctx.connect(), databaseId, paths);
     ctx.io.stderr(`Wrote rules (v${version}) to ${paths.rules} and indexes to ${paths.indexes}.`);
   },
 };
@@ -28,10 +29,10 @@ const rulesPushCommand: CliCommand = {
   options: {
     indexes: INDEXES_OPTION,
     checkpoint: { type: "boolean", description: "Take a checkpoint before applying" },
-    "dry-run": { type: "boolean", description: "Only validate (rules plan)" },
   },
   async run(ctx, { positionals: [rules], options }) {
-    const result = await pushRules(await ctx.connect(), requireDatabaseId(ctx), {
+    const databaseId = await requireDatabaseId(ctx);
+    const result = await pushRules(await ctx.connect(), databaseId, {
       rules: rules!,
       ...(typeof options.indexes === "string" ? { indexes: options.indexes } : {}),
       checkpoint: options.checkpoint === true,

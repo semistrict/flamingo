@@ -74,6 +74,8 @@ export function openBrowser(url: string): void {
 
 export interface LoginOptions {
   connections?: boolean;
+  /** Skip automatically launching a local browser (caller prints the URL cleanly to stderr). */
+  noBrowser?: boolean;
   /** The server's MCP endpoint (the protected resource). */
   mcpUrl: string;
   store: CredentialStore;

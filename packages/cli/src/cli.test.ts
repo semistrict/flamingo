@@ -239,7 +239,7 @@ describe("flamingo CLI: server commands", () => {
       const code = await runCli(["view", "open", "--name", "Left", "--route", "/details", ...extra], {
         io: {
           openUrl, stdout: (msg) => output.push(msg), stderr: (msg) => output.push(msg),
-          env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_DATABASE_ID: "db", FLAMINGO_URL: "https://example.test" },
+          env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_DATABASE_ID: "db_1", FLAMINGO_URL: "https://example.test" },
         },
         transport: async () => {
           const [client, server] = InMemoryTransport.createLinkedPair();
@@ -333,7 +333,7 @@ describe("flamingo CLI: server commands", () => {
   it("explains which scopes a command the credential cannot see needs when the server confirms permitted=false", async () => {
     const operations: BatchOperation[] = [{ op: "delete", path: "tasks/t1" }];
     const res = await flamingo(
-      ["records", "mutate", "--db", "db_1", "--operations", JSON.stringify(operations)],
+      ["records", "mutate", "--db", "db_1", "--force", "--operations", JSON.stringify(operations)],
       {},
       ["data:read"],
       { fetchCatalog: makeCommandCatalogFetch(["data:read"]), env: { FLAMINGO_TOKEN: "tok_read" } },
@@ -346,7 +346,7 @@ describe("flamingo CLI: server commands", () => {
 
   it("does not emit FORBIDDEN_SCOPE without positive server evidence when descriptor inspection is unavailable", async () => {
     const operations: BatchOperation[] = [{ op: "delete", path: "tasks/t1" }];
-    const res = await flamingo(["records", "mutate", "--db", "db_1", "--operations", JSON.stringify(operations)], {}, [
+    const res = await flamingo(["records", "mutate", "--db", "db_1", "--force", "--operations", JSON.stringify(operations)], {}, [
       "data:read",
     ]);
 
