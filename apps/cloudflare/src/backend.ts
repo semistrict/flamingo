@@ -55,7 +55,7 @@ const providerCategories: Record<ProviderId, string> = {
   github: "Development", "google-workspace": "Productivity", notion: "Productivity",
   slack: "Communication", linear: "Project management", stripe: "Payments",
   discord: "Communication", jira: "Project management", figma: "Design",
-  openai: "AI", anthropic: "AI", cloudflare: "Developer", custom: "Custom",
+  openai: "AI", anthropic: "AI", cloudflare: "Developer", aws: "Developer", custom: "Custom",
 };
 
 /**
@@ -91,10 +91,10 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       management: auth.scopes.includes("connections:manage") ? "connections_inspect" : "Sign in with flamingo login --connections or request connections:manage.",
     }),
     connectionsCatalog: async () => ({
-      providers: PROVIDER_CATALOG.map(({ id, name, hosts, oauth, service, bundles, setup }) => ({
+      providers: PROVIDER_CATALOG.map(({ id, name, hosts, oauth, service, awsOidc, bundles, setup }) => ({
         id, name, category: providerCategories[id], hosts, bundles, docsUrls: setup,
         authModes: id === "custom" ? ["oauth2", "bearer", "basic", "header", "headers", "query"] : [
-          ...(oauth ? ["oauth2"] : []), ...(service ? ["service"] : []),
+          ...(oauth ? ["oauth2"] : []), ...(service ? ["service"] : []), ...(awsOidc ? ["aws_oidc"] : []),
         ],
       })),
     }),

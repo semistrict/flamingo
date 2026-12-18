@@ -47,6 +47,7 @@ import {
 import { Input } from "./ui/input";
 import { toastManager } from "./ui/toast";
 import {
+  AwsTrustPolicyPanel,
   BasicSecretInputs,
   ConnectionSetup,
   HostChips,
@@ -77,6 +78,8 @@ interface ConnectionTestResult {
   status?: number;
   latencyMs?: number;
   identity?: string;
+  account?: string;
+  arn?: string;
   needsUserSignIn?: boolean;
   message?: string;
   error?: string;
@@ -225,8 +228,9 @@ function TestStatusPill({ result }: { result: ConnectionTestResult }) {
 
   if (result.ok) {
     const latency = typeof result.latencyMs === "number" ? ` · ${result.latencyMs}ms` : "";
+    const account = result.account ? ` (Account ${result.account})` : "";
     const text = result.identity
-      ? `Connected as ${result.identity}${latency}`
+      ? `Connected as ${result.identity}${account}${latency}`
       : result.message
         ? `${result.message}${latency}`
         : `Connected${latency}`;
@@ -633,7 +637,7 @@ export function ConnectionsPanel({
               <div className="space-y-1">
                 <h3 className="text-base font-semibold text-foreground">No connections yet</h3>
                 <p className="max-w-md text-sm text-muted-foreground">
-                  Connect Cloudflare, GitHub, Google Workspace, Notion, Slack, Stripe, OpenAI, Anthropic, or any custom HTTPS API to share safely across databases.
+                  Connect AWS (Keyless OIDC), Cloudflare, GitHub, Google Workspace, Notion, Slack, Stripe, OpenAI, Anthropic, or any custom HTTPS API to share safely across databases.
                 </p>
               </div>
               <Button
@@ -689,6 +693,39 @@ export function ConnectionsPanel({
                   </div>
 
                   <HostChips hosts={hosts} />
+
+                  {c.registration.kind === "aws_oidc" && (
+                    <div className="space-y-2.5 pt-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {c.registration.region}
+                        </Badge>
+                        {c.registration.services.map((svc) => (
+                          <Badge key={svc} variant="secondary" className="font-mono text-[10px]">
+                            {svc}
+                          </Badge>
+                        ))}
+                        <code className="rounded border border-border/70 bg-muted/35 px-1.5 py-0.5 font-mono text-[11px] text-foreground [overflow-wrap:anywhere]">
+                          {c.registration.roleArn}
+                        </code>
+                      </div>
+                      {c.awsOidc && (
+                        <details className="text-sm">
+                          <summary className="cursor-pointer text-xs font-medium text-primary hover:underline">
+                            View &amp; copy IAM Role Trust Policy JSON
+                          </summary>
+                          <div className="pt-2">
+                            <AwsTrustPolicyPanel
+                              issuer={c.awsOidc.issuer}
+                              subject={c.awsOidc.subject}
+                              audience={c.awsOidc.audience}
+                              trustPolicyJson={c.awsOidc.trustPolicyJson}
+                            />
+                          </div>
+                        </details>
+                      )}
+                    </div>
+                  )}
                 </CardHeader>
 
                 {testResult && <TestStatusPill result={testResult} />}
@@ -772,14 +809,16 @@ export function ConnectionsPanel({
                           <Users className="size-3.5" />
                           <span>Maintainers</span>
                         </Button>
-                        <Button
-                          disabled={busy}
-                          size="sm"
-                          variant="outline"
-                          onClick={() => open({ action: "rotate", connection: c })}
-                        >
-                          Replace secret
-                        </Button>
+                        {c.registration.kind !== "aws_oidc" && (
+                          <Button
+                            disabled={busy}
+                            size="sm"
+                            variant="outline"
+                            onClick={() => open({ action: "rotate", connection: c })}
+                          >
+                            Replace secret
+                          </Button>
+                        )}
                       </>
                     )}
                     {(!c.suspended || c.manages) && (
@@ -907,6 +946,8 @@ export function ConnectionsPanel({
                     request={edit.request}
                     draft={edit.draft}
                     origin={origin}
+                    orgId={session.orgId}
+                    workloadIssuer={data?.workloadIdentityIssuer}
                     selectedProvider={selectedProvider}
                     onSelectProvider={setSelectedProvider}
                     existingNames={existingNames}
@@ -1024,7 +1065,9 @@ export function ConnectionsPanel({
               <AlertDialogDescription>
                 This permanently removes the{" "}
                 <strong className="font-mono text-foreground">{deleteTarget.name}</strong>{" "}
-                connection and its stored credential.
+                {deleteTarget.registration.kind === "aws_oidc"
+                  ? "connection and retires its immutable OIDC subject."
+                  : "connection and its stored credential."}
                 {deleteTarget.grants.length > 0
                   ? ` ${deleteTarget.grants.length} approved ${deleteTarget.grants.length === 1 ? "database" : "databases"} will immediately lose access.`
                   : " This action cannot be undone."}

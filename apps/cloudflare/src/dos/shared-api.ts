@@ -1,19 +1,32 @@
 import {
   doNames, findProviderById, matchProviderByHosts, resolveOAuthConfig,
-  type AuthContext, type PageApiStatus, type ProviderRequest,
+  type AuthContext, type AwsOidcServiceId, type PageApiStatus, type ProviderRequest,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import {
-  checkConsumer, denied, encodeBasicSecret, isClientCredentials, isUserOAuth,
+  checkConsumer, denied, encodeBasicSecret, isAwsOidc, isClientCredentials, isUserOAuth,
   parseHeadersSecret, personalUser, type Consumer, type Registration,
 } from "./connections.ts";
 import type { ApiCallPlan, ApiOAuthClient } from "./page-apis.ts";
+
+export interface AwsSigV4Plan {
+  region: string;
+  services: AwsOidcServiceId[];
+  credentials: {
+    accessKeyId: string;
+    secretAccessKey: string;
+    sessionToken: string;
+  };
+}
+
+export type SharedApiCallPlan = ApiCallPlan & { awsSigV4?: AwsSigV4Plan };
 
 export function accountOwner(env: Env, auth: AuthContext) {
   return env.MEMBER_DO.getByName(doNames.member(auth.orgId, personalUser(auth)));
 }
 
 export function providerFor(registration: Registration) {
+  if (registration.kind === "aws_oidc") return findProviderById("aws");
   if (registration.preset && registration.preset !== "custom") return findProviderById(registration.preset);
   // A custom OAuth client may only send its token to its own origin.
   if (registration.kind === "oauth2") return undefined;
@@ -27,6 +40,7 @@ export function oauthSettings(registration: Registration) {
 
 /** Pick the trusted host-pinned probe for a connection (serviceProbe for API tokens, probe for OAuth, or custom probePath). */
 export function resolveConnectionProbe(registration: Registration): ProviderRequest | undefined {
+  if (registration.kind === "aws_oidc") return undefined;
   const provider = providerFor(registration);
   const customProbe = registration.probePath
     ? { url: "https://" + registration.host + registration.probePath, method: "GET" as const }
@@ -43,6 +57,8 @@ function credentialFields(registration: Registration, secret: string) {
   const headers: Record<string, string> = { ...provider?.defaultHeaders, ...registration.defaultHeaders };
   const query: Record<string, string> = {};
   switch (registration.kind) {
+    case "aws_oidc":
+      break;
     case "oauth2":
       headers.Authorization = "Bearer " + secret;
       break;
@@ -118,7 +134,27 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
         scopes: settings.scopesHandledByProvider ? [] : [...new Set([...requested.scopes, ...(settings.extraIdentityScopes ?? [])])],
       };
     },
-    async plan(): Promise<ApiCallPlan> {
+    async plan(): Promise<SharedApiCallPlan> {
+      if (isAwsOidc(registration)) {
+        const creds = await org.connectionAwsCredentials(consumer, auth, key, revision);
+        const { headers } = credentialFields(registration, "");
+        return {
+          apiId: consumer.alias,
+          shared: true,
+          tools: requested.tools,
+          query: {},
+          headers,
+          awsSigV4: {
+            region: registration.region,
+            services: registration.services,
+            credentials: {
+              accessKeyId: creds.accessKeyId,
+              secretAccessKey: creds.secretAccessKey,
+              sessionToken: creds.sessionToken,
+            },
+          },
+        };
+      }
       const secret = settings
         ? await accountOwner(env, auth).accountAccess(account, await client())
         : clientCreds

@@ -1,0 +1,49 @@
+// Flamingo database project manifest (JSONC — comments and trailing commas are supported).
+// Bootstrap a Cloudflare Ops Dashboard in one command:
+//   npx @semistrict/flamingo sync examples/cloudflare-ops --create
+{
+  "schemaVersion": 1,
+  "name": "cloudflare-ops",
+  "description": "Cloudflare Ops Dashboard summarizing accounts, zones, Workers, Observability telemetry, D1 databases, R2 buckets, and Analytics GraphQL through a least-privilege org connection and stored binding.",
+  "rules": "flamingo.rules",
+  "indexedFields": [
+    { "match": "cf_zones/{zoneId}", "fields": ["accountId", "status"] },
+    { "match": "cf_workers/{workerId}", "fields": ["accountId"] },
+    { "match": "cf_d1/{dbId}", "fields": ["accountId"] },
+    { "match": "cf_r2/{bucketId}", "fields": ["accountId"] },
+    { "match": "cf_telemetry/{entryId}", "fields": ["accountId"] },
+  ],
+  "pages": {
+    "dir": "pages",
+    "spa": true,
+    "theme": "inherit",
+  },
+  // Least-privilege Cloudflare connection request. No credentials live on disk or in browser pages.
+  "apis": {
+    "cloudflare": {
+      "name": "Cloudflare API",
+      "description": "Read-only Cloudflare accounts, zones, Workers, Observability, D1, R2, and Analytics GraphQL.",
+      "preset": "cloudflare",
+      "bundles": [
+        "accounts-zones-read",
+        "workers-read",
+        "workers-observability",
+        "d1-read",
+        "r2-read",
+        "analytics-graphql",
+      ],
+      "auth": {
+        "type": "connection",
+        "name": "cloudflare",
+        "kind": "header",
+      },
+    },
+  },
+  // Stored binding: calls api.cloudflare.com server-side and caches snapshots in Flamingo collections.
+  "bindings": {
+    "CLOUDFLARE": {
+      "description": "Cloudflare Ops control plane: inspect status, sync accounts, zones, Workers, Observability, D1, R2, and 24h Analytics snapshots into Flamingo collections.",
+      "source": "bindings/CLOUDFLARE.ts",
+    },
+  },
+}

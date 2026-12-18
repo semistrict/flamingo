@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   ExternalLink,
@@ -17,8 +17,12 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  awsOidcDerivedHosts,
+  AWS_OIDC_DEFAULT_AUDIENCE,
+  AWS_OIDC_DEFAULT_DURATION_SECONDS,
   findProviderById,
   matchProviderByHosts,
+  type AwsOidcServiceId,
   type ConnectionChange,
   type ConnectionRegistration as Registration,
   type DiscoveredOAuthMetadata,
@@ -27,9 +31,16 @@ import {
   type Provider,
   type ProviderBundle,
 } from "@flamingo/protocol";
+import {
+  AWS_SERVICES,
+  buildAwsOidcTrustPolicy,
+  parseAwsIamRoleArn,
+  partitionForAwsRegion,
+} from "@flamingo/core";
 import type { ConnectionsDashboard } from "@/sites/connections";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
 import { SelectField } from "./ui/select";
 import { Switch } from "./ui/switch";
@@ -50,7 +61,137 @@ export const kinds: Record<Registration["kind"], string> = {
   header: "Header",
   headers: "Multiple headers",
   query: "Query parameter",
+  aws_oidc: "AWS OIDC (Keyless)",
 };
+
+export const AWS_REGION_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: "us-east-1", label: "us-east-1 (N. Virginia)" },
+  { value: "us-east-2", label: "us-east-2 (Ohio)" },
+  { value: "us-west-1", label: "us-west-1 (N. California)" },
+  { value: "us-west-2", label: "us-west-2 (Oregon)" },
+  { value: "eu-west-1", label: "eu-west-1 (Ireland)" },
+  { value: "eu-west-2", label: "eu-west-2 (London)" },
+  { value: "eu-central-1", label: "eu-central-1 (Frankfurt)" },
+  { value: "eu-north-1", label: "eu-north-1 (Stockholm)" },
+  { value: "ap-southeast-1", label: "ap-southeast-1 (Singapore)" },
+  { value: "ap-southeast-2", label: "ap-southeast-2 (Sydney)" },
+  { value: "ap-northeast-1", label: "ap-northeast-1 (Tokyo)" },
+  { value: "ca-central-1", label: "ca-central-1 (Canada)" },
+  { value: "sa-east-1", label: "sa-east-1 (Sao Paulo)" },
+  { value: "us-gov-west-1", label: "us-gov-west-1 (GovCloud West)" },
+  { value: "us-gov-east-1", label: "us-gov-east-1 (GovCloud East)" },
+  { value: "cn-north-1", label: "cn-north-1 (Beijing)" },
+  { value: "cn-northwest-1", label: "cn-northwest-1 (Ningxia)" },
+];
+
+const AWS_PICKER_SERVICES: readonly AwsOidcServiceId[] = [
+  "s3",
+  "monitoring",
+  "logs",
+  "ce",
+  "lambda",
+  "dynamodb",
+  "ec2",
+  "ecs",
+  "sqs",
+  "sts",
+];
+
+function inferAwsRegionFromHosts(hosts?: readonly string[]): string {
+  for (const host of hosts ?? []) {
+    const match = /\.([a-z]{2}(?:-[a-z]+)+-\d+)\.amazonaws\.com(?:\.cn)?$/i.exec(host);
+    if (match?.[1]) return match[1].toLowerCase();
+  }
+  return "us-east-1";
+}
+
+function inferAwsServicesFromHosts(hosts?: readonly string[]): AwsOidcServiceId[] {
+  const found = new Set<AwsOidcServiceId>();
+  for (const host of hosts ?? []) {
+    const lower = host.toLowerCase();
+    if (lower === "s3.amazonaws.com" || /(?:^|\.)s3\.(?:dualstack\.)?[a-z]{2}-/.test(lower)) {
+      found.add("s3");
+      continue;
+    }
+    const prefix = lower.split(".")[0];
+    if (prefix && (AWS_PICKER_SERVICES as readonly string[]).includes(prefix)) {
+      found.add(prefix as AwsOidcServiceId);
+    }
+  }
+  return found.size > 0 ? [...found] : ["s3", "monitoring", "logs", "ce"];
+}
+
+export function AwsTrustPolicyPanel({
+  issuer,
+  subject,
+  audience,
+  trustPolicyJson,
+  isPreview = false,
+}: {
+  issuer: string;
+  subject: string;
+  audience: string;
+  trustPolicyJson: string;
+  isPreview?: boolean;
+}) {
+  return (
+    <div className="space-y-3 rounded-xl border border-amber-500/35 bg-amber-500/8 p-3.5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 font-semibold text-foreground">
+          <ShieldCheck className="size-3.5 text-amber-700 dark:text-amber-300" />
+          <span>{isPreview ? "IAM Role Trust Policy (Preview)" : "IAM Role Trust Policy (Pinned Subject)"}</span>
+        </div>
+        {trustPolicyJson && (
+          <CopyButton
+            value={trustPolicyJson}
+            label="Copy IAM Trust Policy JSON"
+            copiedLabel="Copied JSON"
+          />
+        )}
+      </div>
+
+      <div className="grid gap-1.5 rounded-lg border border-border/80 bg-background/85 p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] text-muted-foreground">
+            Issuer:{" "}
+            <code className="font-mono text-foreground [overflow-wrap:anywhere]">{issuer}</code>
+          </span>
+          <CopyButton value={issuer} label="Copy" copiedLabel="Copied" />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] text-muted-foreground">
+            Audience:{" "}
+            <code className="font-mono text-foreground">{audience}</code>
+          </span>
+          <CopyButton value={audience} label="Copy" copiedLabel="Copied" />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] text-muted-foreground">
+            Subject:{" "}
+            <code className="font-mono text-foreground [overflow-wrap:anywhere]">{subject}</code>
+          </span>
+          {!isPreview && <CopyButton value={subject} label="Copy" copiedLabel="Copied" />}
+        </div>
+      </div>
+
+      {trustPolicyJson ? (
+        <pre className="max-h-60 overflow-auto rounded-lg border border-border/80 bg-background/95 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+          {trustPolicyJson}
+        </pre>
+      ) : (
+        <p className="text-muted-foreground">
+          Configure an HTTPS <code className="font-mono">PUBLIC_ORIGIN</code> on your Flamingo deployment to generate an AWS IAM OIDC Trust Policy JSON.
+        </p>
+      )}
+
+      {isPreview && (
+        <p className="text-[11px] text-muted-foreground">
+          Flamingo assigns a fresh immutable connection instance ID when you save. Copy the finalized pinned policy from the connection card right after creating it.
+        </p>
+      )}
+    </div>
+  );
+}
 
 export const oauth = (kind: Registration["kind"]) => kind === "oauth2";
 
@@ -74,6 +215,9 @@ export function registrationHosts(registration: Pick<Registration, "host" | "hos
 }
 
 export function providerForRegistration(registration: Registration): Provider | undefined {
+  if (registration.kind === "aws_oidc") {
+    return findProviderById("aws");
+  }
   if (registration.preset && registration.preset !== "custom") {
     return findProviderById(registration.preset);
   }
@@ -437,6 +581,8 @@ export interface ConnectionSetupProps {
   request?: AccessRequest;
   draft?: ConnectionChange;
   origin: string;
+  orgId?: string;
+  workloadIssuer?: string;
   /** Controlled provider selection for the 2-step new-connection flow. */
   selectedProvider?: Provider | null;
   onSelectProvider?: (provider: Provider | null) => void;
@@ -446,6 +592,7 @@ export interface ConnectionSetupProps {
 
 function defaultKindForProvider(provider: Provider | undefined, requireOAuth: boolean): Registration["kind"] {
   if (requireOAuth) return "oauth2";
+  if (provider?.awsOidc) return "aws_oidc";
   if (provider?.id === "custom" || !provider) return "bearer";
   if (provider.oauth) return "oauth2";
   return "header";
@@ -475,6 +622,8 @@ export function ConnectionSetup({
   request,
   draft,
   origin,
+  orgId,
+  workloadIssuer,
   selectedProvider: controlledProvider,
   onSelectProvider,
   existingNames,
@@ -491,6 +640,7 @@ export function ConnectionSetup({
 
   const registration = draft?.registration;
   const oauthApp = registration?.kind === "oauth2" ? registration : undefined;
+  const awsDraft = registration?.kind === "aws_oidc" ? registration : undefined;
   const fixedHosts = registration
     ? registrationHosts(registration)
     : request
@@ -509,12 +659,25 @@ export function ConnectionSetup({
     registration
       ? registration.kind === "oauth2"
       : request
-        ? request.scopes.length > 0 || (matchedProvider && !matchedProvider.service && !!matchedProvider.oauth)
-        : matchedProvider && matchedProvider.id !== "custom" && !matchedProvider.service && !!matchedProvider.oauth,
+        ? request.scopes.length > 0 || (matchedProvider && !matchedProvider.service && !matchedProvider.awsOidc && !!matchedProvider.oauth)
+        : matchedProvider && matchedProvider.id !== "custom" && !matchedProvider.service && !matchedProvider.awsOidc && !!matchedProvider.oauth,
   );
 
   const [kind, setKind] = useState<Registration["kind"]>(() =>
     registration?.kind ?? defaultKindForProvider(matchedProvider, requiresOAuth),
+  );
+  const [awsRoleArn, setAwsRoleArn] = useState(() => awsDraft?.roleArn ?? "");
+  const [awsRegion, setAwsRegion] = useState(
+    () => awsDraft?.region ?? inferAwsRegionFromHosts(request?.api.hosts),
+  );
+  const [awsServices, setAwsServices] = useState<AwsOidcServiceId[]>(
+    () => (awsDraft ? [...awsDraft.services] : inferAwsServicesFromHosts(request?.api.hosts)),
+  );
+  const [awsAudience, setAwsAudience] = useState(
+    () => awsDraft?.audience ?? AWS_OIDC_DEFAULT_AUDIENCE,
+  );
+  const [awsDurationSeconds, setAwsDurationSeconds] = useState(
+    () => String(awsDraft?.durationSeconds ?? AWS_OIDC_DEFAULT_DURATION_SECONDS),
   );
   const [customPrefix, setCustomPrefix] = useState("");
   const [grantType, setGrantType] = useState<OAuthGrantType>(() => oauthApp?.grantType ?? "authorization_code");
@@ -548,12 +711,23 @@ export function ConnectionSetup({
         setPkceEnabled(registration.pkce ?? true);
         setTokenAuthMethod(registration.tokenAuthMethod ?? "client_secret_post");
         setTokenBodyFormat(registration.tokenBodyFormat ?? "form");
+      } else if (registration.kind === "aws_oidc") {
+        setAwsRoleArn(registration.roleArn);
+        setAwsRegion(registration.region);
+        setAwsServices([...registration.services]);
+        setAwsAudience(registration.audience);
+        setAwsDurationSeconds(String(registration.durationSeconds));
       }
       return;
     }
     if (matchedProvider) {
       setKind(defaultKindForProvider(matchedProvider, requiresOAuth));
     }
+    setAwsRoleArn("");
+    setAwsRegion(inferAwsRegionFromHosts(request?.api.hosts));
+    setAwsServices(inferAwsServicesFromHosts(request?.api.hosts));
+    setAwsAudience(AWS_OIDC_DEFAULT_AUDIENCE);
+    setAwsDurationSeconds(String(AWS_OIDC_DEFAULT_DURATION_SECONDS));
     setCustomPrefix("");
     setGrantType("authorization_code");
     setIssuerInput("");
@@ -566,7 +740,26 @@ export function ConnectionSetup({
     setTokenBodyFormat("form");
     setDiscoverSummary("");
     setDiscoverError("");
-  }, [matchedProvider?.id, registration, requiresOAuth]);
+  }, [matchedProvider?.id, registration, request?.api.hosts, requiresOAuth]);
+
+  const effectiveWorkloadIssuer = (workloadIssuer || origin).replace(/\/+$/, "");
+  const awsPartition = partitionForAwsRegion(awsRegion);
+  const awsPreviewSubject = `org:${orgId || "<ORG_ID>"}:connection:<assigned-on-create>`;
+  const awsPreviewTrustPolicyJson = useMemo(() => {
+    if (kind !== "aws_oidc" || !effectiveWorkloadIssuer.startsWith("https://")) return "";
+    const parsedRole = parseAwsIamRoleArn(awsRoleArn.trim());
+    try {
+      const policy = buildAwsOidcTrustPolicy({
+        issuer: effectiveWorkloadIssuer,
+        subject: awsPreviewSubject,
+        audience: awsAudience.trim() || AWS_OIDC_DEFAULT_AUDIENCE,
+        ...(parsedRole ? { accountId: parsedRole.accountId, partition: parsedRole.partition } : { partition: awsPartition }),
+      });
+      return JSON.stringify(policy, null, 2);
+    } catch {
+      return "";
+    }
+  }, [awsAudience, awsPartition, awsPreviewSubject, awsRoleArn, effectiveWorkloadIssuer, kind]);
 
   // Step 1: Provider Picker when starting a brand-new connection.
   if (isGuidedNewFlow && !pickedProvider) {
@@ -574,13 +767,17 @@ export function ConnectionSetup({
   }
 
   const isCustomProvider = !matchedProvider || matchedProvider.id === "custom";
+  const isAwsOidcKind = kind === "aws_oidc";
   const preset = registration
     ? registration.preset ?? ""
     : matchedProvider && matchedProvider.id !== "custom"
       ? matchedProvider.id
       : "";
 
-  const effectiveHosts = fixedHosts ?? (matchedProvider && !isCustomProvider ? [...matchedProvider.hosts] : []);
+  const derivedAwsHosts = isAwsOidcKind ? awsOidcDerivedHosts(awsRegion, awsServices) : [];
+  const effectiveHosts = isAwsOidcKind
+    ? fixedHosts ?? derivedAwsHosts
+    : fixedHosts ?? (matchedProvider && !isCustomProvider ? [...matchedProvider.hosts] : []);
   const callbackUrl = `${origin}/oauth/apis/callback`;
   const presentation = getProviderPresentation(matchedProvider?.id);
 
@@ -631,21 +828,27 @@ export function ConnectionSetup({
         : undefined;
 
   const setupUrl = !isCustomProvider
-    ? isOAuth
-      ? matchedProvider.setup.oauth
-      : matchedProvider.setup.service
+    ? isAwsOidcKind
+      ? matchedProvider.setup.awsOidc
+      : isOAuth
+        ? matchedProvider.setup.oauth
+        : matchedProvider.setup.service
     : undefined;
 
   const setupCtaLabel = !isCustomProvider
-    ? isOAuth
-      ? presentation.oauthCtaLabel ?? `Open ${matchedProvider.name} OAuth setup`
-      : presentation.serviceCtaLabel ?? `Open ${matchedProvider.name} credentials`
+    ? isAwsOidcKind
+      ? presentation.awsOidcCtaLabel ?? "Open AWS IAM Roles"
+      : isOAuth
+        ? presentation.oauthCtaLabel ?? `Open ${matchedProvider.name} OAuth setup`
+        : presentation.serviceCtaLabel ?? `Open ${matchedProvider.name} credentials`
     : undefined;
 
   const setupSteps = !isCustomProvider
-    ? isOAuth
-      ? presentation.oauthSteps
-      : presentation.serviceSteps
+    ? isAwsOidcKind
+      ? presentation.awsOidcSteps
+      : isOAuth
+        ? presentation.oauthSteps
+        : presentation.serviceSteps
     : undefined;
 
   const includesCalendarMcp = effectiveHosts.includes(CALENDAR_MCP_HOST);
@@ -743,16 +946,24 @@ export function ConnectionSetup({
       {/* Hidden fields preserving validated registration & multi-host targets */}
       <input type="hidden" name="kind" value={kind} />
       {preset && <input type="hidden" name="preset" value={preset} />}
-      {effectiveHosts.map((host) => (
+      {!isAwsOidcKind && effectiveHosts.map((host) => (
         <input key={host} type="hidden" name="hosts" value={host} />
       ))}
-      {!isOAuth && draftValuePrefix !== undefined && (
+      {isAwsOidcKind && (
+        <>
+          <input type="hidden" name="region" value={awsRegion} />
+          {awsServices.map((svc) => (
+            <input key={svc} type="hidden" name="services" value={svc} />
+          ))}
+        </>
+      )}
+      {!isOAuth && !isAwsOidcKind && draftValuePrefix !== undefined && (
         <input type="hidden" name="valuePrefix" value={draftValuePrefix} />
       )}
-      {!isOAuth && draftValuePrefix === undefined && catalogValuePrefix !== undefined && (
+      {!isOAuth && !isAwsOidcKind && draftValuePrefix === undefined && catalogValuePrefix !== undefined && (
         <input type="hidden" name="valuePrefix" value={catalogValuePrefix} />
       )}
-      {!isOAuth && !registration && isCustomProvider && kind === "header" && customPrefix.length > 0 && (
+      {!isOAuth && !isAwsOidcKind && !registration && isCustomProvider && kind === "header" && customPrefix.length > 0 && (
         <input type="hidden" name="valuePrefix" value={customPrefix} />
       )}
       {draftDefaultHeaders && Object.keys(draftDefaultHeaders).length > 0 && (
@@ -762,7 +973,7 @@ export function ConnectionSetup({
           value={JSON.stringify(draftDefaultHeaders)}
         />
       )}
-      {registration?.probePath && (
+      {registration && registration.kind !== "aws_oidc" && registration.probePath && (
         <input type="hidden" name="probePath" value={registration.probePath} />
       )}
       {customOAuth && (
@@ -845,7 +1056,7 @@ export function ConnectionSetup({
                   ))}
                 </div>
               )}
-              {registration.probePath && (
+              {registration.kind !== "aws_oidc" && registration.probePath && (
                 <div>
                   Test probe:{" "}
                   <code className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-foreground">
@@ -895,7 +1106,7 @@ export function ConnectionSetup({
           </label>
 
           {/* Show fixed hosts for catalog providers */}
-          {!isCustomProvider && effectiveHosts.length > 0 && (
+          {!isCustomProvider && !isAwsOidcKind && effectiveHosts.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-xs font-medium text-muted-foreground">
                 {effectiveHosts.length === 1
@@ -1372,8 +1583,160 @@ export function ConnectionSetup({
         </div>
       )}
 
+      {/* Keyless AWS OIDC Configuration */}
+      {isAwsOidcKind && (
+        <div className="space-y-4">
+          <div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+            <ShieldCheck className="mt-0.5 size-3.5 shrink-0" />
+            <span>
+              <strong>Keyless OIDC · Zero static keys.</strong> Flamingo mints a short-lived RS256 OIDC JWT pinned to this connection&rsquo;s immutable subject, assumes your IAM role via AWS STS, caches ephemeral credentials, and signs each allowed request with SigV4.
+            </span>
+          </div>
+
+          <label className="grid gap-1.5 text-sm font-medium">
+            <span>IAM Role ARN</span>
+            <Input
+              name="roleArn"
+              required
+              value={awsRoleArn}
+              onChange={(e) => setAwsRoleArn(e.target.value)}
+              readOnly={!!registration}
+              autoComplete="off"
+              placeholder="arn:aws:iam::123456789012:role/flamingo-ops-readonly"
+              className="font-mono text-xs sm:text-sm"
+            />
+            <span className="text-xs font-normal text-muted-foreground">
+              The 12-digit AWS account ID and partition are parsed automatically to pre-fill the Trust Policy JSON below.
+            </span>
+          </label>
+
+          <div className="grid gap-1.5 text-sm font-medium">
+            <span>AWS Region</span>
+            <SelectField
+              value={awsRegion}
+              onValueChange={(next) => {
+                setAwsRegion(next);
+                if (partitionForAwsRegion(next) === "aws-us-gov") {
+                  setAwsServices((prev) => prev.filter((svc) => svc !== "ce"));
+                }
+              }}
+              options={AWS_REGION_OPTIONS}
+              disabled={!!registration}
+              aria-label="AWS Region"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-medium">Allowed AWS services</span>
+              <span className="text-xs text-muted-foreground">
+                {awsServices.length} selected
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 rounded-xl border border-border/80 bg-muted/20 p-2.5 sm:grid-cols-2">
+              {AWS_PICKER_SERVICES.map((serviceId) => {
+                const descriptor = AWS_SERVICES[serviceId];
+                const unsupportedInPartition = serviceId === "ce" && awsPartition === "aws-us-gov";
+                const checked = awsServices.includes(serviceId);
+                return (
+                  <label
+                    key={serviceId}
+                    className={
+                      unsupportedInPartition
+                        ? "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-xs text-muted-foreground/60"
+                        : "flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-accent/70"
+                    }
+                  >
+                    <Checkbox
+                      checked={checked}
+                      disabled={Boolean(registration) || unsupportedInPartition}
+                      onCheckedChange={(next) => {
+                        setAwsServices((prev) =>
+                          next
+                            ? prev.includes(serviceId)
+                              ? prev
+                              : [...prev, serviceId]
+                            : prev.filter((id) => id !== serviceId),
+                        );
+                      }}
+                    />
+                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                      {descriptor.name}
+                    </span>
+                    <Badge variant="outline" className="px-1.5 py-0 font-mono text-[10px]">
+                      {serviceId}
+                    </Badge>
+                  </label>
+                );
+              })}
+            </div>
+            {awsServices.length === 0 && (
+              <p role="alert" className="text-xs text-destructive">
+                Select at least one AWS service to allow.
+              </p>
+            )}
+          </div>
+
+          {derivedAwsHosts.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-muted-foreground">
+                Derived AWS endpoints ({derivedAwsHosts.length})
+              </p>
+              <HostChips hosts={derivedAwsHosts} />
+            </div>
+          )}
+
+          <details className="space-y-3 rounded-xl border border-border/75 bg-muted/20 p-3 text-sm">
+            <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+              Advanced STS options (optional)
+            </summary>
+            <div className="grid gap-3 pt-2 sm:grid-cols-2">
+              <label className="grid gap-1.5 text-xs font-medium">
+                <span>STS session duration (seconds)</span>
+                <Input
+                  type="number"
+                  name="durationSeconds"
+                  min={900}
+                  max={3600}
+                  step={60}
+                  value={awsDurationSeconds}
+                  onChange={(e) => setAwsDurationSeconds(e.target.value)}
+                  readOnly={!!registration}
+                  className="font-mono text-xs"
+                />
+                <span className="font-normal text-muted-foreground">
+                  900–3600s (default 900s; auto-refreshes 120s before expiry).
+                </span>
+              </label>
+              <label className="grid gap-1.5 text-xs font-medium">
+                <span>OIDC Audience (aud)</span>
+                <Input
+                  name="audience"
+                  value={awsAudience}
+                  onChange={(e) => setAwsAudience(e.target.value)}
+                  readOnly={!!registration}
+                  placeholder={AWS_OIDC_DEFAULT_AUDIENCE}
+                  className="font-mono text-xs"
+                />
+                <span className="font-normal text-muted-foreground">
+                  Default: <code>sts.amazonaws.com</code>.
+                </span>
+              </label>
+            </div>
+          </details>
+
+          <AwsTrustPolicyPanel
+            issuer={effectiveWorkloadIssuer}
+            subject={awsPreviewSubject}
+            audience={awsAudience.trim() || AWS_OIDC_DEFAULT_AUDIENCE}
+            trustPolicyJson={awsPreviewTrustPolicyJson}
+            isPreview
+          />
+        </div>
+      )}
+
       {/* Secret Inputs (Single Secret / HTTP Basic / Multi-Header) */}
-      {kind === "basic" ? (
+      {isAwsOidcKind ? null : kind === "basic" ? (
         <BasicSecretInputs key={`basic:${fieldResetKey}`} />
       ) : kind === "headers" ? (
         <MultiHeaderSecretInputs
@@ -1419,6 +1782,7 @@ export function ConnectionSetup({
         Only you can manage this connection until you add another maintainer.
         {isInteractive && " Each viewer connects their own account."}
         {isClientCreds && " Machine tokens are cached per org and refreshed automatically."}
+        {isAwsOidcKind && " Ephemeral STS credentials are cached per org and auto-refreshed before expiry."}
       </p>
     </div>
   );

@@ -373,13 +373,17 @@ describe("connection providers", () => {
   });
 
   it("requires a complete host match and keeps custom destinations explicit", () => {
-    expect(PROVIDER_CATALOG).toHaveLength(curated.length + 1);
+    expect(PROVIDER_CATALOG).toHaveLength(curated.length + 2); // + aws (keyless OIDC) + custom
     expect(findProviderById("custom")?.name).toBe("Custom API");
+    expect(findProviderById("aws")?.name).toBe("AWS");
     expect(findProviderById("constructor")).toBeUndefined();
     expect(matchProviderByHosts([])).toBeUndefined();
     expect(matchProviderByHosts(["api.github.com.example.org"])).toBeUndefined();
     expect(matchProviderByHosts(["api.github.com", "api.stripe.com"])).toBeUndefined();
     expect(matchProviderByHosts(["gmail.googleapis.com", "DOCS.GOOGLEAPIS.COM"])?.id).toBe("google-workspace");
+    expect(matchProviderByHosts(["s3.eu-west-1.amazonaws.com", "logs.eu-west-1.amazonaws.com"])?.id).toBe("aws");
+    expect(matchProviderByHosts(["my-bucket.s3.us-west-2.amazonaws.com"])?.id).toBe("aws");
+    expect(matchProviderByHosts(["s3.us-east-1.amazonaws.com.example.org"])).toBeUndefined();
   });
 
   it("retains the legacy Google host and preset while limiting new registrations to the catalog", () => {
@@ -590,6 +594,99 @@ describe("connection providers", () => {
     ]) {
       expect(ConnectionRegistrationSchema.safeParse(badOAuth).success).toBe(false);
     }
+  });
+
+  it("validates keyless aws_oidc connections, derives AWS hosts, and expands AWS catalog bundles", () => {
+    const aws = findProviderById("aws")!;
+    expect(aws.category).toBe("developer");
+    expect(aws.awsOidc).toMatchObject({ defaultRegion: "us-east-1", defaultAudience: "sts.amazonaws.com" });
+    expect(aws.setup.awsOidc).toMatch(/^https:\/\//);
+
+    for (const bundle of aws.bundles) {
+      const expanded = expandPresetBundles("aws", [bundle.id]);
+      expect(PageApiSchema.parse(expanded)).toEqual(expanded);
+      expect(expanded.auth).toEqual({ type: "connection", name: "aws", scopes: [], tools: [] });
+      expect(matchProviderByHosts(expanded.hosts)).toBe(aws);
+      expect(ProjectApiSpecSchema.parse({ preset: "aws", bundles: [bundle.id] })).toEqual(expanded);
+    }
+
+    const regional = expandPresetBundles("aws", ["s3-read", "cost-explorer-read", "lambda-read"], {
+      connectionName: "aws-prod",
+      region: "eu-west-1",
+    });
+    expect(regional.hosts).toEqual([
+      "s3.eu-west-1.amazonaws.com",
+      "ce.us-east-1.amazonaws.com",
+      "lambda.eu-west-1.amazonaws.com",
+    ]);
+    expect(regional.auth).toEqual({ type: "connection", name: "aws-prod", scopes: [], tools: [] });
+    expect(() => expandPresetBundles("aws", ["s3-read"], { kind: "oauth2" })).toThrow(FlamingoError);
+    expect(() => expandPresetBundles("aws", ["cost-explorer-read"], { region: "us-gov-west-1" })).toThrow(FlamingoError);
+
+    // Derive hosts automatically with default audience & durationSeconds
+    const parsed = ConnectionRegistrationSchema.parse({
+      kind: "aws_oidc",
+      roleArn: "arn:aws:iam::123456789012:role/ops/flamingo-reader",
+      region: "us-west-2",
+      services: ["s3", "ce", "logs", "s3"],
+    });
+    expect(parsed).toEqual({
+      kind: "aws_oidc",
+      roleArn: "arn:aws:iam::123456789012:role/ops/flamingo-reader",
+      region: "us-west-2",
+      services: ["s3", "ce", "logs"],
+      durationSeconds: 900,
+      audience: "sts.amazonaws.com",
+      host: "s3.us-west-2.amazonaws.com",
+      hosts: [
+        "s3.us-west-2.amazonaws.com",
+        "ce.us-east-1.amazonaws.com",
+        "logs.us-west-2.amazonaws.com",
+      ],
+    });
+
+    // Virtual-hosted S3 bucket host is allowed when s3 is in services
+    expect(ConnectionRegistrationSchema.parse({
+      kind: "aws_oidc",
+      preset: "aws",
+      roleArn: "arn:aws:iam::123456789012:role/s3-reader",
+      region: "us-east-1",
+      services: ["s3"],
+      hosts: ["my-app-bucket.s3.us-east-1.amazonaws.com"],
+      durationSeconds: 1800,
+    })).toMatchObject({
+      host: "my-app-bucket.s3.us-east-1.amazonaws.com",
+      durationSeconds: 1800,
+    });
+
+    // Reject invalid ARNs, partitions, regions, services, durations, cross-service hosts, and SigV4 header overrides
+    for (const badAws of [
+      { kind: "aws_oidc", roleArn: "arn:aws:iam::123456789012:user/bob", region: "us-east-1", services: ["s3"] },
+      { kind: "aws_oidc", roleArn: "arn:aws:iam::12345:role/short-acct", region: "us-east-1", services: ["s3"] },
+      { kind: "aws_oidc", roleArn: "arn:aws-us-gov:iam::123456789012:role/gov", region: "us-east-1", services: ["s3"] },
+      { kind: "aws_oidc", roleArn: "arn:aws:iam::123456789012:role/prod", region: "not_a_region", services: ["s3"] },
+      { kind: "aws_oidc", roleArn: "arn:aws:iam::123456789012:role/prod", region: "us-east-1", services: [] },
+      { kind: "aws_oidc", roleArn: "arn:aws:iam::123456789012:role/prod", region: "us-east-1", services: ["iam"] },
+      { kind: "aws_oidc", roleArn: "arn:aws:iam::123456789012:role/prod", region: "us-east-1", services: ["s3"], durationSeconds: 600 },
+      { kind: "aws_oidc", roleArn: "arn:aws:iam::123456789012:role/prod", region: "us-east-1", services: ["s3"], durationSeconds: 7200 },
+      { kind: "aws_oidc", roleArn: "arn:aws-us-gov:iam::123456789012:role/gov", region: "us-gov-west-1", services: ["ce"] },
+      { kind: "aws_oidc", roleArn: "arn:aws:iam::123456789012:role/prod", region: "us-east-1", services: ["s3"], host: "ec2.us-east-1.amazonaws.com" },
+      { kind: "aws_oidc", roleArn: "arn:aws:iam::123456789012:role/prod", region: "us-east-1", services: ["s3"], host: "s3.eu-west-1.amazonaws.com" },
+      { kind: "aws_oidc", roleArn: "arn:aws:iam::123456789012:role/prod", region: "us-east-1", services: ["s3"], defaultHeaders: { "X-Amz-Date": "20260101T000000Z" } },
+      { kind: "header", preset: "aws", host: "s3.us-east-1.amazonaws.com", field: "Authorization" },
+    ]) {
+      expect(ConnectionRegistrationSchema.safeParse(badAws).success).toBe(false);
+    }
+
+    // Keyless aws_oidc create does not accept a static secret
+    const validAwsReg = {
+      kind: "aws_oidc",
+      roleArn: "arn:aws:iam::123456789012:role/prod",
+      region: "us-east-1",
+      services: ["s3"],
+    };
+    expect(ConnectionChangeSchema.safeParse({ action: "create", name: "aws-prod", registration: validAwsReg }).success).toBe(true);
+    expect(ConnectionChangeSchema.safeParse({ action: "create", name: "aws-prod", registration: validAwsReg, secret: "AKIA_STATIC" }).success).toBe(false);
   });
 });
 

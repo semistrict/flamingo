@@ -7,12 +7,22 @@ import {
   type AuthContext,
   type PageApi,
 } from "@flamingo/protocol";
+import {
+  assumeRoleWithWebIdentity,
+  buildAwsOidcTrustPolicy,
+  parseAwsIamRoleArn,
+  validateAwsServiceHost,
+  type AwsTemporaryCredentials,
+} from "@flamingo/core";
 import { DatabaseKeyring, KEY_TABLES_SQL, type SealedValue } from "./database-keyring.ts";
 import { orgMemberOnly } from "../auth.ts";
 import { requestTokens, toBase64Utf8 } from "../oauth-tokens.ts";
+import { workloadConnectionSubject } from "../workload-identity.ts";
 import type { Env } from "../env.ts";
 
 const CLIENT_TOKEN_REFRESH_MARGIN_MS = 60_000;
+const AWS_STS_REFRESH_MARGIN_MS = 120_000;
+const AWS_STS_SCOPE_KEY = "__aws_sts__";
 
 export const CONNECTION_TABLES = KEY_TABLES_SQL + `
   CREATE TABLE IF NOT EXISTS _connections (
@@ -52,6 +62,19 @@ export function registrationFrom(input: unknown): Registration {
   return { ...result.data, hosts: result.data.hosts ?? [result.data.host] };
 }
 
+export interface AwsOidcSummary {
+  issuer: string;
+  subject: string;
+  audience: string;
+  trustPolicyJson: string;
+}
+
+export interface AwsOidcDeps {
+  orgId: string;
+  issuer: () => string | null;
+  mintToken: (input: { issuer: string; subject: string; audience: string }) => Promise<string>;
+}
+
 export interface Consumer {
   db: string;
   alias: string;
@@ -60,13 +83,15 @@ export interface Consumer {
 }
 export interface Connection {
   name: string;
+  instanceId?: string;
   registration: Registration;
   maintainers: string[];
   suspended: boolean;
   revision: string;
+  awsOidc?: AwsOidcSummary;
 }
 export type Change =
-  | { action: "create"; registration: Registration; secret: string }
+  | { action: "create"; registration: Registration; secret?: string }
   | { action: "rotate"; secret: string }
   | { action: "maintainers"; members: string[] }
   | { action: "grant"; consumer: Consumer; automated: boolean }
@@ -111,6 +136,44 @@ export function isClientCredentials(
 
 export function isUserOAuth(reg: Registration): boolean {
   return reg.kind === "oauth2" && reg.grantType !== "client_credentials";
+}
+
+export function isAwsOidc(
+  reg: Registration,
+): reg is Extract<Registration, { kind: "aws_oidc" }> {
+  return reg.kind === "aws_oidc";
+}
+
+export function buildAwsRoleSessionName(connectionName: string): string {
+  const sanitized = `flamingo-${connectionName}`.replace(/[^\w+=,.@-]/g, "-").slice(0, 64);
+  return sanitized.length >= 2 ? sanitized : "flamingo";
+}
+
+export function buildAwsOidcSummary(
+  orgId: string,
+  instanceId: string,
+  registration: Extract<Registration, { kind: "aws_oidc" }>,
+  issuer: string,
+): AwsOidcSummary {
+  const normalizedIssuer = issuer.trim().replace(/\/+$/, "");
+  const subject = workloadConnectionSubject(orgId, instanceId);
+  const audience = registration.audience;
+  const parsedRole = parseAwsIamRoleArn(registration.roleArn);
+  let trustPolicyJson = "";
+  if (normalizedIssuer.startsWith("https://")) {
+    try {
+      const policy = buildAwsOidcTrustPolicy({
+        issuer: normalizedIssuer,
+        subject,
+        audience,
+        ...(parsedRole ? { accountId: parsedRole.accountId, partition: parsedRole.partition } : {}),
+      });
+      trustPolicyJson = JSON.stringify(policy, null, 2);
+    } catch {
+      trustPolicyJson = "";
+    }
+  }
+  return { issuer: normalizedIssuer, subject, audience, trustPolicyJson };
 }
 
 /** Encode a sealed `basic` secret (`username:password` or JSON `{ username, password }`) per RFC 7617. */
@@ -173,7 +236,16 @@ export function parseHeadersSecret(fields: readonly string[], secret: string): R
   return out;
 }
 
-export function validateConnectionSecret(registration: Registration, secret: string): void {
+export function validateConnectionSecret(registration: Registration, secret?: string): void {
+  if (isAwsOidc(registration)) {
+    if (secret !== undefined && secret.length > 0) {
+      throw new FlamingoError("INVALID_QUERY", "Keyless AWS OIDC connections do not accept a static secret.");
+    }
+    return;
+  }
+  if (secret === undefined || secret.length === 0) {
+    throw new FlamingoError("INVALID_QUERY", "Supply a credential secret for this connection.");
+  }
   if (registration.kind === "basic") {
     encodeBasicSecret(secret);
   } else if (registration.kind === "headers") {
@@ -183,15 +255,31 @@ export function validateConnectionSecret(registration: Registration, secret: str
 
 export function checkConsumer(name: string, registration: Registration, consumer: Consumer) {
   const { hosts, auth, methods } = consumer.api;
-  const allowed = registration.hosts ?? [registration.host];
-  if (!hosts.length || !hosts.every(host => allowed.includes(host)) || auth.type !== "connection" || auth.name !== name) denied();
+  if (!hosts.length || auth.type !== "connection" || auth.name !== name) denied();
+  if (isAwsOidc(registration)) {
+    for (const host of hosts) {
+      try {
+        validateAwsServiceHost(host, registration.region, registration.services);
+      } catch (err) {
+        denied(err instanceof FlamingoError ? err.message : undefined);
+      }
+    }
+  } else {
+    const allowed = registration.hosts ?? [registration.host];
+    if (!hosts.every(host => allowed.includes(host))) denied();
+  }
   if (!isOAuth(registration) && auth.scopes.length) denied("Only OAuth connections accept scopes.");
   if (auth.tools.length && (methods.length !== 1 || methods[0] !== "POST")) denied("MCP tools require POST only.");
 }
 
 export class ConnectionStore {
   private tokenRefresh = new Map<string, Promise<string>>();
-  constructor(private storage: DurableObjectStorage, private keys: DatabaseKeyring) {}
+  private awsRefresh = new Map<string, Promise<AwsTemporaryCredentials>>();
+  constructor(
+    private storage: DurableObjectStorage,
+    private keys: DatabaseKeyring,
+    private awsOidc?: AwsOidcDeps,
+  ) {}
 
   private read(name: string) {
     const row = this.storage.sql.exec<{ name: string; registration: string; maintainers: string; credential: string; suspended: number; revision: string }>(
@@ -199,26 +287,34 @@ export class ConnectionStore {
     ).toArray()[0];
     if (!row) return null;
     // Legacy rows stored the registration directly. New instances fence off personal
-    // accounts from earlier connections that used the same name.
+    // accounts and OIDC subjects from earlier connections that used the same name.
     const stored = JSON.parse(row.registration);
     const instance: string | undefined = stored.instance;
     const connection: Connection = {
-      name, registration: registrationFrom(stored.registration ?? stored), maintainers: JSON.parse(row.maintainers),
-      suspended: !!row.suspended, revision: row.revision,
+      name,
+      ...(instance ? { instanceId: instance } : {}),
+      registration: registrationFrom(stored.registration ?? stored),
+      maintainers: JSON.parse(row.maintainers),
+      suspended: !!row.suspended,
+      revision: row.revision,
     };
     return { connection, instance, sealed: JSON.parse(row.credential) as SealedValue };
   }
 
-  list(auth: AuthContext) {
+  list(auth: AuthContext, issuerOverride?: string) {
     const uid = managementUser(auth);
+    const resolvedIssuer = (issuerOverride ?? this.awsOidc?.issuer() ?? "").trim().replace(/\/+$/, "");
     return this.storage.sql.exec<{ name: string }>("SELECT name FROM _connections ORDER BY name").toArray().flatMap(({ name }) => {
-      const { connection } = this.read(name)!;
+      const { connection, instance } = this.read(name)!;
       const manages = connection.maintainers.includes(uid);
       if (!manages && !auth.member?.roles.includes("admin")) return [];
       const grants = this.storage.sql.exec<{ db: string; alias: string; generation: string; grant_key: string; automated: number; policy: string }>(
         "SELECT db, alias, generation, grant_key, automated, policy FROM _connection_grants WHERE name = ?", name,
       ).toArray();
-      return [{ ...connection, manages, grants }];
+      const awsOidc = isAwsOidc(connection.registration) && instance && this.awsOidc
+        ? buildAwsOidcSummary(this.awsOidc.orgId, instance, connection.registration, resolvedIssuer)
+        : undefined;
+      return [{ ...connection, ...(awsOidc ? { awsOidc } : {}), manages, grants }];
     });
   }
 
@@ -238,13 +334,22 @@ export class ConnectionStore {
 
   async change(auth: AuthContext, name: string, revision: string, change: Change, audit: () => void) {
     const uid = managementUser(auth);
+    let secretToSeal: string | null = null;
     if (change.action === "create") {
-      validateConnectionSecret(registrationFrom(change.registration), change.secret);
+      const registration = registrationFrom(change.registration);
+      validateConnectionSecret(registration, change.secret);
+      secretToSeal = isAwsOidc(registration) ? "" : change.secret!;
     } else if (change.action === "rotate") {
       const existing = this.read(name)?.connection;
-      if (existing) validateConnectionSecret(existing.registration, change.secret);
+      if (existing) {
+        if (isAwsOidc(existing.registration)) {
+          throw new FlamingoError("INVALID_QUERY", "Keyless AWS OIDC connections do not have a static secret to rotate.");
+        }
+        validateConnectionSecret(existing.registration, change.secret);
+      }
+      secretToSeal = change.secret;
     }
-    const sealed = "secret" in change ? await this.keys.seal("secrets", "connection/" + name, change.secret) : null;
+    const sealed = secretToSeal !== null ? await this.keys.seal("secrets", "connection/" + name, secretToSeal) : null;
     this.storage.transactionSync(() => {
       const sql = this.storage.sql;
       const current = this.read(name)?.connection;
@@ -266,6 +371,9 @@ export class ConnectionStore {
             sql.exec("DELETE FROM _connections WHERE name = ?", name);
             return audit();
           case "rotate":
+            if (isAwsOidc(current.registration)) {
+              throw new FlamingoError("INVALID_QUERY", "Keyless AWS OIDC connections do not have a static secret to rotate.");
+            }
             validateConnectionSecret(current.registration, change.secret);
             sql.exec("DELETE FROM _connection_tokens WHERE name = ?", name);
             sql.exec("UPDATE _connections SET credential = ? WHERE name = ?", JSON.stringify(sealed), name);
@@ -432,5 +540,123 @@ export class ConnectionStore {
     if (!isClientCredentials(plan.registration)) denied("This connection does not use client_credentials OAuth.");
     const accessToken = await this.fetchClientToken(name, plan.registration, plan.revision, plan.secret, []);
     return { registration: plan.registration, revision: plan.revision, accessToken };
+  }
+
+  private async fetchAwsCredentials(
+    name: string,
+    registration: Extract<Registration, { kind: "aws_oidc" }>,
+    instance: string,
+    revision: string,
+    issuerOverride?: string,
+  ): Promise<AwsTemporaryCredentials> {
+    if (!this.awsOidc) {
+      throw new FlamingoError("INTERNAL_ERROR", "Workload identity is not configured on this deployment.");
+    }
+    const cached = this.storage.sql.exec<{ revision: string; token: string; expires_at: number | null }>(
+      "SELECT revision, token, expires_at FROM _connection_tokens WHERE name = ? AND scope_key = ?",
+      name, AWS_STS_SCOPE_KEY,
+    ).toArray()[0];
+    if (
+      cached &&
+      cached.revision === revision &&
+      cached.expires_at !== null &&
+      cached.expires_at > Date.now() + AWS_STS_REFRESH_MARGIN_MS
+    ) {
+      const creds = JSON.parse(
+        await this.keys.open(
+          "secrets",
+          "connection-token/" + name + "/" + AWS_STS_SCOPE_KEY,
+          JSON.parse(cached.token) as SealedValue,
+        ),
+      ) as AwsTemporaryCredentials;
+      const live = this.read(name)?.connection;
+      if (live && !live.suspended && live.revision === revision) return creds;
+    }
+
+    const inflightKey = `${name}\0${instance}\0${revision}`;
+    let pending = this.awsRefresh.get(inflightKey);
+    if (!pending) {
+      const awsOidc = this.awsOidc;
+      pending = (async () => {
+        const issuer = (issuerOverride ?? awsOidc.issuer() ?? "").trim().replace(/\/+$/, "");
+        if (!issuer) {
+          throw new FlamingoError("INTERNAL_ERROR", "Workload identity issuer origin is not configured.", {
+            hint: "Configure PUBLIC_ORIGIN on the Flamingo Worker so AWS OIDC tokens have a canonical HTTPS issuer.",
+          });
+        }
+        const subject = workloadConnectionSubject(awsOidc.orgId, instance);
+        const webIdentityToken = await awsOidc.mintToken({
+          issuer,
+          subject,
+          audience: registration.audience,
+        });
+        const creds = await assumeRoleWithWebIdentity({
+          roleArn: registration.roleArn,
+          region: registration.region,
+          webIdentityToken,
+          roleSessionName: buildAwsRoleSessionName(name),
+          durationSeconds: registration.durationSeconds,
+        });
+        const sealed = await this.keys.seal(
+          "secrets",
+          "connection-token/" + name + "/" + AWS_STS_SCOPE_KEY,
+          JSON.stringify(creds),
+        );
+        this.storage.transactionSync(() => {
+          const live = this.read(name)?.connection;
+          if (!live || live.suspended || live.revision !== revision) return;
+          this.storage.sql.exec(
+            "INSERT OR REPLACE INTO _connection_tokens VALUES (?, ?, ?, ?, ?)",
+            name, AWS_STS_SCOPE_KEY, revision, JSON.stringify(sealed), creds.expiresAtMs,
+          );
+        });
+        return creds;
+      })().finally(() => this.awsRefresh.delete(inflightKey));
+      this.awsRefresh.set(inflightKey, pending);
+    }
+    return pending;
+  }
+
+  async awsCredentials(
+    consumer: Consumer,
+    auth: AuthContext,
+    key: string,
+    revision: string,
+    issuerOverride?: string,
+  ): Promise<AwsTemporaryCredentials> {
+    const current = this.resolve(consumer, auth);
+    if (!current || current.key !== key || current.revision !== revision || !isAwsOidc(current.registration) || !current.instance) {
+      denied();
+    }
+    const creds = await this.fetchAwsCredentials(
+      current.name,
+      current.registration,
+      current.instance,
+      revision,
+      issuerOverride,
+    );
+    if (this.resolve(consumer, auth)?.revision !== revision) denied();
+    return creds;
+  }
+
+  async testAwsCredentials(auth: AuthContext, name: string, revision?: string, issuerOverride?: string) {
+    const uid = managementUser(auth);
+    const current = this.read(name);
+    if (!current?.connection.maintainers.includes(uid)) denied("Only a named maintainer may test this connection.");
+    const { connection, instance } = current;
+    if (connection.suspended) denied("Resume this connection before testing it.");
+    if (revision && revision !== connection.revision) denied("Connection changed. Reload the manager.");
+    if (!isAwsOidc(connection.registration) || !instance) {
+      denied("This connection does not use AWS OIDC.");
+    }
+    const credentials = await this.fetchAwsCredentials(
+      name,
+      connection.registration,
+      instance,
+      connection.revision,
+      issuerOverride,
+    );
+    if (this.read(name)?.connection.revision !== connection.revision) denied();
+    return { registration: connection.registration, revision: connection.revision, instance, credentials };
   }
 }

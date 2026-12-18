@@ -1,0 +1,27 @@
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+function isOperator() {
+  return isOrgMember() && (
+    request.auth.token.flamingo.org_role == "admin" ||
+    "owner" in request.auth.token.flamingo.db_roles
+  );
+}
+
+// All organization members can view the dashboard and cached Cloudflare snapshots.
+match /{document=**} {
+  allow read: if isOrgMember();
+  allow write: if isOperator();
+}
+
+// Organization members (and their agents) may invoke the CLOUDFLARE binding;
+// the binding itself enforces owner/admin authorization on sync writes.
+match /flamingo:bindings/CLOUDFLARE {
+  allow invoke: if isOrgMember();
+}
+
+// Only owners/admins (or the CLOUDFLARE binding with an automated grant) invoke the Cloudflare API.
+match /flamingo:apis/cloudflare {
+  allow invoke: if isOperator();
+}

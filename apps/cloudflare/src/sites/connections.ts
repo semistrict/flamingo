@@ -3,14 +3,16 @@ import {
   ConnectionChangeSchema, doNames, findProviderById, FlamingoError, matchProviderByHosts, toFlamingoError,
   type AuthContext, type OrgOverview, type AuditSource, type ConnectionChange,
 } from "@flamingo/protocol";
+import { getAwsCallerIdentity } from "@flamingo/core";
 import { readBouncerSession, deriveUserId, getBouncerIssuerUrl, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
 import { assertDatabaseGrant, databaseRoles, auditActorFromAuth, resolveAuthFromBouncerSession } from "../auth.ts";
-import { accountUser, denied, isClientCredentials, personalUser, managementUser, registrationFrom, type Change, type Consumer } from "../dos/connections.ts";
+import { accountUser, denied, isAwsOidc, isClientCredentials, personalUser, managementUser, registrationFrom, type Change, type Consumer } from "../dos/connections.ts";
 import type { Env } from "../env.ts";
 import { sealJson, unsealJson } from "../sealed.ts";
 import { jsonError } from "../http.ts";
 import { escapeHtml as esc } from "./pages.ts";
 import { discoverOAuthIssuer } from "./oidc-discovery.ts";
+import { workloadIssuer } from "../workload-identity.ts";
 
 const headers = { "Cache-Control": "private, no-store", Vary: "Accept, Cookie" };
 
@@ -31,10 +33,12 @@ async function memberOptions(env: Env, origin: string, session: Pick<FlamingoSes
   return options.filter((option) => option !== null);
 }
 
-async function dashboard(env: Env, auth: AuthContext) {
+async function dashboard(env: Env, origin: string, auth: AuthContext) {
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const [connections, accounts, { databases }] = await Promise.all([
-    org.listConnections(auth), env.MEMBER_DO.getByName(doNames.member(auth.orgId, managementUser(auth))).listAccounts(), org.getOverview(auth) as Promise<OrgOverview>,
+    org.listConnections(auth, origin),
+    env.MEMBER_DO.getByName(doNames.member(auth.orgId, managementUser(auth))).listAccounts(),
+    org.getOverview(auth) as Promise<OrgOverview>,
   ]);
   const maintained = connections.filter(c => c.manages).map(c => c.name);
   const allowed = auth.member!.dbGrants;
@@ -62,6 +66,7 @@ async function dashboard(env: Env, auth: AuthContext) {
   };
   return {
     accounts, incomplete, members,
+    workloadIdentityIssuer: workloadIssuer(env, origin),
     requests: pending.map(r => ({ ...r, ...database(r.db) })),
     connections: connections.map(c => ({
       ...c, grants: c.grants.map(({ policy, ...g }) => ({
@@ -127,7 +132,7 @@ export async function inspectConnections(env: Env, origin: string, auth: AuthCon
     if (!options.some(m => m.id === uid)) options.unshift({ id: uid, label: "You" });
     return options;
   }
-  const state = await dashboard(env, auth);
+  const state = await dashboard(env, origin, auth);
   const requests = state.requests.map(request => {
     const current = state.connections.find(c => c.name === request.name && c.manages && !c.suspended);
     if (!current) return request;
@@ -161,13 +166,37 @@ export async function manageConnection(env: Env, origin: string, auth: AuthConte
   return applyChange(env, origin, auth, uid, input, source);
 }
 
-async function testConnection(env: Env, auth: AuthContext, uid: string, name: string, revision?: string) {
+async function testConnection(env: Env, origin: string, auth: AuthContext, uid: string, name: string, revision?: string) {
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const plan = await org.testConnectionCredential(auth, name, revision);
   const { registration, instance } = plan;
-  const probe = resolveConnectionProbe(registration);
   const started = Date.now();
   const failed = (status: number, error: string) => ({ ok: false, status, latencyMs: Date.now() - started, error });
+  if (isAwsOidc(registration)) {
+    try {
+      const { credentials } = await org.testConnectionAwsCredentials(auth, name, plan.revision, origin);
+      const caller = await getAwsCallerIdentity({
+        region: registration.region,
+        credentials,
+      });
+      return {
+        ok: true,
+        status: 200,
+        latencyMs: Date.now() - started,
+        identity: caller.arn,
+        account: caller.account,
+        arn: caller.arn,
+        userId: caller.userId,
+      };
+    } catch (err) {
+      const failure = toFlamingoError(err);
+      if (failure.code === "UPSTREAM_UNAVAILABLE") return failed(0, failure.message);
+      if (failure.code === "UNAUTHENTICATED") return failed(401, failure.message);
+      if (failure.code === "INTERNAL_ERROR") return failed(500, failure.message);
+      throw err;
+    }
+  }
+  const probe = resolveConnectionProbe(registration);
   let credential = plan.secret;
   let identity: string | undefined;
   if (isClientCredentials(registration)) {
@@ -221,13 +250,18 @@ async function applyChange(env: Env, origin: string, auth: AuthContext, uid: str
   if (action !== "disconnect" && action !== "disconnect_here") managementUser(auth);
   if (action === "discover") return discoverOAuthIssuer(input.issuer!);
   const name = input.name!;
-  if (action === "test") return testConnection(env, auth, uid, name, revision);
+  if (action === "test") return testConnection(env, origin, auth, uid, name, revision);
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const member = env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid));
-  if (action === "create" || action === "rotate") {
+  const isKeylessCreate = action === "create" && input.registration?.kind === "aws_oidc";
+  if ((action === "create" && !isKeylessCreate) || action === "rotate") {
     if (!secret) {
-      if (action === "rotate" && !(await org.listConnections(auth)).some(c => c.name === name && c.manages && c.revision === revision)) {
-        denied("Inspect this connection before replacing its secret.");
+      if (action === "rotate") {
+        const existing = (await org.listConnections(auth, origin)).find(c => c.name === name && c.manages && c.revision === revision);
+        if (!existing) denied("Inspect this connection before replacing its secret.");
+        if (isAwsOidc(existing.registration)) {
+          throw new FlamingoError("INVALID_QUERY", "Keyless AWS OIDC connections do not have a static secret to rotate.");
+        }
       }
       const exp = Date.now() + 15 * 60_000;
       const url = managerUrl(origin, auth);
@@ -246,7 +280,7 @@ async function applyChange(env: Env, origin: string, auth: AuthContext, uid: str
   }
   let change: Change;
   switch (action) {
-    case "create": change = { action, registration: input.registration!, secret: secret! }; break;
+    case "create": change = { action, registration: input.registration!, ...(secret ? { secret } : {}) }; break;
     case "rotate": change = { action, secret: secret! }; break;
     case "maintainers": change = { action, members: [...new Set(input.members!)] }; break;
     case "grant": {
@@ -259,6 +293,10 @@ async function applyChange(env: Env, origin: string, auth: AuthContext, uid: str
     case "delete": case "resume": case "suspend": change = { action }; break;
   }
   await org.changeConnection(auth, name, revision ?? "", change, auditActorFromAuth(auth, source));
+  if (isKeylessCreate) {
+    const created = (await org.listConnections(auth, origin)).find(c => c.name === name);
+    return { action, name, status: "applied", ...(created?.awsOidc ? { awsOidc: created.awsOidc } : {}) };
+  }
   return { action, name, status: "applied" };
 }
 
@@ -294,14 +332,15 @@ function formChange(form: FormData, uid: string) {
   }
   const input: Record<string, unknown> = { action, name: value("name") };
   if (value("revision")) input.revision = value("revision");
-  if (action === "create" || action === "rotate") input.secret = formSecret(form, value);
+  if (action === "rotate") input.secret = formSecret(form, value);
   if (action === "create") {
     // Older forms used the OAuth preset itself as the credential kind.
     const legacy = findProviderById(value("kind"));
     const preset = value("preset") || (legacy && value("kind"));
     const provider = preset ? findProviderById(preset) : undefined;
-    const mode = (!legacy && value("kind")) || value("authMode") || (provider?.oauth ? "oauth2" : "header");
+    const mode = (!legacy && value("kind")) || value("authMode") || (provider?.awsOidc ? "aws_oidc" : provider?.oauth ? "oauth2" : "header");
     const kind = mode === "service" ? "header" : mode === "oauth" ? "oauth2" : mode;
+    if (kind !== "aws_oidc") input.secret = formSecret(form, value);
     const service = kind === "header" ? provider?.service : undefined;
     const hosts = [...form.getAll("host"), ...form.getAll("hosts")]
       .flatMap(item => String(item).split(/[\s,]+/)).filter(Boolean);
@@ -316,13 +355,26 @@ function formChange(form: FormData, uid: string) {
     }
     const probePath = value("probePath") || undefined;
     const baseReg: Record<string, unknown> = {
-      hosts: hosts.length ? hosts : provider?.hosts,
+      ...(kind === "aws_oidc"
+        ? (hosts.length ? { hosts } : {})
+        : { hosts: hosts.length ? hosts : provider?.hosts }),
       kind,
       ...(preset && { preset }),
       ...(defaultHeaders && { defaultHeaders }),
-      ...(probePath && { probePath }),
+      ...(kind !== "aws_oidc" && probePath && { probePath }),
     };
-    if (kind === "oauth2") {
+    if (kind === "aws_oidc") {
+      const services = form.getAll("services").flatMap(v => String(v).split(/[\s,]+/)).filter(Boolean);
+      const durationRaw = value("durationSeconds");
+      const audience = value("audience");
+      Object.assign(baseReg, {
+        roleArn: value("roleArn"),
+        region: value("region"),
+        services,
+        ...(durationRaw ? { durationSeconds: Number(durationRaw) } : {}),
+        ...(audience ? { audience } : {}),
+      });
+    } else if (kind === "oauth2") {
       Object.assign(baseReg, {
         clientId: value("clientId") || value("field"),
         ...Object.fromEntries(
@@ -403,7 +455,10 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
     if (request.method !== "GET") denied();
     if (auth.isGuest && !url.searchParams.has("draft") && !url.searchParams.has("members")) {
       const accounts = await env.MEMBER_DO.getByName(doNames.member(orgId, uid)).listAccounts();
-      return Response.json({ accounts, connections: [], requests: [], members: [], incomplete: false }, { headers });
+      return Response.json({
+        accounts, connections: [], requests: [], members: [], incomplete: false,
+        workloadIdentityIssuer: workloadIssuer(env, url.origin),
+      }, { headers });
     }
     managementUser(auth);
     if (url.searchParams.has("draft")) {
@@ -412,7 +467,7 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
     if (url.searchParams.has("members")) {
       return Response.json(await memberOptions(env, url.origin, session), { headers });
     }
-    return Response.json(await dashboard(env, auth), { headers });
+    return Response.json(await dashboard(env, url.origin, auth), { headers });
   } catch (e) {
     return jsonError(e, headers);
   }

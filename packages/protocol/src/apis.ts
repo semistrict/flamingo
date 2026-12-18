@@ -14,6 +14,155 @@ import { SecretValueSchema } from "./secrets.ts";
 const HOST_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$/;
 const PUBLIC_TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/;
+const AWS_REGION_RE = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
+const AWS_IAM_ROLE_ARN_RE = /^arn:(aws|aws-cn|aws-us-gov):iam::(\d{12}):role\/([\w+=,.@/-]{1,512})$/;
+const AWS_S3_BUCKET_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+const AWS_IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+export const AWS_OIDC_SERVICE_IDS = [
+  "sts",
+  "s3",
+  "monitoring",
+  "logs",
+  "ce",
+  "dynamodb",
+  "ec2",
+  "lambda",
+  "sqs",
+  "ecs",
+] as const;
+export type AwsOidcServiceId = (typeof AWS_OIDC_SERVICE_IDS)[number];
+export const AwsOidcServiceIdSchema = z.enum(AWS_OIDC_SERVICE_IDS);
+export const AWS_OIDC_DEFAULT_AUDIENCE = "sts.amazonaws.com";
+export const AWS_OIDC_DEFAULT_DURATION_SECONDS = 900;
+export const AWS_OIDC_MIN_DURATION_SECONDS = 900;
+export const AWS_OIDC_MAX_DURATION_SECONDS = 3600;
+
+export function awsOidcPartitionForRegion(region: string): "aws" | "aws-cn" | "aws-us-gov" {
+  if (region.startsWith("cn-")) return "aws-cn";
+  if (region.startsWith("us-gov-")) return "aws-us-gov";
+  return "aws";
+}
+
+function awsOidcEndpointSuffix(partition: "aws" | "aws-cn" | "aws-us-gov"): string {
+  return partition === "aws-cn" ? "amazonaws.com.cn" : "amazonaws.com";
+}
+
+function parseAwsRoleArn(roleArn: string): { partition: "aws" | "aws-cn" | "aws-us-gov"; accountId: string } | null {
+  const match = AWS_IAM_ROLE_ARN_RE.exec(roleArn);
+  if (!match) return null;
+  const rolePath = match[3]!;
+  if (rolePath.startsWith("/") || rolePath.endsWith("/") || rolePath.includes("//")) return null;
+  const leaf = rolePath.slice(rolePath.lastIndexOf("/") + 1);
+  if (!leaf) return null;
+  return { partition: match[1] as "aws" | "aws-cn" | "aws-us-gov", accountId: match[2]! };
+}
+
+export function isValidAwsIamRoleArn(roleArn: string): boolean {
+  return parseAwsRoleArn(roleArn) !== null;
+}
+
+export function isValidAwsRegion(region: string): boolean {
+  return AWS_REGION_RE.test(region);
+}
+
+/** Default canonical AWS endpoint hostname for a curated service in a validated region. */
+export function awsOidcServiceHost(service: AwsOidcServiceId, region: string): string | null {
+  if (!AWS_REGION_RE.test(region)) return null;
+  const partition = awsOidcPartitionForRegion(region);
+  const suffix = awsOidcEndpointSuffix(partition);
+  if (service === "ce") {
+    if (partition === "aws") return `ce.us-east-1.${suffix}`;
+    if (partition === "aws-cn") return `ce.cn-northwest-1.${suffix}`;
+    return null;
+  }
+  return `${service}.${region}.${suffix}`;
+}
+
+/** Derive deduplicated canonical AWS hostnames for a region and allowed service list. */
+export function awsOidcDerivedHosts(region: string, services: readonly AwsOidcServiceId[]): string[] {
+  const hosts: string[] = [];
+  for (const service of services) {
+    const host = awsOidcServiceHost(service, region);
+    if (host && !hosts.includes(host)) hosts.push(host);
+  }
+  return hosts;
+}
+
+function isValidAwsS3Bucket(name: string): boolean {
+  return (
+    AWS_S3_BUCKET_RE.test(name) &&
+    !name.includes("..") &&
+    !name.includes(".-") &&
+    !name.includes("-.") &&
+    !AWS_IPV4_RE.test(name)
+  );
+}
+
+/** Check whether `host` is strictly permitted for `(region, services)` under AWS OIDC rules. */
+export function isAllowedAwsOidcHost(
+  host: string,
+  region: string,
+  services: readonly AwsOidcServiceId[],
+): boolean {
+  const normalized = host.toLowerCase();
+  if (!HOST_RE.test(normalized) || !AWS_REGION_RE.test(region) || services.length === 0) return false;
+  const partition = awsOidcPartitionForRegion(region);
+  const suffix = awsOidcEndpointSuffix(partition);
+  for (const service of services) {
+    if (service === "ce") {
+      const expected = awsOidcServiceHost("ce", region);
+      if (expected && normalized === expected) return true;
+      continue;
+    }
+    if (service === "s3") {
+      const bases = [
+        `s3.${region}.${suffix}`,
+        `s3.dualstack.${region}.${suffix}`,
+        ...(partition === "aws" && region === "us-east-1" ? ["s3.amazonaws.com"] : []),
+      ];
+      for (const base of bases) {
+        if (normalized === base) return true;
+        const dotBase = `.${base}`;
+        if (normalized.endsWith(dotBase) && isValidAwsS3Bucket(normalized.slice(0, -dotBase.length))) {
+          return true;
+        }
+      }
+      continue;
+    }
+    if (service === "sts") {
+      if (normalized === `sts.${region}.${suffix}`) return true;
+      if (partition === "aws" && region === "us-east-1" && normalized === "sts.amazonaws.com") return true;
+      continue;
+    }
+    if (normalized === `${service}.${region}.${suffix}`) return true;
+  }
+  return false;
+}
+
+/** Check whether a hostname is a valid endpoint for any curated AWS service in any AWS region. */
+export function isAwsServiceEndpointHost(host: string): boolean {
+  const normalized = host.toLowerCase();
+  if (!HOST_RE.test(normalized)) return false;
+  if (normalized === "s3.amazonaws.com" || normalized === "sts.amazonaws.com") return true;
+  if (normalized.endsWith(".s3.amazonaws.com")) {
+    return isValidAwsS3Bucket(normalized.slice(0, -".s3.amazonaws.com".length));
+  }
+  const suffix = normalized.endsWith(".amazonaws.com.cn")
+    ? "amazonaws.com.cn"
+    : normalized.endsWith(".amazonaws.com")
+      ? "amazonaws.com"
+      : null;
+  if (!suffix) return false;
+  const rest = normalized.slice(0, -(suffix.length + 1));
+  const parts = rest.split(".");
+  if (parts.length < 2) return false;
+  const region = parts.at(-1)!;
+  if (!AWS_REGION_RE.test(region)) return false;
+  const partition = awsOidcPartitionForRegion(region);
+  if (awsOidcEndpointSuffix(partition) !== suffix) return false;
+  return isAllowedAwsOidcHost(normalized, region, AWS_OIDC_SERVICE_IDS);
+}
 const PRIVATE_HOST_SUFFIXES = [
   ".localhost",
   ".local",
@@ -192,9 +341,37 @@ const oauthRegistration = z.object({
   labelField: z.string().regex(/^[\w-]{1,64}$/).optional(),
 }).strict();
 
+const awsOidcRegistration = z.object({
+  host: hostname.optional(),
+  hosts: z.array(hostname).min(1).max(16).optional(),
+  defaultHeaders: z.record(z.string().regex(HEADER_NAME_RE), headerValue).optional(),
+  kind: z.literal("aws_oidc"),
+  preset: z.literal("aws").optional(),
+  roleArn: z.string().trim().min(1).max(1024).describe("AWS IAM Role ARN (arn:aws:iam::<account-id>:role/<name>)."),
+  region: z.string().trim().regex(AWS_REGION_RE, "Supply a valid AWS region (e.g. us-east-1)."),
+  services: z.array(AwsOidcServiceIdSchema).min(1).max(AWS_OIDC_SERVICE_IDS.length),
+  durationSeconds: z.number().int().min(AWS_OIDC_MIN_DURATION_SECONDS).max(AWS_OIDC_MAX_DURATION_SECONDS).default(AWS_OIDC_DEFAULT_DURATION_SECONDS),
+  audience: z.string().trim().min(1).max(256).regex(/^[^\s]+$/).default(AWS_OIDC_DEFAULT_AUDIENCE),
+}).strict();
+
 export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
-  serviceRegistration, bearerRegistration, basicRegistration, headersRegistration, oauthRegistration,
+  serviceRegistration, bearerRegistration, basicRegistration, headersRegistration, oauthRegistration, awsOidcRegistration,
 ]).transform((input, ctx) => {
+  if (input.kind === "aws_oidc") {
+    const services = [...new Set(input.services)];
+    const derived = awsOidcDerivedHosts(input.region, services);
+    const rawHosts = input.hosts ?? (input.host ? [input.host] : derived);
+    const host = input.host ?? rawHosts[0];
+    if (!host) {
+      ctx.addIssue({
+        code: "custom",
+        message: `Selected AWS services [${services.join(", ")}] have no supported endpoints in region '${input.region}'.`,
+      });
+      return z.NEVER;
+    }
+    const hosts = [...new Set([host, ...rawHosts])];
+    return { ...input, services, host, hosts };
+  }
   // Preserve single-host documents verbatim. Older consumers still use the primary host.
   const host = input.host ?? input.hosts?.[0];
   if (!host) {
@@ -208,6 +385,35 @@ export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
   const hosts = r.hosts ?? [r.host];
   if (hosts.length > 16) error("Supply at most 16 hosts.");
   const provider = r.preset && r.preset !== "custom" ? findProviderById(r.preset) : undefined;
+  if (r.kind === "aws_oidc") {
+    const parsedRole = parseAwsRoleArn(r.roleArn);
+    if (!parsedRole) {
+      error("Supply a valid AWS IAM Role ARN (arn:aws:iam::<12-digit-account-id>:role/<role-name>).");
+    } else {
+      const regionPartition = awsOidcPartitionForRegion(r.region);
+      if (parsedRole.partition !== regionPartition) {
+        error(`IAM role partition '${parsedRole.partition}' does not match AWS region '${r.region}' (${regionPartition}).`);
+      }
+    }
+    for (const svc of r.services) {
+      if (!awsOidcServiceHost(svc, r.region)) {
+        error(`AWS service '${svc}' is not supported in region '${r.region}'.`);
+      }
+    }
+    for (const host of hosts) {
+      if (!isAllowedAwsOidcHost(host, r.region, r.services)) {
+        error(`Host '${host}' is not an allowed AWS endpoint for region '${r.region}' and services [${r.services.join(", ")}].`);
+      }
+    }
+    const awsReserved = new Set(["authorization", "x-amz-date", "x-amz-security-token", "x-amz-content-sha256"]);
+    for (const header of Object.keys(r.defaultHeaders ?? {})) {
+      const key = header.toLowerCase();
+      if (RESERVED_PROXY_HEADERS.has(key) || awsReserved.has(key)) {
+        error("Default headers cannot override proxy or AWS SigV4 headers.");
+      }
+    }
+    return;
+  }
   if (provider && hosts.some(host => !provider.hosts.includes(host) &&
       !(r.preset === "google" && host.endsWith(".googleapis.com")))) {
     error("Use an API hostname for " + provider.name + ".");
@@ -236,7 +442,9 @@ export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
     }
   }
   if (r.kind !== "oauth2") {
-    if (provider && !provider.service) error("This provider requires OAuth.");
+    if (provider && !provider.service) {
+      error(provider.awsOidc ? "AWS connections require kind 'aws_oidc' (keyless OIDC)." : "This provider requires OAuth.");
+    }
     if (r.kind === "header" && !/^(authorization|x-[a-z0-9-]+|api-key|apikey)$/i.test(r.field)) {
       error("Use Authorization, API-Key or an X- header.");
     }
@@ -287,14 +495,14 @@ export const ConnectionChangeSchema = z.object({
   action: z.enum(["create", "rotate", "maintainers", "grant", "revoke", "suspend", "resume", "delete", "test", "disconnect", "disconnect_here", "discover"]),
   name: ConnectionNameSchema.optional(),
   issuer: httpsUrl.optional().describe("For discover. Standard HTTPS OIDC or OAuth 2.0 issuer URL."),
-  registration: ConnectionRegistrationSchema.optional().describe("For create. Set kind, host or hosts, and either service credentials (bearer, basic, header, headers, query) or OAuth 2.0 settings."),
-  secret: z.string().trim().min(1).max(8192).regex(/^[^\r\n]+$/).optional().describe("Write-only. Omit to enter privately in Settings. CLI supports --secret-stdin."),
+  registration: ConnectionRegistrationSchema.optional().describe("For create. Set kind, host or hosts, and either service credentials (bearer, basic, header, headers, query), OAuth 2.0 settings, or keyless AWS OIDC (aws_oidc)."),
+  secret: z.string().trim().min(1).max(8192).regex(/^[^\r\n]+$/).optional().describe("Write-only. Omit to enter privately in Settings. CLI supports --secret-stdin. Not accepted for keyless aws_oidc."),
   revision: z.string().min(1).optional().describe("Current revision from connections_inspect for an existing registration."),
   members: z.array(z.string().min(1)).min(1).max(32).optional().describe("Complete maintainer list, using member IDs from connections_inspect members."),
   databaseId: z.string().min(1).optional().describe("Database for grant or disconnect_here."),
   api: ConnectionNameSchema.optional().describe("Local API alias for grant or disconnect_here."),
   generation: z.string().min(1).optional().describe("Request generation from connections_inspect for grant."),
-  automated: z.boolean().optional().describe("Grant service-key or client_credentials access to automation. Defaults to false."),
+  automated: z.boolean().optional().describe("Grant service-key, client_credentials, or aws_oidc access to automation. Defaults to false."),
   grant: z.string().min(1).optional().describe("Grant key to revoke from connections_inspect."),
 }).strict().superRefine((input, ctx) => {
   const { action } = input;
@@ -317,6 +525,9 @@ export const ConnectionChangeSchema = z.object({
   if (action === "grant") allowed.add("automated");
   for (const field of Object.keys(input)) {
     if (!allowed.has(field)) ctx.addIssue({ code: "custom", path: [field], message: "Unexpected for " + action });
+  }
+  if (action === "create" && input.registration?.kind === "aws_oidc" && input.secret !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["secret"], message: "Keyless AWS OIDC connections do not accept a static secret." });
   }
 });
 export type ConnectionChange = z.infer<typeof ConnectionChangeSchema>;

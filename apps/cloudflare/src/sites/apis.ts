@@ -1,6 +1,6 @@
 import { handleConnectionManager, describeRequest, memberLabel } from "./connections.ts";
 import { htmlPage } from "../html-page.ts";
-import { accountOwner, probeProvider, providerFor, sharedApi } from "../dos/shared-api.ts";
+import { accountOwner, probeProvider, providerFor, sharedApi, type SharedApiCallPlan } from "../dos/shared-api.ts";
 import { denied, type Registration } from "../dos/connections.ts";
 import {
   API_CONNECTED_MESSAGE,
@@ -12,7 +12,7 @@ import {
   type AuthContext,
   type PageApiStatus,
 } from "@flamingo/protocol";
-import { getAtFieldPath, sha256Hex, toBase64Url } from "@flamingo/core";
+import { getAtFieldPath, sha256Hex, signAwsRequest, toBase64Url, validateAwsServiceHost } from "@flamingo/core";
 import { requestTokens, usesPkce } from "../oauth-tokens.ts";
 import type { Env } from "../env.ts";
 
@@ -240,12 +240,12 @@ export async function callInstalledApi(
   }
   const db = databaseStub(env, scope);
   let body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
-  const credentials = await db.planApiCall(auth, {
+  const credentials = (await db.planApiCall(auth, {
     ...(api !== undefined ? { api } : {}),
     host: target.hostname,
     path: target.pathname,
     method: request.method,
-  });
+  })) as SharedApiCallPlan;
 
   const provider = matchProviderByHosts([target.hostname]);
   const headers = new Headers(provider?.defaultHeaders);
@@ -272,11 +272,34 @@ export async function callInstalledApi(
   for (const [name, value] of Object.entries(credentials.headers)) headers.set(name, value);
   for (const [name, value] of Object.entries(credentials.query)) target.searchParams.set(name, value);
 
+  let outgoingHeaders = headers;
+  if (credentials.awsSigV4) {
+    const validated = validateAwsServiceHost(
+      target.hostname,
+      credentials.awsSigV4.region,
+      credentials.awsSigV4.services,
+    );
+    headers.delete("authorization");
+    headers.delete("x-amz-date");
+    headers.delete("x-amz-security-token");
+    headers.delete("x-amz-content-sha256");
+    const signed = await signAwsRequest({
+      method: request.method,
+      url: target,
+      headers,
+      body,
+      service: validated.signingName,
+      region: validated.signingRegion,
+      credentials: credentials.awsSigV4.credentials,
+    });
+    outgoingHeaders = signed.headers;
+  }
+
   let upstream: Response;
   try {
     upstream = await fetch(target, {
       method: request.method,
-      headers,
+      headers: outgoingHeaders,
       body,
       redirect: "manual",
     });

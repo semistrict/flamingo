@@ -25,8 +25,10 @@ export interface ProviderPresentation {
   accent: string;
   oauthCtaLabel?: string;
   serviceCtaLabel?: string;
+  awsOidcCtaLabel?: string;
   oauthSteps?: readonly string[];
   serviceSteps?: readonly string[];
+  awsOidcSteps?: readonly string[];
   bundleLabels?: Readonly<Record<string, string>>;
 }
 
@@ -300,6 +302,31 @@ const PROVIDER_PRESENTATIONS: Record<ProviderId, ProviderPresentation> = {
       "analytics-graphql": "Query Cloudflare Analytics GraphQL",
     },
   },
+  aws: {
+    category: "Developer",
+    monogram: "AWS",
+    tagline: "Keyless OIDC · Zero static keys. S3, CloudWatch, Cost Explorer, Lambda, DynamoDB, EC2, ECS, and SQS.",
+    accent: "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-200",
+    awsOidcCtaLabel: "Open AWS IAM Roles",
+    awsOidcSteps: [
+      "Add Flamingo's Issuer URL as an OpenID Connect Identity Provider in AWS IAM with audience sts.amazonaws.com.",
+      "Create an IAM Role with only the permissions your databases need, then paste the Role ARN, choose region & allowed services below.",
+      "After saving, copy the connection's exact pinned IAM Trust Policy JSON (scoped to its immutable subject) into your IAM Role's Trust Relationships and click Test.",
+    ],
+    bundleLabels: {
+      "s3-read": "Read Amazon S3 objects & buckets",
+      "s3-write": "Read & write Amazon S3 objects",
+      "cloudwatch-metrics-read": "Query CloudWatch Metrics",
+      "cloudwatch-logs-read": "Query CloudWatch Logs",
+      "cost-explorer-read": "Query AWS Cost Explorer",
+      "lambda-read": "List & inspect AWS Lambda functions",
+      "lambda-invoke": "Invoke AWS Lambda functions",
+      "dynamodb-read": "Read Amazon DynamoDB tables",
+      "ec2-read": "Describe Amazon EC2 resources",
+      "ecs-read": "Inspect Amazon ECS clusters & tasks",
+      "sqs-ops": "Operate Amazon SQS queues",
+    },
+  },
   custom: DEFAULT_PRESENTATION,
 };
 
@@ -361,6 +388,7 @@ export function ProviderPicker({ onSelect, selectedId }: ProviderPickerProps) {
         ...provider.hosts,
         provider.oauth ? "oauth oauth2" : "",
         provider.service ? `api key token ${provider.service.label}` : "",
+        provider.awsOidc ? "oidc keyless sigv4 iam sts aws_oidc zero static keys" : "",
       ]
         .join(" ")
         .toLowerCase();
@@ -444,8 +472,9 @@ export function ProviderPicker({ onSelect, selectedId }: ProviderPickerProps) {
             const meta = getProviderPresentation(provider.id);
             const isSelected = selectedId === provider.id;
             const isCustom = provider.id === "custom";
-            const hostSummary =
-              provider.hosts.length > 1
+            const hostSummary = provider.awsOidc
+              ? "*.amazonaws.com (regional)"
+              : provider.hosts.length > 1
                 ? `${provider.hosts.length} hosts`
                 : provider.hosts[0] ?? "Any HTTPS host";
 
@@ -482,6 +511,12 @@ export function ProviderPicker({ onSelect, selectedId }: ProviderPickerProps) {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {provider.awsOidc && (
+                    <Badge variant="default" className="px-2 py-0 text-[10px]">
+                      <ShieldCheck className="size-2.5" />
+                      Keyless OIDC
+                    </Badge>
+                  )}
                   {(provider.oauth || isCustom) && (
                     <Badge variant="default" className="px-2 py-0 text-[10px]">
                       <ShieldCheck className="size-2.5" />

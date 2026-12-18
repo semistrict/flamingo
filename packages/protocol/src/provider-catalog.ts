@@ -1,4 +1,10 @@
-import type { PageApiMethod, ResolvedOAuthConfig } from "./apis.ts";
+import {
+  awsOidcServiceHost,
+  isAwsServiceEndpointHost,
+  type AwsOidcServiceId,
+  type PageApiMethod,
+  type ResolvedOAuthConfig,
+} from "./apis.ts";
 import { FlamingoError } from "./errors.ts";
 
 export interface ProviderRequest {
@@ -22,7 +28,15 @@ export interface ProviderBundle {
   scopes: string[];
   /** Defaults to the provider's primary host. */
   host?: string;
+  /** Curated AWS service ID for regional host resolution in `expandPresetBundles`. */
+  awsService?: AwsOidcServiceId;
   tools?: string[];
+}
+
+export interface ProviderAwsOidc {
+  defaultRegion: string;
+  defaultAudience: string;
+  services: readonly AwsOidcServiceId[];
 }
 
 export interface ApiProvider {
@@ -32,7 +46,8 @@ export interface ApiProvider {
   hosts: string[];
   oauth?: ProviderOAuth;
   service?: { label: string; field: string; valuePrefix?: string };
-  setup: { oauth?: string; service?: string };
+  awsOidc?: ProviderAwsOidc;
+  setup: { oauth?: string; service?: string; awsOidc?: string };
   probe?: ProviderRequest;
   /** Optional probe used for service-key credentials (e.g. API tokens that cannot call a user-only endpoint). */
   serviceProbe?: ProviderRequest;
@@ -270,6 +285,62 @@ const providers = [
       bundle("analytics-graphql", ["/client/v4/graphql"], ["POST"], ["analytics:read"]),
     ],
   },
+  {
+    id: "aws",
+    name: "AWS",
+    category: "developer",
+    hosts: [
+      "s3.us-east-1.amazonaws.com",
+      "monitoring.us-east-1.amazonaws.com",
+      "logs.us-east-1.amazonaws.com",
+      "ce.us-east-1.amazonaws.com",
+      "lambda.us-east-1.amazonaws.com",
+      "dynamodb.us-east-1.amazonaws.com",
+      "ec2.us-east-1.amazonaws.com",
+      "ecs.us-east-1.amazonaws.com",
+      "sqs.us-east-1.amazonaws.com",
+    ],
+    awsOidc: {
+      defaultRegion: "us-east-1",
+      defaultAudience: "sts.amazonaws.com",
+      services: ["s3", "monitoring", "logs", "ce", "lambda", "dynamodb", "ec2", "ecs", "sqs", "sts"],
+    },
+    setup: {
+      awsOidc: "https://console.aws.amazon.com/iam/home#/roles",
+    },
+    allowedRequestHeaders: [
+      "x-amz-target",
+      "x-amz-invocation-type",
+      "x-amz-log-type",
+      "x-amz-client-context",
+      "range",
+      "if-match",
+      "if-modified-since",
+    ],
+    allowedResponseHeaders: [
+      "x-amzn-requestid",
+      "x-amzn-errortype",
+      "x-amz-request-id",
+      "x-amz-id-2",
+      "x-amz-version-id",
+      "x-amz-executed-version",
+      "x-amz-function-error",
+      "last-modified",
+    ],
+    bundles: [
+      { ...bundle("s3-read", ["/*"], ["GET", "HEAD"]), host: "s3.us-east-1.amazonaws.com", awsService: "s3" },
+      { ...bundle("s3-write", ["/*"], ["GET", "HEAD", "PUT", "POST", "DELETE"]), host: "s3.us-east-1.amazonaws.com", awsService: "s3" },
+      { ...bundle("cloudwatch-metrics-read", ["/"], ["POST"]), host: "monitoring.us-east-1.amazonaws.com", awsService: "monitoring" },
+      { ...bundle("cloudwatch-logs-read", ["/"], ["POST"]), host: "logs.us-east-1.amazonaws.com", awsService: "logs" },
+      { ...bundle("cost-explorer-read", ["/"], ["POST"]), host: "ce.us-east-1.amazonaws.com", awsService: "ce" },
+      { ...bundle("lambda-read", ["/2015-03-31/functions/*"], ["GET"]), host: "lambda.us-east-1.amazonaws.com", awsService: "lambda" },
+      { ...bundle("lambda-invoke", ["/2015-03-31/functions/*/invocations"], ["POST"]), host: "lambda.us-east-1.amazonaws.com", awsService: "lambda" },
+      { ...bundle("dynamodb-read", ["/"], ["POST"]), host: "dynamodb.us-east-1.amazonaws.com", awsService: "dynamodb" },
+      { ...bundle("ec2-read", ["/"], ["POST"]), host: "ec2.us-east-1.amazonaws.com", awsService: "ec2" },
+      { ...bundle("ecs-read", ["/"], ["POST"]), host: "ecs.us-east-1.amazonaws.com", awsService: "ecs" },
+      { ...bundle("sqs-ops", ["/*"], ["POST"]), host: "sqs.us-east-1.amazonaws.com", awsService: "sqs" },
+    ],
+  },
   { id: "custom", name: "Custom API", hosts: [], setup: {}, bundles: [] },
 ] as const satisfies readonly ApiProvider[];
 
@@ -286,14 +357,23 @@ export function findProviderById(id: string): Provider | undefined {
 /** Only suggest a preset when it owns every destination. */
 export function matchProviderByHosts(hosts: readonly string[]): Provider | undefined {
   if (!hosts.length) return undefined;
-  return PROVIDER_CATALOG.find(provider => hosts.every(host => provider.hosts.includes(host.toLowerCase())));
+  return PROVIDER_CATALOG.find(provider =>
+    hosts.every(host => {
+      const lower = host.toLowerCase();
+      return provider.hosts.includes(lower) || (!!provider.awsOidc && isAwsServiceEndpointHost(lower));
+    }),
+  );
 }
 
-/** Expand to a portable connection declaration. Service keys never request OAuth scopes. */
+/** Expand to a portable connection declaration. Service keys and AWS OIDC never request OAuth scopes. */
 export function expandPresetBundles(
   presetId: string,
   bundleIds: readonly string[],
-  options: { connectionName?: string; kind?: "header" | "query" | "bearer" | "basic" | "headers" | "oauth2" } = {},
+  options: {
+    connectionName?: string;
+    kind?: "header" | "query" | "bearer" | "basic" | "headers" | "oauth2" | "aws_oidc";
+    region?: string;
+  } = {},
 ) {
   const provider = findProviderById(presetId);
   if (!provider || !bundleIds.length) throw new FlamingoError("INVALID_QUERY", "Choose a provider and at least one bundle.");
@@ -306,6 +386,33 @@ export function expandPresetBundles(
   const tools = union(bundle => bundle.tools ?? []);
   if (tools.length && bundles.some(bundle => !bundle.tools)) {
     throw new FlamingoError("INVALID_QUERY", "Declare MCP tools separately from HTTP bundles.");
+  }
+  if (provider.awsOidc) {
+    if (options.kind && options.kind !== "aws_oidc") {
+      throw new FlamingoError("INVALID_QUERY", `Unsupported credential type for ${provider.name}.`);
+    }
+    const region = options.region ?? provider.awsOidc.defaultRegion;
+    const hosts = union(bundle => {
+      if (bundle.awsService) {
+        const derived = awsOidcServiceHost(bundle.awsService, region);
+        if (!derived) {
+          throw new FlamingoError("INVALID_QUERY", `AWS service '${bundle.awsService}' is not supported in region '${region}'.`);
+        }
+        return [derived];
+      }
+      return [bundle.host ?? provider.hosts[0]!];
+    });
+    return {
+      hosts,
+      paths: union(bundle => bundle.paths),
+      methods: union(bundle => bundle.methods),
+      auth: {
+        type: "connection" as const,
+        name: options.connectionName ?? provider.id,
+        scopes: [] as string[],
+        tools,
+      },
+    };
   }
   const useOAuth = options.kind ? options.kind === "oauth2" : !!provider.oauth;
   if (useOAuth ? !provider.oauth : !provider.service) {

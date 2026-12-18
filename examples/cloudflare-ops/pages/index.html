@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cloudflare Ops</title>
+    <link rel="stylesheet" href="/__flamingo/ui.css" />
+    <script type="module" src="/__flamingo/ui.js"></script>
+    <style>
+      /* Keep outer wrappers transparent so org themes & dark/light modes shine through. */
+      .ops-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .ops-title-group {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+      }
+      .ops-title {
+        margin: 0;
+        font-size: 1.35rem;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+      }
+      .ops-subtitle {
+        margin: 0;
+        font-size: 0.85rem;
+        color: var(--muted-foreground);
+      }
+      .ops-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .ops-kpis {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 12px;
+      }
+      .ops-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .ops-search {
+        min-width: 220px;
+        max-width: 340px;
+        flex: 1;
+      }
+      .ops-mono {
+        font-family: var(--font-mono);
+        font-size: 0.8rem;
+      }
+      .ops-steps {
+        margin: 0;
+        padding-left: 1.25rem;
+        display: grid;
+        gap: 8px;
+        font-size: 0.875rem;
+        color: var(--foreground);
+      }
+      .ops-warning {
+        padding: 12px 16px;
+        border-radius: var(--radius);
+        border: 1px solid var(--border);
+        background: var(--warning-surface, var(--muted));
+        color: var(--warning-foreground, var(--foreground));
+        font-size: 0.82rem;
+      }
+      .ops-hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="fl-page fl-stack fl-stack-lg">
+      <header class="ops-header">
+        <div class="ops-title-group">
+          <div class="fl-row fl-row-sm">
+            <h1 class="ops-title">Cloudflare Ops</h1>
+            <span id="connection-badge" class="fl-badge">Checking…</span>
+          </div>
+          <p id="sync-meta" class="ops-subtitle">
+            Live Cloudflare inventory cached via the server-side CLOUDFLARE binding.
+          </p>
+        </div>
+
+        <div class="ops-controls">
+          <fl-select
+            id="account-select"
+            size="sm"
+            placeholder="Select account"
+            aria-label="Cloudflare account"
+          ></fl-select>
+          <button id="sync-btn" type="button" class="fl-btn fl-btn-primary fl-btn-sm">
+            Sync from Cloudflare
+          </button>
+        </div>
+      </header>
+
+      <!-- Guided setup card when the Cloudflare org connection isn't configured or granted yet -->
+      <section id="setup-card" class="fl-card ops-hidden" aria-live="polite">
+        <div class="fl-card-header">
+          <div class="fl-row fl-row-between">
+            <div>
+              <h2 class="fl-card-title">Connect Cloudflare</h2>
+              <p class="fl-card-description">
+                This dashboard reads Cloudflare through your organization&rsquo;s shared connection — zero API tokens in browser pages.
+              </p>
+            </div>
+            <span class="fl-badge fl-badge-warning">Setup required</span>
+          </div>
+        </div>
+        <div class="fl-card-body fl-stack fl-stack-sm">
+          <ol class="ops-steps">
+            <li>
+              Open <strong>Settings → Connections</strong> in Flamingo, choose <strong>Cloudflare</strong>, and create a connection named <code class="ops-mono">cloudflare</code> using a scoped Account API Token (<code class="ops-mono">cfat_…</code>) or Cloudflare OAuth.
+            </li>
+            <li>
+              Under <strong>Database requests</strong>, approve this database&rsquo;s least-privilege Cloudflare request (<code class="ops-mono">accounts-zones-read</code>, <code class="ops-mono">workers-read</code>, <code class="ops-mono">workers-observability</code>, <code class="ops-mono">d1-read</code>, <code class="ops-mono">r2-read</code>, <code class="ops-mono">analytics-graphql</code>) and enable <strong>automation for server bindings</strong>.
+            </li>
+            <li>
+              Return here and click <strong>Sync from Cloudflare</strong> to populate live snapshots across your team.
+            </li>
+          </ol>
+        </div>
+        <div class="fl-card-footer fl-row fl-row-sm">
+          <button id="setup-sync-btn" type="button" class="fl-btn fl-btn-primary fl-btn-sm">
+            I&rsquo;ve connected Cloudflare — Sync now
+          </button>
+          <button id="setup-recheck-btn" type="button" class="fl-btn fl-btn-secondary fl-btn-sm">
+            Recheck status
+          </button>
+        </div>
+      </section>
+
+      <div id="warning-banner" class="ops-warning ops-hidden" role="status"></div>
+
+      <!-- KPI Summary Strip -->
+      <section class="ops-kpis" aria-label="Account summary">
+        <div class="fl-kpi">
+          <span class="fl-kpi-label">Zones</span>
+          <span id="kpi-zones" class="fl-kpi-value">—</span>
+          <span id="kpi-zones-sub" class="fl-kpi-delta">Active DNS zones</span>
+        </div>
+        <div class="fl-kpi">
+          <span class="fl-kpi-label">Workers</span>
+          <span id="kpi-workers" class="fl-kpi-value">—</span>
+          <span class="fl-kpi-delta">Deployed scripts</span>
+        </div>
+        <div class="fl-kpi">
+          <span class="fl-kpi-label">D1 Databases</span>
+          <span id="kpi-d1" class="fl-kpi-value">—</span>
+          <span class="fl-kpi-delta">Edge SQLite databases</span>
+        </div>
+        <div class="fl-kpi">
+          <span class="fl-kpi-label">R2 Buckets</span>
+          <span id="kpi-r2" class="fl-kpi-value">—</span>
+          <span class="fl-kpi-delta">Object storage buckets</span>
+        </div>
+        <div class="fl-kpi">
+          <span class="fl-kpi-label">24h Requests</span>
+          <span id="kpi-requests" class="fl-kpi-value">—</span>
+          <span id="kpi-errors" class="fl-kpi-delta">Workers invocations</span>
+        </div>
+      </section>
+
+      <!-- Main Inventory Tabs -->
+      <section class="fl-card">
+        <div class="fl-card-body fl-stack">
+          <div class="ops-toolbar">
+            <fl-tabs id="ops-tabs" value="zones">
+              <fl-tab value="zones">Zones</fl-tab>
+              <fl-tab value="workers">Workers</fl-tab>
+              <fl-tab value="d1">D1 Databases</fl-tab>
+              <fl-tab value="r2">R2 Buckets</fl-tab>
+              <fl-tab value="observability">Observability</fl-tab>
+
+              <fl-tab-panel value="zones">
+                <div id="panel-zones" class="fl-table-wrap"></div>
+              </fl-tab-panel>
+              <fl-tab-panel value="workers">
+                <div id="panel-workers" class="fl-table-wrap"></div>
+              </fl-tab-panel>
+              <fl-tab-panel value="d1">
+                <div id="panel-d1" class="fl-table-wrap"></div>
+              </fl-tab-panel>
+              <fl-tab-panel value="r2">
+                <div id="panel-r2" class="fl-table-wrap"></div>
+              </fl-tab-panel>
+              <fl-tab-panel value="observability">
+                <div id="panel-observability" class="fl-table-wrap"></div>
+              </fl-tab-panel>
+            </fl-tabs>
+          </div>
+          <div class="ops-toolbar">
+            <input
+              id="filter-input"
+              type="search"
+              class="fl-input fl-input-sm ops-search"
+              placeholder="Filter zones, Workers, D1, or R2…"
+              aria-label="Filter inventory"
+            />
+            <span id="viewer-pill" class="ops-subtitle"></span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

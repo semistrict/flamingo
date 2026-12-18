@@ -1,6 +1,7 @@
 import type { ConnectionsDashboard } from "../src/sites/connections.ts";
 import { SELF } from "cloudflare:test";
 import { expect, it } from "vitest";
+import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 import { doNames, expandPresetBundles, findProviderById, type AuthContext } from "@flamingo/protocol";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { env } from "./env.ts";
@@ -936,5 +937,292 @@ it("discovers OIDC and RFC 8414 metadata safely and rejects SSRF issuers", async
     expect(await connectionTool(token, "connections_manage", { action: "discover", issuer: "https://redir.example.org" }))
       .toMatchObject({ error: { code: "UPSTREAM_UNAVAILABLE" } });
     expect((await guest.manage({ action: "discover", issuer: "https://idp.example.org" })).status).toBe(403);
+  } finally { restore(); }
+});
+
+it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV4 signing, host enforcement, and GetCallerIdentity probe", async () => {
+  fakeBouncer.reset();
+  const restore = fakeBouncer.install();
+  try {
+    const owner = await signIn("aws-owner", "org_connections_aws");
+    const { api, db, grant } = await owner.createDatabase("AwsOps");
+    const token = fakeBouncer.signAccessToken({
+      client_id: "flamingo-cli", jti: "aws-1", sub: "aws-owner", org_id: "org_connections_aws",
+      roles: ["member"], scope: "org:read connections:manage db:manage data:read data:write",
+    });
+
+    const roleArn = "arn:aws:iam::123456789012:role/flamingo-ops-readonly";
+
+    // 1. Keyless creation via MCP requires no static secret and returns pinned OIDC trust policy metadata
+    const created1 = await connectionTool(token, "connections_manage", {
+      name: "aws-prod",
+      action: "create",
+      registration: {
+        kind: "aws_oidc",
+        preset: "aws",
+        roleArn,
+        region: "us-east-1",
+        services: ["s3", "logs"],
+        durationSeconds: 900,
+      },
+    });
+    expect(created1).toMatchObject({
+      action: "create",
+      name: "aws-prod",
+      status: "applied",
+      awsOidc: {
+        issuer: APP_ORIGIN,
+        audience: "sts.amazonaws.com",
+        subject: expect.stringMatching(new RegExp(`^org:${owner.auth.orgId}:connection:[0-9a-f-]+$`)),
+      },
+    });
+
+    const dash1 = await owner.dashboard();
+    const conn1 = dash1.connections.find(c => c.name === "aws-prod")!;
+    expect(conn1.instanceId).toBeTruthy();
+    expect(conn1.awsOidc?.subject).toBe(`org:${owner.auth.orgId}:connection:${conn1.instanceId}`);
+    const policy1 = JSON.parse(conn1.awsOidc!.trustPolicyJson);
+    expect(policy1).toEqual({
+      Version: "2012-10-17",
+      Statement: [
+        {
+          Effect: "Allow",
+          Principal: { Federated: "arn:aws:iam::123456789012:oidc-provider/flamingo.test" },
+          Action: "sts:AssumeRoleWithWebIdentity",
+          Condition: {
+            StringEquals: {
+              "flamingo.test:aud": "sts.amazonaws.com",
+              "flamingo.test:sub": conn1.awsOidc!.subject,
+            },
+          },
+        },
+      ],
+    });
+
+    // Reject rotating a keyless aws_oidc connection
+    expect(await connectionTool(token, "connections_manage", {
+      name: "aws-prod", action: "rotate", revision: conn1.revision, secret: "nope",
+    })).toMatchObject({ error: { code: "INVALID_QUERY" } });
+
+    // 2. Immutable subject fencing: deleting & recreating "aws-prod" produces a brand-new instanceId & subject
+    expect(await connectionTool(token, "connections_manage", {
+      name: "aws-prod", action: "delete", revision: conn1.revision,
+    })).toMatchObject({ status: "applied" });
+
+    // Recreate via Console form POST (zero secret)
+    const recreateForm = new FormData();
+    recreateForm.set("uid", owner.uid);
+    recreateForm.set("action", "create");
+    recreateForm.set("name", "aws-prod");
+    recreateForm.set("kind", "aws_oidc");
+    recreateForm.set("preset", "aws");
+    recreateForm.set("roleArn", roleArn);
+    recreateForm.set("region", "us-east-1");
+    recreateForm.append("services", "s3");
+    recreateForm.append("services", "logs");
+    const recreateRes = await SELF.fetch(owner.base + "/connections", {
+      method: "POST",
+      headers: { ...owner.headers, Accept: "application/json" },
+      body: recreateForm,
+    });
+    expect(await recreateRes.json()).toEqual({ ok: true });
+
+    const conn2 = (await owner.dashboard()).connections.find(c => c.name === "aws-prod")!;
+    expect(conn2.instanceId).toBeTruthy();
+    expect(conn2.instanceId).not.toBe(conn1.instanceId);
+    expect(conn2.awsOidc?.subject).toBe(`org:${owner.auth.orgId}:connection:${conn2.instanceId}`);
+    expect(conn2.awsOidc?.subject).not.toBe(conn1.awsOidc?.subject);
+
+    // 3. Cross-service and cross-region database requests are rejected at grant time
+    await db.createRecord(owner.auth, "flamingo:apis", {
+      hosts: ["ec2.us-east-1.amazonaws.com"], paths: ["/"], methods: ["POST"],
+      auth: { type: "connection", name: "aws-prod" },
+    }, { id: "bad-ec2" });
+    await db.createRecord(owner.auth, "flamingo:apis", {
+      hosts: ["s3.eu-west-1.amazonaws.com"], paths: ["/*"], methods: ["GET"],
+      auth: { type: "connection", name: "aws-prod" },
+    }, { id: "bad-region" });
+    const badReqEc2 = (await owner.dashboard()).requests.find(r => r.alias === "bad-ec2")!;
+    expect(await connectionTool(token, "connections_manage", {
+      action: "grant", name: "aws-prod", revision: conn2.revision,
+      databaseId: badReqEc2.db, api: "bad-ec2", generation: badReqEc2.generation, automated: true,
+    })).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+    const badReqRegion = (await owner.dashboard()).requests.find(r => r.alias === "bad-region")!;
+    expect(await connectionTool(token, "connections_manage", {
+      action: "grant", name: "aws-prod", revision: conn2.revision,
+      databaseId: badReqRegion.db, api: "bad-region", generation: badReqRegion.generation, automated: true,
+    })).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+
+    // Install & grant valid S3 + CloudWatch Logs endpoints in us-east-1 (including virtual-hosted S3 bucket)
+    await db.createRecord(owner.auth, "flamingo:apis", {
+      hosts: ["s3.us-east-1.amazonaws.com", "my-ops-bucket.s3.us-east-1.amazonaws.com", "logs.us-east-1.amazonaws.com"],
+      paths: ["/*"],
+      methods: ["GET", "POST"],
+      auth: { type: "connection", name: "aws-prod" },
+    }, { id: "aws-ops" });
+    await grant("aws-prod", "aws-ops", true);
+
+    // Prepare JWKS verifier from Flamingo's own /.well-known/jwks.json
+    const jwks = (await (await SELF.fetch(`${APP_ORIGIN}/.well-known/jwks.json`)).json()) as JSONWebKeySet;
+    const jwkSet = createLocalJWKSet(jwks);
+
+    let stsAssumeCalls = 0;
+    let stsCallerCalls = 0;
+    let nextExpiryOffsetMs = 900_000;
+    const capturedAwsCalls: Array<{
+      url: string;
+      method: string;
+      authorization: string | null;
+      amzDate: string | null;
+      securityToken: string | null;
+      contentSha256: string | null;
+      amzTarget: string | null;
+    }> = [];
+
+    const fallback = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      const u = new URL(req.url);
+      if (u.hostname === "sts.us-east-1.amazonaws.com") {
+        const bodyText = await req.text();
+        const form = new URLSearchParams(bodyText);
+        const action = form.get("Action");
+        if (action === "AssumeRoleWithWebIdentity") {
+          stsAssumeCalls++;
+          expect(form.get("RoleArn")).toBe(roleArn);
+          expect(form.get("DurationSeconds")).toBe("900");
+          const jwt = form.get("WebIdentityToken")!;
+          const verified = await jwtVerify(jwt, jwkSet, {
+            issuer: APP_ORIGIN,
+            audience: "sts.amazonaws.com",
+            subject: conn2.awsOidc!.subject,
+          });
+          expect(verified.payload.sub).toBe(conn2.awsOidc!.subject);
+          expect(verified.payload.sub).not.toBe(conn1.awsOidc!.subject);
+          const expIso = new Date(Date.now() + nextExpiryOffsetMs).toISOString();
+          return new Response(
+            `<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+              <AssumeRoleWithWebIdentityResult>
+                <Credentials>
+                  <AccessKeyId>ASIAEXAMPLE${stsAssumeCalls}</AccessKeyId>
+                  <SecretAccessKey>secret-key-${stsAssumeCalls}</SecretAccessKey>
+                  <SessionToken>session-token-${stsAssumeCalls}</SessionToken>
+                  <Expiration>${expIso}</Expiration>
+                </Credentials>
+                <AssumedRoleUser>
+                  <AssumedRoleId>AROAEXAMPLE:flamingo-aws-prod</AssumedRoleId>
+                  <Arn>arn:aws:sts::123456789012:assumed-role/flamingo-ops-readonly/flamingo-aws-prod</Arn>
+                </AssumedRoleUser>
+              </AssumeRoleWithWebIdentityResult>
+            </AssumeRoleWithWebIdentityResponse>`,
+            { status: 200, headers: { "Content-Type": "text/xml" } },
+          );
+        }
+        if (action === "GetCallerIdentity") {
+          stsCallerCalls++;
+          expect(req.headers.get("Authorization")).toMatch(
+            new RegExp(`^AWS4-HMAC-SHA256 Credential=ASIAEXAMPLE\\d+/\\d{8}/us-east-1/sts/aws4_request, SignedHeaders=`),
+          );
+          expect(req.headers.get("X-Amz-Security-Token")).toBe(`session-token-${stsAssumeCalls}`);
+          expect(req.headers.get("X-Amz-Date")).toMatch(/^\d{8}T\d{6}Z$/);
+          return new Response(
+            `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+              <GetCallerIdentityResult>
+                <UserId>AROAEXAMPLE:flamingo-aws-prod</UserId>
+                <Account>123456789012</Account>
+                <Arn>arn:aws:sts::123456789012:assumed-role/flamingo-ops-readonly/flamingo-aws-prod</Arn>
+              </GetCallerIdentityResult>
+            </GetCallerIdentityResponse>`,
+            { status: 200, headers: { "Content-Type": "text/xml" } },
+          );
+        }
+      }
+      if (u.hostname.endsWith(".amazonaws.com")) {
+        capturedAwsCalls.push({
+          url: req.url,
+          method: req.method,
+          authorization: req.headers.get("Authorization"),
+          amzDate: req.headers.get("X-Amz-Date"),
+          securityToken: req.headers.get("X-Amz-Security-Token"),
+          contentSha256: req.headers.get("X-Amz-Content-Sha256"),
+          amzTarget: req.headers.get("X-Amz-Target"),
+        });
+        return Response.json({ ok: true }, { headers: { "x-amzn-requestid": "req-123" } });
+      }
+      return fallback(input, init);
+    }) as typeof fetch;
+
+    // 4. Test probe runs AssumeRoleWithWebIdentity + signed sts:GetCallerIdentity and returns assumed IAM ARN & Account
+    const probeRes = await connectionTool(token, "connections_manage", { name: "aws-prod", action: "test" });
+    expect(probeRes).toMatchObject({
+      ok: true,
+      status: 200,
+      account: "123456789012",
+      arn: "arn:aws:sts::123456789012:assumed-role/flamingo-ops-readonly/flamingo-aws-prod",
+      identity: "arn:aws:sts::123456789012:assumed-role/flamingo-ops-readonly/flamingo-aws-prod",
+      latencyMs: expect.any(Number),
+    });
+    expect(JSON.stringify(probeRes)).not.toContain("secret-key-");
+    expect(JSON.stringify(probeRes)).not.toContain("session-token-");
+    expect(stsAssumeCalls).toBe(1);
+    expect(stsCallerCalls).toBe(1);
+
+    // 5. Granted proxy calls reuse cached STS credentials (no second STS call) and sign with SigV4
+    const s3Res = await SELF.fetch(api + "/proxy/my-ops-bucket.s3.us-east-1.amazonaws.com/reports/latest.json?list-type=2", {
+      method: "GET",
+      headers: { ...owner.headers, "X-Amz-Date": "19990101T000000Z", "X-Amz-Security-Token": "spoofed" },
+    });
+    expect(s3Res.status).toBe(200);
+    expect(s3Res.headers.get("x-amzn-requestid")).toBe("req-123");
+
+    const logsRes = await SELF.fetch(api + "/proxy/logs.us-east-1.amazonaws.com/", {
+      method: "POST",
+      headers: {
+        ...owner.headers,
+        "Content-Type": "application/x-amz-json-1.1",
+        "X-Amz-Target": "Logs_20140328.DescribeLogGroups",
+      },
+      body: JSON.stringify({ limit: 10 }),
+    });
+    expect(logsRes.status).toBe(200);
+    expect(stsAssumeCalls).toBe(1); // Still cached!
+
+    expect(capturedAwsCalls).toHaveLength(2);
+    expect(capturedAwsCalls[0]).toMatchObject({
+      url: "https://my-ops-bucket.s3.us-east-1.amazonaws.com/reports/latest.json?list-type=2",
+      method: "GET",
+      authorization: expect.stringMatching(/^AWS4-HMAC-SHA256 Credential=ASIAEXAMPLE1\/\d{8}\/us-east-1\/s3\/aws4_request, SignedHeaders=/),
+      securityToken: "session-token-1",
+      contentSha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    });
+    expect(capturedAwsCalls[0]!.amzDate).not.toBe("19990101T000000Z");
+
+    expect(capturedAwsCalls[1]).toMatchObject({
+      url: "https://logs.us-east-1.amazonaws.com/",
+      method: "POST",
+      authorization: expect.stringMatching(/^AWS4-HMAC-SHA256 Credential=ASIAEXAMPLE1\/\d{8}\/us-east-1\/logs\/aws4_request, SignedHeaders=/),
+      securityToken: "session-token-1",
+      amzTarget: "Logs_20140328.DescribeLogGroups",
+    });
+
+    // 6. Suspending clears cached STS tokens; resuming + short-expiry credentials auto-refresh within the 120s margin
+    expect(await connectionTool(token, "connections_manage", {
+      name: "aws-prod", action: "suspend", revision: conn2.revision,
+    })).toMatchObject({ status: "applied" });
+    const revSuspended = (await owner.dashboard()).connections.find(c => c.name === "aws-prod")!.revision;
+    expect(await connectionTool(token, "connections_manage", {
+      name: "aws-prod", action: "resume", revision: revSuspended,
+    })).toMatchObject({ status: "applied" });
+
+    // Return credentials expiring in 60s (< 120s refresh margin), so the subsequent call auto-refreshes
+    nextExpiryOffsetMs = 60_000;
+    expect((await SELF.fetch(api + "/proxy/s3.us-east-1.amazonaws.com/check", { headers: owner.headers })).status).toBe(200);
+    expect(stsAssumeCalls).toBe(2);
+    expect(capturedAwsCalls[2]!.securityToken).toBe("session-token-2");
+
+    nextExpiryOffsetMs = 900_000;
+    expect((await SELF.fetch(api + "/proxy/s3.us-east-1.amazonaws.com/check2", { headers: owner.headers })).status).toBe(200);
+    expect(stsAssumeCalls).toBe(3);
+    expect(capturedAwsCalls[3]!.securityToken).toBe("session-token-3");
   } finally { restore(); }
 });
