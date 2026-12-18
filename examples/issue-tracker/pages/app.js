@@ -570,7 +570,7 @@ function IssueTrackerApp({ db, site, env }) {
   const cyclesQ = useLiveQuery(() => db.collection("cycles").live({ limit: 50 }), [db]);
   const labelsQ = useLiveQuery(() => db.collection("labels").live({ limit: 50 }), [db]);
   const issuesQ = useLiveQuery(
-    () => db.collection("issues").live({ orderBy: [{ field: "number", dir: "desc" }], limit: 200 }),
+    () => db.collection("issues").live({ orderBy: [{ field: "number", dir: "desc" }], limit: 100 }),
     [db],
   );
 
