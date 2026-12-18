@@ -16,11 +16,11 @@ import {
 } from "lucide-react";
 import {
   STARTER_CATEGORIES,
-  type DatabaseMeta,
   type StarterCategory,
 } from "@flamingo/protocol";
 import { STARTER_SUMMARIES, type BundledStarterSummary } from "virtual:flamingo-starters-meta";
 import { buildLoginReturnUrl } from "@/components/console-ux-helpers";
+import { launchStarterDatabase } from "@/lib/launch-starter";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -60,16 +60,6 @@ const CONNECTION_LABELS: Record<string, string> = {
 
 function connectionLabel(name: string): string {
   return CONNECTION_LABELS[name] ?? `${name} connection`;
-}
-
-function formatLaunchError(data: unknown, status: number): string {
-  if (data && typeof data === "object" && "error" in data) {
-    const err = (data as { error?: { message?: string; hint?: string } }).error;
-    if (err?.message) {
-      return err.hint ? `${err.message} (${err.hint})` : err.message;
-    }
-  }
-  return `Could not launch starter (HTTP ${status})`;
 }
 
 function DocsStarterCard({
@@ -174,10 +164,12 @@ function DocsStarterCard({
 export function DocsStartersStrip({
   id = "interactive-starters",
   compact = false,
+  sessionId,
   className = "",
 }: {
   id?: string;
   compact?: boolean;
+  sessionId?: string | null;
   className?: string;
 }) {
   const navigate = useNavigate();
@@ -211,30 +203,27 @@ export function DocsStartersStrip({
     setLaunchingSlug(starter.slug);
     setLaunchError(null);
     try {
-      const res = await fetch("/api/console/databases", {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ template: starter.slug }),
+      const result = await launchStarterDatabase({
+        slug: starter.slug,
+        sessionId,
       });
 
-      if (res.status === 401) {
-        const returnPath = `/templates/${encodeURIComponent(starter.slug)}/use`;
-        window.location.assign(buildLoginReturnUrl(returnPath, ""));
+      if (!result.ok) {
+        if (result.status === 401) {
+          const returnPath = `/templates/${encodeURIComponent(starter.slug)}/use`;
+          window.location.assign(buildLoginReturnUrl(returnPath, ""));
+          return;
+        }
+        setLaunchError(result.message);
+        toastManager.add({
+          title: "Could not launch starter",
+          description: result.message,
+          type: "error",
+        });
         return;
       }
 
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = formatLaunchError(data, res.status);
-        setLaunchError(msg);
-        toastManager.add({ title: "Could not launch starter", description: msg, type: "error" });
-        return;
-      }
-
-      const created = data as DatabaseMeta;
+      const created = result.database;
       toastManager.add({
         title: `Launched "${created.name}"`,
         description: created.hasSite ? "Opening your live app…" : "Opening Database Inspector…",
@@ -250,10 +239,6 @@ export function DocsStartersStrip({
       }
 
       void navigate({ to: "/databases/$databaseId", params: { databaseId: created.id } });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error while launching starter.";
-      setLaunchError(msg);
-      toastManager.add({ title: "Could not launch starter", description: msg, type: "error" });
     } finally {
       setLaunchingSlug(null);
     }

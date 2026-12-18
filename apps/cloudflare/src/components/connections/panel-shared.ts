@@ -7,7 +7,7 @@ import type { PublicSessionUser } from "@/server/console-fns";
 import type { ConnectionsDashboard } from "@/sites/connections";
 import { SITE_REQUEST_HEADER } from "@/sites/shell-config";
 import { consoleApiError } from "@/lib/api-error";
-import { buildSessionHeaders } from "@/components/settings/status-banner";
+import { buildSessionHeaders } from "@/lib/session-headers";
 import type { AccessRequest } from "./connection-helpers";
 
 export type RawConnection = ConnectionsDashboard["connections"][number];
@@ -27,9 +27,12 @@ export interface GrantResourceUpdateRequest {
   grant: ConnectionGrant;
   kind: string;
   kindLabel: string;
-  /** Remaining resources of `kind`, or empty/clear to lift the limit for `kind`. */
-  resources: GrantedResource[];
+  /** Atomic single-resource removal ID sent as `{ kind, removeId }`. */
+  removeId?: string;
+  /** Explicit "Clear limit" action sent as `{ kind, clear: true }`. */
   clear?: boolean;
+  /** True when removing the last currently displayed resource of `kind` (prompts confirmation). */
+  isLastOfKind?: boolean;
   /** Resource label shown in confirmation/feedback when removing a single item. */
   removedLabel?: string;
 }
@@ -73,10 +76,9 @@ export async function callConnectionsApi<T>(
   query = "",
   signal?: AbortSignal,
 ): Promise<T> {
-  const headers = new Headers({
-    Accept: "application/json",
-    ...buildSessionHeaders(session.sessionId),
-  });
+  const headers = new Headers(
+    buildSessionHeaders(session.sessionId, { Accept: "application/json" }),
+  );
   const result = await fetch(
     "/v1/orgs/" + encodeURIComponent(session.orgId) + "/connections" + query,
     {
@@ -99,12 +101,13 @@ export async function updateGrantResourcesApi(
     body: ApiResourcesPutBody;
   },
 ): Promise<{ ok: boolean; resources: GrantedResource[] }> {
-  const headers = new Headers({
-    Accept: "application/json",
-    "Content-Type": "application/json",
-    [SITE_REQUEST_HEADER]: "1",
-    ...buildSessionHeaders(session.sessionId),
-  });
+  const headers = new Headers(
+    buildSessionHeaders(session.sessionId, {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      [SITE_REQUEST_HEADER]: "1",
+    }),
+  );
   const result = await fetch(
     `/v1/orgs/${encodeURIComponent(session.orgId)}/dbs/${encodeURIComponent(input.databaseId)}/apis/${encodeURIComponent(input.alias)}/resources`,
     {

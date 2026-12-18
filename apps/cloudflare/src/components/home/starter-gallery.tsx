@@ -26,6 +26,7 @@ import {
 import { STARTER_SUMMARIES, type BundledStarterSummary } from "virtual:flamingo-starters-meta";
 import type { FlamingoImpersonation } from "@/bouncer.ts";
 import type { ConsoleOverview } from "@/server/console-fns.ts";
+import { launchStarterDatabase } from "@/lib/launch-starter";
 import { ConsoleHeader } from "@/components/console-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -75,16 +76,6 @@ function connectionLabel(name: string): string {
   return CONNECTION_LABELS[name] ?? `${name} connection`;
 }
 
-function formatApiError(data: unknown, status: number): string {
-  if (data && typeof data === "object" && "error" in data) {
-    const err = (data as { error?: { message?: string; hint?: string } }).error;
-    if (err?.message) {
-      return err.hint ? `${err.message} (${err.hint})` : err.message;
-    }
-  }
-  return `Request failed (HTTP ${status})`;
-}
-
 async function installStarterTemplate(options: {
   templateRef: string;
   orgId: string;
@@ -92,22 +83,19 @@ async function installStarterTemplate(options: {
   onInstalled?: (created: DatabaseMeta) => void;
   navigateToInspector: (databaseId: string) => void;
 }): Promise<void> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(options.sessionId ? { "X-Flamingo-Session-Id": options.sessionId } : {}),
-  };
-  const res = await fetch("/api/console/databases", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ template: options.templateRef }),
+  const result = await launchStarterDatabase({
+    slug: options.templateRef,
+    sessionId: options.sessionId,
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const msg = formatApiError(data, res.status);
-    toastManager.add({ title: "Could not install starter", description: msg, type: "error" });
+  if (!result.ok) {
+    toastManager.add({
+      title: "Could not install starter",
+      description: result.message,
+      type: "error",
+    });
     return;
   }
-  const created = data as DatabaseMeta;
+  const created = result.database;
   options.onInstalled?.(created);
   toastManager.add({
     title: `Installed "${created.name}"`,
@@ -116,7 +104,8 @@ async function installStarterTemplate(options: {
   });
   if (created.hasSite) {
     window.location.assign(
-      `/sites/${encodeURIComponent(options.orgId)}/${encodeURIComponent(created.id)}/`,
+      created.siteUrl ??
+        `/sites/${encodeURIComponent(options.orgId)}/${encodeURIComponent(created.id)}/`,
     );
     return;
   }

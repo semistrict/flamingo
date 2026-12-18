@@ -63,7 +63,7 @@ function GrantedResourcesList({
   grant,
   provider,
   canEdit,
-  isOrgCeiling,
+  interactiveOAuth,
   disabled,
   updatingKey,
   onUpdateGrantResources,
@@ -72,7 +72,7 @@ function GrantedResourcesList({
   grant: ConnectionGrant;
   provider: Provider | undefined;
   canEdit: boolean;
-  isOrgCeiling: boolean;
+  interactiveOAuth: boolean;
   disabled: boolean;
   updatingKey: string | null;
   onUpdateGrantResources?: (req: GrantResourceUpdateRequest) => void;
@@ -85,11 +85,9 @@ function GrantedResourcesList({
       <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
         <ShieldCheck className="size-3.5 shrink-0 text-primary" />
         <span>Approved resources</span>
-        {isOrgCeiling && (
-          <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">
-            Org ceiling
-          </Badge>
-        )}
+        <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">
+          {interactiveOAuth ? "Org ceiling · viewer narrows in app" : "Org ceiling"}
+        </Badge>
       </div>
 
       <div className="min-w-0 space-y-2">
@@ -116,7 +114,6 @@ function GrantedResourcesList({
                         grant,
                         kind,
                         kindLabel,
-                        resources: [],
                         clear: true,
                       })
                     }
@@ -131,7 +128,6 @@ function GrantedResourcesList({
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 {items.map((resource) => {
                   const displayLabel = resource.label?.trim() || resource.id;
-                  const remaining = items.filter((item) => item.id !== resource.id);
                   return (
                     <span
                       key={resource.id}
@@ -152,8 +148,8 @@ function GrantedResourcesList({
                               grant,
                               kind,
                               kindLabel,
-                              resources: remaining,
-                              clear: remaining.length === 0,
+                              removeId: resource.id,
+                              isLastOfKind: items.length === 1,
                               removedLabel: displayLabel,
                             })
                           }
@@ -391,7 +387,7 @@ export function ConnectionCard({
                     grant={g}
                     provider={matchedProvider}
                     canEdit={canEditGrantResources}
-                    isOrgCeiling={interactiveOAuth}
+                    interactiveOAuth={interactiveOAuth}
                     disabled={busy}
                     updatingKey={updatingResourceKey}
                     onUpdateGrantResources={onUpdateGrantResources}

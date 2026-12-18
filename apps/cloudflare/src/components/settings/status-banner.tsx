@@ -1,16 +1,14 @@
 import { CopyButton } from "@/components/copy-button";
 import { Alert } from "@/components/ui/alert";
 
+export { buildSessionHeaders } from "@/lib/session-headers";
+
 export interface StatusBanner {
   kind: "default" | "success" | "destructive";
   title: string;
   detail?: string;
   copyValue?: string;
   copyLabel?: string;
-}
-
-export function buildSessionHeaders(sessionId?: string | null): Record<string, string> {
-  return sessionId ? { "X-Flamingo-Session-Id": sessionId } : {};
 }
 
 export function StatusBannerAlert({ banner }: { banner: StatusBanner }) {

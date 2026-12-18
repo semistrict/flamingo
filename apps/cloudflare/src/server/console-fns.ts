@@ -21,6 +21,7 @@ import {
 } from "@/api/console-databases-api.ts";
 import { listVisibleTemplates } from "@/templates.ts";
 import {
+  getBouncerClient,
   getBouncerIssuerUrl,
   listBouncerClients,
   listBouncerOrgInvitations,
@@ -504,5 +505,29 @@ export const getOAuthAuthorizeState = createServerFn({ method: "GET" }).handler(
       loginUrl: `/auth/login?return_to=${encodeURIComponent(url.pathname + url.search)}`,
       session: session ? toPublicSessionUser(session) : null,
     };
+  },
+);
+
+/**
+ * Lightweight optional viewer session ID lookup for public routes (such as `/docs`) so
+ * authenticated actions can send `X-Flamingo-Session-Id` for the cross-tab session guard
+ * with zero Durable Object or Bouncer calls when signed out.
+ */
+export const getOptionalSessionId = createServerFn({ method: "GET" }).handler(
+  async (): Promise<string | null> => {
+    const request = getRequest();
+    const cookieHeader = request.headers.get("cookie") ?? "";
+    if (!cookieHeader.includes("bouncer_session=")) return null;
+    setResponseHeader("Cache-Control", "no-store");
+    try {
+      const env = serverFnEnv();
+      const { user, sessionId } = await getBouncerClient(
+        env,
+        new URL(request.url).origin,
+      ).getSession(request, { refresh: false });
+      return user ? (sessionId ?? null) : null;
+    } catch {
+      return null;
+    }
   },
 );

@@ -9,6 +9,7 @@ import {
   type ConnectionConsumerInspection,
   type Consumer,
   type DiscoveryCredentialResult,
+  type MaintainedGrantConsumer,
 } from "./connections.ts";
 import { FOLDER_TABLES_SQL, OrgFoldersStore } from "./org-folders.ts";
 import { OAUTH_TABLES_SQL, OrgOAuthStore, type VerifiedCredential } from "./org-oauth.ts";
@@ -580,6 +581,43 @@ export class OrgDO extends FlamingoDurableObject {
     );
   }
 
+  async removeGrantResource(
+    auth: AuthContext,
+    input: {
+      connectionName: string;
+      databaseId: string;
+      alias?: string;
+      kind: string;
+      resourceId: string;
+    },
+    actor?: AuditActor,
+  ): Promise<GrantedResource[]> {
+    return this.directory(auth).removeGrantResource(auth, input, () => {
+      this.audit.recordSync({
+        action: "connection.manage",
+        resourceType: "api",
+        resourceId: input.connectionName,
+        actor: actor ?? { id: auth.uid, type: "user", source: "api" },
+        details: {
+          action: "remove_resource",
+          db: input.databaseId,
+          ...(input.alias ? { alias: input.alias } : {}),
+          kind: input.kind,
+          resourceId: input.resourceId,
+        },
+      });
+    });
+  }
+
+  async findMaintainedGrantConsumer(
+    auth: AuthContext,
+    databaseId: string,
+    alias: string,
+  ): Promise<MaintainedGrantConsumer | null> {
+    if (auth.orgId !== this.getMetaOrThrow().org_id) return null;
+    return this.connectionStore().findMaintainedGrantConsumer(auth, databaseId, alias);
+  }
+
   async setViewerResources(
     auth: AuthContext,
     connectionName: string,
@@ -598,6 +636,20 @@ export class OrgDO extends FlamingoDurableObject {
       resources,
       alias,
     );
+  }
+
+  async removeViewerResource(
+    auth: AuthContext,
+    input: {
+      connectionName: string;
+      databaseId: string;
+      principalId: string;
+      alias?: string;
+      kind: string;
+      resourceId: string;
+    },
+  ): Promise<{ viewerResources: GrantedResource[]; resources: GrantedResource[] }> {
+    return this.directory(auth).removeViewerResource(auth, input);
   }
 
   async approveConnectionGrant(

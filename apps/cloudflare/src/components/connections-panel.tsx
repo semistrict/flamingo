@@ -232,22 +232,21 @@ export function ConnectionsPanel({
   async function executeGrantResourceUpdate(req: GrantResourceUpdateRequest) {
     if (updatingResourceKey || busy) return;
     const key = `${req.grant.grant_key}:${req.kind}`;
-    const isClear = Boolean(req.clear || req.resources.length === 0);
     setUpdatingResourceKey(key);
     setResourceStatus(null);
     try {
       await updateGrantResourcesApi(session, {
         databaseId: req.grant.db,
         alias: req.grant.alias,
-        body: isClear
-          ? { kind: req.kind, clear: true }
-          : { kind: req.kind, resources: req.resources },
+        body: req.removeId
+          ? { kind: req.kind, removeId: req.removeId }
+          : { kind: req.kind, clear: true },
       });
       setPendingClearResource(null);
       await refresh();
-      const title = isClear
-        ? `Cleared ${req.kindLabel.toLowerCase()} limit on ${req.grant.title} (${req.grant.alias})`
-        : `Removed ${req.removedLabel ?? req.kindLabel.toLowerCase()} from ${req.grant.title} (${req.grant.alias})`;
+      const title = req.removeId
+        ? `Removed ${req.removedLabel ?? req.kindLabel.toLowerCase()} from ${req.grant.title} (${req.grant.alias})`
+        : `Cleared ${req.kindLabel.toLowerCase()} limit on ${req.grant.title} (${req.grant.alias})`;
       setResourceStatus({ kind: "success", title });
       toastManager.add({ title, type: "success" });
     } catch (e) {
@@ -263,7 +262,7 @@ export function ConnectionsPanel({
   }
 
   function handleRequestGrantResourceUpdate(req: GrantResourceUpdateRequest) {
-    if (req.clear || req.resources.length === 0) {
+    if (req.clear || req.isLastOfKind) {
       setPendingClearResource(req);
       return;
     }

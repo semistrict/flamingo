@@ -222,7 +222,13 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
   );
 }
 
-export function DocsIndexView({ origin }: { origin?: string } = {}) {
+export function DocsIndexView({
+  origin,
+  sessionId,
+}: {
+  origin?: string;
+  sessionId?: string | null;
+} = {}) {
   const sections = useMemo(() => groupPages(DOC_PAGES), []);
   const [resolvedOrigin, setResolvedOrigin] = useState<string | null>(origin ?? null);
 
@@ -340,7 +346,7 @@ export function DocsIndexView({ origin }: { origin?: string } = {}) {
         </section>
 
         {/* Interactive 1-Click Starter Gallery Showcase */}
-        <DocsStartersStrip />
+        <DocsStartersStrip sessionId={sessionId} />
 
         {sections.map(({ section, pages }) => (
           <section key={section} className="space-y-3">
@@ -376,7 +382,13 @@ export function DocsIndexView({ origin }: { origin?: string } = {}) {
   );
 }
 
-export function DocsArticleView({ page }: { page: DocPage }) {
+export function DocsArticleView({
+  page,
+  sessionId,
+}: {
+  page: DocPage;
+  sessionId?: string | null;
+}) {
   const headings = useMemo(() => extractTocHeadings(page.markdown), [page.markdown]);
 
   const idx = DOC_PAGES.findIndex((p) => p.slug === page.slug);
@@ -418,7 +430,11 @@ export function DocsArticleView({ page }: { page: DocPage }) {
       <MarkdownRenderer markdown={page.markdown} />
 
       {page.slug === "getting-started" && (
-        <DocsStartersStrip compact className="mt-10 border-t border-border/80 pt-8" />
+        <DocsStartersStrip
+          compact
+          sessionId={sessionId}
+          className="mt-10 border-t border-border/80 pt-8"
+        />
       )}
 
       {/* Prev / Next navigation */}

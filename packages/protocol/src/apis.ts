@@ -986,6 +986,12 @@ export const ApiResourcesPutBodySchema = z.union([
       clear: z.literal(true),
     })
     .strict(),
+  z
+    .object({
+      kind: z.string().trim().min(1).max(64),
+      removeId: z.string().trim().min(1).max(256),
+    })
+    .strict(),
 ]);
 export type ApiResourcesPutBody = z.infer<typeof ApiResourcesPutBodySchema>;
 

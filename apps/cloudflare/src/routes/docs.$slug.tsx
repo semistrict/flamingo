@@ -3,8 +3,12 @@ import { findDocPage } from "@/docs-bundle.ts";
 import { DocsArticleView } from "@/components/docs-view.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card.tsx";
+import { getOptionalSessionId } from "@/server/console-fns.ts";
 
 export const Route = createFileRoute("/docs/$slug")({
+  loader: async ({ params }) => ({
+    sessionId: params.slug === "getting-started" ? await getOptionalSessionId() : null,
+  }),
   component: DocsSlugPage,
   head: ({ params }) => {
     const page = findDocPage(params.slug);
@@ -16,6 +20,7 @@ export const Route = createFileRoute("/docs/$slug")({
 
 function DocsSlugPage() {
   const { slug } = Route.useParams();
+  const { sessionId } = Route.useLoaderData();
   const page = findDocPage(slug);
 
   if (!page) {
@@ -40,5 +45,5 @@ function DocsSlugPage() {
     );
   }
 
-  return <DocsArticleView page={page} />;
+  return <DocsArticleView page={page} sessionId={sessionId} />;
 }

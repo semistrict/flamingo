@@ -94,9 +94,7 @@ export function formatApiError(data: unknown, status: number): string {
   return `Request failed (HTTP ${status})`;
 }
 
-export function buildSessionHeaders(sessionId?: string | null): Record<string, string> {
-  return sessionId ? { "X-Flamingo-Session-Id": sessionId } : {};
-}
+export { buildSessionHeaders } from "@/lib/session-headers";
 
 export function buildFilterSearch(filter: string): WorkspaceSearch {
   return filter.trim() ? { q: filter } : {};

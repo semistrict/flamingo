@@ -1982,4 +1982,272 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
       restore();
     }
   });
+
+  it("removes a single resource atomically with { kind, removeId } without clobbering concurrent additions (L1)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("atomic-rem-admin", "org_atomic_remove_l1", ["admin"]);
+      const { db, api, id: dbId } = await admin.createDatabase("Atomic Remove DB");
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "gh-atomic",
+            kind: "bearer",
+            preset: "github",
+            host: "api.github.com",
+            secret: "ghp_atomic_token",
+          })
+        ).status,
+      ).toBe(303);
+
+      const ghSpec = expandPresetBundles("github", ["repos-read"], {
+        connectionName: "gh-atomic",
+        kind: "bearer",
+      });
+      await db.createRecord(admin.auth, "flamingo:apis", { ...ghSpec, name: "GitHub" }, { id: "gh-atomic" });
+
+      expect(
+        (
+          await SELF.fetch(`${api}/gh-atomic/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              automation: true,
+              resources: [
+                { kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" },
+                { kind: "repo", id: "semistrict/other-repo", label: "semistrict/other-repo" },
+              ],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      // Simulate another admin concurrently adding a third repository before this tab removes the first
+      await admin.org.setGrantResources(
+        admin.auth,
+        "gh-atomic",
+        dbId,
+        "repo",
+        [
+          { kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" },
+          { kind: "repo", id: "semistrict/other-repo", label: "semistrict/other-repo" },
+          { kind: "repo", id: "semistrict/concurrent-repo", label: "semistrict/concurrent-repo" },
+        ],
+        undefined,
+        "gh-atomic",
+      );
+
+      // Atomic removeId removes ONLY semistrict/flamingo and preserves the concurrently added repo
+      const rem1 = await SELF.fetch(`${api}/gh-atomic/resources`, {
+        method: "PUT",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "repo", removeId: "semistrict/flamingo" }),
+      });
+      expect(rem1.status).toBe(200);
+      expect(await rem1.json()).toMatchObject({
+        ok: true,
+        resources: [
+          { kind: "repo", id: "semistrict/other-repo", label: "semistrict/other-repo" },
+          { kind: "repo", id: "semistrict/concurrent-repo", label: "semistrict/concurrent-repo" },
+        ],
+      });
+
+      // Removing a missing ID is a safe idempotent no-op
+      const remMissing = await SELF.fetch(`${api}/gh-atomic/resources`, {
+        method: "PUT",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "repo", removeId: "semistrict/does-not-exist" }),
+      });
+      expect(remMissing.status).toBe(200);
+      expect(await remMissing.json()).toMatchObject({
+        ok: true,
+        resources: [
+          { kind: "repo", id: "semistrict/other-repo", label: "semistrict/other-repo" },
+          { kind: "repo", id: "semistrict/concurrent-repo", label: "semistrict/concurrent-repo" },
+        ],
+      });
+
+      // Interactive OAuth viewer narrowing also supports atomic { kind, removeId }
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "gh-oauth-atomic",
+            kind: "oauth2",
+            preset: "github",
+            clientId: "gh-atomic-cid",
+            secret: "gh-atomic-csec",
+          })
+        ).status,
+      ).toBe(303);
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          hosts: ["api.github.com"],
+          paths: ["/repos/*/*/*"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "gh-oauth-atomic", scopes: ["repo"], tools: [] },
+        },
+        { id: "gh-oauth-atomic" },
+      );
+      expect(
+        (
+          await SELF.fetch(`${api}/gh-oauth-atomic/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          })
+        ).status,
+      ).toBe(200);
+
+      expect(
+        (
+          await SELF.fetch(`${api}/gh-oauth-atomic/resources`, {
+            method: "PUT",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "repo",
+              resources: [
+                { kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" },
+                { kind: "repo", id: "semistrict/other-repo", label: "semistrict/other-repo" },
+              ],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      const remViewer = await SELF.fetch(`${api}/gh-oauth-atomic/resources`, {
+        method: "PUT",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "repo", removeId: "semistrict/flamingo" }),
+      });
+      expect(remViewer.status).toBe(200);
+      expect(await remViewer.json()).toMatchObject({
+        ok: true,
+        resources: [{ kind: "repo", id: "semistrict/other-repo", label: "semistrict/other-repo" }],
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("allows a non-admin connection maintainer without allow invoke to remove or clear org grant resources while rejecting unrelated members with 403 (M5)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("maint-admin", "org_maintainer_m5", ["admin"]);
+      const maintainer = await signIn("maint-user", "org_maintainer_m5", ["member"]);
+      const outsider = await signIn("outsider-user", "org_maintainer_m5", ["member"]);
+
+      const { db, api } = await admin.createDatabase("Restricted Ops DB");
+
+      // Restrict allow invoke exclusively to the admin so neither maintainer nor outsider can invoke
+      await db.rulesApply(admin.auth, {
+        rules: `
+match /flamingo:apis/{api} {
+  allow invoke: if request.auth != null && request.auth.uid == "${admin.uid}";
+}
+`,
+        indexes: [],
+      });
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "gh-maint",
+            kind: "bearer",
+            preset: "github",
+            host: "api.github.com",
+            secret: "ghp_maint_secret",
+          })
+        ).status,
+      ).toBe(303);
+
+      // Add non-admin member as a named maintainer of gh-maint
+      const [createdConn] = await admin.org.listConnections(admin.auth);
+      expect(createdConn?.name).toBe("gh-maint");
+      await admin.org.changeConnection(admin.auth, "gh-maint", createdConn!.revision, {
+        action: "maintainers",
+        members: [admin.uid, maintainer.uid],
+      });
+
+      const ghSpec = expandPresetBundles("github", ["repos-read"], {
+        connectionName: "gh-maint",
+        kind: "bearer",
+      });
+      await db.createRecord(admin.auth, "flamingo:apis", { ...ghSpec, name: "GitHub" }, { id: "gh-maint" });
+
+      expect(
+        (
+          await SELF.fetch(`${api}/gh-maint/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              automation: true,
+              resources: [
+                { kind: "repo", id: "semistrict/flamingo", label: "semistrict/flamingo" },
+                { kind: "repo", id: "semistrict/other-repo", label: "semistrict/other-repo" },
+              ],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      // Confirm maintainer does NOT have allow invoke on flamingo:apis/gh-maint
+      const maintAccess = await SELF.fetch(`${api}/gh-maint/access`, { headers: maintainer.headers });
+      expect(maintAccess.status).toBe(403);
+      expect(await maintAccess.json()).toMatchObject({ error: { code: "RULE_DENIED" } });
+
+      // Unrelated non-maintainer member gets 403 for both removeId and clear
+      const outsiderRemove = await SELF.fetch(`${api}/gh-maint/resources`, {
+        method: "PUT",
+        headers: { ...outsider.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "repo", removeId: "semistrict/flamingo" }),
+      });
+      expect(outsiderRemove.status).toBe(403);
+
+      const outsiderClear = await SELF.fetch(`${api}/gh-maint/resources`, {
+        method: "PUT",
+        headers: { ...outsider.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "repo", clear: true }),
+      });
+      expect(outsiderClear.status).toBe(403);
+
+      // Named connection maintainer can remove a single org grant resource without allow invoke
+      const maintRemove = await SELF.fetch(`${api}/gh-maint/resources`, {
+        method: "PUT",
+        headers: { ...maintainer.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "repo", removeId: "semistrict/flamingo" }),
+      });
+      expect(maintRemove.status).toBe(200);
+      const remBody = await maintRemove.json<{ ok: boolean; resources: unknown[]; status?: unknown }>();
+      expect(remBody).toEqual({
+        ok: true,
+        resources: [{ kind: "repo", id: "semistrict/other-repo", label: "semistrict/other-repo" }],
+      });
+      expect(remBody.status).toBeUndefined();
+
+      // Named connection maintainer can also clear the remaining org grant limit
+      const maintClear = await SELF.fetch(`${api}/gh-maint/resources`, {
+        method: "PUT",
+        headers: { ...maintainer.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "repo", clear: true }),
+      });
+      expect(maintClear.status).toBe(200);
+      expect(await maintClear.json()).toEqual({ ok: true, resources: [] });
+
+      // Admin's access view confirms the org grant limit was cleared
+      const adminAfter = await (
+        await SELF.fetch(`${api}/gh-maint/access`, { headers: admin.headers })
+      ).json<ApiAccessContext>();
+      expect(adminAfter.resources).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
 });
