@@ -1,0 +1,329 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { Link } from "@tanstack/react-router";
+import { ArrowLeftRight, Building2, Loader2, Plus } from "lucide-react";
+import type {
+  BouncerOrgInvitationItem,
+  BouncerOrgItem,
+  BouncerOrgMemberItem,
+} from "@/bouncer.ts";
+import type { PublicSessionUser } from "@/server/console-fns.ts";
+import { OrgRenameButton } from "@/components/org-rename-button";
+import { SuperadminOrgsCard } from "@/components/superadmin-orgs-card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { toastManager } from "@/components/ui/toast";
+import { formatApiError } from "@/lib/api-error.ts";
+import { OrgMembersPanel } from "./org-members-panel";
+import { buildSessionHeaders } from "./status-banner";
+
+function switchOrganization(organizationId: string): Promise<Response> {
+  return fetch("/auth/switch-org", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ organization_id: organizationId }),
+  });
+}
+
+export interface GeneralPanelProps {
+  orgName: string;
+  session: PublicSessionUser;
+  initialOrgs: BouncerOrgItem[];
+  initialMembers: BouncerOrgMemberItem[];
+  initialInvitations: BouncerOrgInvitationItem[];
+  trackRequest: <T>(fn: () => Promise<T>) => Promise<T>;
+}
+
+export function GeneralPanel({
+  orgName,
+  session,
+  initialOrgs,
+  initialMembers,
+  initialInvitations,
+  trackRequest,
+}: GeneralPanelProps) {
+  const [orgs, setOrgs] = useState(initialOrgs);
+  useEffect(() => {
+    setOrgs(initialOrgs);
+  }, [initialOrgs]);
+
+  const [newOrgName, setNewOrgName] = useState("");
+  const [creatingOrg, setCreatingOrg] = useState(false);
+  const [switchingOrgId, setSwitchingOrgId] = useState<string | null>(null);
+
+  const sessionHeaders = buildSessionHeaders(session.sessionId);
+
+  async function handleCreateOrg(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = newOrgName.trim();
+    if (!trimmed || creatingOrg) return;
+    setCreatingOrg(true);
+
+    await trackRequest(async () => {
+      try {
+        const res = await fetch("/api/console/orgs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...sessionHeaders },
+          body: JSON.stringify({ name: trimmed }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = formatApiError(data, res.status);
+          toastManager.add({
+            title: "Failed to create organization",
+            description: msg,
+            type: "error",
+          });
+          return;
+        }
+        const created = data as { organization: { id: string; name: string; slug: string } };
+        setNewOrgName("");
+        setOrgs((prev) => [
+          ...prev,
+          {
+            id: created.organization.id,
+            name: created.organization.name,
+            slug: created.organization.slug,
+            domains: [],
+            auto_join_domains: false,
+            auto_domain_org: false,
+            roles: ["admin"],
+            status: "active",
+          },
+        ]);
+        toastManager.add({
+          title: `Created organization "${created.organization.name}"`,
+          description: "Switching active org…",
+          type: "success",
+        });
+        const switched = await switchOrganization(created.organization.id);
+        if (!switched.ok) {
+          const msg = formatApiError(await switched.json().catch(() => ({})), switched.status);
+          toastManager.add({ title: "Failed to switch org", description: msg, type: "error" });
+          return;
+        }
+        window.location.reload();
+      } catch (err) {
+        toastManager.add({
+          title: "Network error",
+          description: err instanceof Error ? err.message : "Failed to create organization",
+          type: "error",
+        });
+      } finally {
+        setCreatingOrg(false);
+      }
+    });
+  }
+
+  async function handleSwitchOrg(targetOrgId: string) {
+    if (switchingOrgId || targetOrgId === session.bouncerOrgId) return;
+    setSwitchingOrgId(targetOrgId);
+    await trackRequest(async () => {
+      try {
+        const res = await switchOrganization(targetOrgId);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = formatApiError(data, res.status);
+          toastManager.add({ title: "Failed to switch org", description: msg, type: "error" });
+          setSwitchingOrgId(null);
+          return;
+        }
+        toastManager.add({ title: "Switched organization", type: "success" });
+        window.location.reload();
+      } catch (err) {
+        toastManager.add({
+          title: "Network error",
+          description: err instanceof Error ? err.message : "Failed to switch org",
+          type: "error",
+        });
+        setSwitchingOrgId(null);
+      }
+    });
+  }
+
+  return (
+    <>
+      <Card>
+        <CardHeader>
+          <CardTitle>API connections</CardTitle>
+          <CardDescription>
+            Manage shared service keys, OAuth applications and access to your provider accounts.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button
+            variant="outline"
+            render={<Link to="/settings/$section" params={{ section: "connections" }} />}
+          >
+            Manage API connections
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Building2 className="size-4 text-primary" />
+            Organizations
+          </CardTitle>
+          <CardDescription>
+            Switch active workspace or create a new shared organization via Bouncer.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <form onSubmit={handleCreateOrg} className="flex flex-wrap items-center gap-2.5">
+            <Input
+              value={newOrgName}
+              onChange={(e) => setNewOrgName(e.target.value)}
+              placeholder="New org name (e.g. Acme Engineering)"
+              required
+              disabled={creatingOrg}
+              className="w-full sm:max-w-xs"
+            />
+            <Button type="submit" disabled={creatingOrg}>
+              {creatingOrg ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  <span>Creating…</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="size-4" />
+                  <span>Create Organization</span>
+                </>
+              )}
+            </Button>
+          </form>
+
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Organization</TableHead>
+                <TableHead>Roles</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Action</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {orgs.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={4} className="text-muted-foreground">
+                    You&apos;re in a personal workspace. Create an organization above to invite
+                    coworkers and share databases.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                orgs.map((org) => {
+                  const isCurrent = org.id === session.bouncerOrgId;
+                  const isSwitching = switchingOrgId === org.id;
+                  return (
+                    <TableRow key={org.id}>
+                      <TableCell>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-foreground">{org.name}</span>
+                          {org.auto_domain_org && (
+                            <Badge variant="outline" className="text-[10px]">
+                              Auto-domain
+                            </Badge>
+                          )}
+                        </div>
+                        <code className="font-mono text-xs text-muted-foreground">{org.id}</code>
+                        {org.domains.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {org.domains.map((domain) => (
+                              <Badge
+                                key={domain}
+                                variant={org.auto_join_domains ? "success" : "secondary"}
+                                className="font-mono text-[10px]"
+                              >
+                                @{domain}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1">
+                          {org.roles.map((r) => (
+                            <Badge key={r} variant="secondary" className="font-mono text-[10px]">
+                              {r}
+                            </Badge>
+                          ))}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={isCurrent ? "success" : "outline"}>
+                          {isCurrent ? "Active" : org.status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isCurrent ? (
+                            <span className="text-xs text-muted-foreground">Current</span>
+                          ) : (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={switchingOrgId !== null}
+                              onClick={() => handleSwitchOrg(org.id)}
+                            >
+                              {isSwitching ? (
+                                <Loader2 className="size-3 animate-spin" />
+                              ) : (
+                                <ArrowLeftRight className="size-3" />
+                              )}
+                              <span>Switch</span>
+                            </Button>
+                          )}
+                          {(org.roles.includes("admin") || session.superadmin) && (
+                            <OrgRenameButton
+                              orgId={org.id}
+                              currentName={org.name}
+                              sessionId={session.sessionId}
+                              onRenamed={(nextName) =>
+                                setOrgs((prev) =>
+                                  prev.map((o) =>
+                                    o.id === org.id ? { ...o, name: nextName } : o,
+                                  ),
+                                )
+                              }
+                            />
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <OrgMembersPanel
+        orgName={orgName}
+        session={session}
+        initialMembers={initialMembers}
+        initialInvitations={initialInvitations}
+        trackRequest={trackRequest}
+      />
+
+      {session.superadmin && <SuperadminOrgsCard />}
+    </>
+  );
+}
