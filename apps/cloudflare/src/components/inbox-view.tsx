@@ -32,6 +32,7 @@ import type {
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import { dayBucketLabel, formatActorLabel, formatRelativeTime } from "@/lib/relative-time.ts";
 import {
+  canonicalizeConsoleHref,
   mergeInboxLivePage,
   reconcileInboxEventRollback,
   type InboxListState,
@@ -564,7 +565,7 @@ export function InboxView({
       window.open(event.href, "_blank", "noopener,noreferrer");
       return;
     }
-    void navigate({ href: event.href });
+    void navigate({ href: canonicalizeConsoleHref(event.href) });
   }
 
   const canMarkAllRead = databaseFilter

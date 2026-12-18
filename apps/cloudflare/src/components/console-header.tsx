@@ -109,8 +109,8 @@ export function ConsoleHeader({
             /
           </span>
           <Link
-            to="/settings"
-            search={{ tab: "organization" }}
+            to="/settings/$section"
+            params={{ section: "general" }}
             title="Organization settings"
             className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border/80 bg-card/80 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
           >
@@ -128,7 +128,7 @@ export function ConsoleHeader({
           <Button
             variant={active === "inbox" ? "secondary" : "ghost"}
             size="sm"
-            render={<Link to="/" search={{ view: "inbox" }} />}
+            render={<Link to="/inbox" />}
             title={unreadInboxCount > 0 ? `Inbox (${unreadInboxCount} unread)` : "Inbox"}
           >
             <Inbox className="size-4 sm:size-3.5" />

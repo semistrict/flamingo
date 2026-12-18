@@ -106,7 +106,6 @@ export const INSPECTOR_TABS = [
 export type InspectorTab = (typeof INSPECTOR_TABS)[number];
 
 export interface InspectorSearch {
-  tab?: InspectorTab;
   collection?: string;
 }
 
@@ -118,7 +117,9 @@ interface DatabaseInspectorProps {
   initialCollection: string | null;
   initialRecords: InspectorRecordsPage;
   initialRecordsError: string | null;
-  search?: InspectorSearch;
+  activeTab?: InspectorTab;
+  isExplicitTabRoute?: boolean;
+  collection?: string;
 }
 
 function shortId(val: string, max = 18): string {
@@ -142,7 +143,9 @@ export function DatabaseInspector({
   initialCollection,
   initialRecords,
   initialRecordsError,
-  search = {},
+  activeTab: requestedTab = "records",
+  isExplicitTabRoute = false,
+  collection,
 }: DatabaseInspectorProps) {
   const router = useRouter();
   const navigate = useNavigate();
@@ -157,9 +160,7 @@ export function DatabaseInspector({
 
   const db = overview.database;
   const activeTab: InspectorTab =
-    search.tab && (overview.isOwner || !OWNER_ONLY_TABS.has(search.tab))
-      ? search.tab
-      : "records";
+    overview.isOwner || !OWNER_ONLY_TABS.has(requestedTab) ? requestedTab : "records";
   const siteBaseUrl = `/sites/${encodeURIComponent(db.orgId)}/${encodeURIComponent(db.id)}`;
   const [extensionsDialogOpen, setExtensionsDialogOpen] = useState(false);
   const [installedExtensions, setInstalledExtensions] = useState(overview.extensions ?? []);
@@ -606,16 +607,22 @@ export function DatabaseInspector({
   }
 
   async function selectCollection(colPath: string, preferPath?: string) {
-    if (search.collection !== colPath) {
-      void navigate({
-        to: "/databases/$databaseId",
-        params: { databaseId: db.id },
-        search: {
-          ...(activeTab !== "records" ? { tab: activeTab } : {}),
-          collection: colPath,
-        },
-        replace: false,
-      });
+    if (collection !== colPath) {
+      if (isExplicitTabRoute || activeTab !== "records") {
+        void navigate({
+          to: "/databases/$databaseId/$tab",
+          params: { databaseId: db.id, tab: activeTab },
+          search: { collection: colPath },
+          replace: false,
+        });
+      } else {
+        void navigate({
+          to: "/databases/$databaseId",
+          params: { databaseId: db.id },
+          search: { collection: colPath },
+          replace: false,
+        });
+      }
     }
     await loadCollection(colPath, preferPath);
   }
@@ -623,14 +630,14 @@ export function DatabaseInspector({
   // Keep selected collection in sync with browser Back/Forward navigation. Going back up from a
   // subcollection reselects the document it belongs to.
   useEffect(() => {
-    const urlCol = search.collection;
+    const urlCol = collection;
     if (urlCol && urlCol !== selectedCollection) {
       void loadCollection(
         urlCol,
         (selectedCollection && documentLeadingTo(urlCol, selectedCollection)) ?? undefined,
       );
     }
-  }, [search.collection]);
+  }, [collection]);
 
   async function refreshAll() {
     setRefreshing(true);
@@ -953,12 +960,9 @@ export function DatabaseInspector({
           onValueChange={(next) => {
             const tab = String(next) as InspectorTab;
             void navigate({
-              to: "/databases/$databaseId",
-              params: { databaseId: db.id },
-              search: {
-                ...(tab !== "records" ? { tab } : {}),
-                ...(selectedCollection ? { collection: selectedCollection } : {}),
-              },
+              to: "/databases/$databaseId/$tab",
+              params: { databaseId: db.id, tab },
+              search: selectedCollection ? { collection: selectedCollection } : {},
               replace: false,
             });
           }}

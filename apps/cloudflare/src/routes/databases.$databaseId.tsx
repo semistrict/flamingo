@@ -1,13 +1,12 @@
-import { createFileRoute, Link, useLocation } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
 import { ArrowLeft, ShieldAlert } from "lucide-react";
 import { getInspectorState } from "@/server/inspector-fns.ts";
+import { DatabaseInspector } from "@/components/database-inspector";
 import {
-  DatabaseInspector,
-  INSPECTOR_TABS,
-  type InspectorSearch,
-  type InspectorTab,
-} from "@/components/database-inspector";
-import { buildLoginReturnUrl } from "@/components/console-ux-helpers.ts";
+  buildLoginReturnUrl,
+  isInspectorRouteTab,
+  validateInspectorSearch,
+} from "@/components/console-ux-helpers.ts";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -17,21 +16,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
-const VALID_INSPECTOR_TABS = new Set<string>(INSPECTOR_TABS);
-
 export const Route = createFileRoute("/databases/$databaseId")({
-  validateSearch: (search: Record<string, unknown>): InspectorSearch => {
-    const rawTab = typeof search.tab === "string" ? search.tab.trim() : "";
-    const rawCollection = typeof search.collection === "string" ? search.collection.trim() : "";
-    const out: InspectorSearch = {};
-    if (rawTab && VALID_INSPECTOR_TABS.has(rawTab) && rawTab !== "records") {
-      out.tab = rawTab as InspectorTab;
-    }
-    if (rawCollection) {
-      out.collection = rawCollection;
-    }
-    return out;
-  },
+  validateSearch: validateInspectorSearch,
   loader: ({ params, location }) => {
     const col = new URLSearchParams(location.searchStr).get("collection")?.trim() || undefined;
     return getInspectorState({ data: { databaseId: params.databaseId, collection: col } });
@@ -45,21 +31,21 @@ export const Route = createFileRoute("/databases/$databaseId")({
       },
     ],
   }),
-  component: DatabaseInspectorRoute,
+  component: DatabaseInspectorLayoutRoute,
 });
 
-function DatabaseInspectorRoute() {
+function DatabaseInspectorLayoutRoute() {
   const data = Route.useLoaderData();
   const { databaseId } = Route.useParams();
   const search = Route.useSearch();
   const location = useLocation();
+  const childParams = useParams({ strict: false }) as { tab?: string };
+  const tabFromPath = isInspectorRouteTab(childParams.tab) ? childParams.tab : undefined;
 
   if (!data.authenticated) {
-    const loginHref = buildLoginReturnUrl(
-      `/databases/${encodeURIComponent(databaseId)}`,
-      location.searchStr,
-      { tab: search.tab, collection: search.collection },
-    );
+    const loginHref = buildLoginReturnUrl(location.pathname, location.searchStr, {
+      collection: search.collection,
+    });
     return (
       <main className="mx-auto flex min-h-screen max-w-md items-center justify-center px-5">
         <Card className="w-full">
@@ -73,9 +59,7 @@ function DatabaseInspectorRoute() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center gap-2">
-            <Button render={<a href={loginHref} />}>
-              Sign in with Bouncer
-            </Button>
+            <Button render={<a href={loginHref} />}>Sign in with Bouncer</Button>
             <Button variant="outline" render={<Link to="/" />}>
               Back
             </Button>
@@ -110,14 +94,19 @@ function DatabaseInspectorRoute() {
   }
 
   return (
-    <DatabaseInspector
-      key={databaseId}
-      overview={data.overview}
-      impersonating={data.session?.impersonating}
-      initialCollection={data.selectedCollection}
-      initialRecords={data.records}
-      initialRecordsError={data.recordsError}
-      search={search}
-    />
+    <>
+      <DatabaseInspector
+        key={databaseId}
+        overview={data.overview}
+        impersonating={data.session?.impersonating}
+        initialCollection={data.selectedCollection}
+        initialRecords={data.records}
+        initialRecordsError={data.recordsError}
+        activeTab={tabFromPath ?? "records"}
+        isExplicitTabRoute={tabFromPath !== undefined}
+        collection={search.collection}
+      />
+      <Outlet />
+    </>
   );
 }

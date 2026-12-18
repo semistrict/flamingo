@@ -20,6 +20,7 @@ import {
   PenLine,
   Plug,
   Plus,
+  Puzzle,
   Search,
   Star,
   Sun,
@@ -217,7 +218,16 @@ export function CommandPalette({
         subtitle: "Workspace overview and live sites",
         keywords: "home sites workspace databases overview",
         icon: Home,
-        onSelect: () => void navigate({ to: "/", search: {} }),
+        onSelect: () => void navigate({ to: "/" }),
+      },
+      {
+        id: "view:databases",
+        group: "Views",
+        label: "All Databases",
+        subtitle: "Browse every database in this organization",
+        keywords: "all databases list workspace",
+        icon: Database,
+        onSelect: () => void navigate({ to: "/databases" }),
       },
       {
         id: "view:starred",
@@ -226,7 +236,7 @@ export function CommandPalette({
         subtitle: "Your pinned databases",
         keywords: "starred favorites pinned",
         icon: Star,
-        onSelect: () => void navigate({ to: "/", search: { view: "starred" } }),
+        onSelect: () => void navigate({ to: "/starred" }),
       },
       {
         id: "view:opened",
@@ -235,7 +245,16 @@ export function CommandPalette({
         subtitle: "Databases you visited recently",
         keywords: "recently opened history visited",
         icon: Clock,
-        onSelect: () => void navigate({ to: "/", search: { view: "opened" } }),
+        onSelect: () => void navigate({ to: "/opened" }),
+      },
+      {
+        id: "view:recent",
+        group: "Views",
+        label: "New (24h)",
+        subtitle: "Databases created in the last 24 hours",
+        keywords: "recent new 24h created",
+        icon: Clock,
+        onSelect: () => void navigate({ to: "/recent" }),
       },
       {
         id: "view:edited",
@@ -244,7 +263,7 @@ export function CommandPalette({
         subtitle: "Databases you modified recently",
         keywords: "recently edited modified changes",
         icon: PenLine,
-        onSelect: () => void navigate({ to: "/", search: { view: "edited" } }),
+        onSelect: () => void navigate({ to: "/edited" }),
       },
       {
         id: "view:inbox",
@@ -253,7 +272,7 @@ export function CommandPalette({
         subtitle: "Activity updates and notifications",
         keywords: "inbox notifications activity unread",
         icon: Inbox,
-        onSelect: () => void navigate({ to: "/", search: { view: "inbox" } }),
+        onSelect: () => void navigate({ to: "/inbox" }),
       },
       {
         id: "view:docs",
@@ -274,7 +293,7 @@ export function CommandPalette({
         subtitle: "Organization profile, members, and invitations",
         keywords: "settings general organization members org",
         icon: Building2,
-        onSelect: () => void navigate({ to: "/settings", search: { tab: "organization" } }),
+        onSelect: () => void navigate({ to: "/settings/$section", params: { section: "general" } }),
       },
       {
         id: "settings:appearance",
@@ -283,7 +302,7 @@ export function CommandPalette({
         subtitle: "Hosted page theme, colors, fonts, and guidelines",
         keywords: "settings appearance theme styling colors fonts",
         icon: Palette,
-        onSelect: () => void navigate({ to: "/settings", search: { tab: "appearance" } }),
+        onSelect: () => void navigate({ to: "/settings/$section", params: { section: "appearance" } }),
       },
       {
         id: "settings:connections",
@@ -292,7 +311,16 @@ export function CommandPalette({
         subtitle: "External API connections and OAuth accounts",
         keywords: "settings connections oauth apis external",
         icon: Plug,
-        onSelect: () => void navigate({ to: "/settings", search: { tab: "connections" } }),
+        onSelect: () => void navigate({ to: "/settings/$section", params: { section: "connections" } }),
+      },
+      {
+        id: "settings:extensions",
+        group: "Settings",
+        label: "Settings — Extensions",
+        subtitle: "Organization-wide hosted site extensions",
+        keywords: "settings extensions plugins widgets",
+        icon: Puzzle,
+        onSelect: () => void navigate({ to: "/settings/$section", params: { section: "extensions" } }),
       },
       {
         id: "settings:agents",
@@ -301,7 +329,7 @@ export function CommandPalette({
         subtitle: "Manage AI agent clients and access tokens",
         keywords: "settings agents mcp oauth clients",
         icon: Bot,
-        onSelect: () => void navigate({ to: "/settings", search: { tab: "agents" } }),
+        onSelect: () => void navigate({ to: "/settings/$section", params: { section: "agents" } }),
       },
       {
         id: "settings:keys",
@@ -310,7 +338,7 @@ export function CommandPalette({
         subtitle: "Personal and service API keys",
         keywords: "settings api keys tokens credentials",
         icon: KeyRound,
-        onSelect: () => void navigate({ to: "/settings", search: { tab: "keys" } }),
+        onSelect: () => void navigate({ to: "/settings/$section", params: { section: "keys" } }),
       },
     ];
 
@@ -338,7 +366,7 @@ export function CommandPalette({
           } catch {
             // Ignore storage errors.
           }
-          void navigate({ to: "/", search: {} });
+          void navigate({ to: "/" });
         },
       },
       ...appearanceActions.map((mode) => ({

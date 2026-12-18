@@ -1,5 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import { Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -21,16 +31,14 @@ import {
   Users,
 } from "lucide-react";
 import type { ResolvedOrgTheme } from "@flamingo/protocol";
-import type {
-  BouncerOrgInvitationItem,
-  BouncerOrgItem,
-  BouncerOrgMemberItem,
-} from "@/bouncer.ts";
+import type { BouncerOrgInvitationItem } from "@/bouncer.ts";
 import type {
   ConsoleBouncerClient,
   ConsoleOverview,
   PublicSessionUser,
+  SettingsSectionState,
 } from "@/server/console-fns.ts";
+import type { SettingsSection } from "@/components/console-ux-helpers.ts";
 import { ConnectionsPanel } from "./connections-panel";
 import { ConsoleHeader } from "@/components/console-header";
 import { CopyButton } from "@/components/copy-button";
@@ -73,24 +81,15 @@ import {
 import { toastManager } from "@/components/ui/toast";
 import { formatApiError } from "@/lib/api-error.ts";
 
-export type SettingsTab =
-  | "connect"
-  | "organization"
-  | "connections"
-  | "appearance"
-  | "extensions"
-  | "agents"
-  | "keys"
-  | "audit"
-  | "account";
+export type SettingsTab = SettingsSection;
 
 export const SETTINGS_TABS: ReadonlyArray<{
   id: SettingsTab;
   label: string;
   icon: typeof Sparkles;
 }> = [
+  { id: "general", label: "General", icon: Building2 },
   { id: "connect", label: "Connect & MCP", icon: Terminal },
-  { id: "organization", label: "Organization", icon: Building2 },
   { id: "connections", label: "Connections", icon: Plug },
   { id: "appearance", label: "Appearance", icon: Palette },
   { id: "extensions", label: "Extensions", icon: Puzzle },
@@ -100,18 +99,133 @@ export const SETTINGS_TABS: ReadonlyArray<{
   { id: "account", label: "Account & Usage", icon: Shield },
 ];
 
-interface ConsoleSettingsProps {
+interface SettingsShellContextValue {
+  origin: string;
+  bouncerIssuer: string;
+  session: PublicSessionUser;
+  initialOverview: ConsoleOverview;
+  trackRequest: <T>(fn: () => Promise<T>) => Promise<T>;
+  signingOut: boolean;
+  setSigningOut: (value: boolean) => void;
+}
+
+const SettingsShellContext = createContext<SettingsShellContextValue | null>(null);
+
+function useSettingsShell(): SettingsShellContextValue {
+  const ctx = useContext(SettingsShellContext);
+  if (!ctx) {
+    throw new Error("ConsoleSettingsSection must be rendered inside ConsoleSettingsShell.");
+  }
+  return ctx;
+}
+
+interface ConsoleSettingsShellProps {
   activeTab: SettingsTab;
   origin: string;
   bouncerIssuer: string;
   session: PublicSessionUser;
   initialOverview: ConsoleOverview;
-  initialBouncerClients: ConsoleBouncerClient[];
-  bouncerClientsError?: string;
-  initialBouncerOrgs: BouncerOrgItem[];
-  initialOrgMembers: BouncerOrgMemberItem[];
-  initialOrgInvitations: BouncerOrgInvitationItem[];
-  initialOrgTheme: ResolvedOrgTheme | null;
+  children: ReactNode;
+}
+
+export function ConsoleSettingsShell({
+  activeTab,
+  origin,
+  bouncerIssuer,
+  session,
+  initialOverview,
+  children,
+}: ConsoleSettingsShellProps) {
+  const [activeRequests, setActiveRequests] = useState(0);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const trackRequest = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    setActiveRequests((n) => n + 1);
+    return fn().finally(() => setActiveRequests((n) => Math.max(0, n - 1)));
+  }, []);
+
+  const isBusy = activeRequests > 0 || signingOut;
+  const ctxValue = useMemo<SettingsShellContextValue>(
+    () => ({
+      origin,
+      bouncerIssuer,
+      session,
+      initialOverview,
+      trackRequest,
+      signingOut,
+      setSigningOut,
+    }),
+    [origin, bouncerIssuer, session, initialOverview, trackRequest, signingOut],
+  );
+
+  return (
+    <SettingsShellContext.Provider value={ctxValue}>
+      <div className="flex min-h-screen flex-col">
+        {isBusy && (
+          <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
+        )}
+
+        <ConsoleHeader
+          orgName={initialOverview.name}
+          orgId={initialOverview.orgId}
+          active="settings"
+          unreadInboxCount={initialOverview.unreadInboxCount}
+          impersonating={session.impersonating}
+          databases={initialOverview.databases}
+        />
+
+        <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-6 pb-20 sm:px-5 sm:pt-8">
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <Link
+                to="/"
+                className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ArrowLeft className="size-3.5" />
+                <span>Databases</span>
+              </Link>
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground">Settings</h1>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-[200px_minmax(0,1fr)]">
+            {/* Sidebar Nav (horizontal scroll pills on mobile, vertical rail on md+) */}
+            <nav
+              aria-label="Settings sections"
+              className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-col md:overflow-visible md:px-0 md:pb-0"
+            >
+              {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
+                const isActive = activeTab === id;
+                return (
+                  <Link
+                    key={id}
+                    to="/settings/$section"
+                    params={{ section: id }}
+                    className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors ${
+                      isActive
+                        ? "bg-primary/15 text-primary ring-1 ring-primary/35 dark:text-pink-100"
+                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                    }`}
+                  >
+                    <Icon className="size-4 shrink-0" />
+                    <span>{label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+
+            {/* Active Section */}
+            <div className="min-w-0 space-y-5">{children}</div>
+          </div>
+        </main>
+      </div>
+    </SettingsShellContext.Provider>
+  );
+}
+
+interface ConsoleSettingsSectionProps {
+  activeTab: SettingsTab;
+  sectionData: SettingsSectionState;
 }
 
 interface StatusBanner {
@@ -130,25 +244,30 @@ function switchOrganization(organizationId: string): Promise<Response> {
   });
 }
 
-export function ConsoleSettings({
+export function ConsoleSettingsSection({
   activeTab,
-  origin,
-  bouncerIssuer,
-  session,
-  initialOverview,
-  initialBouncerClients,
-  bouncerClientsError,
-  initialBouncerOrgs,
-  initialOrgMembers,
-  initialOrgInvitations,
-  initialOrgTheme,
-}: ConsoleSettingsProps) {
-  const navigate = useNavigate();
+  sectionData,
+}: ConsoleSettingsSectionProps) {
+  const { origin, bouncerIssuer, session, initialOverview, trackRequest, signingOut, setSigningOut } =
+    useSettingsShell();
+
+  const initialBouncerClients = sectionData.bouncerClients;
+  const bouncerClientsError = sectionData.bouncerClientsError;
+  const initialBouncerOrgs = sectionData.bouncerOrgs;
+  const initialOrgMembers = sectionData.orgMembers;
+  const initialOrgInvitations = sectionData.orgInvitations;
+  const initialOrgTheme = sectionData.orgTheme;
 
   // Organization & Members state
   const [orgs, setOrgs] = useState(initialBouncerOrgs);
   const [orgInvitations, setOrgInvitations] = useState(initialOrgInvitations);
   const [orgTheme, setOrgTheme] = useState<ResolvedOrgTheme | null>(initialOrgTheme);
+  useEffect(() => {
+    setOrgs(initialBouncerOrgs);
+  }, [initialBouncerOrgs]);
+  useEffect(() => {
+    setOrgInvitations(initialOrgInvitations);
+  }, [initialOrgInvitations]);
   useEffect(() => {
     setOrgTheme(initialOrgTheme);
   }, [initialOrgTheme]);
@@ -163,6 +282,9 @@ export function ConsoleSettings({
 
   // Agents state
   const [agents, setAgents] = useState(initialBouncerClients);
+  useEffect(() => {
+    setAgents(initialBouncerClients);
+  }, [initialBouncerClients]);
   const [newAgentIds, setNewAgentIds] = useState<Set<string>>(() => new Set());
   const [agentName, setAgentName] = useState("");
   const [creatingAgent, setCreatingAgent] = useState(false);
@@ -175,16 +297,9 @@ export function ConsoleSettings({
   // API Keys & Account state
   const [issuingKey, setIssuingKey] = useState(false);
   const [keyStatus, setKeyStatus] = useState<StatusBanner | null>(null);
-  const [signingOut, setSigningOut] = useState(false);
 
-  const [activeRequests, setActiveRequests] = useState(0);
   const sessionSecretsRef = useRef(new Map<string, string>());
 
-  const databaseNames = useMemo(
-    () => new Map(initialOverview.databases.map((db) => [db.id, db.name])),
-    [initialOverview.databases],
-  );
-  const isBusy = activeRequests > 0 || signingOut || switchingOrgId !== null;
   const quotaPct = useMemo(() => {
     if (!initialOverview.quota.opsLimit) return 0;
     return Math.min(
@@ -196,15 +311,6 @@ export function ConsoleSettings({
   const sessionHeaders: Record<string, string> = session.sessionId
     ? { "X-Flamingo-Session-Id": session.sessionId }
     : {};
-
-  function trackRequest<T>(fn: () => Promise<T>): Promise<T> {
-    setActiveRequests((n) => n + 1);
-    return fn().finally(() => setActiveRequests((n) => Math.max(0, n - 1)));
-  }
-
-  function selectTab(tab: SettingsTab) {
-    void navigate({ to: "/settings", search: { tab }, replace: true });
-  }
 
   async function handleCreateOrg(e: FormEvent) {
     e.preventDefault();
@@ -595,84 +701,32 @@ export function ConsoleSettings({
   }
 
   return (
-    <div className="flex min-h-screen flex-col">
-      {isBusy && (
-        <div className="animate-flamingo-progress fixed inset-x-0 top-0 z-50 h-0.5" />
+    <>
+      {activeTab === "connections" && (
+        <ConnectionsPanel key={session.orgId + session.userId} session={session} origin={origin} />
+      )}
+      {/* CONNECT & MCP */}
+      {activeTab === "connect" && (
+        <ConnectMcpPanel origin={origin} bouncerIssuer={bouncerIssuer} />
       )}
 
-      <ConsoleHeader
-        orgName={initialOverview.name}
-        orgId={initialOverview.orgId}
-        active="settings"
-        unreadInboxCount={initialOverview.unreadInboxCount}
-        impersonating={session.impersonating}
-        databases={initialOverview.databases}
-      />
-
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-6 pb-20 sm:px-5 sm:pt-8">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <ArrowLeft className="size-3.5" />
-              <span>Databases</span>
-            </Link>
-            <h1 className="text-2xl font-semibold tracking-tight text-foreground">Settings</h1>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-6 md:grid-cols-[200px_minmax(0,1fr)]">
-          {/* Sidebar Nav (horizontal scroll pills on mobile, vertical rail on md+) */}
-          <nav
-            aria-label="Settings sections"
-            className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-col md:overflow-visible md:px-0 md:pb-0"
-          >
-            {SETTINGS_TABS.map(({ id, label, icon: Icon }) => {
-              const isActive = activeTab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => selectTab(id)}
-                  className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors ${
-                    isActive
-                      ? "bg-primary/15 text-primary ring-1 ring-primary/35 dark:text-pink-100"
-                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                  }`}
-                >
-                  <Icon className="size-4 shrink-0" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Active Section */}
-          <div className="min-w-0 space-y-5">
-            {activeTab === "connections" && (
-              <ConnectionsPanel key={session.orgId + session.userId} session={session} origin={origin} />
-            )}
-            {/* CONNECT & MCP */}
-            {activeTab === "connect" && (
-              <ConnectMcpPanel origin={origin} bouncerIssuer={bouncerIssuer} />
-            )}
-
-            {/* ORGANIZATION */}
-            {activeTab === "organization" && (
-              <>
-                <Card>
-                  <CardHeader>
-                    <CardTitle>API connections</CardTitle>
-                    <CardDescription>Manage shared service keys, OAuth applications and access to your provider accounts.</CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <Button variant="outline" onClick={() => selectTab("connections")}>
-                      Manage API connections
-                    </Button>
-                  </CardContent>
-                </Card>
+      {/* GENERAL / ORGANIZATION */}
+      {activeTab === "general" && (
+        <>
+          <Card>
+            <CardHeader>
+              <CardTitle>API connections</CardTitle>
+              <CardDescription>Manage shared service keys, OAuth applications and access to your provider accounts.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button
+                variant="outline"
+                render={<Link to="/settings/$section" params={{ section: "connections" }} />}
+              >
+                Manage API connections
+              </Button>
+            </CardContent>
+          </Card>
                 <Card>
                   <CardHeader>
                     <CardTitle className="flex items-center gap-2">
@@ -1218,9 +1272,6 @@ export function ConsoleSettings({
                 onSignOut={() => setSigningOut(true)}
               />
             )}
-          </div>
-        </div>
-      </main>
 
       {/* Confirmation Dialog for Agent Revocation */}
       <AlertDialog
@@ -1260,7 +1311,7 @@ export function ConsoleSettings({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </>
   );
 }
 

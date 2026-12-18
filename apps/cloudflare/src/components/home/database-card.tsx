@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import type { DatabaseFolder, DatabaseTemplateInfo } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
-import type { HomeSearch } from "@/components/console-home";
+import type { WorkspaceSearch } from "@/components/console-ux-helpers.ts";
 import { CopyableId } from "@/components/copyable-id";
 import { SitePreviewThumbnail } from "@/components/site-preview-thumbnail";
 import { Badge } from "@/components/ui/badge";
@@ -41,7 +41,7 @@ export interface DatabaseCardProps {
   isMoving: boolean;
   isStarring: boolean;
   isDragged: boolean;
-  folderSearch: (folderId: string) => HomeSearch;
+  folderSearch: WorkspaceSearch;
   onDragStart: (e: DragEvent<HTMLDivElement>, dbId: string) => void;
   onDragEnd: () => void;
   onOpenSite: (db: ConsoleDatabaseItem) => void;
@@ -141,8 +141,9 @@ export function DatabaseCard({
               )}
               {showFolderBadge && dbFolder && (
                 <Link
-                  to="/"
-                  search={folderSearch(dbFolder.id)}
+                  to="/folders/$folderId"
+                  params={{ folderId: dbFolder.id }}
+                  search={folderSearch}
                   className="inline-flex max-w-[140px] items-center gap-1 rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
                 >
                   <Folder className="size-3 shrink-0" />

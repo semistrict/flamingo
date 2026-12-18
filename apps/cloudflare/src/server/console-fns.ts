@@ -26,6 +26,11 @@ import {
   type FlamingoImpersonation,
   type FlamingoSession,
 } from "@/bouncer.ts";
+import {
+  resolveSettingsSection,
+  settingsSectionLoaderPlan,
+  type SettingsSection,
+} from "@/components/console-ux-helpers.ts";
 import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession } from "./session.server.ts";
 
@@ -211,21 +216,19 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
   },
 );
 
-export interface ConsolePageState {
+export interface SettingsBaseState {
   origin: string;
   bouncerIssuer: string;
   session: PublicSessionUser | null;
   overview: ConsoleOverview | null;
-  bouncerClients: ConsoleBouncerClient[];
-  bouncerClientsError?: string;
-  bouncerOrgs: BouncerOrgItem[];
-  orgMembers: BouncerOrgMemberItem[];
-  orgInvitations: BouncerOrgInvitationItem[];
-  orgTheme: ResolvedOrgTheme | null;
 }
 
-export const getConsoleState = createServerFn({ method: "GET" }).handler(
-  async (): Promise<ConsolePageState> => {
+/**
+ * Shared Settings layout loader: local Workers RPC only (no Bouncer management calls
+ * and no unused template listing). Section-specific data is loaded per route below.
+ */
+export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
+  async (): Promise<SettingsBaseState> => {
     const env = serverFnEnv();
     const request = getRequest();
     const url = new URL(request.url);
@@ -239,62 +242,121 @@ export const getConsoleState = createServerFn({ method: "GET" }).handler(
         bouncerIssuer: getBouncerIssuerUrl(env),
         session: null,
         overview: null,
-        bouncerClients: [],
-        bouncerOrgs: [],
-        orgMembers: [],
-        orgInvitations: [],
-        orgTheme: null,
       };
     }
 
-    const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
-    const [
-      rawOverviewResult,
-      rawOrgTheme,
-      templates,
-      workspace,
-      bouncerClientsRes,
-      bouncerOrgsRes,
-      orgMembersRes,
-      orgInvitesRes,
-    ] = await Promise.all([
-      orgStub.getOverview(),
-      orgStub.getOrgTheme() as Promise<OrgThemeRecord | null>,
-      listVisibleTemplates(env, session.orgId),
+    const [rawOverviewResult, workspace] = await Promise.all([
+      env.ORG_DO.getByName(doNames.org(session.orgId)).getOverview(),
       env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId))
         .getWorkspaceState()
         .catch(() => null),
-      listBouncerClients(env, url.origin, session),
-      listBouncerOrgs(env, url.origin, session),
-      listBouncerOrgMembers(env, url.origin, session),
-      listBouncerOrgInvitations(env, url.origin, session),
     ]);
     const rawOverview = rawOverviewResult as unknown as OrgOverview | null;
-    const overview = buildConsoleOverview(rawOverview, templates, workspace);
+    const overview = buildConsoleOverview(rawOverview, [], workspace);
 
     return {
       origin: url.origin,
       bouncerIssuer: getBouncerIssuerUrl(env),
       session: toPublicSessionUser(session),
       overview,
-      bouncerClients: bouncerClientsRes.clients.map((c) => ({
-        client_id: c.client_id,
-        client_name: c.client_name,
-        client_type: c.client_type,
-        org_id: c.org_id ?? null,
-        scopes: c.scopes,
-        scope: c.scope,
-        agent_name: c.agent_name ?? null,
-        agent_kind: c.agent_kind ?? null,
-      })),
-      bouncerClientsError: bouncerClientsRes.error,
-      bouncerOrgs: bouncerOrgsRes.orgs,
-      orgMembers: orgMembersRes.members,
-      orgInvitations: orgInvitesRes.invitations,
-      orgTheme: resolveOrgTheme(rawOrgTheme),
     };
   },
 );
+
+export interface SettingsSectionState {
+  section: SettingsSection;
+  bouncerClients: ConsoleBouncerClient[];
+  bouncerClientsError?: string;
+  bouncerOrgs: BouncerOrgItem[];
+  orgMembers: BouncerOrgMemberItem[];
+  orgInvitations: BouncerOrgInvitationItem[];
+  orgTheme: ResolvedOrgTheme | null;
+}
+
+export function emptySettingsSectionState(section: SettingsSection): SettingsSectionState {
+  return {
+    section,
+    bouncerClients: [],
+    bouncerOrgs: [],
+    orgMembers: [],
+    orgInvitations: [],
+    orgTheme: null,
+  };
+}
+
+/**
+ * Route-scoped Settings section loader: fetches ONLY the backend resources required
+ * by the active section so fast routes like `/settings/connections` and
+ * `/settings/appearance` avoid unrelated Bouncer management calls.
+ */
+export const getSettingsSectionState = createServerFn({ method: "GET" })
+  .validator((input: { section: SettingsSection }) => {
+    const resolved = resolveSettingsSection(input?.section) ?? "general";
+    return { section: resolved };
+  })
+  .handler(async ({ data }): Promise<SettingsSectionState> => {
+    const section = data.section;
+    const plan = settingsSectionLoaderPlan(section);
+    setResponseHeader("Cache-Control", "no-store");
+
+    if (
+      !plan.fetchBouncerOrgs &&
+      !plan.fetchOrgMembers &&
+      !plan.fetchOrgInvitations &&
+      !plan.fetchBouncerClients &&
+      !plan.fetchOrgTheme
+    ) {
+      return emptySettingsSectionState(section);
+    }
+
+    const env = serverFnEnv();
+    const request = getRequest();
+    const url = new URL(request.url);
+    const session = await readServerFnSession(request, env);
+    if (!session) {
+      return emptySettingsSectionState(section);
+    }
+
+    const orgStub = env.ORG_DO.getByName(doNames.org(session.orgId));
+
+    const [rawOrgTheme, bouncerClientsRes, bouncerOrgsRes, orgMembersRes, orgInvitesRes] =
+      await Promise.all([
+        plan.fetchOrgTheme
+          ? (orgStub.getOrgTheme() as Promise<OrgThemeRecord | null>)
+          : Promise.resolve(null),
+        plan.fetchBouncerClients
+          ? listBouncerClients(env, url.origin, session)
+          : Promise.resolve(null),
+        plan.fetchBouncerOrgs ? listBouncerOrgs(env, url.origin, session) : Promise.resolve(null),
+        plan.fetchOrgMembers
+          ? listBouncerOrgMembers(env, url.origin, session)
+          : Promise.resolve(null),
+        plan.fetchOrgInvitations
+          ? listBouncerOrgInvitations(env, url.origin, session)
+          : Promise.resolve(null),
+      ]);
+
+    return {
+      section,
+      bouncerClients: bouncerClientsRes
+        ? bouncerClientsRes.clients.map((c) => ({
+            client_id: c.client_id,
+            client_name: c.client_name,
+            client_type: c.client_type,
+            org_id: c.org_id ?? null,
+            scopes: c.scopes,
+            scope: c.scope,
+            agent_name: c.agent_name ?? null,
+            agent_kind: c.agent_kind ?? null,
+          }))
+        : [],
+      bouncerClientsError: bouncerClientsRes?.error,
+      bouncerOrgs: bouncerOrgsRes?.orgs ?? [],
+      orgMembers: orgMembersRes?.members ?? [],
+      orgInvitations: orgInvitesRes?.invitations ?? [],
+      orgTheme: plan.fetchOrgTheme ? resolveOrgTheme(rawOrgTheme) : null,
+    };
+  });
 
 export interface OAuthAuthorizePageState {
   orgId: string;

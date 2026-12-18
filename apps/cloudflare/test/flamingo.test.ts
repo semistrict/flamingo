@@ -3149,7 +3149,8 @@ match /approvals/{approvalId} {
       expect(rotated.clientSecret).toBe("bcs_secret_rotated_2");
       expect(rotated.accessToken).toBe(agentAtJwt);
 
-      // 7d. Home page renders the Databases console, and /settings?tab=agents renders Bouncer OAuth clients & Mint Token
+      // 7d. Home page renders the Databases console, legacy /settings?tab=agents redirects to /settings/agents,
+      // and /settings/agents renders Bouncer OAuth clients & Mint Token
       const homeRes = await SELF.fetch(`${appOrigin}/`, {
         headers: { Cookie: sessionCookie },
       });
@@ -3159,7 +3160,14 @@ match /approvals/{approvalId} {
       expect(homeHtml).toContain("bouncer-db");
       expect(homeHtml).toContain("/settings");
 
-      const settingsRes = await SELF.fetch(`${appOrigin}/settings?tab=agents`, {
+      const legacySettingsRes = await SELF.fetch(`${appOrigin}/settings?tab=agents`, {
+        headers: { Cookie: sessionCookie },
+        redirect: "manual",
+      });
+      expect(legacySettingsRes.status).toBe(307);
+      expect(legacySettingsRes.headers.get("Location")).toBe("/settings/agents");
+
+      const settingsRes = await SELF.fetch(`${appOrigin}/settings/agents`, {
         headers: { Cookie: sessionCookie },
       });
       expect(settingsRes.status).toBe(200);

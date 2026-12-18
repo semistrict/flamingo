@@ -34,6 +34,10 @@ import type { ConsoleDatabaseItem, ConsoleOverview } from "@/server/console-fns.
 import type { FlamingoImpersonation } from "@/bouncer.ts";
 import { ConsoleHeader } from "@/components/console-header";
 import { PENDING_CONSOLE_ACTION_KEY } from "@/components/command-palette";
+import {
+  WORKSPACE_VIEW_PATHS,
+  type WorkspaceSearch,
+} from "@/components/console-ux-helpers.ts";
 import { DatabaseCard, FeaturedTemplateCard } from "@/components/home/database-card";
 import {
   CloneDatabaseDialog,
@@ -61,21 +65,20 @@ export const HOME_MAGIC_VIEWS = [
 ] as const;
 export type MagicView = (typeof HOME_MAGIC_VIEWS)[number];
 
-export interface HomeSearch {
-  view?: MagicView;
-  folder?: string;
-  q?: string;
-}
+export type HomeSearch = WorkspaceSearch;
+
+export type ActiveSelection =
+  | { kind: "magic"; view: MagicView }
+  | { kind: "folder"; folderId: string };
 
 interface ConsoleHomeProps {
   initialOverview: ConsoleOverview;
   currentUserId: string;
   sessionId?: string | null;
   impersonating?: FlamingoImpersonation | null;
-  search?: HomeSearch;
+  selection: ActiveSelection;
+  searchQuery?: string;
 }
-
-type ActiveSelection = { kind: "magic"; view: MagicView } | { kind: "folder"; folderId: string };
 
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -149,7 +152,8 @@ export function ConsoleHome({
   currentUserId,
   sessionId,
   impersonating,
-  search = {},
+  selection: routeSelection,
+  searchQuery = "",
 }: ConsoleHomeProps) {
   const sessionHeaders: Record<string, string> = sessionId
     ? { "X-Flamingo-Session-Id": sessionId }
@@ -165,11 +169,11 @@ export function ConsoleHome({
   const [inboxLiveConnected, setInboxLiveConnected] = useState(false);
   const [inboxLiveVersion, setInboxLiveVersion] = useState(0);
   const [editedScope, setEditedScope] = useState<"all" | "mine">("all");
-  const [filter, setFilter] = useState(search.q ?? "");
+  const [filter, setFilter] = useState(searchQuery);
 
   useEffect(() => {
-    setFilter(search.q ?? "");
-  }, [search.q]);
+    setFilter(searchQuery);
+  }, [searchQuery]);
 
   // Background live watcher for the current user's inbox stream.
   useEffect(() => {
@@ -285,40 +289,47 @@ export function ConsoleHome({
   const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
   const selection: ActiveSelection = useMemo(() => {
-    if (search.folder && folderById.has(search.folder)) {
-      return { kind: "folder", folderId: search.folder };
+    if (routeSelection.kind === "folder") {
+      return folderById.has(routeSelection.folderId)
+        ? routeSelection
+        : { kind: "magic", view: "sites" };
     }
-    return { kind: "magic", view: search.view ?? "sites" };
-  }, [search.folder, search.view, folderById]);
+    return routeSelection;
+  }, [routeSelection, folderById]);
 
-  function buildSelectionSearch(next: ActiveSelection, nextFilter = filter): HomeSearch {
-    const out: HomeSearch = {};
+  function buildFilterSearch(nextFilter = filter): WorkspaceSearch {
+    return nextFilter.trim() ? { q: nextFilter } : {};
+  }
+
+  function navigateToSelection(
+    next: ActiveSelection,
+    opts?: { replace?: boolean; nextFilter?: string },
+  ) {
+    const search = buildFilterSearch(opts?.nextFilter ?? filter);
+    const replace = opts?.replace ?? false;
     if (next.kind === "folder") {
-      out.folder = next.folderId;
-    } else if (next.view !== "sites") {
-      out.view = next.view;
+      void navigate({
+        to: "/folders/$folderId",
+        params: { folderId: next.folderId },
+        search,
+        replace,
+      });
+      return;
     }
-    if (nextFilter.trim()) {
-      out.q = nextFilter;
-    }
-    return out;
+    void navigate({
+      to: WORKSPACE_VIEW_PATHS[next.view],
+      search,
+      replace,
+    });
   }
 
   function setSelection(next: ActiveSelection, opts?: { replace?: boolean }) {
-    void navigate({
-      to: "/",
-      search: buildSelectionSearch(next),
-      replace: opts?.replace ?? false,
-    });
+    navigateToSelection(next, opts);
   }
 
   function handleFilterChange(nextFilter: string) {
     setFilter(nextFilter);
-    void navigate({
-      to: "/",
-      search: buildSelectionSearch(selection, nextFilter),
-      replace: true,
-    });
+    navigateToSelection(selection, { replace: true, nextFilter });
   }
 
   const counts = useMemo(() => {
@@ -1087,8 +1098,8 @@ export function ConsoleHome({
         {/* Mobile views & folders bar */}
         <div className="mb-5 flex items-center gap-1.5 overflow-x-auto pb-1 md:hidden">
           <Link
-            to="/"
-            search={buildSelectionSearch({ kind: "magic", view: "inbox" })}
+            to="/inbox"
+            search={buildFilterSearch()}
             className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               isSelectedMagic("inbox")
                 ? "border-primary/50 bg-primary/15 text-foreground"
@@ -1109,8 +1120,8 @@ export function ConsoleHome({
             return (
               <Link
                 key={item.view}
-                to="/"
-                search={buildSelectionSearch({ kind: "magic", view: item.view })}
+                to={WORKSPACE_VIEW_PATHS[item.view]}
+                search={buildFilterSearch()}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   active
                     ? "border-primary/50 bg-primary/15 text-foreground"
@@ -1129,8 +1140,9 @@ export function ConsoleHome({
             return (
               <Link
                 key={folder.id}
-                to="/"
-                search={buildSelectionSearch({ kind: "folder", folderId: folder.id })}
+                to="/folders/$folderId"
+                params={{ folderId: folder.id }}
+                search={buildFilterSearch()}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                   active
                     ? "border-primary/50 bg-primary/15 text-foreground"
@@ -1160,8 +1172,8 @@ export function ConsoleHome({
               {/* Inbox */}
               <div className="space-y-1">
                 <Link
-                  to="/"
-                  search={buildSelectionSearch({ kind: "magic", view: "inbox" })}
+                  to="/inbox"
+                  search={buildFilterSearch()}
                   className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sm transition-colors ${
                     isSelectedMagic("inbox")
                       ? "bg-accent font-medium text-foreground"
@@ -1199,8 +1211,8 @@ export function ConsoleHome({
                   return (
                     <Link
                       key={item.view}
-                      to="/"
-                      search={buildSelectionSearch({ kind: "magic", view: item.view })}
+                      to={WORKSPACE_VIEW_PATHS[item.view]}
+                      search={buildFilterSearch()}
                       onDragOver={
                         isUnfiledDrop ? (e) => handleTargetDragOver(e, "__unfiled__") : undefined
                       }
@@ -1333,8 +1345,9 @@ export function ConsoleHome({
                           }`}
                         >
                           <Link
-                            to="/"
-                            search={buildSelectionSearch({ kind: "folder", folderId: folder.id })}
+                            to="/folders/$folderId"
+                            params={{ folderId: folder.id }}
+                            search={buildFilterSearch()}
                             className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left text-sm"
                           >
                             {active ? (
@@ -1382,8 +1395,8 @@ export function ConsoleHome({
               {/* Activity / Audit Log Link */}
               <div className="border-t border-border/60 pt-4">
                 <Link
-                  to="/settings"
-                  search={{ tab: "audit" }}
+                  to="/settings/$section"
+                  params={{ section: "audit" }}
                   className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-card/80 hover:text-foreground"
                 >
                   <ScrollText className="size-4 shrink-0" />
@@ -1606,9 +1619,7 @@ export function ConsoleHome({
                         isMoving={movingDbIds.has(db.id)}
                         isStarring={starringDbIds.has(db.id)}
                         isDragged={draggedDbId === db.id}
-                        folderSearch={(folderId) =>
-                          buildSelectionSearch({ kind: "folder", folderId })
-                        }
+                        folderSearch={buildFilterSearch()}
                         onDragStart={handleCardDragStart}
                         onDragEnd={handleCardDragEnd}
                         onOpenSite={handleRecordSiteOpen}

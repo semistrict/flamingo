@@ -1,11 +1,10 @@
-import { createFileRoute, Link, useLocation } from "@tanstack/react-router";
-import { getConsoleState } from "@/server/console-fns.ts";
+import { createFileRoute, Link, Outlet, useLocation, useParams } from "@tanstack/react-router";
+import { getSettingsBaseState } from "@/server/console-fns.ts";
+import { ConsoleSettingsShell } from "@/components/console-settings";
 import {
-  ConsoleSettings,
-  SETTINGS_TABS,
-  type SettingsTab,
-} from "@/components/console-settings";
-import { buildLoginReturnUrl } from "@/components/console-ux-helpers.ts";
+  buildLoginReturnUrl,
+  resolveSettingsSection,
+} from "@/components/console-ux-helpers.ts";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -15,27 +14,21 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
-const VALID_TABS = new Set<string>(SETTINGS_TABS.map((t) => t.id));
-
 export const Route = createFileRoute("/settings")({
-  validateSearch: (search: Record<string, unknown>): { tab?: SettingsTab } => {
-    const raw = typeof search.tab === "string" ? search.tab : undefined;
-    return raw && VALID_TABS.has(raw) ? { tab: raw as SettingsTab } : {};
-  },
-  loader: () => getConsoleState(),
+  loader: () => getSettingsBaseState(),
   head: () => ({
     meta: [{ title: "Settings — Flamingo Console" }],
   }),
-  component: SettingsPage,
+  component: SettingsLayoutRoute,
 });
 
-function SettingsPage() {
+function SettingsLayoutRoute() {
   const data = Route.useLoaderData();
-  const { tab } = Route.useSearch();
   const location = useLocation();
+  const params = useParams({ strict: false }) as { section?: string };
 
   if (!data.session || !data.overview) {
-    const loginHref = buildLoginReturnUrl("/settings", location.searchStr, { tab });
+    const loginHref = buildLoginReturnUrl(location.pathname, location.searchStr);
     return (
       <main className="mx-auto flex min-h-screen max-w-md items-center justify-center px-4">
         <Card className="w-full">
@@ -49,9 +42,7 @@ function SettingsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-center gap-2">
-            <Button render={<a href={loginHref} />}>
-              Sign in with Bouncer
-            </Button>
+            <Button render={<a href={loginHref} />}>Sign in with Bouncer</Button>
             <Button variant="outline" render={<Link to="/" />}>
               Back to Home
             </Button>
@@ -61,19 +52,17 @@ function SettingsPage() {
     );
   }
 
+  const activeSection = resolveSettingsSection(params.section) ?? "general";
+
   return (
-    <ConsoleSettings
-      activeTab={tab ?? "connect"}
+    <ConsoleSettingsShell
+      activeTab={activeSection}
       origin={data.origin}
       bouncerIssuer={data.bouncerIssuer}
       session={data.session}
       initialOverview={data.overview}
-      initialBouncerClients={data.bouncerClients}
-      bouncerClientsError={data.bouncerClientsError}
-      initialBouncerOrgs={data.bouncerOrgs}
-      initialOrgMembers={data.orgMembers}
-      initialOrgInvitations={data.orgInvitations}
-      initialOrgTheme={data.orgTheme}
-    />
+    >
+      <Outlet />
+    </ConsoleSettingsShell>
   );
 }
