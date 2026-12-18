@@ -55,13 +55,21 @@ export interface ProviderResourceDiscovery {
   /** HTTP request to discover selectable resources (run server-side by Flamingo, NEVER by the page). */
   method?: "GET" | "POST";
   url: string;
+  /** Optional JSON request body for POST discovery endpoints (e.g. Linear GraphQL, Notion Search). */
+  body?: string;
+  /** Optional parent resource kind used to resolve URL placeholders such as `{accountId}`. */
+  parentKind?: string;
   /** Optional dotted path to the array inside JSON response (omit if root is an array). */
   itemsPath?: string;
   /** For XML responses (e.g. AWS S3 ListBuckets). */
   format?: "json" | "aws_s3_buckets_xml";
   idField: string;
   labelField: string;
+  /** Optional dotted/nested path to the label (overrides `labelField` when set). */
+  labelPath?: string;
   subtitleField?: string;
+  /** Optional dotted/nested path to the subtitle (overrides `subtitleField` when set). */
+  subtitlePath?: string;
   /** Optional static options (e.g. AWS regions) that need no network call. */
   staticOptions?: readonly ProviderResourceOption[];
   /** Optional extra headers (e.g. GitHub Accept header). */
@@ -82,10 +90,13 @@ export interface ProviderResourceType {
   appliesTo?: {
     hosts?: readonly string[];
     pathPrefixes?: readonly string[];
+    /** Optional regex matched against the decoded request pathname. */
+    pathPattern?: string;
   };
   /**
    * Path-prefix templates compiled when a resource is selected (`{id}` = raw ID validated against
-   * `idPattern`, `{encodedId}` = `encodeURIComponent(id)`). Supports `*` suffix wildcard.
+   * `idPattern`, `{encodedId}` = `encodeURIComponent(id)`). Supports single-segment `*` wildcards
+   * and a trailing `/*` suffix wildcard.
    * Example for GitHub repo `owner/repo`: `["/repos/{id}", "/repos/{id}/*"]`.
    */
   pathTemplates?: readonly string[];
@@ -376,6 +387,31 @@ const providers = [
       bundle("pages-write", ["/v1/pages/*", "/v1/blocks/*"], ["POST", "PATCH"]),
       bundle("databases", ["/v1/databases/*"], ["GET", "POST", "PATCH"]),
     ],
+    resourceTypes: [
+      {
+        kind: "database",
+        label: "Notion Database",
+        pluralLabel: "Notion Databases",
+        description: "Limit Notion Database API access to specific databases.",
+        discovery: {
+          method: "POST",
+          url: "https://api.notion.com/v1/search",
+          body: JSON.stringify({ filter: { value: "database", property: "object" }, page_size: 50 }),
+          headers: { "Content-Type": "application/json", "Notion-Version": "2022-06-28" },
+          itemsPath: "results",
+          idField: "id",
+          labelField: "title.0.plain_text",
+          subtitleField: "url",
+        },
+        idPattern: "^[a-fA-F0-9-]{32,36}$",
+        appliesTo: {
+          hosts: ["api.notion.com"],
+          pathPrefixes: ["/v1/databases/"],
+        },
+        pathTemplates: ["/v1/databases/{id}", "/v1/databases/{id}/*"],
+        enforced: true,
+      },
+    ],
   },
   {
     id: "slack", name: "Slack", hosts: ["slack.com"],
@@ -421,6 +457,26 @@ const providers = [
       bundle("read", ["/graphql"], ["POST"], ["read"]),
       bundle("write", ["/graphql"], ["POST"], ["write"]),
       bundle("issues-create", ["/graphql"], ["POST"], ["issues:create"]),
+    ],
+    resourceTypes: [
+      {
+        kind: "team",
+        label: "Linear Team",
+        pluralLabel: "Linear Teams",
+        description: "Select specific Linear teams for this workspace.",
+        discovery: {
+          method: "POST",
+          url: "https://api.linear.app/graphql",
+          body: JSON.stringify({ query: "{ teams { nodes { id name key } } }" }),
+          headers: { "Content-Type": "application/json" },
+          itemsPath: "data.teams.nodes",
+          idField: "id",
+          labelField: "name",
+          subtitleField: "key",
+        },
+        idPattern: "^[a-fA-F0-9-]{36}$",
+        enforced: false,
+      },
     ],
   },
   {
@@ -566,6 +622,79 @@ const providers = [
         },
         idPattern: "^[a-fA-F0-9]{32}$",
         pathTemplates: ["/client/v4/zones/{id}", "/client/v4/zones/{id}/*"],
+        enforced: true,
+      },
+      {
+        kind: "worker",
+        label: "Worker",
+        pluralLabel: "Workers",
+        description: "Limit Cloudflare Workers API access to specific scripts.",
+        discovery: {
+          method: "GET",
+          url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/workers/scripts",
+          itemsPath: "result",
+          idField: "id",
+          labelField: "id",
+          parentKind: "account",
+        },
+        idPattern: "^[a-z0-9][a-z0-9_-]{0,62}$",
+        appliesTo: {
+          hosts: ["api.cloudflare.com"],
+          pathPattern: "^/client/v4/accounts/[^/]+/workers/scripts/",
+        },
+        pathTemplates: [
+          "/client/v4/accounts/*/workers/scripts/{id}",
+          "/client/v4/accounts/*/workers/scripts/{id}/*",
+        ],
+        enforced: true,
+      },
+      {
+        kind: "d1",
+        label: "D1 Database",
+        pluralLabel: "D1 Databases",
+        description: "Limit Cloudflare D1 API access to specific databases.",
+        discovery: {
+          method: "GET",
+          url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/d1/database",
+          itemsPath: "result",
+          idField: "uuid",
+          labelField: "name",
+          subtitleField: "uuid",
+          parentKind: "account",
+        },
+        idPattern: "^[a-fA-F0-9-]{36}$",
+        appliesTo: {
+          hosts: ["api.cloudflare.com"],
+          pathPattern: "^/client/v4/accounts/[^/]+/d1/database/",
+        },
+        pathTemplates: [
+          "/client/v4/accounts/*/d1/database/{id}",
+          "/client/v4/accounts/*/d1/database/{id}/*",
+        ],
+        enforced: true,
+      },
+      {
+        kind: "r2_bucket",
+        label: "R2 Bucket",
+        pluralLabel: "R2 Buckets",
+        description: "Limit Cloudflare R2 API access to specific buckets.",
+        discovery: {
+          method: "GET",
+          url: "https://api.cloudflare.com/client/v4/accounts/{accountId}/r2/buckets",
+          itemsPath: "result.buckets",
+          idField: "name",
+          labelField: "name",
+          parentKind: "account",
+        },
+        idPattern: "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$",
+        appliesTo: {
+          hosts: ["api.cloudflare.com"],
+          pathPattern: "^/client/v4/accounts/[^/]+/r2/buckets/",
+        },
+        pathTemplates: [
+          "/client/v4/accounts/*/r2/buckets/{id}",
+          "/client/v4/accounts/*/r2/buckets/{id}/*",
+        ],
         enforced: true,
       },
     ],
@@ -867,6 +996,15 @@ function isSafeResourceId(id: string): boolean {
   return id.split("/").every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
 }
 
+const NOTION_UUID_RE =
+  /^[a-f0-9]{32}$|^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+function normalizeNotionUuid(id: string): string | null {
+  if (!NOTION_UUID_RE.test(id)) return null;
+  const hex = id.replaceAll("-", "").toLowerCase();
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 function isValidResourceIdForType(
   providerId: ProviderId,
   resourceType: ProviderResourceType,
@@ -875,6 +1013,7 @@ function isValidResourceIdForType(
   if (!isSafeResourceId(id)) return false;
   if (resourceType.idPattern && !new RegExp(resourceType.idPattern).test(id)) return false;
   if (providerId === "aws" && resourceType.kind === "s3_bucket" && !isValidAwsS3Bucket(id)) return false;
+  if (providerId === "notion" && resourceType.kind === "database" && !NOTION_UUID_RE.test(id)) return false;
   return true;
 }
 
@@ -1010,10 +1149,39 @@ function matchPathTemplate(
   }
 
   for (let i = 0; i < expanded.length; i++) {
-    if (expanded[i] === "*") continue;
+    if (expanded[i] === "*") {
+      const seg = segments[i];
+      if (!seg || seg === "." || seg === ".." || seg.includes("/")) return false;
+      continue;
+    }
     if (segments[i] !== expanded[i]) return false;
   }
   return true;
+}
+
+function matchResourcePathTemplates(
+  providerId: ProviderId,
+  resourceType: ProviderResourceType,
+  id: string,
+  segments: readonly string[],
+  hasTrailingSlash: boolean,
+): boolean {
+  let effectiveId = id;
+  let effectiveSegments = segments;
+  if (providerId === "notion" && resourceType.kind === "database") {
+    const normalizedId = normalizeNotionUuid(id);
+    if (!normalizedId) return false;
+    effectiveId = normalizedId;
+    if (segments.length >= 3 && segments[0] === "v1" && segments[1] === "databases") {
+      const normalizedSegment = normalizeNotionUuid(segments[2]!);
+      if (normalizedSegment) {
+        effectiveSegments = [segments[0], segments[1], normalizedSegment, ...segments.slice(3)];
+      }
+    }
+  }
+  return resourceType.pathTemplates!.some((tpl) =>
+    matchPathTemplate(tpl, effectiveId, effectiveSegments, hasTrailingSlash),
+  );
 }
 
 type ParsedAwsS3Host =
@@ -1135,6 +1303,9 @@ function resourceTypeAppliesTo(
   if (scope.pathPrefixes?.length && !scope.pathPrefixes.some((p) => matchesPathPrefix(p, decodedPath))) {
     return false;
   }
+  if (scope.pathPattern && !new RegExp(scope.pathPattern).test(decodedPath)) {
+    return false;
+  }
   return true;
 }
 
@@ -1228,7 +1399,7 @@ export function checkGrantedResourceAccess(input: {
       ? "/"
       : `/${parsedPath.segments.join("/")}${parsedPath.hasTrailingSlash ? "/" : ""}`;
 
-  const pathOnlyGroups: Array<{ resourceType: ProviderResourceType; items: GrantedResource[] }> = [];
+  const unscopedPathGroups: Array<{ resourceType: ProviderResourceType; items: GrantedResource[] }> = [];
 
   for (const group of enforcedGroups) {
     const { resourceType, items } = group;
@@ -1277,8 +1448,11 @@ export function checkGrantedResourceAccess(input: {
       };
     }
 
-    if (!hasHostTemplates && hasPathTemplates) {
-      pathOnlyGroups.push(group);
+    // Unscoped path-only groups on disjoint namespaces (e.g. Cloudflare account + zone)
+    // are unioned so granting both allows either namespace while rejecting everything else.
+    // Scoped groups (`appliesTo`) are intersected directly once their scope matches.
+    if (!hasHostTemplates && hasPathTemplates && !resourceType.appliesTo) {
+      unscopedPathGroups.push(group);
       continue;
     }
 
@@ -1289,8 +1463,12 @@ export function checkGrantedResourceAccess(input: {
       if (!hostOk) return false;
       const pathOk =
         !hasPathTemplates ||
-        resourceType.pathTemplates!.some((tpl) =>
-          matchPathTemplate(tpl, item.id, parsedPath.segments, parsedPath.hasTrailingSlash),
+        matchResourcePathTemplates(
+          provider.id,
+          resourceType,
+          item.id,
+          parsedPath.segments,
+          parsedPath.hasTrailingSlash,
         );
       return pathOk;
     });
@@ -1304,17 +1482,21 @@ export function checkGrantedResourceAccess(input: {
     }
   }
 
-  if (pathOnlyGroups.length > 0) {
-    const matchedPath = pathOnlyGroups.some(({ resourceType, items }) =>
+  if (unscopedPathGroups.length > 0) {
+    const matchedPath = unscopedPathGroups.some(({ resourceType, items }) =>
       items.some((item) =>
-        resourceType.pathTemplates!.some((tpl) =>
-          matchPathTemplate(tpl, item.id, parsedPath.segments, parsedPath.hasTrailingSlash),
+        matchResourcePathTemplates(
+          provider.id,
+          resourceType,
+          item.id,
+          parsedPath.segments,
+          parsedPath.hasTrailingSlash,
         ),
       ),
     );
     if (!matchedPath) {
-      const kindLabels = pathOnlyGroups.map((g) => g.resourceType.pluralLabel).join(" or ");
-      const grantedIds = pathOnlyGroups.flatMap((g) => g.items.map((i) => i.id)).join(", ");
+      const kindLabels = unscopedPathGroups.map((g) => g.resourceType.pluralLabel).join(" or ");
+      const grantedIds = unscopedPathGroups.flatMap((g) => g.items.map((i) => i.id)).join(", ");
       return {
         ok: false,
         reason: `Request path '${input.pathname}' is outside the granted ${provider.name} ${kindLabels}.`,

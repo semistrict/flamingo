@@ -118,12 +118,23 @@ function parseAwsS3BucketsXml(xml: string): ProviderResourceOption[] {
   return items;
 }
 
+const CLOUDFLARE_ACCOUNT_ID_RE = /^[a-fA-F0-9]{32}$/;
+
 function extractJsonResources(
   payload: unknown,
-  discovery: { itemsPath?: string; idField: string; labelField: string; subtitleField?: string },
+  discovery: {
+    itemsPath?: string;
+    idField: string;
+    labelField: string;
+    labelPath?: string;
+    subtitleField?: string;
+    subtitlePath?: string;
+  },
 ): ProviderResourceOption[] {
   const rawList = discovery.itemsPath ? getAtFieldPath(payload, discovery.itemsPath) : payload;
   if (!Array.isArray(rawList)) return [];
+  const labelSelector = discovery.labelPath ?? discovery.labelField;
+  const subtitleSelector = discovery.subtitlePath ?? discovery.subtitleField;
   const items: ProviderResourceOption[] = [];
   const seen = new Set<string>();
   for (const entry of rawList) {
@@ -136,15 +147,92 @@ function extractJsonResources(
         : "";
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const rawLabel = getAtFieldPath(entry, discovery.labelField);
+    const rawLabel = getAtFieldPath(entry, labelSelector);
     const label = typeof rawLabel === "string" && rawLabel.trim() ? rawLabel.trim() : id;
-    const rawSubtitle = discovery.subtitleField ? getAtFieldPath(entry, discovery.subtitleField) : undefined;
+    const rawSubtitle = subtitleSelector ? getAtFieldPath(entry, subtitleSelector) : undefined;
     const subtitle = typeof rawSubtitle === "string" && rawSubtitle.trim()
       ? rawSubtitle.trim().slice(0, 256)
       : undefined;
     items.push({ id, label, ...(subtitle ? { subtitle } : {}) });
   }
   return items;
+}
+
+async function resolveCloudflareAccountId(
+  effectiveResources: readonly GrantedResource[],
+  parentKind: string,
+  authHeaders: Record<string, string>,
+  authQuery: Record<string, string>,
+  providerName: string,
+): Promise<{ ok: true; accountId: string } | { ok: false; error: string }> {
+  const grantedAccountId = effectiveResources.find((r) => r.kind === parentKind)?.id;
+  if (grantedAccountId && CLOUDFLARE_ACCOUNT_ID_RE.test(grantedAccountId)) {
+    return { ok: true, accountId: grantedAccountId };
+  }
+
+  const accountsUrl = new URL("https://api.cloudflare.com/client/v4/accounts?per_page=1");
+  for (const [k, v] of Object.entries(authQuery)) accountsUrl.searchParams.set(k, v);
+  const accountsHeaders = new Headers(authHeaders);
+
+  let response: Response;
+  try {
+    response = await fetch(accountsUrl, {
+      method: "GET",
+      headers: accountsHeaders,
+      redirect: "manual",
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    return { ok: false, error: `Could not reach ${providerName} to resolve an account ID.` };
+  }
+
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      return {
+        ok: false,
+        error: `${providerName} denied permission to list accounts (HTTP ${response.status}). Select an Account first or grant account read permission.`,
+      };
+    }
+    return {
+      ok: false,
+      error: `Could not resolve a ${providerName} account ID (HTTP ${response.status}).`,
+    };
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    return {
+      ok: false,
+      error: `${providerName} returned an unexpected response while resolving an account ID.`,
+    };
+  }
+
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if (record.ok === false || record.success === false) {
+      return {
+        ok: false,
+        error: `${providerName} could not list accounts. Select an Account first or check token read permissions.`,
+      };
+    }
+  }
+
+  const accounts = extractJsonResources(payload, {
+    itemsPath: "result",
+    idField: "id",
+    labelField: "name",
+  });
+  const accountId = accounts[0]?.id;
+  if (!accountId || !CLOUDFLARE_ACCOUNT_ID_RE.test(accountId)) {
+    return {
+      ok: false,
+      error: `No ${providerName} account was found for this connection. Select an Account first.`,
+    };
+  }
+
+  return { ok: true, accountId };
 }
 
 function oauthAccountDescriptor(
@@ -536,8 +624,10 @@ async function handleDiscoverResources(
     resolvedUrl = resolvedUrl.replaceAll("{region}", awsRegion);
   }
 
-  const targetUrl = new URL(resolvedUrl);
-  let outgoingHeaders = new Headers();
+  let authHeaders: Record<string, string> = {};
+  let authQuery: Record<string, string> = {};
+  let awsOidcCred: Extract<Awaited<ReturnType<typeof org.connectionDiscoveryCredential>>, { kind: "aws_oidc" }> | null =
+    null;
 
   if (info.isUserOAuth) {
     if (!info.hasGrant) {
@@ -553,9 +643,9 @@ async function handleDiscoverResources(
       }
       return discoveryResponse([], "Could not obtain your account credentials to browse resources.");
     }
-    const { headers, query } = credentialFields(registration, token);
-    for (const [k, v] of Object.entries(headers)) outgoingHeaders.set(k, v);
-    for (const [k, v] of Object.entries(query)) targetUrl.searchParams.set(k, v);
+    const fields = credentialFields(registration, token);
+    authHeaders = fields.headers;
+    authQuery = fields.query;
   } else {
     if (!canApprove) {
       denied("Only an organization admin or connection maintainer can browse resources for a shared connection.");
@@ -572,42 +662,69 @@ async function handleDiscoverResources(
       );
     }
     if (cred.kind === "aws_oidc") {
-      const { headers } = credentialFields(cred.registration, "");
-      for (const [k, v] of Object.entries(headers)) outgoingHeaders.set(k, v);
-      for (const [k, v] of Object.entries(discovery.headers ?? {})) outgoingHeaders.set(k, v);
-      try {
-        const validated = validateAwsServiceHost(targetUrl.hostname, awsRegion, cred.registration.services);
-        const signed = await signAwsRequest({
-          method: discovery.method ?? "GET",
-          url: targetUrl,
-          headers: outgoingHeaders,
-          service: validated.signingName,
-          region: validated.signingRegion,
-          credentials: cred.credentials,
-        });
-        outgoingHeaders = signed.headers;
-      } catch (err) {
-        return discoveryResponse([], toFlamingoError(err).message);
-      }
+      awsOidcCred = cred;
     } else {
       const secret = cred.kind === "bearer" ? cred.token : cred.secret;
-      const { headers, query } = credentialFields(cred.registration, secret);
-      for (const [k, v] of Object.entries(headers)) outgoingHeaders.set(k, v);
-      for (const [k, v] of Object.entries(query)) targetUrl.searchParams.set(k, v);
+      const fields = credentialFields(cred.registration, secret);
+      authHeaders = fields.headers;
+      authQuery = fields.query;
     }
   }
 
-  if (!isAwsOidc(registration)) {
+  if (resolvedUrl.includes("{accountId}")) {
+    const resolvedAccount = await resolveCloudflareAccountId(
+      effectiveResources,
+      discovery.parentKind ?? "account",
+      authHeaders,
+      authQuery,
+      providerEntry.name,
+    );
+    if (!resolvedAccount.ok) {
+      return discoveryResponse([], resolvedAccount.error);
+    }
+    resolvedUrl = resolvedUrl.replaceAll("{accountId}", resolvedAccount.accountId);
+  }
+
+  const targetUrl = new URL(resolvedUrl);
+  let outgoingHeaders = new Headers();
+  const method = discovery.method ?? "GET";
+  const body = method === "POST" && discovery.body !== undefined ? discovery.body : undefined;
+
+  if (awsOidcCred) {
+    const { headers } = credentialFields(awsOidcCred.registration, "");
+    for (const [k, v] of Object.entries(headers)) outgoingHeaders.set(k, v);
+    for (const [k, v] of Object.entries(discovery.headers ?? {})) outgoingHeaders.set(k, v);
+    try {
+      const validated = validateAwsServiceHost(targetUrl.hostname, awsRegion, awsOidcCred.registration.services);
+      const signed = await signAwsRequest({
+        method,
+        url: targetUrl,
+        headers: outgoingHeaders,
+        service: validated.signingName,
+        region: validated.signingRegion,
+        credentials: awsOidcCred.credentials,
+      });
+      outgoingHeaders = signed.headers;
+    } catch (err) {
+      return discoveryResponse([], toFlamingoError(err).message);
+    }
+  } else {
+    for (const [k, v] of Object.entries(authHeaders)) outgoingHeaders.set(k, v);
+    for (const [k, v] of Object.entries(authQuery)) targetUrl.searchParams.set(k, v);
     for (const [k, v] of Object.entries(discovery.headers ?? {})) {
       if (!outgoingHeaders.has(k)) outgoingHeaders.set(k, v);
+    }
+    if (body !== undefined && !outgoingHeaders.has("Content-Type")) {
+      outgoingHeaders.set("Content-Type", "application/json");
     }
   }
 
   let response: Response;
   try {
     response = await fetch(targetUrl, {
-      method: discovery.method ?? "GET",
+      method,
       headers: outgoingHeaders,
+      ...(body !== undefined ? { body } : {}),
       redirect: "manual",
       signal: AbortSignal.timeout(15_000),
     });
@@ -645,7 +762,11 @@ async function handleDiscoverResources(
 
   if (payload && typeof payload === "object" && !Array.isArray(payload)) {
     const record = payload as Record<string, unknown>;
-    if (record.ok === false || record.success === false) {
+    if (
+      record.ok === false ||
+      record.success === false ||
+      (Array.isArray(record.errors) && record.errors.length > 0 && !record.data)
+    ) {
       return discoveryResponse(
         [],
         `${providerEntry.name} could not list ${resourceType.pluralLabel.toLowerCase()}. Check that the connection has the required read scopes.`,

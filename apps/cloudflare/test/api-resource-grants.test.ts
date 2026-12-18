@@ -1321,4 +1321,454 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
       restore();
     }
   });
+
+  it("discovers Notion databases and Linear teams via POST JSON/GraphQL and enforces Notion database grants server-side", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("post-disc-admin", "org_post_discovery", ["admin"]);
+      const { db, api } = await admin.createDatabase("Product Hub");
+
+      // 1. Create Notion and Linear service connections
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "notion-svc",
+            kind: "bearer",
+            preset: "notion",
+            host: "api.notion.com",
+            secret: "ntn_secret_never_leak",
+          })
+        ).status,
+      ).toBe(303);
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "linear-svc",
+            kind: "header",
+            preset: "linear",
+            host: "api.linear.app",
+            field: "Authorization",
+            secret: "lin_api_never_leak",
+          })
+        ).status,
+      ).toBe(303);
+
+      const notionSpec = expandPresetBundles("notion", ["databases", "pages-read"], {
+        connectionName: "notion-svc",
+        kind: "bearer",
+      });
+      await db.createRecord(admin.auth, "flamingo:apis", { ...notionSpec, name: "Notion" }, { id: "notion" });
+
+      const linearSpec = expandPresetBundles("linear", ["read"], {
+        connectionName: "linear-svc",
+        kind: "header",
+      });
+      await db.createRecord(admin.auth, "flamingo:apis", { ...linearSpec, name: "Linear" }, { id: "linear" });
+
+      expect(
+        (
+          await SELF.fetch(`${api}/notion/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ automation: true }),
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await SELF.fetch(`${api}/linear/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ automation: true }),
+          })
+        ).status,
+      ).toBe(200);
+
+      const dbAllowed = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+      const dbAllowedCompact = "a1b2c3d4e5f67890abcdef1234567890";
+      const dbUntitled = "11111111-2222-3333-4444-555555555555";
+      const dbBlocked = "99999999-8888-7777-6666-555555555555";
+      const teamEng = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+      const upstreamHits: string[] = [];
+      let failLinearGraphql = false;
+      const fallback = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const target = new URL(req.url);
+
+        if (target.hostname === "api.notion.com" && target.pathname === "/v1/search") {
+          expect(req.method).toBe("POST");
+          expect(req.headers.get("Authorization")).toBe("Bearer ntn_secret_never_leak");
+          expect(req.headers.get("Content-Type")).toContain("application/json");
+          expect(req.headers.get("Notion-Version")).toBe("2022-06-28");
+          expect(await req.json()).toEqual({
+            filter: { value: "database", property: "object" },
+            page_size: 50,
+          });
+          return Response.json({
+            results: [
+              {
+                id: dbAllowed,
+                title: [{ plain_text: "Roadmap DB" }],
+                url: `https://www.notion.so/${dbAllowedCompact}`,
+              },
+              {
+                id: dbUntitled,
+                title: [],
+                url: "https://www.notion.so/untitled",
+              },
+            ],
+          });
+        }
+
+        if (target.hostname === "api.notion.com") {
+          upstreamHits.push(`${req.method} ${target.pathname}`);
+          return Response.json({ object: "list", results: [] });
+        }
+
+        if (target.hostname === "api.linear.app" && target.pathname === "/graphql") {
+          expect(req.method).toBe("POST");
+          expect(req.headers.get("Authorization")).toBe("lin_api_never_leak");
+          expect(req.headers.get("Content-Type")).toContain("application/json");
+          expect(await req.json()).toEqual({ query: "{ teams { nodes { id name key } } }" });
+          if (failLinearGraphql) {
+            return Response.json({ errors: [{ message: "Invalid key lin_api_never_leak" }] });
+          }
+          return Response.json({
+            data: {
+              teams: {
+                nodes: [
+                  { id: teamEng, name: "Engineering", key: "ENG" },
+                  { id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name: "Design", key: "DES" },
+                ],
+              },
+            },
+          });
+        }
+
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      // 2. Discover Notion databases via POST /v1/search (including dotted title.0.plain_text & untitled fallback)
+      const notionDiscRes = await SELF.fetch(`${api}/notion/resources?kind=database`, { headers: admin.headers });
+      expect(notionDiscRes.status).toBe(200);
+      const notionDisc = await notionDiscRes.json<ApiResourcesDiscoveryResponse>();
+      expect(notionDisc).toMatchObject({
+        kind: "database",
+        label: "Notion Database",
+        pluralLabel: "Notion Databases",
+        enforced: true,
+        items: [
+          { id: dbAllowed, label: "Roadmap DB", subtitle: `https://www.notion.so/${dbAllowedCompact}` },
+          { id: dbUntitled, label: dbUntitled, subtitle: "https://www.notion.so/untitled" },
+        ],
+        selected: [],
+      });
+
+      // 3. Discover Linear teams via POST /graphql (marked advisory: enforced: false)
+      const linearDiscRes = await SELF.fetch(`${api}/linear/resources?kind=team`, { headers: admin.headers });
+      expect(linearDiscRes.status).toBe(200);
+      const linearDisc = await linearDiscRes.json<ApiResourcesDiscoveryResponse>();
+      expect(linearDisc).toMatchObject({
+        kind: "team",
+        label: "Linear Team",
+        pluralLabel: "Linear Teams",
+        enforced: false,
+        items: [
+          { id: teamEng, label: "Engineering", subtitle: "ENG" },
+          { id: "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", label: "Design", subtitle: "DES" },
+        ],
+        selected: [],
+      });
+
+      // GraphQL errors return a safe error message without leaking secrets
+      failLinearGraphql = true;
+      const linearErrText = await (
+        await SELF.fetch(`${api}/linear/resources?kind=team`, { headers: admin.headers })
+      ).text();
+      expect(linearErrText).not.toContain("lin_api_never_leak");
+      expect(JSON.parse(linearErrText)).toMatchObject({ items: [], error: expect.stringContaining("Linear") });
+      failLinearGraphql = false;
+
+      // 4. Narrow Notion grant to dbAllowed and verify server-side proxy enforcement
+      const saveNotion = await SELF.fetch(`${api}/notion/resources`, {
+        method: "PUT",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "database",
+          resources: [{ kind: "database", id: dbAllowed, label: "Roadmap DB" }],
+        }),
+      });
+      expect(saveNotion.status).toBe(200);
+
+      // Approved database works with both hyphenated and compact UUIDs
+      expect(
+        (
+          await SELF.fetch(`${api}/proxy/api.notion.com/v1/databases/${dbAllowed}/query`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await SELF.fetch(`${api}/proxy/api.notion.com/v1/databases/${dbAllowedCompact}/query`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          })
+        ).status,
+      ).toBe(200);
+      // Unrelated Notion pages endpoint remains unaffected
+      expect(
+        (await SELF.fetch(`${api}/proxy/api.notion.com/v1/pages/page-123`, { headers: admin.headers })).status,
+      ).toBe(200);
+      expect(upstreamHits).toEqual([
+        `POST /v1/databases/${dbAllowed}/query`,
+        `POST /v1/databases/${dbAllowedCompact}/query`,
+        "GET /v1/pages/page-123",
+      ]);
+      upstreamHits.length = 0;
+
+      // Unapproved Notion database is blocked with 403 FORBIDDEN_SCOPE before reaching upstream
+      const blockedNotion = await SELF.fetch(`${api}/proxy/api.notion.com/v1/databases/${dbBlocked}/query`, {
+        method: "POST",
+        headers: { ...admin.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(blockedNotion.status).toBe(403);
+      expect(await blockedNotion.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+      expect(upstreamHits).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("discovers Cloudflare D1, R2, and Workers with {accountId} resolution and blocks unapproved D1 databases server-side", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("cf-sub-admin", "org_cf_sub_resources", ["admin"]);
+      const { db, api } = await admin.createDatabase("Cloudflare Ops");
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "cf-sub",
+            kind: "bearer",
+            preset: "cloudflare",
+            host: "api.cloudflare.com",
+            secret: "cfat_sub_secret_token",
+          })
+        ).status,
+      ).toBe(303);
+
+      const cfSpec = expandPresetBundles("cloudflare", ["d1-read", "d1-query", "r2-read", "workers-read"], {
+        connectionName: "cf-sub",
+        kind: "bearer",
+      });
+      await db.createRecord(admin.auth, "flamingo:apis", { ...cfSpec, name: "Cloudflare" }, { id: "cf" });
+
+      expect(
+        (
+          await SELF.fetch(`${api}/cf/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ automation: true }),
+          })
+        ).status,
+      ).toBe(200);
+
+      const autoAccountId = "11111111111111111111111111111111";
+      const grantedAccountId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const otherAccountId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+      const d1Allowed = "11111111-2222-3333-4444-555555555555";
+      const d1Blocked = "99999999-8888-7777-6666-555555555555";
+
+      const cfRequests: string[] = [];
+      const fallback = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const target = new URL(req.url);
+        if (target.hostname === "api.cloudflare.com") {
+          expect(req.headers.get("Authorization")).toBe("Bearer cfat_sub_secret_token");
+          cfRequests.push(`${req.method} ${target.pathname}${target.search}`);
+
+          if (target.pathname === "/client/v4/accounts" && target.search === "?per_page=1") {
+            return Response.json({
+              success: true,
+              result: [{ id: autoAccountId, name: "Auto Default Account" }],
+            });
+          }
+          if (target.pathname === `/client/v4/accounts/${autoAccountId}/r2/buckets`) {
+            return Response.json({
+              success: true,
+              result: {
+                buckets: [
+                  { name: "prod-assets" },
+                  { name: "staging-assets" },
+                ],
+              },
+            });
+          }
+          if (target.pathname === `/client/v4/accounts/${grantedAccountId}/d1/database`) {
+            return Response.json({
+              success: true,
+              result: [
+                { uuid: d1Allowed, name: "analytics-db" },
+                { uuid: d1Blocked, name: "billing-db" },
+              ],
+            });
+          }
+          if (target.pathname === `/client/v4/accounts/${grantedAccountId}/workers/scripts`) {
+            return Response.json({
+              success: true,
+              result: [{ id: "edge-router" }, { id: "cron-worker" }],
+            });
+          }
+          return Response.json({ success: true, result: [] });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      // 1. Before any cloudflare:account is picked, R2 discovery auto-resolves accountId via /client/v4/accounts?per_page=1
+      const r2DiscRes = await SELF.fetch(`${api}/cf/resources?kind=r2_bucket`, { headers: admin.headers });
+      expect(r2DiscRes.status).toBe(200);
+      const r2Disc = await r2DiscRes.json<ApiResourcesDiscoveryResponse>();
+      expect(r2Disc).toMatchObject({
+        kind: "r2_bucket",
+        label: "R2 Bucket",
+        pluralLabel: "R2 Buckets",
+        enforced: true,
+        items: [
+          { id: "prod-assets", label: "prod-assets" },
+          { id: "staging-assets", label: "staging-assets" },
+        ],
+      });
+      expect(cfRequests).toEqual([
+        "GET /client/v4/accounts?per_page=1",
+        `GET /client/v4/accounts/${autoAccountId}/r2/buckets`,
+      ]);
+      cfRequests.length = 0;
+
+      // 2. Grant a specific cloudflare:account -> D1 and Worker discovery use the granted account without calling /accounts?per_page=1
+      expect(
+        (
+          await SELF.fetch(`${api}/cf/resources`, {
+            method: "PUT",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "account",
+              resources: [{ kind: "account", id: grantedAccountId, label: "Prod Account" }],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      const d1DiscRes = await SELF.fetch(`${api}/cf/resources?kind=d1`, { headers: admin.headers });
+      expect(d1DiscRes.status).toBe(200);
+      const d1Disc = await d1DiscRes.json<ApiResourcesDiscoveryResponse>();
+      expect(d1Disc).toMatchObject({
+        kind: "d1",
+        label: "D1 Database",
+        pluralLabel: "D1 Databases",
+        enforced: true,
+        items: [
+          { id: d1Allowed, label: "analytics-db", subtitle: d1Allowed },
+          { id: d1Blocked, label: "billing-db", subtitle: d1Blocked },
+        ],
+      });
+
+      const workerDiscRes = await SELF.fetch(`${api}/cf/resources?kind=worker`, { headers: admin.headers });
+      expect(workerDiscRes.status).toBe(200);
+      const workerDisc = await workerDiscRes.json<ApiResourcesDiscoveryResponse>();
+      expect(workerDisc.items).toEqual([
+        { id: "edge-router", label: "edge-router" },
+        { id: "cron-worker", label: "cron-worker" },
+      ]);
+
+      expect(cfRequests).toEqual([
+        `GET /client/v4/accounts/${grantedAccountId}/d1/database`,
+        `GET /client/v4/accounts/${grantedAccountId}/workers/scripts`,
+      ]);
+      cfRequests.length = 0;
+
+      // 3. Narrow grant to d1Allowed alongside grantedAccountId and enforce server-side
+      expect(
+        (
+          await SELF.fetch(`${api}/cf/resources`, {
+            method: "PUT",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "d1",
+              resources: [{ kind: "d1", id: d1Allowed, label: "analytics-db" }],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      // Approved D1 database on granted account succeeds
+      expect(
+        (
+          await SELF.fetch(
+            `${api}/proxy/api.cloudflare.com/client/v4/accounts/${grantedAccountId}/d1/database/${d1Allowed}/query`,
+            {
+              method: "POST",
+              headers: { ...admin.headers, "Content-Type": "application/json" },
+              body: JSON.stringify({ sql: "SELECT 1" }),
+            },
+          )
+        ).status,
+      ).toBe(200);
+
+      // Unrelated Workers endpoint on granted account remains allowed
+      expect(
+        (
+          await SELF.fetch(
+            `${api}/proxy/api.cloudflare.com/client/v4/accounts/${grantedAccountId}/workers/scripts/edge-router`,
+            { headers: admin.headers },
+          )
+        ).status,
+      ).toBe(200);
+      expect(cfRequests).toEqual([
+        `POST /client/v4/accounts/${grantedAccountId}/d1/database/${d1Allowed}/query`,
+        `GET /client/v4/accounts/${grantedAccountId}/workers/scripts/edge-router`,
+      ]);
+      cfRequests.length = 0;
+
+      // Unapproved D1 database on granted account is blocked with 403 FORBIDDEN_SCOPE
+      const blockedD1 = await SELF.fetch(
+        `${api}/proxy/api.cloudflare.com/client/v4/accounts/${grantedAccountId}/d1/database/${d1Blocked}/query`,
+        {
+          method: "POST",
+          headers: { ...admin.headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ sql: "SELECT * FROM secrets" }),
+        },
+      );
+      expect(blockedD1.status).toBe(403);
+      expect(await blockedD1.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+
+      // Approved D1 database on a DIFFERENT account is also blocked by the account constraint
+      const blockedOtherAccount = await SELF.fetch(
+        `${api}/proxy/api.cloudflare.com/client/v4/accounts/${otherAccountId}/d1/database/${d1Allowed}/query`,
+        {
+          method: "POST",
+          headers: { ...admin.headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ sql: "SELECT 1" }),
+        },
+      );
+      expect(blockedOtherAccount.status).toBe(403);
+      expect(await blockedOtherAccount.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+      expect(cfRequests).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
 });
