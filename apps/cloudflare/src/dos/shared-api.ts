@@ -1,6 +1,7 @@
 import {
-  doNames, findProviderById, matchProviderByHosts, resolveOAuthConfig,
-  type AllowedOperationRule, type AuthContext, type AwsOidcServiceId, type PageApiStatus, type ProviderRequest,
+  checkGrantedResourceAccess, doNames, findProviderById, FlamingoError, matchProviderByHosts, resolveOAuthConfig,
+  type AllowedOperationRule, type AuthContext, type AwsOidcServiceId, type GrantedResource,
+  type PageApiStatus, type ProviderId, type ProviderRequest,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import {
@@ -25,6 +26,10 @@ export type SharedApiCallPlan = ApiCallPlan & {
   clientCredentials?: boolean;
   /** Optional RPC operation allowlists (e.g. AWS X-Amz-Target / Action=). */
   allowedOperations?: AllowedOperationRule[];
+  /** Matched provider catalog ID when known. */
+  provider?: ProviderId;
+  /** Effective sub-account resources narrowing this call. */
+  resources?: GrantedResource[];
 };
 
 export function accountOwner(env: Env, auth: AuthContext) {
@@ -58,7 +63,7 @@ export function resolveConnectionProbe(registration: Registration): ProviderRequ
 }
 
 /** Use the same credential placement for a maintainer's probe and a granted call. */
-function credentialFields(registration: Registration, secret: string) {
+export function credentialFields(registration: Registration, secret: string) {
   const provider = providerFor(registration);
   const headers: Record<string, string> = { ...provider?.defaultHeaders, ...registration.defaultHeaders };
   const query: Record<string, string> = {};
@@ -111,8 +116,9 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
   const grant = await org.resolveConnection(consumer, auth);
   const requested = consumer.api.auth;
   if (!grant || requested.type !== "connection") denied();
-  const { name, key, revision, registration, instance } = grant;
+  const { name, key, revision, registration, instance, resources } = grant;
   checkConsumer(name, registration, consumer);
+  const provider = providerFor(registration) ?? matchProviderByHosts(consumer.api.hosts);
   const userOAuth = isUserOAuth(registration);
   const clientCreds = isClientCredentials(registration);
   const settings = userOAuth ? oauthSettings(registration) : null;
@@ -128,6 +134,8 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
   };
   return {
     account, binding, client, kind: registration.kind, registration, maintainers: grant.maintainers,
+    provider: provider?.id ?? null,
+    resources,
     async status(): Promise<Pick<PageApiStatus, "auth" | "tokens" | "connected">> {
       if (!settings) return { auth: "headers", tokens: null, connected: null };
       const { connected } = await accountOwner(env, auth).accountStatus(account);
@@ -140,8 +148,26 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
         scopes: settings.scopesHandledByProvider ? [] : [...new Set([...requested.scopes, ...(settings.extraIdentityScopes ?? [])])],
       };
     },
-    async plan(opts?: { forceRefresh?: boolean }): Promise<SharedApiCallPlan> {
+    async plan(opts?: { forceRefresh?: boolean; host?: string; pathname?: string }): Promise<SharedApiCallPlan> {
+      if (opts?.host && opts?.pathname && provider && resources.length > 0) {
+        const resourceCheck = checkGrantedResourceAccess({
+          providerId: provider.id,
+          resources,
+          host: opts.host,
+          pathname: opts.pathname,
+        });
+        if (!resourceCheck.ok) {
+          throw new FlamingoError("FORBIDDEN_SCOPE", resourceCheck.reason, {
+            hint: resourceCheck.hint,
+            details: { provider: provider.id, host: opts.host, pathname: opts.pathname },
+          });
+        }
+      }
       const allowedOperations = requested.allowedOperations;
+      const resourceMeta = {
+        ...(provider ? { provider: provider.id } : {}),
+        ...(resources.length ? { resources } : {}),
+      };
       if (isAwsOidc(registration)) {
         const creds = await org.connectionAwsCredentials(consumer, auth, key, revision);
         const { headers } = credentialFields(registration, "");
@@ -150,6 +176,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
           shared: true,
           tools: requested.tools,
           ...(allowedOperations?.length ? { allowedOperations } : {}),
+          ...resourceMeta,
           query: {},
           headers,
           awsSigV4: {
@@ -176,6 +203,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
         tools: requested.tools,
         ...(allowedOperations?.length ? { allowedOperations } : {}),
         ...(clientCreds ? { clientCredentials: true } : {}),
+        ...resourceMeta,
         query,
         headers,
       };

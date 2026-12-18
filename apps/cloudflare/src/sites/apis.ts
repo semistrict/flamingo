@@ -1,10 +1,12 @@
 import { handleConnectionManager, describeRequest, memberLabel } from "./connections.ts";
+import { handleApiResourceRoute } from "./api-resources.ts";
 import { htmlPage } from "../html-page.ts";
 import { accountOwner, probeProvider, providerFor, sharedApi, type SharedApiCallPlan } from "../dos/shared-api.ts";
 import { denied, type Registration } from "../dos/connections.ts";
 import {
   API_CONNECTED_MESSAGE,
   checkAllowedApiOperation,
+  checkGrantedResourceAccess,
   doNames,
   FlamingoError,
   hasScope,
@@ -127,6 +129,10 @@ export async function handleApiRequest(request: Request, env: Env, url: URL): Pr
     if (apiId && action === "connection" && extra.length === 0 && request.method === "DELETE") {
       const auth = await apiCaller(request, env, scope, "data:write");
       return Response.json(await databaseStub(env, scope).disconnectApi(auth, apiId));
+    }
+    if (apiId && extra.length === 0) {
+      const resourceResponse = await handleApiResourceRoute(request, env, url, scope, apiId, action);
+      if (resourceResponse) return resourceResponse;
     }
     throw new FlamingoError("NOT_FOUND", `Route '${request.method} ${url.pathname}' not found.`);
   } catch (err) {
@@ -252,6 +258,22 @@ export async function callInstalledApi(
       method: request.method,
       ...(forceRefresh ? { forceRefresh: true } : {}),
     })) as SharedApiCallPlan;
+
+    const effectiveProviderId = credentials.provider ?? provider?.id;
+    if (effectiveProviderId && credentials.resources?.length) {
+      const resourceCheck = checkGrantedResourceAccess({
+        providerId: effectiveProviderId,
+        resources: credentials.resources,
+        host: target.hostname,
+        pathname: target.pathname,
+      });
+      if (!resourceCheck.ok) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", resourceCheck.reason, {
+          hint: resourceCheck.hint,
+          details: { provider: effectiveProviderId, host: target.hostname, pathname: target.pathname },
+        });
+      }
+    }
 
     const allowedOpHeaders = new Set(
       (credentials.allowedOperations ?? [])

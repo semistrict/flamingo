@@ -3,8 +3,10 @@ import {
   ConnectionRegistrationSchema,
   type ConnectionRegistration,
   FlamingoError,
+  GrantedResourceSchema,
   resolveOAuthConfig,
   type AuthContext,
+  type GrantedResource,
   type PageApi,
 } from "@flamingo/protocol";
 import {
@@ -34,7 +36,16 @@ export const CONNECTION_TABLES = KEY_TABLES_SQL + `
   CREATE TABLE IF NOT EXISTS _connection_grants (
     db TEXT NOT NULL, alias TEXT NOT NULL, name TEXT NOT NULL, generation TEXT NOT NULL,
     grant_key TEXT NOT NULL, automated INTEGER NOT NULL, policy TEXT NOT NULL,
+    resources_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY(db, alias)
+  );
+  CREATE TABLE IF NOT EXISTS _conn_viewer_resources (
+    connection_name TEXT NOT NULL,
+    database_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    resources_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (connection_name, database_id, principal_id)
   );
   CREATE TABLE IF NOT EXISTS _connection_tokens (
     name TEXT NOT NULL, scope_key TEXT NOT NULL, revision TEXT NOT NULL,
@@ -96,12 +107,101 @@ export type Change =
   | { action: "create"; registration: Registration; secret?: string }
   | { action: "rotate"; secret: string }
   | { action: "maintainers"; members: string[] }
-  | { action: "grant"; consumer: Consumer; automated: boolean }
+  | { action: "grant"; consumer: Consumer; automated: boolean; resources?: GrantedResource[] }
   | { action: "revoke"; grant: string }
   | { action: "suspend" | "resume" | "delete" };
 
+export interface EffectiveResourcesResult {
+  orgResources: GrantedResource[];
+  viewerResources: GrantedResource[];
+  combined: GrantedResource[];
+}
+
+export interface ConnectionConsumerInspection {
+  alias: string;
+  connectionName: string;
+  exists: boolean;
+  suspended: boolean;
+  hasGrant: boolean;
+  canResolve: boolean;
+  automated: boolean;
+  isUserOAuth: boolean;
+  registration: Registration | null;
+  maintainers: string[];
+  grantKey: string | null;
+  instance: string | null;
+  orgResources: GrantedResource[];
+  viewerResources: GrantedResource[];
+  resources: GrantedResource[];
+}
+
+export type DiscoveryCredentialResult =
+  | { kind: "aws_oidc"; registration: Extract<Registration, { kind: "aws_oidc" }>; credentials: AwsTemporaryCredentials }
+  | { kind: "bearer"; registration: Extract<Registration, { kind: "oauth2" }>; token: string }
+  | { kind: "secret"; registration: Registration; secret: string };
+
+export function parseGrantedResources(raw: string | null | undefined): GrantedResource[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: GrantedResource[] = [];
+    for (const item of parsed) {
+      const result = GrantedResourceSchema.safeParse(item);
+      if (result.success) out.push(result.data);
+    }
+    return dedupeGrantedResources(out);
+  } catch {
+    return [];
+  }
+}
+
+export function dedupeGrantedResources(items: readonly GrantedResource[]): GrantedResource[] {
+  const seen = new Set<string>();
+  const out: GrantedResource[] = [];
+  for (const item of items) {
+    const key = `${item.kind}\0${item.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+export function mergeGrantedResources(
+  orgResources: readonly GrantedResource[],
+  viewerResources: readonly GrantedResource[],
+): GrantedResource[] {
+  return dedupeGrantedResources([...orgResources, ...viewerResources]);
+}
+
+function replaceResourcesByKind(
+  existing: readonly GrantedResource[],
+  kind: string | undefined,
+  next: readonly GrantedResource[],
+): GrantedResource[] {
+  if (kind === undefined) return dedupeGrantedResources(next);
+  return dedupeGrantedResources([...existing.filter((item) => item.kind !== kind), ...next]);
+}
+
 export function denied(message = "This connection needs a current grant from its maintainer."): never {
   throw new FlamingoError("FORBIDDEN_SCOPE", message);
+}
+
+export function isManagementUserAuth(auth: AuthContext): boolean {
+  if (auth.isGuest || auth.member?.isGuest || auth.member?.roles.includes("guest")) return false;
+  return Boolean(
+    auth.uid && auth.member && auth.principalType === "user" && !auth.agent && !auth.bindingId &&
+    !auth.roleSimulation && !auth.claims?.act && !auth.extensionId && !auth.session &&
+    (!auth.actorAgent || auth.scopes.includes("connections:manage")),
+  );
+}
+
+export function isPersonalUserAuth(auth: AuthContext): boolean {
+  return Boolean(
+    auth.uid && auth.member && auth.principalType === "user" && !auth.agent && !auth.actorAgent &&
+    !auth.bindingId && !auth.roleSimulation && !auth.claims?.act && !auth.session,
+  );
 }
 
 export function managementUser(auth: AuthContext): string {
@@ -313,9 +413,14 @@ export class ConnectionStore {
       const { connection, instance } = this.read(name)!;
       const manages = connection.maintainers.includes(uid);
       if (!manages && !auth.member?.roles.includes("admin")) return [];
-      const grants = this.storage.sql.exec<{ db: string; alias: string; generation: string; grant_key: string; automated: number; policy: string }>(
-        "SELECT db, alias, generation, grant_key, automated, policy FROM _connection_grants WHERE name = ?", name,
-      ).toArray();
+      const grants = this.storage.sql.exec<{
+        db: string; alias: string; generation: string; grant_key: string; automated: number; policy: string; resources_json: string;
+      }>(
+        "SELECT db, alias, generation, grant_key, automated, policy, resources_json FROM _connection_grants WHERE name = ?", name,
+      ).toArray().map(({ resources_json, ...grant }) => ({
+        ...grant,
+        resources: parseGrantedResources(resources_json),
+      }));
       const awsOidc = isAwsOidc(connection.registration) && instance && this.awsOidc
         ? buildAwsOidcSummary(this.awsOidc.orgId, instance, connection.registration, resolvedIssuer)
         : undefined;
@@ -373,6 +478,7 @@ export class ConnectionStore {
           case "delete":
             sql.exec("DELETE FROM _connection_tokens WHERE name = ?", name);
             sql.exec("DELETE FROM _connection_grants WHERE name = ?", name);
+            sql.exec("DELETE FROM _conn_viewer_resources WHERE connection_name = ?", name);
             sql.exec("DELETE FROM _connections WHERE name = ?", name);
             return audit();
           case "rotate":
@@ -397,8 +503,17 @@ export class ConnectionStore {
             if (current.suspended) denied("Resume this connection before granting access.");
             checkConsumer(name, current.registration, c);
             if (change.automated && isUserOAuth(current.registration)) denied("OAuth accounts require personal consent.");
-            sql.exec("INSERT OR REPLACE INTO _connection_grants VALUES (?, ?, ?, ?, ?, ?, ?)",
-              c.db, c.alias, name, c.generation, crypto.randomUUID(), Number(change.automated), JSON.stringify(c.api));
+            const existingRow = sql.exec<{ resources_json: string }>(
+              "SELECT resources_json FROM _connection_grants WHERE db = ? AND alias = ? AND name = ?",
+              c.db, c.alias, name,
+            ).toArray()[0];
+            const resourcesJson = change.resources !== undefined
+              ? JSON.stringify(dedupeGrantedResources(change.resources))
+              : existingRow?.resources_json ?? "[]";
+            sql.exec(
+              "INSERT OR REPLACE INTO _connection_grants (db, alias, name, generation, grant_key, automated, policy, resources_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+              c.db, c.alias, name, c.generation, crypto.randomUUID(), Number(change.automated), JSON.stringify(c.api), resourcesJson,
+            );
             break;
           }
           case "revoke":
@@ -414,14 +529,266 @@ export class ConnectionStore {
   }
 
   private installedGrant(consumer: Consumer) {
-    const grant = this.storage.sql.exec<{ name: string; grant_key: string; automated: number; policy: string }>(
-      "SELECT name, grant_key, automated, policy FROM _connection_grants WHERE db = ? AND alias = ? AND generation = ?",
+    const grant = this.storage.sql.exec<{ name: string; grant_key: string; automated: number; policy: string; resources_json: string }>(
+      "SELECT name, grant_key, automated, policy, resources_json FROM _connection_grants WHERE db = ? AND alias = ? AND generation = ?",
       consumer.db, consumer.alias, consumer.generation,
     ).toArray()[0];
     if (!grant || grant.policy !== JSON.stringify(consumer.api)) return null;
     const current = this.read(grant.name);
     if (!current || current.connection.suspended) return null;
     return { grant, connection: current.connection, instance: current.instance };
+  }
+
+  private readViewerResourcesSync(connectionName: string, databaseId: string, principalId: string): GrantedResource[] {
+    const row = this.storage.sql.exec<{ resources_json: string }>(
+      "SELECT resources_json FROM _conn_viewer_resources WHERE connection_name = ? AND database_id = ? AND principal_id = ?",
+      connectionName, databaseId, principalId,
+    ).toArray()[0];
+    return parseGrantedResources(row?.resources_json);
+  }
+
+  getEffectiveResources(
+    connectionName: string,
+    databaseId: string,
+    principalId?: string | null,
+    alias?: string,
+  ): EffectiveResourcesResult {
+    const rows = alias
+      ? this.storage.sql.exec<{ resources_json: string }>(
+          "SELECT resources_json FROM _connection_grants WHERE name = ? AND db = ? AND alias = ?",
+          connectionName, databaseId, alias,
+        ).toArray()
+      : this.storage.sql.exec<{ resources_json: string }>(
+          "SELECT resources_json FROM _connection_grants WHERE name = ? AND db = ?",
+          connectionName, databaseId,
+        ).toArray();
+    const orgResources = dedupeGrantedResources(rows.flatMap((row) => parseGrantedResources(row.resources_json)));
+    const viewerResources = principalId
+      ? this.readViewerResourcesSync(connectionName, databaseId, principalId)
+      : [];
+    return {
+      orgResources,
+      viewerResources,
+      combined: mergeGrantedResources(orgResources, viewerResources),
+    };
+  }
+
+  setGrantResources(
+    connectionName: string,
+    databaseId: string,
+    kind: string | undefined,
+    resources: readonly GrantedResource[],
+    audit?: () => void,
+    alias?: string,
+  ): GrantedResource[] {
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const rows = alias
+        ? sql.exec<{ db: string; alias: string; resources_json: string }>(
+            "SELECT db, alias, resources_json FROM _connection_grants WHERE name = ? AND db = ? AND alias = ?",
+            connectionName, databaseId, alias,
+          ).toArray()
+        : sql.exec<{ db: string; alias: string; resources_json: string }>(
+            "SELECT db, alias, resources_json FROM _connection_grants WHERE name = ? AND db = ?",
+            connectionName, databaseId,
+          ).toArray();
+      if (!rows.length) {
+        denied("Approve this connection for the database before selecting resources.");
+      }
+      let latest: GrantedResource[] = [];
+      for (const row of rows) {
+        const merged = replaceResourcesByKind(parseGrantedResources(row.resources_json), kind, resources);
+        sql.exec(
+          "UPDATE _connection_grants SET resources_json = ? WHERE db = ? AND alias = ? AND name = ?",
+          JSON.stringify(merged), row.db, row.alias, connectionName,
+        );
+        latest = merged;
+      }
+      audit?.();
+      return latest;
+    });
+  }
+
+  setViewerResources(
+    connectionName: string,
+    databaseId: string,
+    principalId: string,
+    kind: string | undefined,
+    resources: readonly GrantedResource[],
+  ): GrantedResource[] {
+    return this.storage.transactionSync(() => {
+      const existing = this.readViewerResourcesSync(connectionName, databaseId, principalId);
+      const merged = replaceResourcesByKind(existing, kind, resources);
+      const now = new Date().toISOString();
+      this.storage.sql.exec(
+        `INSERT INTO _conn_viewer_resources (connection_name, database_id, principal_id, resources_json, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(connection_name, database_id, principal_id)
+         DO UPDATE SET resources_json = excluded.resources_json, updated_at = excluded.updated_at`,
+        connectionName, databaseId, principalId, JSON.stringify(merged), now,
+      );
+      return merged;
+    });
+  }
+
+  approveGrant(
+    auth: AuthContext,
+    input: { consumer: Consumer; automated: boolean; resources?: readonly GrantedResource[] },
+    audit: () => void,
+  ): { connectionName: string; grantKey: string; automated: boolean; resources: GrantedResource[] } {
+    const uid = managementUser(auth);
+    const { consumer, automated, resources } = input;
+    if (consumer.api.auth.type !== "connection") {
+      throw new FlamingoError("INVALID_QUERY", "This API does not use a shared organization connection.");
+    }
+    const name = consumer.api.auth.name;
+    return this.storage.transactionSync(() => {
+      const sql = this.storage.sql;
+      const current = this.read(name)?.connection;
+      if (!current) denied("Set up this organization connection in Settings before approving access.");
+      if (current.suspended) denied("Resume this connection before granting access.");
+      const isAdmin = Boolean(auth.member?.roles.includes("admin"));
+      if (!isAdmin && !current.maintainers.includes(uid)) {
+        denied("Only an organization admin or connection maintainer can approve this connection.");
+      }
+      checkConsumer(name, current.registration, consumer);
+      if (automated && isUserOAuth(current.registration)) {
+        denied("OAuth accounts require personal consent.");
+      }
+      const existingRow = sql.exec<{ resources_json: string }>(
+        "SELECT resources_json FROM _connection_grants WHERE db = ? AND alias = ? AND name = ?",
+        consumer.db, consumer.alias, name,
+      ).toArray()[0];
+      const finalResources = resources !== undefined
+        ? dedupeGrantedResources(resources)
+        : parseGrantedResources(existingRow?.resources_json);
+      const grantKey = crypto.randomUUID();
+      const nextRevision = crypto.randomUUID();
+      sql.exec(
+        "INSERT OR REPLACE INTO _connection_grants (db, alias, name, generation, grant_key, automated, policy, resources_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        consumer.db, consumer.alias, name, consumer.generation, grantKey, Number(automated), JSON.stringify(consumer.api), JSON.stringify(finalResources),
+      );
+      sql.exec("UPDATE _connections SET revision = ? WHERE name = ?", nextRevision, name);
+      audit();
+      return { connectionName: name, grantKey, automated, resources: finalResources };
+    });
+  }
+
+  inspectConsumer(consumer: Consumer, auth: AuthContext): ConnectionConsumerInspection {
+    const connectionName = consumer.api.auth.type === "connection" ? consumer.api.auth.name : "";
+    const stored = connectionName ? this.read(connectionName) : null;
+    if (!stored) {
+      return {
+        alias: consumer.alias,
+        connectionName,
+        exists: false,
+        suspended: false,
+        hasGrant: false,
+        canResolve: false,
+        automated: false,
+        isUserOAuth: false,
+        registration: null,
+        maintainers: [],
+        grantKey: null,
+        instance: null,
+        orgResources: [],
+        viewerResources: [],
+        resources: [],
+      };
+    }
+    const { connection, instance } = stored;
+    const userOAuth = isUserOAuth(connection.registration);
+    if (connection.suspended) {
+      return {
+        alias: consumer.alias,
+        connectionName,
+        exists: true,
+        suspended: true,
+        hasGrant: false,
+        canResolve: false,
+        automated: false,
+        isUserOAuth: userOAuth,
+        registration: connection.registration,
+        maintainers: connection.maintainers,
+        grantKey: null,
+        instance: instance ?? null,
+        orgResources: [],
+        viewerResources: [],
+        resources: [],
+      };
+    }
+    const match = this.installedGrant(consumer);
+    if (!match) {
+      return {
+        alias: consumer.alias,
+        connectionName,
+        exists: true,
+        suspended: false,
+        hasGrant: false,
+        canResolve: false,
+        automated: false,
+        isUserOAuth: userOAuth,
+        registration: connection.registration,
+        maintainers: connection.maintainers,
+        grantKey: null,
+        instance: instance ?? null,
+        orgResources: [],
+        viewerResources: [],
+        resources: [],
+      };
+    }
+    const { grant } = match;
+    const canResolve = !auth.roleSimulation && !auth.claims?.act && (
+      (!userOAuth && Boolean(grant.automated)) ||
+      (Boolean(auth.personalSession) && isPersonalUserAuth(auth))
+    );
+    const orgResources = parseGrantedResources(grant.resources_json);
+    const viewerResources = userOAuth && auth.uid && !auth.roleSimulation && !auth.claims?.act
+      ? this.readViewerResourcesSync(connectionName, consumer.db, auth.uid)
+      : [];
+    return {
+      alias: consumer.alias,
+      connectionName,
+      exists: true,
+      suspended: false,
+      hasGrant: true,
+      canResolve,
+      automated: Boolean(grant.automated),
+      isUserOAuth: userOAuth,
+      registration: connection.registration,
+      maintainers: connection.maintainers,
+      grantKey: grant.grant_key,
+      instance: match.instance ?? null,
+      orgResources,
+      viewerResources,
+      resources: mergeGrantedResources(orgResources, viewerResources),
+    };
+  }
+
+  inspectConsumers(consumers: readonly Consumer[], auth: AuthContext): ConnectionConsumerInspection[] {
+    return consumers.map((consumer) => this.inspectConsumer(consumer, auth));
+  }
+
+  maintainersOf(name: string): string[] {
+    return this.read(name)?.connection.maintainers ?? [];
+  }
+
+  allMaintainers(): string[] {
+    const out = new Set<string>();
+    const rows = this.storage.sql.exec<{ maintainers: string }>("SELECT maintainers FROM _connections").toArray();
+    for (const row of rows) {
+      try {
+        const list = JSON.parse(row.maintainers);
+        if (Array.isArray(list)) {
+          for (const id of list) {
+            if (typeof id === "string" && id) out.add(id);
+          }
+        }
+      } catch {
+        // Ignore malformed maintainer rows.
+      }
+    }
+    return [...out];
   }
 
   canConnect(consumer: Consumer) {
@@ -435,11 +802,65 @@ export class ConnectionStore {
     if (!match) return null;
     const { grant, connection } = match;
     const { registration, name, revision } = connection;
-    if (isUserOAuth(registration) || !grant.automated) {
+    const userOAuth = isUserOAuth(registration);
+    if (userOAuth || !grant.automated) {
       if (!auth.personalSession) return null;
       personalUser(auth);
     }
-    return { registration, name, revision, instance: match.instance, key: grant.grant_key, maintainers: connection.maintainers };
+    const orgResources = parseGrantedResources(grant.resources_json);
+    const viewerResources = userOAuth && auth.uid
+      ? this.readViewerResourcesSync(name, consumer.db, auth.uid)
+      : [];
+    return {
+      registration,
+      name,
+      revision,
+      instance: match.instance,
+      key: grant.grant_key,
+      maintainers: connection.maintainers,
+      resources: mergeGrantedResources(orgResources, viewerResources),
+    };
+  }
+
+  async discoveryCredential(
+    auth: AuthContext,
+    name: string,
+    issuerOverride?: string,
+  ): Promise<DiscoveryCredentialResult> {
+    const uid = managementUser(auth);
+    const current = this.read(name);
+    if (!current) denied("Set up this organization connection in Settings first.");
+    const isAdmin = Boolean(auth.member?.roles.includes("admin"));
+    if (!isAdmin && !current.connection.maintainers.includes(uid)) {
+      denied("Only an organization admin or connection maintainer can browse resources for this connection.");
+    }
+    const { connection, sealed, instance } = current;
+    if (connection.suspended) denied("Resume this connection before browsing resources.");
+    if (isAwsOidc(connection.registration)) {
+      if (!instance) denied("This AWS OIDC connection is missing its instance identity.");
+      const credentials = await this.fetchAwsCredentials(
+        name,
+        connection.registration,
+        instance,
+        connection.revision,
+        issuerOverride,
+      );
+      return { kind: "aws_oidc", registration: connection.registration, credentials };
+    }
+    const secret = await this.keys.open("secrets", "connection/" + name, sealed);
+    if (this.read(name)?.connection.revision !== connection.revision) denied();
+    if (isClientCredentials(connection.registration)) {
+      const token = await this.fetchClientToken(
+        name,
+        connection.registration,
+        connection.revision,
+        secret,
+        [],
+        false,
+      );
+      return { kind: "bearer", registration: connection.registration, token };
+    }
+    return { kind: "secret", registration: connection.registration, secret };
   }
 
   async testCredential(auth: AuthContext, name: string, revision?: string) {

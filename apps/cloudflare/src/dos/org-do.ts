@@ -1,4 +1,16 @@
-import { accountUser, managementUser, ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
+import {
+  accountUser,
+  managementUser,
+  ConnectionStore,
+  CONNECTION_TABLES,
+  connectionKeys,
+  denied,
+  type Change,
+  type ConnectionConsumerInspection,
+  type Consumer,
+  type DiscoveryCredentialResult,
+  type EffectiveResourcesResult,
+} from "./connections.ts";
 import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
 import type { AuthContext, TeamInput } from "@flamingo/protocol";
@@ -25,6 +37,7 @@ import {
   type DatabaseCopyOrigin,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
+  type GrantedResource,
   type InstalledExtensionRecord,
   type OidcProviderConfig,
   type OrgThemeInput,
@@ -45,8 +58,8 @@ import {
 import type { WorkerBindings } from "../env.ts";
 import { requireOidcAudience } from "../auth.ts";
 import { assetStore } from "../asset-store.ts";
-import { reportDatabaseActivity } from "../activity.ts";
-import { checkBouncerOrgExists } from "../bouncer.ts";
+import { isHumanPrincipalId, reportDatabaseActivity } from "../activity.ts";
+import { checkBouncerOrgExists, listBouncerOrgMembersAsApp } from "../bouncer.ts";
 import { canonicalWorkloadIssuer, mintWorkloadToken } from "../workload-identity.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
@@ -364,6 +377,7 @@ export class OrgDO extends FlamingoDurableObject {
         `);
         // `import_token`: set while a copy fills the database; NULL once it is ready.
         addMissingColumns(this.ctx.storage.sql, [
+          ["_connection_grants", "resources_json", "TEXT NOT NULL DEFAULT '[]'"],
           ["_org_meta", "temporary", "INTEGER NOT NULL DEFAULT 0"],
           ["_org_meta", "temporary_expires_at", "INTEGER"],
           ["_org_meta", "bouncer_org_id", "TEXT"],
@@ -465,9 +479,8 @@ export class OrgDO extends FlamingoDurableObject {
     return canonicalWorkloadIssuer(this.env, this.getMetaOrNull()?.app_origin, requestOrigin);
   }
 
-  private directory(auth: AuthContext) {
+  private connectionStore(): ConnectionStore {
     const { org_id } = this.getMetaOrThrow();
-    if (auth.orgId !== org_id) denied();
     return this.connections ??= new ConnectionStore(
       this.ctx.storage,
       connectionKeys(this.ctx.storage, this.env, org_id),
@@ -477,6 +490,12 @@ export class OrgDO extends FlamingoDurableObject {
         mintToken: (input) => mintWorkloadToken(this.env, input),
       },
     );
+  }
+
+  private directory(auth: AuthContext) {
+    const { org_id } = this.getMetaOrThrow();
+    if (auth.orgId !== org_id) denied();
+    return this.connectionStore();
   }
 
   async getWorkloadIdentityIssuer(requestOrigin?: string): Promise<string | null> {
@@ -577,7 +596,229 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async clearConnectionGrants(databaseId: string) {
-    this.ctx.storage.sql.exec("DELETE FROM _connection_grants WHERE db = ?", databaseId);
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM _connection_grants WHERE db = ?", databaseId);
+      this.ctx.storage.sql.exec("DELETE FROM _conn_viewer_resources WHERE database_id = ?", databaseId);
+    });
+  }
+
+  async inspectConnectionsForConsumers(
+    consumers: Consumer[],
+    auth: AuthContext,
+  ): Promise<ConnectionConsumerInspection[]> {
+    return this.directory(auth).inspectConsumers(consumers, auth);
+  }
+
+  async getEffectiveResources(
+    connectionName: string,
+    databaseId: string,
+    principalId?: string | null,
+    alias?: string,
+  ): Promise<EffectiveResourcesResult> {
+    return this.connectionStore().getEffectiveResources(connectionName, databaseId, principalId, alias);
+  }
+
+  async setGrantResources(
+    connectionName: string,
+    databaseId: string,
+    kind: string | undefined,
+    resources: GrantedResource[],
+    actor?: AuditActor,
+    alias?: string,
+  ): Promise<GrantedResource[]> {
+    return this.connectionStore().setGrantResources(
+      connectionName,
+      databaseId,
+      kind,
+      resources,
+      () => {
+        this.audit.recordSync({
+          action: "connection.manage",
+          resourceType: "api",
+          resourceId: connectionName,
+          actor: actor ?? { id: null, type: "system", source: "api" },
+          details: {
+            action: "set_resources",
+            db: databaseId,
+            ...(alias ? { alias } : {}),
+            ...(kind ? { kind } : {}),
+            resourceCount: resources.length,
+          },
+        });
+      },
+      alias,
+    );
+  }
+
+  async setViewerResources(
+    connectionName: string,
+    databaseId: string,
+    principalId: string,
+    kind: string | undefined,
+    resources: GrantedResource[],
+  ): Promise<GrantedResource[]> {
+    return this.connectionStore().setViewerResources(connectionName, databaseId, principalId, kind, resources);
+  }
+
+  async approveConnectionGrant(
+    auth: AuthContext,
+    input: { consumer: Consumer; automated: boolean; resources?: GrantedResource[] },
+    actor?: AuditActor,
+  ): Promise<{ connectionName: string; grantKey: string; automated: boolean; resources: GrantedResource[] }> {
+    return this.directory(auth).approveGrant(auth, input, () => {
+      this.audit.recordSync({
+        action: "connection.manage",
+        resourceType: "api",
+        resourceId: input.consumer.api.auth.type === "connection" ? input.consumer.api.auth.name : input.consumer.alias,
+        actor: actor ?? { id: auth.uid, type: "user", source: "api" },
+        details: {
+          action: "grant",
+          db: input.consumer.db,
+          alias: input.consumer.alias,
+          automated: input.automated,
+          ...(input.resources ? { resourceCount: input.resources.length } : {}),
+        },
+      });
+    });
+  }
+
+  async connectionDiscoveryCredential(
+    auth: AuthContext,
+    name: string,
+    origin?: string,
+  ): Promise<DiscoveryCredentialResult> {
+    return this.directory(auth).discoveryCredential(
+      auth,
+      name,
+      this.resolveWorkloadIssuer(origin) ?? undefined,
+    );
+  }
+
+  async requestConnectionAccess(input: {
+    databaseId: string;
+    databaseTitle: string;
+    apiId: string;
+    connectionName: string;
+    providerId?: string | null;
+    requesterUid: string;
+    requesterLabel: string;
+    reason?: string | null;
+    extraAdminUserIds?: string[];
+    origin?: string;
+  }): Promise<{ notifiedCount: number }> {
+    const meta = this.getMetaOrThrow();
+    const orgId = meta.org_id;
+    const store = this.connectionStore();
+    const recipients = new Set<string>();
+
+    for (const uid of store.maintainersOf(input.connectionName)) {
+      if (isHumanPrincipalId(uid)) recipients.add(uid);
+    }
+    for (const uid of input.extraAdminUserIds ?? []) {
+      if (isHumanPrincipalId(uid)) recipients.add(uid);
+    }
+
+    // Best-effort Bouncer lookup for org admins when not already supplied by caller.
+    if ((!input.extraAdminUserIds || input.extraAdminUserIds.length === 0) && meta.bouncer_org_id) {
+      const origin = (input.origin ?? meta.app_origin ?? this.env.PUBLIC_ORIGIN ?? "").trim().replace(/\/+$/, "");
+      if (origin) {
+        try {
+          const { members } = await listBouncerOrgMembersAsApp(this.env, origin, meta.bouncer_org_id);
+          for (const member of members) {
+            if (member.status === "active" && member.roles.includes("admin") && isHumanPrincipalId(member.flamingoUserId)) {
+              recipients.add(member.flamingoUserId);
+            }
+          }
+        } catch {
+          // Fall back to local org admin candidates below.
+        }
+      }
+    }
+
+    // Also inspect local human principals known to this OrgDO so org admins are notified
+    // even when Bouncer's member-listing endpoint is unavailable.
+    const candidates = new Set<string>();
+    for (const uid of store.allMaintainers()) {
+      if (isHumanPrincipalId(uid) && !recipients.has(uid)) candidates.add(uid);
+    }
+    for (const row of this.ctx.storage.sql.exec<{ id: string | null }>(
+      `SELECT DISTINCT owner_id AS id FROM _databases WHERE owner_id IS NOT NULL
+       UNION SELECT DISTINCT user_id AS id FROM _team_members
+       UNION SELECT DISTINCT actor_id AS id FROM _audit_log WHERE actor_type = 'user' AND actor_id IS NOT NULL
+       UNION SELECT DISTINCT principal_id AS id FROM _api_keys WHERE principal_type = 'user'
+       LIMIT 50`,
+    ).toArray()) {
+      if (isHumanPrincipalId(row.id) && !recipients.has(row.id)) candidates.add(row.id);
+    }
+
+    if (candidates.size > 0) {
+      const checked = await Promise.allSettled(
+        [...candidates].map(async (uid) => {
+          const member = await this.env.MEMBER_DO.getByName(doNames.member(orgId, uid)).getMember();
+          return member?.principalType === "user" && member.roles.includes("admin") ? uid : null;
+        }),
+      );
+      for (const result of checked) {
+        if (result.status === "fulfilled" && result.value) recipients.add(result.value);
+      }
+    }
+
+    if (recipients.size > 1 && recipients.has(input.requesterUid)) {
+      recipients.delete(input.requesterUid);
+    }
+
+    const dbTitle = input.databaseTitle.trim() || "this database";
+    const requesterLabel = input.requesterLabel.trim() || "A team member";
+    const targetLabel = input.connectionName || input.providerId || input.apiId;
+    const reasonText = input.reason?.trim() || "";
+    const title = `${requesterLabel} requested ${targetLabel} access for ${dbTitle}`.slice(0, 160);
+    const body = (reasonText || `Review and approve ${targetLabel} for ${dbTitle} in Connections settings.`).slice(0, 1000);
+    const actor: AuditActor = {
+      id: input.requesterUid,
+      type: "user",
+      name: requesterLabel,
+      source: "api",
+    };
+
+    const recipientList = [...recipients].slice(0, 25);
+    const deliveries = await Promise.allSettled(
+      recipientList.map((uid) =>
+        this.env.MEMBER_DO.getByName(doNames.member(orgId, uid)).appendInboxEvent({
+          kind: "connection.manage",
+          databaseId: input.databaseId,
+          databaseName: dbTitle,
+          title,
+          body,
+          href: "/settings/connections",
+          actor,
+          details: {
+            apiId: input.apiId,
+            connectionName: input.connectionName,
+            ...(input.providerId ? { providerId: input.providerId } : {}),
+          },
+          dedupeKey: `conn-request:${input.databaseId}:${input.apiId}:${input.requesterUid}`,
+          markRead: false,
+        }),
+      ),
+    );
+    const notifiedCount = deliveries.filter((d) => d.status === "fulfilled").length;
+
+    this.ctx.storage.transactionSync(() => {
+      this.audit.recordSync({
+        action: "connection.manage",
+        resourceType: "api",
+        resourceId: input.connectionName || input.apiId,
+        actor,
+        details: {
+          action: "request_access",
+          db: input.databaseId,
+          alias: input.apiId,
+          notifiedCount,
+        },
+      });
+    });
+
+    return { notifiedCount };
   }
 
   async initOrg(input: {

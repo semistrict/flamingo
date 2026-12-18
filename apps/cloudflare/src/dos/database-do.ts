@@ -1,4 +1,4 @@
-import { sharedApi, accountOwner, type SharedApiCallPlan } from "./shared-api.ts";
+import { sharedApi, accountOwner, oauthSettings, providerFor, type SharedApiCallPlan } from "./shared-api.ts";
 import { reportDatabaseActivity } from "../activity.ts";
 import { denied, type Consumer } from "./connections.ts";
 import {
@@ -63,6 +63,7 @@ import {
   matchApiPath,
   matchProviderByHosts,
   type PageApi,
+  type PageApiGrantState,
   type PageApiStatus,
   type PageLogInput,
   type LogsQueryInput,
@@ -5326,6 +5327,28 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.consumer(installed);
   }
 
+  /** Inspect one installed API that this caller is authorized to invoke. */
+  async inspectPageApi(
+    auth: AuthContext,
+    apiId: string,
+  ): Promise<{
+    id: string;
+    api: PageApi;
+    status: Omit<PageApiStatus, "connectUrl">;
+    consumer: Consumer | null;
+  }> {
+    this.assertOrg(auth);
+    const hydrated = this.hydrateAuth(auth);
+    const installed = this.pageApis.getSync(apiId);
+    this.assertInvokeAllowedSync(hydrated, installed);
+    return {
+      id: installed.id,
+      api: installed.api,
+      status: this.pageApis.status(installed, hydrated),
+      consumer: installed.api.auth.type === "connection" ? this.consumer(installed) : null,
+    };
+  }
+
   /** APIs this caller may invoke, with whether each OAuth API is connected for them. */
   async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
     this.assertOrg(auth);
@@ -5333,17 +5356,81 @@ export class DatabaseDO extends FlamingoDurableObject {
     const rules = this.rules();
     const allowed = this.pageApis.listSync()
       .filter((a) => rules.authorize({ method: "invoke", path: a.path, auth: hydrated, resource: a.record }).allowed);
+    const consumers = allowed
+      .filter((a) => a.api.auth.type === "connection")
+      .map((a) => this.consumer(a));
+    const inspected = consumers.length
+      ? await this.env.ORG_DO.getByName(doNames.org(hydrated.orgId)).inspectConnectionsForConsumers(consumers, hydrated)
+      : [];
+    const inspectedByAlias = new Map(inspected.map((item) => [item.alias, item]));
+
     return Promise.all(allowed.map(async (a) => {
-      const provider = matchProviderByHosts(a.api.hosts)?.id;
-      const status = { ...this.pageApis.status(a, hydrated), ...(provider && { provider }) };
-      if (a.api.auth.type !== "connection") return status;
-      try {
-        const api = await sharedApi(this.env, hydrated, this.consumer(a));
-        return { ...status, ...await api.status() };
-      } catch (err) {
-        if (toFlamingoError(err).code !== "FORBIDDEN_SCOPE") throw err;
-        return { ...status, needsGrant: true };
+      const baseStatus = this.pageApis.status(a, hydrated);
+      if (a.api.auth.type !== "connection") {
+        const providerEntry = matchProviderByHosts(a.api.hosts);
+        const grantState: PageApiGrantState =
+          baseStatus.auth === "oauth2" && baseStatus.connected === false ? "needs_connect" : "ready";
+        return {
+          ...baseStatus,
+          ...(providerEntry ? { provider: providerEntry.id } : {}),
+          connectionName: null,
+          resources: [],
+          availableResourceTypes: providerEntry?.resourceTypes?.map((r) => r.kind) ?? [],
+          grantState,
+        };
       }
+      const info = inspectedByAlias.get(a.id);
+      const providerEntry =
+        (info?.registration ? providerFor(info.registration) : undefined) ?? matchProviderByHosts(a.api.hosts);
+      const availableResourceTypes = providerEntry?.resourceTypes?.map((r) => r.kind) ?? [];
+      const common = {
+        ...baseStatus,
+        ...(providerEntry ? { provider: providerEntry.id } : {}),
+        connectionName: a.api.auth.name,
+        availableResourceTypes,
+      };
+      if (!info || !info.exists || info.suspended) {
+        return { ...common, needsGrant: true, grantState: "needs_setup" as const, resources: [] };
+      }
+      if (!info.hasGrant) {
+        return { ...common, needsGrant: true, grantState: "needs_grant" as const, resources: [] };
+      }
+      if (!info.canResolve) {
+        return {
+          ...common,
+          needsGrant: true,
+          grantState: info.isUserOAuth ? ("needs_connect" as const) : ("needs_grant" as const),
+          resources: [],
+        };
+      }
+      if (info.isUserOAuth && info.registration && info.grantKey) {
+        const settings = oauthSettings(info.registration);
+        const account = {
+          app: info.connectionName,
+          grant: info.grantKey,
+          ...(info.instance ? { instance: info.instance } : {}),
+          scopes: a.api.auth.scopes,
+          scopesHandledByProvider: settings.scopesHandledByProvider,
+          scopeImplications: settings.scopeImplications,
+        };
+        const { connected } = await accountOwner(this.env, hydrated).accountStatus(account);
+        return {
+          ...common,
+          auth: "oauth2" as const,
+          tokens: "viewer" as const,
+          connected,
+          grantState: connected ? ("ready" as const) : ("needs_connect" as const),
+          resources: info.resources,
+        };
+      }
+      return {
+        ...common,
+        auth: "headers" as const,
+        tokens: null,
+        connected: null,
+        grantState: "ready" as const,
+        resources: info.resources,
+      };
     }));
   }
 
@@ -5362,7 +5449,11 @@ export class DatabaseDO extends FlamingoDurableObject {
       if (installed.api.auth.type === "connection") {
         const consumer = this.consumer(installed);
         const connection = await sharedApi(this.env, hydrated, consumer);
-        const plan = await connection.plan(input.forceRefresh ? { forceRefresh: true } : undefined);
+        const plan = await connection.plan({
+          ...(input.forceRefresh ? { forceRefresh: true } : {}),
+          host: input.host,
+          pathname: input.path,
+        });
         const current = this.authorizeApiCallSync(this.hydrateAuth(auth), input);
         if (current.id !== consumer.alias || this.pageApis.generation(current.id) !== consumer.generation) denied();
         return plan;
