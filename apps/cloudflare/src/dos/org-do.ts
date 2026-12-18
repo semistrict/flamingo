@@ -1,7 +1,6 @@
 import { managementUser, ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
 import type { AuthContext } from "@flamingo/protocol";
 import {
-  AuditLogQuerySchema,
   createId,
   monotonicIdFactory,
   databaseCopyAuditDetails,
@@ -16,12 +15,9 @@ import {
   OrgThemeInputSchema,
   USAGE_METRICS,
   type ActorAgentContext,
-  type AuditAction,
   type AuditActor,
-  type AuditLogEntry,
   type AuditLogQueryInput,
   type AuditLogQueryResponse,
-  type AuditResourceType,
   type DatabaseFolder,
   type DatabaseCopyOrigin,
   type DatabaseMeta,
@@ -43,7 +39,7 @@ import {
   sha256Hex,
   timingSafeEqualStrings,
 } from "@flamingo/core";
-import type { Env, WorkerBindings } from "../env.ts";
+import type { WorkerBindings } from "../env.ts";
 import { requireOidcAudience } from "../auth.ts";
 import { assetStore } from "../asset-store.ts";
 import { reportDatabaseActivity } from "../activity.ts";
@@ -51,6 +47,7 @@ import { checkBouncerOrgExists } from "../bouncer.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
+import { AuditLogStore, orgAuditColumns, ORG_AUDIT_SQL } from "./audit-log.ts";
 
 /** Audit entries written in the same millisecond keep their order. */
 const createAuditId = monotonicIdFactory("audit");
@@ -176,8 +173,11 @@ const TEMPORARY_CLEANUP_RETRY_MS = 15 * 60 * 1000;
  * OIDC IdP configs, org-wide quota leasing to DatabaseDOs, and immutable usage ledger.
  */
 export class OrgDO extends FlamingoDurableObject {
+  private readonly audit: AuditLogStore;
+
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
+    this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, orgAuditColumns);
     setUpDurableObject(ctx, async () => {
       ctx.storage.sql.exec(CONNECTION_TABLES);
       // One transaction, so the one-time renames and their data rewrite land together.
@@ -330,29 +330,7 @@ export class OrgDO extends FlamingoDurableObject {
             updated_by TEXT
           );
 
-          CREATE TABLE IF NOT EXISTS _audit_log (
-            id TEXT PRIMARY KEY,
-            action TEXT NOT NULL,
-            resource_type TEXT NOT NULL,
-            resource_id TEXT NOT NULL,
-            resource_name TEXT,
-            actor_id TEXT,
-            actor_type TEXT NOT NULL,
-            actor_name TEXT,
-            agent_id TEXT,
-            agent_name TEXT,
-            agent_kind TEXT,
-            session_id TEXT,
-            source TEXT,
-            actor_json TEXT NOT NULL,
-            details_json TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            ts INTEGER NOT NULL
-          );
-          CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON _audit_log (ts DESC, id DESC);
-          CREATE INDEX IF NOT EXISTS idx_audit_log_action ON _audit_log (action, ts DESC, id DESC);
-          CREATE INDEX IF NOT EXISTS idx_audit_log_resource ON _audit_log (resource_id, ts DESC, id DESC);
-          CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON _audit_log (actor_id, ts DESC, id DESC);
+          ${ORG_AUDIT_SQL}
 
           CREATE TABLE IF NOT EXISTS _org_extensions (
             extension_id TEXT PRIMARY KEY,
@@ -491,7 +469,7 @@ export class OrgDO extends FlamingoDurableObject {
       }
     }
     await this.directory(auth).change(auth, name, revision, change, () => {
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "connection.manage", resourceType: "api", resourceId: name,
         actor: actor ?? { id: auth.uid, type: "user", source: "console" },
         details: { action: change.action,
@@ -915,7 +893,7 @@ export class OrgDO extends FlamingoDurableObject {
         input.importToken ? Date.now() : null,
         input.importToken ? null : 0,
       );
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "database.create",
         resourceType: "database",
         resourceId: dbId,
@@ -1243,7 +1221,7 @@ export class OrgDO extends FlamingoDurableObject {
         : undefined;
       this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", input.databaseId);
       this.ctx.storage.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "database.delete",
         resourceType: "database",
         resourceId: existing.id,
@@ -1311,7 +1289,7 @@ export class OrgDO extends FlamingoDurableObject {
           summary,
           db.id,
         );
-        this.recordAuditSync({
+        this.audit.recordSync({
           action: "database.rename",
           resourceType: "database",
           resourceId: db.id,
@@ -1447,7 +1425,7 @@ export class OrgDO extends FlamingoDurableObject {
         name,
         now,
       );
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "folder.create",
         resourceType: "folder",
         resourceId: id,
@@ -1491,7 +1469,7 @@ export class OrgDO extends FlamingoDurableObject {
 
       if (existing.name !== name) {
         this.ctx.storage.sql.exec("UPDATE _folders SET name = ? WHERE id = ?", name, existing.id);
-        this.recordAuditSync({
+        this.audit.recordSync({
           action: "folder.rename",
           resourceType: "folder",
           resourceId: existing.id,
@@ -1523,7 +1501,7 @@ export class OrgDO extends FlamingoDurableObject {
       const now = new Date().toISOString();
       this.ctx.storage.sql.exec("UPDATE _databases SET folder_id = NULL WHERE folder_id = ?", existing.id);
       this.ctx.storage.sql.exec("DELETE FROM _folders WHERE id = ?", existing.id);
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "folder.delete",
         resourceType: "folder",
         resourceId: existing.id,
@@ -1644,7 +1622,7 @@ export class OrgDO extends FlamingoDurableObject {
             toFolderId: nextFolderId,
             toFolderName: targetFolder?.name ?? null,
           };
-          this.recordAuditSync({
+          this.audit.recordSync({
             action: "database.move",
             resourceType: "database",
             resourceId: db.id,
@@ -1727,151 +1705,9 @@ export class OrgDO extends FlamingoDurableObject {
     };
   }
 
-  private recordAuditSync(entry: {
-    action: AuditAction;
-    resourceType: AuditResourceType;
-    resourceId: string;
-    resourceName?: string | null;
-    actor: AuditActor;
-    details?: Record<string, unknown>;
-    nowIso?: string;
-  }): void {
-    const ts = entry.nowIso ? Date.parse(entry.nowIso) || Date.now() : Date.now();
-    const createdAt = entry.nowIso ?? new Date(ts).toISOString();
-    const id = createAuditId(ts);
-    const actor: AuditActor = {
-      id: entry.actor.id ?? null,
-      type: entry.actor.type ?? "system",
-      ...(entry.actor.name ? { name: entry.actor.name } : {}),
-      ...(entry.actor.agentId ? { agentId: entry.actor.agentId } : {}),
-      ...(entry.actor.agentName ? { agentName: entry.actor.agentName } : {}),
-      ...(entry.actor.agentKind ? { agentKind: entry.actor.agentKind } : {}),
-      ...(entry.actor.sessionId ? { sessionId: entry.actor.sessionId } : {}),
-      ...(entry.actor.participants?.length ? { participants: entry.actor.participants } : {}),
-      ...(entry.actor.source ? { source: entry.actor.source } : {}),
-    };
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _audit_log
-       (id, action, resource_type, resource_id, resource_name, actor_id, actor_type, actor_name, agent_id, agent_name, agent_kind, session_id, source, actor_json, details_json, created_at, ts)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id,
-      entry.action,
-      entry.resourceType,
-      entry.resourceId,
-      entry.resourceName ?? null,
-      actor.id,
-      actor.type,
-      actor.name ?? null,
-      actor.agentId ?? null,
-      actor.agentName ?? null,
-      actor.agentKind ?? null,
-      actor.sessionId ?? null,
-      actor.source ?? null,
-      JSON.stringify(actor),
-      JSON.stringify(entry.details ?? {}),
-      createdAt,
-      ts,
-    );
-  }
-
   async queryAuditLog(input?: AuditLogQueryInput): Promise<AuditLogQueryResponse> {
     const meta = this.getMetaOrThrow();
-    const parsed = AuditLogQuerySchema.safeParse(input ?? {});
-    if (!parsed.success) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Invalid audit log query: ${parsed.error.issues.map((i) => `${i.path.join(".") || "query"}: ${i.message}`).join("; ")}`,
-      );
-    }
-    const q = parsed.data;
-    const where: string[] = [];
-    const params: unknown[] = [];
-
-    if (q.action) {
-      where.push("action = ?");
-      params.push(q.action);
-    }
-    if (q.resourceType) {
-      where.push("resource_type = ?");
-      params.push(q.resourceType);
-    }
-    if (q.resourceId) {
-      where.push("resource_id = ?");
-      params.push(q.resourceId);
-    }
-    if (q.actorId) {
-      where.push("(actor_id = ? OR agent_id = ?)");
-      params.push(q.actorId, q.actorId);
-    }
-    if (q.since) {
-      const sinceMs = Date.parse(q.since);
-      if (Number.isNaN(sinceMs)) {
-        throw new FlamingoError("INVALID_QUERY", "'since' must be a valid ISO timestamp.");
-      }
-      where.push("ts >= ?");
-      params.push(sinceMs);
-    }
-    if (q.until) {
-      const untilMs = Date.parse(q.until);
-      if (Number.isNaN(untilMs)) {
-        throw new FlamingoError("INVALID_QUERY", "'until' must be a valid ISO timestamp.");
-      }
-      where.push("ts <= ?");
-      params.push(untilMs);
-    }
-    if (q.cursor) {
-      const sep = q.cursor.indexOf(":");
-      const cursorTs = sep > 0 ? Number(q.cursor.slice(0, sep)) : NaN;
-      const cursorId = sep > 0 ? q.cursor.slice(sep + 1) : "";
-      if (!Number.isFinite(cursorTs) || !cursorId) {
-        throw new FlamingoError("INVALID_QUERY", "Invalid audit log cursor.");
-      }
-      where.push("(ts < ? OR (ts = ? AND id < ?))");
-      params.push(cursorTs, cursorTs, cursorId);
-    }
-
-    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
-    const limitPlusOne = q.limit + 1;
-    const rows = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        action: string;
-        resource_type: string;
-        resource_id: string;
-        resource_name: string | null;
-        actor_json: string;
-        details_json: string;
-        created_at: string;
-        ts: number;
-      }>(
-        `SELECT id, action, resource_type, resource_id, resource_name, actor_json, details_json, created_at, ts
-         FROM _audit_log
-         ${whereSql}
-         ORDER BY ts DESC, id DESC
-         LIMIT ?`,
-        ...params,
-        limitPlusOne,
-      )
-      .toArray();
-
-    const hasMore = rows.length > q.limit;
-    const slice = hasMore ? rows.slice(0, q.limit) : rows;
-    const last = slice[slice.length - 1];
-    return {
-      entries: slice.map((r) => ({
-        id: r.id,
-        orgId: meta.org_id,
-        action: r.action as AuditAction,
-        resourceType: r.resource_type as AuditResourceType,
-        resourceId: r.resource_id,
-        resourceName: r.resource_name,
-        actor: JSON.parse(r.actor_json) as AuditActor,
-        details: JSON.parse(r.details_json) as Record<string, unknown>,
-        createdAt: r.created_at,
-        ts: Number(r.ts),
-      })),
-      nextCursor: hasMore && last ? `${last.ts}:${last.id}` : null,
-    };
+    return this.audit.querySync({ orgId: meta.org_id }, input);
   }
 
   /* ----------------------------- Templates ----------------------------- */
@@ -1895,7 +1731,7 @@ export class OrgDO extends FlamingoDurableObject {
     if (!template) {
       this.ctx.storage.transactionSync(() => {
         this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", databaseId);
-        this.recordAuditSync({
+        this.audit.recordSync({
           action: "database.template.unset",
           resourceType: "database",
           resourceId: exists.id,
@@ -1929,7 +1765,7 @@ export class OrgDO extends FlamingoDurableObject {
         visibility,
         now,
       );
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "database.template.set",
         resourceType: "database",
         resourceId: exists.id,
@@ -2022,7 +1858,7 @@ export class OrgDO extends FlamingoDurableObject {
         JSON.stringify(keypair.privateKeyJwk),
         now,
       );
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "agent.register",
         resourceType: "agent",
         resourceId: agentId,
@@ -2084,7 +1920,7 @@ export class OrgDO extends FlamingoDurableObject {
         input.databaseId ?? null,
         now,
       );
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "api_key.create",
         resourceType: "api_key",
         resourceId: keyId,
@@ -2706,7 +2542,7 @@ export class OrgDO extends FlamingoDurableObject {
         now,
         updatedBy,
       );
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: parsed ? "org.theme.set" : "org.theme.reset",
         resourceType: "org",
         resourceId: meta.org_id,

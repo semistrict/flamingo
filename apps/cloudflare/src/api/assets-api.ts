@@ -1,0 +1,190 @@
+import { doNames, FlamingoError, hasScope, MAX_PROXY_ASSET_BYTES } from "@flamingo/protocol";
+import { ObjectBodySizeError, sha256Hex, type StoredObjectInfo } from "@flamingo/core";
+import { assetStore } from "../asset-store.ts";
+import { sha256WhilePassing } from "../stream-digest.ts";
+import { serveStoredObject } from "../object-response.ts";
+import type { Env } from "../env.ts";
+import { SANDBOX_RESOURCE_HEADERS } from "../sites/security.ts";
+import {
+  ASSET_DOWNLOAD_PATH_PREFIX,
+  ASSET_UPLOAD_PATH_PREFIX,
+  ASSET_PART_PATH_PREFIX,
+  ASSET_MULTIPART_PATH_PREFIX,
+  readAssetPartToken,
+  readAssetMultipartToken,
+  notAwaitingUploadError,
+  partSizeError,
+  bodySizeError,
+  storageFailedError,
+  readAssetDownloadToken,
+  readAssetUploadToken,
+} from "../asset-urls.ts";
+import { resolveSiteViewer } from "../sites/viewer.ts";
+
+const ASSET_UPLOAD_PATTERN = new URLPattern({
+  pathname: "/v1/orgs/:orgId/dbs/:databaseId/assets/upload",
+});
+
+export async function handleAssetsRequest(request: Request, env: Env, url: URL): Promise<Response | null> {
+  // Worker-Signed Asset Download (GET/HEAD /v1/assets/get/:token)
+  if (url.pathname.startsWith(ASSET_DOWNLOAD_PATH_PREFIX)) {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
+    }
+    const token = url.pathname.slice(ASSET_DOWNLOAD_PATH_PREFIX.length);
+    const payload = token ? await readAssetDownloadToken(env, token) : null;
+    if (!payload) {
+      throw new FlamingoError("UNAUTHENTICATED", "Asset download link is invalid or expired.");
+    }
+    // The owning database hands out the object's key now (and refuses once its key is revoked).
+    const object = await env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db)).assetObject(payload.target, "read");
+    const headers = new Headers(SANDBOX_RESOURCE_HEADERS);
+    headers.set("Content-Type", object.contentType || "application/octet-stream");
+    headers.set("Cache-Control", object.cacheControl);
+    const served = await serveStoredObject(assetStore(env), object.ref, request, headers);
+    if (!served) throw new FlamingoError("NOT_FOUND", "Asset object not found in storage.");
+    return served;
+  }
+
+  // Worker-Signed Asset Upload (PUT /v1/assets/put/:token)
+  if (url.pathname.startsWith(ASSET_UPLOAD_PATH_PREFIX)) {
+    const corsHeaders = uploadCorsHeaders(["PUT"]);
+    const refused = preflightOrRefuse(request, ["PUT"], corsHeaders);
+    if (refused) return refused;
+    const token = url.pathname.slice(ASSET_UPLOAD_PATH_PREFIX.length);
+    const payload = token ? await readAssetUploadToken(env, token) : null;
+    if (!payload) {
+      throw new FlamingoError("UNAUTHENTICATED", "Asset upload link is invalid or expired.");
+    }
+    const assetId = "assetId" in payload.target ? payload.target.assetId : undefined;
+    const declared = declaredLength(request);
+    if (declared !== null && declared !== payload.size) throw bodySizeError(assetId, payload.size, declared);
+    if (payload.size > 0 && !request.body) throw bodySizeError(assetId, payload.size, 0);
+    // The owning database hands out where (and under which key) the file goes, while it awaits its upload.
+    const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
+    const object = await database.assetObject(payload.target, "upload");
+    // The bytes pass through here in one piece, so their hash is computed (and recorded) as they do.
+    const body = payload.size === 0 || !request.body ? null : sha256WhilePassing(request.body);
+    let stored: StoredObjectInfo | null;
+    try {
+      // A stream is stored only if it is exactly `size` bytes long, and only if the file has no
+      // object yet: once uploaded, its bytes never change (the record may have committed, and
+      // verified them, while this body streamed in).
+      stored = await assetStore(env).create(object.ref, body?.body ?? new Uint8Array(0), {
+        contentType: object.contentType,
+        sizeBytes: payload.size,
+      });
+    } catch (err) {
+      // A failed write stores nothing: the body's length was wrong (the sender's mistake), or
+      // storage failed (the same request may be sent again).
+      if (err instanceof ObjectBodySizeError) throw bodySizeError(assetId, payload.size, err.receivedBytes);
+      throw storageFailedError(assetId, null, err);
+    }
+    if (!stored) throw notAwaitingUploadError();
+    // The file may have moved to a new object while the body streamed in (re-encryption).
+    await database.assetUploadStored(payload.target, object.ref.objectKey, body ? await body.sha256 : await sha256Hex(new Uint8Array(0)));
+    return new Response(null, { status: 200, headers: { ...corsHeaders, ETag: stored.httpEtag } });
+  }
+
+  // Worker-Signed Multipart Upload Part (PUT /v1/assets/part/:token)
+  if (url.pathname.startsWith(ASSET_PART_PATH_PREFIX)) {
+    const corsHeaders = uploadCorsHeaders(["PUT"]);
+    const refused = preflightOrRefuse(request, ["PUT"], corsHeaders);
+    if (refused) return refused;
+    const token = url.pathname.slice(ASSET_PART_PATH_PREFIX.length);
+    const payload = token ? await readAssetPartToken(env, token) : null;
+    if (!payload) throw new FlamingoError("UNAUTHENTICATED", "Upload part link is invalid or expired.");
+    const target = { assetId: payload.assetId, uploadId: payload.uploadId };
+    const part = { partNumber: payload.partNumber, sizeBytes: payload.size };
+    const declared = declaredLength(request);
+    if ((declared !== null && declared !== payload.size) || !request.body) {
+      throw partSizeError(payload.assetId, payload.partNumber, payload.size, declared ?? 0);
+    }
+    const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
+    // The owning database hands out where (and under which key) the part goes, while the file awaits this upload.
+    const where = await database.assetUploadPart(target, part);
+    let stored: { etag: string } | null;
+    try {
+      // Stored only if exactly the part's size (sending a part again replaces it).
+      stored = await assetStore(env).uploadPart(where.ref, where.storageUploadId, payload.partNumber, request.body, payload.size);
+    } catch (err) {
+      // A failed write stores nothing: the part's length was wrong (the sender's mistake), or
+      // storage failed, and the client sends that part again (every accepted part is kept).
+      if (err instanceof ObjectBodySizeError) throw partSizeError(payload.assetId, payload.partNumber, payload.size, err.receivedBytes);
+      throw storageFailedError(payload.assetId, payload.partNumber, err);
+    }
+    // Recorded only while the upload is still open (it may have completed or moved meanwhile).
+    await database.assetUploadPartStored(target, { ...part, etag: stored?.etag ?? null });
+    return new Response(null, { status: 200, headers: { ...corsHeaders, ETag: `"${stored!.etag}"` } });
+  }
+
+  // Worker-Signed Multipart Upload Completion and Abort (POST / DELETE /v1/assets/multipart/:token)
+  if (url.pathname.startsWith(ASSET_MULTIPART_PATH_PREFIX)) {
+    const corsHeaders = uploadCorsHeaders(["POST", "DELETE"]);
+    const refused = preflightOrRefuse(request, ["POST", "DELETE"], corsHeaders);
+    if (refused) return refused;
+    const token = url.pathname.slice(ASSET_MULTIPART_PATH_PREFIX.length);
+    const payload = token ? await readAssetMultipartToken(env, token) : null;
+    if (!payload) throw new FlamingoError("UNAUTHENTICATED", "Upload link is invalid or expired.");
+    const target = { assetId: payload.assetId, uploadId: payload.uploadId };
+    const database = env.DATABASE_DO.getByName(doNames.database(payload.org, payload.db));
+    const result = request.method === "POST" ? await database.completeAssetUpload(target) : await database.abortAssetUpload(target);
+    return Response.json(result, { headers: corsHeaders });
+  }
+
+  // Single-Step Binary Proxy Upload (< 1 MiB): the DatabaseDO stores it under its key
+  const uploadMatch = ASSET_UPLOAD_PATTERN.exec(url);
+  if (uploadMatch && request.method === "POST") {
+    const orgId = uploadMatch.pathname.groups.orgId!;
+    const databaseId = uploadMatch.pathname.groups.databaseId!;
+    const { auth } = await resolveSiteViewer(env, request, {
+      orgId,
+      databaseId,
+      sessionId: request.headers.get("X-Flamingo-Session") ?? undefined,
+    });
+    if (!hasScope(auth, "assets:write")) {
+      throw new FlamingoError("FORBIDDEN_SCOPE", "This token lacks the 'assets:write' scope.", {
+        details: { requiredScope: "assets:write" },
+      });
+    }
+
+    const tooLarge = () =>
+      new FlamingoError("ASSET_TOO_LARGE", "Proxy upload endpoint is limited to files < 1 MiB.", {
+        hint: "Create an upload intent instead (createAssetIntent / assets_upload with sizeBytes), then PUT the file to its uploadUrl.",
+      });
+    const contentLengthHeader = request.headers.get("Content-Length");
+    if (contentLengthHeader && Number(contentLengthHeader) >= MAX_PROXY_ASSET_BYTES) throw tooLarge();
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.byteLength >= MAX_PROXY_ASSET_BYTES) throw tooLarge();
+
+    const staged = await env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).uploadSmallAsset(auth, {
+      filename: url.searchParams.get("filename") || "upload.bin",
+      mimeType: request.headers.get("Content-Type") || "application/octet-stream",
+      bytes,
+    });
+    return Response.json(staged, { status: 201 });
+  }
+  return null;
+}
+
+/** CORS headers of a Worker-signed upload URL (browsers upload to it from any origin). */
+function uploadCorsHeaders(methods: string[]): Record<string, string> {
+  return {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": [...methods, "OPTIONS"].join(", "),
+    "Access-Control-Allow-Headers": "Content-Type, Content-Length",
+  };
+}
+
+/** The answer to a CORS preflight or a method the URL does not take; `null` for a request to serve. */
+function preflightOrRefuse(request: Request, methods: string[], corsHeaders: Record<string, string>): Response | null {
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
+  if (methods.includes(request.method)) return null;
+  return new Response("Method not allowed", { status: 405, headers: { ...corsHeaders, Allow: [...methods, "OPTIONS"].join(", ") } });
+}
+
+/** The request's `Content-Length` (`null` when absent; `NaN` when malformed, which matches no size). */
+function declaredLength(request: Request): number | null {
+  const header = request.headers.get("Content-Length");
+  return header === null ? null : Number(header);
+}

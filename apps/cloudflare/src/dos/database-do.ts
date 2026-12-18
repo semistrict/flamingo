@@ -2,7 +2,6 @@ import { sharedApi, accountOwner } from "./shared-api.ts";
 import { reportDatabaseActivity } from "../activity.ts";
 import { denied, type Consumer } from "./connections.ts";
 import {
-  AuditLogQuerySchema,
   createId,
   monotonicIdFactory,
   databaseCopyAuditDetails,
@@ -11,7 +10,6 @@ import {
   extensionIdFromPath,
   FlamingoError,
   hasScope,
-  isExtensionPath,
   MAX_BATCH_OPS,
   MAX_DOCUMENT_BYTES,
   MAX_QUERY_LIMIT,
@@ -39,12 +37,9 @@ import {
   type ViewAction,
   type AssetIntentRequest,
   type AssetIntentResponse,
-  type AuditAction,
   type AuditActor,
-  type AuditLogEntry,
   type AuditLogQueryInput,
   type AuditLogQueryResponse,
-  type AuditResourceType,
   type AuthContext,
   type BatchOperation,
   type CheckpointRecord,
@@ -89,7 +84,6 @@ import {
   type BindingDefinition,
   type QueryWhere,
   type QueryResponse,
-  type RulesDiagnostic,
   type ReadRecordAssetInput,
   type ReadRecordAssetResult,
   ReadRecordAssetInputSchema,
@@ -128,29 +122,15 @@ import {
   setAtFieldPath,
   mapDbRefs,
   buildAssetFieldUpdatePatch,
-  buildSafeFts5Query,
   classifyMembershipChange,
   compileExtensionRules,
   computeQueryHash,
-  computeVectorScore,
   DatabaseRules,
   type CompiledRules,
-  decodeFloat32Vector,
   defaultRulesBundle,
-  encodeFloat32Vector,
   expandAssetsInData,
   extractAssetIds,
-  extractFullTextValue,
-  extractIndexEntries,
-  INDEX_FORMAT_VERSION,
-  type IndexLookup,
-  planIndexLookup,
-  type QueryScope,
-  exceededScanLimit,
-  scanLimitExceeded,
-  type ScanSize,
   extractRefs,
-  extractVectorValue,
   formatHtmlLintSummary,
   generateEd25519Keypair,
   getAssetIdAtField,
@@ -177,12 +157,9 @@ import {
   sha256Hex,
   fromBase64Url,
   toBase64Url,
-  fullTextFieldsFor,
-  indexedFieldsFor,
-  vectorFieldsFor,
   verifySealedIdentity,
 } from "@flamingo/core";
-import type { Env, WorkerBindings } from "../env.ts";
+import type { WorkerBindings } from "../env.ts";
 import { assetStore } from "../asset-store.ts";
 import { assertDatabaseGrant, resolveAuthContext } from "../auth.ts";
 import { jsonError } from "../http.ts";
@@ -193,6 +170,14 @@ import { refreshTokens } from "../oauth-tokens.ts";
 import { SECRET_COLUMN_MIGRATIONS, SECRET_TABLES_SQL, SecretStore, type SealedFieldSecret } from "./secret-store.ts";
 import { DatabaseKeyring, KEY_TABLES_SQL, LEGACY_KEY_ID } from "./database-keyring.ts";
 import { IndexRebuild } from "./index-rebuild.ts";
+import {
+  DatabaseIndexes,
+  FULL_TEXT_TABLE_SQL,
+  INDEX_TABLES_SQL,
+  indexSignature,
+  VECTOR_TABLES_SQL,
+} from "./database-indexes.ts";
+import { DatabaseQuery, queryScopeOf } from "./database-query.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import { addMissingColumns } from "./sql-schema.ts";
 import { WorkerLoaderCodeRuntime } from "../code/worker-loader-runtime.ts";
@@ -201,6 +186,7 @@ import { assertTemplateCopyable, readCopyPage } from "./database-copy.ts";
 import { PageViews, VIEW_SQL, type ViewAttachment } from "./page-views.ts";
 import { SessionThreads, SESSION_THREADS_SQL } from "./session-threads.ts";
 import { DatabaseLogStore, LOG_TABLES_SQL, type NewLogEntry } from "./database-logs.ts";
+import { AuditLogStore, databaseAuditColumns, DATABASE_AUDIT_SQL, type AuditEntryInput } from "./audit-log.ts";
 import { DataCodec, STORED_TABLES, type ColumnCodec } from "./data-codec.ts";
 import {
   DatabaseObjects,
@@ -212,7 +198,7 @@ import {
 import { contentCacheControl } from "../content-cache.ts";
 import { notAwaitingUploadError, uploadTargetMovedError, type AssetTarget } from "../asset-urls.ts";
 import { UPLOAD_TABLES_SQL, type UploadTarget } from "./asset-uploads.ts";
-import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow, type StoredRecord } from "./record-store.ts";
+import { RECORD_TABLES_SQL, RecordStore, type PlainRecordRow } from "./record-store.ts";
 import { CHANGE_LOG_TABLES_SQL, ChangeLog } from "./change-log.ts";
 import { CHECKPOINT_PARTS_TABLE_SQL, CheckpointParts } from "./checkpoint-parts.ts";
 import { SCHEDULED_TASK_COLUMN_MIGRATIONS, SCHEDULED_TASKS_SQL, ScheduledTasks } from "./scheduled-tasks.ts";
@@ -474,10 +460,6 @@ const ASSET_GC_BATCH = 500;
 /** Set once `_assets.sha256` holds only hashes Flamingo computed (`forgetDeclaredHashesSync`). */
 const ASSET_HASHES_COMPUTED_META = "asset_sha256_computed_only";
 
-/** What the full-text index holds for a bundle's settings, comparable across bundles. */
-function fullTextIndexSettings(bundle: PreparedRulesBundle): Array<{ match: string; fields: string[] }> {
-  return bundle.fullTextFields.map(({ match, fields }) => ({ match, fields }));
-}
 const USAGE_FLUSH_INTERVAL_MS = 60_000;
 /** Usage events sent to the organization per flush (a full flush continues at once). */
 const USAGE_FLUSH_BATCH = 500;
@@ -571,8 +553,9 @@ export class DatabaseDO extends FlamingoDurableObject {
   /** Reads and writes SQLite columns in plain text (and decodes any legacy sealed BLOBs). */
   private readonly codec: DataCodec;
   private readonly records: RecordStore;
-  /** Whether the index entries can be used, and rebuilding them in batches when they cannot. */
-  private readonly indexes: IndexRebuild;
+  private readonly indexes: DatabaseIndexes;
+  private readonly indexRebuild: IndexRebuild;
+  private readonly query: DatabaseQuery;
   private readonly changeLog: ChangeLog;
   /** Background work (usage flushes, garbage collection, index rebuilds) run from the alarm. */
   private readonly tasks: ScheduledTasks;
@@ -588,7 +571,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     checkpointLabel: ColumnCodec;
     checkpointSnapshot: ColumnCodec;
     secretRequestLabel: ColumnCodec;
-    audit: Record<"resource_name" | "actor_name" | "agent_name" | "actor_json" | "details_json", ColumnCodec>;
   };
   private readonly apiRefreshes = new Map<string, Promise<ApiCallPlan | null>>();
   private readonly pageApis: PageApiStore;
@@ -603,6 +585,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly views: PageViews;
   private readonly threads: SessionThreads;
   private readonly logs: DatabaseLogStore;
+  private readonly audit: AuditLogStore;
   /**
    * A point-in-time restore is armed for this object's next session: this session's storage is
    * about to be replaced, so its next entry restarts the object (`ctx.abort()`) instead of serving
@@ -646,14 +629,27 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
     this.codec = new DataCodec(this.keyring);
     this.records = new RecordStore(ctx.storage.sql, this.codec);
-    this.indexes = new IndexRebuild({
+    const indexDeps = {
+      sql: ctx.storage.sql,
+      codec: this.codec,
+      rules: () => this.loadRulesSync().bundle,
+      ftsAvailable: () => this.ftsAvailable,
+    };
+    this.indexes = new DatabaseIndexes(indexDeps);
+    this.indexRebuild = new IndexRebuild({
       meta,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
       records: this.records,
-      expectedFormat: () => this.expectedIndexFormatSync(),
-      expectedFullText: () => this.expectedFullTextSync(),
-      reindexRecordSync: (stored) => this.reindexRecordSync(stored),
-      deleteEntriesSync: () => this.deleteIndexEntriesSync(),
+      expectedFormat: () => this.indexes.expectedIndexFormatSync(),
+      expectedFullText: () => this.indexes.expectedFullTextSync(),
+      reindexRecordSync: (stored) => this.indexes.reindexRecordSync(stored),
+      deleteEntriesSync: () => this.indexes.deleteIndexEntriesSync(),
+    });
+    this.query = new DatabaseQuery({
+      ...indexDeps,
+      records: this.records,
+      indexesCurrentSync: () => this.scheduleReindexUnless(this.indexRebuild.currentSync()),
+      fullTextCurrentSync: () => this.scheduleReindexUnless(this.indexRebuild.fullTextCurrentSync()),
     });
     this.changeLog = new ChangeLog(ctx.storage.sql, this.codec);
     const column = (table: string, name: string) => this.codec.column(table, name);
@@ -668,19 +664,13 @@ export class DatabaseDO extends FlamingoDurableObject {
       checkpointLabel: column("_checkpoints", "label"),
       checkpointSnapshot: column("_checkpoints", "snapshot_json"),
       secretRequestLabel: column("_secret_requests", "label"),
-      audit: {
-        resource_name: column("_audit_log", "resource_name"),
-        actor_name: column("_audit_log", "actor_name"),
-        agent_name: column("_audit_log", "agent_name"),
-        actor_json: column("_audit_log", "actor_json"),
-        details_json: column("_audit_log", "details_json"),
-      },
     };
     this.checkpointParts = new CheckpointParts(ctx.storage.sql, column("_checkpoint_parts", "data"));
     this.secretStore = new SecretStore(ctx.storage.sql, this.keyring);
     this.views = new PageViews(ctx);
     this.threads = new SessionThreads(ctx.storage.sql);
     this.logs = new DatabaseLogStore(ctx.storage.sql, this.codec);
+    this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, databaseAuditColumns(this.codec));
     this.pageApis = new PageApiStore(ctx.storage.sql, this.secretStore, this.keyring, () =>
       this.records
         .whereSync("collection_path = ?", [RESERVED_APIS_COLLECTION], { orderBy: "path" })
@@ -732,30 +722,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           updated_at TEXT NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS _index_entries (
-          collection_path TEXT NOT NULL,
-          collection_name TEXT NOT NULL,
-          field TEXT NOT NULL,
-          val_type INTEGER NOT NULL,
-          val_num REAL,
-          val_text TEXT,
-          record_id TEXT NOT NULL,
-          record_path TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_entries_col_field
-          ON _index_entries (collection_path, field, val_type, val_num, val_text);
-        CREATE INDEX IF NOT EXISTS idx_entries_cg_field
-          ON _index_entries (collection_name, field, val_type, val_num, val_text);
-        CREATE INDEX IF NOT EXISTS idx_entries_rec ON _index_entries (record_path);
-
-        CREATE TABLE IF NOT EXISTS _refs (
-          from_path TEXT NOT NULL,
-          field_path TEXT NOT NULL,
-          to_path TEXT NOT NULL,
-          on_delete TEXT NOT NULL,
-          PRIMARY KEY (from_path, field_path, to_path)
-        );
-        CREATE INDEX IF NOT EXISTS idx_refs_target ON _refs (to_path);
+        ${INDEX_TABLES_SQL}
 
         CREATE TABLE IF NOT EXISTS _assets (
           id TEXT PRIMARY KEY,
@@ -830,18 +797,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           created_at INTEGER NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS _vector_entries (
-          record_path TEXT NOT NULL,
-          collection_path TEXT NOT NULL,
-          collection_name TEXT NOT NULL,
-          field TEXT NOT NULL,
-          dimensions INTEGER NOT NULL,
-          metric TEXT NOT NULL,
-          vec_blob BLOB NOT NULL,
-          PRIMARY KEY (record_path, field)
-        );
-        CREATE INDEX IF NOT EXISTS idx_vec_col_field ON _vector_entries (collection_path, field);
-        CREATE INDEX IF NOT EXISTS idx_vec_cg_field ON _vector_entries (collection_name, field);
+        ${VECTOR_TABLES_SQL}
 
         CREATE TABLE IF NOT EXISTS _usage_outbox (
           event_id TEXT PRIMARY KEY,
@@ -863,29 +819,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           encryption_state TEXT
         );
 
-        CREATE TABLE IF NOT EXISTS _audit_log (
-          id TEXT PRIMARY KEY,
-          action TEXT NOT NULL,
-          resource_type TEXT NOT NULL,
-          resource_id TEXT NOT NULL,
-          resource_name TEXT,
-          actor_id TEXT,
-          actor_type TEXT NOT NULL,
-          actor_name TEXT,
-          agent_id TEXT,
-          agent_name TEXT,
-          agent_kind TEXT,
-          session_id TEXT,
-          source TEXT,
-          actor_json TEXT NOT NULL,
-          details_json TEXT NOT NULL,
-          created_at TEXT NOT NULL,
-          ts INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_db_audit_log_ts ON _audit_log (ts DESC, id DESC);
-        CREATE INDEX IF NOT EXISTS idx_db_audit_log_action ON _audit_log (action, ts DESC, id DESC);
-        CREATE INDEX IF NOT EXISTS idx_db_audit_log_resource ON _audit_log (resource_id, ts DESC, id DESC);
-        CREATE INDEX IF NOT EXISTS idx_db_audit_log_actor ON _audit_log (actor_id, ts DESC, id DESC);
+        ${DATABASE_AUDIT_SQL}
 
       `);
       this.ctx.storage.sql.exec(SCHEDULED_TASKS_SQL);
@@ -902,16 +836,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
       // Opt-in FTS5 full-text index table
       try {
-        this.ctx.storage.sql.exec(`
-          CREATE VIRTUAL TABLE IF NOT EXISTS _fts_entries USING fts5(
-            record_path UNINDEXED,
-            collection_path UNINDEXED,
-            collection_name UNINDEXED,
-            field UNINDEXED,
-            content,
-            tokenize='unicode61'
-          );
-        `);
+        this.ctx.storage.sql.exec(FULL_TEXT_TABLE_SQL);
         this.ftsAvailable = true;
       } catch {
         this.ftsAvailable = false;
@@ -1111,7 +1036,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.setMetaValue("quota_hard_limit", "1");
       this.setMetaValue("quota_resets_at", now);
       this.setMetaValue("rules_version", "1");
-      this.indexes.markCurrentSync();
+      this.indexRebuild.markCurrentSync();
       if (input.importToken) this.setMetaValue("import_token", input.importToken);
       for (const [key, value] of identityKeys) this.setMetaValue(key, value);
 
@@ -1134,7 +1059,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         now,
       );
 
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "database.create",
         resourceType: "database",
         resourceId: input.databaseId,
@@ -1320,7 +1245,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         JSON.stringify(normalized),
         normalized.installedAt,
       );
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "extension.install",
         resourceType: "extension",
         resourceId: normalized.id,
@@ -1359,7 +1284,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const now = new Date().toISOString();
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM _db_extensions WHERE extension_id = ?", extensionId);
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "extension.remove",
         resourceType: "extension",
         resourceId: extensionId,
@@ -1649,7 +1574,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         JSON.stringify(cleanRoles),
         now,
       );
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "role.set",
         resourceType: "role",
         resourceId: principalId,
@@ -1989,7 +1914,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   ): Promise<DatabaseCopyManifest> {
     const meta = this.assertOrg(auth);
     const hydrated = this.assertOwner(auth, "clone this database");
-    this.recordAuditSync({
+    this.audit.recordSync({
       action: "database.clone",
       resourceType: "database",
       resourceId: meta.databaseId,
@@ -2218,10 +2143,10 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
 
     let reindexedBatches = 0;
-    let indexesCurrent = this.indexes.currentSync();
+    let indexesCurrent = this.indexRebuild.currentSync();
     if (!moreRows && !indexesCurrent) {
       for (let i = 0; i < maxIndexBatches && !indexesCurrent; i++) {
-        indexesCurrent = this.indexes.rebuildBatchSync();
+        indexesCurrent = this.indexRebuild.rebuildBatchSync();
         reindexedBatches++;
       }
       if (!indexesCurrent) this.scheduleTaskSync("reindex", Date.now());
@@ -2347,14 +2272,13 @@ export class DatabaseDO extends FlamingoDurableObject {
       // New field settings change what may be indexed: no entry made under the old ones may
       // outlive this transaction (see IndexRebuild), and queries do not use the index until it is
       // rebuilt under the new ones.
-      const indexSignature = (b: PreparedRulesBundle) => JSON.stringify([b.indexedFields, fullTextIndexSettings(b), b.vectorFields]);
       if (indexSignature(cur.bundle) !== indexSignature(next)) {
-        this.indexes.resetSync();
+        this.indexRebuild.resetSync();
       }
 
       if (actor) {
         const dbMeta = this.getMetaSync();
-        this.recordAuditSync({
+        this.audit.recordSync({
           action: "rules.apply",
           resourceType: "rules",
           resourceId: dbMeta?.databaseId ?? "rules",
@@ -2619,20 +2543,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         createdAt: s.created_at,
       }));
 
-    const indexes = this.ctx.storage.sql
-      .exec<{ collection_path: string; field: string; entries: number }>(
-        `SELECT collection_path, field, COUNT(*) AS entries
-         FROM _index_entries
-         GROUP BY collection_path, field
-         ORDER BY collection_path ASC, entries DESC
-         LIMIT 100`,
-      )
-      .toArray()
-      .map((idx) => ({
-        collectionPath: idx.collection_path,
-        field: idx.field,
-        entries: Number(idx.entries),
-      }));
+    const indexes = this.indexes.summarySync();
 
     return {
       ...base,
@@ -4074,88 +3985,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     return record ? this.hydrateLiveParticipants(record) : null;
   }
 
-  private writeSearchAndVectorIndexesSync(
-    collectionPath: string,
-    collectionName: string,
-    docPath: string,
-    data: Record<string, unknown>,
-  ): void {
-    const { bundle } = this.loadRulesSync();
-
-    // 1. Opt-in Full-Text Search (FTS5): the fields its owner allowlisted to be stored unencrypted
-    //    (see full-text-encryption.ts for exactly what an entry stores).
-    if (this.ftsAvailable) {
-      this.ctx.storage.sql.exec("DELETE FROM _fts_entries WHERE record_path = ?", docPath);
-      for (const field of fullTextFieldsFor(bundle.fullTextFields, docPath)) {
-        const text = extractFullTextValue(data, field);
-        if (text) {
-          this.ctx.storage.sql.exec(
-            `INSERT INTO _fts_entries (record_path, collection_path, collection_name, field, content)
-             VALUES (?, ?, ?, ?, ?)`,
-            docPath,
-            collectionPath,
-            collectionName,
-            field,
-            text,
-          );
-        }
-      }
-    }
-
-    // 2. Opt-in Vector Similarity Index (Float32 BLOB)
-    this.ctx.storage.sql.exec("DELETE FROM _vector_entries WHERE record_path = ?", docPath);
-    for (const [field, spec] of Object.entries(vectorFieldsFor(bundle.vectorFields, docPath))) {
-      const vec = extractVectorValue(data, field, spec);
-      if (vec) {
-        const blob = this.codec.vectors.encode(docPath, field, encodeFloat32Vector(vec));
-        this.ctx.storage.sql.exec(
-          `INSERT OR REPLACE INTO _vector_entries
-           (record_path, collection_path, collection_name, field, dimensions, metric, vec_blob)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          docPath,
-          collectionPath,
-          collectionName,
-          field,
-          spec.dimensions,
-          spec.metric,
-          blob,
-        );
-      }
-    }
-  }
-
-  /** The `index_format` the index entries must have to be used (plain-text format version). */
-  private expectedIndexFormatSync(): string {
-    return `${INDEX_FORMAT_VERSION}`;
-  }
-
-  /** What the full-text entries must have been built for to be used: this format version and the entries. */
-  private expectedFullTextSync(): string {
-    const { bundle } = this.loadRulesSync();
-    return `${INDEX_FORMAT_VERSION}:${JSON.stringify(fullTextIndexSettings(bundle))}`;
-  }
-
-  /** Delete every index entry: one statement per table (see `IndexRebuild.resetSync`). */
-  private deleteIndexEntriesSync(): void {
-    this.ctx.storage.sql.exec("DELETE FROM _index_entries");
-    this.ctx.storage.sql.exec("DELETE FROM _vector_entries");
-    if (this.ftsAvailable) this.ctx.storage.sql.exec("DELETE FROM _fts_entries");
-  }
-
-  /**
-   * Whether queries may use the index entries. While they are stale (new field settings or an older
-   * format), equality lookups scan and full-text and vector queries do not use them; the rebuild
-   * runs from an alarm.
-   */
-  private indexesCurrentSync(): boolean {
-    return this.scheduleReindexUnless(this.indexes.currentSync());
-  }
-
-  /** Whether full-text queries may use the full-text entries; like {@link indexesCurrentSync}. */
-  private fullTextCurrentSync(): boolean {
-    return this.scheduleReindexUnless(this.indexes.fullTextCurrentSync());
-  }
-
   private scheduleReindexUnless(current: boolean): boolean {
     if (!current) this.scheduleTaskSync("reindex", Date.now());
     return current;
@@ -4166,7 +3995,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * A failed batch throws (the alarm retries it), and queries keep not using the stale entries meanwhile.
    */
   private rebuildStaleIndexesSync(): void {
-    if (!this.indexes.rebuildBatchSync()) this.scheduleTaskSync("reindex", Date.now());
+    if (!this.indexRebuild.rebuildBatchSync()) this.scheduleTaskSync("reindex", Date.now());
   }
 
   /**
@@ -4179,63 +4008,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     } catch (err) {
       console.error("An index rebuild batch failed; the alarm retries it.", err);
       this.scheduleTaskSync("reindex", Date.now());
-    }
-  }
-
-  /** Rewrite one record's scalar, full-text and vector entries under the active field settings. */
-  private reindexRecordSync({ record, collectionName }: StoredRecord): void {
-    this.writeScalarIndexesSync(record.collection, collectionName, record.id, record.path, record.data);
-    try {
-      this.writeSearchAndVectorIndexesSync(record.collection, collectionName, record.path, record.data);
-    } catch {
-      // Ignore records whose existing data does not satisfy a newly added vector schema
-    }
-  }
-
-  private writeRecordIndexesAndRefsSync(
-    collectionPath: string,
-    collectionName: string,
-    id: string,
-    docPath: string,
-    data: Record<string, unknown>,
-  ): void {
-    this.writeScalarIndexesSync(collectionPath, collectionName, id, docPath, data);
-    this.writeSearchAndVectorIndexesSync(collectionPath, collectionName, docPath, data);
-
-    this.ctx.storage.sql.exec("DELETE FROM _refs WHERE from_path = ?", docPath);
-    for (const ref of extractRefs(data)) {
-      this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO _refs (from_path, field_path, to_path, on_delete) VALUES (?, ?, ?, ?)",
-        docPath,
-        ref.fieldPath,
-        ref.targetPath,
-        ref.onDelete,
-      );
-    }
-  }
-
-  private writeScalarIndexesSync(
-    collectionPath: string,
-    collectionName: string,
-    id: string,
-    docPath: string,
-    data: Record<string, unknown>,
-  ): void {
-    this.ctx.storage.sql.exec("DELETE FROM _index_entries WHERE record_path = ?", docPath);
-    const { bundle } = this.loadRulesSync();
-    for (const entry of extractIndexEntries(data, indexedFieldsFor(bundle.indexedFields, docPath))) {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _index_entries (collection_path, collection_name, field, val_type, val_num, val_text, record_id, record_path)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        collectionPath,
-        collectionName,
-        entry.field,
-        entry.valType,
-        entry.valNum,
-        entry.valText,
-        id,
-        docPath,
-      );
     }
   }
 
@@ -4377,7 +4149,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.records.insertSync(created, col.collectionName, dataJson);
       this.commitDocumentWriteSync(parsedDoc.documentPath, col.collectionPath, prepared, nowIso);
 
-      this.writeRecordIndexesAndRefsSync(
+      this.indexes.writeRecordSync(
         col.collectionPath,
         col.collectionName,
         id,
@@ -4543,7 +4315,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.records.updateSync(parsedDoc.documentPath, { version: nextVersion, json: nextJson, updatedBy, updatedAt: nowIso });
       this.commitDocumentWriteSync(parsedDoc.documentPath, parsedDoc.collectionPath, prepared, nowIso);
 
-      this.writeRecordIndexesAndRefsSync(
+      this.indexes.writeRecordSync(
         parsedDoc.collectionPath,
         parsedDoc.collectionName,
         parsedDoc.id,
@@ -4608,36 +4380,13 @@ export class DatabaseDO extends FlamingoDurableObject {
     return seq > 0 ? { ...expanded, commitSeq: seq } : expanded;
   }
 
-  /** Each source is affected once, by its strongest policy, regardless of field count. */
-  private incomingDeleteActionsSync(docPath: string) {
-    const actions = this.ctx.storage.sql.exec<{ from_path: string; policy: string }>(
-      `SELECT from_path, CASE
-         WHEN MAX(on_delete = 'restrict') THEN 'restrict'
-         WHEN MAX(on_delete = 'cascade') THEN 'cascade'
-         ELSE 'nullify' END AS policy
-       FROM _refs WHERE to_path = ? AND on_delete IN ('restrict', 'cascade', 'nullify')
-       GROUP BY from_path`,
-      docPath,
-    ).toArray();
-    const restricted = actions.filter((action) => action.policy === "restrict");
-    if (restricted.length) {
-      throw new FlamingoError(
-        "REF_RESTRICTED",
-        `Cannot delete '${docPath}' because ${restricted.length} record(s) reference it with $onDelete='restrict'.`,
-        { details: { referencingPaths: restricted.map((r) => r.from_path) } },
-      );
-    }
-    // Built-in documents must never change as a side effect of deleting another document.
-    return actions.filter((action) => !isReservedPath(action.from_path));
-  }
-
   private nullifyReferenceSync(before: RecordEnvelope, target: string, updatedAt: string): LiveQueryChange {
     const data = nullifyRefsToTarget(before.data, target);
     const version = before.version + 1;
     const after = { ...before, version, updatedAt, data };
     const { collectionPath, collectionName, id } = parseDocumentPath(before.path);
     this.records.updateSync(before.path, { version, json: JSON.stringify(data), updatedAt });
-    this.writeRecordIndexesAndRefsSync(collectionPath, collectionName, id, before.path, data);
+    this.indexes.writeRecordSync(collectionPath, collectionName, id, before.path, data);
     const seq = this.recordChangeLogSync(collectionPath, collectionName, before, after);
     return { collectionPath, collectionName, seq, before, after };
   }
@@ -4688,15 +4437,10 @@ export class DatabaseDO extends FlamingoDurableObject {
         this.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
 
         // Check incoming $ref policies ($onDelete restrict / cascade / nullify)
-        const incoming = this.incomingDeleteActionsSync(docPath);
+        const incoming = this.indexes.incomingDeleteActionsSync(docPath);
 
         this.records.deleteSync(docPath);
-        this.ctx.storage.sql.exec("DELETE FROM _index_entries WHERE record_path = ?", docPath);
-        if (this.ftsAvailable) {
-          this.ctx.storage.sql.exec("DELETE FROM _fts_entries WHERE record_path = ?", docPath);
-        }
-        this.ctx.storage.sql.exec("DELETE FROM _vector_entries WHERE record_path = ?", docPath);
-        this.ctx.storage.sql.exec("DELETE FROM _refs WHERE from_path = ? OR to_path = ?", docPath, docPath);
+        this.indexes.deleteRecordSync(docPath);
         this.secretStore.deleteRecordSync(docPath);
         if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
           this.pageApis.deleteApiSync(parsedTarget.id);
@@ -4852,7 +4596,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     onRead?: (docPath: string) => void,
   ): { matched: RecordEnvelope[]; scoreByPath: Map<string, number>; rowsScanned: number; bytesScanned: number; indexUsed: string } {
     const scope = queryScopeOf(req);
-    const { candidates, scoreByPath, indexUsed, bytesScanned } = this.queryCandidatesSync(scope, req);
+    const { candidates, scoreByPath, indexUsed, bytesScanned } = this.query.candidatesSync(scope, req);
     const matched = candidates.map((rec) => this.hydrateLiveParticipants(rec)).filter((rec) => matchesWhere(rec, req.where));
     const collectionPath = scope.kind === "collection" ? scope.collectionPath : null;
     this.rulesForPath(req.collection).assertQueryAllowed({
@@ -4865,159 +4609,6 @@ export class DatabaseDO extends FlamingoDurableObject {
       ...(onRead ? { onRead } : {}),
     });
     return { matched, scoreByPath, rowsScanned: candidates.length, bytesScanned, indexUsed };
-  }
-
-  /**
-   * Every document a query could match, before `where` filtering: from the vector or full-text
-   * index, an equality index, or the whole scope. Never more than the scan limits allow
-   * (`MAX_QUERY_SCAN_DOCUMENTS` candidates, `MAX_QUERY_SCAN_BYTES` of them as stored): the
-   * candidates are measured first, by a query that loads none of them (counting no further than
-   * one past the document limit), and a query needing more fails (`SCAN_LIMIT_EXCEEDED`) before
-   * loading any, rather than returning part of its matches, since ordering and the rules check
-   * need all.
-   *
-   * Stale index entries (being rebuilt) are never used, since they could miss matches: equality
-   * filters scan instead, vector queries score the documents themselves, and full-text queries
-   * fail with the retryable `INDEX_REBUILDING`, as does a scan over a limit that the index would
-   * have narrowed.
-   */
-  private queryCandidatesSync(scope: QueryScope, req: Pick<QueryRequest, "where" | "search" | "vector">): QueryCandidates {
-    const { bundle } = this.loadRulesSync();
-    const indexesCurrent = this.indexesCurrentSync();
-    const plan = planIndexLookup(scope, req.where, bundle);
-    const sql = this.ctx.storage.sql;
-    // Every read below is measured first, by a query that loads no document body, vector or
-    // rank: a query over a limit fails before the Durable Object loads what it would refuse.
-    /** `rebuilding`: the current index would have narrowed these rows (so it is a matter of waiting). */
-    const assertScannable = (size: ScanSize, indexUsed: string, rebuilding = false): number => {
-      const reason = exceededScanLimit(size);
-      if (reason) throw rebuilding ? indexRebuilding(scope, indexUsed) : scanLimitExceeded(scope, indexUsed, plan, reason);
-      return size.bytes;
-    };
-    const scanRecords: ScanRecords = (condition, params, indexUsed, rebuilding = false) => {
-      const bytesScanned = assertScannable(this.records.measureWhereSync(condition, params, SCAN_SQL_LIMIT), indexUsed, rebuilding);
-      return { records: this.records.whereSync(condition, params, { limit: MAX_QUERY_SCAN_DOCUMENTS }), bytesScanned };
-    };
-
-    if (req.vector && !indexesCurrent) {
-      return this.scoreVectorsWithoutIndexSync(scope, req.vector, (condition, params, indexUsed) =>
-        scanRecords(condition, params, indexUsed, true),
-      );
-    }
-
-    if (req.vector) {
-      const { field, values: queryVec, minScore } = req.vector;
-      const indexUsed = `idx_vec(${field})`;
-      const within = scopeCondition(scope, "record_path");
-      const entries = `FROM _vector_entries WHERE field = ? AND ${within.sql}`;
-      const entryParams = [field, ...within.params];
-      // Every entry is scored, and the document of every one may be loaded: both count.
-      const bytesScanned = assertScannable(
-        this.records.measureCandidatesSync(`SELECT record_path, octet_length(vec_blob) AS entry_bytes ${entries}`, entryParams, SCAN_SQL_LIMIT),
-        indexUsed,
-      );
-      const vecRows = sql
-        .exec<{ record_path: string; dimensions: number; metric: string; vec_blob: ArrayBuffer }>(
-          `SELECT record_path, dimensions, metric, vec_blob ${entries} LIMIT ${MAX_QUERY_SCAN_DOCUMENTS}`,
-          ...entryParams,
-        )
-        .toArray();
-      const scoreByPath = new Map<string, number>();
-      for (const vr of vecRows) {
-        if (vr.dimensions !== queryVec.length) {
-          throw new FlamingoError(
-            "INVALID_QUERY",
-            `Vector query dimension mismatch on field '${field}': expected ${vr.dimensions}, received ${queryVec.length}.`,
-            { details: { field, expectedDimensions: vr.dimensions, actualDimensions: queryVec.length } },
-          );
-        }
-        const metric = vr.metric === "dot" || vr.metric === "l2" ? vr.metric : "cosine";
-        const vector = decodeFloat32Vector(this.codec.vectors.decode(vr.record_path, field, vr.vec_blob, vr.dimensions));
-        const score = computeVectorScore(queryVec, vector, metric);
-        if (minScore !== undefined && score < minScore) continue;
-        scoreByPath.set(vr.record_path, score);
-      }
-      return { candidates: this.records.atPathsSync(scoreByPath.keys()), scoreByPath, indexUsed, bytesScanned };
-    }
-
-    if (req.search) {
-      if (!this.ftsAvailable) {
-        throw new FlamingoError("INVALID_QUERY", "Full-text search (FTS5) is not available in this runtime.");
-      }
-      // BM25 ranking needs the full-text index itself: a stale one could miss matches.
-      if (!this.fullTextCurrentSync()) throw indexRebuilding(scope, "fts5_bm25");
-      const indexUsed = "fts5_bm25";
-      const ftsQuery = buildSafeFts5Query(req.search.query);
-      if (!ftsQuery) return { candidates: [], scoreByPath: new Map(), indexUsed, bytesScanned: 0 };
-      const within = scopeCondition(scope, "record_path");
-      const fields = req.search.fields ?? [];
-      const matches = `FROM _fts_entries WHERE _fts_entries MATCH ? AND ${within.sql}
-               ${fields.length > 0 ? `AND field IN (${fields.map(() => "?").join(", ")})` : ""}`;
-      const matchParams = [ftsQuery, ...within.params, ...fields];
-      // Measure the matching documents before ranking any: ranking reads every match, which for a
-      // common word could be far more than a query may read.
-      const bytesScanned = assertScannable(
-        this.records.measureCandidatesSync(`SELECT DISTINCT record_path, 0 AS entry_bytes ${matches}`, matchParams, SCAN_SQL_LIMIT),
-        indexUsed,
-      );
-      // One row per document: its best BM25 rank (SQLite's bm25() is negative, more negative = better).
-      // bm25() only works in the full-text query itself, so its rows are materialized before grouping.
-      const ftsRows = sql
-        .exec<{ record_path: string; rank: number }>(
-          `WITH ranked AS MATERIALIZED (SELECT record_path, bm25(_fts_entries) AS rank ${matches})
-           SELECT record_path, MIN(rank) AS rank FROM ranked GROUP BY record_path`,
-          ...matchParams,
-        )
-        .toArray();
-      const scoreByPath = new Map(ftsRows.map((fr) => [fr.record_path, -Number(fr.rank)]));
-      return { candidates: this.records.atPathsSync(scoreByPath.keys()), scoreByPath, indexUsed, bytesScanned };
-    }
-
-    const awaitingIndex = plan.lookup?.kind === "field" && !indexesCurrent;
-    const lookup = awaitingIndex ? null : plan.lookup;
-    const { sql: where, params, indexUsed } = candidateRecordsCondition(scope, lookup);
-    const { records, bytesScanned } = scanRecords(where, params, indexUsed, awaitingIndex);
-    return { candidates: records, scoreByPath: new Map(), indexUsed, bytesScanned };
-  }
-
-  /**
-   * A vector query while the vector entries are stale: score each document of the scope from its
-   * own data, exactly as its entry would (same field settings, same skipped documents).
-   */
-  private scoreVectorsWithoutIndexSync(
-    scope: QueryScope,
-    vector: NonNullable<QueryRequest["vector"]>,
-    scanRecords: ScanRecords,
-  ): QueryCandidates {
-    const { field, values: queryVec, minScore } = vector;
-    const { bundle } = this.loadRulesSync();
-    const { sql: where, params, indexUsed } = candidateRecordsCondition(scope, null);
-    const { records: documents, bytesScanned } = scanRecords(where, params, indexUsed);
-    const scoreByPath = new Map<string, number>();
-    const candidates: RecordEnvelope[] = [];
-    for (const record of documents) {
-      const spec = vectorFieldsFor(bundle.vectorFields, record.path)[field];
-      if (!spec) continue;
-      let values: number[] | null;
-      try {
-        values = extractVectorValue(record.data, field, spec);
-      } catch {
-        continue; // Not indexed either: its data does not satisfy the vector field's schema.
-      }
-      if (!values) continue;
-      if (spec.dimensions !== queryVec.length) {
-        throw new FlamingoError(
-          "INVALID_QUERY",
-          `Vector query dimension mismatch on field '${field}': expected ${spec.dimensions}, received ${queryVec.length}.`,
-          { details: { field, expectedDimensions: spec.dimensions, actualDimensions: queryVec.length } },
-        );
-      }
-      const score = computeVectorScore(queryVec, values, spec.metric);
-      if (minScore !== undefined && score < minScore) continue;
-      scoreByPath.set(record.path, score);
-      candidates.push(record);
-    }
-    return { candidates, scoreByPath, indexUsed, bytesScanned };
   }
 
   async batch(
@@ -5458,15 +5049,10 @@ export class DatabaseDO extends FlamingoDurableObject {
           this.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
         }
 
-        const incoming = this.incomingDeleteActionsSync(docPath);
+        const incoming = this.indexes.incomingDeleteActionsSync(docPath);
 
         this.records.deleteSync(docPath);
-        this.ctx.storage.sql.exec("DELETE FROM _index_entries WHERE record_path = ?", docPath);
-        if (this.ftsAvailable) {
-          this.ctx.storage.sql.exec("DELETE FROM _fts_entries WHERE record_path = ?", docPath);
-        }
-        this.ctx.storage.sql.exec("DELETE FROM _vector_entries WHERE record_path = ?", docPath);
-        this.ctx.storage.sql.exec("DELETE FROM _refs WHERE from_path = ? OR to_path = ?", docPath, docPath);
+        this.indexes.deleteRecordSync(docPath);
         this.secretStore.deleteRecordSync(docPath);
         if (parsedTarget.collectionPath === RESERVED_APIS_COLLECTION) {
           this.pageApis.deleteApiSync(parsedTarget.id);
@@ -5511,7 +5097,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           const created = staged.after!;
           this.records.insertSync(created, item.col.collectionName, item.dataJson);
           this.commitDocumentWriteSync(item.path, item.col.collectionPath, item.prepared, nowIso);
-          this.writeRecordIndexesAndRefsSync(
+          this.indexes.writeRecordSync(
             item.col.collectionPath,
             item.col.collectionName,
             item.id,
@@ -5539,7 +5125,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           const updated = staged.after!;
           this.records.updateSync(item.path, { version: updated.version, json: item.dataJson, updatedBy: item.updatedBy, updatedAt: nowIso });
           this.commitDocumentWriteSync(item.path, item.parsedDoc.collectionPath, item.prepared, nowIso);
-          this.writeRecordIndexesAndRefsSync(
+          this.indexes.writeRecordSync(
             item.parsedDoc.collectionPath,
             item.parsedDoc.collectionName,
             item.parsedDoc.id,
@@ -6460,7 +6046,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const createdAt = new Date().toISOString();
     const snapshot: CheckpointSnapshot = {
       records: this.records.plainRowsSync(),
-      refs: this.ctx.storage.sql.exec("SELECT * FROM _refs").toArray(),
+      refs: this.indexes.snapshotRefsSync(),
       rules: this.ctx.storage.sql.exec("SELECT * FROM _rules").toArray(),
       dbRoles: this.ctx.storage.sql.exec("SELECT * FROM _db_roles").toArray(),
       secrets: this.ctx.storage.sql.exec("SELECT * FROM _secrets").toArray(),
@@ -6475,7 +6061,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         createdAt,
       );
       this.checkpointParts.writeSync(checkpointId, snapshot);
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "checkpoint.create",
         resourceType: "checkpoint",
         resourceId: checkpointId,
@@ -6550,22 +6136,14 @@ export class DatabaseDO extends FlamingoDurableObject {
       const snap = row.snapshot;
       this.ctx.storage.transactionSync(() => {
         this.records.deleteAllSync();
-        this.ctx.storage.sql.exec("DELETE FROM _refs");
+        this.indexes.clearRefsSync();
         this.ctx.storage.sql.exec("DELETE FROM _rules");
         this.ctx.storage.sql.exec("DELETE FROM _db_roles");
 
         this.records.restoreSync(snap.records);
         // Files are not in the snapshot (a bookmark restore brings their rows back with the documents).
         this.recountAssetReferencesSync(snap.records);
-        for (const ref of snap.refs) {
-          this.ctx.storage.sql.exec(
-            `INSERT INTO _refs (from_path, field_path, to_path, on_delete) VALUES (?, ?, ?, ?)`,
-            ref.from_path,
-            ref.field_path,
-            ref.to_path,
-            ref.on_delete,
-          );
-        }
+        this.indexes.restoreRefsSync(snap.refs);
         for (const ru of snap.rules) {
           this.ctx.storage.sql.exec(
             `INSERT INTO _rules (id, bundle_json, version, updated_at) VALUES (?, ?, ?, ?)`,
@@ -6577,7 +6155,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         }
         // Indexes are rebuilt for the restored documents under the restored field settings.
         this.cachedRules = null;
-        this.indexes.resetSync();
+        this.indexRebuild.resetSync();
         for (const rl of snap.dbRoles) {
           this.ctx.storage.sql.exec(
             `INSERT INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)`,
@@ -6685,7 +6263,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   private recordRollbackSync(auth: AuthContext, rollback: Omit<RollbackResult, "restart">): void {
-    this.recordAuditSync({
+    this.audit.recordSync({
       action: "checkpoint.rollback",
       resourceType: "checkpoint",
       resourceId: rollback.checkpointId,
@@ -6704,7 +6282,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const previousName = dbMeta.name;
       if (previousName === name) return;
       this.setMetaValue("name", name);
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "database.rename",
         resourceType: "database",
         resourceId: dbMeta.databaseId,
@@ -6715,17 +6293,9 @@ export class DatabaseDO extends FlamingoDurableObject {
     });
   }
 
-  async recordExternalAudit(entry: {
-    action: AuditAction;
-    resourceType: AuditResourceType;
-    resourceId: string;
-    resourceName?: string | null;
-    actor: AuditActor;
-    details?: Record<string, unknown>;
-    nowIso?: string;
-  }): Promise<void> {
+  async recordExternalAudit(entry: AuditEntryInput): Promise<void> {
     if (!this.getMetaSync()) return;
-    this.recordAuditSync(entry);
+    this.audit.recordSync(entry);
   }
 
   async summarize(
@@ -6739,7 +6309,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     },
   ): Promise<DatabaseSummary> {
     const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
+    this.hydrateAuth(auth);
 
     const totalRow = this.ctx.storage.sql
       .exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM _records")
@@ -6847,7 +6417,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const hasAsset = Boolean(
         data.asset && typeof data.asset === "object" && "$asset" in (data.asset as Record<string, unknown>),
       );
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "pages.publish",
         resourceType: "page",
         resourceId: `${RESERVED_PAGES_COLLECTION}/${id}`,
@@ -6862,7 +6432,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         nowIso,
       });
     } else if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "bindings.install",
         resourceType: "binding",
         resourceId: id,
@@ -6878,7 +6448,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         data.auth && typeof data.auth === "object" && typeof (data.auth as { type?: unknown }).type === "string"
           ? ((data.auth as { type: string }).type)
           : null;
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "apis.install",
         resourceType: "api",
         resourceId: id,
@@ -6903,7 +6473,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (this.getMetaValue("import_token")) return;
     if (collectionPath === RESERVED_PAGES_COLLECTION) {
       const route = typeof data.route === "string" ? data.route : id;
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "pages.delete",
         resourceType: "page",
         resourceId: `${RESERVED_PAGES_COLLECTION}/${id}`,
@@ -6912,7 +6482,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         details: { route },
       });
     } else if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "bindings.remove",
         resourceType: "binding",
         resourceId: id,
@@ -6922,7 +6492,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       });
     } else if (collectionPath === RESERVED_APIS_COLLECTION) {
       const name = typeof data.name === "string" ? data.name : id;
-      this.recordAuditSync({
+      this.audit.recordSync({
         action: "apis.remove",
         resourceType: "api",
         resourceId: id,
@@ -6933,157 +6503,13 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
   }
 
-  private recordAuditSync(entry: {
-    action: AuditAction;
-    resourceType: AuditResourceType;
-    resourceId: string;
-    resourceName?: string | null;
-    actor: AuditActor;
-    details?: Record<string, unknown>;
-    nowIso?: string;
-  }): void {
-    const ts = entry.nowIso ? Date.parse(entry.nowIso) || Date.now() : Date.now();
-    const createdAt = entry.nowIso ?? new Date(ts).toISOString();
-    const id = createAuditId(ts);
-    const actor: AuditActor = {
-      id: entry.actor.id ?? null,
-      type: entry.actor.type ?? "system",
-      ...(entry.actor.name ? { name: entry.actor.name } : {}),
-      ...(entry.actor.agentId ? { agentId: entry.actor.agentId } : {}),
-      ...(entry.actor.agentName ? { agentName: entry.actor.agentName } : {}),
-      ...(entry.actor.agentKind ? { agentKind: entry.actor.agentKind } : {}),
-      ...(entry.actor.sessionId ? { sessionId: entry.actor.sessionId } : {}),
-      ...(entry.actor.participants?.length ? { participants: entry.actor.participants } : {}),
-      ...(entry.actor.source ? { source: entry.actor.source } : {}),
-    };
-    const audit = this.columns.audit;
-    this.ctx.storage.sql.exec(
-      `INSERT INTO _audit_log
-       (id, action, resource_type, resource_id, resource_name, actor_id, actor_type, actor_name, agent_id, agent_name, agent_kind, session_id, source, actor_json, details_json, created_at, ts)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id,
-      entry.action,
-      entry.resourceType,
-      entry.resourceId,
-      audit.resource_name.encodeText(id, entry.resourceName ?? null),
-      actor.id,
-      actor.type,
-      audit.actor_name.encodeText(id, actor.name ?? null),
-      actor.agentId ?? null,
-      audit.agent_name.encodeText(id, actor.agentName ?? null),
-      actor.agentKind ?? null,
-      actor.sessionId ?? null,
-      actor.source ?? null,
-      audit.actor_json.encodeJson(id, actor),
-      audit.details_json.encodeJson(id, entry.details ?? {}),
-      createdAt,
-      ts,
-    );
-  }
-
   async queryAuditLog(
     auth: AuthContext,
     input?: AuditLogQueryInput,
   ): Promise<AuditLogQueryResponse> {
     const meta = this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    const parsed = AuditLogQuerySchema.safeParse(input ?? {});
-    if (!parsed.success) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Invalid audit log query: ${parsed.error.issues.map((i) => `${i.path.join(".") || "query"}: ${i.message}`).join("; ")}`,
-      );
-    }
-    const q = parsed.data;
-    const where: string[] = [];
-    const params: unknown[] = [];
-
-    if (q.action) {
-      where.push("action = ?");
-      params.push(q.action);
-    }
-    if (q.resourceType) {
-      where.push("resource_type = ?");
-      params.push(q.resourceType);
-    }
-    if (q.resourceId) {
-      where.push("resource_id = ?");
-      params.push(q.resourceId);
-    }
-    if (q.actorId) {
-      where.push("(actor_id = ? OR agent_id = ?)");
-      params.push(q.actorId, q.actorId);
-    }
-    if (q.since) {
-      const sinceMs = Date.parse(q.since);
-      if (Number.isNaN(sinceMs)) {
-        throw new FlamingoError("INVALID_QUERY", "'since' must be a valid ISO timestamp.");
-      }
-      where.push("ts >= ?");
-      params.push(sinceMs);
-    }
-    if (q.until) {
-      const untilMs = Date.parse(q.until);
-      if (Number.isNaN(untilMs)) {
-        throw new FlamingoError("INVALID_QUERY", "'until' must be a valid ISO timestamp.");
-      }
-      where.push("ts <= ?");
-      params.push(untilMs);
-    }
-    if (q.cursor) {
-      const sep = q.cursor.indexOf(":");
-      const cursorTs = sep > 0 ? Number(q.cursor.slice(0, sep)) : NaN;
-      const cursorId = sep > 0 ? q.cursor.slice(sep + 1) : "";
-      if (!Number.isFinite(cursorTs) || !cursorId) {
-        throw new FlamingoError("INVALID_QUERY", "Invalid audit log cursor.");
-      }
-      where.push("(ts < ? OR (ts = ? AND id < ?))");
-      params.push(cursorTs, cursorTs, cursorId);
-    }
-
-    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
-    const limitPlusOne = q.limit + 1;
-    const rows = this.ctx.storage.sql
-      .exec<{
-        id: string;
-        action: string;
-        resource_type: string;
-        resource_id: string;
-        resource_name: SqlStorageValue;
-        actor_json: SqlStorageValue;
-        details_json: SqlStorageValue;
-        created_at: string;
-        ts: number;
-      }>(
-        `SELECT id, action, resource_type, resource_id, resource_name, actor_json, details_json, created_at, ts
-         FROM _audit_log
-         ${whereSql}
-         ORDER BY ts DESC, id DESC
-         LIMIT ?`,
-        ...params,
-        limitPlusOne,
-      )
-      .toArray();
-
-    const hasMore = rows.length > q.limit;
-    const slice = hasMore ? rows.slice(0, q.limit) : rows;
-    const last = slice[slice.length - 1];
-    return {
-      entries: slice.map((r) => ({
-        id: r.id,
-        orgId: meta.orgId,
-        databaseId: meta.databaseId,
-        action: r.action as AuditAction,
-        resourceType: r.resource_type as AuditResourceType,
-        resourceId: r.resource_id,
-        resourceName: this.columns.audit.resource_name.decodeText(r.id, r.resource_name),
-        actor: this.columns.audit.actor_json.decodeJson<AuditActor>(r.id, r.actor_json)!,
-        details: this.columns.audit.details_json.decodeJson<Record<string, unknown>>(r.id, r.details_json) ?? {},
-        createdAt: r.created_at,
-        ts: Number(r.ts),
-      })),
-      nextCursor: hasMore && last ? `${last.ts}:${last.id}` : null,
-    };
+    this.hydrateAuth(auth);
+    return this.audit.querySync({ orgId: meta.orgId, databaseId: meta.databaseId }, input);
   }
 
   /* ----------------------------- Long-Poll Watch (MCP & RPC) ----------------------------- */
@@ -7957,7 +7383,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       collectionGroup: sub.collection_group === 1,
       recursive: sub.recursive === 1,
     });
-    const { candidates } = this.queryCandidatesSync(scope, filter);
+    const { candidates } = this.query.candidatesSync(scope, filter);
     const matched = candidates
       .map((rec) => this.hydrateLiveParticipants(rec))
       .filter((rec) => matchesWhere(rec, filter.where));
@@ -8702,108 +8128,6 @@ function inferContentType(route: string): string {
   if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
   if (lower.endsWith(".txt") || lower.endsWith(".md")) return "text/plain; charset=utf-8";
   return "application/octet-stream";
-}
-
-/** A query the stale index (being rebuilt) would serve, which cannot be answered completely meanwhile. */
-function indexRebuilding(scope: QueryScope, indexUsed: string): FlamingoError {
-  return new FlamingoError("INDEX_REBUILDING", `The indexes of this database are being rebuilt; the query on ${scope.kind === "collection" ? `'${scope.collectionPath}'` : "this scope"} cannot be answered completely until they are.`, {
-    details: { scope, indexUsed },
-  });
-}
-
-/** Candidate SQL reads one row past the scan limit, to tell "exactly at the limit" from "over it". */
-const SCAN_SQL_LIMIT = MAX_QUERY_SCAN_DOCUMENTS + 1;
-
-/**
- * Reads the documents under a `_records` condition, refusing first if they exceed a scan limit;
- * with the stored bytes they count against `MAX_QUERY_SCAN_BYTES`.
- */
-type ScanRecords = (
-  condition: string,
-  params: readonly SqlStorageValue[],
-  indexUsed: string,
-  rebuilding?: boolean,
-) => { records: RecordEnvelope[]; bytesScanned: number };
-
-/** A query's candidate documents, before `where` filtering, and how they were found. */
-interface QueryCandidates {
-  candidates: RecordEnvelope[];
-  /** Relevance of each candidate of a full-text or vector query. */
-  scoreByPath: Map<string, number>;
-  indexUsed: string;
-  /** The stored bytes the candidates counted against `MAX_QUERY_SCAN_BYTES`. */
-  bytesScanned: number;
-}
-
-/** Every document a query spans: one collection, a collection group, or a subtree (`*` = everything). */
-function queryScopeOf(req: Pick<QueryRequest, "collection" | "collectionGroup" | "recursive">): QueryScope {
-  if (req.recursive && req.collectionGroup) {
-    throw new FlamingoError("INVALID_QUERY", "Cannot combine 'recursive: true' and 'collectionGroup: true' in the same query.");
-  }
-  if (req.recursive) return { kind: "subtree", prefix: req.collection.replace(/^\/+|\/+$/g, "") || "*" };
-  if (req.collectionGroup) return { kind: "group", collectionId: req.collection };
-  return { kind: "collection", collectionPath: parseCollectionPath(req.collection).collectionPath };
-}
-
-/** SQL restricting a table with `collection_path` / `collection_name` columns to a query scope. */
-function scopeCondition(scope: QueryScope, pathColumn: string): { sql: string; params: SqlStorageValue[] } {
-  switch (scope.kind) {
-    case "collection":
-      return { sql: "collection_path = ?", params: [scope.collectionPath] };
-    case "group":
-      return { sql: "collection_name = ?", params: [scope.collectionId] };
-    case "subtree":
-      return scope.prefix === "*"
-        ? { sql: "1 = 1", params: [] }
-        : {
-            sql: `(${pathColumn} = ? OR (${pathColumn} >= ? AND ${pathColumn} < ?))`,
-            params: [scope.prefix, ...subtreeRange(scope.prefix)],
-          };
-  }
-}
-
-/** SQL selecting a query's candidate `_records` rows, and how `explain` names it. */
-function candidateRecordsCondition(
-  scope: QueryScope,
-  lookup: IndexLookup | null,
-): { sql: string; params: SqlStorageValue[]; indexUsed: string } {
-  if (lookup?.kind === "documentId" && scope.kind === "collection") {
-    return {
-      sql: "path = ? AND collection_path = ?",
-      params: [`${scope.collectionPath}/${lookup.id}`, scope.collectionPath],
-      indexUsed: "records_pk(id)",
-    };
-  }
-  if (lookup?.kind === "field" && scope.kind !== "subtree") {
-    const within = scopeCondition(scope, "record_path");
-    const { valType, valNum, valText } = lookup.key;
-    const valueSql = valType === 2 ? "val_num IS NULL AND val_text = ?" : "val_num = ? AND val_text IS NULL";
-    const valueParam = valType === 2 ? valText : valNum;
-    return {
-      sql: `path IN (SELECT record_path FROM _index_entries
-                     WHERE ${within.sql} AND field = ? AND val_type = ? AND ${valueSql})`,
-      params: [...within.params, lookup.field, valType, valueParam],
-      indexUsed: `${scope.kind === "group" ? "idx_entries_cg_field" : "idx_entries_col_field"}(${lookup.field})`,
-    };
-  }
-  const within = scopeCondition(scope, "path");
-  const indexUsed =
-    scope.kind === "collection"
-      ? "collection_scan"
-      : scope.kind === "group"
-        ? "idx_records_col_name"
-        : scope.prefix === "*"
-          ? "subtree_scan(*)"
-          : "idx_records_path_prefix";
-  return { ...within, indexUsed };
-}
-
-/**
- * `[low, high)` bounds of every path strictly under `prefix` (`a/b` → `["a/b/", "a/b0"]`, since
- * `0` follows `/`): a literal, case-sensitive prefix match that can use the path index.
- */
-function subtreeRange(prefix: string): [string, string] {
-  return [`${prefix}/`, `${prefix}0`];
 }
 
 function computeInitials(name: string): string {
