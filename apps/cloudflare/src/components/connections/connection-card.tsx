@@ -4,17 +4,10 @@ import {
   ExternalLink,
   Info,
   Loader2,
-  ShieldCheck,
   Trash2,
   Users,
-  X,
   XCircle,
 } from "lucide-react";
-import {
-  findProviderResourceType,
-  type GrantedResource,
-  type Provider,
-} from "@flamingo/protocol";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Card, CardHeader, CardTitle } from "../ui/card";
@@ -22,7 +15,6 @@ import { CopyButton } from "../copy-button";
 import { ProviderIcon } from "../provider-picker";
 import { buildCloudflareCliAgentInstructions } from "./agent-instructions";
 import {
-  isInteractiveOAuth,
   providerForRegistration,
   registrationHosts,
   registrationKindLabel,
@@ -33,142 +25,9 @@ import {
   SUBTLE_CLASS,
   type Connection,
   type ConnectionAction,
-  type ConnectionGrant,
   type ConnectionTestResult,
-  type GrantResourceUpdateRequest,
   type Members,
 } from "./panel-shared";
-
-function resourceKindLabel(provider: Provider | undefined, kind: string): string {
-  const catalogType = provider ? findProviderResourceType(provider.id, kind) : null;
-  if (catalogType) return catalogType.label;
-  const humanized = kind.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
-  return humanized ? humanized.charAt(0).toUpperCase() + humanized.slice(1) : kind;
-}
-
-function groupResourcesByKind(
-  resources: readonly GrantedResource[],
-): Array<{ kind: string; items: GrantedResource[] }> {
-  const grouped = new Map<string, GrantedResource[]>();
-  for (const item of resources) {
-    const bucket = grouped.get(item.kind);
-    if (bucket) bucket.push(item);
-    else grouped.set(item.kind, [item]);
-  }
-  return [...grouped.entries()].map(([kind, items]) => ({ kind, items }));
-}
-
-function GrantedResourcesList({
-  connection,
-  grant,
-  provider,
-  canEdit,
-  interactiveOAuth,
-  disabled,
-  updatingKey,
-  onUpdateGrantResources,
-}: {
-  connection: Connection;
-  grant: ConnectionGrant;
-  provider: Provider | undefined;
-  canEdit: boolean;
-  interactiveOAuth: boolean;
-  disabled: boolean;
-  updatingKey: string | null;
-  onUpdateGrantResources?: (req: GrantResourceUpdateRequest) => void;
-}) {
-  const groups = groupResourcesByKind(grant.resources);
-  if (groups.length === 0) return null;
-
-  return (
-    <div className="min-w-0 space-y-2 border-t border-border/60 pt-2.5">
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-        <ShieldCheck className="size-3.5 shrink-0 text-primary" />
-        <span>Approved resources</span>
-        <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal">
-          {interactiveOAuth ? "Org ceiling · viewer narrows in app" : "Org ceiling"}
-        </Badge>
-      </div>
-
-      <div className="min-w-0 space-y-2">
-        {groups.map(({ kind, items }) => {
-          const kindLabel = resourceKindLabel(provider, kind);
-          const groupKey = `${grant.grant_key}:${kind}`;
-          const isUpdatingGroup = updatingKey === groupKey;
-          const groupDisabled = disabled || Boolean(updatingKey);
-
-          return (
-            <div key={kind} className="min-w-0 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-muted-foreground">
-                  {kindLabel}
-                  <span className="ml-1 font-mono text-[10px] opacity-75">({items.length})</span>
-                </span>
-                {canEdit && onUpdateGrantResources && (
-                  <button
-                    type="button"
-                    disabled={groupDisabled}
-                    onClick={() =>
-                      onUpdateGrantResources({
-                        connection,
-                        grant,
-                        kind,
-                        kindLabel,
-                        clear: true,
-                      })
-                    }
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-                  >
-                    {isUpdatingGroup && <Loader2 className="size-3 animate-spin" />}
-                    <span>Clear {kindLabel.toLowerCase()} limit</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                {items.map((resource) => {
-                  const displayLabel = resource.label?.trim() || resource.id;
-                  return (
-                    <span
-                      key={resource.id}
-                      title={resource.id}
-                      className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-border/80 bg-background/80 px-2 py-0.5 text-xs text-foreground"
-                    >
-                      <span className="min-w-0 break-all font-mono text-[11px]">
-                        {displayLabel}
-                      </span>
-                      {canEdit && onUpdateGrantResources && (
-                        <button
-                          type="button"
-                          disabled={groupDisabled}
-                          aria-label={`Remove ${displayLabel}`}
-                          onClick={() =>
-                            onUpdateGrantResources({
-                              connection,
-                              grant,
-                              kind,
-                              kindLabel,
-                              removeId: resource.id,
-                              isLastOfKind: items.length === 1,
-                              removedLabel: displayLabel,
-                            })
-                          }
-                          className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:pointer-events-none disabled:opacity-50"
-                        >
-                          <X className="size-3" />
-                        </button>
-                      )}
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
 
 function TestStatusPill({ result }: { result: ConnectionTestResult }) {
   if (result.ok && result.needsUserSignIn) {
@@ -223,11 +82,9 @@ export interface ConnectionCardProps {
   busy: boolean;
   testingName: string | null;
   testResult?: ConnectionTestResult;
-  updatingResourceKey?: string | null;
   onTest: (connection: Connection) => void;
   onAction: (action: ConnectionAction) => void;
   onDelete: (connection: Connection) => void;
-  onUpdateGrantResources?: (req: GrantResourceUpdateRequest) => void;
 }
 
 export function ConnectionCard({
@@ -238,16 +95,13 @@ export function ConnectionCard({
   busy,
   testingName,
   testResult,
-  updatingResourceKey = null,
   onTest,
   onAction,
   onDelete,
-  onUpdateGrantResources,
 }: ConnectionCardProps) {
   const matchedProvider = providerForRegistration(c.registration);
   const hosts = registrationHosts(c.registration);
   const isTesting = testingName === c.name;
-  const interactiveOAuth = isInteractiveOAuth(c.registration);
   const maintainerLabels = members
     .filter((m) => c.maintainers.includes(m.id))
     .map((m) => m.label)
@@ -332,9 +186,6 @@ export function ConnectionCard({
           {c.grants.map((g) => {
             const siteHref =
               g.siteUrl ?? `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(g.db)}/`;
-            const canEditGrantResources = Boolean(
-              c.manages && g.current && !c.suspended && !interactiveOAuth && onUpdateGrantResources,
-            );
 
             return (
               <div
@@ -345,6 +196,11 @@ export function ConnectionCard({
                   <details className="min-w-0 flex-auto space-y-2.5 text-sm">
                     <summary className="cursor-pointer font-medium [overflow-wrap:anywhere]">
                       {g.title} · <span className="font-mono text-xs">{g.alias}</span>
+                      {g.automated && (
+                        <Badge variant="outline" className="ml-2 px-1.5 py-0 text-[10px] font-normal">
+                          Automation
+                        </Badge>
+                      )}
                       {!g.current && (
                         <span className="ml-2 text-xs text-muted-foreground">
                           Request unavailable
@@ -380,19 +236,6 @@ export function ConnectionCard({
                     )}
                   </div>
                 </div>
-
-                {g.resources.length > 0 && (
-                  <GrantedResourcesList
-                    connection={c}
-                    grant={g}
-                    provider={matchedProvider}
-                    canEdit={canEditGrantResources}
-                    interactiveOAuth={interactiveOAuth}
-                    disabled={busy}
-                    updatingKey={updatingResourceKey}
-                    onUpdateGrantResources={onUpdateGrantResources}
-                  />
-                )}
               </div>
             );
           })}

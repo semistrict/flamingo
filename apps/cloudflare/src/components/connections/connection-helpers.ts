@@ -4,7 +4,6 @@ import {
   type AwsOidcServiceId,
   type ConnectionRegistration as Registration,
   type Provider,
-  type ProviderBundle,
 } from "@flamingo/protocol";
 import type { ConnectionsDashboard } from "@/sites/connections";
 import { getProviderPresentation } from "../provider-picker";
@@ -115,77 +114,7 @@ export function providerForRegistration(registration: Registration): Provider | 
   return matchProviderByHosts(registrationHosts(registration));
 }
 
-function humanizeBundleId(id: string): string {
-  return id
-    .split("-")
-    .map((part) => (part ? part[0]!.toUpperCase() + part.slice(1) : ""))
-    .join(" ");
-}
-
-function bundleMatchesRequest(
-  bundle: ProviderBundle,
-  provider: Provider,
-  request: AccessRequest,
-): boolean {
-  const host = bundle.host ?? provider.hosts[0];
-  if (bundle.awsService) {
-    const hasServiceHost = request.api.hosts.some((h) => {
-      const lower = h.toLowerCase();
-      if (bundle.awsService === "s3") {
-        return lower === "s3.amazonaws.com" || /(?:^|\.)s3\.(?:dualstack\.)?[a-z]{2}-/.test(lower);
-      }
-      return lower.startsWith(`${bundle.awsService}.`);
-    });
-    if (!hasServiceHost) return false;
-  } else if (!host || !request.api.hosts.includes(host)) {
-    return false;
-  }
-  if (!bundle.paths.every((path) => request.api.paths.includes(path))) return false;
-  if (!bundle.methods.every((method) => request.api.methods.includes(method))) return false;
-  const bundleTools = bundle.tools ?? [];
-  if (bundleTools.length > 0) {
-    if (!bundleTools.every((tool) => request.tools.includes(tool))) return false;
-  } else if (request.tools.length > 0) {
-    return false;
-  }
-  if (bundle.allowedOperations && request.api.auth.type === "connection") {
-    const reqOps = request.api.auth.allowedOperations ?? [];
-    const expected = bundle.allowedOperations;
-    const matchedOp = reqOps.some(
-      (rule) =>
-        rule.header === expected.header &&
-        rule.bodyFormParam === expected.bodyFormParam &&
-        expected.values.every((val) => rule.values.includes(val)),
-    );
-    if (!matchedOp) return false;
-  }
-  if (request.scopes.length > 0 && bundle.scopes.length > 0) {
-    if (!bundle.scopes.every((scope) => request.scopes.includes(scope))) return false;
-  }
-  return true;
-}
-
-export function matchRequestBundles(
-  request: AccessRequest,
-  provider?: Provider,
-): Array<{ id: string; label: string }> {
-  const matched = provider ?? matchProviderByHosts(request.api.hosts);
-  if (!matched || matched.bundles.length === 0) return [];
-  const presentation = getProviderPresentation(matched.id);
-  return matched.bundles
-    .filter((bundle) => bundleMatchesRequest(bundle, matched, request))
-    .map((bundle) => ({
-      id: bundle.id,
-      label: presentation.bundleLabels?.[bundle.id] ?? humanizeBundleId(bundle.id),
-    }));
-}
-
 export function requestSummary(request: AccessRequest): string {
-  const provider = matchProviderByHosts(request.api.hosts);
-  const bundles = matchRequestBundles(request, provider);
-  if (bundles.length > 0) {
-    return bundles.map((b) => b.label).join(" · ");
-  }
   return `${request.api.methods.join(", ")} · ${request.api.hosts.join(", ")}`;
 }
 

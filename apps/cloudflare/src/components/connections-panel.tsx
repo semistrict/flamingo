@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useMatches } from "@tanstack/react-router";
-import { AlertTriangle, Loader2, Plug, Plus, RotateCw } from "lucide-react";
+import { Loader2, Plug, Plus, RotateCw } from "lucide-react";
 import type {
   ConnectionChange,
   DiscoveredOAuthMetadata,
@@ -13,19 +13,6 @@ import type {
 } from "@/server/console-fns";
 import type { ConnectionsDashboard } from "@/sites/connections";
 import { resolveDatabaseSiteUrl } from "@/lib/site-url";
-import {
-  StatusBannerAlert,
-  type StatusBanner,
-} from "@/components/settings/status-banner";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "./ui/alert-dialog";
 import { Button } from "./ui/button";
 import { toastManager } from "./ui/toast";
 import { ConnectionCard } from "./connections/connection-card";
@@ -37,11 +24,9 @@ import {
   callConnectionsApi,
   ROW_CLASS,
   SUBTLE_CLASS,
-  updateGrantResourcesApi,
   type Connection,
   type ConnectionAction,
   type ConnectionTestResult,
-  type GrantResourceUpdateRequest,
 } from "./connections/panel-shared";
 import { PendingRequestsCard } from "./connections/pending-requests-card";
 import { ViewerAccountsCard } from "./connections/viewer-accounts-card";
@@ -80,10 +65,6 @@ export function ConnectionsPanel({
   const [testResults, setTestResults] = useState<Record<string, ConnectionTestResult>>({});
   const [deleteTarget, setDeleteTarget] = useState<Connection | null>(null);
   const [deleteError, setDeleteError] = useState("");
-  const [updatingResourceKey, setUpdatingResourceKey] = useState<string | null>(null);
-  const [pendingClearResource, setPendingClearResource] =
-    useState<GrantResourceUpdateRequest | null>(null);
-  const [resourceStatus, setResourceStatus] = useState<StatusBanner | null>(null);
 
   const enrichedConnections = useMemo<Connection[]>(() => {
     if (!data) return [];
@@ -107,7 +88,6 @@ export function ConnectionsPanel({
           : null;
         return {
           ...g,
-          resources: g.resources ?? [],
           siteUrl,
         };
       }),
@@ -229,46 +209,6 @@ export function ConnectionsPanel({
     }
   }
 
-  async function executeGrantResourceUpdate(req: GrantResourceUpdateRequest) {
-    if (updatingResourceKey || busy) return;
-    const key = `${req.grant.grant_key}:${req.kind}`;
-    setUpdatingResourceKey(key);
-    setResourceStatus(null);
-    try {
-      await updateGrantResourcesApi(session, {
-        databaseId: req.grant.db,
-        alias: req.grant.alias,
-        body: req.removeId
-          ? { kind: req.kind, removeId: req.removeId }
-          : { kind: req.kind, clear: true },
-      });
-      setPendingClearResource(null);
-      await refresh();
-      const title = req.removeId
-        ? `Removed ${req.removedLabel ?? req.kindLabel.toLowerCase()} from ${req.grant.title} (${req.grant.alias})`
-        : `Cleared ${req.kindLabel.toLowerCase()} limit on ${req.grant.title} (${req.grant.alias})`;
-      setResourceStatus({ kind: "success", title });
-      toastManager.add({ title, type: "success" });
-    } catch (e) {
-      setPendingClearResource(null);
-      setResourceStatus({
-        kind: "destructive",
-        title: "Could not update approved resources",
-        detail: (e as Error).message,
-      });
-    } finally {
-      setUpdatingResourceKey(null);
-    }
-  }
-
-  function handleRequestGrantResourceUpdate(req: GrantResourceUpdateRequest) {
-    if (req.clear || req.isLastOfKind) {
-      setPendingClearResource(req);
-      return;
-    }
-    void executeGrantResourceUpdate(req);
-  }
-
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!edit || busy) return;
@@ -357,8 +297,6 @@ export function ConnectionsPanel({
         </div>
       )}
 
-      {resourceStatus && <StatusBannerAlert banner={resourceStatus} />}
-
       {!data && !failure && (
         <div
           role="status"
@@ -412,14 +350,12 @@ export function ConnectionsPanel({
               busy={busy}
               testingName={testingName}
               testResult={testResults[c.name]}
-              updatingResourceKey={updatingResourceKey}
               onTest={(conn) => void handleTestConnection(conn)}
               onAction={open}
               onDelete={(conn) => {
                 setDeleteError("");
                 setDeleteTarget(conn);
               }}
-              onUpdateGrantResources={handleRequestGrantResourceUpdate}
             />
           ))}
 
@@ -454,87 +390,6 @@ export function ConnectionsPanel({
         }}
         onConfirm={() => void handleConfirmDelete()}
       />
-
-      <AlertDialog
-        open={Boolean(pendingClearResource)}
-        onOpenChange={(isOpen) => {
-          if (!isOpen && !updatingResourceKey) setPendingClearResource(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              <span>
-                Clear {pendingClearResource?.kindLabel.toLowerCase()} limit?
-              </span>
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingClearResource?.removedLabel ? (
-                <>
-                  Removing the last approved{" "}
-                  <strong className="font-medium text-foreground">
-                    {pendingClearResource.kindLabel.toLowerCase()}
-                  </strong>{" "}
-                  (
-                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
-                    {pendingClearResource.removedLabel}
-                  </code>
-                  ) will lift the {pendingClearResource.kindLabel.toLowerCase()} restriction on{" "}
-                  <strong className="font-medium text-foreground">
-                    {pendingClearResource.grant.title}
-                  </strong>{" "}
-                  (
-                  <code className="font-mono text-xs text-foreground">
-                    {pendingClearResource.grant.alias}
-                  </code>
-                  ), making that grant unscoped for {pendingClearResource.kindLabel.toLowerCase()}{" "}
-                  resources within its allowed host and path rules.
-                </>
-              ) : (
-                <>
-                  Clearing all approved{" "}
-                  <strong className="font-medium text-foreground">
-                    {pendingClearResource?.kindLabel.toLowerCase()}
-                  </strong>{" "}
-                  resources on{" "}
-                  <strong className="font-medium text-foreground">
-                    {pendingClearResource?.grant.title}
-                  </strong>{" "}
-                  (
-                  <code className="font-mono text-xs text-foreground">
-                    {pendingClearResource?.grant.alias}
-                  </code>
-                  ) will lift the {pendingClearResource?.kindLabel.toLowerCase()} limit, making
-                  that grant unscoped for {pendingClearResource?.kindLabel.toLowerCase()} resources
-                  within its allowed host and path rules.
-                </>
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={Boolean(updatingResourceKey)}>Cancel</AlertDialogCancel>
-            <Button
-              variant="destructive"
-              disabled={Boolean(updatingResourceKey)}
-              onClick={() => {
-                if (pendingClearResource) {
-                  void executeGrantResourceUpdate(pendingClearResource);
-                }
-              }}
-            >
-              {updatingResourceKey ? (
-                <>
-                  <Loader2 className="size-3.5 animate-spin" />
-                  <span>Clearing…</span>
-                </>
-              ) : (
-                <span>Clear limit</span>
-              )}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }

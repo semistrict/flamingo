@@ -1,6 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Blocks, CheckCircle2, ChevronRight, Code2, FileCode2, Plug, RefreshCw, ShieldAlert, Terminal } from "lucide-react";
-import type { ConsoleBindingApiStatus, ConsoleBindingInfo, ConsoleDatabaseBindingsResponse } from "@/api/console-databases-api.ts";
+import {
+  AlertTriangle,
+  Blocks,
+  CheckCircle2,
+  ChevronRight,
+  Code2,
+  FileCode2,
+  Plug,
+  RefreshCw,
+  ShieldAlert,
+  Terminal,
+} from "lucide-react";
+import type {
+  ConsoleBindingApiStatus,
+  ConsoleBindingInfo,
+  ConsoleDatabaseBindingsResponse,
+} from "@/api/console-databases-api.ts";
 import { CopyButton } from "@/components/copy-button";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -15,38 +30,73 @@ interface BindingsPanelProps {
 
 const AMBER_BADGE = "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-200";
 const GRANT_LABELS: Record<string, string> = {
-  ready: "Ready", needs_grant: "Needs grant", needs_connect: "Needs connect", needs_setup: "Needs setup", needs_resource: "Needs resources",
+  ready: "Ready",
+  needs_grant: "Needs grant",
+  needs_connect: "Needs connect",
+  needs_setup: "Needs setup",
 };
 
 function GrantStateBadge({ state }: { state: ConsoleBindingApiStatus["grantState"] }) {
   const label = (state && GRANT_LABELS[state]) || "Configured";
   if (state === "ready") return <Badge variant="success">{label}</Badge>;
-  const isPending = state === "needs_grant" || state === "needs_connect" || state === "needs_setup" || state === "needs_resource";
-  return <Badge variant="outline" className={isPending ? AMBER_BADGE : undefined}>{label}</Badge>;
+  const isPending = state === "needs_grant" || state === "needs_connect" || state === "needs_setup";
+  return (
+    <Badge variant="outline" className={isPending ? AMBER_BADGE : undefined}>
+      {label}
+    </Badge>
+  );
 }
 
 function TypeHealthBadge({ binding }: { binding: ConsoleBindingInfo }) {
-  if (binding.inspectError) return <Badge variant="destructive"><ShieldAlert className="size-3" /> Compile error</Badge>;
-  if (!binding.types.trim()) return <Badge variant="outline" className={AMBER_BADGE}><AlertTriangle className="size-3" /> Types unavailable</Badge>;
-  if (binding.typeWarnings.length === 0) return <Badge variant="success"><CheckCircle2 className="size-3" /> Clean types</Badge>;
+  if (binding.inspectError) {
+    return (
+      <Badge variant="destructive">
+        <ShieldAlert className="size-3" /> Compile error
+      </Badge>
+    );
+  }
+  if (!binding.types.trim()) {
+    return (
+      <Badge variant="outline" className={AMBER_BADGE}>
+        <AlertTriangle className="size-3" /> Types unavailable
+      </Badge>
+    );
+  }
+  if (binding.typeWarnings.length === 0) {
+    return (
+      <Badge variant="success">
+        <CheckCircle2 className="size-3" /> Clean types
+      </Badge>
+    );
+  }
   const n = binding.typeWarnings.length;
-  return <Badge variant="outline" className={AMBER_BADGE}><AlertTriangle className="size-3" /> {n} type {n === 1 ? "warning" : "warnings"}</Badge>;
+  return (
+    <Badge variant="outline" className={AMBER_BADGE}>
+      <AlertTriangle className="size-3" /> {n} type {n === 1 ? "warning" : "warnings"}
+    </Badge>
+  );
 }
 
 function TypeHealthIcon({ binding }: { binding: ConsoleBindingInfo }) {
-  if (binding.inspectError) return <ShieldAlert className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />;
-  if (!binding.types.trim() || binding.typeWarnings.length > 0) return <AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-300" />;
+  if (binding.inspectError) {
+    return <ShieldAlert className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />;
+  }
+  if (!binding.types.trim() || binding.typeWarnings.length > 0) {
+    return <AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-300" />;
+  }
   return <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />;
 }
 
-function BindingDetailCard({
-  binding,
-  linkedApis,
-}: {
-  binding: ConsoleBindingInfo;
-  linkedApis: ConsoleBindingApiStatus[];
-}) {
+function buildUsageSnippet(binding: ConsoleBindingInfo): string {
+  const method = binding.methods[0];
+  return method
+    ? `const { ${binding.name} } = await db.env();\nconst result = await ${binding.name}.${method}();`
+    : `const { ${binding.name} } = await db.env();`;
+}
+
+function BindingDetailCard({ binding }: { binding: ConsoleBindingInfo }) {
   const sourceLines = binding.source ? binding.source.split("\n").length : 0;
+  const usageSnippet = buildUsageSnippet(binding);
 
   return (
     <Card className="min-w-0">
@@ -54,11 +104,6 @@ function BindingDetailCard({
         <div className="flex flex-wrap items-center gap-2">
           <CardTitle className="font-mono text-base">env.{binding.name}</CardTitle>
           <TypeHealthBadge binding={binding} />
-          {linkedApis.map((api) => (
-            <Badge key={api.id} variant="secondary" className="gap-1">
-              <Plug className="size-3 text-primary" /> Gatekeeper · {api.name || api.id}
-            </Badge>
-          ))}
         </div>
         <CardDescription>{binding.description}</CardDescription>
       </CardHeader>
@@ -81,7 +126,9 @@ function BindingDetailCard({
             </div>
             <ul className="space-y-1 font-mono text-xs leading-relaxed">
               {binding.typeWarnings.map((warning, idx) => (
-                <li key={`${idx}-${warning}`} className="break-words">{warning}</li>
+                <li key={`${idx}-${warning}`} className="break-words">
+                  {warning}
+                </li>
               ))}
             </ul>
           </div>
@@ -94,7 +141,10 @@ function BindingDetailCard({
           {binding.methods.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {binding.methods.map((method) => (
-                <code key={method} className="rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground">
+                <code
+                  key={method}
+                  className="rounded-md border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground"
+                >
                   {method}()
                 </code>
               ))}
@@ -102,6 +152,21 @@ function BindingDetailCard({
           ) : (
             <p className="text-xs text-muted-foreground">No public class methods detected.</p>
           )}
+        </div>
+
+        <div className="min-w-0 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+              <Terminal className="size-3.5 text-primary" />
+              <span>Usage</span>
+            </div>
+            <CopyButton value={usageSnippet} label="Copy snippet" copiedLabel="Copied" />
+          </div>
+          <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-muted/40">
+            <pre className="overflow-auto p-3 font-mono text-xs leading-relaxed text-foreground">
+              <code>{usageSnippet}</code>
+            </pre>
+          </div>
         </div>
 
         <Separator />
@@ -113,7 +178,12 @@ function BindingDetailCard({
               <span>Extracted Declarations (.d.ts)</span>
               <span className="font-normal text-muted-foreground">oxc isolatedDeclarations</span>
             </div>
-            <CopyButton value={binding.types} label="Copy .d.ts" copiedLabel="Copied .d.ts" disabled={!binding.types} />
+            <CopyButton
+              value={binding.types}
+              label="Copy .d.ts"
+              copiedLabel="Copied .d.ts"
+              disabled={!binding.types}
+            />
           </div>
           <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-muted/40">
             <pre className="max-h-96 overflow-auto p-3.5 font-mono text-xs leading-relaxed text-foreground">
@@ -150,15 +220,7 @@ function BindingDetailCard({
   );
 }
 
-function InstalledApisCard({
-  apis,
-  bindingNames,
-  onSelectBinding,
-}: {
-  apis: ConsoleBindingApiStatus[];
-  bindingNames: Set<string>;
-  onSelectBinding: (name: string) => void;
-}) {
+function InstalledApisCard({ apis }: { apis: ConsoleBindingApiStatus[] }) {
   return (
     <Card>
       <CardHeader>
@@ -168,57 +230,37 @@ function InstalledApisCard({
         </CardTitle>
         <CardDescription>
           <code className="font-mono text-xs">flamingo:apis</code> entries available to pages and
-          stored bindings, including Gatekeeper links and resource grant status.
+          stored bindings.
         </CardDescription>
       </CardHeader>
       <CardContent>
         {apis.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No outside APIs installed in <code className="font-mono text-xs">flamingo:apis</code> yet.
+            No outside APIs installed in <code className="font-mono text-xs">flamingo:apis</code>{" "}
+            yet.
           </p>
         ) : (
           <div className="grid gap-3 md:grid-cols-2">
-            {apis.map((api) => {
-              const linked = api.gatekeeperBinding;
-              const canJump = Boolean(linked && bindingNames.has(linked));
-              return (
-                <div key={api.id} className="flex min-w-0 flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-sm font-medium text-foreground">{api.name || api.id}</span>
-                        <code className="font-mono text-[11px] text-muted-foreground">{api.id}</code>
-                      </div>
-                      <p className="truncate font-mono text-[11px] text-muted-foreground">
-                        {api.hosts.join(", ")}
-                        {api.connectionName ? ` · connection:${api.connectionName}` : ""}
-                      </p>
-                    </div>
-                    <GrantStateBadge state={api.grantState} />
-                  </div>
+            {apis.map((api) => (
+              <div
+                key={api.id}
+                className="flex min-w-0 items-start justify-between gap-2 rounded-lg border border-border/80 bg-muted/20 p-3"
+              >
+                <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {linked &&
-                      (canJump ? (
-                        <Button type="button" size="xs" variant="secondary" onClick={() => onSelectBinding(linked)}>
-                          <Blocks className="size-3" />
-                          <span className="font-mono">env.{linked}</span>
-                        </Button>
-                      ) : (
-                        <Badge variant="outline" className={AMBER_BADGE}>
-                          <Blocks className="size-3" />
-                          <span className="font-mono">env.{linked} (missing)</span>
-                        </Badge>
-                      ))}
-                    {(api.availableResourceTypes ?? []).map((kind) => (
-                      <Badge key={kind} variant="outline" className="font-mono text-[11px]">{kind}</Badge>
-                    ))}
-                    {api.resources && api.resources.length > 0 && (
-                      <Badge variant="secondary" className="text-[11px]">{api.resources.length} granted</Badge>
-                    )}
+                    <span className="truncate text-sm font-medium text-foreground">
+                      {api.name || api.id}
+                    </span>
+                    <code className="font-mono text-[11px] text-muted-foreground">{api.id}</code>
                   </div>
+                  <p className="truncate font-mono text-[11px] text-muted-foreground">
+                    {api.hosts.join(", ")}
+                    {api.connectionName ? ` · connection:${api.connectionName}` : ""}
+                  </p>
                 </div>
-              );
-            })}
+                <GrantStateBadge state={api.grantState} />
+              </div>
+            ))}
           </div>
         )}
       </CardContent>
@@ -245,22 +287,29 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
       else setLoading(true);
       setError(null);
       try {
-        const res = await fetch(`/api/console/databases/${encodeURIComponent(databaseId)}/bindings`, {
-          signal,
-          headers: { Accept: "application/json" },
-        });
+        const res = await fetch(
+          `/api/console/databases/${encodeURIComponent(databaseId)}/bindings`,
+          {
+            signal,
+            headers: { Accept: "application/json" },
+          },
+        );
         const body = (await res.json().catch(() => ({}))) as {
           error?: { message?: string };
         } & Partial<ConsoleDatabaseBindingsResponse>;
         if (signal.aborted) return;
-        if (!res.ok) throw new Error(body.error?.message ?? `Failed to load bindings (${res.status})`);
+        if (!res.ok) {
+          throw new Error(body.error?.message ?? `Failed to load bindings (${res.status})`);
+        }
         const next: ConsoleDatabaseBindingsResponse = {
           bindings: Array.isArray(body.bindings) ? body.bindings : [],
           apis: Array.isArray(body.apis) ? body.apis : [],
         };
         setData(next);
         setSelectedName((prev) =>
-          prev && next.bindings.some((b) => b.name === prev) ? prev : (next.bindings[0]?.name ?? null),
+          prev && next.bindings.some((b) => b.name === prev)
+            ? prev
+            : (next.bindings[0]?.name ?? null),
         );
       } catch (err) {
         if (!signal.aborted) setError(err instanceof Error ? err.message : String(err));
@@ -289,7 +338,6 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
 
   const bindings = data?.bindings ?? [];
   const apis = data?.apis ?? [];
-  const bindingNames = new Set(bindings.map((b) => b.name));
   const selectedBinding = bindings.find((b) => b.name === selectedName) ?? bindings[0] ?? null;
 
   return (
@@ -307,12 +355,18 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
               )}
             </CardTitle>
             <CardDescription>
-              Inspect <code className="font-mono text-xs">flamingo:bindings</code> modules, extracted{" "}
-              <code className="font-mono text-xs">oxc</code> TypeScript declarations, public methods,
-              and linked <code className="font-mono text-xs">flamingo:apis</code>.
+              Inspect <code className="font-mono text-xs">flamingo:bindings</code> modules,
+              extracted <code className="font-mono text-xs">oxc</code> TypeScript declarations, and
+              public methods.
             </CardDescription>
           </div>
-          <Button type="button" size="sm" variant="outline" disabled={loading || refreshing} onClick={() => void load({ isRefresh: true })}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={loading || refreshing}
+            onClick={() => void load({ isRefresh: true })}
+          >
             <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
             <span>Refresh</span>
           </Button>
@@ -325,7 +379,12 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
             <p className="font-medium">Could not load stored bindings</p>
             <p className="text-xs opacity-90">{error}</p>
           </div>
-          <Button type="button" size="xs" variant="outline" onClick={() => void load({ isRefresh: true })}>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => void load({ isRefresh: true })}
+          >
             Retry
           </Button>
         </Alert>
@@ -333,8 +392,22 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
 
       {loading ? (
         <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]" aria-busy="true">
-          <Card><CardContent className="space-y-2">{[0, 1, 2].map((i) => <div key={i} className="h-12 animate-pulse rounded-lg border border-border/70 bg-muted/60" />)}</CardContent></Card>
-          <Card><CardContent className="space-y-3"><div className="h-6 w-48 animate-pulse rounded-md bg-muted/60" /><div className="h-44 animate-pulse rounded-lg border border-border/70 bg-muted/50" /></CardContent></Card>
+          <Card>
+            <CardContent className="space-y-2">
+              {[0, 1, 2].map((i) => (
+                <div
+                  key={i}
+                  className="h-12 animate-pulse rounded-lg border border-border/70 bg-muted/60"
+                />
+              ))}
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="space-y-3">
+              <div className="h-6 w-48 animate-pulse rounded-md bg-muted/60" />
+              <div className="h-44 animate-pulse rounded-lg border border-border/70 bg-muted/50" />
+            </CardContent>
+          </Card>
         </div>
       ) : bindings.length === 0 ? (
         <Card>
@@ -344,12 +417,18 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
               <span>No stored bindings installed yet</span>
             </div>
             <p className="max-w-2xl text-sm text-muted-foreground">
-              Stored bindings live in <code className="font-mono text-xs">flamingo:bindings</code> and run as trusted TypeScript classes exposed on{" "}
-              <code className="font-mono text-xs">env.&lt;NAME&gt;</code> for agents (<code className="font-mono text-xs">code_execute</code>) and pages (<code className="font-mono text-xs">db.env()</code>). Sync local{" "}
-              <code className="font-mono text-xs">bindings/*.ts</code> files with the Flamingo CLI or install one via <code className="font-mono text-xs">bindings_manage</code>.
+              Stored bindings live in <code className="font-mono text-xs">flamingo:bindings</code>{" "}
+              and run as trusted TypeScript classes exposed on{" "}
+              <code className="font-mono text-xs">env.&lt;NAME&gt;</code> for agents (
+              <code className="font-mono text-xs">code_execute</code>) and pages (
+              <code className="font-mono text-xs">db.env()</code>). Sync local{" "}
+              <code className="font-mono text-xs">bindings/*.ts</code> files with the Flamingo CLI
+              or install one via <code className="font-mono text-xs">bindings_manage</code>.
             </p>
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2">
-              <code className="font-mono text-xs text-foreground">npx @semistrict/flamingo push</code>
+              <code className="font-mono text-xs text-foreground">
+                npx @semistrict/flamingo push
+              </code>
               <CopyButton value="npx @semistrict/flamingo push" label="Copy" />
             </div>
           </CardContent>
@@ -368,41 +447,35 @@ export function BindingsPanel({ databaseId }: BindingsPanelProps) {
               aria-label="Stored bindings"
               className="flex h-auto w-full flex-col items-stretch gap-1 border-0 bg-transparent p-0"
             >
-              {bindings.map((binding) => {
-                const linkedCount = apis.filter((api) => api.gatekeeperBinding === binding.name).length;
-                return (
-                  <TabsTrigger
-                    key={binding.name}
-                    value={binding.name}
-                    className="flex w-full min-w-0 flex-col items-stretch gap-1 rounded-lg border border-transparent bg-transparent px-3 py-2.5 text-left font-normal whitespace-normal text-foreground hover:border-border/80 hover:bg-muted/50 data-[active]:border-primary/45 data-[active]:bg-primary/10 data-[active]:text-foreground dark:data-[active]:text-foreground"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <code className="truncate font-mono text-xs font-semibold">env.{binding.name}</code>
-                      <TypeHealthIcon binding={binding} />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <span>{binding.methods.length} {binding.methods.length === 1 ? "method" : "methods"}</span>
-                      {linkedCount > 0 && <span>· {linkedCount} {linkedCount === 1 ? "API" : "APIs"}</span>}
-                    </div>
-                  </TabsTrigger>
-                );
-              })}
+              {bindings.map((binding) => (
+                <TabsTrigger
+                  key={binding.name}
+                  value={binding.name}
+                  className="flex w-full min-w-0 flex-col items-stretch gap-1 rounded-lg border border-transparent bg-transparent px-3 py-2.5 text-left font-normal whitespace-normal text-foreground hover:border-border/80 hover:bg-muted/50 data-[active]:border-primary/45 data-[active]:bg-primary/10 data-[active]:text-foreground dark:data-[active]:text-foreground"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <code className="truncate font-mono text-xs font-semibold">
+                      env.{binding.name}
+                    </code>
+                    <TypeHealthIcon binding={binding} />
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {binding.methods.length}{" "}
+                    {binding.methods.length === 1 ? "method" : "methods"}
+                  </div>
+                </TabsTrigger>
+              ))}
             </TabsList>
           </Card>
           {bindings.map((binding) => (
             <TabsContent key={binding.name} value={binding.name} className="min-w-0">
-              <BindingDetailCard
-                binding={binding}
-                linkedApis={apis.filter((api) => api.gatekeeperBinding === binding.name)}
-              />
+              <BindingDetailCard binding={binding} />
             </TabsContent>
           ))}
         </Tabs>
       )}
 
-      {!loading && data && (
-        <InstalledApisCard apis={apis} bindingNames={bindingNames} onSelectBinding={(name) => setSelectedName(name)} />
-      )}
+      {!loading && data && apis.length > 0 && <InstalledApisCard apis={apis} />}
     </div>
   );
 }
