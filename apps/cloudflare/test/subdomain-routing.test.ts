@@ -991,7 +991,7 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
       const [orgAuditRes, dbAuditRes] = await Promise.all([
         fetch(
           `https://flamingo.test/api/console/audit-log?action=database.slug&resourceId=${encodeURIComponent(db.id)}`,
-          { headers: { Cookie: ownerCookie } },
+          { headers: { Cookie: adminCookie } },
         ),
         fetch(
           `https://flamingo.test/api/console/databases/${encodeURIComponent(db.id)}/audit-log?action=database.slug`,
