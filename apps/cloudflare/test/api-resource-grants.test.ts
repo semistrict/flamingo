@@ -11,6 +11,7 @@ import {
 } from "@flamingo/protocol";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { env } from "./env.ts";
+import { decodeXmlEntities } from "../src/sites/api-resources.ts";
 
 const ALLOW_INVOKE_RULES = `
 match /{document=**} {
@@ -1648,8 +1649,8 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
         pluralLabel: "R2 Buckets",
         enforced: true,
         items: [
-          { id: "prod-assets", label: "prod-assets" },
-          { id: "staging-assets", label: "staging-assets" },
+          { id: `${autoAccountId}/prod-assets`, label: "prod-assets", subtitle: "Auto Default Account" },
+          { id: `${autoAccountId}/staging-assets`, label: "staging-assets", subtitle: "Auto Default Account" },
         ],
       });
       expect(cfRequests).toEqual([
@@ -1690,8 +1691,8 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
       expect(workerDiscRes.status).toBe(200);
       const workerDisc = await workerDiscRes.json<ApiResourcesDiscoveryResponse>();
       expect(workerDisc.items).toEqual([
-        { id: "edge-router", label: "edge-router" },
-        { id: "cron-worker", label: "cron-worker" },
+        { id: `${grantedAccountId}/edge-router`, label: "edge-router", subtitle: "Prod Account" },
+        { id: `${grantedAccountId}/cron-worker`, label: "cron-worker", subtitle: "Prod Account" },
       ]);
 
       expect(cfRequests).toEqual([
@@ -1767,6 +1768,216 @@ describe("API sub-account resource grants, discovery, and in-place shell approva
       expect(blockedOtherAccount.status).toBe(403);
       expect(await blockedOtherAccount.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
       expect(cfRequests).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("merges multi-account Cloudflare workers and R2 buckets with <accountId>/<name> IDs and enforces account-scoped proxy checks (H1, H2, M3)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("cf-multi-admin", "org_cf_multi_m3", ["admin"]);
+      const { db, api } = await admin.createDatabase("Multi-Account CF");
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "cf-multi",
+            kind: "bearer",
+            preset: "cloudflare",
+            host: "api.cloudflare.com",
+            secret: "cfat_multi_token",
+          })
+        ).status,
+      ).toBe(303);
+
+      const cfSpec = expandPresetBundles("cloudflare", ["workers-read", "r2-read"], {
+        connectionName: "cf-multi",
+        kind: "bearer",
+      });
+      await db.createRecord(admin.auth, "flamingo:apis", { ...cfSpec, name: "Cloudflare" }, { id: "cf-multi" });
+
+      expect(
+        (
+          await SELF.fetch(`${api}/cf-multi/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ automation: true }),
+          })
+        ).status,
+      ).toBe(200);
+
+      const acctA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const acctB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+      const upstreamHits: string[] = [];
+      const fallback = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const target = new URL(req.url);
+        if (target.hostname === "api.cloudflare.com") {
+          if (target.pathname === "/client/v4/accounts" && target.search === "?per_page=50") {
+            return Response.json({
+              success: true,
+              result: [
+                { id: acctA, name: "Prod Account" },
+                { id: acctB, name: "Staging Account" },
+              ],
+            });
+          }
+          if (target.pathname === `/client/v4/accounts/${acctA}/workers/scripts`) {
+            return Response.json({ success: true, result: [{ id: "api" }, { id: "edge" }] });
+          }
+          if (target.pathname === `/client/v4/accounts/${acctB}/workers/scripts`) {
+            return Response.json({ success: true, result: [{ id: "api" }, { id: "preview" }] });
+          }
+          if (target.pathname === `/client/v4/accounts/${acctA}/r2/buckets`) {
+            return Response.json({ success: true, result: { buckets: [{ name: "logs" }] } });
+          }
+          if (target.pathname === `/client/v4/accounts/${acctB}/r2/buckets`) {
+            return Response.json({ success: true, result: { buckets: [{ name: "logs" }, { name: "staging-logs" }] } });
+          }
+          upstreamHits.push(target.pathname);
+          return Response.json({ success: true, result: {} });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      // 1. M3: Auto-discover across both accounts merges workers & R2 buckets with <accountId>/<name> IDs
+      const workerDisc = await (
+        await SELF.fetch(`${api}/cf-multi/resources?kind=worker`, { headers: admin.headers })
+      ).json<ApiResourcesDiscoveryResponse>();
+      expect(workerDisc.items).toEqual([
+        { id: `${acctA}/api`, label: "api", subtitle: "Prod Account" },
+        { id: `${acctA}/edge`, label: "edge", subtitle: "Prod Account" },
+        { id: `${acctB}/api`, label: "api", subtitle: "Staging Account" },
+        { id: `${acctB}/preview`, label: "preview", subtitle: "Staging Account" },
+      ]);
+
+      const r2Disc = await (
+        await SELF.fetch(`${api}/cf-multi/resources?kind=r2_bucket`, { headers: admin.headers })
+      ).json<ApiResourcesDiscoveryResponse>();
+      expect(r2Disc.items).toEqual([
+        { id: `${acctA}/logs`, label: "logs", subtitle: "Prod Account" },
+        { id: `${acctB}/logs`, label: "logs", subtitle: "Staging Account" },
+        { id: `${acctB}/staging-logs`, label: "staging-logs", subtitle: "Staging Account" },
+      ]);
+
+      // 2. Grant account-scoped worker <acctA>/api and r2_bucket <acctA>/logs
+      expect(
+        (
+          await SELF.fetch(`${api}/cf-multi/resources`, {
+            method: "PUT",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "worker",
+              resources: [{ kind: "worker", id: `${acctA}/api`, label: "api", subtitle: "Prod Account" }],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await SELF.fetch(`${api}/cf-multi/resources`, {
+            method: "PUT",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "r2_bucket",
+              resources: [{ kind: "r2_bucket", id: `${acctA}/logs`, label: "logs", subtitle: "Prod Account" }],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      // H1: scripts, services, and workers endpoints for <acctA>/api succeed
+      for (const okPath of [
+        `/client/v4/accounts/${acctA}/workers/scripts/api`,
+        `/client/v4/accounts/${acctA}/workers/services/api/environments/production`,
+        `/client/v4/accounts/${acctA}/workers/workers/api`,
+        `/client/v4/accounts/${acctA}/r2/buckets/logs`,
+      ]) {
+        const res = await SELF.fetch(`${api}/proxy/api.cloudflare.com${okPath}`, { headers: admin.headers });
+        expect(res.status, `expected ${okPath} to succeed`).toBe(200);
+      }
+      expect(upstreamHits).toEqual([
+        `/client/v4/accounts/${acctA}/workers/scripts/api`,
+        `/client/v4/accounts/${acctA}/workers/services/api/environments/production`,
+        `/client/v4/accounts/${acctA}/workers/workers/api`,
+        `/client/v4/accounts/${acctA}/r2/buckets/logs`,
+      ]);
+      upstreamHits.length = 0;
+
+      // H1 & H2: other workers on services/workers AND same names on acctB are denied with 403 FORBIDDEN_SCOPE
+      for (const blockedPath of [
+        `/client/v4/accounts/${acctA}/workers/services/other/environments/production`,
+        `/client/v4/accounts/${acctA}/workers/workers/other`,
+        `/client/v4/accounts/${acctB}/workers/scripts/api`,
+        `/client/v4/accounts/${acctB}/r2/buckets/logs`,
+      ]) {
+        const res = await SELF.fetch(`${api}/proxy/api.cloudflare.com${blockedPath}`, { headers: admin.headers });
+        expect(res.status, `expected ${blockedPath} to be blocked`).toBe(403);
+        expect(await res.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+      }
+      expect(upstreamHits).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("decodes XML entities in single pass without double-decoding &amp;lt; and does not fall back to curated providers for custom OAuth registrations (L1 & L3)", async () => {
+    // L1: &amp;lt; decodes to &lt; rather than <, and numeric entities decode safely
+    expect(decodeXmlEntities("&amp;lt;")).toBe("&lt;");
+    expect(decodeXmlEntities("&amp;gt;&amp;quot;&amp;apos;&amp;amp;")).toBe("&gt;&quot;&apos;&amp;");
+    expect(decodeXmlEntities("&#38;lt;")).toBe("&lt;");
+    expect(decodeXmlEntities("&lt;tag&gt; &quot;a&quot; &apos;b&apos; &amp; &#65; &#x42;")).toBe(
+      "<tag> \"a\" 'b' & A B",
+    );
+
+    // L3: Custom OAuth registration targeting a curated host must not fall back to curated provider
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("custom-oauth-admin", "org_custom_oauth_l3", ["admin"]);
+      const { db, api } = await admin.createDatabase("Custom OAuth DB");
+
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "custom-gh",
+            kind: "oauth2",
+            preset: "custom",
+            host: "api.github.com",
+            authorizeUrl: "https://api.github.com/oauth/authorize",
+            tokenUrl: "https://api.github.com/oauth/token",
+            clientId: "custom-cid",
+            secret: "custom-csec",
+          })
+        ).status,
+      ).toBe(303);
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          hosts: ["api.github.com"],
+          paths: ["/repos/*/*"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "custom-gh", scopes: ["read"], tools: [] },
+        },
+        { id: "custom-gh" },
+      );
+
+      const access = await (
+        await SELF.fetch(`${api}/custom-gh/access`, { headers: admin.headers })
+      ).json<ApiAccessContext>();
+      expect(access.provider).toBeNull();
+      expect(access.availableResourceTypes).toEqual([]);
+
+      const discRes = await SELF.fetch(`${api}/custom-gh/resources?kind=repo`, { headers: admin.headers });
+      expect(discRes.status).toBe(400);
+      expect(await discRes.json()).toMatchObject({ error: { code: "INVALID_QUERY" } });
     } finally {
       restore();
     }

@@ -268,11 +268,15 @@ describe("sub-account resource grants", () => {
         enforced: true,
         appliesTo: {
           hosts: ["api.cloudflare.com"],
-          pathPattern: "^/client/v4/accounts/[^/]+/workers/scripts/",
+          pathPattern: "^/client/v4/accounts/[^/]+/workers/(scripts|services|workers)/",
         },
         pathTemplates: [
-          "/client/v4/accounts/*/workers/scripts/{id}",
-          "/client/v4/accounts/*/workers/scripts/{id}/*",
+          "/client/v4/accounts/{parent}/workers/scripts/{leaf}",
+          "/client/v4/accounts/{parent}/workers/scripts/{leaf}/*",
+          "/client/v4/accounts/{parent}/workers/services/{leaf}",
+          "/client/v4/accounts/{parent}/workers/services/{leaf}/*",
+          "/client/v4/accounts/{parent}/workers/workers/{leaf}",
+          "/client/v4/accounts/{parent}/workers/workers/{leaf}/*",
         ],
         discovery: {
           method: "GET",
@@ -281,6 +285,7 @@ describe("sub-account resource grants", () => {
           idField: "id",
           labelField: "id",
           parentKind: "account",
+          scopeIdToParent: true,
         },
       });
       expect(findProviderResourceType("cloudflare", "d1")).toMatchObject({
@@ -316,8 +321,8 @@ describe("sub-account resource grants", () => {
           pathPattern: "^/client/v4/accounts/[^/]+/r2/buckets/",
         },
         pathTemplates: [
-          "/client/v4/accounts/*/r2/buckets/{id}",
-          "/client/v4/accounts/*/r2/buckets/{id}/*",
+          "/client/v4/accounts/{parent}/r2/buckets/{leaf}",
+          "/client/v4/accounts/{parent}/r2/buckets/{leaf}/*",
         ],
         discovery: {
           method: "GET",
@@ -326,6 +331,7 @@ describe("sub-account resource grants", () => {
           idField: "name",
           labelField: "name",
           parentKind: "account",
+          scopeIdToParent: true,
         },
       });
       expect(findProviderResourceType("linear", "team")).toMatchObject({
@@ -344,7 +350,8 @@ describe("sub-account resource grants", () => {
           subtitleField: "key",
         },
       });
-      expect(findProviderResourceType("notion", "database")).toMatchObject({
+      const notionDb = findProviderResourceType("notion", "database");
+      expect(notionDb).toMatchObject({
         kind: "database",
         label: "Notion Database",
         pluralLabel: "Notion Databases",
@@ -363,6 +370,8 @@ describe("sub-account resource grants", () => {
           subtitleField: "url",
         },
       });
+      expect(notionDb?.description).toContain("/v1/databases/*");
+      expect(notionDb?.description).toContain("connection scopes");
 
       const awsRegion = findProviderResourceType("aws", "region");
       expect(awsRegion?.enforced).toBe(true);
@@ -473,10 +482,10 @@ describe("sub-account resource grants", () => {
       expect(
         validateGrantedResource("cloudflare", {
           kind: "worker",
-          id: "api_gateway-v2",
+          id: "0123456789abcdef0123456789abcdef/api_gateway-v2",
           label: "api_gateway-v2",
         }).id,
-      ).toBe("api_gateway-v2");
+      ).toBe("0123456789abcdef0123456789abcdef/api_gateway-v2");
 
       expect(
         validateGrantedResource("cloudflare", {
@@ -489,10 +498,10 @@ describe("sub-account resource grants", () => {
       expect(
         validateGrantedResource("cloudflare", {
           kind: "r2_bucket",
-          id: "prod-assets-01",
+          id: "0123456789abcdef0123456789abcdef/prod-assets-01",
           label: "prod-assets-01",
         }).id,
-      ).toBe("prod-assets-01");
+      ).toBe("0123456789abcdef0123456789abcdef/prod-assets-01");
 
       expect(
         validateGrantedResource("linear", {
@@ -558,18 +567,22 @@ describe("sub-account resource grants", () => {
         // Slack invalid channel ID
         ["slack", { kind: "channel", id: "X123456789", label: "bad" }],
         ["slack", { kind: "channel", id: "C123", label: "bad" }],
-        // Cloudflare worker, d1, r2_bucket invalid IDs
-        ["cloudflare", { kind: "worker", id: "UpperCase", label: "bad" }],
-        ["cloudflare", { kind: "worker", id: "-leading-dash", label: "bad" }],
-        ["cloudflare", { kind: "worker", id: "worker/extra", label: "bad" }],
-        ["cloudflare", { kind: "worker", id: "a".repeat(64), label: "bad" }],
+        // Cloudflare worker, d1, r2_bucket invalid IDs (worker and r2_bucket require <32-hex-account>/<name>)
+        ["cloudflare", { kind: "worker", id: "api-worker", label: "bad" }],
+        ["cloudflare", { kind: "worker", id: "short/api-worker", label: "bad" }],
+        ["cloudflare", { kind: "worker", id: "0123456789abcdef0123456789abcdef/UpperCase", label: "bad" }],
+        ["cloudflare", { kind: "worker", id: "0123456789abcdef0123456789abcdef/-leading-dash", label: "bad" }],
+        ["cloudflare", { kind: "worker", id: "0123456789abcdef0123456789abcdef/worker/extra", label: "bad" }],
+        ["cloudflare", { kind: "worker", id: `0123456789abcdef0123456789abcdef/${"a".repeat(64)}`, label: "bad" }],
         ["cloudflare", { kind: "d1", id: "not-a-uuid", label: "bad" }],
         ["cloudflare", { kind: "d1", id: "11111111-2222-3333-4444-555555555555/..", label: "bad" }],
-        ["cloudflare", { kind: "r2_bucket", id: "ab", label: "bad" }],
-        ["cloudflare", { kind: "r2_bucket", id: "Upper-Bucket", label: "bad" }],
-        ["cloudflare", { kind: "r2_bucket", id: "bucket.with.dots", label: "bad" }],
-        ["cloudflare", { kind: "r2_bucket", id: "-bad-bucket", label: "bad" }],
-        ["cloudflare", { kind: "r2_bucket", id: "bad-bucket-", label: "bad" }],
+        ["cloudflare", { kind: "r2_bucket", id: "prod-assets", label: "bad" }],
+        ["cloudflare", { kind: "r2_bucket", id: "short/prod-assets", label: "bad" }],
+        ["cloudflare", { kind: "r2_bucket", id: "0123456789abcdef0123456789abcdef/ab", label: "bad" }],
+        ["cloudflare", { kind: "r2_bucket", id: "0123456789abcdef0123456789abcdef/Upper-Bucket", label: "bad" }],
+        ["cloudflare", { kind: "r2_bucket", id: "0123456789abcdef0123456789abcdef/bucket.with.dots", label: "bad" }],
+        ["cloudflare", { kind: "r2_bucket", id: "0123456789abcdef0123456789abcdef/-bad-bucket", label: "bad" }],
+        ["cloudflare", { kind: "r2_bucket", id: "0123456789abcdef0123456789abcdef/bad-bucket-", label: "bad" }],
         // Linear team invalid IDs
         ["linear", { kind: "team", id: "ENG", label: "bad" }],
         ["linear", { kind: "team", id: "gggggggg-bbbb-cccc-dddd-eeeeeeeeeeee", label: "bad" }],
@@ -977,19 +990,23 @@ describe("sub-account resource grants", () => {
       }
     });
 
-    it("enforces Cloudflare worker, d1, and r2_bucket boundaries with single-segment wildcard safety and account intersection", () => {
+    it("enforces account-scoped Cloudflare worker (scripts/services/workers), d1, and r2_bucket boundaries (H1 & H2)", () => {
       const accA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
       const accB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
       const zone1 = "11111111111111111111111111111111";
       const db1 = "11111111-2222-3333-4444-555555555555";
       const db2 = "99999999-8888-7777-6666-555555555555";
 
-      // 1. Worker grant constrains only /workers/scripts/* paths
-      const workerOnly: GrantedResource[] = [{ kind: "worker", id: "api-worker", label: "api-worker" }];
+      // 1. Worker grant constrains /workers/{scripts,services,workers}/* paths AND binds to the granted account (H1 & H2)
+      const workerOnly: GrantedResource[] = [{ kind: "worker", id: `${accA}/api`, label: "api" }];
       for (const allowed of [
-        `/client/v4/accounts/${accA}/workers/scripts/api-worker`,
-        `/client/v4/accounts/${accA}/workers/scripts/api-worker/settings`,
-        `/client/v4/accounts/${accA}/workers/scripts/api-worker/deployments`,
+        `/client/v4/accounts/${accA}/workers/scripts/api`,
+        `/client/v4/accounts/${accA}/workers/scripts/api/settings`,
+        `/client/v4/accounts/${accA}/workers/scripts/api/deployments`,
+        `/client/v4/accounts/${accA}/workers/services/api`,
+        `/client/v4/accounts/${accA}/workers/services/api/environments/production`,
+        `/client/v4/accounts/${accA}/workers/workers/api`,
+        `/client/v4/accounts/${accA}/workers/workers/api/versions`,
         // Unrelated Cloudflare sub-APIs remain unaffected
         `/client/v4/accounts/${accA}/workers/subdomain`,
         `/client/v4/accounts/${accA}/d1/database/${db1}/query`,
@@ -1007,15 +1024,29 @@ describe("sub-account resource grants", () => {
         ).toEqual({ ok: true });
       }
       for (const blocked of [
-        `/client/v4/accounts/${accA}/workers/scripts/other-worker`,
-        `/client/v4/accounts/${accA}/workers/scripts/other-worker/settings`,
-        `/client/v4/accounts/${accA}/workers/scripts/api-worker-2`,
+        // H1: other workers across scripts, services, and workers endpoints
+        `/client/v4/accounts/${accA}/workers/scripts/other`,
+        `/client/v4/accounts/${accA}/workers/scripts/other/settings`,
+        `/client/v4/accounts/${accA}/workers/scripts/api-2`,
+        `/client/v4/accounts/${accA}/workers/services/other`,
+        `/client/v4/accounts/${accA}/workers/services/other/environments/production`,
+        `/client/v4/accounts/${accA}/workers/workers/other`,
+        `/client/v4/accounts/${accA}/workers/workers/other/versions`,
+        // H2: same worker name on a DIFFERENT account MUST be denied
+        `/client/v4/accounts/${accB}/workers/scripts/api`,
+        `/client/v4/accounts/${accB}/workers/scripts/api/settings`,
+        `/client/v4/accounts/${accB}/workers/services/api`,
+        `/client/v4/accounts/${accB}/workers/services/api/environments/production`,
+        `/client/v4/accounts/${accB}/workers/workers/api`,
+        // Collection root listing and traversal/smuggling
         `/client/v4/accounts/${accA}/workers/scripts/`,
-        `/client/v4/accounts/${accA}/workers/scripts/api-worker/../other-worker`,
-        `/client/v4/accounts/${accA}/workers/scripts/api-worker/%2e%2e/other-worker`,
-        `/client/v4/accounts/${accA}%2f${accB}/workers/scripts/api-worker`,
-        `/client/v4/accounts/../workers/scripts/api-worker`,
-        `/client/v4/accounts//workers/scripts/api-worker`,
+        `/client/v4/accounts/${accA}/workers/services/`,
+        `/client/v4/accounts/${accA}/workers/workers/`,
+        `/client/v4/accounts/${accA}/workers/scripts/api/../other`,
+        `/client/v4/accounts/${accA}/workers/scripts/api/%2e%2e/other`,
+        `/client/v4/accounts/${accA}%2f${accB}/workers/scripts/api`,
+        `/client/v4/accounts/../workers/scripts/api`,
+        `/client/v4/accounts//workers/scripts/api`,
       ]) {
         expect(
           checkGrantedResourceAccess({
@@ -1028,7 +1059,17 @@ describe("sub-account resource grants", () => {
         ).toBe(false);
       }
 
-      // 2. D1 grant constrains only /d1/database/* paths
+      // Unscoped worker ID (missing parent/) fails closed
+      expect(
+        checkGrantedResourceAccess({
+          providerId: "cloudflare",
+          resources: [{ kind: "worker", id: "api", label: "api" }],
+          host: "api.cloudflare.com",
+          pathname: `/client/v4/accounts/${accA}/workers/scripts/api`,
+        }).ok,
+      ).toBe(false);
+
+      // 2. D1 grant constrains only /d1/database/* paths (UUIDs are globally unique)
       const d1Only: GrantedResource[] = [{ kind: "d1", id: db1, label: "analytics" }];
       for (const allowed of [
         `/client/v4/accounts/${accA}/d1/database/${db1}`,
@@ -1069,11 +1110,11 @@ describe("sub-account resource grants", () => {
         ).toBe(false);
       }
 
-      // 3. R2 bucket grant constrains only /r2/buckets/* paths
-      const r2Only: GrantedResource[] = [{ kind: "r2_bucket", id: "prod-assets", label: "prod-assets" }];
+      // 3. R2 bucket grant constrains /r2/buckets/* paths AND binds to the granted account (H2)
+      const r2Only: GrantedResource[] = [{ kind: "r2_bucket", id: `${accA}/logs`, label: "logs" }];
       for (const allowed of [
-        `/client/v4/accounts/${accA}/r2/buckets/prod-assets`,
-        `/client/v4/accounts/${accA}/r2/buckets/prod-assets/usage`,
+        `/client/v4/accounts/${accA}/r2/buckets/logs`,
+        `/client/v4/accounts/${accA}/r2/buckets/logs/usage`,
         `/client/v4/accounts/${accA}/d1/database/${db1}/query`,
         `/client/v4/accounts/${accA}/workers/scripts/api-worker`,
       ]) {
@@ -1088,11 +1129,14 @@ describe("sub-account resource grants", () => {
         ).toEqual({ ok: true });
       }
       for (const blocked of [
+        // H2: same bucket name on a DIFFERENT account MUST be denied
+        `/client/v4/accounts/${accB}/r2/buckets/logs`,
+        `/client/v4/accounts/${accB}/r2/buckets/logs/usage`,
         `/client/v4/accounts/${accA}/r2/buckets/other-bucket`,
-        `/client/v4/accounts/${accA}/r2/buckets/prod-assets-backup/usage`,
+        `/client/v4/accounts/${accA}/r2/buckets/logs-backup/usage`,
         `/client/v4/accounts/${accA}/r2/buckets/`,
-        `/client/v4/accounts/${accA}/r2/buckets/prod-assets/../other-bucket`,
-        `/client/v4/accounts/${accA}%2f${accB}/r2/buckets/prod-assets`,
+        `/client/v4/accounts/${accA}/r2/buckets/logs/../other-bucket`,
+        `/client/v4/accounts/${accA}%2f${accB}/r2/buckets/logs`,
       ]) {
         expect(
           checkGrantedResourceAccess({
@@ -1104,6 +1148,16 @@ describe("sub-account resource grants", () => {
           `expected r2 path '${blocked}' to be blocked`,
         ).toBe(false);
       }
+
+      // Unscoped r2_bucket ID (missing parent/) fails closed
+      expect(
+        checkGrantedResourceAccess({
+          providerId: "cloudflare",
+          resources: [{ kind: "r2_bucket", id: "logs", label: "logs" }],
+          host: "api.cloudflare.com",
+          pathname: `/client/v4/accounts/${accA}/r2/buckets/logs`,
+        }).ok,
+      ).toBe(false);
 
       // 4. Combined account + d1 grant enforces BOTH constraints (intersection)
       const accountAndD1: GrantedResource[] = [

@@ -44,6 +44,8 @@ import { resolveSiteViewer, resolveViewerName } from "./viewer.ts";
 
 const SHARED_VIEW_HEADER = "X-Flamingo-Shared-View";
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
+const MAX_DISCOVERY_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_DISCOVERED_PARENTS = 5;
 
 interface InspectedPageApi {
   id: string;
@@ -96,13 +98,69 @@ async function readOptionalJsonBody(request: Request): Promise<unknown> {
   }
 }
 
-function decodeXmlEntities(value: string): string {
-  return value
-    .replaceAll("&amp;", "&")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", "\"")
-    .replaceAll("&apos;", "'");
+export function decodeXmlEntities(value: string): string {
+  return value.replace(/&(?:lt|gt|quot|apos|amp|#(?:x[0-9a-fA-F]+|[0-9]+));/g, (entity) => {
+    switch (entity) {
+      case "&lt;":
+        return "<";
+      case "&gt;":
+        return ">";
+      case "&quot;":
+        return "\"";
+      case "&apos;":
+        return "'";
+      case "&amp;":
+        return "&";
+      default: {
+        const isHex = entity[2] === "x" || entity[2] === "X";
+        const codePoint = Number.parseInt(entity.slice(isHex ? 3 : 2, -1), isHex ? 16 : 10);
+        if (
+          !Number.isInteger(codePoint) ||
+          codePoint <= 0 ||
+          codePoint > 0x10ffff ||
+          (codePoint >= 0xd800 && codePoint <= 0xdfff)
+        ) {
+          return entity;
+        }
+        return String.fromCodePoint(codePoint);
+      }
+    }
+  });
+}
+
+async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string | null> {
+  const contentLength = response.headers.get("content-length");
+  if (contentLength) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+  }
+  if (!response.body) {
+    const text = await response.text();
+    return new TextEncoder().encode(text).byteLength > maxBytes ? null : text;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+    return chunks.join("");
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 function readXmlTag(block: string, tagName: string): string | undefined {
@@ -192,60 +250,14 @@ interface DiscoveryContext {
   } | null;
 }
 
-async function discoverResources(
+async function fetchDiscoveryUrl(
   ctx: DiscoveryContext,
   resourceType: ProviderResourceType,
-  depth = 0,
+  resolvedUrl: string,
+  awsRegion: string,
 ): Promise<DiscoveryResult> {
   const { discovery } = resourceType;
   const pluralLower = resourceType.pluralLabel.toLowerCase();
-  if (discovery.staticOptions) {
-    return { ok: true, items: mapStaticOptions(discovery.staticOptions) };
-  }
-
-  let resolvedUrl = discovery.url;
-  let awsRegion = ctx.awsRegion;
-  if (resolvedUrl.includes("{region}")) {
-    const candidate = ctx.effectiveResources.find((r) => r.kind === "region")?.id ?? awsRegion;
-    if (!isValidAwsRegion(candidate)) {
-      return { ok: false, error: `Select a valid region before browsing ${pluralLower}.` };
-    }
-    awsRegion = candidate;
-    resolvedUrl = resolvedUrl.replaceAll("{region}", awsRegion);
-  }
-
-  if (resolvedUrl.includes("{parent}")) {
-    const parentType = discovery.parentKind
-      ? findProviderResourceType(ctx.provider.id, discovery.parentKind)
-      : null;
-    if (!parentType) {
-      return { ok: false, error: `Cannot resolve parent resource for ${ctx.provider.name} ${pluralLower}.` };
-    }
-    let parentId = ctx.effectiveResources.find((r) => r.kind === parentType.kind)?.id;
-    if (!parentId) {
-      if (depth >= 1) {
-        return { ok: false, error: `Select a ${parentType.label} first to browse ${pluralLower}.` };
-      }
-      const parentResult = await discoverResources(ctx, parentType, depth + 1);
-      if (!parentResult.ok) return parentResult;
-      parentId = parentResult.items[0]?.id;
-      if (!parentId) {
-        return {
-          ok: false,
-          error: `No ${ctx.provider.name} ${parentType.label.toLowerCase()} was found for this connection. Select a ${parentType.label} first.`,
-        };
-      }
-    }
-    try {
-      validateGrantedResource(ctx.provider.id, { kind: parentType.kind, id: parentId, label: parentId });
-    } catch {
-      return {
-        ok: false,
-        error: `Invalid ${ctx.provider.name} ${parentType.label.toLowerCase()} ID. Select a valid ${parentType.label} first.`,
-      };
-    }
-    resolvedUrl = resolvedUrl.replaceAll("{parent}", encodeURIComponent(parentId));
-  }
 
   const targetUrl = new URL(resolvedUrl);
   let outgoingHeaders = new Headers();
@@ -304,11 +316,19 @@ async function discoverResources(
     return { ok: false, error: `Could not load ${pluralLower} from ${ctx.provider.name} (HTTP ${response.status}).` };
   }
 
+  const rawBody = await readBoundedResponseText(response, MAX_DISCOVERY_RESPONSE_BYTES);
+  if (rawBody === null) {
+    return {
+      ok: false,
+      error: `${ctx.provider.name} returned a response that was too large while listing ${pluralLower}.`,
+    };
+  }
+
   if (discovery.format === "xml") {
     return {
       ok: true,
       items: parseXmlItems(
-        await response.text(),
+        rawBody,
         discovery.xmlItemTag ?? "",
         discovery.idField,
         discovery.labelField,
@@ -319,7 +339,7 @@ async function discoverResources(
 
   let payload: unknown;
   try {
-    payload = await response.json();
+    payload = JSON.parse(rawBody);
   } catch {
     return { ok: false, error: `${ctx.provider.name} returned an unexpected response while listing ${pluralLower}.` };
   }
@@ -339,6 +359,122 @@ async function discoverResources(
   }
 
   return { ok: true, items: extractJsonResources(payload, discovery) };
+}
+
+async function discoverResources(
+  ctx: DiscoveryContext,
+  resourceType: ProviderResourceType,
+  depth = 0,
+): Promise<DiscoveryResult> {
+  const { discovery } = resourceType;
+  const pluralLower = resourceType.pluralLabel.toLowerCase();
+  if (discovery.staticOptions) {
+    return { ok: true, items: mapStaticOptions(discovery.staticOptions) };
+  }
+
+  let resolvedUrl = discovery.url;
+  let awsRegion = ctx.awsRegion;
+  if (resolvedUrl.includes("{region}")) {
+    const candidate = ctx.effectiveResources.find((r) => r.kind === "region")?.id ?? awsRegion;
+    if (!isValidAwsRegion(candidate)) {
+      return { ok: false, error: `Select a valid region before browsing ${pluralLower}.` };
+    }
+    awsRegion = candidate;
+    resolvedUrl = resolvedUrl.replaceAll("{region}", awsRegion);
+  }
+
+  if (resolvedUrl.includes("{parent}")) {
+    const parentType = discovery.parentKind
+      ? findProviderResourceType(ctx.provider.id, discovery.parentKind)
+      : null;
+    if (!parentType) {
+      return { ok: false, error: `Cannot resolve parent resource for ${ctx.provider.name} ${pluralLower}.` };
+    }
+
+    const parents: Array<{ id: string; label: string }> = [];
+    const seenParents = new Set<string>();
+    for (const granted of ctx.effectiveResources) {
+      if (granted.kind !== parentType.kind || seenParents.has(granted.id)) continue;
+      seenParents.add(granted.id);
+      parents.push({ id: granted.id, label: granted.label.trim() || granted.id });
+    }
+
+    if (parents.length === 0) {
+      if (depth >= 1) {
+        return { ok: false, error: `Select a ${parentType.label} first to browse ${pluralLower}.` };
+      }
+      const parentResult = await discoverResources(ctx, parentType, depth + 1);
+      if (!parentResult.ok) return parentResult;
+      for (const item of parentResult.items) {
+        if (seenParents.has(item.id)) continue;
+        seenParents.add(item.id);
+        parents.push({ id: item.id, label: item.label.trim() || item.id });
+        if (parents.length >= MAX_DISCOVERED_PARENTS) break;
+      }
+      if (parents.length === 0) {
+        return {
+          ok: false,
+          error: `No ${ctx.provider.name} ${parentType.label.toLowerCase()} was found for this connection. Select a ${parentType.label} first.`,
+        };
+      }
+    }
+
+    for (const parent of parents) {
+      try {
+        validateGrantedResource(ctx.provider.id, { kind: parentType.kind, id: parent.id, label: parent.label });
+      } catch {
+        return {
+          ok: false,
+          error: `Invalid ${ctx.provider.name} ${parentType.label.toLowerCase()} ID. Select a valid ${parentType.label} first.`,
+        };
+      }
+    }
+
+    const perParentResults = await Promise.all(
+      parents.map(async (parent) => ({
+        parent,
+        res: await fetchDiscoveryUrl(
+          ctx,
+          resourceType,
+          resolvedUrl.replaceAll("{parent}", encodeURIComponent(parent.id)),
+          awsRegion,
+        ),
+      })),
+    );
+
+    const anySucceeded = perParentResults.some((entry) => entry.res.ok);
+    if (!anySucceeded) {
+      const firstFailure = perParentResults.find((entry) => !entry.res.ok);
+      if (firstFailure && !firstFailure.res.ok) return firstFailure.res;
+      return { ok: true, items: [] };
+    }
+
+    const scopeToParent = discovery.scopeIdToParent === true;
+    const includeParentContext = scopeToParent || parents.length > 1;
+    const merged: ProviderResourceOption[] = [];
+    const seen = new Set<string>();
+    for (const { parent, res } of perParentResults) {
+      if (!res.ok) continue;
+      for (const item of res.items) {
+        const id = scopeToParent ? `${parent.id}/${item.id}` : item.id;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const subtitle = includeParentContext
+          ? item.subtitle
+            ? `${parent.label} · ${item.subtitle}`.slice(0, 256)
+            : parent.label.slice(0, 256)
+          : item.subtitle;
+        merged.push({
+          id,
+          label: item.label,
+          ...(subtitle ? { subtitle } : {}),
+        });
+      }
+    }
+    return { ok: true, items: merged };
+  }
+
+  return fetchDiscoveryUrl(ctx, resourceType, resolvedUrl, awsRegion);
 }
 
 function oauthAccountDescriptor(
@@ -372,6 +508,13 @@ function computePermissions(
   return { canSetup, canApprove, isEligiblePersonalUser };
 }
 
+function resolveProviderForApi(
+  info: ConnectionConsumerInspection | null | undefined,
+  hosts: readonly string[],
+): Provider | undefined {
+  return info?.registration ? providerFor(info.registration) : matchProviderByHosts(hosts);
+}
+
 async function buildAccessState(
   env: Env,
   url: URL,
@@ -382,8 +525,7 @@ async function buildAccessState(
   info: ConnectionConsumerInspection | null,
   opts: { isSharedView: boolean; hasBearer: boolean; oauthConnected?: boolean },
 ) {
-  const providerEntry =
-    (info?.registration ? providerFor(info.registration) : undefined) ?? matchProviderByHosts(inspected.api.hosts);
+  const providerEntry = resolveProviderForApi(info, inspected.api.hosts);
   const availableResourceTypes: ApiAccessResourceTypeInfo[] =
     providerEntry?.resourceTypes?.map((rt) => ({
       kind: rt.kind,
@@ -557,15 +699,16 @@ async function handleApprove(
 
   let validatedResources: GrantedResource[] | undefined;
   if (parsed.data.resources !== undefined) {
-    let providerEntry = matchProviderByHosts(inspected.api.hosts);
-    if (parsed.data.resources.length > 0 && !providerEntry) {
+    if (parsed.data.resources.length > 0) {
       const [info] = await org.inspectConnectionsForConsumers([inspected.consumer], auth);
-      providerEntry = info?.registration ? providerFor(info.registration) : undefined;
+      const providerEntry = resolveProviderForApi(info, inspected.api.hosts);
+      if (!providerEntry) {
+        throw new FlamingoError("INVALID_QUERY", "This connection's provider does not support sub-account resource grants.");
+      }
+      validatedResources = parsed.data.resources.map((item) => validateGrantedResource(providerEntry.id, item));
+    } else {
+      validatedResources = [];
     }
-    if (parsed.data.resources.length > 0 && !providerEntry) {
-      throw new FlamingoError("INVALID_QUERY", "This connection's provider does not support sub-account resource grants.");
-    }
-    validatedResources = parsed.data.resources.map((item) => validateGrantedResource(providerEntry!.id, item));
   }
 
   const approved = await org.approveConnectionGrant(
@@ -673,8 +816,7 @@ async function handleDiscoverResources(
     ? (await org.inspectConnectionsForConsumers([inspected.consumer], auth))[0] ?? null
     : null;
 
-  const providerEntry =
-    (info?.registration ? providerFor(info.registration) : undefined) ?? matchProviderByHosts(inspected.api.hosts);
+  const providerEntry = resolveProviderForApi(info, inspected.api.hosts);
   if (!providerEntry) {
     throw new FlamingoError("INVALID_QUERY", "This API does not match a provider with selectable resources.");
   }
@@ -813,8 +955,7 @@ async function handlePutResources(
     denied("You do not have permission to update granted resources for this API.");
   }
 
-  const providerEntry =
-    (info.registration ? providerFor(info.registration) : undefined) ?? matchProviderByHosts(inspected.api.hosts);
+  const providerEntry = resolveProviderForApi(info, inspected.api.hosts);
   if (!providerEntry) {
     throw new FlamingoError("INVALID_QUERY", "This API does not match a provider with selectable resources.");
   }

@@ -58,6 +58,8 @@ export interface ProviderResourceDiscovery {
   body?: string;
   /** Optional parent resource kind used to resolve the `{parent}` URL placeholder. */
   parentKind?: string;
+  /** When `true` with `parentKind`, discovered resource IDs are stored as `<parentId>/<rawId>`. */
+  scopeIdToParent?: boolean;
   /** Optional dotted path to the array inside JSON response (omit if root is an array). */
   itemsPath?: string;
   /** Response format (`"json"` by default, or `"xml"` with `xmlItemTag`). */
@@ -103,8 +105,9 @@ export interface ProviderResourceType {
   };
   /**
    * Path-prefix templates compiled when a resource is selected (`{id}` = raw ID validated against
-   * `idPattern`, `{encodedId}` = `encodeURIComponent(id)`). Supports single-segment `*` wildcards
-   * and a trailing `/*` suffix wildcard.
+   * `idPattern`, `{encodedId}` = `encodeURIComponent(id)`, and `{parent}`/`{leaf}` split a
+   * `<parent>/<leaf>` ID on its first `/`). Supports single-segment `*` wildcards and a trailing
+   * `/*` suffix wildcard.
    * Example for GitHub repo `owner/repo`: `["/repos/{id}", "/repos/{id}/*"]`.
    */
   pathTemplates?: readonly string[];
@@ -409,7 +412,7 @@ const providers = [
         kind: "database",
         label: "Notion Database",
         pluralLabel: "Notion Databases",
-        description: "Limit Notion Database API access to specific databases.",
+        description: "Limit Notion /v1/databases/* endpoints to specific databases (pages and blocks endpoints are governed by connection scopes).",
         discovery: {
           method: "POST",
           url: "https://api.notion.com/v1/search",
@@ -654,15 +657,20 @@ const providers = [
           idField: "id",
           labelField: "id",
           parentKind: "account",
+          scopeIdToParent: true,
         },
-        idPattern: "^[a-z0-9][a-z0-9_-]{0,62}$",
+        idPattern: "^[a-fA-F0-9]{32}/[a-z0-9][a-z0-9_-]{0,62}$",
         appliesTo: {
           hosts: ["api.cloudflare.com"],
-          pathPattern: "^/client/v4/accounts/[^/]+/workers/scripts/",
+          pathPattern: "^/client/v4/accounts/[^/]+/workers/(scripts|services|workers)/",
         },
         pathTemplates: [
-          "/client/v4/accounts/*/workers/scripts/{id}",
-          "/client/v4/accounts/*/workers/scripts/{id}/*",
+          "/client/v4/accounts/{parent}/workers/scripts/{leaf}",
+          "/client/v4/accounts/{parent}/workers/scripts/{leaf}/*",
+          "/client/v4/accounts/{parent}/workers/services/{leaf}",
+          "/client/v4/accounts/{parent}/workers/services/{leaf}/*",
+          "/client/v4/accounts/{parent}/workers/workers/{leaf}",
+          "/client/v4/accounts/{parent}/workers/workers/{leaf}/*",
         ],
         enforced: true,
       },
@@ -703,15 +711,16 @@ const providers = [
           idField: "name",
           labelField: "name",
           parentKind: "account",
+          scopeIdToParent: true,
         },
-        idPattern: "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$",
+        idPattern: "^[a-fA-F0-9]{32}/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$",
         appliesTo: {
           hosts: ["api.cloudflare.com"],
           pathPattern: "^/client/v4/accounts/[^/]+/r2/buckets/",
         },
         pathTemplates: [
-          "/client/v4/accounts/*/r2/buckets/{id}",
-          "/client/v4/accounts/*/r2/buckets/{id}/*",
+          "/client/v4/accounts/{parent}/r2/buckets/{leaf}",
+          "/client/v4/accounts/{parent}/r2/buckets/{leaf}/*",
         ],
         enforced: true,
       },
@@ -1201,6 +1210,16 @@ function normalizeResourceId(value: string, mode: "strip-hyphens" | "lowercase")
   return mode === "strip-hyphens" ? value.replaceAll("-", "").toLowerCase() : value.toLowerCase();
 }
 
+function splitParentLeaf(id: string): { parent: string; leaf: string } | null {
+  const slashIdx = id.indexOf("/");
+  if (slashIdx <= 0 || slashIdx >= id.length - 1) return null;
+  const parent = id.slice(0, slashIdx);
+  const leaf = id.slice(slashIdx + 1);
+  if (!parent || !leaf || parent === "." || parent === "..") return null;
+  if (leaf.split("/").some((seg) => !seg || seg === "." || seg === "..")) return null;
+  return { parent, leaf };
+}
+
 function matchPathTemplate(
   template: string,
   id: string,
@@ -1216,6 +1235,10 @@ function matchPathTemplate(
   const isWildcard = rawParts.at(-1) === "*";
   if (isWildcard) rawParts.pop();
 
+  const usesParentOrLeaf = rawParts.some((part) => part.includes("{parent}") || part.includes("{leaf}"));
+  const parentLeaf = usesParentOrLeaf ? splitParentLeaf(id) : null;
+  if (usesParentOrLeaf && !parentLeaf) return false;
+
   const idNormalize = resourceType?.idNormalize;
   type PathSlot =
     | { kind: "wildcard" }
@@ -1226,6 +1249,14 @@ function matchPathTemplate(
   for (const part of rawParts) {
     if (part === "*") {
       expanded.push({ kind: "wildcard" });
+    } else if (part.includes("{parent}") || part.includes("{leaf}")) {
+      const replaced = part
+        .replaceAll("{parent}", parentLeaf!.parent)
+        .replaceAll("{leaf}", parentLeaf!.leaf);
+      for (const seg of replaced.split("/")) {
+        if (!seg || seg === "." || seg === "..") return false;
+        expanded.push({ kind: "literal", value: seg });
+      }
     } else if ((part === "{id}" || part === "{encodedId}") && idNormalize && !id.includes("/")) {
       expanded.push({ kind: "normalizedId", value: normalizeResourceId(id, idNormalize) });
     } else if (part === "{encodedId}") {
