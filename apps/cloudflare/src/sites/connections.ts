@@ -88,12 +88,9 @@ export function describeRequest(c: Consumer) {
   <p><strong>${esc(auth.name)}</strong>${provider ? " · " + esc(provider.name) : ""}</p>
   <p>${esc(methods.join(", "))} on ${esc(hosts.join(", "))} at these paths</p>
   <ul>${paths.map((p) => `<li><code>${esc(p)}</code></li>`).join("")}</ul>
-  ${paths.some(path => path.includes("*")) ? "<p>* matches one segment. A final /* includes the parent and all descendants.</p>" : ""}
   <p>${auth.tools.length
     ? "MCP tools limited to " + esc(auth.tools.join(", "))
-    : auth.allowedOperations?.length
-      ? "RPC operations limited to " + esc(auth.allowedOperations.flatMap(rule => rule.values).join(", "))
-      : "Allows arbitrary query parameters and request bodies for these methods."}</p>
+    : "Allows arbitrary query parameters and request bodies for these methods."}</p>
   ${auth.scopes.length ? "<p>Requested scopes</p><code>" + esc(auth.scopes.join(" ")) + "</code>" : ""}
   </section><p>Database owners can change their pages and rules and store returned data.</p>`;
 }

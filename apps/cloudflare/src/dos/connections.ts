@@ -2,12 +2,10 @@ import {
   ConnectionNameSchema,
   FlamingoError,
   type AuthContext,
-  type GrantedResource,
 } from "@flamingo/protocol";
 import type { AwsTemporaryCredentials } from "@flamingo/core";
 import type { DatabaseKeyring } from "./database-keyring.ts";
 import {
-  discoveryCredential,
   getAwsCredentials,
   getClientToken,
   openConsumerCredential,
@@ -18,10 +16,6 @@ import {
 } from "./connections/credentials.ts";
 import {
   approveGrant,
-  removeGrantResource,
-  removeViewerResource,
-  setGrantResources,
-  setViewerResources,
   writeGrantSync,
 } from "./connections/grants.ts";
 import {
@@ -45,15 +39,12 @@ import {
   type Change,
   type ConnectionConsumerInspection,
   type Consumer,
-  type DiscoveryCredentialResult,
   type MaintainedGrantConsumer,
 } from "./connections/schema.ts";
 
 export {
   CONNECTION_TABLES,
   connectionKeys,
-  dedupeGrantedResources,
-  parseGrantedResources,
   registrationFrom,
   type AwsOidcDeps,
   type AwsOidcSummary,
@@ -61,7 +52,6 @@ export {
   type Connection,
   type ConnectionConsumerInspection,
   type Consumer,
-  type DiscoveryCredentialResult,
   type MaintainedGrantConsumer,
   type Registration,
 } from "./connections/schema.ts";
@@ -149,7 +139,6 @@ export class ConnectionStore {
           case "delete":
             sql.exec("DELETE FROM _connection_tokens WHERE name = ?", name);
             sql.exec("DELETE FROM _connection_grants WHERE name = ?", name);
-            sql.exec("DELETE FROM _conn_viewer_resources WHERE connection_name = ?", name);
             sql.exec("DELETE FROM _connections WHERE name = ?", name);
             return audit();
           case "rotate":
@@ -175,7 +164,6 @@ export class ConnectionStore {
               current,
               consumer: change.consumer,
               automated: change.automated,
-              resources: change.resources,
             });
             break;
           }
@@ -188,10 +176,6 @@ export class ConnectionStore {
               denied("Grant no longer exists. Refresh Connections.");
             }
             sql.exec("DELETE FROM _connection_grants WHERE name = ? AND grant_key = ?", name, change.grant);
-            sql.exec(
-              "DELETE FROM _conn_viewer_resources WHERE connection_name = ? AND database_id = ?",
-              name, revoked.db,
-            );
             break;
           }
         }
@@ -199,32 +183,6 @@ export class ConnectionStore {
       }
       audit();
     });
-  }
-
-  setGrantResources(
-    auth: AuthContext,
-    connectionName: string,
-    databaseId: string,
-    kind: string | undefined,
-    resources: readonly GrantedResource[],
-    audit?: () => void,
-    alias?: string,
-  ): GrantedResource[] {
-    return setGrantResources(this.storage, auth, connectionName, databaseId, kind, resources, audit, alias);
-  }
-
-  removeGrantResource(
-    auth: AuthContext,
-    input: {
-      connectionName: string;
-      databaseId: string;
-      alias?: string;
-      kind: string;
-      resourceId: string;
-    },
-    audit?: () => void,
-  ): GrantedResource[] {
-    return removeGrantResource(this.storage, auth, input, audit);
   }
 
   findMaintainedGrantConsumer(
@@ -235,32 +193,6 @@ export class ConnectionStore {
     return findMaintainedGrantConsumer(this.storage.sql, auth, databaseId, alias);
   }
 
-  setViewerResources(
-    auth: AuthContext,
-    connectionName: string,
-    databaseId: string,
-    principalId: string,
-    kind: string | undefined,
-    resources: readonly GrantedResource[],
-    alias?: string,
-  ): { viewerResources: GrantedResource[]; resources: GrantedResource[] } {
-    return setViewerResources(this.storage, auth, connectionName, databaseId, principalId, kind, resources, alias);
-  }
-
-  removeViewerResource(
-    auth: AuthContext,
-    input: {
-      connectionName: string;
-      databaseId: string;
-      principalId: string;
-      alias?: string;
-      kind: string;
-      resourceId: string;
-    },
-  ): { viewerResources: GrantedResource[]; resources: GrantedResource[] } {
-    return removeViewerResource(this.storage, auth, input);
-  }
-
   /**
    * Team-scale Console/Shell approval policy: allows either an organization admin or a
    * named connection maintainer to approve a database's use of a shared connection.
@@ -268,13 +200,12 @@ export class ConnectionStore {
    */
   approveGrant(
     auth: AuthContext,
-    input: { consumer: Consumer; automated?: boolean; resources?: readonly GrantedResource[] },
-    audit: (result: { grantKey: string; automated: boolean; resources: GrantedResource[] }) => void,
+    input: { consumer: Consumer; automated?: boolean },
+    audit: (result: { grantKey: string; automated: boolean }) => void,
   ): {
     connectionName: string;
     grantKey: string;
     automated: boolean;
-    resources: GrantedResource[];
     inspection: ConnectionConsumerInspection;
   } {
     return approveGrant(this.storage, auth, input, audit);
@@ -298,14 +229,6 @@ export class ConnectionStore {
 
   resolve(consumer: Consumer, auth: AuthContext) {
     return resolveConsumer(this.storage.sql, consumer, auth);
-  }
-
-  async discoveryCredential(
-    auth: AuthContext,
-    name: string,
-    issuerOverride?: string,
-  ): Promise<DiscoveryCredentialResult> {
-    return discoveryCredential(this.credentialDeps(), auth, name, issuerOverride);
   }
 
   async testCredential(auth: AuthContext, name: string, revision?: string) {

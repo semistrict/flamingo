@@ -4,7 +4,6 @@ import {
   FlamingoError,
   type LogLevel,
   type LogSource,
-  type PageApiStatus,
   type Team,
   type TeamDetails,
   type TeamInput,
@@ -77,11 +76,8 @@ export interface ConsoleBindingInfo {
   inspectError?: string;
 }
 
-export type ConsoleBindingApiStatus = PageApiStatus;
-
 export interface ConsoleDatabaseBindingsResponse {
   bindings: ConsoleBindingInfo[];
-  apis: ConsoleBindingApiStatus[];
 }
 
 /**
@@ -467,20 +463,10 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
     const scope = { orgId: session.orgId, databaseId };
     const runtime = databaseCodeRuntime(env, scope);
 
-    const [storedBindings, apiStatuses] = await Promise.all([
-      db.listCodeBindings(auth),
-      db.listPageApis(auth),
-    ]);
-
+    const storedBindings = await db.listCodeBindings(auth);
     const bindings = await inspectStoredBindings(storedBindings, (mod) => runtime.inspect(mod));
 
-    const apiBase = `${url.origin}/v1/orgs/${encodeURIComponent(session.orgId)}/dbs/${encodeURIComponent(databaseId)}/apis`;
-    const apis: ConsoleBindingApiStatus[] = apiStatuses.map((status) => ({
-      ...status,
-      connectUrl: status.auth === "oauth2" ? `${apiBase}/${encodeURIComponent(status.id)}/connect` : null,
-    }));
-
-    const payload: ConsoleDatabaseBindingsResponse = { bindings, apis };
+    const payload: ConsoleDatabaseBindingsResponse = { bindings };
     return Response.json(payload, { headers: { "Cache-Control": "no-store" } });
   }
 

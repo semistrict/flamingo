@@ -7,7 +7,6 @@ import {
   PageApiSchema,
   parseJsonc,
   ProjectApiSpecSchema,
-  type CustomResourceType,
   type DatabaseProjectManifest,
   type PageApi,
   type ProjectApiSpec,
@@ -52,8 +51,6 @@ export function redactApiSecretsForDisk(api: LiveApiRecord): Record<string, unkn
   } else {
     out.auth = auth;
   }
-  if (api.gatekeeperBinding !== undefined) out.gatekeeperBinding = api.gatekeeperBinding;
-  if (api.resourceTypes !== undefined) out.resourceTypes = api.resourceTypes;
   return out;
 }
 
@@ -136,8 +133,6 @@ function resolveApiForInstall(
     paths: spec.paths,
     methods: spec.methods,
     auth: resolvedAuth,
-    ...(spec.gatekeeperBinding !== undefined ? { gatekeeperBinding: spec.gatekeeperBinding } : {}),
-    ...(spec.resourceTypes !== undefined ? { resourceTypes: spec.resourceTypes } : {}),
   });
   return { api, hasSecretWrite: notes.hasSecretWrite };
 }
@@ -149,8 +144,6 @@ function normalizeApiForComparison(api: {
   paths?: string[];
   methods?: string[];
   auth: Record<string, unknown>;
-  gatekeeperBinding?: string;
-  resourceTypes?: CustomResourceType[];
 }): unknown {
   const stripSecretMeta = (v: unknown): unknown => {
     if (isSecretRef(v)) return { $secret: true };
@@ -166,8 +159,6 @@ function normalizeApiForComparison(api: {
     paths: api.paths ?? ["/"],
     methods: api.methods ?? ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
     auth: stripSecretMeta(api.auth),
-    gatekeeperBinding: api.gatekeeperBinding ?? null,
-    resourceTypes: api.resourceTypes ?? null,
   };
 }
 

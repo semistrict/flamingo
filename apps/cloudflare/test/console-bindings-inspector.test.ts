@@ -122,7 +122,7 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
       expect(guestRes.status).toBe(403);
       expect(await guestRes.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
 
-      // 3. Empty database returns empty bindings & apis with Cache-Control: no-store
+      // 3. Empty database returns empty bindings with Cache-Control: no-store
       const emptyRes = await SELF.fetch(bindingsUrl, {
         headers: sameOriginHeaders(ownerCookie),
       });
@@ -130,10 +130,9 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
       expect(emptyRes.headers.get("Cache-Control")).toBe("no-store");
       expect((await emptyRes.json()) as ConsoleDatabaseBindingsResponse).toEqual({
         bindings: [],
-        apis: [],
       });
 
-      // Seed two stored bindings (one clean, one missing isolatedDeclarations annotations) + one linked API
+      // Seed two stored bindings (one clean, one missing isolatedDeclarations annotations)
       const ownerUid = await deriveUserId(BOUNCER_ISSUER, ownerSub);
       const ownerAuth: AuthContext = {
         uid: ownerUid,
@@ -155,7 +154,7 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
           ownerAuth,
           "flamingo:bindings",
           {
-            description: "Reference AWS Ops Gatekeeper binding.",
+            description: "Reference AWS Ops binding.",
             source: CLEAN_BINDING_SOURCE,
           },
           { id: "AWS_OPS" },
@@ -169,32 +168,9 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
           },
           { id: "UNTYPED_HELPER" },
         ),
-        db.createRecord(
-          ownerAuth,
-          "flamingo:apis",
-          {
-            name: "AWS Read-Only Ops",
-            hosts: ["lambda.us-east-1.amazonaws.com"],
-            auth: { type: "connection", name: "aws" },
-            gatekeeperBinding: "AWS_OPS",
-            resourceTypes: [
-              {
-                kind: "lambda_function",
-                label: "Lambda Function",
-                pluralLabel: "Lambda Functions",
-              },
-              {
-                kind: "ec2_instance",
-                label: "EC2 Instance",
-                pluralLabel: "EC2 Instances",
-              },
-            ],
-          },
-          { id: "aws" },
-        ),
       ]);
 
-      // 4. Both database owner and org admin receive full binding metadata, extracted .d.ts, warnings, and APIs
+      // 4. Both database owner and org admin receive full binding metadata, extracted .d.ts, and warnings
       for (const cookie of [ownerCookie, adminCookie]) {
         const res = await SELF.fetch(bindingsUrl, {
           headers: sameOriginHeaders(cookie),
@@ -206,7 +182,7 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
         expect(payload.bindings.map((b) => b.name)).toEqual(["AWS_OPS", "UNTYPED_HELPER"]);
 
         const awsBinding = payload.bindings.find((b) => b.name === "AWS_OPS")!;
-        expect(awsBinding.description).toBe("Reference AWS Ops Gatekeeper binding.");
+        expect(awsBinding.description).toBe("Reference AWS Ops binding.");
         expect(awsBinding.methods).toEqual(expect.arrayContaining(["listResources", "openLambda"]));
         expect(awsBinding.types).toContain("listResources(kind: string)");
         expect(awsBinding.types).toContain("openLambda(name: string)");
@@ -218,17 +194,6 @@ describe("Wave 11B — Console Database Inspector Bindings API", () => {
         expect(untypedBinding.types).toContain("run(");
         expect(untypedBinding.typeWarnings.length).toBeGreaterThan(0);
         expect(untypedBinding.source).toBe(UNTYPED_BINDING_SOURCE);
-
-        expect(payload.apis).toHaveLength(1);
-        expect(payload.apis[0]).toMatchObject({
-          id: "aws",
-          name: "AWS Read-Only Ops",
-          hosts: ["lambda.us-east-1.amazonaws.com"],
-          connectionName: "aws",
-          gatekeeperBinding: "AWS_OPS",
-          grantState: "needs_setup",
-          availableResourceTypes: ["region", "s3_bucket", "lambda_function", "ec2_instance"],
-        });
       }
 
       // 5. Broken binding resilience: a corrupted binding in storage yields inspectError without

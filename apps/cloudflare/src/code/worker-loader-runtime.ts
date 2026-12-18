@@ -2,7 +2,6 @@ import { RpcTarget } from "cloudflare:workers";
 import { FlamingoError, toFlamingoError, type CodeCaller, type CodeLogLine, type WatchEvent } from "@flamingo/protocol";
 import {
   CODE_CPU_LIMIT_MS,
-  type ApiGrantSnapshot,
   type BindingHost,
   type CodeHost,
   type CodeLogs,
@@ -287,14 +286,6 @@ export class BindingHostTarget extends EnvHostTarget {
 
   fetch(request: Request) {
     return hostCall(() => this.#host.fetch(request));
-  }
-
-  apiGrants(apiId: string): Promise<ApiGrantSnapshot> {
-    return hostCall(() =>
-      this.#host.apiGrants
-        ? this.#host.apiGrants(apiId)
-        : Promise.resolve<ApiGrantSnapshot>({ state: "not_connection", resources: [], orgResources: [] }),
-    );
   }
 }
 

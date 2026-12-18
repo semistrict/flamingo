@@ -5,8 +5,6 @@ import { accountOwner, probeProvider, providerFor, sharedApi, type SharedApiCall
 import { denied, type Registration } from "../dos/connections.ts";
 import {
   API_CONNECTED_MESSAGE,
-  checkAllowedApiOperation,
-  checkGrantedResourceAccess,
   doNames,
   FlamingoError,
   hasScope,
@@ -259,36 +257,13 @@ export async function callInstalledApi(
       ...(forceRefresh ? { forceRefresh: true } : {}),
     })) as SharedApiCallPlan;
 
-    if (credentials.resources?.length && !credentials.resourcesChecked) {
-      const effectiveProviderId = credentials.provider ?? provider?.id ?? null;
-      const resourceCheck = checkGrantedResourceAccess({
-        providerId: effectiveProviderId,
-        resources: credentials.resources,
-        host: target.hostname,
-        pathname: target.pathname,
-        ...(credentials.customResourceTypes?.length ? { customResourceTypes: credentials.customResourceTypes } : {}),
-      });
-      if (!resourceCheck.ok) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", resourceCheck.reason, {
-          hint: resourceCheck.hint,
-          details: { provider: effectiveProviderId, host: target.hostname, pathname: target.pathname },
-        });
-      }
-    }
-
-    const allowedOpHeaders = new Set(
-      (credentials.allowedOperations ?? [])
-        .map((rule) => rule.header?.toLowerCase())
-        .filter((h): h is string => Boolean(h)),
-    );
     const headers = new Headers(provider?.defaultHeaders);
     for (const [name, value] of request.headers) {
       const lower = name.toLowerCase();
       if (
         credentials.shared &&
         !SHARED_REQUEST_HEADERS.has(lower) &&
-        !provider?.allowedRequestHeaders?.includes(lower) &&
-        !allowedOpHeaders.has(lower)
+        !provider?.allowedRequestHeaders?.includes(lower)
       ) {
         continue;
       }
@@ -308,16 +283,6 @@ export async function callInstalledApi(
       })).buffer;
       headers.set("Content-Type", "application/json");
       headers.set("Accept", "application/json, text/event-stream");
-    }
-    if (credentials.allowedOperations?.length) {
-      const needsBodyText = credentials.allowedOperations.some((rule) => Boolean(rule.bodyFormParam));
-      const opCheck = checkAllowedApiOperation(credentials.allowedOperations, {
-        host: target.hostname,
-        headers,
-        searchParams: target.searchParams,
-        ...(needsBodyText && body ? { bodyText: new TextDecoder().decode(body) } : {}),
-      });
-      if (!opCheck.allowed) denied(opCheck.reason);
     }
 
     const outgoingTarget = new URL(target);
@@ -420,15 +385,16 @@ async function startConnect(
       const provider = escapeHtml(preset?.name ?? api.registration.host);
       const maintainers = await Promise.all(api.maintainers.map(id => memberLabel(env, id)));
       const label = status.label ? escapeHtml(status.label) : "your " + provider + " account";
+      const siteName = escapeHtml(meta?.name ?? "this site");
       return htmlPage({ title: "Approve account access", body: `<main style="overflow-wrap:anywhere">
         <strong style="color:#e5487f">Flamingo · Account access</strong>
-        <h1>Allow ${escapeHtml(meta?.name ?? "this site")} to use ${label}?</h1>
+        <h1>Allow ${siteName} to use ${label}?</h1>
         ${describeRequest(consumer)}
         <p>${provider} application maintained by ${escapeHtml(maintainers.filter(Boolean).join(", ") || "an organization member")}</p>
         ${preset?.id === "google-workspace" ? "<p>Google also provides your account identity and email for account matching.</p>" : ""}
-        <p>${status.reusable ? "Your existing authorization covers this request." : "Continue to " + provider + " to verify your account and permissions."}</p>
+        <p>Continue to ${provider} to verify your account and permissions for ${siteName}.</p>
         <form method="post"><input type="hidden" name="ticket" value="${escapeHtml(ticket)}">
-        <button name="decision" value="${status.reusable ? "approve" : "authorize"}">${status.reusable ? "Allow access" : "Continue to " + provider}</button>
+        <button name="decision" value="authorize">Continue to ${provider}</button>
         <button name="decision" value="cancel" style="background:transparent;color:inherit;border:1px solid #8886">Cancel</button></form></main>` });
     }
     if (request.headers.get("Origin") !== url.origin) denied();

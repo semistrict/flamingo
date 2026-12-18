@@ -1715,8 +1715,6 @@ match /channels/{channelId}/threads/{threadId} {
             connectUrl: null,
             connectionName: null,
             grantState: "ready",
-            resources: [],
-            availableResourceTypes: [],
           },
           {
             id: "github",
@@ -1729,8 +1727,6 @@ match /channels/{channelId}/threads/{threadId} {
             connectUrl: `${base}/apis/github/connect`,
             connectionName: null,
             grantState: "needs_connect",
-            resources: [],
-            availableResourceTypes: ["repo"],
           },
         ],
       });
@@ -2287,8 +2283,6 @@ match /channels/{channelId}/threads/{threadId} {
               connected: null,
               connectionName: null,
               grantState: "ready",
-              resources: [],
-              availableResourceTypes: [],
             },
           },
         ],

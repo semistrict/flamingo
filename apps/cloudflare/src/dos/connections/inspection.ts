@@ -1,8 +1,4 @@
-import {
-  narrowGrantedResources,
-  type AuthContext,
-  type PageApi,
-} from "@flamingo/protocol";
+import type { AuthContext, PageApi } from "@flamingo/protocol";
 import {
   buildAwsOidcSummary,
   isAwsOidc,
@@ -14,9 +10,7 @@ import {
 } from "./registration.ts";
 import {
   installedGrant,
-  parseGrantedResources,
   readConnectionRow,
-  readViewerResourcesSync,
   type AwsOidcDeps,
   type ConnectionConsumerInspection,
   type Consumer,
@@ -36,13 +30,10 @@ export function listConnections(
     const manages = connection.maintainers.includes(uid);
     if (!manages && !auth.member?.roles.includes("admin")) return [];
     const grants = sql.exec<{
-      db: string; alias: string; generation: string; grant_key: string; automated: number; policy: string; resources_json: string;
+      db: string; alias: string; generation: string; grant_key: string; automated: number; policy: string;
     }>(
-      "SELECT db, alias, generation, grant_key, automated, policy, resources_json FROM _connection_grants WHERE name = ?", name,
-    ).toArray().map(({ resources_json, ...grant }) => ({
-      ...grant,
-      resources: parseGrantedResources(resources_json),
-    }));
+      "SELECT db, alias, generation, grant_key, automated, policy FROM _connection_grants WHERE name = ?", name,
+    ).toArray();
     const awsSummary = isAwsOidc(connection.registration) && instance && awsOidc
       ? buildAwsOidcSummary(awsOidc.orgId, instance, connection.registration, resolvedIssuer)
       : undefined;
@@ -123,9 +114,6 @@ export function inspectConsumer(
       maintainers: [],
       grantKey: null,
       instance: null,
-      orgResources: [],
-      viewerResources: [],
-      resources: [],
     };
   }
   const { connection, instance } = stored;
@@ -144,9 +132,6 @@ export function inspectConsumer(
       maintainers: connection.maintainers,
       grantKey: null,
       instance: instance ?? null,
-      orgResources: [],
-      viewerResources: [],
-      resources: [],
     };
   }
   const match = installedGrant(sql, consumer);
@@ -164,9 +149,6 @@ export function inspectConsumer(
       maintainers: connection.maintainers,
       grantKey: null,
       instance: instance ?? null,
-      orgResources: [],
-      viewerResources: [],
-      resources: [],
     };
   }
   const { grant } = match;
@@ -174,10 +156,6 @@ export function inspectConsumer(
     (!userOAuth && Boolean(grant.automated)) ||
     (Boolean(auth.personalSession) && isPersonalUserAuth(auth))
   );
-  const orgResources = parseGrantedResources(grant.resources_json);
-  const viewerResources = userOAuth && auth.uid && !auth.roleSimulation && !auth.claims?.act
-    ? readViewerResourcesSync(sql, connectionName, consumer.db, auth.uid)
-    : [];
   return {
     alias: consumer.alias,
     connectionName,
@@ -191,9 +169,6 @@ export function inspectConsumer(
     maintainers: connection.maintainers,
     grantKey: grant.grant_key,
     instance: match.instance ?? null,
-    orgResources,
-    viewerResources,
-    resources: narrowGrantedResources(orgResources, viewerResources),
   };
 }
 
@@ -213,10 +188,6 @@ export function resolveConsumer(sql: SqlStorage, consumer: Consumer, auth: AuthC
     if (!auth.personalSession) return null;
     personalUser(auth);
   }
-  const orgResources = parseGrantedResources(grant.resources_json);
-  const viewerResources = userOAuth && auth.uid
-    ? readViewerResourcesSync(sql, name, consumer.db, auth.uid)
-    : [];
   return {
     registration,
     name,
@@ -224,6 +195,5 @@ export function resolveConsumer(sql: SqlStorage, consumer: Consumer, auth: AuthC
     instance: match.instance,
     key: grant.grant_key,
     maintainers: connection.maintainers,
-    resources: narrowGrantedResources(orgResources, viewerResources),
   };
 }

@@ -1,7 +1,6 @@
 import {
-  checkGrantedResourceAccess, doNames, findProviderById, FlamingoError, matchProviderByHosts, resolveOAuthConfig,
-  type AllowedOperationRule, type AuthContext, type AwsOidcServiceId, type CustomResourceType, type GrantedResource,
-  type PageApiStatus, type ProviderId, type ProviderRequest,
+  doNames, findProviderById, matchProviderByHosts, resolveOAuthConfig,
+  type AuthContext, type AwsOidcServiceId, type PageApiStatus, type ProviderRequest,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import {
@@ -24,16 +23,6 @@ export type SharedApiCallPlan = ApiCallPlan & {
   awsSigV4?: AwsSigV4Plan;
   /** True when the plan uses a cached OAuth 2.0 `client_credentials` token (retryable once on 401). */
   clientCredentials?: boolean;
-  /** Optional RPC operation allowlists (e.g. AWS X-Amz-Target / Action=). */
-  allowedOperations?: AllowedOperationRule[];
-  /** Matched provider catalog ID when known. */
-  provider?: ProviderId;
-  /** Effective sub-account resources narrowing this call. */
-  resources?: GrantedResource[];
-  /** Custom resource types declared on the installed API (`flamingo:apis.resourceTypes`). */
-  customResourceTypes?: CustomResourceType[];
-  /** True when `sharedApi.plan()` already enforced `resources` for the target host/pathname. */
-  resourcesChecked?: boolean;
 };
 
 export function accountOwner(env: Env, auth: AuthContext) {
@@ -120,7 +109,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
   const grant = await org.resolveConnection(consumer, auth);
   const requested = consumer.api.auth;
   if (!grant || requested.type !== "connection") denied();
-  const { name, key, revision, registration, instance, resources } = grant;
+  const { name, key, revision, registration, instance } = grant;
   checkConsumer(name, registration, consumer);
   const provider = providerFor(registration) ?? matchProviderByHosts(consumer.api.hosts);
   const userOAuth = isUserOAuth(registration);
@@ -139,7 +128,6 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
   return {
     account, binding, client, kind: registration.kind, registration, maintainers: grant.maintainers,
     provider: provider?.id ?? null,
-    resources,
     async status(): Promise<Pick<PageApiStatus, "auth" | "tokens" | "connected">> {
       if (!settings) return { auth: "headers", tokens: null, connected: null };
       const { connected } = await accountOwner(env, auth).accountStatus(account);
@@ -152,32 +140,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
         scopes: settings.scopesHandledByProvider ? [] : [...new Set([...requested.scopes, ...(settings.extraIdentityScopes ?? [])])],
       };
     },
-    async plan(opts?: { forceRefresh?: boolean; host?: string; pathname?: string }): Promise<SharedApiCallPlan> {
-      const customResourceTypes = consumer.api.resourceTypes;
-      let resourcesChecked = false;
-      if (opts?.host && opts?.pathname && resources.length > 0) {
-        const resourceCheck = checkGrantedResourceAccess({
-          providerId: provider?.id ?? null,
-          resources,
-          host: opts.host,
-          pathname: opts.pathname,
-          ...(customResourceTypes?.length ? { customResourceTypes } : {}),
-        });
-        if (!resourceCheck.ok) {
-          throw new FlamingoError("FORBIDDEN_SCOPE", resourceCheck.reason, {
-            hint: resourceCheck.hint,
-            details: { provider: provider?.id ?? null, host: opts.host, pathname: opts.pathname },
-          });
-        }
-        resourcesChecked = true;
-      }
-      const allowedOperations = requested.allowedOperations;
-      const resourceMeta = {
-        ...(provider ? { provider: provider.id } : {}),
-        ...(resources.length ? { resources } : {}),
-        ...(customResourceTypes?.length ? { customResourceTypes } : {}),
-        ...(resourcesChecked ? { resourcesChecked: true } : {}),
-      };
+    async plan(opts?: { forceRefresh?: boolean }): Promise<SharedApiCallPlan> {
       if (isAwsOidc(registration)) {
         const creds = await org.connectionAwsCredentials(consumer, auth, key, revision);
         const { headers } = credentialFields(registration, "");
@@ -185,8 +148,6 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
           apiId: consumer.alias,
           shared: true,
           tools: requested.tools,
-          ...(allowedOperations?.length ? { allowedOperations } : {}),
-          ...resourceMeta,
           query: {},
           headers,
           awsSigV4: {
@@ -211,9 +172,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
         apiId: consumer.alias,
         shared: true,
         tools: requested.tools,
-        ...(allowedOperations?.length ? { allowedOperations } : {}),
         ...(clientCreds ? { clientCredentials: true } : {}),
-        ...resourceMeta,
         query,
         headers,
       };

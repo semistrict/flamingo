@@ -197,7 +197,4 @@ export function checkConsumer(name: string, registration: Registration, consumer
   }
   if (!isOAuth(registration) && auth.scopes.length) denied("Only OAuth connections accept scopes.");
   if (auth.tools.length && (methods.length !== 1 || methods[0] !== "POST")) denied("MCP tools require POST only.");
-  if (auth.allowedOperations?.some(rule => rule.hosts?.some(host => !hosts.includes(host)))) {
-    denied("Allowed operation rules may only reference hosts declared by the API.");
-  }
 }

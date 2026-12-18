@@ -108,8 +108,8 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       management: auth.scopes.includes("connections:manage") ? "connections_inspect" : "Sign in with flamingo login --connections or request connections:manage.",
     }),
     connectionsCatalog: async () => ({
-      providers: PROVIDER_CATALOG.map(({ id, name, hosts, oauth, service, awsOidc, bundles, setup }) => ({
-        id, name, category: providerCategories[id], hosts, bundles, docsUrls: setup,
+      providers: PROVIDER_CATALOG.map(({ id, name, hosts, oauth, service, awsOidc, setup }) => ({
+        id, name, category: providerCategories[id], hosts, docsUrls: setup,
         authModes: id === "custom" ? ["oauth2", "bearer", "basic", "header", "headers", "query"] : [
           ...(oauth ? ["oauth2"] : []), ...(service ? ["service"] : []), ...(awsOidc ? ["aws_oidc"] : []),
         ],

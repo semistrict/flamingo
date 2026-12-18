@@ -8,7 +8,6 @@ import {
   type Change,
   type ConnectionConsumerInspection,
   type Consumer,
-  type DiscoveryCredentialResult,
   type MaintainedGrantConsumer,
 } from "./connections.ts";
 import {
@@ -51,7 +50,6 @@ import {
   type DatabaseCopyOrigin,
   type DatabaseMeta,
   type DatabaseTemplateInfo,
-  type GrantedResource,
   type InstalledExtensionRecord,
   type OidcProviderConfig,
   type OrgThemeInput,
@@ -450,7 +448,6 @@ export class OrgDO extends FlamingoDurableObject {
 
   private clearConnectionGrantsSync(databaseId: string): void {
     this.ctx.storage.sql.exec("DELETE FROM _connection_grants WHERE db = ?", databaseId);
-    this.ctx.storage.sql.exec("DELETE FROM _conn_viewer_resources WHERE database_id = ?", databaseId);
     this.ctx.storage.sql.exec("DELETE FROM _conn_access_requests WHERE database_id = ?", databaseId);
   }
 
@@ -465,68 +462,6 @@ export class OrgDO extends FlamingoDurableObject {
     return this.directory(auth).inspectConsumers(consumers, auth);
   }
 
-  async setGrantResources(
-    auth: AuthContext,
-    connectionName: string,
-    databaseId: string,
-    kind: string | undefined,
-    resources: GrantedResource[],
-    actor?: AuditActor,
-    alias?: string,
-  ): Promise<GrantedResource[]> {
-    return this.directory(auth).setGrantResources(
-      auth,
-      connectionName,
-      databaseId,
-      kind,
-      resources,
-      () => {
-        this.audit.recordSync({
-          action: "connection.manage",
-          resourceType: "api",
-          resourceId: connectionName,
-          actor: actor ?? { id: auth.uid, type: "user", source: "api" },
-          details: {
-            action: "set_resources",
-            db: databaseId,
-            ...(alias ? { alias } : {}),
-            ...(kind ? { kind } : {}),
-            resourceCount: resources.length,
-          },
-        });
-      },
-      alias,
-    );
-  }
-
-  async removeGrantResource(
-    auth: AuthContext,
-    input: {
-      connectionName: string;
-      databaseId: string;
-      alias?: string;
-      kind: string;
-      resourceId: string;
-    },
-    actor?: AuditActor,
-  ): Promise<GrantedResource[]> {
-    return this.directory(auth).removeGrantResource(auth, input, () => {
-      this.audit.recordSync({
-        action: "connection.manage",
-        resourceType: "api",
-        resourceId: input.connectionName,
-        actor: actor ?? { id: auth.uid, type: "user", source: "api" },
-        details: {
-          action: "remove_resource",
-          db: input.databaseId,
-          ...(input.alias ? { alias: input.alias } : {}),
-          kind: input.kind,
-          resourceId: input.resourceId,
-        },
-      });
-    });
-  }
-
   async findMaintainedGrantConsumer(
     auth: AuthContext,
     databaseId: string,
@@ -536,49 +471,14 @@ export class OrgDO extends FlamingoDurableObject {
     return this.connectionStore().findMaintainedGrantConsumer(auth, databaseId, alias);
   }
 
-  async setViewerResources(
-    auth: AuthContext,
-    connectionName: string,
-    databaseId: string,
-    principalId: string,
-    kind: string | undefined,
-    resources: GrantedResource[],
-    alias?: string,
-  ): Promise<{ viewerResources: GrantedResource[]; resources: GrantedResource[] }> {
-    return this.directory(auth).setViewerResources(
-      auth,
-      connectionName,
-      databaseId,
-      principalId,
-      kind,
-      resources,
-      alias,
-    );
-  }
-
-  async removeViewerResource(
-    auth: AuthContext,
-    input: {
-      connectionName: string;
-      databaseId: string;
-      principalId: string;
-      alias?: string;
-      kind: string;
-      resourceId: string;
-    },
-  ): Promise<{ viewerResources: GrantedResource[]; resources: GrantedResource[] }> {
-    return this.directory(auth).removeViewerResource(auth, input);
-  }
-
   async approveConnectionGrant(
     auth: AuthContext,
-    input: { consumer: Consumer; automated?: boolean; resources?: GrantedResource[] },
+    input: { consumer: Consumer; automated?: boolean },
     actor?: AuditActor,
   ): Promise<{
     connectionName: string;
     grantKey: string;
     automated: boolean;
-    resources: GrantedResource[];
     inspection: ConnectionConsumerInspection;
   }> {
     return this.directory(auth).approveGrant(auth, input, (result) => {
@@ -592,22 +492,9 @@ export class OrgDO extends FlamingoDurableObject {
           db: input.consumer.db,
           alias: input.consumer.alias,
           automated: result.automated,
-          ...(input.resources ? { resourceCount: input.resources.length } : {}),
         },
       });
     });
-  }
-
-  async connectionDiscoveryCredential(
-    auth: AuthContext,
-    name: string,
-    origin?: string,
-  ): Promise<DiscoveryCredentialResult> {
-    return this.directory(auth).discoveryCredential(
-      auth,
-      name,
-      this.resolveWorkloadIssuer(origin) ?? undefined,
-    );
   }
 
   async requestConnectionAccess(

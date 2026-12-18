@@ -2,7 +2,7 @@ import type { ConnectionsDashboard } from "../src/sites/connections.ts";
 import { SELF } from "cloudflare:test";
 import { expect, it } from "vitest";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
-import { doNames, expandPresetBundles, findProviderById, type AuthContext } from "@flamingo/protocol";
+import { doNames, findProviderById, type AuthContext } from "@flamingo/protocol";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { env } from "./env.ts";
 
@@ -133,7 +133,7 @@ it("keeps service keys under named maintainers and pins grants to a single insta
   } finally { restore(); }
 });
 
-it.each(["google", "custom"])("reuses %s OAuth only after separate consent and permits just the approved tool", async provider => {
+it.each(["google", "custom"])("isolates %s OAuth tokens per database with separate consent and permits just the approved tool", async provider => {
   fakeBouncer.reset();
   const restore = fakeBouncer.install();
   try {
@@ -196,20 +196,25 @@ it.each(["google", "custom"])("reuses %s OAuth only after separate consent and p
     const invoke = (api: string, tool = "list_events") => SELF.fetch(api + "/proxy/" + host + "/mcp/v1", {
       method: "POST", headers: alice.headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool } }),
     });
-    const start = await connect(sales, "authorize");
-    const authorize = new URL(JSON.parse(/location\.replace\((".*?")\);/.exec(await start.text())![1]!));
-    expect(authorize.origin).toBe(custom ? "https://" + host : "https://accounts.google.com");
-    if (custom) expect(authorize.searchParams.get("scope")).toBe("calendar.read");
-    const callback = await SELF.fetch(APP_ORIGIN + "/oauth/apis/callback?code=test&state=" + authorize.searchParams.get("state"), {
-      headers: { Cookie: alice.headers.Cookie + "; " + start.headers.get("Set-Cookie")!.split(";")[0] },
-    });
-    expect(callback.status, await callback.text()).toBe(200);
+    const authorize = async (api: string) => {
+      const start = await connect(api, "authorize");
+      const target = new URL(JSON.parse(/location\.replace\((".*?")\);/.exec(await start.text())![1]!));
+      expect(target.origin).toBe(custom ? "https://" + host : "https://accounts.google.com");
+      if (custom) expect(target.searchParams.get("scope")).toBe("calendar.read");
+      const callback = await SELF.fetch(APP_ORIGIN + "/oauth/apis/callback?code=test&state=" + target.searchParams.get("state"), {
+        headers: { Cookie: alice.headers.Cookie + "; " + start.headers.get("Set-Cookie")!.split(";")[0] },
+      });
+      expect(callback.status, await callback.text()).toBe(200);
+    };
+    await authorize(sales);
     expect((await invoke(sales)).status).toBe(200);
     expect((await invoke(support)).status).toBe(409);
-    expect((await connect(support, "approve")).status).toBe(200);
+    // Per-database OAuth: support cannot silently reuse sales's token — it must run its own consent flow.
+    expect((await connect(support, "approve")).status).toBe(403);
+    await authorize(support);
     expect((await invoke(support)).status).toBe(200);
     expect((await invoke(support, "delete_event")).status).toBe(403);
-    expect(exchanges).toBe(1);
+    expect(exchanges).toBe(2);
     if (custom) {
       const state = await connectionTool(login, "connections_inspect");
       expect(state.accounts).toEqual([{ app: name, label: "custom-user" }]);
@@ -225,7 +230,7 @@ it.each(["google", "custom"])("reuses %s OAuth only after separate consent and p
   } finally { restore(); }
 });
 
-it("rejects stale approvals, missing scopes and disconnects during a shared refresh", async () => {
+it("rejects stale approvals, missing scopes and isolates per-database refresh disconnects", async () => {
   fakeBouncer.reset();
   const restore = fakeBouncer.install();
   try {
@@ -243,7 +248,9 @@ it("rejects stale approvals, missing scopes and disconnects during a shared refr
     await member.disconnectAccount(sales.app);
     await expect(Promise.resolve(member.approveAccount(sales, expired, fresh))).rejects.toThrow("expired");
     await member.approveAccount(sales, await member.beginApproval(sales), fresh);
-    await member.approveAccount(support, await member.beginApproval(support));
+    expect((await member.accountStatus(support)).reusable).toBe(false);
+    await expect(Promise.resolve(member.approveAccount(support, await member.beginApproval(support)))).rejects.toThrow("Authorize");
+    await member.approveAccount(support, await member.beginApproval(support), fresh);
     expect((await other.accountStatus(sales)).connected).toBe(false);
     const expanded = { ...sales, scopes: ["read", "write"] };
     expect((await member.accountStatus(expanded)).reusable).toBe(false);
@@ -258,12 +265,14 @@ it("rejects stale approvals, missing scopes and disconnects during a shared refr
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (new Request(input, init).url !== client.tokenUrl) return fallback(input, init);
       refreshes++;
-      await env.MEMBER_DO.getByName(doNames.member(alice.auth.orgId, alice.uid)).disconnectAccount(sales.app, sales.grant);
-      return Response.json({ access_token: "new", refresh_token: "rotated", expires_in: 3600 });
+      if (refreshes === 1) {
+        await env.MEMBER_DO.getByName(doNames.member(alice.auth.orgId, alice.uid)).disconnectAccount(sales.app, sales.grant);
+      }
+      return Response.json({ access_token: "new-" + refreshes, refresh_token: "rotated", expires_in: 3600 });
     }) as typeof fetch;
     await expect(Promise.resolve(member.accountAccess(sales, client))).rejects.toThrow("API_NOT_CONNECTED");
-    expect(await member.accountAccess(support, client)).toBe("new");
-    expect(refreshes).toBe(1);
+    expect(await member.accountAccess(support, client)).toBe("new-2");
+    expect(refreshes).toBe(2);
   } finally { restore(); }
 });
 
@@ -357,17 +366,21 @@ it("discovers and installs GitHub through MCP, probes only as maintainer, and de
     const { providers } = await connectionTool(token, "connections_catalog");
     expect(providers).toContainEqual(expect.objectContaining({
       id: "github", hosts: ["api.github.com"], authModes: expect.arrayContaining(["service", "oauth2"]),
-      bundles: expect.arrayContaining([expect.objectContaining({ id: "repos-read" })]),
     }));
     const create = () => manage("create", { preset: "github", authMode: "service", secret: "private-pat" });
     expect(await create()).toMatchObject({ status: "applied" });
     const installed = await connectionTool(token, "apis_manage", {
-      action: "install", databaseId, id: "projects", preset: "github", authMode: "service",
-      connectionName: "repos", bundles: ["repos-read"],
+      action: "install", databaseId, id: "projects",
+      api: {
+        hosts: ["api.github.com"],
+        paths: ["/repos/"],
+        methods: ["GET"],
+        auth: { type: "connection", name: "repos", scopes: [] },
+      },
     });
     expect(installed).toMatchObject({
       settingsUrl: APP_ORIGIN + "/settings/connections", next: expect.stringContaining("/settings/connections"),
-      api: { hosts: ["api.github.com"], paths: expect.arrayContaining(["/repos/*/*"]), auth: { name: "repos", scopes: [] } },
+      api: { hosts: ["api.github.com"], paths: ["/repos/"], auth: { name: "repos", scopes: [] } },
     });
     await grant("repos", "projects");
     const revision = (await owner.dashboard()).connections[0]!.revision;
@@ -403,9 +416,7 @@ it("discovers and installs GitHub through MCP, probes only as maintainer, and de
       expect(call.headers.has("X-Private")).toBe(false);
     }
     const plan = (path: string) => db.planApiCall({ ...owner.auth, personalSession: true }, { host: "api.github.com", path, method: "GET" });
-    for (const path of ["/repos/acme/../admin", "/repos/acme/%2Fadmin", "/repos//admin", "/repos/acme/%252e", "/user"]) {
-      await expect(Promise.resolve(plan(path))).rejects.toThrow("FORBIDDEN_SCOPE");
-    }
+    await expect(Promise.resolve(plan("/user"))).rejects.toThrow("FORBIDDEN_SCOPE");
     expect(await manage("delete", { revision })).toMatchObject({ status: "applied" });
     expect((await owner.dashboard()).connections).toEqual([]);
     expect(await create()).toMatchObject({ status: "applied" });
@@ -430,32 +441,47 @@ async function authorizeAccount(url: string, headers: Awaited<ReturnType<typeof 
 
 it.each([
   {
-    preset: "notion", bundles: ["pages-read"], label: "Workspace",
+    preset: "notion",
+    hosts: ["api.notion.com"], paths: ["/v1/pages/"], methods: ["GET"] as const, scopes: ["pages"],
+    label: "Workspace",
     token: { owner: { user: { id: "viewer" } }, workspace_name: "Workspace", scope: "irrelevant" },
     profile: {}, pkce: false,
   },
   {
-    preset: "github", bundles: ["profile"], label: "developer",
+    preset: "github",
+    hosts: ["api.github.com"], paths: ["/user"], methods: ["GET"] as const, scopes: ["read:user", "public_repo"],
+    label: "developer",
     token: { scope: "user,repo" }, profile: { id: 123, login: "developer" }, pkce: true,
   },
   {
-    preset: "linear", bundles: ["read"], label: "linear@example.org",
+    preset: "linear",
+    hosts: ["api.linear.app"], paths: ["/graphql"], methods: ["POST"] as const, scopes: ["read"],
+    label: "linear@example.org",
     token: { scope: "  " }, profile: { data: { viewer: { id: "account", email: "linear@example.org" } } }, pkce: true,
   },
   {
-    preset: "slack", bundles: ["channels-read"], label: "someone",
+    preset: "slack",
+    hosts: ["slack.com"], paths: ["/api/conversations.list"], methods: ["GET"] as const, scopes: ["channels:read"],
+    label: "someone",
     token: { access_token: "bot", authed_user: { access_token: "personal", scope: "channels:read" } },
     profile: { ok: true, user_id: "U123", user: "someone" }, pkce: false,
   },
   {
-    preset: "figma", bundles: ["files-read"], label: "design@example.org",
+    preset: "figma",
+    hosts: ["api.figma.com"], paths: ["/v1/files/"], methods: ["GET"] as const, scopes: ["file_content:read"],
+    label: "design@example.org",
     token: { refresh_token: "once", expires_in: 10 }, profile: { id: "design", email: "design@example.org" }, pkce: true,
   },
   {
-    preset: "google-workspace", bundles: ["calendar-read", "gmail-read"], label: "mail@example.org",
+    preset: "google-workspace",
+    hosts: ["www.googleapis.com", "gmail.googleapis.com"],
+    paths: ["/calendar/v3/", "/gmail/v1/"],
+    methods: ["GET"] as const,
+    scopes: ["https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/gmail.readonly"],
+    label: "mail@example.org",
     token: {}, profile: { sub: "id", email: "mail@example.org" }, pkce: true,
   },
-])("connects and tests $preset with provider-specific OAuth and identity", async ({ preset, bundles, label, token, profile, pkce }) => {
+])("connects and tests $preset with provider-specific OAuth and identity", async ({ preset, hosts, paths, methods, scopes, label, token, profile, pkce }) => {
   fakeBouncer.reset();
   const restore = fakeBouncer.install();
   try {
@@ -466,9 +492,12 @@ it.each([
     const test = async () => (await owner.manage({ action: "test", name: preset })).json();
     expect((await create()).status).toBe(303);
     expect(await test()).toMatchObject({ ok: true, status: 200, needsUserSignIn: true });
-    const declaration = expandPresetBundles(preset, bundles);
-    if (preset === "github") declaration.auth.scopes.push("public_repo");
-    if (preset === "notion") declaration.auth.scopes.push("pages");
+    const declaration = {
+      hosts,
+      paths,
+      methods: [...methods],
+      auth: { type: "connection" as const, name: preset, scopes: [...scopes] },
+    };
     await db.createRecord(owner.auth, "flamingo:apis", declaration, { id: "outside" });
     await grant(preset, "outside");
     type SentRequest = Pick<Request, "headers" | "method" | "redirect"> & { text: string };
@@ -548,11 +577,11 @@ it.each([
 });
 
 it.each([
-  { preset: "stripe", bundle: "checkout-write", path: "/v1/checkout/sessions", field: "Authorization", value: "Bearer key",
+  { preset: "stripe", host: "api.stripe.com", path: "/v1/checkout/sessions", field: "Authorization", value: "Bearer key",
     allowed: { "Idempotency-Key": "unique", "Stripe-Version": "v1" } },
-  { preset: "anthropic", bundle: "messages", path: "/v1/messages", field: "x-api-key", value: "key",
+  { preset: "anthropic", host: "api.anthropic.com", path: "/v1/messages", field: "x-api-key", value: "key",
     allowed: { "anthropic-beta": "feature" } },
-])("forwards only approved $preset headers and refuses probe redirects", async ({ preset, bundle, path, field, value, allowed }) => {
+])("forwards only approved $preset headers and refuses probe redirects", async ({ preset, host, path, field, value, allowed }) => {
   fakeBouncer.reset();
   const restore = fakeBouncer.install();
   try {
@@ -560,7 +589,12 @@ it.each([
     const { api, db, grant } = await owner.createDatabase("Service");
     const created = await owner.manage({ action: "create", name: preset, preset, kind: "header", secret: value });
     expect(created.status).toBe(303);
-    const spec = expandPresetBundles(preset, [bundle], { kind: "header" });
+    const spec = {
+      hosts: [host],
+      paths: [path],
+      methods: ["POST"],
+      auth: { type: "connection", name: preset, scopes: [] },
+    };
     await db.createRecord(owner.auth, "flamingo:apis", spec, { id: "service" });
     await grant(preset, "service");
     const calls: Request[] = [];
@@ -602,20 +636,18 @@ it("tests Cloudflare API tokens via serviceProbe and Cloudflare OAuth via PKCE +
     expect(providers).toContainEqual(expect.objectContaining({
       id: "cloudflare", hosts: ["api.cloudflare.com"],
       authModes: expect.arrayContaining(["oauth2", "service"]),
-      bundles: expect.arrayContaining([
-        expect.objectContaining({ id: "accounts-zones-read" }),
-        expect.objectContaining({ id: "workers-read" }),
-        expect.objectContaining({ id: "workers-observability" }),
-        expect.objectContaining({ id: "d1-query" }),
-        expect.objectContaining({ id: "analytics-graphql" }),
-      ]),
     }));
 
     // 1. Service Key (Account API token cfat_...) uses serviceProbe (/client/v4/accounts?per_page=1)
     expect(await connectionTool(token, "connections_manage", {
       name: "cf-ops", action: "create", preset: "cloudflare", authMode: "service", secret: "cfat_test_account_token",
     })).toMatchObject({ status: "applied" });
-    const spec = expandPresetBundles("cloudflare", ["workers-read", "analytics-graphql"], { connectionName: "cf-ops", kind: "header" });
+    const spec = {
+      hosts: ["api.cloudflare.com"],
+      paths: ["/client/v4/accounts/", "/client/v4/graphql"],
+      methods: ["GET", "POST"],
+      auth: { type: "connection", name: "cf-ops", scopes: [] },
+    };
     await db.createRecord(owner.auth, "flamingo:apis", spec, { id: "cf-ops" });
     await grant("cf-ops", "cf-ops", true);
 
@@ -659,7 +691,12 @@ it("tests Cloudflare API tokens via serviceProbe and Cloudflare OAuth via PKCE +
 
     // 2. Cloudflare OAuth 2.0 (Private or standard client) uses PKCE + user:read/offline_access + /client/v4/user probe
     expect((await owner.manage({ action: "create", name: "cf-user", kind: "oauth2", preset: "cloudflare", clientId: "cf-client", secret: "cf-secret" })).status).toBe(303);
-    const oauthSpec = expandPresetBundles("cloudflare", ["workers-read"], { connectionName: "cf-user", kind: "oauth2" });
+    const oauthSpec = {
+      hosts: ["api.cloudflare.com"],
+      paths: ["/client/v4/accounts/"],
+      methods: ["GET"],
+      auth: { type: "connection", name: "cf-user", scopes: ["workers_scripts:read"] },
+    };
     await db.createRecord(owner.auth, "flamingo:apis", oauthSpec, { id: "cf-user" });
     await grant("cf-user", "cf-user");
     const params = await authorizeAccount(api + "/cf-user/connect", owner.headers);
@@ -719,7 +756,7 @@ it("supports open-standards bearer, basic, multi-header, and custom probePath cr
       ["m", "svc-headers", "multi.example.org"],
     ] as const) {
       await db.createRecord(owner.auth, "flamingo:apis", {
-        hosts: [host], paths: ["/*"], methods: ["GET"], auth: { type: "connection", name },
+        hosts: [host], paths: ["/"], methods: ["GET"], auth: { type: "connection", name },
       }, { id: alias });
       await grant(name, alias, true);
     }
@@ -796,7 +833,7 @@ it("caches and auto-refreshes OAuth 2.0 client_credentials tokens in OrgDO for a
     })).toMatchObject({ status: "applied" });
 
     await db.createRecord(owner.auth, "flamingo:apis", {
-      hosts: ["api.partner.example.org"], paths: ["/v1/*"], methods: ["GET"],
+      hosts: ["api.partner.example.org"], paths: ["/v1/"], methods: ["GET"],
       auth: { type: "connection", name: "m2m-api", scopes: ["metrics:read"] },
     }, { id: "partner" });
     await grant("m2m-api", "partner", true);
@@ -1039,7 +1076,7 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
       auth: { type: "connection", name: "aws-prod" },
     }, { id: "bad-ec2" });
     await db.createRecord(owner.auth, "flamingo:apis", {
-      hosts: ["s3.eu-west-1.amazonaws.com"], paths: ["/*"], methods: ["GET"],
+      hosts: ["s3.eu-west-1.amazonaws.com"], paths: ["/"], methods: ["GET"],
       auth: { type: "connection", name: "aws-prod" },
     }, { id: "bad-region" });
     const badReqEc2 = (await owner.dashboard()).requests.find(r => r.alias === "bad-ec2")!;
@@ -1056,7 +1093,7 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
     // Install & grant valid S3 + CloudWatch Logs endpoints in us-east-1 (including virtual-hosted S3 bucket)
     await db.createRecord(owner.auth, "flamingo:apis", {
       hosts: ["s3.us-east-1.amazonaws.com", "my-ops-bucket.s3.us-east-1.amazonaws.com", "logs.us-east-1.amazonaws.com"],
-      paths: ["/*"],
+      paths: ["/"],
       methods: ["GET", "POST"],
       auth: { type: "connection", name: "aws-prod" },
     }, { id: "aws-ops" });
@@ -1253,7 +1290,7 @@ it("applies default 300s TTL when client_credentials omits expires_in and retrie
     })).toMatchObject({ status: "applied" });
 
     await db.createRecord(owner.auth, "flamingo:apis", {
-      hosts: ["api.retry.example.org"], paths: ["/v1/*"], methods: ["POST"],
+      hosts: ["api.retry.example.org"], paths: ["/v1/"], methods: ["POST"],
       auth: { type: "connection", name: "m2m-retry" },
     }, { id: "retry-api" });
     await grant("m2m-retry", "retry-api", true);
@@ -1316,122 +1353,5 @@ it("applies default 300s TTL when client_credentials omits expires_in and retrie
     expect(res3.status).toBe(401);
     expect(tokenMints).toBe(3);
     expect(upstreamCalls.length - beforeCount).toBe(2);
-  } finally { restore(); }
-});
-
-it("enforces read-only AWS operation allowlists on dynamodb-read and ec2-read bundles at proxy time", async () => {
-  fakeBouncer.reset();
-  const restore = fakeBouncer.install();
-  try {
-    const owner = await signIn("aws-ro-owner", "org_connections_aws_ro");
-    const { api, db, grant } = await owner.createDatabase("AwsReadOnly");
-    const token = fakeBouncer.signAccessToken({
-      client_id: "flamingo-cli", jti: "aws-ro-1", sub: "aws-ro-owner", org_id: "org_connections_aws_ro",
-      roles: ["member"], scope: "org:read connections:manage db:manage data:read data:write",
-    });
-
-    expect(await connectionTool(token, "connections_manage", {
-      name: "aws-ro",
-      action: "create",
-      registration: {
-        kind: "aws_oidc",
-        preset: "aws",
-        roleArn: "arn:aws:iam::123456789012:role/readonly-ops",
-        region: "us-east-1",
-        services: ["dynamodb", "ec2"],
-      },
-    })).toMatchObject({ status: "applied" });
-
-    const spec = expandPresetBundles("aws", ["dynamodb-read", "ec2-read"], {
-      connectionName: "aws-ro",
-      region: "us-east-1",
-    });
-    await db.createRecord(owner.auth, "flamingo:apis", spec, { id: "aws-read" });
-    await grant("aws-ro", "aws-read", true);
-
-    const upstreamOps: string[] = [];
-    const fallback = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const req = new Request(input, init);
-      const u = new URL(req.url);
-      if (u.hostname === "sts.us-east-1.amazonaws.com") {
-        const expIso = new Date(Date.now() + 900_000).toISOString();
-        return new Response(
-          `<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
-            <AssumeRoleWithWebIdentityResult>
-              <Credentials>
-                <AccessKeyId>ASIARO1</AccessKeyId>
-                <SecretAccessKey>ro-secret</SecretAccessKey>
-                <SessionToken>ro-session</SessionToken>
-                <Expiration>${expIso}</Expiration>
-              </Credentials>
-            </AssumeRoleWithWebIdentityResult>
-          </AssumeRoleWithWebIdentityResponse>`,
-          { status: 200, headers: { "Content-Type": "text/xml" } },
-        );
-      }
-      if (u.hostname === "dynamodb.us-east-1.amazonaws.com") {
-        upstreamOps.push(`ddb:${req.headers.get("X-Amz-Target")}`);
-        return Response.json({ Item: { id: { S: "1" } } });
-      }
-      if (u.hostname === "ec2.us-east-1.amazonaws.com") {
-        const params = new URLSearchParams(await req.text());
-        upstreamOps.push(`ec2:${params.get("Action")}`);
-        return new Response("<DescribeInstancesResponse/>", { status: 200, headers: { "Content-Type": "text/xml" } });
-      }
-      return fallback(input, init);
-    }) as typeof fetch;
-
-    // Allowed DynamoDB read target passes
-    const ddbOk = await SELF.fetch(api + "/proxy/dynamodb.us-east-1.amazonaws.com/", {
-      method: "POST",
-      headers: {
-        ...owner.headers,
-        "Content-Type": "application/x-amz-json-1.0",
-        "X-Amz-Target": "DynamoDB_20120810.GetItem",
-      },
-      body: JSON.stringify({ TableName: "Orders", Key: { id: { S: "1" } } }),
-    });
-    expect(ddbOk.status).toBe(200);
-
-    // Mutating DynamoDB targets are rejected with FORBIDDEN_SCOPE before reaching AWS
-    for (const forbiddenTarget of ["DynamoDB_20120810.DeleteTable", "DynamoDB_20120810.PutItem"]) {
-      const ddbBlocked = await SELF.fetch(api + "/proxy/dynamodb.us-east-1.amazonaws.com/", {
-        method: "POST",
-        headers: {
-          ...owner.headers,
-          "Content-Type": "application/x-amz-json-1.0",
-          "X-Amz-Target": forbiddenTarget,
-        },
-        body: JSON.stringify({ TableName: "Orders" }),
-      });
-      expect(ddbBlocked.status).toBe(403);
-      expect(await ddbBlocked.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
-    }
-
-    // Allowed EC2 Query RPC read action passes
-    const ec2Ok = await SELF.fetch(api + "/proxy/ec2.us-east-1.amazonaws.com/", {
-      method: "POST",
-      headers: {
-        ...owner.headers,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: "Action=DescribeInstances&Version=2016-11-15",
-    });
-    expect(ec2Ok.status).toBe(200);
-
-    // Mutating EC2 action is rejected with FORBIDDEN_SCOPE before reaching AWS
-    const ec2Blocked = await SELF.fetch(api + "/proxy/ec2.us-east-1.amazonaws.com/", {
-      method: "POST",
-      headers: {
-        ...owner.headers,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: "Action=TerminateInstances&InstanceId.1=i-0123456789abcdef0&Version=2016-11-15",
-    });
-    expect(ec2Blocked.status).toBe(403);
-    expect(await ec2Blocked.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
-
-    expect(upstreamOps).toEqual(["ddb:DynamoDB_20120810.GetItem", "ec2:DescribeInstances"]);
   } finally { restore(); }
 });

@@ -22,7 +22,6 @@ import {
   readConnectionRow,
   type AwsOidcDeps,
   type Consumer,
-  type DiscoveryCredentialResult,
   type Registration,
 } from "./schema.ts";
 
@@ -194,50 +193,6 @@ async function fetchAwsCredentials(
     deps.awsRefresh.set(inflightKey, pending);
   }
   return pending;
-}
-
-export async function discoveryCredential(
-  deps: CredentialStoreDeps,
-  auth: AuthContext,
-  name: string,
-  issuerOverride?: string,
-): Promise<DiscoveryCredentialResult> {
-  const uid = managementUser(auth);
-  const current = readConnectionRow(deps.storage.sql, name);
-  if (!current) denied("Set up this organization connection in Settings first.");
-  const isAdmin = Boolean(auth.member?.roles.includes("admin"));
-  if (!isAdmin && !current.connection.maintainers.includes(uid)) {
-    denied("Only an organization admin or connection maintainer can browse resources for this connection.");
-  }
-  const { connection, sealed, instance } = current;
-  if (connection.suspended) denied("Resume this connection before browsing resources.");
-  if (isAwsOidc(connection.registration)) {
-    if (!instance) denied("This AWS OIDC connection is missing its instance identity.");
-    const credentials = await fetchAwsCredentials(
-      deps,
-      name,
-      connection.registration,
-      instance,
-      connection.revision,
-      issuerOverride,
-    );
-    return { kind: "aws_oidc", registration: connection.registration, credentials };
-  }
-  const secret = await deps.keys.open("secrets", "connection/" + name, sealed);
-  if (readConnectionRow(deps.storage.sql, name)?.connection.revision !== connection.revision) denied();
-  if (isClientCredentials(connection.registration)) {
-    const token = await fetchClientToken(
-      deps,
-      name,
-      connection.registration,
-      connection.revision,
-      secret,
-      [],
-      false,
-    );
-    return { kind: "bearer", registration: connection.registration, token };
-  }
-  return { kind: "secret", registration: connection.registration, secret };
 }
 
 export async function testCredential(
