@@ -39,7 +39,7 @@ import {
   type SettingsSection,
 } from "@/components/console-ux-helpers.ts";
 import type { Env } from "@/env.ts";
-import { formatSiteUrl, normalizeSubdomainBase } from "@/lib/site-url.ts";
+import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "@/lib/site-url.ts";
 import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession } from "./session.server.ts";
 
@@ -171,16 +171,16 @@ function buildConsoleOverview(
       const slug = db.slug ?? null;
       const hasSite = Boolean(db.hasSite);
       const siteRoute = db.siteRoute ?? null;
-      const siteUrl = hasSite
-        ? formatSiteUrl(siteCtx.env, {
-            origin: siteCtx.origin,
-            orgId: rawOverview.orgId,
-            orgSlug,
-            databaseId: db.id,
-            dbSlug: slug,
-            route: siteRoute,
-          })
-        : null;
+      const siteUrl = resolveDatabaseSiteUrl({
+        origin: siteCtx.origin,
+        subdomainBase: siteSubdomainBase,
+        orgId: rawOverview.orgId,
+        orgSlug,
+        databaseId: db.id,
+        databaseSlug: slug,
+        siteRoute,
+        hasSite,
+      });
       return {
         id: db.id,
         name: db.name,

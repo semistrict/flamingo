@@ -10,6 +10,17 @@ import {
   type Consumer,
   type DiscoveryCredentialResult,
 } from "./connections.ts";
+import { FOLDER_TABLES_SQL, OrgFoldersStore } from "./org-folders.ts";
+import {
+  billingPeriod,
+  DEFAULT_OPS_LIMIT,
+  DEFAULT_STORAGE_LIMIT_BYTES,
+  OrgQuotaStore,
+  PROMOTED_TEMPORARY_OPS_LIMIT,
+  QUOTA_TABLES_SQL,
+  TEMPORARY_OPS_LIMIT,
+  TEMPORARY_STORAGE_LIMIT_BYTES,
+} from "./org-quota.ts";
 import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
 import type { AuthContext, TeamInput } from "@flamingo/protocol";
@@ -17,7 +28,6 @@ import {
   createId,
   monotonicIdFactory,
   databaseCopyAuditDetails,
-  DatabaseFolderNameSchema,
   DatabaseNameSchema,
   doNames,
   FLAMINGO_MCP_SCOPES,
@@ -27,7 +37,6 @@ import {
   isValidSlug,
   normalizeScopes,
   OrgThemeInputSchema,
-  USAGE_METRICS,
   type ActorAgentContext,
   type AuditActor,
   type AuditLogQueryInput,
@@ -46,7 +55,6 @@ import {
   type TemplateVisibility,
   type OrgOverview,
   type UsageEvent,
-  type UsageMetric,
   type UsageReport,
 } from "@flamingo/protocol";
 import {
@@ -132,12 +140,6 @@ function parseStoredActor(raw: string | null): AuditActor | null {
   }
 }
 
-function billingPeriod(now: Date) {
-  const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-  const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
-  return { periodStart, periodEnd };
-}
-
 function computeExpectedPreviewVersion(siteRevision: string | null, orgThemeVersion: number): string | null {
   if (!siteRevision) return null;
   return `member-v1-${siteRevision}-t${orgThemeVersion}`;
@@ -177,14 +179,8 @@ function rowToDatabaseMeta(
   };
 }
 
-const DEFAULT_OPS_LIMIT = 1_000_000;
 /** How long a copy (template or clone) may run before a retry treats it as stalled and starts over. */
 const COPY_IMPORT_TIMEOUT_MS = 10 * 60 * 1000;
-const DEFAULT_STORAGE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
-/** Tight bounds enforced while an organization is an unclaimed temporary ("burner") workspace. */
-const TEMPORARY_OPS_LIMIT = 10_000;
-const TEMPORARY_STORAGE_LIMIT_BYTES = 50 * 1024 * 1024; // 50 MiB
-const TEMPORARY_MAX_DATABASES = 5;
 const TEMPORARY_CLEANUP_GRACE_MS = 5 * 60 * 1000;
 const TEMPORARY_CLEANUP_RETRY_MS = 15 * 60 * 1000;
 const CONNECTION_ACCESS_REQUEST_COOLDOWN_MS = 5 * 60 * 1000;
@@ -198,6 +194,8 @@ export class OrgDO extends FlamingoDurableObject {
   private readonly audit: AuditLogStore;
   private readonly teams: OrgTeamStore;
   private readonly slugs: OrgSlugStore;
+  private readonly folders: OrgFoldersStore;
+  private readonly quotas: OrgQuotaStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
     super(ctx, bindings);
@@ -211,12 +209,43 @@ export class OrgDO extends FlamingoDurableObject {
     });
     this.slugs = new OrgSlugStore(ctx.storage.sql);
     this.audit = new AuditLogStore(ctx.storage.sql, createAuditId, orgAuditColumns);
+    this.folders = new OrgFoldersStore({
+      sql: ctx.storage.sql,
+      transaction: (fn) => ctx.storage.transactionSync(fn),
+      getOrgId: () => this.getMetaOrThrow().org_id,
+      fallbackActor: (ownerId) => this.fallbackActor(ownerId),
+      getDatabaseMetaSync: (databaseId) => this.getDatabaseMetaSync(databaseId),
+      recordAuditSync: (entry) => this.audit.recordSync(entry),
+      recordDatabaseExternalAudit: (orgId, databaseId, entry) =>
+        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).recordExternalAudit(entry),
+      reportDatabaseMoveActivity: (input) =>
+        reportDatabaseActivity(this.env, {
+          orgId: input.orgId,
+          databaseId: input.databaseId,
+          databaseName: input.databaseName,
+          kind: "database.move",
+          title: input.summary,
+          href: `/databases/${encodeURIComponent(input.databaseId)}`,
+          actor: input.actor,
+          recipientUserIds: [input.ownerId],
+          touchOrg: false,
+          nowIso: input.nowIso,
+        }),
+    });
+    this.quotas = new OrgQuotaStore({
+      sql: ctx.storage.sql,
+      transaction: (fn) => ctx.storage.transactionSync(fn),
+      getQuotaMetaOrNull: () => this.getMetaOrNull(),
+      getQuotaMetaOrThrow: () => this.getMetaOrThrow(),
+    });
     setUpDurableObject(ctx, async () => {
       ctx.storage.sql.exec(CONNECTION_TABLES);
       // One transaction, so the one-time renames and their data rewrite land together.
       this.ctx.storage.transactionSync(() => {
         ctx.storage.sql.exec(TEAM_TABLES_SQL);
         ctx.storage.sql.exec(SLUG_TABLES_SQL);
+        ctx.storage.sql.exec(FOLDER_TABLES_SQL);
+        ctx.storage.sql.exec(QUOTA_TABLES_SQL);
         // Organizations were first called tenants; storage written then is renamed once.
         const renamedFromTenant = renameTable(this.ctx.storage.sql, "_tenant_meta", "_org_meta", [["tenant_id", "org_id"]]);
         this.ctx.storage.sql.exec(`
@@ -258,12 +287,6 @@ export class OrgDO extends FlamingoDurableObject {
             site_preview_key_id TEXT,
             site_preview_version TEXT,
             site_preview_updated_at TEXT
-          );
-
-          CREATE TABLE IF NOT EXISTS _folders (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            created_at TEXT NOT NULL
           );
 
           CREATE TABLE IF NOT EXISTS _templates (
@@ -336,26 +359,6 @@ export class OrgDO extends FlamingoDurableObject {
           CREATE TABLE IF NOT EXISTS _oidc_providers (
             id TEXT PRIMARY KEY,
             config_json TEXT NOT NULL
-          );
-
-          CREATE TABLE IF NOT EXISTS _usage_events (
-            event_id TEXT PRIMARY KEY,
-            database_id TEXT,
-            principal_id TEXT,
-            session_id TEXT,
-            metric TEXT NOT NULL,
-            units INTEGER NOT NULL,
-            ts INTEGER NOT NULL
-          );
-          CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON _usage_events (ts);
-          CREATE INDEX IF NOT EXISTS idx_usage_events_db ON _usage_events (database_id, metric);
-
-          CREATE TABLE IF NOT EXISTS _usage_rollups (
-            bucket_hour TEXT NOT NULL,
-            database_id TEXT NOT NULL,
-            metric TEXT NOT NULL,
-            units INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (bucket_hour, database_id, metric)
           );
 
           CREATE TABLE IF NOT EXISTS _org_theme (
@@ -433,7 +436,7 @@ export class OrgDO extends FlamingoDurableObject {
       const scope = normalizeScopes(client.scope.split(" ").filter(Boolean)).join(" ");
       if (scope !== client.scope) sql.exec("UPDATE _oauth_clients SET scope = ? WHERE client_id = ?", scope, client.client_id);
     }
-    sql.exec("UPDATE _usage_rollups SET database_id = '__org__' WHERE database_id = '__tenant__'");
+    this.quotas.migrateTenantRollupBucketSync();
   }
 
   private getMetaOrNull() {
@@ -473,15 +476,19 @@ export class OrgDO extends FlamingoDurableObject {
 
   /** Called inside the transaction reading or changing the current month's counters. */
   private billingMetaSync() {
+    return this.quotas.rolloverIfNeededSync(this.getMetaOrThrow());
+  }
+
+  private getDatabaseMetaSync(databaseId: string): DatabaseMeta | null {
     const meta = this.getMetaOrThrow();
-    const now = new Date();
-    if (now.getTime() < Date.parse(meta.period_end)) return meta;
-    const { periodStart, periodEnd } = billingPeriod(now);
-    this.ctx.storage.sql.exec(
-      "UPDATE _org_meta SET period_start = ?, period_end = ?, ops_used = 0, ops_leased = 0 WHERE org_id = ?",
-      periodStart, periodEnd, meta.org_id,
-    );
-    return { ...meta, period_start: periodStart, period_end: periodEnd, ops_used: 0, ops_leased: 0 };
+    const row = this.ctx.storage.sql
+      .exec<DatabaseCatalogRow>(
+        `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
+        databaseId,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    return rowToDatabaseMeta(meta.org_id, row, this.getOrgThemeVersionSync());
   }
 
   private connections?: ConnectionStore;
@@ -1158,17 +1165,10 @@ export class OrgDO extends FlamingoDurableObject {
     const themeVersion = this.getOrgThemeVersionSync();
     const databases = dbRows.map((d) => rowToDatabaseMeta(meta.org_id, d, themeVersion));
 
-    const folders = this.ctx.storage.sql
-      .exec<{ id: string; name: string; created_at: string }>(
-        "SELECT id, name, created_at FROM _folders ORDER BY name COLLATE NOCASE ASC, created_at ASC",
-      )
-      .toArray()
-      .map((f) => ({
-        id: f.id,
-        orgId: meta.org_id,
-        name: f.name,
-        createdAt: f.created_at,
-      }));
+    const folders = this.folders.listSync(
+      meta.org_id,
+      guest ? new Set(databases.map((db) => db.folderId)) : null,
+    );
 
     const agents = this.ctx.storage.sql
       .exec<{
@@ -1211,17 +1211,10 @@ export class OrgDO extends FlamingoDurableObject {
           }
         : {}),
       databases,
-      folders: guest ? folders.filter((f) => databases.some((db) => db.folderId === f.id)) : folders,
+      folders,
       agents: guest ? [] : agents,
       oidcProviders: guest ? [] : oidcProviders,
-      quota: {
-        opsLimit: meta.ops_limit,
-        opsUsed: meta.ops_used,
-        opsRemaining: Math.max(0, meta.ops_limit - meta.ops_used),
-        storageBytesLimit: meta.storage_limit_bytes,
-        storageBytesUsed: meta.storage_used_bytes,
-        resetsAt: meta.period_end,
-      },
+      quota: this.quotas.formatQuotaSummary(meta),
     };
   }
 
@@ -1338,22 +1331,9 @@ export class OrgDO extends FlamingoDurableObject {
       };
     }
 
-    if (meta.temporary === 1) {
-      const dbCount =
-        this.ctx.storage.sql.exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM _databases").toArray()[0]?.cnt ?? 0;
-      if (dbCount >= TEMPORARY_MAX_DATABASES) {
-        throw new FlamingoError(
-          "QUOTA_EXCEEDED",
-          `Temporary workspaces can hold at most ${TEMPORARY_MAX_DATABASES} databases.`,
-          {
-            details: { limit: TEMPORARY_MAX_DATABASES, current: dbCount },
-            hint: "Claim your temporary workspace via your Bouncer claim URL to lift temporary limits, or delete an unused database.",
-          },
-        );
-      }
-    }
+    this.quotas.assertCanCreateDatabaseSync(meta);
 
-    const folderRow = folderId ? this.assertFolderExistsSync(folderId) : null;
+    const folderRow = folderId ? this.folders.assertExistsSync(folderId) : null;
     if (input.slug !== undefined) {
       this.slugs.assertRequestedAvailableSync(input.slug, dbId);
     }
@@ -1375,11 +1355,7 @@ export class OrgDO extends FlamingoDurableObject {
     });
 
     // Re-check folder existence after async DatabaseDO init (in case folder was deleted concurrently)
-    const finalFolderRow = folderId
-      ? this.ctx.storage.sql
-          .exec<{ id: string; name: string }>("SELECT id, name FROM _folders WHERE id = ?", folderId)
-          .toArray()[0]
-      : undefined;
+    const finalFolderRow = folderId ? this.folders.findByIdSync(folderId) : null;
     const finalFolderId = finalFolderRow ? finalFolderRow.id : null;
 
     const createSummary =
@@ -1717,23 +1693,8 @@ export class OrgDO extends FlamingoDurableObject {
     const deleteNow = new Date().toISOString();
     this.ctx.storage.transactionSync(() => {
       // Operations still leased to the database come back to the organization (this period's only).
-      const currentMeta = this.getMetaOrThrow();
-      const returnedOps = Math.max(0, Math.floor(purged.returnedOps ?? 0));
-      if (
-        returnedOps > 0 &&
-        (!purged.quotaResetsAt || purged.quotaResetsAt === currentMeta.period_end)
-      ) {
-        this.ctx.storage.sql.exec(
-          "UPDATE _org_meta SET ops_leased = MAX(ops_used, ops_leased - ?) WHERE org_id = ?",
-          returnedOps,
-          currentMeta.org_id,
-        );
-      }
-      const prevFolder = existing.folder_id
-        ? this.ctx.storage.sql
-            .exec<{ name: string }>("SELECT name FROM _folders WHERE id = ?", existing.folder_id)
-            .toArray()[0]
-        : undefined;
+      this.quotas.returnLeasedOpsSync(purged.returnedOps, purged.quotaResetsAt);
+      const prevFolder = existing.folder_id ? this.folders.findByIdSync(existing.folder_id) : null;
       this.ctx.storage.sql.exec("DELETE FROM _templates WHERE database_id = ?", input.databaseId);
       this.ctx.storage.sql.exec("DELETE FROM _connection_grants WHERE db = ?", input.databaseId);
       this.ctx.storage.sql.exec("DELETE FROM _conn_viewer_resources WHERE database_id = ?", input.databaseId);
@@ -1945,106 +1906,16 @@ export class OrgDO extends FlamingoDurableObject {
 
   /* ----------------------------- Folders ----------------------------- */
 
-  private parseFolderName(raw: string): string {
-    const parsed = DatabaseFolderNameSchema.safeParse(raw);
-    if (!parsed.success) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        "Folder 'name' must be between 1 and 64 non-whitespace characters.",
-      );
-    }
-    return parsed.data;
-  }
-
-  private assertFolderExistsSync(folderId: string): { id: string; name: string; created_at: string } {
-    const row = this.ctx.storage.sql
-      .exec<{ id: string; name: string; created_at: string }>(
-        "SELECT id, name, created_at FROM _folders WHERE id = ?",
-        folderId,
-      )
-      .toArray()[0];
-    if (!row) {
-      throw new FlamingoError("NOT_FOUND", `Folder '${folderId}' not found.`, {
-        hint: "List existing folders with org_inspect or create one with database_manage({ action: 'folder_create' }).",
-      });
-    }
-    return row;
-  }
-
   async getFolder(folderId: string): Promise<DatabaseFolder | null> {
-    const meta = this.getMetaOrThrow();
-    const row = this.ctx.storage.sql
-      .exec<{ id: string; name: string; created_at: string }>(
-        "SELECT id, name, created_at FROM _folders WHERE id = ?",
-        folderId,
-      )
-      .toArray()[0];
-    if (!row) return null;
-    return {
-      id: row.id,
-      orgId: meta.org_id,
-      name: row.name,
-      createdAt: row.created_at,
-    };
+    return this.folders.getFolder(folderId);
   }
 
   async listFolders(): Promise<DatabaseFolder[]> {
-    const meta = this.getMetaOrThrow();
-    return this.ctx.storage.sql
-      .exec<{ id: string; name: string; created_at: string }>(
-        "SELECT id, name, created_at FROM _folders ORDER BY name COLLATE NOCASE ASC, created_at ASC",
-      )
-      .toArray()
-      .map((f) => ({
-        id: f.id,
-        orgId: meta.org_id,
-        name: f.name,
-        createdAt: f.created_at,
-      }));
+    return this.folders.listFolders();
   }
 
   async createFolder(input: { name: string; actor?: AuditActor | null }): Promise<DatabaseFolder> {
-    const meta = this.getMetaOrThrow();
-    const name = this.parseFolderName(input.name);
-    const now = new Date().toISOString();
-
-    return this.ctx.storage.transactionSync(() => {
-      const duplicate = this.ctx.storage.sql
-        .exec<{ id: string; name: string }>(
-          "SELECT id, name FROM _folders WHERE LOWER(name) = LOWER(?) LIMIT 1",
-          name,
-        )
-        .toArray()[0];
-      if (duplicate) {
-        throw new FlamingoError("VERSION_CONFLICT", `A folder named '${duplicate.name}' already exists.`, {
-          hint: "Choose a different folder name or use the existing folder.",
-          details: { existingFolderId: duplicate.id },
-        });
-      }
-
-      const id = createId("folder");
-      this.ctx.storage.sql.exec(
-        "INSERT INTO _folders (id, name, created_at) VALUES (?, ?, ?)",
-        id,
-        name,
-        now,
-      );
-      this.audit.recordSync({
-        action: "folder.create",
-        resourceType: "folder",
-        resourceId: id,
-        resourceName: name,
-        actor: input.actor ?? this.fallbackActor(null),
-        details: { name },
-        nowIso: now,
-      });
-      return {
-        id,
-        orgId: meta.org_id,
-        name,
-        createdAt: now,
-      };
-    });
+    return this.folders.createFolder(input);
   }
 
   async renameFolder(input: {
@@ -2052,100 +1923,14 @@ export class OrgDO extends FlamingoDurableObject {
     name: string;
     actor?: AuditActor | null;
   }): Promise<DatabaseFolder> {
-    const meta = this.getMetaOrThrow();
-    const name = this.parseFolderName(input.name);
-
-    return this.ctx.storage.transactionSync(() => {
-      const existing = this.assertFolderExistsSync(input.folderId);
-      const duplicate = this.ctx.storage.sql
-        .exec<{ id: string; name: string }>(
-          "SELECT id, name FROM _folders WHERE LOWER(name) = LOWER(?) AND id != ? LIMIT 1",
-          name,
-          existing.id,
-        )
-        .toArray()[0];
-      if (duplicate) {
-        throw new FlamingoError("VERSION_CONFLICT", `A folder named '${duplicate.name}' already exists.`, {
-          hint: "Choose a different folder name.",
-          details: { existingFolderId: duplicate.id },
-        });
-      }
-
-      if (existing.name !== name) {
-        this.ctx.storage.sql.exec("UPDATE _folders SET name = ? WHERE id = ?", name, existing.id);
-        this.audit.recordSync({
-          action: "folder.rename",
-          resourceType: "folder",
-          resourceId: existing.id,
-          resourceName: name,
-          actor: input.actor ?? this.fallbackActor(null),
-          details: { previousName: existing.name, name },
-        });
-      }
-      return {
-        id: existing.id,
-        orgId: meta.org_id,
-        name,
-        createdAt: existing.created_at,
-      };
-    });
+    return this.folders.renameFolder(input);
   }
 
   async deleteFolder(input: {
     folderId: string;
     actor?: AuditActor | null;
   }): Promise<{ deleted: true; folderId: string }> {
-    const meta = this.getMetaOrThrow();
-    const resolvedActor = input.actor ?? this.fallbackActor(null);
-    const { folderId, folderName, affected, nowIso } = this.ctx.storage.transactionSync(() => {
-      const existing = this.assertFolderExistsSync(input.folderId);
-      const affectedRows = this.ctx.storage.sql
-        .exec<{ id: string; name: string }>("SELECT id, name FROM _databases WHERE folder_id = ?", existing.id)
-        .toArray();
-      const now = new Date().toISOString();
-      this.ctx.storage.sql.exec("UPDATE _databases SET folder_id = NULL WHERE folder_id = ?", existing.id);
-      this.ctx.storage.sql.exec("DELETE FROM _folders WHERE id = ?", existing.id);
-      this.audit.recordSync({
-        action: "folder.delete",
-        resourceType: "folder",
-        resourceId: existing.id,
-        resourceName: existing.name,
-        actor: resolvedActor,
-        details: {
-          name: existing.name,
-          unfiledCount: affectedRows.length,
-          ...(affectedRows.length > 0 ? { unfiledDatabaseIds: affectedRows.map((r) => r.id) } : {}),
-        },
-        nowIso: now,
-      });
-      return { folderId: existing.id, folderName: existing.name, affected: affectedRows, nowIso: now };
-    });
-
-    if (affected.length > 0) {
-      await Promise.all(
-        affected.map((db) =>
-          this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, db.id))
-            .recordExternalAudit({
-              action: "database.move",
-              resourceType: "database",
-              resourceId: db.id,
-              resourceName: db.name,
-              actor: resolvedActor,
-              details: {
-                fromFolderId: folderId,
-                fromFolderName: folderName,
-                toFolderId: null,
-                toFolderName: null,
-                reason: "folder_deleted",
-              },
-              nowIso,
-            })
-            .catch(() => {}),
-        ),
-      );
-    }
-
-    return { deleted: true, folderId };
+    return this.folders.deleteFolder(input);
   }
 
   async moveDatabase(input: {
@@ -2153,12 +1938,7 @@ export class OrgDO extends FlamingoDurableObject {
     folderId: string | null;
     actor?: AuditActor | null;
   }): Promise<DatabaseMeta> {
-    const res = await this.moveDatabases({
-      databaseIds: [input.databaseId],
-      folderId: input.folderId,
-      actor: input.actor,
-    });
-    return res.moved[0]!;
+    return this.folders.moveDatabase(input);
   }
 
   async moveDatabases(input: {
@@ -2166,134 +1946,7 @@ export class OrgDO extends FlamingoDurableObject {
     folderId: string | null;
     actor?: AuditActor | null;
   }): Promise<{ moved: DatabaseMeta[]; folderId: string | null }> {
-    const meta = this.getMetaOrThrow();
-    const uniqueIds = [...new Set(input.databaseIds.map((id) => id.trim()).filter(Boolean))];
-    if (uniqueIds.length === 0 || uniqueIds.length > 100) {
-      throw new FlamingoError("INVALID_QUERY", "Provide between 1 and 100 databaseIds to move.");
-    }
-    const nextFolderId = input.folderId?.trim() || null;
-    const resolvedActor = input.actor ?? this.fallbackActor(null);
-
-    const { moved, mirrorEvents } = this.ctx.storage.transactionSync(() => {
-      const targetFolder = nextFolderId ? this.assertFolderExistsSync(nextFolderId) : null;
-      const folderNames = new Map(
-        this.ctx.storage.sql
-          .exec<{ id: string; name: string }>("SELECT id, name FROM _folders")
-          .toArray()
-          .map((f) => [f.id, f.name]),
-      );
-
-      const dbs = uniqueIds.map((id) => {
-        const db = this.ctx.storage.sql
-          .exec<DatabaseCatalogRow>(
-            `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
-            id,
-          )
-          .toArray()[0];
-        if (!db) {
-          throw new FlamingoError("NOT_FOUND", `Database '${id}' not found.`);
-        }
-        return db;
-      });
-
-      const themeVersion = this.getOrgThemeVersionSync();
-      const nowIso = new Date().toISOString();
-      const movedList: DatabaseMeta[] = [];
-      const mirrors: Array<{
-        databaseId: string;
-        databaseName: string;
-        ownerId: string | null;
-        summary: string;
-        details: Record<string, unknown>;
-      }> = [];
-
-      for (const db of dbs) {
-        const prevFolderId = db.folder_id ?? null;
-        if (prevFolderId !== nextFolderId) {
-          const destName = targetFolder?.name ?? "Unfiled";
-          const moveSummary = `Moved to ${destName}`;
-          this.ctx.storage.sql.exec(
-            "UPDATE _databases SET folder_id = ?, updated_at = ?, last_edited_by = ?, last_edit_summary = ? WHERE id = ?",
-            nextFolderId,
-            nowIso,
-            JSON.stringify(resolvedActor),
-            moveSummary,
-            db.id,
-          );
-          const details = {
-            fromFolderId: prevFolderId,
-            fromFolderName: prevFolderId ? (folderNames.get(prevFolderId) ?? null) : null,
-            toFolderId: nextFolderId,
-            toFolderName: targetFolder?.name ?? null,
-          };
-          this.audit.recordSync({
-            action: "database.move",
-            resourceType: "database",
-            resourceId: db.id,
-            resourceName: db.name,
-            actor: resolvedActor,
-            details,
-            nowIso,
-          });
-          mirrors.push({
-            databaseId: db.id,
-            databaseName: db.name,
-            ownerId: db.owner_id,
-            summary: moveSummary,
-            details,
-          });
-        }
-        movedList.push(
-          rowToDatabaseMeta(
-            meta.org_id,
-            prevFolderId !== nextFolderId
-              ? {
-                  ...db,
-                  folder_id: nextFolderId,
-                  updated_at: nowIso,
-                  last_edited_by: JSON.stringify(resolvedActor),
-                  last_edit_summary: `Moved to ${targetFolder?.name ?? "Unfiled"}`,
-                }
-              : db,
-            themeVersion,
-          ),
-        );
-      }
-
-      return { moved: movedList, mirrorEvents: { mirrors, nowIso } };
-    });
-
-    if (mirrorEvents.mirrors.length > 0) {
-      await Promise.all(
-        mirrorEvents.mirrors.flatMap((m) => [
-          this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, m.databaseId))
-            .recordExternalAudit({
-              action: "database.move",
-              resourceType: "database",
-              resourceId: m.databaseId,
-              resourceName: m.databaseName,
-              actor: resolvedActor,
-              details: m.details,
-              nowIso: mirrorEvents.nowIso,
-            })
-            .catch(() => {}),
-          reportDatabaseActivity(this.env, {
-            orgId: meta.org_id,
-            databaseId: m.databaseId,
-            databaseName: m.databaseName,
-            kind: "database.move",
-            title: m.summary,
-            href: `/databases/${encodeURIComponent(m.databaseId)}`,
-            actor: resolvedActor,
-            recipientUserIds: [m.ownerId],
-            touchOrg: false,
-            nowIso: mirrorEvents.nowIso,
-          }),
-        ]),
-      );
-    }
-
-    return { moved, folderId: nextFolderId };
+    return this.folders.moveDatabases(input);
   }
 
   /* ----------------------------- Audit Log ----------------------------- */
@@ -2945,144 +2598,16 @@ export class OrgDO extends FlamingoDurableObject {
     requestedOps: number;
     requestedStorageBytes?: number;
   }): Promise<QuotaLease> {
-    return this.ctx.storage.transactionSync(() => {
-      const meta = this.billingMetaSync();
-      const remainingOps = Math.max(0, meta.ops_limit - meta.ops_leased);
-      const grantedOps =
-        meta.hard_limit === 1
-          ? Math.min(input.requestedOps, remainingOps)
-          : input.requestedOps;
-
-      const remainingStorage = Math.max(0, meta.storage_limit_bytes - meta.storage_used_bytes);
-      const requestedStorage = input.requestedStorageBytes ?? 50 * 1024 * 1024;
-      const grantedStorageBytes =
-        meta.hard_limit === 1 ? Math.min(requestedStorage, remainingStorage) : requestedStorage;
-
-      if (grantedOps > 0) {
-        this.ctx.storage.sql.exec(
-          "UPDATE _org_meta SET ops_leased = ops_leased + ? WHERE org_id = ?",
-          grantedOps,
-          meta.org_id,
-        );
-      }
-
-      const softCapWarning = meta.ops_leased + grantedOps >= meta.ops_limit * 0.8;
-      return {
-        databaseId: input.databaseId,
-        grantedOps,
-        grantedStorageBytes,
-        hardLimit: meta.hard_limit === 1,
-        softCapWarning,
-        resetsAt: meta.period_end,
-      };
-    });
+    return this.quotas.leaseQuota(input);
   }
 
   /** Idempotent ingestion of batched UsageEvents flushed from DatabaseDOs. */
   async ingestUsageBatch(events: UsageEvent[]): Promise<{ ingested: number }> {
-    const ingested = this.ctx.storage.transactionSync(() => {
-      const meta = this.billingMetaSync();
-      let count = 0;
-      const start = Date.parse(meta.period_start);
-      const end = Date.parse(meta.period_end);
-      let opDelta = 0;
-      let storageDelta = 0;
-
-      for (const ev of events) {
-        const res = this.ctx.storage.sql.exec(
-          `INSERT OR IGNORE INTO _usage_events (event_id, database_id, principal_id, session_id, metric, units, ts)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          ev.eventId,
-          ev.databaseId,
-          ev.principalId,
-          ev.sessionId,
-          ev.metric,
-          ev.units,
-          ev.ts,
-        );
-        if (res.rowsWritten > 0) {
-          count++;
-          const hour = new Date(ev.ts).toISOString().slice(0, 13);
-          this.ctx.storage.sql.exec(
-            `INSERT INTO _usage_rollups (bucket_hour, database_id, metric, units)
-             VALUES (?, ?, ?, ?)
-             ON CONFLICT(bucket_hour, database_id, metric) DO UPDATE SET units = units + excluded.units`,
-            hour,
-            ev.databaseId ?? "__org__",
-            ev.metric,
-            ev.units,
-          );
-          if (
-            ev.metric === "op.read" ||
-            ev.metric === "op.write" ||
-            ev.metric === "op.delete" ||
-            ev.metric === "rt.event" ||
-            ev.metric === "mcp.tool_call"
-          ) {
-            // Late outbox deliveries still belong in the ledger and their original hourly bucket.
-            if (ev.ts >= start && ev.ts < end) opDelta += ev.units;
-          } else if (ev.metric === "asset.ingress_bytes") {
-            storageDelta += ev.units;
-          }
-        }
-      }
-
-      if (opDelta !== 0 || storageDelta !== 0) {
-        this.ctx.storage.sql.exec(
-          `UPDATE _org_meta
-           SET ops_used = ops_used + ?,
-               storage_used_bytes = MAX(0, storage_used_bytes + ?)
-           WHERE org_id = ?`,
-          opDelta,
-          storageDelta,
-          meta.org_id,
-        );
-      }
-      return count;
-    });
-
-    return { ingested };
+    return this.quotas.reportUsage(events);
   }
 
   async getUsageReport(input?: { databaseId?: string }): Promise<UsageReport> {
-    const meta = this.ctx.storage.transactionSync(() => this.billingMetaSync());
-    const totals = Object.fromEntries(USAGE_METRICS.map((m) => [m, 0])) as Record<
-      UsageMetric,
-      number
-    >;
-
-    const rows = this.ctx.storage.sql
-      .exec<{ metric: string; total: number }>(
-        `SELECT metric, SUM(units) as total FROM _usage_rollups
-         WHERE bucket_hour >= ? AND bucket_hour < ? ${input?.databaseId ? "AND database_id = ?" : ""}
-         GROUP BY metric`,
-        meta.period_start.slice(0, 13),
-        meta.period_end.slice(0, 13),
-        ...(input?.databaseId ? [input.databaseId] : []),
-      )
-      .toArray();
-
-    for (const r of rows) {
-      if (r.metric in totals) {
-        totals[r.metric as UsageMetric] = r.total;
-      }
-    }
-
-    return {
-      orgId: meta.org_id,
-      databaseId: input?.databaseId,
-      periodStart: meta.period_start,
-      periodEnd: meta.period_end,
-      totals,
-      quota: {
-        opsLimit: meta.ops_limit,
-        opsUsed: meta.ops_used,
-        opsRemaining: Math.max(0, meta.ops_limit - meta.ops_used),
-        storageBytesLimit: meta.storage_limit_bytes,
-        storageBytesUsed: meta.storage_used_bytes,
-        resetsAt: meta.period_end,
-      },
-    };
+    return this.quotas.getUsageSummary(input);
   }
 
   /* ----------------------------- Organization Theme ----------------------------- */
@@ -3294,10 +2819,11 @@ export class OrgDO extends FlamingoDurableObject {
          SET temporary = 0,
              temporary_expires_at = NULL,
              plan = 'pro',
-             ops_limit = MAX(ops_limit, 250000),
+             ops_limit = MAX(ops_limit, ?),
              storage_limit_bytes = MAX(storage_limit_bytes, ?),
              name = ?
          WHERE org_id = ? AND temporary = 1`,
+        PROMOTED_TEMPORARY_OPS_LIMIT,
         DEFAULT_STORAGE_LIMIT_BYTES,
         status.name || meta.name,
         meta.org_id,
@@ -3357,7 +2883,7 @@ export class OrgDO extends FlamingoDurableObject {
     // Prune expired OAuth tokens and single-use PKCE authorization codes.
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
-      if (this.getMetaOrNull()) this.billingMetaSync();
+      this.quotas.rolloverIfInitializedSync();
       this.ctx.storage.sql.exec("DELETE FROM _oauth_tokens WHERE expires_at < ?", now);
       this.ctx.storage.sql.exec("DELETE FROM _oauth_auth_codes WHERE expires_at < ?", now);
     });

@@ -37,7 +37,7 @@ import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession } from "./session.server.ts";
 import { buildCollectionIndex } from "@/lib/collection-tree.ts";
 import { toInspectorRecordItem, type InspectorRecordItem } from "@/lib/inspector-records.ts";
-import { formatSiteUrl, normalizeSubdomainBase } from "@/lib/site-url.ts";
+import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "@/lib/site-url.ts";
 import {
   EMPTY_RECORDS_PAGE,
   queryInspectorRecordsPage,
@@ -241,13 +241,15 @@ export const getInspectorState = createServerFn({ method: "GET" })
       const orgSlug = slugContext.orgSlug;
       const dbSlug = slugContext.databaseSlug;
       const siteSubdomainBase = normalizeSubdomainBase(env.SITE_SUBDOMAIN_BASE);
-      const siteUrl = formatSiteUrl(env, {
+      const siteUrl = resolveDatabaseSiteUrl({
         origin: url.origin,
+        subdomainBase: siteSubdomainBase,
         orgId: session.orgId,
         orgSlug,
         databaseId: data.databaseId,
-        dbSlug,
-        route: rawOverview.database.siteRoute,
+        databaseSlug: dbSlug,
+        siteRoute: rawOverview.database.siteRoute,
+        hasSite: true,
       });
       const { selectedCollection, records, recordsError } = recordPage;
       const featuredExtensions = parseFeaturedExtensions(env);

@@ -14,6 +14,22 @@ export interface FormatSiteUrlInput {
   route?: string | null;
 }
 
+export interface ResolveDatabaseSiteBaseUrlInput {
+  origin: string;
+  subdomainBase?: string | null;
+  orgId: string;
+  orgSlug?: string | null;
+  databaseId: string;
+  databaseSlug?: string | null;
+}
+
+export interface ResolveDatabaseSiteUrlInput extends ResolveDatabaseSiteBaseUrlInput {
+  /** Optional route within the hosted site (e.g. `"/"`, `"/dashboard"`, `"reports/q1"`). */
+  siteRoute?: string | null;
+  /** When explicitly `false`, returns `null` (database has no published site). */
+  hasSite?: boolean;
+}
+
 export interface ParsedSubdomainHost {
   orgSlug: string;
   baseHost: string;
@@ -142,6 +158,46 @@ function normalizeUsableSlug(raw: string | undefined | null): string | null {
 }
 
 /**
+ * Resolve the canonical human-readable base URL (with trailing slash, without route) for a
+ * database's hosted site:
+ * 1. `https://<orgSlug>.<subdomainBase>/<databaseSlug>/` when `subdomainBase` and both valid
+ *    non-reserved slugs are available.
+ * 2. `${origin}/s/<orgSlug>/<databaseSlug>/` when both valid non-reserved slugs are available
+ *    without a configured subdomain base (zero-config fallback for localhost & self-hosted).
+ * 3. `${origin}/sites/<orgId>/<databaseId>/` immutable canonical fallback otherwise.
+ */
+export function resolveDatabaseSiteBaseUrl(input: ResolveDatabaseSiteBaseUrlInput): string {
+  const orgSlug = normalizeUsableSlug(input.orgSlug);
+  const dbSlug = normalizeUsableSlug(input.databaseSlug);
+  const baseHost = normalizeSubdomainBase(input.subdomainBase);
+
+  if (baseHost && orgSlug && dbSlug) {
+    return `https://${orgSlug}.${baseHost}/${dbSlug}/`;
+  }
+
+  const baseOrigin = input.origin.trim().replace(/\/+$/, "");
+  if (orgSlug && dbSlug) {
+    return `${baseOrigin}/s/${orgSlug}/${dbSlug}/`;
+  }
+
+  return `${baseOrigin}/sites/${encodeURIComponent(input.orgId)}/${encodeURIComponent(input.databaseId)}/`;
+}
+
+/**
+ * Resolve the canonical human-readable hosted site URL for a database, or `null` when
+ * `hasSite` is explicitly `false`.
+ */
+export function resolveDatabaseSiteUrl(
+  input: ResolveDatabaseSiteUrlInput & { hasSite: true },
+): string;
+export function resolveDatabaseSiteUrl(input: ResolveDatabaseSiteUrlInput): string | null;
+export function resolveDatabaseSiteUrl(input: ResolveDatabaseSiteUrlInput): string | null {
+  if (input.hasSite === false) return null;
+  const cleanRoute = (input.siteRoute ?? "").replace(/^\/+/, "");
+  return `${resolveDatabaseSiteBaseUrl(input)}${cleanRoute}`;
+}
+
+/**
  * Format the canonical human-readable hosted site URL for a database:
  * 1. `https://<orgSlug>.<SITE_SUBDOMAIN_BASE>/<dbSlug>/<route>` when `SITE_SUBDOMAIN_BASE` and
  *    both valid non-reserved slugs are available.
@@ -153,21 +209,16 @@ export function formatSiteUrl(
   env: Pick<Env, "SITE_SUBDOMAIN_BASE" | "PUBLIC_ORIGIN">,
   input: FormatSiteUrlInput,
 ): string {
-  const cleanRoute = (input.route ?? "").replace(/^\/+/, "");
-  const orgSlug = normalizeUsableSlug(input.orgSlug);
-  const dbSlug = normalizeUsableSlug(input.dbSlug);
-  const baseHost = normalizeSubdomainBase(env.SITE_SUBDOMAIN_BASE);
-
-  if (baseHost && orgSlug && dbSlug) {
-    return `https://${orgSlug}.${baseHost}/${dbSlug}/${cleanRoute}`;
-  }
-
-  const baseOrigin = (input.origin ?? env.PUBLIC_ORIGIN ?? "").trim().replace(/\/+$/, "");
-  if (orgSlug && dbSlug) {
-    return `${baseOrigin}/s/${orgSlug}/${dbSlug}/${cleanRoute}`;
-  }
-
-  return `${baseOrigin}/sites/${encodeURIComponent(input.orgId)}/${encodeURIComponent(input.databaseId)}/${cleanRoute}`;
+  return resolveDatabaseSiteUrl({
+    origin: input.origin ?? env.PUBLIC_ORIGIN ?? "",
+    subdomainBase: env.SITE_SUBDOMAIN_BASE,
+    orgId: input.orgId,
+    orgSlug: input.orgSlug,
+    databaseId: input.databaseId,
+    databaseSlug: input.dbSlug,
+    siteRoute: input.route,
+    hasSite: true,
+  });
 }
 
 /**

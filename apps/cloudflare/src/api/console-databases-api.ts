@@ -23,7 +23,7 @@ import { deriveUserId, listBouncerOrgMembers, type FlamingoSession } from "../bo
 import { assertDatabaseOwner, authorizedCatalog, createDatabase } from "../templates.ts";
 import { cloneDatabase } from "../copies.ts";
 import { validateSlugInput } from "../dos/org-slugs.ts";
-import { formatSiteUrl } from "../lib/site-url.ts";
+import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "../lib/site-url.ts";
 import { renderOrServeSitePreview } from "../sites/site-preview.ts";
 import { requireApiSession } from "./shared.ts";
 
@@ -342,17 +342,17 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
       org.getOrgSlug().catch(() => null),
     ]);
 
-    const siteUrl =
-      updated.hasSite || normalizedSlug !== null
-        ? formatSiteUrl(env, {
-            origin: url.origin,
-            orgId: session.orgId,
-            orgSlug,
-            databaseId: updated.id,
-            dbSlug: updated.slug,
-            route: updated.siteRoute,
-          })
-        : null;
+    const siteSubdomainBase = normalizeSubdomainBase(env.SITE_SUBDOMAIN_BASE);
+    const siteUrl = resolveDatabaseSiteUrl({
+      origin: url.origin,
+      subdomainBase: siteSubdomainBase,
+      orgId: session.orgId,
+      orgSlug,
+      databaseId: updated.id,
+      databaseSlug: updated.slug,
+      siteRoute: updated.siteRoute,
+      hasSite: Boolean(updated.hasSite) || normalizedSlug !== null,
+    });
     return Response.json(
       { ...updated, siteUrl },
       { headers: { "Cache-Control": "no-store" } },

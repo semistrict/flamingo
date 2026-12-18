@@ -23,7 +23,7 @@ import {
 } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
-import { formatSiteUrl, normalizeSubdomainBase } from "./lib/site-url.ts";
+import { normalizeSubdomainBase, resolveDatabaseSiteUrl } from "./lib/site-url.ts";
 import {
   authorizedCatalog,
   assertDatabaseOwner,
@@ -87,22 +87,19 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
   };
 
   const siteSubdomainBase = normalizeSubdomainBase(env.SITE_SUBDOMAIN_BASE);
-  const formatDbSiteUrl = (
-    db: Pick<DatabaseMeta, "orgId" | "id" | "slug" | "siteRoute">,
-    orgSlug: string | null,
-  ) =>
-    formatSiteUrl(env, {
+  const withSiteUrl = <T extends DatabaseMeta>(db: T, orgSlug: string | null, force = false): T => ({
+    ...db,
+    siteUrl: resolveDatabaseSiteUrl({
       origin,
+      subdomainBase: siteSubdomainBase,
       orgId: db.orgId,
       orgSlug,
       databaseId: db.id,
-      dbSlug: db.slug,
-      route: db.siteRoute,
-    });
-  const withSiteUrl = <T extends DatabaseMeta>(db: T, orgSlug: string | null, force = false): T =>
-    db.hasSite || force
-      ? { ...db, siteUrl: formatDbSiteUrl(db, orgSlug) }
-      : { ...db, siteUrl: null };
+      databaseSlug: db.slug,
+      siteRoute: db.siteRoute,
+      hasSite: Boolean(db.hasSite) || force,
+    }),
+  });
 
   const backend: FlamingoBackend = {
     assertOrgAdmin: (auth, action) => assertOrgAdmin(env, auth, action),
@@ -309,16 +306,16 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       const hasSite = summary.pages.length > 0;
       const primaryRoute =
         summary.pages.find((p) => p.route === "/")?.route ?? summary.pages[0]?.route ?? null;
-      const siteUrl = hasSite
-        ? formatSiteUrl(env, {
-            origin,
-            orgId: auth.orgId,
-            orgSlug: slugCtx.orgSlug,
-            databaseId: input.databaseId,
-            dbSlug: slugCtx.databaseSlug,
-            route: primaryRoute,
-          })
-        : null;
+      const siteUrl = resolveDatabaseSiteUrl({
+        origin,
+        subdomainBase: siteSubdomainBase,
+        orgId: auth.orgId,
+        orgSlug: slugCtx.orgSlug,
+        databaseId: input.databaseId,
+        databaseSlug: slugCtx.databaseSlug,
+        siteRoute: primaryRoute,
+        hasSite,
+      });
       const siteExtra = siteUrl ? { siteUrl } : {};
       return {
         ...summary,
