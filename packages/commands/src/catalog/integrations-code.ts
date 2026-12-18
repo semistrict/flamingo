@@ -16,9 +16,9 @@ import { databaseId, READ_ONLY, peekStringField } from "./shared.ts";
 
 const API_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
-const authMode = z.enum(["oauth2", "oauth", "service", "header"]);
+const authMode = z.enum(["oauth2", "oauth", "service", "header", "bearer", "basic", "headers", "query"]);
 const credentialKind = (mode: z.infer<typeof authMode>) =>
-  mode === "service" || mode === "header" ? "header" : "oauth2";
+  mode === "oauth2" || mode === "oauth" ? "oauth2" : "header";
 
 const connectionInput = z.strictObject({
   ...ConnectionChangeSchema.shape,
@@ -139,7 +139,7 @@ export const INTEGRATIONS_CODE_COMMANDS = [
   defineCommand({
     name: "connections_manage",
     title: "Manage API Connections",
-    description: "Register, test, rotate or delete a service key or OAuth client (create accepts registration or preset plus authMode and OAuth clientId), manage maintainers, grant/revoke database access, suspend/resume, or disconnect your account. Inspect first for the current revision, request generation and grant key. Omit secret for a private entry link. Never ask users to paste credentials in chat. OAuth always requires separate personal consent.",
+    description: "Register, discover OIDC/OAuth metadata (`discover` with `issuer`), test, rotate or delete a service key (`bearer`, `basic`, `header`, `headers`, `query`) or OAuth 2.0 client (`authorization_code` or `client_credentials`; `create` accepts `registration` or `preset` plus `authMode` and OAuth `clientId`), manage maintainers, grant/revoke database access, suspend/resume, or disconnect your account. Inspect first for the current revision, request generation and grant key. Omit secret for a private entry link. Never ask users to paste credentials in chat. Interactive OAuth always requires separate personal consent.",
     requiredScopes: ["connections:manage"],
     input: connectionInput.superRefine((input, ctx) => {
       const parsed = ConnectionChangeSchema.safeParse(expandConnection(input));

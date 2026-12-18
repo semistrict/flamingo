@@ -3,7 +3,10 @@ import {
   type AuthContext, type PageApiStatus, type ProviderRequest,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
-import { checkConsumer, denied, personalUser, type Consumer, type Registration } from "./connections.ts";
+import {
+  checkConsumer, denied, encodeBasicSecret, isClientCredentials, isUserOAuth,
+  parseHeadersSecret, personalUser, type Consumer, type Registration,
+} from "./connections.ts";
 import type { ApiCallPlan, ApiOAuthClient } from "./page-apis.ts";
 
 export function accountOwner(env: Env, auth: AuthContext) {
@@ -11,7 +14,7 @@ export function accountOwner(env: Env, auth: AuthContext) {
 }
 
 export function providerFor(registration: Registration) {
-  if (registration.preset) return findProviderById(registration.preset);
+  if (registration.preset && registration.preset !== "custom") return findProviderById(registration.preset);
   // A custom OAuth client may only send its token to its own origin.
   if (registration.kind === "oauth2") return undefined;
   return matchProviderByHosts(registration.hosts ?? [registration.host]);
@@ -22,19 +25,46 @@ export function oauthSettings(registration: Registration) {
   return { ...resolveOAuthConfig(registration), clientId: registration.clientId };
 }
 
+/** Pick the trusted host-pinned probe for a connection (serviceProbe for API tokens, probe for OAuth, or custom probePath). */
+export function resolveConnectionProbe(registration: Registration): ProviderRequest | undefined {
+  const provider = providerFor(registration);
+  const customProbe = registration.probePath
+    ? { url: "https://" + registration.host + registration.probePath, method: "GET" as const }
+    : undefined;
+  if (registration.kind === "oauth2") {
+    return provider?.probe ?? customProbe;
+  }
+  return provider?.serviceProbe ?? provider?.probe ?? customProbe;
+}
+
 /** Use the same credential placement for a maintainer's probe and a granted call. */
 function credentialFields(registration: Registration, secret: string) {
   const provider = providerFor(registration);
-  const headers: Record<string, string> = { ...provider?.defaultHeaders };
+  const headers: Record<string, string> = { ...provider?.defaultHeaders, ...registration.defaultHeaders };
   const query: Record<string, string> = {};
-  if (registration.kind === "oauth2") {
-    headers.Authorization = "Bearer " + secret;
-  } else {
-    const prefix = registration.valuePrefix ?? (registration.preset && registration.kind === "header"
-      ? provider?.service?.valuePrefix : undefined);
-    const value = prefix && !secret.startsWith(prefix) ? prefix + secret : secret;
-    if (registration.kind === "header") headers[registration.field] = value;
-    else query[registration.field] = value;
+  switch (registration.kind) {
+    case "oauth2":
+      headers.Authorization = "Bearer " + secret;
+      break;
+    case "bearer":
+      headers.Authorization = secret.startsWith("Bearer ") ? secret : "Bearer " + secret;
+      break;
+    case "basic":
+      headers.Authorization = "Basic " + encodeBasicSecret(secret);
+      break;
+    case "headers":
+      Object.assign(headers, parseHeadersSecret(registration.fields, secret));
+      break;
+    case "header": {
+      const prefix = registration.valuePrefix ?? (registration.preset ? provider?.service?.valuePrefix : undefined);
+      headers[registration.field] = prefix && !secret.startsWith(prefix) ? prefix + secret : secret;
+      break;
+    }
+    case "query": {
+      const prefix = registration.valuePrefix;
+      query[registration.field] = prefix && !secret.startsWith(prefix) ? prefix + secret : secret;
+      break;
+    }
   }
   return { headers, query };
 }
@@ -46,11 +76,11 @@ export async function probeProvider(request: ProviderRequest, registration: Regi
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
   if (request.body) headers["Content-Type"] = "application/json";
   const response = await fetch(url, {
-    headers, method: request.method, redirect: "manual", body: JSON.stringify(request.body),
+    headers, method: request.method, redirect: "manual", body: request.body ? JSON.stringify(request.body) : undefined,
     signal: AbortSignal.timeout(15_000),
   });
   const data = await response.json<Record<string, unknown>>().catch(() => null);
-  const ok = response.ok && data?.ok !== false && !(Array.isArray(data?.errors) && data.errors.length);
+  const ok = response.ok && data?.ok !== false && data?.success !== false && !(Array.isArray(data?.errors) && data.errors.length);
   return { ok, status: response.status, data };
 }
 
@@ -61,7 +91,9 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
   if (!grant || requested.type !== "connection") denied();
   const { name, key, revision, registration, instance } = grant;
   checkConsumer(name, registration, consumer);
-  const settings = registration.kind === "oauth2" ? oauthSettings(registration) : null;
+  const userOAuth = isUserOAuth(registration);
+  const clientCreds = isClientCredentials(registration);
+  const settings = userOAuth ? oauthSettings(registration) : null;
   const account = {
     app: name, grant: key, instance, scopes: requested.scopes,
     scopesHandledByProvider: settings?.scopesHandledByProvider, scopeImplications: settings?.scopeImplications,
@@ -89,12 +121,13 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
     async plan(): Promise<ApiCallPlan> {
       const secret = settings
         ? await accountOwner(env, auth).accountAccess(account, await client())
-        : await credential();
+        : clientCreds
+          ? await org.connectionClientToken(consumer, auth, key, revision, requested.scopes)
+          : await credential();
       if (settings && (await org.resolveConnection(consumer, auth))?.revision !== revision) denied();
       const { headers, query } = credentialFields(registration, secret);
       return {
-        apiId: consumer.alias, shared: true, tools: requested.tools, query,
-        headers: { ...headers, ...registration.defaultHeaders },
+        apiId: consumer.alias, shared: true, tools: requested.tools, query, headers,
       };
     },
   };

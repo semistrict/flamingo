@@ -28,11 +28,14 @@ export interface ProviderBundle {
 export interface ApiProvider {
   id: string;
   name: string;
+  category?: string;
   hosts: string[];
   oauth?: ProviderOAuth;
   service?: { label: string; field: string; valuePrefix?: string };
   setup: { oauth?: string; service?: string };
   probe?: ProviderRequest;
+  /** Optional probe used for service-key credentials (e.g. API tokens that cannot call a user-only endpoint). */
+  serviceProbe?: ProviderRequest;
   defaultHeaders?: Record<string, string>;
   allowedRequestHeaders?: string[];
   allowedResponseHeaders?: string[];
@@ -236,6 +239,37 @@ const providers = [
       bundle("models-read", ["/v1/models/*"], ["GET"]),
     ],
   },
+  {
+    id: "cloudflare", name: "Cloudflare", category: "developer", hosts: ["api.cloudflare.com"],
+    setup: {
+      oauth: "https://dash.cloudflare.com/?to=/:account/manage-account/oauth-apps",
+      service: "https://dash.cloudflare.com/profile/api-tokens",
+    },
+    service: bearer("API token (Account cfat_ or User cfut_)"),
+    oauth: oauth("https://dash.cloudflare.com/oauth2/auth", "https://dash.cloudflare.com/oauth2/token",
+      { source: "probe", subjectPath: "result.id", labelPath: "result.email" },
+      { pkce: true, extraIdentityScopes: ["user:read", "offline_access"] }),
+    probe: get("https://api.cloudflare.com/client/v4/user"),
+    serviceProbe: get("https://api.cloudflare.com/client/v4/accounts?per_page=1"),
+    bundles: [
+      bundle("accounts-zones-read", ["/client/v4/accounts", "/client/v4/zones"], ["GET"], ["account:read", "zone:read"]),
+      bundle("dns-read", ["/client/v4/zones/*/dns_records/*"], ["GET"], ["zone:read"]),
+      bundle("dns-write", ["/client/v4/zones/*/dns_records/*"], ["GET", "POST", "PUT", "PATCH", "DELETE"], ["zone:read", "dns_records:edit"]),
+      bundle("workers-read", [
+        "/client/v4/accounts/*/workers/workers/*",
+        "/client/v4/accounts/*/workers/scripts/*",
+        "/client/v4/accounts/*/workers/services/*",
+        "/client/v4/accounts/*/workers/subdomain",
+      ], ["GET"], ["workers_scripts:read"]),
+      bundle("workers-observability", ["/client/v4/accounts/*/workers/observability/telemetry/*"], ["GET", "POST"], ["workers_observability:read"]),
+      bundle("d1-read", ["/client/v4/accounts/*/d1/database/*"], ["GET"], ["d1:read"]),
+      bundle("d1-query", ["/client/v4/accounts/*/d1/database/*/query", "/client/v4/accounts/*/d1/database/*/raw"], ["POST"], ["d1:write"]),
+      bundle("r2-read", ["/client/v4/accounts/*/r2/buckets/*"], ["GET"], ["r2:read"]),
+      bundle("kv-read", ["/client/v4/accounts/*/storage/kv/namespaces/*"], ["GET"], ["workers_kv:read"]),
+      bundle("pages-read", ["/client/v4/accounts/*/pages/projects/*"], ["GET"], ["pages:read"]),
+      bundle("analytics-graphql", ["/client/v4/graphql"], ["POST"], ["analytics:read"]),
+    ],
+  },
   { id: "custom", name: "Custom API", hosts: [], setup: {}, bundles: [] },
 ] as const satisfies readonly ApiProvider[];
 
@@ -259,7 +293,7 @@ export function matchProviderByHosts(hosts: readonly string[]): Provider | undef
 export function expandPresetBundles(
   presetId: string,
   bundleIds: readonly string[],
-  options: { connectionName?: string; kind?: "header" | "query" | "oauth2" } = {},
+  options: { connectionName?: string; kind?: "header" | "query" | "bearer" | "basic" | "headers" | "oauth2" } = {},
 ) {
   const provider = findProviderById(presetId);
   if (!provider || !bundleIds.length) throw new FlamingoError("INVALID_QUERY", "Choose a provider and at least one bundle.");

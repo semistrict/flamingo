@@ -9,10 +9,19 @@ export function usesPkce(start: { authorizeUrl: string; pkce?: boolean }) {
   return (start.pkce ?? PROVIDER_CATALOG.find(p => p.oauth?.authorizeUrl === start.authorizeUrl)?.oauth?.pkce) !== false;
 }
 
+/** Encode a UTF-8 string to base64 (safe for non-Latin1 characters per RFC 7617). */
+export function toBase64Utf8(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
 /** Keep the original response local to the exchange for providers that embed account identity. */
 export async function requestTokens(client: TokenClient, params: Record<string, string>, requested: string[] = []) {
   const preset = PROVIDER_CATALOG.find(p => p.oauth?.tokenUrl === client.tokenUrl)?.oauth;
-  const basic = (client.tokenAuthMethod ?? preset?.tokenAuthMethod) === "basic";
+  const authMethod = client.tokenAuthMethod ?? preset?.tokenAuthMethod;
+  const basic = authMethod === "basic" || authMethod === "client_secret_basic";
   const json = (client.tokenBodyFormat ?? preset?.tokenBodyFormat) === "json";
   const url = params.grant_type === "refresh_token" ? client.refreshUrl ?? preset?.refreshUrl ?? client.tokenUrl : client.tokenUrl;
   const fields = { ...params };
@@ -23,7 +32,7 @@ export async function requestTokens(client: TokenClient, params: Record<string, 
   });
   let res: Response;
   try {
-    if (basic) headers.set("Authorization", "Basic " + btoa(client.clientId + ":" + client.clientSecret));
+    if (basic) headers.set("Authorization", "Basic " + toBase64Utf8(client.clientId + ":" + client.clientSecret));
     else Object.assign(fields, { client_id: client.clientId, client_secret: client.clientSecret });
     res = await fetch(url, {
       method: "POST", headers, redirect: "manual",

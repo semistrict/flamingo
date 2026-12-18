@@ -17,6 +17,7 @@ import {
 import {
   matchProviderByHosts,
   type ConnectionChange,
+  type DiscoveredOAuthMetadata,
   type Provider,
 } from "@flamingo/protocol";
 import type { PublicSessionUser } from "@/server/console-fns";
@@ -46,14 +47,16 @@ import {
 import { Input } from "./ui/input";
 import { toastManager } from "./ui/toast";
 import {
+  BasicSecretInputs,
   ConnectionSetup,
   HostChips,
-  kinds,
+  isInteractiveOAuth,
   matchRequestBundles,
-  oauth,
+  MultiHeaderSecretInputs,
   Permissions,
   providerForRegistration,
   registrationHosts,
+  registrationKindLabel,
   requestSummary,
   SecretInput,
   type AccessRequest,
@@ -224,7 +227,9 @@ function TestStatusPill({ result }: { result: ConnectionTestResult }) {
     const latency = typeof result.latencyMs === "number" ? ` · ${result.latencyMs}ms` : "";
     const text = result.identity
       ? `Connected as ${result.identity}${latency}`
-      : `Connected${latency}`;
+      : result.message
+        ? `${result.message}${latency}`
+        : `Connected${latency}`;
     return (
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="success" className="gap-1.5 py-0.5">
@@ -322,6 +327,17 @@ export function ConnectionsPanel({
     setSelectedProvider(null);
     setEdit(next);
   }
+
+  const handleDiscoverIssuer = useCallback(
+    async (issuer: string): Promise<DiscoveredOAuthMetadata> => {
+      const body = new FormData();
+      body.set("uid", session.userId);
+      body.set("action", "discover");
+      body.set("issuer", issuer);
+      return call<DiscoveredOAuthMetadata>(session, body);
+    },
+    [session],
+  );
 
   async function handleTestConnection(connection: Connection) {
     if (testingName) return;
@@ -463,11 +479,15 @@ export function ConnectionsPanel({
   })();
 
   const rotatePrefixHint =
-    edit?.action === "rotate" && edit.connection.registration.kind !== "oauth2"
-      ? edit.connection.registration.valuePrefix ??
-        (edit.connection.registration.preset
-          ? providerForRegistration(edit.connection.registration)?.service?.valuePrefix
-          : undefined)
+    edit?.action === "rotate"
+      ? edit.connection.registration.kind === "bearer"
+        ? "Bearer "
+        : edit.connection.registration.kind === "header" || edit.connection.registration.kind === "query"
+          ? edit.connection.registration.valuePrefix ??
+            (edit.connection.registration.preset
+              ? providerForRegistration(edit.connection.registration)?.service?.valuePrefix
+              : undefined)
+          : undefined
       : undefined;
 
   return (
@@ -613,7 +633,7 @@ export function ConnectionsPanel({
               <div className="space-y-1">
                 <h3 className="text-base font-semibold text-foreground">No connections yet</h3>
                 <p className="max-w-md text-sm text-muted-foreground">
-                  Connect GitHub, Google Workspace, Notion, Slack, Stripe, OpenAI, Anthropic, or any custom HTTPS API to share safely across databases.
+                  Connect Cloudflare, GitHub, Google Workspace, Notion, Slack, Stripe, OpenAI, Anthropic, or any custom HTTPS API to share safely across databases.
                 </p>
               </div>
               <Button
@@ -655,7 +675,7 @@ export function ConnectionsPanel({
                             </Badge>
                           )}
                           <Badge variant="outline" className="text-[11px]">
-                            {kinds[c.registration.kind]}
+                            {registrationKindLabel(c.registration)}
                           </Badge>
                         </div>
                         <p className="mt-0.5 text-xs text-muted-foreground">
@@ -890,29 +910,38 @@ export function ConnectionsPanel({
                     selectedProvider={selectedProvider}
                     onSelectProvider={setSelectedProvider}
                     existingNames={existingNames}
+                    onDiscoverIssuer={handleDiscoverIssuer}
                   />
                 )}
 
                 {edit.action === "rotate" && (
                   <div className="space-y-3">
-                    {rotatePrefixHint && (
-                      <div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
-                        <Info className="mt-0.5 size-3.5 shrink-0" />
-                        <span>
-                          Paste your raw token — Flamingo adds{" "}
-                          <code className="rounded bg-background/80 px-1 py-0.5 font-mono text-[11px] text-foreground">
-                            {rotatePrefixHint}
-                          </code>{" "}
-                          automatically.
-                        </span>
-                      </div>
+                    {edit.connection.registration.kind === "basic" ? (
+                      <BasicSecretInputs />
+                    ) : edit.connection.registration.kind === "headers" ? (
+                      <MultiHeaderSecretInputs fixedFields={edit.connection.registration.fields} />
+                    ) : (
+                      <>
+                        {rotatePrefixHint && (
+                          <div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+                            <Info className="mt-0.5 size-3.5 shrink-0" />
+                            <span>
+                              Paste your raw token — Flamingo adds{" "}
+                              <code className="rounded bg-background/80 px-1 py-0.5 font-mono text-[11px] text-foreground">
+                                {rotatePrefixHint}
+                              </code>{" "}
+                              automatically.
+                            </span>
+                          </div>
+                        )}
+                        <SecretInput
+                          label="New secret"
+                          placeholder={
+                            rotatePrefixHint ? "Paste raw token (without prefix)" : "Paste new secret"
+                          }
+                        />
+                      </>
                     )}
-                    <SecretInput
-                      label="New secret"
-                      placeholder={
-                        rotatePrefixHint ? "Paste raw token (without prefix)" : "Paste new secret"
-                      }
-                    />
                   </div>
                 )}
 
@@ -930,7 +959,7 @@ export function ConnectionsPanel({
                     <p className={subtle}>
                       Database owners can change pages and rules and store returned data.
                     </p>
-                    {oauth(edit.connection.registration.kind) ? (
+                    {isInteractiveOAuth(edit.connection.registration) ? (
                       <p className="text-sm text-foreground/90">
                         Each viewer must also authorize their own account from the site.
                       </p>

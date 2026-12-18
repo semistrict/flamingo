@@ -13,6 +13,17 @@ import { SecretValueSchema } from "./secrets.ts";
 
 const HOST_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$/;
+const PUBLIC_TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/;
+const PRIVATE_HOST_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".localdomain",
+  ".internal",
+  ".lan",
+  ".home",
+  ".corp",
+  ".arpa",
+] as const;
 
 /** Request headers Flamingo always sets or strips itself; an API cannot inject them. */
 export const RESERVED_PROXY_HEADERS: ReadonlySet<string> = new Set([
@@ -25,6 +36,61 @@ export const RESERVED_PROXY_HEADERS: ReadonlySet<string> = new Set([
   "referer",
 ]);
 
+const DISALLOWED_CREDENTIAL_HEADERS: ReadonlySet<string> = new Set([
+  ...RESERVED_PROXY_HEADERS,
+  "forwarded",
+  "via",
+  "x-real-ip",
+  "true-client-ip",
+  "x-http-method-override",
+  "x-http-method",
+  "x-method-override",
+  "x-original-method",
+  "x-original-url",
+  "x-rewrite-url",
+]);
+const DISALLOWED_CREDENTIAL_PREFIXES = ["cf-", "x-forwarded-", "x-flamingo-", "sec-"] as const;
+
+export function isDisallowedCredentialHeader(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    DISALLOWED_CREDENTIAL_HEADERS.has(lower) ||
+    DISALLOWED_CREDENTIAL_PREFIXES.some((prefix) => lower.startsWith(prefix))
+  );
+}
+
+/** Reject loopback, private-use DNS suffixes, and IP literals (IPv4/IPv6/numeric) to prevent SSRF. */
+export function isPublicHostname(host: string): boolean {
+  const lower = host.toLowerCase();
+  if (!HOST_RE.test(lower) || lower === "localhost" || lower === "metadata.goog") return false;
+  if (PRIVATE_HOST_SUFFIXES.some((suffix) => lower.endsWith(suffix))) return false;
+  const tld = lower.slice(lower.lastIndexOf(".") + 1);
+  return PUBLIC_TLD_RE.test(tld);
+}
+
+/** Strict HTTPS endpoint check: default port 443, public DNS host, no credentials, query or fragment. */
+export function isPublicHttpsUrl(raw: string): boolean {
+  if (!URL.canParse(raw)) return false;
+  const url = new URL(raw);
+  if (url.protocol !== "https:" || url.port || url.username || url.password || url.search || url.hash) {
+    return false;
+  }
+  return isPublicHostname(url.hostname);
+}
+
+/** Host-pinned relative GET probe path (e.g. `/v1/me` or `/client/v4/accounts?per_page=1`). */
+export function isSafeProbePath(path: string): boolean {
+  if (!path.startsWith("/") || path.startsWith("//") || path.length > 512) return false;
+  if (!/^\/[^\s\\#\x00-\x1f\x7f]*$/.test(path)) return false;
+  const pathname = path.split("?", 1)[0]!;
+  if (/\.\.|\/\/|\\|%(?:2f|5c|2e|25)|\/\.(?:\/|$)/i.test(pathname)) return false;
+  try {
+    return new URL(path, "https://example.invalid").origin === "https://example.invalid";
+  } catch {
+    return false;
+  }
+}
+
 export const PAGE_API_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type PageApiMethod = (typeof PAGE_API_METHODS)[number];
 
@@ -32,6 +98,30 @@ const httpsUrl = z
   .string()
   .url()
   .refine((u) => u.startsWith("https://"), "Must be an https:// URL.");
+
+const probePathSchema = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine(isSafeProbePath, "Probe path must be a relative path starting with / on the API host.");
+
+export const OAuthGrantTypeSchema = z.enum(["authorization_code", "client_credentials"]);
+export type OAuthGrantType = z.infer<typeof OAuthGrantTypeSchema>;
+
+export const OAuthTokenAuthMethodSchema = z.enum(["client_secret_post", "client_secret_basic"]);
+export type OAuthTokenAuthMethod = z.infer<typeof OAuthTokenAuthMethodSchema>;
+
+export interface DiscoveredOAuthMetadata {
+  issuer: string;
+  authorizeUrl: string | null;
+  tokenUrl: string;
+  revocationUrl: string | null;
+  userInfoUrl?: string | null;
+  scopesSupported: string[];
+  pkceSupported: boolean;
+  tokenAuthMethodsSupported?: string[];
+  grantTypesSupported?: string[];
+}
 
 /** A header or query parameter value: plain text, a `$secret`, or `null` until set (e.g. after copying a template). */
 const CredentialValueSchema = z.union([z.string().max(8192), SecretValueSchema, z.null()]);
@@ -52,6 +142,7 @@ const destination = {
   host: hostname.optional(),
   hosts: z.array(hostname).min(1).max(16).optional(),
   defaultHeaders: z.record(z.string().regex(HEADER_NAME_RE), headerValue).optional(),
+  probePath: probePathSchema.optional().describe("Optional relative GET path on the primary host used to test credentials."),
 };
 
 const serviceRegistration = z.object({
@@ -62,20 +153,47 @@ const serviceRegistration = z.object({
   valuePrefix: headerValue.optional(),
 }).strict();
 
+const bearerRegistration = z.object({
+  ...destination,
+  kind: z.literal("bearer"),
+  preset: ProviderPresetSchema.optional(),
+}).strict();
+
+const basicRegistration = z.object({
+  ...destination,
+  kind: z.literal("basic"),
+  preset: ProviderPresetSchema.optional(),
+}).strict();
+
+const headersRegistration = z.object({
+  ...destination,
+  kind: z.literal("headers"),
+  preset: ProviderPresetSchema.optional(),
+  fields: z.array(z.string().regex(HEADER_NAME_RE)).min(1).max(16).describe("Header names whose values are sealed as a JSON object in the secret."),
+}).strict();
+
 const oauthRegistration = z.object({
   ...destination,
   kind: z.literal("oauth2"),
   clientId: z.string().trim().min(1).max(512),
   preset: z.enum([...OAuthPresetSchema.options, "custom"] as const).optional(),
+  grantType: OAuthGrantTypeSchema.optional(),
   authorizeUrl: httpsUrl.optional(),
   tokenUrl: httpsUrl.optional(),
+  refreshUrl: httpsUrl.optional(),
   userInfoUrl: httpsUrl.optional(),
+  issuer: httpsUrl.optional(),
+  pkce: z.boolean().optional(),
+  tokenAuthMethod: OAuthTokenAuthMethodSchema.optional(),
+  tokenBodyFormat: z.enum(["form", "json"]).optional(),
+  scopeSeparator: z.string().max(4).optional(),
+  defaultScopes: z.array(z.string().regex(/^[^\s,]+$/).max(256)).max(32).optional(),
   subjectField: z.string().regex(/^[\w-]{1,64}$/).optional(),
   labelField: z.string().regex(/^[\w-]{1,64}$/).optional(),
 }).strict();
 
 export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
-  serviceRegistration, oauthRegistration,
+  serviceRegistration, bearerRegistration, basicRegistration, headersRegistration, oauthRegistration,
 ]).transform((input, ctx) => {
   // Preserve single-host documents verbatim. Older consumers still use the primary host.
   const host = input.host ?? input.hosts?.[0];
@@ -94,10 +212,26 @@ export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
       !(r.preset === "google" && host.endsWith(".googleapis.com")))) {
     error("Use an API hostname for " + provider.name + ".");
   }
-  const credential = r.kind === "oauth2" ? "authorization" : r.kind === "header" ? r.field.toLowerCase() : null;
+  const credentialHeaders = new Set<string>();
+  if (r.kind === "oauth2" || r.kind === "bearer" || r.kind === "basic") {
+    credentialHeaders.add("authorization");
+  } else if (r.kind === "header") {
+    credentialHeaders.add(r.field.toLowerCase());
+  } else if (r.kind === "headers") {
+    for (const field of r.fields) {
+      const lower = field.toLowerCase();
+      if (isDisallowedCredentialHeader(field)) {
+        error(`Header '${field}' cannot be used as a credential header.`);
+      }
+      if (credentialHeaders.has(lower)) {
+        error(`Duplicate credential header '${field}'.`);
+      }
+      credentialHeaders.add(lower);
+    }
+  }
   for (const header of Object.keys(r.defaultHeaders ?? {})) {
     const key = header.toLowerCase();
-    if (RESERVED_PROXY_HEADERS.has(key) || key === credential || key === "authorization") {
+    if (RESERVED_PROXY_HEADERS.has(key) || credentialHeaders.has(key) || key === "authorization") {
       error("Default headers cannot override proxy or credential headers.");
     }
   }
@@ -109,42 +243,67 @@ export const ConnectionRegistrationSchema = z.discriminatedUnion("kind", [
     return;
   }
   if (provider) {
-    if (r.authorizeUrl || r.tokenUrl || r.userInfoUrl || r.subjectField || r.labelField) error("A provider preset fixes its endpoints and identity fields.");
+    if (
+      r.authorizeUrl || r.tokenUrl || r.refreshUrl || r.userInfoUrl || r.issuer ||
+      r.subjectField || r.labelField || r.grantType || r.pkce !== undefined ||
+      r.tokenAuthMethod || r.tokenBodyFormat || r.scopeSeparator || r.defaultScopes
+    ) {
+      error("A provider preset fixes its endpoints and identity fields.");
+    }
   } else {
+    const grantType = r.grantType ?? "authorization_code";
     if (hosts.length !== 1) error("Custom OAuth endpoints must use a single API origin.");
-    if (!r.authorizeUrl || !r.tokenUrl) error("Supply both OAuth authorization and token URLs.");
-    if (!r.userInfoUrl && (r.subjectField || r.labelField)) error("Supply the user info URL for identity lookup.");
-    for (const endpoint of [r.authorizeUrl, r.tokenUrl, r.userInfoUrl]) {
-      if (!endpoint || !URL.canParse(endpoint)) continue;
-      const url = new URL(endpoint);
-      if (url.username || url.password || url.hash || url.search || url.protocol !== "https:") {
-        error("Use HTTPS endpoints without credentials, query parameters or fragments.");
+    if (grantType === "client_credentials") {
+      if (!r.tokenUrl) error("Supply a token URL for client_credentials OAuth.");
+      if (r.userInfoUrl || r.subjectField || r.labelField) {
+        error("client_credentials OAuth does not use user info identity fields.");
       }
+    } else {
+      if (!r.authorizeUrl || !r.tokenUrl) error("Supply both OAuth authorization and token URLs.");
+      if (!r.userInfoUrl && (r.subjectField || r.labelField)) error("Supply the user info URL for identity lookup.");
+    }
+    if (r.issuer && !isPublicHttpsUrl(r.issuer)) {
+      error("Issuer must be a public HTTPS URL without credentials, query parameters or fragments.");
+    }
+    const allowedOrigins = new Set<string>(["https://" + r.host]);
+    if (r.issuer && URL.canParse(r.issuer)) allowedOrigins.add(new URL(r.issuer).origin);
+    for (const endpoint of [r.authorizeUrl, r.tokenUrl, r.refreshUrl, r.userInfoUrl]) {
+      if (!endpoint || !URL.canParse(endpoint)) continue;
+      if (!isPublicHttpsUrl(endpoint)) {
+        error("Use public HTTPS endpoints without credentials, query parameters or fragments.");
+        continue;
+      }
+      const url = new URL(endpoint);
       // An arbitrary service must never receive a bearer token issued for another API.
-      if (url.origin !== "https://" + r.host) error("Custom OAuth endpoints must use the API origin.");
+      if (!allowedOrigins.has(url.origin)) {
+        error(r.issuer ? "Custom OAuth endpoints must use the API or issuer origin." : "Custom OAuth endpoints must use the API origin.");
+      }
     }
   }
 });
 export type ConnectionRegistration = z.infer<typeof ConnectionRegistrationSchema>;
 
 export const ConnectionChangeSchema = z.object({
-  action: z.enum(["create", "rotate", "maintainers", "grant", "revoke", "suspend", "resume", "delete", "test", "disconnect", "disconnect_here"]),
-  name: ConnectionNameSchema,
-  registration: ConnectionRegistrationSchema.optional().describe("For create. Set kind, host or hosts, and either a service field or an OAuth clientId with preset or custom endpoints."),
+  action: z.enum(["create", "rotate", "maintainers", "grant", "revoke", "suspend", "resume", "delete", "test", "disconnect", "disconnect_here", "discover"]),
+  name: ConnectionNameSchema.optional(),
+  issuer: httpsUrl.optional().describe("For discover. Standard HTTPS OIDC or OAuth 2.0 issuer URL."),
+  registration: ConnectionRegistrationSchema.optional().describe("For create. Set kind, host or hosts, and either service credentials (bearer, basic, header, headers, query) or OAuth 2.0 settings."),
   secret: z.string().trim().min(1).max(8192).regex(/^[^\r\n]+$/).optional().describe("Write-only. Omit to enter privately in Settings. CLI supports --secret-stdin."),
   revision: z.string().min(1).optional().describe("Current revision from connections_inspect for an existing registration."),
   members: z.array(z.string().min(1)).min(1).max(32).optional().describe("Complete maintainer list, using member IDs from connections_inspect members."),
   databaseId: z.string().min(1).optional().describe("Database for grant or disconnect_here."),
   api: ConnectionNameSchema.optional().describe("Local API alias for grant or disconnect_here."),
   generation: z.string().min(1).optional().describe("Request generation from connections_inspect for grant."),
-  automated: z.boolean().optional().describe("Grant service-key access to automation. Defaults to false."),
+  automated: z.boolean().optional().describe("Grant service-key or client_credentials access to automation. Defaults to false."),
   grant: z.string().min(1).optional().describe("Grant key to revoke from connections_inspect."),
 }).strict().superRefine((input, ctx) => {
   const { action } = input;
   const required: Record<typeof action, string[]> = {
-    create: ["registration"], rotate: ["revision"], maintainers: ["revision", "members"],
-    grant: ["revision", "databaseId", "api", "generation"], revoke: ["revision", "grant"],
-    suspend: ["revision"], resume: ["revision"], delete: ["revision"], test: [], disconnect: [], disconnect_here: ["databaseId", "api"],
+    create: ["name", "registration"], rotate: ["name", "revision"], maintainers: ["name", "revision", "members"],
+    grant: ["name", "revision", "databaseId", "api", "generation"], revoke: ["name", "revision", "grant"],
+    suspend: ["name", "revision"], resume: ["name", "revision"], delete: ["name", "revision"],
+    test: ["name"], disconnect: ["name"], disconnect_here: ["name", "databaseId", "api"],
+    discover: ["issuer"],
   };
   const fields = required[action];
   for (const field of fields) {
@@ -152,7 +311,7 @@ export const ConnectionChangeSchema = z.object({
       ctx.addIssue({ code: "custom", path: [field], message: "Required for " + action });
     }
   }
-  const allowed = new Set(["action", "name", ...fields]);
+  const allowed = new Set(["action", ...fields]);
   if (action === "create" || action === "rotate") allowed.add("secret");
   if (action === "test") allowed.add("revision");
   if (action === "grant") allowed.add("automated");
@@ -238,9 +397,11 @@ export interface ResolvedOAuthConfig {
   authorizeParams: Readonly<Record<string, string>>;
   tokenResponsePath: string | null;
   pkce?: boolean;
-  tokenAuthMethod?: "body" | "basic";
+  tokenAuthMethod?: "body" | "basic" | "client_secret_post" | "client_secret_basic";
   tokenBodyFormat?: "form" | "json";
   refreshUrl?: string;
+  grantType?: OAuthGrantType;
+  issuer?: string;
   scopesHandledByProvider?: boolean;
   scopeImplications?: Record<string, string[]>;
   extraIdentityScopes?: string[];
@@ -251,12 +412,19 @@ export interface ResolvedOAuthConfig {
 export function resolveOAuthConfig(
   auth: Omit<PageApiOAuth, "clientId" | "clientSecret" | "tokens" | "type" | "scopes" | "preset"> & {
     preset?: OAuthPreset | "custom";
+    pkce?: boolean;
+    tokenAuthMethod?: "body" | "basic" | "client_secret_post" | "client_secret_basic";
+    tokenBodyFormat?: "form" | "json";
+    refreshUrl?: string;
+    grantType?: OAuthGrantType;
+    issuer?: string;
   },
 ): ResolvedOAuthConfig {
   const preset = auth.preset && auth.preset !== "custom" ? OAUTH_PRESETS[auth.preset] : null;
-  const authorizeUrl = auth.authorizeUrl ?? preset?.authorizeUrl;
+  const grantType = auth.grantType ?? preset?.grantType;
+  const authorizeUrl = auth.authorizeUrl ?? preset?.authorizeUrl ?? (grantType === "client_credentials" ? "" : undefined);
   const tokenUrl = auth.tokenUrl ?? preset?.tokenUrl;
-  if (!authorizeUrl || !tokenUrl) {
+  if (authorizeUrl === undefined || !tokenUrl) {
     throw new Error("OAuth API needs a preset or both authorizeUrl and tokenUrl.");
   }
   return {
@@ -268,6 +436,12 @@ export function resolveOAuthConfig(
     authorizeParams: { ...(preset?.authorizeParams ?? {}), ...(auth.authorizeParams ?? {}) },
     tokenResponsePath:
       auth.tokenResponsePath !== undefined ? auth.tokenResponsePath : (preset?.tokenResponsePath ?? null),
+    ...(auth.pkce !== undefined ? { pkce: auth.pkce } : {}),
+    ...(auth.tokenAuthMethod !== undefined ? { tokenAuthMethod: auth.tokenAuthMethod } : {}),
+    ...(auth.tokenBodyFormat !== undefined ? { tokenBodyFormat: auth.tokenBodyFormat } : {}),
+    ...(auth.refreshUrl !== undefined ? { refreshUrl: auth.refreshUrl } : {}),
+    ...(grantType !== undefined ? { grantType } : {}),
+    ...(auth.issuer !== undefined ? { issuer: auth.issuer } : {}),
   };
 }
 

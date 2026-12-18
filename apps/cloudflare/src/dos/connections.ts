@@ -1,7 +1,18 @@
-import { ConnectionNameSchema, ConnectionRegistrationSchema, type ConnectionRegistration, FlamingoError, type AuthContext, type PageApi } from "@flamingo/protocol";
+import {
+  ConnectionNameSchema,
+  ConnectionRegistrationSchema,
+  type ConnectionRegistration,
+  FlamingoError,
+  resolveOAuthConfig,
+  type AuthContext,
+  type PageApi,
+} from "@flamingo/protocol";
 import { DatabaseKeyring, KEY_TABLES_SQL, type SealedValue } from "./database-keyring.ts";
 import { orgMemberOnly } from "../auth.ts";
+import { requestTokens, toBase64Utf8 } from "../oauth-tokens.ts";
 import type { Env } from "../env.ts";
+
+const CLIENT_TOKEN_REFRESH_MARGIN_MS = 60_000;
 
 export const CONNECTION_TABLES = KEY_TABLES_SQL + `
   CREATE TABLE IF NOT EXISTS _connections (
@@ -12,6 +23,11 @@ export const CONNECTION_TABLES = KEY_TABLES_SQL + `
     db TEXT NOT NULL, alias TEXT NOT NULL, name TEXT NOT NULL, generation TEXT NOT NULL,
     grant_key TEXT NOT NULL, automated INTEGER NOT NULL, policy TEXT NOT NULL,
     PRIMARY KEY(db, alias)
+  );
+  CREATE TABLE IF NOT EXISTS _connection_tokens (
+    name TEXT NOT NULL, scope_key TEXT NOT NULL, revision TEXT NOT NULL,
+    token TEXT NOT NULL, expires_at INTEGER,
+    PRIMARY KEY(name, scope_key)
   );`;
 
 // Use the platform envelope keyring in a separate namespace from any database.
@@ -87,6 +103,84 @@ export function isOAuth(reg: Registration) {
   return reg.kind === "oauth2";
 }
 
+export function isClientCredentials(
+  reg: Registration,
+): reg is Extract<Registration, { kind: "oauth2" }> & { grantType: "client_credentials" } {
+  return reg.kind === "oauth2" && reg.grantType === "client_credentials";
+}
+
+export function isUserOAuth(reg: Registration): boolean {
+  return reg.kind === "oauth2" && reg.grantType !== "client_credentials";
+}
+
+/** Encode a sealed `basic` secret (`username:password` or JSON `{ username, password }`) per RFC 7617. */
+export function encodeBasicSecret(secret: string): string {
+  if (secret.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(secret);
+    } catch {
+      throw new FlamingoError("INVALID_QUERY", "Basic auth secret JSON is malformed.");
+    }
+    if (
+      parsed && typeof parsed === "object" && !Array.isArray(parsed) &&
+      typeof (parsed as Record<string, unknown>).username === "string" &&
+      typeof (parsed as Record<string, unknown>).password === "string"
+    ) {
+      const { username, password } = parsed as { username: string; password: string };
+      if (/[\r\n\0:]/.test(username) || /[\r\n\0]/.test(password)) {
+        throw new FlamingoError("INVALID_QUERY", "Basic auth username cannot contain ':' or control characters.");
+      }
+      if (!username && !password) {
+        throw new FlamingoError("INVALID_QUERY", "Supply a username or password for HTTP Basic auth.");
+      }
+      return toBase64Utf8(`${username}:${password}`);
+    }
+    throw new FlamingoError("INVALID_QUERY", "Basic auth secret JSON must contain string username and password fields.");
+  }
+  if (/[\r\n\0]/.test(secret)) {
+    throw new FlamingoError("INVALID_QUERY", "Basic auth secret cannot contain control characters.");
+  }
+  return toBase64Utf8(secret.includes(":") ? secret : `${secret}:`);
+}
+
+/** Parse and strictly validate a sealed `headers` JSON object against the registered header allowlist. */
+export function parseHeadersSecret(fields: readonly string[], secret: string): Record<string, string> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(secret);
+  } catch {
+    throw new FlamingoError("INVALID_QUERY", "Multi-header secret must be a JSON object mapping each registered header to its value.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new FlamingoError("INVALID_QUERY", "Multi-header secret must be a JSON object.");
+  }
+  const raw = parsed as Record<string, unknown>;
+  const allowed = new Set(fields);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      throw new FlamingoError("INVALID_QUERY", `Unexpected header '${key}' in multi-header secret.`);
+    }
+  }
+  const out: Record<string, string> = {};
+  for (const field of fields) {
+    const value = raw[field];
+    if (typeof value !== "string" || !value || /[\r\n\0]/.test(value)) {
+      throw new FlamingoError("INVALID_QUERY", `Header '${field}' must have a non-empty single-line string value.`);
+    }
+    out[field] = value;
+  }
+  return out;
+}
+
+export function validateConnectionSecret(registration: Registration, secret: string): void {
+  if (registration.kind === "basic") {
+    encodeBasicSecret(secret);
+  } else if (registration.kind === "headers") {
+    parseHeadersSecret(registration.fields, secret);
+  }
+}
+
 export function checkConsumer(name: string, registration: Registration, consumer: Consumer) {
   const { hosts, auth, methods } = consumer.api;
   const allowed = registration.hosts ?? [registration.host];
@@ -96,6 +190,7 @@ export function checkConsumer(name: string, registration: Registration, consumer
 }
 
 export class ConnectionStore {
+  private tokenRefresh = new Map<string, Promise<string>>();
   constructor(private storage: DurableObjectStorage, private keys: DatabaseKeyring) {}
 
   private read(name: string) {
@@ -143,6 +238,12 @@ export class ConnectionStore {
 
   async change(auth: AuthContext, name: string, revision: string, change: Change, audit: () => void) {
     const uid = managementUser(auth);
+    if (change.action === "create") {
+      validateConnectionSecret(registrationFrom(change.registration), change.secret);
+    } else if (change.action === "rotate") {
+      const existing = this.read(name)?.connection;
+      if (existing) validateConnectionSecret(existing.registration, change.secret);
+    }
     const sealed = "secret" in change ? await this.keys.seal("secrets", "connection/" + name, change.secret) : null;
     this.storage.transactionSync(() => {
       const sql = this.storage.sql;
@@ -160,10 +261,13 @@ export class ConnectionStore {
         if (!adminSuspend && !current.maintainers.includes(uid)) denied("Only a named maintainer may do that.");
         switch (change.action) {
           case "delete":
+            sql.exec("DELETE FROM _connection_tokens WHERE name = ?", name);
             sql.exec("DELETE FROM _connection_grants WHERE name = ?", name);
             sql.exec("DELETE FROM _connections WHERE name = ?", name);
             return audit();
           case "rotate":
+            validateConnectionSecret(current.registration, change.secret);
+            sql.exec("DELETE FROM _connection_tokens WHERE name = ?", name);
             sql.exec("UPDATE _connections SET credential = ? WHERE name = ?", JSON.stringify(sealed), name);
             break;
           case "maintainers":
@@ -172,13 +276,14 @@ export class ConnectionStore {
             break;
           case "suspend":
           case "resume":
+            if (change.action === "suspend") sql.exec("DELETE FROM _connection_tokens WHERE name = ?", name);
             sql.exec("UPDATE _connections SET suspended = ? WHERE name = ?", Number(change.action === "suspend"), name);
             break;
           case "grant": {
             const c = change.consumer;
             if (current.suspended) denied("Resume this connection before granting access.");
             checkConsumer(name, current.registration, c);
-            if (change.automated && isOAuth(current.registration)) denied("OAuth accounts require personal consent.");
+            if (change.automated && isUserOAuth(current.registration)) denied("OAuth accounts require personal consent.");
             sql.exec("INSERT OR REPLACE INTO _connection_grants VALUES (?, ?, ?, ?, ?, ?, ?)",
               c.db, c.alias, name, c.generation, crypto.randomUUID(), Number(change.automated), JSON.stringify(c.api));
             break;
@@ -208,7 +313,7 @@ export class ConnectionStore {
 
   canConnect(consumer: Consumer) {
     const match = this.installedGrant(consumer);
-    return !!match && isOAuth(match.connection.registration);
+    return !!match && isUserOAuth(match.connection.registration);
   }
 
   resolve(consumer: Consumer, auth: AuthContext) {
@@ -217,7 +322,7 @@ export class ConnectionStore {
     if (!match) return null;
     const { grant, connection } = match;
     const { registration, name, revision } = connection;
-    if (isOAuth(registration) || !grant.automated) {
+    if (isUserOAuth(registration) || !grant.automated) {
       if (!auth.personalSession) return null;
       personalUser(auth);
     }
@@ -242,5 +347,90 @@ export class ConnectionStore {
     const secret = await this.keys.open("secrets", "connection/" + current.name, this.read(current.name)!.sealed);
     if (this.resolve(consumer, auth)?.revision !== revision) denied();
     return secret;
+  }
+
+  private async fetchClientToken(
+    name: string,
+    registration: Extract<Registration, { kind: "oauth2" }>,
+    revision: string,
+    clientSecret: string,
+    requestedScopes: readonly string[],
+  ): Promise<string> {
+    const scopes = requestedScopes.length
+      ? [...new Set(requestedScopes)].sort()
+      : [...new Set(registration.defaultScopes ?? [])].sort();
+    const scopeKey = scopes.join(" ");
+    const cached = this.storage.sql.exec<{ revision: string; token: string; expires_at: number | null }>(
+      "SELECT revision, token, expires_at FROM _connection_tokens WHERE name = ? AND scope_key = ?",
+      name, scopeKey,
+    ).toArray()[0];
+    if (
+      cached &&
+      cached.revision === revision &&
+      (cached.expires_at === null || cached.expires_at > Date.now() + CLIENT_TOKEN_REFRESH_MARGIN_MS)
+    ) {
+      const accessToken = await this.keys.open(
+        "secrets",
+        "connection-token/" + name + "/" + scopeKey,
+        JSON.parse(cached.token) as SealedValue,
+      );
+      const live = this.read(name)?.connection;
+      if (live && !live.suspended && live.revision === revision) return accessToken;
+    }
+
+    const inflightKey = `${name}\0${scopeKey}\0${revision}`;
+    let pending = this.tokenRefresh.get(inflightKey);
+    if (!pending) {
+      pending = (async () => {
+        const config = resolveOAuthConfig(registration);
+        const { tokens } = await requestTokens(
+          {
+            ...config,
+            apiId: name,
+            principal: "client_credentials",
+            binding: revision,
+            clientId: registration.clientId,
+            clientSecret,
+            pkce: false,
+          },
+          {
+            grant_type: "client_credentials",
+            ...(scopes.length ? { scope: scopes.join(config.scopeSeparator) } : {}),
+          },
+          scopes,
+        );
+        const sealed = await this.keys.seal("secrets", "connection-token/" + name + "/" + scopeKey, tokens.accessToken);
+        this.storage.transactionSync(() => {
+          const live = this.read(name)?.connection;
+          if (!live || live.suspended || live.revision !== revision) return;
+          this.storage.sql.exec(
+            "INSERT OR REPLACE INTO _connection_tokens VALUES (?, ?, ?, ?, ?)",
+            name, scopeKey, revision, JSON.stringify(sealed), tokens.expiresAt,
+          );
+        });
+        return tokens.accessToken;
+      })().finally(() => this.tokenRefresh.delete(inflightKey));
+      this.tokenRefresh.set(inflightKey, pending);
+    }
+    return pending;
+  }
+
+  async clientToken(consumer: Consumer, auth: AuthContext, key: string, revision: string, scopes: readonly string[]) {
+    const current = this.resolve(consumer, auth);
+    if (!current || current.key !== key || current.revision !== revision || !isClientCredentials(current.registration)) {
+      denied();
+    }
+    const clientSecret = await this.keys.open("secrets", "connection/" + current.name, this.read(current.name)!.sealed);
+    if (this.resolve(consumer, auth)?.revision !== revision) denied();
+    const token = await this.fetchClientToken(current.name, current.registration, revision, clientSecret, scopes);
+    if (this.resolve(consumer, auth)?.revision !== revision) denied();
+    return token;
+  }
+
+  async testClientToken(auth: AuthContext, name: string, revision?: string) {
+    const plan = await this.testCredential(auth, name, revision);
+    if (!isClientCredentials(plan.registration)) denied("This connection does not use client_credentials OAuth.");
+    const accessToken = await this.fetchClientToken(name, plan.registration, plan.revision, plan.secret, []);
+    return { registration: plan.registration, revision: plan.revision, accessToken };
   }
 }

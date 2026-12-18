@@ -585,3 +585,356 @@ it.each([
     for (const [name, expected] of Object.entries(allowed)) expect(headers.get(name)).toBe(expected);
   } finally { restore(); }
 });
+
+it("tests Cloudflare API tokens via serviceProbe and Cloudflare OAuth via PKCE + user probe", async () => {
+  fakeBouncer.reset();
+  const restore = fakeBouncer.install();
+  try {
+    const owner = await signIn("cf-owner", "org_connections_cf");
+    const { api, db, grant } = await owner.createDatabase("Ops");
+    const token = fakeBouncer.signAccessToken({
+      client_id: "flamingo-cli", jti: "cf-1", sub: "cf-owner", org_id: "org_connections_cf",
+      roles: ["member"], scope: "org:read connections:manage db:manage data:read data:write",
+    });
+
+    const { providers } = await connectionTool(token, "connections_catalog");
+    expect(providers).toContainEqual(expect.objectContaining({
+      id: "cloudflare", hosts: ["api.cloudflare.com"],
+      authModes: expect.arrayContaining(["oauth2", "service"]),
+      bundles: expect.arrayContaining([
+        expect.objectContaining({ id: "accounts-zones-read" }),
+        expect.objectContaining({ id: "workers-read" }),
+        expect.objectContaining({ id: "workers-observability" }),
+        expect.objectContaining({ id: "d1-query" }),
+        expect.objectContaining({ id: "analytics-graphql" }),
+      ]),
+    }));
+
+    // 1. Service Key (Account API token cfat_...) uses serviceProbe (/client/v4/accounts?per_page=1)
+    expect(await connectionTool(token, "connections_manage", {
+      name: "cf-ops", action: "create", preset: "cloudflare", authMode: "service", secret: "cfat_test_account_token",
+    })).toMatchObject({ status: "applied" });
+    const spec = expandPresetBundles("cloudflare", ["workers-read", "analytics-graphql"], { connectionName: "cf-ops", kind: "header" });
+    await db.createRecord(owner.auth, "flamingo:apis", spec, { id: "cf-ops" });
+    await grant("cf-ops", "cf-ops", true);
+
+    const calls: Request[] = [];
+    const fallback = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).hostname === "api.cloudflare.com") {
+        calls.push(request);
+        if (request.url === "https://api.cloudflare.com/client/v4/accounts?per_page=1") {
+          return calls.length === 1
+            ? Response.json({ success: true, errors: [], result: [{ id: "acc_1" }] })
+            : Response.json({ success: false, errors: [{ code: 10000, message: "Invalid token" }] }, { status: 200 });
+        }
+        if (request.url === "https://api.cloudflare.com/client/v4/user") {
+          return Response.json({ success: true, errors: [], result: { id: "usr_cf_1", email: "ops@example.org" } });
+        }
+        return Response.json({ success: true, errors: [], result: [] });
+      }
+      if (request.url === "https://dash.cloudflare.com/oauth2/token") {
+        calls.push(request);
+        return Response.json({ access_token: "cf-oauth-access", refresh_token: "cf-oauth-refresh", expires_in: 3600, scope: "user:read offline_access workers_scripts:read" });
+      }
+      return fallback(input, init);
+    }) as typeof fetch;
+
+    expect(await connectionTool(token, "connections_manage", { name: "cf-ops", action: "test" })).toMatchObject({
+      ok: true, status: 200, latencyMs: expect.any(Number),
+    });
+    expect(calls[0]!.url).toBe("https://api.cloudflare.com/client/v4/accounts?per_page=1");
+    expect(calls[0]!.headers.get("Authorization")).toBe("Bearer cfat_test_account_token");
+
+    // Cloudflare success:false with HTTP 200 is treated as probe failure
+    expect(await connectionTool(token, "connections_manage", { name: "cf-ops", action: "test" })).toMatchObject({ ok: false });
+
+    // Proxy workers-read endpoint with automated binding auth
+    const plan = await db.planApiCall({ ...owner.auth, bindingId: "OPS" }, {
+      host: "api.cloudflare.com", path: "/client/v4/accounts/acc_1/workers/workers", method: "GET", api: "cf-ops",
+    });
+    expect(plan.headers.Authorization).toBe("Bearer cfat_test_account_token");
+
+    // 2. Cloudflare OAuth 2.0 (Private or standard client) uses PKCE + user:read/offline_access + /client/v4/user probe
+    expect((await owner.manage({ action: "create", name: "cf-user", kind: "oauth2", preset: "cloudflare", clientId: "cf-client", secret: "cf-secret" })).status).toBe(303);
+    const oauthSpec = expandPresetBundles("cloudflare", ["workers-read"], { connectionName: "cf-user", kind: "oauth2" });
+    await db.createRecord(owner.auth, "flamingo:apis", oauthSpec, { id: "cf-user" });
+    await grant("cf-user", "cf-user");
+    const params = await authorizeAccount(api + "/cf-user/connect", owner.headers);
+    expect(params.get("code_challenge_method")).toBe("S256");
+    expect(params.get("scope")?.split(" ")).toEqual(expect.arrayContaining(["workers_scripts:read", "user:read", "offline_access"]));
+    expect((await owner.dashboard()).accounts).toEqual([{ app: "cf-user", label: "ops@example.org" }]);
+    expect(await (await owner.manage({ action: "test", name: "cf-user" })).json()).toMatchObject({
+      ok: true, status: 200, identity: "ops@example.org",
+    });
+  } finally { restore(); }
+});
+
+it("supports open-standards bearer, basic, multi-header, and custom probePath credentials", async () => {
+  fakeBouncer.reset();
+  const restore = fakeBouncer.install();
+  try {
+    const owner = await signIn("std-owner", "org_connections_std");
+    const { db, grant } = await owner.createDatabase("Standard");
+    const token = fakeBouncer.signAccessToken({
+      client_id: "flamingo-cli", jti: "std-1", sub: "std-owner", org_id: "org_connections_std",
+      roles: ["member"], scope: "connections:manage data:write",
+    });
+
+    // 1. Bearer + probePath
+    expect(await connectionTool(token, "connections_manage", {
+      name: "svc-bearer", action: "create",
+      registration: { kind: "bearer", host: "bearer.example.org", probePath: "/v1/me" },
+      secret: "raw-bearer-tok",
+    })).toMatchObject({ status: "applied" });
+
+    // 2. HTTP Basic (RFC 7617 UTF-8 base64) via form submission
+    expect((await owner.manage({
+      action: "create", name: "svc-basic", kind: "basic", host: "basic.example.org",
+      probePath: "/health", basicUsername: "alice", basicPassword: "p:w",
+    })).status).toBe(303);
+
+    // 3. Multi-header sealed credentials
+    const multiForm = new FormData();
+    multiForm.set("uid", owner.uid);
+    multiForm.set("action", "create");
+    multiForm.set("name", "svc-headers");
+    multiForm.set("kind", "headers");
+    multiForm.set("hosts", "multi.example.org");
+    multiForm.set("probePath", "/status");
+    multiForm.append("headerName", "X-API-Key");
+    multiForm.append("headerValue", "k_123");
+    multiForm.append("headerName", "X-Account-ID");
+    multiForm.append("headerValue", "acct_456");
+    const multiRes = await SELF.fetch(owner.base + "/connections", {
+      method: "POST", headers: { ...owner.headers, Accept: "application/json" }, body: multiForm,
+    });
+    expect(await multiRes.json()).toEqual({ ok: true });
+
+    for (const [alias, name, host] of [
+      ["b", "svc-bearer", "bearer.example.org"],
+      ["u", "svc-basic", "basic.example.org"],
+      ["m", "svc-headers", "multi.example.org"],
+    ] as const) {
+      await db.createRecord(owner.auth, "flamingo:apis", {
+        hosts: [host], paths: ["/*"], methods: ["GET"], auth: { type: "connection", name },
+      }, { id: alias });
+      await grant(name, alias, true);
+    }
+
+    const auth = { ...owner.auth, bindingId: "WORKER" };
+    expect((await db.planApiCall(auth, { host: "bearer.example.org", path: "/items", method: "GET", api: "b" })).headers.Authorization)
+      .toBe("Bearer raw-bearer-tok");
+    expect((await db.planApiCall(auth, { host: "basic.example.org", path: "/items", method: "GET", api: "u" })).headers.Authorization)
+      .toBe("Basic " + btoa("alice:p:w"));
+    expect((await db.planApiCall(auth, { host: "multi.example.org", path: "/items", method: "GET", api: "m" })).headers)
+      .toMatchObject({ "X-API-Key": "k_123", "X-Account-ID": "acct_456" });
+
+    // Custom probePath hits host-pinned GET endpoint for each connection
+    const seen: Array<{ url: string; auth: string | null; key: string | null; acct: string | null }> = [];
+    const fallback = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (new URL(req.url).hostname.endsWith(".example.org")) {
+        seen.push({
+          url: req.url,
+          auth: req.headers.get("Authorization"),
+          key: req.headers.get("X-API-Key"),
+          acct: req.headers.get("X-Account-ID"),
+        });
+        return Response.json({ ok: true });
+      }
+      return fallback(input, init);
+    }) as typeof fetch;
+
+    expect(await connectionTool(token, "connections_manage", { name: "svc-bearer", action: "test" })).toMatchObject({ ok: true, status: 200 });
+    expect(await connectionTool(token, "connections_manage", { name: "svc-basic", action: "test" })).toMatchObject({ ok: true, status: 200 });
+    expect(await connectionTool(token, "connections_manage", { name: "svc-headers", action: "test" })).toMatchObject({ ok: true, status: 200 });
+    expect(seen).toEqual([
+      { url: "https://bearer.example.org/v1/me", auth: "Bearer raw-bearer-tok", key: null, acct: null },
+      { url: "https://basic.example.org/health", auth: "Basic " + btoa("alice:p:w"), key: null, acct: null },
+      { url: "https://multi.example.org/status", auth: null, key: "k_123", acct: "acct_456" },
+    ]);
+
+    // Multi-header rotation rejects mismatched/extra headers
+    const rev = (await owner.dashboard()).connections.find(c => c.name === "svc-headers")!.revision;
+    expect(await connectionTool(token, "connections_manage", {
+      name: "svc-headers", action: "rotate", revision: rev,
+      secret: JSON.stringify({ "X-API-Key": "new", "X-Smuggled": "bad" }),
+    })).toMatchObject({ error: { code: "INVALID_QUERY" } });
+  } finally { restore(); }
+});
+
+it("caches and auto-refreshes OAuth 2.0 client_credentials tokens in OrgDO for automated calls", async () => {
+  fakeBouncer.reset();
+  const restore = fakeBouncer.install();
+  try {
+    const owner = await signIn("m2m-owner", "org_connections_m2m");
+    const { db, grant } = await owner.createDatabase("Automation");
+    const token = fakeBouncer.signAccessToken({
+      client_id: "flamingo-cli", jti: "m2m-1", sub: "m2m-owner", org_id: "org_connections_m2m",
+      roles: ["member"], scope: "connections:manage data:write",
+    });
+
+    expect(await connectionTool(token, "connections_manage", {
+      name: "m2m-api", action: "create",
+      registration: {
+        kind: "oauth2",
+        host: "api.partner.example.org",
+        clientId: "m2m_client",
+        grantType: "client_credentials",
+        issuer: "https://auth.partner.example.org",
+        tokenUrl: "https://auth.partner.example.org/oauth/token",
+        tokenAuthMethod: "client_secret_basic",
+        tokenBodyFormat: "json",
+        defaultScopes: ["metrics:read"],
+        probePath: "/v1/ping",
+      },
+      secret: "m2m_secret_1",
+    })).toMatchObject({ status: "applied" });
+
+    await db.createRecord(owner.auth, "flamingo:apis", {
+      hosts: ["api.partner.example.org"], paths: ["/v1/*"], methods: ["GET"],
+      auth: { type: "connection", name: "m2m-api", scopes: ["metrics:read"] },
+    }, { id: "partner" });
+    await grant("m2m-api", "partner", true);
+
+    let tokenCalls = 0;
+    let nextExpiry = 3600;
+    const tokenRequests: Array<{ auth: string | null; body: string }> = [];
+    const fallback = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (req.url === "https://auth.partner.example.org/oauth/token") {
+        tokenCalls++;
+        tokenRequests.push({ auth: req.headers.get("Authorization"), body: await req.text() });
+        return Response.json({ access_token: `m2m-tok-${tokenCalls}`, expires_in: nextExpiry });
+      }
+      if (req.url === "https://api.partner.example.org/v1/ping") {
+        return Response.json({ ok: true });
+      }
+      return fallback(input, init);
+    }) as typeof fetch;
+
+    // Automated binding call works with zero per-user OAuth dance and caches the token in OrgDO
+    const bindingAuth = { ...owner.auth, bindingId: "SYNC" };
+    expect((await db.planApiCall(bindingAuth, { host: "api.partner.example.org", path: "/v1/data", method: "GET" })).headers.Authorization)
+      .toBe("Bearer m2m-tok-1");
+    expect((await db.planApiCall(bindingAuth, { host: "api.partner.example.org", path: "/v1/data", method: "GET" })).headers.Authorization)
+      .toBe("Bearer m2m-tok-1");
+    expect(tokenCalls).toBe(1);
+    expect(tokenRequests[0]!.auth).toBe("Basic " + btoa("m2m_client:m2m_secret_1"));
+    expect(JSON.parse(tokenRequests[0]!.body)).toEqual({ grant_type: "client_credentials", scope: "metrics:read" });
+
+    // Maintainer test reuses cached token and probes /v1/ping
+    expect(await connectionTool(token, "connections_manage", { name: "m2m-api", action: "test" })).toMatchObject({ ok: true, status: 200 });
+    expect(tokenCalls).toBe(1);
+
+    // Rotating the secret invalidates cached token and triggers a fresh exchange with the new secret
+    const rev = (await owner.dashboard()).connections.find(c => c.name === "m2m-api")!.revision;
+    expect(await connectionTool(token, "connections_manage", {
+      name: "m2m-api", action: "rotate", revision: rev, secret: "m2m_secret_2",
+    })).toMatchObject({ status: "applied" });
+    nextExpiry = 10; // within the 60s refresh margin so the following call auto-refreshes
+    expect((await db.planApiCall(bindingAuth, { host: "api.partner.example.org", path: "/v1/data", method: "GET" })).headers.Authorization)
+      .toBe("Bearer m2m-tok-2");
+    expect(tokenRequests[1]!.auth).toBe("Basic " + btoa("m2m_client:m2m_secret_2"));
+
+    // Expiring token auto-refreshes before expiry
+    nextExpiry = 3600;
+    expect((await db.planApiCall(bindingAuth, { host: "api.partner.example.org", path: "/v1/data", method: "GET" })).headers.Authorization)
+      .toBe("Bearer m2m-tok-3");
+    expect(tokenCalls).toBe(3);
+  } finally { restore(); }
+});
+
+it("discovers OIDC and RFC 8414 metadata safely and rejects SSRF issuers", async () => {
+  fakeBouncer.reset();
+  const restore = fakeBouncer.install();
+  try {
+    const owner = await signIn("disc-owner", "org_connections_disc");
+    const guest = await signIn("disc-guest", "org_connections_disc", ["guest"]);
+    const token = fakeBouncer.signAccessToken({
+      client_id: "flamingo-cli", jti: "disc-1", sub: "disc-owner", org_id: "org_connections_disc",
+      roles: ["member"], scope: "connections:manage",
+    });
+
+    const fallback = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (req.url === "https://idp.example.org/.well-known/openid-configuration") {
+        return Response.json({
+          issuer: "https://idp.example.org",
+          authorization_endpoint: "https://idp.example.org/authorize",
+          token_endpoint: "https://idp.example.org/oauth/token",
+          revocation_endpoint: "https://idp.example.org/oauth/revoke",
+          userinfo_endpoint: "https://idp.example.org/userinfo",
+          scopes_supported: ["openid", "profile", "email"],
+          code_challenge_methods_supported: ["S256"],
+          token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
+        });
+      }
+      if (req.url === "https://oauth-only.example.org/tenant/.well-known/openid-configuration") {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (req.url === "https://oauth-only.example.org/.well-known/oauth-authorization-server/tenant") {
+        return Response.json({
+          issuer: "https://oauth-only.example.org/tenant",
+          token_endpoint: "https://oauth-only.example.org/tenant/token",
+          scopes_supported: ["api:read"],
+          grant_types_supported: ["client_credentials"],
+        });
+      }
+      if (req.url === "https://redir.example.org/.well-known/openid-configuration" ||
+          req.url === "https://redir.example.org/.well-known/oauth-authorization-server") {
+        return Response.redirect("http://169.254.169.254/latest/meta-data/", 302);
+      }
+      return fallback(input, init);
+    }) as typeof fetch;
+
+    // 1. Standard OIDC discovery via MCP
+    expect(await connectionTool(token, "connections_manage", {
+      action: "discover", issuer: "https://idp.example.org",
+    })).toMatchObject({
+      issuer: "https://idp.example.org",
+      authorizeUrl: "https://idp.example.org/authorize",
+      tokenUrl: "https://idp.example.org/oauth/token",
+      revocationUrl: "https://idp.example.org/oauth/revoke",
+      userInfoUrl: "https://idp.example.org/userinfo",
+      scopesSupported: ["openid", "profile", "email"],
+      pkceSupported: true,
+    });
+
+    // 2. Fallback to RFC 8414 /.well-known/oauth-authorization-server via console POST
+    const form = new FormData();
+    form.set("uid", owner.uid);
+    form.set("action", "discover");
+    form.set("issuer", "https://oauth-only.example.org/tenant");
+    const discRes = await SELF.fetch(owner.base + "/connections", {
+      method: "POST", headers: { ...owner.headers, Accept: "application/json" }, body: form,
+    });
+    expect(await discRes.json()).toMatchObject({
+      issuer: "https://oauth-only.example.org/tenant",
+      authorizeUrl: null,
+      tokenUrl: "https://oauth-only.example.org/tenant/token",
+      scopesSupported: ["api:read"],
+      pkceSupported: false,
+    });
+
+    // 3. Reject SSRF (private IPs, loopback, .internal, redirects) and guest access
+    for (const badIssuer of [
+      "https://127.0.0.1",
+      "https://169.254.169.254",
+      "https://localhost",
+      "https://idp.internal",
+      "https://idp.example.org:8443",
+    ]) {
+      expect(await connectionTool(token, "connections_manage", { action: "discover", issuer: badIssuer }))
+        .toMatchObject({ error: { code: "INVALID_QUERY" } });
+    }
+    expect(await connectionTool(token, "connections_manage", { action: "discover", issuer: "https://redir.example.org" }))
+      .toMatchObject({ error: { code: "UPSTREAM_UNAVAILABLE" } });
+    expect((await guest.manage({ action: "discover", issuer: "https://idp.example.org" })).status).toBe(403);
+  } finally { restore(); }
+});

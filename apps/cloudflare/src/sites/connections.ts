@@ -1,15 +1,16 @@
-import { oauthSettings, probeProvider, providerFor } from "../dos/shared-api.ts";
+import { oauthSettings, probeProvider, resolveConnectionProbe } from "../dos/shared-api.ts";
 import {
   ConnectionChangeSchema, doNames, findProviderById, FlamingoError, matchProviderByHosts, toFlamingoError,
   type AuthContext, type OrgOverview, type AuditSource, type ConnectionChange,
 } from "@flamingo/protocol";
 import { readBouncerSession, deriveUserId, getBouncerIssuerUrl, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
 import { assertDatabaseGrant, databaseRoles, auditActorFromAuth, resolveAuthFromBouncerSession } from "../auth.ts";
-import { accountUser, denied, personalUser, managementUser, registrationFrom, type Change, type Consumer } from "../dos/connections.ts";
+import { accountUser, denied, isClientCredentials, personalUser, managementUser, registrationFrom, type Change, type Consumer } from "../dos/connections.ts";
 import type { Env } from "../env.ts";
 import { sealJson, unsealJson } from "../sealed.ts";
 import { jsonError } from "../http.ts";
 import { escapeHtml as esc } from "./pages.ts";
+import { discoverOAuthIssuer } from "./oidc-discovery.ts";
 
 const headers = { "Cache-Control": "private, no-store", Vary: "Accept, Cookie" };
 
@@ -164,12 +165,27 @@ async function testConnection(env: Env, auth: AuthContext, uid: string, name: st
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const plan = await org.testConnectionCredential(auth, name, revision);
   const { registration, instance } = plan;
-  const probe = providerFor(registration)?.probe;
+  const probe = resolveConnectionProbe(registration);
   const started = Date.now();
   const failed = (status: number, error: string) => ({ ok: false, status, latencyMs: Date.now() - started, error });
   let credential = plan.secret;
   let identity: string | undefined;
-  if (registration.kind === "oauth2") {
+  if (isClientCredentials(registration)) {
+    try {
+      credential = (await org.testConnectionClientToken(auth, name, plan.revision)).accessToken;
+    } catch (err) {
+      const failure = toFlamingoError(err);
+      if (failure.code === "UPSTREAM_UNAVAILABLE") return failed(0, "The OAuth token endpoint could not be reached.");
+      if (failure.code === "UNAUTHENTICATED") return failed(401, failure.message);
+      throw err;
+    }
+    if (!probe) {
+      return {
+        ok: true, status: 200, latencyMs: Date.now() - started,
+        message: "OAuth 2.0 client_credentials token obtained.",
+      };
+    }
+  } else if (registration.kind === "oauth2") {
     const settings = oauthSettings(registration);
     const member = env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid));
     const account = { app: name, instance, probe: true, grant: "", scopes: [] };
@@ -201,8 +217,10 @@ async function testConnection(env: Env, auth: AuthContext, uid: string, name: st
 }
 
 async function applyChange(env: Env, origin: string, auth: AuthContext, uid: string, input: ConnectionChange, source: AuditSource) {
-  const { name, action, revision, secret } = input;
+  const { action, revision, secret } = input;
   if (action !== "disconnect" && action !== "disconnect_here") managementUser(auth);
+  if (action === "discover") return discoverOAuthIssuer(input.issuer!);
+  const name = input.name!;
   if (action === "test") return testConnection(env, auth, uid, name, revision);
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
   const member = env.MEMBER_DO.getByName(doNames.member(auth.orgId, uid));
@@ -244,13 +262,39 @@ async function applyChange(env: Env, origin: string, auth: AuthContext, uid: str
   return { action, name, status: "applied" };
 }
 
+function formSecret(form: FormData, value: (name: string) => string): string {
+  const direct = value("secret");
+  if (direct) return direct;
+  if (form.has("basicUsername") || form.has("basicPassword")) {
+    return JSON.stringify({
+      username: String(form.get("basicUsername") ?? ""),
+      password: String(form.get("basicPassword") ?? ""),
+    });
+  }
+  const headerNames = form.getAll("headerName").map(v => String(v).trim());
+  const headerValues = form.getAll("headerValue").map(v => String(v));
+  if (headerNames.length > 0 && headerNames.length === headerValues.length) {
+    const entries: Record<string, string> = {};
+    for (let i = 0; i < headerNames.length; i++) {
+      if (headerNames[i]) entries[headerNames[i]!] = headerValues[i]!;
+    }
+    if (Object.keys(entries).length > 0) return JSON.stringify(entries);
+  }
+  return "";
+}
+
 function formChange(form: FormData, uid: string) {
   const value = (name: string) => String(form.get(name) ?? "").trim();
   if (value("uid") !== uid) denied("Reload this page with your current account.");
   const action = value("action");
+  if (action === "discover") {
+    const parsed = ConnectionChangeSchema.safeParse({ action: "discover", issuer: value("issuer") });
+    if (!parsed.success) throw new FlamingoError("INVALID_QUERY", parsed.error.issues[0]!.message);
+    return parsed.data;
+  }
   const input: Record<string, unknown> = { action, name: value("name") };
   if (value("revision")) input.revision = value("revision");
-  if (action === "create" || action === "rotate") input.secret = value("secret");
+  if (action === "create" || action === "rotate") input.secret = formSecret(form, value);
   if (action === "create") {
     // Older forms used the OAuth preset itself as the credential kind.
     const legacy = findProviderById(value("kind"));
@@ -261,15 +305,49 @@ function formChange(form: FormData, uid: string) {
     const service = kind === "header" ? provider?.service : undefined;
     const hosts = [...form.getAll("host"), ...form.getAll("hosts")]
       .flatMap(item => String(item).split(/[\s,]+/)).filter(Boolean);
-    input.registration = registrationFrom({
-      hosts: hosts.length ? hosts : provider?.hosts, kind, ...(preset && { preset }),
-      ...(kind === "oauth2" ? { clientId: value("clientId") || value("field") } : {
+    const defaultHeadersRaw = value("defaultHeaders");
+    let defaultHeaders: Record<string, string> | undefined;
+    if (defaultHeadersRaw) {
+      try {
+        defaultHeaders = JSON.parse(defaultHeadersRaw) as Record<string, string>;
+      } catch {
+        throw new FlamingoError("INVALID_QUERY", "Invalid defaultHeaders JSON.");
+      }
+    }
+    const probePath = value("probePath") || undefined;
+    const baseReg: Record<string, unknown> = {
+      hosts: hosts.length ? hosts : provider?.hosts,
+      kind,
+      ...(preset && { preset }),
+      ...(defaultHeaders && { defaultHeaders }),
+      ...(probePath && { probePath }),
+    };
+    if (kind === "oauth2") {
+      Object.assign(baseReg, {
+        clientId: value("clientId") || value("field"),
+        ...Object.fromEntries(
+          ["grantType", "authorizeUrl", "tokenUrl", "refreshUrl", "userInfoUrl", "issuer", "tokenAuthMethod", "tokenBodyFormat", "scopeSeparator", "subjectField", "labelField"]
+            .filter(key => value(key))
+            .map(key => [key, value(key)]),
+        ),
+      });
+      const pkceRaw = value("pkce");
+      if (pkceRaw === "true" || pkceRaw === "false") baseReg.pkce = pkceRaw === "true";
+      const defaultScopesRaw = value("defaultScopes");
+      if (defaultScopesRaw) {
+        baseReg.defaultScopes = defaultScopesRaw.split(/[\s,]+/).filter(Boolean);
+      }
+    } else if (kind === "headers") {
+      const fields = form.getAll("headerName").map(v => String(v).trim()).filter(Boolean);
+      const explicitFields = form.getAll("fields").flatMap(v => String(v).split(/[\s,]+/)).filter(Boolean);
+      baseReg.fields = fields.length ? fields : explicitFields;
+    } else if (kind === "header" || kind === "query") {
+      Object.assign(baseReg, {
         field: value("field") || service?.field,
         valuePrefix: form.has("valuePrefix") ? String(form.get("valuePrefix")) : service?.valuePrefix,
-      }),
-      ...Object.fromEntries(["authorizeUrl", "tokenUrl", "userInfoUrl", "subjectField", "labelField"]
-        .filter(key => value(key)).map(key => [key, value(key)])),
-    });
+      });
+    }
+    input.registration = registrationFrom(baseReg);
   }
   if (action === "maintainers") input.members = value("members").split(/[\s,]+/).filter(Boolean);
   if (action === "grant") Object.assign(input, {
@@ -319,7 +397,7 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
       if (request.headers.get("Origin") !== url.origin) denied("Use the Flamingo connection manager.");
       const input = formChange(await request.formData(), uid);
       const result = await applyChange(env, url.origin, auth, uid, input, "console");
-      if (input.action === "test") return Response.json(result, { headers });
+      if (input.action === "test" || input.action === "discover") return Response.json(result, { headers });
       return json ? Response.json({ ok: true }, { headers }) : Response.redirect(settings.href, 303);
     }
     if (request.method !== "GET") denied();

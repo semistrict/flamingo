@@ -45,6 +45,12 @@ describe("@flamingo/commands", () => {
     expect(schema.safeParse(grant).success).toBe(false);
     expect(schema.safeParse({ ...grant, generation: "g" }).success).toBe(true);
     expect(schema.safeParse({ ...grant, generation: "g", secret: "unrelated" }).success).toBe(false);
+    expect(schema.safeParse({ action: "discover", issuer: "https://auth.example.org" }).success).toBe(true);
+    expect(schema.safeParse({ action: "discover" }).success).toBe(false);
+    expect(schema.safeParse({ name: "cf", action: "create", preset: "cloudflare", authMode: "service" }).success).toBe(true);
+    expect(schema.safeParse({ name: "cf", action: "create", preset: "cloudflare", authMode: "oauth2", clientId: "cid" }).success).toBe(true);
+    expect(schema.safeParse({ name: "m2m", action: "create", registration: { kind: "oauth2", host: "api.example.org", clientId: "cid", grantType: "client_credentials", tokenUrl: "https://api.example.org/token" } }).success).toBe(true);
+    expect(schema.safeParse({ name: "hdrs", action: "create", registration: { kind: "headers", host: "api.example.org", fields: ["X-API-Key", "X-Account-ID"] } }).success).toBe(true);
     expect(isCommandPermitted(testAuth(["*"]), commandNamed("connections_manage"))).toBe(false);
   });
 

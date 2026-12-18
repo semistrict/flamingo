@@ -337,12 +337,19 @@ describe("connection providers", () => {
     ["figma", "api.figma.com", "/v1/me", "files-read comments-write"],
     ["openai", "api.openai.com", "/v1/models", "responses-chat embeddings models-read"],
     ["anthropic", "api.anthropic.com", "/v1/models", "messages models-read"],
+    ["cloudflare", "api.cloudflare.com", "/client/v4/user",
+      "accounts-zones-read dns-read dns-write workers-read workers-observability d1-read d1-query r2-read kv-read pages-read analytics-graphql"],
   ] as const;
 
   it.each(curated)("expands every %s bundle to a valid connection", (id, host, path, bundles) => {
     const provider = findProviderById(id)!;
     expect(matchProviderByHosts([host])).toBe(provider);
     expect(provider.probe?.url).toBe("https://" + host + path);
+    if (provider.serviceProbe) {
+      const probeUrl = new URL(provider.serviceProbe.url);
+      expect(probeUrl.protocol).toBe("https:");
+      expect(provider.hosts).toContain(probeUrl.hostname);
+    }
     expect(provider.bundles.map(b => b.id)).toEqual(bundles.split(" "));
     for (const bundle of provider.bundles) {
       const expanded = expandPresetBundles(id, [bundle.id]);
@@ -466,6 +473,123 @@ describe("connection providers", () => {
     expect(ConnectionChangeSchema.parse({ ...change, revision: "r" }).action).toBe("delete");
     expect(ConnectionChangeSchema.parse({ name: "work", action: "test" }).action).toBe("test");
     expect(ConnectionChangeSchema.safeParse({ name: "work", action: "test", secret: "value" }).success).toBe(false);
+    expect(ConnectionChangeSchema.parse({ action: "discover", issuer: "https://auth.example.org" })).toEqual({
+      action: "discover", issuer: "https://auth.example.org",
+    });
+    expect(ConnectionChangeSchema.safeParse({ action: "discover" }).success).toBe(false);
+    expect(ConnectionChangeSchema.safeParse({ action: "discover", issuer: "http://auth.example.org" }).success).toBe(false);
+    expect(ConnectionChangeSchema.safeParse({ action: "discover", issuer: "https://auth.example.org", name: "x" }).success).toBe(false);
+  });
+
+  it("configures Cloudflare dual-mode auth, serviceProbe, and least-privilege ops bundles", () => {
+    const cf = findProviderById("cloudflare")!;
+    expect(cf.category).toBe("developer");
+    expect(cf.hosts).toEqual(["api.cloudflare.com"]);
+    expect(cf.service).toMatchObject({ field: "Authorization", valuePrefix: "Bearer " });
+    expect(cf.probe).toEqual({ url: "https://api.cloudflare.com/client/v4/user", method: "GET" });
+    expect(cf.serviceProbe).toEqual({ url: "https://api.cloudflare.com/client/v4/accounts?per_page=1", method: "GET" });
+    expect(resolveOAuthConfig({ preset: "cloudflare" })).toMatchObject({
+      authorizeUrl: "https://dash.cloudflare.com/oauth2/auth",
+      tokenUrl: "https://dash.cloudflare.com/oauth2/token",
+      pkce: true,
+      extraIdentityScopes: ["user:read", "offline_access"],
+      identity: { source: "probe", subjectPath: "result.id", labelPath: "result.email" },
+    });
+
+    const workers = expandPresetBundles("cloudflare", ["workers-read"], { kind: "header" });
+    expect(workers.auth.scopes).toEqual([]);
+    expect(workers.paths.some((p) => matchApiPath(p, "/client/v4/accounts/acc_1/workers/workers"))).toBe(true);
+    expect(workers.paths.some((p) => matchApiPath(p, "/client/v4/accounts/acc_1/workers/workers/my-worker"))).toBe(true);
+    expect(workers.paths.some((p) => matchApiPath(p, "/client/v4/accounts/acc_1/d1/database"))).toBe(false);
+
+    const accountsZones = expandPresetBundles("cloudflare", ["accounts-zones-read"]);
+    expect(accountsZones.paths.some((p) => matchApiPath(p, "/client/v4/accounts"))).toBe(true);
+    expect(accountsZones.paths.some((p) => matchApiPath(p, "/client/v4/zones"))).toBe(true);
+    expect(accountsZones.paths.some((p) => matchApiPath(p, "/client/v4/accounts/acc_1/r2/buckets"))).toBe(false);
+
+    const d1Query = expandPresetBundles("cloudflare", ["d1-query"]);
+    expect(d1Query.methods).toEqual(["POST"]);
+    expect(d1Query.paths.some((p) => matchApiPath(p, "/client/v4/accounts/acc_1/d1/database/db_1/query"))).toBe(true);
+  });
+
+  it("validates open-standards bearer, basic, multi-header, client_credentials OAuth, and host-pinned probePath", () => {
+    expect(ConnectionRegistrationSchema.parse({
+      kind: "bearer", host: "api.example.org", probePath: "/v1/me?fields=id",
+    })).toMatchObject({ kind: "bearer", host: "api.example.org", probePath: "/v1/me?fields=id" });
+
+    expect(ConnectionRegistrationSchema.parse({
+      kind: "basic", hosts: ["api.example.org", "uploads.example.org"], probePath: "/health",
+    })).toMatchObject({ kind: "basic", host: "api.example.org", hosts: ["api.example.org", "uploads.example.org"] });
+
+    expect(ConnectionRegistrationSchema.parse({
+      kind: "headers", host: "api.example.org", fields: ["X-API-Key", "X-Account-ID"],
+    })).toMatchObject({ kind: "headers", fields: ["X-API-Key", "X-Account-ID"] });
+
+    // Reject reserved, duplicate, or conflicting multi-header fields
+    for (const badHeaders of [
+      { fields: [] },
+      { fields: ["Host"] },
+      { fields: ["Cookie"] },
+      { fields: ["CF-Connecting-IP"] },
+      { fields: ["X-Flamingo-Site"] },
+      { fields: ["X-HTTP-Method-Override"] },
+      { fields: ["X-API-Key", "x-api-key"] },
+      { fields: ["X-API-Key"], defaultHeaders: { "x-api-key": "override" } },
+    ]) {
+      expect(ConnectionRegistrationSchema.safeParse({ kind: "headers", host: "api.example.org", ...badHeaders }).success).toBe(false);
+    }
+
+    // Reject unsafe probePath values (zero SSRF)
+    for (const probePath of [
+      "https://evil.example.org/me",
+      "//evil.example.org/me",
+      "/../secret",
+      "/v1/%2e%2e/admin",
+      "/v1/me#frag",
+      "/v1/me bad",
+      "v1/me",
+    ]) {
+      expect(ConnectionRegistrationSchema.safeParse({ kind: "bearer", host: "api.example.org", probePath }).success).toBe(false);
+    }
+
+    // Open-standards client_credentials OAuth 2.0 (no authorizeUrl required, supports issuer + wire options)
+    const m2m = ConnectionRegistrationSchema.parse({
+      kind: "oauth2",
+      host: "api.example.org",
+      clientId: "svc_123",
+      grantType: "client_credentials",
+      issuer: "https://auth.example.org",
+      tokenUrl: "https://auth.example.org/oauth/token",
+      tokenAuthMethod: "client_secret_basic",
+      tokenBodyFormat: "json",
+      scopeSeparator: " ",
+      defaultScopes: ["metrics:read"],
+      probePath: "/v1/ping",
+    });
+    expect(m2m.kind).toBe("oauth2");
+    if (m2m.kind === "oauth2") {
+      expect(resolveOAuthConfig(m2m)).toMatchObject({
+        authorizeUrl: "",
+        tokenUrl: "https://auth.example.org/oauth/token",
+        tokenAuthMethod: "client_secret_basic",
+        tokenBodyFormat: "json",
+        grantType: "client_credentials",
+        issuer: "https://auth.example.org",
+      });
+    }
+
+    // Reject SSRF/private issuers and mismatched OAuth origins
+    for (const badOAuth of [
+      { kind: "oauth2", host: "api.example.org", clientId: "c", grantType: "client_credentials" }, // missing tokenUrl
+      { kind: "oauth2", host: "api.example.org", clientId: "c", grantType: "client_credentials", tokenUrl: "https://api.example.org/token", userInfoUrl: "https://api.example.org/me" },
+      { kind: "oauth2", host: "api.example.org", clientId: "c", grantType: "client_credentials", issuer: "https://127.0.0.1", tokenUrl: "https://127.0.0.1/token" },
+      { kind: "oauth2", host: "api.example.org", clientId: "c", grantType: "client_credentials", issuer: "https://169.254.169.254", tokenUrl: "https://169.254.169.254/token" },
+      { kind: "oauth2", host: "api.example.org", clientId: "c", grantType: "client_credentials", issuer: "https://auth.internal", tokenUrl: "https://auth.internal/token" },
+      { kind: "oauth2", host: "api.example.org", clientId: "c", grantType: "client_credentials", issuer: "https://auth.example.org", tokenUrl: "https://evil.example.org/token" },
+      { kind: "oauth2", host: "api.example.org", clientId: "c", authorizeUrl: "https://api.example.org/auth", tokenUrl: "https://api.example.org/token", refreshUrl: "https://other.example.org/refresh" },
+    ]) {
+      expect(ConnectionRegistrationSchema.safeParse(badOAuth).success).toBe(false);
+    }
   });
 });
 

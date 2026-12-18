@@ -33,7 +33,7 @@ export interface ProviderPresentation {
 const DEFAULT_PRESENTATION: ProviderPresentation = {
   category: "Custom",
   monogram: "API",
-  tagline: "Connect any HTTPS API with OAuth 2.0, custom headers, or query keys.",
+  tagline: "Connect any HTTPS API with Bearer, HTTP Basic, custom header(s), query keys, or OAuth 2.0 / OIDC.",
   accent: "border-primary/35 bg-primary/12 text-primary",
 };
 
@@ -268,6 +268,36 @@ const PROVIDER_PRESENTATIONS: Record<ProviderId, ProviderPresentation> = {
     bundleLabels: {
       messages: "Anthropic Messages API",
       "models-read": "List available models",
+    },
+  },
+  cloudflare: {
+    category: "Developer",
+    monogram: "CF",
+    tagline: "Accounts, Zones, DNS, Workers, Observability, D1, R2, KV, Pages, and Analytics.",
+    accent: "border-orange-500/35 bg-orange-500/12 text-orange-700 dark:text-orange-200",
+    oauthCtaLabel: "Open Cloudflare OAuth Apps",
+    serviceCtaLabel: "Create Cloudflare API Token",
+    oauthSteps: [
+      "Create an OAuth 2.0 application (including Private org-only Cloudflare OAuth clients) in your Cloudflare dashboard.",
+      "Add the Redirect URI below to your application's allowed redirect URIs.",
+      "Paste the Client ID and Client Secret below — Flamingo uses PKCE and requests user:read + offline_access automatically.",
+    ],
+    serviceSteps: [
+      "Create a scoped Account API Token (cfat_…) or User API Token (cfut_…) in Cloudflare with only the permissions your databases need.",
+      "Paste the raw token below — Flamingo adds the Bearer prefix automatically and verifies access against your Cloudflare accounts.",
+    ],
+    bundleLabels: {
+      "accounts-zones-read": "Read Cloudflare accounts & zones",
+      "dns-read": "Read DNS records",
+      "dns-write": "Manage DNS records",
+      "workers-read": "Read Workers & scripts",
+      "workers-observability": "Query Workers Observability telemetry",
+      "d1-read": "Read D1 databases",
+      "d1-query": "Query D1 databases",
+      "r2-read": "Read R2 buckets",
+      "kv-read": "Read Workers KV namespaces",
+      "pages-read": "Read Cloudflare Pages projects",
+      "analytics-graphql": "Query Cloudflare Analytics GraphQL",
     },
   },
   custom: DEFAULT_PRESENTATION,
