@@ -6,13 +6,13 @@ import {
   toFlamingoError,
   type AuthContext,
   type BatchOperation,
-  type GrantedResource,
   type RecordEnvelope,
   type WatchEvent,
 } from "@flamingo/protocol";
 import { CodeRunner, MAX_CODE_FETCHES, type CodeDatabase, type CodeRunRecord, type StoredBinding } from "./runner.ts";
 import {
   codeCallerOf,
+  type ApiGrantSnapshot,
   type BindingHost,
   type CodeHost,
   type CodeLogs,
@@ -200,7 +200,7 @@ const CALLER: AuthContext = {
 function setup(
   bindings: Record<string, { description?: string }> = {},
   allowed?: string[],
-  options?: { apiGrants?: (auth: AuthContext, apiId: string) => Promise<GrantedResource[]> },
+  options?: { apiGrants?: (auth: AuthContext, apiId: string) => Promise<ApiGrantSnapshot> },
 ) {
   const runtime = new FakeRuntime();
   const db = new FakeDatabase();
@@ -731,12 +731,20 @@ describe("CodeRunner", () => {
     expect(await failure(runner.describe(CALLER, "NOPE"))).toMatchObject({ code: "NOT_FOUND" });
   });
 
-  it("forwards binding apiGrants with the caller's auth (bindingId: null), validates apiId, and enforces the closed-session guard", async () => {
+  it("forwards binding apiGrants with the binding's auth (matching fetch), validates apiId, and enforces the closed-session guard", async () => {
     const calls: Array<{ uid: string | null; bindingId: string | null | undefined; scopes: string[]; apiId: string }> = [];
+    const sampleSnapshot: ApiGrantSnapshot = {
+      state: "ready",
+      resources: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
+      orgResources: [
+        { kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" },
+        { kind: "lambda_fn", id: "fn-search", label: "Search Indexer" },
+      ],
+    };
     const { runner, runtime } = setup({ GATEKEEPER: {} }, undefined, {
       apiGrants: async (auth, apiId) => {
         calls.push({ uid: auth.uid, bindingId: auth.bindingId, scopes: auth.scopes, apiId });
-        return [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }];
+        return sampleSnapshot;
       },
     });
     let leakedHost: BindingHost | null = null;
@@ -764,14 +772,14 @@ describe("CodeRunner", () => {
       grants: await env.GATEKEEPER.check("  aws_ops  "),
     }));
 
-    // Even with a forged bindingId on the incoming auth, apiGrants receives bindingId: null and caller scopes.
+    // Even with a forged bindingId on the incoming auth, apiGrants receives the running binding's real bindingId (matching fetch).
     await expect(runner.execute({ ...CALLER, bindingId: "FORGED" }, "grants")).resolves.toMatchObject({
       result: {
         hasCodeApiGrants: false,
-        grants: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
+        grants: sampleSnapshot,
       },
     });
-    expect(calls).toEqual([{ uid: "usr_1", bindingId: null, scopes: ["data:read"], apiId: "aws_ops" }]);
+    expect(calls).toEqual([{ uid: "usr_1", bindingId: "GATEKEEPER", scopes: ["data:read", "data:write"], apiId: "aws_ops" }]);
 
     // Closed-session guard: calling apiGrants after the run ended fails cleanly.
     expect(await failure(leakedHost!.apiGrants!("aws_ops"))).toMatchObject({
@@ -788,7 +796,7 @@ describe("CodeRunner", () => {
       });
     }
 
-    // When CodeEnvironment.apiGrants is omitted, BindingHost.apiGrants resolves to [].
+    // When CodeEnvironment.apiGrants is omitted, BindingHost.apiGrants resolves to a not_connection snapshot.
     const withoutProvider = setup({ EMPTY: {} });
     withoutProvider.runtime.classes.set(
       "EMPTY",
@@ -803,6 +811,8 @@ describe("CodeRunner", () => {
       },
     );
     withoutProvider.runtime.code.set("empty", async (env) => env.EMPTY.grants());
-    await expect(withoutProvider.runner.execute(CALLER, "empty")).resolves.toMatchObject({ result: [] });
+    await expect(withoutProvider.runner.execute(CALLER, "empty")).resolves.toMatchObject({
+      result: { state: "not_connection", resources: [], orgResources: [] },
+    });
   });
 });

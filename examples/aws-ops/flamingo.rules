@@ -10,6 +10,9 @@ function isOperator() {
 }
 
 // All organization members can read cached AWS health, metrics, and cost snapshots.
+// The `aws_oidc` connection is org-scoped: `AWS_OPS.sync()` persists only the org-approved
+// resource ceiling into shared snapshot collections, while `AWS_OPS` methods (`status`,
+// `summary`, `listResources`, `openLambda`, `LambdaHandle.get`) enforce caller grants.
 match /{document=**} {
   allow read: if isOrgMember();
   allow write: if isOperator();

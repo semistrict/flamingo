@@ -93,6 +93,16 @@ export interface CodeHost extends EnvHost {
   readonly db: unknown;
 }
 
+/** Resolution state of an installed API's organization connection grant for the current caller. */
+export type ApiGrantState = "ready" | "needs_grant" | "suspended" | "not_connection" | "cannot_resolve";
+
+/** Grant state and approved sub-account resources on an installed API. */
+export interface ApiGrantSnapshot {
+  state: ApiGrantState;
+  resources: GrantedResource[];
+  orgResources: GrantedResource[];
+}
+
 /**
  * What a running binding reaches: every stored binding (not only those its caller may use), the
  * database with no Security Rules (a binding is trusted server code, like a service key), and
@@ -103,8 +113,8 @@ export interface BindingHost extends EnvHost {
   readonly db: DatabaseHost;
   /** `fetch()`: outside APIs installed in `flamingo:apis` only. */
   fetch(request: Request): Promise<Response>;
-  /** Approved sub-account resources for this caller on an installed API (`this.env.APIS.open(apiId)`). */
-  apiGrants?(apiId: string): Promise<GrantedResource[]>;
+  /** Grant state and approved sub-account resources for an installed API (`this.env.APIS.open(apiId)`). */
+  apiGrants?(apiId: string): Promise<ApiGrantSnapshot>;
 }
 
 /** A binding's instance, started for one run. */

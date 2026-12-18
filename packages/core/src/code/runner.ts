@@ -19,7 +19,6 @@ import {
   type EnvEntryDescription,
   type EnvEntryInfo,
   type ErrorCode,
-  type GrantedResource,
   type LiveQuery,
   type QueryRequest,
   type QueryResponse,
@@ -28,6 +27,7 @@ import {
 } from "@flamingo/protocol";
 import {
   CODE_CPU_LIMIT_MS,
+  type ApiGrantSnapshot,
   type BindingHost,
   type CodeHost,
   type CodeLogs,
@@ -108,8 +108,8 @@ export interface CodeEnvironment {
   callerDatabase(current: () => AuthContext): unknown;
   /** Call an installed outside API (`flamingo:apis`) for a binding. */
   fetch(auth: AuthContext, request: Request): Promise<Response>;
-  /** Approved sub-account resources for `auth` (the caller, never a binding bypass) on installed API `apiId`. */
-  apiGrants?: (auth: AuthContext, apiId: string) => Promise<GrantedResource[]>;
+  /** Grant state and approved sub-account resources on installed API `apiId` for a binding (invoked with the binding's auth; org grant inspection uses the caller). */
+  apiGrants?: (auth: AuthContext, apiId: string) => Promise<ApiGrantSnapshot>;
   /** Add a finished run to the database log (console output, failure). */
   record(auth: AuthContext, run: CodeRunRecord): Promise<void>;
 }
@@ -348,15 +348,16 @@ class Session {
     }
   }
 
-  /** Approved sub-account resources for the caller on installed API `apiId`. */
-  async apiGrants(apiId: unknown): Promise<GrantedResource[]> {
+  /** Grant state and approved sub-account resources on installed API `apiId` for a binding. */
+  async apiGrants(auth: AuthContext, apiId: unknown): Promise<ApiGrantSnapshot> {
     this.assertOpen();
     if (typeof apiId !== "string" || apiId.trim().length === 0) {
       throw new FlamingoError("INVALID_QUERY", "env.APIS.open() takes a non-empty API id.");
     }
-    if (!this.#env.apiGrants) return [];
-    // Always evaluate invoke rules and org/viewer grant narrowing as the caller, never a binding bypass.
-    return this.#env.apiGrants({ ...this.#auth, bindingId: null }, apiId.trim());
+    if (!this.#env.apiGrants) {
+      return { state: "not_connection", resources: [], orgResources: [] };
+    }
+    return this.#env.apiGrants(auth, apiId.trim());
   }
 
   /**
@@ -443,8 +444,8 @@ class BindingRunHost extends EnvRunHost implements BindingHost {
     return this.#env.fetch(this.#auth, request);
   }
 
-  apiGrants(apiId: string): Promise<GrantedResource[]> {
-    return this.session.apiGrants(apiId);
+  apiGrants(apiId: string): Promise<ApiGrantSnapshot> {
+    return this.session.apiGrants(this.#auth, apiId);
   }
 }
 

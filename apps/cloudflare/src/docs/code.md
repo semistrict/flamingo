@@ -111,7 +111,7 @@ Code reaches the class's methods, except those starting with `_`; of the objects
 | :--- | :--- |
 | `this.env.DB` | The database, with **no Security Rules**: `get(path)`, `query(query)`, `create(collection, data, { id })`, `update(path, patch, { ifVersion })`, `delete(path, { ifVersion })`, `batch(operations)`, and `watch(query, onChange)` (see [Pushing Changes](#pushing-changes-no-polling)). `code_describe({ name: "DB" })` gives its TypeScript declarations. |
 | `this.env.CALLER` | Who the run is for, as above. |
-| `this.env.APIS` | Capability factory for installed outside APIs (`flamingo:apis`, bindings only — never in `code_execute` code): `this.env.APIS.open(apiId)` returns a capability with `grants(kind?)`, `require(kind, id)`, `assertAllowed(kind, id)`, and `fetch(url, init?)` (pre-setting `X-Flamingo-Api`). |
+| `this.env.APIS` | Trusted binding helper for installed outside APIs (`flamingo:apis`, bindings only — never in `code_execute` code): `this.env.APIS.open(apiId)` returns a capability handle with `state()`, `grants(kindOrOptions?)`, `require(kind, id)`, `assertAllowed(kind, id)`, and `fetch(url, init?)` (pre-setting `X-Flamingo-Api`). |
 | `this.env.<NAME>` | Every other stored binding (`allow invoke` applies to code, not to bindings). |
 
 Plain `fetch(url)` in a binding reaches the [outside APIs](page-apis.md) installed in `flamingo:apis`, with Flamingo adding the credential; anything else fails.
@@ -238,13 +238,14 @@ export default class AwsOps {
 
 3. **Enforce custom `resourceTypes` inside your binding via `this.env.APIS.open(apiId)`:**
 
-Stored bindings (never `code_execute` code) receive `this.env.APIS`, which opens a capability handle for any installed API in `flamingo:apis` (evaluating `allow invoke` and org/viewer resource grant narrowing as `this.env.CALLER`, never as a service bypass):
+Stored bindings (never `code_execute` code) receive `this.env.APIS`, a trusted binding helper that opens a handle for any installed API in `flamingo:apis`. Bindings themselves are trusted server code that can also call `fetch()` directly; `this.env.APIS.open(apiId)` inspects the installed API as the binding (so Gatekeeper bindings still work even when `flamingo:apis/<id>` restricts direct member `allow invoke`), while evaluating connection grant state, org ceiling, viewer narrowing, and `canResolve` strictly for `this.env.CALLER`. Each `open(apiId)` handle caches its grant snapshot for the handle's lifetime so multiple checks share one host round trip:
 
 | Method | Behavior |
 | :--- | :--- |
-| `api.grants(kind?)` | Returns the caller's approved sub-account resources on this API (the org grant ceiling intersected with any viewer-level selection), optionally filtered by `kind`. |
-| `api.require(kind, id)` | **Strict fail-closed check:** returns the matching granted resource, or throws `FlamingoError("FORBIDDEN_SCOPE")` unless `(kind, id)` is explicitly present in `grants(kind)`. |
-| `api.assertAllowed(kind, id)` | **Ceiling-aware check:** if `grants(kind)` is non-empty, throws `FlamingoError("FORBIDDEN_SCOPE")` unless `id` is included; if `grants(kind)` is empty (un-scoped), allows. |
+| `api.state()` | Returns the caller's grant resolution state: `"ready"`, `"needs_grant"`, `"suspended"`, `"not_connection"`, or `"cannot_resolve"`. |
+| `api.grants(kindOrOptions?)` | Accepts an optional `kind` string or `{ kind?: string; scope?: "caller" \| "org" }`. With default `scope: "caller"`, returns the caller's effective granted resources (org ceiling intersected with any viewer narrowing) when `state === "ready"`, or `[]` otherwise. With `{ scope: "org" }`, returns the org grant ceiling (useful for shared background syncs so one operator's personal narrowing never shrinks shared inventory). |
+| `api.require(kind, id)` | **Strict fail-closed check:** requires `state === "ready"` AND `(kind, id)` explicitly present in the caller's grants, returning the granted resource; throws `FlamingoError("FORBIDDEN_SCOPE")` whenever `state !== "ready"` or `(kind, id)` is not granted. |
+| `api.assertAllowed(kind, id)` | **Ceiling-aware fail-closed check:** requires `state === "ready"` (always throws `FlamingoError("FORBIDDEN_SCOPE")` when `suspended`, `needs_grant`, `cannot_resolve`, or `not_connection`); when `state === "ready"`, allows if no grants exist for `kind` (unscoped) or if `id` is in the caller's grants for `kind`, otherwise throws `FlamingoError("FORBIDDEN_SCOPE")`. |
 | `api.fetch(url, init?)` | Calls the installed API with `X-Flamingo-Api` pre-set to its ID so Flamingo routes and attaches credentials cleanly. |
 
 - **Resource picker & enforcement semantics:** `GET /v1/orgs/:t/dbs/:d/apis/:apiId/access` (and `GET /apis` `availableResourceTypes`) merges custom `resourceTypes` alongside any built-in provider catalog resource types (deduplicated by `kind`, with catalog types taking precedence). Built-in catalog `resourceTypes` with `enforced: true` are strictly enforced by the Flamingo HTTP proxy on every proxied request, whereas custom `resourceTypes` have `enforced: false` at the HTTP proxy layer—enforce them inside your Gatekeeper binding with `this.env.APIS.open(apiId).assertAllowed(kind, id)` or `.require(kind, id)` before handing out scoped `RpcTarget` capabilities or calling `api.fetch(...)`.

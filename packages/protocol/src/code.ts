@@ -33,8 +33,10 @@ import type { LiveQueryEventType, PrincipalType, RecordEnvelope } from "./types.
 export const DATABASE_BINDING_NAME = "DB";
 /** The name of the caller in `env` (who the code acts as). */
 export const CALLER_BINDING_NAME = "CALLER";
+/** The name of the installed outside APIs helper in a binding's `this.env`. */
+export const APIS_BINDING_NAME = "APIS";
 /** `env` names no stored binding may take. */
-export const RESERVED_ENV_NAMES: ReadonlySet<string> = new Set([DATABASE_BINDING_NAME, CALLER_BINDING_NAME]);
+export const RESERVED_ENV_NAMES: ReadonlySet<string> = new Set([DATABASE_BINDING_NAME, CALLER_BINDING_NAME, APIS_BINDING_NAME]);
 
 /**
  * A stored binding's name: its document ID in `flamingo:bindings`, and its name in `env`. Upper
@@ -45,7 +47,7 @@ export const BINDING_NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 export const BindingNameSchema = z
   .string()
   .regex(BINDING_NAME_RE, "Binding names are upper snake case (like TRACKER or ISSUE_QUEUE): an uppercase letter, then at most 63 uppercase letters, digits or '_'.")
-  .refine((name) => !RESERVED_ENV_NAMES.has(name), { message: `'DB' and 'CALLER' are reserved env names.` });
+  .refine((name) => !RESERVED_ENV_NAMES.has(name), { message: `'DB', 'CALLER' and 'APIS' are reserved env names.` });
 
 /** Largest module (`code_execute` code, or a binding's source). */
 export const MAX_CODE_SOURCE_BYTES = 256 * 1024;
@@ -178,8 +180,46 @@ type CallerDatabase = Omit<FlamingoDatabase, "watch">;
 interface BindingEnv {
   DB: FlamingoDatabase;
   CALLER: FlamingoCaller;
+  /** Installed outside APIs and their approved resource grants (bindings only, never code_execute). */
+  readonly APIS: FlamingoApis;
   /** Every other stored binding, by name. */
   [binding: string]: unknown;
+}
+
+/** One approved sub-account resource on an installed API. */
+interface FlamingoGrantedResource {
+  kind: string;
+  id: string;
+  label?: string;
+}
+
+/** Resolution state of an installed API's organization connection grant for the current caller. */
+type FlamingoApiGrantState = "ready" | "needs_grant" | "suspended" | "not_connection" | "cannot_resolve";
+
+/** Options for querying granted resources on an installed API. */
+interface FlamingoApiGrantsOptions {
+  kind?: string;
+  /** "caller" (default): org ceiling narrowed by viewer selection when ready; "org": org grant ceiling. */
+  scope?: "caller" | "org";
+}
+
+/** Handle returned by this.env.APIS.open(apiId) inside a stored binding. */
+interface FlamingoApiCapability {
+  /** Current grant resolution state for this API and caller. */
+  state(): Promise<FlamingoApiGrantState>;
+  /** Approved sub-account resources on this API, optionally filtered by kind and/or scope. */
+  grants(kindOrOptions?: string | FlamingoApiGrantsOptions): Promise<FlamingoGrantedResource[]>;
+  /** Strict fail-closed check: requires state === "ready" and (kind, id) explicitly granted; else throws FORBIDDEN_SCOPE. */
+  require(kind: string, id: string): Promise<FlamingoGrantedResource>;
+  /** Ceiling-aware check: requires state === "ready"; if grants for kind are non-empty, requires id to be included; else throws FORBIDDEN_SCOPE. */
+  assertAllowed(kind: string, id: string): Promise<void>;
+  /** Call this installed API with X-Flamingo-Api pre-set to its ID. */
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+/** this.env.APIS inside a stored binding: open handles to installed outside APIs in flamingo:apis. */
+interface FlamingoApis {
+  open(apiId: string): FlamingoApiCapability;
 }
 
 /** this.env.DB of a stored binding: this database, with no Security Rules (a binding is trusted server code: it decides what this.env.CALLER may do). Failures throw FlamingoError. */

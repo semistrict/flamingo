@@ -20,11 +20,13 @@ export interface LambdaSummary {
 export class LambdaHandle extends RpcTarget {
   #env: BindingEnv;
   #functionName: string;
+  #apiId: string;
 
-  constructor(env: BindingEnv, functionName: string) {
+  constructor(env: BindingEnv, functionName: string, apiId?: string) {
     super();
     this.#env = env;
     this.#functionName = functionName;
+    this.#apiId = apiId ?? "aws";
   }
 
   /** The approved Lambda function name this capability is bound to. */
@@ -34,8 +36,12 @@ export class LambdaHandle extends RpcTarget {
 
   /** Return the cached snapshot record for this Lambda function, or null if not yet synced. */
   async get(): Promise<FlamingoRecord | null> {
+    await this.#env.APIS.open(this.#apiId).assertAllowed("lambda_function", this.#functionName);
     const bySafeId = await this.#env.DB.get(`aws_lambdas/${safeDocId("fn", this.#functionName)}`);
-    if (bySafeId) return bySafeId;
+    if (bySafeId) {
+      const name = (bySafeId.data as Record<string, unknown>).functionName;
+      if (name === undefined || name === this.#functionName) return bySafeId;
+    }
     const { records } = await this.#env.DB.query({ collection: "aws_lambdas", limit: 100 });
     return (
       records.find((r) => {
@@ -117,6 +123,15 @@ function isOperator(caller: FlamingoCaller): boolean {
   return caller.roles.includes("owner") || caller.roles.includes("admin");
 }
 
+function forbiddenScope(message: string): Error {
+  const err = new Error(message) as Error & { code: string; details: Record<string, unknown>; hint: string };
+  err.name = "FlamingoError";
+  err.code = "FORBIDDEN_SCOPE";
+  err.details = {};
+  err.hint = "Connect and approve the organization AWS connection before retrying.";
+  return err;
+}
+
 function safeDocId(prefix: string, raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
   return `${prefix}_${cleaned || "item"}`;
@@ -171,37 +186,12 @@ export default class AwsOps {
     const meta = await this.env.DB.get("aws_meta/latest");
     const data = (meta?.data ?? {}) as Record<string, unknown>;
     const counts = (data.counts ?? {}) as Record<string, number>;
-    return {
-      connected: Boolean(data.connected),
-      demoMode: data.demoMode === true || !data.connected,
-      canSync: isOperator(this.env.CALLER),
-      region: typeof data.region === "string" ? data.region : "us-east-1",
-      accountLabel: typeof data.accountLabel === "string" ? data.accountLabel : "AWS Account",
-      lastSyncedAt: typeof data.lastSyncedAt === "string" ? data.lastSyncedAt : null,
-      lastSyncedBy: typeof data.lastSyncedBy === "string" ? data.lastSyncedBy : null,
-      monthlySpendUsd: Number(data.monthlySpendUsd ?? 0),
-      budgetUsd: Number(data.budgetUsd ?? 6500),
-      counts: {
-        services: Number(counts.services ?? 0),
-        healthyServices: Number(counts.healthyServices ?? 0),
-        lambdas: Number(counts.lambdas ?? 0),
-        buckets: Number(counts.buckets ?? 0),
-        instances: Number(counts.instances ?? 0),
-        runningInstances: Number(counts.runningInstances ?? 0),
-      },
-      lastError: typeof data.lastError === "string" ? data.lastError : null,
-    };
-  }
-
-  /** Return a concise summary of cached AWS health and spend for agents or quick checks. */
-  async summary(): Promise<AwsOpsSummary> {
-    const [st, lambdas, buckets, instances, allowedLambdas, allowedInstances] = await Promise.all([
-      this.status(),
+    const demoMode = data.demoMode === true || !data.connected;
+    const [lambdas, instances, allowedLambdas, allowedInstances] = await Promise.all([
       this.env.DB.query({ collection: "aws_lambdas", limit: 100 }),
-      this.env.DB.query({ collection: "aws_buckets", limit: 100 }),
       this.env.DB.query({ collection: "aws_instances", limit: 100 }),
-      this._allowedFor(["aws_lambda", "aws"], "lambda_function"),
-      this._allowedFor(["aws_ec2", "aws"], "ec2_instance"),
+      this._allowedFor(["aws_lambda", "aws"], "lambda_function", "caller", { allowDemoSample: demoMode }),
+      this._allowedFor(["aws_ec2", "aws"], "ec2_instance", "caller", { allowDemoSample: demoMode }),
     ]);
     const visibleLambdas = allowedLambdas
       ? lambdas.records.filter((r) => {
@@ -215,14 +205,43 @@ export default class AwsOps {
           return allowedInstances.has(instId) || allowedInstances.has(r.id);
         })
       : instances.records;
+    const runningInstances = visibleInstances.filter((r) => r.data.state === "running").length;
+    return {
+      connected: Boolean(data.connected),
+      demoMode,
+      canSync: isOperator(this.env.CALLER),
+      region: typeof data.region === "string" ? data.region : "us-east-1",
+      accountLabel: typeof data.accountLabel === "string" ? data.accountLabel : "AWS Account",
+      lastSyncedAt: typeof data.lastSyncedAt === "string" ? data.lastSyncedAt : null,
+      lastSyncedBy: typeof data.lastSyncedBy === "string" ? data.lastSyncedBy : null,
+      monthlySpendUsd: Number(data.monthlySpendUsd ?? 0),
+      budgetUsd: Number(data.budgetUsd ?? 6500),
+      counts: {
+        services: Number(counts.services ?? 0),
+        healthyServices: Number(counts.healthyServices ?? 0),
+        lambdas: visibleLambdas.length,
+        buckets: Number(counts.buckets ?? 0),
+        instances: visibleInstances.length,
+        runningInstances,
+      },
+      lastError: typeof data.lastError === "string" ? data.lastError : null,
+    };
+  }
+
+  /** Return a concise summary of cached AWS health and spend for agents or quick checks. */
+  async summary(): Promise<AwsOpsSummary> {
+    const [st, buckets] = await Promise.all([
+      this.status(),
+      this.env.DB.query({ collection: "aws_buckets", limit: 100 }),
+    ]);
     return {
       region: st.region,
       connected: st.connected,
       demoMode: st.demoMode,
       monthlySpendUsd: st.monthlySpendUsd,
-      lambdaCount: visibleLambdas.length,
+      lambdaCount: st.counts.lambdas,
       bucketCount: buckets.records.length,
-      instanceCount: visibleInstances.length,
+      instanceCount: st.counts.instances,
       lastSyncedAt: st.lastSyncedAt,
     };
   }
@@ -236,33 +255,25 @@ export default class AwsOps {
       throw new Error("openLambda() requires a non-empty Lambda function name.");
     }
     const target = functionName.trim();
-    if (apiId !== undefined) {
-      await this.env.APIS.open(apiId).assertAllowed("lambda_function", target);
-    } else {
-      try {
-        await this.env.APIS.open("aws_lambda").assertAllowed("lambda_function", target);
-      } catch (err) {
-        const code = (err as { code?: unknown } | null)?.code;
-        if (code !== "NOT_FOUND") throw err;
-        try {
-          await this.env.APIS.open("aws").assertAllowed("lambda_function", target);
-        } catch (fallbackErr) {
-          const fallbackCode = (fallbackErr as { code?: unknown } | null)?.code;
-          if (fallbackCode !== "NOT_FOUND") throw fallbackErr;
-        }
-      }
-    }
-    return new LambdaHandle(this.env, target);
+    const resolvedApiId = await this._assertLambdaAllowed(target, apiId);
+    return new LambdaHandle(this.env, target, resolvedApiId);
   }
 
   /**
    * Gatekeeper resource discovery for `<flamingo-access-modal>` and hosted pages.
    * Lists selectable AWS Lambda functions (`"lambda_function"`) or EC2 instances
-   * (`"ec2_instance"`) from the cached snapshot collections.
+   * (`"ec2_instance"`) from the cached snapshot collections, filtered by the caller's grants.
    */
   async listResources(kind: string): Promise<Array<{ id: string; label: string; subtitle?: string }>> {
+    if (kind !== "lambda_function" && kind !== "ec2_instance") return [];
+    const meta = await this.env.DB.get("aws_meta/latest");
+    const metaData = (meta?.data ?? {}) as Record<string, unknown>;
+    const demoMode = metaData.demoMode === true || !metaData.connected;
     if (kind === "lambda_function") {
-      const { records } = await this.env.DB.query({ collection: "aws_lambdas", limit: 100 });
+      const [{ records }, allowed] = await Promise.all([
+        this.env.DB.query({ collection: "aws_lambdas", limit: 100 }),
+        this._allowedFor(["aws_lambda", "aws"], "lambda_function", "caller", { allowDemoSample: demoMode }),
+      ]);
       return records
         .map((record) => {
           const data = record.data as Record<string, unknown>;
@@ -275,27 +286,29 @@ export default class AwsOps {
           const subtitle = Number.isFinite(memoryMb) && memoryMb > 0 ? `${runtime} · ${memoryMb} MB` : runtime;
           return { id, label: id, subtitle };
         })
+        .filter((item) => !allowed || allowed.has(item.id))
         .sort((a, b) => a.label.localeCompare(b.label));
     }
-    if (kind === "ec2_instance") {
-      const { records } = await this.env.DB.query({ collection: "aws_instances", limit: 100 });
-      return records
-        .map((record) => {
-          const data = record.data as Record<string, unknown>;
-          const id =
-            typeof data.instanceId === "string" && data.instanceId.trim()
-              ? data.instanceId.trim()
-              : record.id;
-          const name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : id;
-          const label = name !== id ? `${name} (${id})` : id;
-          const state = typeof data.state === "string" && data.state.trim() ? data.state.trim() : "unknown";
-          const instanceType =
-            typeof data.instanceType === "string" && data.instanceType.trim() ? data.instanceType.trim() : "unknown";
-          return { id, label, subtitle: `${state} · ${instanceType}` };
-        })
-        .sort((a, b) => a.label.localeCompare(b.label));
-    }
-    return [];
+    const [{ records }, allowed] = await Promise.all([
+      this.env.DB.query({ collection: "aws_instances", limit: 100 }),
+      this._allowedFor(["aws_ec2", "aws"], "ec2_instance", "caller", { allowDemoSample: demoMode }),
+    ]);
+    return records
+      .map((record) => {
+        const data = record.data as Record<string, unknown>;
+        const id =
+          typeof data.instanceId === "string" && data.instanceId.trim()
+            ? data.instanceId.trim()
+            : record.id;
+        const name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : id;
+        const label = name !== id ? `${name} (${id})` : id;
+        const state = typeof data.state === "string" && data.state.trim() ? data.state.trim() : "unknown";
+        const instanceType =
+          typeof data.instanceType === "string" && data.instanceType.trim() ? data.instanceType.trim() : "unknown";
+        return { id, label, subtitle: `${state} · ${instanceType}` };
+      })
+      .filter((item) => !allowed || allowed.has(item.id))
+      .sort((a, b) => a.label.localeCompare(b.label));
   }
 
   /**
@@ -313,7 +326,14 @@ export default class AwsOps {
     const monthStart = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`;
     const tomorrow = new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10);
 
-    const [lambdaRes, s3Res, ec2Res, cwRes, ceRes, allowedLambdas, allowedInstances] = await Promise.all([
+    // Sync writes shared inventory collections using the organization grant ceiling (never one
+    // operator's personal viewer narrowing), and fails closed if the AWS connection is not ready.
+    const [allowedLambdas, allowedInstances] = await Promise.all([
+      this._allowedFor(["aws_lambda", "aws"], "lambda_function", "org", { requireReady: true }),
+      this._allowedFor(["aws_ec2", "aws"], "ec2_instance", "org", { requireReady: true }),
+    ]);
+
+    const [lambdaRes, s3Res, ec2Res, cwRes, ceRes] = await Promise.all([
       awsFetch(`https://lambda.${activeRegion}.amazonaws.com/2015-03-31/functions/?MaxItems=50`, {
         method: "GET",
         headers: { Accept: "application/json" },
@@ -344,8 +364,6 @@ export default class AwsOps {
           GroupBy: [{ Type: "DIMENSION", Key: "SERVICE" }],
         }),
       }),
-      this._allowedFor(["aws_lambda", "aws"], "lambda_function"),
-      this._allowedFor(["aws_ec2", "aws"], "ec2_instance"),
     ]);
 
     const allFailedAuth =
@@ -623,22 +641,65 @@ export default class AwsOps {
     };
   }
 
-  async _allowedResourceIds(apiId: string, kind: string): Promise<Set<string> | null> {
+  async _assertLambdaAllowed(target: string, apiId?: string): Promise<string> {
+    if (apiId !== undefined) {
+      await this.env.APIS.open(apiId).assertAllowed("lambda_function", target);
+      return apiId;
+    }
     try {
-      const grants = await this.env.APIS.open(apiId).grants(kind);
-      if (grants.length === 0) return null;
-      return new Set(grants.map((g) => g.id));
-    } catch {
-      return null;
+      await this.env.APIS.open("aws_lambda").assertAllowed("lambda_function", target);
+      return "aws_lambda";
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code !== "NOT_FOUND") throw err;
+      await this.env.APIS.open("aws").assertAllowed("lambda_function", target);
+      return "aws";
     }
   }
 
-  async _allowedFor(apiIds: readonly string[], kind: string): Promise<Set<string> | null> {
-    const results = await Promise.all(apiIds.map((apiId) => this._allowedResourceIds(apiId, kind)));
-    for (const set of results) {
-      if (set !== null) return set;
+  async _allowedResourceIds(
+    apiId: string,
+    kind: string,
+    scope: "org" | "caller",
+  ): Promise<{ state: FlamingoApiGrantState; ids: Set<string> | null }> {
+    const api = this.env.APIS.open(apiId);
+    const state = await api.state();
+    if (state !== "ready") {
+      return { state, ids: new Set<string>() };
     }
-    return null;
+    const grants = await api.grants({ kind, scope });
+    if (grants.length === 0) {
+      return { state, ids: null };
+    }
+    return { state, ids: new Set(grants.map((g) => g.id)) };
+  }
+
+  async _allowedFor(
+    apiIds: readonly string[],
+    kind: string,
+    scope: "org" | "caller",
+    options?: { requireReady?: boolean; allowDemoSample?: boolean },
+  ): Promise<Set<string> | null> {
+    for (const apiId of apiIds) {
+      try {
+        const resolved = await this._allowedResourceIds(apiId, kind, scope);
+        if (resolved.state === "ready") return resolved.ids;
+        if (options?.requireReady) {
+          throw forbiddenScope(`API '${apiId}' is not ready (state '${resolved.state}') for ${kind} access.`);
+        }
+        if (options?.allowDemoSample) return null;
+        return new Set<string>();
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        if (code === "NOT_FOUND") continue;
+        throw err;
+      }
+    }
+    if (options?.requireReady) {
+      throw forbiddenScope(`None of the AWS APIs (${apiIds.join(", ")}) are installed for ${kind} access.`);
+    }
+    if (options?.allowDemoSample) return null;
+    return new Set<string>();
   }
 
   async _replaceCollection(

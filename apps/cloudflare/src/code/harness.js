@@ -231,9 +231,64 @@ function flamingoError(code, message, details = {}, hint = "") {
   return error;
 }
 
+function cloneGrantedResources(list, filterKind) {
+  const items = Array.isArray(list) ? list : [];
+  const out = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    if (typeof item.kind !== "string" || typeof item.id !== "string") continue;
+    if (filterKind !== null && item.kind !== filterKind) continue;
+    out.push({
+      kind: item.kind,
+      id: item.id,
+      ...(typeof item.label === "string" && item.label.length > 0 ? { label: item.label } : {}),
+    });
+  }
+  return out;
+}
+
+function unreadyGrantError(apiId, state, kind, resourceId) {
+  switch (state) {
+    case "suspended":
+      return flamingoError(
+        "FORBIDDEN_SCOPE",
+        `API '${apiId}' cannot authorize ${kind} '${resourceId}': its organization connection is suspended or missing.`,
+        { apiId, state, kind, resourceId },
+        `Resume or configure the organization connection for API '${apiId}' before retrying.`,
+      );
+    case "needs_grant":
+      return flamingoError(
+        "FORBIDDEN_SCOPE",
+        `API '${apiId}' cannot authorize ${kind} '${resourceId}': its organization connection has not been granted to this database.`,
+        { apiId, state, kind, resourceId },
+        `Approve the connection grant for API '${apiId}' before retrying.`,
+      );
+    case "cannot_resolve":
+      return flamingoError(
+        "FORBIDDEN_SCOPE",
+        `API '${apiId}' cannot authorize ${kind} '${resourceId}': the current caller cannot resolve credentials for this connection.`,
+        { apiId, state, kind, resourceId },
+        `Use a personal session (not role simulation or delegated act) or enable automation on API '${apiId}'.`,
+      );
+    case "not_connection":
+      return flamingoError(
+        "FORBIDDEN_SCOPE",
+        `API '${apiId}' cannot authorize ${kind} '${resourceId}': API '${apiId}' is not backed by an organization connection.`,
+        { apiId, state, kind, resourceId },
+        `Configure an organization connection with approved grants for API '${apiId}'.`,
+      );
+    default:
+      return flamingoError(
+        "FORBIDDEN_SCOPE",
+        `API '${apiId}' is not ready (state '${state}') to authorize ${kind} '${resourceId}'.`,
+        { apiId, state, kind, resourceId },
+      );
+  }
+}
+
 /**
  * A binding's `this.env.APIS`: capability handle for installed APIs (`flamingo:apis`) and the
- * caller's approved sub-account resource grants (never exposed to `code_execute` code).
+ * approved sub-account resource grants (never exposed to `code_execute` code).
  */
 function bindingApis(host) {
   return Object.freeze({
@@ -242,24 +297,58 @@ function bindingApis(host) {
         throw flamingoError("INVALID_QUERY", "env.APIS.open() takes a non-empty API id.");
       }
       const id = apiId.trim();
-      const grants = async (kind) => {
-        if (!run.open) throw flamingoError("INVALID_QUERY", "This run already finished: its env no longer works.");
-        const all = await host.apiGrants(id);
-        const list = Array.isArray(all) ? all : [];
-        const filterKind = typeof kind === "string" && kind.length > 0 ? kind : null;
-        const out = [];
-        for (const item of list) {
-          if (!item || typeof item !== "object") continue;
-          if (filterKind !== null && item.kind !== filterKind) continue;
-          out.push(structuredClone(item));
+      let snapshotPromise = null;
+      const loadSnapshot = () => {
+        if (!run.open) return Promise.reject(flamingoError("INVALID_QUERY", "This run already finished: its env no longer works."));
+        if (!snapshotPromise) {
+          snapshotPromise = Promise.resolve()
+            .then(() => host.apiGrants(id))
+            .catch((err) => {
+              snapshotPromise = null;
+              throw fromWire(err);
+            });
         }
-        return out;
+        return snapshotPromise;
+      };
+      const state = async () => {
+        const snapshot = await loadSnapshot();
+        return typeof snapshot?.state === "string" ? snapshot.state : "not_connection";
+      };
+      const grants = async (kindOrOptions) => {
+        let filterKind = null;
+        let scope = "caller";
+        if (typeof kindOrOptions === "string") {
+          if (kindOrOptions.length > 0) filterKind = kindOrOptions;
+        } else if (kindOrOptions !== undefined && kindOrOptions !== null) {
+          if (typeof kindOrOptions !== "object" || Array.isArray(kindOrOptions)) {
+            throw flamingoError("INVALID_QUERY", "env.APIS.open().grants() takes an optional kind string or { kind?, scope? } options object.");
+          }
+          if (kindOrOptions.kind !== undefined) {
+            if (typeof kindOrOptions.kind !== "string") {
+              throw flamingoError("INVALID_QUERY", "env.APIS.open().grants({ kind }) requires kind to be a string.");
+            }
+            if (kindOrOptions.kind.length > 0) filterKind = kindOrOptions.kind;
+          }
+          if (kindOrOptions.scope !== undefined) {
+            if (kindOrOptions.scope !== "caller" && kindOrOptions.scope !== "org") {
+              throw flamingoError("INVALID_QUERY", "env.APIS.open().grants({ scope }) requires scope to be 'caller' or 'org'.");
+            }
+            scope = kindOrOptions.scope;
+          }
+        }
+        const snapshot = await loadSnapshot();
+        const source = scope === "org" ? snapshot?.orgResources : snapshot?.state === "ready" ? snapshot?.resources : [];
+        return cloneGrantedResources(source, filterKind);
       };
       const require = async (kind, resourceId) => {
         if (typeof kind !== "string" || kind.length === 0 || typeof resourceId !== "string" || resourceId.length === 0) {
           throw flamingoError("INVALID_QUERY", "env.APIS.open().require() takes non-empty (kind, id) strings.");
         }
-        const list = await grants(kind);
+        const snapshot = await loadSnapshot();
+        if (snapshot?.state !== "ready") {
+          throw unreadyGrantError(id, snapshot?.state ?? "not_connection", kind, resourceId);
+        }
+        const list = cloneGrantedResources(snapshot.resources, kind);
         const match = list.find((r) => r.id === resourceId);
         if (!match) {
           throw flamingoError(
@@ -275,7 +364,11 @@ function bindingApis(host) {
         if (typeof kind !== "string" || kind.length === 0 || typeof resourceId !== "string" || resourceId.length === 0) {
           throw flamingoError("INVALID_QUERY", "env.APIS.open().assertAllowed() takes non-empty (kind, id) strings.");
         }
-        const list = await grants(kind);
+        const snapshot = await loadSnapshot();
+        if (snapshot?.state !== "ready") {
+          throw unreadyGrantError(id, snapshot?.state ?? "not_connection", kind, resourceId);
+        }
+        const list = cloneGrantedResources(snapshot.resources, kind);
         if (list.length > 0 && !list.some((r) => r.id === resourceId)) {
           throw flamingoError(
             "FORBIDDEN_SCOPE",
@@ -291,7 +384,7 @@ function bindingApis(host) {
         req.headers.set("X-Flamingo-Api", id);
         return globalThis.fetch(req);
       };
-      return Object.freeze({ grants, require, assertAllowed, fetch: apiFetch });
+      return Object.freeze({ state, grants, require, assertAllowed, fetch: apiFetch });
     },
   });
 }

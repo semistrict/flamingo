@@ -36,6 +36,7 @@ describe("code_execute and stored bindings (flamingo:bindings)", () => {
     );
     expect(noMethods.message).toContain("at least one method");
     expect((await failure(t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "DB", binding }))).code).toBe("INVALID_QUERY");
+    expect((await failure(t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "APIS", binding }))).code).toBe("INVALID_QUERY");
 
     await expect(t.backend.bindingsInstall(t.owner, { databaseId: t.databaseId, name: "VOTES", binding })).resolves.toMatchObject({
       name: "VOTES",

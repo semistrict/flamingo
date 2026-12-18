@@ -13,6 +13,7 @@ import {
   type ProjectSeedDocument,
 } from "@flamingo/protocol";
 import AWS_OPS_SOURCE from "../../../examples/aws-ops/bindings/AWS_OPS.ts?raw";
+import AWS_OPS_RULES from "../../../examples/aws-ops/flamingo.rules?raw";
 import AWS_OPS_SEED from "../../../examples/aws-ops/seed.jsonc?raw";
 import { databaseCodeRunner } from "../src/code/service.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
@@ -901,13 +902,13 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
         { id: "ops" },
       );
 
-      // Second API on the same host to verify X-Flamingo-Api routing via this.env.APIS.open("ops").fetch(...)
+      // Secondary non-connection API on a distinct host (also tests state() === "not_connection")
       await db.createRecord(
         admin.auth,
         "flamingo:apis",
         {
           name: "Ops Secondary API",
-          hosts: ["api.ops-demo.example"],
+          hosts: ["api.ops-alt.example"],
           paths: ["/v1/*"],
           auth: { type: "none" },
         },
@@ -990,13 +991,19 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
         admin.auth,
         "flamingo:bindings",
         {
-          description: "Exercises this.env.APIS.open(apiId) grants, enforcement, and fetch.",
+          description: "Exercises this.env.APIS.open(apiId) state, grants, enforcement, and fetch.",
           source: `export default class OpsCap {
+            async state(apiId: string): Promise<string> {
+              return this.env.APIS.open(apiId).state();
+            }
             async allGrants(apiId: string): Promise<Array<{ kind: string; id: string; label?: string }>> {
               return this.env.APIS.open(apiId).grants();
             }
             async kindGrants(apiId: string, kind: string): Promise<Array<{ kind: string; id: string; label?: string }>> {
               return this.env.APIS.open(apiId).grants(kind);
+            }
+            async orgGrants(apiId: string, kind: string): Promise<Array<{ kind: string; id: string; label?: string }>> {
+              return this.env.APIS.open(apiId).grants({ kind, scope: "org" });
             }
             async checkAllowed(apiId: string, kind: string, id: string): Promise<string> {
               await this.env.APIS.open(apiId).assertAllowed(kind, id);
@@ -1008,6 +1015,16 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
             async callApi(apiId: string, path: string): Promise<unknown> {
               const res = await this.env.APIS.open(apiId).fetch("https://api.ops-demo.example" + path);
               return res.json();
+            }
+            async inspectMissingErrorCode(apiId: string): Promise<string | null> {
+              try {
+                await this.env.APIS.open(apiId).grants();
+                return null;
+              } catch (err) {
+                return typeof (err as { code?: unknown } | null)?.code === "string"
+                  ? String((err as { code: string }).code)
+                  : null;
+              }
             }
           }`,
         },
@@ -1039,9 +1056,13 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
             hasApisInCode: "APIS" in env,
             apisTypeInCode: typeof env.APIS,
             opsAll: await env.OPS_CAP.allGrants("ops"),
+            opsState: await env.OPS_CAP.state("ops"),
+            opsAltState: await env.OPS_CAP.state("ops-alt"),
             opsLambdas: await env.OPS_CAP.kindGrants("ops", "lambda_fn"),
             opsEnvs: await env.OPS_CAP.kindGrants("ops", "env"),
             ghNarrowed: await env.OPS_CAP.kindGrants("gh-ops", "lambda_fn"),
+            ghOrgCeiling: await env.OPS_CAP.orgGrants("gh-ops", "lambda_fn"),
+            missingCode: await env.OPS_CAP.inspectMissingErrorCode("does-not-exist"),
             allowedBilling: await env.OPS_CAP.checkAllowed("ops", "lambda_fn", "fn-billing"),
             allowedUnscopedEnv: await env.OPS_CAP.checkAllowed("ops", "env", "prod"),
             requiredBilling: await env.OPS_CAP.checkRequired("ops", "lambda_fn", "fn-billing"),
@@ -1053,9 +1074,16 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
         hasApisInCode: false,
         apisTypeInCode: "undefined",
         opsAll: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
+        opsState: "ready",
+        opsAltState: "not_connection",
         opsLambdas: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
         opsEnvs: [],
         ghNarrowed: [{ kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" }],
+        ghOrgCeiling: [
+          { kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" },
+          { kind: "lambda_fn", id: "fn-search", label: "Search Indexer" },
+        ],
+        missingCode: "NOT_FOUND",
         allowedBilling: "allowed",
         allowedUnscopedEnv: "allowed",
         requiredBilling: { kind: "lambda_fn", id: "fn-billing", label: "Billing Worker" },
@@ -1206,6 +1234,334 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
         deniedErr = err;
       }
       expect(toFlamingoError(deniedErr)).toMatchObject({ code: "FORBIDDEN_SCOPE" });
+    } finally {
+      restore();
+    }
+  });
+
+  it("fails closed on assertAllowed() and require() for suspended, needs_grant, not_connection, and cannot_resolve states (H1) and preserves NOT_FOUND across RPC (L6)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("gk-h1-admin", "org_gk_h1", ["admin"]);
+      const { id: databaseId, db, api } = await admin.createDatabase("Gatekeeper H1 States DB");
+
+      // 1. Suspended connection API
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "susp-svc",
+            kind: "bearer",
+            host: "api.susp.example",
+            secret: "susp-secret",
+          })
+        ).status,
+      ).toBe(303);
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Suspended API",
+          hosts: ["api.susp.example"],
+          auth: { type: "connection", name: "susp-svc" },
+          resourceTypes: [{ kind: "lambda_fn", label: "Function" }],
+        },
+        { id: "susp-api" },
+      );
+      expect(
+        (
+          await SELF.fetch(`${api}/susp-api/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({ automation: true }),
+          })
+        ).status,
+      ).toBe(200);
+      const suspConn = (await admin.org.listConnections(admin.auth)).find((c) => c.name === "susp-svc")!;
+      await admin.org.changeConnection(admin.auth, "susp-svc", suspConn.revision, { action: "suspend" });
+
+      // 2. Unapproved connection API (needs_grant)
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "unapproved-svc",
+            kind: "bearer",
+            host: "api.unapproved.example",
+            secret: "unapproved-secret",
+          })
+        ).status,
+      ).toBe(303);
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "Unapproved API",
+          hosts: ["api.unapproved.example"],
+          auth: { type: "connection", name: "unapproved-svc" },
+          resourceTypes: [{ kind: "lambda_fn", label: "Function" }],
+        },
+        { id: "needs-grant-api" },
+      );
+
+      // 3. Non-connection API (not_connection)
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "No Connection API",
+          hosts: ["api.none.example"],
+          auth: { type: "none" },
+          resourceTypes: [{ kind: "lambda_fn", label: "Function" }],
+        },
+        { id: "no-conn-api" },
+      );
+
+      // 4. User-OAuth API (cannot_resolve when caller uses roleSimulation or non-personal auth)
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "gh-h1-oauth",
+            kind: "oauth2",
+            preset: "github",
+            clientId: "Iv1.gk-h1",
+            secret: "gh-h1-secret",
+          })
+        ).status,
+      ).toBe(303);
+      const ghSpec = expandPresetBundles("github", ["repos-read"], {
+        connectionName: "gh-h1-oauth",
+        kind: "oauth2",
+      });
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          ...ghSpec,
+          name: "GitHub OAuth H1",
+          resourceTypes: [{ kind: "lambda_fn", label: "Function" }],
+        },
+        { id: "oauth-api" },
+      );
+      expect(
+        (
+          await SELF.fetch(`${api}/oauth-api/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          })
+        ).status,
+      ).toBe(200);
+
+      await db.createRecord(
+        admin.auth,
+        "flamingo:bindings",
+        {
+          description: "Checks APIS.open state, assertAllowed, require, and missing API error code.",
+          source: `export default class StateProbe {
+            async probe(apiId: string): Promise<{
+              state: string;
+              assertCode: string | null;
+              requireCode: string | null;
+            }> {
+              const handle = this.env.APIS.open(apiId);
+              const state = await handle.state();
+              let assertCode: string | null = null;
+              try {
+                await handle.assertAllowed("lambda_fn", "fn-any");
+              } catch (err) {
+                assertCode = String((err as { code?: unknown } | null)?.code ?? "UNKNOWN");
+              }
+              let requireCode: string | null = null;
+              try {
+                await handle.require("lambda_fn", "fn-any");
+              } catch (err) {
+                requireCode = String((err as { code?: unknown } | null)?.code ?? "UNKNOWN");
+              }
+              return { state, assertCode, requireCode };
+            }
+            async missingGrants(): Promise<unknown> {
+              return this.env.APIS.open("does-not-exist").grants();
+            }
+          }`,
+        },
+        { id: "STATE_PROBE" },
+      );
+
+      const runner = databaseCodeRunner(env, APP_ORIGIN, { orgId: admin.orgId, databaseId });
+      const res = await runner.execute(
+        admin.auth,
+        `export default async (env) => ({
+          suspended: await env.STATE_PROBE.probe("susp-api"),
+          needsGrant: await env.STATE_PROBE.probe("needs-grant-api"),
+          notConnection: await env.STATE_PROBE.probe("no-conn-api"),
+        })`,
+      );
+      expect(res.result).toEqual({
+        suspended: { state: "suspended", assertCode: "FORBIDDEN_SCOPE", requireCode: "FORBIDDEN_SCOPE" },
+        needsGrant: { state: "needs_grant", assertCode: "FORBIDDEN_SCOPE", requireCode: "FORBIDDEN_SCOPE" },
+        notConnection: { state: "not_connection", assertCode: "FORBIDDEN_SCOPE", requireCode: "FORBIDDEN_SCOPE" },
+      });
+
+      // Role simulation or non-personal auth on user OAuth resolves to cannot_resolve and fails closed
+      const simulatedAuth: AuthContext = {
+        ...admin.auth,
+        roleSimulation: { roles: ["member"], authorizedByUid: admin.uid },
+      };
+      const simRes = await runner.execute(
+        simulatedAuth,
+        `export default async (env) => env.STATE_PROBE.probe("oauth-api")`,
+      );
+      expect(simRes.result).toEqual({
+        state: "cannot_resolve",
+        assertCode: "FORBIDDEN_SCOPE",
+        requireCode: "FORBIDDEN_SCOPE",
+      });
+
+      const nonPersonalAuth: AuthContext = { ...admin.auth, personalSession: false };
+      const nonPersonalRes = await runner.execute(
+        nonPersonalAuth,
+        `export default async (env) => env.STATE_PROBE.probe("oauth-api")`,
+      );
+      expect(nonPersonalRes.result).toEqual({
+        state: "cannot_resolve",
+        assertCode: "FORBIDDEN_SCOPE",
+        requireCode: "FORBIDDEN_SCOPE",
+      });
+
+      // L6: Calling this.env.APIS.open("does-not-exist").grants() preserves .code === "NOT_FOUND" across Workers RPC
+      let missingErr: unknown;
+      try {
+        await runner.execute(admin.auth, `export default async (env) => env.STATE_PROBE.missingGrants()`);
+      } catch (err) {
+        missingErr = err;
+      }
+      expect(toFlamingoError(missingErr)).toMatchObject({ code: "NOT_FOUND" });
+    } finally {
+      restore();
+    }
+  });
+
+  it("allows non-operator org members to use AWS_OPS when flamingo:apis/aws restricts direct invoke (H2) and fails closed when AWS APIs are missing (M1)", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    try {
+      const admin = await signIn("gk-h2-admin", "org_gk_h2", ["admin"]);
+      const member = await signIn("gk-h2-member", "org_gk_h2", ["member"]);
+      const { id: databaseId, db, api } = await admin.createDatabase("AWS Ops H2 & M1 DB");
+
+      // Apply examples/aws-ops/flamingo.rules: members can invoke AWS_OPS, but ONLY operators can directly invoke flamingo:apis/aws
+      await db.rulesApply(admin.auth, { rules: AWS_OPS_RULES, indexes: [] });
+
+      const { documents } = parseJsonc<{ documents: ProjectSeedDocument[] }>(AWS_OPS_SEED);
+      await db.batch(
+        admin.auth,
+        documents.map((d) => ({ op: "create", collection: d.collection, id: d.id, data: d.data })),
+      );
+      await db.createRecord(
+        admin.auth,
+        "flamingo:bindings",
+        { description: "Reference AWS Ops Gatekeeper binding.", source: AWS_OPS_SOURCE },
+        { id: "AWS_OPS" },
+      );
+
+      const runner = databaseCodeRunner(env, APP_ORIGIN, { orgId: admin.orgId, databaseId });
+
+      // M1: When neither aws_lambda nor aws is installed, openLambda() MUST fail closed (NOT_FOUND)
+      let missingApiErr: unknown;
+      try {
+        await runner.execute(
+          member.auth,
+          `export default async (env) => env.AWS_OPS.openLambda("checkout-authorizer-prod").summary()`,
+        );
+      } catch (err) {
+        missingApiErr = err;
+      }
+      expect(toFlamingoError(missingApiErr)).toMatchObject({ code: "NOT_FOUND" });
+
+      // Now install & approve flamingo:apis/aws with automation + scoped grants
+      expect(
+        (
+          await admin.manage({
+            action: "create",
+            name: "aws",
+            kind: "bearer",
+            host: "lambda.us-east-1.amazonaws.com",
+            secret: "aws-h2-secret",
+          })
+        ).status,
+      ).toBe(303);
+      await db.createRecord(
+        admin.auth,
+        "flamingo:apis",
+        {
+          name: "AWS Read-Only Ops",
+          hosts: ["lambda.us-east-1.amazonaws.com"],
+          auth: { type: "connection", name: "aws" },
+          gatekeeperBinding: "AWS_OPS",
+          resourceTypes: [
+            { kind: "lambda_function", label: "Lambda Function", idPattern: "^[a-zA-Z0-9_-]{1,64}$" },
+            { kind: "ec2_instance", label: "EC2 Instance", idPattern: "^i-[a-f0-9]{8,17}$" },
+          ],
+        },
+        { id: "aws" },
+      );
+      expect(
+        (
+          await SELF.fetch(`${api}/aws/approve`, {
+            method: "POST",
+            headers: { ...admin.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              automation: true,
+              resources: [
+                { kind: "lambda_function", id: "checkout-authorizer-prod", label: "checkout-authorizer-prod" },
+                { kind: "ec2_instance", id: "i-0a1b2c3d4e5f01", label: "api-worker-1a (i-0a1b2c3d4e5f01)" },
+              ],
+            }),
+          })
+        ).status,
+      ).toBe(200);
+
+      // Confirm direct member invoke on flamingo:apis/aws is indeed denied by Security Rules
+      let directErr: unknown;
+      try {
+        await db.inspectPageApi(member.auth, "aws");
+      } catch (err) {
+        directErr = err;
+      }
+      expect(toFlamingoError(directErr)).toMatchObject({ code: "RULE_DENIED" });
+
+      // H2: Non-operator member invoking AWS_OPS.openLambda() and AWS_OPS.summary() succeeds for granted functions
+      const memberRes = await runner.execute(
+        member.auth,
+        `export default async function (env) {
+          const summary = await env.AWS_OPS.summary();
+          const fnSummary = await env.AWS_OPS.openLambda("checkout-authorizer-prod").summary();
+          return { summary, fnSummary };
+        }`,
+      );
+      expect(memberRes.result).toMatchObject({
+        summary: { lambdaCount: 1, instanceCount: 1 },
+        fnSummary: {
+          functionName: "checkout-authorizer-prod",
+          runtime: "nodejs22.x",
+          memoryMb: 512,
+        },
+      });
+
+      // And still throws FORBIDDEN_SCOPE for ungranted functions
+      let ungrantedErr: unknown;
+      try {
+        await runner.execute(
+          member.auth,
+          `export default async (env) => env.AWS_OPS.openLambda("telemetry-event-enricher").summary()`,
+        );
+      } catch (err) {
+        ungrantedErr = err;
+      }
+      expect(toFlamingoError(ungrantedErr)).toMatchObject({ code: "FORBIDDEN_SCOPE" });
     } finally {
       restore();
     }
