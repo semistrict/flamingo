@@ -39,6 +39,7 @@ import {
   type WorkspaceSearch,
 } from "@/components/console-ux-helpers.ts";
 import { DatabaseCard, FeaturedTemplateCard } from "@/components/home/database-card";
+import { StarterEmptyStateStrip } from "@/components/home/starter-gallery";
 import {
   CloneDatabaseDialog,
   CreateDatabaseDialog,
@@ -1127,6 +1128,11 @@ export function ConsoleHome({
   const isSelectedFolder = (folderId: string) =>
     selection.kind === "folder" && selection.folderId === folderId;
 
+  // `/templates` is rendered directly by the `_console.templates.tsx` child route (`StarterGallery`).
+  if (isSelectedMagic("templates")) {
+    return null;
+  }
+
   return (
     <div className="flex min-h-screen flex-col">
       {(creatingDb || savingFolder || confirmingDeleteFolder || savingDbRename || deletingDatabase) && (
@@ -1560,34 +1566,16 @@ export function ConsoleHome({
 
                 {/* Database Cards or Empty States */}
                 {databases.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/40 px-6 py-14 text-center">
-                <div className="mb-3 flex size-11 items-center justify-center rounded-xl border border-border bg-card text-primary">
-                  <Database className="size-5" />
-                </div>
-                <h2 className="text-base font-semibold text-foreground">
-                  Create your first database
-                </h2>
-                <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-                  Each database gets isolated storage, Security Rules, realtime LiveQuery, and a live
-                  hosted site.
-                </p>
-                <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-                  <Button onClick={() => openCreateModal()}>
-                    <Plus className="size-4" />
-                    <span>New database</span>
-                  </Button>
-                  {templates.slice(0, 2).map((t) => (
-                    <Button
-                      key={templateId(t)}
-                      variant="outline"
-                      onClick={() => openCreateModal(templateId(t))}
-                    >
-                      <LayoutTemplate className="size-4" />
-                      <span>Start from {t.title}</span>
-                    </Button>
-                  ))}
-                </div>
-              </div>
+              <StarterEmptyStateStrip
+                orgId={initialOverview.orgId}
+                sessionId={sessionId}
+                onCreateBlank={() => openCreateModal()}
+                onInstalled={(created) => {
+                  setReferenceNowMs(Date.now());
+                  setDatabases((prev) => [toConsoleItem(created), ...prev]);
+                  setNewDbIds((prev) => new Set(prev).add(created.id));
+                }}
+              />
             ) : viewDatabases.length === 0 && filteredFeaturedTemplates.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/40 px-6 py-12 text-center">
                 <p className="text-sm font-medium text-foreground">{viewHeader.subtitle}</p>

@@ -2,6 +2,14 @@
   "schemaVersion": 1,
   "name": "charts",
   "description": "Monthly sales from CSV and a week of earthquakes from the USGS public feed.",
+  "starter": {
+    "slug": "charts",
+    "title": "Live Sales & Quake Charts",
+    "summary": "Interactive stacked bar charts powered by LiveQuery subscriptions on imported CSV sales plus live USGS earthquake data via the API bridge.",
+    "category": "data",
+    "order": 50,
+    "highlights": ["Real-time LiveQuery charts", "Zero-credential USGS API bridge", "Responsive Dark & Light theme"]
+  },
   "rules": "flamingo.rules",
   "pages": { "dir": "pages", "theme": "inherit" },
   "apis": {
@@ -12,5 +20,6 @@
       "methods": ["GET"],
       "auth": { "type": "none" }
     }
-  }
+  },
+  "seed": "seed.jsonc"
 }

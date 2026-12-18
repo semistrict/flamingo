@@ -1,5 +1,6 @@
 * { box-sizing: border-box }
-main { max-width: 850px; margin: 0 auto; padding: 24px 18px; font-size: 14px; font-variant-numeric: tabular-nums }
+.charts-page { max-width: 850px; margin: 0 auto; padding: 24px 18px; font-size: 14px; font-variant-numeric: tabular-nums }
+#plot { margin-top: 16px }
 nav, header, #legend, #detail, .chart, #bars, .item { display: flex; align-items: center }
 nav { gap: 22px; border-bottom: 1px solid var(--border) }
 button { font: inherit; color: inherit; background: transparent; border: none; cursor: pointer; padding: 0 }

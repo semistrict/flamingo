@@ -5,12 +5,20 @@
   "schemaVersion": 1,
   "name": "agent-board",
   "description": "Multi-agent Kanban & thread coordination board with atomic leases and live UI.",
+  "starter": {
+    "slug": "agent-board",
+    "title": "Agent Task Board",
+    "summary": "Multi-agent Kanban and thread coordination board with channels, dependencies, atomic leases, reviewer approvals, and live updates.",
+    "category": "agents",
+    "order": 30,
+    "highlights": ["Multi-agent atomic leases", "Reviewer-gated Security Rules", "Collection-group LiveQuery"],
+  },
   "rules": "flamingo.rules",
   "indexes": [],
   "pages": {
-    "dir": "site",
+    "dir": "pages",
     "spa": true,
     "theme": "inherit",
   },
-  "seed": "seed.json",
+  "seed": "seed.jsonc",
 }

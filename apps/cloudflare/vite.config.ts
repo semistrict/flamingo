@@ -4,6 +4,7 @@ import { codeCompiler } from "@flamingo/code-compiler/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { startersBundle } from "./vite-starters.ts";
 
 /**
  * Set by the end-to-end tests for each Worker they start: where it keeps its Durable Object and R2
@@ -19,6 +20,8 @@ export default defineConfig({
   plugins: [
     // Builds the code compiler's wasm (Rust), which the Worker bundles, when its sources changed.
     codeCompiler(),
+    // Validates and bundles built-in interactive starters from examples/* at build time.
+    startersBundle(),
     cloudflare({
       viteEnvironment: { name: "ssr" },
       persistState: e2eStateDir ? { path: e2eStateDir } : undefined,

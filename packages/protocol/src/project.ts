@@ -248,7 +248,7 @@ const bundledApiSpec = z.object({
   auth: z.object({
     type: z.literal("connection"),
     name: ConnectionNameSchema,
-    kind: z.enum(["header", "query", "oauth2"]).optional(),
+    kind: z.enum(["header", "query", "bearer", "basic", "headers", "oauth2", "aws_oidc"]).optional(),
   }).strict().optional(),
 }).strict().transform(({ preset, bundles, auth, ...metadata }, ctx): z.input<typeof explicitApiSpec> => {
   try {
@@ -333,6 +333,29 @@ export const ProjectSeedFileSchema = z.union([
   }),
 ]);
 
+export const STARTER_CATEGORIES = ["team", "ops", "data", "agents"] as const;
+export const StarterCategorySchema = z.enum(STARTER_CATEGORIES);
+export type StarterCategory = z.infer<typeof StarterCategorySchema>;
+
+/** Optional starter gallery metadata declared in a built-in example's `flamingo.jsonc`. */
+export const ProjectStarterMetadataSchema = z
+  .object({
+    slug: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Must be a lowercase kebab-case slug (e.g. issue-tracker)."),
+    title: z.string().trim().min(1).max(120),
+    summary: z.string().trim().min(1).max(400),
+    category: StarterCategorySchema,
+    order: z.number().int().min(0).max(1000).optional(),
+    highlights: z.array(z.string().trim().min(1).max(80)).max(8).optional(),
+    requiresConnections: z.array(ConnectionNameSchema).max(16).optional(),
+  })
+  .strict();
+export type ProjectStarterMetadata = z.infer<typeof ProjectStarterMetadataSchema>;
+
 export const DatabaseProjectManifestSchema = z
   .object({
     $schema: z.string().optional(),
@@ -340,6 +363,8 @@ export const DatabaseProjectManifestSchema = z
     /** Default database name used by `flamingo sync --create` (and recorded by `flamingo pull`). */
     name: z.string().min(1).max(120).optional(),
     description: z.string().max(2000).optional(),
+    /** Optional built-in starter gallery metadata (used to bundle interactive Day-1 starters). */
+    starter: ProjectStarterMetadataSchema.optional(),
     /** Relative path to the Security Rules file (default: `"flamingo.rules"` if present). */
     rules: z.string().min(1).optional(),
     indexes: z.array(CompositeIndexSpecSchema).optional(),

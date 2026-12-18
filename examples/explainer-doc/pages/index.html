@@ -4,7 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>RFC-014: Reactive LiveQuery &amp; Multiplexed Sync</title>
+    <link rel="stylesheet" href="/__flamingo/ui.css" />
     <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="/__flamingo/ui.js"></script>
   </head>
   <body>
     <div class="layout">
@@ -184,61 +186,69 @@ stateDiagram-v2
 
         <section id="guarantees">
           <h2>5. Guarantees &amp; Limits</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>Property</th>
-                <th>Behavior</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Deduplication</td>
-                <td>Subscriptions with equivalent canonicalized <code>where</code> share one <code>queryHash</code> evaluation per write.</td>
-              </tr>
-              <tr>
-                <td>Security Rules</td>
-                <td>Evaluated per subscriber on register and on every mutation; revoking access delivers <code>leave</code> without leaking new fields.</td>
-              </tr>
-              <tr>
-                <td>Backpressure</td>
-                <td>Per-subscription cap (default 250 events/s, max 1,000); bursts emit <code>SUBSCRIPTION_OVERFLOW</code> and trigger automatic resync.</td>
-              </tr>
-              <tr>
-                <td>Ordering</td>
-                <td><code>LiveQuery</code> maintains client-side <code>orderBy</code> sorting across all 5 live transitions.</td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="fl-table-wrap">
+            <table class="fl-table">
+              <thead>
+                <tr>
+                  <th>Property</th>
+                  <th>Behavior</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Deduplication</td>
+                  <td>Subscriptions with equivalent canonicalized <code>where</code> share one <code>queryHash</code> evaluation per write.</td>
+                </tr>
+                <tr>
+                  <td>Security Rules</td>
+                  <td>Evaluated per subscriber on register and on every mutation; revoking access delivers <code>leave</code> without leaking new fields.</td>
+                </tr>
+                <tr>
+                  <td>Backpressure</td>
+                  <td>Per-subscription cap (default 250 events/s, max 1,000); bursts emit <code>SUBSCRIPTION_OVERFLOW</code> and trigger automatic resync.</td>
+                </tr>
+                <tr>
+                  <td>Ordering</td>
+                  <td><code>LiveQuery</code> maintains client-side <code>orderBy</code> sorting across all 5 live transitions.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <section id="readiness">
-          <h2>6. Rollout Checklist <span class="badge" id="checklist-progress">0 / 0</span></h2>
+          <h2>6. Rollout Checklist <span class="fl-badge" id="checklist-progress">0 / 0</span></h2>
           <p class="muted">Live-synced from the <code>checklist</code> collection — toggle any item to test real-time updates across tabs.</p>
-          <div class="card">
-            <ul class="checklist" id="checklist"></ul>
+          <div class="fl-card">
+            <div class="fl-card-body">
+              <ul class="checklist" id="checklist"></ul>
+            </div>
           </div>
         </section>
 
         <section id="signoffs">
           <h2>7. Reviewer Sign-Offs</h2>
-          <div class="card">
-            <div class="signoff-header">
-              <span class="muted" id="signoff-summary">Loading sign-offs…</span>
-              <button class="btn primary" type="button" id="signoff-btn" disabled>Sign off</button>
+          <div class="fl-card">
+            <div class="fl-card-body">
+              <div class="signoff-header">
+                <span class="muted" id="signoff-summary">Loading sign-offs…</span>
+                <button class="fl-btn fl-btn-primary fl-btn-sm" type="button" id="signoff-btn" disabled>Sign off</button>
+              </div>
+              <div class="signoff-list" id="signoff-list"></div>
             </div>
-            <div class="signoff-list" id="signoff-list"></div>
           </div>
         </section>
 
         <section id="questions">
           <h2>8. Open Questions</h2>
-          <div class="card">
-            <div class="qa-list" id="qa-list"></div>
-            <form class="qa-form" id="qa-form">
-              <input id="qa-input" type="text" placeholder="Ask an open question about RFC-014…" required />
-              <button class="btn primary" type="submit">Post</button>
-            </form>
+          <div class="fl-card">
+            <div class="fl-card-body">
+              <div class="qa-list" id="qa-list"></div>
+              <form class="qa-form" id="qa-form">
+                <input class="fl-input fl-input-sm" id="qa-input" type="text" placeholder="Ask an open question about RFC-014…" required />
+                <button class="fl-btn fl-btn-primary fl-btn-sm" type="submit">Post</button>
+              </form>
+            </div>
           </div>
         </section>
       </article>

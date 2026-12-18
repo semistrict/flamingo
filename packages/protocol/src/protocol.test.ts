@@ -313,6 +313,58 @@ describe("@flamingo/protocol", () => {
     expect(() => parseJsonc("{ /* unterminated", "bad.jsonc")).toThrow(/bad\.jsonc.*Unterminated/);
   });
 
+  it("validates optional starter metadata and aws_oidc bundled APIs in flamingo.jsonc manifests", () => {
+    const manifest = DatabaseProjectManifestSchema.parse(
+      parseJsonc(`{
+        "schemaVersion": 1,
+        "name": "aws-ops",
+        "starter": {
+          "slug": "aws-ops",
+          "title": "Keyless AWS Ops Dashboard",
+          "summary": "CloudWatch, Cost Explorer, Lambda, S3, and EC2 over keyless OIDC.",
+          "category": "ops",
+          "order": 35,
+          "highlights": ["Keyless AWS OIDC", "Live snapshots"],
+          "requiresConnections": ["aws"],
+        },
+        "apis": {
+          "aws": {
+            "preset": "aws",
+            "bundles": ["cloudwatch-metrics-read", "cost-explorer-read", "s3-read", "lambda-read", "ec2-read"],
+            "auth": { "type": "connection", "name": "aws", "kind": "aws_oidc" },
+          },
+        },
+      }`),
+    );
+    expect(manifest.starter).toEqual({
+      slug: "aws-ops",
+      title: "Keyless AWS Ops Dashboard",
+      summary: "CloudWatch, Cost Explorer, Lambda, S3, and EC2 over keyless OIDC.",
+      category: "ops",
+      order: 35,
+      highlights: ["Keyless AWS OIDC", "Live snapshots"],
+      requiresConnections: ["aws"],
+    });
+    expect(typeof manifest.apis === "object" && manifest.apis !== null && "aws" in manifest.apis).toBe(true);
+
+    // Backwards compatibility: manifests without `starter` remain valid.
+    expect(DatabaseProjectManifestSchema.parse({ schemaVersion: 1, name: "legacy" }).starter).toBeUndefined();
+
+    // Reject invalid starter slugs and categories.
+    expect(
+      DatabaseProjectManifestSchema.safeParse({
+        schemaVersion: 1,
+        starter: { slug: "Bad_Slug", title: "X", summary: "Y", category: "ops" },
+      }).success,
+    ).toBe(false);
+    expect(
+      DatabaseProjectManifestSchema.safeParse({
+        schemaVersion: 1,
+        starter: { slug: "ok-slug", title: "X", summary: "Y", category: "unknown" },
+      }).success,
+    ).toBe(false);
+  });
+
   it("reduces sandbox URLs in log text to the route they name, also through the pattern's source", () => {
     const stack = "TypeError: boom\n    at render (https://flamingo.test/sandbox/tok_1/app.js:42:10)\n    at main (/sandbox-ext/tok_2/:10:2)";
     const stripped = "TypeError: boom\n    at render (/app.js:42:10)\n    at main (/:10:2)";

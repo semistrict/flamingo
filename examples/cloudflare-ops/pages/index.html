@@ -111,32 +111,35 @@
         <div class="fl-card-header">
           <div class="fl-row fl-row-between">
             <div>
-              <h2 class="fl-card-title">Connect Cloudflare</h2>
+              <h2 class="fl-card-title">Connect Cloudflare for Live Snapshots</h2>
               <p class="fl-card-description">
-                This dashboard reads Cloudflare through your organization&rsquo;s shared connection — zero API tokens in browser pages.
+                Showing a sample snapshot right now. Connect your Cloudflare API token in Settings → Connections to sync your real account — zero tokens in browser pages.
               </p>
             </div>
-            <span class="fl-badge fl-badge-warning">Setup required</span>
+            <span class="fl-badge fl-badge-warning">Sample data</span>
           </div>
         </div>
         <div class="fl-card-body fl-stack fl-stack-sm">
           <ol class="ops-steps">
             <li>
-              Open <strong>Settings → Connections</strong> in Flamingo, choose <strong>Cloudflare</strong>, and create a connection named <code class="ops-mono">cloudflare</code> using a scoped Account API Token (<code class="ops-mono">cfat_…</code>) or Cloudflare OAuth.
+              Click <strong>Connect Cloudflare</strong> below to open <strong>Settings → Connections</strong> and create a connection named <code class="ops-mono">cloudflare</code> using a scoped Account API Token (<code class="ops-mono">cfat_…</code>) or Cloudflare OAuth.
             </li>
             <li>
               Under <strong>Database requests</strong>, approve this database&rsquo;s least-privilege Cloudflare request (<code class="ops-mono">accounts-zones-read</code>, <code class="ops-mono">workers-read</code>, <code class="ops-mono">workers-observability</code>, <code class="ops-mono">d1-read</code>, <code class="ops-mono">r2-read</code>, <code class="ops-mono">analytics-graphql</code>) and enable <strong>automation for server bindings</strong>.
             </li>
             <li>
-              Return here and click <strong>Sync from Cloudflare</strong> to populate live snapshots across your team.
+              Return here and click <strong>Sync from Cloudflare</strong> to replace the sample data with live snapshots across your team.
             </li>
           </ol>
         </div>
         <div class="fl-card-footer fl-row fl-row-sm">
-          <button id="setup-sync-btn" type="button" class="fl-btn fl-btn-primary fl-btn-sm">
-            I&rsquo;ve connected Cloudflare — Sync now
+          <button id="open-connections-btn" type="button" class="fl-btn fl-btn-primary fl-btn-sm">
+            Connect Cloudflare
           </button>
-          <button id="setup-recheck-btn" type="button" class="fl-btn fl-btn-secondary fl-btn-sm">
+          <button id="setup-sync-btn" type="button" class="fl-btn fl-btn-secondary fl-btn-sm">
+            I&rsquo;ve connected — Sync now
+          </button>
+          <button id="setup-recheck-btn" type="button" class="fl-btn fl-btn-ghost fl-btn-sm">
             Recheck status
           </button>
         </div>

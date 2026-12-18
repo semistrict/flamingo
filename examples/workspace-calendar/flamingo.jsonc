@@ -2,6 +2,15 @@
   "schemaVersion": 1,
   "name": "Workspace calendar",
   "description": "A personal seven-day agenda using Google Calendar MCP.",
+  "starter": {
+    "slug": "workspace-calendar",
+    "title": "Workspace Calendar",
+    "summary": "Personal seven-day Google Calendar agenda powered by per-viewer OAuth and Google Calendar MCP — zero calendar data stored on disk.",
+    "category": "team",
+    "order": 70,
+    "highlights": ["Per-viewer Google OAuth", "Google Calendar MCP bridge", "Read-only privacy-first UI"],
+    "requiresConnections": ["workspace-calendar"]
+  },
   "rules": "flamingo.rules",
   "pages": { "dir": "pages", "theme": "inherit" },
   "apis": {

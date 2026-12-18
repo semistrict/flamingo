@@ -1,0 +1,27 @@
+function isOrgMember() {
+  return request.auth != null && request.auth.token.flamingo.org_member == true;
+}
+
+function isOperator() {
+  return isOrgMember() && (
+    request.auth.token.flamingo.org_role == "admin" ||
+    "owner" in request.auth.token.flamingo.db_roles
+  );
+}
+
+// All organization members can read cached AWS health, metrics, and cost snapshots.
+match /{document=**} {
+  allow read: if isOrgMember();
+  allow write: if isOperator();
+}
+
+// Organization members (and their agents) may invoke the AWS_OPS binding;
+// the binding itself requires an owner/admin to trigger live AWS syncs.
+match /flamingo:bindings/AWS_OPS {
+  allow invoke: if isOrgMember();
+}
+
+// Only database owners/org admins (or AWS_OPS with an approved automation grant) invoke AWS APIs.
+match /flamingo:apis/aws {
+  allow invoke: if isOperator();
+}

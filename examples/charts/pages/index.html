@@ -4,10 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sales and earthquakes · Chart examples</title>
+  <link rel="stylesheet" href="/__flamingo/ui.css">
   <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="/__flamingo/ui.js"></script>
 </head>
 <body>
-  <main>
+  <main class="fl-page charts-page">
     <nav aria-label="Data source">
       <button id="sales" aria-pressed="true">Sales CSV</button>
       <button id="quakes" aria-pressed="false">USGS earthquakes</button>
@@ -17,17 +19,19 @@
         <h1 id="title"></h1>
         <strong id="total"></strong>
       </div>
-      <button id="refresh" hidden>Refresh feed</button>
+      <button id="refresh" class="fl-btn fl-btn-secondary fl-btn-sm" hidden>Refresh feed</button>
     </header>
     <p id="message" role="status"></p>
-    <section id="plot" hidden aria-label="Breakdown">
-      <div id="legend" role="group" aria-label="Choose series to show"></div>
-      <div class="chart">
-        <div id="axis" aria-hidden="true"></div>
-        <div id="bars"></div>
+    <section id="plot" class="fl-card" hidden aria-label="Breakdown">
+      <div class="fl-card-body">
+        <div id="legend" role="group" aria-label="Choose series to show"></div>
+        <div class="chart">
+          <div id="axis" aria-hidden="true"></div>
+          <div id="bars"></div>
+        </div>
+        <div id="detail" aria-live="polite"></div>
+        <p id="source"></p>
       </div>
-      <div id="detail" aria-live="polite"></div>
-      <p id="source"></p>
     </section>
   </main>
   <script type="module" src="./app.js"></script>

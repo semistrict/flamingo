@@ -5,6 +5,15 @@
   "schemaVersion": 1,
   "name": "cloudflare-ops",
   "description": "Cloudflare Ops Dashboard summarizing accounts, zones, Workers, Observability telemetry, D1 databases, R2 buckets, and Analytics GraphQL through a least-privilege org connection and stored binding.",
+  "starter": {
+    "slug": "cloudflare-ops",
+    "title": "Cloudflare Ops Dashboard",
+    "summary": "Live inventory and 24h observability across Cloudflare zones, Workers, D1 databases, and R2 buckets via a least-privilege org connection.",
+    "category": "ops",
+    "order": 40,
+    "highlights": ["Cloudflare API + CLOUDFLARE binding", "Zones, Workers, D1, R2 & telemetry", "Ready with sample snapshot on Day 1"],
+    "requiresConnections": ["cloudflare"],
+  },
   "rules": "flamingo.rules",
   "indexedFields": [
     { "match": "cf_zones/{zoneId}", "fields": ["accountId", "status"] },
@@ -46,4 +55,5 @@
       "source": "bindings/CLOUDFLARE.ts",
     },
   },
+  "seed": "seed.jsonc",
 }

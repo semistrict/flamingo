@@ -4,10 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Week ahead · Google Calendar</title>
+  <link rel="stylesheet" href="/__flamingo/ui.css">
   <link rel="stylesheet" href="./agenda.css">
+  <script type="module" src="/__flamingo/ui.js"></script>
 </head>
 <body>
-  <main>
+  <main class="fl-page agenda-page">
     <header>
       <div>
         <p class="eyebrow">Google Calendar</p>
@@ -15,21 +17,25 @@
         <p id="range"></p>
       </div>
       <div class="actions">
-        <button id="refresh" hidden>Refresh</button>
-        <button id="disconnect" hidden>Disconnect here</button>
+        <button id="refresh" class="fl-btn fl-btn-secondary fl-btn-sm" hidden>Refresh</button>
+        <button id="disconnect" class="fl-btn fl-btn-ghost fl-btn-sm" hidden>Disconnect here</button>
       </div>
     </header>
     <ol id="week" aria-label="Next seven days"></ol>
-    <section id="setup" hidden>
-      <h2>Connect your calendar</h2>
-      <p id="instructions"></p>
-      <button id="connect" hidden>Connect Google Calendar</button>
-      <button id="settings" hidden>Open Connections</button>
-      <button id="check" hidden>Check again</button>
+    <section id="setup" class="fl-card" hidden>
+      <div class="fl-card-body fl-stack fl-stack-sm">
+        <h2 class="fl-card-title">Connect your calendar</h2>
+        <p id="instructions"></p>
+        <div class="fl-row fl-row-sm">
+          <button id="connect" class="fl-btn fl-btn-primary fl-btn-sm" hidden>Connect Google Calendar</button>
+          <button id="settings" class="fl-btn fl-btn-primary fl-btn-sm" hidden>Open Connections</button>
+          <button id="check" class="fl-btn fl-btn-secondary fl-btn-sm" hidden>Check again</button>
+        </div>
+      </div>
     </section>
     <p id="message" role="status">Checking calendar access…</p>
     <section id="events" aria-label="Events"></section>
-    <button id="more" hidden>Show more events</button>
+    <button id="more" class="fl-btn fl-btn-secondary fl-btn-sm" hidden>Show more events</button>
     <footer>Read-only · Events stay in this tab. This page saves no calendar data.</footer>
   </main>
   <script type="module" src="./agenda.js"></script>

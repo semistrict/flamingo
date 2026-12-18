@@ -4,33 +4,40 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Polls · Flamingo</title>
+    <link rel="stylesheet" href="/__flamingo/ui.css" />
     <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="/__flamingo/ui.js"></script>
   </head>
   <body>
-    <main class="page">
+    <main class="fl-page page fl-stack">
       <header class="masthead">
-        <h1>Polls</h1>
+        <div class="fl-row fl-row-sm">
+          <h1>Polls</h1>
+          <span class="fl-badge fl-badge-primary">Live · POLLS binding</span>
+        </div>
         <p class="lede">One vote each, secret ballots. Everything here goes through the <code>POLLS</code> binding.</p>
       </header>
 
-      <form id="new-poll" class="card new-poll" autocomplete="off">
-        <h2>Ask something</h2>
-        <label>
-          <span>Question</span>
-          <input name="question" maxlength="200" placeholder="Where should we have lunch?" required />
-        </label>
-        <label>
-          <span>Choices, one per line</span>
-          <textarea name="choices" rows="3" placeholder="Tacos&#10;Ramen&#10;Salad" required></textarea>
-        </label>
-        <div class="row">
-          <button type="submit" class="primary">Open poll</button>
-          <span id="form-error" class="error" role="alert"></span>
+      <form id="new-poll" class="fl-card new-poll" autocomplete="off">
+        <div class="fl-card-body fl-stack fl-stack-sm">
+          <h2 class="fl-card-title">Ask something</h2>
+          <label class="fl-field">
+            <span class="fl-label">Question</span>
+            <input class="fl-input" name="question" maxlength="200" placeholder="Where should we have lunch?" required />
+          </label>
+          <label class="fl-field">
+            <span class="fl-label">Choices, one per line</span>
+            <textarea class="fl-textarea" name="choices" rows="3" placeholder="Tacos&#10;Ramen&#10;Salad" required></textarea>
+          </label>
+          <div class="fl-row fl-row-between">
+            <button type="submit" class="fl-btn fl-btn-primary">Open poll</button>
+            <span id="form-error" class="fl-field-error error" role="alert"></span>
+          </div>
         </div>
       </form>
 
       <p id="status" class="muted">Connecting…</p>
-      <section id="polls" class="polls" aria-live="polite"></section>
+      <section id="polls" class="polls fl-stack" aria-live="polite"></section>
     </main>
     <script type="module" src="./app.js"></script>
   </body>

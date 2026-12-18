@@ -1,0 +1,59 @@
+// Flamingo database project manifest (JSONC — comments and trailing commas are supported).
+// Bootstrap a Keyless AWS Ops Dashboard in one command:
+//   npx @semistrict/flamingo sync examples/aws-ops --create --seed
+{
+  "schemaVersion": 1,
+  "name": "aws-ops",
+  "description": "Keyless AWS Ops Dashboard monitoring service health, Lambda metrics, Cost Explorer spend, S3 buckets, and EC2 instances via OIDC (zero static AWS keys).",
+  "starter": {
+    "slug": "aws-ops",
+    "title": "Keyless AWS Ops Dashboard",
+    "summary": "Monitor AWS service health, CloudWatch alarms, Lambda metrics, S3 buckets, EC2 instances, and Cost Explorer spend via keyless OIDC — zero static IAM keys.",
+    "category": "ops",
+    "order": 35,
+    "highlights": ["Keyless AWS OIDC (zero static keys)", "CloudWatch, Cost Explorer, Lambda, S3 & EC2", "Stored binding (AWS_OPS) + live snapshots"],
+    "requiresConnections": ["aws"],
+  },
+  "rules": "flamingo.rules",
+  "indexedFields": [
+    { "match": "aws_services/{serviceId}", "fields": ["region", "status"] },
+    { "match": "aws_lambdas/{fnId}", "fields": ["region", "runtime"] },
+    { "match": "aws_costs/{costId}", "fields": ["month"] },
+    { "match": "aws_buckets/{bucketId}", "fields": ["region"] },
+    { "match": "aws_instances/{instanceId}", "fields": ["region", "state"] },
+  ],
+  "pages": {
+    "dir": "pages",
+    "spa": true,
+    "theme": "inherit",
+  },
+  // Keyless AWS OIDC connection request: Flamingo exchanges a short-lived workload OIDC JWT via STS
+  // and signs read-only AWS API requests with SigV4 — zero static access keys anywhere.
+  "apis": {
+    "aws": {
+      "name": "AWS Read-Only Ops",
+      "description": "Keyless OIDC read-only access to CloudWatch Metrics, Cost Explorer, S3, Lambda, and EC2.",
+      "preset": "aws",
+      "bundles": [
+        "cloudwatch-metrics-read",
+        "cost-explorer-read",
+        "s3-read",
+        "lambda-read",
+        "ec2-read",
+      ],
+      "auth": {
+        "type": "connection",
+        "name": "aws",
+        "kind": "aws_oidc",
+      },
+    },
+  },
+  // Stored binding: calls SigV4-signed AWS endpoints server-side and caches snapshots in Flamingo.
+  "bindings": {
+    "AWS_OPS": {
+      "description": "Keyless AWS Ops controller: inspect OIDC status, summarize cached AWS health & spend, and sync live CloudWatch, Cost Explorer, Lambda, S3, and EC2 snapshots.",
+      "source": "bindings/AWS_OPS.ts",
+    },
+  },
+  "seed": "seed.jsonc",
+}

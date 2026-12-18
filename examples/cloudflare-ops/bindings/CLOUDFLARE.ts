@@ -442,6 +442,7 @@ export default class CloudflareOps {
 
     const metaPayload = {
       connected: true,
+      demoMode: false,
       activeAccountId: active.id,
       activeAccountName: active.name,
       lastSyncedAt: syncedAt,

@@ -75,16 +75,22 @@ function pollCard(poll) {
   ].filter(Boolean);
   return el(
     "article",
-    { class: poll.open ? "card poll" : "card poll closed", "data-poll": poll.id },
-    el("h2", {}, poll.question),
-    el("ul", { class: "choices" }, ...rows),
+    { class: poll.open ? "fl-card poll" : "fl-card poll closed", "data-poll": poll.id },
     el(
       "div",
-      { class: "row" },
-      el("span", { class: "muted" }, meta.join(" · ")),
-      poll.open && poll.canClose ? el("button", { class: "ghost", onclick: run(() => env.POLLS.poll(poll.id).close()) }, "Close poll") : null,
+      { class: "fl-card-body fl-stack fl-stack-sm" },
+      el("h2", { class: "fl-card-title" }, poll.question),
+      el("ul", { class: "choices" }, ...rows),
+      el(
+        "div",
+        { class: "fl-row fl-row-between" },
+        el("span", { class: "muted" }, meta.join(" · ")),
+        poll.open && poll.canClose
+          ? el("button", { class: "fl-btn fl-btn-ghost fl-btn-sm", onclick: run(() => env.POLLS.poll(poll.id).close()) }, "Close poll")
+          : null,
+      ),
+      error,
     ),
-    error,
   );
 }
 

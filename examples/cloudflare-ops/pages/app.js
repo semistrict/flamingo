@@ -22,6 +22,7 @@ const els = {
   accountSelect: document.getElementById("account-select"),
   syncBtn: document.getElementById("sync-btn"),
   setupCard: document.getElementById("setup-card"),
+  openConnectionsBtn: document.getElementById("open-connections-btn"),
   setupSyncBtn: document.getElementById("setup-sync-btn"),
   setupRecheckBtn: document.getElementById("setup-recheck-btn"),
   warningBanner: document.getElementById("warning-banner"),
@@ -331,6 +332,7 @@ async function boot() {
     render();
   });
   els.syncBtn.addEventListener("click", () => void runSync());
+  els.openConnectionsBtn?.addEventListener("click", () => void site.open("/settings/connections?setup=cloudflare"));
   els.setupSyncBtn.addEventListener("click", () => void runSync());
   els.setupRecheckBtn.addEventListener("click", () => void refreshConnectionStatus());
 
