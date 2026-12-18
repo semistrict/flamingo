@@ -138,9 +138,9 @@ describe("organization teams", () => {
         BEGIN SELECT RAISE(ABORT, 'temporary failure'); END`);
     });
     try {
-      await expect(org.setTeamMemberRole({ ...target, role: "member" })).rejects.toThrow("pending");
+      expect((await failure(org.setTeamMemberRole({ ...target, role: "member" }))).message).toContain("pending");
       expect((await auth()).teams?.[0]?.role).toBe("member");
-      await expect(org.removeTeamMember(target)).rejects.toThrow("pending");
+      expect((await failure(org.removeTeamMember(target))).message).toContain("pending");
       expect((await auth(databaseId)).dbRoles).toEqual([]);
       expect((await failure(site.get("notes/one"))).code).toBe("RULE_DENIED");
       expect((await failure(db.get("notes/one"))).code).toBe("RULE_DENIED");
