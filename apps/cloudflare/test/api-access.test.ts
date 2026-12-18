@@ -50,10 +50,10 @@ async function signInUser(sub: string, bouncerOrgId: string, roles: string[] = [
     expect(res.status).toBe(201);
     const meta = (await res.json()) as { id: string; name: string };
     const db = env.DATABASE_DO.getByName(doNames.database(orgId, meta.id));
-    await db.rulesApply(
-      auth,
-      `match /{c=**} { allow read, write, invoke: if request.auth != null; }`,
-    );
+    await db.rulesApply(auth, {
+      rules: `match /{c=**} { allow read, write, invoke: if request.auth != null; }`,
+      indexes: [],
+    });
     return {
       id: meta.id,
       db,
