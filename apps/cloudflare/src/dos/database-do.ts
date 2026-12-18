@@ -6,7 +6,6 @@ import {
   monotonicIdFactory,
   databaseCopyAuditDetails,
   doNames,
-  extensionIdFromPath,
   FlamingoError,
   hasScope,
   MAX_BATCH_OPS,
@@ -45,7 +44,6 @@ import {
   type CreateSessionInput,
   type ActiveRulesBundle,
   type DatabaseAgentInfo,
-  type DatabaseRulesBundle,
   type DatabaseSummary,
   type EditRecordAssetInput,
   type EditRecordAssetResult,
@@ -85,7 +83,6 @@ import {
   type DatabaseCopyPage,
   type DatabaseCopyResult,
   type RulesTestInput,
-  RulesTestInputSchema,
   type RulesTestResult,
   type SecurityAuditReport,
   stripSandboxUrls,
@@ -103,10 +100,6 @@ import {
   getAtFieldPath,
   planSecretWrites,
   setAtFieldPath,
-  compileExtensionRules,
-  DatabaseRules,
-  type CompiledRules,
-  defaultRulesBundle,
   extractAssetIds,
   extractRefs,
   formatHtmlLintSummary,
@@ -117,13 +110,10 @@ import {
   matchesWhere,
   mintSealedIdentity,
   nullifyRefsToTarget,
-  prepareRulesBundle,
-  type PreparedRulesBundle,
   processDbRefsForWrite,
   processIdentityFieldsForWrite,
   refreshIdentityParticipants,
   resolveInlineServerTimestamps,
-  runSecurityAudit,
   type SealedIdentityPayload,
   selectRecordFields,
   sha256Hex,
@@ -146,9 +136,9 @@ import {
   DatabaseIndexes,
   FULL_TEXT_TABLE_SQL,
   INDEX_TABLES_SQL,
-  indexSignature,
   VECTOR_TABLES_SQL,
 } from "./database-indexes.ts";
+import { DatabaseRulesStore, RULES_AND_ROLES_TABLES_SQL } from "./database-rules.ts";
 import { DatabaseQuery, queryScopeOf } from "./database-query.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import { addMissingColumns } from "./sql-schema.ts";
@@ -214,12 +204,6 @@ export interface SecretRequestInfo {
 }
 
 const SECRET_REQUEST_TTL_MS = 60 * 60 * 1000;
-
-/** Built-in collections only owners write or delete (what each holds, for messages). */
-const OWNER_MANAGED_COLLECTIONS: ReadonlyMap<string, string> = new Map([
-  [RESERVED_APIS_COLLECTION, "outside APIs"],
-  [RESERVED_BINDINGS_COLLECTION, "bindings"],
-]);
 
 function bearerPlan(apiId: string, accessToken: string): ApiCallPlan {
   return { apiId, headers: { Authorization: `Bearer ${accessToken}` }, query: {} };
@@ -404,9 +388,6 @@ function isAuthContext(value: unknown): value is AuthContext {
  * PITR bookmarks, and synchronous operation accounting with OrgDO quota leasing.
  */
 export class DatabaseDO extends FlamingoDurableObject {
-  private cachedRules: { version: number; bundle: PreparedRulesBundle } | null = null;
-  private cachedExtensionRules = new Map<string, { sha256: string; compiled: CompiledRules }>();
-  private orgExtensionsCache: { loadedAt: number; records: InstalledExtensionRecord[] } | null = null;
   private ftsAvailable = true;
   /** The database's platform-wrapped data keys (for R2 assets, `$secret`s, and reading legacy sealed rows). */
   private readonly keyring: DatabaseKeyring;
@@ -437,6 +418,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly views: PageViews;
   private readonly liveQuery: DatabaseLiveQuery;
   private readonly sessions: DatabaseSessionsStore;
+  private readonly rulesStore: DatabaseRulesStore;
   private readonly checkpoints: DatabaseCheckpointsStore;
   private readonly logs: DatabaseLogStore;
   private readonly audit: AuditLogStore;
@@ -492,7 +474,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
       chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
         this.chargeUsageSync(auth, metric, units, deductFromOpLease),
-      rules: () => this.rules(),
+      rules: () => this.rulesStore.rules(),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
       updateRecord: (auth, rawPath, patch, opts) => this.updateRecord(auth, rawPath, patch, opts),
       validatePageHtmlIfNeeded: (collectionPath, data, opts) =>
@@ -502,7 +484,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const indexDeps = {
       sql: ctx.storage.sql,
       codec: this.codec,
-      rules: () => this.loadRulesSync().bundle,
+      rules: () => this.rulesStore.loadRulesSync().bundle,
       ftsAvailable: () => this.ftsAvailable,
     };
     this.indexes = new DatabaseIndexes(indexDeps);
@@ -544,14 +526,14 @@ export class DatabaseDO extends FlamingoDurableObject {
       assertOrg: (auth) => this.assertOrg(auth),
       assertNotImportingSync: (auth) => this.assertNotImportingSync(auth),
       hydrateAuth: (auth) => this.hydrateAuth(auth),
-      rolesForAuth: (auth) => this.rolesForAuth(auth),
-      getPrincipalRolesSync: (principalId, teamIds) => this.getPrincipalRolesSync(principalId, teamIds),
-      ensureExtensionLoaded: (meta, path) => this.ensureExtensionLoaded(meta, path),
+      rolesForAuth: (auth) => this.rulesStore.rolesForAuth(auth),
+      getPrincipalRolesSync: (principalId, teamIds) => this.rulesStore.getPrincipalRolesSync(principalId, teamIds),
+      ensureExtensionLoaded: (meta, path) => this.rulesStore.ensureExtensionLoaded(meta, path),
       ensureQuota: (meta, neededOps) => this.ensureQuota(meta, neededOps),
       chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
         this.chargeUsageSync(auth, metric, units, deductFromOpLease),
-      rules: () => this.rules(),
-      rulesForPath: (path) => this.rulesForPath(path),
+      rules: () => this.rulesStore.rules(),
+      rulesForPath: (path) => this.rulesStore.rulesForPath(path),
       getRecordSync: (docPath) => this.getRecordSync(docPath),
       hydrateLiveParticipants: (record) => this.hydrateLiveParticipants(record),
       expandRecordAssets: (record, auth, origin) => this.assetsStore.expandRecordAssets(record, auth, origin),
@@ -569,11 +551,40 @@ export class DatabaseDO extends FlamingoDurableObject {
       keyMaterial: this.keyMaterial,
       views: this.views,
       assertOrg: (auth) => this.assertOrg(auth),
-      assertOwner: (auth, action) => this.assertOwner(auth, action),
+      assertOwner: (auth, action) => this.rulesStore.assertOwner(auth, action),
       hydrateAuth: (auth) => this.hydrateAuth(auth),
       ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
       chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
         this.chargeUsageSync(auth, metric, units, deductFromOpLease),
+    });
+    this.rulesStore = new DatabaseRulesStore({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      meta,
+      indexRebuild: this.indexRebuild,
+      audit: this.audit,
+      getMetaSync: () => this.getMetaSync(),
+      getMetaOrThrow: () => this.getMetaOrThrow(),
+      assertOrg: (auth) => this.assertOrg(auth),
+      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      actorFromAuth: (auth) => this.actorFromAuth(auth),
+      getRecordSync: (docPath) => this.getRecordSync(docPath),
+      listAgentsSync: () => this.sessions.listAgentsSync(),
+      checkIdempotencySync: (auth, key, requestHash) => this.checkIdempotencySync(auth, key, requestHash),
+      saveIdempotencySync: (auth, key, requestHash, response) =>
+        this.saveIdempotencySync(auth, key, requestHash, response),
+      startIndexRebuildSync: () => this.startIndexRebuildSync(),
+      scheduleRoleSync: (runAt) => this.scheduleTaskSync("role_sync", runAt),
+      listOrgExtensions: (orgId) => listOrgExtensions(this.env, orgId),
+      replaceOrgDatabaseGrants: (orgId, databaseId, grants) =>
+        this.env.ORG_DO.getByName(doNames.org(orgId)).replaceDatabaseGrants(databaseId, grants),
+      resolveOrgTeamSlug: (orgId, slug) =>
+        this.env.ORG_DO.getByName(doNames.org(orgId)).resolveTeamSlug(slug),
+      syncOrgDatabaseTeamRoles: (orgId, databaseId, teamId, roles) =>
+        this.env.ORG_DO.getByName(doNames.org(orgId)).syncDatabaseTeamRoles(databaseId, teamId, roles),
+      syncOrgDatabaseUserGrant: (orgId, databaseId, userId, granted) =>
+        this.env.ORG_DO.getByName(doNames.org(orgId)).syncDatabaseUserGrant(databaseId, userId, granted),
+      emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
     });
     this.checkpoints = new DatabaseCheckpointsStore({
       sql: ctx.storage.sql,
@@ -590,10 +601,8 @@ export class DatabaseDO extends FlamingoDurableObject {
       assertOrg: (auth) => this.assertOrg(auth),
       hydrateAuth: (auth) => this.hydrateAuth(auth),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
-      invalidateRulesCache: () => {
-        this.cachedRules = null;
-      },
-      retireDeveloperRoleSync: () => this.retireDeveloperRoleSync(),
+      invalidateRulesCache: () => this.rulesStore.invalidateCache(),
+      retireDeveloperRoleSync: () => this.rulesStore.retireDeveloperRoleSync(),
       startIndexRebuildSync: () => this.startIndexRebuildSync(),
       scheduleRoleSync: (runAt) => this.scheduleTaskSync("role_sync", runAt),
       clearConnectionGrants: (dbMeta) =>
@@ -614,13 +623,13 @@ export class DatabaseDO extends FlamingoDurableObject {
       audit: this.audit,
       getMetaOrThrow: () => this.getMetaOrThrow(),
       assertOrg: (auth) => this.assertOrg(auth),
-      assertOwner: (auth, action) => this.assertOwner(auth, action),
+      assertOwner: (auth, action) => this.rulesStore.assertOwner(auth, action),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
-      loadRulesBundleSync: () => JSON.parse(serializeRulesBundle(this.loadRulesSync().bundle)) as DatabaseRulesBundle,
-      listInstalledExtensionsSync: () => this.listInstalledExtensionsInternal(),
-      installRulesBundle: (auth, bundle) => this.installRules(auth, this.prepareRulesOrThrow(bundle)),
-      rulesApply: (auth, bundle) => this.rulesApply(auth, bundle),
-      installExtension: (auth, record) => this.installExtension(auth, record),
+      loadRulesBundleSync: () => this.rulesStore.loadRulesBundleSync(),
+      listInstalledExtensionsSync: () => this.rulesStore.listInstalledExtensionsInternal(),
+      installRulesBundle: (auth, bundle) => this.rulesStore.installRulesBundle(auth, bundle),
+      rulesApply: (auth, bundle) => this.rulesStore.rulesApply(auth, bundle),
+      installExtension: (auth, record) => this.rulesStore.installExtension(auth, record),
       openCopySource: (orgId, databaseId) => {
         const source = this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId));
         return { exportCopyPage: (cursor) => source.exportCopyPage(cursor) };
@@ -651,24 +660,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           v TEXT NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS _db_roles (
-          principal_id TEXT PRIMARY KEY,
-          roles_json TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS _db_extensions (
-          extension_id TEXT PRIMARY KEY,
-          record_json TEXT NOT NULL,
-          installed_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS _rules (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          bundle_json TEXT NOT NULL,
-          version INTEGER NOT NULL DEFAULT 1,
-          updated_at TEXT NOT NULL
-        );
+        ${RULES_AND_ROLES_TABLES_SQL}
 
         ${INDEX_TABLES_SQL}
 
@@ -712,7 +704,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.ctx.storage.sql.exec(UPLOAD_TABLES_SQL);
       // The org this database belongs to was first stored as `tenant_id`.
       this.ctx.storage.sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
-      this.retireDeveloperRoleSync();
+      this.rulesStore.retireDeveloperRoleSync();
       // Existing databases backfill direct grants on first activation, off the request path.
       if (this.getMetaValue("org_id") && !this.getMetaValue("role_catalog")) {
         this.ctx.storage.transactionSync(() => {
@@ -735,23 +727,6 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   /* ----------------------------- Metadata & Initialization ----------------------------- */
-
-  /**
-   * `owner` is the one database role that manages a database. Earlier versions also had
-   * `developer`, which granted exactly the same and came with it: whoever holds it holds `owner`
-   * instead. Runs at schema setup, and after a checkpoint restore brings older rows back.
-   */
-  private retireDeveloperRoleSync(): void {
-    this.ctx.storage.sql.exec(`
-      UPDATE _db_roles SET roles_json = (
-        SELECT json_group_array(role) FROM (
-          SELECT DISTINCT CASE value WHEN 'developer' THEN 'owner' ELSE value END AS role
-          FROM json_each(_db_roles.roles_json)
-        )
-      )
-      WHERE EXISTS (SELECT 1 FROM json_each(_db_roles.roles_json) WHERE value = 'developer')
-    `);
-  }
 
   private getMetaValue(key: string): string | null {
     const row = this.ctx.storage.sql
@@ -808,7 +783,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
     this.assertNotImportingSync(auth);
     if (auth.isGuest || auth.member?.isGuest) {
-      assertGuestGrant(auth.member, this.rolesForAuth(auth), meta.databaseId);
+      assertGuestGrant(auth.member, this.rulesStore.rolesForAuth(auth), meta.databaseId);
     }
     return meta;
   }
@@ -850,7 +825,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const simulated = { ...auth, dbRoles: [...auth.roleSimulation.roles] };
       return { ...simulated, session: this.sessions.currentSessionSync(simulated) };
     }
-    const withRoles = { ...auth, dbRoles: this.rolesForAuth(auth) };
+    const withRoles = { ...auth, dbRoles: this.rulesStore.rolesForAuth(auth) };
     return { ...withRoles, session: this.sessions.currentSessionSync(withRoles) };
   }
 
@@ -890,24 +865,11 @@ export class DatabaseDO extends FlamingoDurableObject {
       if (input.importToken) this.setMetaValue("import_token", input.importToken);
       for (const [key, value] of identityKeys) this.setMetaValue(key, value);
 
-      if (input.ownerId) {
-        this.ctx.storage.sql.exec(
-          "INSERT OR REPLACE INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)",
-          input.ownerId,
-          JSON.stringify(["owner"]),
-          now,
-        );
-      }
+      this.rulesStore.initializeSync(input.ownerId, now);
 
       if (input.actorAgent) {
         this.sessions.upsertAgentSync(input.actorAgent, now);
       }
-
-      this.ctx.storage.sql.exec(
-        "INSERT OR IGNORE INTO _rules (id, bundle_json, version, updated_at) VALUES (1, ?, 1, ?)",
-        serializeRulesBundle(defaultRulesBundle()),
-        now,
-      );
 
       this.audit.recordSync({
         action: "database.create",
@@ -959,14 +921,13 @@ export class DatabaseDO extends FlamingoDurableObject {
       DELETE FROM _change_log;
       DELETE FROM _idempotency;
       DELETE FROM _usage_outbox;
-      DELETE FROM _db_roles;
-      DELETE FROM _rules;
       DELETE FROM _secrets;
       DELETE FROM _api_connections;
       DELETE FROM _secret_requests;
       DELETE FROM _audit_log;
       DELETE FROM _meta;
     `);
+    this.rulesStore.purgeSync();
     this.sessions.purgeSync();
     this.checkpoints.purgeSync();
     this.liveQuery.purgeSync();
@@ -976,7 +937,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
     // Its scheduled tasks have nothing left to work on (and would fail: the database's metadata is gone).
     await this.tasks.clear();
-    this.cachedRules = null;
     return { purged: true, returnedOps, quotaResetsAt };
   }
 
@@ -992,161 +952,28 @@ export class DatabaseDO extends FlamingoDurableObject {
     auth: AuthContext,
     record: InstalledExtensionRecord,
   ): Promise<InstalledExtensionRecord> {
-    this.assertOrg(auth);
-    this.assertOwner(auth, "install database extensions");
-    const normalized: InstalledExtensionRecord = { ...record, scope: "database" };
-    if (normalized.rules) {
-      compileExtensionRules(normalized.id, normalized.rules);
-    }
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO _db_extensions (extension_id, record_json, installed_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(extension_id) DO UPDATE SET
-           record_json = excluded.record_json,
-           installed_at = excluded.installed_at`,
-        normalized.id,
-        JSON.stringify(normalized),
-        normalized.installedAt,
-      );
-      this.audit.recordSync({
-        action: "extension.install",
-        resourceType: "extension",
-        resourceId: normalized.id,
-        resourceName: normalized.manifest.name,
-        actor: this.actorFromAuth(auth),
-        details: { version: normalized.version, sha256: normalized.sha256, scope: "database" },
-        nowIso: normalized.installedAt,
-      });
-    });
-    this.cachedExtensionRules.delete(normalized.id);
-    const meta = this.getMetaSync();
-    if (meta) {
-      await this.emitActivity(meta, this.hydrateAuth(auth), {
-        kind: "extension.install",
-        title: `Installed extension "${normalized.manifest.name}"`,
-        details: { extensionId: normalized.id, version: normalized.version },
-        nowIso: normalized.installedAt,
-      });
-    }
-    return normalized;
+    return this.rulesStore.installExtension(auth, record);
   }
 
   async removeExtension(
     auth: AuthContext,
     extensionId: string,
   ): Promise<{ removed: boolean; extensionId: string }> {
-    this.assertOrg(auth);
-    this.assertOwner(auth, "remove database extensions");
-    const existing = this.ctx.storage.sql
-      .exec<{ extension_id: string }>(
-        "SELECT extension_id FROM _db_extensions WHERE extension_id = ?",
-        extensionId,
-      )
-      .toArray();
-    if (existing.length === 0) return { removed: false, extensionId };
-    const now = new Date().toISOString();
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec("DELETE FROM _db_extensions WHERE extension_id = ?", extensionId);
-      this.audit.recordSync({
-        action: "extension.remove",
-        resourceType: "extension",
-        resourceId: extensionId,
-        resourceName: extensionId,
-        actor: this.actorFromAuth(auth),
-        details: { scope: "database" },
-        nowIso: now,
-      });
-    });
-    this.cachedExtensionRules.delete(extensionId);
-    const meta = this.getMetaSync();
-    if (meta) {
-      await this.emitActivity(meta, this.hydrateAuth(auth), {
-        kind: "extension.remove",
-        title: `Removed extension "${extensionId}"`,
-        details: { extensionId },
-        nowIso: now,
-      });
-    }
-    return { removed: true, extensionId };
+    return this.rulesStore.removeExtension(auth, extensionId);
   }
 
   listInstalledExtensionsInternal(): InstalledExtensionRecord[] {
-    return this.ctx.storage.sql
-      .exec<{ record_json: string }>(
-        "SELECT record_json FROM _db_extensions ORDER BY installed_at ASC",
-      )
-      .toArray()
-      .map((row) => JSON.parse(row.record_json) as InstalledExtensionRecord);
+    return this.rulesStore.listInstalledExtensionsInternal();
   }
 
   async listExtensions(
     auth: AuthContext,
   ): Promise<{ extensions: InstalledExtensionRecord[]; agents: DatabaseAgentInfo[] }> {
-    this.assertOrg(auth);
-    return {
-      extensions: this.listInstalledExtensionsInternal(),
-      agents: this.sessions.listAgentsSync(),
-    };
+    return this.rulesStore.listExtensions(auth);
   }
 
   async listActors(auth: AuthContext): Promise<DatabaseAgentInfo[]> {
     return this.sessions.listActors(auth);
-  }
-
-  private async ensureExtensionLoaded(meta: Pick<DbMeta, "orgId">, path: string): Promise<void> {
-    const extId = extensionIdFromPath(path);
-    if (!extId) return;
-    const local = this.ctx.storage.sql
-      .exec<{ extension_id: string }>(
-        "SELECT extension_id FROM _db_extensions WHERE extension_id = ?",
-        extId,
-      )
-      .toArray();
-    if (local.length > 0) return;
-    const now = Date.now();
-    if (!this.orgExtensionsCache || now - this.orgExtensionsCache.loadedAt > 5_000) {
-      const records = await listOrgExtensions(this.env, meta.orgId);
-      this.orgExtensionsCache = { loadedAt: now, records };
-    }
-  }
-
-  private getInstalledExtensionSync(extensionId: string): InstalledExtensionRecord | null {
-    const orgMatch = this.orgExtensionsCache?.records.find((e) => e.id === extensionId);
-    if (orgMatch) return orgMatch;
-    const row = this.ctx.storage.sql
-      .exec<{ record_json: string }>(
-        "SELECT record_json FROM _db_extensions WHERE extension_id = ?",
-        extensionId,
-      )
-      .toArray()[0];
-    return row ? (JSON.parse(row.record_json) as InstalledExtensionRecord) : null;
-  }
-
-  private rulesForPath(path: string): DatabaseRules {
-    const extId = extensionIdFromPath(path);
-    if (!extId) return this.rules();
-    const ext = this.getInstalledExtensionSync(extId);
-    if (!ext) {
-      // Uninstalled extension namespace: deny all access.
-      const empty = compileExtensionRules(extId, "").compiled;
-      return new DatabaseRules(empty, { get: (p) => this.getRecordSync(p) }, { bypassOwners: false });
-    }
-    if (!ext.rules) {
-      // Installed extension without custom rules.flg: fall back to DB rules.
-      return this.rules();
-    }
-    const cached = this.cachedExtensionRules.get(extId);
-    if (cached && cached.sha256 === ext.sha256) {
-      return new DatabaseRules(
-        cached.compiled,
-        { get: (p) => this.getRecordSync(p) },
-        { bypassOwners: false },
-      );
-    }
-    const compiled = compileExtensionRules(extId, ext.rules).compiled;
-    this.cachedExtensionRules.set(extId, { sha256: ext.sha256, compiled });
-    return new DatabaseRules(compiled, { get: (p) => this.getRecordSync(p) }, { bypassOwners: false });
   }
 
   async getSiteContext(auth: AuthContext): Promise<{
@@ -1294,44 +1121,13 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- Database-Scoped Roles ----------------------------- */
 
-  private rolesForAuth(auth: AuthContext): string[] {
-    const teams = auth.teams ?? auth.member?.teams;
-    return auth.uid ? this.getPrincipalRolesSync(auth.uid, teams?.map((team) => team.id)) : [];
-  }
-
-  private getPrincipalRolesSync(principalId: string, teamIds: string[] = []): string[] {
-    const sql = this.ctx.storage.sql;
-    if (!teamIds.length) {
-      const row = sql.exec<{ roles_json: string }>(
-        "SELECT roles_json FROM _db_roles WHERE principal_id = ?", principalId,
-      ).toArray()[0];
-      return row ? JSON.parse(row.roles_json) as string[] : [];
-    }
-    // One bound JSON array also works for callers in more teams than SQLite's parameter limit.
-    const rows = sql.exec<{ roles_json: string }>(
-      `SELECT r.roles_json FROM json_each(?) AS ids JOIN _db_roles r ON r.principal_id = ids.value
-       ORDER BY ids.key`, JSON.stringify([principalId, ...teamIds]),
-    ).toArray();
-    return [...new Set(rows.flatMap((row) => JSON.parse(row.roles_json) as string[]))];
-  }
-
   async getPrincipalRoles(principalId: string, teamIds?: string[]): Promise<string[]> {
-    return this.getPrincipalRolesSync(principalId, teamIds);
+    return this.rulesStore.getPrincipalRoles(principalId, teamIds);
   }
 
   /** Only OrgDO calls this, from its durable deletion outbox. Team IDs are never reused. */
   async revokeDeletedTeam(teamId: string): Promise<void> {
-    if (!teamId.startsWith("tm_")) throw new FlamingoError("INVALID_QUERY", "Expected a team ID.");
-    this.ctx.storage.sql.exec("DELETE FROM _db_roles WHERE principal_id = ?", teamId);
-  }
-
-  private async syncRoleCatalog() {
-    const meta = this.getMetaOrThrow();
-    const deleted = await this.env.ORG_DO.getByName(doNames.org(meta.orgId))
-      .replaceDatabaseGrants(meta.databaseId, this.listRolesSync());
-    if (deleted.length) {
-      this.ctx.storage.sql.exec("DELETE FROM _db_roles WHERE principal_id IN (SELECT value FROM json_each(?))", JSON.stringify(deleted));
-    }
+    return this.rulesStore.revokeDeletedTeam(teamId);
   }
 
   async setPrincipalRoles(
@@ -1339,92 +1135,13 @@ export class DatabaseDO extends FlamingoDurableObject {
     principalId: string,
     roles: string[],
   ): Promise<{ principalId: string; roles: string[] }> {
-    const meta = this.assertOrg(auth);
-    const org = this.env.ORG_DO.getByName(doNames.org(meta.orgId));
-    if (principalId.startsWith("team:")) {
-      this.assertOwner(auth, "assign database roles");
-      principalId = await org.resolveTeamSlug(principalId.slice(5));
-    }
-    const hydrated = this.assertOwner(auth, "assign database roles");
-    const isTeam = principalId.startsWith("tm_");
-    const cleanRoles = [...new Set(roles.map((r) => r.trim()).filter(Boolean))];
-    if (cleanRoles.includes("developer")) {
-      throw new FlamingoError("INVALID_QUERY", "There is no 'developer' role: owners manage a database.", {
-        details: { principalId, roles: cleanRoles },
-        hint: "Grant 'owner' to let them manage this database, or a role of your own (such as 'editor') that your Security Rules check.",
-      });
-    }
-    const now = new Date().toISOString();
-    this.ctx.storage.transactionSync(() => {
-      if (!cleanRoles.includes("owner") && this.getPrincipalRolesSync(principalId).includes("owner") &&
-          hydrated.principalType !== "service" && !hydrated.member?.roles.includes("admin") &&
-          !this.listRolesSync().some((entry) => entry.principalId !== principalId && entry.roles.includes("owner"))) {
-        throw new FlamingoError("FORBIDDEN_SCOPE", "Grant another principal the owner role before removing the last owner.");
-      }
-      this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO _db_roles (principal_id, roles_json, updated_at) VALUES (?, ?, ?)",
-        principalId,
-        JSON.stringify(cleanRoles),
-        now,
-      );
-      this.audit.recordSync({
-        action: "role.set",
-        resourceType: "role",
-        resourceId: principalId,
-        resourceName: principalId,
-        actor: this.actorFromAuth(hydrated),
-        details: { principalId, roles: cleanRoles },
-        nowIso: now,
-      });
-    });
-    try {
-      if (isTeam) {
-        await org.syncDatabaseTeamRoles(meta.databaseId, principalId, cleanRoles);
-      } else if (principalId.startsWith("usr_")) {
-        await org.syncDatabaseUserGrant(meta.databaseId, principalId, cleanRoles.length > 0);
-      }
-    } catch (error) {
-      const failure = toFlamingoError(error);
-      if (isTeam && failure.code === "NOT_FOUND") {
-        await this.revokeDeletedTeam(principalId);
-        throw failure;
-      }
-      // The local grant and its audit entry already committed. Repair discovery from current grants.
-      this.scheduleTaskSync("role_sync", Date.now() + 15_000);
-    }
-    await this.emitActivity(meta, hydrated, {
-      kind: "role.set",
-      title: cleanRoles.length > 0 ? `Granted ${cleanRoles.join(", ")} role` : "Removed database roles",
-      body: `Principal: ${principalId}`,
-      href: `/databases/${encodeURIComponent(meta.databaseId)}/internals`,
-      details: { principalId, roles: cleanRoles },
-      forceUnreadForUserIds: isTeam ? [] : [principalId],
-      nowIso: now,
-    });
-    return { principalId, roles: cleanRoles };
+    return this.rulesStore.setPrincipalRoles(auth, principalId, roles);
   }
 
   async listPrincipalRoles(
     auth: AuthContext,
   ): Promise<Array<{ principalId: string; roles: string[] }>> {
-    this.assertOrg(auth);
-    const hydrated = this.hydrateAuth(auth);
-    if (!isDatabaseOwner(hydrated)) {
-      throw new FlamingoError(
-        "FORBIDDEN_SCOPE",
-        "Only a database owner can list database roles.",
-      );
-    }
-    return this.listRolesSync();
-  }
-
-  private listRolesSync() {
-    return this.ctx.storage.sql
-      .exec<{ principal_id: string; roles_json: string }>(
-        "SELECT principal_id, roles_json FROM _db_roles ORDER BY principal_id ASC",
-      )
-      .toArray()
-      .map((r) => ({ principalId: r.principal_id, roles: JSON.parse(r.roles_json) as string[] }));
+    return this.rulesStore.listPrincipalRoles(auth);
   }
 
   /* ----------------------------- Quota Leasing & Metering ----------------------------- */
@@ -1543,74 +1260,19 @@ export class DatabaseDO extends FlamingoDurableObject {
     return { flushed: rows.length };
   }
 
-  /* ----------------------------- Rules & Security Audit ----------------------------- */
-
-  private loadRulesSync(): { version: number; bundle: PreparedRulesBundle } {
-    if (this.cachedRules) return this.cachedRules;
-    const row = this.ctx.storage.sql
-      .exec<{ bundle_json: string; version: number }>(
-        "SELECT bundle_json, version FROM _rules WHERE id = 1",
-      )
-      .toArray()[0];
-    if (!row) return { version: 1, bundle: defaultRulesBundle() };
-    const prepared = prepareRulesBundle(JSON.parse(row.bundle_json));
-    if (!prepared.ok) {
-      throw new FlamingoError("INTERNAL_ERROR", "Stored database rules failed to compile.", {
-        details: { diagnostics: prepared.diagnostics },
-      });
-    }
-    this.cachedRules = { version: row.version, bundle: prepared.bundle };
-    return this.cachedRules;
-  }
-
-  /** The active rules bound to this database's documents (for `get()` / `exists()`). */
-  private rules(): DatabaseRules {
-    const { bundle } = this.loadRulesSync();
-    return new DatabaseRules(bundle.compiled, {
-      get: (docPath) => this.getRecordSync(docPath),
-    });
-  }
-
-  private activeRulesBundle(): ActiveRulesBundle {
-    const { version, bundle } = this.loadRulesSync();
-    return {
-      version,
-      rules: bundle.source,
-      ast: bundle.compiled.ast,
-      indexes: bundle.indexes,
-      indexedFields: bundle.indexedFields,
-      fullTextFields: bundle.fullTextFields,
-      vectorFields: bundle.vectorFields,
-    };
-  }
-
-  /** Only owners remove outside APIs and bindings (other built-in documents follow Security Rules). */
-  private assertReservedDeleteAllowed(hydrated: AuthContext, collectionPath: string): void {
-    const what = OWNER_MANAGED_COLLECTIONS.get(collectionPath);
-    if (what) this.assertOwner(hydrated, `remove ${what} (${collectionPath})`);
-  }
-
-  private assertOwner(auth: AuthContext, action: string): AuthContext {
-    const hydrated = this.hydrateAuth(auth);
-    if (!isDatabaseOwner(hydrated)) {
-      throw new FlamingoError("FORBIDDEN_SCOPE", `Only a database owner can ${action}.`);
-    }
-    return hydrated;
-  }
-
   /* ----------------------------- Logs ----------------------------- */
 
   /** This database's log, newest first (owners only: it shows every caller's failures). */
   async queryLogs(auth: AuthContext, input: LogsQueryInput): Promise<LogsQueryResponse> {
     this.assertOrg(auth);
-    this.assertOwner(auth, "read this database's logs");
+    this.rulesStore.assertOwner(auth, "read this database's logs");
     return this.logs.query(input);
   }
 
   /** Follow this database's log: entries after `afterSeq`, waiting up to `timeoutMs` for one. */
   async watchLogs(auth: AuthContext, input: LogsWatchInput): Promise<LogsWatchResponse> {
     this.assertOrg(auth);
-    this.assertOwner(auth, "read this database's logs");
+    this.rulesStore.assertOwner(auth, "read this database's logs");
     return this.logs.watch(input);
   }
 
@@ -1766,7 +1428,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       ),
     );
     // Rules and their compiled form may have changed underneath the cache.
-    this.cachedRules = null;
+    this.rulesStore.invalidateCache();
     return { results };
   }
 
@@ -1852,146 +1514,18 @@ export class DatabaseDO extends FlamingoDurableObject {
     };
   }
 
+  /* ----------------------------- Rules & Security Audit ----------------------------- */
+
   async rulesGet(auth: AuthContext): Promise<ActiveRulesBundle> {
-    this.assertOrg(auth);
-    return this.activeRulesBundle();
+    return this.rulesStore.rulesGet(auth);
   }
 
   async rulesPlan(auth: AuthContext, bundle: unknown): Promise<RulesPlanResult> {
-    this.assertOrg(auth);
-    const prepared = prepareRulesBundle(bundle);
-    if (!prepared.ok) {
-      return { valid: false, diagnostics: prepared.diagnostics, indexCount: 0, indexedFieldCount: 0 };
-    }
-    return {
-      valid: true,
-      diagnostics: [],
-      indexCount: prepared.bundle.indexes.length,
-      indexedFieldCount: prepared.bundle.indexedFields.length,
-    };
+    return this.rulesStore.rulesPlan(auth, bundle);
   }
 
   async rulesApply(auth: AuthContext, bundle: unknown, opts?: { idempotencyKey?: string }): Promise<RulesApplyResult> {
-    this.assertOrg(auth);
-    this.assertOwner(auth, "modify database rules");
-    return this.installRules(auth, this.prepareRulesOrThrow(bundle), opts);
-  }
-
-  private prepareRulesOrThrow(bundle: unknown): PreparedRulesBundle {
-    const prepared = prepareRulesBundle(bundle);
-    if (!prepared.ok) {
-      throw new FlamingoError(
-        "INVALID_RULES",
-        `Rules failed to compile: ${prepared.diagnostics.map(formatDiagnostic).join("; ")}`,
-        { details: { diagnostics: prepared.diagnostics } },
-      );
-    }
-    return prepared.bundle;
-  }
-
-  /**
-   * Make `prepared` the active rules, then start re-indexing for its field settings. The caller
-   * has checked that `auth` is an owner of this database.
-   */
-  private async installRules(
-    auth: AuthContext,
-    prepared: PreparedRulesBundle,
-    opts?: { idempotencyKey?: string },
-  ): Promise<RulesApplyResult> {
-    const serialized = serializeRulesBundle(prepared);
-    const reqHash = opts?.idempotencyKey ? await sha256Hex(serialized) : null;
-    const now = new Date().toISOString();
-
-    const hydrated = this.hydrateAuth(auth);
-    let result: { version: number };
-    try {
-      result = this.applyRulesBundleSync(
-        hydrated,
-        prepared,
-        serialized,
-        now,
-        opts?.idempotencyKey ?? null,
-        reqHash,
-        this.actorFromAuth(hydrated),
-      );
-    } catch (err) {
-      // The transaction rolled back; the in-memory rules must not outlive it.
-      this.cachedRules = null;
-      throw err;
-    }
-    // The new rules are in force; rebuilding indexes for new field settings is separate work, so
-    // it can never hold a rules change back. Until it completes, queries scan instead.
-    this.startIndexRebuildSync();
-    const meta = this.getMetaSync();
-    if (meta) {
-      await this.emitActivity(meta, hydrated, {
-        kind: "rules.apply",
-        title: `Applied Security Rules v${result.version}`,
-        href: `/databases/${encodeURIComponent(meta.databaseId)}/rules`,
-        details: { version: result.version },
-        nowIso: now,
-      });
-    }
-    return result;
-  }
-
-  private applyRulesBundleSync(
-    auth: AuthContext,
-    next: PreparedRulesBundle,
-    serialized: string,
-    now: string,
-    idempotencyKey: string | null,
-    reqHash: string | null,
-    actor?: AuditActor | null,
-  ): { version: number } {
-    return this.ctx.storage.transactionSync(() => {
-      if (idempotencyKey && reqHash) {
-        const hit = this.checkIdempotencySync<{ version: number }>(auth, idempotencyKey, reqHash);
-        if (hit) return hit;
-      }
-      const cur = this.loadRulesSync();
-      const nextVersion = cur.version + 1;
-      this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO _rules (id, bundle_json, version, updated_at) VALUES (1, ?, ?, ?)",
-        serialized,
-        nextVersion,
-        now,
-      );
-      this.setMetaValue("rules_version", String(nextVersion));
-      this.cachedRules = { version: nextVersion, bundle: next };
-
-      // New field settings change what may be indexed: no entry made under the old ones may
-      // outlive this transaction (see IndexRebuild), and queries do not use the index until it is
-      // rebuilt under the new ones.
-      if (indexSignature(cur.bundle) !== indexSignature(next)) {
-        this.indexRebuild.resetSync();
-      }
-
-      if (actor) {
-        const dbMeta = this.getMetaSync();
-        this.audit.recordSync({
-          action: "rules.apply",
-          resourceType: "rules",
-          resourceId: dbMeta?.databaseId ?? "rules",
-          resourceName: dbMeta?.name ?? null,
-          actor,
-          details: {
-            version: nextVersion,
-            indexesCount: next.indexes.length,
-            indexedFieldsCount: next.indexedFields.length,
-            fullTextFieldsCount: next.fullTextFields.length,
-            vectorFieldsCount: next.vectorFields.length,
-          },
-          nowIso: now,
-        });
-      }
-
-      const result = { version: nextVersion };
-      if (idempotencyKey && reqHash) {
-        this.saveIdempotencySync(auth, idempotencyKey, reqHash, result);
-      }
-      return result;
-    });
+    return this.rulesStore.rulesApply(auth, bundle, opts);
   }
 
   /**
@@ -1999,104 +1533,11 @@ export class DatabaseDO extends FlamingoDurableObject {
    * synthetic caller and document, returning the decision and the evaluated `allow` trace.
    */
   async rulesTest(auth: AuthContext, rawInput: RulesTestInput): Promise<RulesTestResult> {
-    const meta = this.assertOrg(auth);
-    // Simulations read real documents through get()/exists() for any caller identity, with any
-    // draft rules: only those who can already read everything may run them.
-    this.assertOwner(auth, "simulate Security Rules");
-    const parsed = RulesTestInputSchema.safeParse(rawInput);
-    if (!parsed.success) {
-      throw new FlamingoError(
-        "INVALID_QUERY",
-        `Invalid rules_test input: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
-      );
-    }
-    const input = parsed.data;
-    const docPath = parseDocumentPath(input.path).documentPath;
-
-    let compiled = this.loadRulesSync().bundle.compiled;
-    if (input.rules !== undefined) {
-      const draft = prepareRulesBundle({ rules: input.rules });
-      if (!draft.ok) return { allowed: false, bypass: null, evaluations: [], diagnostics: draft.diagnostics };
-      compiled = draft.bundle.compiled;
-    }
-    const rules = new DatabaseRules(compiled, { get: (p) => this.getRecordSync(p) });
-
-    const simulatedActorAgent: ActorAgentContext | null = (() => {
-      const raw = input.auth?.actorAgent;
-      if (!raw) return null;
-      if (typeof raw === "string") {
-        const name = raw.trim();
-        const handle = slugifyMentionHandle(name);
-        return { id: `mcp_${handle}`, name, handle, kind: "coding" };
-      }
-      const name = raw.name.trim();
-      const handle = slugifyMentionHandle(raw.handle ?? name);
-      return { id: raw.id ?? `mcp_${handle}`, name, handle, kind: raw.kind ?? "coding" };
-    })();
-
-    const leads = new Set(input.auth?.teamLeads);
-    const slugs = new Set([...(input.auth?.teams ?? []), ...leads]);
-    const simulated: AuthContext =
-      input.auth === undefined
-        ? this.hydrateAuth(auth)
-        : {
-            orgId: meta.orgId,
-            principalType: input.auth.principalType,
-            uid: input.auth.uid,
-            issuer: null,
-            member: { id: `mem_${meta.orgId}:${input.auth.uid}`, roles: input.auth.roles, dbGrants: ["*"] },
-            dbRoles: input.auth.dbRoles ?? [],
-            teams: [...slugs].map((slug) => ({
-              id: `simulated:${slug}`, slug, role: leads.has(slug) ? "lead" : "member",
-            })),
-            isGuest: input.auth.isGuest ?? false,
-            agent:
-              input.auth.principalType === "agent"
-                ? {
-                    id: input.auth.uid,
-                    kind: simulatedActorAgent?.kind ?? "runtime",
-                    scopes: [],
-                    ...(simulatedActorAgent
-                      ? { name: simulatedActorAgent.name, handle: simulatedActorAgent.handle }
-                      : {}),
-                  }
-                : null,
-            actorAgent: simulatedActorAgent,
-            session: input.auth.session,
-            claims:
-              input.auth.displayName && input.auth.claims.name === undefined
-                ? { name: input.auth.displayName, ...input.auth.claims }
-                : input.auth.claims,
-            scopes: [],
-          };
-    const now = new Date();
-    const resource = input.resource
-      ? {
-          id: parseDocumentPath(docPath).id,
-          path: docPath,
-          data: input.resource.data,
-          ownerId: input.resource.ownerId ?? null,
-          sessionId: input.resource.sessionId ?? null,
-          version: 1,
-          createdAt: now.toISOString(),
-          updatedAt: now.toISOString(),
-        }
-      : null;
-    const result = rules.authorize({
-      method: input.method,
-      path: docPath,
-      auth: simulated,
-      resource,
-      requestData: input.requestData ?? null,
-      time: now,
-      trace: true,
-    });
-    return { ...result, diagnostics: [] };
+    return this.rulesStore.rulesTest(auth, rawInput);
   }
 
   async securityAudit(auth: AuthContext): Promise<SecurityAuditReport> {
-    this.assertOrg(auth);
-    return runSecurityAudit(this.loadRulesSync().bundle.source);
+    return this.rulesStore.securityAudit(auth);
   }
 
   async inspectOverview(auth: AuthContext): Promise<DatabaseInspectorOverview> {
@@ -2145,16 +1586,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       return base;
     }
 
-    const roles = this.ctx.storage.sql
-      .exec<{ principal_id: string; roles_json: string; updated_at: string }>(
-        "SELECT principal_id, roles_json, updated_at FROM _db_roles ORDER BY principal_id ASC",
-      )
-      .toArray()
-      .map((r) => ({
-        principalId: r.principal_id,
-        roles: JSON.parse(r.roles_json) as string[],
-        updatedAt: r.updated_at,
-      }));
+    const roles = this.rulesStore.listRolesWithUpdatedAtSync();
 
     const checkpoints = this.checkpoints.listRecentCheckpointsSync(25);
     const assets = this.assetsStore.listRecentAssetsSync(50);
@@ -2163,7 +1595,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
     return {
       ...base,
-      rules: this.activeRulesBundle(),
+      rules: this.rulesStore.activeRulesBundle(),
       roles,
       checkpoints,
       assets,
@@ -2554,36 +1986,6 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   /**
-   * Ensure a caller replaying an idempotent write still holds readback (or current write)
-   * authorization for the cached record envelope so revoked access cannot read back prior results.
-   */
-  private assertIdempotentRecordReplayAllowedSync(
-    rules: DatabaseRules,
-    auth: AuthContext,
-    hit: RecordEnvelope,
-    method: "create" | "update",
-    current: RecordEnvelope | null,
-  ): void {
-    const liveResource = current ?? hit;
-    if (rules.authorize({ method: "get", path: hit.path, auth, resource: liveResource }).allowed) {
-      return;
-    }
-    const writeAllowed =
-      method === "create"
-        ? rules.authorize({ method: "create", path: hit.path, auth, resource: null, requestData: hit.data }).allowed
-        : rules.authorize({
-            method: "update",
-            path: hit.path,
-            auth,
-            resource: liveResource,
-            requestData: hit.data,
-          }).allowed;
-    if (!writeAllowed) {
-      rules.assertAllowed({ method: "get", path: hit.path, auth, resource: liveResource });
-    }
-  }
-
-  /**
    * Per-write processing shared by creates and updates, done before the write transaction:
    * `flamingo:apis` and `flamingo:bindings` documents need an owner and a valid definition (a
    * binding's module must load and export a class with methods), and `$secret` plaintexts are
@@ -2599,7 +2001,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   ): Promise<PreparedDocumentWrite> {
     let rebindsApi = false;
     if (collectionPath === RESERVED_APIS_COLLECTION) {
-      this.assertOwner(hydrated, `install outside APIs (${RESERVED_APIS_COLLECTION})`);
+      this.rulesStore.assertOwner(hydrated, `install outside APIs (${RESERVED_APIS_COLLECTION})`);
       const api = parsePageApi(data);
       rebindsApi = existing !== null && apiBinding(parsePageApi(existing.data)) !== apiBinding(api);
       if (rebindsApi && collectSecretRefs(data).size > 0) {
@@ -2610,7 +2012,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       }
     }
     if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
-      this.assertOwner(hydrated, `install bindings (${RESERVED_BINDINGS_COLLECTION})`);
+      this.rulesStore.assertOwner(hydrated, `install bindings (${RESERVED_BINDINGS_COLLECTION})`);
       await this.assertBindingLoads(parseDocumentPath(docPath).id, data);
     }
     if (isReservedPath(collectionPath)) {
@@ -2696,14 +2098,14 @@ export class DatabaseDO extends FlamingoDurableObject {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const parsed = parseDocumentPath(rawPath);
-    await this.ensureExtensionLoaded(meta, parsed.documentPath);
+    await this.rulesStore.ensureExtensionLoaded(meta, parsed.documentPath);
     await this.ensureQuota(meta, 1);
 
     const rec = this.getRecordSync(parsed.documentPath);
     this.chargeUsageSync(hydrated, "op.read", 1);
     if (!rec) return null;
 
-    this.rulesForPath(parsed.documentPath).assertAllowed({
+    this.rulesStore.rulesForPath(parsed.documentPath).assertAllowed({
       method: "get",
       path: parsed.documentPath,
       auth: hydrated,
@@ -2732,7 +2134,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const col = parseCollectionPath(rawCollection);
     const id = opts?.id ?? createId("record");
     const parsedDoc = parseDocumentPath(`${col.collectionPath}/${id}`);
-    await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
+    await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
     await this.ensureQuota(meta, 1);
 
     const nowIso = new Date().toISOString();
@@ -2774,13 +2176,13 @@ export class DatabaseDO extends FlamingoDurableObject {
       ? await sha256Hex(JSON.stringify({ op: "create", col: col.collectionPath, id, rawData }))
       : null;
 
-    const rules = this.rulesForPath(parsedDoc.documentPath);
+    const rules = this.rulesStore.rulesForPath(parsedDoc.documentPath);
     const { record, seq, replayed } = this.ctx.storage.transactionSync(() => {
       if (opts?.idempotencyKey && reqHash) {
         const hit = this.checkIdempotencySync<RecordEnvelope>(hydrated, opts.idempotencyKey, reqHash);
         if (hit) {
           const current = this.getRecordSync(hit.path);
-          this.assertIdempotentRecordReplayAllowedSync(rules, hydrated, hit, "create", current);
+          this.rulesStore.assertIdempotentRecordReplayAllowedSync(rules, hydrated, hit, "create", current);
           return { record: hit, seq: 0, replayed: true };
         }
       }
@@ -2882,7 +2284,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const parsedDoc = parseDocumentPath(rawPath);
-    await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
+    await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
     await this.ensureQuota(meta, 1);
 
     const existingBefore = this.getRecordSync(parsedDoc.documentPath);
@@ -2940,13 +2342,13 @@ export class DatabaseDO extends FlamingoDurableObject {
         )
       : null;
 
-    const rules = this.rulesForPath(parsedDoc.documentPath);
+    const rules = this.rulesStore.rulesForPath(parsedDoc.documentPath);
     const { before, after, seq, replayed } = this.ctx.storage.transactionSync(() => {
       if (opts?.idempotencyKey && reqHash) {
         const hit = this.checkIdempotencySync<RecordEnvelope>(hydrated, opts.idempotencyKey, reqHash);
         if (hit) {
           const current = this.getRecordSync(parsedDoc.documentPath);
-          this.assertIdempotentRecordReplayAllowedSync(rules, hydrated, hit, "update", current);
+          this.rulesStore.assertIdempotentRecordReplayAllowedSync(rules, hydrated, hit, "update", current);
           return { before: null, after: hit, seq: 0, replayed: true };
         }
       }
@@ -3068,7 +2470,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const parsedDoc = parseDocumentPath(rawPath);
-    await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
+    await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
     await this.ensureQuota(meta, 1);
 
     const reqHash = opts?.idempotencyKey
@@ -3077,7 +2479,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         )
       : null;
 
-    const rules = this.rulesForPath(parsedDoc.documentPath);
+    const rules = this.rulesStore.rulesForPath(parsedDoc.documentPath);
     const liveChanges: LiveQueryChange[] = [];
 
     const result = this.ctx.storage.transactionSync(() => {
@@ -3103,7 +2505,7 @@ export class DatabaseDO extends FlamingoDurableObject {
 
         rules.assertAllowed({ method: "delete", path: docPath, auth: hydrated, resource: existing });
         const parsedTarget = parseDocumentPath(docPath);
-        this.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
+        this.rulesStore.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
 
         // Check incoming $ref policies ($onDelete restrict / cascade / nullify)
         const incoming = this.indexes.incomingDeleteActionsSync(docPath);
@@ -3182,7 +2584,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const query = { ...req, limit: validateQueryLimit(req.limit) };
-    await this.ensureExtensionLoaded(meta, req.collection);
+    await this.rulesStore.ensureExtensionLoaded(meta, req.collection);
     await this.ensureQuota(meta, 1);
     return this.finishQueryPage(hydrated, query, this.queryPageSync(hydrated, query));
   }
@@ -3217,7 +2619,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       ...(input.cursor ? { cursor: input.cursor } : {}),
       explain: input.explain ?? true,
     };
-    await this.ensureExtensionLoaded(meta, input.collection);
+    await this.rulesStore.ensureExtensionLoaded(meta, input.collection);
     await this.ensureQuota(meta, 1);
 
     const order = queryOrder(queryReq);
@@ -3326,7 +2728,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     const { candidates, scoreByPath, indexUsed, bytesScanned } = this.query.candidatesSync(scope, req);
     const matched = candidates.map((rec) => this.hydrateLiveParticipants(rec)).filter((rec) => matchesWhere(rec, req.where));
     const collectionPath = scope.kind === "collection" ? scope.collectionPath : null;
-    this.rulesForPath(req.collection).assertQueryAllowed({
+    this.rulesStore.rulesForPath(req.collection).assertQueryAllowed({
       auth: hydrated,
       scope: scope.kind === "collection" ? scope.collectionPath : scope.kind === "group" ? scope.collectionId : scope.prefix,
       collectionPath,
@@ -3377,10 +2779,10 @@ export class DatabaseDO extends FlamingoDurableObject {
             typeof (resItem as RecordEnvelope).path === "string"
           ) {
             const rec = resItem as RecordEnvelope;
-            await this.ensureExtensionLoaded(meta, rec.path);
+            await this.rulesStore.ensureExtensionLoaded(meta, rec.path);
             const current = this.getRecordSync(rec.path);
-            this.assertIdempotentRecordReplayAllowedSync(
-              this.rulesForPath(rec.path),
+            this.rulesStore.assertIdempotentRecordReplayAllowedSync(
+              this.rulesStore.rulesForPath(rec.path),
               hydrated,
               rec,
               opItem.op,
@@ -3448,7 +2850,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         if (col.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
         const id = opItem.id ?? createId("record");
         const parsedDoc = parseDocumentPath(`${col.collectionPath}/${id}`);
-        await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
+        await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
         if (readPreview(parsedDoc.documentPath)) {
           throw new FlamingoError(
             "VERSION_CONFLICT",
@@ -3515,7 +2917,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       } else if (opItem.op === "update") {
         const parsedDoc = parseDocumentPath(opItem.path);
         if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
-        await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
+        await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
         const existingBefore = readPreview(parsedDoc.documentPath);
         if (!existingBefore) {
           throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
@@ -3582,7 +2984,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       } else {
         const parsedDoc = parseDocumentPath(opItem.path);
         if (parsedDoc.collectionPath === RESERVED_PAGES_COLLECTION) touchedPages = true;
-        await this.ensureExtensionLoaded(meta, parsedDoc.documentPath);
+        await this.rulesStore.ensureExtensionLoaded(meta, parsedDoc.documentPath);
         const existingBefore = readPreview(parsedDoc.documentPath);
         if (!existingBefore) {
           throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
@@ -3619,8 +3021,8 @@ export class DatabaseDO extends FlamingoDurableObject {
             ) {
               const rec = resItem as RecordEnvelope;
               const current = this.getRecordSync(rec.path);
-              this.assertIdempotentRecordReplayAllowedSync(
-                this.rulesForPath(rec.path),
+              this.rulesStore.assertIdempotentRecordReplayAllowedSync(
+                this.rulesStore.rulesForPath(rec.path),
                 hydrated,
                 rec,
                 opItem.op,
@@ -3703,7 +3105,7 @@ export class DatabaseDO extends FlamingoDurableObject {
               details: { expectedVersion: item.ifVersion, actualVersion: current.version },
             });
           }
-          this.assertReservedDeleteAllowed(hydrated, item.parsedDoc.collectionPath);
+          this.rulesStore.assertReservedDeleteAllowed(hydrated, item.parsedDoc.collectionPath);
           batchAfter.set(item.path, null);
           stagedOps.push({ op: item, before: current, after: null });
         }
@@ -3712,7 +3114,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       // Authorize every operation with full visibility of both pre-batch (`get`/`exists`) and
       // final post-batch (`getAfter`/`existsAfter`) document states.
       for (const staged of stagedOps) {
-        const rules = this.rulesForPath(staged.op.path);
+        const rules = this.rulesStore.rulesForPath(staged.op.path);
         if (staged.op.op === "create") {
           rules.assertAllowed({
             method: "create",
@@ -3764,7 +3166,7 @@ export class DatabaseDO extends FlamingoDurableObject {
         }
         const parsedTarget = parseDocumentPath(docPath);
         if (!alreadyAuthorized) {
-          this.rulesForPath(docPath).assertAllowed({
+          this.rulesStore.rulesForPath(docPath).assertAllowed({
             method: "delete",
             path: docPath,
             auth: hydrated,
@@ -3773,7 +3175,7 @@ export class DatabaseDO extends FlamingoDurableObject {
             batchBefore,
             batchAfter,
           });
-          this.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
+          this.rulesStore.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
         }
 
         const incoming = this.indexes.incomingDeleteActionsSync(docPath);
@@ -4001,7 +3403,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   private listCodeBindingsSync(hydrated: AuthContext): StoredBinding[] {
-    const rules = this.rules();
+    const rules = this.rulesStore.rules();
     return this.storedBindingsSync()
       .filter(({ record }) => rules.authorize({ method: "invoke", path: record.path, auth: hydrated, resource: record }).allowed)
       .map(({ binding }) => binding);
@@ -4106,7 +3508,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- Outside APIs (`flamingo:apis`) ----------------------------- */
 
   private assertInvokeAllowedSync(hydrated: AuthContext, installed: InstalledApi): void {
-    this.rules().assertAllowed({ method: "invoke", path: installed.path, auth: hydrated, resource: installed.record });
+    this.rulesStore.rules().assertAllowed({ method: "invoke", path: installed.path, auth: hydrated, resource: installed.record });
   }
 
   /** Whose OAuth connection `hydrated` uses for an API, enforcing who may manage the shared one. */
@@ -4179,7 +3581,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   async listPageApis(auth: AuthContext): Promise<Array<Omit<PageApiStatus, "connectUrl">>> {
     this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
-    const rules = this.rules();
+    const rules = this.rulesStore.rules();
     const allowed = this.pageApis.listSync()
       .filter((a) => rules.authorize({ method: "invoke", path: a.path, auth: hydrated, resource: a.record }).allowed);
     const consumers = allowed
@@ -4424,7 +3826,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     input: { path: string; field: string; label?: string },
   ): Promise<SecretRequestInfo> {
     this.assertOrg(auth);
-    const hydrated = this.assertOwner(auth, "request secrets");
+    const hydrated = this.rulesStore.assertOwner(auth, "request secrets");
     const docPath = parseDocumentPath(input.path).documentPath;
     const record = this.getRecordSync(docPath);
     if (!record) {
@@ -4454,13 +3856,13 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async getSecretRequest(auth: AuthContext, id: string): Promise<SecretRequestInfo> {
     this.assertOrg(auth);
-    this.assertOwner(auth, "view secret requests");
+    this.rulesStore.assertOwner(auth, "view secret requests");
     return this.secretRequestSync(id);
   }
 
   async fulfillSecretRequest(auth: AuthContext, id: string, value: string): Promise<SecretRequestInfo> {
     this.assertOrg(auth);
-    this.assertOwner(auth, "set secrets");
+    this.rulesStore.assertOwner(auth, "set secrets");
     const request = this.secretRequestSync(id);
     if (request.fulfilledAt !== null) {
       throw new FlamingoError("INVALID_QUERY", "This secret request has already been used.");
@@ -4615,21 +4017,6 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.computeSiteSummarySync().siteRoute;
   }
 
-  private listStakeholderUserIdsSync(auth?: AuthContext): string[] {
-    const ids = new Set(auth?.session?.participants ?? []);
-    const roleRows = this.ctx.storage.sql
-      .exec<{ principal_id: string; role_count: number }>(
-        "SELECT principal_id, json_array_length(roles_json) AS role_count FROM _db_roles",
-      )
-      .toArray();
-    for (const row of roleRows) {
-      // An explicit revocation also overrides an old session participant list.
-      if (row.role_count > 0) ids.add(row.principal_id);
-      else ids.delete(row.principal_id);
-    }
-    return [...ids].filter((id) => !id.startsWith("tm_"));
-  }
-
   private async emitActivity(
     meta: Pick<DbMeta, "orgId" | "databaseId" | "name">,
     auth: AuthContext,
@@ -4670,7 +4057,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       href: input.href ?? `/databases/${encodeURIComponent(meta.databaseId)}`,
       actor,
       details: input.details,
-      recipientUserIds: this.listStakeholderUserIdsSync(auth),
+      recipientUserIds: this.rulesStore.listStakeholderUserIdsSync(auth),
       forceUnreadForUserIds: input.forceUnreadForUserIds,
       dedupeKey: input.dedupeKey ?? null,
       nowIso: input.nowIso,
@@ -4786,7 +4173,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     this.chargeUsageSync(hydrated, "op.read", 1);
     if (!matchedRec) return null;
 
-    const rules = this.rules();
+    const rules = this.rulesStore.rules();
     rules.assertAllowed({ method: "get", path: matchedRec.path, auth: hydrated, resource: matchedRec });
 
     const data = matchedRec.data;
@@ -5133,7 +4520,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- Scheduled tasks (the alarm) ----------------------------- */
 
   private static readonly TASK_KINDS: Record<TaskKind, { needsKeys: boolean; run(db: DatabaseDO, now: number): unknown }> = {
-    role_sync: { needsKeys: false, run: (db) => db.syncRoleCatalog() },
+    role_sync: { needsKeys: false, run: (db) => db.rulesStore.syncRoleCatalog() },
     usage_flush: { needsKeys: false, run: (db, now) => db.continueUsageFlush(now) },
     idempotency_gc: { needsKeys: false, run: (db, now) => db.collectIdempotencySync(now) },
     asset_gc: { needsKeys: false, run: (db, now) => db.runAssetGc(now) },
@@ -5235,22 +4622,6 @@ function decodeQueryCursor(cursor: string, order: QueryOrder): QueryKey {
   throw new FlamingoError("INVALID_QUERY", "Invalid cursor for this query order.", {
     hint: "Use nextCursor from the previous page of this query, or omit cursor to start over.",
   });
-}
-
-/** Ensure hosted page responses are never cached by shared/public caches. */
-/** Stored form of a rules bundle: canonical source text plus index settings. */
-function serializeRulesBundle(bundle: PreparedRulesBundle): string {
-  return JSON.stringify({
-    rules: bundle.source,
-    indexes: bundle.indexes,
-    indexedFields: bundle.indexedFields,
-    fullTextFields: bundle.fullTextFields,
-    vectorFields: bundle.vectorFields,
-  });
-}
-
-function formatDiagnostic(d: { message: string; line?: number; column?: number }): string {
-  return d.line ? `${d.message} (line ${d.line}, column ${d.column})` : d.message;
 }
 
 function resolveCallerDisplayName(auth: AuthContext): string | null {
