@@ -1,4 +1,4 @@
-import { sharedApi, accountOwner } from "./shared-api.ts";
+import { sharedApi, accountOwner, type SharedApiCallPlan } from "./shared-api.ts";
 import { reportDatabaseActivity } from "../activity.ts";
 import { denied, type Consumer } from "./connections.ts";
 import {
@@ -4597,6 +4597,63 @@ export class DatabaseDO extends FlamingoDurableObject {
     return this.finishQueryPage(hydrated, query, this.queryPageSync(hydrated, query));
   }
 
+  /**
+   * Perform a bounded free-text substring scan over a single collection inside the Durable Object
+   * in ONE RPC, respecting Security Rules (`allow list`), `MAX_QUERY_SCAN_DOCUMENTS`, and cursor
+   * pagination.
+   */
+  async searchRecords(
+    auth: AuthContext,
+    input: {
+      collection: string;
+      query: string;
+      limit?: number;
+      cursor?: string | null;
+      explain?: boolean;
+    },
+  ): Promise<QueryResponse> {
+    const meta = this.assertOrg(auth);
+    const hydrated = this.hydrateAuth(auth);
+    const limit = validateQueryLimit(input.limit, 50);
+    const needle = input.query.trim().toLowerCase();
+    if (!needle) {
+      throw new FlamingoError("INVALID_QUERY", "Search query must be non-empty.");
+    }
+    const queryReq: QueryRequest = {
+      collection: input.collection,
+      collectionGroup: false,
+      recursive: false,
+      limit,
+      ...(input.cursor ? { cursor: input.cursor } : {}),
+      explain: input.explain ?? true,
+    };
+    await this.ensureExtensionLoaded(meta, input.collection);
+    await this.ensureQuota(meta, 1);
+
+    const order = queryOrder(queryReq);
+    const boundary = queryReq.cursor == null ? null : decodeQueryCursor(queryReq.cursor, order);
+    const { matched, scoreByPath, rowsScanned, bytesScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(
+      hydrated,
+      queryReq,
+    );
+    const scored = matched.map((rec) => {
+      const score = scoreByPath.get(rec.path);
+      return score !== undefined ? { ...rec, score } : rec;
+    });
+    const ordered = orderedRecords(scored, order, boundary);
+    const filtered = ordered.filter(({ record }) => matchesFreeTextRecord(record, needle));
+    const pageSlice = filtered.slice(0, limit).map(({ record }) => record);
+    const nextCursor = filtered.length > limit ? encodeQueryCursor(filtered[limit - 1]!.key, order) : null;
+    return this.finishQueryPage(hydrated, queryReq, {
+      pageSlice,
+      nextCursor,
+      rulesChecked: matched.length,
+      rowsScanned,
+      bytesScanned,
+      indexUsed,
+    });
+  }
+
   /** Authorize a query and pick its page, synchronously (one consistent view of the database). */
   private queryPageSync(
     hydrated: AuthContext,
@@ -5530,19 +5587,19 @@ export class DatabaseDO extends FlamingoDurableObject {
   /** Authorize a request to an installed API and say how to send it (credentials included). */
   async planApiCall(
     auth: AuthContext,
-    input: { host: string; path: string; method: string; api?: string },
-  ): Promise<ApiCallPlan> {
+    input: { host: string; path: string; method: string; api?: string; forceRefresh?: boolean },
+  ): Promise<SharedApiCallPlan> {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     await this.ensureQuota(meta, 1);
     for (let attempt = 0; ; attempt++) {
       // Authorize against the installation as it is now (again after a lost refresh race).
       const installed = this.authorizeApiCallSync(hydrated, input);
-      if (attempt === 0) this.chargeUsageSync(hydrated, "api.call", 1);
+      if (attempt === 0 && !input.forceRefresh) this.chargeUsageSync(hydrated, "api.call", 1);
       if (installed.api.auth.type === "connection") {
         const consumer = this.consumer(installed);
         const connection = await sharedApi(this.env, hydrated, consumer);
-        const plan = await connection.plan();
+        const plan = await connection.plan(input.forceRefresh ? { forceRefresh: true } : undefined);
         const current = this.authorizeApiCallSync(this.hydrateAuth(auth), input);
         if (current.id !== consumer.alias || this.pageApis.generation(current.id) !== consumer.generation) denied();
         return plan;
@@ -8249,6 +8306,12 @@ function validLiveFilter(where?: QueryWhere): boolean {
     }
   }
   return true;
+}
+
+function matchesFreeTextRecord(record: RecordEnvelope, needleLower: string): boolean {
+  if (record.id.toLowerCase().includes(needleLower)) return true;
+  if (record.path.toLowerCase().includes(needleLower)) return true;
+  return JSON.stringify(record.data ?? {}).toLowerCase().includes(needleLower);
 }
 
 function encodeQueryCursor(key: QueryKey, order: QueryOrder): string {

@@ -21,6 +21,8 @@ import { workloadConnectionSubject } from "../workload-identity.ts";
 import type { Env } from "../env.ts";
 
 const CLIENT_TOKEN_REFRESH_MARGIN_MS = 60_000;
+/** Safe default TTL (5 minutes) when an OAuth `client_credentials` response omits `expires_in`. */
+const CLIENT_TOKEN_DEFAULT_TTL_MS = 300_000;
 const AWS_STS_REFRESH_MARGIN_MS = 120_000;
 const AWS_STS_SCOPE_KEY = "__aws_sts__";
 
@@ -270,6 +272,9 @@ export function checkConsumer(name: string, registration: Registration, consumer
   }
   if (!isOAuth(registration) && auth.scopes.length) denied("Only OAuth connections accept scopes.");
   if (auth.tools.length && (methods.length !== 1 || methods[0] !== "POST")) denied("MCP tools require POST only.");
+  if (auth.allowedOperations?.some(rule => rule.hosts?.some(host => !hosts.includes(host)))) {
+    denied("Allowed operation rules may only reference hosts declared by the API.");
+  }
 }
 
 export class ConnectionStore {
@@ -463,30 +468,39 @@ export class ConnectionStore {
     revision: string,
     clientSecret: string,
     requestedScopes: readonly string[],
+    forceRefresh = false,
   ): Promise<string> {
     const scopes = requestedScopes.length
       ? [...new Set(requestedScopes)].sort()
       : [...new Set(registration.defaultScopes ?? [])].sort();
     const scopeKey = scopes.join(" ");
-    const cached = this.storage.sql.exec<{ revision: string; token: string; expires_at: number | null }>(
-      "SELECT revision, token, expires_at FROM _connection_tokens WHERE name = ? AND scope_key = ?",
-      name, scopeKey,
-    ).toArray()[0];
-    if (
-      cached &&
-      cached.revision === revision &&
-      (cached.expires_at === null || cached.expires_at > Date.now() + CLIENT_TOKEN_REFRESH_MARGIN_MS)
-    ) {
-      const accessToken = await this.keys.open(
-        "secrets",
-        "connection-token/" + name + "/" + scopeKey,
-        JSON.parse(cached.token) as SealedValue,
+    if (forceRefresh) {
+      this.storage.sql.exec(
+        "DELETE FROM _connection_tokens WHERE name = ? AND scope_key = ? AND revision = ?",
+        name, scopeKey, revision,
       );
-      const live = this.read(name)?.connection;
-      if (live && !live.suspended && live.revision === revision) return accessToken;
+    } else {
+      const cached = this.storage.sql.exec<{ revision: string; token: string; expires_at: number | null }>(
+        "SELECT revision, token, expires_at FROM _connection_tokens WHERE name = ? AND scope_key = ?",
+        name, scopeKey,
+      ).toArray()[0];
+      if (
+        cached &&
+        cached.revision === revision &&
+        cached.expires_at !== null &&
+        cached.expires_at > Date.now() + CLIENT_TOKEN_REFRESH_MARGIN_MS
+      ) {
+        const accessToken = await this.keys.open(
+          "secrets",
+          "connection-token/" + name + "/" + scopeKey,
+          JSON.parse(cached.token) as SealedValue,
+        );
+        const live = this.read(name)?.connection;
+        if (live && !live.suspended && live.revision === revision) return accessToken;
+      }
     }
 
-    const inflightKey = `${name}\0${scopeKey}\0${revision}`;
+    const inflightKey = `${name}\0${scopeKey}\0${revision}\0${forceRefresh ? "refresh" : "get"}`;
     let pending = this.tokenRefresh.get(inflightKey);
     if (!pending) {
       pending = (async () => {
@@ -507,13 +521,17 @@ export class ConnectionStore {
           },
           scopes,
         );
+        const expiresAt =
+          tokens.expiresAt !== null && Number.isFinite(tokens.expiresAt)
+            ? tokens.expiresAt
+            : Date.now() + CLIENT_TOKEN_DEFAULT_TTL_MS;
         const sealed = await this.keys.seal("secrets", "connection-token/" + name + "/" + scopeKey, tokens.accessToken);
         this.storage.transactionSync(() => {
           const live = this.read(name)?.connection;
           if (!live || live.suspended || live.revision !== revision) return;
           this.storage.sql.exec(
             "INSERT OR REPLACE INTO _connection_tokens VALUES (?, ?, ?, ?, ?)",
-            name, scopeKey, revision, JSON.stringify(sealed), tokens.expiresAt,
+            name, scopeKey, revision, JSON.stringify(sealed), expiresAt,
           );
         });
         return tokens.accessToken;
@@ -523,22 +541,43 @@ export class ConnectionStore {
     return pending;
   }
 
-  async clientToken(consumer: Consumer, auth: AuthContext, key: string, revision: string, scopes: readonly string[]) {
+  async clientToken(
+    consumer: Consumer,
+    auth: AuthContext,
+    key: string,
+    revision: string,
+    scopes: readonly string[],
+    forceRefresh = false,
+  ) {
     const current = this.resolve(consumer, auth);
     if (!current || current.key !== key || current.revision !== revision || !isClientCredentials(current.registration)) {
       denied();
     }
     const clientSecret = await this.keys.open("secrets", "connection/" + current.name, this.read(current.name)!.sealed);
     if (this.resolve(consumer, auth)?.revision !== revision) denied();
-    const token = await this.fetchClientToken(current.name, current.registration, revision, clientSecret, scopes);
+    const token = await this.fetchClientToken(
+      current.name,
+      current.registration,
+      revision,
+      clientSecret,
+      scopes,
+      forceRefresh,
+    );
     if (this.resolve(consumer, auth)?.revision !== revision) denied();
     return token;
   }
 
-  async testClientToken(auth: AuthContext, name: string, revision?: string) {
+  async testClientToken(auth: AuthContext, name: string, revision?: string, forceRefresh = false) {
     const plan = await this.testCredential(auth, name, revision);
     if (!isClientCredentials(plan.registration)) denied("This connection does not use client_credentials OAuth.");
-    const accessToken = await this.fetchClientToken(name, plan.registration, plan.revision, plan.secret, []);
+    const accessToken = await this.fetchClientToken(
+      name,
+      plan.registration,
+      plan.revision,
+      plan.secret,
+      [],
+      forceRefresh,
+    );
     return { registration: plan.registration, revision: plan.revision, accessToken };
   }
 

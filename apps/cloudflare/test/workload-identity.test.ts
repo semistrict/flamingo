@@ -12,12 +12,14 @@ import { FlamingoError } from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { handleWorkloadIdentityRequest } from "../src/api/workload-identity-api.ts";
 import {
+  canonicalWorkloadIssuer,
   DEFAULT_WORKLOAD_AUDIENCE,
   mintWorkloadToken,
   OPENID_CONFIGURATION_PATH,
   WORKLOAD_JWKS_PATH,
   WORKLOAD_TOKEN_TTL_SECONDS,
   workloadConnectionSubject,
+  workloadIssuer,
   workloadOrgSubject,
 } from "../src/workload-identity.ts";
 
@@ -202,5 +204,47 @@ describe("OIDC workload identity issuer", () => {
 
     const bouncerRes = await SELF.fetch(`${ORIGIN}/.well-known/bouncer.json`);
     expect(bouncerRes.status).toBe(200);
+  });
+
+  it("resolves one canonical HTTPS issuer, trims blank PUBLIC_ORIGIN, prefers app_origin over requestOrigin, and refuses non-HTTPS in prod", () => {
+    // Non-empty PUBLIC_ORIGIN wins over every fallback and normalizes trailing slashes
+    expect(
+      canonicalWorkloadIssuer(
+        { PUBLIC_ORIGIN: "  https://flamingo.example.com/  " },
+        "https://app.example.com",
+        "https://preview.example.com",
+      ),
+    ).toBe("https://flamingo.example.com");
+
+    // Empty / whitespace PUBLIC_ORIGIN is treated as unset (never returns "")
+    expect(
+      canonicalWorkloadIssuer(
+        { PUBLIC_ORIGIN: "" },
+        "https://app.example.com/",
+        "https://preview.example.com",
+      ),
+    ).toBe("https://app.example.com");
+    expect(
+      canonicalWorkloadIssuer(
+        { PUBLIC_ORIGIN: "   " },
+        null,
+        "https://preview.example.com/",
+      ),
+    ).toBe("https://preview.example.com");
+
+    // Refuses non-HTTPS in production while allowing loopback and .test origins
+    expect(
+      canonicalWorkloadIssuer({ PUBLIC_ORIGIN: undefined }, null, "http://prod.example.com"),
+    ).toBeNull();
+    expect(() =>
+      canonicalWorkloadIssuer({ PUBLIC_ORIGIN: "http://prod.example.com" }, "https://app.example.com"),
+    ).toThrowError(FlamingoError);
+    expect(() => workloadIssuer({ PUBLIC_ORIGIN: "" }, "http://prod.example.com")).toThrowError(FlamingoError);
+    expect(canonicalWorkloadIssuer({ PUBLIC_ORIGIN: "" }, null, "http://127.0.0.1:8787")).toBe(
+      "http://127.0.0.1:8787",
+    );
+    expect(canonicalWorkloadIssuer({ PUBLIC_ORIGIN: "" }, null, "http://localhost:8787/")).toBe(
+      "http://localhost:8787",
+    );
   });
 });

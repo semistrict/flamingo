@@ -1,6 +1,7 @@
 import {
   awsOidcServiceHost,
   isAwsServiceEndpointHost,
+  type AllowedOperationRule,
   type AwsOidcServiceId,
   type PageApiMethod,
   type ResolvedOAuthConfig,
@@ -31,6 +32,8 @@ export interface ProviderBundle {
   /** Curated AWS service ID for regional host resolution in `expandPresetBundles`. */
   awsService?: AwsOidcServiceId;
   tools?: string[];
+  /** Optional RPC operation allowlist (e.g. AWS X-Amz-Target header or Query RPC Action= param). */
+  allowedOperations?: Omit<AllowedOperationRule, "hosts">;
 }
 
 export interface ProviderAwsOidc {
@@ -83,6 +86,138 @@ function workspace(
     host: service + ".googleapis.com",
   };
 }
+
+const AWS_READ_OPERATIONS = {
+  monitoring: {
+    bodyFormParam: "Action",
+    values: [
+      "ListMetrics",
+      "GetMetricData",
+      "GetMetricStatistics",
+      "GetMetricWidgetImage",
+      "DescribeAlarms",
+      "DescribeAlarmsForMetric",
+      "DescribeAlarmHistory",
+      "ListDashboards",
+      "GetDashboard",
+      "ListMetricStreams",
+      "GetMetricStream",
+      "DescribeInsightRules",
+      "GetInsightRuleReport",
+      "DescribeAnomalyDetectors",
+      "ListTagsForResource",
+    ],
+  },
+  logs: {
+    header: "X-Amz-Target",
+    values: [
+      "Logs_20140328.DescribeLogGroups",
+      "Logs_20140328.DescribeLogStreams",
+      "Logs_20140328.GetLogEvents",
+      "Logs_20140328.FilterLogEvents",
+      "Logs_20140328.StartQuery",
+      "Logs_20140328.StopQuery",
+      "Logs_20140328.GetQueryResults",
+      "Logs_20140328.DescribeQueries",
+      "Logs_20140328.DescribeQueryDefinitions",
+      "Logs_20140328.DescribeMetricFilters",
+      "Logs_20140328.DescribeSubscriptionFilters",
+      "Logs_20140328.ListTagsForResource",
+      "Logs_20140328.GetLogRecord",
+    ],
+  },
+  ce: {
+    header: "X-Amz-Target",
+    values: [
+      "AWSInsightsIndexService.GetCostAndUsage",
+      "AWSInsightsIndexService.GetCostAndUsageWithResources",
+      "AWSInsightsIndexService.GetCostForecast",
+      "AWSInsightsIndexService.GetUsageForecast",
+      "AWSInsightsIndexService.GetDimensionValues",
+      "AWSInsightsIndexService.GetTags",
+      "AWSInsightsIndexService.GetCostCategories",
+      "AWSInsightsIndexService.DescribeCostCategoryDefinition",
+      "AWSInsightsIndexService.ListCostCategoryDefinitions",
+      "AWSInsightsIndexService.GetAnomalies",
+      "AWSInsightsIndexService.GetAnomalyMonitors",
+      "AWSInsightsIndexService.GetAnomalySubscriptions",
+      "AWSInsightsIndexService.GetReservationUtilization",
+      "AWSInsightsIndexService.GetReservationCoverage",
+      "AWSInsightsIndexService.GetSavingsPlansUtilization",
+      "AWSInsightsIndexService.GetSavingsPlansCoverage",
+      "AWSInsightsIndexService.GetRightsizingRecommendation",
+    ],
+  },
+  dynamodb: {
+    header: "X-Amz-Target",
+    values: [
+      "DynamoDB_20120810.GetItem",
+      "DynamoDB_20120810.BatchGetItem",
+      "DynamoDB_20120810.TransactGetItems",
+      "DynamoDB_20120810.Query",
+      "DynamoDB_20120810.Scan",
+      "DynamoDB_20120810.DescribeTable",
+      "DynamoDB_20120810.ListTables",
+      "DynamoDB_20120810.DescribeTimeToLive",
+      "DynamoDB_20120810.DescribeContinuousBackups",
+      "DynamoDB_20120810.DescribeEndpoints",
+      "DynamoDB_20120810.DescribeLimits",
+      "DynamoDB_20120810.DescribeBackup",
+      "DynamoDB_20120810.ListBackups",
+      "DynamoDB_20120810.DescribeGlobalTable",
+      "DynamoDB_20120810.ListGlobalTables",
+      "DynamoDB_20120810.ListTagsOfResource",
+    ],
+  },
+  ec2: {
+    bodyFormParam: "Action",
+    values: [
+      "DescribeInstances",
+      "DescribeInstanceStatus",
+      "DescribeInstanceTypes",
+      "DescribeInstanceAttribute",
+      "DescribeVpcs",
+      "DescribeSubnets",
+      "DescribeSecurityGroups",
+      "DescribeSecurityGroupRules",
+      "DescribeVolumes",
+      "DescribeVolumeStatus",
+      "DescribeSnapshots",
+      "DescribeImages",
+      "DescribeRegions",
+      "DescribeAvailabilityZones",
+      "DescribeAddresses",
+      "DescribeNetworkInterfaces",
+      "DescribeRouteTables",
+      "DescribeNatGateways",
+      "DescribeInternetGateways",
+      "DescribeTags",
+      "DescribeKeyPairs",
+      "DescribeLaunchTemplates",
+      "DescribeLaunchTemplateVersions",
+      "DescribeAccountAttributes",
+      "GetConsoleOutput",
+    ],
+  },
+  ecs: {
+    header: "X-Amz-Target",
+    values: [
+      "AmazonEC2ContainerServiceV20141113.ListClusters",
+      "AmazonEC2ContainerServiceV20141113.DescribeClusters",
+      "AmazonEC2ContainerServiceV20141113.ListServices",
+      "AmazonEC2ContainerServiceV20141113.DescribeServices",
+      "AmazonEC2ContainerServiceV20141113.ListTasks",
+      "AmazonEC2ContainerServiceV20141113.DescribeTasks",
+      "AmazonEC2ContainerServiceV20141113.ListTaskDefinitions",
+      "AmazonEC2ContainerServiceV20141113.ListTaskDefinitionFamilies",
+      "AmazonEC2ContainerServiceV20141113.DescribeTaskDefinition",
+      "AmazonEC2ContainerServiceV20141113.ListContainerInstances",
+      "AmazonEC2ContainerServiceV20141113.DescribeContainerInstances",
+      "AmazonEC2ContainerServiceV20141113.DescribeCapacityProviders",
+      "AmazonEC2ContainerServiceV20141113.ListTagsForResource",
+    ],
+  },
+} satisfies Record<string, Omit<AllowedOperationRule, "hosts">>;
 
 const providers = [
   {
@@ -330,14 +465,44 @@ const providers = [
     bundles: [
       { ...bundle("s3-read", ["/*"], ["GET", "HEAD"]), host: "s3.us-east-1.amazonaws.com", awsService: "s3" },
       { ...bundle("s3-write", ["/*"], ["GET", "HEAD", "PUT", "POST", "DELETE"]), host: "s3.us-east-1.amazonaws.com", awsService: "s3" },
-      { ...bundle("cloudwatch-metrics-read", ["/"], ["POST"]), host: "monitoring.us-east-1.amazonaws.com", awsService: "monitoring" },
-      { ...bundle("cloudwatch-logs-read", ["/"], ["POST"]), host: "logs.us-east-1.amazonaws.com", awsService: "logs" },
-      { ...bundle("cost-explorer-read", ["/"], ["POST"]), host: "ce.us-east-1.amazonaws.com", awsService: "ce" },
+      {
+        ...bundle("cloudwatch-metrics-read", ["/"], ["POST"]),
+        host: "monitoring.us-east-1.amazonaws.com",
+        awsService: "monitoring",
+        allowedOperations: AWS_READ_OPERATIONS.monitoring,
+      },
+      {
+        ...bundle("cloudwatch-logs-read", ["/"], ["POST"]),
+        host: "logs.us-east-1.amazonaws.com",
+        awsService: "logs",
+        allowedOperations: AWS_READ_OPERATIONS.logs,
+      },
+      {
+        ...bundle("cost-explorer-read", ["/"], ["POST"]),
+        host: "ce.us-east-1.amazonaws.com",
+        awsService: "ce",
+        allowedOperations: AWS_READ_OPERATIONS.ce,
+      },
       { ...bundle("lambda-read", ["/2015-03-31/functions/*"], ["GET"]), host: "lambda.us-east-1.amazonaws.com", awsService: "lambda" },
       { ...bundle("lambda-invoke", ["/2015-03-31/functions/*/invocations"], ["POST"]), host: "lambda.us-east-1.amazonaws.com", awsService: "lambda" },
-      { ...bundle("dynamodb-read", ["/"], ["POST"]), host: "dynamodb.us-east-1.amazonaws.com", awsService: "dynamodb" },
-      { ...bundle("ec2-read", ["/"], ["POST"]), host: "ec2.us-east-1.amazonaws.com", awsService: "ec2" },
-      { ...bundle("ecs-read", ["/"], ["POST"]), host: "ecs.us-east-1.amazonaws.com", awsService: "ecs" },
+      {
+        ...bundle("dynamodb-read", ["/"], ["POST"]),
+        host: "dynamodb.us-east-1.amazonaws.com",
+        awsService: "dynamodb",
+        allowedOperations: AWS_READ_OPERATIONS.dynamodb,
+      },
+      {
+        ...bundle("ec2-read", ["/"], ["POST"]),
+        host: "ec2.us-east-1.amazonaws.com",
+        awsService: "ec2",
+        allowedOperations: AWS_READ_OPERATIONS.ec2,
+      },
+      {
+        ...bundle("ecs-read", ["/"], ["POST"]),
+        host: "ecs.us-east-1.amazonaws.com",
+        awsService: "ecs",
+        allowedOperations: AWS_READ_OPERATIONS.ecs,
+      },
       { ...bundle("sqs-ops", ["/*"], ["POST"]), host: "sqs.us-east-1.amazonaws.com", awsService: "sqs" },
     ],
   },
@@ -387,21 +552,47 @@ export function expandPresetBundles(
   if (tools.length && bundles.some(bundle => !bundle.tools)) {
     throw new FlamingoError("INVALID_QUERY", "Declare MCP tools separately from HTTP bundles.");
   }
+  const collectAllowedOperations = (
+    hostFor: (bundle: ProviderBundle) => string,
+  ): AllowedOperationRule[] => {
+    const byKey = new Map<string, AllowedOperationRule>();
+    for (const selected of bundles) {
+      if (!selected.allowedOperations) continue;
+      const host = hostFor(selected);
+      const { header, bodyFormParam, values } = selected.allowedOperations;
+      const key = `${host}\0${header ?? ""}\0${bodyFormParam ?? ""}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.values = [...new Set([...existing.values, ...values])];
+      } else {
+        byKey.set(key, {
+          hosts: [host],
+          ...(header ? { header } : {}),
+          ...(bodyFormParam ? { bodyFormParam } : {}),
+          values: [...values],
+        });
+      }
+    }
+    return [...byKey.values()];
+  };
+
   if (provider.awsOidc) {
     if (options.kind && options.kind !== "aws_oidc") {
       throw new FlamingoError("INVALID_QUERY", `Unsupported credential type for ${provider.name}.`);
     }
     const region = options.region ?? provider.awsOidc.defaultRegion;
-    const hosts = union(bundle => {
-      if (bundle.awsService) {
-        const derived = awsOidcServiceHost(bundle.awsService, region);
+    const resolveAwsHost = (selected: ProviderBundle): string => {
+      if (selected.awsService) {
+        const derived = awsOidcServiceHost(selected.awsService, region);
         if (!derived) {
-          throw new FlamingoError("INVALID_QUERY", `AWS service '${bundle.awsService}' is not supported in region '${region}'.`);
+          throw new FlamingoError("INVALID_QUERY", `AWS service '${selected.awsService}' is not supported in region '${region}'.`);
         }
-        return [derived];
+        return derived;
       }
-      return [bundle.host ?? provider.hosts[0]!];
-    });
+      return selected.host ?? provider.hosts[0]!;
+    };
+    const hosts = union(selected => [resolveAwsHost(selected)]);
+    const allowedOperations = collectAllowedOperations(resolveAwsHost);
     return {
       hosts,
       paths: union(bundle => bundle.paths),
@@ -411,6 +602,7 @@ export function expandPresetBundles(
         name: options.connectionName ?? provider.id,
         scopes: [] as string[],
         tools,
+        ...(allowedOperations.length ? { allowedOperations } : {}),
       },
     };
   }
@@ -418,6 +610,7 @@ export function expandPresetBundles(
   if (useOAuth ? !provider.oauth : !provider.service) {
     throw new FlamingoError("INVALID_QUERY", `Unsupported credential type for ${provider.name}.`);
   }
+  const allowedOperations = collectAllowedOperations(selected => selected.host ?? provider.hosts[0]!);
   return {
     hosts: union(bundle => [bundle.host ?? provider.hosts[0]!]),
     paths: union(bundle => bundle.paths),
@@ -427,6 +620,7 @@ export function expandPresetBundles(
       name: options.connectionName ?? provider.id,
       scopes: useOAuth ? union(bundle => bundle.scopes) : [],
       tools,
+      ...(allowedOperations.length ? { allowedOperations } : {}),
     },
   };
 }

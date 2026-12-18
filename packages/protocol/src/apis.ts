@@ -532,12 +532,142 @@ export const ConnectionChangeSchema = z.object({
 });
 export type ConnectionChange = z.infer<typeof ConnectionChangeSchema>;
 
+export const AllowedOperationRuleSchema = z.object({
+  /** Optional hostnames this rule applies to; when omitted, applies to all hosts in the API. */
+  hosts: z.array(hostname).min(1).max(16).optional(),
+  /** Request header carrying the RPC operation name (e.g. `X-Amz-Target`). */
+  header: z.string().regex(HEADER_NAME_RE).optional(),
+  /** Form-encoded body parameter carrying the RPC operation name (e.g. `Action`). */
+  bodyFormParam: z.string().regex(/^[a-zA-Z0-9_.-]{1,64}$/).optional(),
+  /** Exact operation names allowed when matched by `header` or `bodyFormParam`. */
+  values: z.array(z.string().regex(/^[a-zA-Z0-9_.:-]{1,128}$/)).min(1).max(128),
+}).strict().refine(
+  (rule) => Boolean(rule.header || rule.bodyFormParam),
+  "Specify at least one of header or bodyFormParam.",
+);
+export type AllowedOperationRule = z.infer<typeof AllowedOperationRuleSchema>;
+
+function collectCaseInsensitiveParams(params: URLSearchParams, name: string): string[] {
+  const targetLower = name.toLowerCase();
+  const values: string[] = [];
+  for (const [key, value] of params.entries()) {
+    if (key.toLowerCase() === targetLower) values.push(value);
+  }
+  return values;
+}
+
+/**
+ * Enforce RPC operation allowlists (such as AWS `X-Amz-Target` JSON RPC headers or Query RPC
+ * `Action=` parameters) on an outgoing proxied request.
+ */
+export function checkAllowedApiOperation(
+  rules: readonly AllowedOperationRule[] | undefined,
+  req: {
+    host: string;
+    headers: Headers;
+    searchParams: URLSearchParams;
+    bodyText?: string;
+  },
+): { allowed: true } | { allowed: false; reason: string } {
+  if (!rules || rules.length === 0) return { allowed: true };
+  const hostLower = req.host.toLowerCase();
+  const matching = rules.filter(
+    (rule) => !rule.hosts || rule.hosts.some((h) => h.toLowerCase() === hostLower),
+  );
+  if (matching.length === 0) return { allowed: true };
+
+  let lastReason = "This operation is outside the approved API grant.";
+  for (const rule of matching) {
+    const headerVal = rule.header ? req.headers.get(rule.header)?.trim() ?? "" : "";
+    const hasHeader = Boolean(rule.header && headerVal);
+
+    let paramValues: string[] = [];
+    let bodyContentTypeError: string | null = null;
+    if (rule.bodyFormParam) {
+      const queryValues = collectCaseInsensitiveParams(req.searchParams, rule.bodyFormParam);
+      let bodyValues: string[] = [];
+      if (req.bodyText) {
+        const contentType = req.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+        if (contentType && contentType !== "application/x-www-form-urlencoded") {
+          bodyContentTypeError = `Expected application/x-www-form-urlencoded body for '${rule.bodyFormParam}' operation.`;
+        } else {
+          bodyValues = collectCaseInsensitiveParams(new URLSearchParams(req.bodyText), rule.bodyFormParam);
+        }
+      }
+      paramValues = [...queryValues, ...bodyValues];
+    }
+    const hasParam = Boolean(rule.bodyFormParam && paramValues.length > 0);
+
+    if (rule.header && rule.bodyFormParam) {
+      if (hasHeader && hasParam) {
+        lastReason = `Ambiguous request: specify only one of '${rule.header}' or '${rule.bodyFormParam}'.`;
+        continue;
+      }
+      if (hasHeader) {
+        if (rule.values.includes(headerVal)) return { allowed: true };
+        lastReason = `Operation '${headerVal}' is not allowed by this API grant.`;
+        continue;
+      }
+      if (bodyContentTypeError) {
+        lastReason = bodyContentTypeError;
+        continue;
+      }
+      if (paramValues.length > 1) {
+        lastReason = `Multiple '${rule.bodyFormParam}' parameters are not allowed.`;
+        continue;
+      }
+      if (paramValues.length === 1) {
+        if (rule.values.includes(paramValues[0]!)) return { allowed: true };
+        lastReason = `Operation '${paramValues[0]}' is not allowed by this API grant.`;
+        continue;
+      }
+      lastReason = `Missing required '${rule.header}' header or '${rule.bodyFormParam}' parameter.`;
+      continue;
+    }
+
+    if (rule.header) {
+      if (!hasHeader) {
+        lastReason = `Missing required '${rule.header}' header.`;
+        continue;
+      }
+      if (rule.values.includes(headerVal)) return { allowed: true };
+      lastReason = `Operation '${headerVal}' is not allowed by this API grant.`;
+      continue;
+    }
+
+    if (rule.bodyFormParam) {
+      // Prevent protocol-switching from Query RPC to JSON RPC on Action-restricted endpoints.
+      if (req.headers.has("x-amz-target")) {
+        lastReason = `Unexpected 'X-Amz-Target' header on a '${rule.bodyFormParam}' operation grant.`;
+        continue;
+      }
+      if (bodyContentTypeError) {
+        lastReason = bodyContentTypeError;
+        continue;
+      }
+      if (paramValues.length === 0) {
+        lastReason = `Missing required '${rule.bodyFormParam}' parameter.`;
+        continue;
+      }
+      if (paramValues.length > 1) {
+        lastReason = `Multiple '${rule.bodyFormParam}' parameters are not allowed.`;
+        continue;
+      }
+      if (rule.values.includes(paramValues[0]!)) return { allowed: true };
+      lastReason = `Operation '${paramValues[0]}' is not allowed by this API grant.`;
+    }
+  }
+  return { allowed: false, reason: lastReason };
+}
+
 export const ConnectionAuthSchema = z.object({
   type: z.literal("connection"),
   name: ConnectionNameSchema,
   scopes: z.array(z.string().regex(/^[^\s,]+$/).max(256)).max(32).default([]),
   /** Restrict a JSON-RPC endpoint to individual MCP tools. */
   tools: z.array(z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/)).max(32).default([]),
+  /** Optional RPC operation allowlists (e.g. AWS X-Amz-Target or Action= read-only operations). */
+  allowedOperations: z.array(AllowedOperationRuleSchema).min(1).max(32).optional(),
 }).strict();
 
 export const PageApiAuthSchema = z.discriminatedUnion("type", [

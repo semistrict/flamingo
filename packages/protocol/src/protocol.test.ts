@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  checkAllowedApiOperation,
   ConnectionChangeSchema,
   ConnectionRegistrationSchema,
   expandPresetBundles,
@@ -605,7 +606,16 @@ describe("connection providers", () => {
     for (const bundle of aws.bundles) {
       const expanded = expandPresetBundles("aws", [bundle.id]);
       expect(PageApiSchema.parse(expanded)).toEqual(expanded);
-      expect(expanded.auth).toEqual({ type: "connection", name: "aws", scopes: [], tools: [] });
+      expect(expanded.auth).toMatchObject({ type: "connection", name: "aws", scopes: [], tools: [] });
+      if (bundle.allowedOperations) {
+        expect(expanded.auth.allowedOperations).toHaveLength(1);
+        expect(expanded.auth.allowedOperations![0]).toEqual({
+          hosts: expanded.hosts,
+          ...bundle.allowedOperations,
+        });
+      } else {
+        expect(expanded.auth.allowedOperations).toBeUndefined();
+      }
       expect(matchProviderByHosts(expanded.hosts)).toBe(aws);
       expect(ProjectApiSpecSchema.parse({ preset: "aws", bundles: [bundle.id] })).toEqual(expanded);
     }
@@ -619,7 +629,140 @@ describe("connection providers", () => {
       "ce.us-east-1.amazonaws.com",
       "lambda.eu-west-1.amazonaws.com",
     ]);
-    expect(regional.auth).toEqual({ type: "connection", name: "aws-prod", scopes: [], tools: [] });
+    expect(regional.auth).toMatchObject({ type: "connection", name: "aws-prod", scopes: [], tools: [] });
+    expect(regional.auth.allowedOperations).toEqual([
+      expect.objectContaining({
+        hosts: ["ce.us-east-1.amazonaws.com"],
+        header: "X-Amz-Target",
+        values: expect.arrayContaining(["AWSInsightsIndexService.GetCostAndUsage"]),
+      }),
+    ]);
+    // S3 host is not restricted by Cost Explorer's rule, while CE enforces read-only targets
+    expect(
+      checkAllowedApiOperation(regional.auth.allowedOperations, {
+        host: "s3.eu-west-1.amazonaws.com",
+        headers: new Headers(),
+        searchParams: new URLSearchParams(),
+      }),
+    ).toEqual({ allowed: true });
+    expect(
+      checkAllowedApiOperation(regional.auth.allowedOperations, {
+        host: "ce.us-east-1.amazonaws.com",
+        headers: new Headers({ "X-Amz-Target": "AWSInsightsIndexService.GetCostAndUsage" }),
+        searchParams: new URLSearchParams(),
+      }),
+    ).toEqual({ allowed: true });
+    expect(
+      checkAllowedApiOperation(regional.auth.allowedOperations, {
+        host: "ce.us-east-1.amazonaws.com",
+        headers: new Headers({ "X-Amz-Target": "AWSInsightsIndexService.DeleteAnomalyMonitor" }),
+        searchParams: new URLSearchParams(),
+      }).allowed,
+    ).toBe(false);
+
+    // Every AWS POST / -read bundle enforces read-only operations and blocks mutating ops
+    const dynamo = expandPresetBundles("aws", ["dynamodb-read"]);
+    expect(
+      checkAllowedApiOperation(dynamo.auth.allowedOperations, {
+        host: "dynamodb.us-east-1.amazonaws.com",
+        headers: new Headers({ "X-Amz-Target": "DynamoDB_20120810.GetItem" }),
+        searchParams: new URLSearchParams(),
+      }),
+    ).toEqual({ allowed: true });
+    for (const forbidden of ["DynamoDB_20120810.DeleteTable", "DynamoDB_20120810.PutItem", ""]) {
+      expect(
+        checkAllowedApiOperation(dynamo.auth.allowedOperations, {
+          host: "dynamodb.us-east-1.amazonaws.com",
+          headers: forbidden ? new Headers({ "X-Amz-Target": forbidden }) : new Headers(),
+          searchParams: new URLSearchParams(),
+        }).allowed,
+      ).toBe(false);
+    }
+
+    const ec2 = expandPresetBundles("aws", ["ec2-read"]);
+    expect(
+      checkAllowedApiOperation(ec2.auth.allowedOperations, {
+        host: "ec2.us-east-1.amazonaws.com",
+        headers: new Headers({ "Content-Type": "application/x-www-form-urlencoded" }),
+        searchParams: new URLSearchParams(),
+        bodyText: "Action=DescribeInstances&Version=2016-11-15",
+      }),
+    ).toEqual({ allowed: true });
+    expect(
+      checkAllowedApiOperation(ec2.auth.allowedOperations, {
+        host: "ec2.us-east-1.amazonaws.com",
+        headers: new Headers({ "Content-Type": "application/x-www-form-urlencoded" }),
+        searchParams: new URLSearchParams(),
+        bodyText: "Action=TerminateInstances&InstanceId.1=i-123",
+      }).allowed,
+    ).toBe(false);
+    // Reject duplicate Action parameter smuggling and protocol-switching headers
+    expect(
+      checkAllowedApiOperation(ec2.auth.allowedOperations, {
+        host: "ec2.us-east-1.amazonaws.com",
+        headers: new Headers({ "Content-Type": "application/x-www-form-urlencoded" }),
+        searchParams: new URLSearchParams("Action=TerminateInstances"),
+        bodyText: "Action=DescribeInstances",
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkAllowedApiOperation(ec2.auth.allowedOperations, {
+        host: "ec2.us-east-1.amazonaws.com",
+        headers: new Headers({ "X-Amz-Target": "DescribeInstances" }),
+        searchParams: new URLSearchParams(),
+        bodyText: "Action=DescribeInstances",
+      }).allowed,
+    ).toBe(false);
+
+    const ecs = expandPresetBundles("aws", ["ecs-read"]);
+    expect(
+      checkAllowedApiOperation(ecs.auth.allowedOperations, {
+        host: "ecs.us-east-1.amazonaws.com",
+        headers: new Headers({ "X-Amz-Target": "AmazonEC2ContainerServiceV20141113.ListClusters" }),
+        searchParams: new URLSearchParams(),
+      }),
+    ).toEqual({ allowed: true });
+    expect(
+      checkAllowedApiOperation(ecs.auth.allowedOperations, {
+        host: "ecs.us-east-1.amazonaws.com",
+        headers: new Headers({ "X-Amz-Target": "AmazonEC2ContainerServiceV20141113.DeleteCluster" }),
+        searchParams: new URLSearchParams(),
+      }).allowed,
+    ).toBe(false);
+
+    const cwLogs = expandPresetBundles("aws", ["cloudwatch-logs-read"]);
+    expect(
+      checkAllowedApiOperation(cwLogs.auth.allowedOperations, {
+        host: "logs.us-east-1.amazonaws.com",
+        headers: new Headers({ "X-Amz-Target": "Logs_20140328.DescribeLogGroups" }),
+        searchParams: new URLSearchParams(),
+      }),
+    ).toEqual({ allowed: true });
+    expect(
+      checkAllowedApiOperation(cwLogs.auth.allowedOperations, {
+        host: "logs.us-east-1.amazonaws.com",
+        headers: new Headers({ "X-Amz-Target": "Logs_20140328.DeleteLogGroup" }),
+        searchParams: new URLSearchParams(),
+      }).allowed,
+    ).toBe(false);
+
+    const cwMetrics = expandPresetBundles("aws", ["cloudwatch-metrics-read"]);
+    expect(
+      checkAllowedApiOperation(cwMetrics.auth.allowedOperations, {
+        host: "monitoring.us-east-1.amazonaws.com",
+        headers: new Headers({ "Content-Type": "application/x-www-form-urlencoded" }),
+        searchParams: new URLSearchParams(),
+        bodyText: "Action=GetMetricData&Version=2010-08-01",
+      }),
+    ).toEqual({ allowed: true });
+    expect(
+      checkAllowedApiOperation(cwMetrics.auth.allowedOperations, {
+        host: "monitoring.us-east-1.amazonaws.com",
+        headers: new Headers({ "Content-Type": "application/x-www-form-urlencoded" }),
+        searchParams: new URLSearchParams(),
+        bodyText: "Action=DeleteAlarms&Version=2010-08-01",
+      }).allowed,
+    ).toBe(false);
     expect(() => expandPresetBundles("aws", ["s3-read"], { kind: "oauth2" })).toThrow(FlamingoError);
     expect(() => expandPresetBundles("aws", ["cost-explorer-read"], { region: "us-gov-west-1" })).toThrow(FlamingoError);
 

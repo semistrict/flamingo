@@ -45,7 +45,7 @@ import { requireOidcAudience } from "../auth.ts";
 import { assetStore } from "../asset-store.ts";
 import { reportDatabaseActivity } from "../activity.ts";
 import { checkBouncerOrgExists } from "../bouncer.ts";
-import { mintWorkloadToken, workloadIssuer } from "../workload-identity.ts";
+import { canonicalWorkloadIssuer, mintWorkloadToken } from "../workload-identity.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
 import { addMissingColumns, renameTable } from "./sql-schema.ts";
@@ -450,11 +450,8 @@ export class OrgDO extends FlamingoDurableObject {
 
   private connections?: ConnectionStore;
 
-  private resolveWorkloadIssuer(fallbackOrigin?: string): string | null {
-    const fallback = fallbackOrigin?.trim() || this.getMetaOrNull()?.app_origin?.trim() || "";
-    const configured = this.env.PUBLIC_ORIGIN?.trim() || "";
-    if (!configured && !fallback) return null;
-    return workloadIssuer(this.env, fallback);
+  private resolveWorkloadIssuer(requestOrigin?: string): string | null {
+    return canonicalWorkloadIssuer(this.env, this.getMetaOrNull()?.app_origin, requestOrigin);
   }
 
   private directory(auth: AuthContext) {
@@ -471,8 +468,12 @@ export class OrgDO extends FlamingoDurableObject {
     );
   }
 
+  async getWorkloadIdentityIssuer(requestOrigin?: string): Promise<string | null> {
+    return this.resolveWorkloadIssuer(requestOrigin);
+  }
+
   async listConnections(auth: AuthContext, origin?: string) {
-    return this.directory(auth).list(auth, origin ? this.resolveWorkloadIssuer(origin) ?? undefined : undefined);
+    return this.directory(auth).list(auth, this.resolveWorkloadIssuer(origin) ?? undefined);
   }
 
   async accountGrant(auth: AuthContext, name: string, databaseId: string, alias: string) {
@@ -526,8 +527,8 @@ export class OrgDO extends FlamingoDurableObject {
     return this.directory(auth).testCredential(auth, name, revision);
   }
 
-  async testConnectionClientToken(auth: AuthContext, name: string, revision?: string) {
-    return this.directory(auth).testClientToken(auth, name, revision);
+  async testConnectionClientToken(auth: AuthContext, name: string, revision?: string, forceRefresh = false) {
+    return this.directory(auth).testClientToken(auth, name, revision, forceRefresh);
   }
 
   async testConnectionAwsCredentials(auth: AuthContext, name: string, revision?: string, origin?: string) {
@@ -535,7 +536,7 @@ export class OrgDO extends FlamingoDurableObject {
       auth,
       name,
       revision,
-      origin ? this.resolveWorkloadIssuer(origin) ?? undefined : undefined,
+      this.resolveWorkloadIssuer(origin) ?? undefined,
     );
   }
 
@@ -543,8 +544,15 @@ export class OrgDO extends FlamingoDurableObject {
     return this.directory(auth).credential(consumer, auth, key, revision);
   }
 
-  async connectionClientToken(consumer: Consumer, auth: AuthContext, key: string, revision: string, scopes: readonly string[]) {
-    return this.directory(auth).clientToken(consumer, auth, key, revision, scopes);
+  async connectionClientToken(
+    consumer: Consumer,
+    auth: AuthContext,
+    key: string,
+    revision: string,
+    scopes: readonly string[],
+    forceRefresh = false,
+  ) {
+    return this.directory(auth).clientToken(consumer, auth, key, revision, scopes, forceRefresh);
   }
 
   async connectionAwsCredentials(consumer: Consumer, auth: AuthContext, key: string, revision: string, origin?: string) {
@@ -553,7 +561,7 @@ export class OrgDO extends FlamingoDurableObject {
       auth,
       key,
       revision,
-      origin ? this.resolveWorkloadIssuer(origin) ?? undefined : undefined,
+      this.resolveWorkloadIssuer(origin) ?? undefined,
     );
   }
 

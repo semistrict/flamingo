@@ -3,6 +3,7 @@ import { RPC_SESSION_OPTIONS } from "./rpc-errors.ts";
 import { FlamingoError } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 import { isSameOriginRequest, jsonError } from "./http.ts";
+import { checkWorkerDeploymentSecrets } from "./lib/startup-secrets.ts";
 import { handleBouncerRequest } from "./bouncer.ts";
 import { FlamingoRpcRoot } from "./rpc-gateway.ts";
 import { handleTemplateUsePage } from "./template-use-page.ts";
@@ -43,6 +44,9 @@ export async function handleWorkerApiRequest(
   ctx: ExecutionContext,
 ): Promise<Response | null> {
   try {
+    const secretError = checkWorkerDeploymentSecrets(env);
+    if (secretError) return jsonError(secretError);
+
     const url = new URL(request.url);
 
     const accountResponse =

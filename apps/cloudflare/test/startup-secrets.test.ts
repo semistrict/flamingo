@@ -1,10 +1,13 @@
+import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
+  checkWorkerDeploymentSecrets,
   DEPLOYMENT_SECRET_NAMES,
   PUBLISHED_DEV_SECRETS,
   validateDeploymentSecrets,
   type DeploymentSecrets,
 } from "../src/lib/startup-secrets.ts";
+import { env } from "./env.ts";
 
 /** What `deploy/workerd/init.sh` generates: 64 hex characters, and a `bqs_` seed of 32 bytes. */
 const STRONG: Required<DeploymentSecrets> = {
@@ -78,5 +81,42 @@ describe("validateDeploymentSecrets", () => {
     const envelope = JSON.stringify(error?.toEnvelope());
     expect(envelope).not.toContain("0123456789abcdef");
     expect(envelope).not.toContain("too-short");
+  });
+
+  it("enforces worker startup secret checks with per-env caching while allowing test harness bindings on local/test origins", async () => {
+    // Published default secrets are rejected unconditionally even when PUBLIC_ORIGIN is unset
+    const pubErr = checkWorkerDeploymentSecrets({ ...env, SESSION_SECRET: "local-cluster-dev-secret" });
+    expect(pubErr?.status).toBe(500);
+    expect(pubErr?.code).toBe("INTERNAL_ERROR");
+    expect(pubErr?.details.secrets).toEqual([{ name: "SESSION_SECRET", problem: "published_default" }]);
+    expect(JSON.stringify(pubErr?.toEnvelope())).not.toContain("local-cluster-dev-secret");
+
+    // Arbitrary short secrets are rejected even without PUBLIC_ORIGIN
+    const shortErr = checkWorkerDeploymentSecrets({ ...env, SECRETS_KEY: "hunter2" });
+    expect(shortErr?.status).toBe(500);
+    expect(shortErr?.details.secrets).toEqual([{ name: "SECRETS_KEY", problem: "too_short" }]);
+
+    // Test harness placeholders are rejected whenever PUBLIC_ORIGIN points at a production origin
+    const prodPlaceholderErr = checkWorkerDeploymentSecrets({
+      ...env,
+      PUBLIC_ORIGIN: "https://flamingo.example.com",
+    });
+    expect(prodPlaceholderErr?.status).toBe(500);
+    expect(prodPlaceholderErr?.details.secrets).toEqual(
+      expect.arrayContaining([
+        { name: "SESSION_SECRET", problem: "too_short" },
+        { name: "SECRETS_KEY", problem: "too_short" },
+      ]),
+    );
+
+    // Strong secrets with production PUBLIC_ORIGIN succeed cleanly
+    expect(
+      checkWorkerDeploymentSecrets({ ...env, ...STRONG, PUBLIC_ORIGIN: "https://flamingo.example.com" }),
+    ).toBeNull();
+
+    // Vitest bindings pass through the live Worker (PUBLIC_ORIGIN is unset)
+    expect(checkWorkerDeploymentSecrets(env)).toBeNull();
+    const liveRes = await SELF.fetch("https://flamingo.test/llms.txt");
+    expect(liveRes.status).toBe(200);
   });
 });

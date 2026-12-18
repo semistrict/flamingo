@@ -1,6 +1,6 @@
 import {
   doNames, findProviderById, matchProviderByHosts, resolveOAuthConfig,
-  type AuthContext, type AwsOidcServiceId, type PageApiStatus, type ProviderRequest,
+  type AllowedOperationRule, type AuthContext, type AwsOidcServiceId, type PageApiStatus, type ProviderRequest,
 } from "@flamingo/protocol";
 import type { Env } from "../env.ts";
 import {
@@ -19,7 +19,13 @@ export interface AwsSigV4Plan {
   };
 }
 
-export type SharedApiCallPlan = ApiCallPlan & { awsSigV4?: AwsSigV4Plan };
+export type SharedApiCallPlan = ApiCallPlan & {
+  awsSigV4?: AwsSigV4Plan;
+  /** True when the plan uses a cached OAuth 2.0 `client_credentials` token (retryable once on 401). */
+  clientCredentials?: boolean;
+  /** Optional RPC operation allowlists (e.g. AWS X-Amz-Target / Action=). */
+  allowedOperations?: AllowedOperationRule[];
+};
 
 export function accountOwner(env: Env, auth: AuthContext) {
   return env.MEMBER_DO.getByName(doNames.member(auth.orgId, personalUser(auth)));
@@ -134,7 +140,8 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
         scopes: settings.scopesHandledByProvider ? [] : [...new Set([...requested.scopes, ...(settings.extraIdentityScopes ?? [])])],
       };
     },
-    async plan(): Promise<SharedApiCallPlan> {
+    async plan(opts?: { forceRefresh?: boolean }): Promise<SharedApiCallPlan> {
+      const allowedOperations = requested.allowedOperations;
       if (isAwsOidc(registration)) {
         const creds = await org.connectionAwsCredentials(consumer, auth, key, revision);
         const { headers } = credentialFields(registration, "");
@@ -142,6 +149,7 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
           apiId: consumer.alias,
           shared: true,
           tools: requested.tools,
+          ...(allowedOperations?.length ? { allowedOperations } : {}),
           query: {},
           headers,
           awsSigV4: {
@@ -158,12 +166,18 @@ export async function sharedApi(env: Env, auth: AuthContext, consumer: Consumer)
       const secret = settings
         ? await accountOwner(env, auth).accountAccess(account, await client())
         : clientCreds
-          ? await org.connectionClientToken(consumer, auth, key, revision, requested.scopes)
+          ? await org.connectionClientToken(consumer, auth, key, revision, requested.scopes, opts?.forceRefresh)
           : await credential();
       if (settings && (await org.resolveConnection(consumer, auth))?.revision !== revision) denied();
       const { headers, query } = credentialFields(registration, secret);
       return {
-        apiId: consumer.alias, shared: true, tools: requested.tools, query, headers,
+        apiId: consumer.alias,
+        shared: true,
+        tools: requested.tools,
+        ...(allowedOperations?.length ? { allowedOperations } : {}),
+        ...(clientCreds ? { clientCredentials: true } : {}),
+        query,
+        headers,
       };
     },
   };

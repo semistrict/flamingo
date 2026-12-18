@@ -7,7 +7,7 @@ import type {
   ResolvedTeamMember,
 } from "../src/api/console-databases-api.ts";
 import { deriveUserId } from "../src/bouncer.ts";
-import { queryInspectorRecordsPage } from "../src/server/inspector-fns.ts";
+import { queryInspectorRecordsPage } from "../src/server/inspector-query.ts";
 import { setup } from "./code-setup.ts";
 import { env } from "./env.ts";
 import { APP_ORIGIN, BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
@@ -539,5 +539,31 @@ describe("Wave 4D — Console Teams, Interactive Share Popover, Self-Service Del
     });
     expect(unindexedEq.records.map((r) => r.id)).toEqual(["tkt_123"]);
     expect(unindexedEq.explain?.mode).toBe("scan");
+
+    // 7. Single-RPC free-text search supports cursor pagination across matches without overlap
+    const searchPage1 = await queryInspectorRecordsPage(t.owner, t.dbStub, "tickets", {
+      search: "Regular ticket",
+      limit: 2,
+    });
+    expect(searchPage1.records).toHaveLength(2);
+    expect(searchPage1.truncated).toBe(true);
+    expect(searchPage1.nextCursor).toBeTruthy();
+
+    const searchPage2 = await queryInspectorRecordsPage(t.owner, t.dbStub, "tickets", {
+      search: "Regular ticket",
+      limit: 2,
+      cursor: searchPage1.nextCursor,
+    });
+    expect(searchPage2.records).toHaveLength(2);
+    expect(
+      new Set([...searchPage1.records.map((r) => r.id), ...searchPage2.records.map((r) => r.id)]).size,
+    ).toBe(4);
+
+    // 8. Strict limit validation rejects NaN, non-integers, and out-of-range limits
+    for (const badLimit of [Number.NaN, 0, -1, 1.5, 101]) {
+      await expect(
+        queryInspectorRecordsPage(t.owner, t.dbStub, "tickets", { search: "Regular", limit: badLimit }),
+      ).rejects.toMatchObject({ code: "INVALID_QUERY" });
+    }
   });
 });

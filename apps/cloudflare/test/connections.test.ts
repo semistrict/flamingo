@@ -1206,8 +1206,9 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
     });
 
     // 6. Suspending clears cached STS tokens; resuming + short-expiry credentials auto-refresh within the 120s margin
+    const revBeforeSuspend = (await owner.dashboard()).connections.find(c => c.name === "aws-prod")!.revision;
     expect(await connectionTool(token, "connections_manage", {
-      name: "aws-prod", action: "suspend", revision: conn2.revision,
+      name: "aws-prod", action: "suspend", revision: revBeforeSuspend,
     })).toMatchObject({ status: "applied" });
     const revSuspended = (await owner.dashboard()).connections.find(c => c.name === "aws-prod")!.revision;
     expect(await connectionTool(token, "connections_manage", {
@@ -1224,5 +1225,213 @@ it("registers keyless aws_oidc with immutable subject fencing, STS caching, SigV
     expect((await SELF.fetch(api + "/proxy/s3.us-east-1.amazonaws.com/check2", { headers: owner.headers })).status).toBe(200);
     expect(stsAssumeCalls).toBe(3);
     expect(capturedAwsCalls[3]!.securityToken).toBe("session-token-3");
+  } finally { restore(); }
+});
+
+it("applies default 300s TTL when client_credentials omits expires_in and retries once on upstream 401", async () => {
+  fakeBouncer.reset();
+  const restore = fakeBouncer.install();
+  try {
+    const owner = await signIn("m2m-retry-owner", "org_connections_m2m_retry");
+    const { api, db, grant } = await owner.createDatabase("M2MRetry");
+    const token = fakeBouncer.signAccessToken({
+      client_id: "flamingo-cli", jti: "m2m-retry-1", sub: "m2m-retry-owner", org_id: "org_connections_m2m_retry",
+      roles: ["member"], scope: "connections:manage data:write",
+    });
+
+    expect(await connectionTool(token, "connections_manage", {
+      name: "m2m-retry", action: "create",
+      registration: {
+        kind: "oauth2",
+        host: "api.retry.example.org",
+        clientId: "retry_client",
+        grantType: "client_credentials",
+        issuer: "https://auth.retry.example.org",
+        tokenUrl: "https://auth.retry.example.org/oauth/token",
+      },
+      secret: "retry_secret",
+    })).toMatchObject({ status: "applied" });
+
+    await db.createRecord(owner.auth, "flamingo:apis", {
+      hosts: ["api.retry.example.org"], paths: ["/v1/*"], methods: ["POST"],
+      auth: { type: "connection", name: "m2m-retry" },
+    }, { id: "retry-api" });
+    await grant("m2m-retry", "retry-api", true);
+
+    let tokenMints = 0;
+    const upstreamCalls: Array<{ auth: string | null; body: string }> = [];
+    let rejectAll = false;
+    const fallback = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (req.url === "https://auth.retry.example.org/oauth/token") {
+        tokenMints++;
+        // Intentionally omit `expires_in` to verify bounded default 300s TTL caching
+        return Response.json({ access_token: `tok-${tokenMints}` });
+      }
+      if (req.url === "https://api.retry.example.org/v1/sync") {
+        const authHeader = req.headers.get("Authorization");
+        const bodyText = await req.text();
+        upstreamCalls.push({ auth: authHeader, body: bodyText });
+        if (rejectAll || authHeader === "Bearer tok-1") {
+          return Response.json({ error: "token_revoked" }, { status: 401 });
+        }
+        return Response.json({ ok: true, echoed: JSON.parse(bodyText) });
+      }
+      return fallback(input, init);
+    }) as typeof fetch;
+
+    // First call mints tok-1 (omitting expires_in), gets 401, invalidates cache, mints tok-2, retries POST once with identical body -> 200
+    const payload = JSON.stringify({ batch: "alpha", count: 3 });
+    const res1 = await SELF.fetch(api + "/proxy/api.retry.example.org/v1/sync", {
+      method: "POST",
+      headers: { ...owner.headers, "Content-Type": "application/json" },
+      body: payload,
+    });
+    expect(res1.status).toBe(200);
+    expect(await res1.json()).toEqual({ ok: true, echoed: { batch: "alpha", count: 3 } });
+    expect(tokenMints).toBe(2);
+    expect(upstreamCalls).toEqual([
+      { auth: "Bearer tok-1", body: payload },
+      { auth: "Bearer tok-2", body: payload },
+    ]);
+
+    // Subsequent call reuses cached tok-2 (proving omitted expires_in still caches within 300s TTL)
+    const res2 = await SELF.fetch(api + "/proxy/api.retry.example.org/v1/sync", {
+      method: "POST",
+      headers: { ...owner.headers, "Content-Type": "application/json" },
+      body: payload,
+    });
+    expect(res2.status).toBe(200);
+    expect(tokenMints).toBe(2);
+
+    // Persistent 401 retries at most once (bounded to 1 retry)
+    rejectAll = true;
+    const beforeCount = upstreamCalls.length;
+    const res3 = await SELF.fetch(api + "/proxy/api.retry.example.org/v1/sync", {
+      method: "POST",
+      headers: { ...owner.headers, "Content-Type": "application/json" },
+      body: payload,
+    });
+    expect(res3.status).toBe(401);
+    expect(tokenMints).toBe(3);
+    expect(upstreamCalls.length - beforeCount).toBe(2);
+  } finally { restore(); }
+});
+
+it("enforces read-only AWS operation allowlists on dynamodb-read and ec2-read bundles at proxy time", async () => {
+  fakeBouncer.reset();
+  const restore = fakeBouncer.install();
+  try {
+    const owner = await signIn("aws-ro-owner", "org_connections_aws_ro");
+    const { api, db, grant } = await owner.createDatabase("AwsReadOnly");
+    const token = fakeBouncer.signAccessToken({
+      client_id: "flamingo-cli", jti: "aws-ro-1", sub: "aws-ro-owner", org_id: "org_connections_aws_ro",
+      roles: ["member"], scope: "org:read connections:manage db:manage data:read data:write",
+    });
+
+    expect(await connectionTool(token, "connections_manage", {
+      name: "aws-ro",
+      action: "create",
+      registration: {
+        kind: "aws_oidc",
+        preset: "aws",
+        roleArn: "arn:aws:iam::123456789012:role/readonly-ops",
+        region: "us-east-1",
+        services: ["dynamodb", "ec2"],
+      },
+    })).toMatchObject({ status: "applied" });
+
+    const spec = expandPresetBundles("aws", ["dynamodb-read", "ec2-read"], {
+      connectionName: "aws-ro",
+      region: "us-east-1",
+    });
+    await db.createRecord(owner.auth, "flamingo:apis", spec, { id: "aws-read" });
+    await grant("aws-ro", "aws-read", true);
+
+    const upstreamOps: string[] = [];
+    const fallback = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      const u = new URL(req.url);
+      if (u.hostname === "sts.us-east-1.amazonaws.com") {
+        const expIso = new Date(Date.now() + 900_000).toISOString();
+        return new Response(
+          `<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+            <AssumeRoleWithWebIdentityResult>
+              <Credentials>
+                <AccessKeyId>ASIARO1</AccessKeyId>
+                <SecretAccessKey>ro-secret</SecretAccessKey>
+                <SessionToken>ro-session</SessionToken>
+                <Expiration>${expIso}</Expiration>
+              </Credentials>
+            </AssumeRoleWithWebIdentityResult>
+          </AssumeRoleWithWebIdentityResponse>`,
+          { status: 200, headers: { "Content-Type": "text/xml" } },
+        );
+      }
+      if (u.hostname === "dynamodb.us-east-1.amazonaws.com") {
+        upstreamOps.push(`ddb:${req.headers.get("X-Amz-Target")}`);
+        return Response.json({ Item: { id: { S: "1" } } });
+      }
+      if (u.hostname === "ec2.us-east-1.amazonaws.com") {
+        const params = new URLSearchParams(await req.text());
+        upstreamOps.push(`ec2:${params.get("Action")}`);
+        return new Response("<DescribeInstancesResponse/>", { status: 200, headers: { "Content-Type": "text/xml" } });
+      }
+      return fallback(input, init);
+    }) as typeof fetch;
+
+    // Allowed DynamoDB read target passes
+    const ddbOk = await SELF.fetch(api + "/proxy/dynamodb.us-east-1.amazonaws.com/", {
+      method: "POST",
+      headers: {
+        ...owner.headers,
+        "Content-Type": "application/x-amz-json-1.0",
+        "X-Amz-Target": "DynamoDB_20120810.GetItem",
+      },
+      body: JSON.stringify({ TableName: "Orders", Key: { id: { S: "1" } } }),
+    });
+    expect(ddbOk.status).toBe(200);
+
+    // Mutating DynamoDB targets are rejected with FORBIDDEN_SCOPE before reaching AWS
+    for (const forbiddenTarget of ["DynamoDB_20120810.DeleteTable", "DynamoDB_20120810.PutItem"]) {
+      const ddbBlocked = await SELF.fetch(api + "/proxy/dynamodb.us-east-1.amazonaws.com/", {
+        method: "POST",
+        headers: {
+          ...owner.headers,
+          "Content-Type": "application/x-amz-json-1.0",
+          "X-Amz-Target": forbiddenTarget,
+        },
+        body: JSON.stringify({ TableName: "Orders" }),
+      });
+      expect(ddbBlocked.status).toBe(403);
+      expect(await ddbBlocked.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+    }
+
+    // Allowed EC2 Query RPC read action passes
+    const ec2Ok = await SELF.fetch(api + "/proxy/ec2.us-east-1.amazonaws.com/", {
+      method: "POST",
+      headers: {
+        ...owner.headers,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: "Action=DescribeInstances&Version=2016-11-15",
+    });
+    expect(ec2Ok.status).toBe(200);
+
+    // Mutating EC2 action is rejected with FORBIDDEN_SCOPE before reaching AWS
+    const ec2Blocked = await SELF.fetch(api + "/proxy/ec2.us-east-1.amazonaws.com/", {
+      method: "POST",
+      headers: {
+        ...owner.headers,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: "Action=TerminateInstances&InstanceId.1=i-0123456789abcdef0&Version=2016-11-15",
+    });
+    expect(ec2Blocked.status).toBe(403);
+    expect(await ec2Blocked.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+
+    expect(upstreamOps).toEqual(["ddb:DynamoDB_20120810.GetItem", "ec2:DescribeInstances"]);
   } finally { restore(); }
 });

@@ -20,9 +20,85 @@ export const WORKLOAD_TOKEN_TTL_SECONDS = 300;
 const ALG = "RS256";
 const SUBJECT_SEGMENT_PATTERN = /^[^\s:]+$/;
 
-/** The issuer URL: the canonical public origin when configured, else the origin serving this request. */
-export function workloadIssuer(env: Env, requestOrigin: string): string {
-  return (env.PUBLIC_ORIGIN ?? requestOrigin).replace(/\/+$/, "");
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+function isLoopbackOrTestHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return (
+    LOOPBACK_HOSTS.has(lower) ||
+    lower.endsWith(".localhost") ||
+    lower.endsWith(".test")
+  );
+}
+
+function normalizeWorkloadOrigin(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+  if (parsed.protocol === "https:") return parsed.origin;
+  if (parsed.protocol === "http:" && isLoopbackOrTestHostname(parsed.hostname)) {
+    return parsed.origin;
+  }
+  return null;
+}
+
+/**
+ * Single canonical OIDC workload identity issuer helper.
+ *
+ * Prefers a non-empty HTTPS `env.PUBLIC_ORIGIN` (treating blank/whitespace values as unset);
+ * otherwise falls back in order through `fallbackOrigins` (org's stored `app_origin`, then
+ * request origin). Refuses non-HTTPS origins unless loopback/test so trust policy display,
+ * test probes, discovery, and runtime STS exchanges always mint identical `iss`.
+ */
+export function canonicalWorkloadIssuer(
+  env: Pick<Env, "PUBLIC_ORIGIN">,
+  ...fallbackOrigins: Array<string | null | undefined>
+): string | null {
+  const configuredRaw = env.PUBLIC_ORIGIN?.trim();
+  if (configuredRaw) {
+    const normalized = normalizeWorkloadOrigin(configuredRaw);
+    if (!normalized) {
+      throw new FlamingoError(
+        "INTERNAL_ERROR",
+        "PUBLIC_ORIGIN must be a valid HTTPS origin for OIDC workload identity.",
+        {
+          retryable: false,
+          hint: "Set PUBLIC_ORIGIN to your deployment's canonical https:// origin (for example https://flamingo.example.com).",
+        },
+      );
+    }
+    return normalized;
+  }
+
+  for (const candidate of fallbackOrigins) {
+    const trimmed = candidate?.trim();
+    if (!trimmed) continue;
+    const normalized = normalizeWorkloadOrigin(trimmed);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+/** The issuer URL: canonical HTTPS public origin when configured, else the request origin. */
+export function workloadIssuer(env: Pick<Env, "PUBLIC_ORIGIN">, requestOrigin: string): string {
+  const resolved = canonicalWorkloadIssuer(env, requestOrigin);
+  if (!resolved) {
+    throw new FlamingoError(
+      "INTERNAL_ERROR",
+      "Workload identity requires an HTTPS issuer origin.",
+      {
+        retryable: false,
+        hint: "Configure PUBLIC_ORIGIN with your deployment's canonical https:// origin.",
+      },
+    );
+  }
+  return resolved;
 }
 
 function assertSubjectSegment(name: string, value: string): string {

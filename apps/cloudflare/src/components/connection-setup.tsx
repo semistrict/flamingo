@@ -238,7 +238,18 @@ function bundleMatchesRequest(
   request: AccessRequest,
 ): boolean {
   const host = bundle.host ?? provider.hosts[0];
-  if (!host || !request.api.hosts.includes(host)) return false;
+  if (bundle.awsService) {
+    const hasServiceHost = request.api.hosts.some((h) => {
+      const lower = h.toLowerCase();
+      if (bundle.awsService === "s3") {
+        return lower === "s3.amazonaws.com" || /(?:^|\.)s3\.(?:dualstack\.)?[a-z]{2}-/.test(lower);
+      }
+      return lower.startsWith(`${bundle.awsService}.`);
+    });
+    if (!hasServiceHost) return false;
+  } else if (!host || !request.api.hosts.includes(host)) {
+    return false;
+  }
   if (!bundle.paths.every((path) => request.api.paths.includes(path))) return false;
   if (!bundle.methods.every((method) => request.api.methods.includes(method))) return false;
   const bundleTools = bundle.tools ?? [];
@@ -246,6 +257,17 @@ function bundleMatchesRequest(
     if (!bundleTools.every((tool) => request.tools.includes(tool))) return false;
   } else if (request.tools.length > 0) {
     return false;
+  }
+  if (bundle.allowedOperations && request.api.auth.type === "connection") {
+    const reqOps = request.api.auth.allowedOperations ?? [];
+    const expected = bundle.allowedOperations;
+    const matchedOp = reqOps.some(
+      (rule) =>
+        rule.header === expected.header &&
+        rule.bodyFormParam === expected.bodyFormParam &&
+        expected.values.every((val) => rule.values.includes(val)),
+    );
+    if (!matchedOp) return false;
   }
   if (request.scopes.length > 0 && bundle.scopes.length > 0) {
     if (!bundle.scopes.every((scope) => request.scopes.includes(scope))) return false;
@@ -373,8 +395,44 @@ export function Permissions({ api }: Pick<AccessRequest, "api">) {
       <p className="text-xs text-muted-foreground">
         {auth.tools.length
           ? `MCP tools limited to: ${auth.tools.join(", ")} (any arguments).`
-          : "Allows any query parameters and request body on the permitted methods and paths."}
+          : auth.allowedOperations?.length
+            ? `RPC operations restricted to ${auth.allowedOperations.reduce((sum, rule) => sum + rule.values.length, 0)} allowlisted read-only operation(s).`
+            : "Allows any query parameters and request body on the permitted methods and paths."}
       </p>
+
+      {auth.allowedOperations && auth.allowedOperations.length > 0 && (
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+            Allowed RPC operations
+          </p>
+          <div className="space-y-1.5">
+            {auth.allowedOperations.map((rule, idx) => (
+              <div
+                key={`${rule.header ?? ""}-${rule.bodyFormParam ?? ""}-${idx}`}
+                className="space-y-1 rounded-lg border border-border/70 bg-background/75 p-2 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                  {rule.hosts?.length ? (
+                    <code className="font-mono text-foreground">{rule.hosts.join(", ")}</code>
+                  ) : null}
+                  {rule.header ? <span>Header: <code className="font-mono">{rule.header}</code></span> : null}
+                  {rule.bodyFormParam ? <span>Param: <code className="font-mono">{rule.bodyFormParam}</code></span> : null}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {rule.values.map((op) => (
+                    <code
+                      key={op}
+                      className="rounded border border-border/75 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-foreground"
+                    >
+                      {op}
+                    </code>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {auth.scopes.length > 0 && (
         <div className="space-y-1">

@@ -12,7 +12,7 @@ import { sealJson, unsealJson } from "../sealed.ts";
 import { jsonError } from "../http.ts";
 import { escapeHtml as esc } from "./pages.ts";
 import { discoverOAuthIssuer } from "./oidc-discovery.ts";
-import { workloadIssuer } from "../workload-identity.ts";
+import { canonicalWorkloadIssuer } from "../workload-identity.ts";
 
 const headers = { "Cache-Control": "private, no-store", Vary: "Accept, Cookie" };
 
@@ -35,10 +35,11 @@ async function memberOptions(env: Env, origin: string, session: Pick<FlamingoSes
 
 async function dashboard(env: Env, origin: string, auth: AuthContext) {
   const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
-  const [connections, accounts, { databases }] = await Promise.all([
+  const [connections, accounts, { databases }, workloadIdentityIssuer] = await Promise.all([
     org.listConnections(auth, origin),
     env.MEMBER_DO.getByName(doNames.member(auth.orgId, managementUser(auth))).listAccounts(),
     org.getOverview(auth) as Promise<OrgOverview>,
+    org.getWorkloadIdentityIssuer(origin),
   ]);
   const maintained = connections.filter(c => c.manages).map(c => c.name);
   const allowed = auth.member!.dbGrants;
@@ -66,7 +67,7 @@ async function dashboard(env: Env, origin: string, auth: AuthContext) {
   };
   return {
     accounts, incomplete, members,
-    workloadIdentityIssuer: workloadIssuer(env, origin),
+    workloadIdentityIssuer: workloadIdentityIssuer ?? "",
     requests: pending.map(r => ({ ...r, ...database(r.db) })),
     connections: connections.map(c => ({
       ...c, grants: c.grants.map(({ policy, ...g }) => ({
@@ -88,7 +89,11 @@ export function describeRequest(c: Consumer) {
   <p>${esc(methods.join(", "))} on ${esc(hosts.join(", "))} at these paths</p>
   <ul>${paths.map((p) => `<li><code>${esc(p)}</code></li>`).join("")}</ul>
   ${paths.some(path => path.includes("*")) ? "<p>* matches one segment. A final /* includes the parent and all descendants.</p>" : ""}
-  <p>${auth.tools.length ? "MCP tools limited to " + esc(auth.tools.join(", ")) : "Allows arbitrary query parameters and request bodies for these methods."}</p>
+  <p>${auth.tools.length
+    ? "MCP tools limited to " + esc(auth.tools.join(", "))
+    : auth.allowedOperations?.length
+      ? "RPC operations limited to " + esc(auth.allowedOperations.flatMap(rule => rule.values).join(", "))
+      : "Allows arbitrary query parameters and request bodies for these methods."}</p>
   ${auth.scopes.length ? "<p>Requested scopes</p><code>" + esc(auth.scopes.join(" ")) + "</code>" : ""}
   </section><p>Database owners can change their pages and rules and store returned data.</p>`;
 }
@@ -239,7 +244,18 @@ async function testConnection(env: Env, origin: string, auth: AuthContext, uid: 
   if (!probe || (registration.kind !== "oauth2" && !hosts.includes(new URL(probe.url).hostname))) {
     return failed(400, "No safe test endpoint is available for this connection.");
   }
-  const result = await probeProvider(probe, registration, credential).catch(() => null);
+  let result = await probeProvider(probe, registration, credential).catch(() => null);
+  if (result?.status === 401 && isClientCredentials(registration)) {
+    try {
+      credential = (await org.testConnectionClientToken(auth, name, plan.revision, true)).accessToken;
+      result = await probeProvider(probe, registration, credential).catch(() => null);
+    } catch (err) {
+      const failure = toFlamingoError(err);
+      if (failure.code === "UPSTREAM_UNAVAILABLE") return failed(0, "The OAuth token endpoint could not be reached.");
+      if (failure.code === "UNAUTHENTICATED") return failed(401, failure.message);
+      throw err;
+    }
+  }
   if (!result) return failed(0, "The provider could not be reached.");
   if (!result.ok) return failed(result.status, "The provider rejected the test request.");
   return { ok: true, status: result.status, latencyMs: Date.now() - started, ...(identity && { identity }) };
@@ -454,10 +470,15 @@ export async function handleConnectionManager(request: Request, env: Env, url: U
     }
     if (request.method !== "GET") denied();
     if (auth.isGuest && !url.searchParams.has("draft") && !url.searchParams.has("members")) {
-      const accounts = await env.MEMBER_DO.getByName(doNames.member(orgId, uid)).listAccounts();
+      const [accounts, workloadIdentityIssuer] = await Promise.all([
+        env.MEMBER_DO.getByName(doNames.member(orgId, uid)).listAccounts(),
+        env.ORG_DO.getByName(doNames.org(orgId))
+          .getWorkloadIdentityIssuer(url.origin)
+          .catch(() => canonicalWorkloadIssuer(env, url.origin)),
+      ]);
       return Response.json({
         accounts, connections: [], requests: [], members: [], incomplete: false,
-        workloadIdentityIssuer: workloadIssuer(env, url.origin),
+        workloadIdentityIssuer: workloadIdentityIssuer ?? "",
       }, { headers });
     }
     managementUser(auth);

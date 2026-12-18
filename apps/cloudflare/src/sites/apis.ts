@@ -4,6 +4,7 @@ import { accountOwner, probeProvider, providerFor, sharedApi, type SharedApiCall
 import { denied, type Registration } from "../dos/connections.ts";
 import {
   API_CONNECTED_MESSAGE,
+  checkAllowedApiOperation,
   doNames,
   FlamingoError,
   hasScope,
@@ -239,82 +240,119 @@ export async function callInstalledApi(
     throw new FlamingoError("INVALID_QUERY", `Outside APIs are called over https:// on the default port (got '${target.origin}').`);
   }
   const db = databaseStub(env, scope);
-  let body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
-  const credentials = (await db.planApiCall(auth, {
-    ...(api !== undefined ? { api } : {}),
-    host: target.hostname,
-    path: target.pathname,
-    method: request.method,
-  })) as SharedApiCallPlan;
-
+  const rawBody = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
   const provider = matchProviderByHosts([target.hostname]);
-  const headers = new Headers(provider?.defaultHeaders);
-  for (const [name, value] of request.headers) {
-    const lower = name.toLowerCase();
-    if (credentials.shared && !SHARED_REQUEST_HEADERS.has(lower) && !provider?.allowedRequestHeaders?.includes(lower)) continue;
-    if (DROPPED_REQUEST_HEADERS.has(lower) || DROPPED_REQUEST_HEADER_PREFIXES.some((p) => lower.startsWith(p))) continue;
-    headers.set(name, value);
-  }
-  if (credentials.tools?.length) {
-    if (!body || target.search) denied("Use an MCP tool call without query parameters.");
-    let call;
-    try { call = JSON.parse(new TextDecoder().decode(body)); } catch { denied("Expected a JSON MCP tool call."); }
-    if (call?.jsonrpc !== "2.0" || call.method !== "tools/call" || !credentials.tools.includes(call.params?.name) ||
-        !["string", "number"].includes(typeof call.id)) denied("This MCP tool is outside the approved grant.");
-    // Forward one canonical call. Extra fields and batches cannot introduce more operations.
-    body = new TextEncoder().encode(JSON.stringify({
-      jsonrpc: "2.0", id: call.id, method: "tools/call",
-      params: { name: call.params.name, arguments: call.params.arguments ?? {} },
-    })).buffer;
-    headers.set("Content-Type", "application/json");
-    headers.set("Accept", "application/json, text/event-stream");
-  }
-  for (const [name, value] of Object.entries(credentials.headers)) headers.set(name, value);
-  for (const [name, value] of Object.entries(credentials.query)) target.searchParams.set(name, value);
 
-  let outgoingHeaders = headers;
-  if (credentials.awsSigV4) {
-    const validated = validateAwsServiceHost(
-      target.hostname,
-      credentials.awsSigV4.region,
-      credentials.awsSigV4.services,
+  const sendAttempt = async (forceRefresh: boolean): Promise<{ credentials: SharedApiCallPlan; outgoingTarget: URL; upstream: Response }> => {
+    let body = rawBody ? rawBody.slice(0) : undefined;
+    const credentials = (await db.planApiCall(auth, {
+      ...(api !== undefined ? { api } : {}),
+      host: target.hostname,
+      path: target.pathname,
+      method: request.method,
+      ...(forceRefresh ? { forceRefresh: true } : {}),
+    })) as SharedApiCallPlan;
+
+    const allowedOpHeaders = new Set(
+      (credentials.allowedOperations ?? [])
+        .map((rule) => rule.header?.toLowerCase())
+        .filter((h): h is string => Boolean(h)),
     );
-    headers.delete("authorization");
-    headers.delete("x-amz-date");
-    headers.delete("x-amz-security-token");
-    headers.delete("x-amz-content-sha256");
-    const signed = await signAwsRequest({
-      method: request.method,
-      url: target,
-      headers,
-      body,
-      service: validated.signingName,
-      region: validated.signingRegion,
-      credentials: credentials.awsSigV4.credentials,
-    });
-    outgoingHeaders = signed.headers;
-  }
+    const headers = new Headers(provider?.defaultHeaders);
+    for (const [name, value] of request.headers) {
+      const lower = name.toLowerCase();
+      if (
+        credentials.shared &&
+        !SHARED_REQUEST_HEADERS.has(lower) &&
+        !provider?.allowedRequestHeaders?.includes(lower) &&
+        !allowedOpHeaders.has(lower)
+      ) {
+        continue;
+      }
+      if (DROPPED_REQUEST_HEADERS.has(lower) || DROPPED_REQUEST_HEADER_PREFIXES.some((p) => lower.startsWith(p))) continue;
+      headers.set(name, value);
+    }
+    if (credentials.tools?.length) {
+      if (!body || target.search) denied("Use an MCP tool call without query parameters.");
+      let call;
+      try { call = JSON.parse(new TextDecoder().decode(body)); } catch { denied("Expected a JSON MCP tool call."); }
+      if (call?.jsonrpc !== "2.0" || call.method !== "tools/call" || !credentials.tools.includes(call.params?.name) ||
+          !["string", "number"].includes(typeof call.id)) denied("This MCP tool is outside the approved grant.");
+      // Forward one canonical call. Extra fields and batches cannot introduce more operations.
+      body = new TextEncoder().encode(JSON.stringify({
+        jsonrpc: "2.0", id: call.id, method: "tools/call",
+        params: { name: call.params.name, arguments: call.params.arguments ?? {} },
+      })).buffer;
+      headers.set("Content-Type", "application/json");
+      headers.set("Accept", "application/json, text/event-stream");
+    }
+    if (credentials.allowedOperations?.length) {
+      const needsBodyText = credentials.allowedOperations.some((rule) => Boolean(rule.bodyFormParam));
+      const opCheck = checkAllowedApiOperation(credentials.allowedOperations, {
+        host: target.hostname,
+        headers,
+        searchParams: target.searchParams,
+        ...(needsBodyText && body ? { bodyText: new TextDecoder().decode(body) } : {}),
+      });
+      if (!opCheck.allowed) denied(opCheck.reason);
+    }
 
-  let upstream: Response;
-  try {
-    upstream = await fetch(target, {
-      method: request.method,
-      headers: outgoingHeaders,
-      body,
-      redirect: "manual",
-    });
-  } catch (err) {
-    const message = credentials.shared ? "The provider could not be reached." : `${target.hostname} could not be reached: ${String(err)}`;
-    await recordApiFailure(db, auth, { apiId: credentials.apiId, method: request.method, url: credentials.shared ? target.origin : loggedUrl(target, credentials.query), status: null, message });
-    throw new FlamingoError("UPSTREAM_UNAVAILABLE", message);
+    const outgoingTarget = new URL(target);
+    for (const [name, value] of Object.entries(credentials.headers)) headers.set(name, value);
+    for (const [name, value] of Object.entries(credentials.query)) outgoingTarget.searchParams.set(name, value);
+
+    let outgoingHeaders = headers;
+    if (credentials.awsSigV4) {
+      const validated = validateAwsServiceHost(
+        outgoingTarget.hostname,
+        credentials.awsSigV4.region,
+        credentials.awsSigV4.services,
+      );
+      headers.delete("authorization");
+      headers.delete("x-amz-date");
+      headers.delete("x-amz-security-token");
+      headers.delete("x-amz-content-sha256");
+      const signed = await signAwsRequest({
+        method: request.method,
+        url: outgoingTarget,
+        headers,
+        body,
+        service: validated.signingName,
+        region: validated.signingRegion,
+        credentials: credentials.awsSigV4.credentials,
+      });
+      outgoingHeaders = signed.headers;
+    }
+
+    try {
+      const upstream = await fetch(outgoingTarget, {
+        method: request.method,
+        headers: outgoingHeaders,
+        body,
+        redirect: "manual",
+      });
+      return { credentials, outgoingTarget, upstream };
+    } catch (err) {
+      const message = credentials.shared ? "The provider could not be reached." : `${outgoingTarget.hostname} could not be reached: ${String(err)}`;
+      await recordApiFailure(db, auth, { apiId: credentials.apiId, method: request.method, url: credentials.shared ? outgoingTarget.origin : loggedUrl(outgoingTarget, credentials.query), status: null, message });
+      throw new FlamingoError("UPSTREAM_UNAVAILABLE", message);
+    }
+  };
+
+  let attempt = await sendAttempt(false);
+  if (attempt.upstream.status === 401 && attempt.credentials.clientCredentials) {
+    await attempt.upstream.body?.cancel().catch(() => undefined);
+    attempt = await sendAttempt(true);
   }
+  const { credentials, outgoingTarget, upstream } = attempt;
+
   if (upstream.status >= 400) {
     await recordApiFailure(db, auth, {
       apiId: credentials.apiId,
       method: request.method,
-      url: credentials.shared ? target.origin : loggedUrl(target, credentials.query),
+      url: credentials.shared ? outgoingTarget.origin : loggedUrl(outgoingTarget, credentials.query),
       status: upstream.status,
-      message: `${request.method} ${target.hostname}${target.pathname} returned ${upstream.status} ${upstream.statusText}`.trim(),
+      message: `${request.method} ${outgoingTarget.hostname}${outgoingTarget.pathname} returned ${upstream.status} ${upstream.statusText}`.trim(),
       ...(credentials.shared ? {} : { body: (await readBoundedText(upstream.clone(), FAILED_BODY_LOG_BYTES)).text }),
     });
   }
