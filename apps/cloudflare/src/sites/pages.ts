@@ -265,9 +265,10 @@ export function renderShell(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="icon" href="/favicon.ico" sizes="any">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/favicon-192x192.png?v=2" sizes="192x192" type="image/png">
+<link rel="icon" href="/favicon-32x32.png?v=2" sizes="32x32" type="image/png">
+<link rel="icon" href="/favicon.ico?v=2" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2">
 <title>${title}</title>
 ${shellThemeMarkup}
 <style>
