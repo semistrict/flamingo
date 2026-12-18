@@ -427,7 +427,7 @@ describe("Built-in Day-1 Starter Gallery", () => {
         slug: "github-repo-pulse",
         bindingName: "GITHUB",
         expectedMethods: ["listApprovedRepos", "openRepo"],
-        expectedTypes: ["class RepoHandle"],
+        expectedTypes: ["class RepoHandle", "issues(", "releases("],
       },
     ];
 
@@ -739,12 +739,70 @@ describe("Built-in Day-1 Starter Gallery", () => {
               },
             ]);
           }
+          if (parsed.pathname === "/repos/semistrict/flamingo/issues") {
+            return Response.json([
+              {
+                number: 102,
+                title: "Add scoped handle inspector",
+                state: "open",
+                user: { login: "grace" },
+                labels: [{ name: "enhancement" }],
+                comments: 4,
+                updated_at: "2026-12-18T11:45:00.000Z",
+                html_url: "https://github.com/semistrict/flamingo/issues/102",
+              },
+              {
+                number: 101,
+                title: "feat: gatekeeper capabilities",
+                state: "open",
+                user: { login: "ada" },
+                pull_request: { url: "https://api.github.com/repos/semistrict/flamingo/pulls/101" },
+                updated_at: "2026-12-18T11:30:00.000Z",
+                html_url: "https://github.com/semistrict/flamingo/pull/101",
+              },
+            ]);
+          }
+          if (parsed.pathname === "/repos/semistrict/flamingo/releases") {
+            return Response.json([
+              {
+                tag_name: "v1.2.0",
+                name: "v1.2.0 — Gatekeeper UI",
+                author: { login: "ada" },
+                prerelease: false,
+                draft: false,
+                published_at: "2026-12-17T18:00:00.000Z",
+                html_url: "https://github.com/semistrict/flamingo/releases/tag/v1.2.0",
+              },
+            ]);
+          }
           return new Response("Not Found", { status: 404 });
         }
         return fallback(input, init);
       }) as typeof fetch;
 
-      // Granted repo succeeds for listApprovedRepos(), info(), and pullRequests().
+      // Non-operator org member is blocked from direct flamingo:apis/github invoke (Gatekeeper-only),
+      // while operators retain direct access.
+      const dbStub = env.DATABASE_DO.getByName(doNames.database(admin.orgId, created.id));
+      let directInspectErr: unknown;
+      try {
+        await dbStub.inspectPageApi(member.auth, "github");
+      } catch (caught) {
+        directInspectErr = caught;
+      }
+      expect(toFlamingoError(directInspectErr)).toMatchObject({ code: "RULE_DENIED" });
+
+      const directProxyRes = await SELF.fetch(
+        `${admin.base}/dbs/${created.id}/apis/proxy/api.github.com/repos/semistrict/flamingo`,
+        { headers: member.headers },
+      );
+      expect(directProxyRes.status).toBe(403);
+      expect(await directProxyRes.json()).toMatchObject({ error: { code: "RULE_DENIED" } });
+      expect(upstreamHits).toEqual([]);
+
+      const adminInspected = await dbStub.inspectPageApi(admin.auth, "github");
+      expect(adminInspected.id).toBe("github");
+
+      // Granted repo succeeds for listApprovedRepos(), info(), and pullRequests() through env.GITHUB.
       const grantedRun = await runner.execute(
         member.auth,
         `export default async function (env) {
@@ -787,6 +845,52 @@ describe("Built-in Day-1 Starter Gallery", () => {
         },
         {
           url: "https://api.github.com/repos/semistrict/flamingo/pulls?state=open&per_page=30",
+          auth: "Bearer ghp_starter_test_secret",
+        },
+      ]);
+      upstreamHits.length = 0;
+
+      // Granted repo also serves issues() (filtering out PR entries) and releases() through RepoHandle.
+      const extraRun = await runner.execute(
+        member.auth,
+        `export default async function (env) {
+          const repo = await env.GITHUB.openRepo("semistrict/flamingo");
+          const [issues, releases] = await Promise.all([repo.issues("open"), repo.releases(10)]);
+          return { issues, releases };
+        }`,
+      );
+      expect(extraRun.result).toEqual({
+        issues: [
+          {
+            number: 102,
+            title: "Add scoped handle inspector",
+            state: "open",
+            author: "grace",
+            labels: ["enhancement"],
+            comments: 4,
+            updatedAt: "2026-12-18T11:45:00.000Z",
+            url: "https://github.com/semistrict/flamingo/issues/102",
+          },
+        ],
+        releases: [
+          {
+            tagName: "v1.2.0",
+            name: "v1.2.0 — Gatekeeper UI",
+            author: "ada",
+            prerelease: false,
+            draft: false,
+            publishedAt: "2026-12-17T18:00:00.000Z",
+            url: "https://github.com/semistrict/flamingo/releases/tag/v1.2.0",
+          },
+        ],
+      });
+      expect(upstreamHits).toEqual([
+        {
+          url: "https://api.github.com/repos/semistrict/flamingo/issues?state=open&per_page=30",
+          auth: "Bearer ghp_starter_test_secret",
+        },
+        {
+          url: "https://api.github.com/repos/semistrict/flamingo/releases?per_page=10",
           auth: "Bearer ghp_starter_test_secret",
         },
       ]);

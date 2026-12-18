@@ -15,6 +15,7 @@ const state = {
   needsConnection: false,
   syncing: false,
   canSync: false,
+  inspectTarget: null,
 };
 
 const els = {
@@ -43,15 +44,13 @@ const els = {
   panelD1: document.getElementById("panel-d1"),
   panelR2: document.getElementById("panel-r2"),
   panelObservability: document.getElementById("panel-observability"),
+  inspectorDialog: document.getElementById("inspector-dialog"),
+  inspectorTitle: document.getElementById("inspector-title"),
+  inspectorSubtitle: document.getElementById("inspector-subtitle"),
+  inspectorBody: document.getElementById("inspector-body"),
+  inspectorRequestBtn: document.getElementById("inspector-request-btn"),
+  inspectorCloseBtn: document.getElementById("inspector-close-btn"),
 };
-
-function esc(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
 
 function fmtNum(n) {
   return typeof n === "number" && Number.isFinite(n) ? n.toLocaleString() : "—";
@@ -75,6 +74,13 @@ function fmtDate(iso) {
   return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
 }
 
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
 function activeAccountId() {
   return (
     state.selectedAccountId ||
@@ -96,12 +102,16 @@ function filterByAccount(records) {
 
 function renderAccountSelector() {
   const current = activeAccountId();
-  const existing = [...els.accountSelect.querySelectorAll("fl-option")].map((el) => el.getAttribute("value"));
+  const existing = [...els.accountSelect.querySelectorAll("fl-option")].map((opt) => opt.getAttribute("value"));
   const nextIds = state.accounts.map((a) => String(a.data.accountId));
   if (JSON.stringify(existing) !== JSON.stringify(nextIds)) {
-    els.accountSelect.innerHTML = state.accounts
-      .map((a) => `<fl-option value="${esc(a.data.accountId)}">${esc(a.data.name)}</fl-option>`)
-      .join("");
+    const options = state.accounts.map((a) => {
+      const opt = document.createElement("fl-option");
+      opt.setAttribute("value", String(a.data.accountId ?? ""));
+      opt.textContent = String(a.data.name ?? a.data.accountId ?? "");
+      return opt;
+    });
+    els.accountSelect.replaceChildren(...options);
   }
   if (current && els.accountSelect.value !== current) {
     els.accountSelect.value = current;
@@ -109,16 +119,84 @@ function renderAccountSelector() {
   els.accountSelect.disabled = state.accounts.length === 0;
 }
 
-function renderEmpty(title, desc) {
-  return `<div class="fl-empty"><strong>${esc(title)}</strong><p>${esc(desc)}</p></div>`;
+function buildEmptyNode(title, desc) {
+  const wrap = el("div", "fl-empty");
+  wrap.append(el("strong", "", title), el("p", "", desc));
+  return wrap;
 }
 
-function renderTable(headers, rows, emptyTitle, emptyDesc) {
-  if (rows.length === 0) return renderEmpty(emptyTitle, emptyDesc);
-  const headHtml = headers.map((h) => `<th>${esc(h)}</th>`).join("");
-  const bodyHtml = rows.map((cols) => `<tr>${cols.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("");
-  return `<table class="fl-table"><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table>`;
+function renderTableInto(container, headers, rows, emptyTitle, emptyDesc, lastColAlignRight = false) {
+  if (rows.length === 0) {
+    container.replaceChildren(buildEmptyNode(emptyTitle, emptyDesc));
+    return;
+  }
+  const table = el("table", "fl-table");
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  headers.forEach((heading, idx) => {
+    const th = el("th", lastColAlignRight && idx === headers.length - 1 ? "ops-actions-cell" : "", heading);
+    headRow.appendChild(th);
+  });
+  thead.appendChild(headRow);
+
+  const tbody = document.createElement("tbody");
+  for (const cols of rows) {
+    const tr = document.createElement("tr");
+    cols.forEach((col, idx) => {
+      const td = document.createElement("td");
+      if (lastColAlignRight && idx === cols.length - 1) {
+        td.className = "ops-actions-cell";
+      }
+      if (col instanceof Node) {
+        td.appendChild(col);
+      } else {
+        td.textContent = String(col ?? "");
+      }
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  }
+  table.append(thead, tbody);
+  container.replaceChildren(table);
 }
+
+function buildInspectButton(label, onClick) {
+  const btn = el("button", "fl-btn fl-btn-secondary fl-btn-sm", "Inspect");
+  btn.type = "button";
+  btn.setAttribute("aria-label", label);
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+function buildDl(entries) {
+  const dl = el("dl", "ops-dl");
+  for (const [label, value] of entries) {
+    dl.appendChild(el("dt", "", label));
+    const dd = document.createElement("dd");
+    if (value instanceof Node) {
+      dd.appendChild(value);
+    } else {
+      dd.textContent = String(value ?? "—");
+    }
+    dl.appendChild(dd);
+  }
+  return dl;
+}
+
+function buildChipList(items, fallbackText, badgeClass = "fl-badge") {
+  const values = Array.isArray(items) ? items.filter((v) => typeof v === "string" && v.length > 0) : [];
+  if (values.length === 0) {
+    return el("span", "ops-subtitle", fallbackText);
+  }
+  const wrap = el("span", "ops-chips");
+  for (const item of values) {
+    wrap.appendChild(el("span", badgeClass, item));
+  }
+  return wrap;
+}
+
+let onInspectZone = () => {};
+let onInspectWorker = () => {};
 
 function render() {
   renderAccountSelector();
@@ -184,67 +262,88 @@ function render() {
     ? `${fmtNum(a24.errors)} errors · ${fmtNum(a24.subrequests)} subrequests`
     : "Workers invocations";
 
-  els.panelZones.innerHTML = renderTable(
-    ["Zone", "Status", "Plan", "Nameservers", "Updated"],
-    zones.map((z) => [
-      `<span class="ops-mono">${esc(z.data.name)}</span>`,
-      `<span class="fl-badge ${z.data.status === "active" ? "fl-badge-success" : "fl-badge-warning"}">${esc(z.data.status)}</span>`,
-      esc(z.data.plan ?? "Free"),
-      `<span class="ops-mono">${esc((z.data.nameServers ?? []).slice(0, 2).join(", ") || "—")}</span>`,
-      esc(fmtDate(z.data.modifiedOn)),
-    ]),
+  renderTableInto(
+    els.panelZones,
+    ["Zone", "Status", "Plan", "Nameservers", "Updated", "Capability"],
+    zones.map((z) => {
+      const zoneId = String(z.data.zoneId || z.id || "");
+      const zoneName = String(z.data.name || zoneId);
+      return [
+        el("span", "ops-mono", zoneName),
+        el(
+          "span",
+          `fl-badge ${z.data.status === "active" ? "fl-badge-success" : "fl-badge-warning"}`,
+          z.data.status ?? "unknown",
+        ),
+        z.data.plan ?? "Free",
+        el("span", "ops-mono", (z.data.nameServers ?? []).slice(0, 2).join(", ") || "—"),
+        fmtDate(z.data.modifiedOn),
+        buildInspectButton(`Inspect zone ${zoneName}`, () => void onInspectZone({ zoneId, zoneName })),
+      ];
+    }),
     "No zones cached",
     "Click Sync from Cloudflare to fetch zones for this account.",
+    true,
   );
 
-  els.panelWorkers.innerHTML = renderTable(
-    ["Script", "Compatibility", "Usage model", "Handlers", "Modified"],
-    workers.map((w) => [
-      `<span class="ops-mono">${esc(w.data.scriptName)}</span>`,
-      `<span class="ops-mono">${esc(w.data.compatibilityDate)}</span>`,
-      `<span class="fl-badge fl-badge-info">${esc(w.data.usageModel)}</span>`,
-      esc((w.data.handlers ?? []).join(", ") || "fetch"),
-      esc(fmtDate(w.data.modifiedOn)),
-    ]),
+  renderTableInto(
+    els.panelWorkers,
+    ["Script", "Compatibility", "Usage model", "Handlers", "Modified", "Capability"],
+    workers.map((w) => {
+      const accountId = String(w.data.accountId || activeAccountId() || "");
+      const scriptName = String(w.data.scriptName || w.id || "");
+      return [
+        el("span", "ops-mono", scriptName),
+        el("span", "ops-mono", w.data.compatibilityDate ?? "—"),
+        el("span", "fl-badge fl-badge-info", w.data.usageModel ?? "standard"),
+        (w.data.handlers ?? []).join(", ") || "fetch",
+        fmtDate(w.data.modifiedOn),
+        buildInspectButton(`Inspect worker ${scriptName}`, () => void onInspectWorker({ accountId, scriptName })),
+      ];
+    }),
     "No Workers cached",
     "Click Sync from Cloudflare to list deployed Workers scripts.",
+    true,
   );
 
-  els.panelD1.innerHTML = renderTable(
+  renderTableInto(
+    els.panelD1,
     ["Database", "UUID", "Tables", "Size", "Created"],
     d1.map((rec) => [
-      `<span class="ops-mono">${esc(rec.data.name)}</span>`,
-      `<span class="ops-mono">${esc(rec.data.uuid)}</span>`,
+      el("span", "ops-mono", rec.data.name),
+      el("span", "ops-mono", rec.data.uuid),
       fmtNum(rec.data.numTables),
-      esc(fmtBytes(rec.data.fileSize)),
-      esc(fmtDate(rec.data.createdAt)),
+      fmtBytes(rec.data.fileSize),
+      fmtDate(rec.data.createdAt),
     ]),
     "No D1 databases cached",
     "D1 databases in the selected Cloudflare account will appear here.",
   );
 
-  els.panelR2.innerHTML = renderTable(
+  renderTableInto(
+    els.panelR2,
     ["Bucket", "Location", "Storage class", "Created"],
     r2.map((rec) => [
-      `<span class="ops-mono">${esc(rec.data.name)}</span>`,
-      `<span class="fl-badge">${esc(rec.data.location)}</span>`,
-      esc(rec.data.storageClass ?? "Standard"),
-      esc(fmtDate(rec.data.creationDate)),
+      el("span", "ops-mono", rec.data.name),
+      el("span", "fl-badge", rec.data.location ?? "—"),
+      rec.data.storageClass ?? "Standard",
+      fmtDate(rec.data.creationDate),
     ]),
     "No R2 buckets cached",
     "R2 object storage buckets in the selected Cloudflare account will appear here.",
   );
 
-  els.panelObservability.innerHTML = renderTable(
+  renderTableInto(
+    els.panelObservability,
     ["Worker / Service", "24h Requests", "24h Errors", "Subrequests", "Source"],
     telemetry.map((rec) => [
-      `<span class="ops-mono">${esc(rec.data.service)}</span>`,
+      el("span", "ops-mono", rec.data.service),
       fmtNum(rec.data.requests),
       rec.data.errors > 0
-        ? `<span class="fl-badge fl-badge-destructive">${fmtNum(rec.data.errors)}</span>`
-        : `<span class="fl-badge fl-badge-success">0</span>`,
+        ? el("span", "fl-badge fl-badge-destructive", fmtNum(rec.data.errors))
+        : el("span", "fl-badge fl-badge-success", "0"),
       fmtNum(rec.data.subrequests),
-      `<span class="ops-mono">${esc(rec.data.source)}</span>`,
+      el("span", "ops-mono", rec.data.source ?? "—"),
     ]),
     "No 24h Workers telemetry cached",
     "Workers Analytics GraphQL and Observability telemetry appear after syncing an account with Workers traffic.",
@@ -255,6 +354,7 @@ async function boot() {
   const { db, site } = await createSiteClient();
   const env = await db.env();
   const cfApiHandle = site.apis.open("cloudflare");
+  let inspectSeq = 0;
 
   els.viewerPill.textContent = `Signed in as ${site.viewer?.name ?? site.viewer?.uid ?? "Member"}`;
 
@@ -289,13 +389,15 @@ async function boot() {
     }
   }
 
-  async function requestCloudflareAccess() {
+  async function requestCloudflareAccess(options) {
     try {
       if (typeof cfApiHandle.requestAccess === "function") {
-        const updated = await cfApiHandle.requestAccess({
-          reason: "Monitor Workers, D1, R2, and DNS zones for this Cloudflare account",
-          resource: { kind: "account", label: "Cloudflare Account" },
-        });
+        const updated = await cfApiHandle.requestAccess(
+          options ?? {
+            reason: "Monitor Workers, D1, R2, and DNS zones for this Cloudflare account",
+            resource: { kind: "account", label: "Cloudflare Account" },
+          },
+        );
         if (updated?.resources) {
           applyGrantedResources(updated.resources);
           const scopedAccount = updated.resources.find((r) => r.kind === "account");
@@ -305,6 +407,7 @@ async function boot() {
         await site.open("/settings/connections?setup=cloudflare");
       }
       await refreshConnectionStatus();
+      return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!/cancel/i.test(msg)) {
@@ -314,8 +417,170 @@ async function boot() {
           variant: "warning",
         });
       }
+      return false;
     }
   }
+
+  function showInspectorLoading(title, subtitle) {
+    els.inspectorTitle.textContent = title;
+    els.inspectorSubtitle.textContent = subtitle;
+    els.inspectorRequestBtn.classList.add("ops-hidden");
+    const loading = el("p", "ops-subtitle", "Opening scoped capability handle via env.CLOUDFLARE…");
+    els.inspectorBody.replaceChildren(loading);
+    els.inspectorDialog.show();
+  }
+
+  function renderInspectorNotice(heading, detail) {
+    const box = el("div", "ops-warning");
+    const strong = el("strong", "", heading);
+    const body = el("p", "ops-subtitle", detail);
+    body.style.marginTop = "4px";
+    box.append(strong, body);
+    els.inspectorBody.replaceChildren(box);
+  }
+
+  function renderInspectorError(target, err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const box = el("div", "ops-error-box");
+
+    const badgeRow = el("div", "fl-row fl-row-sm");
+    badgeRow.append(
+      el("span", "fl-badge fl-badge-destructive", "Scope Denied"),
+      el("strong", "", target.kind === "worker" ? "Worker grant required" : "Zone grant required"),
+    );
+
+    const msgEl = el("p", "", message);
+    const hintEl = el(
+      "p",
+      "ops-subtitle",
+      target.kind === "worker"
+        ? "CLOUDFLARE.openWorker() fails closed unless your Cloudflare grant covers this account and Worker script."
+        : "CLOUDFLARE.openZone() fails closed unless your Cloudflare grant covers this DNS zone.",
+    );
+
+    box.append(badgeRow, msgEl, hintEl);
+    els.inspectorBody.replaceChildren(box);
+
+    els.inspectorRequestBtn.textContent =
+      target.kind === "worker" ? "Request worker access" : "Request zone access";
+    els.inspectorRequestBtn.classList.remove("ops-hidden");
+  }
+
+  function renderWorkerDetail(detail) {
+    const headerRow = el("div", "fl-row fl-row-sm");
+    headerRow.append(
+      el("span", "fl-badge fl-badge-success", "Scoped Capability Verified"),
+      el("span", "fl-badge fl-badge-info", "WorkerHandle"),
+    );
+
+    const dl = buildDl([
+      ["Script", el("span", "ops-mono", detail.scriptName)],
+      ["Account ID", el("span", "ops-mono", detail.accountId)],
+      ["Usage model", el("span", "fl-badge fl-badge-info", detail.usageModel || "standard")],
+      ["Compatibility", el("span", "ops-mono", detail.compatibilityDate || "—")],
+      ["Handlers", buildChipList(detail.handlers, "fetch", "fl-badge")],
+      ["Modified", fmtDate(detail.modifiedOn)],
+      ["Last synced", fmtDate(detail.syncedAt)],
+    ]);
+
+    els.inspectorBody.replaceChildren(headerRow, dl);
+  }
+
+  function renderZoneDetail(detail) {
+    const headerRow = el("div", "fl-row fl-row-sm");
+    headerRow.append(
+      el("span", "fl-badge fl-badge-success", "Scoped Capability Verified"),
+      el("span", "fl-badge fl-badge-info", "ZoneHandle"),
+    );
+
+    const statusWrap = el("span", "ops-chips");
+    statusWrap.appendChild(
+      el(
+        "span",
+        `fl-badge ${detail.status === "active" ? "fl-badge-success" : "fl-badge-warning"}`,
+        detail.status || "unknown",
+      ),
+    );
+    if (detail.paused) {
+      statusWrap.appendChild(el("span", "fl-badge fl-badge-warning", "Paused"));
+    }
+
+    const dl = buildDl([
+      ["Zone", el("span", "ops-mono", detail.name)],
+      ["Zone ID", el("span", "ops-mono", detail.zoneId)],
+      ["Account ID", el("span", "ops-mono", detail.accountId || "—")],
+      ["Status", statusWrap],
+      ["Plan", detail.plan || "Free"],
+      ["Nameservers", buildChipList(detail.nameServers, "—", "fl-badge ops-mono")],
+      ["Modified", fmtDate(detail.modifiedOn)],
+      ["Last synced", fmtDate(detail.syncedAt)],
+    ]);
+
+    els.inspectorBody.replaceChildren(headerRow, dl);
+  }
+
+  async function inspectWorker({ accountId, scriptName }) {
+    const seq = ++inspectSeq;
+    const target = { kind: "worker", accountId, scriptName };
+    state.inspectTarget = target;
+    showInspectorLoading(
+      `Worker · ${scriptName}`,
+      `Scoped handle via env.CLOUDFLARE.openWorker("${accountId}", "${scriptName}")`,
+    );
+
+    let handle = null;
+    try {
+      handle = await env.CLOUDFLARE.openWorker(accountId, scriptName);
+      const detail = await handle.summary();
+      if (seq !== inspectSeq) return;
+      if (!detail) {
+        renderInspectorNotice(
+          "No cached snapshot found",
+          `Worker ${scriptName} is within your grant, but no cached snapshot exists yet. Click Sync from Cloudflare to populate it.`,
+        );
+      } else {
+        renderWorkerDetail(detail);
+      }
+    } catch (err) {
+      if (seq !== inspectSeq) return;
+      renderInspectorError(target, err);
+    } finally {
+      handle?.[Symbol.dispose]?.();
+    }
+  }
+
+  async function inspectZone({ zoneId, zoneName }) {
+    const seq = ++inspectSeq;
+    const target = { kind: "zone", zoneId, zoneName };
+    state.inspectTarget = target;
+    showInspectorLoading(
+      `Zone · ${zoneName || zoneId}`,
+      `Scoped handle via env.CLOUDFLARE.openZone("${zoneId}")`,
+    );
+
+    let handle = null;
+    try {
+      handle = await env.CLOUDFLARE.openZone(zoneId);
+      const detail = await handle.summary();
+      if (seq !== inspectSeq) return;
+      if (!detail) {
+        renderInspectorNotice(
+          "No cached snapshot found",
+          `Zone ${zoneName || zoneId} is within your grant, but no cached snapshot exists yet. Click Sync from Cloudflare to populate it.`,
+        );
+      } else {
+        renderZoneDetail(detail);
+      }
+    } catch (err) {
+      if (seq !== inspectSeq) return;
+      renderInspectorError(target, err);
+    } finally {
+      handle?.[Symbol.dispose]?.();
+    }
+  }
+
+  onInspectWorker = inspectWorker;
+  onInspectZone = inspectZone;
 
   async function runSync() {
     if (state.syncing) return;
@@ -396,6 +661,32 @@ async function boot() {
   els.openConnectionsBtn?.addEventListener("click", () => void requestCloudflareAccess());
   els.setupSyncBtn.addEventListener("click", () => void runSync());
   els.setupRecheckBtn.addEventListener("click", () => void refreshConnectionStatus());
+  els.inspectorCloseBtn.addEventListener("click", () => els.inspectorDialog.close());
+  els.inspectorDialog.addEventListener("fl-close", () => {
+    inspectSeq++;
+  });
+  els.inspectorRequestBtn.addEventListener("click", async () => {
+    const target = state.inspectTarget;
+    if (!target) return;
+    const ok = await requestCloudflareAccess(
+      target.kind === "worker"
+        ? {
+            reason: `Inspect Cloudflare Worker ${target.scriptName} in account ${target.accountId}`,
+            resource: { kind: "worker", label: "Cloudflare Worker" },
+          }
+        : {
+            reason: `Inspect Cloudflare DNS Zone ${target.zoneName || target.zoneId}`,
+            resource: { kind: "zone", label: "Cloudflare Zone" },
+          },
+    );
+    if (ok && els.inspectorDialog.open) {
+      if (target.kind === "worker") {
+        await inspectWorker(target);
+      } else {
+        await inspectZone(target);
+      }
+    }
+  });
 
   await refreshConnectionStatus();
 }

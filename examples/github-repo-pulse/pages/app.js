@@ -3,9 +3,11 @@ import { flToast } from "/__flamingo/ui.js";
 
 const state = {
   meta: null,
+  repoInfo: null,
   pulls: [],
   issues: [],
   releases: [],
+  approvedRepos: [],
   grantedRepo: null,
   liveLoaded: false,
   loading: false,
@@ -16,6 +18,7 @@ const els = {
   statusBadge: document.getElementById("status-badge"),
   repoLockBadge: document.getElementById("repo-lock-badge"),
   syncMeta: document.getElementById("sync-meta"),
+  repoSelect: document.getElementById("repo-select"),
   pickRepoBtn: document.getElementById("pick-repo-btn"),
   refreshLiveBtn: document.getElementById("refresh-live-btn"),
   scopeBanner: document.getElementById("scope-banner"),
@@ -33,14 +36,6 @@ const els = {
   filterInput: document.getElementById("filter-input"),
   viewerPill: document.getElementById("viewer-pill"),
 };
-
-function esc(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
 
 function fmtDate(iso) {
   if (!iso) return "—";
@@ -70,40 +65,106 @@ function filterItems(items) {
   return items.filter((item) => JSON.stringify(item).toLowerCase().includes(q));
 }
 
-function renderLabels(labels) {
-  if (!Array.isArray(labels) || labels.length === 0) return `<span class="pulse-subtitle">—</span>`;
-  return `<span class="pulse-labels">${labels
-    .slice(0, 4)
-    .map((label) => {
-      const name = typeof label === "string" ? label : label?.name ?? "";
-      const cls = /bug|security/i.test(name)
-        ? "fl-badge-destructive"
-        : /perf|enhancement|rpc/i.test(name)
-          ? "fl-badge-info"
-          : "";
-      return `<span class="fl-badge ${cls}">${esc(name)}</span>`;
-    })
-    .join("")}</span>`;
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
 }
 
-function renderTitleCell(title, url) {
+function buildLabelsCell(labels) {
+  if (!Array.isArray(labels) || labels.length === 0) {
+    return el("span", "pulse-subtitle", "—");
+  }
+  const wrap = el("span", "pulse-labels");
+  for (const label of labels.slice(0, 4)) {
+    const name = typeof label === "string" ? label : label?.name ?? "";
+    if (!name) continue;
+    const variant = /bug|security/i.test(name)
+      ? " fl-badge-destructive"
+      : /perf|enhancement|rpc/i.test(name)
+        ? " fl-badge-info"
+        : "";
+    wrap.appendChild(el("span", `fl-badge${variant}`, name));
+  }
+  if (wrap.childElementCount === 0) {
+    return el("span", "pulse-subtitle", "—");
+  }
+  return wrap;
+}
+
+function buildTitleCell(title, url) {
   const safe = safeGitHubUrl(url);
-  if (!safe) return esc(title);
-  return `<button type="button" class="pulse-link-btn" data-open-url="${esc(safe)}">${esc(title)}</button>`;
+  if (!safe) {
+    return document.createTextNode(String(title ?? ""));
+  }
+  const btn = el("button", "pulse-link-btn", title);
+  btn.type = "button";
+  btn.dataset.openUrl = safe;
+  return btn;
 }
 
-function renderEmpty(title, desc) {
-  return `<div class="fl-empty"><strong>${esc(title)}</strong><p>${esc(desc)}</p></div>`;
+function buildEmptyNode(title, desc) {
+  const wrap = el("div", "fl-empty");
+  wrap.append(el("strong", "", title), el("p", "", desc));
+  return wrap;
 }
 
-function renderTable(headers, rows, emptyTitle, emptyDesc) {
-  if (rows.length === 0) return renderEmpty(emptyTitle, emptyDesc);
-  const headHtml = headers.map((h) => `<th>${esc(h)}</th>`).join("");
-  const bodyHtml = rows.map((cols) => `<tr>${cols.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("");
-  return `<table class="fl-table"><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table>`;
+function renderTableInto(container, headers, rows, emptyTitle, emptyDesc) {
+  if (rows.length === 0) {
+    container.replaceChildren(buildEmptyNode(emptyTitle, emptyDesc));
+    return;
+  }
+  const table = el("table", "fl-table");
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const heading of headers) {
+    headRow.appendChild(el("th", "", heading));
+  }
+  thead.appendChild(headRow);
+
+  const tbody = document.createElement("tbody");
+  for (const cols of rows) {
+    const tr = document.createElement("tr");
+    for (const col of cols) {
+      const td = document.createElement("td");
+      if (col instanceof Node) {
+        td.appendChild(col);
+      } else {
+        td.textContent = String(col ?? "");
+      }
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  table.append(thead, tbody);
+  container.replaceChildren(table);
+}
+
+function renderRepoSelector() {
+  const showSelect = state.approvedRepos.length > 1;
+  els.repoSelect.classList.toggle("pulse-hidden", !showSelect);
+  if (!showSelect) return;
+
+  const existing = [...els.repoSelect.querySelectorAll("fl-option")].map((opt) => opt.getAttribute("value"));
+  const nextIds = state.approvedRepos.map((r) => r.id);
+  if (JSON.stringify(existing) !== JSON.stringify(nextIds)) {
+    const options = state.approvedRepos.map((repo) => {
+      const opt = document.createElement("fl-option");
+      opt.setAttribute("value", repo.id);
+      opt.textContent = repo.label || repo.id;
+      return opt;
+    });
+    els.repoSelect.replaceChildren(...options);
+  }
+  if (state.grantedRepo && els.repoSelect.value !== state.grantedRepo.id) {
+    els.repoSelect.value = state.grantedRepo.id;
+  }
 }
 
 function render() {
+  renderRepoSelector();
+
   const pulls = filterItems(state.pulls);
   const issues = filterItems(state.issues);
   const releases = filterItems(state.releases);
@@ -116,7 +177,7 @@ function render() {
     els.repoLockBadge.classList.remove("pulse-hidden");
     els.scopeBanner.classList.add("pulse-hidden");
     els.statusBadge.className = `fl-badge ${state.liveLoaded ? "fl-badge-success" : "fl-badge-info"}`;
-    els.statusBadge.textContent = state.liveLoaded ? "Live GitHub" : "Ready to Sync";
+    els.statusBadge.textContent = state.liveLoaded ? "Live via GITHUB" : "Ready to Sync";
   } else {
     els.repoLockBadge.classList.add("pulse-hidden");
     els.scopeBanner.classList.remove("pulse-hidden");
@@ -128,9 +189,14 @@ function render() {
   els.refreshLiveBtn.textContent = state.loading ? "Refreshing…" : "Refresh live from GitHub";
 
   if (state.liveLoaded && repo) {
-    els.syncMeta.textContent = `${repo.id} · Live GitHub data fetched ${fmtDateTime(state.meta?.lastSyncedAt)}`;
+    const infoParts = [repo.id];
+    if (state.repoInfo?.defaultBranch) infoParts.push(`branch ${state.repoInfo.defaultBranch}`);
+    if (typeof state.repoInfo?.stars === "number") infoParts.push(`${state.repoInfo.stars.toLocaleString()} stars`);
+    if (state.repoInfo?.private === true) infoParts.push("private");
+    infoParts.push(`Synced via env.GITHUB ${fmtDateTime(state.meta?.lastSyncedAt)}`);
+    els.syncMeta.textContent = infoParts.join(" · ");
   } else if (repo) {
-    els.syncMeta.textContent = `Scoped to ${repo.id} · Click Refresh live from GitHub to load live PRs, issues, and releases.`;
+    els.syncMeta.textContent = `Scoped to ${repo.id} · Click Refresh live from GitHub to load live PRs, issues, and releases through env.GITHUB.`;
   } else if (state.meta?.lastSyncedAt) {
     els.syncMeta.textContent = `${repoLabel} · Sample snapshot (${fmtDateTime(state.meta.lastSyncedAt)})`;
   }
@@ -153,52 +219,57 @@ function render() {
     ? `Published ${fmtDate(latest.publishedAt)}`
     : "No published releases";
 
-  els.kpiScope.textContent = repo ? "1 Repo" : "Sample";
-  els.kpiScopeSub.textContent = repo ? `/repos/${repo.id}/*` : "Pick a repo to enforce";
+  els.kpiScope.textContent = repo
+    ? state.approvedRepos.length > 1
+      ? `${state.approvedRepos.length} Repos`
+      : "1 Repo"
+    : "Sample";
+  els.kpiScopeSub.textContent = repo ? `env.GITHUB.openRepo("${repo.id}")` : "Pick a repo to enforce";
 
   // Open PRs table
-  els.panelPulls.innerHTML = renderTable(
+  renderTableInto(
+    els.panelPulls,
     ["#", "Pull Request", "Author", "Labels", "State", "Updated"],
     pulls.map((pr) => [
-      `<span class="pulse-mono">#${esc(pr.number)}</span>`,
-      renderTitleCell(pr.title, pr.url),
-      `<span class="pulse-mono">@${esc(pr.author)}</span>`,
-      renderLabels(pr.labels),
-      pr.draft
-        ? `<span class="fl-badge">Draft</span>`
-        : `<span class="fl-badge fl-badge-success">Open</span>`,
-      `<span class="pulse-mono">${esc(fmtDate(pr.updatedAt))}</span>`,
+      el("span", "pulse-mono", `#${pr.number}`),
+      buildTitleCell(pr.title, pr.url),
+      el("span", "pulse-mono", `@${pr.author}`),
+      buildLabelsCell(pr.labels),
+      pr.draft ? el("span", "fl-badge", "Draft") : el("span", "fl-badge fl-badge-success", "Open"),
+      el("span", "pulse-mono", fmtDate(pr.updatedAt)),
     ]),
     "No open pull requests",
     repo ? `No open PRs found in ${repo.id}.` : "Sample pull requests will appear here.",
   );
 
   // Triage Issues table
-  els.panelIssues.innerHTML = renderTable(
+  renderTableInto(
+    els.panelIssues,
     ["#", "Issue", "Author", "Labels", "Comments", "Updated"],
     issues.map((issue) => [
-      `<span class="pulse-mono">#${esc(issue.number)}</span>`,
-      renderTitleCell(issue.title, issue.url),
-      `<span class="pulse-mono">@${esc(issue.author)}</span>`,
-      renderLabels(issue.labels),
-      `<span class="pulse-mono">${esc(issue.comments ?? 0)}</span>`,
-      `<span class="pulse-mono">${esc(fmtDate(issue.updatedAt))}</span>`,
+      el("span", "pulse-mono", `#${issue.number}`),
+      buildTitleCell(issue.title, issue.url),
+      el("span", "pulse-mono", `@${issue.author}`),
+      buildLabelsCell(issue.labels),
+      el("span", "pulse-mono", String(issue.comments ?? 0)),
+      el("span", "pulse-mono", fmtDate(issue.updatedAt)),
     ]),
     "No open issues",
     repo ? `No open triage issues found in ${repo.id}.` : "Sample issues will appear here.",
   );
 
   // Releases table
-  els.panelReleases.innerHTML = renderTable(
+  renderTableInto(
+    els.panelReleases,
     ["Tag", "Release", "Author", "Channel", "Published"],
     releases.map((rel) => [
-      `<span class="pulse-mono">${esc(rel.tagName)}</span>`,
-      renderTitleCell(rel.name || rel.tagName, rel.url),
-      `<span class="pulse-mono">@${esc(rel.author)}</span>`,
+      el("span", "pulse-mono", rel.tagName),
+      buildTitleCell(rel.name || rel.tagName, rel.url),
+      el("span", "pulse-mono", `@${rel.author}`),
       rel.prerelease
-        ? `<span class="fl-badge fl-badge-warning">Pre-release</span>`
-        : `<span class="fl-badge fl-badge-success">Stable</span>`,
-      `<span class="pulse-mono">${esc(fmtDate(rel.publishedAt))}</span>`,
+        ? el("span", "fl-badge fl-badge-warning", "Pre-release")
+        : el("span", "fl-badge fl-badge-success", "Stable"),
+      el("span", "pulse-mono", fmtDate(rel.publishedAt)),
     ]),
     "No releases published",
     repo ? `No GitHub releases published yet for ${repo.id}.` : "Sample releases will appear here.",
@@ -207,28 +278,56 @@ function render() {
 
 async function boot() {
   const { db, site } = await createSiteClient();
-  const github = site.apis.open("github");
+  const env = await db.env();
+  const githubApi = site.apis.open("github");
 
   els.viewerPill.textContent = `Signed in as ${site.viewer?.name ?? site.viewer?.uid ?? "Member"}`;
 
-  function syncGrantedRepo(status) {
-    const repo = Array.isArray(status?.resources)
-      ? status.resources.find((r) => r.kind === "repo") ?? null
-      : null;
-    const changed = repo?.id !== state.grantedRepo?.id;
-    state.grantedRepo = repo;
-    if (changed) state.liveLoaded = false;
+  function normalizeRepos(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+      const id = typeof item?.id === "string" ? item.id.trim() : "";
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const label = typeof item?.label === "string" && item.label.trim().length > 0 ? item.label.trim() : id;
+      out.push({ id, label });
+    }
+    return out;
   }
 
-  async function refreshApiStatus() {
+  function syncApprovedRepos(repos) {
+    const normalized = normalizeRepos(repos);
+    state.approvedRepos = normalized;
+    const prevId = state.grantedRepo?.id ?? null;
+    const next = normalized.find((r) => r.id === prevId) ?? normalized[0] ?? null;
+    const changed = next?.id !== prevId;
+    state.grantedRepo = next;
+    if (changed) {
+      state.liveLoaded = false;
+      state.repoInfo = null;
+    }
+  }
+
+  async function refreshApprovedRepos() {
     try {
-      const apis = await site.apis.list();
-      const status = apis.find((a) => a.id === "github");
-      syncGrantedRepo(status);
+      const [bindingRepos, apis] = await Promise.all([
+        env.GITHUB ? env.GITHUB.listApprovedRepos() : Promise.resolve([]),
+        site.apis.list().catch(() => []),
+      ]);
+      const apiStatus = apis.find((a) => a.id === "github");
+      const apiRepos =
+        apiStatus?.grantState === "ready" && Array.isArray(apiStatus.resources)
+          ? apiStatus.resources.filter((r) => r.kind === "repo")
+          : [];
+      const approved =
+        Array.isArray(bindingRepos) && bindingRepos.length > 0 ? bindingRepos : apiRepos;
+      syncApprovedRepos(approved);
       render();
     } catch (err) {
       flToast({
-        title: "Unable to check GitHub status",
+        title: "Unable to check approved GitHub repositories",
         description: err instanceof Error ? err.message : String(err),
         variant: "warning",
       });
@@ -238,75 +337,42 @@ async function boot() {
   async function fetchLiveFromGitHub() {
     const repo = state.grantedRepo;
     if (!repo || state.loading) return;
+    if (!env.GITHUB) {
+      flToast({
+        title: "GITHUB Gatekeeper binding unavailable",
+        description: "The GITHUB binding is not available to your account in this database.",
+        variant: "error",
+      });
+      return;
+    }
     state.loading = true;
     render();
+    let repoHandle = null;
     try {
-      const base = `https://api.github.com/repos/${repo.id}`;
-      const [pullsRes, issuesRes, releasesRes] = await Promise.all([
-        github.fetch(`${base}/pulls?state=open&per_page=20`),
-        github.fetch(`${base}/issues?state=open&per_page=25`),
-        github.fetch(`${base}/releases?per_page=10`),
+      repoHandle = await env.GITHUB.openRepo(repo.id);
+      const [info, pulls, issues, releases] = await Promise.all([
+        repoHandle.info(),
+        repoHandle.pullRequests("open"),
+        repoHandle.issues("open"),
+        repoHandle.releases(10),
       ]);
 
-      if (!pullsRes.ok) {
-        throw new Error(`GitHub PR request returned HTTP ${pullsRes.status}`);
-      }
-      if (!issuesRes.ok) {
-        throw new Error(`GitHub issues request returned HTTP ${issuesRes.status}`);
-      }
-      if (!releasesRes.ok) {
-        throw new Error(`GitHub releases request returned HTTP ${releasesRes.status}`);
-      }
-
-      const [rawPulls, rawIssues, rawReleases] = await Promise.all([
-        pullsRes.json(),
-        issuesRes.json(),
-        releasesRes.json(),
-      ]);
-
-      state.pulls = (Array.isArray(rawPulls) ? rawPulls : []).map((pr) => ({
-        number: pr.number,
-        title: pr.title ?? "Untitled PR",
-        author: pr.user?.login ?? "unknown",
-        draft: Boolean(pr.draft),
-        labels: Array.isArray(pr.labels) ? pr.labels.map((l) => l.name).filter(Boolean) : [],
-        updatedAt: pr.updated_at ?? pr.created_at ?? null,
-        url: pr.html_url ?? null,
-      }));
-
-      state.issues = (Array.isArray(rawIssues) ? rawIssues : [])
-        .filter((item) => !item.pull_request)
-        .map((issue) => ({
-          number: issue.number,
-          title: issue.title ?? "Untitled issue",
-          author: issue.user?.login ?? "unknown",
-          labels: Array.isArray(issue.labels) ? issue.labels.map((l) => l.name).filter(Boolean) : [],
-          comments: Number(issue.comments ?? 0),
-          updatedAt: issue.updated_at ?? issue.created_at ?? null,
-          url: issue.html_url ?? null,
-        }));
-
-      state.releases = (Array.isArray(rawReleases) ? rawReleases : []).map((rel) => ({
-        tagName: rel.tag_name ?? "untagged",
-        name: rel.name || rel.tag_name || "Release",
-        author: rel.author?.login ?? "release-bot",
-        prerelease: Boolean(rel.prerelease),
-        publishedAt: rel.published_at ?? rel.created_at ?? null,
-        url: rel.html_url ?? null,
-      }));
-
+      state.repoInfo = info ?? null;
+      state.pulls = Array.isArray(pulls) ? pulls : [];
+      state.issues = Array.isArray(issues) ? issues : [];
+      state.releases = Array.isArray(releases) ? releases : [];
       state.liveLoaded = true;
       state.meta = {
         ...(state.meta ?? {}),
-        repo: repo.id,
+        repo: info?.fullName || repo.id,
         demoMode: false,
         lastSyncedAt: new Date().toISOString(),
         lastSyncedBy: site.viewer?.name ?? site.viewer?.uid ?? "Member",
       };
 
       flToast({
-        title: `Synced ${repo.id}`,
-        description: `${state.pulls.length} open PRs, ${state.issues.length} issues, ${state.releases.length} releases.`,
+        title: `Synced ${info?.fullName || repo.id}`,
+        description: `${state.pulls.length} open PRs, ${state.issues.length} issues, ${state.releases.length} releases via env.GITHUB.`,
         variant: "success",
       });
     } catch (err) {
@@ -316,6 +382,7 @@ async function boot() {
         variant: "error",
       });
     } finally {
+      repoHandle?.[Symbol.dispose]?.();
       state.loading = false;
       render();
     }
@@ -323,17 +390,19 @@ async function boot() {
 
   async function pickRepository() {
     try {
-      if (typeof github.requestAccess === "function") {
-        const status = await github.requestAccess({
+      if (typeof githubApi.requestAccess === "function") {
+        const status = await githubApi.requestAccess({
           reason: "Read open PRs, issues, and releases for one repository",
-          resource: { kind: "repo", label: "GitHub Repository" },
+          resource: { kind: "repo", label: "Repository" },
         });
-        syncGrantedRepo(status);
+        if (Array.isArray(status?.resources)) {
+          const picked = status.resources.filter((r) => r.kind === "repo");
+          if (picked.length > 0) syncApprovedRepos(picked);
+        }
       } else {
-        await github.connect();
-        await refreshApiStatus();
+        await githubApi.connect();
       }
-      render();
+      await refreshApprovedRepos();
       if (state.grantedRepo) {
         await fetchLiveFromGitHub();
       }
@@ -378,6 +447,17 @@ async function boot() {
     render();
   });
 
+  els.repoSelect.addEventListener("change", (event) => {
+    const selectedId = event.target.value || "";
+    const match = state.approvedRepos.find((r) => r.id === selectedId);
+    if (match && match.id !== state.grantedRepo?.id) {
+      state.grantedRepo = match;
+      state.liveLoaded = false;
+      state.repoInfo = null;
+      render();
+      void fetchLiveFromGitHub();
+    }
+  });
   els.pickRepoBtn.addEventListener("click", () => void pickRepository());
   els.refreshLiveBtn.addEventListener("click", () => void fetchLiveFromGitHub());
   els.filterInput.addEventListener("input", (event) => {
@@ -391,7 +471,7 @@ async function boot() {
     if (url) void site.open(url);
   });
 
-  await refreshApiStatus();
+  await refreshApprovedRepos();
   if (state.grantedRepo) {
     await fetchLiveFromGitHub();
   }

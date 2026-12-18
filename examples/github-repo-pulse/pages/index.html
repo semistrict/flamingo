@@ -103,6 +103,13 @@
         </div>
 
         <div class="pulse-controls">
+          <fl-select
+            id="repo-select"
+            size="sm"
+            placeholder="Select repository"
+            aria-label="Approved GitHub repository"
+            class="pulse-hidden"
+          ></fl-select>
           <button id="pick-repo-btn" type="button" class="fl-btn fl-btn-primary fl-btn-sm">
             Pick GitHub Repository
           </button>
@@ -122,12 +129,12 @@
                 Showing a sample snapshot for <code class="pulse-mono">acme/edge-runtime</code> right now. Click <strong>Pick GitHub Repository</strong> to select a single repository in Flamingo&rsquo;s trusted Shell picker — this page never sees your other repositories or credentials.
               </p>
             </div>
-            <span class="fl-badge fl-badge-info">Repo-level isolation</span>
+            <span class="fl-badge fl-badge-info">Gatekeeper binding</span>
           </div>
         </div>
         <div class="fl-card-body fl-stack fl-stack-sm">
           <p class="pulse-subtitle">
-            Once you pick a repository, Flamingo pins every outbound request from this page to <code class="pulse-mono">/repos/&lt;owner&gt;/&lt;repo&gt;/*</code> server-side. Calls to any other repository or account-wide listing are rejected automatically.
+            Once approved, this dashboard reads live data exclusively through the server-side <code class="pulse-mono">env.GITHUB.openRepo(&quot;owner/repo&quot;)</code> Gatekeeper capability, which enforces fail-closed repo grants before every GitHub request.
           </p>
         </div>
       </section>

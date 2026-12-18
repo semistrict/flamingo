@@ -75,6 +75,46 @@
         color: var(--warning-foreground, var(--foreground));
         font-size: 0.82rem;
       }
+      .ops-error-box {
+        padding: 12px 14px;
+        border-radius: var(--radius);
+        border: 1px solid var(--border);
+        background: var(--destructive-surface, var(--muted));
+        color: var(--destructive-foreground, var(--foreground));
+        font-size: 0.85rem;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .ops-error-box p {
+        margin: 0;
+        line-height: 1.45;
+      }
+      .ops-dl {
+        margin: 0;
+        display: grid;
+        grid-template-columns: minmax(120px, auto) 1fr;
+        gap: 10px 14px;
+        font-size: 0.85rem;
+      }
+      .ops-dl dt {
+        color: var(--muted-foreground);
+        font-weight: 500;
+      }
+      .ops-dl dd {
+        margin: 0;
+        color: var(--foreground);
+        word-break: break-word;
+      }
+      .ops-chips {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .ops-actions-cell {
+        text-align: right;
+        white-space: nowrap;
+      }
       .ops-hidden {
         display: none !important;
       }
@@ -221,6 +261,18 @@
         </div>
       </section>
     </main>
+
+    <fl-dialog id="inspector-dialog">
+      <span id="inspector-title" slot="title">Inspect Capability</span>
+      <p id="inspector-subtitle" slot="description"></p>
+      <div id="inspector-body" class="fl-stack fl-stack-sm" aria-live="polite"></div>
+      <button id="inspector-request-btn" type="button" slot="footer" class="fl-btn fl-btn-primary fl-btn-sm ops-hidden">
+        Request access
+      </button>
+      <button id="inspector-close-btn" type="button" slot="footer" class="fl-btn fl-btn-secondary fl-btn-sm">
+        Close
+      </button>
+    </fl-dialog>
 
     <script type="module" src="./app.js"></script>
   </body>
