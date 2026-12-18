@@ -70,7 +70,10 @@ export function databaseSitePath(
   orgId: string,
   databaseId: string,
   siteRoute?: string | null,
+  siteUrl?: string | null,
 ): string {
+  const canonicalShort = siteUrl?.trim();
+  if (canonicalShort) return canonicalShort;
   const base = `/sites/${encodeURIComponent(orgId)}/${encodeURIComponent(databaseId)}`;
   const normalized =
     !siteRoute || siteRoute === "/"
@@ -104,6 +107,7 @@ export function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
   return {
     id: meta.id,
     name: meta.name,
+    slug: meta.slug ?? null,
     ownerId: meta.ownerId,
     folderId: meta.folderId ?? null,
     createdAt: meta.createdAt,
@@ -112,6 +116,7 @@ export function toConsoleItem(meta: DatabaseMeta): ConsoleDatabaseItem {
     lastEditSummary: meta.lastEditSummary ?? null,
     hasSite: Boolean(meta.hasSite),
     siteRoute: meta.siteRoute ?? null,
+    siteUrl: meta.siteUrl ?? null,
     siteUpdatedAt: meta.siteUpdatedAt ?? null,
     sitePreviewVersion: meta.sitePreviewVersion ?? null,
     sitePreviewCached: Boolean(meta.sitePreviewCached),
@@ -285,7 +290,10 @@ export function filterDatabasesByQuery(
   const q = filter.trim().toLowerCase();
   if (!q) return databases;
   return databases.filter(
-    (db) => db.name.toLowerCase().includes(q) || db.id.toLowerCase().includes(q),
+    (db) =>
+      db.name.toLowerCase().includes(q) ||
+      db.id.toLowerCase().includes(q) ||
+      Boolean(db.slug?.toLowerCase().includes(q)),
   );
 }
 
@@ -293,7 +301,10 @@ export function countMatchingDatabases(databases: ConsoleDatabaseItem[], filter:
   const q = filter.trim().toLowerCase();
   if (!q) return databases.length;
   return databases.filter(
-    (db) => db.name.toLowerCase().includes(q) || db.id.toLowerCase().includes(q),
+    (db) =>
+      db.name.toLowerCase().includes(q) ||
+      db.id.toLowerCase().includes(q) ||
+      Boolean(db.slug?.toLowerCase().includes(q)),
   ).length;
 }
 

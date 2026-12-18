@@ -10,6 +10,7 @@ import {
   History,
   LayoutTemplate,
   Layers,
+  Link2,
   MessageSquare,
   MoreHorizontal,
   Plus,
@@ -30,7 +31,7 @@ import { ImpersonationBanner } from "@/components/console-header";
 import { CopyableId } from "@/components/copyable-id";
 import { ShareDatabasePopover } from "@/components/home/share-database-popover";
 import { Button } from "@/components/ui/button";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
+import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastManager } from "@/components/ui/toast";
 import type { InspectorTab, LiveConnectionStatus } from "./inspector-types";
@@ -38,7 +39,7 @@ import type { InspectorTab, LiveConnectionStatus } from "./inspector-types";
 export function InspectorHeader({
   overview,
   impersonating,
-  siteBaseUrl,
+  siteUrl,
   liveStatus,
   liveSeq,
   livePresence,
@@ -47,11 +48,12 @@ export function InspectorHeader({
   onRolesChanged,
   onOpenExtensions,
   onRefresh,
+  onRequestEditSlug,
   onRequestDeleteDb,
 }: {
   overview: InspectorOverviewDto;
   impersonating?: FlamingoImpersonation | null;
-  siteBaseUrl: string;
+  siteUrl: string;
   liveStatus: LiveConnectionStatus;
   liveSeq: number;
   livePresence: PresenceViewer[];
@@ -60,9 +62,11 @@ export function InspectorHeader({
   onRolesChanged: () => void;
   onOpenExtensions: () => void;
   onRefresh: () => void;
+  onRequestEditSlug: () => void;
   onRequestDeleteDb: () => void;
 }) {
   const db = overview.database;
+  const canManageDatabase = overview.isOwner || Boolean(overview.isOrgAdmin);
   const [starred, setStarred] = useState(overview.workspace.starred);
   const [togglingStar, setTogglingStar] = useState(false);
   const [muted, setMuted] = useState(overview.workspace.muted);
@@ -176,6 +180,14 @@ export function InspectorHeader({
               variant="pill"
               className="max-w-[190px] sm:max-w-none"
             />
+            {db.hasSite && (
+              <CopyableId
+                value={siteUrl}
+                label="site URL"
+                variant="pill"
+                className="hidden max-w-[220px] sm:inline-flex md:max-w-[300px]"
+              />
+            )}
           </div>
         </div>
 
@@ -251,7 +263,7 @@ export function InspectorHeader({
               size="sm"
               render={
                 <a
-                  href={`${siteBaseUrl}${!db.siteRoute || db.siteRoute === "/" ? "/" : db.siteRoute.startsWith("/") ? db.siteRoute : `/${db.siteRoute}`}`}
+                  href={siteUrl}
                   target="_blank"
                   rel="noreferrer"
                 />
@@ -262,7 +274,7 @@ export function InspectorHeader({
               <ExternalLink className="size-3" />
             </Button>
           )}
-          {overview.isOwner && (
+          {canManageDatabase && (
             <Menu>
               <MenuTrigger
                 render={
@@ -279,6 +291,11 @@ export function InspectorHeader({
                 <MoreHorizontal className="size-4" />
               </MenuTrigger>
               <MenuContent align="end">
+                <MenuItem onClick={onRequestEditSlug}>
+                  <Link2 className="size-3.5" />
+                  <span>Edit URL slug…</span>
+                </MenuItem>
+                <MenuSeparator />
                 <MenuItem variant="destructive" onClick={onRequestDeleteDb}>
                   <Trash2 className="size-3.5" />
                   <span>Delete database…</span>

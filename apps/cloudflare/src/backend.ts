@@ -15,6 +15,7 @@ import {
   resolveOrgTheme,
   type AuditSource,
   type AuthContext,
+  type DatabaseMeta,
   type OrgOverview,
   type OrgThemeRecord,
   type QueryResponse,
@@ -22,6 +23,7 @@ import {
 } from "@flamingo/protocol";
 import type { Env } from "./env.ts";
 import { absolutizeAssetUrls } from "./asset-urls.ts";
+import { formatSiteUrl, normalizeSubdomainBase } from "./lib/site-url.ts";
 import {
   authorizedCatalog,
   assertDatabaseOwner,
@@ -84,6 +86,24 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     return change(orgStub(auth));
   };
 
+  const siteSubdomainBase = normalizeSubdomainBase(env.SITE_SUBDOMAIN_BASE);
+  const formatDbSiteUrl = (
+    db: Pick<DatabaseMeta, "orgId" | "id" | "slug" | "siteRoute">,
+    orgSlug: string | null,
+  ) =>
+    formatSiteUrl(env, {
+      origin,
+      orgId: db.orgId,
+      orgSlug,
+      databaseId: db.id,
+      dbSlug: db.slug,
+      route: db.siteRoute,
+    });
+  const withSiteUrl = <T extends DatabaseMeta>(db: T, orgSlug: string | null, force = false): T =>
+    db.hasSite || force
+      ? { ...db, siteUrl: formatDbSiteUrl(db, orgSlug) }
+      : { ...db, siteUrl: null };
+
   const backend: FlamingoBackend = {
     assertOrgAdmin: (auth, action) => assertOrgAdmin(env, auth, action),
     orgConnections: async (auth) => ({
@@ -101,7 +121,16 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     connectionsInspect: (auth, section) => inspectConnections(env, origin, auth, section),
     connectionsManage: (auth, input) => manageConnection(env, origin, auth, input, source),
     connectionsConnect: (auth, input) => connectLink(env, origin, auth, input),
-    orgOverview: (auth) => orgStub(auth).getOverview(auth),
+    orgOverview: async (auth) => {
+      const raw = (await orgStub(auth).getOverview(auth)) as unknown as OrgOverview;
+      const orgSlug = raw.orgSlug ?? null;
+      return {
+        ...raw,
+        orgSlug,
+        siteSubdomainBase,
+        databases: raw.databases.map((db) => withSiteUrl(db, orgSlug)),
+      };
+    },
     teamsList: async (auth) => {
       const teams = await orgStub(auth).listTeams();
       if (!auth.isGuest) return teams;
@@ -231,19 +260,91 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
       };
       return resolveOrgTheme(record);
     },
-    databaseCreate: (auth, input) => createDatabase(env, orgMemberOnly(auth), input, source),
-    databaseClone: (auth, input) => cloneDatabase(env, orgMemberOnly(auth), input, source),
-    databaseRename: async (auth, input) =>
-      (await authorizedCatalog(env, auth, "db:manage", [input.databaseId])).renameDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
-    databaseSummary: (auth, input) => summarizeDatabase(env, auth, input.databaseId),
+    databaseCreate: async (auth, input) => {
+      const member = orgMemberOnly(auth);
+      const [created, orgSlug] = await Promise.all([
+        createDatabase(env, member, input, source),
+        orgStub(member).getOrgSlug().catch(() => null),
+      ]);
+      return withSiteUrl(created, orgSlug);
+    },
+    databaseClone: async (auth, input) => {
+      const member = orgMemberOnly(auth);
+      const [cloned, orgSlug] = await Promise.all([
+        cloneDatabase(env, member, input, source),
+        orgStub(member).getOrgSlug().catch(() => null),
+      ]);
+      return { ...cloned, database: withSiteUrl(cloned.database, orgSlug) };
+    },
+    databaseRename: async (auth, input) => {
+      const org = await authorizedCatalog(env, auth, "db:manage", [input.databaseId]);
+      const [updated, orgSlug] = await Promise.all([
+        org.renameDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
+        org.getOrgSlug().catch(() => null),
+      ]);
+      return withSiteUrl(updated, orgSlug);
+    },
+    databaseSetSlug: async (auth, input) => {
+      const org = await authorizedCatalog(env, auth, "db:manage", [input.databaseId]);
+      const result = await org.setDatabaseSlug(input.databaseId, input.slug, {
+        actor: auditActorFromAuth(auth, source),
+      });
+      return withSiteUrl({ ...result.database, slug: result.slug }, result.orgSlug, true);
+    },
+    databaseSummary: async (auth, input) => {
+      const [summary, slugCtx] = await Promise.all([
+        summarizeDatabase(env, auth, input.databaseId),
+        orgStub(auth)
+          .getDatabaseSlugContext(input.databaseId)
+          .catch(() => ({ orgSlug: null, databaseSlug: null, template: null })),
+      ]);
+      const hasSite = summary.pages.length > 0;
+      const primaryRoute =
+        summary.pages.find((p) => p.route === "/")?.route ?? summary.pages[0]?.route ?? null;
+      const siteUrl = hasSite
+        ? formatSiteUrl(env, {
+            origin,
+            orgId: auth.orgId,
+            orgSlug: slugCtx.orgSlug,
+            databaseId: input.databaseId,
+            dbSlug: slugCtx.databaseSlug,
+            route: primaryRoute,
+          })
+        : null;
+      const siteExtra = siteUrl ? { siteUrl } : {};
+      return {
+        ...summary,
+        database: {
+          ...summary.database,
+          ...(slugCtx.databaseSlug ? { slug: slugCtx.databaseSlug } : {}),
+          ...siteExtra,
+        },
+        ...siteExtra,
+      };
+    },
     databaseAuditLog: (auth, { databaseId, ...query }) =>
       dbStub(auth, databaseId).queryAuditLog(auth, query),
     logsQuery: (auth, { databaseId, ...query }) => dbStub(auth, databaseId).queryLogs(auth, query),
     logsWatch: (auth, { databaseId, ...watch }) => dbStub(auth, databaseId).watchLogs(auth, watch),
-    databaseMove: async (auth, input) =>
-      (await authorizedCatalog(env, auth, "db:manage", [input.databaseId])).moveDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
-    databaseMoveMany: async (auth, input) =>
-      (await authorizedCatalog(env, auth, "db:manage", input.databaseIds)).moveDatabases({ ...input, actor: auditActorFromAuth(auth, source) }),
+    databaseMove: async (auth, input) => {
+      const org = await authorizedCatalog(env, auth, "db:manage", [input.databaseId]);
+      const [updated, orgSlug] = await Promise.all([
+        org.moveDatabase({ ...input, actor: auditActorFromAuth(auth, source) }),
+        org.getOrgSlug().catch(() => null),
+      ]);
+      return withSiteUrl(updated, orgSlug);
+    },
+    databaseMoveMany: async (auth, input) => {
+      const org = await authorizedCatalog(env, auth, "db:manage", input.databaseIds);
+      const [result, orgSlug] = await Promise.all([
+        org.moveDatabases({ ...input, actor: auditActorFromAuth(auth, source) }),
+        org.getOrgSlug().catch(() => null),
+      ]);
+      return {
+        ...result,
+        moved: result.moved.map((db) => withSiteUrl(db, orgSlug)),
+      };
+    },
     folderCreate: async (auth, input) =>
       (await authorizedCatalog(env, auth, "db:manage")).createFolder({ ...input, actor: auditActorFromAuth(auth, source) }),
     folderRename: async (auth, input) =>

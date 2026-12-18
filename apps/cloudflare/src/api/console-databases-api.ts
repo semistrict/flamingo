@@ -22,6 +22,8 @@ import {
 import { deriveUserId, listBouncerOrgMembers, type FlamingoSession } from "../bouncer.ts";
 import { assertDatabaseOwner, authorizedCatalog, createDatabase } from "../templates.ts";
 import { cloneDatabase } from "../copies.ts";
+import { validateSlugInput } from "../dos/org-slugs.ts";
+import { formatSiteUrl } from "../lib/site-url.ts";
 import { renderOrServeSitePreview } from "../sites/site-preview.ts";
 import { requireApiSession } from "./shared.ts";
 
@@ -303,20 +305,68 @@ export async function handleConsoleDatabasesRequest(request: Request, env: Env, 
 
   const dbRenameMatch = CONSOLE_DATABASE_RE.exec(url.pathname);
   if (dbRenameMatch && request.method === "PATCH") {
-    const session = await requireApiSession(request, env, "rename a database");
     const databaseId = decodeURIComponent(dbRenameMatch[1]!);
-    const body = (await request.json().catch(() => null)) as { name?: unknown } | null;
-    if (!body || typeof body.name !== "string") {
-      throw new FlamingoError("INVALID_QUERY", "Database 'name' is required.");
+    const body = (await request.json().catch(() => null)) as {
+      name?: unknown;
+      slug?: unknown;
+    } | null;
+    const hasName = body !== null && body.name !== undefined;
+    const hasSlug = body !== null && body.slug !== undefined;
+    if (!hasName && !hasSlug) {
+      throw new FlamingoError("INVALID_QUERY", "Provide database 'name' and/or 'slug'.");
     }
-    const auth = await resolveAuthFromBouncerSession(env, session);
+    if (hasName && typeof body.name !== "string") {
+      throw new FlamingoError("INVALID_QUERY", "Database 'name' must be a string.");
+    }
+    if (hasSlug && typeof body.slug !== "string") {
+      throw new FlamingoError("INVALID_QUERY", "Database 'slug' must be a string.");
+    }
+    const normalizedSlug = hasSlug ? validateSlugInput(body.slug as string, "database") : null;
+
+    const session = await requireApiSession(
+      request,
+      env,
+      hasSlug && !hasName ? "update a database URL slug" : "rename a database",
+    );
+    const auth = await resolveAuthFromBouncerSession(env, session, { databaseId });
     const org = await authorizedCatalog(env, auth, "db:manage", [databaseId]);
-    const updated = await org.renameDatabase({
-      databaseId,
-      name: body.name,
-      actor: auditActorFromSession(session),
-    });
-    return Response.json(updated, { headers: { "Cache-Control": "no-store" } });
+    const actor = auditActorFromSession(session);
+
+    let updated;
+    let orgSlug: string | null = null;
+    if (hasName && normalizedSlug !== null) {
+      await org.renameDatabase({ databaseId, name: body.name as string, actor });
+      const slugRes = await org.setDatabaseSlug(databaseId, normalizedSlug, { actor });
+      updated = { ...slugRes.database, slug: slugRes.slug };
+      orgSlug = slugRes.orgSlug;
+    } else if (normalizedSlug !== null) {
+      const slugRes = await org.setDatabaseSlug(databaseId, normalizedSlug, { actor });
+      updated = { ...slugRes.database, slug: slugRes.slug };
+      orgSlug = slugRes.orgSlug;
+    } else {
+      const [renamed, resolvedOrgSlug] = await Promise.all([
+        org.renameDatabase({ databaseId, name: body!.name as string, actor }),
+        org.getOrgSlug().catch(() => null),
+      ]);
+      updated = renamed;
+      orgSlug = resolvedOrgSlug;
+    }
+
+    const siteUrl =
+      updated.hasSite || normalizedSlug !== null
+        ? formatSiteUrl(env, {
+            origin: url.origin,
+            orgId: session.orgId,
+            orgSlug,
+            databaseId: updated.id,
+            dbSlug: updated.slug,
+            route: updated.siteRoute,
+          })
+        : null;
+    return Response.json(
+      { ...updated, siteUrl },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   }
 
   if (dbRenameMatch && request.method === "DELETE") {

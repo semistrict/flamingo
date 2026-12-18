@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { DatabaseFolderNameSchema, DatabaseNameSchema, RESTORE_WINDOW_DAYS } from "@flamingo/protocol";
+import {
+  DatabaseFolderNameSchema,
+  DatabaseNameSchema,
+  MAX_SLUG_LENGTH,
+  RESTORE_WINDOW_DAYS,
+  SlugSchema,
+} from "@flamingo/protocol";
 import { defineCommand } from "../command.ts";
 import { pageAuthoring, databaseId, READ_ONLY, AuditFilterShape, forwardIssues } from "./shared.ts";
 
@@ -47,7 +53,7 @@ export const DATABASE_COMMANDS = [
       "Create, clone, update, delete, checkpoint/rollback databases, or manage shared organization folders (`db:manage`):",
       "`create` — provision a new isolated database (optional `name`, client `id` for idempotent retries, `template` slug or `<orgId>/<databaseId>`, `folderId`, `extensions`);",
       "`clone` — copy a database you own/develop (`databaseId`, optional `name`, `id`, `folderId`; omits secrets, `$identity`, roles, sessions, checkpoints, audit log);",
-      "`update` — rename (`name`), move to/out of a folder (`folderId` or `null`, supports single `databaseId` or bulk `databaseIds` up to 100), and/or share/unshare as an org template (`template: { title, description? } | null`);",
+      "`update` — rename (`name`), update URL slug (`slug`), move to/out of a folder (`folderId` or `null`, supports single `databaseId` or bulk `databaseIds` up to 100), and/or share/unshare as an org template (`template: { title, description? } | null`);",
       "`delete` — permanently delete a database and schedule deletion of its files (requires `databaseId` and matching `confirmDatabaseId`);",
       "`checkpoint` — save a checkpoint before risky writes or rule updates (`databaseId`, optional `label`);",
       `\`rollback\` — restore a database to a checkpoint taken within ${RESTORE_WINDOW_DAYS} days (\`databaseId\`, \`checkpointId\`; files are retained across the ${RESTORE_WINDOW_DAYS}-day window);`,
@@ -77,6 +83,12 @@ export const DATABASE_COMMANDS = [
           .optional()
           .describe("For action='update': move up to 100 databases to folderId at once."),
         name: z.string().min(1).max(64).optional().describe("Database name (1–64 chars) or folder name."),
+        slug: z
+          .string()
+          .min(1)
+          .max(MAX_SLUG_LENGTH)
+          .optional()
+          .describe("For update: DNS-safe URL slug (lowercase letters, digits, hyphens) for the database's short site URL."),
         id: z.string().min(1).max(64).optional().describe("For create/clone: caller-chosen database ID for safe retries."),
         template: z
           .union([
@@ -123,16 +135,17 @@ export const DATABASE_COMMANDS = [
           case "update": {
             const hasName = input.name !== undefined;
             const hasFolder = input.folderId !== undefined;
+            const hasSlug = input.slug !== undefined;
             const hasTemplate = input.template !== undefined;
-            if (!hasName && !hasFolder && !hasTemplate) {
+            if (!hasName && !hasFolder && !hasSlug && !hasTemplate) {
               ctx.addIssue({
                 code: "custom",
                 path: [],
-                message: "For action='update', provide at least one of 'name', 'folderId', or 'template'.",
+                message: "For action='update', provide at least one of 'name', 'folderId', 'slug', or 'template'.",
               });
             }
             if (input.databaseIds && input.databaseIds.length > 0) {
-              if (hasName || hasTemplate) {
+              if (hasName || hasSlug || hasTemplate) {
                 ctx.addIssue({
                   code: "custom",
                   path: ["databaseIds"],
@@ -149,6 +162,10 @@ export const DATABASE_COMMANDS = [
             if (hasName) {
               const r = DatabaseNameSchema.safeParse(input.name);
               if (!r.success) forwardIssues(r, ctx, ["name"]);
+            }
+            if (hasSlug) {
+              const r = SlugSchema.safeParse(input.slug!.trim().toLowerCase());
+              if (!r.success) forwardIssues(r, ctx, ["slug"]);
             }
             if (hasTemplate && typeof input.template === "string") {
               ctx.addIssue({
@@ -234,6 +251,10 @@ export const DATABASE_COMMANDS = [
           }
           if (normalizedFolder !== undefined) {
             meta = await backend.databaseMove(auth, { databaseId: dbId, folderId: normalizedFolder });
+            updatedMeta = true;
+          }
+          if (input.slug !== undefined) {
+            meta = await backend.databaseSetSlug(auth, { databaseId: dbId, slug: input.slug.trim().toLowerCase() });
             updatedMeta = true;
           }
           if (input.template !== undefined && typeof input.template !== "string") {

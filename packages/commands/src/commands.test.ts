@@ -216,12 +216,20 @@ describe("@flamingo/commands", () => {
     });
   });
 
-  it("unifies rename, move, and template updates under database_manage(action='update')", async () => {
+  it("unifies rename, slug, move, and template updates under database_manage(action='update')", async () => {
     const calls: string[] = [];
     const backend = stubBackend({
       databaseRename: async (_auth, input) => {
         calls.push(`rename:${input.databaseId}:${input.name}`);
         return { id: input.databaseId, name: input.name } as never;
+      },
+      databaseSetSlug: async (_auth, input) => {
+        calls.push(`slug:${input.databaseId}:${input.slug}`);
+        return {
+          id: input.databaseId,
+          slug: input.slug,
+          siteUrl: `https://acme.flamingo.test/${input.slug}/`,
+        } as never;
       },
       databaseMove: async (_auth, input) => {
         calls.push(`move:${input.databaseId}:${input.folderId}`);
@@ -244,6 +252,29 @@ describe("@flamingo/commands", () => {
       name: "Renamed",
     });
     expect(
+      await runCommand(dbManage, backend, auth, { action: "update", databaseId: "db_1", slug: "ops-hub" }),
+    ).toEqual({
+      id: "db_1",
+      slug: "ops-hub",
+      siteUrl: "https://acme.flamingo.test/ops-hub/",
+    });
+    expect(
+      await runCommand(dbManage, backend, auth, { action: "update", databaseId: "db_1", name: "Ops Hub", slug: "ops-hub-2" }),
+    ).toEqual({
+      id: "db_1",
+      slug: "ops-hub-2",
+      siteUrl: "https://acme.flamingo.test/ops-hub-2/",
+    });
+    // Rejects reserved, malformed, and bulk slug updates
+    for (const badSlug of ["api", "sites", "-leading", "trailing-", "has_underscore"]) {
+      await expect(
+        runCommand(dbManage, backend, auth, { action: "update", databaseId: "db_1", slug: badSlug }),
+      ).rejects.toMatchObject({ code: "INVALID_QUERY" });
+    }
+    await expect(
+      runCommand(dbManage, backend, auth, { action: "update", databaseIds: ["db_1", "db_2"], slug: "bulk-slug" }),
+    ).rejects.toMatchObject({ code: "INVALID_QUERY" });
+    expect(
       await runCommand(dbManage, backend, auth, { action: "update", databaseIds: ["db_1", "db_2"], folderId: "fld_1" }),
     ).toEqual({ moved: [], folderId: "fld_1" });
     expect(
@@ -253,7 +284,14 @@ describe("@flamingo/commands", () => {
         template: { title: "Starter" },
       }),
     ).toEqual({ databaseId: "db_1", title: "Starter" });
-    expect(calls).toEqual(["rename:db_1:Renamed", "moveMany:db_1,db_2:fld_1", "template:db_1:Starter"]);
+    expect(calls).toEqual([
+      "rename:db_1:Renamed",
+      "slug:db_1:ops-hub",
+      "rename:db_1:Ops Hub",
+      "slug:db_1:ops-hub-2",
+      "moveMany:db_1,db_2:fld_1",
+      "template:db_1:Starter",
+    ]);
   });
 
   it("requires every scope requirement, any one scope of each alternative, and nothing for docs", () => {

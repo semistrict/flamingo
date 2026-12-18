@@ -59,6 +59,7 @@ import { requireOidcAudience } from "../auth.ts";
 import { assetStore } from "../asset-store.ts";
 import { isHumanPrincipalId, reportDatabaseActivity } from "../activity.ts";
 import { checkBouncerOrgExists, listBouncerOrgMembersAsApp } from "../bouncer.ts";
+import { normalizeSubdomainBase } from "../lib/site-url.ts";
 import { canonicalWorkloadIssuer, mintWorkloadToken } from "../workload-identity.ts";
 import { FlamingoDurableObject } from "./durable-object.ts";
 import { preserveFlamingoErrors, setUpDurableObject } from "./entry-points.ts";
@@ -100,6 +101,7 @@ export interface DatabaseSitePreviewState {
 type DatabaseCatalogRow = {
   id: string;
   name: string;
+  slug?: string | null;
   owner_id: string | null;
   folder_id: string | null;
   created_at: string;
@@ -117,7 +119,9 @@ type DatabaseCatalogRow = {
 };
 
 const DATABASE_CATALOG_SELECT =
-  "id, name, owner_id, folder_id, created_at, updated_at, last_edited_by, last_edit_summary, has_site, site_route, site_updated_at, site_revision, site_preview_key, site_preview_key_id, site_preview_version, site_preview_updated_at";
+  "d.id, d.name, s.slug AS slug, d.owner_id, d.folder_id, d.created_at, d.updated_at, d.last_edited_by, d.last_edit_summary, d.has_site, d.site_route, d.site_updated_at, d.site_revision, d.site_preview_key, d.site_preview_key_id, d.site_preview_version, d.site_preview_updated_at";
+const DATABASE_CATALOG_FROM =
+  "_databases d LEFT JOIN _database_slugs s ON s.database_id = d.id";
 
 function parseStoredActor(raw: string | null): AuditActor | null {
   if (!raw) return null;
@@ -158,6 +162,7 @@ function rowToDatabaseMeta(
     id: row.id,
     orgId,
     name: row.name,
+    slug: row.slug ?? null,
     ownerId: row.owner_id,
     folderId: row.folder_id,
     createdAt: row.created_at,
@@ -1083,9 +1088,145 @@ export class OrgDO extends FlamingoDurableObject {
     return this.slugs.getForDatabase(databaseId);
   }
 
-  async setDatabaseSlug(databaseId: string, slug: string): Promise<ResolvedDatabaseSlug> {
-    this.getMetaOrThrow();
-    return this.slugs.setSlug(databaseId, slug);
+  /** Return this org's slug, a single database's slug, and its template record in one DO roundtrip. */
+  async getDatabaseSlugContext(databaseId: string): Promise<{
+    orgSlug: string | null;
+    databaseSlug: string | null;
+    template: DatabaseTemplateInfo | null;
+  }> {
+    const meta = this.getMetaOrNull();
+    if (!meta) return { orgSlug: null, databaseSlug: null, template: null };
+    return {
+      orgSlug: meta.org_slug ?? null,
+      databaseSlug: this.slugs.getForDatabase(databaseId),
+      template: this.templatesSync(databaseId)[0] ?? null,
+    };
+  }
+
+  async setDatabaseSlug(
+    databaseId: string,
+    rawSlug: string,
+    opts?: {
+      actor?: AuditActor | null;
+      auth?: AuthContext | null;
+    },
+  ): Promise<{ databaseId: string; slug: string; orgSlug: string | null; database: DatabaseMeta }> {
+    const meta = this.getMetaOrThrow();
+    if (opts?.auth) {
+      const caller = opts.auth;
+      if (caller.orgId !== meta.org_id) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "Caller does not belong to this organization.");
+      }
+      if (caller.isGuest || caller.member?.isGuest || caller.member?.roles.includes("guest")) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "Guests cannot change a database's URL slug.");
+      }
+      const isAdmin = Boolean(caller.member?.roles.includes("admin"));
+      if (!isAdmin) {
+        const dbRoles: string[] = caller.uid
+          ? await this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, databaseId)).getPrincipalRoles(
+              caller.uid,
+              caller.teams?.map((t) => t.id),
+            )
+          : [];
+        if (!dbRoles.includes("owner")) {
+          throw new FlamingoError("FORBIDDEN_SCOPE", "Only a database owner can change this database's URL slug.", {
+            details: { databaseId, requiredRole: "owner" },
+            hint: "Ask a database owner to grant you the 'owner' role with roles_set.",
+          });
+        }
+      }
+    }
+
+    const resolvedActor = opts?.actor ?? this.fallbackActor(opts?.auth?.uid ?? null);
+    const nowIso = new Date().toISOString();
+
+    const { database, slug, previousSlug, changed, ownerId } = this.ctx.storage.transactionSync(() => {
+      const db = this.ctx.storage.sql
+        .exec<DatabaseCatalogRow>(
+          `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
+          databaseId,
+        )
+        .toArray()[0];
+      if (!db) {
+        throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);
+      }
+      const previous = db.slug ?? null;
+      const nextSlug = this.slugs.assignForDatabaseSync(databaseId, db.name, rawSlug, nowIso);
+      const didChange = previous !== nextSlug;
+      const summary = `Updated URL slug to "${nextSlug}"`;
+      if (didChange) {
+        this.ctx.storage.sql.exec(
+          "UPDATE _databases SET updated_at = ?, last_edited_by = ?, last_edit_summary = ? WHERE id = ?",
+          nowIso,
+          JSON.stringify(resolvedActor),
+          summary,
+          db.id,
+        );
+        this.audit.recordSync({
+          action: "database.rename",
+          resourceType: "database",
+          resourceId: db.id,
+          resourceName: db.name,
+          actor: resolvedActor,
+          details: { field: "slug", previousSlug: previous, slug: nextSlug },
+          nowIso,
+        });
+      }
+      return {
+        database: rowToDatabaseMeta(
+          meta.org_id,
+          didChange
+            ? {
+                ...db,
+                slug: nextSlug,
+                updated_at: nowIso,
+                last_edited_by: JSON.stringify(resolvedActor),
+                last_edit_summary: summary,
+              }
+            : { ...db, slug: nextSlug },
+          this.getOrgThemeVersionSync(),
+        ),
+        slug: nextSlug,
+        previousSlug: previous,
+        changed: didChange,
+        ownerId: db.owner_id,
+      };
+    });
+
+    if (changed) {
+      await Promise.all([
+        this.env.DATABASE_DO.getByName(doNames.database(meta.org_id, database.id))
+          .recordExternalAudit({
+            action: "database.rename",
+            resourceType: "database",
+            resourceId: database.id,
+            resourceName: database.name,
+            actor: resolvedActor,
+            details: { field: "slug", previousSlug, slug },
+            nowIso,
+          })
+          .catch(() => {}),
+        reportDatabaseActivity(this.env, {
+          orgId: meta.org_id,
+          databaseId: database.id,
+          databaseName: database.name,
+          kind: "database.rename",
+          title: `Updated URL slug for "${database.name}" to "${slug}"`,
+          href: `/databases/${encodeURIComponent(database.id)}`,
+          actor: resolvedActor,
+          recipientUserIds: [ownerId],
+          touchOrg: false,
+          nowIso,
+        }),
+      ]);
+    }
+
+    return {
+      databaseId: database.id,
+      slug,
+      orgSlug: meta.org_slug ?? null,
+      database,
+    };
   }
 
   async getOverview(caller: Pick<AuthContext, "uid" | "member" | "isGuest">): Promise<OrgOverview> {
@@ -1102,7 +1243,7 @@ export class OrgDO extends FlamingoDurableObject {
     const meta = this.ctx.storage.transactionSync(() => this.billingMetaSync());
     let dbRows = this.ctx.storage.sql
       .exec<DatabaseCatalogRow>(
-        `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases ORDER BY created_at ASC`,
+        `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} ORDER BY d.created_at ASC`,
       )
       .toArray();
 
@@ -1111,7 +1252,7 @@ export class OrgDO extends FlamingoDurableObject {
       await this.backfillMissingSiteInfo(meta.org_id, missingSiteIds);
       dbRows = this.ctx.storage.sql
         .exec<DatabaseCatalogRow>(
-          `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases ORDER BY created_at ASC`,
+          `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} ORDER BY d.created_at ASC`,
         )
         .toArray();
     }
@@ -1166,6 +1307,8 @@ export class OrgDO extends FlamingoDurableObject {
     return {
       orgId: meta.org_id,
       name: meta.name,
+      orgSlug: meta.org_slug ?? null,
+      siteSubdomainBase: normalizeSubdomainBase(this.env.SITE_SUBDOMAIN_BASE),
       plan: meta.plan,
       ...(meta.temporary === 1
         ? {
@@ -1236,7 +1379,7 @@ export class OrgDO extends FlamingoDurableObject {
           import_started_at: number | null;
         }
       >(
-        `SELECT ${DATABASE_CATALOG_SELECT}, import_token, import_started_at FROM _databases WHERE id = ?`,
+        `SELECT ${DATABASE_CATALOG_SELECT}, d.import_token, d.import_started_at FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
         dbId,
       )
       .toArray()[0];
@@ -1274,9 +1417,9 @@ export class OrgDO extends FlamingoDurableObject {
       }
     }
     if (existing) {
-      this.ctx.storage.transactionSync(() => {
-        this.slugs.assignForDatabaseSync(existing!.id, existing!.name);
-      });
+      const assignedSlug = this.ctx.storage.transactionSync(() =>
+        this.slugs.assignForDatabaseSync(existing!.id, existing!.name),
+      );
       if (existing.has_site === null) {
         await this.backfillMissingSiteInfo(meta.org_id, [existing.id]);
         existing =
@@ -1287,13 +1430,17 @@ export class OrgDO extends FlamingoDurableObject {
                 import_started_at: number | null;
               }
             >(
-              `SELECT ${DATABASE_CATALOG_SELECT}, import_token, import_started_at FROM _databases WHERE id = ?`,
+              `SELECT ${DATABASE_CATALOG_SELECT}, d.import_token, d.import_started_at FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
               dbId,
             )
             .toArray()[0] ?? existing;
       }
       return {
-        database: rowToDatabaseMeta(meta.org_id, existing, this.getOrgThemeVersionSync()),
+        database: rowToDatabaseMeta(
+          meta.org_id,
+          { ...existing, slug: existing.slug ?? assignedSlug },
+          this.getOrgThemeVersionSync(),
+        ),
         created: false,
       };
     }
@@ -1349,7 +1496,7 @@ export class OrgDO extends FlamingoDurableObject {
           ? "Created from template"
           : "Created database";
 
-    this.ctx.storage.transactionSync(() => {
+    const assignedSlug = this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
         "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, updated_at, last_edited_by, last_edit_summary, import_token, import_started_at, has_site) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         dbId,
@@ -1364,7 +1511,7 @@ export class OrgDO extends FlamingoDurableObject {
         input.importToken ? Date.now() : null,
         input.importToken ? null : 0,
       );
-      this.slugs.assignForDatabaseSync(dbId, input.name, input.slug, now);
+      const slug = this.slugs.assignForDatabaseSync(dbId, input.name, input.slug, now);
       if (input.ownerId) this.teams.syncUserGrant(dbId, input.ownerId, true);
       this.audit.recordSync({
         action: "database.create",
@@ -1378,6 +1525,7 @@ export class OrgDO extends FlamingoDurableObject {
         },
         nowIso: now,
       });
+      return slug;
     });
 
     await reportDatabaseActivity(this.env, {
@@ -1399,6 +1547,7 @@ export class OrgDO extends FlamingoDurableObject {
         id: dbId,
         orgId: meta.org_id,
         name: input.name,
+        slug: assignedSlug,
         ownerId: input.ownerId,
         folderId: finalFolderId,
         createdAt: now,
@@ -1444,7 +1593,7 @@ export class OrgDO extends FlamingoDurableObject {
     const meta = this.getMetaOrThrow();
     let row = this.ctx.storage.sql
       .exec<DatabaseCatalogRow>(
-        `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
+        `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
         databaseId,
       )
       .toArray()[0];
@@ -1453,7 +1602,7 @@ export class OrgDO extends FlamingoDurableObject {
       await this.backfillMissingSiteInfo(meta.org_id, [row.id]);
       row = this.ctx.storage.sql
         .exec<DatabaseCatalogRow>(
-          `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
+          `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
           databaseId,
         )
         .toArray()[0];
@@ -1527,7 +1676,7 @@ export class OrgDO extends FlamingoDurableObject {
     const meta = this.getMetaOrThrow();
     let row = this.ctx.storage.sql
       .exec<DatabaseCatalogRow>(
-        `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
+        `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
         databaseId,
       )
       .toArray()[0];
@@ -1536,7 +1685,7 @@ export class OrgDO extends FlamingoDurableObject {
       await this.backfillMissingSiteInfo(meta.org_id, [row.id]);
       row = this.ctx.storage.sql
         .exec<DatabaseCatalogRow>(
-          `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
+          `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
           databaseId,
         )
         .toArray()[0];
@@ -1749,7 +1898,7 @@ export class OrgDO extends FlamingoDurableObject {
     const { updated, previousName, ownerId, changed } = this.ctx.storage.transactionSync(() => {
       const db = this.ctx.storage.sql
         .exec<DatabaseCatalogRow>(
-          `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
+          `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
           input.databaseId,
         )
         .toArray()[0];
@@ -2060,7 +2209,7 @@ export class OrgDO extends FlamingoDurableObject {
       const dbs = uniqueIds.map((id) => {
         const db = this.ctx.storage.sql
           .exec<DatabaseCatalogRow>(
-            `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases WHERE id = ?`,
+            `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
             id,
           )
           .toArray()[0];

@@ -10,6 +10,7 @@ import { ExtensionsDialog } from "@/components/inspector/extensions-dialog";
 import {
   CreateRecordDialog,
   DeleteRecordDialog,
+  EditSlugDialog,
   InspectorDeleteDbDialog,
   RollbackCheckpointDialog,
 } from "@/components/inspector/inspector-dialogs";
@@ -71,7 +72,24 @@ export function DatabaseInspector({
   const db = overview.database;
   const activeTab: InspectorTab =
     overview.isOwner || !OWNER_ONLY_TABS.has(requestedTab) ? requestedTab : "records";
-  const siteBaseUrl = `/sites/${encodeURIComponent(db.orgId)}/${encodeURIComponent(db.id)}`;
+  const [dbSlug, setDbSlug] = useState<string | null>(db.slug ?? null);
+  const [siteUrl, setSiteUrl] = useState<string>(
+    db.siteUrl || `/sites/${encodeURIComponent(db.orgId)}/${encodeURIComponent(db.id)}/`,
+  );
+  const [editSlugOpen, setEditSlugOpen] = useState(false);
+
+  useEffect(() => {
+    setDbSlug(db.slug ?? null);
+    setSiteUrl(
+      db.siteUrl || `/sites/${encodeURIComponent(db.orgId)}/${encodeURIComponent(db.id)}/`,
+    );
+  }, [db.slug, db.siteUrl, db.orgId, db.id]);
+
+  const cleanSiteRoute = (db.siteRoute ?? "").replace(/^\/+/, "");
+  const siteBaseUrl =
+    cleanSiteRoute && siteUrl.endsWith(`/${cleanSiteRoute}`)
+      ? siteUrl.slice(0, -(cleanSiteRoute.length + 1))
+      : siteUrl.replace(/\/+$/, "");
 
   const [extensionsDialogOpen, setExtensionsDialogOpen] = useState(false);
   const [installedExtensions, setInstalledExtensions] = useState(overview.extensions ?? []);
@@ -249,7 +267,7 @@ export function DatabaseInspector({
       <InspectorHeader
         overview={overview}
         impersonating={impersonating}
-        siteBaseUrl={siteBaseUrl}
+        siteUrl={siteUrl}
         liveStatus={liveStatus}
         liveSeq={liveSeq}
         livePresence={livePresence}
@@ -258,6 +276,7 @@ export function DatabaseInspector({
         onRolesChanged={() => void router.invalidate()}
         onOpenExtensions={() => setExtensionsDialogOpen(true)}
         onRefresh={() => void refreshAll()}
+        onRequestEditSlug={() => setEditSlugOpen(true)}
         onRequestDeleteDb={() => setDeleteDbOpen(true)}
       />
 
@@ -489,6 +508,27 @@ export function DatabaseInspector({
         onOpenChange={setExtensionsDialogOpen}
         onExtensionsChange={setInstalledExtensions}
         onInvalidate={() => router.invalidate()}
+      />
+
+      <EditSlugDialog
+        open={editSlugOpen}
+        databaseId={db.id}
+        databaseName={db.name}
+        orgId={db.orgId}
+        orgSlug={overview.orgSlug}
+        siteSubdomainBase={overview.siteSubdomainBase}
+        origin={overview.origin}
+        currentSlug={dbSlug}
+        siteRoute={db.siteRoute}
+        sessionId={overview.sessionId}
+        onOpenChange={setEditSlugOpen}
+        onSaved={(updated) => {
+          setDbSlug(updated.slug);
+          if (updated.siteUrl) {
+            setSiteUrl(updated.siteUrl);
+          }
+          void router.invalidate();
+        }}
       />
 
       <InspectorDeleteDbDialog

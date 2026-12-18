@@ -231,7 +231,7 @@ export function DatabaseList({
                   dbFolder={db.folderId ? (folderById.get(db.folderId) ?? null) : null}
                   ownTemplate={ownTemplatesByDbId.get(db.id) ?? null}
                   siteHref={
-                    db.hasSite ? databaseSitePath(orgId, db.id, db.siteRoute) : null
+                    db.hasSite ? databaseSitePath(orgId, db.id, db.siteRoute, db.siteUrl) : null
                   }
                   showFolderBadge={selection.kind === "magic"}
                   inTemplatesView={isSelectedMagic("templates")}

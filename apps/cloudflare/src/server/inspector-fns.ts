@@ -37,6 +37,7 @@ import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession } from "./session.server.ts";
 import { buildCollectionIndex } from "@/lib/collection-tree.ts";
 import { toInspectorRecordItem, type InspectorRecordItem } from "@/lib/inspector-records.ts";
+import { formatSiteUrl, normalizeSubdomainBase } from "@/lib/site-url.ts";
 import {
   EMPTY_RECORDS_PAGE,
   queryInspectorRecordsPage,
@@ -57,12 +58,17 @@ export interface InspectorOverviewDto {
     id: string;
     orgId: string;
     name: string;
+    slug: string | null;
+    siteUrl: string;
     seq: number;
     rulesVersion: number;
     quotaOpsRemaining: number;
     hasSite: boolean;
     siteRoute: string | null;
   };
+  orgSlug: string | null;
+  siteSubdomainBase: string | null;
+  origin: string;
   isOwner: boolean;
   currentUserId?: string;
   isOrgAdmin?: boolean;
@@ -193,6 +199,7 @@ export const getInspectorState = createServerFn({ method: "GET" })
         };
       }
 
+      const orgStub = env.ORG_DO.getByName(doNames.org(auth.orgId));
       const memberStub = env.MEMBER_DO.getByName(doNames.member(session.orgId, session.userId));
       const overview = Promise.resolve(dbStub.inspectOverview(auth) as unknown as Promise<DatabaseInspectorOverview>);
       const collections = overview.then(({ collections }) =>
@@ -218,21 +225,30 @@ export const getInspectorState = createServerFn({ method: "GET" })
           return { selectedCollection, records: EMPTY_RECORDS_PAGE, recordsError: formatErr(err) };
         }
       };
-      const loadTemplate = async () => {
-        if (!(await overview).isOwner) return undefined;
-        const org = env.ORG_DO.getByName(doNames.org(auth.orgId));
-        return (await org.getDatabaseTemplate(data.databaseId)) as DatabaseTemplateInfo | null;
-      };
-      const [rawOverview, sortedCollections, memberDbState, extensions, template, recordPage] = await Promise.all([
+      const [rawOverview, sortedCollections, memberDbState, extensions, slugContext, recordPage] = await Promise.all([
         overview,
         collections,
         session.impersonating
           ? memberStub.getDatabaseWorkspaceState(data.databaseId).catch(() => null)
           : memberStub.recordDatabaseOpen({ databaseId: data.databaseId, surface: "inspector" }).catch(() => null),
         listEffectiveExtensions(env, session.orgId, data.databaseId).catch(() => []),
-        loadTemplate(),
+        orgStub
+          .getDatabaseSlugContext(data.databaseId)
+          .catch(() => ({ orgSlug: null, databaseSlug: null, template: null })),
         loadRecords(),
       ]);
+      const template = rawOverview.isOwner ? slugContext.template : undefined;
+      const orgSlug = slugContext.orgSlug;
+      const dbSlug = slugContext.databaseSlug;
+      const siteSubdomainBase = normalizeSubdomainBase(env.SITE_SUBDOMAIN_BASE);
+      const siteUrl = formatSiteUrl(env, {
+        origin: url.origin,
+        orgId: session.orgId,
+        orgSlug,
+        databaseId: data.databaseId,
+        dbSlug,
+        route: rawOverview.database.siteRoute,
+      });
       const { selectedCollection, records, recordsError } = recordPage;
       const featuredExtensions = parseFeaturedExtensions(env);
 
@@ -241,7 +257,14 @@ export const getInspectorState = createServerFn({ method: "GET" })
         origin: url.origin,
         session: toPublicSessionUser(session),
         overview: {
-          database: rawOverview.database,
+          database: {
+            ...rawOverview.database,
+            slug: dbSlug,
+            siteUrl,
+          },
+          orgSlug,
+          siteSubdomainBase,
+          origin: url.origin,
           isOwner: rawOverview.isOwner,
           currentUserId: session.userId,
           isOrgAdmin: Boolean(!auth.isGuest && auth.member?.roles.includes("admin")),

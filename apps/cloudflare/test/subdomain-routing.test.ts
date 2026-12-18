@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { newHttpBatchRpcSession } from "capnweb";
 import { afterEach, describe, expect, it } from "vitest";
+import { commandNamed, runCommand } from "@flamingo/commands";
 import { sha256Hex } from "@flamingo/core";
 import {
   appendSlugSuffix,
@@ -10,8 +11,10 @@ import {
   isValidSlug,
   MAX_SLUG_LENGTH,
   slugifyName,
+  type DatabaseMeta,
   type FlamingoRpcRootApi,
 } from "@flamingo/protocol";
+import { buildFlamingoBackend } from "../src/backend.ts";
 import { deriveUserId } from "../src/bouncer.ts";
 import {
   formatSiteUrl,
@@ -350,8 +353,14 @@ describe("OrgDO database & organization slugs", () => {
     expect((await failure(org.setDatabaseSlug(dbApi.id, "api"))).code).toBe("INVALID_QUERY");
     expect((await failure(org.setDatabaseSlug(dbApi.id, "issue-tracker"))).code).toBe("VERSION_CONFLICT");
 
-    // Updating slug succeeds and frees the previous slug
-    expect(await org.setDatabaseSlug(db2.id, "bugs")).toEqual({ databaseId: db2.id, slug: "bugs" });
+    // Updating slug succeeds, returns updated DatabaseMeta, and frees the previous slug
+    const updatedSlug = await org.setDatabaseSlug(db2.id, "bugs");
+    expect(updatedSlug).toMatchObject({
+      databaseId: db2.id,
+      slug: "bugs",
+      orgSlug: "acme-eng",
+      database: expect.objectContaining({ id: db2.id, slug: "bugs" }),
+    });
     expect(await org.resolveDatabaseSlug("bugs")).toEqual({ databaseId: db2.id, slug: "bugs" });
     expect(await org.resolveDatabaseSlug("issue-tracker-2")).toBeNull();
 
@@ -771,5 +780,293 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
       restoreBouncer();
       fakeBouncer.reset();
     }
+  });
+
+  it("updates slugs via PATCH /api/console/databases/:id with owner/admin auth and serves the new short URL immediately", async () => {
+    const bouncerOrgId = `org_slug_patch_${crypto.randomUUID().slice(0, 8)}`;
+    const orgId = `tnt_${(await sha256Hex(`${BOUNCER_ISSUER}|org|${bouncerOrgId}`)).slice(0, 20)}`;
+    const ownerSub = `usr_owner_${crypto.randomUUID().slice(0, 8)}`;
+    const adminSub = `usr_admin_${crypto.randomUUID().slice(0, 8)}`;
+    const memberSub = `usr_member_${crypto.randomUUID().slice(0, 8)}`;
+    const guestSub = `usr_guest_${crypto.randomUUID().slice(0, 8)}`;
+
+    const [ownerId, adminId, memberId, guestId] = await Promise.all([
+      deriveUserId(BOUNCER_ISSUER, ownerSub),
+      deriveUserId(BOUNCER_ISSUER, adminSub),
+      deriveUserId(BOUNCER_ISSUER, memberSub),
+      deriveUserId(BOUNCER_ISSUER, guestSub),
+    ]);
+
+    const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+    await orgStub.initOrg({
+      orgId,
+      name: "Acme Ops",
+      slug: "acme",
+      bouncerOrgId,
+      opsLimit: 100_000,
+    });
+    await Promise.all([
+      env.MEMBER_DO.getByName(doNames.member(orgId, ownerId)).upsertMember({
+        orgId,
+        principalId: ownerId,
+        principalType: "user",
+        roles: ["member"],
+        dbGrants: ["*"],
+      }),
+      env.MEMBER_DO.getByName(doNames.member(orgId, adminId)).upsertMember({
+        orgId,
+        principalId: adminId,
+        principalType: "user",
+        roles: ["admin", "member"],
+        dbGrants: ["*"],
+      }),
+      env.MEMBER_DO.getByName(doNames.member(orgId, memberId)).upsertMember({
+        orgId,
+        principalId: memberId,
+        principalType: "user",
+        roles: ["member"],
+        dbGrants: ["*"],
+      }),
+      env.MEMBER_DO.getByName(doNames.member(orgId, guestId)).upsertMember({
+        orgId,
+        principalId: guestId,
+        principalType: "user",
+        roles: ["guest"],
+        dbGrants: ["*"],
+      }),
+    ]);
+
+    const db = await orgStub.createDatabase({ name: "Initial Portal", ownerId });
+    const otherDb = await orgStub.createDatabase({ name: "Taken App", ownerId, slug: "taken-app" });
+    expect(otherDb.slug).toBe("taken-app");
+    expect(db.slug).toBe("initial-portal");
+
+    await env.DATABASE_DO.getByName(doNames.database(orgId, db.id)).createRecord(
+      {
+        orgId,
+        principalType: "user",
+        uid: ownerId,
+        issuer: BOUNCER_ISSUER,
+        member: { id: `mem_${orgId}:${ownerId}`, roles: ["member"], dbGrants: ["*"] },
+        dbRoles: ["owner"],
+        agent: null,
+        session: null,
+        claims: { name: "Owner" },
+        scopes: ["*"],
+      },
+      "flamingo:pages",
+      {
+        route: "/",
+        contentType: "text/html; charset=utf-8",
+        body: "<!doctype html><h1>Ops Hub Live</h1>",
+      },
+      { id: "index" },
+    );
+
+    const subEnv: Env = {
+      ...env,
+      PUBLIC_ORIGIN: "https://flamingo.test",
+      SITE_SUBDOMAIN_BASE: "flamingo.test",
+      BOUNCER_ISSUER,
+    };
+    primeOrgSlugCache(subEnv, "acme", orgId);
+
+    const restoreBouncer = fakeBouncer.install();
+    const bouncerFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (url.hostname === "flamingo.test" || url.hostname.endsWith(".flamingo.test")) {
+        const res = await handleWorkerApiRequest(request, subEnv, TEST_EXECUTION_CONTEXT);
+        if (res) return res;
+      }
+      return bouncerFetch(request);
+    }) as typeof fetch;
+
+    async function mintSessionCookie(sub: string, name: string, roles: string[]): Promise<string> {
+      const nowSec = Math.floor(Date.now() / 1000);
+      fakeBouncer.userTokens = {
+        access_token: `bnc_access_${sub}`,
+        refresh_token: `rt_${sub}_${crypto.randomUUID()}`,
+        id_token: fakeBouncer.signIdToken({
+          sub,
+          name,
+          org_id: bouncerOrgId,
+          org_name: "Acme Ops",
+          role: roles[0] ?? "member",
+          roles,
+          iat: nowSec,
+          exp: nowSec + 3600,
+        }),
+      };
+      const loginRes = await fetch("https://flamingo.test/auth/login", { redirect: "manual" });
+      const state = new URL(loginRes.headers.get("Location")!).searchParams.get("state")!;
+      const stateCookie = loginRes.headers.getSetCookie()[0]!.split(";")[0]!;
+      const cbRes = await fetch(
+        `https://flamingo.test/auth/callback?code=c&state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: stateCookie }, redirect: "manual" },
+      );
+      const sessionCookie = cbRes.headers
+        .getSetCookie()
+        .find((c) => c.startsWith("__Secure-bouncer_session=") || c.startsWith("__Host-bouncer_session="))!;
+      return sessionCookie.split(";")[0]!;
+    }
+
+    async function patchSlug(cookie: string, slug: string) {
+      return fetch(`https://flamingo.test/api/console/databases/${encodeURIComponent(db.id)}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookie,
+          Origin: "https://flamingo.test",
+        },
+        body: JSON.stringify({ slug }),
+      });
+    }
+
+    try {
+      const ownerCookie = await mintSessionCookie(ownerSub, "Owner", ["member"]);
+      const adminCookie = await mintSessionCookie(adminSub, "Admin", ["admin"]);
+      const memberCookie = await mintSessionCookie(memberSub, "Member", ["member"]);
+      const guestCookie = await mintSessionCookie(guestSub, "Guest", ["member"]);
+      // Ensure guest role in MemberDO persists after Bouncer login upsert
+      await env.MEMBER_DO.getByName(doNames.member(orgId, guestId)).upsertMember({
+        orgId,
+        principalId: guestId,
+        principalType: "user",
+        roles: ["guest"],
+        dbGrants: ["*"],
+      });
+
+      // Non-owner regular member -> 403
+      const memberRes = await patchSlug(memberCookie, "member-hijack");
+      expect(memberRes.status).toBe(403);
+      expect(((await memberRes.json()) as { error: { code: string } }).error.code).toBe("FORBIDDEN_SCOPE");
+
+      // Guest -> 403
+      const guestRes = await patchSlug(guestCookie, "guest-hijack");
+      expect(guestRes.status).toBe(403);
+      expect(((await guestRes.json()) as { error: { code: string } }).error.code).toBe("FORBIDDEN_SCOPE");
+
+      // Reserved & invalid slugs -> 400
+      for (const bad of ["api", "sites", "-bad", "has_underscore"]) {
+        const badRes = await patchSlug(ownerCookie, bad);
+        expect(badRes.status, `expected 400 for '${bad}'`).toBe(400);
+        expect(((await badRes.json()) as { error: { code: string } }).error.code).toBe("INVALID_QUERY");
+      }
+
+      // Duplicate slug in same org -> 409
+      const dupRes = await patchSlug(ownerCookie, "taken-app");
+      expect(dupRes.status).toBe(409);
+      expect(((await dupRes.json()) as { error: { code: string } }).error.code).toBe("VERSION_CONFLICT");
+
+      // Owner updates slug -> 200 + computed short siteUrl
+      const okRes = await patchSlug(ownerCookie, "ops-hub");
+      expect(okRes.status).toBe(200);
+      const updated = (await okRes.json()) as DatabaseMeta;
+      expect(updated.id).toBe(db.id);
+      expect(updated.slug).toBe("ops-hub");
+      expect(updated.siteUrl).toBe("https://acme.flamingo.test/ops-hub/");
+
+      // Site is immediately served at the new short subdomain URL and /s/ URL, while old slug 404s
+      const newSubSite = await fetch("https://acme.flamingo.test/ops-hub/", {
+        headers: { Cookie: ownerCookie, Accept: "text/html" },
+        redirect: "manual",
+      });
+      expect(newSubSite.status).toBe(200);
+      expect(parseShellConfig(await newSubSite.text())).toMatchObject({
+        orgId,
+        databaseId: db.id,
+        siteBase: "/ops-hub",
+      });
+
+      const oldSubSite = await fetch("https://acme.flamingo.test/initial-portal/", {
+        headers: { Cookie: ownerCookie, Accept: "text/html" },
+        redirect: "manual",
+      });
+      expect(oldSubSite.status).toBe(404);
+
+      // Org admin (non-creator) can also update the database slug -> 200
+      const adminOkRes = await patchSlug(adminCookie, "ops-console");
+      expect(adminOkRes.status).toBe(200);
+      const adminUpdated = (await adminOkRes.json()) as DatabaseMeta;
+      expect(adminUpdated.slug).toBe("ops-console");
+      expect(adminUpdated.siteUrl).toBe("https://acme.flamingo.test/ops-console/");
+    } finally {
+      globalThis.fetch = bouncerFetch;
+      restoreBouncer();
+      fakeBouncer.reset();
+    }
+  });
+
+  it("updates slug via database_manage({ action: 'update', slug }) through CloudflareBackend and populates short siteUrl", async () => {
+    const site = await publishSimpleSite("cmd-slug", {
+      orgSlug: "acme",
+      dbName: "Ops Tracker",
+      heading: "Command Slug Site",
+    });
+    const noSiteDb = await site.orgStub.createDatabase({
+      name: "Plain DB",
+      ownerId: site.owner.uid,
+    });
+
+    const subEnv: Env = {
+      ...env,
+      PUBLIC_ORIGIN: "https://flamingo.test",
+      SITE_SUBDOMAIN_BASE: "flamingo.test",
+    };
+    const subBackend = buildFlamingoBackend(subEnv, "https://flamingo.test", "mcp");
+    const dbManage = commandNamed("database_manage");
+
+    // Non-owner member (with or without db:manage scope) is rejected with FORBIDDEN_SCOPE
+    for (const deniedAuth of [site.member, { ...site.member, scopes: ["db:manage"] }]) {
+      expect(
+        (
+          await failure(
+            runCommand(dbManage, subBackend, deniedAuth, {
+              action: "update",
+              databaseId: site.databaseId,
+              slug: "stolen-slug",
+            }),
+          )
+        ).code,
+      ).toBe("FORBIDDEN_SCOPE");
+    }
+
+    // Owner updates slug via database_manage -> returns updated slug & subdomain siteUrl
+    const updated = (await runCommand(dbManage, subBackend, site.owner, {
+      action: "update",
+      databaseId: site.databaseId,
+      slug: "ops-hub",
+    })) as DatabaseMeta;
+    expect(updated.id).toBe(site.databaseId);
+    expect(updated.slug).toBe("ops-hub");
+    expect(updated.siteUrl).toBe("https://acme.flamingo.test/ops-hub/");
+
+    // orgOverview returns orgSlug, siteSubdomainBase, and per-database slug & siteUrl (only when hasSite is true)
+    const overview = await subBackend.orgOverview(site.owner);
+    expect(overview.orgSlug).toBe("acme");
+    expect(overview.siteSubdomainBase).toBe("flamingo.test");
+    const siteEntry = overview.databases.find((d) => d.id === site.databaseId);
+    const plainEntry = overview.databases.find((d) => d.id === noSiteDb.id);
+    expect(siteEntry?.slug).toBe("ops-hub");
+    expect(siteEntry?.siteUrl).toBe("https://acme.flamingo.test/ops-hub/");
+    expect(plainEntry?.slug).toBe("plain-db");
+    expect(plainEntry?.siteUrl).toBeNull();
+
+    // Without SITE_SUBDOMAIN_BASE, falls back cleanly to /s/<orgSlug>/<dbSlug>/
+    const shortEnv: Env = {
+      ...env,
+      PUBLIC_ORIGIN: "http://localhost:8787",
+      SITE_SUBDOMAIN_BASE: undefined,
+    };
+    const shortBackend = buildFlamingoBackend(shortEnv, "http://localhost:8787", "mcp");
+    const shortUpdated = (await runCommand(dbManage, shortBackend, site.owner, {
+      action: "update",
+      databaseId: site.databaseId,
+      slug: "incident-desk",
+    })) as DatabaseMeta;
+    expect(shortUpdated.slug).toBe("incident-desk");
+    expect(shortUpdated.siteUrl).toBe("http://localhost:8787/s/acme/incident-desk/");
   });
 });

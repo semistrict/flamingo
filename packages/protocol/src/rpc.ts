@@ -49,6 +49,8 @@ export interface DatabaseMeta {
   id: string;
   orgId: string;
   name: string;
+  /** Unique per-org DNS-safe URL slug (e.g. `"issue-tracker"`). */
+  slug?: string | null;
   ownerId: string | null;
   folderId?: string | null;
   createdAt: string;
@@ -62,6 +64,8 @@ export interface DatabaseMeta {
   hasSite?: boolean;
   /** Primary entry route for the hosted site (typically `"/"`), or `null` when `hasSite` is false. */
   siteRoute?: string | null;
+  /** Canonical short hosted site URL (e.g. `https://<org>.<base>/<slug>/` or `/s/<org>/<slug>/`), or `null` when unavailable. */
+  siteUrl?: string | null;
   /** ISO timestamp of the latest `flamingo:pages` modification, or `null` when `hasSite` is false. */
   siteUpdatedAt?: string | null;
   /** Version token combining the site's current page revision and org theme version for preview caching. */
@@ -79,6 +83,10 @@ export interface ClonedDatabase {
 export interface OrgOverview {
   orgId: string;
   name: string;
+  /** Organization's DNS-safe URL slug (synced from Bouncer), when known. */
+  orgSlug?: string | null;
+  /** Normalized base host for org-subdomain site URLs (e.g. `"flamingo.semistrict.com"`), when configured. */
+  siteSubdomainBase?: string | null;
   plan: string;
   /** True while this organization is an unclaimed temporary workspace. */
   temporary?: boolean;

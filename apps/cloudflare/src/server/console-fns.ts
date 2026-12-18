@@ -38,6 +38,8 @@ import {
   settingsSectionLoaderPlan,
   type SettingsSection,
 } from "@/components/console-ux-helpers.ts";
+import type { Env } from "@/env.ts";
+import { formatSiteUrl, normalizeSubdomainBase } from "@/lib/site-url.ts";
 import { serverFnEnv } from "./env.server.ts";
 import { readServerFnSession } from "./session.server.ts";
 
@@ -95,6 +97,7 @@ export function toPublicSessionUser(session: FlamingoSession): PublicSessionUser
 export interface ConsoleDatabaseItem {
   id: string;
   name: string;
+  slug: string | null;
   ownerId: string | null;
   folderId: string | null;
   createdAt: string;
@@ -103,6 +106,7 @@ export interface ConsoleDatabaseItem {
   lastEditSummary: string | null;
   hasSite: boolean;
   siteRoute: string | null;
+  siteUrl: string | null;
   siteUpdatedAt: string | null;
   sitePreviewVersion: string | null;
   sitePreviewCached: boolean;
@@ -118,6 +122,8 @@ export interface ConsoleDatabaseItem {
 export interface ConsoleOverview {
   orgId: string;
   name: string;
+  orgSlug: string | null;
+  siteSubdomainBase: string | null;
   quota: {
     opsUsed: number;
     opsLimit: number;
@@ -142,32 +148,52 @@ function buildConsoleOverview(
   rawOverview: OrgOverview | null,
   templates: DatabaseTemplateInfo[],
   workspace: MemberWorkspaceState | null,
+  siteCtx: { env: Pick<Env, "SITE_SUBDOMAIN_BASE" | "PUBLIC_ORIGIN">; origin: string },
   access?: { isOrgAdmin: boolean; isGuest: boolean },
 ): ConsoleOverview | null {
   if (!rawOverview) return null;
   const byDbId = new Map<string, MemberDatabaseState>(
     (workspace?.databases ?? []).map((entry) => [entry.databaseId, entry]),
   );
+  const orgSlug = rawOverview.orgSlug ?? null;
+  const siteSubdomainBase = normalizeSubdomainBase(siteCtx.env.SITE_SUBDOMAIN_BASE);
   return {
     orgId: rawOverview.orgId,
     name: rawOverview.name,
+    orgSlug,
+    siteSubdomainBase,
     quota: {
       opsUsed: rawOverview.quota.opsUsed,
       opsLimit: rawOverview.quota.opsLimit,
     },
     databases: rawOverview.databases.map((db) => {
       const m = byDbId.get(db.id);
+      const slug = db.slug ?? null;
+      const hasSite = Boolean(db.hasSite);
+      const siteRoute = db.siteRoute ?? null;
+      const siteUrl = hasSite
+        ? formatSiteUrl(siteCtx.env, {
+            origin: siteCtx.origin,
+            orgId: rawOverview.orgId,
+            orgSlug,
+            databaseId: db.id,
+            dbSlug: slug,
+            route: siteRoute,
+          })
+        : null;
       return {
         id: db.id,
         name: db.name,
+        slug,
         ownerId: db.ownerId,
         folderId: db.folderId ?? null,
         createdAt: db.createdAt,
         updatedAt: db.updatedAt ?? db.siteUpdatedAt ?? db.createdAt,
         lastEditedBy: db.lastEditedBy ?? null,
         lastEditSummary: db.lastEditSummary ?? null,
-        hasSite: Boolean(db.hasSite),
-        siteRoute: db.siteRoute ?? null,
+        hasSite,
+        siteRoute,
+        siteUrl,
         siteUpdatedAt: db.siteUpdatedAt ?? null,
         sitePreviewVersion: db.sitePreviewVersion ?? null,
         sitePreviewCached: Boolean(db.sitePreviewCached),
@@ -237,10 +263,16 @@ export const getHomeState = createServerFn({ method: "GET" }).handler(
         .catch(() => null),
     ]);
     const rawOverview = rawOverviewResult as unknown as OrgOverview | null;
-    const overview = buildConsoleOverview(rawOverview, templates, workspace, {
-      isOrgAdmin: Boolean(!caller.isGuest && caller.member?.roles.includes("admin")),
-      isGuest: Boolean(caller.isGuest),
-    });
+    const overview = buildConsoleOverview(
+      rawOverview,
+      templates,
+      workspace,
+      { env, origin: url.origin },
+      {
+        isOrgAdmin: Boolean(!caller.isGuest && caller.member?.roles.includes("admin")),
+        isGuest: Boolean(caller.isGuest),
+      },
+    );
 
     return {
       origin: url.origin,
@@ -289,10 +321,16 @@ export const getSettingsBaseState = createServerFn({ method: "GET" }).handler(
         .catch(() => null),
     ]);
     const rawOverview = rawOverviewResult as unknown as OrgOverview | null;
-    const overview = buildConsoleOverview(rawOverview, [], workspace, {
-      isOrgAdmin: Boolean(!caller.isGuest && caller.member?.roles.includes("admin")),
-      isGuest: Boolean(caller.isGuest),
-    });
+    const overview = buildConsoleOverview(
+      rawOverview,
+      [],
+      workspace,
+      { env, origin: url.origin },
+      {
+        isOrgAdmin: Boolean(!caller.isGuest && caller.member?.roles.includes("admin")),
+        isGuest: Boolean(caller.isGuest),
+      },
+    );
 
     return {
       origin: url.origin,
