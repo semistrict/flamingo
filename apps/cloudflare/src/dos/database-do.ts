@@ -2494,7 +2494,6 @@ export class DatabaseDO extends FlamingoDurableObject {
         )
       : null;
 
-    const rules = this.rulesStore.rulesForPath(parsedDoc.documentPath);
     const liveChanges: LiveQueryChange[] = [];
 
     const result = this.ctx.storage.transactionSync(() => {
@@ -2518,7 +2517,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           });
         }
 
-        rules.assertAllowed({ method: "delete", path: docPath, auth: hydrated, resource: existing });
+        this.rulesStore.rulesForPath(docPath).assertAllowed({ method: "delete", path: docPath, auth: hydrated, resource: existing });
         const parsedTarget = parseDocumentPath(docPath);
         this.rulesStore.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
 
@@ -2561,6 +2560,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       };
 
       deleteOneSync(parsedDoc.documentPath, opts?.ifVersion);
+      this.sessions.touchAgentFromAuthSync(hydrated, new Date().toISOString());
       const commitSeq = liveChanges.reduce((max, item) => Math.max(max, item.seq), this.getMetaOrThrow().seq);
       const out = { deleted: true as const, path: parsedDoc.documentPath, commitSeq };
       if (opts?.idempotencyKey && reqHash) {
