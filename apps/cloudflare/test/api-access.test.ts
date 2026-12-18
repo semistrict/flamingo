@@ -1,6 +1,6 @@
-import { SELF } from "cloudflare:test";
+import { runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { doNames, type ApiAccessContext, type AuthContext } from "@flamingo/protocol";
+import { createId, doNames, type ApiAccessContext, type AuthContext } from "@flamingo/protocol";
 import { env } from "./env.ts";
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 
@@ -99,6 +99,15 @@ describe("API access routes & per-database OAuth token isolation", () => {
     const restore = fakeBouncer.install();
     try {
       const bouncerOrg = "org_api_access_routes";
+      fakeBouncer.onApi("GET", `/api/v1/orgs/${bouncerOrg}/members`, () =>
+        Response.json({
+          object: "list",
+          data: [
+            { id: "mem_admin", user_sub: "access-admin", status: "active", role: { slug: "admin" }, roles: [{ slug: "admin" }], created_at: 1 },
+            { id: "mem_member", user_sub: "access-member", status: "active", role: { slug: "member" }, roles: [{ slug: "member" }], created_at: 2 },
+          ],
+        }),
+      );
       const admin = await signInUser("access-admin", bouncerOrg, ["admin"]);
       const member = await signInUser("access-member", bouncerOrg, ["member"]);
 
@@ -438,5 +447,228 @@ describe("API access routes & per-database OAuth token isolation", () => {
       globalThis.fetch = fallback;
       restore();
     }
+  });
+
+  it("enforces segment-aware matchApiPath and rejects traversal on connection proxy calls", async () => {
+    fakeBouncer.reset();
+    const restore = fakeBouncer.install();
+    const fallback = globalThis.fetch;
+    try {
+      const owner = await signInUser("path-owner", "org_api_path_matching", ["admin"]);
+      const host = "gateway.example.org";
+      expect(
+        (
+          await owner.manage({
+            action: "create",
+            name: "gateway",
+            kind: "bearer",
+            host,
+            secret: "gw_secret_token",
+          })
+        ).status,
+      ).toBe(303);
+
+      const { db, apiBase } = await owner.createDb("Gateway App");
+      await db.createRecord(
+        owner.auth,
+        "flamingo:apis",
+        {
+          name: "Gateway",
+          hosts: [host],
+          paths: ["/mcp/v1", "/v1/customers/*", "/repos/*/*/pulls/*"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "gateway", scopes: [] },
+        },
+        { id: "gateway" },
+      );
+
+      const approved = await SELF.fetch(`${apiBase}/gateway/approve`, {
+        method: "POST",
+        headers: { ...owner.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(approved.status).toBe(200);
+
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = new Request(input, init);
+        if (new URL(req.url).hostname === host) {
+          return Response.json({ path: new URL(req.url).pathname });
+        }
+        return fallback(input, init);
+      }) as typeof fetch;
+
+      for (const allowedPath of [
+        "/mcp/v1",
+        "/v1/customers",
+        "/v1/customers/cus_123",
+        "/repos/acme/app/pulls",
+        "/repos/acme/app/pulls/42",
+      ]) {
+        const res = await SELF.fetch(`${apiBase}/proxy/${host}${allowedPath}`, { headers: owner.headers });
+        expect(res.status, allowedPath).toBe(200);
+        expect(await res.json()).toEqual({ path: allowedPath });
+      }
+
+      for (const blockedPath of [
+        "/mcp/v10",
+        "/mcp/v1foo",
+        "/mcp/v1/extra",
+        "/mcp/v1/%2e%2e/admin",
+        "/v1/customers-secret",
+        "/v1/customers2",
+        "/v1/customers/%2e%2e/admin",
+        "/v1/customers/%2f/secret",
+        "/repos/acme/app/issues/42",
+        "/repos/acme/pulls/42",
+      ]) {
+        const res = await SELF.fetch(`${apiBase}/proxy/${host}${blockedPath}`, { headers: owner.headers });
+        expect(res.status, blockedPath).toBe(403);
+        expect(await res.json()).toMatchObject({ error: { code: "FORBIDDEN_SCOPE" } });
+      }
+    } finally {
+      globalThis.fetch = fallback;
+      restore();
+    }
+  });
+
+  it("fails closed legacy resource-narrowed grants and drops obsolete tables on DO startup", async () => {
+    const orgId = createId("org");
+    const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+    await orgStub.initOrg({ orgId, name: "Migration Org" });
+
+    await runInDurableObject(orgStub, (instance: object, state) => {
+      const sql = state.storage.sql;
+      sql.exec("ALTER TABLE _connection_grants ADD COLUMN resources_json TEXT NOT NULL DEFAULT '[]'");
+      sql.exec(
+        "CREATE TABLE _conn_viewer_resources (uid TEXT NOT NULL, db TEXT NOT NULL, alias TEXT NOT NULL, resources_json TEXT NOT NULL, PRIMARY KEY (uid, db, alias))",
+      );
+      sql.exec(
+        `INSERT INTO _connection_grants (db, alias, name, generation, grant_key, automated, policy, resources_json)
+         VALUES
+           ('db_narrowed', 'gh', 'github', 'gen1', 'gk_narrowed', 0, '{}', '[{"kind":"repo","id":"acme/app"}]'),
+           ('db_full', 'gh', 'github', 'gen2', 'gk_full', 0, '{}', '[]'),
+           ('db_ws', 'gh', 'github', 'gen3', 'gk_ws', 0, '{}', '  []  '),
+           ('db_empty', 'gh', 'github', 'gen4', 'gk_empty', 0, '{}', '')`,
+      );
+      const OrgClass = instance.constructor as new (state: DurableObjectState, env: unknown) => object;
+      new OrgClass(state, env);
+    });
+
+    const remaining = await runInDurableObject(orgStub, (_instance, state) => ({
+      grants: state.storage.sql
+        .exec<{ db: string; resources_json: string }>("SELECT db, resources_json FROM _connection_grants ORDER BY db")
+        .toArray(),
+      viewerResourcesTable: state.storage.sql
+        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE name = '_conn_viewer_resources'")
+        .toArray(),
+    }));
+    expect(remaining.grants).toEqual([
+      { db: "db_empty", resources_json: "[]" },
+      { db: "db_full", resources_json: "[]" },
+      { db: "db_ws", resources_json: "[]" },
+    ]);
+    expect(remaining.viewerResourcesTable).toEqual([]);
+
+    const memberStub = env.MEMBER_DO.getByName(doNames.member(orgId, "usr_legacy"));
+    await memberStub.upsertMember({ orgId, principalId: "usr_legacy", principalType: "user", roles: ["member"] });
+
+    await runInDurableObject(memberStub, (instance: object, state) => {
+      const sql = state.storage.sql;
+      sql.exec(
+        "CREATE TABLE _provider_accounts (app TEXT PRIMARY KEY, subject TEXT NOT NULL, label TEXT NOT NULL, tokens TEXT NOT NULL, revision TEXT NOT NULL)",
+      );
+      sql.exec(
+        "INSERT INTO _provider_accounts VALUES ('github', 'sub_1', 'octocat', '{}', 'rev_1')",
+      );
+      const MemberClass = instance.constructor as new (state: DurableObjectState, env: unknown) => object;
+      new MemberClass(state, env);
+    });
+
+    const legacyAccountsTable = await runInDurableObject(memberStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE name = '_provider_accounts'")
+        .toArray(),
+    );
+    expect(legacyAccountsTable).toEqual([]);
+  });
+
+  it("keeps probe status/access consistent across multiple per-db tokens and prunes orphaned tokens on approve", async () => {
+    const orgId = createId("org");
+    const uid = "usr_probe_consistency";
+    const memberStub = env.MEMBER_DO.getByName(doNames.member(orgId, uid));
+    await memberStub.upsertMember({ orgId, principalId: uid, principalType: "user", roles: ["admin"] });
+
+    // Grant 1: usable token with scope "calendar.readonly"
+    const req1 = { app: "google", instance: "inst_1", grant: "grant_1", scopes: ["calendar.readonly"] };
+    const nonce1 = await memberStub.beginApproval(req1);
+    await memberStub.approveAccount(req1, nonce1, {
+      identity: { subject: "sub_1", label: "usable@example.com" },
+      tokens: {
+        accessToken: "token_usable",
+        refreshToken: "refresh_1",
+        expiresAt: Date.now() + 3_600_000,
+        scopes: ["calendar.readonly"],
+      },
+    });
+
+    // Grant 2 (newer rowid): expired without refresh token AND narrower scope
+    const req2 = { app: "google", instance: "inst_1", grant: "grant_2", scopes: ["profile"] };
+    const nonce2 = await memberStub.beginApproval(req2);
+    await memberStub.approveAccount(req2, nonce2, {
+      identity: { subject: "sub_2", label: "expired@example.com" },
+      tokens: {
+        accessToken: "token_expired",
+        refreshToken: null,
+        expiresAt: Date.now() - 60_000,
+        scopes: ["profile"],
+      },
+    });
+
+    // Probe asking for "calendar.readonly" skips the newer unusable row and agrees between status() and access()
+    const probeReq = { app: "google", instance: "inst_1", probe: true, grant: "", scopes: ["calendar.readonly"] };
+    const status = await memberStub.accountStatus(probeReq);
+    expect(status).toEqual({ label: "usable@example.com", reusable: true, connected: true });
+    const accessToken = await memberStub.accountAccess(probeReq, {
+      apiId: "google",
+      principal: uid,
+      binding: "rev",
+      clientId: "cid",
+      clientSecret: "csec",
+      tokenUrl: "https://oauth2.googleapis.com/token",
+      tokenResponsePath: null,
+    });
+    expect(accessToken).toBe("token_usable");
+
+    // Probe with empty scopes also skips the expired token without refreshToken and picks grant_1
+    const anyScopeProbe = { app: "google", instance: "inst_1", probe: true, grant: "", scopes: [] };
+    expect(await memberStub.accountStatus(anyScopeProbe)).toEqual({
+      label: "usable@example.com",
+      reusable: true,
+      connected: true,
+    });
+
+    // Delete consent for grant_2 to simulate an orphaned token row, then approve grant_3 -> grant_2 is pruned, grant_1 stays
+    await runInDurableObject(memberStub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM _provider_consents WHERE grant_key = 'grant_2'");
+    });
+    const req3 = { app: "google", instance: "inst_1", grant: "grant_3", scopes: ["calendar.readonly"] };
+    const nonce3 = await memberStub.beginApproval(req3);
+    await memberStub.approveAccount(req3, nonce3, {
+      identity: { subject: "sub_3", label: "fresh@example.com" },
+      tokens: {
+        accessToken: "token_fresh",
+        refreshToken: "refresh_3",
+        expiresAt: Date.now() + 3_600_000,
+        scopes: ["calendar.readonly"],
+      },
+    });
+
+    const storedGrants = await runInDurableObject(memberStub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ grant_key: string }>("SELECT grant_key FROM _provider_db_accounts WHERE app = 'google' ORDER BY grant_key")
+        .toArray()
+        .map((r) => r.grant_key),
+    );
+    expect(storedGrants).toEqual(["grant_1", "grant_3"]);
   });
 });

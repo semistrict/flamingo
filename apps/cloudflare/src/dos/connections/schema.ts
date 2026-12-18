@@ -15,7 +15,6 @@ export const CONNECTION_TABLES = KEY_TABLES_SQL + `
   CREATE TABLE IF NOT EXISTS _connection_grants (
     db TEXT NOT NULL, alias TEXT NOT NULL, name TEXT NOT NULL, generation TEXT NOT NULL,
     grant_key TEXT NOT NULL, automated INTEGER NOT NULL, policy TEXT NOT NULL,
-    resources_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY(db, alias)
   );
   CREATE TABLE IF NOT EXISTS _connection_tokens (

@@ -259,7 +259,6 @@ export class OrgDO extends FlamingoDurableObject {
         `);
         // `import_token`: set while a copy fills the database; NULL once it is ready.
         addMissingColumns(this.ctx.storage.sql, [
-          ["_connection_grants", "resources_json", "TEXT NOT NULL DEFAULT '[]'"],
           ["_org_meta", "temporary", "INTEGER NOT NULL DEFAULT 0"],
           ["_org_meta", "temporary_expires_at", "INTEGER"],
           ["_org_meta", "bouncer_org_id", "TEXT"],
@@ -268,6 +267,20 @@ export class OrgDO extends FlamingoDurableObject {
           ...DATABASE_COLUMN_MIGRATIONS,
           ...SITE_COLUMN_MIGRATIONS,
         ]);
+        const grantCols = new Set(
+          this.ctx.storage.sql
+            .exec<{ name: string }>("PRAGMA table_info(_connection_grants)")
+            .toArray()
+            .map((c) => c.name),
+        );
+        if (grantCols.has("resources_json")) {
+          // Fail closed any legacy grant narrowed to specific resources so admins must re-approve under full-grant semantics.
+          this.ctx.storage.sql.exec(
+            "DELETE FROM _connection_grants WHERE resources_json IS NOT NULL AND TRIM(resources_json) != '' AND TRIM(resources_json) != '[]'",
+          );
+          this.ctx.storage.sql.exec("UPDATE _connection_grants SET resources_json = '[]'");
+        }
+        this.ctx.storage.sql.exec("DROP TABLE IF EXISTS _conn_viewer_resources");
         if (renamedFromTenant) this.migrateTenantNamedDataSync();
         this.slugs.backfillMissingSync();
       });

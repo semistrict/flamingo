@@ -5,9 +5,6 @@ import { refreshTokens } from "../oauth-tokens.ts";
 import { denied } from "./connections.ts";
 
 export const ACCOUNT_TABLES = `
- CREATE TABLE IF NOT EXISTS _provider_accounts (
-   app TEXT PRIMARY KEY, subject TEXT NOT NULL, label TEXT NOT NULL, tokens TEXT NOT NULL, revision TEXT NOT NULL
- );
  CREATE TABLE IF NOT EXISTS _provider_db_accounts (
    app TEXT NOT NULL, grant_key TEXT NOT NULL, subject TEXT NOT NULL, label TEXT NOT NULL, tokens TEXT NOT NULL, revision TEXT NOT NULL,
    PRIMARY KEY (app, grant_key)
@@ -45,6 +42,10 @@ function covers(tokens: AccountTokens, req: AccountRequest) {
     }
   }
   return req.scopes.every(scope => granted.has(scope));
+}
+
+function isTokenFreshOrRefreshable(tokens: AccountTokens): boolean {
+  return tokens.expiresAt === null || tokens.expiresAt > Date.now() + 60000 || !!tokens.refreshToken;
 }
 
 function accountSealKey(app: string, grantKey: string): string {
@@ -111,7 +112,6 @@ export class ProviderAccounts {
         sql.exec("DELETE FROM _provider_db_accounts WHERE app = ?", app);
         sql.exec("DELETE FROM _provider_consents WHERE app = ?", app);
         sql.exec("DELETE FROM _provider_attempts WHERE app = ?", app);
-        sql.exec("DELETE FROM _provider_accounts WHERE app = ?", app);
       }
     });
   }
@@ -121,22 +121,33 @@ export class ProviderAccounts {
       req.app, req.grant, JSON.stringify(req.scopes)).toArray().length > 0;
   }
 
+  private async selectProbeCandidate(req: AccountRequest): Promise<{
+    usable?: { row: AccountRow; tokens: AccountTokens };
+    fallbackLabel?: string;
+  }> {
+    let fallbackLabel: string | undefined;
+    for (const row of this.readForProbe(req.app, req.grant)) {
+      const tokens = await this.open(row);
+      if (!covers(tokens, req)) continue;
+      if (isTokenFreshOrRefreshable(tokens)) {
+        return { usable: { row, tokens } };
+      }
+      fallbackLabel ??= row.label;
+    }
+    return { fallbackLabel };
+  }
+
   async status(req: AccountRequest) {
     if (req.probe) {
-      const candidates = this.readForProbe(req.app, req.grant);
-      for (const row of candidates) {
-        const tokens = await this.open(row);
-        if (tokens.instance !== req.instance) continue;
-        const usable = covers(tokens, req) &&
-          (tokens.expiresAt === null || tokens.expiresAt > Date.now() + 60000 || !!tokens.refreshToken);
-        return { label: row.label, reusable: usable, connected: usable };
+      const candidate = await this.selectProbeCandidate(req);
+      if (candidate.usable) {
+        return { label: candidate.usable.row.label, reusable: true, connected: true };
       }
-      return { label: undefined, reusable: false, connected: false };
+      return { label: candidate.fallbackLabel, reusable: false, connected: false };
     }
     const row = this.read(req.app, req.grant);
     const tokens = row && await this.open(row);
-    const usable = tokens && covers(tokens, req) &&
-      (tokens.expiresAt === null || tokens.expiresAt > Date.now() + 60000 || !!tokens.refreshToken);
+    const usable = tokens && covers(tokens, req) && isTokenFreshOrRefreshable(tokens);
     return {
       label: tokens?.instance === req.instance ? row?.label : undefined,
       reusable: !!usable,
@@ -183,6 +194,10 @@ export class ProviderAccounts {
           "INSERT OR REPLACE INTO _provider_db_accounts (app, grant_key, subject, label, tokens, revision) VALUES (?, ?, ?, ?, ?, ?)",
           app, grant, fresh.identity.subject, fresh.identity.label, JSON.stringify(sealed), crypto.randomUUID(),
         );
+        sql.exec(
+          "DELETE FROM _provider_db_accounts WHERE app = ? AND grant_key != ? AND grant_key NOT IN (SELECT grant_key FROM _provider_consents WHERE app = ?)",
+          app, grant, app,
+        );
       }
       sql.exec("INSERT OR REPLACE INTO _provider_consents VALUES (?, ?, ?)", grant, app, JSON.stringify(scopes));
     });
@@ -194,13 +209,10 @@ export class ProviderAccounts {
       let row: AccountRow | undefined;
       let tokens: AccountTokens | undefined;
       if (req.probe) {
-        for (const candidate of this.readForProbe(req.app, req.grant)) {
-          const opened = await this.open(candidate);
-          if (covers(opened, req)) {
-            row = candidate;
-            tokens = opened;
-            break;
-          }
+        const candidate = await this.selectProbeCandidate(req);
+        if (candidate.usable) {
+          row = candidate.usable.row;
+          tokens = candidate.usable.tokens;
         }
       } else {
         row = this.read(req.app, req.grant);

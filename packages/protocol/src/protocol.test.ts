@@ -3,6 +3,8 @@ import {
   ConnectionChangeSchema,
   ConnectionRegistrationSchema,
   findProviderById,
+  isSafeApiPath,
+  matchApiPath,
   matchProviderByHosts,
   OAUTH_PRESETS,
   PageApiSchema,
@@ -682,5 +684,74 @@ describe("connection providers", () => {
     };
     expect(ConnectionChangeSchema.safeParse({ action: "create", name: "aws-prod", registration: validAwsReg }).success).toBe(true);
     expect(ConnectionChangeSchema.safeParse({ action: "create", name: "aws-prod", registration: validAwsReg, secret: "AKIA_STATIC" }).success).toBe(false);
+  });
+
+  it("matches API paths with segment-aware wildcards and rejects traversal/encoded escapes", () => {
+    // Default "/" matches any safe path
+    expect(matchApiPath("/", "/")).toBe(true);
+    expect(matchApiPath("/", "/anything/here")).toBe(true);
+    expect(matchApiPath("/", "/repos/acme/app/compare/main...feature")).toBe(true);
+    for (const unsafe of [
+      "",
+      "relative/path",
+      "/%2e%2e/admin",
+      "/%2E/admin",
+      "/a/%2f/b",
+      "/a/%5c/b",
+      "/a/%252e/b",
+      "/a\\b",
+      "/a//b",
+      "//evil.example/a",
+      "/../admin",
+      "/a/..",
+      "/a/./b",
+      "/a/.",
+      "/a?query=1",
+      "/a#hash",
+      "/a\x00b",
+    ]) {
+      expect(isSafeApiPath(unsafe), unsafe).toBe(false);
+      expect(matchApiPath("/", unsafe), unsafe).toBe(false);
+    }
+
+    // Exact literal without trailing slash or wildcard
+    expect(matchApiPath("/mcp/v1", "/mcp/v1")).toBe(true);
+    expect(matchApiPath("/mcp/v1", "/mcp/v1foo")).toBe(false);
+    expect(matchApiPath("/mcp/v1", "/mcp/v10/x")).toBe(false);
+    expect(matchApiPath("/mcp/v1", "/mcp/v1/extra")).toBe(false);
+    expect(matchApiPath("/mcp/v1", "/mcp/v1/%2e%2e/admin")).toBe(false);
+
+    // Trailing slash literal enforces segment boundary
+    expect(matchApiPath("/v1/", "/v1/")).toBe(true);
+    expect(matchApiPath("/v1/", "/v1/items")).toBe(true);
+    expect(matchApiPath("/v1/", "/v1/items/123")).toBe(true);
+    expect(matchApiPath("/v1/", "/v1")).toBe(false);
+    expect(matchApiPath("/v1/", "/v10/items")).toBe(false);
+    expect(matchApiPath("/v1/", "/v1/%2e%2e/admin")).toBe(false);
+
+    // Terminal /* matches parent and deeper segments, never sibling prefixes
+    expect(matchApiPath("/v1/customers/*", "/v1/customers")).toBe(true);
+    expect(matchApiPath("/v1/customers/*", "/v1/customers/")).toBe(true);
+    expect(matchApiPath("/v1/customers/*", "/v1/customers/123")).toBe(true);
+    expect(matchApiPath("/v1/customers/*", "/v1/customers/123/charges")).toBe(true);
+    expect(matchApiPath("/v1/customers/*", "/v1/customers-secret")).toBe(false);
+    expect(matchApiPath("/v1/customers/*", "/v1/customers2")).toBe(false);
+    expect(matchApiPath("/v1/customers/*", "/v1/customers/%2e%2e/admin")).toBe(false);
+
+    // Interior * segments match single non-empty segments
+    expect(matchApiPath("/repos/*/*/pulls/*", "/repos/acme/app/pulls")).toBe(true);
+    expect(matchApiPath("/repos/*/*/pulls/*", "/repos/acme/app/pulls/42")).toBe(true);
+    expect(matchApiPath("/repos/*/*/pulls/*", "/repos/acme/app/pulls/42/files")).toBe(true);
+    expect(matchApiPath("/repos/*/*/pulls/*", "/repos/acme/pulls/42")).toBe(false);
+    expect(matchApiPath("/repos/*/*/pulls/*", "/repos/acme/app/issues/42")).toBe(false);
+    expect(matchApiPath("/orgs/*/repos", "/orgs/acme/repos")).toBe(true);
+    expect(matchApiPath("/orgs/*/repos", "/orgs/acme/repos/extra")).toBe(false);
+    expect(matchApiPath("/orgs/*/repos/", "/orgs/acme/repos/42")).toBe(true);
+    expect(matchApiPath("/orgs/*/repos/", "/orgs/acme/repos")).toBe(false);
+
+    // Reject partial-segment wildcards, double stars, and unsafe patterns
+    expect(matchApiPath("/v1/customers*", "/v1/customers")).toBe(false);
+    expect(matchApiPath("/v1/customers/**", "/v1/customers/123")).toBe(false);
+    expect(matchApiPath("/v1/../admin", "/admin")).toBe(false);
   });
 });

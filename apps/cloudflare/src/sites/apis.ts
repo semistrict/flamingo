@@ -401,15 +401,13 @@ async function startConnect(
     const form = await request.formData();
     const ticket = await unsealJson<{ nonce: string; uid: string; binding: string }>(env, "api-consent", String(form.get("ticket")));
     if (!ticket || ticket.uid !== auth.uid || ticket.binding !== api.binding) denied("Start the sign-in again.");
-    if (form.get("decision") === "cancel") {
+    const decision = form.get("decision");
+    if (decision === "cancel") {
       await member.cancelApproval(ticket.nonce);
       return htmlPage({ title: "Cancelled", body: "<p>Access declined. You can close this window.</p>" });
     }
+    if (decision !== "authorize") denied("Authorize this account with the provider first.");
     approval = ticket.nonce;
-    if (form.get("decision") === "approve") {
-      await member.approveAccount(api.account, approval);
-      return callbackPage(200, "Connected", "Access approved.", apiId, "", scope.databaseId);
-    }
   } else {
     if (request.method !== "GET") denied();
     start = await db.apiOAuthStart(auth, apiId);

@@ -52,6 +52,7 @@ import {
   type InboxEventKind,
   type InstalledExtensionRecord,
   type OperationCounts,
+  matchApiPath,
   matchProviderByHosts,
   type PageApi,
   type PageApiGrantState,
@@ -3729,10 +3730,10 @@ export class DatabaseDO extends FlamingoDurableObject {
         `Outside API '${installed.id}' does not allow ${input.method} requests (allowed: ${installed.api.methods.join(", ")}).`,
       );
     }
-    if (!installed.api.paths.some((prefix) => input.path.startsWith(prefix))) {
+    if (!installed.api.paths.some((pattern) => matchApiPath(pattern, input.path))) {
       throw new FlamingoError(
         "FORBIDDEN_SCOPE",
-        `Outside API '${installed.id}' does not allow path '${input.path}' (allowed prefixes: ${installed.api.paths.join(", ")}).`,
+        `Outside API '${installed.id}' does not allow path '${input.path}' (allowed paths: ${installed.api.paths.join(", ")}).`,
       );
     }
     this.assertInvokeAllowedSync(hydrated, installed);

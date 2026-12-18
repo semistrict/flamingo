@@ -246,6 +246,34 @@ export function isSafeProbePath(path: string): boolean {
   }
 }
 
+const UNSAFE_API_PATH_RE = /\/\/|\\|[?#\x00-\x1f\x7f]|%(?:2f|5c|2e|25|0[0-9a-f]|1[0-9a-f]|7f)|(?:^|\/)\.\.?(?:\/|$)/i;
+
+/** Check an unnormalized API path before matching (rejects traversal, empty segments, control bytes, and nested/path escapes). */
+export function isSafeApiPath(path: string): boolean {
+  return path.startsWith("/") && !UNSAFE_API_PATH_RE.test(path);
+}
+
+// Segment-aware API path allowlist matcher:
+// - `/` matches any safe path; trailing `/` (e.g. `/v1/`) matches paths beneath that segment boundary.
+// - Literal paths without `*` or trailing `/` (e.g. `/mcp/v1`) require an exact match.
+// - Terminal `/*` (e.g. `/v1/customers/*`) matches both the parent (`/v1/customers`) and deeper segments.
+// - Interior `*` segments (e.g. `/repos/*/*/pulls/*`) match any single non-empty segment.
+export function matchApiPath(allowedPattern: string, requestPath: string): boolean {
+  if (!isSafeApiPath(allowedPattern) || !isSafeApiPath(requestPath)) return false;
+  if (!allowedPattern.includes("*")) {
+    return allowedPattern.endsWith("/") ? requestPath.startsWith(allowedPattern) : allowedPattern === requestPath;
+  }
+  const pattern = allowedPattern.split("/");
+  const path = requestPath.split("/");
+  const trailingSlash = allowedPattern.endsWith("/");
+  const prefix = pattern.at(-1) === "*" || trailingSlash;
+  if (prefix) pattern.pop();
+  if (trailingSlash ? path.length <= pattern.length : prefix ? path.length < pattern.length : path.length !== pattern.length) {
+    return false;
+  }
+  return pattern.every((part, i) => (part === "*" ? !!path[i] : !part.includes("*") && part === path[i]));
+}
+
 export const PAGE_API_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type PageApiMethod = (typeof PAGE_API_METHODS)[number];
 

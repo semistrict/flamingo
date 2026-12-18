@@ -59,6 +59,7 @@ export class MemberDO extends FlamingoDurableObject {
     this.workspace = new MemberWorkspaceStore(ctx.storage);
     setUpDurableObject(ctx, async () => {
       ctx.storage.sql.exec(KEY_TABLES_SQL + ACCOUNT_TABLES + WORKSPACE_TABLES_SQL);
+      ctx.storage.sql.exec("DROP TABLE IF EXISTS _provider_accounts");
       // The member's org was first stored as `tenant_id`.
       renameColumn(this.ctx.storage.sql, "_member_meta", "tenant_id", "org_id");
       this.ctx.storage.sql.exec(`

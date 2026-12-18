@@ -68,7 +68,7 @@ export function writeGrantSync(
   const grantKey = policyUnchanged && existingRow ? existingRow.grant_key : crypto.randomUUID();
 
   sql.exec(
-    "INSERT OR REPLACE INTO _connection_grants (db, alias, name, generation, grant_key, automated, policy, resources_json) VALUES (?, ?, ?, ?, ?, ?, ?, '[]')",
+    "INSERT OR REPLACE INTO _connection_grants (db, alias, name, generation, grant_key, automated, policy) VALUES (?, ?, ?, ?, ?, ?, ?)",
     consumer.db,
     consumer.alias,
     name,
