@@ -138,7 +138,8 @@ import {
   INDEX_TABLES_SQL,
   VECTOR_TABLES_SQL,
 } from "./database-indexes.ts";
-import { DatabaseRulesStore, RULES_AND_ROLES_TABLES_SQL } from "./database-rules.ts";
+import { DatabaseRolesStore, ROLES_TABLE_SQL } from "./database-roles.ts";
+import { DatabaseRulesStore, RULES_TABLES_SQL } from "./database-rules.ts";
 import { DatabaseQuery, queryScopeOf } from "./database-query.ts";
 import { DatabaseKeyMaterial, KEY_MATERIAL_COLUMN_MIGRATIONS } from "./database-key-material.ts";
 import { addMissingColumns } from "./sql-schema.ts";
@@ -418,6 +419,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   private readonly views: PageViews;
   private readonly liveQuery: DatabaseLiveQuery;
   private readonly sessions: DatabaseSessionsStore;
+  private readonly rolesStore: DatabaseRolesStore;
   private readonly rulesStore: DatabaseRulesStore;
   private readonly checkpoints: DatabaseCheckpointsStore;
   private readonly logs: DatabaseLogStore;
@@ -526,8 +528,8 @@ export class DatabaseDO extends FlamingoDurableObject {
       assertOrg: (auth) => this.assertOrg(auth),
       assertNotImportingSync: (auth) => this.assertNotImportingSync(auth),
       hydrateAuth: (auth) => this.hydrateAuth(auth),
-      rolesForAuth: (auth) => this.rulesStore.rolesForAuth(auth),
-      getPrincipalRolesSync: (principalId, teamIds) => this.rulesStore.getPrincipalRolesSync(principalId, teamIds),
+      rolesForAuth: (auth) => this.rolesStore.rolesForAuth(auth),
+      getPrincipalRolesSync: (principalId, teamIds) => this.rolesStore.getPrincipalRolesSync(principalId, teamIds),
       ensureExtensionLoaded: (meta, path) => this.rulesStore.ensureExtensionLoaded(meta, path),
       ensureQuota: (meta, neededOps) => this.ensureQuota(meta, neededOps),
       chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
@@ -551,31 +553,21 @@ export class DatabaseDO extends FlamingoDurableObject {
       keyMaterial: this.keyMaterial,
       views: this.views,
       assertOrg: (auth) => this.assertOrg(auth),
-      assertOwner: (auth, action) => this.rulesStore.assertOwner(auth, action),
+      assertOwner: (auth, action) => this.rolesStore.assertOwner(auth, action),
       hydrateAuth: (auth) => this.hydrateAuth(auth),
       ensureQuota: (dbMeta, neededOps) => this.ensureQuota(dbMeta, neededOps),
       chargeUsageSync: (auth, metric, units, deductFromOpLease) =>
         this.chargeUsageSync(auth, metric, units, deductFromOpLease),
     });
-    this.rulesStore = new DatabaseRulesStore({
+    this.rolesStore = new DatabaseRolesStore({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
-      meta,
-      indexRebuild: this.indexRebuild,
       audit: this.audit,
-      getMetaSync: () => this.getMetaSync(),
       getMetaOrThrow: () => this.getMetaOrThrow(),
       assertOrg: (auth) => this.assertOrg(auth),
       hydrateAuth: (auth) => this.hydrateAuth(auth),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
-      getRecordSync: (docPath) => this.getRecordSync(docPath),
-      listAgentsSync: () => this.sessions.listAgentsSync(),
-      checkIdempotencySync: (auth, key, requestHash) => this.checkIdempotencySync(auth, key, requestHash),
-      saveIdempotencySync: (auth, key, requestHash, response) =>
-        this.saveIdempotencySync(auth, key, requestHash, response),
-      startIndexRebuildSync: () => this.startIndexRebuildSync(),
       scheduleRoleSync: (runAt) => this.scheduleTaskSync("role_sync", runAt),
-      listOrgExtensions: (orgId) => listOrgExtensions(this.env, orgId),
       replaceOrgDatabaseGrants: (orgId, databaseId, grants) =>
         this.env.ORG_DO.getByName(doNames.org(orgId)).replaceDatabaseGrants(databaseId, grants),
       resolveOrgTeamSlug: (orgId, slug) =>
@@ -584,6 +576,26 @@ export class DatabaseDO extends FlamingoDurableObject {
         this.env.ORG_DO.getByName(doNames.org(orgId)).syncDatabaseTeamRoles(databaseId, teamId, roles),
       syncOrgDatabaseUserGrant: (orgId, databaseId, userId, granted) =>
         this.env.ORG_DO.getByName(doNames.org(orgId)).syncDatabaseUserGrant(databaseId, userId, granted),
+      emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
+    });
+    this.rulesStore = new DatabaseRulesStore({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      meta,
+      indexRebuild: this.indexRebuild,
+      audit: this.audit,
+      getMetaSync: () => this.getMetaSync(),
+      assertOrg: (auth) => this.assertOrg(auth),
+      assertOwner: (auth, action) => this.rolesStore.assertOwner(auth, action),
+      hydrateAuth: (auth) => this.hydrateAuth(auth),
+      actorFromAuth: (auth) => this.actorFromAuth(auth),
+      getRecordSync: (docPath) => this.getRecordSync(docPath),
+      listAgentsSync: () => this.sessions.listAgentsSync(),
+      checkIdempotencySync: (auth, key, requestHash) => this.checkIdempotencySync(auth, key, requestHash),
+      saveIdempotencySync: (auth, key, requestHash, response) =>
+        this.saveIdempotencySync(auth, key, requestHash, response),
+      startIndexRebuildSync: () => this.startIndexRebuildSync(),
+      listOrgExtensions: (orgId) => listOrgExtensions(this.env, orgId),
       emitActivity: (dbMeta, auth, input) => this.emitActivity(dbMeta, auth, input),
     });
     this.checkpoints = new DatabaseCheckpointsStore({
@@ -602,7 +614,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       hydrateAuth: (auth) => this.hydrateAuth(auth),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       invalidateRulesCache: () => this.rulesStore.invalidateCache(),
-      retireDeveloperRoleSync: () => this.rulesStore.retireDeveloperRoleSync(),
+      retireDeveloperRoleSync: () => this.rolesStore.retireDeveloperRoleSync(),
       startIndexRebuildSync: () => this.startIndexRebuildSync(),
       scheduleRoleSync: (runAt) => this.scheduleTaskSync("role_sync", runAt),
       clearConnectionGrants: (dbMeta) =>
@@ -623,7 +635,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       audit: this.audit,
       getMetaOrThrow: () => this.getMetaOrThrow(),
       assertOrg: (auth) => this.assertOrg(auth),
-      assertOwner: (auth, action) => this.rulesStore.assertOwner(auth, action),
+      assertOwner: (auth, action) => this.rolesStore.assertOwner(auth, action),
       actorFromAuth: (auth) => this.actorFromAuth(auth),
       loadRulesBundleSync: () => this.rulesStore.loadRulesBundleSync(),
       listInstalledExtensionsSync: () => this.rulesStore.listInstalledExtensionsInternal(),
@@ -660,7 +672,9 @@ export class DatabaseDO extends FlamingoDurableObject {
           v TEXT NOT NULL
         );
 
-        ${RULES_AND_ROLES_TABLES_SQL}
+        ${ROLES_TABLE_SQL}
+
+        ${RULES_TABLES_SQL}
 
         ${INDEX_TABLES_SQL}
 
@@ -704,7 +718,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       this.ctx.storage.sql.exec(UPLOAD_TABLES_SQL);
       // The org this database belongs to was first stored as `tenant_id`.
       this.ctx.storage.sql.exec("UPDATE OR IGNORE _meta SET k = 'org_id' WHERE k = 'tenant_id'");
-      this.rulesStore.retireDeveloperRoleSync();
+      this.rolesStore.retireDeveloperRoleSync();
       // Existing databases backfill direct grants on first activation, off the request path.
       if (this.getMetaValue("org_id") && !this.getMetaValue("role_catalog")) {
         this.ctx.storage.transactionSync(() => {
@@ -783,7 +797,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
     this.assertNotImportingSync(auth);
     if (auth.isGuest || auth.member?.isGuest) {
-      assertGuestGrant(auth.member, this.rulesStore.rolesForAuth(auth), meta.databaseId);
+      assertGuestGrant(auth.member, this.rolesStore.rolesForAuth(auth), meta.databaseId);
     }
     return meta;
   }
@@ -825,7 +839,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const simulated = { ...auth, dbRoles: [...auth.roleSimulation.roles] };
       return { ...simulated, session: this.sessions.currentSessionSync(simulated) };
     }
-    const withRoles = { ...auth, dbRoles: this.rulesStore.rolesForAuth(auth) };
+    const withRoles = { ...auth, dbRoles: this.rolesStore.rolesForAuth(auth) };
     return { ...withRoles, session: this.sessions.currentSessionSync(withRoles) };
   }
 
@@ -865,7 +879,8 @@ export class DatabaseDO extends FlamingoDurableObject {
       if (input.importToken) this.setMetaValue("import_token", input.importToken);
       for (const [key, value] of identityKeys) this.setMetaValue(key, value);
 
-      this.rulesStore.initializeSync(input.ownerId, now);
+      this.rolesStore.initializeSync(input.ownerId, now);
+      this.rulesStore.initializeSync(now);
 
       if (input.actorAgent) {
         this.sessions.upsertAgentSync(input.actorAgent, now);
@@ -927,6 +942,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       DELETE FROM _audit_log;
       DELETE FROM _meta;
     `);
+    this.rolesStore.purgeSync();
     this.rulesStore.purgeSync();
     this.sessions.purgeSync();
     this.checkpoints.purgeSync();
@@ -1122,12 +1138,12 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- Database-Scoped Roles ----------------------------- */
 
   async getPrincipalRoles(principalId: string, teamIds?: string[]): Promise<string[]> {
-    return this.rulesStore.getPrincipalRoles(principalId, teamIds);
+    return this.rolesStore.getPrincipalRoles(principalId, teamIds);
   }
 
   /** Only OrgDO calls this, from its durable deletion outbox. Team IDs are never reused. */
   async revokeDeletedTeam(teamId: string): Promise<void> {
-    return this.rulesStore.revokeDeletedTeam(teamId);
+    return this.rolesStore.revokeDeletedTeam(teamId);
   }
 
   async setPrincipalRoles(
@@ -1135,13 +1151,13 @@ export class DatabaseDO extends FlamingoDurableObject {
     principalId: string,
     roles: string[],
   ): Promise<{ principalId: string; roles: string[] }> {
-    return this.rulesStore.setPrincipalRoles(auth, principalId, roles);
+    return this.rolesStore.setPrincipalRoles(auth, principalId, roles);
   }
 
   async listPrincipalRoles(
     auth: AuthContext,
   ): Promise<Array<{ principalId: string; roles: string[] }>> {
-    return this.rulesStore.listPrincipalRoles(auth);
+    return this.rolesStore.listPrincipalRoles(auth);
   }
 
   /* ----------------------------- Quota Leasing & Metering ----------------------------- */
@@ -1265,14 +1281,14 @@ export class DatabaseDO extends FlamingoDurableObject {
   /** This database's log, newest first (owners only: it shows every caller's failures). */
   async queryLogs(auth: AuthContext, input: LogsQueryInput): Promise<LogsQueryResponse> {
     this.assertOrg(auth);
-    this.rulesStore.assertOwner(auth, "read this database's logs");
+    this.rolesStore.assertOwner(auth, "read this database's logs");
     return this.logs.query(input);
   }
 
   /** Follow this database's log: entries after `afterSeq`, waiting up to `timeoutMs` for one. */
   async watchLogs(auth: AuthContext, input: LogsWatchInput): Promise<LogsWatchResponse> {
     this.assertOrg(auth);
-    this.rulesStore.assertOwner(auth, "read this database's logs");
+    this.rolesStore.assertOwner(auth, "read this database's logs");
     return this.logs.watch(input);
   }
 
@@ -1586,7 +1602,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       return base;
     }
 
-    const roles = this.rulesStore.listRolesWithUpdatedAtSync();
+    const roles = this.rolesStore.listRolesWithUpdatedAtSync();
 
     const checkpoints = this.checkpoints.listRecentCheckpointsSync(25);
     const assets = this.assetsStore.listRecentAssetsSync(50);
@@ -2001,7 +2017,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   ): Promise<PreparedDocumentWrite> {
     let rebindsApi = false;
     if (collectionPath === RESERVED_APIS_COLLECTION) {
-      this.rulesStore.assertOwner(hydrated, `install outside APIs (${RESERVED_APIS_COLLECTION})`);
+      this.rolesStore.assertOwner(hydrated, `install outside APIs (${RESERVED_APIS_COLLECTION})`);
       const api = parsePageApi(data);
       rebindsApi = existing !== null && apiBinding(parsePageApi(existing.data)) !== apiBinding(api);
       if (rebindsApi && collectSecretRefs(data).size > 0) {
@@ -2012,7 +2028,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       }
     }
     if (collectionPath === RESERVED_BINDINGS_COLLECTION) {
-      this.rulesStore.assertOwner(hydrated, `install bindings (${RESERVED_BINDINGS_COLLECTION})`);
+      this.rolesStore.assertOwner(hydrated, `install bindings (${RESERVED_BINDINGS_COLLECTION})`);
       await this.assertBindingLoads(parseDocumentPath(docPath).id, data);
     }
     if (isReservedPath(collectionPath)) {
@@ -3826,7 +3842,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     input: { path: string; field: string; label?: string },
   ): Promise<SecretRequestInfo> {
     this.assertOrg(auth);
-    const hydrated = this.rulesStore.assertOwner(auth, "request secrets");
+    const hydrated = this.rolesStore.assertOwner(auth, "request secrets");
     const docPath = parseDocumentPath(input.path).documentPath;
     const record = this.getRecordSync(docPath);
     if (!record) {
@@ -3856,13 +3872,13 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   async getSecretRequest(auth: AuthContext, id: string): Promise<SecretRequestInfo> {
     this.assertOrg(auth);
-    this.rulesStore.assertOwner(auth, "view secret requests");
+    this.rolesStore.assertOwner(auth, "view secret requests");
     return this.secretRequestSync(id);
   }
 
   async fulfillSecretRequest(auth: AuthContext, id: string, value: string): Promise<SecretRequestInfo> {
     this.assertOrg(auth);
-    this.rulesStore.assertOwner(auth, "set secrets");
+    this.rolesStore.assertOwner(auth, "set secrets");
     const request = this.secretRequestSync(id);
     if (request.fulfilledAt !== null) {
       throw new FlamingoError("INVALID_QUERY", "This secret request has already been used.");
@@ -4057,7 +4073,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       href: input.href ?? `/databases/${encodeURIComponent(meta.databaseId)}`,
       actor,
       details: input.details,
-      recipientUserIds: this.rulesStore.listStakeholderUserIdsSync(auth),
+      recipientUserIds: this.rolesStore.listStakeholderUserIdsSync(auth),
       forceUnreadForUserIds: input.forceUnreadForUserIds,
       dedupeKey: input.dedupeKey ?? null,
       nowIso: input.nowIso,
@@ -4520,7 +4536,7 @@ export class DatabaseDO extends FlamingoDurableObject {
   /* ----------------------------- Scheduled tasks (the alarm) ----------------------------- */
 
   private static readonly TASK_KINDS: Record<TaskKind, { needsKeys: boolean; run(db: DatabaseDO, now: number): unknown }> = {
-    role_sync: { needsKeys: false, run: (db) => db.rulesStore.syncRoleCatalog() },
+    role_sync: { needsKeys: false, run: (db) => db.rolesStore.syncRoleCatalog() },
     usage_flush: { needsKeys: false, run: (db, now) => db.continueUsageFlush(now) },
     idempotency_gc: { needsKeys: false, run: (db, now) => db.collectIdempotencySync(now) },
     asset_gc: { needsKeys: false, run: (db, now) => db.runAssetGc(now) },

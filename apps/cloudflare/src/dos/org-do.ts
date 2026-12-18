@@ -15,8 +15,13 @@ import {
   DATABASE_COLUMN_MIGRATIONS,
   DATABASES_TABLES_SQL,
   OrgDatabasesStore,
-  type DatabaseSitePreviewState,
 } from "./org-databases.ts";
+import {
+  OrgTemplatesStore,
+  SITE_COLUMN_MIGRATIONS,
+  TEMPLATES_TABLE_SQL,
+  type DatabaseSitePreviewState,
+} from "./org-templates.ts";
 import { FOLDER_TABLES_SQL, OrgFoldersStore } from "./org-folders.ts";
 import { OAUTH_TABLES_SQL, OrgOAuthStore, type VerifiedCredential } from "./org-oauth.ts";
 import {
@@ -90,6 +95,7 @@ export class OrgDO extends FlamingoDurableObject {
   private readonly folders: OrgFoldersStore;
   private readonly quotas: OrgQuotaStore;
   private readonly oauth: OrgOAuthStore;
+  private readonly templates: OrgTemplatesStore;
   private readonly databases: OrgDatabasesStore;
 
   constructor(ctx: DurableObjectState, bindings: WorkerBindings) {
@@ -142,6 +148,20 @@ export class OrgDO extends FlamingoDurableObject {
       upsertAgentMember: (input) =>
         this.env.MEMBER_DO.getByName(doNames.member(input.orgId, input.principalId)).upsertMember(input),
     });
+    this.templates = new OrgTemplatesStore({
+      sql: ctx.storage.sql,
+      transactionSync: (fn) => ctx.storage.transactionSync(fn),
+      audit: this.audit,
+      getMetaOrNull: () => this.getMetaOrNull(),
+      getMetaOrThrow: () => this.getMetaOrThrow(),
+      getOrgThemeState: () => this.getOrgThemeState(),
+      fallbackActor: (ownerId) => this.fallbackActor(ownerId),
+      deleteSitePreviewObject: (objectKey) => this.deleteSitePreviewObject(objectKey),
+      getDatabaseSiteSummary: (orgId, databaseId) =>
+        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).getSiteSummary(),
+      recordDatabaseExternalAudit: (orgId, databaseId, entry) =>
+        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).recordExternalAudit(entry),
+    });
     this.databases = new OrgDatabasesStore({
       sql: ctx.storage.sql,
       transactionSync: (fn) => ctx.storage.transactionSync(fn),
@@ -150,18 +170,16 @@ export class OrgDO extends FlamingoDurableObject {
       teams: this.teams,
       quotas: this.quotas,
       oauth: this.oauth,
+      templates: this.templates,
       audit: this.audit,
       getMetaOrNull: () => this.getMetaOrNull(),
       getMetaOrThrow: () => this.getMetaOrThrow(),
       billingMetaSync: () => this.billingMetaSync(),
       getOrgThemeVersionSync: () => this.getOrgThemeVersionSync(),
-      getOrgThemeState: () => this.getOrgThemeState(),
       siteSubdomainBase: () => normalizeSubdomainBase(this.env.SITE_SUBDOMAIN_BASE),
       fallbackActor: (ownerId, actorAgent) => this.fallbackActor(ownerId, actorAgent),
       clearConnectionGrantsSync: (databaseId) => this.clearConnectionGrantsSync(databaseId),
       deleteSitePreviewObject: (objectKey) => this.deleteSitePreviewObject(objectKey),
-      getDatabaseSiteSummary: (orgId, databaseId) =>
-        this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).getSiteSummary(),
       getDatabaseImportState: (orgId, databaseId, token) =>
         this.env.DATABASE_DO.getByName(doNames.database(orgId, databaseId)).importState(token),
       cancelDatabaseImport: (orgId, databaseId, token) =>
@@ -211,6 +229,8 @@ export class OrgDO extends FlamingoDurableObject {
 
           ${DATABASES_TABLES_SQL}
 
+          ${TEMPLATES_TABLE_SQL}
+
           CREATE TABLE IF NOT EXISTS _org_theme (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             theme_json TEXT,
@@ -248,6 +268,7 @@ export class OrgDO extends FlamingoDurableObject {
           ["_org_meta", "app_origin", "TEXT"],
           ["_org_meta", "org_slug", "TEXT"],
           ...DATABASE_COLUMN_MIGRATIONS,
+          ...SITE_COLUMN_MIGRATIONS,
         ]);
         if (renamedFromTenant) this.migrateTenantNamedDataSync();
         this.slugs.backfillMissingSync();
@@ -1028,16 +1049,16 @@ export class OrgDO extends FlamingoDurableObject {
     siteUpdatedAt: string | null;
     siteRevision: string | null;
   }): Promise<void> {
-    return this.databases.setDatabaseSiteInfo(input);
+    return this.templates.setDatabaseSiteInfo(input);
   }
 
   /** Clear cached site metadata so the next read lazily re-syncs from DatabaseDO (e.g. after PITR restore). */
   async resetDatabaseSiteInfo(databaseId: string): Promise<void> {
-    return this.databases.resetDatabaseSiteInfo(databaseId);
+    return this.templates.resetDatabaseSiteInfo(databaseId);
   }
 
   async getDatabaseSitePreviewState(databaseId: string): Promise<DatabaseSitePreviewState | null> {
-    return this.databases.getDatabaseSitePreviewState(databaseId);
+    return this.templates.getDatabaseSitePreviewState(databaseId);
   }
 
   /**
@@ -1052,7 +1073,7 @@ export class OrgDO extends FlamingoDurableObject {
     previewVersion: string;
     updatedAt?: string;
   }): Promise<void> {
-    return this.databases.setDatabaseSitePreview(input);
+    return this.templates.setDatabaseSitePreview(input);
   }
 
   /** Mark a copy complete (only the provisioning that started it can). */
@@ -1167,15 +1188,15 @@ export class OrgDO extends FlamingoDurableObject {
     template: { title: string; description: string; visibility?: TemplateVisibility } | null,
     actor?: AuditActor | null,
   ): Promise<DatabaseTemplateInfo | null> {
-    return this.databases.setDatabaseTemplate(databaseId, template, actor);
+    return this.templates.setDatabaseTemplate(databaseId, template, actor);
   }
 
   async getDatabaseTemplate(databaseId: string): Promise<DatabaseTemplateInfo | null> {
-    return this.databases.getDatabaseTemplate(databaseId);
+    return this.templates.getDatabaseTemplate(databaseId);
   }
 
   async listTemplates(): Promise<DatabaseTemplateInfo[]> {
-    return this.databases.listTemplates();
+    return this.templates.listTemplates();
   }
 
   async registerAgent(input: {

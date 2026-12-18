@@ -10,8 +10,6 @@ import {
   type DatabaseMeta,
   type DatabaseTemplateInfo,
   type OrgOverview,
-  type OrgThemeRecord,
-  type TemplateVisibility,
 } from "@flamingo/protocol";
 import type { AuditEntryInput, AuditLogStore } from "./audit-log.ts";
 import type { OrgFoldersStore } from "./org-folders.ts";
@@ -19,6 +17,7 @@ import type { OrgOAuthStore } from "./org-oauth.ts";
 import type { OrgQuotaMetaRow, OrgQuotaStore } from "./org-quota.ts";
 import type { OrgSlugStore } from "./org-slugs.ts";
 import type { OrgTeamStore } from "./org-teams.ts";
+import { computeExpectedPreviewVersion, type OrgTemplatesStore } from "./org-templates.ts";
 
 export const DATABASES_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS _databases (
@@ -39,14 +38,6 @@ export const DATABASES_TABLES_SQL = `
     site_preview_version TEXT,
     site_preview_updated_at TEXT
   );
-
-  CREATE TABLE IF NOT EXISTS _templates (
-    database_id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    description TEXT NOT NULL,
-    visibility TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
 `;
 
 export const DATABASE_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: string, definition: string]> = [
@@ -56,33 +47,7 @@ export const DATABASE_COLUMN_MIGRATIONS: ReadonlyArray<[table: string, column: s
   ["_databases", "updated_at", "TEXT"],
   ["_databases", "last_edited_by", "TEXT"],
   ["_databases", "last_edit_summary", "TEXT"],
-  ["_databases", "has_site", "INTEGER"],
-  ["_databases", "site_route", "TEXT"],
-  ["_databases", "site_updated_at", "TEXT"],
-  ["_databases", "site_revision", "TEXT"],
-  ["_databases", "site_preview_key", "TEXT"],
-  ["_databases", "site_preview_key_id", "TEXT"],
-  ["_databases", "site_preview_version", "TEXT"],
-  ["_databases", "site_preview_updated_at", "TEXT"],
 ];
-
-export interface DatabaseSitePreviewState {
-  id: string;
-  orgId: string;
-  name: string;
-  hasSite: boolean;
-  siteRoute: string | null;
-  siteUpdatedAt: string | null;
-  siteRevision: string | null;
-  sitePreviewKey: string | null;
-  /** The data key the preview is stored under (`null`: stored without a customer key). */
-  sitePreviewKeyId: string | null;
-  sitePreviewVersion: string | null;
-  sitePreviewUpdatedAt: string | null;
-  expectedPreviewVersion: string | null;
-  orgThemeVersion: number;
-  orgThemeRecord: OrgThemeRecord | null;
-}
 
 type DatabaseCatalogRow = {
   id: string;
@@ -104,6 +69,11 @@ type DatabaseCatalogRow = {
   site_preview_updated_at: string | null;
 };
 
+type DatabaseProvisionRow = DatabaseCatalogRow & {
+  import_token: string | null;
+  import_started_at: number | null;
+};
+
 const DATABASE_CATALOG_SELECT =
   "d.id, d.name, s.slug AS slug, d.owner_id, d.folder_id, d.created_at, d.updated_at, d.last_edited_by, d.last_edit_summary, d.has_site, d.site_route, d.site_updated_at, d.site_revision, d.site_preview_key, d.site_preview_key_id, d.site_preview_version, d.site_preview_updated_at";
 const DATABASE_CATALOG_FROM =
@@ -119,11 +89,6 @@ function parseStoredActor(raw: string | null): AuditActor | null {
   } catch {
     return null;
   }
-}
-
-function computeExpectedPreviewVersion(siteRevision: string | null, orgThemeVersion: number): string | null {
-  if (!siteRevision) return null;
-  return `member-v1-${siteRevision}-t${orgThemeVersion}`;
 }
 
 function rowToDatabaseMeta(
@@ -181,65 +146,44 @@ export interface OrgDatabaseActivityInput {
   nowIso: string;
 }
 
+export interface OrgDatabaseInitializeInput {
+  orgId: string;
+  databaseId: string;
+  name: string;
+  ownerId: string | null;
+  folderId?: string | null;
+  folderName?: string | null;
+  copiedFrom?: DatabaseCopyOrigin | null;
+  importToken?: string;
+  actorAgent?: ActorAgentContext | null;
+  actor?: AuditActor | null;
+}
+
 export interface OrgDatabasesDependencies {
   /** Durable Object SQLite & transaction primitives only (never full ctx or OrgDO). */
   sql: SqlStorage;
   transactionSync<T>(fn: () => T): T;
   /** Sibling OrgDO sub-stores (narrow Pick surfaces only). */
-  slugs: Pick<
-    OrgSlugStore,
-    "getForDatabase" | "assertRequestedAvailableSync" | "assignForDatabaseSync" | "deleteDatabaseSync"
-  >;
+  slugs: Pick<OrgSlugStore, "getForDatabase" | "assertRequestedAvailableSync" | "assignForDatabaseSync" | "deleteDatabaseSync">;
   folders: Pick<OrgFoldersStore, "findByIdSync" | "assertExistsSync" | "listSync">;
   teams: Pick<OrgTeamStore, "guestDatabases" | "syncUserGrant" | "clearDatabase">;
   quotas: Pick<OrgQuotaStore, "assertCanCreateDatabaseSync" | "returnLeasedOpsSync" | "formatQuotaSummary">;
   oauth: Pick<OrgOAuthStore, "listAgentSummariesSync" | "listOidcProviderSummariesSync">;
+  templates: Pick<OrgTemplatesStore, "getDatabaseTemplateSync" | "deleteDatabaseTemplateSync" | "backfillMissingSiteInfo">;
   audit: Pick<AuditLogStore, "recordSync">;
   /** Narrow OrgDO metadata, theme, connection cleanup, asset cleanup, and cross-DO RPC callbacks. */
   getMetaOrNull(): OrgDatabasesMetaRow | null;
   getMetaOrThrow(): OrgDatabasesMetaRow;
   billingMetaSync(): OrgDatabasesMetaRow;
   getOrgThemeVersionSync(): number;
-  getOrgThemeState(): Promise<{ record: OrgThemeRecord | null; version: number }>;
   siteSubdomainBase(): string | null;
   fallbackActor(ownerId: string | null, actorAgent?: ActorAgentContext | null): AuditActor;
   clearConnectionGrantsSync(databaseId: string): void;
   deleteSitePreviewObject(objectKey: string): Promise<void>;
-  getDatabaseSiteSummary(
-    orgId: string,
-    databaseId: string,
-  ): Promise<{
-    hasSite: boolean;
-    siteRoute: string | null;
-    siteUpdatedAt: string | null;
-    siteRevision: string | null;
-  }>;
-  getDatabaseImportState(
-    orgId: string,
-    databaseId: string,
-    token: string,
-  ): Promise<"pending" | "completed" | "cancelled" | "unknown">;
+  getDatabaseImportState(orgId: string, databaseId: string, token: string): Promise<"pending" | "completed" | "cancelled" | "unknown">;
   cancelDatabaseImport(orgId: string, databaseId: string, token: string): Promise<boolean>;
-  initializeDatabase(
-    orgId: string,
-    databaseId: string,
-    input: {
-      orgId: string;
-      databaseId: string;
-      name: string;
-      ownerId: string | null;
-      folderId?: string | null;
-      folderName?: string | null;
-      copiedFrom?: DatabaseCopyOrigin | null;
-      importToken?: string;
-      actorAgent?: ActorAgentContext | null;
-      actor?: AuditActor | null;
-    },
-  ): Promise<{ initialized: true; databaseId: string }>;
-  purgeDatabaseData(
-    orgId: string,
-    databaseId: string,
-  ): Promise<{ purged: true; returnedOps: number; quotaResetsAt: string | null }>;
+  initializeDatabase(orgId: string, databaseId: string, input: OrgDatabaseInitializeInput): Promise<{ initialized: true; databaseId: string }>;
+  purgeDatabaseData(orgId: string, databaseId: string): Promise<{ purged: true; returnedOps: number; quotaResetsAt: string | null }>;
   setDatabaseName(orgId: string, databaseId: string, name: string, actor?: AuditActor | null): Promise<void>;
   recordDatabaseExternalAudit(orgId: string, databaseId: string, entry: AuditEntryInput): Promise<void>;
   reportDatabaseActivity(input: OrgDatabaseActivityInput): Promise<void>;
@@ -247,47 +191,39 @@ export interface OrgDatabasesDependencies {
 
 /**
  * Organization Databases Catalog (`_databases`), provisioning & import finalization,
- * cached site info / preview state, atomic rename/slug updates, deletion, overview
- * listing, and templates (`_templates`) sub-store for `OrgDO`.
+ * atomic rename/slug updates, deletion, and overview listing sub-store for `OrgDO`.
  */
 export class OrgDatabasesStore {
   constructor(private readonly deps: OrgDatabasesDependencies) {}
 
-  /* ----------------------------- Catalog Lookups & Site Backfill ----------------------------- */
+  /* ----------------------------- Catalog Lookups ----------------------------- */
 
-  getDatabaseMetaSync(databaseId: string): DatabaseMeta | null {
-    const meta = this.deps.getMetaOrThrow();
-    const row = this.deps.sql
-      .exec<DatabaseCatalogRow>(
-        `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
+  private selectCatalogRowSync(databaseId: string): DatabaseCatalogRow | null {
+    return this.deps.sql
+      .exec<DatabaseCatalogRow>(`SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`, databaseId)
+      .toArray()[0] ?? null;
+  }
+
+  private selectAllCatalogRowsSync(): DatabaseCatalogRow[] {
+    return this.deps.sql
+      .exec<DatabaseCatalogRow>(`SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} ORDER BY d.created_at ASC`)
+      .toArray();
+  }
+
+  private selectProvisionRowSync(databaseId: string): DatabaseProvisionRow | undefined {
+    return this.deps.sql
+      .exec<DatabaseProvisionRow>(
+        `SELECT ${DATABASE_CATALOG_SELECT}, d.import_token, d.import_started_at FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
         databaseId,
       )
       .toArray()[0];
-    if (!row) return null;
-    return rowToDatabaseMeta(meta.org_id, row, this.deps.getOrgThemeVersionSync());
   }
 
-  private async backfillMissingSiteInfo(orgId: string, missingDbIds: string[]): Promise<void> {
-    if (missingDbIds.length === 0) return;
-    await Promise.all(
-      missingDbIds.map(async (dbId) => {
-        try {
-          const summary = await this.deps.getDatabaseSiteSummary(orgId, dbId);
-          this.deps.sql.exec(
-            `UPDATE _databases
-             SET has_site = ?, site_route = ?, site_updated_at = ?, site_revision = ?
-             WHERE id = ? AND has_site IS NULL`,
-            summary.hasSite ? 1 : 0,
-            summary.siteRoute,
-            summary.siteUpdatedAt,
-            summary.siteRevision,
-            dbId,
-          );
-        } catch {
-          // Leave has_site NULL if an individual DatabaseDO cannot be reached right now.
-        }
-      }),
-    );
+  getDatabaseMetaSync(databaseId: string): DatabaseMeta | null {
+    const meta = this.deps.getMetaOrThrow();
+    const row = this.selectCatalogRowSync(databaseId);
+    if (!row) return null;
+    return rowToDatabaseMeta(meta.org_id, row, this.deps.getOrgThemeVersionSync());
   }
 
   /* ----------------------------- Slug Context & Overview ----------------------------- */
@@ -303,29 +239,18 @@ export class OrgDatabasesStore {
     return {
       orgSlug: meta.org_slug ?? null,
       databaseSlug: this.deps.slugs.getForDatabase(databaseId),
-      template: this.templatesSync(databaseId)[0] ?? null,
+      template: this.deps.templates.getDatabaseTemplateSync(databaseId),
     };
   }
 
   async setDatabaseSlug(
     databaseId: string,
     rawSlug: string,
-    opts?: {
-      actor?: AuditActor | null;
-    },
+    opts?: { actor?: AuditActor | null },
   ): Promise<{ databaseId: string; slug: string; orgSlug: string | null; database: DatabaseMeta }> {
-    const database = await this.updateDatabase({
-      databaseId,
-      slug: rawSlug,
-      actor: opts?.actor,
-    });
+    const database = await this.updateDatabase({ databaseId, slug: rawSlug, actor: opts?.actor });
     const meta = this.deps.getMetaOrThrow();
-    return {
-      databaseId: database.id,
-      slug: database.slug!,
-      orgSlug: meta.org_slug ?? null,
-      database,
-    };
+    return { databaseId: database.id, slug: database.slug!, orgSlug: meta.org_slug ?? null, database };
   }
 
   async getOverview(caller: Pick<AuthContext, "uid" | "member" | "isGuest">): Promise<OrgOverview> {
@@ -340,20 +265,12 @@ export class OrgDatabasesStore {
 
   private async readOverview(caller: Pick<AuthContext, "uid" | "member" | "isGuest"> | null): Promise<OrgOverview> {
     const meta = this.deps.transactionSync(() => this.deps.billingMetaSync());
-    let dbRows = this.deps.sql
-      .exec<DatabaseCatalogRow>(
-        `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} ORDER BY d.created_at ASC`,
-      )
-      .toArray();
+    let dbRows = this.selectAllCatalogRowsSync();
 
     const missingSiteIds = dbRows.filter((d) => d.has_site === null).map((d) => d.id);
     if (missingSiteIds.length > 0) {
-      await this.backfillMissingSiteInfo(meta.org_id, missingSiteIds);
-      dbRows = this.deps.sql
-        .exec<DatabaseCatalogRow>(
-          `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} ORDER BY d.created_at ASC`,
-        )
-        .toArray();
+      await this.deps.templates.backfillMissingSiteInfo(meta.org_id, missingSiteIds);
+      dbRows = this.selectAllCatalogRowsSync();
     }
 
     const guest = caller?.isGuest || caller?.member?.isGuest || caller?.member?.roles.includes("guest");
@@ -363,12 +280,7 @@ export class OrgDatabasesStore {
     }
     const themeVersion = this.deps.getOrgThemeVersionSync();
     const databases = dbRows.map((d) => rowToDatabaseMeta(meta.org_id, d, themeVersion));
-
-    const folders = this.deps.folders.listSync(
-      meta.org_id,
-      guest ? new Set(databases.map((db) => db.folderId)) : null,
-    );
-
+    const folders = this.deps.folders.listSync(meta.org_id, guest ? new Set(databases.map((db) => db.folderId)) : null);
     const agents = this.deps.oauth.listAgentSummariesSync();
     const oidcProviders = this.deps.oauth.listOidcProviderSummariesSync();
 
@@ -435,17 +347,7 @@ export class OrgDatabasesStore {
     const folderId = input.folderId?.trim() || null;
     const now = new Date().toISOString();
 
-    let existing = this.deps.sql
-      .exec<
-        DatabaseCatalogRow & {
-          import_token: string | null;
-          import_started_at: number | null;
-        }
-      >(
-        `SELECT ${DATABASE_CATALOG_SELECT}, d.import_token, d.import_started_at FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
-        dbId,
-      )
-      .toArray()[0];
+    let existing = this.selectProvisionRowSync(dbId);
 
     if (existing?.import_token) {
       const token = existing.import_token;
@@ -486,19 +388,8 @@ export class OrgDatabasesStore {
         this.deps.slugs.assignForDatabaseSync(existing!.id, existing!.name),
       );
       if (existing.has_site === null) {
-        await this.backfillMissingSiteInfo(meta.org_id, [existing.id]);
-        existing =
-          this.deps.sql
-            .exec<
-              DatabaseCatalogRow & {
-                import_token: string | null;
-                import_started_at: number | null;
-              }
-            >(
-              `SELECT ${DATABASE_CATALOG_SELECT}, d.import_token, d.import_started_at FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
-              dbId,
-            )
-            .toArray()[0] ?? existing;
+        await this.deps.templates.backfillMissingSiteInfo(meta.org_id, [existing.id]);
+        existing = this.selectProvisionRowSync(dbId) ?? existing;
       }
       return {
         database: rowToDatabaseMeta(
@@ -546,17 +437,8 @@ export class OrgDatabasesStore {
     const assignedSlug = this.deps.transactionSync(() => {
       this.deps.sql.exec(
         "INSERT INTO _databases (id, name, owner_id, folder_id, created_at, updated_at, last_edited_by, last_edit_summary, import_token, import_started_at, has_site) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        dbId,
-        input.name,
-        input.ownerId,
-        finalFolderId,
-        now,
-        now,
-        JSON.stringify(resolvedActor),
-        createSummary,
-        input.importToken ?? null,
-        input.importToken ? Date.now() : null,
-        input.importToken ? null : 0,
+        dbId, input.name, input.ownerId, finalFolderId, now, now, JSON.stringify(resolvedActor), createSummary,
+        input.importToken ?? null, input.importToken ? Date.now() : null, input.importToken ? null : 0,
       );
       const slug = this.deps.slugs.assignForDatabaseSync(dbId, input.name, input.slug, now);
       if (input.ownerId) this.deps.teams.syncUserGrant(dbId, input.ownerId, true);
@@ -591,21 +473,10 @@ export class OrgDatabasesStore {
 
     return {
       database: {
-        id: dbId,
-        orgId: meta.org_id,
-        name: input.name,
-        slug: assignedSlug,
-        ownerId: input.ownerId,
-        folderId: finalFolderId,
-        createdAt: now,
-        updatedAt: now,
-        lastEditedBy: resolvedActor,
-        lastEditSummary: createSummary,
-        hasSite: false,
-        siteRoute: null,
-        siteUpdatedAt: null,
-        sitePreviewVersion: null,
-        sitePreviewCached: false,
+        id: dbId, orgId: meta.org_id, name: input.name, slug: assignedSlug,
+        ownerId: input.ownerId, folderId: finalFolderId, createdAt: now, updatedAt: now,
+        lastEditedBy: resolvedActor, lastEditSummary: createSummary,
+        hasSite: false, siteRoute: null, siteUpdatedAt: null, sitePreviewVersion: null, sitePreviewCached: false,
       },
       created: true,
     };
@@ -638,164 +509,14 @@ export class OrgDatabasesStore {
 
   async getDatabaseMeta(databaseId: string): Promise<DatabaseMeta | null> {
     const meta = this.deps.getMetaOrThrow();
-    let row = this.deps.sql
-      .exec<DatabaseCatalogRow>(
-        `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
-        databaseId,
-      )
-      .toArray()[0];
+    let row = this.selectCatalogRowSync(databaseId);
     if (!row) return null;
     if (row.has_site === null) {
-      await this.backfillMissingSiteInfo(meta.org_id, [row.id]);
-      row = this.deps.sql
-        .exec<DatabaseCatalogRow>(
-          `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
-          databaseId,
-        )
-        .toArray()[0];
+      await this.deps.templates.backfillMissingSiteInfo(meta.org_id, [row.id]);
+      row = this.selectCatalogRowSync(databaseId);
       if (!row) return null;
     }
     return rowToDatabaseMeta(meta.org_id, row, this.deps.getOrgThemeVersionSync());
-  }
-
-  /* ----------------------------- Site Info & Preview State ----------------------------- */
-
-  /** Update a database's cached hosted-site status when its `flamingo:pages` collection changes. */
-  async setDatabaseSiteInfo(input: {
-    databaseId: string;
-    hasSite: boolean;
-    siteRoute: string | null;
-    siteUpdatedAt: string | null;
-    siteRevision: string | null;
-  }): Promise<void> {
-    this.deps.getMetaOrThrow();
-    const existing = this.deps.sql
-      .exec<{ id: string; site_preview_key: string | null }>(
-        "SELECT id, site_preview_key FROM _databases WHERE id = ?",
-        input.databaseId,
-      )
-      .toArray()[0];
-    if (!existing) return;
-
-    if (!input.hasSite) {
-      this.deps.sql.exec(
-        `UPDATE _databases
-         SET has_site = 0,
-             site_route = NULL,
-             site_updated_at = NULL,
-             site_revision = NULL,
-             site_preview_key = NULL,
-             site_preview_key_id = NULL,
-             site_preview_version = NULL,
-             site_preview_updated_at = NULL
-         WHERE id = ?`,
-        input.databaseId,
-      );
-      if (existing.site_preview_key) await this.deps.deleteSitePreviewObject(existing.site_preview_key);
-      return;
-    }
-
-    this.deps.sql.exec(
-      `UPDATE _databases
-       SET has_site = 1,
-           site_route = ?,
-           site_updated_at = ?,
-           site_revision = ?
-       WHERE id = ?`,
-      input.siteRoute,
-      input.siteUpdatedAt,
-      input.siteRevision,
-      input.databaseId,
-    );
-  }
-
-  /** Clear cached site metadata so the next read lazily re-syncs from DatabaseDO (e.g. after PITR restore). */
-  async resetDatabaseSiteInfo(databaseId: string): Promise<void> {
-    this.deps.getMetaOrThrow();
-    this.deps.sql.exec(
-      `UPDATE _databases
-       SET has_site = NULL,
-           site_preview_version = NULL
-       WHERE id = ?`,
-      databaseId,
-    );
-  }
-
-  async getDatabaseSitePreviewState(databaseId: string): Promise<DatabaseSitePreviewState | null> {
-    const meta = this.deps.getMetaOrThrow();
-    let row = this.deps.sql
-      .exec<DatabaseCatalogRow>(
-        `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
-        databaseId,
-      )
-      .toArray()[0];
-    if (!row) return null;
-    if (row.has_site === null) {
-      await this.backfillMissingSiteInfo(meta.org_id, [row.id]);
-      row = this.deps.sql
-        .exec<DatabaseCatalogRow>(
-          `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
-          databaseId,
-        )
-        .toArray()[0];
-      if (!row) return null;
-    }
-    const themeState = await this.deps.getOrgThemeState();
-    const hasSite = row.has_site === 1;
-    const expectedPreviewVersion = hasSite
-      ? computeExpectedPreviewVersion(row.site_revision, themeState.version)
-      : null;
-    return {
-      id: row.id,
-      orgId: meta.org_id,
-      name: row.name,
-      hasSite,
-      siteRoute: hasSite ? row.site_route : null,
-      siteUpdatedAt: hasSite ? row.site_updated_at : null,
-      siteRevision: hasSite ? row.site_revision : null,
-      // Never expose a legacy thumbnail, even to the stale-on-error fallback.
-      sitePreviewKey: hasSite && row.site_preview_version?.startsWith("member-v1-") ? row.site_preview_key : null,
-      sitePreviewKeyId: hasSite ? row.site_preview_key_id : null,
-      sitePreviewVersion: hasSite ? row.site_preview_version : null,
-      sitePreviewUpdatedAt: hasSite ? row.site_preview_updated_at : null,
-      expectedPreviewVersion,
-      orgThemeVersion: themeState.version,
-      orgThemeRecord: themeState.record,
-    };
-  }
-
-  /**
-   * Record a database's freshly stored site preview (`keyId`: the data key it is stored under, or
-   * `null`). A previous preview stored under another name (another key) is deleted, and so is this
-   * one if the database no longer has a site (nothing would ever name it).
-   */
-  async setDatabaseSitePreview(input: {
-    databaseId: string;
-    objectKey: string;
-    keyId: string | null;
-    previewVersion: string;
-    updatedAt?: string;
-  }): Promise<void> {
-    this.deps.getMetaOrThrow();
-    const updatedAt = input.updatedAt ?? new Date().toISOString();
-    const previous = this.deps.sql
-      .exec<{ site_preview_key: string | null }>("SELECT site_preview_key FROM _databases WHERE id = ?", input.databaseId)
-      .toArray()[0]?.site_preview_key;
-    const written = this.deps.sql.exec(
-      `UPDATE _databases
-       SET site_preview_key = ?,
-           site_preview_key_id = ?,
-           site_preview_version = ?,
-           site_preview_updated_at = ?
-       WHERE id = ? AND has_site = 1`,
-      input.objectKey,
-      input.keyId,
-      input.previewVersion,
-      updatedAt,
-      input.databaseId,
-    ).rowsWritten;
-    if (written === 0) await this.deps.deleteSitePreviewObject(input.objectKey);
-    else if (previous && previous !== input.objectKey) await this.deps.deleteSitePreviewObject(previous);
   }
 
   /** Mark a copy complete (only the provisioning that started it can). */
@@ -839,20 +560,12 @@ export class OrgDatabasesStore {
       );
     }
     const existing = this.deps.sql
-      .exec<{
-        id: string;
-        name: string;
-        owner_id: string | null;
-        folder_id: string | null;
-        site_preview_key: string | null;
-      }>(
+      .exec<{ id: string; name: string; owner_id: string | null; folder_id: string | null; site_preview_key: string | null }>(
         "SELECT id, name, owner_id, folder_id, site_preview_key FROM _databases WHERE id = ?",
         input.databaseId,
       )
       .toArray()[0];
-    if (!existing) {
-      throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
-    }
+    if (!existing) throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
 
     const purged = await this.deps.purgeDatabaseData(meta.org_id, input.databaseId);
     if (existing.site_preview_key) await this.deps.deleteSitePreviewObject(existing.site_preview_key);
@@ -863,37 +576,23 @@ export class OrgDatabasesStore {
       // Operations still leased to the database come back to the organization (this period's only).
       this.deps.quotas.returnLeasedOpsSync(purged.returnedOps, purged.quotaResetsAt);
       const prevFolder = existing.folder_id ? this.deps.folders.findByIdSync(existing.folder_id) : null;
-      this.deps.sql.exec("DELETE FROM _templates WHERE database_id = ?", input.databaseId);
+      this.deps.templates.deleteDatabaseTemplateSync(input.databaseId);
       this.deps.clearConnectionGrantsSync(input.databaseId);
       this.deps.teams.clearDatabase(input.databaseId);
       this.deps.slugs.deleteDatabaseSync(input.databaseId);
       this.deps.sql.exec("DELETE FROM _databases WHERE id = ?", input.databaseId);
       this.deps.audit.recordSync({
-        action: "database.delete",
-        resourceType: "database",
-        resourceId: existing.id,
-        resourceName: existing.name,
+        action: "database.delete", resourceType: "database", resourceId: existing.id, resourceName: existing.name,
         actor: resolvedDeleteActor,
-        details: {
-          ...(existing.folder_id
-            ? { previousFolderId: existing.folder_id, previousFolderName: prevFolder?.name ?? null }
-            : {}),
-        },
+        details: existing.folder_id ? { previousFolderId: existing.folder_id, previousFolderName: prevFolder?.name ?? null } : {},
         nowIso: deleteNow,
       });
     });
     await this.deps.reportDatabaseActivity({
-      orgId: meta.org_id,
-      databaseId: existing.id,
-      databaseName: existing.name,
-      kind: "database.delete",
-      title: `Deleted database "${existing.name}"`,
-      href: "/databases",
-      actor: resolvedDeleteActor,
-      recipientUserIds: [existing.owner_id],
-      touchOrg: false,
-      recordMemberEdit: false,
-      nowIso: deleteNow,
+      orgId: meta.org_id, databaseId: existing.id, databaseName: existing.name,
+      kind: "database.delete", title: `Deleted database "${existing.name}"`, href: "/databases",
+      actor: resolvedDeleteActor, recipientUserIds: [existing.owner_id],
+      touchOrg: false, recordMemberEdit: false, nowIso: deleteNow,
     });
     return { deleted: true, databaseId: input.databaseId };
   }
@@ -928,15 +627,8 @@ export class OrgDatabasesStore {
 
     const { updated, previousName, previousSlug, nameChanged, slugChanged, ownerId } =
       this.deps.transactionSync(() => {
-        const db = this.deps.sql
-          .exec<DatabaseCatalogRow>(
-            `SELECT ${DATABASE_CATALOG_SELECT} FROM ${DATABASE_CATALOG_FROM} WHERE d.id = ?`,
-            input.databaseId,
-          )
-          .toArray()[0];
-        if (!db) {
-          throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
-        }
+        const db = this.selectCatalogRowSync(input.databaseId);
+        if (!db) throw new FlamingoError("NOT_FOUND", `Database '${input.databaseId}' not found.`);
 
         const effectiveName = nextName ?? db.name;
         const didRename = nextName !== undefined && db.name !== nextName;
@@ -958,53 +650,29 @@ export class OrgDatabasesStore {
         if (didRename || didChangeSlug) {
           this.deps.sql.exec(
             "UPDATE _databases SET name = ?, updated_at = ?, last_edited_by = ?, last_edit_summary = ? WHERE id = ?",
-            effectiveName,
-            nowIso,
-            JSON.stringify(resolvedActor),
-            summary,
-            db.id,
+            effectiveName, nowIso, JSON.stringify(resolvedActor), summary, db.id,
           );
         }
 
+        const auditBase = {
+          resourceType: "database" as const,
+          resourceId: db.id,
+          resourceName: effectiveName,
+          actor: resolvedActor,
+          nowIso,
+        };
         if (didRename) {
-          this.deps.audit.recordSync({
-            action: "database.rename",
-            resourceType: "database",
-            resourceId: db.id,
-            resourceName: effectiveName,
-            actor: resolvedActor,
-            details: { previousName: db.name, name: effectiveName },
-            nowIso,
-          });
+          this.deps.audit.recordSync({ ...auditBase, action: "database.rename", details: { previousName: db.name, name: effectiveName } });
         }
-
         if (didChangeSlug) {
-          this.deps.audit.recordSync({
-            action: "database.slug",
-            resourceType: "database",
-            resourceId: db.id,
-            resourceName: effectiveName,
-            actor: resolvedActor,
-            details: { previousSlug: prevSlug, slug: effectiveSlug },
-            nowIso,
-          });
+          this.deps.audit.recordSync({ ...auditBase, action: "database.slug", details: { previousSlug: prevSlug, slug: effectiveSlug } });
         }
 
+        const nextRow = didRename || didChangeSlug
+          ? { ...db, name: effectiveName, slug: effectiveSlug, updated_at: nowIso, last_edited_by: JSON.stringify(resolvedActor), last_edit_summary: summary }
+          : { ...db, slug: effectiveSlug };
         return {
-          updated: rowToDatabaseMeta(
-            meta.org_id,
-            didRename || didChangeSlug
-              ? {
-                  ...db,
-                  name: effectiveName,
-                  slug: effectiveSlug,
-                  updated_at: nowIso,
-                  last_edited_by: JSON.stringify(resolvedActor),
-                  last_edit_summary: summary,
-                }
-              : { ...db, slug: effectiveSlug },
-            this.deps.getOrgThemeVersionSync(),
-          ),
+          updated: rowToDatabaseMeta(meta.org_id, nextRow, this.deps.getOrgThemeVersionSync()),
           previousName: db.name,
           previousSlug: prevSlug,
           nameChanged: didRename,
@@ -1055,126 +723,11 @@ export class OrgDatabasesStore {
         }),
       );
     }
-    if (sideEffects.length > 0) {
-      await Promise.all(sideEffects);
-    }
+    if (sideEffects.length > 0) await Promise.all(sideEffects);
     return updated;
   }
 
-  async renameDatabase(input: {
-    databaseId: string;
-    name: string;
-    actor?: AuditActor | null;
-  }): Promise<DatabaseMeta> {
+  async renameDatabase(input: { databaseId: string; name: string; actor?: AuditActor | null }): Promise<DatabaseMeta> {
     return this.updateDatabase(input);
-  }
-
-  /* ----------------------------- Templates ----------------------------- */
-
-  /**
-   * Mark one of this organization's databases as a template (or stop it being one with `null`).
-   * Without `visibility` an existing template keeps its own and a new one is shared with the org.
-   */
-  async setDatabaseTemplate(
-    databaseId: string,
-    template: { title: string; description: string; visibility?: TemplateVisibility } | null,
-    actor?: AuditActor | null,
-  ): Promise<DatabaseTemplateInfo | null> {
-    const meta = this.deps.getMetaOrThrow();
-    const resolvedActor = actor ?? this.deps.fallbackActor(null);
-    const exists = this.deps.sql
-      .exec<{ id: string; name: string }>("SELECT id, name FROM _databases WHERE id = ?", databaseId)
-      .toArray()[0];
-    if (!exists) throw new FlamingoError("NOT_FOUND", `Database '${databaseId}' not found.`);
-    const now = new Date().toISOString();
-    if (!template) {
-      this.deps.transactionSync(() => {
-        this.deps.sql.exec("DELETE FROM _templates WHERE database_id = ?", databaseId);
-        this.deps.audit.recordSync({
-          action: "database.template.unset",
-          resourceType: "database",
-          resourceId: exists.id,
-          resourceName: exists.name,
-          actor: resolvedActor,
-          details: {},
-          nowIso: now,
-        });
-      });
-      await this.deps
-        .recordDatabaseExternalAudit(meta.org_id, exists.id, {
-          action: "database.template.unset",
-          resourceType: "database",
-          resourceId: exists.id,
-          resourceName: exists.name,
-          actor: resolvedActor,
-          details: {},
-          nowIso: now,
-        })
-        .catch(() => {});
-      return null;
-    }
-    const visibility = template.visibility ?? this.templatesSync(databaseId)[0]?.visibility ?? "org";
-    this.deps.transactionSync(() => {
-      this.deps.sql.exec(
-        `INSERT OR REPLACE INTO _templates (database_id, title, description, visibility, updated_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        databaseId,
-        template.title,
-        template.description,
-        visibility,
-        now,
-      );
-      this.deps.audit.recordSync({
-        action: "database.template.set",
-        resourceType: "database",
-        resourceId: exists.id,
-        resourceName: exists.name,
-        actor: resolvedActor,
-        details: { title: template.title, visibility },
-        nowIso: now,
-      });
-    });
-    await this.deps
-      .recordDatabaseExternalAudit(meta.org_id, exists.id, {
-        action: "database.template.set",
-        resourceType: "database",
-        resourceId: exists.id,
-        resourceName: exists.name,
-        actor: resolvedActor,
-        details: { title: template.title, visibility },
-        nowIso: now,
-      })
-      .catch(() => {});
-    return this.getDatabaseTemplate(databaseId);
-  }
-
-  async getDatabaseTemplate(databaseId: string): Promise<DatabaseTemplateInfo | null> {
-    return this.templatesSync(databaseId)[0] ?? null;
-  }
-
-  async listTemplates(): Promise<DatabaseTemplateInfo[]> {
-    return this.templatesSync(null);
-  }
-
-  private templatesSync(databaseId: string | null): DatabaseTemplateInfo[] {
-    // An organization that was never initialized simply has no templates (e.g. a stale featured entry).
-    const meta = this.deps.getMetaOrNull();
-    if (!meta) return [];
-    const rows = this.deps.sql
-      .exec<{ database_id: string; title: string; description: string; visibility: string; updated_at: string }>(
-        databaseId === null
-          ? "SELECT * FROM _templates ORDER BY title ASC"
-          : "SELECT * FROM _templates WHERE database_id = ?",
-        ...(databaseId === null ? [] : [databaseId]),
-      )
-      .toArray();
-    return rows.map((r) => ({
-      orgId: meta.org_id,
-      databaseId: r.database_id,
-      title: r.title,
-      description: r.description,
-      visibility: r.visibility as TemplateVisibility,
-      updatedAt: r.updated_at,
-    }));
   }
 }
