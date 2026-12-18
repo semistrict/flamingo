@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { newMessagePortRpcSession, RpcTarget, type RpcStub } from "capnweb";
-import type { LiveQueryServerFrame, LiveQuerySubscribeFrame, PageApiStatus, RecordEnvelope, SiteBridgeApi } from "@flamingo/protocol";
+import {
+  FlamingoError,
+  type ApiAccessRequestOptions,
+  type LiveQueryServerFrame,
+  type LiveQuerySubscribeFrame,
+  type PageApiStatus,
+  type RecordEnvelope,
+  type SiteBridgeApi,
+} from "@flamingo/protocol";
 import { BridgeTransport, createSiteClient, FlamingoClient } from "./index.ts";
 
 function record(collection: string, data: Record<string, unknown>): RecordEnvelope {
@@ -52,9 +60,26 @@ class FakeShellBridge extends RpcTarget {
   }
 
   discover = vi.fn(async (): Promise<PageApiStatus[]> => []);
+  requestAccessSpy = vi.fn(
+    async (apiId: string, _options?: ApiAccessRequestOptions): Promise<PageApiStatus> => ({
+      id: apiId,
+      name: apiId,
+      hosts: ["api.github.com"],
+      auth: "connection",
+      tokens: "viewer",
+      connected: true,
+      connectUrl: null,
+      grantState: "ready",
+      resources: [],
+    }),
+  );
 
   apis() {
     return this.discover();
+  }
+
+  requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus> {
+    return this.requestAccessSpy(apiId, options);
   }
 
   async open(url: string): Promise<void> {
@@ -234,6 +259,89 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
         "https://example.com/docs",
         "https://example.com/guide?ref=1",
       ]);
+    });
+  });
+
+  it("forwards site.apis.open(name).requestAccess(...) and site.apis.request(...) and clears cached discovery", async () => {
+    const shell = new FakeShellBridge();
+    const initialList = Promise.withResolvers<PageApiStatus[]>();
+    const githubStatus: PageApiStatus = {
+      id: "github",
+      provider: "github",
+      name: "GitHub",
+      hosts: ["api.github.com"],
+      auth: "connection",
+      tokens: "viewer",
+      connected: true,
+      connectUrl: null,
+      grantState: "ready",
+      resources: [{ kind: "repo", id: "acme/app", label: "acme/app" }],
+      availableResourceTypes: ["repo"],
+    };
+    shell.discover.mockReturnValueOnce(initialList.promise).mockResolvedValue([githubStatus]);
+    shell.requestAccessSpy.mockResolvedValue(githubStatus);
+
+    await withShell(shell, async ({ site }) => {
+      // Initial prefetch is still pending when requestAccess runs.
+      const res1 = await site.apis.open("github").requestAccess({
+        resource: { kind: "repo" },
+        reason: "Show open pull requests for your chosen repo.",
+      });
+      expect(res1).toEqual(githubStatus);
+      expect(shell.requestAccessSpy).toHaveBeenCalledWith("github", {
+        resource: { kind: "repo" },
+        reason: "Show open pull requests for your chosen repo.",
+      });
+
+      // Cached pending discovery was cleared, so list() issues a fresh bridge.apis() call.
+      const freshList = await site.apis.list();
+      expect(freshList).toEqual([githubStatus]);
+      expect(shell.discover).toHaveBeenCalledTimes(2);
+
+      // Direct site.apis.request(...) forwards cleanly as well.
+      const res2 = await site.apis.request("github", {
+        resource: { kind: "repo", multiple: true, label: "Repositories" },
+        reason: "Monitor releases.",
+      });
+      expect(res2).toEqual(githubStatus);
+      expect(shell.requestAccessSpy).toHaveBeenLastCalledWith("github", {
+        resource: { kind: "repo", multiple: true, label: "Repositories" },
+        reason: "Monitor releases.",
+      });
+
+      initialList.resolve([]);
+    });
+  });
+
+  it("fetches fresh status in site.apis.open(name).status() and normalizes requestAccess RPC errors", async () => {
+    const shell = new FakeShellBridge();
+    const githubStatus: PageApiStatus = {
+      id: "github",
+      provider: "github",
+      name: "GitHub",
+      hosts: ["api.github.com"],
+      auth: "connection",
+      tokens: "viewer",
+      connected: false,
+      connectUrl: null,
+      grantState: "needs_connect",
+      resources: [],
+    };
+    shell.discover.mockResolvedValueOnce([]).mockResolvedValueOnce([githubStatus]).mockResolvedValueOnce([githubStatus]);
+    shell.requestAccessSpy.mockRejectedValueOnce(
+      new Error(JSON.stringify(new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab first.").toEnvelope())),
+    );
+
+    await withShell(shell, async ({ site }) => {
+      await expect(site.apis.open("github").status()).resolves.toEqual(githubStatus);
+      await expect(site.apis.open("missing").status()).resolves.toBeNull();
+      expect(shell.discover).toHaveBeenCalledTimes(3);
+
+      await expect(site.apis.open("github").requestAccess()).rejects.toMatchObject({
+        name: "FlamingoError",
+        code: "FORBIDDEN_SCOPE",
+        message: "Stop sharing this tab first.",
+      });
     });
   });
 });

@@ -1,5 +1,5 @@
 import { newHttpBatchRpcSession, newMessagePortRpcSession, newWebSocketRpcSession, RpcTarget, type RpcStub } from "capnweb";
-import { HttpTransport, throwHttpError } from "@flamingo/client";
+import { HttpTransport, throwHttpError, type SiteBridgeRpc } from "@flamingo/client";
 import {
   FlamingoError,
   SITE_APPEARANCE_MESSAGE,
@@ -13,6 +13,7 @@ import {
   SITE_PAGE_BRIDGE_CONNECT_MESSAGE,
   SITE_READY_MESSAGE,
   SITE_LOAD_BRIDGE_MESSAGE,
+  type ApiAccessRequestOptions,
   type PageBridgeRpcApi,
   SITE_UNLOAD_MESSAGE,
   toFlamingoError,
@@ -21,7 +22,6 @@ import {
   type LiveQuerySubscribeFrame,
   type PageLogInput,
   type PageApiStatus,
-  type SiteBridgeApi,
   type SiteDatabaseRpcApi,
   type SiteInfo,
   type SiteSubscription,
@@ -39,6 +39,7 @@ import { mountChrome, ShellRealtime, type ChromeHandle } from "./chrome.ts";
 import { mountExtensionsHost, type ExtensionsHostHandle } from "./extensions-host.ts";
 import { createScopedShellCache } from "./cache.ts";
 import { promptOpenLink } from "./link-prompt.ts";
+import { dismissAccessModal, openAccessModal, setAccessModalAppearance } from "./shell-access-modal.ts";
 
 /**
  * The shell of a hosted site (`/sites/<orgId>/<databaseId>/...`). It holds the viewer's
@@ -209,7 +210,38 @@ class Subscription extends RpcTarget implements SiteSubscription {
   }
 }
 
-class SiteBridge extends RpcTarget implements SiteBridgeApi {
+async function connectApiPopup(apiId: string): Promise<void> {
+  // Open first, while the click still counts as user activation for the shell.
+  const popup = window.open(
+    `${config.apiBase}/apis/${encodeURIComponent(apiId)}/connect`,
+    `flamingo-connect-${config.databaseId}-${apiId}`,
+    "popup,width=560,height=720",
+  );
+  if (!popup) {
+    throw new FlamingoError("INVALID_QUERY", "The sign-in popup was blocked.", {
+      hint: "Call site.apis.connect() directly from a click handler.",
+    });
+  }
+  // The popup cuts its link back to this window first (see the connect route); the callback
+  // page reports success on a same-origin channel.
+  await new Promise<void>((resolve) => {
+    const channel = new BroadcastChannel(API_CONNECTED_MESSAGE);
+    const done = () => {
+      clearInterval(poll);
+      channel.close();
+      resolve();
+    };
+    channel.onmessage = (event: MessageEvent) => {
+      const reply = event.data as { apiId?: unknown; databaseId?: unknown } | null;
+      if (reply?.apiId === apiId && (!reply.databaseId || reply.databaseId === config.databaseId)) done();
+    };
+    const poll = setInterval(() => {
+      if (popup.closed) done();
+    }, 500);
+  });
+}
+
+class SiteBridge extends RpcTarget implements SiteBridgeRpc {
   readonly #subscriptions = new Set<() => void>();
 
   async info(): Promise<SiteInfo> {
@@ -290,37 +322,26 @@ class SiteBridge extends RpcTarget implements SiteBridgeApi {
   connectApi(apiId: string): Promise<PageApiStatus> {
     return guard(async () => {
       if (sharedView?.active) throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before connecting an account.");
-      // Open first, while the click in the page still counts as user activation for the shell.
-      const popup = window.open(
-        `${config.apiBase}/apis/${encodeURIComponent(apiId)}/connect`,
-        `flamingo-connect-${config.databaseId}-${apiId}`,
-        "popup,width=560,height=720",
-      );
-      if (!popup) {
-        throw new FlamingoError("INVALID_QUERY", "The sign-in popup was blocked.", {
-          hint: "Call site.apis.connect() directly from a click handler.",
-        });
-      }
-      // The popup cuts its link back to this window first (see the connect route); the callback
-      // page reports success on a same-origin channel.
-      await new Promise<void>((resolve) => {
-        const channel = new BroadcastChannel(API_CONNECTED_MESSAGE);
-        const done = () => {
-          clearInterval(poll);
-          channel.close();
-          resolve();
-        };
-        channel.onmessage = (event: MessageEvent) => {
-          const reply = event.data as { apiId?: unknown; databaseId?: unknown } | null;
-          if (reply?.apiId === apiId && (!reply.databaseId || reply.databaseId === config.databaseId)) done();
-        };
-        const poll = setInterval(() => {
-          if (popup.closed) done();
-        }, 500);
-      });
+      await connectApiPopup(apiId);
       const status = (await this.apis()).find((a) => a.id === apiId);
       if (!status) throw new FlamingoError("NOT_FOUND", `Outside API '${apiId}' is not available to this viewer.`);
       return status;
+    });
+  }
+
+  requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus> {
+    return guard(async () => {
+      if (sharedView?.active) {
+        throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before connecting an account.");
+      }
+      return await openAccessModal({
+        apiBase: config.apiBase,
+        databaseName: config.databaseName,
+        apiId,
+        options,
+        appearance: effectiveShellAppearance(),
+        connectPopup: () => connectApiPopup(apiId),
+      });
     });
   }
 
@@ -418,6 +439,10 @@ function nextAppearance(current: ThemeAppearance): ThemeAppearance {
 const canToggleAppearance = config.appearance === "system";
 let appearancePref: ThemeAppearance = canToggleAppearance ? readAppearancePreference() : "system";
 
+function effectiveShellAppearance(): ThemeAppearance {
+  return canToggleAppearance ? appearancePref : (config.appearance ?? "system");
+}
+
 function applyShellAppearance(pref: ThemeAppearance): void {
   if (!canToggleAppearance) return;
   if (pref === "dark" || pref === "light") {
@@ -477,6 +502,7 @@ const chrome: ChromeHandle | null = config.chrome && realtime
               saveAppearancePreference(appearancePref);
               applyShellAppearance(appearancePref);
               pushFrameAppearance(appearancePref);
+              setAccessModalAppearance(appearancePref);
               extensionsHost?.setAppearance(appearancePref);
               chrome?.setAppearance?.(appearancePref);
             },
@@ -555,6 +581,7 @@ window.addEventListener("message", (event) => {
       break;
     case SITE_UNLOAD_MESSAGE:
       pageLogs.flush();
+      dismissAccessModal();
       for (const { bridge, port } of bridges) bridge.shutdown(port);
       bridges = [];
       pageBridge = null;

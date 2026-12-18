@@ -3,8 +3,11 @@ import {
   FlamingoError,
   sandboxBaseOf,
   SITE_CONNECT_MESSAGE,
+  type ApiAccessRequestOptions,
+  type GrantedResource,
   type LiveQueryServerFrame,
   type LiveQuerySubscribeFrame,
+  type PageApiGrantState,
   type PageApiStatus,
   type SiteBridgeApi,
   type SiteInfo,
@@ -16,6 +19,13 @@ import type { FlamingoCacheStorage } from "./cache.ts";
 import { validateLiveQueryOptions } from "./query-eval.ts";
 import type { EnvConnection } from "./env.ts";
 import { normalizeRpcError, type DatabaseHandle, type FlamingoTransport, type OrgHandle } from "./transport.ts";
+
+export type { ApiAccessRequestOptions, GrantedResource, PageApiGrantState, PageApiStatus };
+
+/** Cap'n Web bridge interface exposed by the trusted Flamingo shell to sandboxed pages. */
+export type SiteBridgeRpc = SiteBridgeApi & {
+  requestApiAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus>;
+};
 
 /**
  * Cache adapter forwarding to the shell's scoped IndexedDB over the Cap'n Web `MessagePort`.
@@ -131,9 +141,16 @@ export interface FlamingoSite {
     list(): Promise<PageApiStatus[]>;
     open(name: string): {
       fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+      status(): Promise<PageApiStatus | null>;
+      requestAccess(options?: ApiAccessRequestOptions): Promise<PageApiStatus>;
       connect(): Promise<PageApiStatus>;
       disconnect(): Promise<void>;
     };
+    /**
+     * Open Flamingo's trusted Shell Connection & Resource Access modal for this API.
+     * Resolves with the latest `PageApiStatus` (including `grantState` and `resources`).
+     */
+    request(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus>;
     /**
      * Sign this viewer in to an OAuth API. Call it from a click handler: Flamingo opens the
      * provider's sign-in in a popup. Resolves with the API's status once the popup closes.
@@ -161,7 +178,7 @@ export async function createSiteClient(options: { timeoutMs?: number } = {}): Pr
   db: FlamingoClient;
   site: FlamingoSite;
 }> {
-  const bridge = newMessagePortRpcSession<SiteBridgeApi>(connectToShell());
+  const bridge = newMessagePortRpcSession<SiteBridgeRpc>(connectToShell());
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(
@@ -207,7 +224,7 @@ class SiteHandle implements FlamingoSite {
   #discovery?: Promise<PageApiStatus[]>;
 
   constructor(
-    private readonly bridge: RpcStub<SiteBridgeApi>,
+    private readonly bridge: RpcStub<SiteBridgeRpc>,
     readonly info: SiteInfo,
   ) {
     this.viewer = info.viewer;
@@ -220,9 +237,12 @@ class SiteHandle implements FlamingoSite {
       list: () => this.#discovery ?? this.listApis(),
       open: (name) => ({
         fetch: (input, init) => this.fetch(input, init, name),
+        status: async () => (await this.listApis()).find((a) => a.id === name) ?? null,
+        requestAccess: (options) => this.requestAccess(name, options),
         connect: () => this.connect(name),
         disconnect: () => this.apis.disconnect(name),
       }),
+      request: (apiId, options) => this.requestAccess(apiId, options),
       connect: (apiId) => this.connect(apiId),
       disconnect: async (apiId) => {
         try {
@@ -239,6 +259,17 @@ class SiteHandle implements FlamingoSite {
     try {
       return await this.bridge.apis();
     } catch (err) {
+      throw normalizeRpcError(err);
+    }
+  }
+
+  private async requestAccess(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus> {
+    try {
+      const status = await this.bridge.requestApiAccess(apiId, options);
+      this.#discovery = undefined;
+      return status;
+    } catch (err) {
+      this.#discovery = undefined;
       throw normalizeRpcError(err);
     }
   }
