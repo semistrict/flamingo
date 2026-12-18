@@ -2,31 +2,100 @@
 set -euo pipefail
 
 # Runtime launcher for self-hosted Flamingo on workerd (single-node or clustered).
-# Generates a Cap'n Proto config using `fromEnvironment` bindings so secrets are
+# Checks the node's secrets, generates a Cap'n Proto config using `fromEnvironment` bindings so secrets are
 # never written to disk, keeps outbound `internet` restricted to public addresses,
 # optionally binds an explicit `external` capability for `BROWSER_CDP` (`pages_preview`),
 # and execs `workerd serve` as PID 1 so SIGTERM cleanly drains & hands off Durable Objects.
 
-require_env() {
-  local name="$1"
-  if [[ -z "${!name:-}" ]]; then
-    echo "flamingo: required environment variable '$name' is not set" >&2
-    exit 1
+# --- Secrets -----------------------------------------------------------------------------------
+# A node refuses to start with a secret that is missing, short, or one this repository once
+# published as a development default. Every problem is reported at once, and no value is printed.
+
+MIN_SECRET_BYTES=32
+
+# Values earlier versions of compose.yaml shipped as defaults. Keep in sync with
+# PUBLISHED_DEV_SECRETS in apps/cloudflare/src/lib/startup-secrets.ts.
+PUBLISHED_DEV_SECRETS=(
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+  "bqs_jk4VM3Ls8xoBUnTkIIcU_BHzz31NYkk1FRxqtoF8itQ"
+  "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+  "local-cluster-dev-secret"
+  "rustfsadmin"
+)
+
+SECRET_PROBLEMS=()
+
+is_published_dev_secret() {
+  local value="$1" published
+  for published in "${PUBLISHED_DEV_SECRETS[@]}"; do
+    [[ "$value" == "$published" ]] && return 0
+  done
+  return 1
+}
+
+# check_secret NAME VALUE [MIN_BYTES]: an unset secret passes (see require_secret).
+check_secret() {
+  local name="$1" value="$2" min_bytes="${3:-$MIN_SECRET_BYTES}"
+  local LC_ALL=C # ${#value} counts bytes
+  [[ -n "$value" ]] || return 0
+  if is_published_dev_secret "$value"; then
+    SECRET_PROBLEMS+=("$name is a published development default")
+  elif (( ${#value} < min_bytes )); then
+    SECRET_PROBLEMS+=("$name is shorter than $min_bytes characters")
   fi
 }
 
-require_env SESSION_SECRET
-require_env SECRETS_KEY
-require_env BOUNCER_ORIGIN_SEED
+require_secret() {
+  local name="$1"
+  if [[ -z "${!name:-}" ]]; then
+    SECRET_PROBLEMS+=("$name is not set")
+  else
+    check_secret "$name" "${!name}"
+  fi
+}
+
+require_secret SESSION_SECRET
+require_secret SECRETS_KEY
+require_secret BOUNCER_ORIGIN_SEED
+if [[ -n "${BOUNCER_ORIGIN_SEED:-}" && ! "$BOUNCER_ORIGIN_SEED" =~ ^bqs_[A-Za-z0-9_-]{43}$ ]]; then
+  SECRET_PROBLEMS+=("BOUNCER_ORIGIN_SEED is not an ML-DSA-65 origin seed ('bqs_' and 43 base64url characters)")
+fi
+check_secret PLATFORM_ADMIN_SECRET "${PLATFORM_ADMIN_SECRET:-}"
+# Access key IDs are short by design (20 characters on AWS): only a published default is rejected.
+check_secret AWS_ACCESS_KEY_ID "${AWS_ACCESS_KEY_ID:-}" 1
+check_secret AWS_SECRET_ACCESS_KEY "${AWS_SECRET_ACCESS_KEY:-}"
 
 if [[ -n "${WORKERD_CLUSTER_BUCKET:-}" ]]; then
-  if [[ -z "${WORKERD_CLUSTER_KEY:-}" && -z "${WORKERD_CLUSTER_KEY_FILE:-}" ]]; then
-    echo "flamingo: cluster mode requires WORKERD_CLUSTER_KEY or WORKERD_CLUSTER_KEY_FILE" >&2
-    exit 1
+  if [[ -n "${WORKERD_CLUSTER_KEY:-}" ]]; then
+    check_secret WORKERD_CLUSTER_KEY "$WORKERD_CLUSTER_KEY"
+  elif [[ -n "${WORKERD_CLUSTER_KEY_FILE:-}" ]]; then
+    if [[ -r "$WORKERD_CLUSTER_KEY_FILE" ]]; then
+      check_secret WORKERD_CLUSTER_KEY_FILE "$(<"$WORKERD_CLUSTER_KEY_FILE")"
+    else
+      SECRET_PROBLEMS+=("WORKERD_CLUSTER_KEY_FILE ($WORKERD_CLUSTER_KEY_FILE) is not readable")
+    fi
+  else
+    SECRET_PROBLEMS+=("WORKERD_CLUSTER_KEY (or WORKERD_CLUSTER_KEY_FILE) is not set, and WORKERD_CLUSTER_BUCKET is")
   fi
 fi
 
-COMPAT_DATE="${WORKERD_COMPAT_DATE:-$(/usr/local/bin/workerd --version | awk '{print $2}')}"
+if (( ${#SECRET_PROBLEMS[@]} > 0 )); then
+  {
+    echo "flamingo: refusing to start with unsafe secrets:"
+    printf '  - %s\n' "${SECRET_PROBLEMS[@]}"
+    echo "Fix: run ./init.sh in deploy/workerd to generate a .env of fresh secrets, then"
+    echo "'docker compose up -d'. Without Compose, set each one to its own 'openssl rand -hex 32'"
+    echo "(BOUNCER_ORIGIN_SEED: see deploy/workerd/.env.example)."
+  } >&2
+  exit 1
+fi
+
+# --- workerd configuration ------------------------------------------------------------------------
+
+# The newest compatibility date this binary supports: the first line of `workerd --version`
+# ("workerd 2026-12-16"; later lines name its components).
+COMPAT_DATE="${WORKERD_COMPAT_DATE:-$(/usr/local/bin/workerd --version | awk 'NR == 1 { print $2 }')}"
 WORKER_NAME="${FLAMINGO_WORKER_NAME:-flamingo}"
 ASSETS_BUCKET_NAME="${FLAMINGO_ASSETS_BUCKET_NAME:-flamingo-assets}"
 HTTP_ADDR="${FLAMINGO_HTTP_ADDR:-*:8787}"
@@ -49,12 +118,16 @@ done < <(cd /app/bundle && find . -type f -name '*.js' ! -path './index.js' | se
 # Bind only non-empty environment variables via `fromEnvironment` (zero secrets on disk).
 ENV_VARS=(
   PUBLIC_ORIGIN
+  SYNC_SSH_HOST
+  SYNC_SSH_PORT
   SESSION_SECRET
   SECRETS_KEY
   BOUNCER_ORIGIN_SEED
   BOUNCER_ISSUER
   BOUNCER_ORGS
   BOUNCER_WAITLIST
+  BOUNCER_TEMPORARY_ACCOUNTS
+  BOUNCER_TEMPORARY_ACCOUNT_TTL_SEC
   BOUNCER_PRIVATE_APP
   BOUNCER_INSECURE_HTTP
   BROWSER_CDP_URL
@@ -121,6 +194,8 @@ const flamingoWorker :Workerd.Worker = (
   modules = [
 ${MODULES}  ],
   compatibilityDate = $(capnp_str "$COMPAT_DATE"),
+  # The Worker is built for Node.js APIs, as on Cloudflare (apps/cloudflare/cloudflare.config.ts).
+  compatibilityFlags = ["nodejs_compat"],
   globalOutbound = "internet",
   durableObjectNamespaces = [
     (className = "OrgDO", uniqueKey = $(capnp_str "${WORKER_NAME}-OrgDO"), enableSql = true),

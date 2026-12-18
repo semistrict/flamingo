@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1.7
 
-ARG WORKERD_IMAGE=cloudflare/workerd:latest
-ARG NODE_IMAGE=node:24-bookworm-slim
+# Base images are pinned to exact versions, so a rebuild never picks up a new one unasked. To pin
+# by digest as well, or to upgrade, see "Image versions" in deploy/workerd/README.md.
+ARG WORKERD_IMAGE=cloudflare/workerd:1.20261216.1
+ARG NODE_IMAGE=node:24.24.0-bookworm-slim
+ARG RUNTIME_IMAGE=debian:bookworm-20261123-slim
 
 FROM ${WORKERD_IMAGE} AS workerd-bin
 
@@ -43,7 +46,7 @@ COPY apps/cloudflare apps/cloudflare
 
 RUN pnpm --filter @flamingo/cloudflare build
 
-FROM debian:bookworm-slim AS runtime
+FROM ${RUNTIME_IMAGE} AS runtime
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl jq \

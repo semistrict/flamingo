@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 /**
- * End-to-end smoke test against the local Docker Compose Flamingo workerd cluster.
+ * End-to-end smoke test against the local two-node Flamingo workerd cluster:
+ *
+ *   echo "PLATFORM_ADMIN_SECRET=$(openssl rand -hex 32)" >> deploy/workerd/.env
+ *   docker compose -f deploy/workerd/compose.yaml -f deploy/workerd/compose.cluster.yaml \
+ *     -f deploy/workerd/compose.smoke.yaml up -d --build
+ *   node deploy/workerd/smoke-test.mjs
  *
  * Verifies through the Caddy load balancer (http://localhost:8787):
  *   1. SSR `/` and `/auth/me`
@@ -8,16 +13,41 @@
  *   3. Asset upload + download across the shared cluster R2 bucket
  *   4. LiveQuery WebSocket real-time event delivery
  *   5. Checkpoint + rollback
- *   6. Live node failover (`docker compose stop flamingo-1`) with zero data loss
+ *   6. Live node failover (`docker compose stop flamingo`) with zero data loss
  */
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { newHttpBatchRpcSession } from "../../apps/cloudflare/node_modules/capnweb/dist/index.js";
 
+const DEPLOY_DIR = import.meta.dirname;
+/** The stack under test: the single node, its second node, and the smoke-test-only overrides. */
+const COMPOSE_FILES = ["compose.yaml", "compose.cluster.yaml", "compose.smoke.yaml"];
+/** The node stopped to prove the other takes over its Durable Objects. */
+const FAILOVER_NODE = "flamingo";
+
+// The secrets Compose started the stack with; variables already set take precedence.
+const envFile = join(DEPLOY_DIR, ".env");
+if (existsSync(envFile)) process.loadEnvFile(envFile);
+
 const BASE_URL = (process.env.FLAMINGO_URL ?? "http://localhost:8787").replace(/\/+$/, "");
-const PLATFORM_SECRET = process.env.PLATFORM_ADMIN_SECRET ?? "local-cluster-dev-secret";
-const COMPOSE_FILE = process.env.FLAMINGO_COMPOSE_FILE ?? "deploy/workerd/compose.yaml";
+const PLATFORM_SECRET = process.env.PLATFORM_ADMIN_SECRET;
 const SKIP_FAILOVER = process.env.SKIP_FAILOVER === "1";
+
+if (!PLATFORM_SECRET) {
+  console.error(
+    "PLATFORM_ADMIN_SECRET is not set. Add one to deploy/workerd/.env (openssl rand -hex 32) and start\n" +
+      "the stack with compose.smoke.yaml: see the commands at the top of this file.",
+  );
+  process.exit(1);
+}
+
+/** Runs `docker compose` against the stack under test. */
+function compose(...args) {
+  const files = COMPOSE_FILES.flatMap((file) => ["-f", join(DEPLOY_DIR, file)]);
+  execFileSync("docker", ["compose", ...files, ...args], { stdio: "inherit" });
+}
 
 async function rpcCall(fn) {
   const root = newHttpBatchRpcSession(`${BASE_URL}/rpc`);
@@ -134,10 +164,10 @@ console.log(`5. PASS Checkpoint (${cp.checkpointId}) & rollback restored record 
 
 // 6. Live node failover via Docker Compose
 if (!SKIP_FAILOVER) {
-  console.log("6. Stopping flamingo-1 to test live DO handoff to flamingo-2...");
-  execFileSync("docker", ["compose", "-f", COMPOSE_FILE, "stop", "flamingo-1"], { stdio: "inherit" });
+  console.log(`6. Stopping ${FAILOVER_NODE} to test live DO handoff to the other node...`);
+  compose("stop", FAILOVER_NODE);
   try {
-    // Allow Caddy's 2s health check to mark flamingo-1 down if it hasn't already.
+    // Allow Caddy's 2s health check to mark the node down if it hasn't already.
     await new Promise((r) => setTimeout(r, 2500));
 
     const afterStop = await rpcCall((root) => root.authenticate(auth).database(db.id).get(rec.path));
@@ -149,9 +179,9 @@ if (!SKIP_FAILOVER) {
       root.authenticate(auth).database(db.id).create("tasks", { title: "Written on survivor node", done: true }),
     );
     assert.equal(writtenAfterStop.data.title, "Written on survivor node");
-    console.log(`6. PASS Failover verified: read prior record + asset, wrote ${writtenAfterStop.id} on flamingo-2`);
+    console.log(`6. PASS Failover verified: read prior record + asset, wrote ${writtenAfterStop.id} on the surviving node`);
   } finally {
-    execFileSync("docker", ["compose", "-f", COMPOSE_FILE, "start", "flamingo-1"], { stdio: "inherit" });
+    compose("start", FAILOVER_NODE);
   }
 }
 

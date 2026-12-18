@@ -1,147 +1,162 @@
-# Local 2-node Flamingo workerd cluster backed by RustFS (S3) + Caddy load balancer.
+# Self-hosted Flamingo for a team: one workerd node, an S3-compatible object store holding its
+# Durable Objects and files, and Caddy in front.
 #
-# Quick start (from repo root):
-#   docker compose -f deploy/workerd/compose.yaml up --build
+#   ./init.sh                       # once: writes .env with fresh secrets
+#   docker compose up -d --build    # then open http://localhost:8787
 #
-# Then open http://localhost:8787
-#
-# NOTE: Default secrets below are for local development ONLY. Override them via
-# environment variables or a local .env file before exposing anything beyond localhost.
+# Nothing here has a default secret: Compose refuses to start until .env provides them.
+# Overlays: compose.cluster.yaml (a second node with live failover), compose.smoke.yaml (smoke test).
+# Variables are documented in .env.example; pinning images by digest, in README.md.
 
-x-flamingo-node: &flamingo-node
+name: flamingo
+
+# Built once from this repository and shared by every service that runs it.
+x-flamingo-image: &flamingo-image
   build:
     context: ../..
     dockerfile: deploy/workerd/Dockerfile
   image: flamingo-workerd:local
-  restart: unless-stopped
-  stop_grace_period: 25s
-  depends_on:
-    s3-init:
-      condition: service_completed_successfully
-  environment:
-    PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8787}
-    SESSION_SECRET: ${SESSION_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
-    SECRETS_KEY: ${SECRETS_KEY:-abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789}
-    # Dev-only ML-DSA-65 origin key seed. Generate your own with `generateOriginKeyPair()` from @bouncer/client.
-    BOUNCER_ORIGIN_SEED: ${BOUNCER_ORIGIN_SEED:-bqs_jk4VM3Ls8xoBUnTkIIcU_BHzz31NYkk1FRxqtoF8itQ}
-    BOUNCER_ISSUER: ${BOUNCER_ISSUER:-https://bouncer.semistrict.com}
-    BOUNCER_ORGS: ${BOUNCER_ORGS:-true}
-    BOUNCER_WAITLIST: ${BOUNCER_WAITLIST:-true}
-    BOUNCER_PRIVATE_APP: ${BOUNCER_PRIVATE_APP:-}
-    BOUNCER_INSECURE_HTTP: ${BOUNCER_INSECURE_HTTP:-}
-    # Headless browser CDP endpoint for `pages_preview` (defaults to the local Chromium sidecar
-    # via Caddy's internal :9224 Host-normalizing proxy; can also point to host `agent-browser get cdp-url`).
-    BROWSER_CDP_URL: ${BROWSER_CDP_URL:-http://proxy:9224}
-    PLATFORM_ADMIN_SECRET: ${PLATFORM_ADMIN_SECRET:-local-cluster-dev-secret}
-    # RS256 private key (PKCS#8 PEM) for customer-managed encryption keys; unset, organizations keep the platform key.
-    WORKLOAD_IDENTITY_KEY: ${WORKLOAD_IDENTITY_KEY:-}
-    # Shared S3 bucket backing Durable Objects, Alarms, and R2 ASSETS_BUCKET.
-    AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-http://s3:9000}
-    AWS_REGION: ${AWS_REGION:-us-east-1}
-    AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
-    AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin}
-    WORKERD_CLUSTER_BUCKET: ${WORKERD_CLUSTER_BUCKET:-s3://flamingo-cluster/flamingo}
-    WORKERD_CLUSTER_KEY: ${WORKERD_CLUSTER_KEY:-a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2}
-    # Drain briefly so Caddy sees /ready -> 503 before DOs hand off.
-    WORKERD_SHUTDOWN_DELAY_MS: ${WORKERD_SHUTDOWN_DELAY_MS:-2500}
-    WORKERD_CLUSTER_STOP_TIMEOUT_MS: ${WORKERD_CLUSTER_STOP_TIMEOUT_MS:-15000}
-    FLAMINGO_VERBOSE: ${FLAMINGO_VERBOSE:-true}
-  healthcheck:
-    test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7000/ready"]
-    interval: 3s
-    timeout: 2s
-    retries: 20
-    start_period: 3s
-  extra_hosts:
-    - "host.docker.internal:host-gateway"
-  networks:
-    - flamingo-net
 
 services:
+  # Object store. Reachable only from the `storage` network, which has no route off the host.
   s3:
-    image: rustfs/rustfs:latest
+    image: rustfs/rustfs:1.0.7
     command: ["/data"]
     restart: unless-stopped
     environment:
-      RUSTFS_ACCESS_KEY: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
-      RUSTFS_SECRET_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_ACCESS_KEY: ${AWS_ACCESS_KEY_ID:?Run ./init.sh to generate .env}
+      RUSTFS_SECRET_KEY: ${AWS_SECRET_ACCESS_KEY:?Run ./init.sh to generate .env}
     volumes:
       - s3_data:/data
     networks:
-      - flamingo-net
+      - storage
 
+  # Creates the bucket once, then exits.
   s3-init:
-    image: flamingo-workerd:local
-    build:
-      context: ../..
-      dockerfile: deploy/workerd/Dockerfile
+    <<: *flamingo-image
     depends_on:
       - s3
+    environment:
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?Run ./init.sh to generate .env}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?Run ./init.sh to generate .env}
+      CLUSTER_BUCKET_NAME: ${CLUSTER_BUCKET_NAME:-flamingo-cluster}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        BUCKET="${CLUSTER_BUCKET_NAME:-flamingo-cluster}"
-        echo "Waiting for S3 at http://s3:9000 and ensuring bucket '$$BUCKET' exists..."
+        echo "Waiting for the object store and ensuring bucket '$$CLUSTER_BUCKET_NAME' exists..."
         for i in $$(seq 1 40); do
           STATUS=$$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
-            --aws-sigv4 "aws:amz:${AWS_REGION:-us-east-1}:s3" \
-            --user "${AWS_ACCESS_KEY_ID:-rustfsadmin}:${AWS_SECRET_ACCESS_KEY:-rustfsadmin}" \
+            --aws-sigv4 "aws:amz:$$AWS_REGION:s3" \
+            --user "$$AWS_ACCESS_KEY_ID:$$AWS_SECRET_ACCESS_KEY" \
             -H "x-amz-content-sha256: UNSIGNED-PAYLOAD" \
-            "http://s3:9000/$$BUCKET" || true)
+            "http://s3:9000/$$CLUSTER_BUCKET_NAME" || true)
           if [ "$$STATUS" = "200" ] || [ "$$STATUS" = "409" ]; then
-            echo "Bucket '$$BUCKET' ready (HTTP $$STATUS)."
+            echo "Bucket '$$CLUSTER_BUCKET_NAME' ready (HTTP $$STATUS)."
             exit 0
           fi
           sleep 0.5
         done
-        echo "Timed out creating bucket '$$BUCKET' (last HTTP $$STATUS)" >&2
+        echo "Timed out creating bucket '$$CLUSTER_BUCKET_NAME' (last HTTP $$STATUS)" >&2
         exit 1
     networks:
-      - flamingo-net
+      - storage
 
-  flamingo-1:
-    <<: *flamingo-node
+  flamingo:
+    <<: *flamingo-image
+    restart: unless-stopped
+    stop_grace_period: 25s
+    depends_on:
+      s3-init:
+        condition: service_completed_successfully
+    environment:
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8787}
+      SESSION_SECRET: ${SESSION_SECRET:?Run ./init.sh to generate .env}
+      SECRETS_KEY: ${SECRETS_KEY:?Run ./init.sh to generate .env}
+      BOUNCER_ORIGIN_SEED: ${BOUNCER_ORIGIN_SEED:?Run ./init.sh to generate .env}
+      BOUNCER_ISSUER: ${BOUNCER_ISSUER:-https://bouncer.semistrict.com}
+      BOUNCER_ORGS: ${BOUNCER_ORGS:-true}
+      BOUNCER_WAITLIST: ${BOUNCER_WAITLIST:-false}
+      BOUNCER_TEMPORARY_ACCOUNTS: ${BOUNCER_TEMPORARY_ACCOUNTS:-}
+      BOUNCER_TEMPORARY_ACCOUNT_TTL_SEC: ${BOUNCER_TEMPORARY_ACCOUNT_TTL_SEC:-}
+      BOUNCER_PRIVATE_APP: ${BOUNCER_PRIVATE_APP:-}
+      BOUNCER_INSECURE_HTTP: ${BOUNCER_INSECURE_HTTP:-}
+      SYNC_SSH_HOST: ${SYNC_SSH_HOST:-}
+      SYNC_SSH_PORT: ${SYNC_SSH_PORT:-}
+      FEATURED_TEMPLATES: ${FEATURED_TEMPLATES:-}
+      FEATURED_EXTENSIONS: ${FEATURED_EXTENSIONS:-}
+      WORKLOAD_IDENTITY_KEY: ${WORKLOAD_IDENTITY_KEY:-}
+      # Unset unless the `preview` profile's browser (or one of your own) is in use.
+      BROWSER_CDP_URL: ${BROWSER_CDP_URL:-}
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-http://s3:9000}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?Run ./init.sh to generate .env}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?Run ./init.sh to generate .env}
+      WORKERD_CLUSTER_BUCKET: ${WORKERD_CLUSTER_BUCKET:-s3://flamingo-cluster/flamingo}
+      WORKERD_CLUSTER_KEY: ${WORKERD_CLUSTER_KEY:?Run ./init.sh to generate .env}
+      # Drain briefly so Caddy sees /ready turn 503 before Durable Objects hand off.
+      WORKERD_SHUTDOWN_DELAY_MS: ${WORKERD_SHUTDOWN_DELAY_MS:-2500}
+      WORKERD_CLUSTER_STOP_TIMEOUT_MS: ${WORKERD_CLUSTER_STOP_TIMEOUT_MS:-15000}
+      FLAMINGO_VERBOSE: ${FLAMINGO_VERBOSE:-false}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7000/ready"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+      start_period: 3s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
-      - flamingo_1_data:/var/lib/flamingo
+      - flamingo_data:/var/lib/flamingo
+    networks:
+      - storage
+      - edge
 
-  flamingo-2:
-    <<: *flamingo-node
-    volumes:
-      - flamingo_2_data:/var/lib/flamingo
-
+  # The only published port, and on loopback unless FLAMINGO_BIND_ADDR says otherwise.
   proxy:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine
     restart: unless-stopped
     depends_on:
-      flamingo-1:
+      flamingo:
         condition: service_healthy
-      flamingo-2:
-        condition: service_healthy
+    environment:
+      FLAMINGO_UPSTREAMS: flamingo:8787
     ports:
-      - "${FLAMINGO_PORT:-8787}:8787"
+      - "${FLAMINGO_BIND_ADDR:-127.0.0.1}:${FLAMINGO_PORT:-8787}:8787"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     networks:
-      - flamingo-net
+      - edge
 
-  # Headless Chromium CDP sidecar for `pages_preview`. Shares `proxy`'s network namespace so
-  # `http://localhost:8787` inside the browser resolves directly to Caddy, while `flamingo-1`
-  # and `flamingo-2` connect over CDP at `http://proxy:9222`.
+  # Headless Chromium for `pages_preview`, started only with the `preview` profile (see
+  # .env.example). It shares `proxy`'s network namespace, so `http://localhost:8787` inside the
+  # browser is Caddy, and it is on `edge` only: it cannot reach the object store. Its DevTools
+  # port listens on that namespace's loopback alone; Flamingo reaches it through Caddy's :9224,
+  # which is not published.
   browser:
-    image: chromedp/headless-shell:latest
+    profiles: ["preview"]
+    image: chromedp/headless-shell:160.0.8195.45
     restart: unless-stopped
     depends_on:
       - proxy
     network_mode: "service:proxy"
+    # The image's own entrypoint forwards the DevTools port on every interface.
+    entrypoint: ["/headless-shell/headless-shell"]
     command:
+      - "--no-sandbox"
+      - "--use-gl=angle"
+      - "--use-angle=swiftshader"
       - "--disable-dev-shm-usage"
-      - "--remote-allow-origins=*"
+      - "--remote-debugging-address=127.0.0.1"
+      - "--remote-debugging-port=9222"
 
 networks:
-  flamingo-net:
-    driver: bridge
+  # Flamingo and its object store. No route off the host.
+  storage:
+    internal: true
+  # Flamingo, Caddy and the preview browser, with outbound internet (sign-in, outside APIs).
+  edge:
 
 volumes:
   s3_data:
-  flamingo_1_data:
-  flamingo_2_data:
+  flamingo_data:

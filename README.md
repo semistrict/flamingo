@@ -38,26 +38,84 @@ npx @semistrict/flamingo login --server https://flamingo.semistrict.com
 npx @semistrict/flamingo docs cli
 ```
 
+## Deploy your own
+
+Two ways to run an instance. Each takes a couple of minutes.
+
+### Cloudflare Workers
+
+You need a Cloudflare account, Node.js 22.18 or newer and pnpm 10 (`corepack enable`).
+
+1. In [`apps/cloudflare/cloudflare.config.ts`](apps/cloudflare/cloudflare.config.ts), set `domains`
+   and `PUBLIC_ORIGIN` to your domain and give the R2 bucket a name of your own. Remove
+   `SYNC_SSH_HOST`, `SYNC_SSH_PORT` and `FEATURED_TEMPLATES` unless you use them.
+2. Generate the three secrets into `apps/cloudflare/.env.secrets` (git-ignored):
+
+   ```bash
+   cd apps/cloudflare
+   {
+     echo "SESSION_SECRET=$(openssl rand -hex 32)"
+     echo "SECRETS_KEY=$(openssl rand -hex 32)"
+     echo "BOUNCER_ORIGIN_SEED=bqs_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+   } > .env.secrets
+   ```
+
+3. Deploy:
+
+   ```bash
+   pnpm install
+   pnpm exec cf auth login
+   pnpm run deploy --secrets-file .env.secrets
+   ```
+
+Later deploys keep the secrets: leave `--secrets-file` out. Back `.env.secrets` up somewhere safe.
+
+| Secret | Purpose |
+| --- | --- |
+| `SESSION_SECRET` | Seals hosted-site sandbox tokens, outside-API OAuth state, and the signed URLs every file is uploaded and downloaded through |
+| `SECRETS_KEY` | Master secret that wraps each database's data key, which derives per-object R2 SSE-C keys for assets and seals `$secret` values, outside-API OAuth tokens, and `$identity` keys. Never rotate or lose it |
+| `BOUNCER_ORIGIN_SEED` | ML-DSA-65 origin key seed (`bqs_` and 32 random bytes in base64url, as `generateOriginKeyPair()` in `@bouncer/client` returns): Flamingo's identity to Bouncer. Its public key and Flamingo's sealed policy are served at `/.well-known/bouncer.json`; it signs every Bouncer token request and seals the sign-in session cookie |
+
+### Self-hosted with Docker (`workerd`)
+
+You need Docker with Compose and `openssl`. No Cloudflare account, no Node.js.
+
+```bash
+cd deploy/workerd
+./init.sh                       # writes .env with freshly generated secrets
+docker compose up -d --build
+```
+
+Open <http://localhost:8787>. This runs one `workerd` node, an S3-compatible object store and a
+Caddy proxy, published on loopback only, with no secret that was not generated on your machine.
+[`deploy/workerd/README.md`](deploy/workerd/README.md) covers HTTPS, backups, page previews, a
+second node with live failover, and running the image without Compose.
+
 ## Layout
 
 | Path | Package | Purpose |
 | --- | --- | --- |
 | `packages/protocol` | `@flamingo/protocol` | Wire schemas, query AST, error envelopes, IDs, limits |
-| `packages/core` | `@flamingo/core` | Runtime-agnostic engine: Security Rules, query matching, assets, secrets, adapter interfaces |
+| `packages/core` | `@flamingo/core` | Runtime-agnostic engine: Security Rules, query matching, assets, secrets, code running, adapter interfaces |
+| `packages/code-compiler` | `@flamingo/code-compiler` | The compiler isolate's modules: oxc (Rust, built to wasm) turns `code_execute` code and stored bindings into JavaScript |
 | `packages/commands` | `@flamingo/commands` | Every Flamingo command, defined once (input schema, scopes, annotations) |
 | `packages/mcp` | `@flamingo/mcp` | `/mcp` server: one MCP tool per command |
 | `packages/client` | `@flamingo/client` | TypeScript SDK (Cap'n Web RPC, realtime, `createSiteClient()`) |
 | `packages/cli` | `@flamingo/cli` | MCP client and local project tools published as `@semistrict/flamingo` |
+| `packages/extension-sdk` | `@flamingo/extension-sdk` | SDK that extensions are built with |
+| `extensions/*` | `@flamingo/ext-*` | The Comments and Approvals extensions |
 | `apps/cloudflare` | `@flamingo/cloudflare` | Worker, Durable Objects (`OrgDO`, `UserDO`, `MemberDO`, `DatabaseDO`), console UI, `/mcp` |
+| `deploy/workerd` | — | Self-hosting on `workerd` with Docker Compose: image, entrypoint, `init.sh`, cluster overlay |
 | `tests/e2e` | `@flamingo/e2e` | Playwright end-to-end suite |
-| `examples/agent-board` | — | Source of the Agent Board template |
+| `examples/*` | — | Sources of the templates and example apps (Agent Board, issue tracker, polls, and more) |
 
-`@flamingo/core` stays runtime-agnostic behind `StorageAdapter`, `RealtimeBus`, `AssetStore`, and
-`MeterSink` so a Node + Postgres runtime can plug in later.
+`@flamingo/core` stays runtime-agnostic behind `StorageAdapter`, `RealtimeBus`, `AssetStore`,
+`MeterSink`, and `CodeRuntime` so a Node + Postgres runtime can plug in later.
 
 ## Development
 
-Requires Node.js 24+ and pnpm 10 (`corepack enable`).
+Requires Node.js 22.18 or newer (CI runs on 22) and pnpm 10 (`corepack enable`). The code compiler
+also needs its pinned Rust toolchain: `packages/code-compiler/scripts/install-toolchain.sh`.
 
 ```bash
 pnpm install
@@ -67,27 +125,8 @@ pnpm test:e2e    # Playwright end-to-end
 pnpm dev:cf      # local Worker at http://127.0.0.1:8787
 ```
 
-`@bouncer/client` installs from Bouncer's own registry, configured in [`.npmrc`](.npmrc).
-
-## Deploying your own instance
-
-[`apps/cloudflare/cloudflare.config.ts`](apps/cloudflare/cloudflare.config.ts) configures the
-hosted instance for the [`cf` CLI](https://developers.cloudflare.com/cf/). To run your own, change
-`domains`, the text bindings (`BOUNCER_ISSUER`, `FEATURED_TEMPLATES`), and the R2
-bucket name. Secrets are declared there with `bindings.secret()`; declare any optional one you use:
-
-| Secret | Purpose |
-| --- | --- |
-| `SESSION_SECRET` | Required. Seals hosted-site sandbox tokens, outside-API OAuth state, and the signed URLs every file is uploaded and downloaded through |
-| `SECRETS_KEY` | Required. Master secret that wraps each database's data key, which derives per-object R2 SSE-C keys for assets and seals `$secret` values, outside-API OAuth tokens, and `$identity` keys |
-| `BOUNCER_ORIGIN_SEED` | Required. ML-DSA-65 origin key seed (`bqs_...`, from `generateOriginKeyPair()` in `@bouncer/client`): Flamingo's identity to Bouncer. Its public key and Flamingo's sealed policy are served at `/.well-known/bouncer.json`; it signs every Bouncer token request and seals the sign-in session cookie |
-
-For local development put them in `apps/cloudflare/.dev.vars`. To deploy, sign in with
-`cf auth login`, then supply secrets on the first deploy with a `.env`-format file:
-
-```bash
-pnpm --filter @flamingo/cloudflare run deploy --secrets-file .env.secrets   # apps/cloudflare/.env.secrets, git-ignored
-```
+`@bouncer/client` installs from Bouncer's own registry, configured in [`.npmrc`](.npmrc). For local
+development, put the three secrets above in `apps/cloudflare/.dev.vars`.
 
 ## Documentation
 

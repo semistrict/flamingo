@@ -1,0 +1,24 @@
+# Adds a second workerd node sharing the same bucket, so Durable Objects fail over live when a
+# node stops. Layer it on compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.cluster.yaml up -d --build
+#
+# Both nodes read the same .env: every node of a cluster must run with identical secrets.
+
+services:
+  flamingo-2:
+    extends:
+      file: compose.yaml
+      service: flamingo
+    volumes:
+      - flamingo_2_data:/var/lib/flamingo
+
+  proxy:
+    depends_on:
+      flamingo-2:
+        condition: service_healthy
+    environment:
+      FLAMINGO_UPSTREAMS: flamingo:8787 flamingo-2:8787
+
+volumes:
+  flamingo_2_data:

@@ -1,0 +1,16 @@
+# Smoke-test-only overrides for smoke-test.mjs, layered on the cluster. Never part of a real
+# deployment: it turns on org bootstrap without sign-in (`/_admin/bootstrap`), which compose.yaml
+# leaves off.
+#
+#   echo "PLATFORM_ADMIN_SECRET=$(openssl rand -hex 32)" >> .env
+#   docker compose -f compose.yaml -f compose.cluster.yaml -f compose.smoke.yaml up -d --build
+#   node smoke-test.mjs
+
+x-smoke-node: &smoke-node
+  environment:
+    PLATFORM_ADMIN_SECRET: ${PLATFORM_ADMIN_SECRET:?Add PLATFORM_ADMIN_SECRET (openssl rand -hex 32) to .env for the smoke test}
+    FLAMINGO_VERBOSE: "true"
+
+services:
+  flamingo: *smoke-node
+  flamingo-2: *smoke-node
