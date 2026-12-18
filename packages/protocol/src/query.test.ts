@@ -50,10 +50,12 @@ describe("query and subscription inputs", () => {
   });
 });
 
-it("requires one nonblank audience for each OIDC provider", () => {
+it("requires one or more nonblank audiences for each OIDC provider", () => {
   const provider = { id: "work", issuer: "https://id.example", jwksUri: "https://id.example/keys" };
-  for (const audience of [undefined, "", "  ", null, [], ["app"]]) {
+  for (const audience of [undefined, "", "  ", null, [], ["app", " "], [1]]) {
     expect(OidcProviderConfigSchema.safeParse({ ...provider, audience }).success).toBe(false);
   }
-  expect(OidcProviderConfigSchema.parse({ ...provider, audience: "app" }).audience).toBe("app");
+  expect(OidcProviderConfigSchema.parse({ ...provider, audience: " app " }).audience).toBe("app");
+  expect(OidcProviderConfigSchema.parse({ ...provider, audience: ["app"] }).audience).toEqual(["app"]);
+  expect(OidcProviderConfigSchema.parse({ ...provider, audience: [" app ", "web"] }).audience).toEqual(["app", "web"]);
 });

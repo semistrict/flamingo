@@ -1,6 +1,7 @@
 import {
   DEFAULT_LIVE_QUERY_LIMIT,
   FlamingoError,
+  sortRecords,
   type LiveQueryServerFrame,
   type OrderByClause,
   type QueryWhere,
@@ -19,7 +20,6 @@ import {
   collectionPathOf,
   matchesQueryScope,
   matchesWhere,
-  sortLiveRecords,
   validateQueryOptions,
 } from "./query-eval.ts";
 import type { FlamingoTransport } from "./transport.ts";
@@ -125,7 +125,7 @@ export interface CreateLiveQueryParams<TData extends Record<string, unknown>> {
  *
  * - Keeps authoritative server state (`serverStore`, `serverSeq`) separate from optimistic overlays.
  * - Replays pending mutations from `MutationLedger` functionally on top of `serverStore` using
- *   client-side `matchesWhere` + `sortLiveRecords`.
+ *   client-side `matchesWhere` + `sortRecords`.
  * - Optionally hydrates instantly from `FlamingoCacheStorage` (IndexedDB in direct browsers or
  *   scoped shell IndexedDB over Cap'n Web `MessagePort`) and catches up via `afterSeq`.
  * - Auto-resyncs on `SUBSCRIPTION_OVERFLOW` without flashing empty UI.
@@ -244,7 +244,7 @@ export function createLiveQuery<TData extends Record<string, unknown> = Record<s
       }
     }
 
-    const records = sortLiveRecords(projected.values(), options.orderBy);
+    const records = sortRecords(projected.values(), options.orderBy);
     const signature = canonicalizeValue({
       status,
       seq: serverSeq,

@@ -106,8 +106,7 @@ export async function pageIdForRoute(route: string): Promise<string> {
 }
 
 /**
- * Canonical file-equivalent route key matching how `pages pull` maps routes to disk and how
- * `DatabaseDO.resolveSitePage` resolves directory routes:
+ * File-equivalent route key matching how `pages pull` maps routes to disk:
  * `"/"` and `"/index.html"` -> `"/index.html"`; `"/docs/"` and `"/docs/index.html"` -> `"/docs/index.html"`.
  */
 export function canonicalPageRouteKey(route: string): string {
@@ -123,18 +122,12 @@ function pickActivePageRecord(
   fileRoute: string,
   defaultId: string,
 ): RecordEnvelope {
-  const isDirectoryRoute = (r: RecordEnvelope): boolean => {
-    const route = typeof r.data?.route === "string" ? r.data.route : "";
-    return route === "/" || route.endsWith("/");
-  };
+  // resolveSitePage strips trailing slashes. Only the root "/" precedes its index file.
+  const priority = (record: RecordEnvelope) =>
+    record.data.route === "/" ? 0 : record.data.route === fileRoute ? 1 : 2;
   return [...matches].sort((a, b) => {
-    // DatabaseDO.resolveSitePage checks "/" (or "/dir/") before "/index.html" (or "/dir/index.html").
-    const aDir = isDirectoryRoute(a) ? 0 : 1;
-    const bDir = isDirectoryRoute(b) ? 0 : 1;
-    if (aDir !== bDir) return aDir - bDir;
-    const aExact = a.data?.route === fileRoute ? 0 : 1;
-    const bExact = b.data?.route === fileRoute ? 0 : 1;
-    if (aExact !== bExact) return aExact - bExact;
+    const rank = priority(a) - priority(b);
+    if (rank !== 0) return rank;
     const aDef = a.id === defaultId ? 0 : 1;
     const bDef = b.id === defaultId ? 0 : 1;
     if (aDef !== bDef) return aDef - bDef;
@@ -254,7 +247,7 @@ export async function pushPagesDirectory(
     list.push(rec);
     existingByCanonicalRoute.set(key, list);
   }
-  const pushed = new Set<string>();
+  const pushed = new Map<string, string>();
   const defaultCacheControl = options.cacheControl ?? "private, no-store";
 
   interface PlannedFile {
@@ -293,16 +286,27 @@ export async function pushPagesDirectory(
         },
       );
     }
-    const matched =
-      routeMatches.length === 1
-        ? routeMatches[0]!
-        : routeMatches.length > 1
-          ? pickActivePageRecord(routeMatches, file.route, defaultId)
-          : existingById.get(defaultId);
+    const matched = routeMatches.length > 1
+      ? pickActivePageRecord(routeMatches, file.route, defaultId)
+      : routeMatches[0];
     const id = matched?.id ?? defaultId;
-    const targetRoute = typeof matched?.data?.route === "string" ? matched.data.route : file.route;
-    pushed.add(id);
-    const override = options.routes?.[targetRoute] ?? options.routes?.[file.route];
+    // A page may have been renamed without changing its deterministic ID.
+    if ((!matched && existingById.has(id)) || pushed.has(id)) {
+      const conflict = pushed.get(id) ?? existingById.get(id)?.data?.route;
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Cannot push '${file.route}': page ID '${id}' is already used by '${String(conflict ?? "another page")}'.`,
+        {
+          details: { route: file.route, id, conflict },
+          hint: "Rename the local file or move the conflicting remote page to a different ID before pushing.",
+        },
+      );
+    }
+    pushed.set(id, file.route);
+    const previousRoute = matched?.data.route;
+    const targetRoute = previousRoute === "/" ? "/" : file.route;
+    const override =
+      (typeof previousRoute === "string" ? options.routes?.[previousRoute] : undefined) ?? options.routes?.[file.route];
     const contentType = override?.contentType ?? file.contentType;
     const cacheControl = override?.cacheControl ?? defaultCacheControl;
     const html = isHtmlType(contentType);
@@ -521,6 +525,8 @@ export async function pullPagesDirectory(
     abs: string;
   }
   const plannedPulls: PlannedPull[] = [];
+  // Reject aliases before writing, even on hosts with case-sensitive filesystems.
+  const collisionKey = (rel: string) => rel.normalize("NFD").toLowerCase().toUpperCase();
   const byRel = new Map<string, PlannedPull[]>();
   for (const rec of sorted) {
     const data = rec.data ?? {};
@@ -528,16 +534,17 @@ export async function pullPagesDirectory(
     const { rel, abs } = routeToLocalPath(dir, route);
     const entry: PlannedPull = { rec, route, rel, abs };
     plannedPulls.push(entry);
-    const list = byRel.get(rel) ?? [];
+    const key = collisionKey(rel);
+    const list = byRel.get(key) ?? [];
     list.push(entry);
-    byRel.set(rel, list);
+    byRel.set(key, list);
   }
 
   const collisions: Array<{ file: string; pages: Array<{ id: string; route: string }> }> = [];
-  for (const [rel, list] of byRel) {
+  for (const list of byRel.values()) {
     if (list.length > 1) {
       collisions.push({
-        file: rel,
+        file: list[0]!.rel,
         pages: list.map((item) => ({ id: item.rec.id, route: item.route })),
       });
     }
@@ -547,7 +554,7 @@ export async function pullPagesDirectory(
     const parts = entry.rel.split("/");
     for (let i = 1; i < parts.length; i++) {
       const ancestor = parts.slice(0, i).join("/");
-      const ancestorHits = byRel.get(ancestor);
+      const ancestorHits = byRel.get(collisionKey(ancestor));
       if (ancestorHits) {
         collisions.push({
           file: ancestor,

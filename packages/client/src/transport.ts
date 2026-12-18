@@ -80,8 +80,8 @@ const REFRESH_TIMEOUT_MS = 30_000;
 interface ActiveRealtimeSub {
   frame: LiveQuerySubscribeFrame;
   onFrame: (frame: LiveQueryServerFrame) => void;
-  lastSeq: number;
-  hasReceivedData: boolean;
+  /** Undefined until ready, null for an events-only registration on a server without a watermark. */
+  replayAfter: number | undefined | null;
   awaitingRegistration: boolean;
 }
 
@@ -111,8 +111,7 @@ class SharedRealtimeSocket {
     const sub: ActiveRealtimeSub = {
       frame,
       onFrame,
-      lastSeq: frame.afterSeq ?? 0,
-      hasReceivedData: false,
+      replayAfter: frame.afterSeq,
       awaitingRegistration: false,
     };
     this.subs.set(frame.subId, sub);
@@ -145,12 +144,20 @@ class SharedRealtimeSocket {
 
   private resume(ws: WebSocket, replacing = false): void {
     this.authReady = true;
-    for (const sub of this.subs.values()) {
+    for (const sub of [...this.subs.values()]) {
+      if (sub.replayAfter === null) {
+        sub.onFrame({
+          op: "overflow", subId: sub.frame.subId, seq: 0, skipped: 0,
+          reason: "cursor_unavailable", code: "SUBSCRIPTION_OVERFLOW", resyncRequired: true,
+          message: "The server omitted the registration sequence. Re-subscribe with includeInitial: true to resync.",
+        });
+        if (this.subs.get(sub.frame.subId) !== sub) continue;
+      }
       // A live event from the old registration can race the replacement. Its change
       // will be replayed after "subscribed", so don't advance the cursor twice.
-      sub.awaitingRegistration = replacing && sub.hasReceivedData;
-      const outbound = sub.hasReceivedData
-        ? { ...sub.frame, includeInitial: false, afterSeq: sub.lastSeq }
+      sub.awaitingRegistration = replacing && sub.replayAfter != null;
+      const outbound = sub.replayAfter != null
+        ? { ...sub.frame, includeInitial: false, afterSeq: sub.replayAfter }
         : sub.frame;
       this.sendFrame(ws, outbound);
     }
@@ -320,11 +327,17 @@ class SharedRealtimeSocket {
         }
       }
       if (target) {
-        if (parsed.op === "subscribed") target.awaitingRegistration = false;
+        if (parsed.op === "subscribed") {
+          target.awaitingRegistration = false;
+          // Only a fresh events-only listener is caught up at registration. Snapshots
+          // and replays must consume their pending data before advancing to this seq.
+          if (!target.frame.includeInitial && target.replayAfter == null) {
+            target.replayAfter = parsed.seq ?? null;
+          }
+        }
         if (target.awaitingRegistration && parsed.op !== "error") return;
         if (parsed.op === "snapshot" || parsed.op === "event" || parsed.op === "synced") {
-          target.hasReceivedData = true;
-          target.lastSeq = Math.max(target.lastSeq, parsed.seq);
+          target.replayAfter = Math.max(target.replayAfter ?? 0, parsed.seq);
         }
         target.onFrame(parsed);
         return;

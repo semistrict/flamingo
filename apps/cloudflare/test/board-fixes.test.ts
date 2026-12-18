@@ -379,7 +379,9 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     const reader = createWsReader(ws);
 
     ws.send(JSON.stringify({ op: "subscribe", subId: "s1", collection: "items", includeInitial: false }));
-    expect((await reader.next()).op).toBe("subscribed");
+    const registered = await reader.next();
+    expect(registered).toMatchObject({ op: "subscribed", subId: "s1", seq: expect.any(Number) });
+    if (registered.op !== "subscribed") throw new Error("Expected registration");
 
     // Wait for the short-lived token to expire.
     await new Promise((r) => setTimeout(r, 400));
@@ -424,6 +426,15 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
       expect(resumedEvent.record.id).toBe("i2");
       expect(resumedEvent.record.data.title).toBe("after-refresh");
     }
+
+    // Replay the first change using the cursor from the events-only registration.
+    ws.send(JSON.stringify({
+      op: "subscribe", subId: "s1", collection: "items", includeInitial: false, afterSeq: registered.seq,
+    }));
+    expect(await reader.next()).toMatchObject({ op: "subscribed", subId: "s1" });
+    expect(await reader.next()).toMatchObject({ op: "event", subId: "s1", record: { id: "i1" } });
+    expect(await reader.next()).toMatchObject({ op: "event", subId: "s1", record: { id: "i2" } });
+    expect(await reader.next()).toMatchObject({ op: "synced", subId: "s1" });
 
     ws.close();
   });

@@ -130,7 +130,9 @@ it("requires audiences on registration and refuses legacy providers before JWKS 
   const provider = {
     id: "external", issuer: "https://identity.example", jwksUri: "https://identity.example/keys", claimMap: { uid: "sub" },
   };
-  for (const audience of [undefined, "", " ", [], ["client", ""]]) {
+  // @ts-expect-error Exercise a registration request from an older client without an audience.
+  expect(await rejection(orgStub.addOidcProvider(provider))).toMatchObject({ code: "INVALID_QUERY" });
+  for (const audience of ["", " ", [], ["client", " "]]) {
     expect(await rejection(orgStub.addOidcProvider({ ...provider, audience }))).toMatchObject({ code: "INVALID_QUERY" });
   }
   expect(await orgStub.getOidcProviders()).toEqual([]);
@@ -144,8 +146,8 @@ it("requires audiences on registration and refuses legacy providers before JWKS 
       code: "UNAUTHENTICATED", message: expect.stringContaining("audience"),
     });
   }
-  await orgStub.addOidcProvider({ ...provider, audience: ["client"] });
-  expect(await orgStub.getOidcProviders()).toHaveLength(1);
+  await orgStub.addOidcProvider({ ...provider, audience: [" client "] });
+  expect(await orgStub.getOidcProviders()).toEqual([{ ...provider, audience: ["client"] }]);
 });
 
 it("rolls billing forward on reads, ingestion, alarms and leases, preserving storage and late usage history", async () => {

@@ -34,6 +34,9 @@ Each `DatabaseDO` hosts its own reactive LiveQuery engine over **Cloudflare WebS
 
 ### Server → Client Frames
 ```jsonc
+// Registration acknowledgement
+{ "op": "subscribed", "subId": "sub_1", "queryHash": "col:sessions/ses_1/tasks:{\"status\":{\"$eq\":\"open\"}}", "seq": 1042 }
+
 // Initial snapshot (when includeInitial: true; limit defaults to 50, max 100)
 { "op": "snapshot", "subId": "sub_1", "seq": 1042, "records": [ /* expanded & filtered */ ], "truncated": false }
 
@@ -47,6 +50,8 @@ Each `DatabaseDO` hosts its own reactive LiveQuery engine over **Cloudflare WebS
   "previous": { /* previous record, on update only; `leave` and `delete` carry the last image the listener could read in `record` */ }
 }
 ```
+
+For a new events-only subscription (`includeInitial: false` without `afterSeq`), save the registration `seq` as the first replay cursor, even when it is zero. After a disconnect or token expiry, resume from that cursor or the latest event processed. When requesting a snapshot or replay, keep the previous cursor until the snapshot, replayed events, or final `synced` frame arrive. The registration acknowledgement can precede those frames.
 
 ## Bindings' Watches
 

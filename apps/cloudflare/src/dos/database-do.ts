@@ -17,6 +17,10 @@ import {
   MAX_QUERY_LIMIT,
   MAX_QUERY_SCAN_BYTES,
   MAX_QUERY_SCAN_DOCUMENTS,
+  orderedRecords,
+  queryOrder,
+  type QueryKey,
+  type QueryOrder,
   parseCollectionPath,
   parseDocumentPath,
   isGenericAgentDisplayName,
@@ -171,8 +175,6 @@ import {
   type SealedIdentityPayload,
   selectRecordFields,
   sha256Hex,
-  getFieldValue,
-  normalizeComparable,
   fromBase64Url,
   toBase64Url,
   fullTextFieldsFor,
@@ -7697,7 +7699,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       const pending: PendingSnapshot | null = page ? { seq: snapshotSeq, frames: [] } : null;
       if (pending) this.pendingSnapshots.set(subKey, pending);
       else this.pendingSnapshots.delete(subKey);
-      this.sendWsFrame(ws, { op: "subscribed", subId: subscription.subId, queryHash });
+      this.sendWsFrame(ws, { op: "subscribed", subId: subscription.subId, queryHash, seq: snapshotSeq });
 
       if (subscription.afterSeq !== undefined) {
         const meta = this.getMetaOrThrow();
@@ -8837,49 +8839,6 @@ function validLiveFilter(where?: QueryWhere): boolean {
     }
   }
   return true;
-}
-
-type OrderValue = string | number | boolean | null;
-type QueryKey = { values: OrderValue[]; path: string };
-// A null field denotes the implicit relevance score, distinct from a data field named "score".
-type QueryOrder = { field: string | null; dir: "asc" | "desc" }[];
-
-function queryOrder(req: Pick<QueryRequest, "orderBy" | "search" | "vector">): QueryOrder {
-  if (req.orderBy?.length) return req.orderBy.map(({ field, dir }) => ({ field, dir }));
-  return req.search || req.vector
-    ? [{ field: null, dir: "desc" }]
-    : [{ field: "createdAt", dir: "asc" }];
-}
-
-function orderValue(raw: unknown): OrderValue {
-  const value = normalizeComparable(raw);
-  if (value == null) return null;
-  return typeof value === "number" || typeof value === "boolean" ? value : String(value);
-}
-
-function compareKeys(a: QueryKey, b: QueryKey, order: QueryOrder): number {
-  for (let i = 0; i < order.length; i++) {
-    const left = a.values[i] ?? null;
-    const right = b.values[i] ?? null;
-    if (left === right) continue;
-    // A total order even for mixed field types, with missing/null first in ascending order.
-    const less = left === null || (right !== null &&
-      (typeof left === typeof right ? left < right : typeof left < typeof right));
-    const cmp = less ? -1 : 1;
-    return order[i]!.dir === "desc" ? -cmp : cmp;
-  }
-  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
-}
-
-function orderedRecords(records: RecordEnvelope[], order: QueryOrder, boundary?: QueryKey | null) {
-  return records.map((record) => ({
-    record,
-    key: {
-      path: record.path,
-      values: order.map(({ field }) => orderValue(field === null ? record.score : getFieldValue(record, field))),
-    },
-  })).filter(({ key }) => !boundary || compareKeys(key, boundary, order) > 0)
-    .sort((a, b) => compareKeys(a.key, b.key, order));
 }
 
 function encodeQueryCursor(key: QueryKey, order: QueryOrder): string {

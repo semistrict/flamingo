@@ -76,6 +76,16 @@ describe("Console UX fixes — pure helpers", () => {
     expect(pageOne.hasLoadedMore).toBe(false);
   });
 
+  it.each([null, 1])("keeps the fresh inbox cursor when a burst skips the loaded pages (old cursor %s)", (cursor) => {
+    const prev = Array.from({ length: 80 }, (_, i) => makeEvent(80 - i));
+    const incoming = Array.from({ length: 40 }, (_, i) => makeEvent(130 - i));
+    expect(mergeInboxLivePage(prev, cursor, incoming, 91, true)).toEqual({
+      events: incoming,
+      nextBeforeSeq: 91,
+      hasLoadedMore: false,
+    });
+  });
+
   it("reconciles failed optimistic event mutations without clobbering newer live items", () => {
     const ev10 = makeEvent(10, { readAt: null });
     const ev11 = makeEvent(11, { readAt: null }); // arrived live while ev10 mutation was in flight

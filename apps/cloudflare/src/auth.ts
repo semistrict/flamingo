@@ -4,6 +4,7 @@ import {
   doNames,
   FlamingoError,
   isGenericAgentDisplayName,
+  OidcAudienceSchema,
   parseApiKey,
   slugifyMentionHandle,
   type ActorAgentContext,
@@ -272,14 +273,13 @@ export function requireOidcAudience(
   provider: OidcProviderConfig,
   code: "INVALID_QUERY" | "UNAUTHENTICATED",
 ): string | string[] {
-  const { audience } = provider;
-  const values = Array.isArray(audience) ? audience : [audience];
-  if (!audience || !values.length || values.some((value) => typeof value !== "string" || !value.trim())) {
+  const audience = OidcAudienceSchema.safeParse(provider.audience);
+  if (!audience.success) {
     throw new FlamingoError(code, `OIDC provider '${provider.issuer}' requires a non-empty audience.`, {
       hint: "Set the provider's audience to the client ID its tokens are issued for.",
     });
   }
-  return audience;
+  return audience.data;
 }
 
 async function verifyWithOidcProviders(

@@ -147,6 +147,18 @@ it("reports CLI/server mismatch instead of FORBIDDEN_SCOPE when the server retur
   expect(result.stderr).not.toContain("Sign in");
 });
 
+it("prints only the configured origin when a command is missing", async () => {
+  const result = await run(
+    ["records", "mutate", "--db", "db_test", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
+    async () => new Response(null, { status: 404 }),
+    undefined,
+    { FLAMINGO_URL: "https://user:secret@custom.test:8443/private?key=sensitive#fragment" },
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("https://custom.test:8443");
+  expect(result.stderr).not.toMatch(/user:|secret|private|sensitive|fragment/);
+});
+
 it("reports CLI/server mismatch instead of FORBIDDEN_SCOPE on contradictory permitted=true descriptor", async () => {
   const fetchCatalog = vi.fn<typeof fetch>(async (input) => {
     const url = String(input);

@@ -1,6 +1,8 @@
 import {
   DEFAULT_LIVE_QUERY_LIMIT,
   DEFAULT_QUERY_LIMIT,
+  getFieldValue,
+  normalizeComparable,
   validateQueryLimit,
   validateQueryWhere,
   type OrderByClause,
@@ -19,16 +21,6 @@ export function validateQueryOptions(
 }
 
 const ORDER_INSENSITIVE_OPS = new Set(["$and", "$or", "$in", "$nin", "$notIn", "$containsAny"]);
-const SYSTEM_FIELDS = new Set([
-  "id",
-  "path",
-  "collection",
-  "version",
-  "createdAt",
-  "updatedAt",
-  "ownerId",
-  "sessionId",
-]);
 
 /** Canonical JSON serialization (sorts object keys and order-insensitive operator arrays). */
 export function canonicalizeValue(value: unknown, orderInsensitive = false): string {
@@ -97,34 +89,6 @@ export function matchesQueryScope(
     return collectionNameOf(colPath) === scope.collection;
   }
   return colPath === scope.collection;
-}
-
-function getRecordField(record: RecordEnvelope, fieldPath: string): unknown {
-  if (SYSTEM_FIELDS.has(fieldPath)) {
-    return (record as unknown as Record<string, unknown>)[fieldPath];
-  }
-  const parts = fieldPath.split(".");
-  let current: unknown = record.data;
-  for (const part of parts) {
-    if (current === null || typeof current !== "object" || Array.isArray(current)) {
-      return undefined;
-    }
-    current = (current as Record<string, unknown>)[part];
-  }
-  return current;
-}
-
-function normalizeComparable(v: unknown): unknown {
-  if (v !== null && typeof v === "object" && !Array.isArray(v)) {
-    const obj = v as Record<string, unknown>;
-    if (typeof obj.$ts === "string") {
-      const ms = Date.parse(obj.$ts);
-      return Number.isFinite(ms) ? ms : obj.$ts;
-    }
-    if (typeof obj.$ref === "string") return obj.$ref;
-    if (typeof obj.$dbRef === "string") return obj.$dbRef;
-  }
-  return v;
 }
 
 function deepEquals(a: unknown, b: unknown): boolean {
@@ -231,25 +195,10 @@ export function matchesWhere(record: RecordEnvelope, where?: QueryWhere): boolea
       }
       continue;
     }
-    const actual = getRecordField(record, key);
+    const actual = getFieldValue(record, key);
     if (!matchesCondition(actual, val)) return false;
   }
   return true;
-}
-
-export function sortLiveRecords<TData extends Record<string, unknown>>(
-  records: Iterable<RecordEnvelope<TData>>,
-  orderBy?: OrderByClause[],
-): RecordEnvelope<TData>[] {
-  const clauses: OrderByClause[] =
-    orderBy && orderBy.length > 0 ? orderBy : [{ field: "createdAt", dir: "asc" }];
-  return [...records].sort((a, b) => {
-    for (const clause of clauses) {
-      const cmp = compareValues(getRecordField(a, clause.field), getRecordField(b, clause.field));
-      if (cmp !== 0) return clause.dir === "desc" ? -cmp : cmp;
-    }
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {

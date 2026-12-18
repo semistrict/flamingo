@@ -624,7 +624,7 @@ describe("flamingo CLI: pages diff push, pull, and list", () => {
       },
     });
     expect(pushed.code).toBe(0);
-    expect(JSON.parse(pushed.stdout)).toMatchObject({ uploaded: 2, pruned: 0, routes: ["/app.js", "/docs/"] });
+    expect(JSON.parse(pushed.stdout)).toMatchObject({ uploaded: 2, pruned: 0, routes: ["/app.js", "/docs/index.html"] });
     expect(mutations).toEqual([
       [
         {
@@ -643,7 +643,7 @@ describe("flamingo CLI: pages diff push, pull, and list", () => {
           op: "update",
           path: "flamingo:pages/docs_landing",
           data: {
-            route: "/docs/",
+            route: "/docs/index.html",
             contentType: "text/html; charset=utf-8",
             cacheControl: "private, no-store",
             body: "<h1>Docs v2</h1>",
@@ -653,6 +653,63 @@ describe("flamingo CLI: pages diff push, pull, and list", () => {
         },
       ],
     ]);
+  });
+
+  it("prunes the unserved slash alias and updates the nested index", async () => {
+    await mkdir(join(workDir, "docs"));
+    await writeFile(join(workDir, "docs", "index.html"), "<h1>Updated</h1>");
+    const records = [
+      makeRecord("flamingo:pages/slash", { route: "/docs/" }),
+      makeRecord("flamingo:pages/index", { route: "/docs/index.html" }),
+    ];
+    const mutations: BatchOperation[] = [];
+    const result = await flamingo(["pages", "push", workDir, "--prune", "--db", "db_1", "--org", "org_1"], {
+      backend: {
+        recordsQuery: async () => ({ ...emptyPage, records }),
+        recordsMutate: async (_auth, { operations }) => {
+          mutations.push(...operations);
+          return { results: [] };
+        },
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(mutations).toMatchObject([
+      { op: "update", path: "flamingo:pages/index", data: { route: "/docs/index.html", body: "<h1>Updated</h1>" } },
+      { op: "delete", path: "flamingo:pages/slash" },
+    ]);
+  });
+
+  it.each([false, true])("refuses a renamed page's ID before uploading (both files: %s)", async (both) => {
+    await writeFile(join(workDir, "a.js"), "a");
+    if (both) await writeFile(join(workDir, "b.js"), "b");
+    const id = await pageIdForRoute("/a.js");
+    const records = [makeRecord(`flamingo:pages/${id}`, { route: "/b.js" })];
+    const recordsMutate = vi.fn<FlamingoBackend["recordsMutate"]>();
+    const assetsUpload = vi.fn<FlamingoBackend["assetsUpload"]>();
+    const result = await flamingo(["pages", "push", workDir, "--prune", "--always-asset", "--db", "db_1", "--org", "org_1"], {
+      backend: { recordsQuery: async () => ({ ...emptyPage, records }), recordsMutate, assetsUpload },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("INVALID_QUERY");
+    expect(result.stderr).toContain(id);
+    expect(result.stderr).toContain("/b.js");
+    expect(recordsMutate).not.toHaveBeenCalled();
+    expect(assetsUpload).not.toHaveBeenCalled();
+  });
+
+  it.each(["/logo.svg", "/logo.svg/icon.svg"])("rejects a case-insensitive pull collision with %s before writing", async (route) => {
+    const records = [
+      makeRecord("flamingo:pages/first", { route: "/Logo.svg", body: "first" }),
+      makeRecord("flamingo:pages/second", { route, body: "second" }),
+    ];
+    const result = await flamingo(["pages", "pull", workDir, "--db", "db_1"], {
+      backend: { recordsQuery: async () => ({ ...emptyPage, records }) },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("INVALID_QUERY");
+    expect(result.stderr).toContain("/Logo.svg");
+    expect(result.stderr).toContain(route);
+    await expect(readFile(join(workDir, "Logo.svg"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("detects simultaneous '/' and '/index.html' collisions before writing during pull and reconciles safely on push", async () => {

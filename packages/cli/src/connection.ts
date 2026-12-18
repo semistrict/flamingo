@@ -118,12 +118,14 @@ function unavailableCommandError(
   serverUrl: string | undefined,
   reason: "not_found" | "contradictory" | "unavailable",
 ): FlamingoError {
-  const serverText = serverUrl ? ` on ${serverUrl}` : "";
+  const origin = serverUrl && URL.canParse(serverUrl) ? new URL(serverUrl).origin : undefined;
+  const server = origin === "null" ? undefined : origin;
+  const serverText = server ? ` on ${server}` : "";
   const versionText = `Flamingo CLI ${pkg.version}`;
   const details: Record<string, unknown> = {
     command: name,
     cliVersion: pkg.version,
-    ...(serverUrl ? { server: serverUrl } : {}),
+    ...(server ? { server } : {}),
     reason,
   };
   if (reason === "not_found") {

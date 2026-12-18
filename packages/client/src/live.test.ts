@@ -231,6 +231,65 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     late.close();
   });
 
+  it.each([0, 42])("recovers the first event after expiry from registration seq %i", async (seq) => {
+    const db = createClient({ ...config, getToken: () => "token" });
+    const onCreate = vi.fn();
+    const close = db.collection("items").subscribe({ includeInitial: false }, { onCreate });
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    const { subId } = JSON.parse(ws.sent[1]!);
+    ws.deliver(authenticated(null));
+    ws.deliver({ op: "subscribed", subId, queryHash: "h", seq });
+    // Another expiry before replay finishes must not jump to the replacement watermark.
+    for (let i = 0; i < 2; i++) {
+      ws.deliver({ ...expired, subId });
+      await flushMicrotasks();
+      ws.deliver(authenticated(null));
+      expect(JSON.parse(ws.sent.at(-1)!)).toMatchObject({ op: "subscribe", subId, afterSeq: seq });
+      ws.deliver({ op: "subscribed", subId, queryHash: "h", seq: seq + 1 });
+    }
+    const record = rec("items", "first", {});
+    ws.deliver({ op: "event", subId, seq: seq + 1, event: "create", record });
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(record, seq + 1);
+    close();
+  });
+
+  it("keeps pending snapshots and explicit replay cursors across an early refresh", async () => {
+    const db = createClient({ ...config, getToken: () => "token" });
+    const snapshot = db.collection("items").subscribe({ includeInitial: true }, {});
+    const replay = db.collection("items").subscribe({ includeInitial: false, afterSeq: 3 }, {});
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    ws.deliver(authenticated(null));
+    const registrations = ws.sent.slice(1).map((frame) => JSON.parse(frame));
+    for (const { subId } of registrations) ws.deliver({ op: "subscribed", subId, queryHash: "h", seq: 10 });
+    ws.deliver(expired);
+    await flushMicrotasks();
+    ws.deliver(authenticated(null));
+    expect(ws.sent.slice(-2).map((frame) => JSON.parse(frame))).toEqual(registrations);
+    snapshot();
+    replay();
+  });
+
+  it("reports a gap when an older server omitted the events-only registration cursor", async () => {
+    const db = createClient({ ...config, getToken: () => "token" });
+    const onOverflow = vi.fn();
+    const close = db.collection("items").subscribe({ includeInitial: false }, { onOverflow });
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    const { subId } = JSON.parse(ws.sent[1]!);
+    ws.deliver(authenticated(null));
+    ws.deliver({ op: "subscribed", subId, queryHash: "h" });
+    ws.deliver(expired);
+    await flushMicrotasks();
+    ws.deliver(authenticated(null));
+    expect(onOverflow).toHaveBeenCalledWith(expect.objectContaining({ reason: "cursor_unavailable", resyncRequired: true }));
+    close();
+  });
+
   it("joins a proactive refresh when delivery pauses before auth_ok", async () => {
     vi.useFakeTimers();
     const getToken = vi.fn(() => "fresh").mockReturnValueOnce("initial");
@@ -418,6 +477,25 @@ describe("LiveQuery & SharedRealtimeSocket", () => {
     live.close();
     expect(live.getSnapshot().status).toBe("closed");
     expect(ws.closed).toBe(true);
+  });
+
+  it("keeps group snapshots and live updates in cursor order across mixed types and tied ranks", async () => {
+    const live = createClient(config).collectionGroup("docs").live({ orderBy: [{ field: "rank", dir: "asc" }] });
+    const ws = MockWebSocket.instances[0]!;
+    ws.open();
+    await flushMicrotasks();
+    const { subId } = JSON.parse(ws.sent[0]!);
+    const records = [
+      rec("rooms/a/docs", "z", { rank: 9 }),
+      rec("rooms/b/docs", "a", { rank: 9 }),
+      rec("rooms/c/docs", "a", { rank: "10" }),
+    ];
+    ws.deliver({ op: "snapshot", subId, seq: 3, records });
+    const paths = () => live.getSnapshot().records.map((r) => r.path);
+    expect(paths()).toEqual(["rooms/a/docs/z", "rooms/b/docs/a", "rooms/c/docs/a"]);
+    ws.deliver({ op: "event", subId, seq: 4, event: "update", record: rec("rooms/c/docs", "a", { rank: 8 }) });
+    expect(paths()).toEqual(["rooms/c/docs/a", "rooms/a/docs/z", "rooms/b/docs/a"]);
+    live.close();
   });
 
   it("multiplexes multiple live queries onto one WebSocket and resumes gaplessly with afterSeq on reconnect", async () => {

@@ -1,11 +1,12 @@
 import {
+  getFieldValue,
+  normalizeComparable,
   validateQueryWhere,
   type LiveQueryEventType,
-  type OrderByClause,
   type QueryWhere,
   type RecordEnvelope,
 } from "@flamingo/protocol";
-import { isDbRefMarker, isRefMarker, isTimestampMarker } from "./markers.ts";
+export { getDataFieldValue, getFieldValue, isSystemQueryField, normalizeComparable, sortRecords } from "@flamingo/protocol";
 
 const ORDER_INSENSITIVE_OPS = new Set(["$and", "$or", "$in", "$nin", "$notIn", "$containsAny"]);
 
@@ -52,50 +53,6 @@ export function computeQueryHash(
       ? `cg:${collection}`
       : `col:${collection}`;
   return `${prefix}:${canonicalizeValue(where ?? {}, false)}`;
-}
-
-const SYSTEM_FIELDS = new Set(["id", "path", "collection", "version", "createdAt", "updatedAt", "ownerId", "sessionId"]);
-
-/** Query field names that address record metadata rather than `data` (and so are not in data indexes). */
-export function isSystemQueryField(fieldPath: string): boolean {
-  return SYSTEM_FIELDS.has(fieldPath);
-}
-
-export function getFieldValue(record: RecordEnvelope, fieldPath: string): unknown {
-  if (SYSTEM_FIELDS.has(fieldPath)) {
-    return (record as unknown as Record<string, unknown>)[fieldPath];
-  }
-  return getDataFieldValue(record.data, fieldPath);
-}
-
-/** The value at a dotted path through nested maps of document data (never through arrays). */
-export function getDataFieldValue(data: Record<string, unknown>, fieldPath: string): unknown {
-  let current: unknown = data;
-  for (const part of fieldPath.split(".")) {
-    if (current === null || typeof current !== "object" || Array.isArray(current)) {
-      return undefined;
-    }
-    current = (current as Record<string, unknown>)[part];
-  }
-  return current;
-}
-
-/**
- * The value equality and ordering compare: timestamps as epoch milliseconds (or their text when
- * unparseable), `$ref` / `$dbRef` markers as their target.
- */
-export function normalizeComparable(v: unknown): unknown {
-  if (isTimestampMarker(v)) {
-    const ms = Date.parse(v.$ts);
-    return Number.isFinite(ms) ? ms : v.$ts;
-  }
-  if (isRefMarker(v)) {
-    return v.$ref;
-  }
-  if (isDbRefMarker(v)) {
-    return v.$dbRef;
-  }
-  return v;
 }
 
 function deepEquals(a: unknown, b: unknown): boolean {
@@ -208,20 +165,6 @@ function matchesValidatedWhere(record: RecordEnvelope, where: QueryWhere): boole
     if (!matchesCondition(actual, val)) return false;
   }
   return true;
-}
-
-export function sortRecords(records: RecordEnvelope[], orderBy?: OrderByClause[]): RecordEnvelope[] {
-  const clauses: OrderByClause[] =
-    orderBy && orderBy.length > 0 ? orderBy : [{ field: "createdAt", dir: "asc" }];
-  return [...records].sort((a, b) => {
-    for (const clause of clauses) {
-      const cmp = compareScalars(getFieldValue(a, clause.field), getFieldValue(b, clause.field));
-      if (cmp !== 0) {
-        return clause.dir === "desc" ? -cmp : cmp;
-      }
-    }
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
 }
 
 /**

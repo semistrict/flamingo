@@ -2479,13 +2479,13 @@ export class OrgDO extends FlamingoDurableObject {
 
   async addOidcProvider(config: OidcProviderConfig): Promise<OidcProviderConfig> {
     this.getMetaOrThrow();
-    requireOidcAudience(config, "INVALID_QUERY");
+    const provider = { ...config, audience: requireOidcAudience(config, "INVALID_QUERY") };
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO _oidc_providers (id, config_json) VALUES (?, ?)",
-      config.id,
-      JSON.stringify(config),
+      provider.id,
+      JSON.stringify(provider),
     );
-    return config;
+    return provider;
   }
 
   async getOidcProviders(): Promise<OidcProviderConfig[]> {

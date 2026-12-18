@@ -336,11 +336,14 @@ export interface AuthContext {
   roleSimulation?: AuthRoleSimulation | null;
 }
 
+const audienceId = z.string().trim().min(1);
+export const OidcAudienceSchema = z.union([audienceId, z.array(audienceId).min(1)]);
+
 export const OidcProviderConfigSchema = z.object({
   id: z.string().min(1),
   issuer: z.string().url(),
   jwksUri: z.string().url(),
-  audience: z.string().min(1).regex(/\S/),
+  audience: OidcAudienceSchema,
   claimMap: z
     .object({
       uid: z.string().default("sub"),
@@ -723,7 +726,7 @@ export const LIVE_QUERY_EVENT_TYPES = ["create", "update", "delete", "enter", "l
 export const LiveQueryEventTypeSchema = z.enum(LIVE_QUERY_EVENT_TYPES);
 export type LiveQueryEventType = z.infer<typeof LiveQueryEventTypeSchema>;
 
-export type LiveQueryOverflowReason = "rate_limit" | "backlog_expired";
+export type LiveQueryOverflowReason = "rate_limit" | "backlog_expired" | "cursor_unavailable";
 
 export interface RecordsWatchRequest {
   collection: string;
@@ -829,7 +832,8 @@ export type LiveQueryClientFrame = z.infer<typeof LiveQueryClientFrameSchema>;
 
 export type LiveQueryServerFrame =
   | { op: "auth_ok"; principalId: string | null; expiresAt: number | null }
-  | { op: "subscribed"; subId: string; queryHash: string }
+  /** Registration watermark. Older servers may omit it. Replay is complete only at `synced`. */
+  | { op: "subscribed"; subId: string; queryHash: string; seq?: number }
   | { op: "synced"; subId: string; seq: number }
   | { op: "unsubscribed"; subId: string }
   | { op: "presence"; viewers: PresenceViewer[]; selfId: string }

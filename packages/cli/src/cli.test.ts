@@ -604,7 +604,12 @@ describe("flamingo CLI: pages push", () => {
       const res = await flamingo(["pages", "push", dir, "--spa", "--prune", "--db", "db_1"], {
         recordsQuery: async () => ({
           ...emptyPage,
-          records: [indexId, "pg_stale"].map((id) => ({ id }) as QueryResponse["records"][number]),
+          records: [indexId, "pg_stale"].map((id) => ({
+            id, path: `flamingo:pages/${id}`, collection: "flamingo:pages", version: 1,
+            ownerId: null, sessionId: null, createdBy: null, updatedBy: null,
+            createdAt: "2026-12-06T00:00:00.000Z", updatedAt: "2026-12-06T00:00:00.000Z",
+            data: { route: id === indexId ? "/index.html" : "/pg_stale" },
+          })),
         }),
         assetsUpload,
         recordsMutate: async (_auth, { operations }) => {

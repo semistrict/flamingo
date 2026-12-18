@@ -31,6 +31,7 @@ import {
   processIdentityFieldsForWrite,
   readAssetTextSlice,
   sha256Hex,
+  sortRecords,
   timingSafeEqualStrings,
   verifySealedIdentity,
 } from "./index.ts";
@@ -71,6 +72,17 @@ describe("@flamingo/core", () => {
       clear: null, nested: { refs: [null, ...keep, [{ clear: null, keep }]] },
     });
     expect(data.nested.refs[0]).toBe(clear);
+  });
+
+  it("sorts mixed fields by type and breaks descending ties by ascending full path", () => {
+    const records = [
+      makeRecord({ id: "a", path: "rooms/b/docs/a", data: { rank: 9 } }),
+      makeRecord({ id: "z", path: "rooms/a/docs/z", data: { rank: 9 } }),
+      makeRecord({ id: "c", path: "rooms/c/docs/c", data: { rank: "10" } }),
+      makeRecord({ id: "d", path: "rooms/d/docs/d", data: { rank: false } }),
+      makeRecord({ id: "e", path: "rooms/e/docs/e", data: {} }),
+    ];
+    expect(sortRecords(records, [{ field: "rank", dir: "desc" }]).map((r) => r.id)).toEqual(["c", "z", "a", "d", "e"]);
   });
 
   it("rejects invalid filters before scanning any records or short-circuiting a match", () => {

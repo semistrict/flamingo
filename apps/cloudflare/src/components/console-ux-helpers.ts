@@ -23,23 +23,14 @@ export function mergeInboxLivePage(
   incomingNextBeforeSeq: number | null,
   hasLoadedMore: boolean,
 ): InboxListState {
-  if (!hasLoadedMore || incomingNextBeforeSeq === null || incomingEvents.length === 0) {
-    return {
-      events: incomingEvents,
-      nextBeforeSeq: incomingNextBeforeSeq,
-      hasLoadedMore: false,
-    };
-  }
+  const fresh = { events: incomingEvents, nextBeforeSeq: incomingNextBeforeSeq, hasLoadedMore: false };
+  if (!hasLoadedMore || incomingNextBeforeSeq === null || incomingEvents.length === 0) return fresh;
   const minIncomingSeq = incomingEvents.at(-1)!.seq;
   const incomingIds = new Set(incomingEvents.map((e) => e.id));
+  // A burst can fill the entire first page. Its cursor is the only way to reach the gap.
+  if (!prevEvents.some((e) => incomingIds.has(e.id))) return fresh;
   const preservedTail = prevEvents.filter((e) => e.seq < minIncomingSeq && !incomingIds.has(e.id));
-  if (preservedTail.length === 0) {
-    return {
-      events: incomingEvents,
-      nextBeforeSeq: incomingNextBeforeSeq,
-      hasLoadedMore: false,
-    };
-  }
+  if (!preservedTail.length) return fresh;
   return {
     events: [...incomingEvents, ...preservedTail],
     nextBeforeSeq: prevNextBeforeSeq,
