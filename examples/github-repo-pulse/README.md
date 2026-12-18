@@ -29,8 +29,7 @@ export default async function (env) {
 
 ## Project Files
 
-- **`flamingo.jsonc`**: Built-in starter metadata (`slug: "github-repo-pulse"`), rules, hosted site config, API directory (`apis/`), `GITHUB` binding, and Day-1 seed data.
-- **`apis/github.json`**: Declares the read-only `github` connection (`GET https://api.github.com/repos/*/*`).
+- **`flamingo.jsonc`**: Built-in starter metadata (`slug: "github-repo-pulse"`), rules, hosted site config, inline `apis.github` connection (`GET https://api.github.com/repos/*/*`, linked to `gatekeeperBinding: "GITHUB"`), `GITHUB` binding, and Day-1 seed data.
 - **`bindings/GITHUB.ts`**: Gatekeeper binding exposing `listApprovedRepos()` and `openRepo("owner/repo")` (`RepoHandle` with `info()`, `pullRequests(state?)`, `issues(state?)`, and `releases(limit?)`) backed by `this.env.APIS.open("github")`.
 - **`flamingo.rules`**: Organization members can read snapshots and invoke `flamingo:bindings/GITHUB`; direct `flamingo:apis/github` invoke and record writes are restricted to database owners and org admins.
 - **`seed.jsonc`**: Realistic Day-1 sample PRs, issues, and releases.

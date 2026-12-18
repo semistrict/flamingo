@@ -829,4 +829,72 @@ describe("flamingo project format (flamingo.jsonc): init, sync, diff, pull", () 
       expect(res.valid).toBe(true);
     }
   });
+
+  it("syncs, diffs idempotently, and pulls API gatekeeperBinding and resourceTypes", async () => {
+    const mock = makeMockBackend();
+    const projectDir = join(tmpDir, "gk-app");
+    const pullDir = join(tmpDir, "gk-pulled");
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(
+      join(projectDir, "flamingo.jsonc"),
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          name: "gk-app",
+          apis: {
+            github: {
+              name: "GitHub",
+              hosts: ["api.github.com"],
+              paths: ["/repos/*/*"],
+              methods: ["GET"],
+              auth: { type: "connection", name: "github" },
+              gatekeeperBinding: "GITHUB",
+              resourceTypes: [
+                { kind: "repo", label: "Repository", pluralLabel: "Repositories" },
+              ],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+
+    const sync1 = await run(["sync", projectDir, "--db", "db_live"], {
+      transport: mock.transport,
+      fetch: mock.mockFetch,
+    });
+    expect(sync1.code).toBe(0);
+    expect(JSON.parse(sync1.stdout).apis.installed).toEqual(["github"]);
+
+    const stored = mock.dbs.get("db_live")!.apis.get("github") as Record<string, unknown>;
+    expect(stored.gatekeeperBinding).toBe("GITHUB");
+    expect(stored.resourceTypes).toEqual([{ kind: "repo", label: "Repository", pluralLabel: "Repositories" }]);
+
+    // Second diff should report zero changes
+    const diff = await run(["diff", projectDir, "--db", "db_live"], {
+      transport: mock.transport,
+      fetch: mock.mockFetch,
+    });
+    expect(diff.code).toBe(0);
+    expect(JSON.parse(diff.stdout).hasChanges).toBe(false);
+
+    // Pull should preserve gatekeeperBinding and resourceTypes on disk
+    const pull = await run(["pull", pullDir, "--db", "db_live"], {
+      transport: mock.transport,
+      fetch: mock.mockFetch,
+    });
+    expect(pull.code).toBe(0);
+    const pulledApiRaw = await readFile(join(pullDir, "apis", "github.jsonc"), "utf8");
+    expect(pulledApiRaw).toContain('"gatekeeperBinding": "GITHUB"');
+    expect(pulledApiRaw).toContain('"kind": "repo"');
+
+    // Re-diffing the pulled project should also report zero changes
+    const pulledDiff = await run(["diff", pullDir, "--db", "db_live", "--only", "apis"], {
+      transport: mock.transport,
+      fetch: mock.mockFetch,
+    });
+    expect(pulledDiff.code).toBe(0);
+    expect(JSON.parse(pulledDiff.stdout).hasChanges).toBe(false);
+  });
 });

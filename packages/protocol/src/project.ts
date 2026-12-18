@@ -4,6 +4,7 @@ import { expandPresetBundles } from "./provider-catalog.ts";
 import {
   ConnectionAuthSchema,
   ConnectionNameSchema,
+  CustomResourceTypeSchema,
   OAuthPresetSchema,
   PAGE_API_METHODS,
   ProviderPresetSchema,
@@ -236,6 +237,8 @@ const explicitApiSpec = z
     paths: z.array(z.string().startsWith("/").max(512)).min(1).max(64).default(["/"]),
     methods: z.array(z.enum(PAGE_API_METHODS)).min(1).default([...PAGE_API_METHODS]),
     auth: ProjectApiAuthSchema,
+    gatekeeperBinding: BindingNameSchema.optional(),
+    resourceTypes: z.array(CustomResourceTypeSchema).max(16).optional(),
   })
   .strict();
 
@@ -250,6 +253,8 @@ const bundledApiSpec = z.object({
     name: ConnectionNameSchema,
     kind: z.enum(["header", "query", "bearer", "basic", "headers", "oauth2", "aws_oidc"]).optional(),
   }).strict().optional(),
+  gatekeeperBinding: explicitApiSpec.shape.gatekeeperBinding,
+  resourceTypes: explicitApiSpec.shape.resourceTypes,
 }).strict().transform(({ preset, bundles, auth, ...metadata }, ctx): z.input<typeof explicitApiSpec> => {
   try {
     return { ...metadata, ...expandPresetBundles(preset, bundles, { connectionName: auth?.name, kind: auth?.kind }) };

@@ -1,5 +1,6 @@
 import type {
   BindingDefinition,
+  CustomResourceType,
   DatabaseProjectManifest,
   DatabaseTemplateInfo,
   ProjectApiSpec,
@@ -150,6 +151,8 @@ export interface LiveApiRecord {
   paths?: string[];
   methods?: string[];
   auth: Record<string, unknown>;
+  gatekeeperBinding?: string;
+  resourceTypes?: CustomResourceType[];
 }
 
 /** Whether a `--only` section filter permits `section` to run. */

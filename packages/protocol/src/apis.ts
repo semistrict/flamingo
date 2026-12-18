@@ -7,6 +7,7 @@ import {
   type ProviderOAuth,
   type ProviderResourceOption,
 } from "./provider-catalog.ts";
+import { BindingNameSchema } from "./code.ts";
 import { SecretValueSchema } from "./secrets.ts";
 
 /**
@@ -865,11 +866,7 @@ export const PageApiSchema = z
     methods: z.array(z.enum(PAGE_API_METHODS)).min(1).default([...PAGE_API_METHODS]),
     auth: PageApiAuthSchema,
     /** Optional stored binding (`flamingo:bindings`) implementing `listResources(kind)` for custom resource discovery. */
-    gatekeeperBinding: z
-      .string()
-      .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
-      .refine((name) => name !== "DB" && name !== "CALLER", "'DB' and 'CALLER' are reserved env names.")
-      .optional(),
+    gatekeeperBinding: BindingNameSchema.optional(),
     /** Optional custom selectable resource kinds advertised by this API / Gatekeeper binding. */
     resourceTypes: z.array(CustomResourceTypeSchema).max(16).optional(),
   })

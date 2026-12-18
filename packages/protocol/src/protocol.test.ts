@@ -914,3 +914,91 @@ describe("API path permissions", () => {
     },
   );
 });
+
+describe("DatabaseProjectManifestSchema APIs gatekeeperBinding & resourceTypes", () => {
+  it("accepts gatekeeperBinding and resourceTypes on inline explicit and bundled apis", () => {
+    const parsed = DatabaseProjectManifestSchema.parse({
+      schemaVersion: 1,
+      name: "ops-app",
+      apis: {
+        github: {
+          name: "GitHub",
+          hosts: ["api.github.com"],
+          paths: ["/repos/*/*"],
+          methods: ["GET"],
+          auth: { type: "connection", name: "github" },
+          gatekeeperBinding: "GITHUB",
+          resourceTypes: [
+            {
+              kind: "repo",
+              label: "Repository",
+              pluralLabel: "Repositories",
+              description: "Approved GitHub repository",
+              idPattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+            },
+          ],
+        },
+        cloudflare: {
+          name: "Cloudflare",
+          preset: "cloudflare",
+          bundles: ["accounts-zones-read"],
+          auth: { type: "connection", name: "cloudflare", kind: "header" },
+          gatekeeperBinding: "CLOUDFLARE",
+          resourceTypes: [{ kind: "zone", label: "Zone" }],
+        },
+      },
+    });
+
+    expect(typeof parsed.apis).toBe("object");
+    if (typeof parsed.apis === "object" && parsed.apis !== null) {
+      expect(parsed.apis.github?.gatekeeperBinding).toBe("GITHUB");
+      expect(parsed.apis.github?.resourceTypes).toEqual([
+        {
+          kind: "repo",
+          label: "Repository",
+          pluralLabel: "Repositories",
+          description: "Approved GitHub repository",
+          idPattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+        },
+      ]);
+      expect(parsed.apis.cloudflare?.gatekeeperBinding).toBe("CLOUDFLARE");
+      expect(parsed.apis.cloudflare?.resourceTypes).toEqual([{ kind: "zone", label: "Zone" }]);
+    }
+  });
+
+  it.each(["DB", "CALLER", "APIS", "github", "1BAD", "BAD-NAME", ""])(
+    "rejects invalid gatekeeperBinding '%s' on explicit, bundled, and PageApi schemas",
+    (badName) => {
+      const explicitRes = DatabaseProjectManifestSchema.safeParse({
+        schemaVersion: 1,
+        apis: {
+          github: {
+            hosts: ["api.github.com"],
+            auth: { type: "connection", name: "github" },
+            gatekeeperBinding: badName,
+          },
+        },
+      });
+      expect(explicitRes.success).toBe(false);
+
+      const bundledRes = DatabaseProjectManifestSchema.safeParse({
+        schemaVersion: 1,
+        apis: {
+          cloudflare: {
+            preset: "cloudflare",
+            bundles: ["accounts-zones-read"],
+            gatekeeperBinding: badName,
+          },
+        },
+      });
+      expect(bundledRes.success).toBe(false);
+
+      const pageApiRes = PageApiSchema.safeParse({
+        hosts: ["api.github.com"],
+        auth: { type: "connection", name: "github" },
+        gatekeeperBinding: badName,
+      });
+      expect(pageApiRes.success).toBe(false);
+    },
+  );
+});

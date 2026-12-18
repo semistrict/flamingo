@@ -6,6 +6,7 @@ import {
   RESERVED_PAGES_COLLECTION,
   type AuthContext,
   type CompositeIndexSpec,
+  type CustomResourceType,
   type ExpandedAsset,
   type FullTextFieldsSpec,
   type QueryResponse,
@@ -30,6 +31,8 @@ export interface LiveApiRecord {
   paths?: string[];
   methods?: string[];
   auth: Record<string, unknown>;
+  gatekeeperBinding?: string;
+  resourceTypes?: CustomResourceType[];
 }
 
 export function utf8(text: string): Uint8Array<ArrayBuffer> {

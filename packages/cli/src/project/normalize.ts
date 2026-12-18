@@ -7,6 +7,7 @@ import {
   PageApiSchema,
   type BindingDefinition,
   type CompositeIndexSpec,
+  type CustomResourceType,
   type FullTextFieldsSpec,
   type InstalledBinding,
   type PageApi,
@@ -167,6 +168,8 @@ export function resolveApiForInstall(
     paths: spec.paths,
     methods: spec.methods,
     auth: resolvedAuth,
+    ...(spec.gatekeeperBinding !== undefined ? { gatekeeperBinding: spec.gatekeeperBinding } : {}),
+    ...(spec.resourceTypes !== undefined ? { resourceTypes: spec.resourceTypes } : {}),
   };
   const api = PageApiSchema.parse(candidate);
   return {
@@ -184,6 +187,8 @@ export function normalizeApiForComparison(api: {
   paths?: string[];
   methods?: string[];
   auth: Record<string, unknown>;
+  gatekeeperBinding?: string;
+  resourceTypes?: CustomResourceType[];
 }): unknown {
   const stripSecretMeta = (v: unknown): unknown => {
     if (isSecretRef(v)) return { $secret: true };
@@ -199,6 +204,8 @@ export function normalizeApiForComparison(api: {
     paths: api.paths ?? ["/"],
     methods: api.methods ?? ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
     auth: stripSecretMeta(api.auth),
+    gatekeeperBinding: api.gatekeeperBinding ?? null,
+    resourceTypes: api.resourceTypes ?? null,
   };
 }
 

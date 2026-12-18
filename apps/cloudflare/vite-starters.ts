@@ -128,6 +128,8 @@ function resolveStarterApi(spec: ProjectApiSpec): PageApi {
     paths: spec.paths,
     methods: spec.methods,
     auth: spec.auth,
+    ...(spec.gatekeeperBinding !== undefined ? { gatekeeperBinding: spec.gatekeeperBinding } : {}),
+    ...(spec.resourceTypes !== undefined ? { resourceTypes: spec.resourceTypes } : {}),
   });
 }
 
