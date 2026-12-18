@@ -117,6 +117,7 @@ export class FlSwitchElement extends HTMLElement {
   #internals: ElementInternals | null = null;
   #btn: HTMLButtonElement;
   #checked = false;
+  #defaultChecked?: boolean;
 
   constructor() {
     super();
@@ -156,7 +157,7 @@ export class FlSwitchElement extends HTMLElement {
   }
 
   connectedCallback(): void {
-    this.#checked = this.hasAttribute("checked");
+    this.#defaultChecked ??= this.hasAttribute("checked");
     this.#sync();
   }
 
@@ -166,7 +167,7 @@ export class FlSwitchElement extends HTMLElement {
   }
 
   formResetCallback(): void {
-    this.checked = this.hasAttribute("checked");
+    this.checked = this.#defaultChecked ?? false;
   }
 
   formDisabledCallback(disabled: boolean): void {
@@ -238,7 +239,9 @@ export class FlCheckboxElement extends HTMLElement {
   #internals: ElementInternals | null = null;
   #btn: HTMLButtonElement;
   #checked = false;
+  #defaultChecked?: boolean;
   #indeterminate = false;
+  #defaultIndeterminate?: boolean;
 
   constructor() {
     super();
@@ -277,8 +280,8 @@ export class FlCheckboxElement extends HTMLElement {
   }
 
   connectedCallback(): void {
-    this.#checked = this.hasAttribute("checked");
-    this.#indeterminate = this.hasAttribute("indeterminate");
+    this.#defaultChecked ??= this.hasAttribute("checked");
+    this.#defaultIndeterminate ??= this.hasAttribute("indeterminate");
     this.#sync();
   }
 
@@ -289,8 +292,8 @@ export class FlCheckboxElement extends HTMLElement {
   }
 
   formResetCallback(): void {
-    this.#indeterminate = false;
-    this.checked = this.hasAttribute("checked");
+    this.indeterminate = this.#defaultIndeterminate ?? false;
+    this.checked = this.#defaultChecked ?? false;
   }
 
   formDisabledCallback(disabled: boolean): void {

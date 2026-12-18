@@ -61,6 +61,7 @@ describe("@flamingo/mcp", () => {
       "browser_tabs",
       "browser_set_role",
       "browser_close",
+      "connections_catalog",
       "apis_manage",
       "connections_connect",
       "apis_fetch",

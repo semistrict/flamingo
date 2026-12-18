@@ -3,7 +3,7 @@ import CLIENT_JS from "../../dist-browser/client.js?raw";
 import PAGE_BRIDGE_JS from "../../dist-browser/page-bridge.js?raw";
 import EXTENSION_SDK_JS from "../../dist-browser/extension-sdk.js?raw";
 import UI_JS from "../../dist-browser/ui.js?raw";
-import UI_CSS from "../../dist-browser/ui.css?raw";
+import UI_CSS from "../../dist-browser/ui.css.txt?raw";
 import { SANDBOX_RESOURCE_HEADERS } from "./security.ts";
 
 /** FNV-1a: a content version for cache busting and ETags (not security-relevant). */

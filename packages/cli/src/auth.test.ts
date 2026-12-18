@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nativeTokenResolver, resolveCredential } from "./auth.ts";
 import { CredentialStore } from "./auth/credential-store.ts";
@@ -62,6 +63,29 @@ describe("rotating stored OAuth credentials", () => {
     expect([await first.token(), result, await late.token()]).toEqual(["fresh", "fresh", "fresh"]);
     expect(exchange).toHaveBeenCalledTimes(1);
     expect((await target().store.get(mcpUrl)).tokens?.refresh_token).toBe("rotated");
+    expect(await readdir(dir)).toEqual(["credentials.json"]);
+  });
+
+  it.each(["logout", "login"])("preserves a concurrent %s during an in-flight refresh", async (action) => {
+    const { exchange } = mockIssuer();
+    const late = nativeTokenResolver(target());
+    expect(await late()).toBe("expired");
+    const peer = target().store;
+    const replacement = { tokens: { access_token: "new-session", token_type: "Bearer", issuer } };
+    let change: Promise<void> | undefined;
+    exchange.mockImplementationOnce(async () => {
+      // Start the other command after the stale credentials have been read, before rotation commits.
+      change = action === "logout" ? peer.remove(mcpUrl) : peer.update(mcpUrl, () => replacement);
+      await Promise.race([change, delay(100)]);
+      return Response.json({ access_token: "fresh", token_type: "Bearer", refresh_token: "rotated" });
+    });
+
+    await expect(nativeTokenResolver(target())({ refresh: true })).resolves.toBe("fresh");
+    await change;
+    if (action === "logout") await expect(late({ refresh: true })).rejects.toThrow("Not signed in");
+    else await expect(late({ refresh: true })).resolves.toBe("new-session");
+    expect(exchange).toHaveBeenCalledTimes(1);
+    expect(await peer.get(mcpUrl)).toEqual(action === "logout" ? {} : replacement);
     expect(await readdir(dir)).toEqual(["credentials.json"]);
   });
 

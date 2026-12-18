@@ -1660,6 +1660,7 @@ match /channels/{channelId}/threads/{threadId} {
           { id: "example", name: "Example", hosts: ["api.example.com"], auth: "headers", tokens: null, connected: null, connectUrl: null },
           {
             id: "github",
+            provider: "github",
             name: null,
             hosts: ["api.github.com"],
             auth: "oauth2",
@@ -4150,6 +4151,8 @@ match /approvals/{approvalId} {
           body: "How to eliminate concurrent token refresh collisions in distributed workers.",
           category: "auth",
           visibility: "public",
+          // A legacy value fails the new schema but must not prevent indexing embedding.
+          draftEmbedding: [1],
           embedding: [1, 0, 0, 0],
         },
         { id: "a_oauth" },
@@ -4188,7 +4191,13 @@ match /approvals/{approvalId} {
   allow write: if request.auth.token.flamingo.org_member == true;
 }`,
           fullTextFields: [{ match: "articles/{id}", fields: ["title", "body"] }],
-          vectorFields: [{ match: "articles/{id}", fields: { embedding: { dimensions: 4, metric: "cosine" } } }],
+          vectorFields: [{
+            match: "articles/{id}",
+            fields: {
+              draftEmbedding: { dimensions: 4, metric: "cosine" },
+              embedding: { dimensions: 4, metric: "cosine" },
+            },
+          }],
         });
 
       // Rules are not filters: a search that also matches a_secret (its body mentions "token refresh") is rejected for the end-user

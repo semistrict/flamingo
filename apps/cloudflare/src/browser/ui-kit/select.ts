@@ -215,6 +215,7 @@ export class FlSelectElement extends HTMLElement {
   #slot: HTMLSlotElement;
   #listboxId = nextUid("listbox");
   #value = "";
+  #defaultValue?: string;
   #hasExplicitValue = false;
   #highlightedIndex = -1;
   #typeahead = "";
@@ -272,10 +273,6 @@ export class FlSelectElement extends HTMLElement {
   }
 
   connectedCallback(): void {
-    if (this.hasAttribute("value")) {
-      this.#value = this.getAttribute("value") ?? "";
-      this.#hasExplicitValue = true;
-    }
     this.#observer.observe(this, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["value", "disabled"] });
     this.#syncAria();
     this.#syncDisabled();
@@ -304,7 +301,9 @@ export class FlSelectElement extends HTMLElement {
   }
 
   formResetCallback(): void {
-    this.value = this.getAttribute("value") ?? "";
+    this.#hasExplicitValue = false;
+    this.#value = this.#defaultValue ?? "";
+    this.#syncOptions();
   }
 
   formDisabledCallback(disabled: boolean): void {
@@ -441,10 +440,11 @@ export class FlSelectElement extends HTMLElement {
   }
 
   #syncOptions(): void {
-    const opts = this.options;
-    if (!this.#hasExplicitValue && !this.hasAttribute("placeholder") && opts.length > 0 && !this.#value) {
-      const firstEnabled = opts.find((o) => !o.disabled);
-      if (firstEnabled) this.#value = firstEnabled.value;
+    // Children may be parsed after connection. Capture the first enabled option once it exists.
+    if (this.isConnected && this.#defaultValue === undefined) {
+      this.#defaultValue = this.getAttribute("value") ??
+        (this.hasAttribute("placeholder") ? "" : this.options.find((option) => !option.disabled)?.value);
+      if (!this.#hasExplicitValue) this.#value = this.#defaultValue ?? "";
     }
     this.#syncSelectionUi();
     if (this.open) {

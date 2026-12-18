@@ -99,6 +99,28 @@ function findFlSelectHost(el: Element): HTMLElement | null {
   return el.closest<HTMLElement>("fl-select");
 }
 
+function comboboxOptions(target: Element): Element[] {
+  const root = target.getRootNode();
+  const ids = ["aria-controls", "aria-owns"].flatMap((attr) => target.getAttribute(attr)?.match(/\S+/g) ?? []);
+  const listbox = '[role="listbox"]';
+  const options = '[role="option"], fl-option';
+  if (ids.length) {
+    const scope = root instanceof ShadowRoot || root instanceof Document ? root : null;
+    return ids.flatMap((id) => {
+      const box = scope?.getElementById(id) ?? target.shadowRoot?.getElementById(id);
+      return box?.matches(listbox) ? Array.from(box.querySelectorAll(options)) : [];
+    });
+  }
+
+  // Without an explicit relationship, only infer ownership within a single control.
+  const local = target.shadowRoot ?? target;
+  let boxes = local.querySelectorAll(listbox);
+  if (!boxes.length && root instanceof ShadowRoot && root.querySelectorAll('[role="combobox"]').length === 1) {
+    boxes = root.querySelectorAll(listbox);
+  }
+  return boxes.length === 1 ? Array.from(boxes[0]!.querySelectorAll(options)) : [];
+}
+
 function collapseOptionText(el: Element): string {
   return (el.textContent ?? "").replace(/\s+/g, " ").trim();
 }
@@ -422,26 +444,10 @@ function createRuntime(): FlamingoPreviewRuntime {
             message: `Dropdown '${ref}' requires at least one value to select.`,
           };
         }
-        const findComboboxOptions = (): Element[] => {
-          const rootNode = target.getRootNode();
-          const lookup = rootNode instanceof ShadowRoot || rootNode instanceof Document ? rootNode : document;
-          const controlledId = target.getAttribute("aria-controls") ?? target.getAttribute("aria-owns");
-          if (controlledId) {
-            for (const id of controlledId.trim().split(/\s+/)) {
-              const box = lookup.getElementById(id) ?? document.getElementById(id);
-              if (box) {
-                const opts = Array.from(box.querySelectorAll('[role="option"], fl-option'));
-                if (opts.length > 0) return opts;
-              }
-            }
-          }
-          return Array.from(lookup.querySelectorAll('[role="listbox"] [role="option"]'));
-        };
-
-        let comboOpts = findComboboxOptions();
+        let comboOpts = comboboxOptions(target);
         if (comboOpts.length === 0 && target instanceof HTMLElement && target.getAttribute("aria-expanded") !== "true") {
           target.click();
-          comboOpts = findComboboxOptions();
+          comboOpts = comboboxOptions(target);
         }
         const matched = comboOpts.find((opt) => {
           if (isDisabledElement(opt)) return false;

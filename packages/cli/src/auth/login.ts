@@ -86,7 +86,11 @@ export interface LoginOptions {
  * the MCP endpoint's protected resource metadata, register the CLI as a client if needed, have
  * the user approve in their browser, and store the tokens.
  */
-export async function login({ mcpUrl, store, showAuthorizationUrl, connections }: LoginOptions): Promise<void> {
+export async function login(options: LoginOptions): Promise<void> {
+  return options.store.withLock((store) => loginLocked({ ...options, store }));
+}
+
+async function loginLocked({ mcpUrl, store, showAuthorizationUrl, connections }: LoginOptions): Promise<void> {
   const stored = await store.get(mcpUrl);
   const registered = registeredRedirectUrl(stored.client);
   const callback = await startLoopbackCallback(registered ? Number(new URL(registered).port) : undefined);

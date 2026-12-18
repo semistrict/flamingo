@@ -5,9 +5,9 @@ import { doNames, expandPresetBundles, findProviderById, type AuthContext } from
 import { APP_ORIGIN, fakeBouncer } from "./fake-bouncer.ts";
 import { env } from "./env.ts";
 
-async function signIn(sub: string) {
+async function signIn(sub: string, bouncerOrgId = "org_connections") {
   const id_token = fakeBouncer.signIdToken({
-    sub, name: sub, org_id: "org_connections", org_name: "Connections", roles: ["member"], permissions: ["db:manage"],
+    sub, name: sub, org_id: bouncerOrgId, org_name: "Connections", roles: ["member"], permissions: ["db:manage"],
   });
   const cookie = await fakeBouncer.signIn({ id_token });
   const headers = { Cookie: cookie, Origin: APP_ORIGIN, "X-Flamingo-Site": "1" };
@@ -426,7 +426,7 @@ it.each([
   fakeBouncer.reset();
   const restore = fakeBouncer.install();
   try {
-    const owner = await signIn("provider-owner");
+    const owner = await signIn(`provider-owner-${preset}`, `org_connections_${preset}`);
     const { db, api, grant } = await owner.createDatabase("Shared");
     const provider = findProviderById(preset)!;
     const create = () => owner.manage({ action: "create", name: preset, kind: "oauth2", preset, field: "client", secret: "secret" });

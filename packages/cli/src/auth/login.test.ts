@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../cli.ts";
 import { CredentialStore } from "./credential-store.ts";
-import { resolveCredential } from "./credentials.ts";
+import { resolveCredential } from "../auth.ts";
 import { login } from "./login.ts";
 import { CliOAuthProvider } from "./oauth-provider.ts";
 
@@ -171,7 +171,7 @@ describe("flamingo login", () => {
 
     // Later commands use the stored sign-in.
     const credential = await resolveCredential({ mcpUrl: fake.mcpUrl, token: undefined, store });
-    expect(credential).toBeInstanceOf(CliOAuthProvider);
+    expect(await credential.token()).toBe("flgo_tok");
 
     // Signing in again reuses the registration (same loopback port) but not the old tokens.
     await login({ mcpUrl: fake.mcpUrl, store, showAuthorizationUrl: approveInBrowser });

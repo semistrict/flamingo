@@ -81,6 +81,9 @@ describe("hosted-page UI kit bundles (/__flamingo/ui.css & /__flamingo/ui.js)", 
 
     // Versioned URL receives immutable caching
     const pinnedUrl = new URL(`https://flamingo.test${UI_CSS_URL}`);
+    const pinned = handleBundleRequest(new Request(pinnedUrl), pinnedUrl);
+    expect(pinned?.headers.get("ETag")).toBe(etag);
+    expect(await pinned!.text()).toBe(css);
     const pinnedRes = handleBundleRequest(new Request(pinnedUrl, { method: "HEAD" }), pinnedUrl);
     expect(pinnedRes?.status).toBe(200);
     expect(pinnedRes?.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");

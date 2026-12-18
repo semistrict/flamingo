@@ -7,7 +7,7 @@
  * - `dist-browser/extension-sdk.js`: the Cap'n Web SDK for sandboxed extensions (ES module).
  * - `dist-browser/preview-runtime.js`: ARIA snapshot + ref runtime injected into headless preview frames (IIFE).
  * - `dist-browser/ui.js`: Flamingo Hosted-Page UI Kit custom elements & helpers (ES module).
- * - `dist-browser/ui.css`: Flamingo Hosted-Page UI Kit theme-integrated CSS primitives (minified).
+ * - `dist-browser/ui.css.txt`: Flamingo Hosted-Page UI Kit theme-integrated CSS primitives (minified).
  * Each is built separately so none needs shared chunks.
  */
 import { writeFile } from "node:fs/promises";
@@ -38,7 +38,7 @@ for (const [i, { entry, fileName, format, name }] of entries.entries()) {
   await build(config);
 }
 
-// Build and minify `src/browser/ui-kit.css` -> `dist-browser/ui.css` without emitting an empty JS chunk.
+// A text asset keeps Vitest's CSS stub from replacing the minified stylesheet with an empty module.
 const cssResult = await build({
   configFile: false,
   logLevel: "warn",
@@ -63,6 +63,6 @@ for (const out of outputs) {
   }
 }
 if (!minifiedCss) {
-  throw new Error("Failed to emit minified dist-browser/ui.css from src/browser/ui-kit.css");
+  throw new Error("Failed to emit minified dist-browser/ui.css.txt from src/browser/ui-kit.css");
 }
-await writeFile("dist-browser/ui.css", minifiedCss, "utf8");
+await writeFile("dist-browser/ui.css.txt", minifiedCss, "utf8");

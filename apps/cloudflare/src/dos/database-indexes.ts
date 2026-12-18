@@ -108,11 +108,7 @@ export class DatabaseIndexes {
   /** Rewrite one record's scalar, full-text and vector entries under the active field settings. */
   reindexRecordSync({ record, collectionName }: StoredRecord): void {
     this.writeScalarIndexesSync(record.collection, collectionName, record.id, record.path, record.data);
-    try {
-      this.writeSearchAndVectorIndexesSync(record.collection, collectionName, record.path, record.data);
-    } catch {
-      // Ignore records whose existing data does not satisfy a newly added vector schema
-    }
+    this.writeSearchAndVectorIndexesSync(record.collection, collectionName, record.path, record.data, "rebuild");
   }
 
   writeRecordSync(
@@ -123,7 +119,7 @@ export class DatabaseIndexes {
     data: Record<string, unknown>,
   ): void {
     this.writeScalarIndexesSync(collectionPath, collectionName, id, docPath, data);
-    this.writeSearchAndVectorIndexesSync(collectionPath, collectionName, docPath, data);
+    this.writeSearchAndVectorIndexesSync(collectionPath, collectionName, docPath, data, "write");
 
     this.deps.sql.exec("DELETE FROM _refs WHERE from_path = ?", docPath);
     for (const ref of extractRefs(data)) {
@@ -236,6 +232,7 @@ export class DatabaseIndexes {
     collectionName: string,
     docPath: string,
     data: Record<string, unknown>,
+    mode: "write" | "rebuild",
   ): void {
     const bundle = this.deps.rules();
 
@@ -262,7 +259,14 @@ export class DatabaseIndexes {
     // 2. Opt-in Vector Similarity Index (Float32 BLOB)
     this.deps.sql.exec("DELETE FROM _vector_entries WHERE record_path = ?", docPath);
     for (const [field, spec] of Object.entries(vectorFieldsFor(bundle.vectorFields, docPath))) {
-      const vec = extractVectorValue(data, field, spec);
+      let vec: number[] | null;
+      try {
+        vec = extractVectorValue(data, field, spec);
+      } catch (error) {
+        // Existing data may predate this field's schema. Keep indexing its valid siblings.
+        if (mode === "rebuild" && error instanceof FlamingoError && error.code === "INVALID_QUERY") continue;
+        throw error;
+      }
       if (vec) {
         const blob = this.deps.codec.vectors.encode(docPath, field, encodeFloat32Vector(vec));
         this.deps.sql.exec(
