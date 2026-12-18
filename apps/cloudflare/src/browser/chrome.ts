@@ -12,6 +12,7 @@ const PALETTE = ["#f472b6", "#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#fb7185
 const STYLE = `
   :host {
     all: initial;
+    color-scheme: inherit;
     position: fixed;
     top: 0;
     left: 0;
@@ -107,10 +108,12 @@ const STYLE = `
   }
   .star-btn:hover {
     background: color-mix(in oklch, var(--foreground, #ffffff) 8%, transparent);
-    color: #fbbf24;
+    color: color-mix(in oklch, var(--warning, #d97706) 75%, var(--foreground, #ffffff));
+    color: light-dark(#b45309, #fbbf24);
   }
   .star-btn.starred {
-    color: #fbbf24;
+    color: color-mix(in oklch, var(--warning, #d97706) 75%, var(--foreground, #ffffff));
+    color: light-dark(#b45309, #fbbf24);
   }
   .right {
     position: relative;
@@ -527,14 +530,30 @@ export function mountChrome(opts: {
     const socket = new WebSocket(opts.realtimeUrl);
     ws = socket;
     socket.addEventListener("open", () => {
+      if (closedByPage) {
+        try {
+          socket.close(1000, "pagehide");
+        } catch {
+          // ignore
+        }
+        return;
+      }
       backoffMs = 1000;
       sendPresence();
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
+        if (closedByPage) {
+          if (pingTimer) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          return;
+        }
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ op: "ping" }));
       }, 25_000);
     });
     socket.addEventListener("message", (ev) => {
+      if (closedByPage) return;
       let msg: { op?: string; viewers?: PresenceViewer[]; selfId?: string };
       try {
         msg = JSON.parse(String(ev.data));
@@ -552,6 +571,7 @@ export function mountChrome(opts: {
     socket.addEventListener("close", () => {
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = null;
+      if (ws === socket) ws = null;
       if (closedByPage) return;
       status = "offline";
       render();
@@ -560,9 +580,22 @@ export function mountChrome(opts: {
   };
   window.addEventListener("pagehide", () => {
     closedByPage = true;
-    if (pingTimer) clearInterval(pingTimer);
-    if (retryTimer) clearTimeout(retryTimer);
-    if (ws?.readyState === WebSocket.OPEN) ws.close(1000, "pagehide");
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+      try {
+        ws.close(1000, "pagehide");
+      } catch {
+        // ignore
+      }
+    }
+    ws = null;
   });
   connect();
 

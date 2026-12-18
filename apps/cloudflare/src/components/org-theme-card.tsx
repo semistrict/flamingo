@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { useRouter } from "@tanstack/react-router";
 import { Loader2, Moon, Palette, RotateCcw, Save, Sun } from "lucide-react";
 import type {
   OrgThemeInput,
@@ -7,6 +8,7 @@ import type {
   ThemeColorKey,
   ThemeColorOverrides,
 } from "@flamingo/protocol";
+import { buildOrgThemePayload } from "@/components/console-ux-helpers.ts";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,6 +28,7 @@ interface OrgThemeCardProps {
   orgName: string;
   isOrgAdmin: boolean;
   initialTheme: ResolvedOrgTheme;
+  onThemeChange?: (next: ResolvedOrgTheme) => void;
 }
 
 const EDITABLE_COLOR_FIELDS: ReadonlyArray<{
@@ -42,14 +45,6 @@ const EDITABLE_COLOR_FIELDS: ReadonlyArray<{
   { key: "border", cssVar: "--border", label: "Border", placeholder: "e.g. #2b2f40" },
 ];
 
-function cleanColorMap(map: ThemeColorOverrides): ThemeColorOverrides {
-  const out: ThemeColorOverrides = {};
-  for (const [k, v] of Object.entries(map) as Array<[ThemeColorKey, string | undefined]>) {
-    if (v && v.trim()) out[k] = v.trim();
-  }
-  return out;
-}
-
 function initialDarkColors(theme: ResolvedOrgTheme): ThemeColorOverrides {
   return { ...(theme.config?.colors ?? {}), ...(theme.config?.darkColors ?? {}) };
 }
@@ -58,7 +53,8 @@ function initialLightColors(theme: ResolvedOrgTheme): ThemeColorOverrides {
   return { ...(theme.config?.colors ?? {}), ...(theme.config?.lightColors ?? {}) };
 }
 
-export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCardProps) {
+export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme, onThemeChange }: OrgThemeCardProps) {
+  const router = useRouter();
   const [resolved, setResolved] = useState<ResolvedOrgTheme>(initialTheme);
   const [appearance, setAppearance] = useState<ThemeAppearance>(initialTheme.appearance);
   const [previewMode, setPreviewMode] = useState<"dark" | "light">(
@@ -101,32 +97,31 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
     setCustomCss(next.config?.customCss ?? "");
   }
 
-  function buildPayload(): OrgThemeInput {
-    const cleanDark = cleanColorMap(darkColors);
-    const cleanLight = cleanColorMap(lightColors);
-    const gFonts = googleFonts
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    const fonts: NonNullable<OrgThemeInput["fonts"]> = {};
-    if (fontSans.trim()) fonts.sans = fontSans.trim();
-    if (fontMono.trim()) fonts.mono = fontMono.trim();
-    if (gFonts.length > 0) fonts.googleFonts = gFonts;
-
-    const payload: OrgThemeInput = { appearance };
-    if (appearance === "system") {
-      if (Object.keys(cleanDark).length > 0) payload.darkColors = cleanDark;
-      if (Object.keys(cleanLight).length > 0) payload.lightColors = cleanLight;
-    } else if (appearance === "light") {
-      if (Object.keys(cleanLight).length > 0) payload.lightColors = cleanLight;
-    } else {
-      if (Object.keys(cleanDark).length > 0) payload.darkColors = cleanDark;
+  useEffect(() => {
+    if (
+      initialTheme.version !== resolved.version ||
+      initialTheme.updatedAt !== resolved.updatedAt ||
+      initialTheme.customized !== resolved.customized
+    ) {
+      applyResolved(initialTheme);
     }
-    if (Object.keys(fonts).length > 0) payload.fonts = fonts;
-    if (radius.trim()) payload.radius = radius.trim();
-    if (guidelines.trim()) payload.guidelines = guidelines.trim();
-    if (customCss.trim()) payload.customCss = customCss;
-    return payload;
+  }, [initialTheme, resolved.version, resolved.updatedAt, resolved.customized]);
+
+  function buildPayload(): OrgThemeInput {
+    return buildOrgThemePayload(
+      {
+        appearance,
+        darkColors,
+        lightColors,
+        fontSans,
+        fontMono,
+        googleFonts,
+        radius,
+        guidelines,
+        customCss,
+      },
+      resolved.config,
+    );
   }
 
   async function handleSave(e: FormEvent) {
@@ -147,7 +142,10 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
         toastManager.add({ title: "Failed to save theme", description: msg, type: "error" });
         return;
       }
-      applyResolved(data as ResolvedOrgTheme);
+      const nextTheme = data as ResolvedOrgTheme;
+      applyResolved(nextTheme);
+      onThemeChange?.(nextTheme);
+      void router.invalidate();
       toastManager.add({
         title: "Saved organization styling",
         description: "All hosted pages in this organization now inherit this theme.",
@@ -174,7 +172,10 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
         toastManager.add({ title: "Failed to reset theme", description: msg, type: "error" });
         return;
       }
-      applyResolved(data as ResolvedOrgTheme);
+      const nextTheme = data as ResolvedOrgTheme;
+      applyResolved(nextTheme);
+      onThemeChange?.(nextTheme);
+      void router.invalidate();
       toastManager.add({
         title: "Reset to native Flamingo styling",
         description: "Hosted pages now use Flamingo's default theme.",
@@ -415,6 +416,24 @@ export function OrgThemeCard({ orgName, isOrgAdmin, initialTheme }: OrgThemeCard
               className="font-mono text-xs"
             />
           </label>
+
+          {resolved.config?.stylesheets && resolved.config.stylesheets.length > 0 && (
+            <div className="rounded-lg border border-border/80 bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
+              <div className="font-medium text-foreground">
+                Preserved token stylesheets ({resolved.config.stylesheets.length})
+              </div>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {resolved.config.stylesheets.map((sheet) => (
+                  <code
+                    key={sheet}
+                    className="rounded border border-border/70 bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-foreground/90"
+                  >
+                    {sheet}
+                  </code>
+                ))}
+              </div>
+            </div>
+          )}
 
           {error && <Alert variant="destructive">{error}</Alert>}
 

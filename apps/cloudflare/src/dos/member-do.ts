@@ -173,6 +173,7 @@ export class MemberDO extends FlamingoDurableObject {
     upToSeq?: number;
     all?: boolean;
     unread?: boolean;
+    databaseId?: string;
   }): Promise<{ updated: number; unreadCount: number }> {
     return this.workspace.markInboxRead(input);
   }
@@ -181,6 +182,7 @@ export class MemberDO extends FlamingoDurableObject {
     eventId?: string;
     archived?: boolean;
     allRead?: boolean;
+    databaseId?: string;
   }): Promise<{ updated: number; unreadCount: number }> {
     return this.workspace.archiveInbox(input);
   }

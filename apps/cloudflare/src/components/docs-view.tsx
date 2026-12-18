@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DOC_SECTIONS } from "@flamingo/protocol";
 import { Link } from "@tanstack/react-router";
 import {
@@ -206,8 +206,17 @@ function DocsShell({ activeSlug, children, rightRail, rawUrl }: DocsShellProps) 
   );
 }
 
-export function DocsIndexView() {
+export function DocsIndexView({ origin }: { origin?: string } = {}) {
   const sections = useMemo(() => groupPages(DOC_PAGES), []);
+  const [resolvedOrigin, setResolvedOrigin] = useState<string | null>(origin ?? null);
+
+  useEffect(() => {
+    if (!origin && typeof window !== "undefined") {
+      setResolvedOrigin(window.location.origin);
+    }
+  }, [origin]);
+
+  const mcpUrl = resolvedOrigin ? `${resolvedOrigin}/mcp` : "/mcp";
 
   return (
     <DocsShell activeSlug={null} rawUrl="/llms.txt">
@@ -240,10 +249,10 @@ export function DocsIndexView() {
             <Sparkles className="size-3.5 shrink-0 text-primary" />
             <span className="text-muted-foreground">MCP Endpoint:</span>
             <code className="min-w-0 font-mono break-all text-foreground">
-              https://flamingo.semistrict.com/mcp
+              {mcpUrl}
             </code>
             <div className="ml-auto shrink-0">
-              <CopyButton value="https://flamingo.semistrict.com/mcp" label="Copy URL" />
+              <CopyButton value={mcpUrl} label="Copy URL" />
             </div>
           </div>
         </div>

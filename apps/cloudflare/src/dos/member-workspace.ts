@@ -528,8 +528,10 @@ export class MemberWorkspaceStore {
     upToSeq?: number;
     all?: boolean;
     unread?: boolean;
+    databaseId?: string;
   }): { updated: number; unreadCount: number } {
     const now = new Date().toISOString();
+    const databaseId = input.databaseId?.trim() || undefined;
     return this.storage.transactionSync(() => {
       let updated = 0;
       if (input.eventId) {
@@ -540,17 +542,30 @@ export class MemberWorkspaceStore {
         );
         updated = res.rowsWritten;
       } else if (input.upToSeq !== undefined) {
-        const res = this.sql.exec(
-          "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND seq <= ?",
-          now,
-          input.upToSeq,
-        );
+        const res = databaseId
+          ? this.sql.exec(
+              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND seq <= ? AND database_id = ?",
+              now,
+              input.upToSeq,
+              databaseId,
+            )
+          : this.sql.exec(
+              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND seq <= ?",
+              now,
+              input.upToSeq,
+            );
         updated = res.rowsWritten;
       } else if (input.all) {
-        const res = this.sql.exec(
-          "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL",
-          now,
-        );
+        const res = databaseId
+          ? this.sql.exec(
+              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND database_id = ?",
+              now,
+              databaseId,
+            )
+          : this.sql.exec(
+              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL",
+              now,
+            );
         updated = res.rowsWritten;
       }
       return { updated, unreadCount: this.unreadCount() };
@@ -561,8 +576,10 @@ export class MemberWorkspaceStore {
     eventId?: string;
     archived?: boolean;
     allRead?: boolean;
+    databaseId?: string;
   }): { updated: number; unreadCount: number } {
     const now = new Date().toISOString();
+    const databaseId = input.databaseId?.trim() || undefined;
     return this.storage.transactionSync(() => {
       let updated = 0;
       if (input.eventId) {
@@ -575,10 +592,16 @@ export class MemberWorkspaceStore {
         );
         updated = res.rowsWritten;
       } else if (input.allRead) {
-        const res = this.sql.exec(
-          "UPDATE _inbox_events SET archived_at = ? WHERE archived_at IS NULL AND read_at IS NOT NULL",
-          now,
-        );
+        const res = databaseId
+          ? this.sql.exec(
+              "UPDATE _inbox_events SET archived_at = ? WHERE archived_at IS NULL AND read_at IS NOT NULL AND database_id = ?",
+              now,
+              databaseId,
+            )
+          : this.sql.exec(
+              "UPDATE _inbox_events SET archived_at = ? WHERE archived_at IS NULL AND read_at IS NOT NULL",
+              now,
+            );
         updated = res.rowsWritten;
       }
       return { updated, unreadCount: this.unreadCount() };

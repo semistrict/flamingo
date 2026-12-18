@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -150,6 +150,10 @@ export function ConsoleSettings({
   // Organization & Members state
   const [orgs, setOrgs] = useState(initialBouncerOrgs);
   const [orgInvitations, setOrgInvitations] = useState(initialOrgInvitations);
+  const [orgTheme, setOrgTheme] = useState<ResolvedOrgTheme | null>(initialOrgTheme);
+  useEffect(() => {
+    setOrgTheme(initialOrgTheme);
+  }, [initialOrgTheme]);
   const [newOrgName, setNewOrgName] = useState("");
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [switchingOrgId, setSwitchingOrgId] = useState<string | null>(null);
@@ -406,7 +410,7 @@ export function ConsoleSettings({
     setAgentStatus({
       kind: "default",
       title: `Registering "${trimmed}"…`,
-      detail: "Creating confidential OAuth 2.1 client and minting ML-DSA-65 bearer token.",
+      detail: "Creating confidential OAuth 2.1 client and minting signed bearer token.",
     });
 
     await trackRequest(async () => {
@@ -1067,11 +1071,12 @@ npx @semistrict/flamingo skill`}
             )}
 
             {/* APPEARANCE (HOSTED PAGE THEME) */}
-            {activeTab === "appearance" && initialOrgTheme && (
+            {activeTab === "appearance" && orgTheme && (
               <OrgThemeCard
                 orgName={session.orgName ?? initialOverview.name}
                 isOrgAdmin={session.roles.includes("admin")}
-                initialTheme={initialOrgTheme}
+                initialTheme={orgTheme}
+                onThemeChange={setOrgTheme}
               />
             )}
 
@@ -1094,9 +1099,8 @@ npx @semistrict/flamingo skill`}
                       Register Agent
                     </CardTitle>
                     <CardDescription>
-                      Create a confidential OAuth 2.1 client in Bouncer and mint an ML-DSA-65{" "}
-                      <code className="font-mono text-xs">at+jwt</code> bearer token for{" "}
-                      <code className="font-mono text-xs">/mcp</code>.
+                      Create a confidential OAuth 2.1 client in Bouncer and mint a signed bearer
+                      token for <code className="font-mono text-xs">/mcp</code>.
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-3">
@@ -1243,8 +1247,9 @@ npx @semistrict/flamingo skill`}
                   </CardTitle>
                   <CardDescription>
                     Create an API key (<code className="font-mono text-xs">flg_…</code>)
-                    for <code className="font-mono text-xs">@flamingo/client</code>. Note: `/mcp`
-                    and the CLI use OAuth 2.1 tokens instead.
+                    for <code className="font-mono text-xs">@flamingo/client</code>. Note:{" "}
+                    <code className="font-mono text-xs">/mcp</code> and the CLI use OAuth 2.1 tokens
+                    instead.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">

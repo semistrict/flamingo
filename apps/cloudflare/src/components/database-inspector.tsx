@@ -39,6 +39,8 @@ import {
   type LiveQueryServerFrame,
   type PresenceViewer,
 } from "@flamingo/protocol";
+import type { FlamingoImpersonation } from "@/bouncer.ts";
+import { ImpersonationBanner } from "@/components/console-header";
 import { RulesEditor } from "@/components/rules-editor";
 import { TemplateSettings } from "@/components/template-settings";
 import {
@@ -118,6 +120,7 @@ const OWNER_ONLY_TABS = new Set<InspectorTab>(["rules", "checkpoints", "internal
 
 interface DatabaseInspectorProps {
   overview: InspectorOverviewDto;
+  impersonating?: FlamingoImpersonation | null;
   initialCollection: string | null;
   initialRecords: InspectorRecordsPage;
   initialRecordsError: string | null;
@@ -147,6 +150,7 @@ function parseJsonSafe(raw: string): Record<string, unknown> | null {
 
 export function DatabaseInspector({
   overview,
+  impersonating,
   initialCollection,
   initialRecords,
   initialRecordsError,
@@ -294,6 +298,15 @@ export function DatabaseInspector({
     setLiveSeq((prev) => Math.max(prev, db.seq));
   }, [db.seq]);
 
+  // Keep checkpoints and installed extensions synced when loader data refreshes (e.g. after Refresh or Rollback).
+  useEffect(() => {
+    setCheckpoints(overview.checkpoints ?? []);
+  }, [overview.checkpoints]);
+
+  useEffect(() => {
+    setInstalledExtensions(overview.extensions ?? []);
+  }, [overview.extensions]);
+
   const collectionIndex = useMemo(
     () => buildCollectionIndex(overview.collections),
     [overview.collections],
@@ -396,13 +409,20 @@ export function DatabaseInspector({
     const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${wsProto}//${window.location.host}/v1/orgs/${encodeURIComponent(db.orgId)}/dbs/${encodeURIComponent(db.id)}/realtime`;
 
+    const flashTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
     const flashPath = (path: string, kind: "create" | "update") => {
+      if (closed) return;
       setFlashedPaths((prev) => {
         const next = new Map(prev);
         next.set(path, kind);
         return next;
       });
-      setTimeout(() => {
+      const prevTimer = flashTimers.get(path);
+      if (prevTimer) clearTimeout(prevTimer);
+      const timer = setTimeout(() => {
+        flashTimers.delete(path);
+        if (closed) return;
         setFlashedPaths((prev) => {
           if (!prev.has(path)) return prev;
           const next = new Map(prev);
@@ -410,6 +430,7 @@ export function DatabaseInspector({
           return next;
         });
       }, 2400);
+      flashTimers.set(path, timer);
     };
 
     const sendSubscribe = (ws: WebSocket, collection: string | null) => {
@@ -439,11 +460,26 @@ export function DatabaseInspector({
       wsRef.current = ws;
 
       ws.addEventListener("open", () => {
+        if (closed) {
+          try {
+            ws.close(1000, "unmount");
+          } catch {
+            // ignore
+          }
+          return;
+        }
         backoffMs = 1000;
         ws.send(JSON.stringify({ op: "presence", page: "/inspector" }));
         sendSubscribe(ws, selectedCollectionRef.current);
         if (pingTimer) clearInterval(pingTimer);
         pingTimer = setInterval(() => {
+          if (closed) {
+            if (pingTimer) {
+              clearInterval(pingTimer);
+              pingTimer = null;
+            }
+            return;
+          }
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ op: "ping" }));
           }
@@ -451,6 +487,7 @@ export function DatabaseInspector({
       });
 
       ws.addEventListener("message", (ev) => {
+        if (closed) return;
         let msg: LiveQueryServerFrame;
         try {
           msg = JSON.parse(String(ev.data)) as LiveQueryServerFrame;
@@ -512,9 +549,23 @@ export function DatabaseInspector({
 
     return () => {
       closed = true;
-      if (pingTimer) clearInterval(pingTimer);
-      if (retryTimer) clearTimeout(retryTimer);
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      for (const timer of flashTimers.values()) {
+        clearTimeout(timer);
+      }
+      flashTimers.clear();
+      if (
+        wsRef.current &&
+        (wsRef.current.readyState === WebSocket.CONNECTING ||
+          wsRef.current.readyState === WebSocket.OPEN)
+      ) {
         try {
           wsRef.current.close(1000, "unmount");
         } catch {
@@ -767,6 +818,7 @@ export function DatabaseInspector({
 
       {/* Full-width Studio Top Header */}
       <header className="sticky top-0 z-30 border-b border-border bg-background/90 backdrop-blur-md">
+        <ImpersonationBanner impersonating={impersonating} containerClassName="max-w-[1600px]" />
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:gap-3 sm:px-5">
           <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-2.5">
             <Button variant="outline" size="sm" render={<Link to="/" />}>
@@ -1780,7 +1832,7 @@ export function DatabaseInspector({
                 <Input
                   value={newId}
                   onChange={(e) => setNewId(e.target.value)}
-                  placeholder="Auto-generated ULID"
+                  placeholder="Auto-generated ID"
                 />
               </div>
             </div>
@@ -1912,8 +1964,8 @@ export function DatabaseInspector({
           <DialogHeader>
             <DialogTitle>Site Extensions</DialogTitle>
             <DialogDescription>
-              Capability-isolated extensions mounted on hosted sites in this database. Each runs in its own sandbox
-              over Cap&apos;n Web with data scoped to <code className="font-mono">ext:&lt;id&gt;</code>.
+              Isolated extensions mounted on hosted sites in this database. Each runs in its own sandbox
+              with data scoped to <code className="font-mono">ext:&lt;id&gt;</code>.
             </DialogDescription>
           </DialogHeader>
 
@@ -2034,7 +2086,7 @@ export function DatabaseInspector({
 
             <div className="flex flex-col gap-2">
               <div className="text-xs font-medium text-muted-foreground">
-                Install from Release Tarball URL (`.tar.gz`)
+                Install from Release Tarball URL (<code className="font-mono">.tar.gz</code>)
               </div>
               <div className="flex items-center gap-2">
                 <Input

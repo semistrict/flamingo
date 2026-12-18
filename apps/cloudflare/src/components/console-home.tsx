@@ -183,21 +183,46 @@ export function ConsoleHome({
   // Background live watcher for the current user's inbox stream.
   useEffect(() => {
     const controller = new AbortController();
+    const waitRetry = () =>
+      new Promise<void>((resolve) => {
+        if (controller.signal.aborted) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(resolve, 5_000);
+        controller.signal.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+
+    setInboxLiveConnected(false);
     void (async () => {
       let afterSeq = initialOverview.inboxLastSeq;
+      let connected = false;
       while (!controller.signal.aborted) {
         try {
-          setInboxLiveConnected(true);
+          const timeoutMs = connected ? 25000 : 0;
           const res = await fetch(
-            `/api/console/inbox/watch?afterSeq=${afterSeq}&timeoutMs=25000`,
+            `/api/console/inbox/watch?afterSeq=${afterSeq}&timeoutMs=${timeoutMs}`,
             { signal: controller.signal, headers: { Accept: "application/json" } },
           );
           if (!res.ok) {
+            connected = false;
             setInboxLiveConnected(false);
-            await new Promise((r) => setTimeout(r, 5_000));
+            await waitRetry();
             continue;
           }
           const data = (await res.json()) as InboxWatchResponse;
+          if (controller.signal.aborted) return;
+          if (!connected) {
+            connected = true;
+            setInboxLiveConnected(true);
+          }
           afterSeq = data.lastSeq;
           setUnreadInboxCount(data.unreadCount);
           if (data.events.length > 0) {
@@ -206,8 +231,9 @@ export function ConsoleHome({
           }
         } catch {
           if (controller.signal.aborted) return;
+          connected = false;
           setInboxLiveConnected(false);
-          await new Promise((r) => setTimeout(r, 5_000));
+          await waitRetry();
         }
       }
     })();
@@ -1590,6 +1616,7 @@ export function ConsoleHome({
                               siteRoute={db.siteRoute}
                               previewVersion={db.sitePreviewVersion}
                               previewCached={db.sitePreviewCached}
+                              onOpen={() => handleRecordSiteOpen(db)}
                             />
                           )}
 

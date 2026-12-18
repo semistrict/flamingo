@@ -630,7 +630,9 @@ export async function handleWorkerApiRequest(
         upToSeq?: number;
         all?: boolean;
         unread?: boolean;
+        databaseId?: string;
       };
+      const databaseId = typeof body.databaseId === "string" ? body.databaseId.trim() : "";
       const result = await env.MEMBER_DO.getByName(
         doNames.member(session.orgId, session.userId),
       ).markInboxRead({
@@ -638,6 +640,7 @@ export async function handleWorkerApiRequest(
         ...(typeof body.upToSeq === "number" ? { upToSeq: body.upToSeq } : {}),
         ...(body.all === true ? { all: true } : {}),
         ...(body.unread === true ? { unread: true } : {}),
+        ...(databaseId ? { databaseId } : {}),
       });
       return Response.json(result, { headers: { "Cache-Control": "no-store" } });
     }
@@ -648,13 +651,16 @@ export async function handleWorkerApiRequest(
         eventId?: string;
         archived?: boolean;
         allRead?: boolean;
+        databaseId?: string;
       };
+      const databaseId = typeof body.databaseId === "string" ? body.databaseId.trim() : "";
       const result = await env.MEMBER_DO.getByName(
         doNames.member(session.orgId, session.userId),
       ).archiveInbox({
         ...(typeof body.eventId === "string" ? { eventId: body.eventId } : {}),
         ...(typeof body.archived === "boolean" ? { archived: body.archived } : {}),
         ...(body.allRead === true ? { allRead: true } : {}),
+        ...(databaseId ? { databaseId } : {}),
       });
       return Response.json(result, { headers: { "Cache-Control": "no-store" } });
     }

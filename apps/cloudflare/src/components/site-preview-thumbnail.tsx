@@ -35,6 +35,7 @@ export interface SitePreviewThumbnailProps {
   siteRoute: string | null;
   previewVersion: string | null;
   previewCached: boolean;
+  onOpen?: () => void;
 }
 
 function buildPreviewUrl(databaseId: string, version: string | null, refreshNonce: number): string {
@@ -55,6 +56,7 @@ export function SitePreviewThumbnail({
   siteRoute,
   previewVersion,
   previewCached,
+  onOpen,
 }: SitePreviewThumbnailProps) {
   const [refreshNonce, setRefreshNonce] = useState(0);
   const needsRenderSlot = !previewCached || refreshNonce > 0;
@@ -137,6 +139,7 @@ export function SitePreviewThumbnail({
         href={siteHref}
         target="_blank"
         rel="noreferrer"
+        onClick={onOpen}
         aria-label={`Open live site for ${databaseName}`}
         className="block size-full outline-none focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset"
       >

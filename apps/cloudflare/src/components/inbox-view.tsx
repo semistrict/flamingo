@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   Archive,
@@ -31,6 +31,11 @@ import type {
 } from "@flamingo/protocol";
 import type { ConsoleDatabaseItem } from "@/server/console-fns.ts";
 import { dayBucketLabel, formatActorLabel, formatRelativeTime } from "@/lib/relative-time.ts";
+import {
+  mergeInboxLivePage,
+  reconcileInboxEventRollback,
+  type InboxListState,
+} from "@/components/console-ux-helpers.ts";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -131,169 +136,417 @@ export function InboxView({
   const navigate = useNavigate();
   const [filter, setFilter] = useState<InboxFilter>(unreadCount > 0 ? "unread" : "all");
   const [databaseFilter, setDatabaseFilter] = useState<string>("");
-  const [events, setEvents] = useState<InboxEvent[]>([]);
-  const [nextBeforeSeq, setNextBeforeSeq] = useState<number | null>(null);
+  const [listState, setListState] = useState<InboxListState>({
+    events: [],
+    nextBeforeSeq: null,
+    hasLoadedMore: false,
+  });
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(referenceNowMs);
 
-  const dbById = useMemo(() => new Map(databases.map((db) => [db.id, db])), [databases]);
+  const { events, nextBeforeSeq } = listState;
 
-  const fetchEvents = useCallback(
-    async (opts: { beforeSeq?: number | null; append?: boolean; silent?: boolean } = {}) => {
-      if (opts.append) setLoadingMore(true);
-      else if (!opts.silent) setLoading(true);
-      setError(null);
+  const filterRef = useRef(filter);
+  filterRef.current = filter;
+  const databaseFilterRef = useRef(databaseFilter);
+  databaseFilterRef.current = databaseFilter;
+  const onUnreadCountChangeRef = useRef(onUnreadCountChange);
+  onUnreadCountChangeRef.current = onUnreadCountChange;
+
+  const epochRef = useRef(0);
+  const requestSeqRef = useRef(0);
+  const primaryAbortRef = useRef<AbortController | null>(null);
+  const liveAbortRef = useRef<AbortController | null>(null);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
+  const lastLiveVersionRef = useRef(liveVersion);
+
+  const dbById = useMemo(() => new Map(databases.map((db) => [db.id, db])), [databases]);
+  const selectedDatabase = databaseFilter ? (dbById.get(databaseFilter) ?? null) : null;
+
+  const loadFirstPage = useCallback(async () => {
+    const epoch = ++epochRef.current;
+    const reqSeq = ++requestSeqRef.current;
+    primaryAbortRef.current?.abort();
+    liveAbortRef.current?.abort();
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    primaryAbortRef.current = controller;
+
+    setLoading(true);
+    setLoadingMore(false);
+    setError(null);
+    try {
+      const params = new URLSearchParams({ filter, limit: "40" });
+      if (databaseFilter) params.set("databaseId", databaseFilter);
+      const res = await fetch(`/api/console/inbox?${params.toString()}`, {
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      const data = (await res.json().catch(() => ({}))) as InboxQueryResponse & {
+        error?: { message?: string };
+      };
+      if (controller.signal.aborted || reqSeq !== requestSeqRef.current || epoch !== epochRef.current) {
+        return;
+      }
+      if (!res.ok) {
+        setError(data.error?.message ?? `Failed to load inbox (HTTP ${res.status})`);
+        return;
+      }
+      setNowMs(Date.now());
+      setListState({
+        events: data.events ?? [],
+        nextBeforeSeq: data.nextBeforeSeq ?? null,
+        hasLoadedMore: false,
+      });
+      if (typeof data.unreadCount === "number") {
+        onUnreadCountChangeRef.current(data.unreadCount);
+      }
+    } catch (err) {
+      if (controller.signal.aborted || reqSeq !== requestSeqRef.current) return;
+      setError(err instanceof Error ? err.message : "Network error");
+    } finally {
+      if (reqSeq === requestSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [filter, databaseFilter]);
+
+  const loadOlderEvents = useCallback(async () => {
+    if (nextBeforeSeq === null || loadingMore) return;
+    const epoch = epochRef.current;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
+
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams({
+        filter: filterRef.current,
+        limit: "40",
+        beforeSeq: String(nextBeforeSeq),
+      });
+      if (databaseFilterRef.current) params.set("databaseId", databaseFilterRef.current);
+      const res = await fetch(`/api/console/inbox?${params.toString()}`, {
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      const data = (await res.json().catch(() => ({}))) as InboxQueryResponse & {
+        error?: { message?: string };
+      };
+      if (controller.signal.aborted || epoch !== epochRef.current) return;
+      if (!res.ok) {
+        setError(data.error?.message ?? `Failed to load older inbox items (HTTP ${res.status})`);
+        return;
+      }
+      setNowMs(Date.now());
+      setListState((prev) => {
+        const existingIds = new Set(prev.events.map((item) => item.id));
+        const appended = (data.events ?? []).filter((item) => !existingIds.has(item.id));
+        return {
+          events: [...prev.events, ...appended],
+          nextBeforeSeq: data.nextBeforeSeq ?? null,
+          hasLoadedMore: true,
+        };
+      });
+      if (typeof data.unreadCount === "number") {
+        onUnreadCountChangeRef.current(data.unreadCount);
+      }
+    } catch (err) {
+      if (controller.signal.aborted || epoch !== epochRef.current) return;
+      setError(err instanceof Error ? err.message : "Network error");
+    } finally {
+      if (epoch === epochRef.current) {
+        setLoadingMore(false);
+      }
+    }
+  }, [nextBeforeSeq, loadingMore]);
+
+  useEffect(() => {
+    void loadFirstPage();
+    return () => {
+      primaryAbortRef.current?.abort();
+      liveAbortRef.current?.abort();
+      loadMoreAbortRef.current?.abort();
+    };
+  }, [loadFirstPage]);
+
+  // Refresh smoothly when the live watcher reports newly arrived events, without
+  // re-running on filter changes or collapsing loaded pagination.
+  useEffect(() => {
+    if (liveVersion === 0 || liveVersion === lastLiveVersionRef.current) return;
+    lastLiveVersionRef.current = liveVersion;
+
+    const epoch = epochRef.current;
+    liveAbortRef.current?.abort();
+    const controller = new AbortController();
+    liveAbortRef.current = controller;
+
+    void (async () => {
       try {
-        const params = new URLSearchParams({ filter, limit: "40" });
-        if (databaseFilter) params.set("databaseId", databaseFilter);
-        if (opts.beforeSeq) params.set("beforeSeq", String(opts.beforeSeq));
+        const params = new URLSearchParams({ filter: filterRef.current, limit: "40" });
+        if (databaseFilterRef.current) params.set("databaseId", databaseFilterRef.current);
         const res = await fetch(`/api/console/inbox?${params.toString()}`, {
           headers: { Accept: "application/json" },
+          signal: controller.signal,
         });
         const data = (await res.json().catch(() => ({}))) as InboxQueryResponse & {
           error?: { message?: string };
         };
-        if (!res.ok) {
-          setError(data.error?.message ?? `Failed to load inbox (HTTP ${res.status})`);
-          return;
-        }
+        if (controller.signal.aborted || epoch !== epochRef.current || !res.ok) return;
         setNowMs(Date.now());
-        setEvents((prev) => (opts.append ? [...prev, ...(data.events ?? [])] : (data.events ?? [])));
-        setNextBeforeSeq(data.nextBeforeSeq ?? null);
+        setListState((prev) =>
+          mergeInboxLivePage(
+            prev.events,
+            prev.nextBeforeSeq,
+            data.events ?? [],
+            data.nextBeforeSeq ?? null,
+            prev.hasLoadedMore,
+          ),
+        );
         if (typeof data.unreadCount === "number") {
-          onUnreadCountChange(data.unreadCount);
+          onUnreadCountChangeRef.current(data.unreadCount);
         }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Network error");
-      } finally {
-        setLoading(false);
-        setLoadingMore(false);
+      } catch {
+        // Ignore aborted or transient background refresh errors.
       }
-    },
-    [filter, databaseFilter, onUnreadCountChange],
-  );
-
-  useEffect(() => {
-    void fetchEvents();
-  }, [fetchEvents]);
-
-  // Refresh smoothly when the live watcher reports newly arrived events.
-  useEffect(() => {
-    if (liveVersion > 0) {
-      void fetchEvents({ silent: true });
-    }
-  }, [liveVersion, fetchEvents]);
+    })();
+  }, [liveVersion]);
 
   async function handleMarkRead(event: InboxEvent, unread = false) {
-    const previousEvents = events;
+    const activeFilter = filter;
+    const activeDbFilter = databaseFilter;
+    const prevReadAt = event.readAt;
     const nowIso = new Date().toISOString();
-    setEvents((prev) => {
-      const updated = prev.map((item) =>
+    setError(null);
+    setListState((prev) => {
+      const updated = prev.events.map((item) =>
         item.id === event.id ? { ...item, readAt: unread ? null : nowIso } : item,
       );
-      if (filter === "unread" && !unread) {
-        return updated.filter((item) => item.id !== event.id);
-      }
-      return updated;
+      return {
+        ...prev,
+        events:
+          activeFilter === "unread" && !unread
+            ? updated.filter((item) => item.id !== event.id)
+            : updated,
+      };
     });
+    const rollback = (message: string) => {
+      setError(message);
+      setListState((prev) => {
+        const stillMatchesView =
+          filterRef.current === activeFilter && databaseFilterRef.current === activeDbFilter;
+        return {
+          ...prev,
+          events: reconcileInboxEventRollback(prev.events, event, {
+            restoredReadAt: prevReadAt,
+            shouldBeVisible: stillMatchesView,
+          }),
+        };
+      });
+    };
     try {
       const res = await fetch("/api/console/inbox/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ eventId: event.id, unread }),
       });
-      const data = (await res.json().catch(() => ({}))) as { unreadCount?: number };
+      const data = (await res.json().catch(() => ({}))) as {
+        unreadCount?: number;
+        error?: { message?: string };
+      };
       if (!res.ok) {
-        setEvents(previousEvents);
+        rollback(
+          data.error?.message ??
+            `Could not mark item as ${unread ? "unread" : "read"} (HTTP ${res.status})`,
+        );
         return;
       }
       if (typeof data.unreadCount === "number") {
-        onUnreadCountChange(data.unreadCount);
+        onUnreadCountChangeRef.current(data.unreadCount);
       }
-    } catch {
-      setEvents(previousEvents);
+    } catch (err) {
+      rollback(err instanceof Error ? err.message : "Network error while updating inbox item");
     }
   }
 
   async function handleMarkAllRead() {
-    if (busyAction || unreadCount === 0) return;
+    if (busyAction) return;
+    const activeFilter = filter;
+    const activeDbFilter = databaseFilter;
+    const dbLabel = selectedDatabase?.name ?? activeDbFilter;
+    if (!activeDbFilter && unreadCount === 0) return;
     setBusyAction(true);
+    setError(null);
     try {
       const res = await fetch("/api/console/inbox/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ all: true }),
+        body: JSON.stringify({
+          all: true,
+          ...(activeDbFilter ? { databaseId: activeDbFilter } : {}),
+        }),
       });
-      const data = (await res.json().catch(() => ({}))) as { unreadCount?: number; updated?: number };
+      const data = (await res.json().catch(() => ({}))) as {
+        unreadCount?: number;
+        updated?: number;
+        error?: { message?: string };
+      };
       if (!res.ok) {
-        toastManager.add({ title: "Could not mark all read", type: "error" });
+        const msg = data.error?.message ?? `Could not mark items as read (HTTP ${res.status})`;
+        setError(msg);
+        toastManager.add({ title: "Could not mark items as read", description: msg, type: "error" });
         return;
       }
       const nowIso = new Date().toISOString();
-      onUnreadCountChange(data.unreadCount ?? 0);
-      setEvents((prev) =>
-        filter === "unread"
-          ? []
-          : prev.map((item) => (item.readAt ? item : { ...item, readAt: nowIso })),
-      );
-      toastManager.add({ title: "Marked all inbox items as read", type: "success" });
+      if (typeof data.unreadCount === "number") {
+        onUnreadCountChangeRef.current(data.unreadCount);
+      } else if (!activeDbFilter) {
+        onUnreadCountChangeRef.current(0);
+      }
+      if (filterRef.current === activeFilter && databaseFilterRef.current === activeDbFilter) {
+        setListState((prev) => ({
+          ...prev,
+          events:
+            activeFilter === "unread"
+              ? activeDbFilter
+                ? prev.events.filter((item) => item.databaseId !== activeDbFilter)
+                : []
+              : prev.events.map((item) =>
+                  item.readAt || (activeDbFilter && item.databaseId !== activeDbFilter)
+                    ? item
+                    : { ...item, readAt: nowIso },
+                ),
+          ...(activeFilter === "unread" ? { nextBeforeSeq: null, hasLoadedMore: false } : {}),
+        }));
+      }
+      toastManager.add({
+        title: activeDbFilter
+          ? data.updated && data.updated > 0
+            ? `Marked items in "${dbLabel}" as read`
+            : `No unread items in "${dbLabel}"`
+          : "Marked all inbox items as read",
+        type: "success",
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Network error while marking items read";
+      setError(msg);
+      toastManager.add({ title: "Could not mark items as read", description: msg, type: "error" });
     } finally {
       setBusyAction(false);
     }
   }
 
   async function handleArchive(event: InboxEvent, archived = true) {
-    const previousEvents = events;
-    setEvents((prev) => prev.filter((item) => item.id !== event.id));
+    const activeFilter = filter;
+    const activeDbFilter = databaseFilter;
+    setError(null);
+    setListState((prev) => ({
+      ...prev,
+      events: prev.events.filter((item) => item.id !== event.id),
+    }));
+    const rollback = (message: string) => {
+      setError(message);
+      setListState((prev) => {
+        const stillMatchesView =
+          filterRef.current === activeFilter && databaseFilterRef.current === activeDbFilter;
+        return {
+          ...prev,
+          events: reconcileInboxEventRollback(prev.events, event, {
+            shouldBeVisible: stillMatchesView,
+          }),
+        };
+      });
+    };
     try {
       const res = await fetch("/api/console/inbox/archive", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ eventId: event.id, archived }),
       });
-      const data = (await res.json().catch(() => ({}))) as { unreadCount?: number };
+      const data = (await res.json().catch(() => ({}))) as {
+        unreadCount?: number;
+        error?: { message?: string };
+      };
       if (!res.ok) {
-        setEvents(previousEvents);
+        rollback(
+          data.error?.message ??
+            `Could not ${archived ? "archive" : "restore"} item (HTTP ${res.status})`,
+        );
         return;
       }
       if (typeof data.unreadCount === "number") {
-        onUnreadCountChange(data.unreadCount);
+        onUnreadCountChangeRef.current(data.unreadCount);
       }
-    } catch {
-      setEvents(previousEvents);
+    } catch (err) {
+      rollback(
+        err instanceof Error
+          ? err.message
+          : `Network error while ${archived ? "archiving" : "restoring"} inbox item`,
+      );
     }
   }
 
   async function handleArchiveRead() {
     if (busyAction) return;
+    const activeFilter = filter;
+    const activeDbFilter = databaseFilter;
+    const dbLabel = selectedDatabase?.name ?? activeDbFilter;
     setBusyAction(true);
+    setError(null);
     try {
       const res = await fetch("/api/console/inbox/archive", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ allRead: true }),
+        body: JSON.stringify({
+          allRead: true,
+          ...(activeDbFilter ? { databaseId: activeDbFilter } : {}),
+        }),
       });
-      const data = (await res.json().catch(() => ({}))) as { updated?: number; unreadCount?: number };
+      const data = (await res.json().catch(() => ({}))) as {
+        updated?: number;
+        unreadCount?: number;
+        error?: { message?: string };
+      };
       if (!res.ok) {
-        toastManager.add({ title: "Could not archive read events", type: "error" });
+        const msg = data.error?.message ?? `Could not archive read events (HTTP ${res.status})`;
+        setError(msg);
+        toastManager.add({ title: "Could not archive read events", description: msg, type: "error" });
         return;
       }
       if (typeof data.unreadCount === "number") {
-        onUnreadCountChange(data.unreadCount);
+        onUnreadCountChangeRef.current(data.unreadCount);
       }
-      if (filter === "all") {
-        setEvents((prev) => prev.filter((item) => item.readAt === null));
+      if (
+        activeFilter === "all" &&
+        filterRef.current === activeFilter &&
+        databaseFilterRef.current === activeDbFilter
+      ) {
+        setListState((prev) => ({
+          ...prev,
+          events: prev.events.filter(
+            (item) => item.readAt === null || (activeDbFilter !== "" && item.databaseId !== activeDbFilter),
+          ),
+        }));
       }
       toastManager.add({
         title:
           data.updated && data.updated > 0
-            ? `Archived ${data.updated} read ${data.updated === 1 ? "event" : "events"}`
-            : "No read events to archive",
+            ? activeDbFilter
+              ? `Archived ${data.updated} read ${data.updated === 1 ? "event" : "events"} in "${dbLabel}"`
+              : `Archived ${data.updated} read ${data.updated === 1 ? "event" : "events"}`
+            : activeDbFilter
+              ? `No read events to archive in "${dbLabel}"`
+              : "No read events to archive",
         type: "success",
       });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Network error while archiving read events";
+      setError(msg);
+      toastManager.add({ title: "Could not archive read events", description: msg, type: "error" });
     } finally {
       setBusyAction(false);
     }
@@ -308,8 +561,14 @@ export function InboxView({
       window.open(event.href, "_blank", "noopener,noreferrer");
       return;
     }
-    void navigate({ to: event.href as never });
+    void navigate({ href: event.href });
   }
+
+  const canMarkAllRead = databaseFilter
+    ? filter === "unread"
+      ? events.length > 0
+      : unreadCount > 0
+    : unreadCount > 0;
 
   const groupedEvents = useMemo(() => {
     const groups: Array<{ label: string; items: InboxEvent[] }> = [];
@@ -389,15 +648,20 @@ export function InboxView({
             <span>{liveConnected ? "Live" : "Connecting"}</span>
           </span>
 
-          {unreadCount > 0 && (
+          {canMarkAllRead && (
             <Button
               size="sm"
               variant="outline"
               disabled={busyAction}
               onClick={() => void handleMarkAllRead()}
+              title={
+                databaseFilter
+                  ? `Mark all unread items in ${selectedDatabase?.name ?? "selected database"} as read`
+                  : "Mark all unread inbox items as read"
+              }
             >
               <CheckCheck className="size-3.5" />
-              <span>Mark all read</span>
+              <span>{databaseFilter ? "Mark database read" : "Mark all read"}</span>
             </Button>
           )}
           {filter === "all" && events.some((e) => e.readAt !== null) && (
@@ -406,16 +670,21 @@ export function InboxView({
               variant="ghost"
               disabled={busyAction}
               onClick={() => void handleArchiveRead()}
+              title={
+                databaseFilter
+                  ? `Archive all read items in ${selectedDatabase?.name ?? "selected database"}`
+                  : "Archive all read inbox items"
+              }
             >
               <Archive className="size-3.5" />
-              <span>Archive read</span>
+              <span>{databaseFilter ? "Archive database read" : "Archive read"}</span>
             </Button>
           )}
           <Button
             size="sm"
             variant="ghost"
             disabled={loading}
-            onClick={() => void fetchEvents()}
+            onClick={() => void loadFirstPage()}
             title="Refresh inbox"
             aria-label="Refresh inbox"
           >
@@ -620,7 +889,7 @@ export function InboxView({
                 variant="outline"
                 size="sm"
                 disabled={loadingMore}
-                onClick={() => void fetchEvents({ beforeSeq: nextBeforeSeq, append: true })}
+                onClick={() => void loadOlderEvents()}
               >
                 {loadingMore ? (
                   <>

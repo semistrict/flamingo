@@ -1,10 +1,11 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useLocation } from "@tanstack/react-router";
 import { getConsoleState } from "@/server/console-fns.ts";
 import {
   ConsoleSettings,
   SETTINGS_TABS,
   type SettingsTab,
 } from "@/components/console-settings";
+import { buildLoginReturnUrl } from "@/components/console-ux-helpers.ts";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -31,8 +32,10 @@ export const Route = createFileRoute("/settings")({
 function SettingsPage() {
   const data = Route.useLoaderData();
   const { tab } = Route.useSearch();
+  const location = useLocation();
 
   if (!data.session || !data.overview) {
+    const loginHref = buildLoginReturnUrl("/settings", location.searchStr, { tab });
     return (
       <main className="mx-auto flex min-h-screen max-w-md items-center justify-center px-4">
         <Card className="w-full">
@@ -46,7 +49,7 @@ function SettingsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-center gap-2">
-            <Button render={<a href={tab === "connections" ? "/auth/login?return_to=%2Fsettings%3Ftab%3Dconnections" : "/auth/login?return_to=%2Fsettings"} />}>
+            <Button render={<a href={loginHref} />}>
               Sign in with Bouncer
             </Button>
             <Button variant="outline" render={<Link to="/" />}>

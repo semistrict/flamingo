@@ -45,13 +45,42 @@ export function formatActorLabel(
   return null;
 }
 
-/** Group label for an inbox event timestamp relative to `referenceNowMs`. */
-export function dayBucketLabel(ts: number, referenceNowMs: number): "Today" | "Yesterday" | "This week" | "Earlier" {
-  const ref = new Date(referenceNowMs);
-  const startOfToday = Date.UTC(ref.getUTCFullYear(), ref.getUTCMonth(), ref.getUTCDate());
-  const dayMs = 24 * 60 * 60 * 1000;
+/**
+ * Group label for an inbox event timestamp relative to `referenceNowMs`,
+ * bucketed by local calendar midnight (DST-safe and hydration-safe; pass
+ * `tzOffsetMinutes` matching `Date.prototype.getTimezoneOffset()` for
+ * deterministic timezone testing).
+ */
+export function dayBucketLabel(
+  ts: number,
+  referenceNowMs: number,
+  tzOffsetMinutes?: number,
+): "Today" | "Yesterday" | "This week" | "Earlier" {
+  let startOfToday: number;
+  let startOfYesterday: number;
+  let startOfThisWeek: number;
+
+  if (tzOffsetMinutes !== undefined) {
+    const offsetMs = tzOffsetMinutes * 60_000;
+    const shifted = new Date(referenceNowMs - offsetMs);
+    const year = shifted.getUTCFullYear();
+    const month = shifted.getUTCMonth();
+    const day = shifted.getUTCDate();
+    startOfToday = Date.UTC(year, month, day) + offsetMs;
+    startOfYesterday = Date.UTC(year, month, day - 1) + offsetMs;
+    startOfThisWeek = Date.UTC(year, month, day - 7) + offsetMs;
+  } else {
+    const ref = new Date(referenceNowMs);
+    const year = ref.getFullYear();
+    const month = ref.getMonth();
+    const day = ref.getDate();
+    startOfToday = new Date(year, month, day).getTime();
+    startOfYesterday = new Date(year, month, day - 1).getTime();
+    startOfThisWeek = new Date(year, month, day - 7).getTime();
+  }
+
   if (ts >= startOfToday) return "Today";
-  if (ts >= startOfToday - dayMs) return "Yesterday";
-  if (ts >= startOfToday - 7 * dayMs) return "This week";
+  if (ts >= startOfYesterday) return "Yesterday";
+  if (ts >= startOfThisWeek) return "This week";
   return "Earlier";
 }

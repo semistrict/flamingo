@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useLocation } from "@tanstack/react-router";
 import { ArrowLeft, ShieldAlert } from "lucide-react";
 import { getInspectorState } from "@/server/inspector-fns.ts";
 import {
@@ -7,6 +7,7 @@ import {
   type InspectorSearch,
   type InspectorTab,
 } from "@/components/database-inspector";
+import { buildLoginReturnUrl } from "@/components/console-ux-helpers.ts";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -51,8 +52,14 @@ function DatabaseInspectorRoute() {
   const data = Route.useLoaderData();
   const { databaseId } = Route.useParams();
   const search = Route.useSearch();
+  const location = useLocation();
 
   if (!data.authenticated) {
+    const loginHref = buildLoginReturnUrl(
+      `/databases/${encodeURIComponent(databaseId)}`,
+      location.searchStr,
+      { tab: search.tab, collection: search.collection },
+    );
     return (
       <main className="mx-auto flex min-h-screen max-w-md items-center justify-center px-5">
         <Card className="w-full">
@@ -66,13 +73,7 @@ function DatabaseInspectorRoute() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center gap-2">
-            <Button
-              render={
-                <a
-                  href={`/auth/login?return_to=${encodeURIComponent(`/databases/${databaseId}`)}`}
-                />
-              }
-            >
+            <Button render={<a href={loginHref} />}>
               Sign in with Bouncer
             </Button>
             <Button variant="outline" render={<Link to="/" />}>
@@ -110,7 +111,9 @@ function DatabaseInspectorRoute() {
 
   return (
     <DatabaseInspector
+      key={databaseId}
       overview={data.overview}
+      impersonating={data.session?.impersonating}
       initialCollection={data.selectedCollection}
       initialRecords={data.records}
       initialRecordsError={data.recordsError}
