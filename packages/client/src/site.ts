@@ -142,15 +142,14 @@ export interface FlamingoSite {
     open(name: string): {
       fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
       status(): Promise<PageApiStatus | null>;
+      /**
+       * Open Flamingo's trusted Shell Connection & Resource Access modal for this API.
+       * Resolves with the latest `PageApiStatus` (including `grantState` and `resources`).
+       */
       requestAccess(options?: ApiAccessRequestOptions): Promise<PageApiStatus>;
       connect(): Promise<PageApiStatus>;
       disconnect(): Promise<void>;
     };
-    /**
-     * Open Flamingo's trusted Shell Connection & Resource Access modal for this API.
-     * Resolves with the latest `PageApiStatus` (including `grantState` and `resources`).
-     */
-    request(apiId: string, options?: ApiAccessRequestOptions): Promise<PageApiStatus>;
     /**
      * Sign this viewer in to an OAuth API. Call it from a click handler: Flamingo opens the
      * provider's sign-in in a popup. Resolves with the API's status once the popup closes.
@@ -242,7 +241,6 @@ class SiteHandle implements FlamingoSite {
         connect: () => this.connect(name),
         disconnect: () => this.apis.disconnect(name),
       }),
-      request: (apiId, options) => this.requestAccess(apiId, options),
       connect: (apiId) => this.connect(apiId),
       disconnect: async (apiId) => {
         try {

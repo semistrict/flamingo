@@ -2,6 +2,7 @@ import { newHttpBatchRpcSession, newMessagePortRpcSession, newWebSocketRpcSessio
 import { HttpTransport, throwHttpError, type SiteBridgeRpc } from "@flamingo/client";
 import {
   FlamingoError,
+  isValidApiId,
   SITE_APPEARANCE_MESSAGE,
   SITE_CONNECT_MESSAGE,
   API_CONNECTED_MESSAGE,
@@ -210,7 +211,16 @@ class Subscription extends RpcTarget implements SiteSubscription {
   }
 }
 
+function assertValidApiId(apiId: string): void {
+  if (typeof apiId !== "string" || !isValidApiId(apiId)) {
+    throw new FlamingoError("INVALID_QUERY", "Invalid API identifier.", {
+      hint: "Use a valid installed API ID from site.apis.list().",
+    });
+  }
+}
+
 async function connectApiPopup(apiId: string): Promise<void> {
+  assertValidApiId(apiId);
   // Open first, while the click still counts as user activation for the shell.
   const popup = window.open(
     `${config.apiBase}/apis/${encodeURIComponent(apiId)}/connect`,
@@ -334,6 +344,7 @@ class SiteBridge extends RpcTarget implements SiteBridgeRpc {
       if (sharedView?.active) {
         throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before connecting an account.");
       }
+      assertValidApiId(apiId);
       return await openAccessModal({
         apiBase: config.apiBase,
         databaseName: config.databaseName,
@@ -393,6 +404,7 @@ class SiteBridge extends RpcTarget implements SiteBridgeRpc {
   disconnectApi(apiId: string): Promise<void> {
     return guard(async () => {
       if (sharedView?.active) throw new FlamingoError("FORBIDDEN_SCOPE", "Stop sharing this tab before disconnecting an account.");
+      assertValidApiId(apiId);
       const res = await fetch(`${config.apiBase}/apis/${encodeURIComponent(apiId)}/connection`, {
         method: "DELETE",
         headers: { [SITE_REQUEST_HEADER]: "1" },

@@ -108,7 +108,7 @@ const agenda = site.apis.open("agenda");
 connectButton.onclick = () =>
   agenda.requestAccess({
     reason: "Display your upcoming 7-day read-only agenda",
-    resource: { kind: "calendar", label: "Calendar" },
+    resource: { kind: "calendar" },
   });
 disconnectButton.onclick = () => agenda.disconnect();
 const response = await agenda.fetch("https://calendarmcp.googleapis.com/mcp/v1", {
@@ -124,7 +124,7 @@ Check `site.apis.list()` to inspect `provider`, `connected`, `needsGrant`, `gran
 
 ### In-Place Access & Sub-Account Resource Picker (`requestAccess`)
 
-Hosted pages should never send users away to `/settings/connections` just to set up a connection or pick a repository, account, region, bucket, or calendar. Instead, call `site.apis.open(name).requestAccess(options)` (or the equivalent `site.apis.request(apiId, options)`) from a click handler:
+Hosted pages should never send users away to `/settings/connections` just to set up a connection or pick a repository, account, region, bucket, or calendar. Instead, call `site.apis.open(name).requestAccess(options)` from a click handler:
 
 ```ts
 const github = site.apis.open("github");
@@ -134,7 +134,6 @@ pickRepoButton.onclick = async () => {
     reason: "Read open PRs, issues, and releases for one repository",
     resource: {
       kind: "repo",
-      label: "GitHub Repository",
       multiple: false,
     },
   });
@@ -151,7 +150,7 @@ pickRepoButton.onclick = async () => {
 
 How the trusted Shell flow works:
 
-1. **Zero page navigation:** Calling `requestAccess(...)` (or `site.apis.request(apiId, ...)`) opens Flamingo's trusted Shell modal (`<flamingo-access-modal>`) directly over the page — no redirect to Settings, no lost UI state.
+1. **Zero page navigation:** Calling `site.apis.open(name).requestAccess(...)` opens Flamingo's trusted Shell modal (`<flamingo-access-modal>`) directly over the page — no redirect to Settings, no lost UI state.
 2. **Unified onboarding:** The Shell modal inspects `grantState` (`ready`, `needs_grant`, `needs_connect`, `needs_resource`) and walks the viewer or maintainer through registering/connecting the provider, approving the database's grant, and picking sub-account resources in one continuous flow.
 3. **Unfiltered account inventory stays hidden from the page:** Flamingo runs resource discovery server-side using the trusted connection and renders the picker inside the Shell's own origin. The sandboxed page receives **only** the approved `status.resources` (`Array<{ kind, id, label, subtitle? }>`) — never the user's full list of repositories, Cloudflare accounts, S3 buckets, calendars, or Slack channels.
 4. **Server-enforced path and host boundaries:** Every declarative resource type in `packages/protocol/src/provider-catalog.ts` validates selected resource IDs against strict `idPattern` rules (blocking traversal, encoded slashes, and prefix collisions) and enforces compiled path/host constraints on every outbound proxy call.
@@ -161,14 +160,14 @@ How the trusted Shell flow works:
 | Provider (`preset`) | `resource.kind` | Server-Enforced | Enforced Boundary / Behavior |
 | :--- | :--- | :--- | :--- |
 | **GitHub** (`github`) | `repo` | Yes | Pins `api.github.com` calls to `/repos/{owner}/{repo}` and `/repos/{owner}/{repo}/*`. Rejects `/user/repos` and all other repositories. |
-| **Cloudflare** (`cloudflare`) | `account` | Yes | Pins `api.cloudflare.com` calls to `/client/v4/accounts/{id}`, `/client/v4/accounts/{id}/*`, and `/client/v4/graphql`. |
+| **Cloudflare** (`cloudflare`) | `account` | Yes | Pins `api.cloudflare.com` calls to `/client/v4/accounts/{id}` and `/client/v4/accounts/{id}/*` (does not include `/client/v4/graphql`). |
 | **Cloudflare** (`cloudflare`) | `zone` | Yes | Pins `api.cloudflare.com` calls to `/client/v4/zones/{id}` and `/client/v4/zones/{id}/*`. |
 | **AWS** (`aws`) | `region` | Yes | Pins regional AWS API hosts to `*.{region}.amazonaws.com` (plus global `ce.us-east-1.amazonaws.com` and STS endpoints). Uses static region options (zero discovery network call). |
 | **AWS** (`aws`) | `s3_bucket` | Yes | Pins S3 path-style (`s3.*.amazonaws.com/{bucket}/*`) and virtual-hosted (`{bucket}.s3.*.amazonaws.com/*`) requests to the approved bucket(s) without restricting non-S3 AWS services. |
-| **Google Workspace** (`google-workspace` / `google`) | `calendar` | Yes | Pins Google Calendar REST paths to `/calendar/v3/calendars/{encodedId}` and `/calendar/v3/calendars/{encodedId}/*` (plus `/mcp` for Calendar MCP). |
+| **Google Workspace** (`google-workspace` / `google`) | `calendar` | Yes | Scopes only `/calendar/v3/calendars/*` on `www.googleapis.com` to `/calendar/v3/calendars/{encodedId}` and `/calendar/v3/calendars/{encodedId}/*`. |
 | **Slack** (`slack`) | `channel` | Advisory | Lets the user pick approved Slack channels inside the Shell picker without exposing the workspace's full channel list to the sandboxed page. |
 
-Pass `multiple: true` inside `resource` when an app supports selecting multiple resources of the same kind (for example, `resource: { kind: "s3_bucket", label: "S3 Buckets", multiple: true }`). Calling `requestAccess(...)` again later lets the viewer switch or expand the approved resource selection in-place.
+Pass `multiple: true` inside `resource` when an app supports selecting multiple resources of the same kind (for example, `resource: { kind: "s3_bucket", multiple: true }`). Calling `site.apis.open(name).requestAccess(...)` again later lets the viewer switch or expand the approved resource selection in-place.
 
 ### Wildcard Path Patterns
 

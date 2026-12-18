@@ -262,7 +262,7 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
     });
   });
 
-  it("forwards site.apis.open(name).requestAccess(...) and site.apis.request(...) and clears cached discovery", async () => {
+  it("forwards site.apis.open(name).requestAccess(...) and clears cached discovery", async () => {
     const shell = new FakeShellBridge();
     const initialList = Promise.withResolvers<PageApiStatus[]>();
     const githubStatus: PageApiStatus = {
@@ -282,8 +282,12 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
     shell.requestAccessSpy.mockResolvedValue(githubStatus);
 
     await withShell(shell, async ({ site }) => {
+      // Capability-only API: no ID-based site.apis.request shorthand.
+      expect("request" in site.apis).toBe(false);
+
+      const github = site.apis.open("github");
       // Initial prefetch is still pending when requestAccess runs.
-      const res1 = await site.apis.open("github").requestAccess({
+      const res1 = await github.requestAccess({
         resource: { kind: "repo" },
         reason: "Show open pull requests for your chosen repo.",
       });
@@ -298,16 +302,19 @@ describe("BridgeTransport (hosted pages over a MessagePort)", () => {
       expect(freshList).toEqual([githubStatus]);
       expect(shell.discover).toHaveBeenCalledTimes(2);
 
-      // Direct site.apis.request(...) forwards cleanly as well.
-      const res2 = await site.apis.request("github", {
-        resource: { kind: "repo", multiple: true, label: "Repositories" },
+      // Multi-select resource options forward cleanly through the capability.
+      const res2 = await github.requestAccess({
+        resource: { kind: "repo", multiple: true },
         reason: "Monitor releases.",
       });
       expect(res2).toEqual(githubStatus);
       expect(shell.requestAccessSpy).toHaveBeenLastCalledWith("github", {
-        resource: { kind: "repo", multiple: true, label: "Repositories" },
+        resource: { kind: "repo", multiple: true },
         reason: "Monitor releases.",
       });
+
+      // open(name).status() resolves the matching API entry directly.
+      await expect(github.status()).resolves.toEqual(githubStatus);
 
       initialList.resolve([]);
     });

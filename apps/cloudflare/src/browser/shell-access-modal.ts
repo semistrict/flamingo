@@ -1,11 +1,18 @@
 import { throwHttpError } from "@flamingo/client";
 import {
   FlamingoError,
+  isValidApiId,
   toFlamingoError,
+  type ApiAccessContext,
   type ApiAccessRequestOptions,
+  type ApiAccessResourceTypeInfo,
+  type ApiApproveBody,
+  type ApiRequestAdminBody,
+  type ApiResourcesDiscoveryResponse,
+  type ApiResourcesPutBody,
   type GrantedResource,
-  type PageApiGrantState,
   type PageApiStatus,
+  type ProviderResourceOption,
   type ThemeAppearance,
 } from "@flamingo/protocol";
 import { SITE_REQUEST_HEADER } from "../sites/shell-config.ts";
@@ -27,96 +34,21 @@ export interface OpenAccessModalParams {
   connectPopup: () => Promise<void>;
 }
 
-interface ResourceTypeMeta {
-  kind: string;
-  label: string;
-  pluralLabel: string;
-  description?: string;
-}
-
-interface RawResourceTypeMeta {
-  kind: string;
-  label?: string;
-  pluralLabel?: string;
-  description?: string;
-}
-
-interface RawApiAccessResponse {
-  apiId?: string;
-  id?: string;
-  name?: string | null;
-  apiName?: string | null;
-  provider?: string | { id?: string; name?: string } | null;
-  providerName?: string | null;
-  connectionName?: string | null;
-  databaseName?: string | null;
-  hosts?: string[];
-  scopes?: string[];
-  requestedScopes?: string[];
-  state?: PageApiGrantState;
-  grantState?: PageApiGrantState;
-  canSetup?: boolean;
-  setupUrl?: string | null;
-  canApprove?: boolean;
-  requestedAutomation?: boolean;
-  canEditResources?: boolean;
-  connected?: boolean | null;
-  accountLabel?: string | null;
-  resources?: GrantedResource[];
-  availableResourceTypes?: Array<string | RawResourceTypeMeta>;
-  resourceTypes?: RawResourceTypeMeta[];
-  status?: PageApiStatus;
-}
-
-interface NormalizedAccess {
-  apiId: string;
-  apiTitle: string;
-  providerLabel: string;
-  connectionName: string | null;
-  databaseName: string;
-  hosts: string[];
-  scopes: string[];
-  grantState: PageApiGrantState;
-  canSetup: boolean;
-  setupUrl: string;
-  canApprove: boolean;
-  requestedAutomation: boolean;
-  canEditResources: boolean;
-  connected: boolean | null;
-  accountLabel: string | null;
-  resources: GrantedResource[];
-  availableResourceTypes: ResourceTypeMeta[];
-  status?: PageApiStatus;
-}
-
-interface DiscoveredItem {
-  id: string;
-  label: string;
-  subtitle?: string;
-  meta?: Record<string, string>;
-  selected?: boolean;
-}
-
-interface RawResourcesResponse {
-  kind?: string;
-  label?: string;
-  pluralLabel?: string;
-  description?: string;
-  items?: DiscoveredItem[];
-  resources?: DiscoveredItem[];
-  options?: DiscoveredItem[];
-  selected?: Array<string | GrantedResource>;
-  granted?: Array<string | GrantedResource>;
-}
-
 interface SanitizedOptions {
   reason?: string;
   resource?: {
     kind: string;
     multiple: boolean;
-    label?: string;
-    required?: boolean;
   };
+}
+
+const ENFORCED_CALLOUT =
+  "Only the items you select will be shared with this app. Flamingo enforces this limit on every request.";
+const ADVISORY_CALLOUT =
+  "Flamingo stores your selection so this app knows which items to focus on. Requests to this provider are still governed by the connection's host and scope rules.";
+
+function enforcementCalloutText(enforced: boolean): string {
+  return enforced ? ENFORCED_CALLOUT : ADVISORY_CALLOUT;
 }
 
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
@@ -147,6 +79,7 @@ const RESOURCE_LABELS: Record<string, { label: string; pluralLabel: string; plac
   repository: { label: "repository", pluralLabel: "repositories", placeholder: "owner/repo" },
   account: { label: "account", pluralLabel: "accounts", placeholder: "Account ID" },
   zone: { label: "zone", pluralLabel: "zones", placeholder: "Zone ID" },
+  s3_bucket: { label: "S3 bucket", pluralLabel: "S3 buckets", placeholder: "my-bucket-name" },
   bucket: { label: "S3 bucket", pluralLabel: "S3 buckets", placeholder: "my-bucket-name" },
   region: { label: "AWS region", pluralLabel: "AWS regions", placeholder: "us-east-1" },
   calendar: { label: "calendar", pluralLabel: "calendars", placeholder: "primary or calendar ID" },
@@ -817,10 +750,14 @@ export function dismissAccessModal(): void {
  * and serializes distinct calls so only one `<flamingo-access-modal>` is ever shown at a time.
  */
 export function openAccessModal(params: OpenAccessModalParams): Promise<PageApiStatus> {
-  const apiId = typeof params.apiId === "string" ? params.apiId.trim() : "";
-  if (!apiId || apiId.length > 128) {
-    return Promise.reject(new FlamingoError("INVALID_QUERY", "Supply a valid API name."));
+  if (typeof params.apiId !== "string" || !isValidApiId(params.apiId)) {
+    return Promise.reject(
+      new FlamingoError("INVALID_QUERY", "Invalid API identifier.", {
+        hint: "Use a valid installed API ID from site.apis.list().",
+      }),
+    );
   }
+  const apiId = params.apiId;
   const sanitizedOptions = sanitizeOptions(params.options);
   currentAppearance = params.appearance;
   const key = `${apiId}::${sanitizedOptions.resource?.kind ?? ""}`;
@@ -854,13 +791,11 @@ function sanitizeOptions(raw?: ApiAccessRequestOptions): SanitizedOptions {
   if (raw.resource && typeof raw.resource === "object" && typeof raw.resource.kind === "string") {
     const kind = raw.resource.kind.trim().slice(0, 64);
     if (kind) {
+      // Ignore untrusted page-supplied `label` and `required` so pages can never spoof
+      // Flamingo's catalog chrome or bypass the minimum-selection requirement.
       result.resource = {
         kind,
         multiple: Boolean(raw.resource.multiple),
-        ...(typeof raw.resource.label === "string" && raw.resource.label.trim()
-          ? { label: raw.resource.label.trim().slice(0, 80) }
-          : {}),
-        ...(typeof raw.resource.required === "boolean" ? { required: raw.resource.required } : {}),
       };
     }
   }
@@ -911,97 +846,37 @@ function titleCase(value: string): string {
     .join(" ");
 }
 
-function describeResourceKind(kind: string, meta?: ResourceTypeMeta, overrideLabel?: string): {
+function describeResourceKind(
+  kind: string,
+  meta?: Pick<ApiAccessResourceTypeInfo, "label" | "pluralLabel">,
+): {
   label: string;
   pluralLabel: string;
   placeholder: string;
 } {
   const known = RESOURCE_LABELS[kind.toLowerCase()];
-  const label = overrideLabel || meta?.label || known?.label || kind;
-  const pluralLabel = overrideLabel || meta?.pluralLabel || known?.pluralLabel || `${label}s`;
+  const label = meta?.label || known?.label || kind;
+  const pluralLabel = meta?.pluralLabel || known?.pluralLabel || `${label}s`;
   const placeholder = known?.placeholder || `Enter ${label} ID`;
   return { label, pluralLabel, placeholder };
 }
 
-function formatProviderName(raw: RawApiAccessResponse, fallbackId: string): string {
-  if (raw.providerName && raw.providerName.trim()) return raw.providerName.trim();
-  if (raw.provider && typeof raw.provider === "object" && raw.provider.name?.trim()) {
-    return raw.provider.name.trim();
+function providerDisplayName(access: ApiAccessContext): string {
+  if (access.providerName && access.providerName.trim()) return access.providerName.trim();
+  if (access.provider) {
+    return PROVIDER_DISPLAY_NAMES[access.provider.toLowerCase()] ?? titleCase(access.provider);
   }
-  const providerId =
-    typeof raw.provider === "string"
-      ? raw.provider
-      : raw.provider && typeof raw.provider === "object"
-        ? raw.provider.id
-        : undefined;
-  if (providerId) {
-    return PROVIDER_DISPLAY_NAMES[providerId.toLowerCase()] ?? titleCase(providerId);
-  }
-  if (raw.name && raw.name.trim()) return raw.name.trim();
-  if (raw.connectionName && raw.connectionName.trim()) return titleCase(raw.connectionName.trim());
-  return titleCase(fallbackId);
+  if (access.apiName && access.apiName.trim()) return access.apiName.trim();
+  if (access.connectionName && access.connectionName.trim()) return titleCase(access.connectionName.trim());
+  return titleCase(access.apiId);
 }
 
-function normalizeAccess(
-  raw: RawApiAccessResponse,
-  apiId: string,
-  fallbackDbName: string,
-): NormalizedAccess {
-  const providerLabel = formatProviderName(raw, apiId);
-  const metaByKind = new Map<string, RawResourceTypeMeta>();
-  for (const rt of raw.resourceTypes ?? []) {
-    if (rt && typeof rt.kind === "string") metaByKind.set(rt.kind, rt);
-  }
-  const availableResourceTypes: ResourceTypeMeta[] = [];
-  const seenKinds = new Set<string>();
-  const rawTypes = raw.availableResourceTypes ?? raw.status?.availableResourceTypes ?? [];
-  for (const entry of rawTypes) {
-    const kind = typeof entry === "string" ? entry : entry?.kind;
-    if (!kind || seenKinds.has(kind)) continue;
-    seenKinds.add(kind);
-    const meta = typeof entry === "object" ? entry : metaByKind.get(kind);
-    const known = RESOURCE_LABELS[kind.toLowerCase()];
-    availableResourceTypes.push({
-      kind,
-      label: meta?.label || known?.label || kind,
-      pluralLabel: meta?.pluralLabel || known?.pluralLabel || `${kind}s`,
-      ...(meta?.description ? { description: meta.description } : {}),
-    });
-  }
+function apiDisplayTitle(access: ApiAccessContext): string {
+  return (access.apiName && access.apiName.trim()) || providerDisplayName(access);
+}
 
-  const apiTitle =
-    (raw.name && raw.name.trim()) ||
-    (raw.apiName && raw.apiName.trim()) ||
-    providerLabel ||
-    apiId;
-
-  const grantState: PageApiGrantState =
-    raw.grantState ?? raw.state ?? raw.status?.grantState ?? "ready";
-
-  return {
-    apiId: raw.apiId ?? raw.id ?? apiId,
-    apiTitle,
-    providerLabel,
-    connectionName: raw.connectionName ?? raw.status?.connectionName ?? null,
-    databaseName: raw.databaseName?.trim() || fallbackDbName,
-    hosts: raw.hosts ?? raw.status?.hosts ?? [],
-    scopes: raw.scopes ?? raw.requestedScopes ?? [],
-    grantState,
-    canSetup: Boolean(raw.canSetup),
-    setupUrl: raw.setupUrl?.trim() || "/settings/connections",
-    canApprove: Boolean(raw.canApprove),
-    requestedAutomation: Boolean(raw.requestedAutomation),
-    canEditResources: Boolean(raw.canEditResources),
-    connected: raw.connected ?? raw.status?.connected ?? null,
-    accountLabel: raw.accountLabel ?? null,
-    resources: Array.isArray(raw.resources)
-      ? raw.resources
-      : Array.isArray(raw.status?.resources)
-        ? raw.status.resources
-        : [],
-    availableResourceTypes,
-    ...(raw.status ? { status: raw.status } : {}),
-  };
+function dbDisplayTitle(access: ApiAccessContext, fallbackDbName: string): string {
+  return access.databaseTitle.trim() || fallbackDbName;
 }
 
 function safeSetupUrl(raw: string): string {
@@ -1024,16 +899,16 @@ function applyAppearanceAttr(host: HTMLElement, appearance: ThemeAppearance): vo
   }
 }
 
-function fallbackStatus(apiId: string, access: NormalizedAccess | null): PageApiStatus {
-  if (access?.status) return access.status;
+function fallbackStatus(apiId: string, access: ApiAccessContext | null): PageApiStatus {
   return {
     id: apiId,
-    name: access?.apiTitle ?? null,
+    ...(access?.provider ? { provider: access.provider } : {}),
+    name: access?.apiName ?? null,
     hosts: access?.hosts ?? [],
-    auth: "connection",
-    tokens: null,
+    auth: access?.auth ?? "connection",
+    tokens: access?.tokens ?? null,
     connected: access?.connected ?? null,
-    connectUrl: null,
+    connectUrl: access?.connectUrl ?? null,
     connectionName: access?.connectionName ?? null,
     grantState: access?.grantState ?? "needs_setup",
     resources: access?.resources ?? [],
@@ -1097,7 +972,7 @@ function mountModal(
 
   let settled = false;
   let closing = false;
-  let lastAccess: NormalizedAccess | null = null;
+  let lastAccess: ApiAccessContext | null = null;
   let resolvePromise!: (status: PageApiStatus) => void;
 
   const promise = new Promise<PageApiStatus>((resolve) => {
@@ -1119,13 +994,12 @@ function mountModal(
     return (await res.json()) as T;
   }
 
-  async function fetchAccess(): Promise<NormalizedAccess> {
-    const raw = await apiFetchJson<RawApiAccessResponse>(`${apiUrl}/access`);
-    const normalized = normalizeAccess(raw, apiId, databaseName);
-    lastAccess = normalized;
-    titleEl.textContent = normalized.apiTitle;
-    subtitleEl.textContent = `For ${normalized.databaseName}`;
-    return normalized;
+  async function fetchAccess(): Promise<ApiAccessContext> {
+    const access = await apiFetchJson<ApiAccessContext>(`${apiUrl}/access`);
+    lastAccess = access;
+    titleEl.textContent = apiDisplayTitle(access);
+    subtitleEl.textContent = `For ${dbDisplayTitle(access, databaseName)}`;
+    return access;
   }
 
   async function fetchLatestStatus(): Promise<PageApiStatus> {
@@ -1236,9 +1110,10 @@ function mountModal(
     button.textContent = "Sending request…";
     statusContainer.replaceChildren();
     try {
+      const body: ApiRequestAdminBody = options.reason ? { reason: options.reason } : {};
       await apiFetchJson(`${apiUrl}/request-admin`, {
         method: "POST",
-        body: JSON.stringify(options.reason ? { reason: options.reason } : {}),
+        body: JSON.stringify(body),
       });
       button.textContent = "Request sent";
       statusContainer.append(el("div", "callout success", successText));
@@ -1268,14 +1143,16 @@ function mountModal(
     ]);
   }
 
-  function renderNeedsSetup(access: NormalizedAccess, notice?: string): void {
+  function renderNeedsSetup(access: ApiAccessContext, notice?: string): void {
     clearContent();
     appendAppNote();
+    const providerLabel = providerDisplayName(access);
+    const dbTitle = dbDisplayTitle(access, databaseName);
     bodyEl.append(
       el(
         "p",
         "copy",
-        `Your organization needs a ${access.providerLabel} connection before ${access.databaseName} can use it.`,
+        `Your organization needs a ${providerLabel} connection before ${dbTitle} can use it.`,
       ),
     );
     const statusArea = el("div");
@@ -1302,7 +1179,11 @@ function mountModal(
         }
       });
       const setupBtn = makeButton("Open Connections Setup", "primary", () => {
-        window.open(safeSetupUrl(access.setupUrl), "flamingo-connections-setup", "noopener,noreferrer");
+        window.open(
+          safeSetupUrl(access.setupUrl || "/settings/connections"),
+          "flamingo-connections-setup",
+          "noopener,noreferrer",
+        );
         statusArea.replaceChildren(
           el(
             "div",
@@ -1322,14 +1203,16 @@ function mountModal(
     }
   }
 
-  function renderNeedsGrant(access: NormalizedAccess): void {
+  function renderNeedsGrant(access: ApiAccessContext): void {
     clearContent();
     appendAppNote();
+    const providerLabel = providerDisplayName(access);
+    const dbTitle = dbDisplayTitle(access, databaseName);
     bodyEl.append(
       el(
         "p",
         "copy",
-        `${access.databaseName} is asking to use your organization's ${access.providerLabel} connection.`,
+        `${dbTitle} is asking to use your organization's ${providerLabel} connection.`,
       ),
     );
 
@@ -1350,11 +1233,11 @@ function mountModal(
       row.append(pills);
       card.append(row);
     }
-    if (access.scopes.length > 0) {
+    if (access.requestedScopes.length > 0) {
       const row = el("div", "meta-row");
       row.append(el("span", "meta-label", "Requested scopes"));
       const pills = el("div", "pills");
-      for (const scope of access.scopes) pills.append(el("span", "pill", scope));
+      for (const scope of access.requestedScopes) pills.append(el("span", "pill", scope));
       row.append(pills);
       card.append(row);
     }
@@ -1389,9 +1272,10 @@ function mountModal(
         approveBtn.textContent = "Approving…";
         statusArea.replaceChildren();
         try {
+          const body: ApiApproveBody = { automation: Boolean(automatedCheckbox?.checked) };
           await apiFetchJson(`${apiUrl}/approve`, {
             method: "POST",
-            body: JSON.stringify({ automated: Boolean(automatedCheckbox?.checked) }),
+            body: JSON.stringify(body),
           });
           const next = await fetchAccess();
           await routeAccess(next, { autoFinishReady: true });
@@ -1412,14 +1296,16 @@ function mountModal(
     }
   }
 
-  function renderNeedsConnect(access: NormalizedAccess, notice?: string): void {
+  function renderNeedsConnect(access: ApiAccessContext, notice?: string): void {
     clearContent();
     appendAppNote();
+    const providerLabel = providerDisplayName(access);
+    const dbTitle = dbDisplayTitle(access, databaseName);
     bodyEl.append(
       el(
         "p",
         "copy",
-        `Sign in to your ${access.providerLabel} account so ${access.databaseName} can make requests on your behalf.`,
+        `Sign in to your ${providerLabel} account so ${dbTitle} can make requests on your behalf.`,
       ),
     );
     const statusArea = el("div");
@@ -1427,7 +1313,7 @@ function mountModal(
     bodyEl.append(statusArea);
 
     const cancelBtn = makeButton("Cancel", "ghost", () => closeAndResolve());
-    const connectBtn = makeButton(`Connect your ${access.providerLabel} account`, "primary", async () => {
+    const connectBtn = makeButton(`Connect your ${providerLabel} account`, "primary", async () => {
       connectBtn.disabled = true;
       connectBtn.textContent = "Waiting for sign-in…";
       statusArea.replaceChildren(
@@ -1444,7 +1330,7 @@ function mountModal(
         }
       } catch (err) {
         connectBtn.disabled = false;
-        connectBtn.textContent = `Connect your ${access.providerLabel} account`;
+        connectBtn.textContent = `Connect your ${providerLabel} account`;
         statusArea.replaceChildren(el("div", "callout danger", errorMessage(err)));
       }
     });
@@ -1452,13 +1338,14 @@ function mountModal(
     connectBtn.focus();
   }
 
-  function renderReadySummary(access: NormalizedAccess): void {
+  function renderReadySummary(access: ApiAccessContext): void {
     clearContent();
     appendAppNote();
-    const summaryText = access.accountLabel
-      ? `Connected to ${access.providerLabel} as ${access.accountLabel}.`
-      : `${access.providerLabel} access is active for ${access.databaseName}.`;
-    bodyEl.append(el("div", "callout success", summaryText));
+    const providerLabel = providerDisplayName(access);
+    const dbTitle = dbDisplayTitle(access, databaseName);
+    bodyEl.append(
+      el("div", "callout success", `${providerLabel} access is active for ${dbTitle}.`),
+    );
 
     if (access.resources.length > 0) {
       const card = el("div", "card");
@@ -1496,24 +1383,19 @@ function mountModal(
   }
 
   async function openResourcePicker(
-    access: NormalizedAccess,
+    access: ApiAccessContext,
     kind: string,
     multiple: boolean,
   ): Promise<void> {
     const rtMeta = access.availableResourceTypes.find((t) => t.kind === kind);
-    const kindDesc = describeResourceKind(kind, rtMeta, options.resource?.label);
+    let kindDesc = describeResourceKind(kind, rtMeta);
+    let isEnforced = rtMeta?.enforced !== false;
 
     // Read-only view when viewer cannot edit resources.
     if (!access.canEditResources) {
       clearContent();
       appendAppNote();
-      bodyEl.append(
-        el(
-          "div",
-          "callout",
-          "Only the items you select will be shared with this app. Flamingo enforces this limit on every request.",
-        ),
-      );
+      bodyEl.append(el("div", "callout", enforcementCalloutText(isEnforced)));
       const currentForKind = access.resources.filter((r) => r.kind === kind);
       if (currentForKind.length > 0) {
         const list = el("div", "resource-list");
@@ -1548,7 +1430,7 @@ function mountModal(
     // Editable picker: load discovered resources first.
     renderLoading(`Loading ${kindDesc.pluralLabel}…`);
 
-    let items: DiscoveredItem[] = [];
+    let items: ProviderResourceOption[] = [];
     let discoveryError: string | null = null;
     const selectedMap = new Map<string, GrantedResource>();
 
@@ -1560,53 +1442,32 @@ function mountModal(
     }
 
     try {
-      const data = await apiFetchJson<RawResourcesResponse | DiscoveredItem[]>(
+      const data = await apiFetchJson<ApiResourcesDiscoveryResponse>(
         `${apiUrl}/resources?kind=${encodeURIComponent(kind)}`,
       );
-      const rawItems = Array.isArray(data)
-        ? data
-        : (data.items ?? data.resources ?? data.options ?? []);
-      items = rawItems
-        .filter((item): item is DiscoveredItem => Boolean(item && typeof item.id === "string"))
-        .map((item) => ({
-          id: item.id,
-          label: item.label || item.id,
-          ...(item.subtitle ? { subtitle: item.subtitle } : {}),
-          ...(item.meta ? { meta: item.meta } : {}),
-          ...(item.selected ? { selected: true } : {}),
-        }));
-
-      const rawSelected = Array.isArray(data) ? [] : [...(data.selected ?? []), ...(data.granted ?? [])];
-      for (const entry of rawSelected) {
-        if (typeof entry === "string") {
-          const match = items.find((i) => i.id === entry);
-          selectedMap.set(entry, {
-            kind,
-            id: entry,
-            label: match?.label ?? entry,
-            ...(match?.subtitle ? { subtitle: match.subtitle } : {}),
-            ...(match?.meta ? { meta: match.meta } : {}),
-          });
-        } else if (entry && typeof entry.id === "string") {
-          selectedMap.set(entry.id, {
-            kind,
-            id: entry.id,
-            label: entry.label || entry.id,
-            ...(entry.subtitle ? { subtitle: entry.subtitle } : {}),
-            ...(entry.meta ? { meta: entry.meta } : {}),
-          });
-        }
+      kindDesc = describeResourceKind(kind, {
+        label: data.label,
+        pluralLabel: data.pluralLabel,
+      });
+      if (typeof data.enforced === "boolean") {
+        isEnforced = data.enforced;
       }
-      for (const item of items) {
-        if (item.selected) {
-          selectedMap.set(item.id, {
-            kind,
-            id: item.id,
-            label: item.label,
-            ...(item.subtitle ? { subtitle: item.subtitle } : {}),
-            ...(item.meta ? { meta: item.meta } : {}),
-          });
-        }
+      if (data.error) {
+        discoveryError = data.error;
+      }
+      items = data.items.map((item) => ({
+        id: item.id,
+        label: item.label || item.id,
+        ...(item.subtitle ? { subtitle: item.subtitle } : {}),
+      }));
+      for (const entry of data.selected) {
+        selectedMap.set(entry.id, {
+          kind: entry.kind || kind,
+          id: entry.id,
+          label: entry.label || entry.id,
+          ...(entry.subtitle ? { subtitle: entry.subtitle } : {}),
+          ...(entry.meta ? { meta: entry.meta } : {}),
+        });
       }
     } catch (err) {
       discoveryError = errorMessage(err);
@@ -1616,15 +1477,13 @@ function mountModal(
 
     // Ensure any already-granted item not returned by discovery is still visible and selectable.
     const itemById = new Map(items.map((i) => [i.id, i]));
-    const pinnedItems: DiscoveredItem[] = [];
+    const pinnedItems: ProviderResourceOption[] = [];
     for (const [id, granted] of selectedMap) {
       if (!itemById.has(id)) {
-        const synthetic: DiscoveredItem = {
+        const synthetic: ProviderResourceOption = {
           id: granted.id,
           label: granted.label,
           ...(granted.subtitle ? { subtitle: granted.subtitle } : {}),
-          ...(granted.meta ? { meta: granted.meta } : {}),
-          selected: true,
         };
         pinnedItems.push(synthetic);
         itemById.set(id, synthetic);
@@ -1644,14 +1503,8 @@ function mountModal(
     clearContent();
     appendAppNote();
 
-    // Trust callout
-    bodyEl.append(
-      el(
-        "div",
-        "callout",
-        "Only the items you select will be shared with this app. Flamingo enforces this limit on every request.",
-      ),
-    );
+    // Trust callout reflecting whether Flamingo enforces this kind server-side.
+    bodyEl.append(el("div", "callout", enforcementCalloutText(isEnforced)));
 
     const statusArea = el("div");
     if (discoveryError) {
@@ -1682,13 +1535,15 @@ function mountModal(
 
     const allowBtn = makeButton("Allow selected", "primary", async () => {
       const selectedList = [...selectedMap.values()];
+      if (selectedList.length === 0) return;
       allowBtn.disabled = true;
       allowBtn.textContent = "Saving…";
       statusArea.replaceChildren();
       try {
+        const body: ApiResourcesPutBody = { kind, resources: selectedList };
         await apiFetchJson(`${apiUrl}/resources`, {
           method: "PUT",
-          body: JSON.stringify({ kind, resources: selectedList }),
+          body: JSON.stringify(body),
         });
         await closeAndResolve();
       } catch (err) {
@@ -1702,8 +1557,8 @@ function mountModal(
 
     function updateFooter(): void {
       const count = selectedMap.size;
-      const allowEmpty = options.resource?.required === false;
-      allowBtn.disabled = !allowEmpty && count === 0;
+      // Always require at least 1 selected item so saving can never silently turn a grant unrestricted.
+      allowBtn.disabled = count === 0;
       footerCount.textContent =
         count === 0
           ? "None selected"
@@ -1712,7 +1567,7 @@ function mountModal(
             : `${count} selected`;
     }
 
-    function toggleItem(item: DiscoveredItem): void {
+    function toggleItem(item: ProviderResourceOption): void {
       if (multiple) {
         if (selectedMap.has(item.id)) {
           selectedMap.delete(item.id);
@@ -1722,7 +1577,6 @@ function mountModal(
             id: item.id,
             label: item.label,
             ...(item.subtitle ? { subtitle: item.subtitle } : {}),
-            ...(item.meta ? { meta: item.meta } : {}),
           });
         }
       } else {
@@ -1732,7 +1586,6 @@ function mountModal(
           id: item.id,
           label: item.label,
           ...(item.subtitle ? { subtitle: item.subtitle } : {}),
-          ...(item.meta ? { meta: item.meta } : {}),
         });
       }
       renderList();
@@ -1846,7 +1699,7 @@ function mountModal(
   }
 
   async function routeAccess(
-    access: NormalizedAccess,
+    access: ApiAccessContext,
     opts: { autoFinishReady: boolean },
   ): Promise<void> {
     if (settled || closing) return;

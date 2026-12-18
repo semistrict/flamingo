@@ -13,7 +13,7 @@ The **11-Provider Connections Hub** (`packages/protocol/src/provider-catalog.ts`
 - **Full connection lifecycle (`connections_manage`):** `create` (supporting `preset` + `authMode` + `clientId` or explicit `registration`), `test` (safe built-in provider probes), `rotate`, `delete`, `maintainers`, `grant` (with optional `automated: true` for service keys), `revoke`, `suspend`, `resume`, `disconnect`, and `disconnect_here`.
 - **Guided Console Provider Picker (`Settings → Connections`):** Searchable category-filtered provider cards, OAuth/API Key badges, provider-specific setup checklists, redirect URI copy, human-readable bundle labels during grant review, and one-click connection testing and deletion.
 - **Per-installation pinned grants & personal accounts:** Named human maintainers, one account per member per registration, and per-installation grants pinned to the full declaration and server-assigned generation. Any edit to a declaration requires a new grant; database rollback clears grants before restoring. Existing database-local declarations (`headers` / `oauth2`) continue to work independently.
-- **Trusted Shell access modal & sub-account resource grants:** Hosted pages call `site.apis.open(name).requestAccess({ reason, resource })` or `site.apis.request(apiId, { reason, resource })` to connect providers, approve grants, and pick sub-account resources (`github:repo`, `cloudflare:account`, `cloudflare:zone`, `aws:region`, `aws:s3_bucket`, `google:calendar`, `slack:channel`) inside the Shell without navigating away or exposing unfiltered account listings to the sandboxed iframe.
+- **Trusted Shell access modal & sub-account resource grants:** Hosted pages call `site.apis.open(name).requestAccess({ reason, resource })` to connect providers, approve grants, and pick sub-account resources (`github:repo`, `cloudflare:account`, `cloudflare:zone`, `aws:region`, `aws:s3_bucket`, `google:calendar`, `slack:channel`) inside the Shell without navigating away or exposing unfiltered account listings to the sandboxed iframe.
 
 Deferred items remain: organization-wide auto-grants, shared OAuth accounts, automatic member departure transfers, provider-side token revocation, and delegated user-OAuth agent sessions. Org admins can always suspend access; remove departing maintainers while another maintainer remains active, and revoke superseded credentials at the provider.
 
@@ -21,18 +21,18 @@ Deferred items remain: organization-wide auto-grants, shared OAuth accounts, aut
 
 Granting a database access to an organization connection (for example `GET https://api.github.com/repos/*/*` or `GET https://api.cloudflare.com/client/v4/accounts/*/*`) does not have to expose every repository, account, region, bucket, or calendar behind that credential.
 
-1. **In-place Shell flow (`requestAccess` / `site.apis.request`):** From a click handler, a hosted page calls `site.apis.open(name).requestAccess({ reason, resource })` (or `site.apis.request(apiId, { reason, resource })`). The Cap'n Web bridge hands control to the trusted Flamingo Shell (`<flamingo-access-modal>`), keeping the user on the page while guiding connection setup, grant approval, OAuth sign-in, and resource selection.
+1. **In-place Shell flow (`site.apis.open(name).requestAccess`):** From a click handler, a hosted page calls `site.apis.open(name).requestAccess({ reason, resource })`. The Cap'n Web bridge hands control to the trusted Flamingo Shell (`<flamingo-access-modal>`), keeping the user on the page while guiding connection setup, grant approval, OAuth sign-in, and resource selection.
 2. **Least-knowledge discovery:** Resource discovery runs server-side using declarative specs in `packages/protocol/src/provider-catalog.ts` (`ProviderResourceType.discovery`). Only the Shell renders the unfiltered list; the sandboxed page receives only the user's selected `GrantedResource[]` entries on `PageApiStatus.resources`.
 3. **Server-side enforcement (`validateGrantedResource` & `checkGrantedResourceAccess`):** Every selected resource ID is validated against the provider's `idPattern` and traversal rules before storage. On every proxied outbound request, the broker intersects the active connection grant with all enforced `GrantedResource` constraints (union within a resource kind when `multiple: true`, intersection across distinct kinds such as AWS `region` + `s3_bucket`). Requests outside the approved boundary fail closed.
 
 | Provider (`preset`) | Resource `kind` | Enforced | Compiled Constraint (`provider-catalog.ts`) |
 | :--- | :--- | :--- | :--- |
 | `github` | `repo` | Yes | Path templates `/repos/{id}` and `/repos/{id}/*` on `api.github.com` |
-| `cloudflare` | `account` | Yes | Path templates `/client/v4/accounts/{id}`, `/client/v4/accounts/{id}/*`, `/client/v4/graphql` |
+| `cloudflare` | `account` | Yes | Path templates `/client/v4/accounts/{id}` and `/client/v4/accounts/{id}/*` (does not include `/client/v4/graphql`) |
 | `cloudflare` | `zone` | Yes | Path templates `/client/v4/zones/{id}`, `/client/v4/zones/{id}/*` |
 | `aws` | `region` | Yes | Static region list; host templates `*.{id}.amazonaws.com`, `ce.us-east-1.amazonaws.com`, `sts[.region].amazonaws.com` |
 | `aws` | `s3_bucket` | Yes | S3 path-style (`/{id}`, `/{id}/*`) and virtual-hosted (`{id}.s3.*.amazonaws.com`) boundaries; non-S3 AWS services unaffected |
-| `google-workspace` / `google` | `calendar` | Yes | Path templates `/calendar/v3/calendars/{encodedId}`, `/calendar/v3/calendars/{encodedId}/*`, `/mcp` |
+| `google-workspace` / `google` | `calendar` | Yes | Scopes only `/calendar/v3/calendars/*` on `www.googleapis.com` to `/calendar/v3/calendars/{encodedId}` and `/calendar/v3/calendars/{encodedId}/*` |
 | `slack` | `channel` | Advisory | Shell-only channel discovery (`conversations.list`) without exposing the workspace channel directory to the page |
 
 ## What Is Shared?
