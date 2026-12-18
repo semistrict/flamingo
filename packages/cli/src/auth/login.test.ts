@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../cli.ts";
 import { CredentialStore } from "./credential-store.ts";
-import { resolveCredential } from "../auth.ts";
+import { nativeTokenResolver, resolveCredential } from "../auth.ts";
 import { login } from "./login.ts";
 import { CliOAuthProvider } from "./oauth-provider.ts";
 
@@ -15,6 +15,8 @@ import { CliOAuthProvider } from "./oauth-provider.ts";
 async function startFakeServer() {
   const codes = new Map<string, { challenge: string; redirectUri: string }>();
   const challenges = new Map<string, { salt: string; difficulty: number; clientId: string }>();
+  let activeRefreshToken = "rt_1";
+  let refreshCount = 0;
   const calls = {
     register: 0,
     token: [] as Record<string, string>[],
@@ -117,11 +119,26 @@ async function startFakeServer() {
     if (url.pathname === "/token" && req.method === "POST") {
       const params = Object.fromEntries(new URLSearchParams(await readBody(req)));
       calls.token.push(params);
+      if (params.grant_type === "refresh_token") {
+        // Single-use refresh token rotation: reusing an already-rotated token fails with invalid_grant.
+        if (params.refresh_token !== activeRefreshToken) {
+          return json(400, { error: "invalid_grant", error_description: "Refresh token already used." });
+        }
+        refreshCount++;
+        activeRefreshToken = `rt_rotated_${refreshCount}`;
+        return json(200, {
+          access_token: `flgo_refreshed_${refreshCount}`,
+          token_type: "Bearer",
+          expires_in: 3600,
+          refresh_token: activeRefreshToken,
+        });
+      }
       const grant = codes.get(params.code ?? "");
       const challenge = createHash("sha256").update(params.code_verifier ?? "").digest("base64url");
       if (!grant || grant.challenge !== challenge || grant.redirectUri !== params.redirect_uri) {
         return json(400, { error: "invalid_grant" });
       }
+      activeRefreshToken = "rt_1";
       return json(200, { access_token: "flgo_tok", token_type: "Bearer", expires_in: 3600, refresh_token: "rt_1" });
     }
     res.writeHead(404).end();
@@ -388,6 +405,68 @@ describe("flamingo login", () => {
       expect(fake.calls.temporaryProvision[0]?.return_uri).toBe(`${privateOrigin}/`);
     } finally {
       await new Promise((resolve) => privateAppServer.close(resolve));
+    }
+  });
+
+  it("serializes concurrent OAuth refreshes so single-use refresh tokens only hit /token once", async () => {
+    const store = new CredentialStore(dir);
+    await login({ mcpUrl: fake.mcpUrl, store, showAuthorizationUrl: approveInBrowser });
+    expect(fake.calls.token).toHaveLength(1);
+
+    const credA = await resolveCredential({ mcpUrl: fake.mcpUrl, token: undefined, store: new CredentialStore(dir) });
+    const credB = await resolveCredential({ mcpUrl: fake.mcpUrl, token: undefined, store: new CredentialStore(dir) });
+    expect(await credA.token()).toBe("flgo_tok");
+    expect(await credB.token()).toBe("flgo_tok");
+
+    const unauthorized = {
+      response: new Response(null, { status: 401 }),
+      serverUrl: new URL(fake.mcpUrl),
+      fetchFn: fetch,
+    };
+    await Promise.all([credA.onUnauthorized!(unauthorized), credB.onUnauthorized!(unauthorized)]);
+
+    expect(await credA.token()).toBe("flgo_refreshed_1");
+    expect(await credB.token()).toBe("flgo_refreshed_1");
+    const refreshCalls = fake.calls.token.filter((p) => p.grant_type === "refresh_token");
+    expect(refreshCalls).toHaveLength(1);
+    expect((await store.get(fake.mcpUrl)).tokens).toMatchObject({
+      access_token: "flgo_refreshed_1",
+      refresh_token: "rt_rotated_1",
+    });
+    expect(await readdir(dir)).toEqual(["credentials.json"]);
+  });
+
+  it("recovers a stale abandoned lock and writes credentials atomically without leftover temp files", async () => {
+    const store = new CredentialStore(dir);
+    await login({ mcpUrl: fake.mcpUrl, store, showAuthorizationUrl: approveInBrowser });
+
+    // Plant a stale lock left behind by a crashed process (dead PID, >30s old)
+    const lockDir = `${store.path}.lock`;
+    await mkdir(lockDir, { mode: 0o700 });
+    const staleMarker = join(lockDir, "2147483647.stale");
+    await writeFile(staleMarker, JSON.stringify({ pid: 2147483647, createdAt: 0 }), { mode: 0o600 });
+    await utimes(staleMarker, 0, 0);
+
+    const resolver = nativeTokenResolver({ mcpUrl: fake.mcpUrl, token: undefined, store: new CredentialStore(dir) });
+    expect(await resolver({ refresh: true })).toBe("flgo_refreshed_1");
+
+    // Concurrent atomic writes preserve valid JSON, 0o600 permissions, and leave no .tmp or .lock artifacts
+    await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        new CredentialStore(dir).update(`https://srv-${i}.example/mcp`, (cur) => ({
+          ...cur,
+          tokens: { access_token: `tok_${i}`, token_type: "Bearer" },
+        })),
+      ),
+    );
+    const entries = await readdir(dir);
+    expect(entries).toEqual(["credentials.json"]);
+    expect((await stat(store.path)).mode & 0o777).toBe(0o600);
+    const raw = JSON.parse(await readFile(store.path, "utf8")) as { servers: Record<string, unknown> };
+    for (let i = 0; i < 6; i++) {
+      expect(raw.servers[`https://srv-${i}.example/mcp`]).toMatchObject({
+        tokens: { access_token: `tok_${i}` },
+      });
     }
   });
 });

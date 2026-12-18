@@ -25,6 +25,7 @@ export const OVERRIDDEN_COMMANDS: ReadonlySet<string> = new Set<FlamingoCommandN
   "docs_get",
   "logs_read",
   "assets_write",
+  "records_get",
 ]);
 
 const CATEGORY_BY_GROUP: Record<string, CliCommandCategory> = {

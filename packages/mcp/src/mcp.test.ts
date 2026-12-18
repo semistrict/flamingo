@@ -29,6 +29,7 @@ describe("@flamingo/mcp", () => {
       "database_manage",
       "rules_inspect",
       "rules_manage",
+      "records_get",
       "records_query",
       "records_watch",
       "records_mutate",
@@ -111,6 +112,7 @@ describe("@flamingo/mcp", () => {
 
     const readOnly = await toolNames(testAuth(["data:read"]));
     expect(readOnly).toEqual([
+      "records_get",
       "records_query",
       "records_watch",
       "logs_read",

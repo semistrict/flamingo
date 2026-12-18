@@ -12,6 +12,7 @@ import {
   RESERVED_APIS_COLLECTION,
   RESERVED_BINDINGS_COLLECTION,
   parseBindingDefinition,
+  parseDocumentPath,
   resolveOrgTheme,
   type AuditSource,
   type AuthContext,
@@ -420,6 +421,17 @@ export function buildFlamingoBackend(env: Env, origin: string, source: AuditSour
     rolesSet: (auth, input) =>
       dbStub(auth, input.databaseId).setPrincipalRoles(auth, input.principalId, input.roles),
     securityAudit: (auth, input) => dbStub(auth, input.databaseId).securityAudit(auth),
+    recordsGet: async (auth, input) => {
+      const parsed = parseDocumentPath(input.path);
+      const record = (await dbStub(auth, input.databaseId).getRecord(
+        auth,
+        parsed.documentPath,
+      )) as RecordEnvelope | null;
+      if (!record) {
+        throw new FlamingoError("NOT_FOUND", `Record '${parsed.documentPath}' not found.`);
+      }
+      return absolutizeAssetUrls(record, origin);
+    },
     recordsQuery: async (auth, input) =>
       absolutizeAssetUrls(await dbStub(auth, input.databaseId).queryRecords(auth, input.query), origin),
     recordsWatch: async (auth, input) =>

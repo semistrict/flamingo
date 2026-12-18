@@ -79,7 +79,8 @@ export const GLOBAL_OPTIONS = {
   },
   "json-errors": {
     type: "boolean",
-    description: "Emit canonical JSON error envelopes ({ error: { code, message, retryable, details, hint } }) to stderr",
+    description:
+      "Emit canonical JSON error envelopes ({ error: { code, message, retryable, details, hint } }) to stderr (FLAMINGO_JSON_ERRORS=1)",
   },
   help: { type: "boolean", short: "h", description: "Show help" },
   version: { type: "boolean", short: "v", description: "Show the CLI version" },
@@ -407,9 +408,14 @@ const MAX_DETAIL_ENTRIES = 8;
 const MAX_DETAIL_VALUE_CHARS = 240;
 const MAX_DIAGNOSTIC_ITEMS = 5;
 
-/** Detect `--json-errors` early in argv so parse and unknown-command failures also emit JSON envelopes. */
-function hasJsonErrorsFlag(argv: readonly string[]): boolean {
-  let enabled = false;
+function parseJsonErrorsEnv(env: Record<string, string | undefined>): boolean {
+  const raw = env.FLAMINGO_JSON_ERRORS?.trim().toLowerCase();
+  return raw === "1" || raw === "true";
+}
+
+/** Detect explicit `--json-errors` / `--no-json-errors` in argv so parse and unknown-command failures also emit JSON envelopes. */
+function parseJsonErrorsFlag(argv: readonly string[]): boolean | undefined {
+  let enabled: boolean | undefined;
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!;
     if (token === "--") break;
@@ -552,7 +558,7 @@ export async function runCli(
   }: RunCliOptions = {},
 ): Promise<number> {
   let connection: FlamingoConnection | undefined;
-  let jsonErrors = hasJsonErrorsFlag(argv);
+  let jsonErrors = parseJsonErrorsFlag(argv) ?? parseJsonErrorsEnv(io.env);
   try {
     // Find the command from its words first: its options decide how the rest parses.
     const leading = parseArgs({
@@ -669,7 +675,9 @@ export async function runCli(
       ...(parsed.values as CliArgs["options"]),
       ...normalized.boolOverrides,
     };
-    jsonErrors = values["json-errors"] === true;
+    if (typeof values["json-errors"] === "boolean") {
+      jsonErrors = values["json-errors"];
+    }
     if (values["dry-run"] === true && !command.supportsDryRun) {
       const commandName = command.path.join(" ");
       throw new FlamingoError("INVALID_QUERY", `'${commandName}' does not support --dry-run.`, {

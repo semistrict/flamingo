@@ -71,7 +71,7 @@ async function reapAbandonedLock(dir: string) {
     if (Date.now() - info.mtimeMs < STALE_MS) return;
     if (owner) {
       const pid = Number(owner.split(".")[0]);
-      if (!Number.isSafeInteger(pid) || pid <= 0 || !ownerExited(pid)) return;
+      if (Number.isSafeInteger(pid) && pid > 0 && !ownerExited(pid)) return;
       // Remove only the observed owner's marker. A competing waiter may have won already.
       await unlink(join(dir, owner));
     }
@@ -79,6 +79,10 @@ async function reapAbandonedLock(dir: string) {
   } catch (error) {
     if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
   }
+}
+
+function jitteredDelayMs(): number {
+  return 25 + Math.floor(Math.random() * 35);
 }
 
 async function acquireLock(path: string) {
@@ -89,10 +93,22 @@ async function acquireLock(path: string) {
   for (;;) {
     try {
       await mkdir(dir, { mode: 0o700 });
-      await writeFile(marker, "", { flag: "wx", mode: 0o600 });
+      try {
+        await writeFile(marker, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), {
+          flag: "wx",
+          mode: 0o600,
+        });
+      } catch (err) {
+        await rmdir(dir).catch(() => {});
+        throw err;
+      }
       return async () => {
-        await unlink(marker);
-        await rmdir(dir);
+        await unlink(marker).catch((err: NodeJS.ErrnoException) => {
+          if (err.code !== "ENOENT") throw err;
+        });
+        await rmdir(dir).catch((err: NodeJS.ErrnoException) => {
+          if (err.code !== "ENOENT" && err.code !== "ENOTEMPTY") throw err;
+        });
       };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -103,7 +119,7 @@ async function acquireLock(path: string) {
         });
       }
       await reapAbandonedLock(dir);
-      await delay(40);
+      await delay(jitteredDelayMs());
     }
   }
 }
@@ -195,8 +211,13 @@ export class CredentialStore {
       else delete file.profiles;
     }
     const tmp = `${this.path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-    await writeFile(tmp, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
-    await rename(tmp, this.path);
+    try {
+      await writeFile(tmp, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+      await rename(tmp, this.path);
+    } catch (err) {
+      await unlink(tmp).catch(() => {});
+      throw err;
+    }
   }
 
   async remove(server: string): Promise<void> {

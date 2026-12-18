@@ -80,6 +80,7 @@ import type {
   PagePreviewResult,
   QueryRequest,
   QueryResponse,
+  RecordEnvelope,
   RecordsWatchRequest,
   RecordsWatchResponse,
   ResolvedOrgTheme,
@@ -212,6 +213,7 @@ export interface FlamingoBackend {
     input: { databaseId: string; principalId: string; roles: string[] },
   ): Promise<{ principalId: string; roles: string[] }>;
   securityAudit(auth: AuthContext, input: { databaseId: string }): Promise<SecurityAuditReport>;
+  recordsGet(auth: AuthContext, input: { databaseId: string; path: string }): Promise<RecordEnvelope>;
   recordsQuery(auth: AuthContext, input: { databaseId: string; query: QueryRequest }): Promise<QueryResponse>;
   recordsWatch(auth: AuthContext, input: { databaseId: string; watch: RecordsWatchRequest }): Promise<RecordsWatchResponse>;
   recordsMutate(

@@ -130,12 +130,18 @@ export class CliOAuthProvider implements OAuthClientProvider {
   async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery"): Promise<void> {
     if (scope === "all" || scope === "verifier") this.#codeVerifier = undefined;
     if (scope === "all" || scope === "discovery") this.#discoveryState = undefined;
-    if (scope === "all" || scope === "client") await this.#save(({ tokens }) => ({ tokens }));
-    if (scope === "all" || scope === "tokens") await this.#save(({ client }) => ({ client }));
+    if (scope === "all") {
+      await this.#save(() => ({}));
+      return;
+    }
+    if (scope === "client") await this.#save(({ tokens }) => ({ tokens }));
+    if (scope === "tokens") await this.#save(({ client }) => ({ client }));
   }
 
   async #save(change: (current: ServerCredentials) => ServerCredentials): Promise<void> {
-    this.#credentials = change(this.#credentials);
-    await this.#store.update(this.#server, () => this.#credentials);
+    await this.#store.update(this.#server, (current) => {
+      this.#credentials = change(current);
+      return this.#credentials;
+    });
   }
 }

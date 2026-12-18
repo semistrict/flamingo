@@ -7,13 +7,56 @@ import { stubBackend, testAuth } from "./testing.ts";
 describe("@flamingo/commands", () => {
   it("names every command uniquely as <group>_<action> with a JSON-Schema-describable input", () => {
     const names = FLAMINGO_COMMANDS.map((c) => c.name);
-    expect(names).toHaveLength(67);
+    expect(names).toHaveLength(68);
+    expect(names).toContain("records_get");
     expect(names).toContain("connections_catalog");
     expect(new Set(names).size).toBe(names.length);
     for (const command of FLAMINGO_COMMANDS) {
       expect(command.name).toMatch(/^[a-z]+_[a-z_]+$/);
       expect(z.toJSONSchema(command.input, { io: "input" })).toMatchObject({ type: "object" });
     }
+  });
+
+  it("validates records_get document paths, scopes, annotations, and normalizes path before calling backend.recordsGet", async () => {
+    const get = commandNamed("records_get");
+    expect(get.requiredScopes).toEqual(["data:read"]);
+    expect(get.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(isCommandPermitted(testAuth(["data:read"]), get)).toBe(true);
+    expect(isCommandPermitted(testAuth(["org:read"]), get)).toBe(false);
+
+    // Valid document paths (even segments) vs invalid collection/malformed paths
+    expect(get.input.safeParse({ databaseId: "db_1", path: "tasks/t_1" }).success).toBe(true);
+    expect(get.input.safeParse({ databaseId: "db_1", path: "/users/u_1/notes/n_2/" }).success).toBe(true);
+    expect(get.input.safeParse({ databaseId: "db_1", path: "flamingo:pages/pg_1" }).success).toBe(true);
+    expect(get.input.safeParse({ databaseId: "db_1", path: "tasks" }).success).toBe(false);
+    expect(get.input.safeParse({ databaseId: "db_1", path: "tasks/t_1/comments" }).success).toBe(false);
+    expect(get.input.safeParse({ databaseId: "db_1", path: "tasks/.." }).success).toBe(false);
+
+    const record = {
+      id: "t_1",
+      collection: "tasks",
+      path: "tasks/t_1",
+      version: 2,
+      ownerId: null,
+      sessionId: null,
+      createdBy: null,
+      updatedBy: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      data: { title: "Hello" },
+    };
+    const recordsGet = vi.fn(async () => record);
+    const result = await runCommand(get, stubBackend({ recordsGet }), testAuth(["data:read"]), {
+      databaseId: "db_1",
+      path: "/tasks/t_1/",
+    });
+    expect(result).toEqual(record);
+    expect(recordsGet).toHaveBeenCalledWith(expect.anything(), { databaseId: "db_1", path: "tasks/t_1" });
   });
 
   it("allows larger watch snapshots without raising page or event limits", async () => {

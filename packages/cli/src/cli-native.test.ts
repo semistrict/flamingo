@@ -843,18 +843,14 @@ describe("flamingo CLI: assets put & download", () => {
       ["assets", "download", "notes/n_1", outPath, "--field", "attachment", "--db", "db_1"],
       {
         backend: {
-          recordsQuery: async () => ({
-            ...emptyPage,
-            records: [
-              makeRecord("notes/n_1", {
-                attachment: {
-                  $asset: "ast_txt",
-                  url: "https://r2.example.test/hello.txt",
-                  mimeType: "text/plain; charset=utf-8",
-                },
-              }),
-            ],
-          }),
+          recordsGet: async () =>
+            makeRecord("notes/n_1", {
+              attachment: {
+                $asset: "ast_txt",
+                url: "https://r2.example.test/hello.txt",
+                mimeType: "text/plain; charset=utf-8",
+              },
+            }),
         },
         fetch: async () => new Response("hello flamingo", { status: 200 }),
       },
@@ -919,7 +915,7 @@ describe("flamingo CLI: records CRUD, export & import", () => {
     const taskRec = makeRecord("tasks/t_1", { title: "Ship CLI", state: "open" }, 3);
 
     const got = await flamingo(["records", "get", "tasks/t_1", "--db", "db_1"], {
-      backend: { recordsQuery: async () => ({ ...emptyPage, records: [taskRec] }) },
+      backend: { recordsGet: async () => taskRec },
     });
     expect(got.code).toBe(0);
     expect(JSON.parse(got.stdout)).toEqual(taskRec);

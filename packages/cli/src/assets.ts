@@ -159,12 +159,38 @@ export function asExpandedAsset(value: unknown): ExpandedAssetField | undefined 
   return obj as unknown as ExpandedAssetField;
 }
 
+function isMissingRecordsGetToolError(err: unknown): boolean {
+  if (err instanceof FlamingoError) {
+    const code = String(err.code);
+    if (code === "UNKNOWN_TOOL" || code === "METHOD_NOT_FOUND") return true;
+    return (
+      err.code === "NOT_FOUND" &&
+      err.details.command === "records_get" &&
+      (err.details.reason === "not_found" || err.details.reason === "unavailable")
+    );
+  }
+  if (err && typeof err === "object" && "code" in err) {
+    const code = (err as { code?: unknown }).code;
+    return code === "UNKNOWN_TOOL" || code === "METHOD_NOT_FOUND" || code === -32601;
+  }
+  return false;
+}
+
 export async function fetchSingleRecord(
   connection: FlamingoConnection,
   databaseId: string,
   docPath: string,
 ): Promise<RecordEnvelope> {
   const parsed = parseDocumentPath(docPath);
+  try {
+    return await connection.call("records_get", {
+      databaseId,
+      path: parsed.documentPath,
+    });
+  } catch (err) {
+    if (!isMissingRecordsGetToolError(err)) throw err;
+  }
+  // Graceful fallback for older server deployments that do not yet expose `records_get`.
   const page = await connection.call("records_query", {
     databaseId,
     collection: parsed.collectionPath,

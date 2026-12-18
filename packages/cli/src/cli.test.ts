@@ -1,12 +1,16 @@
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryTransport, UnauthorizedError } from "@modelcontextprotocol/client";
 import { findCommand, FLAMINGO_COMMANDS, isCommandPermitted, type FlamingoBackend } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
-import { FlamingoError, resolveOrgTheme, type BatchOperation, type LogEntry, type QueryResponse } from "@flamingo/protocol";
+import { FlamingoError, resolveOrgTheme, type BatchOperation, type LogEntry, type QueryResponse, type RecordEnvelope } from "@flamingo/protocol";
+import { fetchSingleRecord } from "./assets.ts";
+import type { FlamingoConnection } from "./connection.ts";
 import { CLI_COMMANDS, GLOBAL_OPTIONS, collectSiteFiles, pageIdForRoute, runCli } from "./index.ts";
 import { commandPath, OVERRIDDEN_COMMANDS } from "./commands/server-commands.ts";
 import pkg from "../package.json" with { type: "json" };
@@ -867,5 +871,137 @@ match /tasks/{taskId} {
       { url: "/sites/org_1/db_other/settings" },
       { databaseId: "db_default", html: "<h1>Draft</h1>" },
     ]);
+  });
+
+  it("supports FLAMINGO_JSON_ERRORS=1 for canonical JSON stderr envelopes and allows --no-json-errors override", async () => {
+    const failingBackend: Partial<FlamingoBackend> = {
+      recordsGet: async () => {
+        throw new FlamingoError("RULE_DENIED", "Security Rules denied get on 'tasks/t_1'.", {
+          details: { path: "tasks/t_1", method: "get" },
+          hint: "Grant allow get on /tasks/{taskId}.",
+        });
+      },
+    };
+
+    const envJson = await flamingo(["records", "get", "tasks/t_1", "--db", "db_1"], failingBackend, undefined, {
+      env: { FLAMINGO_JSON_ERRORS: "1" },
+    });
+    expect(envJson.code).toBe(1);
+    expect(envJson.stdout).toBe("");
+    expect(JSON.parse(envJson.stderr)).toEqual({
+      error: {
+        code: "RULE_DENIED",
+        message: "Security Rules denied get on 'tasks/t_1'.",
+        retryable: false,
+        details: { path: "tasks/t_1", method: "get" },
+        hint: "Grant allow get on /tasks/{taskId}.",
+      },
+    });
+
+    // Also applies to unknown commands before full option parsing
+    const unknownEnvJson = await flamingo(["not-a-real-cmd"], {}, undefined, {
+      env: { FLAMINGO_JSON_ERRORS: "1" },
+    });
+    expect(unknownEnvJson.code).toBe(1);
+    expect(JSON.parse(unknownEnvJson.stderr)).toMatchObject({
+      error: { code: "NOT_FOUND", retryable: false },
+    });
+
+    // Explicit --no-json-errors overrides FLAMINGO_JSON_ERRORS=1 back to human-friendly output
+    const overridden = await flamingo(
+      ["records", "get", "tasks/t_1", "--db", "db_1", "--no-json-errors"],
+      failingBackend,
+      undefined,
+      { env: { FLAMINGO_JSON_ERRORS: "1" } },
+    );
+    expect(overridden.code).toBe(1);
+    expect(overridden.stderr).toContain("RULE_DENIED: Security Rules denied get on 'tasks/t_1'.");
+    expect(() => JSON.parse(overridden.stderr)).toThrow();
+  });
+
+  it("routes `records get` through genuine `records_get`, propagates rule/not-found errors, and falls back only on older servers missing the tool", async () => {
+    const rec: RecordEnvelope = {
+      id: "t_1",
+      collection: "tasks",
+      path: "tasks/t_1",
+      version: 5,
+      ownerId: null,
+      sessionId: null,
+      createdBy: null,
+      updatedBy: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      data: { title: "Allow get only" },
+    };
+    const recordsGet = vi.fn<FlamingoBackend["recordsGet"]>(async () => rec);
+    const recordsQuery = vi.fn<FlamingoBackend["recordsQuery"]>(async () => emptyPage);
+
+    const res = await flamingo(["records", "get", "tasks/t_1", "--db", "db_1"], { recordsGet, recordsQuery });
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.stdout)).toEqual(rec);
+    expect(recordsGet).toHaveBeenCalledWith(expect.anything(), { databaseId: "db_1", path: "tasks/t_1" });
+    expect(recordsQuery).not.toHaveBeenCalled();
+
+    // Document NOT_FOUND and RULE_DENIED from records_get must NOT fall back to records_query
+    for (const err of [
+      new FlamingoError("NOT_FOUND", "Record 'tasks/missing' not found."),
+      new FlamingoError("RULE_DENIED", "Denied get."),
+    ]) {
+      const qSpy = vi.fn<FlamingoBackend["recordsQuery"]>(async () => ({ ...emptyPage, records: [rec] }));
+      const failRes = await flamingo(["records", "get", "tasks/missing", "--db", "db_1", "--json-errors"], {
+        recordsGet: async () => {
+          throw err;
+        },
+        recordsQuery: qSpy,
+      });
+      expect(failRes.code).toBe(1);
+      expect(JSON.parse(failRes.stderr)).toMatchObject({ error: { code: err.code } });
+      expect(qSpy).not.toHaveBeenCalled();
+    }
+
+    // Older server returning UNKNOWN_TOOL, METHOD_NOT_FOUND, or unavailable command error falls back to records_query
+    for (const missingErr of [
+      Object.assign(new Error("Unknown tool"), { code: "UNKNOWN_TOOL" }),
+      Object.assign(new Error("Method not found"), { code: "METHOD_NOT_FOUND" }),
+      new FlamingoError("NOT_FOUND", "Command 'records_get' is not available.", {
+        details: { command: "records_get", reason: "not_found" },
+      }),
+    ]) {
+      const call = vi.fn(async (name: string) => {
+        if (name === "records_get") throw missingErr;
+        if (name === "records_query") return { ...emptyPage, records: [rec] };
+        throw new Error(`unexpected ${name}`);
+      });
+      const fakeConn = { call, callDiscovered: vi.fn(), close: vi.fn() } as unknown as FlamingoConnection;
+      const got = await fetchSingleRecord(fakeConn, "db_1", "tasks/t_1");
+      expect(got).toEqual(rec);
+      expect(call).toHaveBeenCalledWith("records_get", { databaseId: "db_1", path: "tasks/t_1" });
+      expect(call).toHaveBeenCalledWith("records_query", {
+        databaseId: "db_1",
+        collection: "tasks",
+        where: { id: { $eq: "t_1" } },
+        limit: 1,
+      });
+    }
+  });
+
+  it("exits cleanly without uncaught EPIPE when piped to a consumer that closes stdout early", async () => {
+    const binPath = join(dirname(fileURLToPath(import.meta.url)), "bin.ts");
+    const child = spawn(process.execPath, ["--experimental-strip-types", binPath, "schema", "--list"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, FLAMINGO_DISCOVERY: "0", FLAMINGO_CONFIG_DIR: configDir },
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    // Close the read end immediately so the child's stdout write hits a real EPIPE.
+    child.stdout.destroy();
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", resolve);
+    });
+    expect(exitCode).toBe(0);
+    expect(stderr).not.toContain("EPIPE");
   });
 });

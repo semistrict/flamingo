@@ -12,6 +12,7 @@ import {
   LogsWatchSchema,
   MAX_LIVE_QUERY_LIMIT,
   OrderByClauseSchema,
+  parseDocumentPath,
   QueryWhereSchema,
   RESERVED_PAGES_COLLECTION,
   RulesTestInputSchema,
@@ -152,6 +153,36 @@ export const DATA_RULES_ASSETS_COMMANDS = [
         ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
       });
     },
+  }),
+
+  defineCommand({
+    name: "records_get",
+    title: "Get Record",
+    description:
+      "Fetch a single record by exact document path (e.g. 'tasks/t_1' or 'users/usr_1/notes/n_1'). Evaluates Security Rules `allow get` (not `allow list`), expands `$asset` download URLs, and returns `NOT_FOUND` when the document does not exist.",
+    requiredScopes: ["data:read"],
+    input: z
+      .object({
+        databaseId,
+        path: z.string().min(1).describe("Document path with an even number of segments, e.g. 'tasks/t_1'."),
+      })
+      .superRefine((input, ctx) => {
+        try {
+          parseDocumentPath(input.path);
+        } catch (err) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["path"],
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }),
+    annotations: { ...READ_ONLY, openWorldHint: false },
+    run: (backend, auth, input) =>
+      backend.recordsGet(auth, {
+        databaseId: input.databaseId,
+        path: parseDocumentPath(input.path).documentPath,
+      }),
   }),
 
   defineCommand({

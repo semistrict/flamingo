@@ -12,6 +12,8 @@ const recordsGetCommand: CliCommand = {
   path: ["records", "get"],
   category: "Records",
   summary: "Fetch a single record by document path",
+  description:
+    "Fetches one record by exact document path via `records_get` (evaluating Security Rules `allow get` rather than `allow list`), with automatic fallback to `records_query` against older servers.",
   positionals: [{ name: "path" }],
   async run(ctx, { positionals: [docPath] }) {
     const databaseId = await requireDatabaseId(ctx);
