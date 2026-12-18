@@ -535,38 +535,39 @@ export class MemberWorkspaceStore {
     return this.storage.transactionSync(() => {
       let updated = 0;
       if (input.eventId) {
-        const res = this.sql.exec(
-          "UPDATE _inbox_events SET read_at = ? WHERE id = ?",
-          input.unread ? null : now,
-          input.eventId,
-        );
-        updated = res.rowsWritten;
+        updated = this.sql
+          .exec(
+            "UPDATE _inbox_events SET read_at = ? WHERE id = ? RETURNING 1",
+            input.unread ? null : now,
+            input.eventId,
+          )
+          .toArray().length;
       } else if (input.upToSeq !== undefined) {
         const res = databaseId
           ? this.sql.exec(
-              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND seq <= ? AND database_id = ?",
+              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND seq <= ? AND database_id = ? RETURNING 1",
               now,
               input.upToSeq,
               databaseId,
             )
           : this.sql.exec(
-              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND seq <= ?",
+              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND seq <= ? RETURNING 1",
               now,
               input.upToSeq,
             );
-        updated = res.rowsWritten;
+        updated = res.toArray().length;
       } else if (input.all) {
         const res = databaseId
           ? this.sql.exec(
-              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND database_id = ?",
+              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL AND database_id = ? RETURNING 1",
               now,
               databaseId,
             )
           : this.sql.exec(
-              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL",
+              "UPDATE _inbox_events SET read_at = ? WHERE archived_at IS NULL AND read_at IS NULL RETURNING 1",
               now,
             );
-        updated = res.rowsWritten;
+        updated = res.toArray().length;
       }
       return { updated, unreadCount: this.unreadCount() };
     });
@@ -584,25 +585,26 @@ export class MemberWorkspaceStore {
       let updated = 0;
       if (input.eventId) {
         const shouldArchive = input.archived !== false;
-        const res = this.sql.exec(
-          shouldArchive
-            ? "UPDATE _inbox_events SET archived_at = ?, read_at = COALESCE(read_at, ?) WHERE id = ?"
-            : "UPDATE _inbox_events SET archived_at = NULL WHERE id = ?",
-          ...(shouldArchive ? [now, now, input.eventId] : [input.eventId]),
-        );
-        updated = res.rowsWritten;
+        updated = this.sql
+          .exec(
+            shouldArchive
+              ? "UPDATE _inbox_events SET archived_at = ?, read_at = COALESCE(read_at, ?) WHERE id = ? RETURNING 1"
+              : "UPDATE _inbox_events SET archived_at = NULL WHERE id = ? RETURNING 1",
+            ...(shouldArchive ? [now, now, input.eventId] : [input.eventId]),
+          )
+          .toArray().length;
       } else if (input.allRead) {
         const res = databaseId
           ? this.sql.exec(
-              "UPDATE _inbox_events SET archived_at = ? WHERE archived_at IS NULL AND read_at IS NOT NULL AND database_id = ?",
+              "UPDATE _inbox_events SET archived_at = ? WHERE archived_at IS NULL AND read_at IS NOT NULL AND database_id = ? RETURNING 1",
               now,
               databaseId,
             )
           : this.sql.exec(
-              "UPDATE _inbox_events SET archived_at = ? WHERE archived_at IS NULL AND read_at IS NOT NULL",
+              "UPDATE _inbox_events SET archived_at = ? WHERE archived_at IS NULL AND read_at IS NOT NULL RETURNING 1",
               now,
             );
-        updated = res.rowsWritten;
+        updated = res.toArray().length;
       }
       return { updated, unreadCount: this.unreadCount() };
     });

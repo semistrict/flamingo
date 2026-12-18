@@ -156,8 +156,14 @@ describe("Inbox database-scoped bulk mark-read and archive", () => {
     const orgId = t.owner.orgId;
     const memberStub = env.MEMBER_DO.getByName(doNames.member(orgId, t.owner.uid!));
 
-    const dbA = t.databaseId;
-    const dbB = "db_other_app";
+    const dbA = "db_alpha_app";
+    const dbB = "db_beta_app";
+
+    // setup() seeds pre-existing read inbox events for t.databaseId; capture them so we can
+    // verify archiving dbA leaves both dbB and t.databaseId completely untouched.
+    const baselineSetup = await memberStub.queryInbox({ filter: "all" });
+    expect(baselineSetup.events.length).toBeGreaterThan(0);
+    expect(baselineSetup.events.every((e) => e.databaseId === t.databaseId && e.readAt !== null)).toBe(true);
 
     await memberStub.appendInboxEvent({
       kind: "notification",
@@ -198,14 +204,18 @@ describe("Inbox database-scoped bulk mark-read and archive", () => {
       markRead: true,
     });
 
-    // Archive read ONLY for dbA -> dbB's read and unread events remain unarchived
+    // Archive read ONLY for dbA -> dbB's events and setup()'s t.databaseId events remain unarchived
     const archivedA = await memberStub.archiveInbox({ allRead: true, databaseId: dbA });
     expect(archivedA.updated).toBe(2);
     expect(archivedA.unreadCount).toBe(1);
 
     const activeAll = await memberStub.queryInbox({ filter: "all" });
-    expect(activeAll.events.every((e) => e.databaseId === dbB)).toBe(true);
-    expect(activeAll.events).toHaveLength(2);
+    expect(activeAll.events.some((e) => e.databaseId === dbA)).toBe(false);
+    expect(activeAll.events.filter((e) => e.databaseId === dbB)).toHaveLength(2);
+    expect(activeAll.events.filter((e) => e.databaseId === t.databaseId).map((e) => e.id)).toEqual(
+      baselineSetup.events.map((e) => e.id),
+    );
+    expect(activeAll.events).toHaveLength(2 + baselineSetup.events.length);
 
     const archived = await memberStub.queryInbox({ filter: "archived" });
     expect(archived.events.every((e) => e.databaseId === dbA)).toBe(true);
