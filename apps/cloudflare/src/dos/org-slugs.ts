@@ -168,14 +168,6 @@ export class OrgSlugStore {
     );
   }
 
-  listAll(): ResolvedDatabaseSlug[] {
-    return this.sql
-      .exec<{ databaseId: string; slug: string }>(
-        "SELECT database_id AS databaseId, slug FROM _database_slugs ORDER BY slug ASC",
-      )
-      .toArray();
-  }
-
   /** Update a database's URL slug, validating format, reservation rules, and per-org uniqueness. */
   setSlug(databaseId: string, rawSlug: string): ResolvedDatabaseSlug {
     return this.callbacks.transaction(() => {

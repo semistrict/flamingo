@@ -1,5 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
+import { newHttpBatchRpcSession } from "capnweb";
 import { afterEach, describe, expect, it } from "vitest";
+import { sha256Hex } from "@flamingo/core";
 import {
   appendSlugSuffix,
   createId,
@@ -8,15 +10,15 @@ import {
   isValidSlug,
   MAX_SLUG_LENGTH,
   slugifyName,
+  type FlamingoRpcRootApi,
 } from "@flamingo/protocol";
+import { deriveUserId } from "../src/bouncer.ts";
 import {
-  buildSubdomainSetCookies,
   formatSiteUrl,
   normalizeSubdomainBase,
   parseSubdomainHost,
+  resolvePrimaryOrigin,
   resolveSessionCookieDomain,
-  scopeSetCookieToDomain,
-  withSubdomainSessionCookie,
 } from "../src/lib/site-url.ts";
 import {
   clearOrgSlugCache,
@@ -26,9 +28,17 @@ import {
 } from "../src/sites/routing.ts";
 import { handleSitePageRequest } from "../src/sites/pages.ts";
 import type { ShellConfig } from "../src/sites/shell-config.ts";
+import { handleWorkerApiRequest } from "../src/worker-api.ts";
 import type { Env } from "../src/env.ts";
 import { env } from "./env.ts";
 import { failure, setup } from "./code-setup.ts";
+import { BOUNCER_ISSUER, fakeBouncer } from "./fake-bouncer.ts";
+
+const TEST_EXECUTION_CONTEXT = {
+  waitUntil() {},
+  passThroughOnException() {},
+  props: {},
+} as unknown as ExecutionContext;
 
 function parseShellConfig(html: string): ShellConfig {
   const match = /<script type="application\/json" id="flamingo-shell-config">(.*?)<\/script>/.exec(html);
@@ -44,7 +54,7 @@ async function publishSimpleSite(
   const orgId = t.owner.orgId;
   const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
   if (opts?.orgSlug) {
-    await orgStub.setOrgSlug(opts.orgSlug);
+    await orgStub.initOrg({ orgId, name: `Org ${label}`, slug: opts.orgSlug, opsLimit: 100_000 });
   }
   const db = opts?.dbName
     ? await orgStub.createDatabase({ name: opts.dbName, ownerId: t.owner.uid, ...(opts.dbSlug ? { slug: opts.dbSlug } : {}) })
@@ -233,7 +243,7 @@ describe("formatSiteUrl, subdomain host parser, and cookie domain safety", () =>
     expect(parseSubdomainHost("acme.otherdomain.com", "flamingo.semistrict.com")).toBeNull();
   });
 
-  it("scopes session cookies safely to .baseHost on HTTPS only and preserves host-only precedence", () => {
+  it("resolves primary apex origin and safe HTTPS cookie domains", () => {
     const httpsApex = new URL("https://flamingo.semistrict.com/auth/me");
     const httpsSub = new URL("https://acme.flamingo.semistrict.com/tracker/");
     const httpLocal = new URL("http://localhost:8787/auth/me");
@@ -246,44 +256,12 @@ describe("formatSiteUrl, subdomain host parser, and cookie domain safety", () =>
     expect(resolveSessionCookieDomain(envCfg, unrelatedHost)).toBeNull();
     expect(resolveSessionCookieDomain({ SESSION_COOKIE_DOMAIN: "workers.dev" }, unrelatedHost)).toBeNull();
 
-    // Rewrites __Host-bouncer_session -> __Secure-bouncer_session with Domain=.baseHost, never touches state cookies
-    const scoped = scopeSetCookieToDomain(
-      "__Host-bouncer_session=bws1.abc; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax; Secure",
-      "flamingo.semistrict.com",
-    );
-    expect(scoped).toBe(
-      "__Secure-bouncer_session=bws1.abc; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax; Secure; Domain=.flamingo.semistrict.com",
-    );
-    expect(
-      scopeSetCookieToDomain(
-        "__Host-bouncer_state_xyz=abc; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure",
-        "flamingo.semistrict.com",
-      ),
-    ).toBeNull();
-
-    const emitted = buildSubdomainSetCookies(
-      ["__Host-bouncer_session=bws1.new; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax; Secure"],
-      envCfg,
-      httpsApex,
-    );
-    expect(emitted).toHaveLength(2);
-    expect(emitted[1]).toContain("__Secure-bouncer_session=bws1.new");
-    expect(emitted[1]).toContain("Domain=.flamingo.semistrict.com");
-
-    // Subdomain request carrying __Secure-bouncer_session is bridged for verification
-    const subReq = new Request("https://acme.flamingo.semistrict.com/tracker/", {
-      headers: { Cookie: "__Secure-bouncer_session=bws1.shared" },
-    });
-    const bridged = withSubdomainSessionCookie(subReq, envCfg, httpsSub);
-    expect(bridged.headers.get("Cookie")).toContain("__Host-bouncer_session=bws1.shared");
-
-    // Existing __Host-bouncer_session on apex is NEVER overridden by __Secure-bouncer_session
-    const apexReq = new Request("https://flamingo.semistrict.com/auth/me", {
-      headers: { Cookie: "__Host-bouncer_session=bws1.host; __Secure-bouncer_session=bws1.tossed" },
-    });
-    const unchanged = withSubdomainSessionCookie(apexReq, envCfg, httpsApex);
-    expect(unchanged.headers.get("Cookie")).toBe(
-      "__Host-bouncer_session=bws1.host; __Secure-bouncer_session=bws1.tossed",
+    // Primary origin resolves to apex when PUBLIC_ORIGIN is unset (M2)
+    expect(resolvePrimaryOrigin(envCfg, httpsSub)).toBe("https://flamingo.semistrict.com");
+    expect(resolvePrimaryOrigin(envCfg, httpsApex)).toBe("https://flamingo.semistrict.com");
+    expect(resolvePrimaryOrigin(envCfg, httpLocal)).toBe("http://localhost:8787");
+    expect(resolvePrimaryOrigin({ PUBLIC_ORIGIN: "https://app.example.com/" }, httpsSub)).toBe(
+      "https://app.example.com",
     );
   });
 });
@@ -348,6 +326,9 @@ describe("OrgDO database & organization slugs", () => {
     const orgId = createId("org");
     const ownerId = createId("user");
     const org = env.ORG_DO.getByName(doNames.org(orgId));
+    await org.initOrg({ orgId, name: "Acme Engineering", opsLimit: 100_000 });
+    // Bouncer owns org slugs; OrgDO never fabricates a local org_slug from name.
+    expect(await org.getOrgSlug()).toBeNull();
     await org.initOrg({ orgId, name: "Acme Engineering", slug: "acme-eng", opsLimit: 100_000 });
     expect(await org.getOrgSlug()).toBe("acme-eng");
 
@@ -431,6 +412,7 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
     expect(subCsp).toContain("frame-ancestors 'self'");
     expect(subCsp).toContain("connect-src 'self' wss://acme.flamingo.test");
     const subHtml = await subRes!.text();
+    expect(subHtml).toContain('<link rel="canonical" href="https://acme.flamingo.test/issue-tracker/">');
     expect(subHtml).toContain('sandbox="allow-scripts allow-forms allow-modals"');
     expect(subHtml).not.toContain("allow-same-origin");
     const subConfig = parseShellConfig(subHtml);
@@ -559,34 +541,51 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
     expect(location.searchParams.get("return_to")).toBe("https://alpha.flamingo.test/portal/overview?tab=1");
   });
 
-  it("caches orgSlug -> orgId lookups with positive & negative TTLs and never negative-caches transient errors", async () => {
+  it("uses an isolate-wide org-slug snapshot to prevent unknown-slug Bouncer listing amplification (M3)", async () => {
     let now = 1_000_000;
     let calls = 0;
+    let catalog = [{ slug: "acme", flamingoOrgId: "tnt_acme123" }];
     const listOrgs = async () => {
       calls++;
-      return [{ slug: "acme", flamingoOrgId: "tnt_acme123" }];
+      return catalog;
     };
 
-    expect(await resolveOrgIdBySlug(env, "acme", "https://flamingo.test", { listOrgs, now: () => now })).toBe(
-      "tnt_acme123",
-    );
+    // Cold isolate: concurrent requests for different unknown slugs coalesce into a single Bouncer listing
+    const concurrentMisses = await Promise.all([
+      resolveOrgIdBySlug(env, "rand-unknown-1", "https://flamingo.test", { listOrgs, now: () => now }),
+      resolveOrgIdBySlug(env, "rand-unknown-2", "https://flamingo.test", { listOrgs, now: () => now }),
+      resolveOrgIdBySlug(env, "acme", "https://flamingo.test", { listOrgs, now: () => now }),
+    ]);
+    expect(concurrentMisses).toEqual([null, null, "tnt_acme123"]);
     expect(calls).toBe(1);
 
-    // Warm cache hit does not call listOrgs again
+    // Warm snapshot hit does not call listOrgs again
     now += 10_000;
     expect(await resolveOrgIdBySlug(env, "acme", "https://flamingo.test", { listOrgs, now: () => now })).toBe(
       "tnt_acme123",
     );
     expect(calls).toBe(1);
 
-    // Unknown slug is negative-cached for 30s
-    expect(await resolveOrgIdBySlug(env, "missing", "https://flamingo.test", { listOrgs, now: () => now })).toBeNull();
-    expect(calls).toBe(2);
-    now += 5_000;
-    expect(await resolveOrgIdBySlug(env, "missing", "https://flamingo.test", { listOrgs, now: () => now })).toBeNull();
+    // Multiple DIFFERENT random unknown slugs inside the 60s snapshot window never trigger another Bouncer listing
+    for (const unknown of ["probe-a", "probe-b", "probe-c", "probe-d", "random-9999"]) {
+      now += 2_000;
+      expect(await resolveOrgIdBySlug(env, unknown, "https://flamingo.test", { listOrgs, now: () => now })).toBeNull();
+    }
+    expect(calls).toBe(1);
+
+    // Once the 60s relist interval elapses, a miss triggers ONE refresh and discovers newly created orgs
+    catalog = [
+      { slug: "acme", flamingoOrgId: "tnt_acme123" },
+      { slug: "newco", flamingoOrgId: "tnt_newco789" },
+    ];
+    now += 60_000;
+    expect(await resolveOrgIdBySlug(env, "newco", "https://flamingo.test", { listOrgs, now: () => now })).toBe(
+      "tnt_newco789",
+    );
     expect(calls).toBe(2);
 
-    // Transient error is NOT negative-cached
+    // Transient error is NOT cached into the snapshot
+    clearOrgSlugCache();
     let transientCalls = 0;
     const failOnce = async () => {
       transientCalls++;
@@ -598,5 +597,179 @@ describe("end-to-end subdomain, /s/, and /sites/ hosted site routing", () => {
       "tnt_rec456",
     );
     expect(transientCalls).toBe(2);
+  });
+
+  it("authenticates subdomain /rpc, preserves subdomain return_to, and clears domain cookies on logout via Bouncer web.cookieDomain (H1/H2/H3/M1/M2)", async () => {
+    const bouncerOrgId = `org_sub_${crypto.randomUUID().slice(0, 8)}`;
+    const bouncerSub = `usr_sub_${crypto.randomUUID().slice(0, 8)}`;
+    const refreshToken = `rt_sub_${crypto.randomUUID()}`;
+    const orgId = `tnt_${(await sha256Hex(`${BOUNCER_ISSUER}|org|${bouncerOrgId}`)).slice(0, 20)}`;
+    const userId = await deriveUserId(BOUNCER_ISSUER, bouncerSub);
+
+    const orgStub = env.ORG_DO.getByName(doNames.org(orgId));
+    await orgStub.initOrg({ orgId, name: "Acme Subdomain", slug: "acme", bouncerOrgId, opsLimit: 100_000 });
+    await env.MEMBER_DO.getByName(doNames.member(orgId, userId)).upsertMember({
+      orgId,
+      principalId: userId,
+      principalType: "user",
+      roles: ["admin", "member"],
+      dbGrants: ["*"],
+    });
+    const db = await orgStub.createDatabase({ name: "Portal", ownerId: userId });
+    await env.DATABASE_DO.getByName(doNames.database(orgId, db.id)).createRecord(
+      {
+        orgId,
+        principalType: "user",
+        uid: userId,
+        issuer: BOUNCER_ISSUER,
+        member: { id: `mem_${orgId}:${userId}`, roles: ["admin", "member"], dbGrants: ["*"] },
+        dbRoles: ["owner"],
+        agent: null,
+        session: null,
+        claims: { name: "Alice Subdomain" },
+        scopes: ["*"],
+      },
+      "flamingo:pages",
+      {
+        route: "/",
+        contentType: "text/html; charset=utf-8",
+        body: "<!doctype html><h1>Acme Subdomain Portal</h1>",
+      },
+      { id: "index" },
+    );
+
+    // Deliberately omit PUBLIC_ORIGIN to verify M2: resolveAppOrigin routes through resolvePrimaryOrigin.
+    const subEnv: Env = {
+      ...env,
+      PUBLIC_ORIGIN: undefined,
+      SITE_SUBDOMAIN_BASE: "flamingo.test",
+      BOUNCER_ISSUER,
+    };
+    primeOrgSlugCache(subEnv, "acme", orgId);
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    fakeBouncer.reset();
+    fakeBouncer.userTokens = {
+      access_token: "bnc_sub_access",
+      refresh_token: refreshToken,
+      id_token: fakeBouncer.signIdToken({
+        sub: bouncerSub,
+        name: "Alice Subdomain",
+        org_id: bouncerOrgId,
+        org_name: "Acme Subdomain",
+        role: "admin",
+        roles: ["admin"],
+        iat: nowSec,
+        exp: nowSec + 3600,
+      }),
+    };
+
+    const restoreBouncer = fakeBouncer.install();
+    const bouncerFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (url.hostname === "flamingo.test" || url.hostname.endsWith(".flamingo.test")) {
+        const res = await handleWorkerApiRequest(request, subEnv, TEST_EXECUTION_CONTEXT);
+        if (res) return res;
+      }
+      return bouncerFetch(request);
+    }) as typeof fetch;
+
+    try {
+      // 1. M1: Unauthenticated subdomain navigation redirects to apex /auth/login preserving full subdomain return_to
+      const unauthRes = await fetch("https://acme.flamingo.test/portal/overview?tab=1", {
+        headers: { Accept: "text/html" },
+        redirect: "manual",
+      });
+      expect(unauthRes.status).toBe(302);
+      const loginHref = unauthRes.headers.get("Location")!;
+      expect(new URL(loginHref).origin).toBe("https://flamingo.test");
+      expect(new URL(loginHref).searchParams.get("return_to")).toBe(
+        "https://acme.flamingo.test/portal/overview?tab=1",
+      );
+
+      // 2. H1 + M1: /auth/login -> /auth/callback issues ONE __Secure- domain cookie and redirects back to the subdomain
+      const loginRes = await fetch(loginHref, { redirect: "manual" });
+      expect(loginRes.status).toBe(302);
+      const state = new URL(loginRes.headers.get("Location")!).searchParams.get("state")!;
+      const stateSetCookie = loginRes.headers.getSetCookie()[0]!;
+      expect(stateSetCookie).toContain("__Host-bouncer_state_");
+      expect(stateSetCookie).not.toContain("Domain=");
+
+      const callbackRes = await fetch(`https://flamingo.test/auth/callback?code=c&state=${encodeURIComponent(state)}`, {
+        headers: { Cookie: stateSetCookie.split(";")[0]! },
+        redirect: "manual",
+      });
+      expect(callbackRes.status).toBe(302);
+      expect(callbackRes.headers.get("Location")).toBe("https://acme.flamingo.test/portal/overview?tab=1");
+
+      const callbackCookies = callbackRes.headers.getSetCookie();
+      const sessionSetCookies = callbackCookies.filter(
+        (c) => c.startsWith("__Secure-bouncer_session=") || c.startsWith("__Host-bouncer_session="),
+      );
+      expect(sessionSetCookies).toHaveLength(1);
+      const sessionSetCookie = sessionSetCookies[0]!;
+      expect(sessionSetCookie).toMatch(/^__Secure-bouncer_session=bws1\./);
+      expect(sessionSetCookie).toContain("Domain=flamingo.test");
+      expect(sessionSetCookie).toContain("Secure");
+      expect(sessionSetCookie).toContain("HttpOnly");
+      const sessionCookiePair = sessionSetCookie.split(";")[0]!;
+
+      // 3. H3 + M2: Subdomain site load and /rpc call succeed with ONLY the __Secure- domain cookie
+      const siteRes = await fetch("https://acme.flamingo.test/portal/", {
+        headers: { Cookie: sessionCookiePair, Accept: "text/html" },
+        redirect: "manual",
+      });
+      expect(siteRes.status).toBe(200);
+      expect(parseShellConfig(await siteRes.text()).viewer.uid).toBe(userId);
+
+      const rpcSite = () =>
+        newHttpBatchRpcSession<FlamingoRpcRootApi>(
+          new Request("https://acme.flamingo.test/rpc", {
+            headers: { Cookie: sessionCookiePair, Origin: "https://acme.flamingo.test" },
+          }),
+        ).site({ orgId, databaseId: db.id });
+
+      const envInfo = await rpcSite().env();
+      expect(envInfo.caller.uid).toBe(userId);
+      const created = await rpcSite().create("notes", { text: "created from org subdomain" });
+      expect(created.data).toEqual({ text: "created from org subdomain" });
+      expect(created.ownerId).toBe(userId);
+
+      // 4. H2: Logout revokes the refresh token and clears the single __Secure- domain cookie
+      const logoutRes = await fetch("https://flamingo.test/auth/logout", {
+        method: "POST",
+        headers: { Cookie: sessionCookiePair, Origin: "https://flamingo.test" },
+        redirect: "manual",
+      });
+      expect(logoutRes.status).toBe(303);
+      const logoutCookies = logoutRes.headers.getSetCookie();
+      const clearedSession = logoutCookies.find((c) => c.startsWith("__Secure-bouncer_session=;"));
+      expect(clearedSession).toBeDefined();
+      expect(clearedSession).toContain("Max-Age=0");
+      expect(clearedSession).toContain("Domain=flamingo.test");
+      expect(logoutCookies.some((c) => c.startsWith("__Host-bouncer_session="))).toBe(false);
+      expect(fakeBouncer.revokedTokens).toContain(refreshToken);
+
+      // Subsequent subdomain requests after the browser applies the cleared domain cookie are unauthenticated
+      const afterLogoutSite = await fetch("https://acme.flamingo.test/portal/", {
+        headers: { Accept: "text/html" },
+        redirect: "manual",
+      });
+      expect(afterLogoutSite.status).toBe(302);
+      expect(new URL(afterLogoutSite.headers.get("Location")!).pathname).toBe("/auth/login");
+
+      const unauthRpc = newHttpBatchRpcSession<FlamingoRpcRootApi>(
+        new Request("https://acme.flamingo.test/rpc", {
+          headers: { Origin: "https://acme.flamingo.test" },
+        }),
+      ).site({ orgId, databaseId: db.id });
+      await expect(unauthRpc.env()).rejects.toThrow("Sign in as a member of this organization");
+    } finally {
+      globalThis.fetch = bouncerFetch;
+      restoreBouncer();
+      fakeBouncer.reset();
+    }
   });
 });

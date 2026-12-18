@@ -1,5 +1,5 @@
 import { accountUser, managementUser, ConnectionStore, CONNECTION_TABLES, connectionKeys, denied, type Change, type Consumer } from "./connections.ts";
-import { OrgSlugStore, SLUG_TABLES_SQL, validateSlugInput, type ResolvedDatabaseSlug } from "./org-slugs.ts";
+import { OrgSlugStore, SLUG_TABLES_SQL, type ResolvedDatabaseSlug } from "./org-slugs.ts";
 import { OrgTeamStore, TEAM_TABLES_SQL, type TeamMemberInput } from "./org-teams.ts";
 import type { AuthContext, TeamInput } from "@flamingo/protocol";
 import {
@@ -16,7 +16,6 @@ import {
   isValidSlug,
   normalizeScopes,
   OrgThemeInputSchema,
-  slugifyName,
   USAGE_METRICS,
   type ActorAgentContext,
   type AuditActor,
@@ -609,7 +608,6 @@ export class OrgDO extends FlamingoDurableObject {
       typeof input.slug === "string" && isValidSlug(input.slug.trim().toLowerCase())
         ? input.slug.trim().toLowerCase()
         : null;
-    const derivedOrgSlug = normalizedExplicitSlug ?? (input.name?.trim() ? slugifyName(input.name, "workspace") : null);
 
     let scheduleCleanupAt: number | null = null;
     this.ctx.storage.transactionSync(() => {
@@ -632,7 +630,7 @@ export class OrgDO extends FlamingoDurableObject {
           temporaryExpiresAt,
           input.bouncerOrgId ?? null,
           input.appOrigin ?? null,
-          derivedOrgSlug,
+          normalizedExplicitSlug,
           now.toISOString(),
         );
         if (isTemporary && temporaryExpiresAt !== null) {
@@ -654,7 +652,7 @@ export class OrgDO extends FlamingoDurableObject {
                name = ?,
                bouncer_org_id = COALESCE(bouncer_org_id, ?),
                app_origin = COALESCE(app_origin, ?),
-               org_slug = COALESCE(?, org_slug, ?)
+               org_slug = COALESCE(?, org_slug)
            WHERE org_id = ?`,
           permanentPlan,
           permanentOpsLimit,
@@ -663,7 +661,6 @@ export class OrgDO extends FlamingoDurableObject {
           input.bouncerOrgId ?? null,
           input.appOrigin ?? null,
           normalizedExplicitSlug,
-          derivedOrgSlug,
           existing.org_id,
         );
         return;
@@ -677,13 +674,12 @@ export class OrgDO extends FlamingoDurableObject {
            SET temporary_expires_at = ?,
                bouncer_org_id = COALESCE(bouncer_org_id, ?),
                app_origin = COALESCE(app_origin, ?),
-               org_slug = COALESCE(?, org_slug, ?)
+               org_slug = COALESCE(?, org_slug)
            WHERE org_id = ?`,
           nextExpiresAt,
           input.bouncerOrgId ?? null,
           input.appOrigin ?? null,
           normalizedExplicitSlug,
-          derivedOrgSlug,
           existing.org_id,
         );
         if (nextExpiresAt !== null) {
@@ -692,17 +688,11 @@ export class OrgDO extends FlamingoDurableObject {
         return;
       }
 
-      // Permanent org re-init: update org_slug when explicitly provided or backfill if missing.
+      // Permanent org re-init: mirror Bouncer's organization.slug when explicitly provided.
       if (normalizedExplicitSlug && existing.org_slug !== normalizedExplicitSlug) {
         this.ctx.storage.sql.exec(
           "UPDATE _org_meta SET org_slug = ? WHERE org_id = ?",
           normalizedExplicitSlug,
-          existing.org_id,
-        );
-      } else if (!existing.org_slug && derivedOrgSlug) {
-        this.ctx.storage.sql.exec(
-          "UPDATE _org_meta SET org_slug = ? WHERE org_id = ? AND org_slug IS NULL",
-          derivedOrgSlug,
           existing.org_id,
         );
       }
@@ -802,25 +792,9 @@ export class OrgDO extends FlamingoDurableObject {
 
   /* ----------------------------- Organization & Database Slugs ----------------------------- */
 
+  /** Last Bouncer-synced organization slug, if any (Bouncer's `organization.slug` is authoritative). */
   async getOrgSlug(): Promise<string | null> {
-    const meta = this.getMetaOrNull();
-    if (!meta) return null;
-    if (meta.org_slug) return meta.org_slug;
-    if (!meta.name?.trim()) return null;
-    const derived = slugifyName(meta.name, "workspace");
-    this.ctx.storage.sql.exec(
-      "UPDATE _org_meta SET org_slug = ? WHERE org_id = ? AND org_slug IS NULL",
-      derived,
-      meta.org_id,
-    );
-    return derived;
-  }
-
-  async setOrgSlug(rawSlug: string): Promise<{ orgId: string; slug: string }> {
-    const meta = this.getMetaOrThrow();
-    const slug = validateSlugInput(rawSlug, "organization");
-    this.ctx.storage.sql.exec("UPDATE _org_meta SET org_slug = ? WHERE org_id = ?", slug, meta.org_id);
-    return { orgId: meta.org_id, slug };
+    return this.getMetaOrNull()?.org_slug ?? null;
   }
 
   async resolveDatabaseSlug(slug: string): Promise<ResolvedDatabaseSlug | null> {
@@ -838,11 +812,6 @@ export class OrgDO extends FlamingoDurableObject {
     return this.slugs.setSlug(databaseId, slug);
   }
 
-  async listDatabaseSlugs(): Promise<ResolvedDatabaseSlug[]> {
-    if (!this.getMetaOrNull()) return [];
-    return this.slugs.listAll();
-  }
-
   async getOverview(caller: Pick<AuthContext, "uid" | "member" | "isGuest">): Promise<OrgOverview> {
     if (!caller) throw new FlamingoError("UNAUTHENTICATED", "A caller is required for organization discovery.");
     return this.readOverview(caller);
@@ -854,19 +823,7 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   private async readOverview(caller: Pick<AuthContext, "uid" | "member" | "isGuest"> | null): Promise<OrgOverview> {
-    const meta = this.ctx.storage.transactionSync(() => {
-      const m = this.billingMetaSync();
-      if (!m.org_slug && m.name?.trim()) {
-        const derived = slugifyName(m.name, "workspace");
-        this.ctx.storage.sql.exec(
-          "UPDATE _org_meta SET org_slug = ? WHERE org_id = ? AND org_slug IS NULL",
-          derived,
-          m.org_id,
-        );
-        return { ...m, org_slug: derived };
-      }
-      return m;
-    });
+    const meta = this.ctx.storage.transactionSync(() => this.billingMetaSync());
     let dbRows = this.ctx.storage.sql
       .exec<DatabaseCatalogRow>(
         `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases ORDER BY created_at ASC`,

@@ -187,18 +187,13 @@ export function resolvePrimaryOrigin(
   return requestUrl.origin;
 }
 
-/* ----------------------------- Subdomain Session Cookies ----------------------------- */
-
-const HOST_SESSION_COOKIE = "__Host-bouncer_session";
-const SECURE_SESSION_COOKIE = "__Secure-bouncer_session";
-const HOST_IMPERSONATION_COOKIE = "__Host-bouncer_impersonation";
-const SECURE_IMPERSONATION_COOKIE = "__Secure-bouncer_impersonation";
-const DEFAULT_SCOPED_SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
+/* ----------------------------- Subdomain Session Cookie Domain ----------------------------- */
 
 /**
- * Resolve the shared session cookie domain when `SESSION_COOKIE_DOMAIN` or `SITE_SUBDOMAIN_BASE`
- * is configured on HTTPS. Returns `null` on plain HTTP, `localhost`, IP addresses, public suffixes,
- * or hosts that are not equal to or a subdomain of the configured domain.
+ * Resolve the shared session cookie domain passed to `@bouncer/client`'s `web.cookieDomain`
+ * when `SESSION_COOKIE_DOMAIN` or `SITE_SUBDOMAIN_BASE` is configured on HTTPS.
+ * Returns `null` on plain HTTP, `localhost`, IP addresses, public suffixes, or hosts that
+ * are not equal to or a subdomain of the configured domain.
  */
 export function resolveSessionCookieDomain(
   env: Pick<Env, "SESSION_COOKIE_DOMAIN" | "SITE_SUBDOMAIN_BASE">,
@@ -211,124 +206,4 @@ export function resolveSessionCookieDomain(
   const host = url.hostname.toLowerCase();
   if (host !== domain && !host.endsWith(`.${domain}`)) return null;
   return domain;
-}
-
-/** Extract a raw cookie value by exact cookie name from a Request's `Cookie` header. */
-export function extractRawCookie(request: Request, name: string): string | null {
-  const header = request.headers.get("Cookie");
-  if (!header) return null;
-  for (const part of header.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq > 0 && part.slice(0, eq).trim() === name) {
-      return part.slice(eq + 1).trim();
-    }
-  }
-  return null;
-}
-
-/**
- * Rewrite a Bouncer session or impersonation `Set-Cookie` header to a cross-subdomain
- * `__Secure-` cookie scoped to `Domain=.${cookieDomain}` with `Path=/; HttpOnly; SameSite=Lax; Secure`.
- * Returns `null` for non-session cookies (such as OAuth state cookies, which must remain host-only).
- */
-export function scopeSetCookieToDomain(setCookieHeader: string, cookieDomain: string): string | null {
-  const parts = setCookieHeader.split(";").map((p) => p.trim()).filter(Boolean);
-  if (parts.length === 0) return null;
-  const first = parts[0]!;
-  const eq = first.indexOf("=");
-  if (eq <= 0) return null;
-
-  const name = first.slice(0, eq).trim();
-  const value = first.slice(eq + 1);
-  let targetName: string;
-  if (name === HOST_SESSION_COOKIE || name === SECURE_SESSION_COOKIE) {
-    targetName = SECURE_SESSION_COOKIE;
-  } else if (name === HOST_IMPERSONATION_COOKIE || name === SECURE_IMPERSONATION_COOKIE) {
-    targetName = SECURE_IMPERSONATION_COOKIE;
-  } else {
-    return null;
-  }
-
-  let maxAgeAttr: string | null = null;
-  let expiresAttr: string | null = null;
-  for (const attr of parts.slice(1)) {
-    const lower = attr.toLowerCase();
-    if (lower.startsWith("max-age=")) maxAgeAttr = attr;
-    else if (lower.startsWith("expires=")) expiresAttr = attr;
-  }
-
-  const out = [`${targetName}=${value}`, "Path=/"];
-  if (maxAgeAttr) out.push(maxAgeAttr);
-  if (expiresAttr) out.push(expiresAttr);
-  out.push("HttpOnly", "SameSite=Lax", "Secure", `Domain=.${cookieDomain}`);
-  return out.join("; ");
-}
-
-/**
- * Produce the outgoing `Set-Cookie` headers for a response that carries Bouncer session cookies.
- * When a safe cross-subdomain cookie domain is configured on HTTPS, emits `.${cookieDomain}`-scoped
- * `__Secure-bouncer_session` cookies alongside host-only cookies so signing in on the apex host
- * seamlessly authenticates `<orgSlug>.<baseHost>` without weakening host-only apex security.
- */
-export function buildSubdomainSetCookies(
-  setCookies: readonly string[],
-  env: Pick<Env, "SESSION_COOKIE_DOMAIN" | "SITE_SUBDOMAIN_BASE">,
-  url: URL,
-  opts?: { verifiedHostSessionValue?: string | null; hasScopedSessionCookie?: boolean },
-): string[] {
-  const cookieDomain = resolveSessionCookieDomain(env, url);
-  if (!cookieDomain) return [...setCookies];
-
-  const result: string[] = [];
-  let emittedScopedSession = false;
-  for (const header of setCookies) {
-    result.push(header);
-    const scoped = scopeSetCookieToDomain(header, cookieDomain);
-    if (scoped && scoped !== header) {
-      result.push(scoped);
-      if (scoped.startsWith(`${SECURE_SESSION_COOKIE}=`)) {
-        emittedScopedSession = true;
-      }
-    }
-  }
-
-  // If the apex request carries a Bouncer-verified host session cookie and no scoped cookie yet,
-  // mirror the verified sealed value into a `.${cookieDomain}` cookie so org subdomains work immediately.
-  if (!emittedScopedSession && opts?.verifiedHostSessionValue && !opts.hasScopedSessionCookie) {
-    result.push(
-      `${SECURE_SESSION_COOKIE}=${opts.verifiedHostSessionValue}; Path=/; Max-Age=${DEFAULT_SCOPED_SESSION_MAX_AGE_SEC}; HttpOnly; SameSite=Lax; Secure; Domain=.${cookieDomain}`,
-    );
-  }
-
-  return result;
-}
-
-/**
- * When a safe cross-subdomain cookie domain is active on HTTPS, allow a subdomain request carrying
- * `__Secure-bouncer_session` (or `__Secure-bouncer_impersonation`) to be verified by Bouncer's
- * sealed session reader without letting a subdomain cookie override an existing host-only `__Host-` cookie.
- */
-export function withSubdomainSessionCookie(
-  request: Request,
-  env: Pick<Env, "SESSION_COOKIE_DOMAIN" | "SITE_SUBDOMAIN_BASE">,
-  url: URL,
-): Request {
-  const cookieDomain = resolveSessionCookieDomain(env, url);
-  if (!cookieDomain) return request;
-
-  const additions: string[] = [];
-  if (!extractRawCookie(request, HOST_SESSION_COOKIE)) {
-    const scopedSession = extractRawCookie(request, SECURE_SESSION_COOKIE);
-    if (scopedSession) additions.push(`${HOST_SESSION_COOKIE}=${scopedSession}`);
-  }
-  if (!extractRawCookie(request, HOST_IMPERSONATION_COOKIE)) {
-    const scopedImpersonation = extractRawCookie(request, SECURE_IMPERSONATION_COOKIE);
-    if (scopedImpersonation) additions.push(`${HOST_IMPERSONATION_COOKIE}=${scopedImpersonation}`);
-  }
-  if (additions.length === 0) return request;
-
-  const headers = new Headers(request.headers);
-  const existing = headers.get("Cookie");
-  headers.set("Cookie", existing ? `${existing}; ${additions.join("; ")}` : additions.join("; "));
-  return new Request(request, { headers });
 }

@@ -21,6 +21,7 @@ import {
 import { sha256Hex } from "@flamingo/core";
 import type { Env } from "./env.ts";
 import { jsonError } from "./http.ts";
+import { resolvePrimaryOrigin, resolveSessionCookieDomain } from "./lib/site-url.ts";
 
 /** Bouncer-native admin impersonation details derived from RFC 8693 `user.act` and `actor`. */
 export interface FlamingoImpersonation {
@@ -177,9 +178,12 @@ function parseTemporaryAccountTtlSec(raw: string | undefined): number | undefine
 function resolveAppOrigin(env: Env, requestOrOrigin: Request | string): string {
   const configured = env.PUBLIC_ORIGIN?.trim().replace(/\/+$/, "");
   if (configured) return configured;
-  return typeof requestOrOrigin === "string"
-    ? requestOrOrigin.trim().replace(/\/+$/, "")
-    : new URL(requestOrOrigin.url).origin;
+  const raw = typeof requestOrOrigin === "string" ? requestOrOrigin.trim() : requestOrOrigin.url;
+  try {
+    return resolvePrimaryOrigin(env, new URL(raw));
+  } catch {
+    return raw.replace(/\/+$/, "");
+  }
 }
 
 function isPrivateAppOrigin(origin: string, explicit: boolean | undefined): boolean {
@@ -216,9 +220,11 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
   const privateApp = parseOptionalBool(env.BOUNCER_PRIVATE_APP);
   const insecureHttp = env.BOUNCER_INSECURE_HTTP?.trim().toLowerCase() === "true";
   const effectivePrivate = isPrivateAppOrigin(resolvedOrigin, privateApp);
+  const cookieDomain = resolveSessionCookieDomain(env, new URL(resolvedOrigin));
   const cacheKey = JSON.stringify([
     issuer,
     resolvedOrigin,
+    cookieDomain ?? "",
     orgs,
     waitlist,
     temporaryAccounts,
@@ -229,6 +235,18 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
   ]);
   let client = clientCache.get(cacheKey);
   if (!client) {
+    const webOptions: NonNullable<BouncerClientConfig["web"]> = {
+      ...(cookieDomain ? { cookieDomain } : {}),
+      // Private apps cannot serve RFC 9728 protected-resource metadata.
+      ...(!effectivePrivate
+        ? {
+            protectedResource: {
+              resource: `${resolvedOrigin}/mcp`,
+              scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES, "connections:manage"],
+            },
+          }
+        : {}),
+    };
     const clientConfig: BouncerClientConfig & { appearance: BouncerAppearanceConfig } = {
       origin: resolvedOrigin,
       issuer,
@@ -258,17 +276,7 @@ export function getBouncerClient(env: Env, origin: string): BouncerClient {
       offlineAccess: true,
       ...(privateApp !== undefined ? { privateApp } : {}),
       ...(insecureHttp ? { insecureHttp: true } : {}),
-      // Private apps cannot serve RFC 9728 protected-resource metadata.
-      ...(!effectivePrivate
-        ? {
-            web: {
-              protectedResource: {
-                resource: `${resolvedOrigin}/mcp`,
-                scopesSupported: ["openid", "offline_access", ...FLAMINGO_MCP_SCOPES, ...FLAMINGO_ADMIN_SCOPES, "connections:manage"],
-              },
-            },
-          }
-        : {}),
+      ...(Object.keys(webOptions).length > 0 ? { web: webOptions } : {}),
     };
     client = new BouncerClient(clientConfig);
     clientCache.set(cacheKey, client);

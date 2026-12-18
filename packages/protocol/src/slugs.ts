@@ -34,8 +34,6 @@ export const RESERVED_SUBDOMAINS: ReadonlySet<string> = new Set([
   "preview",
   "dev",
   "test",
-  "beta",
-  "alpha",
   "prod",
   "production",
   "stage",

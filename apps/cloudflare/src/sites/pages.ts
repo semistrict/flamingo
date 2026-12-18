@@ -28,11 +28,9 @@ import { jsonError } from "../http.ts";
 import { PAGE_BRIDGE_SCRIPT_URL, SHELL_SCRIPT_URL } from "./bundles.ts";
 import { ServerTiming } from "../lib/server-timing.ts";
 import {
-  buildSubdomainSetCookies,
-  extractRawCookie,
+  formatSiteUrl,
   resolvePrimaryOrigin,
   resolveSessionCookieDomain,
-  withSubdomainSessionCookie,
 } from "../lib/site-url.ts";
 import { databaseRoles } from "../auth.ts";
 import { listEffectiveExtensions } from "../extensions.ts";
@@ -136,25 +134,35 @@ async function serveShell(
   site: ResolvedSiteTarget,
   timing: ServerTiming,
 ): Promise<Response> {
-  const viewerRequest = withSubdomainSessionCookie(request, env, url);
   const primaryOrigin = resolvePrimaryOrigin(env, url);
   let viewer: Awaited<ReturnType<typeof resolveSiteViewer>>;
   try {
-    viewer = await timing.measure("viewer", () => resolveSiteViewer(env, viewerRequest, site, { refresh: true }));
+    viewer = await timing.measure("viewer", () => resolveSiteViewer(env, request, site, { refresh: true }));
   } catch (err) {
-    const rawSetCookie = err instanceof SiteViewerAuthError ? err.setCookie : [];
-    const setCookie = buildSubdomainSetCookies(rawSetCookie, env, url);
+    const setCookie = err instanceof SiteViewerAuthError ? err.setCookie : [];
     const flg = err instanceof SiteViewerAuthError ? err.error : toFlamingoError(err);
     const acceptsHtml = (request.headers.get("Accept") ?? "").includes("text/html");
     if (flg.code === "UNAUTHENTICATED" && acceptsHtml && env.BOUNCER_ISSUER) {
       const loginUrl = new URL("/auth/login", primaryOrigin);
+      const primaryCookieDomain = resolveSessionCookieDomain(env, new URL(primaryOrigin));
+      const canReturnToSubdomain = Boolean(
+        primaryCookieDomain && resolveSessionCookieDomain(env, url) === primaryCookieDomain,
+      );
       const returnTo =
         site.isSubdomain && url.origin !== primaryOrigin
-          ? resolveSessionCookieDomain(env, url)
+          ? canReturnToSubdomain
             ? `${url.origin}${url.pathname}${url.search}`
-            : site.orgSlug && site.dbSlug
-              ? `/s/${encodeURIComponent(site.orgSlug)}/${encodeURIComponent(site.dbSlug)}/${site.route}${url.search}`
-              : `/sites/${encodeURIComponent(site.orgId)}/${encodeURIComponent(site.databaseId)}/${site.route}${url.search}`
+            : `${formatSiteUrl(
+                {},
+                {
+                  origin: "",
+                  orgId: site.orgId,
+                  orgSlug: site.orgSlug,
+                  databaseId: site.databaseId,
+                  dbSlug: site.dbSlug,
+                  route: site.route,
+                },
+              )}${url.search}`
           : `${url.pathname}${url.search}`;
       loginUrl.searchParams.set("return_to", returnTo);
       const redirectHeaders = new Headers({ Location: loginUrl.toString(), "Cache-Control": "no-store" });
@@ -177,11 +185,7 @@ async function serveShell(
     for (const cookie of setCookie) errHeaders.append("Set-Cookie", cookie);
     return jsonError(flg, errHeaders);
   }
-  const { auth, session, setCookie: rawSetCookie, previewHideChrome } = viewer;
-  const setCookie = buildSubdomainSetCookies(rawSetCookie, env, url, {
-    verifiedHostSessionValue: session ? extractRawCookie(request, "__Host-bouncer_session") : null,
-    hasScopedSessionCookie: extractRawCookie(request, "__Secure-bouncer_session") !== null,
-  });
+  const { auth, session, setCookie, previewHideChrome } = viewer;
   const db = databaseStub(env, site.orgId, site.databaseId);
   let page: ResolvedSitePage | null;
   try {
@@ -293,8 +297,16 @@ async function serveShell(
   headers.set("X-Content-Type-Options", "nosniff");
   const shellBg = resolveShellBackgroundCss(themeState.record, themeMode);
   const shellThemeMarkup = renderShellThemeHeadMarkup(themeState.record, themeMode);
+  const canonicalUrl = formatSiteUrl(env, {
+    origin: primaryOrigin,
+    orgId: site.orgId,
+    orgSlug: site.orgSlug,
+    databaseId: site.databaseId,
+    dbSlug: site.dbSlug,
+    route: site.route,
+  });
   return new Response(
-    request.method === "HEAD" ? null : renderShell(config, sandboxUrl, shellBg, shellThemeMarkup),
+    request.method === "HEAD" ? null : renderShell(config, sandboxUrl, shellBg, shellThemeMarkup, canonicalUrl),
     { headers },
   );
 }
@@ -310,8 +322,10 @@ export function renderShell(
     background: config.chrome ? "#0f101a" : "#fff",
   },
   shellThemeMarkup = "",
+  canonicalUrl?: string,
 ): string {
   const title = escapeHtml(config.databaseName);
+  const canonicalTag = canonicalUrl ? `\n<link rel="canonical" href="${escapeHtml(canonicalUrl)}">` : "";
   const lightRule = shellBg.lightBackground
     ? `@media (prefers-color-scheme: light) { html:not([data-flamingo-appearance="dark"]), html:not([data-flamingo-appearance="dark"]) body { background: ${shellBg.lightBackground}; } }\n` +
       `html[data-flamingo-appearance="light"], html[data-flamingo-appearance="light"] body { background: ${shellBg.lightBackground}; }\n` +
@@ -321,7 +335,7 @@ export function renderShell(
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">${canonicalTag}
 <link rel="preload" as="script" href="${SHELL_SCRIPT_URL}" fetchpriority="high">
 <link rel="icon" href="/favicon-192x192.png?v=2" sizes="192x192" type="image/png">
 <link rel="icon" href="/favicon-32x32.png?v=2" sizes="32x32" type="image/png">

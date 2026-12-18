@@ -137,47 +137,54 @@ export function parseSiteRoute(url: URL, subdomainBase?: string | null): ParsedS
   };
 }
 
-/* ----------------------------- Isolate-Memory Org Slug Cache ----------------------------- */
+/* ----------------------------- Isolate-Memory Org Slug Snapshot ----------------------------- */
 
-interface OrgSlugCacheEntry {
+interface OrgSlugSnapshot {
+  slugs: Map<string, string>;
+  /** Earliest timestamp (ms) at which a miss may trigger a fresh Bouncer org listing. */
+  relistAfter: number;
+  /** Timestamp (ms) at which positive hits in this snapshot expire. */
+  expiresAt: number;
+}
+
+interface PrimedOrgSlugEntry {
   orgId: string | null;
   expiresAt: number;
 }
 
 const POSITIVE_TTL_MS = 5 * 60 * 1000;
-const NEGATIVE_TTL_MS = 30 * 1000;
-const MAX_ORG_SLUG_CACHE_ENTRIES = 2_000;
+const MIN_RELIST_INTERVAL_MS = 60 * 1000;
+const MAX_PRIMED_ENTRIES = 2_000;
 
-const orgSlugCache = new Map<string, OrgSlugCacheEntry>();
-const inFlightOrgList = new Map<string, Promise<Array<{ slug: string; flamingoOrgId: string }>>>();
+const orgSlugSnapshots = new Map<string, OrgSlugSnapshot>();
+const primedOrgSlugs = new Map<string, PrimedOrgSlugEntry>();
+const inFlightSnapshots = new Map<string, Promise<OrgSlugSnapshot>>();
 
-function cacheKey(issuer: string, orgSlug: string): string {
+function primedKey(issuer: string, orgSlug: string): string {
   return `${issuer}|${orgSlug}`;
 }
 
-function setOrgSlugCacheEntry(key: string, orgId: string | null, ttlMs: number, now: number): void {
-  if (orgSlugCache.size >= MAX_ORG_SLUG_CACHE_ENTRIES && !orgSlugCache.has(key)) {
-    orgSlugCache.clear();
-  }
-  orgSlugCache.set(key, { orgId, expiresAt: now + ttlMs });
-}
-
-/** Prime the isolate-memory `orgSlug -> orgId` cache (useful for tests or after org creation). */
+/** Prime an isolate-memory `orgSlug -> orgId` override (useful for tests or immediately after org creation). */
 export function primeOrgSlugCache(
   env: Pick<Env, "BOUNCER_ISSUER">,
   orgSlug: string,
   orgId: string | null,
-  ttlMs = orgId ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS,
+  ttlMs = orgId ? POSITIVE_TTL_MS : MIN_RELIST_INTERVAL_MS,
 ): void {
   const normalized = orgSlug.trim().toLowerCase();
   if (!isValidSlug(normalized)) return;
-  setOrgSlugCacheEntry(cacheKey(getBouncerIssuerUrl(env as Env), normalized), orgId, ttlMs, Date.now());
+  const key = primedKey(getBouncerIssuerUrl(env as Env), normalized);
+  if (primedOrgSlugs.size >= MAX_PRIMED_ENTRIES && !primedOrgSlugs.has(key)) {
+    primedOrgSlugs.clear();
+  }
+  primedOrgSlugs.set(key, { orgId, expiresAt: Date.now() + ttlMs });
 }
 
-/** Clear all cached `orgSlug -> orgId` entries in this isolate. */
+/** Clear all cached org-slug snapshots, primed entries, and in-flight refreshes in this isolate. */
 export function clearOrgSlugCache(): void {
-  orgSlugCache.clear();
-  inFlightOrgList.clear();
+  orgSlugSnapshots.clear();
+  primedOrgSlugs.clear();
+  inFlightSnapshots.clear();
 }
 
 export interface ResolveSlugOptions {
@@ -189,8 +196,9 @@ export interface ResolveSlugOptions {
 
 /**
  * Resolve `<orgSlug>` to its Flamingo `orgId` (`tnt_...`) without any global registry DO:
- * uses an isolate-memory TTL cache backed by Bouncer's organization catalog, with short
- * negative caching for unknown slugs and request coalescing for cold isolates.
+ * maintains one isolate-wide Bouncer org-slug snapshot (`slug -> orgId`) per issuer with a
+ * minimum relist interval (`MIN_RELIST_INTERVAL_MS`) and request coalescing, so unknown-slug
+ * probes never amplify into repeated Bouncer listings.
  */
 export async function resolveOrgIdBySlug(
   env: Env,
@@ -203,10 +211,17 @@ export async function resolveOrgIdBySlug(
 
   const now = options?.now ? options.now() : Date.now();
   const issuer = getBouncerIssuerUrl(env);
-  const key = cacheKey(issuer, orgSlug);
-  const cached = orgSlugCache.get(key);
-  if (cached && cached.expiresAt > now) {
-    return cached.orgId;
+
+  const primed = primedOrgSlugs.get(primedKey(issuer, orgSlug));
+  if (primed && primed.expiresAt > now) {
+    return primed.orgId;
+  }
+
+  const snapshot = orgSlugSnapshots.get(issuer);
+  if (snapshot && snapshot.expiresAt > now) {
+    const hit = snapshot.slugs.get(orgSlug);
+    if (hit !== undefined) return hit;
+    if (now < snapshot.relistAfter) return null;
   }
 
   if (!options?.listOrgs && !env.BOUNCER_ORIGIN_SEED?.trim()) {
@@ -214,42 +229,41 @@ export async function resolveOrgIdBySlug(
   }
 
   const refreshKey = `${issuer}|${primaryOrigin}`;
-  let pending = options?.listOrgs ? undefined : inFlightOrgList.get(refreshKey);
+  let pending = inFlightSnapshots.get(refreshKey);
   if (!pending) {
     const loader = options?.listOrgs
       ? options.listOrgs()
       : listAllBouncerOrgs(env, primaryOrigin);
-    pending = loader.finally(() => {
-      if (!options?.listOrgs) inFlightOrgList.delete(refreshKey);
-    });
-    if (!options?.listOrgs) {
-      inFlightOrgList.set(refreshKey, pending);
-    }
+    pending = loader
+      .then((orgs) => {
+        const stamp = options?.now ? options.now() : Date.now();
+        const slugs = new Map<string, string>();
+        for (const org of orgs) {
+          const slug = typeof org.slug === "string" ? org.slug.trim().toLowerCase() : "";
+          if (!slug || !isValidSlug(slug) || !org.flamingoOrgId) continue;
+          slugs.set(slug, org.flamingoOrgId);
+        }
+        const next: OrgSlugSnapshot = {
+          slugs,
+          relistAfter: stamp + MIN_RELIST_INTERVAL_MS,
+          expiresAt: stamp + POSITIVE_TTL_MS,
+        };
+        orgSlugSnapshots.set(issuer, next);
+        return next;
+      })
+      .finally(() => {
+        inFlightSnapshots.delete(refreshKey);
+      });
+    inFlightSnapshots.set(refreshKey, pending);
   }
 
-  let orgs: Array<{ slug: string; flamingoOrgId: string }>;
   try {
-    orgs = await pending;
+    const refreshed = await pending;
+    return refreshed.slugs.get(orgSlug) ?? null;
   } catch {
-    // Never poison the negative cache on transient upstream failures.
+    // Never poison the snapshot on transient upstream failures.
     return null;
   }
-
-  const stamp = options?.now ? options.now() : Date.now();
-  let matchedOrgId: string | null = null;
-  for (const org of orgs) {
-    const slug = typeof org.slug === "string" ? org.slug.trim().toLowerCase() : "";
-    if (!slug || !isValidSlug(slug) || !org.flamingoOrgId) continue;
-    setOrgSlugCacheEntry(cacheKey(issuer, slug), org.flamingoOrgId, POSITIVE_TTL_MS, stamp);
-    if (slug === orgSlug) {
-      matchedOrgId = org.flamingoOrgId;
-    }
-  }
-
-  if (!matchedOrgId) {
-    setOrgSlugCacheEntry(key, null, NEGATIVE_TTL_MS, stamp);
-  }
-  return matchedOrgId;
 }
 
 /**
