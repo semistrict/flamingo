@@ -68,7 +68,7 @@ Your agent uses Flamingo's MCP tools (`database_manage`, `rules_inspect`, `rules
 
 If you're running a headless or scheduled agent outside an interactive coding harness:
 
-1. Open **Agents** in the Flamingo Console (`/`) and register an agent with least-privilege scopes (`data:read`, `data:write`, `sessions:write`, etc.).
+1. Open **Settings → Agents** in the Flamingo Console (`/settings/agents`) and register an agent with least-privilege scopes (`data:read`, `data:write`, `sessions:write`, etc.).
 2. Exchange its client credentials at `POST /oauth/token` for an OAuth 2.1 bearer token.
 3. Connect over `/mcp` or install `@flamingo/client`:
 

@@ -14,19 +14,26 @@ Prefer `.live()` on a `collection` or `collectionGroup`, or `db.liveTree(prefix)
 const openTasks = db.collection("tasks").live({
   where: { status: { $eq: "open" } },
   orderBy: [{ field: "priority", dir: "asc" }],
-  limit: 50,
+  limit: 50, // default 50, max 100
 });
 
 // Works directly in vanilla JS or via a ~20-line React/Preact/Solid hook
 const unsub = openTasks.subscribe((state) => {
   // state = { status, records, byId, byPath, seq, truncated, fromCache, hasPending, error }
-  renderTasks(state.records);
+  renderTasks(state.records, state.truncated);
 });
 
 // Later
 unsub();
 openTasks.close();
 ```
+
+### LiveQuery Limit (Max 100), `truncated` & Cursor Pagination
+
+Every LiveQuery subscription (`live`, `liveTree`, `subscribe`, `subscribeTree`, `records_watch`, and raw WebSocket `subscribe`) caps `limit` at **100** (default `50`; passing `limit > 100` fails with `INVALID_QUERY`):
+
+- When more matching records exist than `limit`, the initial `snapshot` returns the first `limit` records and sets **`truncated: true`** (`state.truncated` on `.live()` / `liveTree()`, `meta?.truncated` in `onSnapshot(records, seq, meta)`, and `truncated` on the WebSocket `snapshot` frame).
+- LiveQuery does not cursor-paginate past `limit`. When `truncated` is `true` (or you need more than 100 records), either narrow the subscription with `where` / `orderBy`, or paginate through the full set with `collection.query({ limit: 100, cursor: page.nextCursor })` (or `records_query`) until `nextCursor === null`.
 
 ### Low-Level Event Stream (`subscribe`)
 
@@ -37,11 +44,11 @@ const unsubscribe = db.collection("tasks").subscribe(
   {
     where: { status: { $eq: "open" } },
     orderBy: [{ field: "priority", dir: "asc" }],
-    limit: 50,
+    limit: 50, // default 50, max 100
     includeInitial: true,
   },
   {
-    onSnapshot: (records, seq) => renderTasks(records),
+    onSnapshot: (records, seq, meta) => renderTasks(records, meta?.truncated),
     onCreate: (record, seq) => upsert(record),
     onUpdate: (record, previous, seq) => upsert(record),
     onEnter: (record, seq) => upsert(record),

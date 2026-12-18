@@ -14,9 +14,11 @@ Flamingo is a shared backend for apps and agents with real-time documents, file 
   opt-in equality indexes, a query scan cap (5000 documents, 16 MiB), and idempotent writes.
 - **Realtime.** Hibernating LiveQuery WebSockets with 5-event delivery (`create`, `update`,
   `delete`, `enter`, `leave`).
-- **Encryption.** Every database is encrypted with its own data key: documents, index, logs and
-  files (full-text search only for fields its rules allowlist). Flamingo's platform key wraps the
-  data keys by default; an organization can use its own AWS KMS key instead.
+- **Storage & encryption.** R2 assets (files, hosted page assets, and site previews) are encrypted at
+  rest under per-object SSE-C keys derived from a platform-wrapped database data key, and write-only
+  `$secret` values (plus outside-API OAuth tokens and `$identity` keys) are sealed with AES-256-GCM.
+  SQLite documents, indexes, logs, change history, and checkpoints are stored in plain text (see
+  [security.md](apps/cloudflare/src/docs/security.md) and [privacy.md](apps/cloudflare/src/docs/privacy.md)).
 - **Assets.** Uploads and downloads through Worker-signed URLs (in parts above 32 MiB), small
   proxy uploads, atomic find/replace text edits, and ref-counted garbage collection.
 - **Hosted pages.** Every database has a `flamingo:pages` collection served as a live site.
@@ -77,8 +79,7 @@ bucket name. Secrets are declared there with `bindings.secret()`; declare any op
 | Secret | Purpose |
 | --- | --- |
 | `SESSION_SECRET` | Required. Seals hosted-site sandbox tokens, outside-API OAuth state, and the signed URLs every file is uploaded and downloaded through |
-| `SECRETS_KEY` | Required. Master secret of the `platform` key provider (databases cannot be created without it): it wraps each database's data key (unless the organization uses its own KMS key), which encrypts all of the database's data |
-| `WORKLOAD_IDENTITY_KEY` | RS256 private key (PKCS#8 PEM, e.g. `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048`) for customer-managed encryption keys: Flamingo signs short-lived OIDC tokens with it and publishes its public key at `/.well-known/jwks.json` (optional) |
+| `SECRETS_KEY` | Required. Master secret that wraps each database's data key, which derives per-object R2 SSE-C keys for assets and seals `$secret` values, outside-API OAuth tokens, and `$identity` keys |
 | `BOUNCER_ORIGIN_SEED` | Required. ML-DSA-65 origin key seed (`bqs_...`, from `generateOriginKeyPair()` in `@bouncer/client`): Flamingo's identity to Bouncer. Its public key and Flamingo's sealed policy are served at `/.well-known/bouncer.json`; it signs every Bouncer token request and seals the sign-in session cookie |
 
 For local development put them in `apps/cloudflare/.dev.vars`. To deploy, sign in with

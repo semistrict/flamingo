@@ -43,7 +43,13 @@ import {
   requireEmbeddedSkill,
   searchEmbeddedDocs,
 } from "../docs.ts";
-import { listPages, pullPagesDirectory, pushPagesDirectory, watchPagesDirectory } from "../pages.ts";
+import {
+  listPages,
+  pullPagesDirectory,
+  pushPagesDirectory,
+  watchPagesDirectory,
+  type PushPagesResult,
+} from "../pages.ts";
 import {
   ALL_SYNC_SECTIONS,
   initProject,
@@ -709,6 +715,27 @@ async function siteUrl(ctx: CliContext, databaseId: string): Promise<string | un
   }
 }
 
+/** Format `pages push` output and real-browser verification guidance (shared by normal push and `--watch`). */
+export function formatPagesPushOutput(
+  result: PushPagesResult,
+  url: string | undefined,
+): PushPagesResult & { siteUrl?: string; next?: string } {
+  const publishedChanges = !result.dryRun && (result.uploaded > 0 || result.pruned > 0);
+  let next: string | undefined;
+  if (publishedChanges) {
+    const previewGuidance =
+      "Also run 'npx @semistrict/flamingo pages preview --route / --out preview.png' (and '--device mobile') for desktop/mobile visual checks.";
+    next = url
+      ? `Open ${url} in a real signed-in browser, exercise the workflow, and check console/network for errors. ${previewGuidance}`
+      : `Resolve the organization context with '--org <orgId>' (or 'npx @semistrict/flamingo use --org <orgId>', or sign in with 'org:read') to get the live site URL, then open it in a real signed-in browser, exercise the workflow, and check console/network for errors. ${previewGuidance}`;
+  }
+  return {
+    ...result,
+    ...(url ? { siteUrl: url } : {}),
+    ...(next ? { next } : {}),
+  };
+}
+
 const pagesPushCommand: CliCommand = {
   path: ["pages", "push"],
   category: "Hosted Sites (flamingo:pages)",
@@ -761,7 +788,7 @@ const pagesPushCommand: CliCommand = {
           dir!,
           async () => {
             const result = await pushPagesDirectory(connection, databaseId, dir!, pushOpts);
-            printJson(ctx.io, { ...result, ...(url ? { siteUrl: url } : {}) });
+            printJson(ctx.io, formatPagesPushOutput(result, url));
           },
           { signal },
         );
@@ -772,11 +799,7 @@ const pagesPushCommand: CliCommand = {
     }
 
     const result = await pushPagesDirectory(connection, databaseId, dir!, pushOpts);
-    const next =
-      !pushOpts.dryRun && result.uploaded > 0
-        ? "Run 'npx @semistrict/flamingo pages preview --route / --out preview.png' (and '--device mobile') to visually inspect the rendered site and check for console/network errors."
-        : undefined;
-    printJson(ctx.io, { ...result, ...(url ? { siteUrl: url } : {}), ...(next ? { next } : {}) });
+    printJson(ctx.io, formatPagesPushOutput(result, url));
   },
 };
 

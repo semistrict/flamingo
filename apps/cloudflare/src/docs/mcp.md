@@ -11,7 +11,7 @@ https://flamingo.semistrict.com/mcp
 `/mcp` requires an OAuth 2.1 bearer token (raw API keys are intentionally rejected on `/mcp`):
 
 - **Stock coding & chat agents (interactive):** Connect to `https://flamingo.semistrict.com/mcp`. Your agent discovers OAuth metadata at `/.well-known/oauth-protected-resource/mcp` and completes browser PKCE sign-in on your behalf.
-- **Headless runtime agents:** Register an agent in the Flamingo Console with the exact scopes it needs, then exchange client credentials at `POST /oauth/token`.
+- **Headless runtime agents:** Register an agent in **Settings → Agents** in the Flamingo Console with the exact scopes it needs, then exchange client credentials at `POST /oauth/token`.
 
 ## Command Line (`npx @semistrict/flamingo`)
 
@@ -30,11 +30,11 @@ Tool `records_query` is `npx @semistrict/flamingo records query`; multi-action t
 
 ## Progressive Scope Disclosure
 
-Agents only see the tools their token's scopes authorize — keeping agent context windows small (30 core tools + 26 `browser_*` preview tools) and enforcing least privilege:
+Agents only see the tools their token's scopes authorize — keeping agent context windows small (39 core tools + 26 `browser_*` preview tools, 65 total) and enforcing least privilege:
 
 | Scope | Unlocks |
 | :--- | :--- |
-| `org:read` | `org_inspect` (`overview`, `connections`, `theme`, `templates`, `audit_log`), `database_inspect`, `extensions_manage` (`list`) |
+| `org:read` | `org_inspect` (`overview`, `workspace`, `connections`, `theme`, `templates`, `audit_log`), `inbox_read`, `inbox_manage`, `database_inspect`, `extensions_manage` (`list`) |
 | `billing:read` | `org_inspect` (`usage`) |
 | `connections:manage` (explicit user OAuth scope) | `connections_inspect`, `connections_manage` |
 | `org:manage` (organization admins) | `org_manage` (`set_theme`) |
@@ -50,13 +50,15 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 
 ---
 
-## Tool Catalog (30 Core Tools + 26 `browser_*` Preview Tools)
+## Tool Catalog (39 Core Tools + 26 `browser_*` Preview Tools)
 
-### 1. Discover & Manage Organization and Databases
+### 1. Discover & Manage Organization, Workspace, Inbox & Databases
 | Tool | Purpose |
 | :--- | :--- |
-| `org_inspect` | Read organization data by `section` (default `overview`): `overview` (databases, folders, agents, quotas), `connections` (human manager URL), `theme` (effective `:root` CSS vars & page layout guidelines), `templates` (org + featured public templates), `audit_log`, or `usage` (op counts & remaining quota; requires `billing:read`) |
+| `org_inspect` | Read organization data by `section` (default `overview`): `overview` (databases, folders, agents, quotas), `workspace` (the signed-in user's starred databases, recently opened/edited databases, and unread inbox count), `connections` (human manager URL), `theme` (effective `:root` CSS vars & page layout guidelines), `templates` (org + featured public templates), `audit_log`, or `usage` (op counts & remaining quota; requires `billing:read`) |
 | `org_manage` | Organization admins (`org:manage`): `set_theme` (`theme` or `null` to reset) |
+| `inbox_read` | Read (`mode: 'list'`, default, with `filter`: `'unread'`/`'all'`/`'archived'`, `databaseId`, `kind`, `beforeSeq`, `limit`) or long-poll (`mode: 'watch'`, `afterSeq`, `unreadOnly`, `timeoutMs`) the signed-in user's personal inbox event stream (`org:read`) |
+| `inbox_manage` | Manage inbox notifications and workspace favorites (`org:read`) by `action`: `notify` (post an unread notification to yourself, or to another member as org admin, with optional `dedupeKey`), `mark_read` (`eventId`, `upToSeq`, or `all: true`), `archive` (`eventId` or `allRead: true`), `star` / `unstar` (database favorites), or `mute` / `unmute` (silence/restore automatic inbox alerts for a database) |
 | `database_inspect` | Inspect a database by `section` (default `summary`): `summary` (collections, document counts, page routes, APIs, assets, folder, extensions) or `audit_log` (per-database control-plane audit log) |
 | `database_manage` | Lifecycle operations (`db:manage`) by `action`: `create` (optional `template`, `folderId`, `extensions`, `id`), `clone` (copy rules, docs, files, extensions; see [Templates](/docs/templates#clone-a-database-in-your-organization)), `update` (rename `name`, move single `databaseId` or bulk `databaseIds` via `folderId`, and/or share/unshare `template`), `delete` (`confirmDatabaseId`), `checkpoint`, `rollback`, and `folder_create` / `folder_rename` / `folder_delete` |
 
@@ -65,14 +67,14 @@ Agents only see the tools their token's scopes authorize — keeping agent conte
 | :--- | :--- |
 | `records_query` | Filter, full-text search, vector search, sort, and cursor-paginate any collection, collection-group (`collectionGroup: true`), or recursive subtree (`recursive: true`) |
 | `records_watch` | Long-poll a collection, collection-group, or recursive subtree for up to 30s (`timeoutMs`); returns immediately on data (`returnOnFirst: true`) and supports gapless `afterSeq` resume |
-| `records_mutate` | Atomically run up to 100 `create`, `update`, and `delete` operations with optional `idempotencyKey` and `ifVersion` |
+| `records_mutate` | Atomically run up to 100 `create`, `update`, and `delete` operations (`ifVersion` compare-and-swap); pass and reuse a stable `idempotencyKey` for safe retries (not idempotent without one) |
 | `logs_read` | Read (`mode: 'query'`, default) or long-poll (`mode: 'watch'`, `afterSeq`, up to 30s) a database's [log](/docs/logs): hosted page console output and errors, failed requests, and outside API failures (owners) |
 
 ### 3. Configure & Verify Permissions
 | Tool | Purpose |
 | :--- | :--- |
 | `rules_inspect` | Read-only rules & role inspection (`rules:read`) by `action` (default `get`): `get` (active rules source, JSON AST & indexes), `plan` (validate draft bundle with positioned diagnostics), `test` (simulate `method` + `path` with simulated `auth`/`resource`/`requestData`), `audit` (security audit report), or `roles` (list database-scoped roles) |
-| `rules_manage` | Write rules or roles (`rules:write`) by `action`: `apply` (atomically apply a versioned `{ rules, indexes, indexedFields, fullTextFields, vectorFields }` bundle) or `set_roles` (grant/replace database-scoped roles for a `principalId`) |
+| `rules_manage` | Write rules or roles (`rules:write`) by `action`: `apply` (atomically apply a versioned `{ rules, indexes, indexedFields, fullTextFields, vectorFields }` bundle; pass and reuse a stable `idempotencyKey` for safe retries) or `set_roles` (grant/replace database-scoped roles for a `principalId`) |
 
 ### 4. Ship & Iterate on Hosted Sites, Files & Outside APIs
 | Tool | Purpose |
@@ -113,7 +115,7 @@ The [CLI](/docs/cli#agent-sessions) sends thread context automatically. Direct M
 | `view_edit` | Start a [live text preview](/docs/cli#follow-a-live-edit) with `action: "start"` and a `ref` or unique `selector`. Then `set` plain `text` (optional `stream`), `append` chunks, `finish` or `cancel`. Only the shared tab changes |
 | `view_point` | Scroll and briefly highlight a `ref`, `text` or a CSS `selector`, or scroll to a pixel offset with `top`. Choose exactly one target |
 | `sessions_manage` | Create, inspect, add/remove human participants, or close an `AgentSession` |
-| `docs_get` | Fetch any Flamingo guide as Markdown (`getting-started`, `build-an-agent-board`, `templates`, `backing-end-user-agents`, `mcp`, `cli`, `auth-and-permissions`, `hosted-sites`, `data-model`, `assets`, `realtime`, `logs`, `client-sdk`, `page-apis`, `code`, `errors`, `llms`) |
+| `docs_get` | Fetch any Flamingo guide as Markdown (`getting-started`, `http-api`, `build-an-agent-board`, `templates`, `backing-end-user-agents`, `llms`, `security`, `mcp`, `cli`, `auth-and-permissions`, `hosted-sites`, `extensions`, `page-apis`, `code`, `data-model`, `assets`, `realtime`, `logs`, `client-sdk`, `errors`, `privacy`) |
 
 ## Recommended Agent Skill Snippet
 

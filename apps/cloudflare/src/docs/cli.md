@@ -199,10 +199,9 @@ Example `flamingo.jsonc`:
   "indexedFields": [
     { "match": "channels/{channelId}/threads/{threadId}", "fields": ["state"] },
   ],
-  // Full-text search. "unencrypted": true (required) allowlists the fields to be stored
-  // unencrypted in the search index; every other field stays encrypted.
+  // Full-text search fields (documents and indexes are stored in plain text; R2 assets use per-object SSE-C keys and $secret values are sealed).
   "fullTextFields": [
-    { "match": "channels/{channelId}/threads/{threadId}", "fields": ["title"], "unencrypted": true },
+    { "match": "channels/{channelId}/threads/{threadId}", "fields": ["title"] },
   ],
   "extensions": ["comments"],
   "pages": {
@@ -279,6 +278,8 @@ npx @semistrict/flamingo pages preview --route / --color-scheme light --out ligh
 npx @semistrict/flamingo pages preview --html '<!doctype html><h1>Draft</h1>' --out draft.png
 ```
 
+Whenever `pages push` (or `pages push --watch`) publishes changes (uploads or prunes), it prints a `next` verification hint: open the live `siteUrl` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors, alongside `npx @semistrict/flamingo pages preview --route / --out preview.png` (and `--device mobile`) for desktop/mobile visual checks. If the live URL is unavailable (e.g. a token without `org:read`), pass `--org <orgId>` or save it with `npx @semistrict/flamingo use --org <orgId>`.
+
 Inside a hosted page, import `createSiteClient` from `/__flamingo/client.js`, npm packages from `/npm/<pkg>@<version>/+esm`, and Google Fonts from `/fonts/css2?family=...`. Call outside APIs installed in `flamingo:apis` with `site.fetch(url)`. Read `npx @semistrict/flamingo docs hosted-sites` and `npx @semistrict/flamingo docs page-apis` for the full reference.
 
 ## Realtime Watch & Long-Polling (`npx @semistrict/flamingo watch`)
@@ -322,6 +323,8 @@ Key flags:
 | `--after-seq <n>` | Replay missed changes since sequence `n` without fetching a full snapshot. |
 | `--events <list>` | Comma-separated event filter (`create,update,delete,enter,leave`). |
 | `--collect` | Print one aggregated JSON summary `{ lastSeq, snapshot, events, overflow, timedOut, reason }` at exit instead of NDJSON lines. |
+
+LiveQuery subscriptions (`watch` and `poll`) cap `limit` at `100` (default `50`); when more matching records exist, the initial snapshot reports `truncated: true`. To read beyond 100 records, narrow `--where` or paginate with `records query --limit 100 --cursor <nextCursor>`.
 
 ## Logs (`npx @semistrict/flamingo logs`)
 
@@ -415,12 +418,19 @@ Inspect your organization, manage themes, group databases with shared one-level 
 
 ```sh
 npx @semistrict/flamingo org inspect                                                       # List databases and folders
+npx @semistrict/flamingo org inspect workspace                                             # Starred/recent DBs & unread inbox count
 npx @semistrict/flamingo org inspect theme                                                 # Effective page theme & guidelines
 npx @semistrict/flamingo org inspect templates                                             # Org + featured public templates
 npx @semistrict/flamingo org inspect audit-log --limit 25                                  # Top-level organization audit log
 npx @semistrict/flamingo org inspect usage                                                 # Operation usage & remaining quota
 npx @semistrict/flamingo org theme pull ./theme                                            # Write theme.json, theme.css, guidelines.md
 npx @semistrict/flamingo org theme push ./theme                                            # Validate & push org theme directory
+
+npx @semistrict/flamingo inbox read                                                        # List unread inbox events
+npx @semistrict/flamingo inbox read --mode watch --timeout-ms 25000                        # Long-poll for new inbox events
+npx @semistrict/flamingo inbox manage notify --title "Review ready" --database-id db_...   # Post an inbox notification
+npx @semistrict/flamingo inbox manage star --database-id db_...                            # Star a database in your workspace
+npx @semistrict/flamingo inbox manage mark-read --all                                      # Mark all unread inbox events read
 
 npx @semistrict/flamingo database inspect --db db_...                                      # Inspect collections, pages, APIs & assets
 npx @semistrict/flamingo database inspect audit-log --db db_... --action pages.publish     # Per-database control-plane audit log

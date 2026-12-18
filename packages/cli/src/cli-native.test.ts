@@ -526,6 +526,213 @@ describe("flamingo CLI: pages diff push, pull, and list", () => {
     expect(await readFile(join(pullDir, "index.html"), "utf8")).toBe(html);
     expect(new Uint8Array(await readFile(join(pullDir, "img", "logo.png")))).toEqual(pngBytes);
   });
+
+  it("round-trips a root '/' page without creating a duplicate '/index.html' record", async () => {
+    const pullDir = join(workDir, "root-roundtrip");
+    const rootRecord = makeRecord("flamingo:pages/home", {
+      route: "/",
+      contentType: "text/html; charset=utf-8",
+      cacheControl: "private, no-store",
+      body: "<h1>Original Root</h1>",
+    });
+
+    const pulled = await flamingo(["pages", "pull", pullDir, "--db", "db_1"], {
+      backend: { recordsQuery: async () => ({ ...emptyPage, records: [rootRecord] }) },
+    });
+    expect(pulled.code).toBe(0);
+    expect(JSON.parse(pulled.stdout)).toEqual({ pulled: 1, removed: 0, files: ["index.html"] });
+    expect(await readFile(join(pullDir, "index.html"), "utf8")).toBe("<h1>Original Root</h1>");
+
+    // Re-pushing unchanged recognizes the existing '/' record and skips uploading.
+    const noopMutate = vi.fn();
+    const unchanged = await flamingo(["pages", "push", pullDir, "--db", "db_1", "--org", "org_1"], {
+      backend: {
+        recordsQuery: async () => ({ ...emptyPage, records: [rootRecord] }),
+        recordsMutate: noopMutate,
+      },
+    });
+    expect(unchanged.code).toBe(0);
+    expect(JSON.parse(unchanged.stdout)).toMatchObject({ uploaded: 0, unchanged: 1, pruned: 0, routes: [] });
+    expect(noopMutate).not.toHaveBeenCalled();
+
+    // Editing index.html and pushing updates `flamingo:pages/home` in place with `route: "/"`.
+    await writeFile(join(pullDir, "index.html"), "<h1>Updated Root</h1>");
+    const mutations: BatchOperation[][] = [];
+    const pushed = await flamingo(["pages", "push", pullDir, "--spa", "--prune", "--db", "db_1", "--org", "org_1"], {
+      backend: {
+        recordsQuery: async () => ({ ...emptyPage, records: [rootRecord] }),
+        recordsMutate: async (_auth, { operations }) => {
+          mutations.push(operations);
+          return { results: [] };
+        },
+      },
+    });
+    expect(pushed.code).toBe(0);
+    expect(JSON.parse(pushed.stdout)).toMatchObject({ uploaded: 1, pruned: 0, routes: ["/"] });
+    expect(mutations).toEqual([
+      [
+        {
+          op: "update",
+          path: "flamingo:pages/home",
+          data: {
+            route: "/",
+            contentType: "text/html; charset=utf-8",
+            cacheControl: "private, no-store",
+            spaFallback: true,
+            body: "<h1>Updated Root</h1>",
+            asset: { $unset: true },
+          },
+        },
+      ],
+    ]);
+  });
+
+  it("round-trips custom-ID pages and directory routes by updating existing records in place", async () => {
+    const pullDir = join(workDir, "custom-id-roundtrip");
+    const existingRecords: RecordEnvelope[] = [
+      makeRecord("flamingo:pages/custom_script", {
+        route: "/app.js",
+        contentType: "application/javascript; charset=utf-8",
+        cacheControl: "private, no-store",
+        body: "console.log('v1');",
+      }),
+      makeRecord("flamingo:pages/docs_landing", {
+        route: "/docs/",
+        contentType: "text/html; charset=utf-8",
+        cacheControl: "private, no-store",
+        body: "<h1>Docs v1</h1>",
+      }),
+    ];
+
+    const pulled = await flamingo(["pages", "pull", pullDir, "--db", "db_1"], {
+      backend: { recordsQuery: async () => ({ ...emptyPage, records: existingRecords }) },
+    });
+    expect(pulled.code).toBe(0);
+    expect(JSON.parse(pulled.stdout)).toEqual({ pulled: 2, removed: 0, files: ["app.js", "docs/index.html"] });
+
+    await writeFile(join(pullDir, "app.js"), "console.log('v2');");
+    await writeFile(join(pullDir, "docs", "index.html"), "<h1>Docs v2</h1>");
+
+    const mutations: BatchOperation[][] = [];
+    const pushed = await flamingo(["pages", "push", pullDir, "--prune", "--db", "db_1", "--org", "org_1"], {
+      backend: {
+        recordsQuery: async () => ({ ...emptyPage, records: existingRecords }),
+        recordsMutate: async (_auth, { operations }) => {
+          mutations.push(operations);
+          return { results: [] };
+        },
+      },
+    });
+    expect(pushed.code).toBe(0);
+    expect(JSON.parse(pushed.stdout)).toMatchObject({ uploaded: 2, pruned: 0, routes: ["/app.js", "/docs/"] });
+    expect(mutations).toEqual([
+      [
+        {
+          op: "update",
+          path: "flamingo:pages/custom_script",
+          data: {
+            route: "/app.js",
+            contentType: "application/javascript; charset=utf-8",
+            cacheControl: "private, no-store",
+            body: "console.log('v2');",
+            asset: { $unset: true },
+            spaFallback: { $unset: true },
+          },
+        },
+        {
+          op: "update",
+          path: "flamingo:pages/docs_landing",
+          data: {
+            route: "/docs/",
+            contentType: "text/html; charset=utf-8",
+            cacheControl: "private, no-store",
+            body: "<h1>Docs v2</h1>",
+            asset: { $unset: true },
+            spaFallback: { $unset: true },
+          },
+        },
+      ],
+    ]);
+  });
+
+  it("detects simultaneous '/' and '/index.html' collisions before writing during pull and reconciles safely on push", async () => {
+    const collidingRecords: RecordEnvelope[] = [
+      makeRecord("flamingo:pages/root_home", {
+        route: "/",
+        contentType: "text/html; charset=utf-8",
+        cacheControl: "private, no-store",
+        body: "<h1>Root</h1>",
+      }),
+      makeRecord("flamingo:pages/pg_index_dup", {
+        route: "/index.html",
+        contentType: "text/html; charset=utf-8",
+        cacheControl: "private, no-store",
+        body: "<h1>Index Duplicate</h1>",
+      }),
+    ];
+
+    // `pages pull` fails BEFORE writing any files and names both colliding routes and IDs.
+    const pullDir = join(workDir, "colliding-pull");
+    const pulled = await flamingo(["pages", "pull", pullDir, "--db", "db_1"], {
+      backend: { recordsQuery: async () => ({ ...emptyPage, records: collidingRecords }) },
+    });
+    expect(pulled.code).toBe(1);
+    expect(pulled.stderr).toContain("INVALID_QUERY");
+    expect(pulled.stderr).toContain("index.html");
+    expect(pulled.stderr).toContain("'/' (root_home)");
+    expect(pulled.stderr).toContain("'/index.html' (pg_index_dup)");
+    await expect(readFile(join(pullDir, "index.html"), "utf8")).rejects.toThrow();
+
+    // `pages push` without --prune refuses to silently leave '/' shadowing '/index.html'.
+    const pushDir = join(workDir, "colliding-push");
+    await mkdir(pushDir, { recursive: true });
+    await writeFile(join(pushDir, "index.html"), "<h1>Reconciled</h1>");
+
+    const blockedPush = await flamingo(["pages", "push", pushDir, "--db", "db_1", "--org", "org_1"], {
+      backend: { recordsQuery: async () => ({ ...emptyPage, records: collidingRecords }) },
+    });
+    expect(blockedPush.code).toBe(1);
+    expect(blockedPush.stderr).toContain("INVALID_QUERY");
+    expect(blockedPush.stderr).toContain("'/' (root_home)");
+    expect(blockedPush.stderr).toContain("'/index.html' (pg_index_dup)");
+    expect(blockedPush.stderr).toContain("--prune");
+
+    // `pages push --prune` updates the active '/' record and prunes the shadowed '/index.html' duplicate.
+    const mutations: BatchOperation[][] = [];
+    const reconciled = await flamingo(["pages", "push", pushDir, "--prune", "--db", "db_1", "--org", "org_1"], {
+      backend: {
+        recordsQuery: async () => ({ ...emptyPage, records: collidingRecords }),
+        recordsMutate: async (_auth, { operations }) => {
+          mutations.push(operations);
+          return { results: [] };
+        },
+      },
+    });
+    expect(reconciled.code).toBe(0);
+    expect(JSON.parse(reconciled.stdout)).toMatchObject({
+      uploaded: 1,
+      pruned: 1,
+      routes: ["/"],
+      prunedRoutes: ["/index.html"],
+    });
+    expect(mutations).toEqual([
+      [
+        {
+          op: "update",
+          path: "flamingo:pages/root_home",
+          data: {
+            route: "/",
+            contentType: "text/html; charset=utf-8",
+            cacheControl: "private, no-store",
+            body: "<h1>Reconciled</h1>",
+            asset: { $unset: true },
+            spaFallback: { $unset: true },
+          },
+        },
+        { op: "delete", path: "flamingo:pages/pg_index_dup" },
+      ],
+    ]);
+  });
 });
 
 /* ----------------------------- Local Assets Put & Download ----------------------------- */

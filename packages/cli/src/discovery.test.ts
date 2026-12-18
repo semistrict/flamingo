@@ -8,6 +8,8 @@ import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { runCli } from "./cli.ts";
+import { inspectCommandDescriptor } from "./commands/discovery.ts";
+import pkg from "../package.json" with { type: "json" };
 
 let dir: string;
 beforeEach(async () => {
@@ -104,10 +106,94 @@ it("accepts a new section of a bundled tool from the selected server without sta
   expect(result.code).toBe(0);
 });
 
-it("explains missing permissions for new tools without granting access", async () => {
-  const result = await run(["reports", "run-daily"], async () => Response.json({ commands: [report] }));
+it("explains missing permissions for new tools when the server confirms permitted=false", async () => {
+  const seenHeaders: Array<{ url: string; auth: string | null }> = [];
+  const fetchCatalog = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    seenHeaders.push({ url, auth: headers.get("authorization") });
+    if (url.endsWith("/v1/commands/reports_run_daily")) {
+      return Response.json({ ...report, permitted: false });
+    }
+    return Response.json({ commands: [report] });
+  });
+  const result = await run(["reports", "run-daily"], fetchCatalog);
   expect(result.code).toBe(1);
+  expect(result.stderr).toContain("FORBIDDEN_SCOPE: This credential cannot run 'reports_run_daily'.");
   expect(result.stderr).toContain("reports:read or reports:manage");
+  // Public discovery stays credential-free; authenticated descriptor check sends Bearer token to same origin.
+  expect(seenHeaders[0]).toEqual({ url: "https://project.test/v1/commands?schemas=1", auth: null });
+  expect(seenHeaders[1]).toEqual({ url: "https://project.test/v1/commands/reports_run_daily", auth: "Bearer test" });
+});
+
+it("reports CLI/server mismatch instead of FORBIDDEN_SCOPE when the server returns NOT_FOUND for a command", async () => {
+  const fetchCatalog = vi.fn<typeof fetch>(async () =>
+    Response.json(
+      { error: { code: "NOT_FOUND", message: "Unknown Flamingo command 'records_mutate'.", details: {}, hint: "" } },
+      { status: 404 },
+    ),
+  );
+  const result = await run(
+    ["records", "mutate", "--db", "db_test", "--operations", JSON.stringify([{ op: "delete", path: "tasks/t1" }])],
+    fetchCatalog,
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("NOT_FOUND:");
+  expect(result.stderr).toContain("records_mutate");
+  expect(result.stderr).toContain(`Flamingo CLI ${pkg.version}`);
+  expect(result.stderr).toContain("https://project.test");
+  expect(result.stderr).toContain("npx @semistrict/flamingo@latest");
+  expect(result.stderr).not.toContain("FORBIDDEN_SCOPE");
+  expect(result.stderr).not.toContain("Sign in");
+});
+
+it("reports CLI/server mismatch instead of FORBIDDEN_SCOPE on contradictory permitted=true descriptor", async () => {
+  const fetchCatalog = vi.fn<typeof fetch>(async (input) => {
+    const url = String(input);
+    if (url.endsWith("/v1/commands/reports_run_daily")) {
+      return Response.json({ ...report, permitted: true });
+    }
+    return Response.json({ commands: [report] });
+  });
+  const result = await run(["reports", "run-daily"], fetchCatalog);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("NOT_FOUND:");
+  expect(result.stderr).toContain("reports_run_daily");
+  expect(result.stderr).toContain(`Flamingo CLI ${pkg.version}`);
+  expect(result.stderr).toContain("https://project.test");
+  expect(result.stderr).toContain("npx @semistrict/flamingo@latest");
+  expect(result.stderr).not.toContain("FORBIDDEN_SCOPE");
+  expect(result.stderr).not.toContain("Sign in");
+});
+
+it("surfaces UNAUTHENTICATED when descriptor inspection returns HTTP 401", async () => {
+  const fetchCatalog = vi.fn<typeof fetch>(async (input) => {
+    const url = String(input);
+    if (url.endsWith("/v1/commands/reports_run_daily")) {
+      return Response.json({ error: { code: "UNAUTHENTICATED", message: "Invalid token" } }, { status: 401 });
+    }
+    return Response.json({ commands: [report] });
+  });
+  const result = await run(["reports", "run-daily"], fetchCatalog);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("UNAUTHENTICATED: The server rejected this credential.");
+});
+
+it("enforces same-origin safeguards before sending bearer credentials during descriptor inspection", async () => {
+  const fetchCatalog = vi.fn<typeof fetch>(async (_input, init) => {
+    expect(new Headers(init?.headers).get("authorization")).toBeNull();
+    expect(init).toMatchObject({ credentials: "omit", redirect: "error" });
+    return Response.json(report);
+  });
+  const res = await inspectCommandDescriptor({
+    server: "https://project.test",
+    mcpUrl: "https://different-origin.test/mcp",
+    toolName: "reports_run_daily",
+    fetchCatalog,
+    resolveToken: async () => "secret-token",
+  });
+  expect(res).toEqual({ status: "unavailable" });
+  expect(fetchCatalog).toHaveBeenCalledTimes(1);
 });
 
 it("keeps native workflows offline and uses bundled schemas on failure or explicit opt-out", async () => {

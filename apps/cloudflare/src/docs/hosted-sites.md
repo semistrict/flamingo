@@ -86,7 +86,7 @@ Agents can inspect how a page renders and interactively test workflows — witho
 - **Interactive Playwright-style browser automation (`browser_*`):** Call `browser_navigate({ databaseId, route: "/" })` to start a persistent headless browser session and get a structured ARIA accessibility snapshot with `[ref=eN]` element references. Follow up with `browser_click`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_hover`, `browser_drag`, `browser_press_key`, `browser_mouse_*_xy`, `browser_wait_for`, `browser_evaluate`, `browser_take_screenshot`, `browser_console_messages`, `browser_network_requests`, `browser_handle_dialog`, `browser_file_upload`, `browser_resize`, `browser_tabs`, and `browser_close`.
 - **Test as another user or role (database owners only):** By default, preview and `browser_*` tools interact as the logged-in user. Database owners can pass `asRoles` (e.g. `["member"]`, `["viewer"]`, `["editor"]`) and optional `asUser` (`{ uid, displayName, principalType }`) to `browser_navigate` or `pages_preview` — or switch mid-session with `browser_set_role({ roles: ["viewer"] })` and reset with `browser_set_role({ roles: null })` — to verify Security Rules and viewer UI as a regular end user.
 
-From the CLI, pass `--out preview.png` to save screenshots to disk: `npx @semistrict/flamingo pages preview --db db_... --route / --out preview.png` or `npx @semistrict/flamingo browser take-screenshot --out shot.png`.
+From the CLI, pass `--out preview.png` to save screenshots to disk: `npx @semistrict/flamingo pages preview --db db_... --route / --out preview.png` (and `--device mobile`) or `npx @semistrict/flamingo browser take-screenshot --out shot.png`. After publishing changes with `npx @semistrict/flamingo pages push`, open the live `siteUrl` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors alongside those desktop/mobile preview checks.
 
 Once people use the site, its console output and uncaught errors are recorded in the database's [log](/docs/logs) along with failed requests: check `logs_read` (or `npx @semistrict/flamingo logs -f`) when something breaks for a viewer.
 
@@ -106,20 +106,21 @@ site.viewer; // { uid, name, principalType } — signed-in member of this organi
 const openTasks = db.collection("tasks").live({
   where: { status: { $eq: "open" } },
   orderBy: [{ field: "createdAt", dir: "desc" }],
+  limit: 50, // default 50, max 100; check state.truncated if more matches exist
 });
 
-openTasks.subscribe(({ records, status, hasPending }) => render(records, status, hasPending));
+openTasks.subscribe(({ records, status, truncated, hasPending }) => render(records, status, truncated, hasPending));
 
 // Reflects immediately in openTasks at 0ms and rolls back automatically on error
 await db.collection("tasks").create({ title: "Review PR", status: "open" });
 ```
 
-`db` is a regular `FlamingoClient` (queries, writes, batches, `live()` / `liveTree()`, assets) scoped to this database. Organization-level calls (`db.org.*`) and `db.admin.*` are not available to pages.
+`db` is a regular `FlamingoClient` (queries, writes, batches, `live()` / `liveTree()`, assets) scoped to this database. Organization-level calls (`db.org.*`) and `db.admin.*` are not available to pages. LiveQuery subscriptions cap `limit` at `100` (default `50`) and set `state.truncated = true` when more matching records exist; for datasets larger than 100 records, narrow `where` or paginate with `collection.query({ limit: 100, cursor: page.nextCursor })`.
 
 - **Simple docs & dashboards:** Vanilla JS + `collection.live()` + `/npm/mermaid@11.4.1/+esm` needs zero frontend framework (see `examples/explainer-doc`).
 - **Rich interactive apps (zero build step):** Pair `collection.live()` with Preact + `htm` (`/npm/htm@3.1.1/preact/standalone/+esm`) via a ~20-line `useLiveQuery` hook (see `examples/issue-tracker`).
 
-### 4. Use npm Packages
+### 5. Use npm Packages
 
 Pages cannot reach other hosts, so Flamingo serves npm packages from its own origin under `/npm/`, using the same paths as the jsDelivr npm CDN:
 
@@ -142,7 +143,7 @@ Pin exact versions: pinned URLs are cached for a long time. Import maps work too
 </script>
 ```
 
-### 5. Use Google Fonts
+### 6. Use Google Fonts
 
 Flamingo serves Google Fonts from its own origin under `/fonts/`. Take the embed link Google Fonts gives you and replace `https://fonts.googleapis.com` with `/fonts` (the `preconnect` links are not needed):
 
@@ -155,12 +156,12 @@ Flamingo serves Google Fonts from its own origin under `/fonts/`. Take the embed
 
 The stylesheet's font files load from `/fonts/s/...` automatically. Viewers' browsers never contact Google.
 
-### 6. Consistent Styling & Organization Themes
+### 7. Consistent Styling & Organization Themes
 
 Every HTML page in `flamingo:pages` automatically receives a `<style id="flamingo-theme">` block at the top of `<head>` with `:root` CSS variables and a minimal zero-specificity (`:where(...)`) base sheet (`html` background, text color, `font-family`, `font-size: 14px`, transparent `body`, monospace `code`/`pre`, and focus ring):
 
 - **Default across orgs:** If an organization has not customized its theme, Flamingo injects its native styling (matching the Flamingo Console).
-- **Custom per org (admin-only):** Organization admins can customize appearance (`dark`, `light`, or `system`), `:root` colors, fonts (including Google Fonts loaded via `/fonts/css2`), version-pinned design-system token `stylesheets` (`/npm/<pkg>@<ver>/<file>.css`), `--radius`, optional `customCss`, and Markdown `guidelines` in the Console's **Organization** tab, via `org_manage({ action: "set_theme", theme })` (`theme: null` resets to Flamingo default), or from a local directory (`theme.jsonc`, `theme.css`, `guidelines.md`) via `npx @semistrict/flamingo org theme push <dir>` / `npx @semistrict/flamingo org theme pull <dir>`. The shell top bar and overlays inherit the org's theme tokens too.
+- **Custom per org (admin-only):** Organization admins can customize appearance (`dark`, `light`, or `system`), `:root` colors, fonts (including Google Fonts loaded via `/fonts/css2`), version-pinned design-system token `stylesheets` (`/npm/<pkg>@<ver>/<file>.css`), `--radius`, optional `customCss`, and Markdown `guidelines` in **Settings → Appearance** in the Flamingo Console, via `org_manage({ action: "set_theme", theme })` (`theme: null` resets to Flamingo default), or from a local directory (`theme.jsonc`, `theme.css`, `guidelines.md`) via `npx @semistrict/flamingo org theme push <dir>` / `npx @semistrict/flamingo org theme pull <dir>`. The shell top bar and overlays inherit the org's theme tokens too.
 - **Page styling & layout recommendations (for agents & templates):**
   - **Transparent page background:** Leave `html`, `body`, and outer page wrappers with no background color (transparent) and avoid wrapping the whole page in an outer card or border. The injected base sheet and any org `stylesheets`/`customCss` already provide the canvas, text color, and typography — keeping outer elements transparent lets custom org backgrounds (gradients, patterns, textures, and dark/light modes) shine through cleanly.
   - **Use `:root` theme variables instead of fixed colors:** `--background`, `--foreground`, `--card`, `--popover`, `--primary`, `--secondary`, `--muted`, `--accent`, `--destructive`, `--warning`, `--success`, `--info`, `--code-background` (each with a matching `-foreground`), `--border`, `--input`, `--ring`, `--accent-surface`, `--warning-surface`, `--destructive-surface`, `--success-surface`, `--info-surface`, `--chart-1` to `--chart-6`, `--radius`, `--font-sans`, `--font-mono`. Call `org_inspect({ section: "theme" })` before building a UI to inspect the org's active theme, appearance, and `guidelines`.
@@ -168,7 +169,7 @@ Every HTML page in `flamingo:pages` automatically receives a `<style id="flaming
   - **Fluid widths & content-driven height:** Use fluid responsive widths that work from desktop (`1280px`) down to mobile (`390px`) without horizontal overflow. Give charts and diagrams explicit fixed pixel heights and let content set the document height — avoid `vh` units or `height: 100%` on `html` or `body`, which can clip scrolled containers or distort `pages_preview` full-page captures and mobile scrolling.
 - **Per-page opt-out:** Set `theme: "none"` on a page record to skip theme injection for a fully bespoke app, or `theme: "flamingo"` to pin a page to native Flamingo defaults.
 
-### 7. Call Outside APIs
+### 8. Call Outside APIs
 
 Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fetch()`. A database owner installs each API in `flamingo:apis` with its credential, which pages never see; Flamingo can also run OAuth sign-in for each viewer. See [Outside APIs for Pages](page-apis.md).
 
@@ -176,7 +177,7 @@ Pages call outside APIs (GitHub, Slack, Google, your own services) with `site.fe
 const res = await site.fetch("https://api.github.com/user/repos");
 ```
 
-### 8. Automatic HTML Linting & Validation
+### 9. Automatic HTML Linting & Validation
 
 Every HTML page written to `flamingo:pages` — whether created/updated via `records_mutate` or `@flamingo/client`, partially patched with `assets_write(edit)`, or synced via `npx @semistrict/flamingo sync` / `npx @semistrict/flamingo pages push` — is automatically validated for structural HTML errors (unclosed/mismatched tags, unclosed `<script>`/`<style>` blocks, unclosed comments/quotes, duplicate attributes) and Flamingo sandbox mistakes (external `<script src="https://...">` or `<link rel="stylesheet" href="https://...">` blocked by CSP, or root-relative `/app.js` paths that 404 inside `/sandbox/<token>/`).
 
@@ -192,7 +193,7 @@ Every HTML page written to `flamingo:pages` — whether created/updated via `rec
 | `body` | `string` | Inline response body for small HTML/CSS/JS files. |
 | `asset` | `{ "$asset": "ast_..." }` | Uploaded file served directly from asset storage (supports `assets_write(edit)`). |
 | `spaFallback` | `boolean` | When `true`, serves this page for unmatched client-side routes. |
-| `cacheControl` | `string` | Optional custom `Cache-Control` header (always `private`; default `private, no-store`). Any caching becomes `private, no-cache`: browsers revalidate on every use, so revoking your organization's key reaches cached pages too. |
+| `cacheControl` | `string` | Optional custom `Cache-Control` header (always `private`; default `private, no-store`; `public` caching is never permitted). Any cacheable directive becomes `private, no-cache` so browsers revalidate membership and permissions on every use. |
 | `hideChrome` | `boolean` | Set `true` to hide the Flamingo top bar (database link, live presence) above HTML pages. |
 | `theme` | `"inherit" \| "flamingo" \| "none"` | Optional page theme mode (default `"inherit"` uses the org's theme or native Flamingo styling; `"none"` disables theme injection). |
 

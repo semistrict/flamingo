@@ -725,7 +725,7 @@ export const FLAMINGO_COMMANDS = [
     title: "Apply Security Rules & Database Roles",
     description: [
       "Mutate Security Rules, field index settings, or database-scoped roles (`rules:write`):",
-      "`action: 'apply'` — atomically apply a versioned `bundle` (`rules` source or JSON AST, `indexes`, `indexedFields` for equality indexes, `fullTextFields`, `vectorFields`) with optional `idempotencyKey`;",
+      "`action: 'apply'` — atomically apply a versioned `bundle` (`rules` source or JSON AST, `indexes`, `indexedFields` for equality indexes, `fullTextFields`, `vectorFields`); pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries bump the rules version);",
       "`action: 'set_roles'` — grant or replace database-scoped `roles` (e.g. `['editor']`, `['owner']`, or `[]` to revoke) for `principalId` (`usr_...` or `agt_...`).",
       "Tip: with shell access, call `project_sync` to download `flamingo.rules` + `flamingo.jsonc`, edit locally with your normal file/grep tools, and `rsync` back with validation and an automatic checkpoint.",
     ].join(" "),
@@ -748,7 +748,7 @@ export const FLAMINGO_COMMANDS = [
           if (input.roles === undefined) ctx.addIssue({ code: "custom", path: ["roles"], message: "roles is required for action='set_roles'." });
         }
       }),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     run: (backend, auth, input): Promise<unknown> => {
       if (input.action === "set_roles") {
         return backend.rolesSet(auth, {
@@ -822,7 +822,7 @@ export const FLAMINGO_COMMANDS = [
     name: "records_mutate",
     title: "Mutate Records",
     description:
-      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref and idempotencyKey. For editing hosted pages (flamingo:pages) or multiple project files when you have shell access, prefer `project_sync` (download → edit locally with native file/grep/replace tools → rsync back) instead of inline records_mutate calls. " + SITE_AUTHORING_HINT,
+      "Execute 1..100 create/update/delete operations atomically with $inc/$addUnique/$remove/$asset/$ref. Not idempotent by default: pass and reuse a stable `idempotencyKey` for safe retries (unkeyed retries can duplicate created records or double-apply `$inc`). For editing hosted pages (flamingo:pages) or multiple project files when you have shell access, prefer `project_sync` (download → edit locally with native file/grep/replace tools → rsync back) instead of inline records_mutate calls. " + SITE_AUTHORING_HINT,
     requiredScopes: ["data:write"],
     input: z.object({
       databaseId,
@@ -833,7 +833,7 @@ export const FLAMINGO_COMMANDS = [
         .optional()
         .describe("Override HTML lint/validation errors when writing HTML pages to flamingo:pages."),
     }),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     run: async (backend, auth, input) => {
       const res = await backend.recordsMutate(auth, input);
       const route = suggestedPreviewRoute(input.operations);
@@ -1609,7 +1609,7 @@ export const FLAMINGO_COMMANDS = [
           if (!input.field) ctx.addIssue({ code: "custom", path: ["field"], message: "field is required for action='request_secret'." });
         }
       }),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     run: (backend, auth, input): Promise<unknown> => {
       switch (input.action) {
         case "list":
@@ -2004,7 +2004,7 @@ export const FLAMINGO_COMMANDS = [
       participantId: z.string().min(1).optional(),
       metadata: z.record(z.string(), z.unknown()).optional(),
     }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     run: (backend, auth, input) => backend.sessionsManage(auth, input),
   }),
 

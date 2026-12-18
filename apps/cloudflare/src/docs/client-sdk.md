@@ -92,7 +92,7 @@ const allNotes = db.collectionGroup("notes");
 ```ts
 import { op, ref, dbRef } from "@flamingo/client";
 
-// Query with filters, ordering, and cursor pagination
+// Query with filters, ordering, and cursor pagination (default limit 25, max 100)
 const res = await tasks.query({
   where: { status: { $eq: "open" } },
   orderBy: [{ field: "votes", dir: "desc" }],
@@ -100,6 +100,7 @@ const res = await tasks.query({
   cursor: null,
   select: ["title", "status", "votes"],
 });
+// When more matching records exist, pass `res.nextCursor` into the next `query()` call until `nextCursor === null`.
 
 // Atomic multi-operation batch (up to 100 ops)
 await db.batch([
@@ -127,13 +128,14 @@ Prefer `.live()` (on `collection` / `collectionGroup`) or `db.liveTree(prefix)` 
 const openTasks = tasks.live({
   where: { status: { $eq: "open" } },
   orderBy: [{ field: "votes", dir: "desc" }],
-  limit: 50,
+  limit: 50, // default 50, max 100 (passing > 100 fails with INVALID_QUERY)
 });
 
 // Standard external-store contract ({ getSnapshot, subscribe, resync, close })
 const unsub = openTasks.subscribe((state) => {
   // state = { status, records, byId, byPath, seq, truncated, fromCache, hasPending, error }
-  render(state.records);
+  // `state.truncated` is true when more matching records exist than `limit`
+  render(state.records, state.truncated);
 });
 
 // Optimistically updates every matching live query at 0ms
@@ -143,6 +145,8 @@ await tasks.update("tsk_1", { status: "done", votes: op.inc(1) });
 unsub();
 openTasks.close();
 ```
+
+**LiveQuery limit & pagination:** `live()`, `liveTree()`, `subscribe()`, and `subscribeTree()` cap `limit` at **100** (default `50`). When more matching documents exist than `limit`, the initial snapshot returns the first `limit` records and sets `truncated: true` (`state.truncated` on `.live()` / `liveTree()`, or `meta?.truncated` on `onSnapshot`). LiveQuery does not paginate past `limit` — narrow `where` / `orderBy` to stay under the cap, or page through the full result set with `tasks.query({ limit: 100, cursor: page.nextCursor })` until `nextCursor === null`.
 
 ## Assets & Partial Text Editing
 

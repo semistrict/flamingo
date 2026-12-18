@@ -251,8 +251,8 @@ match /audit/{entryId} {
 
 - A rules bundle is `{ rules, indexes, indexedFields, fullTextFields, vectorFields }`. `rules` is the source text **or** its JSON AST (`RulesetAst` = `{ functions, matches }`, schema in `packages/protocol/src/rules-ast.ts`). A JSON AST is printed to canonical source and stored as text; comments survive only when you submit text.
 - `indexedFields` opts fields into equality indexes (nothing is indexed otherwise): `[{ "match": "tasks/{taskId}", "fields": ["status"] }]`; see [data-model.md](data-model.md).
-- `fullTextFields` opts string fields into full-text search; every entry must carry `"unencrypted": true`, an explicit allowlist of fields stored unencrypted in the search index (see [data-model.md](data-model.md)).
-- `rules_inspect({ action: "get" })` returns `{ version, rules: <source>, ast: <JSON AST>, indexes, indexedFields, fullTextFields, vectorFields }`, plus `fullTextEncryption` (the full-text entries stored unencrypted for search) when there are any.
+- `fullTextFields` opts string fields into full-text search (see [data-model.md](data-model.md)).
+- `rules_inspect({ action: "get" })` returns `{ version, rules: <source>, ast: <JSON AST>, indexes, indexedFields, fullTextFields, vectorFields }`.
 - `rules_inspect({ action: "plan" })` validates a bundle without applying it: `{ valid, diagnostics: [{ message, line, column }], indexCount, indexedFieldCount }`.
 - `rules_manage({ action: "apply" })` with invalid rules fails with `INVALID_RULES` (`400`, `details.diagnostics`).
 - CLI: `npx @semistrict/flamingo rules pull [--out flamingo.rules] [--indexes flamingo.indexes.json]`, `npx @semistrict/flamingo rules push <rules> [--indexes file] [--dry-run] [--checkpoint]` (`<rules>` is source, or a JSON AST if it ends in `.json`; without `--indexes` the current indexes are kept), `npx @semistrict/flamingo rules fmt <rules> --ast`, and `npx @semistrict/flamingo rules fmt <rules>` (offline).

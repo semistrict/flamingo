@@ -26,7 +26,7 @@ A collection segment may carry a namespace: `namespace:name`, e.g. `crm:contacts
 
 Namespaces keep collections from different features or agents apart, and the same names appear in Security Rules (`match /crm:contacts/{contactId}`, `get(/crm:owners/$(request.auth.uid))`) and in field settings such as `indexedFields` (`crm:contacts/{contactId}`).
 
-The `flamingo:` namespace is reserved for Flamingo's built-in top-level collections: `flamingo:pages`, the [hosted site](hosted-sites.md), and `flamingo:apis`, the [outside APIs pages may call](page-apis.md). Any other `flamingo:` collection, or a nested built-in collection, fails with `INVALID_QUERY`.
+The `flamingo:` namespace is reserved for Flamingo's built-in top-level collections: `flamingo:pages`, the [hosted site](hosted-sites.md), `flamingo:apis`, the [outside APIs pages may call](page-apis.md), and `flamingo:bindings`, the [stored bindings](code.md) exposed as `env.<NAME>` in `code_execute` and `db.env()`. Any other `flamingo:` collection, or a nested built-in collection, fails with `INVALID_QUERY`.
 
 ## Record Envelope
 
@@ -188,7 +188,7 @@ Equality indexes are declared with `indexedFields` (above). You can also opt spe
 {
   "rules": "match /channels/{channelId}/threads/{threadId} { allow read, write: if request.auth.token.flamingo.org_member == true; }",
   "fullTextFields": [
-    { "match": "channels/{channelId}/threads/{threadId}", "fields": ["title", "body"], "unencrypted": true }
+    { "match": "channels/{channelId}/threads/{threadId}", "fields": ["title", "body"] }
   ],
   "vectorFields": [
     {

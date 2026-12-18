@@ -291,4 +291,27 @@ describe("@flamingo/commands", () => {
     expect(manage.safeParse({ action: "archive" }).success).toBe(false);
     expect(manage.safeParse({ action: "archive", allRead: true }).success).toBe(true);
   });
+
+  it("marks non-idempotent write commands with idempotentHint: false and documents idempotencyKey retry safety", () => {
+    for (const name of [
+      "records_mutate",
+      "rules_manage",
+      "apis_manage",
+      "sessions_manage",
+      "database_manage",
+      "assets_write",
+      "inbox_manage",
+      "connections_manage",
+      "code_execute",
+    ] as const) {
+      expect(commandNamed(name).annotations.idempotentHint, `${name} should not claim idempotentHint: true`).toBe(false);
+    }
+
+    for (const name of ["records_mutate", "rules_manage"] as const) {
+      const desc = commandNamed(name).description;
+      expect(desc).toContain("idempotencyKey");
+      expect(desc.toLowerCase()).toContain("stable");
+      expect(desc.toLowerCase()).toContain("retr");
+    }
+  });
 });

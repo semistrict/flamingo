@@ -105,6 +105,43 @@ export async function pageIdForRoute(route: string): Promise<string> {
   return `pg_${(await sha256Hex(route)).slice(0, 20)}`;
 }
 
+/**
+ * Canonical file-equivalent route key matching how `pages pull` maps routes to disk and how
+ * `DatabaseDO.resolveSitePage` resolves directory routes:
+ * `"/"` and `"/index.html"` -> `"/index.html"`; `"/docs/"` and `"/docs/index.html"` -> `"/docs/index.html"`.
+ */
+export function canonicalPageRouteKey(route: string): string {
+  const collapsed = `/${route.replace(/^\/+/, "").replace(/\/+/g, "/")}`;
+  if (collapsed === "/") return "/index.html";
+  if (collapsed.endsWith("/")) return `${collapsed}index.html`;
+  return collapsed;
+}
+
+/** Pick the active serving record when reconciling duplicate remote records under `--prune`. */
+function pickActivePageRecord(
+  matches: readonly RecordEnvelope[],
+  fileRoute: string,
+  defaultId: string,
+): RecordEnvelope {
+  const isDirectoryRoute = (r: RecordEnvelope): boolean => {
+    const route = typeof r.data?.route === "string" ? r.data.route : "";
+    return route === "/" || route.endsWith("/");
+  };
+  return [...matches].sort((a, b) => {
+    // DatabaseDO.resolveSitePage checks "/" (or "/dir/") before "/index.html" (or "/dir/index.html").
+    const aDir = isDirectoryRoute(a) ? 0 : 1;
+    const bDir = isDirectoryRoute(b) ? 0 : 1;
+    if (aDir !== bDir) return aDir - bDir;
+    const aExact = a.data?.route === fileRoute ? 0 : 1;
+    const bExact = b.data?.route === fileRoute ? 0 : 1;
+    if (aExact !== bExact) return aExact - bExact;
+    const aDef = a.id === defaultId ? 0 : 1;
+    const bDef = b.id === defaultId ? 0 : 1;
+    if (aDef !== bDef) return aDef - bDef;
+    return a.id.localeCompare(b.id);
+  })[0]!;
+}
+
 async function listPageRecords(connection: FlamingoConnection, databaseId: string): Promise<RecordEnvelope[]> {
   const records: RecordEnvelope[] = [];
   let cursor: string | null = null;
@@ -187,7 +224,8 @@ export async function pushPagesDirectory(
   if (!options.ignoreHtmlErrors) {
     const allErrors: Array<{ route: string; errors: HtmlLintDiagnostic[] }> = [];
     for (const file of files) {
-      const override = options.routes?.[file.route];
+      const override =
+        options.routes?.[file.route] ?? (file.route === "/index.html" ? options.routes?.["/"] : undefined);
       const contentType = override?.contentType ?? file.contentType;
       if (!isHtmlPage({ contentType, route: file.route })) continue;
       const html = new TextDecoder().decode(file.bytes);
@@ -207,12 +245,22 @@ export async function pushPagesDirectory(
 
   const existingRecords = await listPageRecords(connection, databaseId);
   const existingById = new Map<string, RecordEnvelope>(existingRecords.map((r) => [r.id, r]));
+  const existingByCanonicalRoute = new Map<string, RecordEnvelope[]>();
+  for (const rec of existingRecords) {
+    const route = rec.data?.route;
+    if (typeof route !== "string") continue;
+    const key = canonicalPageRouteKey(route);
+    const list = existingByCanonicalRoute.get(key) ?? [];
+    list.push(rec);
+    existingByCanonicalRoute.set(key, list);
+  }
   const pushed = new Set<string>();
   const defaultCacheControl = options.cacheControl ?? "private, no-store";
 
   interface PlannedFile {
     file: CollectedSiteFile;
     id: string;
+    targetRoute: string;
     contentType: string;
     cacheControl: string;
     inline: boolean;
@@ -226,22 +274,48 @@ export async function pushPagesDirectory(
 
   const planned: PlannedFile[] = [];
   for (const file of files) {
-    const id = await pageIdForRoute(file.route);
+    const defaultId = await pageIdForRoute(file.route);
+    const canonicalKey = canonicalPageRouteKey(file.route);
+    const routeMatches = existingByCanonicalRoute.get(canonicalKey) ?? [];
+    if (routeMatches.length > 1 && !options.prune) {
+      const conflictList = routeMatches
+        .map((r) => `'${String(r.data?.route)}' (${r.id})`)
+        .join(", ");
+      throw new FlamingoError(
+        "INVALID_QUERY",
+        `Cannot push '${file.route}': multiple existing flamingo:pages records match this route: ${conflictList}.`,
+        {
+          details: {
+            route: file.route,
+            conflicts: routeMatches.map((r) => ({ id: r.id, route: r.data?.route })),
+          },
+          hint: "Delete the duplicate page record(s) (e.g. 'npx @semistrict/flamingo records delete flamingo:pages/<id>') or re-run 'pages push' with '--prune' to keep the active route and remove duplicates.",
+        },
+      );
+    }
+    const matched =
+      routeMatches.length === 1
+        ? routeMatches[0]!
+        : routeMatches.length > 1
+          ? pickActivePageRecord(routeMatches, file.route, defaultId)
+          : existingById.get(defaultId);
+    const id = matched?.id ?? defaultId;
+    const targetRoute = typeof matched?.data?.route === "string" ? matched.data.route : file.route;
     pushed.add(id);
-    const override = options.routes?.[file.route];
+    const override = options.routes?.[targetRoute] ?? options.routes?.[file.route];
     const contentType = override?.contentType ?? file.contentType;
     const cacheControl = override?.cacheControl ?? defaultCacheControl;
     const html = isHtmlType(contentType);
     const inline = !options.alwaysAsset && file.isText && file.bytes.byteLength <= INLINE_TEXT_MAX_BYTES;
     const body = inline ? new TextDecoder().decode(file.bytes) : undefined;
     const sha256 = await sha256Hex(file.bytes);
-    const spaFallback = override?.spaFallback ?? Boolean(options.spa && file.route === "/index.html");
+    const spaFallback = override?.spaFallback ?? Boolean(options.spa && canonicalKey === "/index.html");
     const hideChrome = override?.hideChrome ?? Boolean(options.hideChrome && html);
     const theme: PageThemeMode = override?.theme ?? (html ? (options.theme ?? "inherit") : "inherit");
     const unchanged =
       !options.force &&
-      isPageUnchanged(existingById.get(id), {
-        route: file.route,
+      isPageUnchanged(matched, {
+        route: targetRoute,
         contentType,
         cacheControl,
         spaFallback,
@@ -254,6 +328,7 @@ export async function pushPagesDirectory(
     planned.push({
       file,
       id,
+      targetRoute,
       contentType,
       cacheControl,
       inline,
@@ -279,7 +354,7 @@ export async function pushPagesDirectory(
       uploaded: toUpload.length,
       ...(unchangedCount > 0 ? { unchanged: unchangedCount } : {}),
       pruned: stale.length,
-      routes: toUpload.map((p) => p.file.route),
+      routes: toUpload.map((p) => p.targetRoute),
       ...(prunedRoutes.length > 0 ? { prunedRoutes } : {}),
       dryRun: true,
     };
@@ -303,7 +378,7 @@ export async function pushPagesDirectory(
     const assetId = assetIds[i];
     const content = item.inline ? { body: item.body! } : { asset: { $asset: assetId! } };
     const data: Record<string, unknown> = {
-      route: item.file.route,
+      route: item.targetRoute,
       contentType: item.contentType,
       cacheControl: item.cacheControl,
       ...(item.spaFallback ? { spaFallback: true } : {}),
@@ -343,7 +418,7 @@ export async function pushPagesDirectory(
     uploaded: toUpload.length,
     ...(unchangedCount > 0 ? { unchanged: unchangedCount } : {}),
     pruned: stale.length,
-    routes: toUpload.map((p) => p.file.route),
+    routes: toUpload.map((p) => p.targetRoute),
     ...(prunedRoutes.length > 0 ? { prunedRoutes } : {}),
   };
 }
@@ -410,12 +485,13 @@ export interface PullPagesResult {
 /** Resolve a site route (e.g. `"/"`, `"/assets/app.js"`) safely inside `targetDir`. */
 function routeToLocalPath(targetDir: string, route: string): { rel: string; abs: string } {
   const clean = route.replace(/^\/+/, "");
-  const rel = clean === "" || clean.endsWith("/") ? `${clean}index.html` : clean;
+  const rawRel = clean === "" || clean.endsWith("/") ? `${clean}index.html` : clean;
   const rootAbs = resolve(targetDir);
-  const abs = resolve(rootAbs, rel);
+  const abs = resolve(rootAbs, rawRel);
   if (abs !== rootAbs && !abs.startsWith(`${rootAbs}${sep}`)) {
     throw new FlamingoError("INVALID_QUERY", `Refusing to write unsafe route '${route}' outside '${targetDir}'.`);
   }
+  const rel = relative(rootAbs, abs).split(sep).join(posix.sep);
   return { rel, abs };
 }
 
@@ -434,14 +510,74 @@ export async function pullPagesDirectory(
   const sorted = [...records].sort((a, b) => {
     const ra = typeof a.data?.route === "string" ? a.data.route : a.id;
     const rb = typeof b.data?.route === "string" ? b.data.route : b.id;
-    return ra.localeCompare(rb);
+    return ra.localeCompare(rb) || a.id.localeCompare(b.id);
   });
 
+  // Plan every destination path and detect collisions BEFORE touching disk.
+  interface PlannedPull {
+    rec: RecordEnvelope;
+    route: string;
+    rel: string;
+    abs: string;
+  }
+  const plannedPulls: PlannedPull[] = [];
+  const byRel = new Map<string, PlannedPull[]>();
   for (const rec of sorted) {
     const data = rec.data ?? {};
     const route = typeof data.route === "string" ? data.route : `/${rec.id}`;
     const { rel, abs } = routeToLocalPath(dir, route);
-    writtenRel.add(rel.split(sep).join(posix.sep));
+    const entry: PlannedPull = { rec, route, rel, abs };
+    plannedPulls.push(entry);
+    const list = byRel.get(rel) ?? [];
+    list.push(entry);
+    byRel.set(rel, list);
+  }
+
+  const collisions: Array<{ file: string; pages: Array<{ id: string; route: string }> }> = [];
+  for (const [rel, list] of byRel) {
+    if (list.length > 1) {
+      collisions.push({
+        file: rel,
+        pages: list.map((item) => ({ id: item.rec.id, route: item.route })),
+      });
+    }
+  }
+  // Also catch file-vs-directory prefix collisions (e.g. "/about" -> "about" and "/about/index.html" -> "about/index.html").
+  for (const entry of plannedPulls) {
+    const parts = entry.rel.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const ancestor = parts.slice(0, i).join("/");
+      const ancestorHits = byRel.get(ancestor);
+      if (ancestorHits) {
+        collisions.push({
+          file: ancestor,
+          pages: [
+            ...ancestorHits.map((item) => ({ id: item.rec.id, route: item.route })),
+            { id: entry.rec.id, route: entry.route },
+          ],
+        });
+      }
+    }
+  }
+  if (collisions.length > 0) {
+    const summary = collisions
+      .map(
+        (c) => `  ${c.file} <- ${c.pages.map((p) => `'${p.route}' (${p.id})`).join(", ")}`,
+      )
+      .join("\n");
+    throw new FlamingoError(
+      "INVALID_QUERY",
+      `Cannot pull pages: multiple flamingo:pages records collide on the same local destination path:\n${summary}`,
+      {
+        details: { collisions },
+        hint: "Delete or rename the colliding record(s) in flamingo:pages (e.g. 'npx @semistrict/flamingo records delete flamingo:pages/<id>') so each page maps to a unique local file, then re-run 'pages pull'.",
+      },
+    );
+  }
+
+  for (const { rec, route, rel, abs } of plannedPulls) {
+    const data = rec.data ?? {};
+    writtenRel.add(rel);
     files.push(rel);
 
     if (options.dryRun) continue;

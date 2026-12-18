@@ -14,7 +14,7 @@ import type {
   CliOptionSpec,
 } from "./cli-command.ts";
 import { threadContext } from "./commands/sessions.ts";
-import { discoverCommands } from "./commands/discovery.ts";
+import { discoverCommands, inspectCommandDescriptor } from "./commands/discovery.ts";
 import { discoveredSubcommands, SERVER_COMMANDS } from "./commands/server-commands.ts";
 import { WORKFLOW_COMMANDS } from "./commands/workflows.ts";
 import { resolveCliConfig, type ResolvedCliConfig } from "./config.ts";
@@ -455,7 +455,23 @@ export async function runCli(
     const connect = async () =>
       (connection ??= await connectFlamingo(
         await transport({ mcpUrl, token, store, thread: threadContext(io.env), ...(agentName ? { agentName } : {}) }),
-        { clientName: agentName },
+        {
+          clientName: agentName,
+          serverUrl,
+          ...(fetchCatalog
+            ? {
+                inspectCommand: (toolName: string) =>
+                  inspectCommandDescriptor({
+                    server: serverUrl,
+                    mcpUrl,
+                    toolName,
+                    fetchCatalog,
+                    resolveToken: () => resolveBearerToken({ mcpUrl, token, store }).catch(() => undefined),
+                    orgId: cachedOrgId,
+                  }),
+              }
+            : {}),
+        },
       ));
 
     const ctx: CliContext = {

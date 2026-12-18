@@ -117,7 +117,7 @@ curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_inspect \
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/rules_manage \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"databaseId\":\"$DB\",\"action\":\"apply\",\"rules\":\"match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }\\nmatch /tasks/{id} { allow write: if request.auth != null && request.auth.token.flamingo.org_member == true; }\"}"
+  -d "{\"databaseId\":\"$DB\",\"action\":\"apply\",\"bundle\":{\"rules\":\"match /{document=**} { allow read: if request.auth != null && request.auth.token.flamingo.org_member == true; }\\nmatch /tasks/{id} { allow write: if request.auth != null && request.auth.token.flamingo.org_member == true; }\"}}"
 ```
 
 ### Sync a full project or hosted site with `rsync` / `scp` (no CLI required)
@@ -159,7 +159,7 @@ curl -s -X POST https://flamingo.semistrict.com/v1/commands/records_mutate \
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/assets_write \
   -H "Authorization: Bearer $TOK" \
   -H 'Content-Type: application/json' \
-  -d "{\"databaseId\":\"$DB\",\"action\":\"edit\",\"path\":\"flamingo:pages/home\",\"edits\":[{\"oldText\":\"Live on Flamingo\",\"newText\":\"Live from pure curl\"}]}"
+  -d "{\"databaseId\":\"$DB\",\"action\":\"edit\",\"path\":\"flamingo:pages/home\",\"edits\":[{\"target\":\"Live on Flamingo\",\"replacement\":\"Live from pure curl\"}]}"
 
 # Render & visually inspect your live app (JSON metadata + base64 PNG, or raw PNG with Accept: image/png)
 curl -s -X POST https://flamingo.semistrict.com/v1/commands/pages_preview \

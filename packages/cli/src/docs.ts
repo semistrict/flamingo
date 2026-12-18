@@ -177,7 +177,7 @@ Run the CLI with \`npx @semistrict/flamingo\` on Node.js 22 or newer. Sign in wi
 ## 2. Data Model, Atomic Ops & Optimistic Concurrency
 
 - Nested paths alternate \`collection/docId/subcollection/subDocId\` (e.g. \`channels/dev/threads/t_101/replies/r_1\`).
-- Namespaced collections like \`crm:contacts\` are allowed; \`flamingo:\` is reserved (\`flamingo:pages\`, \`flamingo:apis\`).
+- Namespaced collections like \`crm:contacts\` are allowed; \`flamingo:\` is reserved (\`flamingo:pages\`, \`flamingo:apis\`, \`flamingo:bindings\`).
 - Ergonomic single-record commands (JSON inline, \`@file\`, or \`-\` for stdin):
   - \`npx @semistrict/flamingo records get <path>\`
   - \`npx @semistrict/flamingo records create <collection> '<json>' [--id <id>]\`
@@ -229,7 +229,8 @@ Every database serves a live sandboxed app at \`/sites/<orgId>/<databaseId>/\`.
   - \`npx @semistrict/flamingo pages push ./dist --spa --hide-chrome --watch\` (white-label mode + live republish on save)
   - \`npx @semistrict/flamingo pages pull ./site\` (download existing site locally to inspect/edit/build)
   - \`npx @semistrict/flamingo pages list\` (list routes, storage types, and live \`siteUrl\`)
-- Visually verify before sharing (\`pages_preview\` / \`npx @semistrict/flamingo pages preview\`):
+- Verify before sharing (real signed-in browser + \`pages_preview\` / \`npx @semistrict/flamingo pages preview\`):
+  - After \`pages push\` publishes changes, open the printed \`siteUrl\` in a real signed-in browser, exercise the workflow end-to-end, and check console and network requests for errors (if \`siteUrl\` is omitted because the token lacks \`org:read\`, pass \`--org <orgId>\` or run \`npx @semistrict/flamingo use --org <orgId>\`).
   - \`npx @semistrict/flamingo pages preview --route / --out preview.png\` (renders the live site in headless Chromium with \`createSiteClient()\`, \`/npm/\`, \`/fonts/\`, and Security Rules; returns PNG + \`contentHeight\` + \`console\` + \`pageErrors\` + \`failedRequests\`)
   - \`npx @semistrict/flamingo pages preview --route / --device mobile --out mobile.png\` (emulates phone \`390x844\`, 2x DPR, touch, mobile UA; presets: \`desktop\`, \`mobile\`, \`mobile-landscape\`, \`tablet\`, \`tablet-landscape\`; defaults to \`--color-scheme dark\`, pass \`--color-scheme light\` for light mode)
   - Preview unsaved draft HTML before writing: \`npx @semistrict/flamingo pages preview --html '<!doctype html>...' --out draft.png\` (with \`--db\` to run inside that database's sandbox, or standalone without \`--db\`)
@@ -281,7 +282,7 @@ Use \`npx @semistrict/flamingo watch\` for live WebSocket subscriptions (collect
 
 ## 8. Self-Healing Errors
 
-Every failure prints \`CODE: message\` and \`Hint: ...\` to stderr. Follow the hint (e.g. \`MISSING_INDEX\` gives the exact index spec, \`RULE_DENIED\` lists every evaluated allow statement and line number, \`VERSION_CONFLICT\` tells you to re-read and retry with the new version, \`UNAUTHENTICATED\` tells you to run \`npx @semistrict/flamingo login\`). Run \`npx @semistrict/flamingo docs errors\` for the full error catalog.
+Every failure prints \`CODE: message\` and \`Hint: ...\` to stderr. Follow the hint (e.g. \`SCAN_LIMIT_EXCEEDED\` gives \`details.suggestedIndexedFields\` for \`indexedFields\`, \`INDEX_REQUIRED\` is reserved for composite indexes, \`RULE_DENIED\` lists every evaluated allow statement and line number, \`VERSION_CONFLICT\` tells you to re-read and retry with the new version, \`UNAUTHENTICATED\` tells you to run \`npx @semistrict/flamingo login\`). Run \`npx @semistrict/flamingo docs errors\` for the full error catalog.
 `;
 
 function extractAgentBoardSkill(): string {
@@ -307,12 +308,13 @@ description: Build, publish, pull, and iterate on sandboxed live web apps in Fla
   \`npx @semistrict/flamingo pages pull ./site\`
 - List routes & site URL:
   \`npx @semistrict/flamingo pages list\`
-- Visually preview before sharing (desktop & mobile, dark default or light mode):
-  \`npx @semistrict/flamingo pages preview --route / --out preview.png\`
-  \`npx @semistrict/flamingo pages preview --route / --device mobile --out mobile.png\`
-  \`npx @semistrict/flamingo pages preview --route / --color-scheme light --out light.png\`
-  \`npx @semistrict/flamingo pages preview --html '<!doctype html>...' --out draft.png\` (preview draft HTML before saving)
-  Inspect the rendered PNG screenshot plus \`contentHeight\`, \`console\`, \`pageErrors\`, and \`failedRequests\` before handing the site URL to the user.
+- Verify in a real signed-in browser AND visually preview before sharing (desktop & mobile, dark default or light mode):
+  - After \`pages push\` publishes changes, open the printed \`siteUrl\` in a real signed-in browser, exercise the workflow end-to-end, and check console/network for errors (pass \`--org <orgId>\` if \`siteUrl\` is unavailable).
+  - \`npx @semistrict/flamingo pages preview --route / --out preview.png\`
+  - \`npx @semistrict/flamingo pages preview --route / --device mobile --out mobile.png\`
+  - \`npx @semistrict/flamingo pages preview --route / --color-scheme light --out light.png\`
+  - \`npx @semistrict/flamingo pages preview --html '<!doctype html>...' --out draft.png\` (preview draft HTML before saving)
+  Inspect the rendered PNG screenshot plus \`contentHeight\`, \`console\`, \`pageErrors\`, and \`failedRequests\` alongside your real-browser check before handing the site URL to the user.
 - Surgical in-place edits on \`$asset\` pages without pulling:
   \`npx @semistrict/flamingo assets read --path flamingo:pages/<id> --query "..."\`
   \`npx @semistrict/flamingo assets edit flamingo:pages/<id> --edits '[{"target":"...","replacement":"..."}]'\`

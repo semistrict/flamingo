@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryTransport, UnauthorizedError } from "@modelcontextprotocol/client";
-import { FLAMINGO_COMMANDS, type FlamingoBackend } from "@flamingo/commands";
+import { findCommand, FLAMINGO_COMMANDS, isCommandPermitted, type FlamingoBackend } from "@flamingo/commands";
 import { stubBackend, testAuth } from "@flamingo/commands/testing";
 import { createFlamingoMcpServer } from "@flamingo/mcp";
 import { FlamingoError, resolveOrgTheme, type BatchOperation, type LogEntry, type QueryResponse } from "@flamingo/protocol";
 import { CLI_COMMANDS, GLOBAL_OPTIONS, collectSiteFiles, pageIdForRoute, runCli } from "./index.ts";
 import { commandPath, OVERRIDDEN_COMMANDS } from "./commands/server-commands.ts";
+import pkg from "../package.json" with { type: "json" };
 
 let configDir: string;
 beforeEach(async () => {
@@ -18,17 +19,56 @@ afterEach(async () => {
   await rm(configDir, { recursive: true, force: true });
 });
 
+/** Simulate the server's `/v1/commands/:name` descriptor endpoint for a given scope set. */
+function makeCommandCatalogFetch(scopes?: string[]): typeof globalThis.fetch {
+  const auth = testAuth(scopes);
+  return async (input, init) => {
+    const url = new URL(String(input));
+    const match = /^\/v1\/commands\/([^/]+)$/.exec(url.pathname);
+    if (match) {
+      const cmd = findCommand(decodeURIComponent(match[1]!));
+      if (!cmd) {
+        return Response.json(
+          new FlamingoError("NOT_FOUND", `Unknown Flamingo command '${match[1]}'.`).toEnvelope(),
+          { status: 404 },
+        );
+      }
+      const hasAuth = Boolean(new Headers(init?.headers).get("authorization"));
+      return Response.json({
+        name: cmd.name,
+        title: cmd.title,
+        description: cmd.description,
+        requiredScopes: cmd.requiredScopes,
+        inputSchema: cmd.input["~standard"].jsonSchema.input({ target: "draft-2020-12" }),
+        ...(hasAuth ? { permitted: isCommandPermitted(auth, cmd) } : {}),
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+}
+
 /** Run the CLI against the real MCP server (in memory) over `backend`, as a credential with `scopes`. */
-async function flamingo(argv: string[], backend: Partial<FlamingoBackend> = {}, scopes?: string[]) {
+async function flamingo(
+  argv: string[],
+  backend: Partial<FlamingoBackend> = {},
+  scopes?: string[],
+  opts?: { fetchCatalog?: typeof globalThis.fetch; signal?: AbortSignal; env?: Record<string, string | undefined> },
+) {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const code = await runCli(argv, {
-    io: { stdout: (m) => stdout.push(m), stderr: (m) => stderr.push(m), env: { FLAMINGO_CONFIG_DIR: configDir } },
+    io: {
+      stdout: (m) => stdout.push(m),
+      stderr: (m) => stderr.push(m),
+      env: { FLAMINGO_CONFIG_DIR: configDir, ...opts?.env },
+    },
     transport: async () => {
       const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
       await createFlamingoMcpServer({ backend: stubBackend(backend), auth: testAuth(scopes) }).connect(serverSide);
       return clientSide;
     },
+    fetchCatalog: opts?.fetchCatalog,
+    signal: opts?.signal,
   });
   return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
 }
@@ -290,15 +330,146 @@ describe("flamingo CLI: server commands", () => {
     expect(res.stderr).toBe("NOT_FOUND: No database 'db_x'.\nHint: List databases with npx @semistrict/flamingo org inspect.");
   });
 
-  it("explains which scopes a command the credential cannot see needs", async () => {
+  it("explains which scopes a command the credential cannot see needs when the server confirms permitted=false", async () => {
+    const operations: BatchOperation[] = [{ op: "delete", path: "tasks/t1" }];
+    const res = await flamingo(
+      ["records", "mutate", "--db", "db_1", "--operations", JSON.stringify(operations)],
+      {},
+      ["data:read"],
+      { fetchCatalog: makeCommandCatalogFetch(["data:read"]), env: { FLAMINGO_TOKEN: "tok_read" } },
+    );
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("FORBIDDEN_SCOPE: This credential cannot run 'records_mutate'.");
+    expect(res.stderr).toContain("data:write");
+  });
+
+  it("does not emit FORBIDDEN_SCOPE without positive server evidence when descriptor inspection is unavailable", async () => {
     const operations: BatchOperation[] = [{ op: "delete", path: "tasks/t1" }];
     const res = await flamingo(["records", "mutate", "--db", "db_1", "--operations", JSON.stringify(operations)], {}, [
       "data:read",
     ]);
 
     expect(res.code).toBe(1);
-    expect(res.stderr).toContain("FORBIDDEN_SCOPE: This credential cannot run 'records_mutate'.");
-    expect(res.stderr).toContain("data:write");
+    expect(res.stderr).toContain("NOT_FOUND:");
+    expect(res.stderr).toContain("records_mutate");
+    expect(res.stderr).toContain(`Flamingo CLI ${pkg.version}`);
+    expect(res.stderr).toContain("npx @semistrict/flamingo@latest");
+    expect(res.stderr).not.toContain("FORBIDDEN_SCOPE");
+    expect(res.stderr).not.toContain("Sign in");
+  });
+
+  it("paginates listTools() via nextCursor and preserves the original ProtocolError when the tool is listed on a later page", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const listCursors: Array<string | undefined> = [];
+    const code = await runCli(["records", "query", "--collection", "tasks", "--db", "db_1"], {
+      io: {
+        stdout: (m) => stdout.push(m),
+        stderr: (m) => stderr.push(m),
+        env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_TOKEN: "tok_1" },
+      },
+      transport: async () => {
+        const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+        serverSide.onmessage = (message) => {
+          if (!("method" in message) || !("id" in message)) return;
+          if (message.method === "initialize") {
+            void serverSide.send({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: {
+                protocolVersion: "2025-03-26",
+                capabilities: { tools: {} },
+                serverInfo: { name: "mock-paginated", version: "0.1.0" },
+              },
+            });
+          } else if (message.method === "tools/list") {
+            const cursor = (message.params as { cursor?: string } | undefined)?.cursor;
+            listCursors.push(cursor);
+            if (!cursor) {
+              void serverSide.send({
+                jsonrpc: "2.0",
+                id: message.id,
+                result: {
+                  tools: [{ name: "docs_get", inputSchema: { type: "object" } }],
+                  nextCursor: "page-2",
+                },
+              });
+            } else {
+              void serverSide.send({
+                jsonrpc: "2.0",
+                id: message.id,
+                result: {
+                  tools: [{ name: "records_query", inputSchema: { type: "object" } }],
+                },
+              });
+            }
+          } else if (message.method === "tools/call") {
+            void serverSide.send({
+              jsonrpc: "2.0",
+              id: message.id,
+              error: { code: -32602, message: "Upstream parameter mismatch" },
+            });
+          }
+        };
+        await serverSide.start();
+        return clientSide;
+      },
+    });
+
+    expect(code).toBe(1);
+    expect(listCursors).toEqual([undefined, "page-2"]);
+    expect(stderr.join("\n")).toContain("Upstream parameter mismatch");
+    expect(stderr.join("\n")).not.toContain("FORBIDDEN_SCOPE");
+    expect(stderr.join("\n")).not.toContain("NOT_FOUND");
+  });
+
+  it("preserves the original ProtocolError when listTools() itself fails", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const code = await runCli(["records", "query", "--collection", "tasks", "--db", "db_1"], {
+      io: {
+        stdout: (m) => stdout.push(m),
+        stderr: (m) => stderr.push(m),
+        env: { FLAMINGO_CONFIG_DIR: configDir, FLAMINGO_TOKEN: "tok_1" },
+      },
+      transport: async () => {
+        const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+        serverSide.onmessage = (message) => {
+          if (!("method" in message) || !("id" in message)) return;
+          if (message.method === "initialize") {
+            void serverSide.send({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: {
+                protocolVersion: "2025-03-26",
+                capabilities: { tools: {} },
+                serverInfo: { name: "mock-broken-list", version: "0.1.0" },
+              },
+            });
+          } else if (message.method === "tools/list") {
+            void serverSide.send({
+              jsonrpc: "2.0",
+              id: message.id,
+              error: { code: -32603, message: "Internal list error" },
+            });
+          } else if (message.method === "tools/call") {
+            void serverSide.send({
+              jsonrpc: "2.0",
+              id: message.id,
+              error: { code: -32602, message: "Original tool protocol error" },
+            });
+          }
+        };
+        await serverSide.start();
+        return clientSide;
+      },
+    });
+
+    expect(code).toBe(1);
+    expect(stderr.join("\n")).toContain("Original tool protocol error");
+    expect(stderr.join("\n")).not.toContain("FORBIDDEN_SCOPE");
+    expect(stderr.join("\n")).not.toContain("NOT_FOUND");
   });
 
   it("exits non-zero when the security audit fails", async () => {
@@ -450,7 +621,7 @@ describe("flamingo CLI: pages push", () => {
         routes: ["/assets/logo.png", "/index.html"],
         prunedRoutes: ["/pg_stale"],
         siteUrl: "http://127.0.0.1:8787/sites/org_1/db_1/",
-        next: "Run 'npx @semistrict/flamingo pages preview --route / --out preview.png' (and '--device mobile') to visually inspect the rendered site and check for console/network errors.",
+        next: "Open http://127.0.0.1:8787/sites/org_1/db_1/ in a real signed-in browser, exercise the workflow, and check console/network for errors. Also run 'npx @semistrict/flamingo pages preview --route / --out preview.png' (and '--device mobile') for desktop/mobile visual checks.",
       });
       expect(assetsUpload).toHaveBeenCalledWith(expect.anything(), {
         databaseId: "db_1",
@@ -486,6 +657,102 @@ describe("flamingo CLI: pages push", () => {
           { op: "delete", path: "flamingo:pages/pg_stale" },
         ],
       ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("emits real-browser guidance on prune-only and --watch publishes, omits it on --dry-run and unchanged, and explains org resolution when siteUrl is unavailable", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "flamingo-pages-guidance-"));
+    try {
+      const html = "<h1>Live</h1>";
+      await writeFile(join(dir, "index.html"), html);
+      const indexId = await pageIdForRoute("/index.html");
+      const matchingIndex = {
+        id: indexId,
+        data: {
+          route: "/index.html",
+          contentType: "text/html; charset=utf-8",
+          cacheControl: "private, no-store",
+          body: html,
+        },
+      } as unknown as QueryResponse["records"][number];
+      const staleRecord = {
+        id: "pg_old",
+        data: { route: "/old.html", contentType: "text/html; charset=utf-8", body: "<p>Old</p>" },
+      } as unknown as QueryResponse["records"][number];
+
+      // 1. Prune-only push (0 uploaded, 1 pruned) -> emits next guidance with siteUrl
+      const pruneOnly = await flamingo(["pages", "push", dir, "--prune", "--db", "db_1", "--org", "org_1"], {
+        recordsQuery: async () => ({ ...emptyPage, records: [matchingIndex, staleRecord] }),
+        recordsMutate: async () => ({ results: [] }),
+      });
+      expect(pruneOnly.code).toBe(0);
+      const pruneOut = JSON.parse(pruneOnly.stdout) as { uploaded: number; pruned: number; siteUrl?: string; next?: string };
+      expect(pruneOut.uploaded).toBe(0);
+      expect(pruneOut.pruned).toBe(1);
+      expect(pruneOut.siteUrl).toBe("http://127.0.0.1:8787/sites/org_1/db_1/");
+      expect(pruneOut.next).toContain("http://127.0.0.1:8787/sites/org_1/db_1/");
+      expect(pruneOut.next).toContain("real signed-in browser");
+      expect(pruneOut.next).toContain("pages preview --route / --out preview.png");
+
+      // 2. Unchanged / no-op push -> no `next`
+      const unchanged = await flamingo(["pages", "push", dir, "--db", "db_1", "--org", "org_1"], {
+        recordsQuery: async () => ({ ...emptyPage, records: [matchingIndex] }),
+      });
+      expect(unchanged.code).toBe(0);
+      expect(JSON.parse(unchanged.stdout)).not.toHaveProperty("next");
+
+      // 3. Dry-run push -> no `next`
+      const dryRun = await flamingo(["pages", "push", dir, "--dry-run", "--db", "db_1", "--org", "org_1"], {
+        recordsQuery: async () => emptyPage,
+      });
+      expect(dryRun.code).toBe(0);
+      expect(JSON.parse(dryRun.stdout)).toMatchObject({ uploaded: 1, dryRun: true });
+      expect(JSON.parse(dryRun.stdout)).not.toHaveProperty("next");
+
+      // 4. --watch iteration -> uses the same formatter and emits `next` when publishing
+      const ac = new AbortController();
+      const watchRes = await flamingo(
+        ["pages", "push", dir, "--watch", "--db", "db_1", "--org", "org_1"],
+        {
+          recordsQuery: async () => emptyPage,
+          recordsMutate: async () => {
+            queueMicrotask(() => ac.abort());
+            return { results: [] };
+          },
+        },
+        undefined,
+        { signal: ac.signal },
+      );
+      expect(watchRes.code).toBe(0);
+      const watchOut = JSON.parse(watchRes.stdout) as { uploaded: number; siteUrl?: string; next?: string };
+      expect(watchOut.uploaded).toBe(1);
+      expect(watchOut.siteUrl).toBe("http://127.0.0.1:8787/sites/org_1/db_1/");
+      expect(watchOut.next).toContain("http://127.0.0.1:8787/sites/org_1/db_1/");
+      expect(watchOut.next).toContain("real signed-in browser");
+
+      // 5. Unavailable siteUrl (credential lacks org:read and no --org) -> no fabricated siteUrl, explains org resolution
+      const noOrgScopes = ["data:read", "data:write", "assets:write"];
+      const noUrl = await flamingo(
+        ["pages", "push", dir, "--db", "db_1"],
+        {
+          recordsQuery: async () => emptyPage,
+          recordsMutate: async () => ({ results: [] }),
+        },
+        noOrgScopes,
+        { fetchCatalog: makeCommandCatalogFetch(noOrgScopes), env: { FLAMINGO_TOKEN: "tok_data" } },
+      );
+      expect(noUrl.code).toBe(0);
+      const noUrlOut = JSON.parse(noUrl.stdout) as { uploaded: number; siteUrl?: string; next?: string };
+      expect(noUrlOut.uploaded).toBe(1);
+      expect(noUrlOut.siteUrl).toBeUndefined();
+      expect(noUrlOut.next).toBeDefined();
+      expect(noUrlOut.next).not.toContain("/sites/");
+      expect(noUrlOut.next).toContain("--org");
+      expect(noUrlOut.next).toContain("org:read");
+      expect(noUrlOut.next).toContain("real signed-in browser");
+      expect(noUrlOut.next).toContain("pages preview --route / --out preview.png");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

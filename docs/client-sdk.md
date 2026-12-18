@@ -54,7 +54,7 @@ const tasks = db.collection('sessions/ses_01J9W/tasks', { schema: TaskSchema });
 // Single document (auto-expands $asset fields into signed GET URLs)
 const task = await tasks.get('rec_01J9X...');
 
-// Filtered, sorted, cursor-paginated query
+// Filtered, sorted, cursor-paginated query (default limit 25, max 100)
 const page = await tasks.query({
   where: {
     status: { $eq: 'open' },
@@ -62,9 +62,11 @@ const page = await tasks.query({
   },
   orderBy: [{ field: 'priority', dir: 'desc' }],
   limit: 25,
+  cursor: null,
   explain: false,
 });
-// page = { records, nextCursor, ops: { read: 12, remaining: 98420 } }
+// page = { records, nextCursor, ops: { read: 12, quotaRemaining: 98420 } }
+// Loop with `cursor: page.nextCursor` until `page.nextCursor === null` to read all pages.
 
 // Collection-group query across all nested "tasks" subcollections
 const allOpen = await db.collectionGroup('tasks').query({
@@ -145,6 +147,8 @@ openTasks.close();
 
 In hosted pages (`createSiteClient()`), `live()` also hydrates cached snapshots automatically from the shell's scoped IndexedDB over the Cap'n Web `MessagePort` and catches up with `afterSeq` deltas. For direct browser apps (`createClient()`), pass `cacheScope: viewerUid` to opt into viewer-isolated IndexedDB caching.
 
+**LiveQuery `limit` cap (max 100), `truncated`, and cursor pagination:** `live()`, `liveTree()`, `subscribe()`, and `subscribeTree()` enforce a `limit` of **1..100** (default `50`; `limit > 100` fails with `INVALID_QUERY`). When more matching documents exist than `limit`, the initial snapshot returns the first `limit` records and sets `truncated: true` (`state.truncated` on `.live()` / `liveTree()`, or `meta?.truncated` in `onSnapshot(records, seq, meta)`). LiveQuery does not paginate past `limit`; narrow `where` / `orderBy`, or paginate through the full set using `query({ limit: 100, cursor: page.nextCursor })` until `nextCursor === null`.
+
 ### Low-Level Event Stream (`subscribe`)
 
 If you want raw 5-event transitions without a managed store:
@@ -153,10 +157,11 @@ If you want raw 5-event transitions without a managed store:
 const unsub = tasks.subscribe(
   {
     where: { status: { $eq: 'open' } },
+    limit: 50, // default 50, max 100
     includeInitial: true,
   },
   {
-    onSnapshot: (records) => console.log('initial', records.length),
+    onSnapshot: (records, seq, meta) => console.log('initial', records.length, 'truncated:', meta?.truncated),
     onCreate: (rec) => console.log('created', rec.id),
     onEnter: (rec) => console.log('entered query', rec.id),
     onLeave: (rec) => console.log('left query', rec.id),

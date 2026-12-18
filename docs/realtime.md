@@ -34,8 +34,8 @@ Each `DatabaseDO` hosts its own reactive LiveQuery engine over **Cloudflare WebS
 
 ### Server → Client Frames
 ```jsonc
-// Initial snapshot (when includeInitial: true)
-{ "op": "snapshot", "subId": "sub_1", "seq": 1042, "records": [ /* expanded & filtered */ ] }
+// Initial snapshot (when includeInitial: true; limit defaults to 50, max 100)
+{ "op": "snapshot", "subId": "sub_1", "seq": 1042, "records": [ /* expanded & filtered */ ], "truncated": false }
 
 // Live mutation event
 {
@@ -70,4 +70,5 @@ On every committed mutation in `DatabaseDO`:
    - On wake, `DatabaseDO` lazily rebuilds the in-memory `queryHash → subscribers` index from `_live_subscriptions` intersected with `ctx.getWebSockets()`.
    - `webSocketClose` and `webSocketError` delete the socket's rows from `_live_subscriptions` and record `rt.conn_sec` accounting.
 3. **Per-Subscriber Security Re-Evaluation:** Subscribing runs the query through the database's Security Rules like any query — rules are not filters, so a subscription whose `where` matches a document failing `allow list` is rejected with `RULE_DENIED`. Before sending any event frame, `DatabaseDO` re-checks `allow list` for the document against that socket's `AuthContext`, expands `$asset` GET URLs, and bills `1 rt.event`. A document that stops satisfying the rules is delivered as `leave`; documents the subscriber may not read are withheld.
-4. **Reconnect Catch-Up (Optional `afterSeq`):** When a client reconnects within the `_change_log` retention window, it may pass `afterSeq` on `subscribe` to replay missed events sequentially; if `afterSeq` has been evicted, `DatabaseDO` replies with a fresh `snapshot` frame.
+4. **Reconnect Catch-Up (Optional `afterSeq`):** When a client reconnects within the `_change_log` retention window, it may pass `afterSeq` on `subscribe` to replay missed events sequentially; if `afterSeq` has been evicted, `DatabaseDO` emits an `overflow` frame (`reason: "backlog_expired"`, `resyncRequired: true`) so the client can resync from a fresh snapshot.
+5. **Snapshot `limit` Cap (Max 100) & `truncated`:** `subscribe` accepts `limit` from `1` to `100` (default `50`; `limit > 100` fails with `INVALID_QUERY`). When more matching documents exist than `limit`, the `snapshot` frame returns the first `limit` records and sets `truncated: true`. LiveQuery does not cursor-paginate past `limit` — narrow `where` / `orderBy` or paginate with `records_query` / `collection.query({ limit: 100, cursor: page.nextCursor })` until `nextCursor === null`.

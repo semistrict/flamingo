@@ -97,4 +97,4 @@ npx @semistrict/flamingo extensions push ./my-ext --org-wide
 npx @semistrict/flamingo extensions pack ./my-ext --out my-ext-v1.0.0.tar.gz
 ```
 
-Install from a GitHub Release URL or featured slug via MCP (`extensions_manage({ action: "install" })`), `flamingo.jsonc` (`"extensions": ["comments"]`), the Database Inspector's **Extensions** dialog, or **Org Settings → Extensions**.
+Install from a GitHub Release URL or featured slug via MCP (`extensions_manage({ action: "install" })`), `flamingo.jsonc` (`"extensions": ["comments"]`), the Database Inspector's **Extensions** dialog, or **Settings → Extensions**.
