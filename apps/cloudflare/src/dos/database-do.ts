@@ -58,6 +58,9 @@ import {
   type InboxDetailValue,
   type InboxEventKind,
   type InstalledExtensionRecord,
+  FilterOperatorSchema,
+  LiveQueryClientFrameSchema,
+  QueryWhereSchema,
   type LiveQueryClientFrame,
   type LiveQueryEventType,
   type LiveQueryServerFrame,
@@ -168,7 +171,10 @@ import {
   type SealedIdentityPayload,
   selectRecordFields,
   sha256Hex,
-  sortRecords,
+  getFieldValue,
+  normalizeComparable,
+  fromBase64Url,
+  toBase64Url,
   fullTextFieldsFor,
   indexedFieldsFor,
   vectorFieldsFor,
@@ -420,6 +426,39 @@ export interface DatabaseInspectorOverview {
 }
 
 const DEFAULT_LEASE_OPS = 5_000;
+const MAX_PREPARATION_RETRIES = 5;
+
+// Only pre-commit drift is retryable. Never retry a failed precondition or a post-commit error.
+class PreparationDrift extends FlamingoError {}
+
+async function retryPreparation<T>(attempt: () => Promise<T>): Promise<T> {
+  for (let retries = 0; ; retries++) {
+    try {
+      return await attempt();
+    } catch (err) {
+      if (!(err instanceof PreparationDrift) || retries >= MAX_PREPARATION_RETRIES) throw err;
+    }
+  }
+}
+
+function assertPreparedVersion(
+  path: string,
+  before: RecordEnvelope | null,
+  current: RecordEnvelope | null,
+  conditional: boolean,
+): void {
+  // A delete and recreate can share a millisecond and restart at the same version.
+  if (
+    before?.version === current?.version &&
+    before?.createdAt === current?.createdAt &&
+    before?.createdBy?.$identity === current?.createdBy?.$identity
+  ) return;
+  const Conflict = conditional ? FlamingoError : PreparationDrift;
+  throw new Conflict("VERSION_CONFLICT", `'${path}' changed during write preparation.`, {
+    details: { expectedVersion: before?.version ?? null, actualVersion: current?.version ?? null },
+  });
+}
+
 const ASSET_STAGING_TTL_MS = 15 * 60 * 1000;
 /**
  * How long an orphaned file (no record references it any longer) keeps its row and object before
@@ -936,16 +975,19 @@ export class DatabaseDO extends FlamingoDurableObject {
     if (!orgId || !databaseId) {
       throw new FlamingoError("NOT_FOUND", "Database has not been initialized.");
     }
+    const quotaResetsAt = this.getMetaValue("quota_resets_at") ?? new Date().toISOString();
     return {
       orgId,
       databaseId,
       name: this.getMetaValue("name") ?? databaseId,
       ownerId: this.getMetaValue("owner_id") || null,
       seq: Number(this.getMetaValue("seq") ?? "0"),
-      quotaOpsRemaining: Number(this.getMetaValue("quota_ops_remaining") ?? "0"),
-      quotaStorageRemaining: Number(this.getMetaValue("quota_storage_remaining") ?? "0"),
+      quotaOpsRemaining: this.remainingOpsSync(quotaResetsAt),
+      quotaStorageRemaining: Date.parse(quotaResetsAt) > Date.now()
+        ? Number(this.getMetaValue("quota_storage_remaining") ?? "0")
+        : 0,
       quotaHardLimit: this.getMetaValue("quota_hard_limit") !== "0",
-      quotaResetsAt: this.getMetaValue("quota_resets_at") ?? new Date().toISOString(),
+      quotaResetsAt,
       rulesVersion: Number(this.getMetaValue("rules_version") ?? "1"),
     };
   }
@@ -1128,7 +1170,7 @@ export class DatabaseDO extends FlamingoDurableObject {
    * `quotaResetsAt`), which the organization takes back.
    */
   async purgeAllData(): Promise<{ purged: true; returnedOps: number; quotaResetsAt: string | null }> {
-    const returnedOps = Math.max(0, Math.floor(Number(this.getMetaValue("quota_ops_remaining") ?? "0") || 0));
+    const returnedOps = Math.max(0, Math.floor(this.remainingOpsSync() || 0));
     const quotaResetsAt = this.getMetaValue("quota_resets_at");
     const keys = [
       ...this.ctx.storage.sql
@@ -1654,15 +1696,29 @@ export class DatabaseDO extends FlamingoDurableObject {
 
   /* ----------------------------- Quota Leasing & Metering ----------------------------- */
 
-  private async refreshQuotaLease(
+  private remainingOpsSync(resetsAt = this.getMetaValue("quota_resets_at")): number {
+    return resetsAt && Date.parse(resetsAt) > Date.now()
+      ? Number(this.getMetaValue("quota_ops_remaining") ?? "0")
+      : 0;
+  }
+
+  private leaseRefresh?: Promise<void>;
+
+  private refreshQuotaLease(orgId: string, databaseId: string, requestedOps: number): Promise<void> {
+    return this.leaseRefresh ??= this.acquireQuotaLease(orgId, databaseId, requestedOps).finally(() => {
+      this.leaseRefresh = undefined;
+    });
+  }
+
+  private async acquireQuotaLease(
     orgId: string,
     databaseId: string,
-    requestedOps = DEFAULT_LEASE_OPS,
+    requestedOps: number,
   ): Promise<void> {
     const orgStub = this.env.ORG_DO.getByName(doNames.org(orgId));
     const lease = await orgStub.requestQuotaLease({ databaseId, requestedOps });
     this.ctx.storage.transactionSync(() => {
-      const cur = Number(this.getMetaValue("quota_ops_remaining") ?? "0");
+      const cur = this.getMetaValue("quota_resets_at") === lease.resetsAt ? this.remainingOpsSync() : 0;
       this.setMetaValue("quota_ops_remaining", String(cur + lease.grantedOps));
       this.setMetaValue("quota_storage_remaining", String(lease.grantedStorageBytes));
       this.setMetaValue("quota_hard_limit", lease.hardLimit ? "1" : "0");
@@ -1671,7 +1727,8 @@ export class DatabaseDO extends FlamingoDurableObject {
   }
 
   private async ensureQuota(meta: DbMeta, neededOps: number): Promise<void> {
-    if (meta.quotaOpsRemaining >= neededOps) return;
+    // Other requests may have spent or renewed the lease since this caller read its metadata.
+    if (this.remainingOpsSync() >= neededOps) return;
     await this.refreshQuotaLease(
       meta.orgId,
       meta.databaseId,
@@ -1697,7 +1754,7 @@ export class DatabaseDO extends FlamingoDurableObject {
     units: number,
     deductFromOpLease = true,
   ): number {
-    if (units <= 0) return Number(this.getMetaValue("quota_ops_remaining") ?? "0");
+    if (units <= 0) return this.remainingOpsSync();
     this.ctx.storage.sql.exec(
       `INSERT INTO _usage_outbox (event_id, principal_id, session_id, metric, units, ts)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -1708,7 +1765,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       units,
       Date.now(),
     );
-    let remaining = Number(this.getMetaValue("quota_ops_remaining") ?? "0");
+    let remaining = this.remainingOpsSync();
     if (deductFromOpLease) {
       remaining = Math.max(0, remaining - units);
       this.setMetaValue("quota_ops_remaining", String(remaining));
@@ -4373,6 +4430,12 @@ export class DatabaseDO extends FlamingoDurableObject {
       _inTransaction?: (current: RecordEnvelope) => void;
     },
   ): Promise<RecordEnvelope> {
+    return retryPreparation(() => this.#updateRecordAttempt(auth, rawPath, patch, opts));
+  }
+
+  async #updateRecordAttempt(
+    ...[auth, rawPath, patch, opts]: Parameters<DatabaseDO["updateRecord"]>
+  ): Promise<RecordEnvelope> {
     const meta = this.assertOrg(auth);
     const hydrated = this.hydrateAuth(auth);
     const parsedDoc = parseDocumentPath(rawPath);
@@ -4446,10 +4509,10 @@ export class DatabaseDO extends FlamingoDurableObject {
       }
 
       const current = this.getRecordSync(parsedDoc.documentPath);
+      assertPreparedVersion(parsedDoc.documentPath, existingBefore, current, opts?.ifVersion !== undefined);
       if (!current) {
         throw new FlamingoError("NOT_FOUND", `Document '${parsedDoc.documentPath}' not found.`);
       }
-      opts?._inTransaction?.(current);
       if (opts?.ifVersion !== undefined && current.version !== opts.ifVersion) {
         throw new FlamingoError(
           "VERSION_CONFLICT",
@@ -4457,19 +4520,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           { details: { expectedVersion: opts.ifVersion, actualVersion: current.version } },
         );
       }
-      // Secrets were planned against the version read before the transaction: if it changed
-      // meanwhile (a rotation or removal), committing would restore stale markers.
-      // (A deleted and recreated document restarts at version 1: compare its creation too.)
-      if (
-        (current.version !== existingBefore.version || current.createdAt !== existingBefore.createdAt) &&
-        (prepared.secretFieldPaths.length > 0 || collectSecretRefs(current.data).size > 0)
-      ) {
-        throw new FlamingoError(
-          "VERSION_CONFLICT",
-          `'${parsedDoc.documentPath}' changed while this update was being prepared; retry it.`,
-          { details: { expectedVersion: existingBefore.version, actualVersion: current.version } },
-        );
-      }
+      opts?._inTransaction?.(current);
 
       const nextData = resolvedNextData;
       const nextJson = JSON.stringify(nextData);
@@ -4555,6 +4606,40 @@ export class DatabaseDO extends FlamingoDurableObject {
     return seq > 0 ? { ...expanded, commitSeq: seq } : expanded;
   }
 
+  /** Each source is affected once, by its strongest policy, regardless of field count. */
+  private incomingDeleteActionsSync(docPath: string) {
+    const actions = this.ctx.storage.sql.exec<{ from_path: string; policy: string }>(
+      `SELECT from_path, CASE
+         WHEN MAX(on_delete = 'restrict') THEN 'restrict'
+         WHEN MAX(on_delete = 'cascade') THEN 'cascade'
+         ELSE 'nullify' END AS policy
+       FROM _refs WHERE to_path = ? AND on_delete IN ('restrict', 'cascade', 'nullify')
+       GROUP BY from_path`,
+      docPath,
+    ).toArray();
+    const restricted = actions.filter((action) => action.policy === "restrict");
+    if (restricted.length) {
+      throw new FlamingoError(
+        "REF_RESTRICTED",
+        `Cannot delete '${docPath}' because ${restricted.length} record(s) reference it with $onDelete='restrict'.`,
+        { details: { referencingPaths: restricted.map((r) => r.from_path) } },
+      );
+    }
+    // Built-in documents must never change as a side effect of deleting another document.
+    return actions.filter((action) => !isReservedPath(action.from_path));
+  }
+
+  private nullifyReferenceSync(before: RecordEnvelope, target: string, updatedAt: string): LiveQueryChange {
+    const data = nullifyRefsToTarget(before.data, target);
+    const version = before.version + 1;
+    const after = { ...before, version, updatedAt, data };
+    const { collectionPath, collectionName, id } = parseDocumentPath(before.path);
+    this.records.updateSync(before.path, { version, json: JSON.stringify(data), updatedAt });
+    this.writeRecordIndexesAndRefsSync(collectionPath, collectionName, id, before.path, data);
+    const seq = this.recordChangeLogSync(collectionPath, collectionName, before, after);
+    return { collectionPath, collectionName, seq, before, after };
+  }
+
   async deleteRecord(
     auth: AuthContext,
     rawPath: string,
@@ -4573,13 +4658,7 @@ export class DatabaseDO extends FlamingoDurableObject {
       : null;
 
     const rules = this.rulesForPath(parsedDoc.documentPath);
-    const dispatched: Array<{
-      colPath: string;
-      colName: string;
-      seq: number;
-      before: RecordEnvelope;
-      after: RecordEnvelope | null;
-    }> = [];
+    const liveChanges: LiveQueryChange[] = [];
 
     const result = this.ctx.storage.transactionSync(() => {
       if (opts?.idempotencyKey && reqHash) {
@@ -4607,23 +4686,8 @@ export class DatabaseDO extends FlamingoDurableObject {
         this.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
 
         // Check incoming $ref policies ($onDelete restrict / cascade / nullify)
-        const incoming = this.ctx.storage.sql
-          .exec<{ from_path: string; on_delete: string }>(
-            "SELECT from_path, on_delete FROM _refs WHERE to_path = ?",
-            docPath,
-          )
-          .toArray();
+        const incoming = this.incomingDeleteActionsSync(docPath);
 
-        const restricted = incoming.filter((r) => r.on_delete === "restrict");
-        if (restricted.length > 0) {
-          throw new FlamingoError(
-            "REF_RESTRICTED",
-            `Cannot delete '${docPath}' because ${restricted.length} record(s) reference it with $onDelete='restrict'.`,
-            { details: { referencingPaths: restricted.map((r) => r.from_path) } },
-          );
-        }
-
-        // Perform deletion of target
         this.records.deleteSync(docPath);
         this.ctx.storage.sql.exec("DELETE FROM _index_entries WHERE record_path = ?", docPath);
         if (this.ftsAvailable) {
@@ -4645,60 +4709,27 @@ export class DatabaseDO extends FlamingoDurableObject {
           null,
         );
         this.recordReservedDeleteAuditSync(hydrated, parsedTarget.collectionPath, parsedTarget.id, existing.data);
-        dispatched.push({
-          colPath: parsedTarget.collectionPath,
-          colName: parsedTarget.collectionName,
+        liveChanges.push({
+          collectionPath: parsedTarget.collectionPath,
+          collectionName: parsedTarget.collectionName,
           seq,
           before: existing,
           after: null,
         });
 
-        for (const inc of incoming) {
-          // Built-in (flamingo:) documents are never changed as a side effect of deleting another
-          // document, whatever references they hold (including ones made before this rule).
-          if (isReservedPath(inc.from_path)) continue;
-          if (inc.on_delete === "cascade" && this.getRecordSync(inc.from_path)) {
-            deleteOneSync(inc.from_path);
-          } else if (inc.on_delete === "nullify") {
-            const refDoc = this.getRecordSync(inc.from_path);
-            if (refDoc) {
-              const cleaned = nullifyRefsToTarget(refDoc.data, docPath);
-              const nowIso = new Date().toISOString();
-              this.records.updateSync(inc.from_path, { version: refDoc.version + 1, json: JSON.stringify(cleaned), updatedAt: nowIso });
-              const refParsed = parseDocumentPath(inc.from_path);
-              this.writeRecordIndexesAndRefsSync(
-                refParsed.collectionPath,
-                refParsed.collectionName,
-                refParsed.id,
-                inc.from_path,
-                cleaned,
-              );
-              const updatedRef: RecordEnvelope = {
-                ...refDoc,
-                version: refDoc.version + 1,
-                updatedAt: nowIso,
-                data: cleaned,
-              };
-              const refSeq = this.recordChangeLogSync(
-                refParsed.collectionPath,
-                refParsed.collectionName,
-                refDoc,
-                updatedRef,
-              );
-              dispatched.push({
-                colPath: refParsed.collectionPath,
-                colName: refParsed.collectionName,
-                seq: refSeq,
-                before: refDoc,
-                after: updatedRef,
-              });
-            }
+        for (const { from_path, policy } of incoming) {
+          const source = this.getRecordSync(from_path);
+          if (!source) continue;
+          if (policy === "cascade") {
+            deleteOneSync(from_path);
+          } else {
+            liveChanges.push(this.nullifyReferenceSync(source, docPath, new Date().toISOString()));
           }
         }
       };
 
       deleteOneSync(parsedDoc.documentPath, opts?.ifVersion);
-      const commitSeq = dispatched.reduce((max, item) => Math.max(max, item.seq), this.getMetaOrThrow().seq);
+      const commitSeq = liveChanges.reduce((max, item) => Math.max(max, item.seq), this.getMetaOrThrow().seq);
       const out = { deleted: true as const, path: parsedDoc.documentPath, commitSeq };
       if (opts?.idempotencyKey && reqHash) {
         this.saveIdempotencySync(hydrated, opts.idempotencyKey, reqHash, out);
@@ -4706,16 +4737,9 @@ export class DatabaseDO extends FlamingoDurableObject {
       return out;
     });
 
-    const liveChanges: LiveQueryChange[] = dispatched.map((item, idx) => ({
-      collectionPath: item.colPath,
-      collectionName: item.colName,
-      seq: item.seq,
-      before: item.before,
-      after: item.after,
-      ...(opts?.clientMutationId && idx === dispatched.length - 1
-        ? { clientMutationId: opts.clientMutationId }
-        : {}),
-    }));
+    if (opts?.clientMutationId && liveChanges.length) {
+      liveChanges[liveChanges.length - 1]!.clientMutationId = opts.clientMutationId;
+    }
     if (liveChanges.length > 0) {
       await this.dispatchLiveQueryChanges(liveChanges);
       if (
@@ -4754,6 +4778,8 @@ export class DatabaseDO extends FlamingoDurableObject {
     onRead?: (docPath: string) => void,
   ): QueryPage {
     const limit = clampQueryLimit(req.limit);
+    const order = queryOrder(req);
+    const boundary = req.cursor == null ? null : decodeQueryCursor(req.cursor, order);
     const { matched, scoreByPath, rowsScanned, bytesScanned, indexUsed } = this.findAuthorizedQueryMatchesSync(
       hydrated,
       req,
@@ -4763,25 +4789,9 @@ export class DatabaseDO extends FlamingoDurableObject {
       const score = scoreByPath.get(rec.path);
       return score !== undefined ? { ...rec, score } : rec;
     });
-    const sorted =
-      req.orderBy && req.orderBy.length > 0
-        ? sortRecords(scored, req.orderBy)
-        : scoreByPath.size > 0
-          ? [...scored].sort(
-              (a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity) || a.path.localeCompare(b.path),
-            )
-          : sortRecords(scored, req.orderBy);
-    let startIdx = 0;
-    if (req.cursor) {
-      const idx = sorted.findIndex((r) => r.path === req.cursor);
-      if (idx >= 0) startIdx = idx + 1;
-    }
-
-    const pageSlice = sorted.slice(startIdx, startIdx + limit);
-    const nextCursor =
-      startIdx + limit < sorted.length && pageSlice.length > 0
-        ? pageSlice[pageSlice.length - 1]!.path
-        : null;
+    const ordered = orderedRecords(scored, order, boundary);
+    const pageSlice = ordered.slice(0, limit).map(({ record }) => record);
+    const nextCursor = ordered.length > limit ? encodeQueryCursor(ordered[limit - 1]!.key, order) : null;
     return { pageSlice, nextCursor, rulesChecked: matched.length, rowsScanned, bytesScanned, indexUsed };
   }
 
@@ -5013,6 +5023,12 @@ export class DatabaseDO extends FlamingoDurableObject {
     operations: BatchOperation[],
     opts?: { idempotencyKey?: string; ignoreHtmlErrors?: boolean; clientMutationId?: string },
   ): Promise<{ results: unknown[]; commitSeq?: number }> {
+    return retryPreparation(() => this.#batchAttempt(auth, operations, opts));
+  }
+
+  async #batchAttempt(
+    ...[auth, operations, opts]: Parameters<DatabaseDO["batch"]>
+  ): Promise<{ results: unknown[]; commitSeq?: number }> {
     const meta = this.assertOrg(auth);
     if (operations.length === 0 || operations.length > MAX_BATCH_OPS) {
       throw new FlamingoError("INVALID_QUERY", `Batch must contain 1..${MAX_BATCH_OPS} operations.`);
@@ -5078,7 +5094,6 @@ export class DatabaseDO extends FlamingoDurableObject {
           parsedDoc: ReturnType<typeof parseDocumentPath>;
           path: string;
           ifVersion?: number;
-          existingBefore: RecordEnvelope;
           updatedBy: RecordEnvelope["updatedBy"];
           prepared: PreparedDocumentWrite;
           dataJson: string;
@@ -5096,8 +5111,14 @@ export class DatabaseDO extends FlamingoDurableObject {
     // No SQLite mutations occur until Phase 2's single atomic transactionSync().
     const preparedOps: PreparedBatchOp[] = [];
     const previewState = new Map<string, RecordEnvelope | null>();
-    const readPreview = (path: string): RecordEnvelope | null =>
-      previewState.has(path) ? previewState.get(path)! : this.getRecordSync(path);
+    // Only the first read of each path comes from storage. Later operations see staged writes.
+    const preReads = new Map<string, RecordEnvelope | null>();
+    const readPreview = (path: string): RecordEnvelope | null => {
+      if (previewState.has(path)) return previewState.get(path)!;
+      const stored = this.getRecordSync(path);
+      preReads.set(path, stored);
+      return stored;
+    };
 
     for (let i = 0; i < operations.length; i++) {
       const opItem = operations[i]!;
@@ -5233,7 +5254,6 @@ export class DatabaseDO extends FlamingoDurableObject {
           parsedDoc,
           path: parsedDoc.documentPath,
           ifVersion: opItem.ifVersion,
-          existingBefore,
           updatedBy,
           prepared,
           dataJson,
@@ -5293,13 +5313,19 @@ export class DatabaseDO extends FlamingoDurableObject {
       }
 
       const batchBefore = new Map<string, RecordEnvelope | null>();
+      // Check conditional paths first so a retry on another path cannot hide a failed condition.
+      const conditional = new Set<string>();
+      for (const item of preparedOps) {
+        if (item.op !== "create" && item.ifVersion !== undefined) conditional.add(item.path);
+      }
+      for (const path of [...conditional, ...preReads.keys()]) {
+        if (batchBefore.has(path)) continue;
+        const stored = this.getRecordSync(path);
+        assertPreparedVersion(path, preReads.get(path)!, stored, conditional.has(path));
+        batchBefore.set(path, stored);
+      }
       const batchAfter = new Map<string, RecordEnvelope | null>();
-      const getCurrent = (docPath: string): RecordEnvelope | null => {
-        if (batchAfter.has(docPath)) return batchAfter.get(docPath)!;
-        const stored = this.getRecordSync(docPath);
-        batchBefore.set(docPath, stored);
-        return stored;
-      };
+      const getCurrent = (path: string) => batchAfter.has(path) ? batchAfter.get(path)! : batchBefore.get(path)!;
 
       const stagedOps: Array<{
         op: PreparedBatchOp;
@@ -5337,17 +5363,6 @@ export class DatabaseDO extends FlamingoDurableObject {
               "VERSION_CONFLICT",
               `Version mismatch on '${item.path}': expected ${item.ifVersion}, found ${current.version}.`,
               { details: { expectedVersion: item.ifVersion, actualVersion: current.version } },
-            );
-          }
-          if (
-            (current.version !== item.existingBefore.version ||
-              current.createdAt !== item.existingBefore.createdAt) &&
-            (item.prepared.secretFieldPaths.length > 0 || collectSecretRefs(current.data).size > 0)
-          ) {
-            throw new FlamingoError(
-              "VERSION_CONFLICT",
-              `'${item.path}' changed while this update was being prepared; retry it.`,
-              { details: { expectedVersion: item.existingBefore.version, actualVersion: current.version } },
             );
           }
           const updated: RecordEnvelope = {
@@ -5441,20 +5456,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           this.assertReservedDeleteAllowed(hydrated, parsedTarget.collectionPath);
         }
 
-        const incoming = this.ctx.storage.sql
-          .exec<{ from_path: string; on_delete: string }>(
-            "SELECT from_path, on_delete FROM _refs WHERE to_path = ?",
-            docPath,
-          )
-          .toArray();
-        const restricted = incoming.filter((r) => r.on_delete === "restrict");
-        if (restricted.length > 0) {
-          throw new FlamingoError(
-            "REF_RESTRICTED",
-            `Cannot delete '${docPath}' because ${restricted.length} record(s) reference it with $onDelete='restrict'.`,
-            { details: { referencingPaths: restricted.map((r) => r.from_path) } },
-          );
-        }
+        const incoming = this.incomingDeleteActionsSync(docPath);
 
         this.records.deleteSync(docPath);
         this.ctx.storage.sql.exec("DELETE FROM _index_entries WHERE record_path = ?", docPath);
@@ -5487,44 +5489,15 @@ export class DatabaseDO extends FlamingoDurableObject {
         });
         let maxSeq = delSeq;
 
-        for (const inc of incoming) {
-          if (isReservedPath(inc.from_path)) continue;
-          if (inc.on_delete === "cascade" && this.getRecordSync(inc.from_path)) {
-            maxSeq = Math.max(maxSeq, deleteOneInBatchSync(inc.from_path, false));
-          } else if (inc.on_delete === "nullify") {
-            const refDoc = this.getRecordSync(inc.from_path);
-            if (refDoc) {
-              const cleaned = nullifyRefsToTarget(refDoc.data, docPath);
-              this.records.updateSync(inc.from_path, { version: refDoc.version + 1, json: JSON.stringify(cleaned), updatedAt: nowIso });
-              const refParsed = parseDocumentPath(inc.from_path);
-              this.writeRecordIndexesAndRefsSync(
-                refParsed.collectionPath,
-                refParsed.collectionName,
-                refParsed.id,
-                inc.from_path,
-                cleaned,
-              );
-              const updatedRef: RecordEnvelope = {
-                ...refDoc,
-                version: refDoc.version + 1,
-                updatedAt: nowIso,
-                data: cleaned,
-              };
-              const refSeq = this.recordChangeLogSync(
-                refParsed.collectionPath,
-                refParsed.collectionName,
-                refDoc,
-                updatedRef,
-              );
-              changes.push({
-                collectionPath: refParsed.collectionPath,
-                collectionName: refParsed.collectionName,
-                seq: refSeq,
-                before: refDoc,
-                after: updatedRef,
-              });
-              maxSeq = Math.max(maxSeq, refSeq);
-            }
+        for (const { from_path, policy } of incoming) {
+          const source = this.getRecordSync(from_path);
+          if (!source) continue;
+          if (policy === "cascade") {
+            maxSeq = Math.max(maxSeq, deleteOneInBatchSync(from_path, false));
+          } else {
+            const change = this.nullifyReferenceSync(source, docPath, nowIso);
+            changes.push(change);
+            maxSeq = Math.max(maxSeq, change.seq);
           }
         }
         return maxSeq;
@@ -7437,6 +7410,10 @@ export class DatabaseDO extends FlamingoDurableObject {
       return;
     }
 
+    if (!frame || typeof frame !== "object") {
+      this.sendWsFrame(ws, { op: "error", code: "INVALID_QUERY", message: "Expected a JSON frame object." });
+      return;
+    }
     if (frame.op === "ping") {
       this.sendWsFrame(ws, { op: "pong" });
       return;
@@ -7573,46 +7550,76 @@ export class DatabaseDO extends FlamingoDurableObject {
     }
 
     if (frame.op === "subscribe") {
-      const isRecursive = Boolean(frame.recursive);
-      const isGroup = Boolean(frame.collectionGroup);
-      if (isRecursive && isGroup) {
-        this.sendWsFrame(ws, {
-          op: "error",
-          subId: frame.subId,
-          code: "INVALID_QUERY",
-          message: "Cannot combine 'recursive: true' and 'collectionGroup: true' in a subscription.",
+      // Omitted includeInitial has historically meant events only on this socket.
+      const parsed = LiveQueryClientFrameSchema.safeParse({
+        ...frame,
+        includeInitial: frame.includeInitial === undefined ? false : frame.includeInitial,
+      });
+      const range = `1..${MAX_QUERY_LIMIT}`;
+      const invalid = (message: string, hint: string) => {
+        const error = new FlamingoError("INVALID_QUERY", message, {
+          details: { limitRange: range }, hint,
         });
+        this.sendWsFrame(ws, { op: "error", subId: frame.subId, ...error.toEnvelope().error });
+      };
+      if (!parsed.success || parsed.data.op !== "subscribe") {
+        const issue = parsed.error?.issues[0];
+        const field = issue?.path.join(".") || "subscription";
+        invalid(
+          field === "limit" ? `Subscription limit must be an integer in ${range}.` : `Invalid ${field}: ${issue?.message}`,
+          `Correct ${field} and subscribe again. Use an integer limit in ${range}, or omit it for 50.`,
+        );
+        return;
+      }
+      const subscription = parsed.data;
+      if (!validLiveFilter(subscription.where)) {
+        invalid("Invalid subscription where filter.", "Use supported filter operators and valid nested $and or $or clauses.");
+        return;
+      }
+      const { recursive: isRecursive, collectionGroup: isGroup } = subscription;
+      if (isRecursive && isGroup) {
+        invalid("Cannot combine recursive and collectionGroup.", "Choose one subscription scope.");
         return;
       }
 
       const normalizedCol = isRecursive
-        ? frame.collection.replace(/^\/+|\/+$/g, "") || "*"
-        : frame.collection.replace(/^\/+|\/+$/g, "");
-      const maxEventsPerSec = Math.min(
-        Math.max(frame.maxEventsPerSecond ?? DEFAULT_SUB_MAX_EVENTS_PER_SEC, 1),
-        1000,
-      );
+        ? subscription.collection.replace(/^\/+|\/+$/g, "") || "*"
+        : subscription.collection.replace(/^\/+|\/+$/g, "");
+      if (!isRecursive) {
+        try {
+          const collection = parseCollectionPath(normalizedCol);
+          if (isGroup && collection.collectionName !== normalizedCol) {
+            invalid("Invalid collection group.", "Use a single collection name for a collection group.");
+            return;
+          }
+        } catch (err) {
+          const failure = toFlamingoError(err);
+          invalid(failure.message, failure.hint);
+          return;
+        }
+      }
+      const maxEventsPerSec = subscription.maxEventsPerSecond ?? DEFAULT_SUB_MAX_EVENTS_PER_SEC;
 
       // A listener is a query: `allow list` must hold for every matching document before it registers.
       const query = {
         collection: normalizedCol,
         collectionGroup: isGroup,
         recursive: isRecursive,
-        where: frame.where,
-        orderBy: frame.orderBy,
-        limit: frame.limit ?? 50,
+        where: subscription.where,
+        orderBy: subscription.orderBy,
+        limit: subscription.limit,
       };
       const sendError = (err: unknown) => {
         const flamingoErr = toFlamingoError(err);
         this.sendWsFrame(ws, {
           op: "error",
-          subId: frame.subId,
+          subId: subscription.subId,
           code: flamingoErr.code,
           message: flamingoErr.message,
           hint: flamingoErr.hint,
         });
       };
-      const wantsSnapshot = Boolean(frame.includeInitial) && frame.afterSeq === undefined;
+      const wantsSnapshot = Boolean(subscription.includeInitial) && subscription.afterSeq === undefined;
       try {
         const meta = this.getMetaOrThrow();
         await this.refreshSocketMemberAuth(attachment, meta.databaseId);
@@ -7654,35 +7661,35 @@ export class DatabaseDO extends FlamingoDurableObject {
         return;
       }
       const snapshotSeq = this.getMetaOrThrow().seq;
-      const subKey = `${attachment.socketId}:${frame.subId}`;
+      const subKey = `${attachment.socketId}:${subscription.subId}`;
 
       // Live delivery starts after `after_seq`, the state at registration: the snapshot covers
       // everything up to it, and an `afterSeq` resume replays exactly (afterSeq, after_seq].
-      const queryHash = computeQueryHash(normalizedCol, isGroup, frame.where, isRecursive);
+      const queryHash = computeQueryHash(normalizedCol, isGroup, subscription.where, isRecursive);
       this.ctx.storage.sql.exec(
         `INSERT OR REPLACE INTO _live_subscriptions
          (socket_id, sub_id, collection_path, collection_group, recursive, max_events_per_sec, query_hash, filter_json, created_at, after_seq)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         attachment.socketId,
-        frame.subId,
+        subscription.subId,
         normalizedCol,
         isGroup ? 1 : 0,
         isRecursive ? 1 : 0,
         maxEventsPerSec,
-        this.columns.subscriptionQueryHash.encodeText([attachment.socketId, frame.subId], queryHash),
-        this.columns.subscriptionFilter.encodeJson([attachment.socketId, frame.subId], {
-          where: frame.where,
-          orderBy: frame.orderBy,
-          limit: frame.limit,
+        this.columns.subscriptionQueryHash.encodeText([attachment.socketId, subscription.subId], queryHash),
+        this.columns.subscriptionFilter.encodeJson([attachment.socketId, subscription.subId], {
+          where: subscription.where,
+          orderBy: subscription.orderBy,
+          limit: subscription.limit,
         }),
         Date.now(),
         snapshotSeq,
       );
-      this.clearLiveSubTrackingSync(attachment.socketId, frame.subId);
-      this.recordLiveSubDepsSync(attachment.socketId, frame.subId, readDeps);
+      this.clearLiveSubTrackingSync(attachment.socketId, subscription.subId);
+      this.recordLiveSubDepsSync(attachment.socketId, subscription.subId, readDeps);
       if (wantsSnapshot) {
         for (const recPath of initialMatchedPaths) {
-          this.setLiveSubMemberSync(attachment.socketId, frame.subId, recPath, true);
+          this.setLiveSubMemberSync(attachment.socketId, subscription.subId, recPath, true);
         }
       }
       this.subRateState.delete(subKey);
@@ -7690,29 +7697,29 @@ export class DatabaseDO extends FlamingoDurableObject {
       const pending: PendingSnapshot | null = page ? { seq: snapshotSeq, frames: [] } : null;
       if (pending) this.pendingSnapshots.set(subKey, pending);
       else this.pendingSnapshots.delete(subKey);
-      this.sendWsFrame(ws, { op: "subscribed", subId: frame.subId, queryHash });
+      this.sendWsFrame(ws, { op: "subscribed", subId: subscription.subId, queryHash });
 
-      if (frame.afterSeq !== undefined) {
+      if (subscription.afterSeq !== undefined) {
         const meta = this.getMetaOrThrow();
-        if (meta.seq > frame.afterSeq) {
+        if (meta.seq > subscription.afterSeq) {
           const minSeq = this.changeLog.minSeqSync();
-          if (minSeq === null || frame.afterSeq < minSeq - 1) {
-            const skipped = meta.seq - frame.afterSeq;
+          if (minSeq === null || subscription.afterSeq < minSeq - 1) {
+            const skipped = meta.seq - subscription.afterSeq;
             this.sendWsFrame(ws, {
               op: "overflow",
-              subId: frame.subId,
+              subId: subscription.subId,
               seq: meta.seq,
               skipped,
               reason: "backlog_expired",
               code: "SUBSCRIPTION_OVERFLOW",
-              message: `Skipped ${skipped} update(s) since seq ${frame.afterSeq} because the change log compacted. Re-subscribe with includeInitial: true to resync.`,
+              message: `Skipped ${skipped} update(s) since seq ${subscription.afterSeq} because the change log compacted. Re-subscribe with includeInitial: true to resync.`,
               resyncRequired: true,
             });
             return;
           }
 
           const replayChanges: LiveQueryChange[] = [];
-          for (const lr of this.changeLog.rangeSync(frame.afterSeq, snapshotSeq)) {
+          for (const lr of this.changeLog.rangeSync(subscription.afterSeq, snapshotSeq)) {
             const docPath = lr.after?.path ?? lr.before?.path ?? "";
             const matchesScope = isRecursive
               ? matchesSubtreePrefix(normalizedCol, docPath)
@@ -7726,7 +7733,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           if (replayChanges.length > 0) {
             overflowed = await this.dispatchLiveQueryChanges(replayChanges, {
               onlySocketId: attachment.socketId,
-              onlySubId: frame.subId,
+              onlySubId: subscription.subId,
               replay: true,
             });
           }
@@ -7735,9 +7742,9 @@ export class DatabaseDO extends FlamingoDurableObject {
         // Replay finished cleanly (or 0 missed changes): confirm cache is caught up to snapshotSeq
         // and seed delivered-member tracking so future related-record changes emit leave/enter.
         for (const recPath of initialMatchedPaths) {
-          this.setLiveSubMemberSync(attachment.socketId, frame.subId, recPath, true);
+          this.setLiveSubMemberSync(attachment.socketId, subscription.subId, recPath, true);
         }
-        this.sendWsFrame(ws, { op: "synced", subId: frame.subId, seq: snapshotSeq });
+        this.sendWsFrame(ws, { op: "synced", subId: subscription.subId, seq: snapshotSeq });
         return;
       }
 
@@ -7748,7 +7755,7 @@ export class DatabaseDO extends FlamingoDurableObject {
           if (this.pendingSnapshots.get(subKey) !== pending) return;
           this.sendWsFrame(ws, {
             op: "snapshot",
-            subId: frame.subId,
+            subId: subscription.subId,
             seq: snapshotSeq,
             records: initial.records,
             ...(initial.nextCursor ? { truncated: true } : {}),
@@ -7761,9 +7768,9 @@ export class DatabaseDO extends FlamingoDurableObject {
           this.ctx.storage.sql.exec(
             "DELETE FROM _live_subscriptions WHERE socket_id = ? AND sub_id = ?",
             attachment.socketId,
-            frame.subId,
+            subscription.subId,
           );
-          this.clearLiveSubTrackingSync(attachment.socketId, frame.subId);
+          this.clearLiveSubTrackingSync(attachment.socketId, subscription.subId);
           sendError(err);
         }
       }
@@ -7938,26 +7945,21 @@ export class DatabaseDO extends FlamingoDurableObject {
     return Boolean(row);
   }
 
-  /**
-   * The documents in a subscription's scope, for re-checking it after a document its rules read
-   * changed. No more than a query may scan (`MAX_QUERY_SCAN_DOCUMENTS`): the subscription's own
-   * query was refused over that.
-   */
-  private listCandidateRecordsForSubSync(sub: {
-    collection_path: string;
-    collection_group: number;
-    recursive: number;
-  }): RecordEnvelope[] {
-    const scope: QueryScope =
-      sub.recursive === 1
-        ? { kind: "subtree", prefix: sub.collection_path || "*" }
-        : sub.collection_group === 1
-          ? { kind: "group", collectionId: sub.collection_path }
-          : { kind: "collection", collectionPath: sub.collection_path };
-    const { sql, params } = scopeCondition(scope, "path");
-    return this.records
-      .whereSync(sql, params, { limit: MAX_QUERY_SCAN_DOCUMENTS })
-      .map((record) => this.hydrateLiveParticipants(record));
+  /** Use the same index, scan budgets and ordering as the initial snapshot. */
+  private listCandidateRecordsForSubSync(
+    sub: { collection_path: string; collection_group: number; recursive: number },
+    filter: Pick<QueryRequest, "where" | "orderBy">,
+  ): RecordEnvelope[] {
+    const scope = queryScopeOf({
+      collection: sub.collection_path,
+      collectionGroup: sub.collection_group === 1,
+      recursive: sub.recursive === 1,
+    });
+    const { candidates } = this.queryCandidatesSync(scope, filter);
+    const matched = candidates
+      .map((rec) => this.hydrateLiveParticipants(rec))
+      .filter((rec) => matchesWhere(rec, filter.where));
+    return orderedRecords(matched, queryOrder(filter)).map(({ record }) => record);
   }
 
   private async dispatchLiveQueryChangesNow(
@@ -8306,6 +8308,7 @@ export class DatabaseDO extends FlamingoDurableObject {
             const rec = this.getRecordSync(recPath);
             if (!rec) {
               this.setLiveSubMemberSync(depSub.socket_id, depSub.sub_id, recPath, false);
+              memberPaths.delete(recPath);
               continue;
             }
             const allowed = this.rulesForPath(rec.path).authorize({
@@ -8336,11 +8339,26 @@ export class DatabaseDO extends FlamingoDurableObject {
           }
 
           // 2) Check scope records not yet delivered: emit `enter` for any that just became readable.
-          const candidates = this.listCandidateRecordsForSubSync(depSub);
-          let enteredCount = 0;
+          let candidates: RecordEnvelope[];
+          try {
+            candidates = this.listCandidateRecordsForSubSync(depSub, parsed);
+          } catch (err) {
+            const failure = toFlamingoError(err);
+            if (failure.code !== "SCAN_LIMIT_EXCEEDED" && failure.code !== "INDEX_REBUILDING") throw err;
+            // This dependency change cannot be replayed from the change log alone.
+            const overflow: LiveQueryServerFrame = {
+              op: "overflow", subId: depSub.sub_id, seq, skipped: 1, reason: "backlog_expired",
+              code: "SUBSCRIPTION_OVERFLOW", resyncRequired: true,
+              message: `${failure.message} Re-subscribe with includeInitial: true to resync.`,
+            };
+            const pending = this.pendingSnapshots.get(`${depSub.socket_id}:${depSub.sub_id}`);
+            if (pending) pending.frames.push(overflow);
+            else this.sendWsFrame(target.ws, overflow);
+            continue;
+          }
           for (const rec of candidates) {
+            if (memberPaths.size >= query.limit) break;
             if (rec.path === targetPath || memberPaths.has(rec.path)) continue;
-            if (!matchesWhere(rec, parsed.where)) continue;
             const allowed = this.rulesForPath(rec.path).authorize({
               method: "list",
               path: rec.path,
@@ -8350,7 +8368,6 @@ export class DatabaseDO extends FlamingoDurableObject {
               onRead,
             }).allowed;
             if (!allowed) continue;
-            if (memberPaths.size + enteredCount >= query.limit) break;
             const delivered = await deliverLiveEvent({
               target,
               socketId: depSub.socket_id,
@@ -8365,7 +8382,6 @@ export class DatabaseDO extends FlamingoDurableObject {
             if (delivered) {
               this.setLiveSubMemberSync(depSub.socket_id, depSub.sub_id, rec.path, true);
               memberPaths.add(rec.path);
-              enteredCount += 1;
             }
           }
 
@@ -8796,6 +8812,96 @@ function computeInitials(name: string): string {
     return (parts[0]![0]! + parts[parts.length - 1]![0]!).toUpperCase();
   }
   return cleaned.slice(0, 2).toUpperCase();
+}
+
+const liveOperators = FilterOperatorSchema.strict();
+
+/** The protocol checks the outer clause. Check nested filters even on an empty collection. */
+function validLiveFilter(where?: QueryWhere): boolean {
+  const pending = where ? [where] : [];
+  while (pending.length) {
+    for (const [field, value] of Object.entries(pending.pop()!)) {
+      if (field === "$and" || field === "$or") {
+        if (!Array.isArray(value)) return false;
+        for (const child of value) {
+          const clause = QueryWhereSchema.safeParse(child);
+          if (!clause.success) return false;
+          pending.push(clause.data);
+        }
+      } else if (!field || field.startsWith("$")) {
+        return false;
+      } else if (value && typeof value === "object" && !Array.isArray(value)) {
+        const keys = Object.keys(value);
+        if (keys.length && keys.every((key) => key.startsWith("$")) && !liveOperators.safeParse(value).success) return false;
+      }
+    }
+  }
+  return true;
+}
+
+type OrderValue = string | number | boolean | null;
+type QueryKey = { values: OrderValue[]; path: string };
+// A null field denotes the implicit relevance score, distinct from a data field named "score".
+type QueryOrder = { field: string | null; dir: "asc" | "desc" }[];
+
+function queryOrder(req: Pick<QueryRequest, "orderBy" | "search" | "vector">): QueryOrder {
+  if (req.orderBy?.length) return req.orderBy.map(({ field, dir }) => ({ field, dir }));
+  return req.search || req.vector
+    ? [{ field: null, dir: "desc" }]
+    : [{ field: "createdAt", dir: "asc" }];
+}
+
+function orderValue(raw: unknown): OrderValue {
+  const value = normalizeComparable(raw);
+  if (value == null) return null;
+  return typeof value === "number" || typeof value === "boolean" ? value : String(value);
+}
+
+function compareKeys(a: QueryKey, b: QueryKey, order: QueryOrder): number {
+  for (let i = 0; i < order.length; i++) {
+    const left = a.values[i] ?? null;
+    const right = b.values[i] ?? null;
+    if (left === right) continue;
+    // A total order even for mixed field types, with missing/null first in ascending order.
+    const less = left === null || (right !== null &&
+      (typeof left === typeof right ? left < right : typeof left < typeof right));
+    const cmp = less ? -1 : 1;
+    return order[i]!.dir === "desc" ? -cmp : cmp;
+  }
+  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
+function orderedRecords(records: RecordEnvelope[], order: QueryOrder, boundary?: QueryKey | null) {
+  return records.map((record) => ({
+    record,
+    key: {
+      path: record.path,
+      values: order.map(({ field }) => orderValue(field === null ? record.score : getFieldValue(record, field))),
+    },
+  })).filter(({ key }) => !boundary || compareKeys(key, boundary, order) > 0)
+    .sort((a, b) => compareKeys(a.key, b.key, order));
+}
+
+function encodeQueryCursor(key: QueryKey, order: QueryOrder): string {
+  return toBase64Url(new TextEncoder().encode(JSON.stringify({ v: 2, order, ...key })));
+}
+
+function decodeQueryCursor(cursor: string, order: QueryOrder): QueryKey {
+  try {
+    const bytes = fromBase64Url(cursor);
+    const key = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (
+      key.v === 2 && typeof key.path === "string" && parseDocumentPath(key.path).documentPath === key.path &&
+      Array.isArray(key.values) && key.values.length === order.length &&
+      key.values.every((v: unknown) => v === null || typeof v === "string" || typeof v === "boolean" || Number.isFinite(v)) &&
+      JSON.stringify(key.order) === JSON.stringify(order) && toBase64Url(bytes) === cursor
+    ) return key;
+  } catch {
+    // Report malformed encodings, JSON and paths through the same query error.
+  }
+  throw new FlamingoError("INVALID_QUERY", "Invalid cursor for this query order.", {
+    hint: "Use nextCursor from the previous page of this query, or omit cursor to start over.",
+  });
 }
 
 function clampQueryLimit(limit: number | undefined): number {

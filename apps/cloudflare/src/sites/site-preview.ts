@@ -89,7 +89,7 @@ export async function renderOrServeSitePreview(input: {
   }
 
   const cacheControl = contentCacheControl();
-  const expectedVersion = state.expectedPreviewVersion ?? `v0-t${state.orgThemeVersion}`;
+  const expectedVersion = state.expectedPreviewVersion ?? `member-v1-v0-t${state.orgThemeVersion}`;
   const etag = `"${expectedVersion}"`;
 
   if (!forceRefresh && state.sitePreviewVersion === expectedVersion && ifNoneMatch === etag) {
@@ -135,7 +135,26 @@ export async function renderOrServeSitePreview(input: {
           const result = await previewPage(
             env,
             origin,
-            auth,
+            // A sealed preview cookie requires a non-empty UID. Use a reserved synthetic
+            // principal, independent of the requester, with roles pinned on every refresh.
+            {
+              orgId: auth.orgId,
+              uid: "flamingo:site-preview",
+              principalType: "user",
+              issuer: null,
+              member: { id: "flamingo:site-preview", roles: [], dbGrants: [databaseId] },
+              dbRoles: ["member"],
+              roleSimulation: {
+                roles: ["member"],
+                authorizedByUid: "flamingo:site-preview",
+                authorizedByPrincipalType: "service",
+              },
+              enforceRules: true,
+              agent: null,
+              session: null,
+              claims: {},
+              scopes: ["data:read"],
+            },
             {
               databaseId,
               route: siteRoute,

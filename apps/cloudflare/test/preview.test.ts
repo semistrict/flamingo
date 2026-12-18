@@ -1,3 +1,5 @@
+import { getEffectiveRoles, isDatabaseOwner } from "@flamingo/core";
+import { currentSiteAuth } from "../src/sites/viewer.ts";
 import { env } from "./env.ts";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -624,6 +626,13 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     const previewPayload = await readSitePreviewToken(env, cookieVal, { orgId, databaseId });
     expect(previewPayload?.hideChrome).toBe(true);
 
+    const viewer = await currentSiteAuth(env, previewPayload!.auth, databaseId);
+    expect(viewer.uid).toBe("flamingo:site-preview");
+    expect(viewer.claims).toEqual({});
+    expect(getEffectiveRoles(viewer)).toEqual(["member"]);
+    expect(isDatabaseOwner(viewer)).toBe(false);
+    expect(JSON.stringify(previewPayload!.auth)).not.toContain(auth.uid!);
+
     // OrgDO now reports sitePreviewCached: true and R2 holds the PNG
     const metaCached = await orgStub.getDatabaseMeta(databaseId);
     expect(metaCached?.sitePreviewCached).toBe(true);
@@ -698,6 +707,16 @@ describe("database catalog site tracking & R2-cached home previews", () => {
     });
     expect(staleRes.status).toBe(200);
     expect(staleRes.headers.get("X-Site-Preview-Cache")).toBe("STALE");
+
+    // An older thumbnail could contain a requester's private data. Never serve it on error.
+    const stored = await orgStub.getDatabaseSitePreviewState(databaseId);
+    await orgStub.setDatabaseSitePreview({
+      databaseId, objectKey: r2Key, keyId: stored!.sitePreviewKeyId, previewVersion: "v1-t0",
+    });
+    await expect(renderOrServeSitePreview({
+      env: { ...env, BROWSER: FAKE_BROWSER }, origin: "https://flamingo.test",
+      auth, databaseId, launcher: failingLauncher,
+    })).rejects.toThrow();
 
     // Once Browser Rendering recovers, a fresh MISS updates the cache
     const secondFake = createFakeLauncher({ title: "App v2", contentHeight: 800 });

@@ -44,6 +44,7 @@ import {
   timingSafeEqualStrings,
 } from "@flamingo/core";
 import type { Env, WorkerBindings } from "../env.ts";
+import { requireOidcAudience } from "../auth.ts";
 import { assetStore } from "../asset-store.ts";
 import { reportDatabaseActivity } from "../activity.ts";
 import { checkBouncerOrgExists } from "../bouncer.ts";
@@ -114,9 +115,15 @@ function parseStoredActor(raw: string | null): AuditActor | null {
   }
 }
 
+function billingPeriod(now: Date) {
+  const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+  const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+  return { periodStart, periodEnd };
+}
+
 function computeExpectedPreviewVersion(siteRevision: string | null, orgThemeVersion: number): string | null {
   if (!siteRevision) return null;
-  return `${siteRevision}-t${orgThemeVersion}`;
+  return `member-v1-${siteRevision}-t${orgThemeVersion}`;
 }
 
 function rowToDatabaseMeta(
@@ -437,6 +444,19 @@ export class OrgDO extends FlamingoDurableObject {
     return row;
   }
 
+  /** Called inside the transaction reading or changing the current month's counters. */
+  private billingMetaSync() {
+    const meta = this.getMetaOrThrow();
+    const now = new Date();
+    if (now.getTime() < Date.parse(meta.period_end)) return meta;
+    const { periodStart, periodEnd } = billingPeriod(now);
+    this.ctx.storage.sql.exec(
+      "UPDATE _org_meta SET period_start = ?, period_end = ?, ops_used = 0, ops_leased = 0 WHERE org_id = ?",
+      periodStart, periodEnd, meta.org_id,
+    );
+    return { ...meta, period_start: periodStart, period_end: periodEnd, ops_used: 0, ops_leased: 0 };
+  }
+
   private connections?: ConnectionStore;
 
   private directory(auth: AuthContext) {
@@ -513,8 +533,7 @@ export class OrgDO extends FlamingoDurableObject {
     appOrigin?: string | null;
   }): Promise<{ orgId: string; name: string; plan: string; temporary?: boolean }> {
     const now = new Date();
-    const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-    const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+    const { periodStart, periodEnd } = billingPeriod(now);
     const isTemporary = input.temporary === true;
     const permanentPlan = input.plan ?? "pro";
     const permanentOpsLimit = input.opsLimit ?? DEFAULT_OPS_LIMIT;
@@ -644,7 +663,7 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async getOverview(): Promise<OrgOverview> {
-    const meta = this.getMetaOrThrow();
+    const meta = this.ctx.storage.transactionSync(() => this.billingMetaSync());
     let dbRows = this.ctx.storage.sql
       .exec<DatabaseCatalogRow>(
         `SELECT ${DATABASE_CATALOG_SELECT} FROM _databases ORDER BY created_at ASC`,
@@ -1085,7 +1104,8 @@ export class OrgDO extends FlamingoDurableObject {
       siteRoute: hasSite ? row.site_route : null,
       siteUpdatedAt: hasSite ? row.site_updated_at : null,
       siteRevision: hasSite ? row.site_revision : null,
-      sitePreviewKey: hasSite ? row.site_preview_key : null,
+      // Never expose a legacy thumbnail, even to the stale-on-error fallback.
+      sitePreviewKey: hasSite && row.site_preview_version?.startsWith("member-v1-") ? row.site_preview_key : null,
       sitePreviewKeyId: hasSite ? row.site_preview_key_id : null,
       sitePreviewVersion: hasSite ? row.site_preview_version : null,
       sitePreviewUpdatedAt: hasSite ? row.site_preview_updated_at : null,
@@ -2459,6 +2479,7 @@ export class OrgDO extends FlamingoDurableObject {
 
   async addOidcProvider(config: OidcProviderConfig): Promise<OidcProviderConfig> {
     this.getMetaOrThrow();
+    requireOidcAudience(config, "INVALID_QUERY");
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO _oidc_providers (id, config_json) VALUES (?, ?)",
       config.id,
@@ -2485,7 +2506,7 @@ export class OrgDO extends FlamingoDurableObject {
     requestedStorageBytes?: number;
   }): Promise<QuotaLease> {
     return this.ctx.storage.transactionSync(() => {
-      const meta = this.getMetaOrThrow();
+      const meta = this.billingMetaSync();
       const remainingOps = Math.max(0, meta.ops_limit - meta.ops_leased);
       const grantedOps =
         meta.hard_limit === 1
@@ -2519,10 +2540,11 @@ export class OrgDO extends FlamingoDurableObject {
 
   /** Idempotent ingestion of batched UsageEvents flushed from DatabaseDOs. */
   async ingestUsageBatch(events: UsageEvent[]): Promise<{ ingested: number }> {
-    if (events.length === 0) return { ingested: 0 };
     const ingested = this.ctx.storage.transactionSync(() => {
-      const meta = this.getMetaOrThrow();
+      const meta = this.billingMetaSync();
       let count = 0;
+      const start = Date.parse(meta.period_start);
+      const end = Date.parse(meta.period_end);
       let opDelta = 0;
       let storageDelta = 0;
 
@@ -2557,7 +2579,8 @@ export class OrgDO extends FlamingoDurableObject {
             ev.metric === "rt.event" ||
             ev.metric === "mcp.tool_call"
           ) {
-            opDelta += ev.units;
+            // Late outbox deliveries still belong in the ledger and their original hourly bucket.
+            if (ev.ts >= start && ev.ts < end) opDelta += ev.units;
           } else if (ev.metric === "asset.ingress_bytes") {
             storageDelta += ev.units;
           }
@@ -2582,24 +2605,22 @@ export class OrgDO extends FlamingoDurableObject {
   }
 
   async getUsageReport(input?: { databaseId?: string }): Promise<UsageReport> {
-    const meta = this.getMetaOrThrow();
+    const meta = this.ctx.storage.transactionSync(() => this.billingMetaSync());
     const totals = Object.fromEntries(USAGE_METRICS.map((m) => [m, 0])) as Record<
       UsageMetric,
       number
     >;
 
-    const rows = input?.databaseId
-      ? this.ctx.storage.sql
-          .exec<{ metric: string; total: number }>(
-            "SELECT metric, SUM(units) as total FROM _usage_rollups WHERE database_id = ? GROUP BY metric",
-            input.databaseId,
-          )
-          .toArray()
-      : this.ctx.storage.sql
-          .exec<{ metric: string; total: number }>(
-            "SELECT metric, SUM(units) as total FROM _usage_rollups GROUP BY metric",
-          )
-          .toArray();
+    const rows = this.ctx.storage.sql
+      .exec<{ metric: string; total: number }>(
+        `SELECT metric, SUM(units) as total FROM _usage_rollups
+         WHERE bucket_hour >= ? AND bucket_hour < ? ${input?.databaseId ? "AND database_id = ?" : ""}
+         GROUP BY metric`,
+        meta.period_start.slice(0, 13),
+        meta.period_end.slice(0, 13),
+        ...(input?.databaseId ? [input.databaseId] : []),
+      )
+      .toArray();
 
     for (const r of rows) {
       if (r.metric in totals) {
@@ -2890,8 +2911,11 @@ export class OrgDO extends FlamingoDurableObject {
   async alarm(): Promise<void> {
     // Prune expired OAuth tokens and single-use PKCE authorization codes.
     const now = Date.now();
-    this.ctx.storage.sql.exec("DELETE FROM _oauth_tokens WHERE expires_at < ?", now);
-    this.ctx.storage.sql.exec("DELETE FROM _oauth_auth_codes WHERE expires_at < ?", now);
+    this.ctx.storage.transactionSync(() => {
+      if (this.getMetaOrNull()) this.billingMetaSync();
+      this.ctx.storage.sql.exec("DELETE FROM _oauth_tokens WHERE expires_at < ?", now);
+      this.ctx.storage.sql.exec("DELETE FROM _oauth_auth_codes WHERE expires_at < ?", now);
+    });
     const nextTemp = await this.handleTemporaryExpiry(now);
     if (nextTemp !== null) await this.ctx.storage.setAlarm(Math.max(nextTemp, Date.now()));
   }

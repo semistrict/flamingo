@@ -268,6 +268,20 @@ export async function resolveAuthContext(
   });
 }
 
+export function requireOidcAudience(
+  provider: OidcProviderConfig,
+  code: "INVALID_QUERY" | "UNAUTHENTICATED",
+): string | string[] {
+  const { audience } = provider;
+  const values = Array.isArray(audience) ? audience : [audience];
+  if (!audience || !values.length || values.some((value) => typeof value !== "string" || !value.trim())) {
+    throw new FlamingoError(code, `OIDC provider '${provider.issuer}' requires a non-empty audience.`, {
+      hint: "Set the provider's audience to the client ID its tokens are issued for.",
+    });
+  }
+  return audience;
+}
+
 async function verifyWithOidcProviders(
   jwt: string,
   providers: OidcProviderConfig[],
@@ -276,13 +290,13 @@ async function verifyWithOidcProviders(
   let lastError: unknown;
   for (const provider of providers) {
     try {
+      const audience = requireOidcAudience(provider, "UNAUTHENTICATED");
+      const issuer = provider.issuer;
       if (isMlDsa65) {
-        return { provider, claims: await verifyMlDsa65OidcJwt(jwt, provider) };
+        const claims = await verifyIdToken(jwt, { issuer, audience, jwksUri: provider.jwksUri });
+        return { provider, claims };
       }
-      const { payload } = await jwtVerify(jwt, getRemoteJwks(provider.jwksUri), {
-        issuer: provider.issuer,
-        audience: provider.audience,
-      });
+      const { payload } = await jwtVerify(jwt, getRemoteJwks(provider.jwksUri), { issuer, audience });
       return { provider, claims: payload as Record<string, unknown> };
     } catch (err) {
       lastError = err;
@@ -299,28 +313,6 @@ async function verifyWithOidcProviders(
   }
   const msg = lastError instanceof Error ? lastError.message : "JWT verification failed";
   throw new FlamingoError("UNAUTHENTICATED", `OIDC JWT verification failed: ${msg}`);
-}
-
-/**
- * Verify a Post-Quantum `ML-DSA-65` (`kty: "AKP"`) ID token from an org-configured OIDC provider
- * (`jose` cannot verify ML-DSA-65). Audience checks are mandatory for ML-DSA-65 providers.
- */
-async function verifyMlDsa65OidcJwt(
-  jwt: string,
-  provider: OidcProviderConfig,
-): Promise<Record<string, unknown>> {
-  if (provider.audience === undefined || provider.audience.length === 0) {
-    throw new FlamingoError(
-      "UNAUTHENTICATED",
-      `OIDC provider '${provider.issuer}' has no audience configured; ML-DSA-65 tokens require one.`,
-      { hint: "Set the provider's audience to the client ID its tokens are issued for." },
-    );
-  }
-  return verifyIdToken(jwt, {
-    issuer: provider.issuer,
-    audience: provider.audience,
-    jwksUri: provider.jwksUri,
-  });
 }
 
 async function buildAuthFromVerified(

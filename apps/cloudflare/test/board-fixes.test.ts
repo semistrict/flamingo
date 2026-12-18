@@ -5,6 +5,7 @@ import {
   createId,
   doNames,
   FlamingoError,
+  MAX_QUERY_SCAN_DOCUMENTS,
   type AuthContext,
   type LiveQueryServerFrame,
   type RecordEnvelope,
@@ -657,6 +658,90 @@ describe("Hotbed Batch 1 fixes: rollback, idempotency isolation, live auth revoc
     expect(await ctx.dbStub.getRecord(ctx.ownerAuth, "orders/ord_fail")).toBeNull();
     const invAfter = (await ctx.dbStub.getRecord(ctx.ownerAuth, "inventory/item_1")) as unknown as RecordEnvelope | null;
     expect(invAfter?.data.stock).toBe(4);
+  });
+
+  it("rejects invalid subscriptions without registering or charging for a snapshot", async () => {
+    const ctx = await bootstrapOrg("live-validate");
+    const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {
+      headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.memberKey}` },
+    });
+    const ws = res.webSocket!;
+    ws.accept();
+    const reader = createWsReader(ws);
+    const counts = () => runInDurableObject(ctx.dbStub, (_, state) => state.storage.sql.exec(
+      "SELECT (SELECT COUNT(*) FROM _live_subscriptions) AS subs, (SELECT COUNT(*) FROM _usage_outbox) AS usage",
+    ).one());
+    try {
+      const before = await counts();
+      for (const options of [
+        { limit: 0 }, { limit: -1 }, { limit: 101 }, { limit: 1.1 }, { limit: "2" },
+        { where: { $or: [null] } }, { where: { status: { $in: 1 } } },
+        { orderBy: [{ field: "status", dir: "down" }] },
+      ]) {
+        ws.send(JSON.stringify({ op: "subscribe", subId: "bad", collection: "docs", includeInitial: true, ...options }));
+        const frame = await reader.next();
+        expect(frame).toMatchObject({
+          op: "error", code: "INVALID_QUERY", subId: "bad", details: { limitRange: "1..100" },
+          message: expect.any(String), hint: expect.any(String),
+        });
+        if ("limit" in options && frame.op === "error") expect(frame.message).toContain("1..100");
+      }
+      expect(await counts()).toEqual(before);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it("refills all 50 ordered slots through an index and requests resync for an over-budget scan", async () => {
+    const ctx = await bootstrapOrg("live-refill");
+    const { dbStub, ownerAuth } = ctx;
+    await dbStub.rulesApply(ownerAuth, {
+      rules: "match /messages/{id} { allow read: if exists(/members/$(request.auth.uid)); }",
+      indexedFields: [{ match: "messages/{id}", fields: ["kind"] }],
+    });
+    const join = () => dbStub.createRecord(ownerAuth, "members", { joined: true }, { id: ctx.memberId });
+    await join();
+    await dbStub.createRecord(ownerAuth, "messages", { kind: "news", n: 0 }, { id: "z0" });
+    const res = await SELF.fetch(`https://flamingo.test/v1/orgs/${ctx.orgId}/dbs/${ctx.databaseId}/realtime`, {
+      headers: { Upgrade: "websocket", Authorization: `Bearer ${ctx.memberKey}` },
+    });
+    const ws = res.webSocket!;
+    ws.accept();
+    const reader = createWsReader(ws);
+    try {
+      for (const subId of ["filtered", "all"]) {
+        ws.send(JSON.stringify({
+          op: "subscribe", subId, collection: "messages", limit: 50, includeInitial: true,
+          where: subId === "filtered" ? { kind: "news" } : undefined, orderBy: [{ field: "n", dir: "desc" }],
+        }));
+        expect(await reader.next()).toMatchObject({ op: "subscribed", subId });
+        expect(await reader.next()).toMatchObject({ op: "snapshot", subId, records: [{ id: "z0" }] });
+      }
+      await dbStub.deleteRecord(ownerAuth, `members/${ctx.memberId}`);
+      for (let i = 0; i < 2; i++) expect(await reader.next()).toMatchObject({ event: "leave" });
+      // Unrelated rows push the records of interest beyond the first scan window.
+      await runInDurableObject(dbStub, (_, state) => {
+        const now = new Date().toISOString();
+        state.storage.sql.exec(
+          `WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM ids WHERE i < ?)
+           INSERT INTO _records (collection_path, collection_name, id, path, data_json, owner_id, created_at, updated_at)
+           SELECT 'messages', 'messages', 'a' || i, 'messages/a' || i, '{}', ?, ?, ? FROM ids`,
+          MAX_QUERY_SCAN_DOCUMENTS, ctx.ownerId, now, now,
+        );
+      });
+      await dbStub.batch(ownerAuth, Array.from({ length: 52 }, (_, i) => ({
+        op: "create" as const, collection: "messages", id: `z${i + 1}`, data: { kind: "news", n: i + 1 },
+      })));
+      await join();
+      const frames = await Promise.all(Array.from({ length: 51 }, () => reader.next()));
+      expect(frames.find((f) => f.op === "overflow")).toMatchObject({ subId: "all", resyncRequired: true });
+      const enters = frames.filter((f) => f.op === "event");
+      expect(enters.map((f) => [f.subId, f.event, f.record.data.n])).toEqual(
+        Array.from({ length: 50 }, (_, i) => ["filtered", "enter", 52 - i]),
+      );
+    } finally {
+      ws.close();
+    }
   });
 
   it("#16267: related-record changes emit live leave/enter events when rules use exists()/get()", async () => {
