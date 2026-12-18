@@ -678,6 +678,7 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
         {
           name: "Ops Custom API",
           hosts: ["api.ops-demo.example"],
+          paths: ["/v1/*"],
           auth: { type: "connection", name: "ops-svc" },
           gatekeeperBinding: "OPS_GK",
           resourceTypes: [{ kind: "lambda_fn", label: "Function", idPattern: "^fn-[a-z0-9-]+$" }],
@@ -711,7 +712,7 @@ describe("Pluggable Gatekeeper bindings for flamingo:apis resource discovery", (
         ).status,
       ).toBe(303);
 
-      const ghSpec = expandPresetBundles("github", ["repos-read"], {
+      const ghSpec = expandPresetBundles("github", ["repos-read", "issues-prs"], {
         connectionName: "gh-svc",
         kind: "bearer",
       });
