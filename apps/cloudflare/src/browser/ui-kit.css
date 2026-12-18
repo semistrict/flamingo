@@ -756,6 +756,11 @@ fl-tab-panel[hidden] {
   }
 }
 
+/* Honor the standard HTML `hidden` attribute even on `.fl-btn`/`.fl-row`/`.fl-stack` display classes. */
+[hidden]:not([hidden="until-found"]) {
+  display: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fl-btn,
   .fl-input,
