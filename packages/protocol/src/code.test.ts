@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BindingNameSchema, FlamingoError, isReservedPath, parseBindingDefinition } from "./index.ts";
+import { BindingNameSchema, ENV_TYPES, FlamingoError, isReservedPath, parseBindingDefinition, type CodeCaller } from "./index.ts";
 
 function refusal(fn: () => unknown): FlamingoError {
   try {
@@ -33,5 +33,48 @@ describe("stored bindings", () => {
 
   it("reserves flamingo:bindings", () => {
     expect(isReservedPath("flamingo:bindings/BILLING")).toBe(true);
+  });
+
+  it("keeps CodeCaller and ENV_TYPES FlamingoCaller declarations in sync", () => {
+    const sample: CodeCaller = {
+      uid: "usr_1",
+      principalType: "user",
+      name: "Ada",
+      roles: ["member"],
+      teams: ["platform", "design"],
+      team_leads: ["platform"],
+      is_guest: false,
+      agent: null,
+      session: null,
+    };
+    const expectedKeys: Record<keyof CodeCaller, true> = {
+      uid: true,
+      principalType: true,
+      name: true,
+      roles: true,
+      teams: true,
+      team_leads: true,
+      is_guest: true,
+      agent: true,
+      session: true,
+    };
+    expect(Object.keys(sample).sort()).toEqual(Object.keys(expectedKeys).sort());
+
+    const match = /interface FlamingoCaller \{([\s\S]*?)\n\}/.exec(ENV_TYPES);
+    expect(match).not.toBeNull();
+    const body = match![1]!.replace(/\/\*[\s\S]*?\*\//g, "");
+    const declaredFields = new Map<string, string>();
+    for (const rawLine of body.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const prop = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+);$/.exec(line);
+      expect(prop, `unexpected FlamingoCaller line: ${line}`).not.toBeNull();
+      declaredFields.set(prop![1]!, prop![2]!);
+    }
+
+    expect([...declaredFields.keys()].sort()).toEqual(Object.keys(expectedKeys).sort());
+    expect(declaredFields.get("teams")).toBe("string[]");
+    expect(declaredFields.get("team_leads")).toBe("string[]");
+    expect(declaredFields.get("is_guest")).toBe("boolean");
   });
 });

@@ -319,6 +319,137 @@ describe("flamingo sites check / pages check", () => {
     expect(parsed.error.retryable).toBe(false);
     expect(parsed.error.details).toEqual({ missing: ["db", "all"] });
   });
+
+  it("exits 1 with a structured failure when explicit --db has no hosted pages", async () => {
+    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async () => makePreview());
+    const logsQuery = vi.fn<FlamingoBackend["logsQuery"]>(async () => ({
+      entries: [],
+      nextBeforeSeq: null,
+      lastSeq: 0,
+    }));
+
+    const fromOverview = await flamingo(["sites", "check", "--db", "db_empty"], {
+      orgOverview: async () =>
+        makeOverview([
+          { id: "db_empty", orgId: "org_test", name: "Data Only", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: false },
+        ]),
+      pagesPreview,
+      logsQuery,
+    });
+    expect(fromOverview.code).toBe(1);
+    expect(JSON.parse(fromOverview.stdout)).toEqual({
+      ok: false,
+      checked: 0,
+      failures: [
+        {
+          databaseId: "db_empty",
+          name: "Data Only",
+          siteUrl: null,
+          pageErrors: ["Database 'db_empty' has no hosted pages in 'flamingo:pages'."],
+          consoleErrors: [],
+          failedRequests: [],
+          recentLogErrors: [],
+        },
+      ],
+    });
+
+    const fromQueryOnlyAssets = await flamingo(
+      ["sites", "check", "--db", "db_css_only", "--org", "org_direct"],
+      {
+        recordsQuery: async () => ({
+          ...emptyPage,
+          records: [makeRecord("flamingo:pages/pg_css", { route: "/styles.css", contentType: "text/css", body: "body{}" })],
+        }),
+        pagesPreview,
+        logsQuery,
+      },
+      ["data:read"],
+    );
+    expect(fromQueryOnlyAssets.code).toBe(1);
+    expect(JSON.parse(fromQueryOnlyAssets.stdout)).toEqual({
+      ok: false,
+      checked: 0,
+      failures: [
+        {
+          databaseId: "db_css_only",
+          name: "db_css_only",
+          siteUrl: null,
+          pageErrors: ["Database 'db_css_only' has no hosted pages in 'flamingo:pages'."],
+          consoleErrors: [],
+          failedRequests: [],
+          recentLogErrors: [],
+        },
+      ],
+    });
+
+    expect(pagesPreview).not.toHaveBeenCalled();
+    expect(logsQuery).not.toHaveBeenCalled();
+  });
+
+  it("resolves non-root HTML entry routes from flamingo:pages when siteRoute is null under --all and --db", async () => {
+    const pagesByDb: Record<string, RecordEnvelope[]> = {
+      db_non_root: [
+        makeRecord("flamingo:pages/pg_js", { route: "/app.js", contentType: "application/javascript", body: "console.log(1)" }),
+        makeRecord("flamingo:pages/pg_settings", { route: "/settings", contentType: "text/html; charset=utf-8", body: "<h1>Settings</h1>" }),
+        makeRecord("flamingo:pages/pg_dash", { route: "/dashboard", contentType: "text/html", body: "<h1>Dashboard</h1>" }),
+      ],
+      db_index_html: [
+        makeRecord("flamingo:pages/pg_about", { route: "/about", contentType: "text/html", body: "<h1>About</h1>" }),
+        makeRecord("flamingo:pages/pg_index", { route: "/index.html", contentType: "text/html", body: "<h1>Home</h1>" }),
+      ],
+      db_root_preferred: [
+        makeRecord("flamingo:pages/pg_index", { route: "/index.html", contentType: "text/html", body: "<h1>Index</h1>" }),
+        makeRecord("flamingo:pages/pg_root", { route: "/", contentType: "text/html", body: "<h1>Root</h1>" }),
+      ],
+    };
+
+    const orgOverview = vi.fn<FlamingoBackend["orgOverview"]>(async () =>
+      makeOverview([
+        { id: "db_non_root", orgId: "org_test", name: "Dashboard App", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: null },
+        { id: "db_index_html", orgId: "org_test", name: "Index Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: null },
+        { id: "db_root_preferred", orgId: "org_test", name: "Root Site", ownerId: "usr_1", createdAt: "2026-12-01T00:00:00Z", hasSite: true, siteRoute: null },
+      ]),
+    );
+    const recordsQuery = vi.fn<FlamingoBackend["recordsQuery"]>(async (_auth, input) => ({
+      ...emptyPage,
+      records: pagesByDb[input.databaseId] ?? [],
+    }));
+    const pagesPreview = vi.fn<FlamingoBackend["pagesPreview"]>(async (_auth, input) =>
+      makePreview({
+        route: input.route ?? "/",
+        siteUrl: `http://127.0.0.1:8787/sites/org_test/${input.databaseId}${input.route ?? "/"}`,
+      }),
+    );
+    const logsQuery = vi.fn<FlamingoBackend["logsQuery"]>(async () => ({
+      entries: [],
+      nextBeforeSeq: null,
+      lastSeq: 0,
+    }));
+
+    const allRes = await flamingo(["sites", "check", "--all"], {
+      orgOverview,
+      recordsQuery,
+      pagesPreview,
+      logsQuery,
+    });
+    expect(allRes.code, allRes.stderr).toBe(0);
+    expect(JSON.parse(allRes.stdout)).toEqual({ ok: true, checked: 3, failures: [] });
+    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_non_root", route: "/dashboard" }));
+    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_index_html", route: "/index.html" }));
+    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_root_preferred", route: "/" }));
+
+    pagesPreview.mockClear();
+    const singleRes = await flamingo(["sites", "check", "--db", "db_non_root"], {
+      orgOverview,
+      recordsQuery,
+      pagesPreview,
+      logsQuery,
+    });
+    expect(singleRes.code, singleRes.stderr).toBe(0);
+    expect(JSON.parse(singleRes.stdout)).toEqual({ ok: true, checked: 1, failures: [] });
+    expect(pagesPreview).toHaveBeenCalledTimes(1);
+    expect(pagesPreview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseId: "db_non_root", route: "/dashboard" }));
+  });
 });
 
 describe("flamingo CLI: --json-errors and human error details", () => {

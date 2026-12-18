@@ -106,6 +106,12 @@ export interface CodeCaller {
   name: string | null;
   /** Effective roles in this database. */
   roles: string[];
+  /** Slugs of organization teams this caller belongs to. */
+  teams: string[];
+  /** Slugs of organization teams this caller leads. */
+  team_leads: string[];
+  /** Whether this caller is an organization guest. */
+  is_guest: boolean;
   agent: { id: string; name: string | null; kind: "coding" | "runtime" } | null;
   session: { id: string; agentId: string; participants: string[] } | null;
 }
@@ -258,6 +264,12 @@ interface FlamingoCaller {
   name: string | null;
   /** Effective roles in this database. */
   roles: string[];
+  /** Slugs of organization teams this caller belongs to. */
+  teams: string[];
+  /** Slugs of organization teams this caller leads. */
+  team_leads: string[];
+  /** Whether this caller is an organization guest. */
+  is_guest: boolean;
   agent: { id: string; name: string | null; kind: "coding" | "runtime" } | null;
   session: { id: string; agentId: string; participants: string[] } | null;
 }
