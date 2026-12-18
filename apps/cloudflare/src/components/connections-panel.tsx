@@ -49,6 +49,8 @@ import { toastManager } from "./ui/toast";
 import {
   AwsTrustPolicyPanel,
   BasicSecretInputs,
+  buildCloudflareCliAgentInstructions,
+  CloudflareAgentInstructionsBanner,
   ConnectionSetup,
   HostChips,
   isInteractiveOAuth,
@@ -62,6 +64,7 @@ import {
   SecretInput,
   type AccessRequest,
 } from "./connection-setup";
+import { CopyButton } from "./copy-button";
 import { ProviderIcon } from "./provider-picker";
 
 type Connection = ConnectionsDashboard["connections"][number];
@@ -823,6 +826,20 @@ export function ConnectionsPanel({
                             Replace secret
                           </Button>
                         )}
+                        {matchedProvider?.id === "cloudflare" && (
+                          <CopyButton
+                            size="sm"
+                            value={buildCloudflareCliAgentInstructions({
+                              connectionName: c.name,
+                              mode: c.registration.kind === "oauth2" ? "oauth" : "service",
+                              origin,
+                              accountHint: testResult?.account,
+                              isRotation: true,
+                            })}
+                            label="Copy agent instructions"
+                            copiedLabel="Copied instructions"
+                          />
+                        )}
                       </>
                     )}
                     {(!c.suspended || c.manages) && (
@@ -963,7 +980,16 @@ export function ConnectionsPanel({
                 )}
 
                 {edit.action === "rotate" && (
-                  <div className="space-y-3">
+                  <div className="min-w-0 space-y-3">
+                    {providerForRegistration(edit.connection.registration)?.id === "cloudflare" && (
+                      <CloudflareAgentInstructionsBanner
+                        connectionName={edit.connection.name}
+                        mode={edit.connection.registration.kind === "oauth2" ? "oauth" : "service"}
+                        origin={origin}
+                        accountHint={testResults[edit.connection.name]?.account}
+                        isRotation
+                      />
+                    )}
                     {edit.connection.registration.kind === "basic" ? (
                       <BasicSecretInputs />
                     ) : edit.connection.registration.kind === "headers" ? (

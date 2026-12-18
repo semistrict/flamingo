@@ -280,12 +280,12 @@ const PROVIDER_PRESENTATIONS: Record<ProviderId, ProviderPresentation> = {
     oauthCtaLabel: "Open Cloudflare OAuth Apps",
     serviceCtaLabel: "Create Cloudflare API Token",
     oauthSteps: [
-      "Create an OAuth 2.0 application (including Private org-only Cloudflare OAuth clients) in your Cloudflare dashboard.",
+      "Create an OAuth 2.0 application (including Private org-only Cloudflare OAuth clients) in your Cloudflare dashboard (or click Copy agent instructions below for an operator checklist).",
       "Add the Redirect URI below to your application's allowed redirect URIs.",
       "Paste the Client ID and Client Secret below — Flamingo uses PKCE and requests user:read + offline_access automatically.",
     ],
     serviceSteps: [
-      "Create a scoped Account API Token (cfat_…) or User API Token (cfut_…) in Cloudflare with only the permissions your databases need.",
+      "Create a scoped Account API Token (cfat_…) or User API Token (cfut_…) in Cloudflare with only the permissions your databases need — or click Copy agent instructions below to have an agent mint one via the cf CLI.",
       "Paste the raw token below — Flamingo adds the Bearer prefix automatically and verifies access against your Cloudflare accounts.",
     ],
     bundleLabels: {

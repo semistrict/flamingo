@@ -14,6 +14,7 @@ import {
   Plus,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import {
@@ -335,6 +336,236 @@ export function buildAwsCliAgentInstructions(input: AwsCliAgentInstructionsInput
     `## Verify`,
     `Return to Flamingo (**Settings → Connections**) and click **Test** on \`${connectionName}\` to confirm STS \`AssumeRoleWithWebIdentity\` succeeds.`,
   ].join("\n");
+}
+
+const DEFAULT_CLOUDFLARE_PERMISSION_GROUPS: readonly string[] = [
+  "Workers Scripts Read",
+  "Account Analytics Read",
+  "Zone Read",
+  "DNS Read",
+  "D1 Read",
+  "Workers R2 Storage Read",
+  "Workers KV Storage Read",
+  "Pages Read",
+];
+
+const DEFAULT_CLOUDFLARE_OAUTH_SCOPES: readonly string[] = [
+  "account:read",
+  "zone:read",
+  "workers_scripts:read",
+  "workers_observability:read",
+  "d1:read",
+  "r2:read",
+  "workers_kv:read",
+  "pages:read",
+  "analytics:read",
+];
+
+export interface CloudflareCliAgentInstructionsInput {
+  connectionName?: string;
+  mode: "service" | "oauth";
+  origin: string;
+  scopes?: readonly string[];
+  accountHint?: string;
+  isRotation?: boolean;
+}
+
+export function buildCloudflareCliAgentInstructions(
+  input: CloudflareCliAgentInstructionsInput,
+): string {
+  const connectionName = input.connectionName?.trim() || "cloudflare";
+  const normalizedOrigin = input.origin.trim().replace(/\/+$/, "");
+  const redirectUri = normalizedOrigin
+    ? `${normalizedOrigin}/oauth/apis/callback`
+    : "<FLAMINGO_ORIGIN>/oauth/apis/callback";
+  const scopes = (input.scopes ?? []).map((s) => s.trim()).filter(Boolean);
+  const accountHint = input.accountHint?.trim() || "";
+  const isRotation = Boolean(input.isRotation);
+
+  if (input.mode === "oauth") {
+    const scopeList = scopes.length > 0 ? scopes : DEFAULT_CLOUDFLARE_OAUTH_SCOPES;
+    const scopeHeading = scopes.length > 0
+      ? `Requested scopes for this connection`
+      : `Common read-only Cloudflare OAuth scopes (select only what your databases need)`;
+
+    const lines = [
+      isRotation
+        ? `# Flamingo Cloudflare OAuth 2.0 Credential Rotation (\`${connectionName}\`)`
+        : `# Flamingo Cloudflare OAuth 2.0 Setup (\`${connectionName}\`)`,
+      ``,
+      `Configure a Cloudflare OAuth 2.0 application (including Private org-only Cloudflare OAuth clients) for Flamingo connection \`${connectionName}\`.`,
+      ...(accountHint ? [``, `- **Target Cloudflare account:** \`${accountHint}\``] : []),
+      ``,
+      `## OAuth Application Settings`,
+      `- **Cloudflare OAuth Apps:** https://dash.cloudflare.com/?to=/:account/manage-account/oauth-apps`,
+      `- **Redirect URI:** \`${redirectUri}\``,
+      `- **PKCE:** \`S256\` (enforced automatically by Flamingo)`,
+      `- **Automatic identity scopes:** \`user:read\`, \`offline_access\``,
+      `- **${scopeHeading}:** ${scopeList.map((scope) => `\`${scope}\``).join(", ")}`,
+      ``,
+      `## Steps`,
+      ...(isRotation
+        ? [
+            `1. Open your Cloudflare OAuth application and rotate or generate a fresh **Client Secret** (confirm the Redirect URI matches \`${redirectUri}\`).`,
+            `2. Never commit or log the Client Secret to files. Paste the new secret into Flamingo (**Settings → Connections → ${connectionName} → Replace secret**).`,
+            `3. Save the change and click **Test** (or reconnect from a granted site) to verify OAuth token exchange.`,
+          ]
+        : [
+            `1. Open **Cloudflare OAuth Apps** above and create an OAuth 2.0 application (select **Private** for an org-only internal client).`,
+            `2. Add \`${redirectUri}\` to the application's allowed redirect URIs and enable the scopes needed by your databases.`,
+            `3. Copy the **Client ID** and **Client Secret** into Flamingo's **Set up Cloudflare** dialog (never commit or log the Client Secret in files).`,
+            `4. Click **Create connection**, then connect an account from a granted site and click **Test**.`,
+          ]),
+      ``,
+      `> Tip: For headless agent provisioning with Cloudflare's \`cf\` CLI instead of per-user OAuth, switch Authentication method to **API Key / Token** and mint a scoped Account API Token with \`cf accounts tokens create\`.`,
+    ];
+
+    return lines.join("\n");
+  }
+
+  const tokenName = `flamingo-${connectionName}`;
+  const accountExportLine = accountHint
+    ? `export CLOUDFLARE_ACCOUNT_ID=${shSingleQuote(accountHint)}`
+    : `export CLOUDFLARE_ACCOUNT_ID="<ACCOUNT_ID>"`;
+
+  const script = [
+    `set -euo pipefail`,
+    ``,
+    `TOKEN_NAME=${shSingleQuote(tokenName)}`,
+    ``,
+    `# 1. Ensure Cloudflare \`cf\` CLI is installed (Node.js 22.18+) and signed in`,
+    `command -v cf >/dev/null 2>&1 || npm install -g cf`,
+    `cf auth whoami || cf auth login`,
+    ``,
+    `# 2. List accounts and select the target account ID`,
+    `cf accounts list`,
+    accountExportLine,
+    ``,
+    `# 3. Discover exact least-privilege read permission group IDs (note each group's \`scopes\`)`,
+    `cf accounts tokens permission-groups list`,
+    ``,
+    `# 4. Inspect the schema, preview with --dry-run, then create the scoped Account API Token`,
+    `cf schema accounts tokens create`,
+    ``,
+    `# Fill in permission group IDs from step 3.`,
+    `# Account-scoped groups use "com.cloudflare.api.account.\${CLOUDFLARE_ACCOUNT_ID}": "*".`,
+    `# If you also select zone-scoped groups (e.g. Zone Read, DNS Read), add a second policy`,
+    `# entry with "resources": { "com.cloudflare.api.account.zone.*": "*" }.`,
+    `POLICIES_JSON=$(cat <<EOF`,
+    `[`,
+    `  {`,
+    `    "effect": "allow",`,
+    `    "permission_groups": [`,
+    `      { "id": "<ACCOUNT_PERMISSION_GROUP_ID>" }`,
+    `    ],`,
+    `    "resources": {`,
+    `      "com.cloudflare.api.account.\${CLOUDFLARE_ACCOUNT_ID}": "*"`,
+    `    }`,
+    `  }`,
+    `]`,
+    `EOF`,
+    `)`,
+    ``,
+    `cf accounts tokens create \\`,
+    `  --name "$TOKEN_NAME" \\`,
+    `  --policies "$POLICIES_JSON" \\`,
+    `  --dry-run`,
+    ``,
+    `TOKEN=$(cf accounts tokens create \\`,
+    `  --name "$TOKEN_NAME" \\`,
+    `  --policies "$POLICIES_JSON" \\`,
+    `  | jq -r '.value // .result.value')`,
+    ``,
+    `# 5. Verify the minted token against Flamingo's probe endpoint (never commit or log $TOKEN)`,
+    `curl -fsS -H "Authorization: Bearer $TOKEN" \\`,
+    `  "https://api.cloudflare.com/client/v4/accounts?per_page=1" >/dev/null \\`,
+    `  && echo "Cloudflare Account API Token verified."`,
+  ].join("\n");
+
+  const accountSummary = accountHint ? ` for account \`${accountHint}\`` : "";
+  const requestedScopeNote = scopes.length > 0
+    ? `> Requested scopes for this connection: ${scopes.map((s) => `\`${s}\``).join(", ")}. Match only the corresponding permission groups.`
+    : `> Suggested least-privilege read permission groups for Flamingo dashboards: ${DEFAULT_CLOUDFLARE_PERMISSION_GROUPS.map((g) => `\`${g}\``).join(", ")} (or a narrower subset matching only what your databases need).`;
+
+  return [
+    isRotation
+      ? `# Flamingo Cloudflare API Token Rotation via \`cf\` CLI (\`${connectionName}\`)`
+      : `# Flamingo Cloudflare API Token Setup via \`cf\` CLI (\`${connectionName}\`)`,
+    ``,
+    `Run these commands with Cloudflare's official \`cf\` CLI to mint a least-privilege Account API Token (\`cfat_...\`) named \`${tokenName}\`${accountSummary}.`,
+    ``,
+    requestedScopeNote,
+    ``,
+    "```bash",
+    script,
+    "```",
+    ``,
+    `## Next steps`,
+    ...(isRotation
+      ? [
+          `1. Hand the minted token directly to the operator or paste the raw token into Flamingo (**Settings → Connections → ${connectionName} → Replace secret**). Never commit, save to disk, or log the token in files, and run \`unset TOKEN\` when done.`,
+          `2. Click **Replace secret**, then click **Test** on \`${connectionName}\` to confirm \`/client/v4/accounts?per_page=1\` succeeds.`,
+          `3. Revoke the previous Cloudflare API token once verified.`,
+        ]
+      : [
+          `1. Hand the minted token directly to the operator or paste the raw token into Flamingo's **Set up Cloudflare** dialog (Flamingo adds the \`Bearer \` prefix automatically). Never commit, save to disk, or log the token in files, and run \`unset TOKEN\` when done.`,
+          `2. Click **Create connection**, then click **Test** on \`${connectionName}\` to verify access.`,
+        ]),
+  ].join("\n");
+}
+
+export function CloudflareAgentInstructionsBanner({
+  connectionName,
+  mode,
+  origin,
+  scopes,
+  accountHint,
+  isRotation = false,
+}: CloudflareCliAgentInstructionsInput) {
+  const instructions = useMemo(
+    () =>
+      buildCloudflareCliAgentInstructions({
+        connectionName,
+        mode,
+        origin,
+        scopes,
+        accountHint,
+        isRotation,
+      }),
+    [accountHint, connectionName, isRotation, mode, origin, scopes],
+  );
+
+  const isOAuthMode = mode === "oauth";
+  const title = isOAuthMode
+    ? isRotation
+      ? "Rotate OAuth secret with agent checklist"
+      : "Cloudflare OAuth agent checklist"
+    : isRotation
+      ? "Rotate token with Cloudflare cf CLI"
+      : "Mint token with Cloudflare cf CLI";
+  const description = isOAuthMode
+    ? "Copy the exact Redirect URI, PKCE S256 settings, and scopes for Cloudflare OAuth setup."
+    : isRotation
+      ? "Copy step-by-step cf CLI instructions to mint and verify a fresh scoped Account API token."
+      : "Copy step-by-step cf CLI instructions for an agent to mint and verify a scoped Account API token.";
+
+  return (
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 rounded-xl border border-orange-500/35 bg-orange-500/8 px-3.5 py-2.5 text-xs">
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <Terminal className="mt-0.5 size-3.5 shrink-0 text-orange-700 dark:text-orange-300" />
+        <div className="min-w-0 space-y-0.5">
+          <div className="font-semibold text-foreground">{title}</div>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">{description}</p>
+        </div>
+      </div>
+      <CopyButton
+        value={instructions}
+        label="Copy agent instructions"
+        copiedLabel="Copied instructions"
+        className="shrink-0"
+      />
+    </div>
+  );
 }
 
 export function AwsTrustPolicyPanel({
@@ -1819,19 +2050,29 @@ export function ConnectionSetup({
           )}
 
           {isInteractive && (
-            <div className="space-y-1.5 rounded-lg border border-primary/25 bg-background/90 p-2.5">
-              <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 space-y-1.5 rounded-lg border border-primary/25 bg-background/90 p-2.5">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                   Redirect URI
                 </span>
-                <CopyButton value={callbackUrl} label="Copy URI" copiedLabel="Copied URI" />
+                <CopyButton value={callbackUrl} label="Copy URI" copiedLabel="Copied URI" className="shrink-0" />
               </div>
-              <code className="block font-mono text-xs text-foreground [overflow-wrap:anywhere]">
+              <code className="block break-all font-mono text-xs text-foreground">
                 {callbackUrl}
               </code>
             </div>
           )}
         </div>
+      )}
+
+      {/* Cloudflare CLI / OAuth Agent Instructions Toolbar */}
+      {matchedProvider?.id === "cloudflare" && (
+        <CloudflareAgentInstructionsBanner
+          connectionName={draft?.name ?? request?.name ?? connectionName}
+          mode={isOAuth ? "oauth" : "service"}
+          origin={origin}
+          scopes={request?.scopes}
+        />
       )}
 
       {/* Credential Identifier (Client ID / Header Name / Query Param Name) */}
